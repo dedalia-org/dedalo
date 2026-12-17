@@ -40,6 +40,7 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
+	getPermissions,
 	getRecordComponentPermission,
 	type Principal,
 	resolvePrincipal,
@@ -50,6 +51,7 @@ import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.t
 import {
 	AUTHZ_CONTROL_USER_ID,
 	AUTHZ_FILTER,
+	AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID,
 	AUTHZ_OUT_OF_SCOPE_USER_ID,
 	AUTHZ_PROJECT_P,
 	AUTHZ_READ_COMPONENT_USER_ID,
@@ -410,6 +412,34 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		expect(await liveKey('matrix_test', column, AUTHZ_SECTION, id, AUTHZ_TEXT_AREA)).toEqual([
 			{ id: 1, lang: 'lg-eng', value: '<p>forged</p>' },
 		]);
+	}, 60_000);
+
+	test('scope is judged BEFORE the component door (SEC-16): out of scope AND read-only on the field → perm.out_of_scope', async () => {
+		const id = await projectRecord();
+		const column = getColumnNameByModel((await getModelByTipo(AUTHZ_TEXT_AREA)) ?? '') as string;
+		const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		image[column] = {
+			...(image[column] ?? {}),
+			[AUTHZ_TEXT_AREA]: [{ id: 1, lang: 'lg-eng', value: '<p>forged</p>' }],
+		};
+		const older = await wholeRecordRow(AUTHZ_SECTION, id, image);
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		// The component door's OWN answer on this image (in scope, field READ):
+		// the code the outsider would get if the door ran first.
+		const reader = await resolvePrincipal(AUTHZ_READ_COMPONENT_USER_ID);
+		const componentRefusal = await refusalOf(restoreAs(reader, AUTHZ_SECTION, id, older));
+		expect(componentRefusal.code.startsWith('perm.')).toBe(true);
+		expect(componentRefusal.code).not.toBe('perm.out_of_scope');
+		// FLOOR: the persona fails BOTH halves — another project, and only READ on
+		// EVERY field the image writes (its section grant is WRITE), so the
+		// component door refuses on the pair of whichever key it asks first.
+		const outsider = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID);
+		expect(await getPermissions(outsider, AUTHZ_SECTION, AUTHZ_SECTION)).toBe(2);
+		expect(await getPermissions(outsider, AUTHZ_SECTION, AUTHZ_TEXT_AREA)).toBe(1);
+		expect(await getPermissions(outsider, AUTHZ_SECTION, AUTHZ_FILTER)).toBe(1);
+		const refusal = await refusalOf(restoreAs(outsider, AUTHZ_SECTION, id, older));
+		expect(refusal.code).toBe('perm.out_of_scope');
+		expect(await isLive(id)).toBe(false);
 	}, 60_000);
 
 	test('media the file half cannot put back: restored, with the tool.media_not_restored notice', async () => {

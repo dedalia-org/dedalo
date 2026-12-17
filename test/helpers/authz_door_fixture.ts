@@ -114,6 +114,13 @@
  *                                                   a 'global_admin' door that also admits isDeveloper is red
  *                                                   on it, a 'developer' door serves it)
  *
+ *   944044/944054 OUT_OF_SCOPE_READ_COMPONENT No Q  = CONTROL with test3 at 2 and EVERY component at 1 (READ) —
+ *                                                   out of scope AND unable to write any field, so a component
+ *                                                   door's FIRST key already refuses on its pair: which refusal
+ *                                                   a caller asks first is observable (the TM undelete: scope,
+ *                                                   then the component door — SEC-16 order,
+ *                                                   tm_apply_value_section_write_door_native)
+ *
  *   (User ids skip 944021/944022 — the projects — so a profile id, N + 10,
  *   never lands on another record of the band.)
  *
@@ -180,6 +187,7 @@ export const AUTHZ_IRI_READER_USER_ID = 944030;
 export const AUTHZ_PROPAGATOR_USER_ID = 944031;
 export const AUTHZ_PROPAGATOR_NO_PAIR_USER_ID = 944032;
 export const AUTHZ_DEVELOPER_USER_ID = 944043;
+export const AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID = 944044;
 /**
  * test3's component_autocomplete_hi — its targets are the hierarchy_types-2
  * thesauri, which on the suite DB include the synthetic `testgeob1`.
@@ -425,6 +433,20 @@ const IDENTITIES: readonly IdentitySpec[] = [
 		admin: false,
 		project: AUTHZ_PROJECT_Q,
 		grants: CONTROL_GRANTS,
+	},
+	{
+		// OUT_OF_SCOPE with every component READ-only (the section stays WRITE): the
+		// scope half and a component door's pair BOTH refuse it, whichever key the
+		// door asks first — the order of the two is the probe.
+		userId: AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID,
+		name: 'zzauthz_out_of_scope_read_component',
+		admin: false,
+		project: AUTHZ_PROJECT_Q,
+		grants: CONTROL_GRANTS.map(([section, tipo, level]): [string, string, number] => [
+			section,
+			tipo,
+			tipo === AUTHZ_SECTION ? level : Math.min(level, 1),
+		]),
 	},
 	{
 		userId: AUTHZ_USER_MANAGER_USER_ID,
@@ -862,6 +884,7 @@ export interface AuthzIdentities {
 	sectionOnly: Principal;
 	componentOnly: Principal;
 	outOfScope: Principal;
+	outOfScopeReadComponent: Principal;
 	userManager: Principal;
 	dd128Admin: Principal;
 	toolGranted: Principal;
@@ -887,6 +910,7 @@ export async function resolveAuthzIdentities(): Promise<AuthzIdentities> {
 		sectionOnly: await resolvePrincipal(AUTHZ_SECTION_ONLY_USER_ID),
 		componentOnly: await resolvePrincipal(AUTHZ_COMPONENT_ONLY_USER_ID),
 		outOfScope: await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID),
+		outOfScopeReadComponent: await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID),
 		userManager: await resolvePrincipal(AUTHZ_USER_MANAGER_USER_ID),
 		dd128Admin: await resolvePrincipal(AUTHZ_DD128_ADMIN_USER_ID),
 		toolGranted: await resolvePrincipal(AUTHZ_TOOL_GRANTED_USER_ID),
