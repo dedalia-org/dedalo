@@ -74,6 +74,7 @@ import {
 import * as pgExec from '../../src/core/install/pg_exec.ts';
 import { connFromConfig } from '../../src/core/install/pg_exec.ts';
 import { sha256Hex } from '../../src/core/ontology/hierarchy_manifest_format.ts';
+import * as saveEvent from '../../src/core/section_record/save_event.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -760,6 +761,103 @@ describe.if(DB_READY)('a thesaurus reset owes the unpublish of what it removes (
 			{ section_tipo: PUBLISHED, section_id: 7, action: 3, superseded: false },
 			{ section_tipo: PUBLISHED, section_id: 8, action: 3, superseded: false },
 		]);
+	}, 120_000);
+
+	// review S3 #12/#13: the same dropped connection, but the outcome read ALSO fails — the
+	// unit may have committed. Its debt stays owed (never withdrawn), and its sections are
+	// announced anyway (the caches never keep the thesaurus it may have replaced).
+	test('(n2) RCZ-118: psql fails after its session began and the outcome is UNREADABLE — refused, debt owed, sections announced', async () => {
+		await seedLiveTerms();
+		const { file, sha256 } = writeTermsFile();
+		const real = pgExec.runPsql;
+		let units = 0;
+		let unreadable = 0;
+		const quiet = spyOn(console, 'error').mockImplementation(() => {});
+		const announced: string[] = [];
+		const fired = spyOn(saveEvent, 'fireSaveEvent').mockImplementation(async (section: string) => {
+			announced.push(section);
+		});
+		const dropped = spyOn(pgExec, 'runPsql').mockImplementation(
+			async (...args: Parameters<typeof real>) => {
+				const stdin = args[2]?.stdin;
+				if (units > 0 && typeof stdin === 'string' && stdin.includes('pg_xact_status')) {
+					unreadable++;
+					return { exitCode: 2, stdout: '', stderr: 'psql: connection refused' };
+				}
+				const answer = await real(...args);
+				if (!answer.stdout.includes('unit_session:') || answer.exitCode !== 0) return answer;
+				units++;
+				return {
+					...answer,
+					exitCode: 2,
+					stderr: 'psql: server closed the connection unexpectedly',
+				};
+			},
+		);
+		let result: Awaited<ReturnType<typeof importHierarchyRows>>;
+		try {
+			result = await importHierarchyRows(conn, TLD, {
+				replace: true,
+				actorId: ACTOR,
+				importDir,
+				dataFiles: [{ file, sha256 }],
+			});
+		} finally {
+			dropped.mockRestore();
+			fired.mockRestore();
+			quiet.mockRestore();
+		}
+		expect(units).toBe(1);
+		expect(unreadable).toBeGreaterThan(0);
+		expect(result?.ok, JSON.stringify(result)).toBe(false);
+		// the reset DID commit (the fake only lost its answer): the debt rows stay owed
+		expect(await liveIds(PUBLISHED)).toEqual([1, 2]);
+		expect(await ledgerRows()).toEqual([
+			{ section_tipo: PUBLISHED, section_id: 7, action: 3, superseded: false },
+			{ section_tipo: PUBLISHED, section_id: 8, action: 3, superseded: false },
+		]);
+		expect(announced).toContain(PUBLISHED);
+	}, 120_000);
+
+	// review S3 #12: the outcome READ answers `aborted` — psql's own failure is kept (its
+	// stderr in the refusal), never a success and never announced (nothing to invalidate)
+	test("(n3) RCZ-118: psql fails after its session began and the server answers ROLLED BACK — psql's failure kept, nothing announced", async () => {
+		await seedLiveTerms();
+		const { file, sha256 } = writeTermsFile();
+		const real = pgExec.runPsql;
+		let units = 0;
+		const announced: string[] = [];
+		const fired = spyOn(saveEvent, 'fireSaveEvent').mockImplementation(async (section: string) => {
+			announced.push(section);
+		});
+		const rolledBack = spyOn(pgExec, 'runPsql').mockImplementation(
+			async (...args: Parameters<typeof real>) => {
+				const stdin = args[2]?.stdin;
+				if (units > 0 && typeof stdin === 'string' && stdin.includes('pg_xact_status'))
+					return { exitCode: 0, stdout: 'aborted', stderr: '' };
+				const answer = await real(...args);
+				if (!answer.stdout.includes('unit_session:') || answer.exitCode !== 0) return answer;
+				units++;
+				return { ...answer, exitCode: 3, stderr: 'psql: ERROR:  the planted failure' };
+			},
+		);
+		let result: Awaited<ReturnType<typeof importHierarchyRows>>;
+		try {
+			result = await importHierarchyRows(conn, TLD, {
+				replace: true,
+				actorId: ACTOR,
+				importDir,
+				dataFiles: [{ file, sha256 }],
+				lockRetryDelaysMs: [],
+			});
+		} finally {
+			rolledBack.mockRestore();
+			fired.mockRestore();
+		}
+		expect(units).toBe(1);
+		expect(result?.ok, JSON.stringify(result)).toBe(false);
+		expect(result?.msg).toContain('the planted failure');
+		expect(announced).toEqual([]);
 	}, 120_000);
 
 	test('(m) the WIRE answer of add_hierarchy: {tld, ok, msg} with the owed-unpublish clause before the follow-up', async () => {

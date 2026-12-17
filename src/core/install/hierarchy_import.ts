@@ -489,9 +489,23 @@ export async function importHierarchyRows(
 		resetDebt: debt,
 	});
 	const unpublish = await settleUnlessUnknown(debt, res);
-	if (res.exitCode !== 0) return importRefused(failedImportMessage(replace, res, attempts));
+	if (res.exitCode !== 0) {
+		await announceIfMaybeCommitted(seeds, res);
+		return importRefused(failedImportMessage(replace, res, attempts));
+	}
 	await announceChangedSections([...seeds.dataRows.keys(), ...res.removedSections]);
 	return copiedOutcome(unpublish);
+}
+
+/**
+ * A unit whose outcome could not be read may have COMMITTED (review S3 #13): its sections
+ * are announced anyway — the listed ones and every one its DELETE reported emptying before
+ * the answer was lost — so no cache keeps serving the thesaurus the unit may have replaced.
+ * An extra announcement after a rollback only re-reads what is there (idempotent).
+ */
+async function announceIfMaybeCommitted(seeds: SeedFiles, res: ImportUnitResult): Promise<void> {
+	if (res.aborted?.outcome !== 'unknown') return;
+	await announceChangedSections([...seeds.dataRows.keys(), ...removedSectionsOf(res.stdout)]);
 }
 
 /** A reset must name its actor; an import skips a present tld. Either answers before any write. */
