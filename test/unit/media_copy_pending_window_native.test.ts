@@ -30,7 +30,13 @@ import {
 	pendingWeight,
 	withdrawNowWith,
 } from '../../src/diffusion/targets/mediastore/media_copy_apply.ts';
-import { imageQuality, newWorld, planFrom, worldDeps } from '../helpers/media_copy_world.ts';
+import {
+	imageQuality,
+	mediaPath,
+	newWorld,
+	planFrom,
+	worldDeps,
+} from '../helpers/media_copy_world.ts';
 import { useScratchPublicationHostsBase } from '../helpers/publication_host_fixtures.ts';
 
 let scratch: { base: string; dispose: () => void };
@@ -187,5 +193,44 @@ describe('RCY-097 rest: the withdrawals outside a planned window are windowed to
 		expect(report.withdrawn).toBe(keys.length);
 		expect(world.agentMarkers.size).toBe(0);
 		expect(largest()).toBeLessThanOrEqual(MEDIA_COPY_PENDING_WINDOW_BYTES + 64 * 1024);
+	}, 120_000);
+});
+
+describe('RCZ-164: what a round LEAVES pending is bounded too', () => {
+	test('files the agent cannot delete: the record stops at two windows, the puts still run, a second round does not grow it', async () => {
+		const world = newWorld();
+		let weight = 0;
+		for (let id = 1; weight <= RUNTIME_MAX_BYTES * 1.25; id++) {
+			const path = longPath(id);
+			world.agentFiles.set(path, 'x');
+			world.undeletable.add(path); // EACCES on every one: an rsync'd seed, a read-only remount
+			weight += pendingWeight(path);
+		}
+		const fresh = mediaPath('test3_7');
+		world.local.set(fresh, { bytes: 'jpeg', mtimeMs: 1 });
+		world.published.add('test3_7');
+		const { deps, largest } = realRuntimeDeps(world);
+		const bound = 2 * MEDIA_COPY_PENDING_WINDOW_BYTES + 64 * 1024;
+
+		const first = await applyCopyWith(deps, 'pub1', planFrom(world));
+		// the round settles DELETE_FAILED — never too_large, never a round stopped at a window
+		expect(first.error).toBe('delete_failed');
+		expect(first.delete_failed).toBeGreaterThan(0);
+		expect(first.deferred).toBeGreaterThan(0); // the windows past the bound wait
+		expect(world.agentFiles.has(fresh)).toBe(true); // newly published media still reached the host
+		expect(largest()).toBeLessThanOrEqual(bound);
+
+		// the second round RE-SENDS what is pending (no weight added) and records nothing new
+		const second = await applyCopyWith(deps, 'pub1', planFrom(world));
+		expect(second.error).toBe('delete_failed');
+		expect(second.delete_failed).toBe(first.delete_failed);
+		expect(largest()).toBeLessThanOrEqual(bound);
+
+		// the host fixed (permissions, a remount): the stuck files go, the round moves on
+		world.undeletable.clear();
+		const third = await applyCopyWith(deps, 'pub1', planFrom(world));
+		expect(third.error).toBeNull();
+		expect(third.deleted).toBeGreaterThanOrEqual(first.delete_failed);
+		expect(largest()).toBeLessThanOrEqual(bound);
 	}, 120_000);
 });

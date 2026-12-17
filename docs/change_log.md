@@ -1626,6 +1626,10 @@ Merged since the last release; these ship with the next one.
 
     When the media volume of the work server was not mounted, publishing any record created a new marker store on the empty mount point. The next media copy round took that nearly empty store as real and withdrew the media of every other published record from every publication host. Each marker store now has an identity, and the copy round refuses a store that is not the one it was publishing from. Once the volume is mounted again, the copy carries on. A store replaced on purpose is accepted after **Rebuild media index** finishes without errors. See [Copy mode troubleshooting](./install/publication_host_troubleshooting.md#copy-mode).
 
+- **Files a publication host cannot delete no longer stop its media copy.**
+
+    When a publication host held many copied files its agent could not delete (files copied there by another account, or a disk remounted read-only), every copy round added more of them to the list of deletions still to confirm. After a few rounds that list filled the file the publication-host state is kept in, and every round failed before copying anything: newly published media no longer reached that host, and the other hosts could no longer record their own state either. A round now adds new deletions only while the host's unconfirmed ones stay small. It still tries again the ones it has, and it still copies newly published media. Once the host can delete its files again, the remaining deletions go through.
+
 - **A field that names the folder of an audiovisual, 3D, PDF or SVG file refuses a value that cannot be a folder.**
 
     A media field can take the folder of its files from another field of the record (the `additional_path` property). Until now only images named by `image_id` checked that value, so an audiovisual or 3D record could be saved with a folder such as `box#1` or `../x`, and its media could no longer be found.

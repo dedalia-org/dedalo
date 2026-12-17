@@ -17,7 +17,12 @@
  *     file (RUNTIME_MAX_BYTES, every host) is bounded by a window, never by the plan: a
  *     mass unpublish of hundreds of thousands of paths converges in one round instead of
  *     being refused `too_large` every period forever. A runtime file that refuses a
- *     window's record stops the round before that window is sent.
+ *     window's record stops the round before that window is sent. The bound holds what a
+ *     round LEAVES too (RCZ-164): paths the agent could not delete stay pending after their
+ *     window's verify, so a window of FILE paths is recorded only while the host's
+ *     pending weight is under one window — past it the paths wait for a later round
+ *     (`deferred`), the marker windows still go out, and the grants and puts still run.
+ *     One host's undeletable copies never grow the shared file past two windows' worth.
  *  2. WITHDRAW, per window, in bounded target-lock units (MEDIA_COPY_UNIT_KEYS keys, then
  *     one MEDIA_DELETE_BATCH per unit): `media.mark false` for every key — the gate 404s
  *     from that instant — then `media.delete`. Every marker window precedes every file
@@ -494,10 +499,45 @@ async function deleteUnits(
 	return true;
 }
 
+/** The runtime-file weight of a host's pending deletions (pendingWeight per entry). */
+export function pendingDeletionsWeight(entries: readonly { path: string }[]): number {
+	let weight = 0;
+	for (const entry of entries) weight += pendingWeight(entry.path);
+	return weight;
+}
+
+/**
+ * Record a window pending (header step 1) and answer the FILE paths to delete now. A path
+ * already pending adds no weight and is always re-sent (a host fixed meanwhile converges);
+ * a NEW path is recorded only while what the host has pending weighs under one window
+ * (RCZ-164: undeletable paths stay pending after their verify, so without this the record
+ * grew a window per window). Its marker keys are always recorded — a withdrawal is never
+ * held behind files. `deferred` = new paths left for a later round.
+ */
+async function recordWindow(
+	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
+	host: string,
+	window: DeletionWindow,
+): Promise<{ paths: string[]; deferred: boolean }> {
+	const markers = window.keys.map(agentMarkerPath);
+	if (window.paths.length > 0) {
+		const pending = (await deps.updateRuntime(host, (cur) => cur)).pending_deletions;
+		if (pendingDeletionsWeight(pending) >= MEDIA_COPY_PENDING_WINDOW_BYTES) {
+			const known = new Set(pending.map((entry) => entry.path));
+			const paths = window.paths.filter((path) => known.has(path));
+			await recordPending(deps, host, [...markers, ...paths]);
+			return { paths, deferred: paths.length < window.paths.length };
+		}
+	}
+	await recordPending(deps, host, [...markers, ...window.paths]);
+	return { paths: window.paths, deferred: false };
+}
+
 /**
  * One window: recorded pending, its keys unmarked, then (when every unmark unit took the
- * lock) its paths deleted. Answers whether the round may go on to the next window, and the
- * first non-transient unmark failure (thrown by the caller once the windows ran).
+ * lock) the paths recordWindow admitted deleted. Answers whether the round may go on to the
+ * next window, and the first non-transient unmark failure (thrown by the caller once the
+ * windows ran). New paths left unrecorded stop the windows: the next round's (`deferred`).
  */
 async function withdrawWindow(
 	deps: CopyDeps,
@@ -505,11 +545,12 @@ async function withdrawWindow(
 	window: DeletionWindow,
 	report: CopyApplyReport,
 ): Promise<{ goOn: boolean; failure: unknown }> {
-	await recordPending(deps, host, [...window.keys.map(agentMarkerPath), ...window.paths]);
+	const recorded = await recordWindow(deps, host, window);
 	const unmarked = await unmarkUnits(deps, host, window.keys, report);
 	if (!unmarked.acquired) return { goOn: false, failure: unmarked.failure };
-	const deleted = await deleteUnits(deps, host, window.paths, report);
-	return { goOn: deleted, failure: unmarked.failure };
+	const deleted = await deleteUnits(deps, host, recorded.paths, report);
+	if (recorded.deferred) report.deferred += 1;
+	return { goOn: deleted && !recorded.deferred, failure: unmarked.failure };
 }
 
 /**
