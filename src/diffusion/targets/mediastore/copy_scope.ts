@@ -65,8 +65,10 @@ function qualityAt(
 	);
 }
 
-/** Compiles the judge for a public quality list (already filtered: no master tier). */
-export function copyScopeJudge(allowed: readonly string[]): (relpath: string) => CopyScope {
+/** Where a path stands: under a public quality (and where that quality folder ends), in the gap, or out. */
+type Located = { quality: string; folderEnd: number } | typeof IN_INITIAL_GAP | null;
+
+function locator(allowed: readonly string[]): (relpath: string) => Located {
 	const refused = new RegExp(`^(?:${ruleBRefusedAlternation()})$`);
 	const byFolder = folderQualities(allowed);
 	const isRefused = (segment: string) => segment.startsWith('.') || refused.test(segment);
@@ -74,22 +76,40 @@ export function copyScopeJudge(allowed: readonly string[]): (relpath: string) =>
 		const segments = relpath.split('/');
 		const folder = byFolder.get(segments[0] ?? '');
 		if (folder === undefined || segments.slice(1).some(isRefused)) return null;
-		return scopeBelowFolder(segments, folder);
+		return locateBelowFolder(segments, folder);
 	};
 }
 
 /** The quality the segments reach first, or null at a refused gap name, else the gap. */
-function scopeBelowFolder(segments: readonly string[], folder: FolderQualities): CopyScope {
+function locateBelowFolder(segments: readonly string[], folder: FolderQualities): Located {
 	for (let index = 1; index < segments.length; index++) {
 		const hit = qualityAt(segments, index, folder);
-		if (hit !== null) return hit.quality;
+		if (hit !== null) return { quality: hit.quality, folderEnd: index + hit.rest.length };
 		if (folder.gapRefused.has((segments[index] as string).toLowerCase())) return null;
 	}
 	return IN_INITIAL_GAP;
 }
 
-/** The public qualities a link in the initial gap may lead to (every one of its folder). */
-export function qualitiesUnderFolder(allowed: readonly string[], relpath: string): string[] {
-	const folder = relpath.split('/', 1)[0];
-	return allowed.filter((quality) => quality.split('/', 1)[0] === folder);
+/** Compiles the judge for a public quality list (already filtered: no master tier). */
+export function copyScopeJudge(allowed: readonly string[]): (relpath: string) => CopyScope {
+	const locate = locator(allowed);
+	return (relpath) => {
+		const where = locate(relpath);
+		return where === null || where === IN_INITIAL_GAP ? where : where.quality;
+	};
+}
+
+/**
+ * The QUALITY FOLDER a path sits in — `<type>/<quality>` or, for a section's
+ * initial_media_path, `<type>/<initial…>/<quality>` — or null (in the gap, or out of scope).
+ * The vanished-tree floor judges each of these on its own (review of RCZ-271): one may be its
+ * own volume, and files elsewhere in the type folder never vouch for it.
+ */
+export function qualityFolderJudge(allowed: readonly string[]): (relpath: string) => string | null {
+	const locate = locator(allowed);
+	return (relpath) => {
+		const where = locate(relpath);
+		if (where === null || where === IN_INITIAL_GAP) return null;
+		return relpath.split('/').slice(0, where.folderEnd).join('/');
+	};
 }

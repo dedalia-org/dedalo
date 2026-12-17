@@ -130,12 +130,7 @@ import { getHost, RegistryError } from '../../../core/publication_host/registry.
 import { updateHostRuntime } from '../../../core/publication_host/runtime.ts';
 import { isAgentMediaRelpath } from '../../../core/publication_host/transport.ts';
 import { engineFailure, hostError, registryError } from '../../../core/publication_host/wire.ts';
-import {
-	type CopyScope,
-	copyScopeJudge,
-	IN_INITIAL_GAP,
-	qualitiesUnderFolder,
-} from './copy_scope.ts';
+import { type CopyScope, copyScopeJudge, qualityFolderJudge } from './copy_scope.ts';
 import {
 	type ApplyPlan,
 	applyCopyWith,
@@ -164,6 +159,11 @@ export interface DesiredFile {
 	key: string;
 	size: number;
 	mtimeMs: number;
+	/**
+	 * Reached through a link (its type folder or quality folder is one — header): named in
+	 * plan.linked, never hashed nor put. Absent when no link lies between the root and it.
+	 */
+	linked?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -260,7 +260,11 @@ interface WalkContext {
 	classify: (relpath: string) => string | null;
 	/** Where the walk may go, and which quality a path counts for (copy_scope.ts). */
 	scopeOf: (relpath: string) => CopyScope;
+	/** The quality folder a path sits in (copy_scope.ts) — the evidence unit. */
+	folderOf: (relpath: string) => string | null;
 	allowed: readonly string[];
+	/** The media root's realpath (a root that is itself a link is storage layout). */
+	realRoot: string;
 	published: Map<string, boolean>;
 	seen: Set<string>;
 }
@@ -300,14 +304,31 @@ async function readDirSorted(abs: string): Promise<Dirent[]> {
  * its held copies are kept and the round says why. A public quality folder that is itself a
  * link is walked (linkedQualities names its files: header).
  */
-async function* walkFiles(ctx: WalkContext, rel: string, links: string[]): AsyncGenerator<string> {
+async function* walkFiles(
+	ctx: WalkContext,
+	rel: string,
+	links: string[],
+	viaLink: boolean,
+): AsyncGenerator<WalkedFile> {
 	for (const entry of await readDirSorted(path.join(ctx.root, rel))) {
 		const child = `${rel}/${entry.name}`;
 		const kind = ctx.scopeOf(child) === null ? 'skip' : walkKind(ctx, entry, child);
-		if (kind === 'descend') yield* walkFiles(ctx, child, links);
-		else if (kind === 'file') yield child;
+		const below = { relpath: child, viaLink: viaLinkBelow(viaLink, entry) };
+		if (kind === 'descend') yield* walkFiles(ctx, below.relpath, links, below.viaLink);
+		else if (kind === 'file') yield below;
 		else if (kind === 'link') links.push(child);
 	}
+}
+
+/** A link lies between the root and what is below `entry`: above it already, or `entry` itself. */
+function viaLinkBelow(viaLink: boolean, entry: Dirent): boolean {
+	return viaLink || entry.isSymbolicLink();
+}
+
+/** A walked file, and whether a link lies between the media root and it (never put then). */
+interface WalkedFile {
+	relpath: string;
+	viaLink: boolean;
 }
 
 /** What the walk does with an in-scope entry; a public quality folder that is a link is walked. */
@@ -331,13 +352,17 @@ async function isPublished(ctx: WalkContext, key: string): Promise<boolean> {
 	return published;
 }
 
-async function toDesired(ctx: WalkContext, relpath: string): Promise<DesiredFile | null> {
+async function toDesired(ctx: WalkContext, walked: WalkedFile): Promise<DesiredFile | null> {
+	const { relpath } = walked;
 	if (ctx.seen.has(relpath)) return null; // overlapping quality folders
 	ctx.seen.add(relpath);
 	const key = ctx.classify(relpath);
 	if (key === null || !(await isPublished(ctx, key))) return null;
 	const stat = await lstatQuiet(path.join(ctx.root, relpath));
-	return stat?.isFile() ? { path: relpath, key, size: stat.size, mtimeMs: stat.mtimeMs } : null;
+	if (!stat?.isFile()) return null;
+	const file: DesiredFile = { path: relpath, key, size: stat.size, mtimeMs: stat.mtimeMs };
+	if (walked.viaLink) file.linked = true;
+	return file;
 }
 
 /** ENOENT → null; any other error propagates. */
@@ -390,11 +415,14 @@ export async function* desiredPublicFiles(
 			'media copy: no public quality folder survives the filter (an empty list is a misconfiguration)',
 		);
 	}
+	const stores = requireMediaStores();
 	const ctx: WalkContext = {
-		...requireMediaStores(),
+		...stores,
 		classify: publicFileClassifier(allowed),
 		scopeOf: copyScopeJudge(allowed),
+		folderOf: qualityFolderJudge(allowed),
 		allowed,
+		realRoot: await fs.realpath(stores.root),
 		published: new Map(),
 		seen: new Set(),
 	};
@@ -413,24 +441,25 @@ async function* walkFolder(
 	links: string[],
 ): AsyncGenerator<DesiredFile> {
 	const linksBefore = links.length;
-	for await (const relpath of walkFiles(ctx, folder, links)) {
-		countEvidence(ctx, evidence, relpath);
-		const file = await toDesired(ctx, relpath);
+	// a type folder reached through a link (`av/` on another volume): every file is linked
+	const real = await realpathQuiet(path.join(ctx.root, folder));
+	const viaLink = real !== null && real !== path.join(ctx.realRoot, folder);
+	for await (const walked of walkFiles(ctx, folder, links, viaLink)) {
+		countEvidence(ctx, evidence, walked.relpath);
+		const file = await toDesired(ctx, walked);
 		if (file !== null) yield file;
 	}
 	for (const link of links.slice(linksBefore)) countEvidence(ctx, evidence, link);
 }
 
-/** A file or link counts for its public quality; a link in the initial gap for each of its folder's. */
+/**
+ * A file or link counts for the QUALITY FOLDER it sits in, and only that one (copy_scope.ts
+ * qualityFolderJudge); one in the initial gap vouches for none — an unmounted quality volume
+ * is never masked by files elsewhere in its type folder (review of RCZ-271).
+ */
 function countEvidence(ctx: WalkContext, evidence: WalkEvidence, relpath: string): void {
-	const scope = ctx.scopeOf(relpath);
-	const counted =
-		scope === IN_INITIAL_GAP
-			? qualitiesUnderFolder(ctx.allowed, relpath)
-			: scope === null
-				? []
-				: [scope];
-	for (const quality of counted) evidence.set(quality, (evidence.get(quality) ?? 0) + 1);
+	const folder = ctx.folderOf(relpath);
+	if (folder !== null) evidence.set(folder, (evidence.get(folder) ?? 0) + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -829,7 +858,7 @@ export async function diffCopyPlan(
 		plan.desired++;
 		paths.add(file.path);
 		keys.add(file.key);
-		if (isLinked(file.path)) plan.linked.push(file.path);
+		if (file.linked === true || isLinked(file.path)) plan.linked.push(file.path);
 		else await classifyDesired(plan, file, agent, sha);
 	}
 	const stale = await heldOutsideDesired(agent.entries.keys(), paths, keys, deepLinks);
@@ -976,24 +1005,42 @@ async function foreignStore(base: string): Promise<string | null> {
 /**
  * THE VANISHED-TREE FLOOR, after the walk (header): a public quality folder in which the
  * walk met NO file while the host holds files under it is an unmounted volume, never a
- * folder whose every record was unpublished (those keep their local files).
+ * folder whose every record was unpublished (those keep their local files). Judged per
+ * QUALITY FOLDER — `<type>/<quality>` and each `<type>/<initial…>/<quality>` the host holds
+ * files under — so one volume's absence is never vouched for by files elsewhere in the type
+ * folder (review of RCZ-271). A held path under a link the walk named is kept (plan.linked),
+ * never judged here.
  */
 export function refuseVanishedQualities(
 	host: string,
 	agent: AgentManifestView,
 	evidence: WalkEvidence,
+	scope: { qualities: readonly string[]; links?: readonly string[] },
 ): void {
-	const scopeOf = copyScopeJudge([...evidence.keys()]);
-	for (const [quality, files] of evidence) {
-		if (files > 0) continue;
-		const held = [...agent.entries.keys()].filter((p) => scopeOf(p) === quality).length;
-		if (held > 0) {
-			throw vanishedTree(
-				host,
-				`the public quality folder ${quality} holds no file here while the host holds ${held} under it`,
-			);
-		}
+	const held = heldPerQualityFolder(agent, scope);
+	for (const folder of [...held.keys()].sort()) {
+		if ((evidence.get(folder) ?? 0) > 0) continue;
+		throw vanishedTree(
+			host,
+			`the public quality folder ${folder} holds no file here while the host holds ${held.get(folder)} under it`,
+		);
 	}
+}
+
+/** The host's held files counted per quality folder, those under a walked link left out. */
+function heldPerQualityFolder(
+	agent: AgentManifestView,
+	scope: { qualities: readonly string[]; links?: readonly string[] },
+): Map<string, number> {
+	const folderOf = qualityFolderJudge(filterPublicQualities(scope.qualities));
+	const links = scope.links ?? [];
+	const held = new Map<string, number>();
+	for (const heldPath of agent.entries.keys()) {
+		if (links.some((link) => underPrefix(heldPath, link))) continue;
+		const folder = folderOf(heldPath);
+		if (folder !== null) held.set(folder, (held.get(folder) ?? 0) + 1);
+	}
+	return held;
 }
 
 /**
@@ -1074,7 +1121,7 @@ export async function planCopy(
 		await linkedQualities(qualities),
 		{ prefixes: links, keyOf: linkedKeyProbe(qualities) },
 	);
-	refuseVanishedQualities(host, agent, evidence);
+	refuseVanishedQualities(host, agent, evidence, { qualities, links });
 	await refuseMassDeletion(
 		host,
 		agent,

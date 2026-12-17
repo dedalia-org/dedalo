@@ -1240,7 +1240,11 @@ truth, the `media_index` law.
   link). A link at ANY DEPTH below a quality folder (a bucket `av/404/1000`, one file) is the
   same case (RCZ-195): never followed, named in `plan.linked`, the agent's copies under it
   kept even while it is broken, their keys kept while published here, and it counts as
-  evidence for the vanished-quality floor. Narrower than a FollowSymLinks shared host, the safe direction (`media_copy.ts`
+  evidence for the vanished-quality floor. A type folder or a quality folder under a
+  section's initial_media_path reached through a link is the same: its files are named,
+  never put. The vanished-quality floor judges each QUALITY FOLDER the host holds files
+  under (`<type>/<quality>` and every `<type>/<initial…>/<quality>`) on its own evidence —
+  files elsewhere in the type folder never vouch for an unmounted one. Narrower than a FollowSymLinks shared host, the safe direction (`media_copy.ts`
   header).
 
 ## 6. Agent command set (closed)

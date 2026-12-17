@@ -188,8 +188,9 @@ describe('desiredPublicFiles — pub/ ∩ public files', () => {
 		const evidence: WalkEvidence = new Map();
 		const paths = (await collect(desiredPublicFiles(QUALITIES, evidence))).map((f) => f.path);
 		expect(paths.sort()).toEqual([IMG1, INITIAL].sort());
-		// evidence is per public quality, the initial path counted for its own
-		expect(evidence.get('image/1.5MB')).toBe(2);
+		// evidence is per QUALITY FOLDER: the initial path's own, never the plain quality's
+		expect(evidence.get('image/1.5MB')).toBe(1);
+		expect(evidence.get('image/sub/1.5MB')).toBe(1);
 		expect(evidence.get('av/404')).toBe(0);
 	});
 
@@ -209,6 +210,50 @@ describe('desiredPublicFiles — pub/ ∩ public files', () => {
 		expect(plan.present).toBe(1);
 		expect(plan.del).toEqual([]);
 		expect(plan.put).toEqual([]);
+	});
+
+	test('review of RCZ-271: an unmounted quality folder is refused though an initial-path file and a stray file sit in its type folder', async () => {
+		plant(IMG1, 'aaa');
+		plant('av/catalog/404/test95_test3_7.mp4', 'ccc'); // an initial_media_path file
+		plant('av/readme.txt', 'stray');
+		mkdirSync(join(root, 'av/404'), { recursive: true }); // the bare mount point
+		publish('test3_1');
+		publish('test3_7');
+		await expect(
+			planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [
+						{ path: IMG1, size: 3, sha256: sha('aaa') },
+						{ path: AV1, size: 5, sha256: sha('vvvvv') },
+					],
+					irregular: [],
+					markers: ['test3_1'],
+				}),
+			}),
+		).rejects.toMatchObject({ code: 'media.not_configured' });
+	});
+
+	test('review of RCZ-271: a type folder kept as a link — its initial-path files are named (plan.linked), never put', async () => {
+		plant(IMG1, 'aaa');
+		const volume = mkdtempSync(join(tmpdir(), 'dedalo_media_copy_volume_'));
+		try {
+			mkdirSync(join(volume, '404'), { recursive: true });
+			mkdirSync(join(volume, 'catalog/404'), { recursive: true });
+			writeFileSync(join(volume, '404', 'test95_test3_1.mp4'), 'vvvvv');
+			writeFileSync(join(volume, 'catalog/404', 'test95_test3_7.mp4'), 'ccc');
+			symlinkSync(volume, join(root, 'av'));
+			publish('test3_1');
+			publish('test3_7');
+			const plan = await planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({ entries: [], irregular: [], markers: [] }),
+			});
+			expect(plan.put.map((p) => p.path)).toEqual([IMG1]);
+			expect([...plan.linked].sort()).toEqual([AV1, 'av/catalog/404/test95_test3_7.mp4'].sort());
+		} finally {
+			rmSync(volume, { recursive: true, force: true });
+		}
 	});
 
 	test('a master quality in the list is dropped, never walked', async () => {
