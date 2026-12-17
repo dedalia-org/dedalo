@@ -20,7 +20,8 @@
  * orphans; another instance's markers and ownerless (pre-RCZ-261) ones wait out the
  * absolute session cap as before (protection.ts markerMinAgeMs).
  */
-import { closeSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { DedaloError } from '../errors/dedalo_error.ts';
 
 /** The owner a marker records. */
 export interface MarkerOwner {
@@ -46,9 +47,24 @@ export function parseMarkerOwner(text: string): MarkerOwner | null {
 	return match === null ? null : { instanceId: match[1] as string, storeId: match[2] as string };
 }
 
+/**
+ * Open `path` for reading only when it IS a regular file: never through a symlink
+ * (O_NOFOLLOW), never blocking on a FIFO (O_NONBLOCK), and a non-file refused after the
+ * open — an entry an operator or another process put in auth/ must not stall the event
+ * loop or redirect a read (review-6 of RCZ-261).
+ */
+export function openRegularForRead(path: string): number {
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	if (!fstatSync(fd).isFile()) {
+		closeSync(fd);
+		throw new DedaloError('media.invalid_path', { message: `not a regular file: ${path}` });
+	}
+	return fd;
+}
+
 /** At most `limit` bytes of `path` (a short identity file), as text. */
 export function readBounded(path: string, limit: number): string {
-	const fd = openSync(path, 'r');
+	const fd = openRegularForRead(path);
 	try {
 		const bytes = Buffer.alloc(limit);
 		return bytes.subarray(0, readSync(fd, bytes, 0, limit, 0)).toString('utf8');
@@ -61,7 +77,7 @@ export function readBounded(path: string, limit: number): string {
 export function readMarkerOwner(marker: string): MarkerOwner | null {
 	let fd: number;
 	try {
-		fd = openSync(marker, 'r');
+		fd = openRegularForRead(marker);
 	} catch {
 		return null;
 	}

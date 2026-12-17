@@ -797,9 +797,12 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 	});
 	/**
 	 * ROOT'S JUDGE ON THE SAME SPLICES (review-1 #10): the script's own awk `judge`,
-	 * lifted verbatim from the script, run once over every variant with a per-line
-	 * verdict (depth reset per line; an unclosed `<IfModule>` is a refusal, as the
-	 * script's END says). What the script ACCEPTS must be accepted by the engine —
+	 * lifted verbatim from the script, run once over every variant SET with a per-set
+	 * verdict (depth carried within the set, reset between sets; an unclosed `<IfModule>`
+	 * is a refusal, as the script's END says). A spliced `<IfModule …` line is judged in
+	 * its balanced frame `[variant, '</IfModule>']`, a spliced `</IfModule…` in
+	 * `['<IfModule mod_headers.c>', variant]` — alone, either is an unbalanced refusal on
+	 * both sides and nothing is compared (review-6). What the script ACCEPTS must be accepted by the engine —
 	 * whose every accepted variant Apache reads as judged (the leg above). A script
 	 * acceptance outside that set is a line root installs and Apache may read with
 	 * other words: red.
@@ -808,12 +811,16 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 		/LC_ALL=C awk -v sq="'" '\n([\s\S]*?)\n\t\t\{ why = judge\(\$0\);[^\n]*\n\t\tEND [^\n]*' "\$1"\n\}/.exec(
 			grammar,
 		)?.[1];
-	const scriptAcceptsEach = (lines: readonly string[]): boolean[] => {
+	const SET_END = '@@set_end@@';
+	const scriptAcceptsEach = (sets: readonly (readonly string[])[]): boolean[] => {
 		if (AWK_PROGRAM === undefined) throw new Error("the script's awk judge was not found");
 		const dir = mkdtempSync(join(base, 'judge_each_'));
 		const file = join(dir, 'variants');
-		writeFileSync(file, `${lines.join('\n')}\n`);
-		const program = `${AWK_PROGRAM}\n{ depth = 0; why = judge($0); if (why == "" && depth != 0) why = "unclosed"; print (why == "" ? "1" : "0") }`;
+		writeFileSync(file, `${sets.map((set) => [...set, SET_END].join('\n')).join('\n')}\n`);
+		const program = `${AWK_PROGRAM}
+BEGIN { ok = 1; depth = 0 }
+$0 == "${SET_END}" { if (ok && depth != 0) ok = 0; print (ok ? "1" : "0"); ok = 1; depth = 0; next }
+{ if (ok && judge($0) != "") ok = 0 }`;
 		const proc = Bun.spawnSync(['awk', '-v', "sq='", program, file], {
 			env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
 			stdout: 'pipe',
@@ -835,26 +842,39 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 	const QUOTE_PAIR_SPLICES = ['"x"', '"x" ', ' "x"', 'a"b"', '"a b"', '\\"x\\"'];
 	test("root's awk judge accepts no spliced variant the engine refuses (script ⊆ engine)", () => {
 		const lines = [...new Set(ACCEPTED.flat())].filter((line) => line.trim() !== '');
-		const variants = lines.flatMap((line) => {
-			const out = [line];
+		const framed = (line: string, variant: string): string[] =>
+			line.startsWith('</IfModule')
+				? ['<IfModule mod_headers.c>', variant]
+				: line.startsWith('<IfModule')
+					? [variant, '</IfModule>']
+					: [variant];
+		const sets = lines.flatMap((line) => {
+			const out = [framed(line, line)];
 			for (let at = 0; at <= line.length; at++)
 				for (const splice of [...SPLICES, ...QUOTE_PAIR_SPLICES])
-					out.push(line.slice(0, at) + splice + line.slice(at));
+					out.push(framed(line, line.slice(0, at) + splice + line.slice(at)));
 			return out;
 		});
-		const verdicts = scriptAcceptsEach(variants);
-		expect(verdicts.length).toBe(variants.length);
-		const opened = variants.filter(
-			(variant, index) => verdicts[index] && validateHtaccessAddons([variant]).refused !== null,
+		const verdicts = scriptAcceptsEach(sets);
+		expect(verdicts.length).toBe(sets.length);
+		const opened = sets.filter(
+			(set, index) => verdicts[index] && validateHtaccessAddons(set).refused !== null,
 		);
 		expect(opened).toEqual([]);
 		// anti-vacuity: the script judged both ways over the splices
 		const accepted = verdicts.filter(Boolean).length;
 		expect(accepted).toBeGreaterThan(lines.length * 4);
-		expect(variants.length - accepted).toBeGreaterThan(lines.length * 4);
-		// and the per-line runner IS the script's judge: it agrees with addon_refusal on the corpus
+		expect(sets.length - accepted).toBeGreaterThan(lines.length * 4);
+		// …and per family: framed IfModule variants are accepted too, not only refused
+		const acceptedFramed = sets.filter((set, index) => verdicts[index] && set.length === 2);
+		expect(
+			acceptedFramed.some((set) => set[0]?.startsWith('<IfModule') && set[1] === '</IfModule>'),
+		).toBe(true);
+		expect(acceptedFramed.some((set) => set[0] === '<IfModule mod_headers.c>')).toBe(true);
+		// and the per-set runner IS the script's judge: it agrees with addon_refusal on the corpus
 		for (const line of lines.slice(0, 12))
-			expect(scriptAcceptsEach([line])[0], line).toBe(scriptRefusal([line]) === null);
+			expect(scriptAcceptsEach([[line]])[0], line).toBe(scriptRefusal([line]) === null);
+		for (const set of ACCEPTED) expect(scriptAcceptsEach([set])[0], JSON.stringify(set)).toBe(true);
 	});
 	test('Apache reads every accepted SET as the engine judged it (no line joins another)', () => {
 		for (const set of ACCEPTED)

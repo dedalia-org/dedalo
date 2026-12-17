@@ -37,6 +37,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
 	closeSync,
 	existsSync,
+	constants as fsConstants,
 	fstatSync,
 	fsyncSync,
 	ftruncateSync,
@@ -1958,7 +1959,7 @@ let registeredMarkerOwner: MarkerOwner | null = null;
  * unchanged marker is not written at all (its mtime, the reconcile's age, stays).
  */
 export function stampMarker(marker: string, text: string): void {
-	const fd = openSync(marker, 'a+');
+	const fd = openMarkerForStamp(marker);
 	try {
 		// OWNERLESS (no registered owner): create only — never wipe a line another
 		// writer put there (CodeQL #9413/#9503: a racing writer's content survives).
@@ -1973,6 +1974,36 @@ export function stampMarker(marker: string, text: string): void {
 		if (wanted.length > 0) writeAllSync(fd, wanted);
 	} finally {
 		closeSync(fd);
+	}
+}
+
+/** O_RDWR | O_CREAT | O_APPEND ('a+'), never through a symlink. */
+const MARKER_STAMP_FLAGS =
+	fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_NOFOLLOW;
+
+/**
+ * Open a marker to stamp it — a REGULAR file only (review-6 of RCZ-261). A symlink (the
+ * open refuses it: ELOOP) or a FIFO / socket at a marker's name is not ours to write
+ * through: the entry is unlinked (logged) and a regular marker created in its place, so a
+ * stamp never truncates or writes a file outside auth/.
+ */
+function openMarkerForStamp(marker: string): number {
+	for (let attempt = 0; ; attempt++) {
+		let fd: number | null = null;
+		try {
+			fd = openSync(marker, MARKER_STAMP_FLAGS, 0o666);
+			if (fstatSync(fd).isFile()) return fd;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ELOOP' || attempt > 0) throw error;
+		}
+		if (fd !== null) closeSync(fd);
+		if (attempt > 0) {
+			throw new DedaloError('media.invalid_path', {
+				message: `stampMarker: ${marker} is not a regular file`,
+			});
+		}
+		console.warn(`[media protection] ${marker} is not a regular file — replaced`);
+		unlinkSync(marker);
 	}
 }
 

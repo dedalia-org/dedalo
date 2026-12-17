@@ -27,12 +27,14 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
 	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
@@ -335,6 +337,30 @@ describe('RCZ-261 — a marker records its owner {instance, store}', () => {
 		expect(existsSync(join(authDir, inFlight))).toBe(true);
 	});
 
+	test('a SYMLINK at a marker name is replaced, never written through; its target keeps its bytes', () => {
+		const target = join(scratch, 'outside.txt');
+		writeFileSync(target, 'UNTOUCHED');
+		const key = '3'.repeat(128);
+		mkdirSync(authDir, { recursive: true });
+		symlinkSync(target, join(authDir, key));
+		layAuthMarker(key, self());
+		expect(readFileSync(target, 'utf8')).toBe('UNTOUCHED');
+		expect(lstatSync(join(authDir, key)).isFile()).toBe(true);
+		expect(readFileSync(join(authDir, key), 'utf8')).toBe(markerOwnerText(self()));
+	});
+
+	test('a FIFO at a marker name never blocks the reconcile, and is no marker of this instance', () => {
+		const key = '4'.repeat(128);
+		mkdirSync(authDir, { recursive: true });
+		expect(Bun.spawnSync(['mkfifo', join(authDir, key)]).exitCode).toBe(0);
+		ageMarker(key);
+		const started = performance.now();
+		reconcileStoreMarkers(); // a blocking open would hang here (the test times out)
+		expect(performance.now() - started).toBeLessThan(5_000);
+		// not this instance's: kept until the foreign cap (never read as an owner line)
+		expect(existsSync(join(authDir, key))).toBe(true);
+	}, 10_000);
+
 	test('a live key of this store is re-stamped as this store’s (a restored store’s live session)', () => {
 		const session = loginAs(102);
 		layAuthMarker(session.key, previousStore());
@@ -369,7 +395,40 @@ describe('RCZ-261 — the instance sidecar', () => {
 		expect(parseMarkerOwner('x y')).toBeNull();
 		expect(parseMarkerOwner(markerOwnerText(SIBLING))).toEqual(SIBLING);
 	});
+
+	test('an UNWRITABLE sidecar: null, never thrown — markers fall back to ownerless, logins keep working', () => {
+		const parentIsFile = join(scratch, 'a_file');
+		writeFileSync(parentIsFile, 'x');
+		const errors = spyOn(console, 'error').mockImplementation(() => undefined);
+		try {
+			expect(readOrCreateInstanceId(join(parentIsFile, 'store.sqlite.instance'))).toBeNull();
+		} finally {
+			errors.mockRestore();
+		}
+		const key = '5'.repeat(128);
+		layAuthMarker(key, null);
+		expect(readFileSync(join(authDir, key), 'utf8')).toBe('');
+	});
+
+	test('the marker owner has ONE writer: only session_store.ts calls registerMarkerOwner', () => {
+		const glob = new Bun.Glob('{src,scripts,tools,publication}/**/*.ts');
+		const callers: string[] = [];
+		for (const file of glob.scanSync({ cwd: REPO_ROOT })) {
+			const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+			if (
+				/\bregisterMarkerOwner\s*\(/.test(source.replace(/function registerMarkerOwner\s*\(/, ''))
+			)
+				callers.push(file);
+		}
+		expect(callers).toEqual(['src/core/security/session_store.ts']);
+		// positive control: the scan sees the declaration's own file
+		expect(readFileSync(join(REPO_ROOT, 'src/core/media/protection.ts'), 'utf8')).toMatch(
+			/export function registerMarkerOwner\s*\(/,
+		);
+	});
 });
+
+const REPO_ROOT = resolve(import.meta.dir, '../..');
 
 /** Another instance on the same media tree. */
 const SIBLING: MarkerOwner = {
