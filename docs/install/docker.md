@@ -172,7 +172,7 @@ Choose **Docker** on the first screen (`--plain` asks the same questions one per
 | **Administrator** | the `root` password |
 | **Review plan** | everything that will happen, and every command |
 
-The database name and user (`dedalo`), the media root and the socket are fixed by the stack. The database password is **generated** during the install and never shown. The screens do not ask the media access mode: the stack takes its default (`publication`). A headless run can set it with `--media-access-mode`; later, set `DEDALO_MEDIA_ACCESS_MODE` in `.dedalo.env` and recreate the `dedalo` service.
+The database name and user (`dedalo`), the media root and the socket are fixed by the stack. The database password is **generated** during the install and never shown. The screens do not ask the media access mode: the stack takes its default (`publication`). A headless run can set it with `--media-access-mode`; later, set `DEDALO_MEDIA_ACCESS_MODE` in `.dedalo.env` and recreate the `dedalo` service (a stack installed by an earlier release first checks its nginx site: [the engine writes the media rules](#3-the-engine-writes-the-media-rules-nginx-reads-them)).
 
 At the Review, nothing has changed yet. It lists the answers, the steps and **every command each step will run**. Type `yes` to install, or `write <path>` to save the answers as an answers file (no secret in it) for `sh install.sh --answers <file>` later. A run from an answers file is headless and asks nothing, so it takes the `root` password from the environment (`DEDALO_INSTALL_ROOT_PASSWORD`) or from standard input (`--secrets-stdin`, one JSON object) — see [Secrets](installer_reference.md#secrets).
 
@@ -285,7 +285,16 @@ Production serving is socket-only, and a socket in the container's private `/tmp
 
 ### 3. The engine writes the media rules; nginx reads them
 
-Media access control is enforced by the **web server**, using rule files the **engine generates** into `MEDIA_PATH`. So both containers mount the same media volume: the engine read-write (it writes the rules and the marker store), nginx read-only. The generated site includes **both** rule files where the engine wrote them — `/srv/dedalo/media/dedalo_media_protection_map.nginx.conf` at `http{}` scope and `/srv/dedalo/media/dedalo_media_protection.nginx.conf` in the server — which is why the installer starts the engine first and nginx only once the engine has written them. With the media access mode off, the engine writes no rule file and the site includes neither.
+Media access control is enforced by the **web server**, using rule files the **engine generates** into `MEDIA_PATH`. So both containers mount the same media volume: the engine read-write (it writes the rules and the marker store), nginx read-only. The generated site includes **both** rule files where the engine wrote them — `/srv/dedalo/media/dedalo_media_protection_map.nginx.conf` at `http{}` scope and `/srv/dedalo/media/dedalo_media_protection.nginx.conf` in the server — which is why the installer starts the engine first and nginx only once the engine has written them. The site includes them in **every** mode: with the media access mode off the engine still writes both, holding the hardening alone (no scripts, active documents or working files served, uploaded SVG as a download) without the access gate.
+
+!!! warning "A stack installed by an earlier release keeps the site its install wrote"
+    `deploy/nginx.docker.generated.conf` is written by the installer's `stack_files` step and by nothing else: the image updater does not render it again. A stack installed before the site included the rule files in every mode (an install with the media access mode off) or before it carried `disable_symlinks if_not_owner;` keeps the older site. Switching such a stack to `private` or `publication` then leaves every media file public while the engine says otherwise, or nginx refuses to start (`unknown "dedalo_auth_key" variable`). Check the file for these three lines and add the missing ones, then recreate the `nginx` service:
+
+    ```nginx
+    include /srv/dedalo/media/dedalo_media_protection_map.nginx.conf;   # top level, before limit_req_zone
+    disable_symlinks if_not_owner;                                      # in the https server
+    include /srv/dedalo/media/dedalo_media_protection.nginx.conf;       # in the https server
+    ```
 
 !!! warning "nginx reads media through the engine's group"
     The engine runs as `bun` (uid/gid `1000`) under `umask 0027`, so every media file is `640` inside `750` directories. nginx's workers run as `nginx`, so the stack puts that user into a gid-`1000` group inside the nginx container before nginx starts — the `addgroup` calls at the head of the service's `command:`. Keep them if you replace the command. `group_add: ["1000"]` does **not** do this (it reaches only the master process), and never "fix" a `403` with `chmod o+r`: it makes media world-readable.

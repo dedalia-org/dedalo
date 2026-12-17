@@ -180,6 +180,35 @@ describe("the full stack's nginx site includes the engine's own rule files (C3-2
 		expect(off).not.toContain('/etc/nginx/dedalo');
 	});
 
+	// RCZ-030: no updater re-renders an installed stack's site, so docker.md hands the
+	// operator the lines an older site may lack — each must be a line of today's render,
+	// at the scope the comment names, or the docs teach a site the renderer never writes.
+	test("docker.md's lines for an older stack's site are today's render, at their scope", () => {
+		const doc = readFileSync(join(REPO_ROOT, 'docs/install/docker.md'), 'utf8');
+		const block =
+			/A stack installed by an earlier release keeps the site[\s\S]*?```nginx\n([\s\S]*?)\n\s*```/.exec(
+				doc,
+			)?.[1];
+		expect(block).toBeDefined();
+		const taught = (block ?? '')
+			.split('\n')
+			.map((line) => /^\s*(\S.*?;)\s*#\s*(.+)$/.exec(line))
+			.flatMap((match) => (match === null ? [] : [{ line: match[1], scope: match[2] }]));
+		expect(taught.length).toBe(3);
+		for (const raw of DOCKER_PLANS) {
+			const lines = renderStackNginx(stackPlanCtx(raw)).split('\n');
+			const https = lines.findIndex((line) => line.includes('listen 443 ssl;'));
+			const zone = lines.findIndex((line) => line.startsWith('limit_req_zone '));
+			for (const { line, scope } of taught) {
+				const at = scope.startsWith('top level')
+					? lines.indexOf(line ?? '')
+					: lines.findIndex((entry, index) => index > https && entry === `\t${line}`);
+				expect(at, `${line} (${scope})`).toBeGreaterThan(-1);
+				if (scope.startsWith('top level')) expect(at).toBeLessThan(zone);
+			}
+		}
+	});
+
 	test('a production site still includes its root-owned copies, with its own lines', () => {
 		const variant = HOST_VARIANTS.find((entry) => entry.web === 'nginx');
 		expect(variant).toBeDefined();
