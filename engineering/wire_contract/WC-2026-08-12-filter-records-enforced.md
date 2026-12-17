@@ -197,3 +197,30 @@ numisdata shortcut (census, 1), flag-only fingerprint (2), component key armed
 for the admin (`admin_allow_list_doors_native` "crossing INSIDE their list is not
 refused on component grants" — neither the hop nor its value granted to the admin's
 profile; 2 red).
+
+## Addendum 2026-12-17 (RC Phase C2, Z2 — RCZ-065 / RCZ-115 / RCZ-296) — three more client-visible edges
+
+- **Multi-delete selection (RCZ-065)** (`dd_core_api.ts selectMultiDeleteTargets`): an
+  sqo-driven multi-delete built its target search without the caller's principal, so a
+  restricted admin's selection ignored their list. It now runs with the principal: an admin
+  whose list shows record 1 of S (2 hidden), sending a multi-delete matching both, gets
+  `data: [1]` and record 2 is left alone (was `[1, 2]`, both deleted). An admin with no list:
+  unchanged, byte for byte.
+- **Frontier carve-outs (RCZ-115)** (`security/frontier_scope.ts frontierRecordAllowed`):
+  only an UNRESTRICTED admin short-circuits; a restricted one meets the same carve-outs as a
+  reader, in the same order, BEFORE their list — the root user label (dd128/-1) and an
+  external non-address id are not records. Their export walk across root's author locator,
+  or across an external id, used to be refused loudly at the frontier; it now passes, as a
+  reader's does. A crossing to a real record outside the list is still refused.
+- **The dispatch door's emission check (RCZ-296)** — supersedes "still judges non-admin
+  answers only" above: a global admin bound by their own list is a JUDGED principal
+  (`scope_ledger.ts isJudgedPrincipal`, the ledger's `restrictedAdmin` set by dispatch). On
+  an ARMED server only (test process, `DEDALO_DEV_MODE`; inert in production) a `scoped`
+  door that answers such an admin without consulting the record-scope predicate answers
+  `internal.invariant` (500) instead of `ok`; an `admin_only` door still admits them.
+
+Gates: `admin_allow_list_doors_native` — the multi-delete selection (list ∩ match), the
+carve-out leg, "a restricted admin is a JUDGED principal", and "dispatch judges a restricted
+admin — the wiring" (through `dispatchRqo`; mutants red: flag line dropped, admin_only arg
+dropped, old shortcut). No fixture changes (no harvested interaction ran as an admin with a
+list); no re-harvest.
