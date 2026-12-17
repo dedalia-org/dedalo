@@ -489,7 +489,8 @@ JSON cell, and the items of a list cell (\`1,2,3\` for a portal is 3 values, \`a
 3), the values of a Zotero export (every field,
 name and date part), the subfields of a MARC21 file. A CSV file is counted per file; a Zotero or
 MARC21 import is counted over all the files of the batch, and a list value inside it is counted
-against the limit on its own.
+against the limit on its own. (This item-weighted count was confirmed by the project owner on
+2026-12-17.)
 
 It bounds the number of values an import brings in, one of the things that size its memory: the
 size of the file (64 MB at most for a CSV) bounds the rest. An import over the limit is

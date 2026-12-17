@@ -47,3 +47,12 @@ import_files), Zotero (JSON items), MARC21 (records + subfields), the CSV header
 ## Fixture interaction
 
 None: imports under the ceilings answer as before; no frozen fixture holds an import refusal.
+
+## Addendum 2026-12-17 — `DEDALO_IMPORT_MAX_UNITS` is item-weighted (RCZ-008, owner-confirmed 2026-12-17)
+
+A value is counted once per ITEM it imports: a list cell of a CSV file counts its items (`1,2,3`
+for a portal is 3, `a|b<>c` for dates is 3 — `splitImportList` charges the separators, the cell
+itself was charged once by the parser), a JSON cell its values. The key's meaning in the config
+catalog (`src/config/catalog/ops.ts`) says so. Owner-confirmed 2026-12-17; the default
+(2 000 000) and the floor (10 000) are unchanged. Gates: `import_ceiling_native` U/T (every
+splitting conform facet of `IMPORT_CONFORM`, the per-value boundary).
