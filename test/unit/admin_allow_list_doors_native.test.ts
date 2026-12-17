@@ -76,6 +76,9 @@ import {
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 
 const VALUE_WRAPPER = /^TS(As|Satisfies|NonNull|TypeAssertion|Instantiation)Expression$/;
+/** A TS node that is a TYPE position (a value-bearing TS node — a parameter property, a namespace body — is not). */
+const TYPE_POSITION =
+	/^TS(TypeAnnotation|TypeReference|TypeQuery|InterfaceDeclaration|InterfaceBody|TypeAliasDeclaration|DeclareFunction|DeclareMethod|TypeLiteral|FunctionType|ConstructorType|IndexedAccessType|TypeParameterInstantiation|TypeParameterDeclaration|ExpressionWithTypeArguments|InterfaceHeritage|TypeOperator|ImportType|PropertySignature|MethodSignature|CallSignatureDeclaration)$/;
 
 import { DB_READY } from '../helpers/db_ready.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
@@ -687,7 +690,9 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 				ancestors.at(-1)?.type === 'ObjectPattern' &&
 				nameOf(node.key as AstNode) === 'buildSearchSql'
 			) {
-				const value = node.value as AstNode;
+				// `{ buildSearchSql: b }` and the defaulted `{ buildSearchSql: b = x }` (review-diff 3 #5)
+				const raw = node.value as AstNode;
+				const value = raw.type === 'AssignmentPattern' ? (raw.left as AstNode) : raw;
 				if (value.type === 'Identifier') names.add(value.name as string);
 			}
 		});
@@ -695,17 +700,42 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		walkAst(program, [], (node, ancestors) => {
 			const parent = ancestors.at(-1);
 			const line = (node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
+			// a re-export of the assembler module hands the door out under no census (review-diff 3 #5)
+			if (
+				(node.type === 'ExportAllDeclaration' || node.type === 'ExportNamedDeclaration') &&
+				node.exportKind !== 'type' &&
+				/sql_assembler(\.ts)?$/.test(
+					((node.source as AstNode | null)?.value as string | undefined) ?? '',
+				)
+			) {
+				out.push(`${file}#<module>:${line} sql_assembler re-exported`);
+				return;
+			}
+			const member = node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression';
+			const property = node.property as AstNode | undefined;
 			const isRef =
 				(node.type === 'Identifier' && names.has(node.name as string)) ||
-				((node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') &&
-					node.computed !== true &&
-					nameOf(node.property as AstNode) === 'buildSearchSql');
+				(member && node.computed !== true && nameOf(property as AstNode) === 'buildSearchSql') ||
+				(member &&
+					node.computed === true &&
+					property?.type === 'StringLiteral' &&
+					property.value === 'buildSearchSql');
 			// a TYPE position is not a use; a TS VALUE wrapper (`as`, `!`, `satisfies`) is looked
 			// through (review-diff 2 #2)
-			if (!isRef || ancestors.some((a) => a.type.startsWith('TS') && !VALUE_WRAPPER.test(a.type)))
-				return;
+			if (!isRef || ancestors.some((a) => TYPE_POSITION.test(a.type))) return;
 			if (parent?.type === 'MemberExpression' && parent.property === node) return;
-			if (parent?.type === 'ImportSpecifier' || parent?.type === 'ExportSpecifier') return;
+			if (parent?.type === 'ImportSpecifier') return;
+			if (parent?.type === 'ExportSpecifier') {
+				// the definer's own `export { buildSearchSql }`; anywhere else a re-export
+				if (
+					file !== 'src/core/search/sql_assembler.ts' &&
+					parent.local === node &&
+					!(ancestors.at(-2) as AstNode | undefined)?.source
+				) {
+					out.push(`${file}#<module>:${line} buildSearchSql re-exported`);
+				}
+				return;
+			}
 			// a key, or a destructuring binding — but a VALUE in an object literal is a hand-over
 			if (parent?.type === 'ObjectProperty' && parent.key === node && parent.value !== node) return;
 			if (
@@ -715,6 +745,13 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			)
 				return;
 			if (parent?.type === 'FunctionDeclaration' && parent.id === node) return;
+			// the binding of a defaulted destructuring (`{ buildSearchSql: b = x }`)
+			if (
+				parent?.type === 'AssignmentPattern' &&
+				parent.left === node &&
+				ancestors.at(-3)?.type === 'ObjectPattern'
+			)
+				return;
 			let position = ancestors.length - 1;
 			let operand: AstNode = node;
 			while (position >= 0 && VALUE_WRAPPER.test((ancestors[position] as AstNode).type)) {
@@ -830,6 +867,24 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		expect(planted('const b = buildSearchSql as typeof buildSearchSql;')).toBe(1);
 		expect(planted('await (buildSearchSql as typeof buildSearchSql)(sqo, { principal });')).toBe(0);
 		expect(planted('type B = typeof buildSearchSql;')).toBe(0);
+		// review-diff 3 #5: re-export, computed member, defaulted destructuring, value-bearing TS
+		expect(planted("export { buildSearchSql } from '../search/sql_assembler.ts';")).toBe(1);
+		expect(planted("export * from '../search/sql_assembler.ts';")).toBe(1);
+		expect(
+			planted(
+				"import { buildSearchSql } from './sql_assembler.ts';\nexport { buildSearchSql as b };",
+			),
+		).toBe(1);
+		expect(
+			planted("import * as sa from './sql_assembler.ts';\nawait sa['buildSearchSql'](sqo, {});"),
+		).toBe(1);
+		expect(
+			planted(
+				"const { buildSearchSql: b = fallback } = await import('./sql_assembler.ts');\nawait b(sqo);",
+			),
+		).toBe(1);
+		expect(planted('namespace N { export const q = buildSearchSql(sqo, {}); }')).toBe(1);
+		expect(planted('class C { constructor(private q = buildSearchSql(sqo, {})) {} }')).toBe(1);
 		expect(planted('await buildSearchSql(sqo, { principal, idsOnly: true });')).toBe(0);
 		expect(planted('await buildSearchSql(sqo, principal ? { principal } : {});')).toBe(0);
 		expect(
@@ -879,6 +934,55 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		for (const row of Object.values(INTERNAL_SEARCH_CALLERS)) {
 			expect(row.reason.length).toBeGreaterThan(40);
 		}
+	});
+
+	// review-diff 3 #2: the rankLocatorsByColumns exemption above rests on WHO reaches the
+	// system-scoped ranker — pinned, both ways: a third importer is red until reasoned in.
+	test('census: who reaches the principal-less ranker (order_locators) is a reasoned list', () => {
+		const RANKERS = new Set([
+			'rankLocatorsByColumns',
+			'rankByViewColumn',
+			'orderLocatorsByViewOrder',
+			'orderLocatorsByDeclaredColumns',
+			'sortByDeclaredOrder',
+		]);
+		const RANKER_IMPORTERS: Record<string, string> = {
+			'src/core/relations/save.ts#rankLocatorsByColumns':
+				"save-time sort_by_column: re-orders the record's OWN stored locators being saved",
+			'src/core/relations/relation_core.ts#rankByViewColumn':
+				'read-time view_order: rankedForView, reached only after assertViewOrder and on the scopedPortalPage-admitted locators',
+			'src/core/relations/declared_order_reconcile.ts#sortByDeclaredOrder':
+				'declared-order reconcile: re-sorts stored locators of records whose declared order changed (engine write, nothing served)',
+			'src/core/section_record/record_write.ts#sortByDeclaredOrder':
+				'the record write chokepoint: every persisted portal is stored in its declared order (engine write)',
+		};
+		const root = join(import.meta.dir, '..', '..');
+		const reached = new Set<string>();
+		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
+			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
+				if (file === 'src/core/relations/order_locators.ts' || file.endsWith('.d.ts')) continue;
+				const text = readFileSync(join(root, file), 'utf8');
+				if (!text.includes('order_locators')) continue;
+				const program = parse(text, { sourceType: 'module', plugins: ['typescript'] }).program;
+				walkAst(program, [], (node, ancestors) => {
+					const importsIt =
+						node.type === 'ImportSpecifier' && RANKERS.has(nameOf(node.imported as AstNode));
+					const destructures =
+						node.type === 'ObjectProperty' &&
+						ancestors.at(-1)?.type === 'ObjectPattern' &&
+						RANKERS.has(nameOf(node.key as AstNode));
+					const namespaced =
+						(node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') &&
+						RANKERS.has(nameOf(node.property as AstNode)) &&
+						(node.object as AstNode).type === 'Identifier';
+					if (importsIt) reached.add(`${file}#${nameOf(node.imported as AstNode)}`);
+					if (destructures || namespaced) {
+						reached.add(`${file}#${nameOf((destructures ? node.key : node.property) as AstNode)}`);
+					}
+				});
+			}
+		}
+		expect([...reached].sort()).toEqual(Object.keys(RANKER_IMPORTERS).sort());
 	});
 
 	// The two spellings the shortcut took, censused over every engine + tool source:
