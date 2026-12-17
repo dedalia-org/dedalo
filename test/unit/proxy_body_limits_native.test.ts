@@ -69,6 +69,7 @@ import {
 	proxyBodyLimits,
 	proxyLimitBytes,
 	UPLOAD_BODY_LIMIT_BYTES,
+	UPLOAD_CONTENT_TYPE_PATTERN,
 } from '../../src/core/install/host/web/body_limits.ts';
 import { renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
@@ -876,6 +877,81 @@ function runnableShippedApacheBackend(
 	expect(directives).toContain(`LoadModule proxy_module ${backend.moduleDir}/mod_proxy.so`);
 	return out;
 }
+
+// RCZ-148 (review S3 #3/#10): the upload split is case-SENSITIVE everywhere the proxy applies
+// it — the engine's multipart branch is (src/server.ts), so a case-insensitive split hands a
+// `Multipart/Form-Data` JSON request the upload zone and body limit. Every Content-Type match
+// in every shipped conf and in both renders is judged; a planted `~*` or `#i` is red.
+describe('(b2) the upload split matches the Content-Type case-sensitively, with the one pattern', () => {
+	/** Every Content-Type match of an nginx or Apache text: [operator or flags, pattern]. */
+	const contentTypeMatches = (text: string): { how: string; pattern: string }[] => [
+		...[...text.matchAll(/\$http_content_type\s+(!?~\*?)\s+"([^"]*)"/g)].map((m) => ({
+			how: m[1] ?? '',
+			pattern: m[2] ?? '',
+		})),
+		...[...text.matchAll(/req\('Content-Type'\)\s*(!?=~)\s*m#([^#]*)#([a-z]*)/g)].map((m) => ({
+			how: `${m[1] ?? ''}${m[3] ?? ''}`,
+			pattern: m[2] ?? '',
+		})),
+	];
+	const problems = (text: string): string[] =>
+		contentTypeMatches(text)
+			.filter(
+				({ how, pattern }) => !['~', '=~'].includes(how) || pattern !== UPLOAD_CONTENT_TYPE_PATTERN,
+			)
+			.map(({ how, pattern }) => `${how} ${pattern}`);
+	const texts = (): { name: string; text: string }[] => [
+		...deployProxyConfs().map((file) => ({
+			name: file,
+			text: readFileSync(join(projectRoot, file), 'utf8'),
+		})),
+		{
+			name: 'render: nginx split',
+			text: nginxUploadSplitLines('\t', DEFAULT_PROXY_LIMITS).join('\n'),
+		},
+		{
+			name: 'render: Apache limits',
+			text: apacheBodyLimitLines('\t', DEFAULT_PROXY_LIMITS).join('\n'),
+		},
+	];
+
+	test('every Content-Type match is case-sensitive and is UPLOAD_CONTENT_TYPE_PATTERN', () => {
+		const all = texts();
+		const sites = all.flatMap(({ text }) => contentTypeMatches(text));
+		// the shipped nginx confs (3+), the Apache conf and both renders each carry one
+		expect(sites.length).toBeGreaterThanOrEqual(6);
+		const found = all.flatMap(({ name, text }) => problems(text).map((line) => `${name}: ${line}`));
+		expect(found).toEqual([]);
+	});
+
+	test('controls: a case-insensitive operator, an `i` flag or another pattern is caught', () => {
+		const nginx = nginxUploadSplitLines('\t', DEFAULT_PROXY_LIMITS).join('\n');
+		const apache = apacheBodyLimitLines('\t', DEFAULT_PROXY_LIMITS).join('\n');
+		expect(
+			problems(nginx.replace('$http_content_type ~ "', '$http_content_type ~* "')),
+		).toHaveLength(1);
+		expect(
+			problems(
+				apache.replace(`m#${UPLOAD_CONTENT_TYPE_PATTERN}#`, `m#${UPLOAD_CONTENT_TYPE_PATTERN}#i`),
+			),
+		).toHaveLength(1);
+		expect(
+			problems(nginx.replace(UPLOAD_CONTENT_TYPE_PATTERN, 'multipart/form-data')),
+		).toHaveLength(1);
+	});
+
+	test('the pattern itself: only a Content-Type that BEGINS with the lower-case type is an upload', () => {
+		const upload = new RegExp(UPLOAD_CONTENT_TYPE_PATTERN);
+		const corpus: [string, boolean][] = [
+			['multipart/form-data; boundary=x', true],
+			['Multipart/Form-Data; boundary=x', false],
+			['MULTIPART/FORM-DATA; boundary=x', false],
+			['text/plain; x=multipart/form-data', false],
+			['application/json', false],
+		];
+		expect(corpus.map(([type]) => [type, upload.test(type)])).toEqual(corpus);
+	});
+});
 
 describe('(c) the liveness probe trusts only its own backend (#7)', () => {
 	test('a foreign listener on the raced port is a PortRace, never "up"', async () => {

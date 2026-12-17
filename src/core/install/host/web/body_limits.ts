@@ -111,8 +111,10 @@ export const API_PATH_PATTERN = '^/(api/v1/|dedalo/core/api/)';
  * upload zone (5x the API rate, the upload body limit) while the engine dispatched it as
  * an ordinary JSON request. Case-sensitive and anchored, every request the proxy calls an
  * upload is one the engine handles as an upload; any other request is rated and bounded
- * as an API request — the stricter side. Gate: proxy_body_limits_native (the corpus),
- * web_site_gate_drill (e) on a real nginx.
+ * as an API request — the stricter side. Gates: proxy_body_limits_native (b2) — every
+ * Content-Type match in every shipped conf and both renders is this pattern,
+ * case-sensitive, plus the pattern's corpus; web_site_gate_drill (e) on a real nginx. The
+ * engine's own predicate (src/server.ts) is not shared with this one yet.
  */
 export const UPLOAD_CONTENT_TYPE_PATTERN = '^multipart/form-data';
 
