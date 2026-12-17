@@ -83,6 +83,11 @@ import {
 	type MatrixVerdict,
 	recordPublicationVerdicts,
 } from '../../src/core/diffusion_bridge/record_verdict.ts';
+import {
+	DIFFUSION_TARGET_LOCK_CLASS,
+	fileTargetLockKey,
+} from '../../src/core/diffusion_bridge/target_lock.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { sectionPublishableOverride } from '../../src/diffusion/api/publication_override.ts';
 import { getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
@@ -197,6 +202,27 @@ function buildSituation() {
 			},
 		],
 	});
+}
+
+/** Hold a target fence's advisory lock from ANOTHER session (what a writing runner does). */
+async function holdFence(key: string): Promise<{ release: () => Promise<void> }> {
+	const connection = await sql.reserve();
+	await connection.unsafe('SELECT pg_advisory_lock($1::int, hashtext($2))', [
+		DIFFUSION_TARGET_LOCK_CLASS,
+		key,
+	]);
+	return {
+		release: async () => {
+			try {
+				await connection.unsafe('SELECT pg_advisory_unlock($1::int, hashtext($2))', [
+					DIFFUSION_TARGET_LOCK_CLASS,
+					key,
+				]);
+			} finally {
+				connection.release();
+			}
+		},
+	};
 }
 
 const scratchRecords: number[] = [];
@@ -793,6 +819,97 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		for (const name of XML_CONSOLIDATED) expect(existsSync(`${dir}/${name}`)).toBe(false);
 		rmSync(dir, { recursive: true, force: true });
 	});
+
+	test('RCZ-289 (RCY-251 gate): the DEFAULT recheck re-reads under the fence — a record republished while the apply waits is kept; still absent → removed', async () => {
+		silence();
+		const table = (await getMatrixTableFromTipo(FILE_SECTION)) as string;
+		expect(table).toBeTruthy();
+		const dir = `${ROOT}/xml/${ALIAS_SERVICE}`;
+		mkdirSync(dir, { recursive: true });
+		const id = await insertMatrixRecordWithCounter(table, FILE_SECTION, {
+			data: { label: 'zzui RCZ-289: republished while the apply waits' },
+		});
+		const PARKED = 'zzui_parked';
+		// absent / present again: the row moved out of the section and back (no flag on zzui1:
+		// an existing record is publishable, an absent one is a ghost)
+		const move = (from: string, to: string) =>
+			sql.unsafe(
+				`UPDATE "${table}" SET section_tipo = $1 WHERE section_tipo = $2 AND section_id = $3`,
+				[to, from, id],
+			);
+		const path = `${dir}/${FILE_SECTION}_${id}.xml`;
+		const ghost: PublicTierGhost = {
+			store: 'file',
+			target: `xml:${ALIAS_SERVICE}`,
+			section_tipo: FILE_SECTION,
+			section_id: id,
+			reason: 'record_absent',
+			path,
+		};
+		/** The apply, started while ANOTHER session holds the target fence; `meanwhile` runs while it waits. */
+		const applyBehindFence = async (meanwhile: () => Promise<unknown>) => {
+			const hold = await holdFence(fileTargetLockKey('xml', ALIAS_SERVICE));
+			let pending: ReturnType<typeof unpublishGhosts> | null = null;
+			try {
+				pending = unpublishGhosts([ghost]); // the PRODUCTION recheck (no injection)
+				await Bun.sleep(400);
+				expect(existsSync(path)).toBe(true); // floor: it is waiting at the fence
+				await meanwhile();
+			} finally {
+				await hold.release();
+			}
+			return pending;
+		};
+		try {
+			writeFileSync(path, '<r/>');
+			await move(FILE_SECTION, PARKED); // the scan saw it absent
+			const republished = await applyBehindFence(() => move(PARKED, FILE_SECTION));
+			expect(republished).toEqual({ removed: 0, failed: [] });
+			expect(existsSync(path)).toBe(true);
+
+			// control: still absent when the fence is granted → the ghost goes
+			await move(FILE_SECTION, PARKED);
+			const gone = await applyBehindFence(async () => {});
+			expect(gone).toEqual({ removed: 1, failed: [] });
+			expect(existsSync(path)).toBe(false);
+		} finally {
+			await sql.unsafe(
+				`DELETE FROM "${table}" WHERE section_tipo IN ($1, $2) AND section_id = $3`,
+				[FILE_SECTION, PARKED, id],
+			);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60_000);
+
+	test('RCZ-289: the DEFAULT recheck asks the compiled table override first (RCY-093) — a flagless record under is_publishable is kept', async () => {
+		silence();
+		const live = await liveRecord();
+		// floor: the flag alone calls it unpublishable — only the override keeps it
+		expect((await recordPublicationVerdicts(SQL_SECTION, [live])).get(live)).toBe('unpublishable');
+		const markerBase = `${ROOT}/markers_rcz289`;
+		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
+		mkdirSync(markerDir, { recursive: true });
+		const marker = `${markerDir}/${SQL_SECTION}_${live}`;
+		writeFileSync(marker, '');
+		overrideMediaIndexBaseForTests(markerBase);
+		try {
+			const outcome = await unpublishGhosts([
+				{
+					store: 'marker',
+					target: 'zzui_db|zzui_shared',
+					section_tipo: SQL_SECTION,
+					section_id: live,
+					reason: 'unpublishable',
+					path: marker,
+				},
+			]); // the PRODUCTION recheck
+			expect(outcome).toEqual({ removed: 0, failed: [] });
+			expect(existsSync(marker)).toBe(true);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+		}
+	}, 60_000);
 
 	test("RCY-246: a confirmed runner withdrawal is ledgered — the record's history says 'unpublished'", async () => {
 		const published = await absentRecord();
