@@ -18,7 +18,7 @@
 import { executeQuery } from '../db/query-builder';
 import { NotFoundError, ValidationError } from '../errors';
 import { COLUMNS } from '../constants';
-import { assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
+import { assertRecordAddressable, assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import type { ResolveNotice } from './resolve.service';
 import { condition } from '../utils/query-params';
@@ -190,6 +190,8 @@ export async function getRecord(
   options: GetRecordOptions = {},
 ): Promise<RecordResult> {
   await assertTableExists(db, table);
+  // The key this door addresses the row by is proven like any column it interpolates (RCZ-201).
+  await assertRecordAddressable(db, table, id);
   // Same guard as the listing: a typo in `fields` is a 400, not a 500 from the driver.
   await assertColumnsExist(db, table, { fields: options.fields });
 

@@ -278,7 +278,8 @@ Resolution is **loud or dropped**: a successful response never carries a cell le
 | Situation | Outcome |
 |---|---|
 | A table **you** named does not exist — a `resolve_relations` target, the implied prefix of a dotted key (`eventos.documentos` implies `eventos → eventos`), a nested target, the column of a `table.column` target, a value of an explicit `resolve_inverse_relations` map | `400` `validation-error`, before any resolution read — resolution runs after the primary read, so a request that answers first (a `404` record, a `limit=0` search) never checks the map |
-| A table the **data** names was not published — an `auto` link's table, a `publication_schema` entry under `true` | that link resolves to `[]`; that locator is dropped |
+| A table **you** named has no `section_id`, so its records cannot be addressed by id (such as `publication_schema` itself) — a plain target, a `table.column` target whose column is not a unique key, a value of an explicit `resolve_inverse_relations` map | `400` `validation-error`, before any resolution read |
+| A table the **data** names was not published, or has no `section_id` — an `auto` link's table, a `publication_schema` entry under `true` | that link resolves to `[]`; that locator is dropped |
 | A related row does not exist | dropped in place, the rest keep their order; all missing → `[]` |
 | A read fails on an existing table (a database or driver error) | `500` `relation-resolution-failed`, with a `relation` member `{path, target}` — `path` is the column (`eventos.documentos` when nested, `dd_relations` for inverse), `target` the table (`auto:<table>` for a link) |
 | The request runs out of its query budget / its row or data budget / a statement hits its time limit | `429` / `413` / `504`, unchanged (on MCP the tool call fails) — see [security.md](security.md) |

@@ -215,7 +215,7 @@ Returns a single record by `section_id`. The response `data` is **always an arra
 }
 ```
 
-A missing record returns `404` with an `application/problem+json` body.
+A missing record returns `404` with an `application/problem+json` body. So does any id on a table without a `section_id` column (such as `publication_schema`), whose records cannot be addressed by id; the record's `fragments` and `av-fragments` answer the same.
 
 **Examples**
 

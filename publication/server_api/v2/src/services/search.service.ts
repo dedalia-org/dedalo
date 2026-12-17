@@ -30,7 +30,7 @@ import { chargeAddedBytes } from '../security/request-budget';
 import { buildTimeline, fragmentWindow, mediaWindowUrl, posterframeUrl, subtitlesWindowUrl } from '../utils/timecode';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import type { ResolveNotice } from './resolve.service';
-import { assertTableExists, fulltextColumns, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
+import { assertRecordAddressable, assertTableExists, fulltextColumns, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 
 /** The key the fulltext score is answered under (it stands in for a published column of that name). */
 const RELEVANCE = 'relevance';
@@ -240,6 +240,8 @@ async function fetchRecordText(
   columns: string[],
   lang?: string,
 ): Promise<Record<string, unknown>> {
+  // The key the row is addressed by, proven first (RCZ-201): every by-id text door reads here.
+  await assertRecordAddressable(db, table, id);
   // A `lang` on a table that has no such column is ignored here rather than rejected —
   // the filter is simply not applied (contrast getRecord, which 400s).
   const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);

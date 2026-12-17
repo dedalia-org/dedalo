@@ -1639,6 +1639,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-17-publication-api-v2-empty-param-absent`.
 
+- **Asking the public API for a record of a table that has no record ids now answers "not found" instead of a server error.**
+
+    Every publication database has a table without the `section_id` column, `publication_schema`, and the public API v2 lists it among the tables. Asking it for a record by id, cutting a fragment from it, or naming it as the target of `resolve_relations` or `resolve_inverse_relations` made the database refuse the query, and the API answered `500` and wrote an error to the server log, for any anonymous caller. A record request on such a table now answers `404`, a resolve target you name answers `400`, and a link the published data makes to it resolves to nothing. See [querying](./diffusion/publication_api/v2/querying.md).
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
+
 - **A second production install on an SELinux host set up by an earlier release no longer stops at the SELinux step.**
 
     On the RHEL family every instance on a host shares one SELinux policy module, `dedalo_engine`. The installer accepted that module only when its file was byte-equal to the release's own. This release adds a rule to it (the port of each Apache instance's web backend), so installing a second instance on a host that an earlier release had set up stopped at the SELinux step with "an SELinux module named dedalo_engine is loaded that this installer did not write", although that installer had written it. On nginx hosts nothing ever replaced the module, so every later install on such a host was blocked.

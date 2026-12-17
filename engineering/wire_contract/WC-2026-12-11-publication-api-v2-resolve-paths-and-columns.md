@@ -24,3 +24,17 @@
   explicit middle target wins, depth-4 and empty segments `400`); `tests/client-columns.test.ts`
   (unknown target column `400`, DATE target tally, DATE fragments column `200`). No parity gate covers
   v2; no fixture re-harvest.
+
+## Addendum 2026-12-17 — the record KEY is proven like a column (RCZ-201)
+
+RCY-273 proved every client column a statement interpolates, but not the implicit `section_id`
+key. A published table without it (`publication_schema`: `id`, `data`, listed by `GET /{db}/tables`)
+turned each by-id read into MariaDB 1054, a logged `500`. Now, before any read:
+- `GET /{db}/tables/<keyless>/records/{id}` and its `fragments` / `av-fragments` (REST and MCP):
+  **`404`** `not-found`, detail "(the table has no section_id: its records are not addressable by id)".
+- a caller-named resolve target without the key — a plain target, a `table.column` target whose
+  column is not a sole-column UNIQUE key, an explicit `resolve_inverse_relations` map value:
+  **`400`** `validation-error` "`<parameter>` target table "`<t>`" has no section_id…".
+- a data-named one (an `auto` link's table, a `true`-map entry): dropped like an unpublished table.
+Gate: `publication/server_api/v2/tests/record-key.test.ts` (a seam that answers any statement by
+`section_id` on the key-less table with a 1054 — none is sent). No re-harvest.

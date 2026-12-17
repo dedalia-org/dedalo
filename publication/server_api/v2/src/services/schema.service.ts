@@ -25,6 +25,10 @@ import { dbExecute } from '../db/pool';
 import { projectedColumn, temporalColumnsOf, validateTableName } from '../db/query-builder';
 import { TTLCache } from '../db/schema-cache';
 import { NotFoundError } from '../errors';
+import { COLUMNS } from '../constants';
+
+/** The record key every by-id door addresses rows with. */
+const RECORD_KEY = COLUMNS.SECTION_ID;
 import type { TableInfo, ColumnInfo } from '../db/types';
 import type { DbRow } from '../db/types';
 
@@ -212,6 +216,24 @@ export async function tableExists(db: string, table: string): Promise<boolean> {
 export async function tableHasColumn(db: string, table: string, column: string): Promise<boolean> {
   const columns = await getTableColumns(db, table);
   return columns.some(col => col.name === column);
+}
+
+/**
+ * Whether a table's records are ADDRESSABLE BY ID — it carries the `section_id` record key
+ * (RCZ-201). Every door that reads rows by section_id on a table the CLIENT (or the data)
+ * names asks this first, like any other column it interpolates: a published table without it
+ * (`publication_schema`: `id`, `data`) made each such read a MariaDB 1054 — a logged 500 any
+ * anonymous caller could mint, and a column-cache drop on every try.
+ */
+export async function tableHasRecordKey(db: string, table: string): Promise<boolean> {
+  return tableHasColumn(db, table, RECORD_KEY);
+}
+
+/** The record doors' answer for a table whose records have no id (tableHasRecordKey): a 404. */
+export async function assertRecordAddressable(db: string, table: string, id: number): Promise<void> {
+  if (!(await tableHasRecordKey(db, table))) {
+    throw new NotFoundError(`Record not found: ${table}/${id} (the table has no section_id: its records are not addressable by id)`);
+  }
 }
 
 /**

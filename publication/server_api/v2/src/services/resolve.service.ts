@@ -70,7 +70,7 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
-import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
+import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 import { chargeResult, chargeResultCost, estimateResultBytes } from '../security/request-budget';
@@ -151,6 +151,11 @@ async function assertCallerTable(db: string, table: string, parameter: string): 
  * explicit map. Cached 30 s, like the schema introspection, because it changes only on
  * republication.
  */
+/** Drops the cached publication maps — for a test whose seam publishes its own `publication_schema`. */
+export function invalidatePublicationSchemaCache(): void {
+  schemaCache.invalidate();
+}
+
 export async function getPublicationSchema(db: string): Promise<InverseRelationMap> {
   const cacheKey = `${db}:dd_relations`;
   const cached = schemaCache.get(cacheKey);
@@ -400,6 +405,18 @@ async function assertResolveTargets(db: string, map: RelationMap): Promise<void>
     const [table, column] = target.split('.', 2);
     await assertCallerTable(db, table, 'resolve_relations');
     if (column !== undefined) await assertCallerColumn(db, table, column);
+    // Every read but a match on a key column addresses the target's rows by section_id
+    // (fetchRowsByIds, fetchLastMatches): proven like the column (RCZ-201).
+    if (column === undefined || !(await columnIsRecordKey(db, table, column))) {
+      await assertCallerRecordKey(db, table, 'resolve_relations');
+    }
+  }
+}
+
+/** Rule 1 for the record key a caller-named target is read by (RCZ-201): a 400, never a 1054. */
+async function assertCallerRecordKey(db: string, table: string, parameter: string): Promise<void> {
+  if (!(await tableHasRecordKey(db, table))) {
+    throw new ValidationError(`${parameter} target table "${table}" has no section_id: its records are not addressable by id`);
   }
 }
 
@@ -509,9 +526,9 @@ async function resolveCells(
       byTable.set(link.table, group);
     }
     for (const [table, links] of byTable) {
-      // Rule 2: a table the DATA names but that was not published — its links resolve to
-      // nothing, like a missing id.
-      if (!(await tableExists(db, table))) {
+      // Rule 2: a table the DATA names but that was not published — or whose records have no
+      // id to be linked by (RCZ-201) — its links resolve to nothing, like a missing id.
+      if (!(await tableExists(db, table)) || !(await tableHasRecordKey(db, table))) {
         placeRows(links.map(({ holder }) => ({ holder, rows: [] })), field, costs);
         continue;
       }
@@ -1017,6 +1034,7 @@ export async function resolveInverseRelations(
     // Rule 1: every table the CALLER named exists, before any resolution read.
     for (const table of new Set(Object.values(inverseMap))) {
       await assertCallerTable(db, table, 'resolve_inverse_relations');
+      await assertCallerRecordKey(db, table, 'resolve_inverse_relations');
     }
   }
   // Rule 2 for the `true` map: whether each stored table was published, asked once per
@@ -1089,10 +1107,10 @@ export async function resolveInverseRelations(
         validateTableName(targetTable);
         let exists = published.get(targetTable);
         if (exists === undefined) {
-          exists = await tableExists(db, targetTable);
+          exists = (await tableExists(db, targetTable)) && (await tableHasRecordKey(db, targetTable));
           published.set(targetTable, exists);
         }
-        if (!exists) continue; // rule 2: that section was not published
+        if (!exists) continue; // rule 2: that section was not published (or has no record key, RCZ-201)
         const fetched = await fetchRows(db, targetTable, [sectionId], lang);
         resolved.push(...fetched);
       } catch (error) {
