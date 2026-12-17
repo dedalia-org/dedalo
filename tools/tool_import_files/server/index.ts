@@ -1930,10 +1930,11 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	 * inside rolls the file back but leaves the run, possibly empty: the
 	 * first-write registry's stated contract (bulk_run_registry.ts
 	 * withRunMintedOnFirstWrite). The media ingests run AFTER the commit: disk
-	 * work cannot join a transaction. Every committed unit's ingest is TRIED (review
-	 * fold 4b6546be36): one failing does not leave its siblings' committed children
-	 * without media; each failure is its own error line, named by the unit's file.
-	 * Answers how many ingests failed (each already reported).
+	 * work cannot join a transaction. Every unit's ingest is TRIED, on both paths
+	 * (review folds 4b6546be36, a8078fb694 — `ingestReported`): one failing does not
+	 * leave its siblings' written records without media; each failure is its own
+	 * error line, named by the unit's file. Answers how many ingests failed (each
+	 * already reported).
 	 *
 	 * An EXISTING host whose units add no portal child births nothing: the
 	 * transaction is skipped for the rehearsed path (`writeRehearsed`), so a role
@@ -1945,11 +1946,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		onIngested: () => void,
 	): Promise<number> => {
 		if (host.kind === 'existing' && units.every((unit) => !unit.linksPortal)) {
+			let failed = 0;
 			for (const unit of units) {
-				await unit.ingest(await unit.writeRehearsed(host.id));
-				onIngested();
+				const destination = await unit.writeRehearsed(host.id);
+				if (!(await ingestReported(unit, destination))) failed += 1;
+				else onIngested();
 			}
-			return 0;
+			return failed;
 		}
 		const run = await runId();
 		const births: [string, number][] = [];
@@ -1973,15 +1976,24 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		if (host.kind === 'planned') host.committed(hostId);
 		let failed = 0;
 		for (const { unit, destination } of written) {
-			try {
-				await unit.ingest(destination);
-				onIngested();
-			} catch (error) {
-				failed += 1;
-				reportFileFailure(unit.fileName, error);
-			}
+			if (!(await ingestReported(unit, destination))) failed += 1;
+			else onIngested();
 		}
 		return failed;
+	};
+
+	/** One unit's ingest; a failure is reported as its own line (named by the unit's file), never thrown. */
+	const ingestReported = async (
+		unit: FileUnit,
+		destination: MediaDestination,
+	): Promise<boolean> => {
+		try {
+			await unit.ingest(destination);
+			return true;
+		} catch (error) {
+			reportFileFailure(unit.fileName, error);
+			return false;
+		}
 	};
 
 	/**

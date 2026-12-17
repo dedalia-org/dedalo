@@ -68,7 +68,9 @@
  *      processor is handed section_id null. R15 control. R8 hands an existing id.
  *   R13 is pinned to the refusal ON the record born at the free id; R13c control.
  *   R16 (review fold) the first output's ingest fails after the commit: the
- *      second output is still ingested; the failure is its own line.
+ *      second output is still ingested; the failure is its own line. R16b both
+ *      fail: one line each, no "produced no importable output". R16c the same on
+ *      the rehearsed path (no-portal outputs on an existing host).
  *   R17 no portal (section_resource), a created host refused: no record, run
  *      empty. R17c control. R18 an undeclared component_option: skipped before
  *      any host exists — no record, no run.
@@ -1011,9 +1013,15 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 	const PAIR = 'zz_rcz117_pair';
 	/** The same split, whose FIRST output it never stages (its ingest fails after the commit). */
 	const PAIR_GONE = 'zz_rcz117_pair_gone';
-	for (const [name, stageFirst] of [
-		[PAIR, true],
-		[PAIR_GONE, false],
+	/** The same split staging NEITHER output (every ingest fails after the commit). */
+	const PAIR_NONE = 'zz_rcz117_pair_none';
+	/** A split whose outputs name NO portal (the host's own media), the first never staged. */
+	const PAIR_HOST_GONE = 'zz_rcz117_pair_host_gone';
+	for (const [name, staged, portal] of [
+		[PAIR, [true, true], true],
+		[PAIR_GONE, [false, true], true],
+		[PAIR_NONE, [false, false], true],
+		[PAIR_HOST_GONE, [false, true], false],
 	] as const) {
 		registerFileProcessor(name, async (input) => {
 			processorHosts.push(input.section_id);
@@ -1021,10 +1029,10 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 			const stem = String(input.file_name).replace(/\.jpg$/, '');
 			const outputs = ['_obverse.jpg', '_reverse.jpg'].map((suffix, index) => {
 				const tmpName = `${stem}${suffix}`;
-				if (index > 0 || stageFirst) {
-					copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
-				}
-				return { tmpName, fileName: tmpName, portalComponentTipo: PORTAL };
+				if (staged[index]) copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
+				return portal
+					? { tmpName, fileName: tmpName, portalComponentTipo: PORTAL }
+					: { tmpName, fileName: tmpName };
 			});
 			return { ok: true, message: '', outputs };
 		});
@@ -1158,4 +1166,59 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(survivors).toEqual([]);
 		expect(result.bulk_process_id).toBeNull();
 	}, 60_000);
+
+	test('R16b a split whose outputs BOTH fail their ingest: one line per output, no "produced no importable output" line', async () => {
+		const name = `${TOKEN}-r16b.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(
+			createdHostRequest([name], [{ value: 7 }], { processor: PAIR_NONE }),
+		);
+		const survivors = await survivorsSince(before);
+		const stem = `${TOKEN}-r16b`;
+		const lines = result.errors.filter((line) => !line.includes('derivative'));
+		expect(lines).toHaveLength(2);
+		expect(lines[0]?.startsWith(`${stem}_obverse.jpg: `)).toBe(true);
+		expect(lines[1]?.startsWith(`${stem}_reverse.jpg: `)).toBe(true);
+		expect(lines.some((line) => line.includes('produced no importable output'))).toBe(false);
+		expect(result.imported).toBe(0);
+		// the children committed (the ingests follow the commit) and hold no media
+		const host = await hostAmong(survivors);
+		const children = await portalChildrenOf(host);
+		expect(children).toHaveLength(2);
+		for (const child of children) expect(await mediaOf(child)).toBeNull();
+	}, 120_000);
+
+	test('R16c no-portal outputs on an EXISTING host (the rehearsed path), the first unstaged: its line, the second still ingested', async () => {
+		const host = await scratchRecord();
+		const name = `${TOKEN}-r16c.jpg`;
+		stage(name);
+		const handed = processorHosts.length;
+		const result = await runImport({
+			section_tipo: SECTION,
+			tipo: MEDIA,
+			key_dir: KEY_DIR,
+			tool_config: {
+				import_mode: 'section_resource',
+				ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }, filenameRole],
+				file_processor: [{ function_name: PAIR_HOST_GONE }],
+			},
+			files_data: [
+				{
+					name,
+					tmp_name: name,
+					section_id: host,
+					extension: 'jpg',
+					file_processor: PAIR_HOST_GONE,
+				},
+			],
+		});
+		const stem = `${TOKEN}-r16c`;
+		expect(processorHosts.slice(handed)).toEqual([host]);
+		const lines = result.errors.filter((line) => !line.includes('derivative'));
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.startsWith(`${stem}_obverse.jpg: `)).toBe(true);
+		expect(result.imported).toBe(1);
+		expect(await mediaOf(host)).not.toBeNull();
+	}, 120_000);
 });

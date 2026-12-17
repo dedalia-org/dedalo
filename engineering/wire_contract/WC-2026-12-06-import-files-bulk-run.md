@@ -305,3 +305,10 @@ portal, section_resource), R18 (an undeclared component_option skips the file be
 exists: no record, no run). Mutants red: the ingest loop stopping at a failure (R16), the processor
 always handed null (R8), the host created before the unit is prepared (R10–R13c, R17, R17c, R18),
 the create outside the transaction (R10, R12–R14, R17).
+
+Review fold of a8078fb694 (same day): the rehearsed path (no-portal outputs on an EXISTING host)
+tries every unit's ingest too — each failure its own line, named by the output — so "every ingest is
+tried" holds on both paths. Gates: R16b (a split whose outputs are BOTH unstaged: exactly one line per
+output, no "produced no importable output" line, imported 0), R16c (two no-portal outputs on an
+existing host, the first unstaged: its line, the second ingested). Mutants red: the extra line
+restored (`else`, R16b), the rehearsed loop stopping at a failure (R16c).
