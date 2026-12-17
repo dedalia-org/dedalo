@@ -44,7 +44,10 @@ import {
 	CREATE_DATABASE_ENCODING_CLAUSE,
 	databaseEncodingProblem,
 } from '../../src/core/install/database_encoding.ts';
-import { bootDatabaseEncodingRefusal } from '../../src/core/install/database_encoding_boot.ts';
+import {
+	bootDatabaseEncodingRefusal,
+	encodingCheckedRead,
+} from '../../src/core/install/database_encoding_boot.ts';
 import {
 	inspectTargetDatabase,
 	type TargetDatabaseState,
@@ -255,7 +258,7 @@ describe('C2. the server boot itself refuses it (src/server.ts startServer, RCY-
 			expect(index, needle).toBeGreaterThan(-1);
 			return index;
 		};
-		const encoding = at('await refuseBootOnNonUtf8Database();');
+		const encoding = at('await refuseBootOnNonUtf8Database()');
 		expect(at('refuseBootOutsideWritableRoots();')).toBeLessThan(encoding);
 		for (const later of [
 			'await resolveDevListenerOrRefuse()',
@@ -281,5 +284,69 @@ describe('D. an unreachable database is not refused (fault-tolerant boot)', () =
 		}));
 		expect(latin1).toContain("database 'museum' is not UTF8 (its encoding is LATIN1)");
 		expect(latin1).toContain(CREATE_DATABASE_ENCODING_CLAUSE);
+	});
+});
+
+// RCZ-221: the database was DOWN at the boot's first ask, so the encoding was never
+// measured; the preamble then held until the data version read and migrated. The
+// wrapped read asks again the first time the database answers — before the state
+// reaches the boot decision (and so before any migration).
+describe('E. a database down at the first ask is asked again before the first migration (RCZ-221)', () => {
+	const STATE = { version: [7, 0, 0] };
+
+	test('unmeasured at boot: the first answered read asks again; a refusal stops it before the state is handed on', async () => {
+		const order: string[] = [];
+		const read = encodingCheckedRead(
+			async () => {
+				order.push('data_version');
+				return STATE;
+			},
+			false,
+			async () => {
+				order.push('encoding');
+				throw new Error('exit 78'); // refuseBootOnNonUtf8Database exits on a measured SQL_ASCII
+			},
+		);
+		await expect(read()).rejects.toThrow('exit 78');
+		expect(order).toEqual(['data_version', 'encoding']);
+	});
+
+	test('still unreachable at the re-ask: the read answers null (the boot keeps holding), then asks again', async () => {
+		const answers = [false, true];
+		let asks = 0;
+		const read = encodingCheckedRead(
+			async () => STATE,
+			false,
+			async () => {
+				asks += 1;
+				return answers.shift() as boolean;
+			},
+		);
+		expect(await read()).toBeNull();
+		expect(await read()).toBe(STATE);
+		expect(await read()).toBe(STATE); // measured: never asked again
+		expect(asks).toBe(2);
+	});
+
+	test('measured at boot, or no answer yet: the encoding is not asked (control)', async () => {
+		let asks = 0;
+		const ask = async () => {
+			asks += 1;
+			return true;
+		};
+		expect(await encodingCheckedRead(async () => STATE, true, ask)()).toBe(STATE);
+		expect(await encodingCheckedRead(async () => null, false, ask)()).toBeNull();
+		expect(asks).toBe(0);
+	});
+
+	test('the boot wires it (source pin): the preamble reads through encodingCheckedRead with the first ask’s verdict', () => {
+		const source = readFileSync(join(ROOT, 'src/server.ts'), 'utf8');
+		expect(source).toContain('const encodingMeasured = await refuseBootOnNonUtf8Database()');
+		expect(source).toContain(
+			'withEncodingRecheck(productionBootSchemaSeams({ hold: bootHold.raise }), encodingMeasured)',
+		);
+		expect(source).toContain(
+			'readDataVersion: encodingCheckedRead(seams.readDataVersion, encodingMeasured)',
+		);
 	});
 });

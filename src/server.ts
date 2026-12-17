@@ -64,7 +64,10 @@ import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
 import { CLIENT_ROOT, publishClientAtBoot } from './core/install/client_publish.ts';
-import { refuseBootOnNonUtf8Database } from './core/install/database_encoding_boot.ts';
+import {
+	encodingCheckedRead,
+	refuseBootOnNonUtf8Database,
+} from './core/install/database_encoding_boot.ts';
 import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
 import {
@@ -138,6 +141,7 @@ import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
 import {
+	type BootSchemaSeams,
 	confirmBootWhenReachable,
 	runBootSchemaPreamble,
 	serverBootConfirmationPlan,
@@ -2112,6 +2116,14 @@ async function warmCoreModuleGraph(): Promise<void> {
 	);
 }
 
+/** The preamble's seams with the encoding asked again at its first answered read (RCZ-221). */
+function withEncodingRecheck(seams: BootSchemaSeams, encodingMeasured: boolean): BootSchemaSeams {
+	return {
+		...seams,
+		readDataVersion: encodingCheckedRead(seams.readDataVersion, encodingMeasured),
+	};
+}
+
 export async function startServer() {
 	installUnhandledRejectionGuard();
 	echoRuntimeVersion();
@@ -2141,8 +2153,10 @@ export async function startServer() {
 	// that is MEASURED non-UTF8 (an older install, a hand-made or restored database) is
 	// REFUSED here, exit 78, before the boot marker, the migrations or any writer — it
 	// would serve silently wrong. One bounded SELECT; an unreachable database boots as
-	// before (the fault-tolerant boot, S1-15). A smoke boot asks too (read-only).
-	await refuseBootOnNonUtf8Database();
+	// before (the fault-tolerant boot, S1-15) — and is asked again the first time the
+	// preamble's data-version read answers, before any migration (RCZ-221,
+	// encodingCheckedRead below). A smoke boot asks too (read-only).
+	const encodingMeasured = await refuseBootOnNonUtf8Database();
 
 	// The dev listener's configuration is checked here, before this function's boot writers
 	// and any listener: a refused TLS pair leaves nothing half-started.
@@ -2240,7 +2254,7 @@ export async function startServer() {
 	const bootHold = bootHoldFor(socketPath, dev);
 	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(
 		smokeBoot,
-		productionBootSchemaSeams({ hold: bootHold.raise }),
+		withEncodingRecheck(productionBootSchemaSeams({ hold: bootHold.raise }), encodingMeasured),
 	);
 
 	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending

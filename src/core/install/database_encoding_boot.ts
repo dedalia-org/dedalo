@@ -20,7 +20,9 @@
  * Read through the engine's own pool (the database the engine will serve —
  * never a second, guessed connection). One SELECT over pg_database: no write.
  * Wiring: server.ts startServer calls refuseBootOnNonUtf8Database() right after
- * the writable-roots check (before the boot marker, migrations or any writer).
+ * the writable-roots check (before the boot marker, migrations or any writer); when
+ * the database did not answer, the boot preamble's data-version read is wrapped by
+ * encodingCheckedRead, so the ask is repeated before the first migration (RCZ-221).
  * Gate: test/unit/database_encoding_native.test.ts (a real SQL_ASCII database
  * refused by a real boot-check child, exit 78; a UTF8 one passes).
  */
@@ -75,21 +77,60 @@ export async function bootDatabaseEncodingRefusal(
 	read: () => Promise<MeasuredEncoding | null> = readEngineDatabaseEncoding,
 	timeoutMs: number = ENCODING_READ_TIMEOUT_MS,
 ): Promise<string | null> {
-	const measured = await boundedRead(read, timeoutMs);
-	if (measured === null) return null;
-	const problem = databaseEncodingProblem(measured.database, measured.encoding);
-	if (problem === null) return null;
-	return `${problem}. Its data must be moved into a UTF8 database (dump it, create the new one with ${CREATE_DATABASE_ENCODING_CLAUSE}, restore, point DB_NAME at it) — the engine does not serve it as it is`;
+	return (await bootDatabaseEncodingVerdict(read, timeoutMs)).refusal;
 }
 
-/** Print the refusal and exit 78 when the engine's database is not UTF8; return otherwise. */
+/** One ask: was the encoding MEASURED (the database answered), and the refusal if not UTF8. */
+async function bootDatabaseEncodingVerdict(
+	read: () => Promise<MeasuredEncoding | null>,
+	timeoutMs: number,
+): Promise<{ measured: boolean; refusal: string | null }> {
+	const measured = await boundedRead(read, timeoutMs);
+	if (measured === null) return { measured: false, refusal: null };
+	const problem = databaseEncodingProblem(measured.database, measured.encoding);
+	if (problem === null) return { measured: true, refusal: null };
+	return {
+		measured: true,
+		refusal: `${problem}. Its data must be moved into a UTF8 database (dump it, create the new one with ${CREATE_DATABASE_ENCODING_CLAUSE}, restore, point DB_NAME at it) — the engine does not serve it as it is`,
+	};
+}
+
+/**
+ * Print the refusal and exit 78 when the engine's database is not UTF8. Returns
+ * whether the encoding was MEASURED (UTF8): false = the database did not answer,
+ * and the boot owes the question again once it does ({@link encodingCheckedRead}).
+ */
 export async function refuseBootOnNonUtf8Database(
-	read?: () => Promise<MeasuredEncoding | null>,
-): Promise<void> {
-	const refusal = await bootDatabaseEncodingRefusal(read);
-	if (refusal === null) return;
+	read: () => Promise<MeasuredEncoding | null> = readEngineDatabaseEncoding,
+): Promise<boolean> {
+	const verdict = await bootDatabaseEncodingVerdict(read, ENCODING_READ_TIMEOUT_MS);
+	if (verdict.refusal === null) return verdict.measured;
 	console.error(
-		`[boot] REFUSED — ${refusal} (exit ${NOT_INSTALLED_EXIT_CODE}; supervisors must not restart)`,
+		`[boot] REFUSED — ${verdict.refusal} (exit ${NOT_INSTALLED_EXIT_CODE}; supervisors must not restart)`,
 	);
 	process.exit(NOT_INSTALLED_EXIT_CODE);
+}
+
+/**
+ * THE DATABASE WAS DOWN AT THE FIRST ASK (RCZ-221). The boot holds until the data
+ * version reads (run/boot.ts readDataVersionWhenReachable), then migrates and serves —
+ * so an encoding left unmeasured at the first ask would never be asked again, and a
+ * SQL_ASCII database that came up late was migrated and served. This wraps the
+ * boot's data-version read: the FIRST time it answers while the encoding is still
+ * unmeasured, the encoding is asked again BEFORE the state is handed on (a measured
+ * non-UTF8 exits 78 there, before any migration); still unreachable → the read
+ * answers null, so the boot keeps holding and asks both again.
+ */
+export function encodingCheckedRead<T>(
+	readDataVersion: () => Promise<T | null>,
+	measuredAtBoot: boolean,
+	ask: () => Promise<boolean> = refuseBootOnNonUtf8Database,
+): () => Promise<T | null> {
+	let measured = measuredAtBoot;
+	return async () => {
+		const state = await readDataVersion();
+		if (state === null || measured) return state;
+		measured = await ask();
+		return measured ? state : null;
+	};
 }

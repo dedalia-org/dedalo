@@ -1601,6 +1601,16 @@ Merged since the last release; these ship with the next one.
       `false` was read as the default 50). The v6 configuration migration turns `false` into `0`.
     - An image annotation file is written correctly when the media path contains a `$` sign.
 
+- **A database that is not UTF8 is now refused at boot even when it starts after the server.**
+
+    The server refuses to start on a database whose encoding is not UTF8 (an older install or a
+    restored database in `SQL_ASCII` or `LATIN1`), because it would serve search results and
+    saved text silently wrong. When the database was not yet answering at that moment — a host
+    reboot where the server starts before PostgreSQL — the server waited for it and then ran
+    its migrations and served it without asking again. It now asks again as soon as the
+    database answers, before any migration, and refuses it then
+    ([Troubleshooting](./install/troubleshooting.md)).
+
 - **A public audiovisual request no longer makes the publication API hold many times the transcription in memory.**
 
     The public API v2 reads the whole transcription of an audiovisual record to place a fragment on its video (`av-fragments`, the MCP `get_av_fragment` tool and `av-indexation-fragment`). On a large transcription with dense markup it kept an object for every mark, tag or entity, and one request could use 15 to 40 times the size of the text: about a gigabyte for a 16 MB transcription, enough for repeated anonymous requests to exhaust a small publication server. It now keeps only the time codes and a count every few thousand characters, so a request uses a few bytes per character of the transcription. The answers are unchanged. See [the API's denial-of-service bounds](./diffusion/publication_api/v2/security.md#denial-of-service-bounds).
