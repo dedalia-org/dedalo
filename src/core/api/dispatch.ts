@@ -1529,8 +1529,9 @@ function unknownAction(action: unknown): DedaloError {
  * a session minted BEFORE maintenance was enabled stayed free to keep writing
  * into the matrix tables during a data-version migration under maintenance —
  * the exact corruption window this closes. Re-checked per request; refuses
- * every non-superuser session with `auth.maintenance` (401 — the
- * unauthenticated status, so the client's relogin policy keys on BOTH codes)
+ * every non-superuser session with `auth.maintenance` (401; the client SHOWS it
+ * as a toast and does NOT send the user to the login screen — error_policy.js
+ * CORE_POLICY maps only `auth.not_logged` to relogin, RCY-317 / RCZ-074)
  * so only root — who enables and lifts maintenance — traverses. Two carve-outs
  * (RCX-290 / RCX-292): a session may still run its OWN login/logout
  * (MAINTENANCE_OWN_SESSION_ACTIONS), and an anonymous pre-auth WRITE (the

@@ -2244,9 +2244,12 @@ export async function startServer() {
 	);
 
 	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending
-	// tasks BEFORE the listener binds — every row at or below it is an orphan of
-	// a previous process (a restart between a COMMIT and its observer drain),
-	// replayed post-listen; every row above it belongs to this process. A smoke
+	// tasks BEFORE the listener binds — every row at or below it is a REPLAY
+	// CANDIDATE (a restart between a COMMIT and its observer drain left it, or a
+	// live peer engine owns it and may be draining it now): the post-listen replay
+	// takes only a row whose owner's lease is free, claimed under the row lock
+	// (pending_task_store.ts pendingTaskHighWater, RCY-144). Every row above it
+	// belongs to this process. A smoke
 	// boot is read-only and replays nothing. Never fatal: a failure only defers
 	// the replay to the next boot.
 	const obligationHighWater = smokeBoot ? 0 : await readObligationHighWater();

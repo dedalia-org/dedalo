@@ -727,3 +727,16 @@ describe("client error contract — rule 5b: a frame is stamped with the tool it
 		).toBeNull();
 	});
 });
+
+// RCZ-074 / RCY-317: dispatch.ts's maintenance gate header (and maintenance_status.md)
+// say a maintenance refusal is a toast, never a trip to the login screen. Measured on
+// the client's own policy resolver, not on a spelling.
+describe('client error contract — auth.maintenance is a toast, never a relogin (RCZ-074)', () => {
+	test('resolve_error_policy: auth.maintenance → toast; auth.not_logged → relogin (control)', async () => {
+		const policy = (await import('../../client/dedalo/core/common/js/error_policy.js')) as {
+			resolve_error_policy: (code: string) => { action: string };
+		};
+		expect(policy.resolve_error_policy('auth.maintenance').action).toBe('toast');
+		expect(policy.resolve_error_policy('auth.not_logged').action).toBe('relogin');
+	});
+});

@@ -830,7 +830,13 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   `claimPendingTask`). A live owner's row is left and logged `left to the live
   process that owns them`; it costs one reserved connection per process.
   `observers_obligation_replayed` counts boot-replayed rows of a dead owner
-  (non-zero after an unclean stop is expected — never caused by a live peer); `observers_obligation_failed` a drain that failed and
+  (non-zero after an unclean stop is expected). A dead owner is judged by its LEASE, not
+  by its process: when PostgreSQL restarts (a minor upgrade, a failover) every engine's
+  lease session ends, and a peer engine that writes no pending task since does not re-take
+  it, so another engine booting in that window reads it as dead and may replay its rows
+  while it lives. The window closes at that engine's next pending-task write (the lease is
+  re-verified there); a restart of every engine after a database restart closes it at once.
+  `observers_obligation_failed` a drain that failed and
   kept its row (attempts + 1, last error in the record) — a recorded failure
   RELEASES the owner stamp (RCZ-082: a failed drain is not in flight), so a
   peer's boot replays it even while the writer lives; on a single instance the
