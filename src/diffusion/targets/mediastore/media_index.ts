@@ -18,6 +18,8 @@
  *   dbs/{db_name}/{table_name}/{key}       ground truth per publication target
  *   auth/{cookie_value}                    PHP-owned (login cookie markers),
  *                                          never touched here
+ *   store_id.json                          THE STORE IDENTITY (RCZ-163): see
+ *                                          below
  *
  * Semantics: a pub/ marker exists ⇔ the key exists in at least one
  * dbs/{db}/{table}/ dir. Appliers recompute that union from the full dir
@@ -65,6 +67,19 @@
  * D7), hasPubMarker throws (a copy round stops, nothing withdrawn). Reading a
  * transient failure as "nothing published there" would unlink live pub/ markers
  * and tell every copy host to delete its copies.
+ *
+ * THE STORE IDENTITY (RCZ-163). The writers create the store with a recursive mkdir, so
+ * a publish while the media volume is unmounted builds a FRESH `.publication/` (and the
+ * media root above it) on the bare mount point — a store that looks real to a check of
+ * "pub/ is a directory" yet holds one record's markers. Its identity cannot be faked
+ * that way: the store's first writer stamps `store_id.json` with a new random id
+ * (origin `writer`, exclusive create), and media_copy's vanished-tree floor
+ * (refuseVanishedStores) compares it with the id the work machine last saw
+ * (its witness, under mediaCopyStateDir — another volume). A fabricated store carries
+ * another id, so nothing is withdrawn or deleted on a copy host from it. A COMPLETE
+ * rebuild (rebuildMediaIndexStore, no error) re-derives the whole store from the
+ * publication databases, so it stamps a new id of origin `rebuild`, which the floor
+ * adopts: the rebuild is the operator's door for a store deliberately replaced.
  *
  * When DEDALO_MEDIA_PATH is not configured every function is a no-op
  * (feature off). PHP glossary: get_base/make_key/apply_table_state/
@@ -189,6 +204,7 @@ const UNION_LOCK_POLL_MAX_MS = 50;
  */
 async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T> {
 	await fs.mkdir(base, { recursive: true });
+	await ensureMarkerStoreIdentity(base);
 	const lockPath = path.join(base, UNION_LOCK_FILE);
 	const boundMs = unionLockBoundOverrideForTests ?? MEDIA_INDEX_UNION_LOCK_BOUND_MS;
 	const deadline = Date.now() + boundMs;
@@ -208,6 +224,85 @@ async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T
 		}
 		await Bun.sleep(pause);
 	}
+}
+
+/** The store identity file (header: THE STORE IDENTITY). */
+export const MARKER_STORE_ID_FILE = 'store_id.json';
+
+/** Who stamped a store's identity: its first writer, or a complete rebuild (adopted by the floor). */
+export interface MarkerStoreIdentity {
+	id: string;
+	origin: 'writer' | 'rebuild';
+}
+
+function parseStoreIdentity(text: string): MarkerStoreIdentity | null {
+	try {
+		const value = JSON.parse(text) as Partial<MarkerStoreIdentity> | null;
+		if (typeof value?.id !== 'string' || value.id === '') return null;
+		if (value.origin !== 'writer' && value.origin !== 'rebuild') return null;
+		return { id: value.id, origin: value.origin };
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The store's identity, or null when it has none (a store older than RCZ-163, or a torn /
+ * foreign file — never adopted). Absent only on ENOENT/ENOTDIR; any other errno throws.
+ */
+export async function readMarkerStoreIdentity(base: string): Promise<MarkerStoreIdentity | null> {
+	try {
+		return parseStoreIdentity(await fs.readFile(path.join(base, MARKER_STORE_ID_FILE), 'utf8'));
+	} catch (error) {
+		if (isAbsent(error)) return null;
+		throw error;
+	}
+}
+
+/** Write `identity` to a temp sibling, fsynced, for a link / rename into place. */
+async function stagedIdentity(base: string, identity: MarkerStoreIdentity): Promise<string> {
+	const tmp = path.join(base, `${MARKER_STORE_ID_FILE}.${crypto.randomUUID()}.tmp`);
+	const handle = await fs.open(tmp, 'wx', 0o644);
+	try {
+		await handle.writeFile(`${JSON.stringify(identity)}\n`);
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+	return tmp;
+}
+
+/**
+ * Stamp the store's identity when it has none — origin `writer`, EXCLUSIVE (a hard link
+ * of a complete temp file: two writers racing leave the first, never a torn file).
+ */
+async function ensureMarkerStoreIdentity(base: string): Promise<void> {
+	if (existsSync(path.join(base, MARKER_STORE_ID_FILE))) return;
+	const tmp = await stagedIdentity(base, { id: crypto.randomUUID(), origin: 'writer' });
+	try {
+		await fs.link(tmp, path.join(base, MARKER_STORE_ID_FILE));
+		const barrier = new DirectoryBarrier();
+		barrier.add(base);
+		barrier.flush();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
+	} finally {
+		await fs.rm(tmp, { force: true });
+	}
+}
+
+/** A COMPLETE rebuild re-stamps the store: a new id of origin `rebuild` (header). */
+async function stampRebuiltStoreIdentity(base: string): Promise<void> {
+	await fs.mkdir(base, { recursive: true });
+	const tmp = await stagedIdentity(base, { id: crypto.randomUUID(), origin: 'rebuild' });
+	try {
+		await fs.rename(tmp, path.join(base, MARKER_STORE_ID_FILE));
+	} finally {
+		await fs.rm(tmp, { force: true });
+	}
+	const barrier = new DirectoryBarrier();
+	barrier.add(base);
+	barrier.flush();
 }
 
 /** Chains fn onto the per-key mutation queue (oracle with_key_lock). */
@@ -924,6 +1019,8 @@ export async function rebuildMediaIndexStore(
 	// of the budget
 	const derivation = await derivePub(deadline);
 	if (derivation !== null) errors.push(derivation);
+	// the store now IS the publication databases' truth: the copy floor may adopt it
+	if (errors.length === 0) await stampRebuiltStoreIdentity(base);
 
 	return {
 		ok: errors.length === 0,

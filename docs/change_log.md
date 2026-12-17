@@ -746,6 +746,16 @@ Merged since the last release; these ship with the next one.
     operator, and each record is checked against that operator's write permission on it; a
     record the operator may not write is reported as failed with its reason, not written.
 
+- **The thesaurus tree no longer reveals how many children a term outside your projects has.**
+
+    Opening a term's children in the thesaurus tree checked only that you could read the
+    section. A user limited to some projects could therefore ask for the children of a term
+    outside those projects and learn how many children it has, by trying one id after
+    another. The term itself is now checked against your projects as well. A term you may
+    not see answers exactly like a term that does not exist: no children and a total of 0.
+
+    Wire contract: `WC-2026-12-06-tree-node-record-scope`.
+
 - **An upload no longer makes the whole server wait while it checks the user's upload space, and two new per-user upload limits apply.**
 
     Before each upload, Dédalo used to go through every file the user had waiting in their upload area. A user with thousands of small unfinished uploads could make every request of every user wait for seconds. The hourly clean-up of abandoned uploads also ran inside whichever request triggered it.
@@ -1608,6 +1618,10 @@ Merged since the last release; these ship with the next one.
 
     When files were imported into a portal (the "Add images" button, a field's own import, or a file processor such as the coin crop) and a value of the import form was refused — a text typed into a number field, for example — the new image record, the link to it and the values saved before the refused one stayed in the database, although the file was reported as failed; importing it again added a second record. The new record, its link and every form value are now saved together — and so is the record the import creates to hold the image (the list's "Add images" button, a named group, a new number in the file name): a refused value leaves none of them, and the file can simply be imported again. An import without a portal checks every form value before saving the first one.
 
+- **Media copy no longer withdraws every record's media when the work server's media volume is not mounted.**
+
+    When the media volume of the work server was not mounted, publishing any record created a new marker store on the empty mount point. The next media copy round took that nearly empty store as real and withdrew the media of every other published record from every publication host. Each marker store now has an identity, and the copy round refuses a store that is not the one it was publishing from. Once the volume is mounted again, the copy carries on. A store replaced on purpose is accepted after **Rebuild media index** finishes without errors. See [Copy mode troubleshooting](./install/publication_host_troubleshooting.md#copy-mode).
+
 - **A field that names the folder of an audiovisual, 3D, PDF or SVG file refuses a value that cannot be a folder.**
 
     A media field can take the folder of its files from another field of the record (the `additional_path` property). Until now only images named by `image_id` checked that value, so an audiovisual or 3D record could be saved with a folder such as `box#1` or `../x`, and its media could no longer be found.
@@ -1680,6 +1694,16 @@ Merged since the last release; these ship with the next one.
     On the RHEL family every instance on a host shares one SELinux policy module, `dedalo_engine`. The installer accepted that module only when its file was byte-equal to the release's own. This release adds a rule to it (the port of each Apache instance's web backend), so installing a second instance on a host that an earlier release had set up stopped at the SELinux step with "an SELinux module named dedalo_engine is loaded that this installer did not write", although that installer had written it. On nginx hosts nothing ever replaced the module, so every later install on such a host was blocked.
 
     The installer now keeps a ledger of every module it ever shipped (`deploy/selinux/shipped_digests.json`), as it does for the unit templates. An earlier release's module is upgraded in place, and the module only ever gains rules, so every instance keeps what it had. `--refresh-units` upgrades it too, on nginx and Apache hosts alike. A module the installer did not write is still refused, and the refusal now says whether no file of it exists or its file is no release's ([Production install](./install/production.md)).
+
+- **Opening large thesaurus levels and searching the tree costs much less, and an oversized tree request is refused instead of running unbounded.**
+
+    To draw each term's "show children" arrow and its ND button, the tree read every child
+    of the term, in order, and checked each child twice. A level of a few hundred terms, or
+    a tree search that opens many terms, therefore read every child of every term shown.
+    Each term now checks its children once, unordered, and stops as soon as it knows the
+    answer. This work is also counted against the per-request work limit
+    (`SERVER_REQUEST_WORK_UNITS`), so a request too large for it is refused with
+    `request.budget_exceeded`.
 
 - **Restoring a deleted record brings back its own media files, never another record's.**
 

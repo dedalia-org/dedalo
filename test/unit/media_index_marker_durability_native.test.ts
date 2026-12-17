@@ -50,6 +50,7 @@ import { closeAllTargetPools } from '../../src/diffusion/targets/mariadb/db.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 import {
 	applyTableState,
+	MARKER_STORE_ID_FILE,
 	overrideMediaIndexBaseForTests,
 	rebuildMediaIndexStore,
 	reconcileMediaIndex,
@@ -67,6 +68,9 @@ let base: string;
 beforeEach(() => {
 	base = mkdtempSync(join(tmpdir(), 'dedalo_marker_durability_'));
 	overrideMediaIndexBaseForTests(base);
+	// an established store: its identity (RCZ-163) is already stamped, so the door's
+	// changes below are its MARKERS only (the stamp's own durability: media_copy_store_identity_native)
+	writeFileSync(join(base, MARKER_STORE_ID_FILE), '{"id":"durability","origin":"writer"}\n');
 });
 
 afterEach(() => {

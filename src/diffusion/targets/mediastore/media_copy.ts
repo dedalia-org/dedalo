@@ -58,7 +58,11 @@
  * media and recovery is a full re-transfer. So a plan is REFUSED (nothing sent, the round
  * fails with `media.not_configured`, the panel red, retried each period) when the tree it
  * was read from cannot be the real one (refuseVanishedTree): the media root is not a
- * directory; the marker store's `pub/` is absent while the host holds anything; or a public
+ * directory; the marker store's `pub/` is absent while the host holds anything; the
+ * store is not the one this work machine has been publishing from — its identity
+ * (media_index.ts THE STORE IDENTITY) is not the witness kept under mediaCopyStateDir,
+ * as a store the writers re-created on a bare mount point during an outage is (RCZ-163:
+ * a publish recreates `pub/` there, so "pub/ exists" alone is fabricable); or a public
  * quality folder holds NO file here while the host holds files under it (an unpublished
  * record keeps its local files, so a legitimately emptied quality folder does not occur —
  * an empty one is an unmounted volume). withdrawStrayMarkers applies the same floor to its
@@ -130,7 +134,12 @@ import {
 	syncHostWith,
 	withdrawNowWith,
 } from './media_copy_apply.ts';
-import { hasPubMarker, makeMarkerKey, markerStoreBase } from './media_index.ts';
+import {
+	hasPubMarker,
+	makeMarkerKey,
+	markerStoreBase,
+	readMarkerStoreIdentity,
+} from './media_index.ts';
 import { type PubTransitionSink, registerPubTransitionSink } from './pub_transitions.ts';
 
 export interface DesiredFile {
@@ -777,6 +786,54 @@ export async function refuseVanishedStores(host: string, held: number): Promise<
 			`the publication marker store ${pubDir} is absent while the host holds ${held} file(s)/marker(s)`,
 		);
 	}
+	const foreign = await foreignStore(path.dirname(pubDir));
+	if (held > 0 && foreign !== null) throw vanishedTree(host, foreign);
+}
+
+/** THE WITNESS: the store identity this work machine last published from (mediaCopyStateDir). */
+const STORE_WITNESS_FILE = 'marker_store_witness.json';
+
+async function readStoreWitness(): Promise<string | null> {
+	try {
+		const value = JSON.parse(
+			await fs.readFile(path.join(mediaCopyStateDir(), STORE_WITNESS_FILE), 'utf8'),
+		) as { id?: unknown } | null;
+		return typeof value?.id === 'string' && value.id !== '' ? value.id : null;
+	} catch (error) {
+		if (error instanceof SyntaxError) return null; // a torn witness is re-taken from the store
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+		throw error;
+	}
+}
+
+/** Record `id` as the witness (atomic; the state dir is the copy worker's own). */
+async function adoptStoreWitness(id: string): Promise<void> {
+	await fs.mkdir(mediaCopyStateDir(), { recursive: true, mode: 0o700 });
+	await writeAtomic(
+		path.join(mediaCopyStateDir(), STORE_WITNESS_FILE),
+		`${JSON.stringify({ id })}\n`,
+	);
+}
+
+/**
+ * Why the marker store at `base` is not the one this machine publishes from, or null
+ * (RCZ-163, header). No witness yet → the store's identity is adopted (the first copy
+ * round, or the first after an upgrade from a store without one). A store with no
+ * identity while a witness exists is foreign (re-created, or never stamped). A
+ * different identity is adopted ONLY from a complete rebuild (origin `rebuild`); one of
+ * origin `writer` is a store the writers made on their own — on a bare mount point.
+ */
+async function foreignStore(base: string): Promise<string | null> {
+	const identity = await readMarkerStoreIdentity(base);
+	const witness = await readStoreWitness();
+	if (identity !== null && identity.id === witness) return null;
+	if (identity !== null && (witness === null || identity.origin === 'rebuild')) {
+		await adoptStoreWitness(identity.id);
+		return null;
+	}
+	if (witness === null) return null; // a store older than its identity: the other floors judge it
+	return `the publication marker store ${base} is not the one this server has been publishing from (its identity is ${identity === null ? 'absent' : `'${identity.id}', written by a publish`}, the last one seen is '${witness}') — a media volume that is not mounted (a publish re-created the store on the bare mount point); once the volume is back the round passes, and for a store replaced on purpose run the media index rebuild (Maintenance → media control), which this floor adopts`;
 }
 
 /**

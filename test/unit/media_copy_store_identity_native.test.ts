@@ -1,0 +1,160 @@
+/**
+ * RCZ-163 — the copy floor tells the marker store it published from from one the engine's
+ * own writers re-created on a bare mount point.
+ *
+ * THE FINDING. The vanished-tree floor (media_copy.ts refuseVanishedStores, RCY-096) read
+ * "`pub/` is a directory" as evidence the media volume is mounted. The marker writers
+ * create the store with a recursive mkdir, so ONE publish during an outage recreated
+ * `.publication/pub/<key>` on the mount point, the floor passed, and the auto-applied
+ * media_copy round withdrew every other marker on every copy host.
+ *
+ * THE RULE. The store's first writer stamps `store_id.json` (origin `writer`); the floor
+ * compares it with its witness under mediaCopyStateDir (another volume) and adopts a new
+ * identity only when it has none yet or the identity comes from a COMPLETE rebuild.
+ *
+ * Legs: the first round adopts; an outage + publish is refused (the RCZ-163 scenario, red
+ * on HEAD) by both doors (planCopy, the floor withdrawStrayMarkers calls); the volume back
+ * passes; a store replaced on purpose passes after a rebuild; a store with no identity
+ * under a witness is refused, yet a host holding nothing is never held; a torn identity is
+ * never adopted. Mutants: adoption of a `writer` identity under a witness → red; the
+ * floor's identity check removed → red.
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { overrideMediaProtectionPathsForTests } from '../../src/core/media/protection.ts';
+import type { MediaManifest } from '../../src/core/publication_host/agent_client.ts';
+import {
+	overrideMediaCopyStateDirForTests,
+	planCopy,
+	refuseVanishedStores,
+} from '../../src/diffusion/targets/mediastore/media_copy.ts';
+import {
+	applyTableState,
+	MARKER_STORE_ID_FILE,
+	overrideMediaIndexBaseForTests,
+	readMarkerStoreIdentity,
+	rebuildMediaIndexStore,
+} from '../../src/diffusion/targets/mediastore/media_index.ts';
+import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
+
+const HOST = 'rcz163';
+const DB = 'zzrcz163_db';
+const TABLE = 'zzrcz163_t';
+const TIPO = 'test3';
+const QUALITIES = ['image/1.5MB'];
+
+let root: string;
+let stateDir: string;
+let store: string;
+
+beforeEach(() => {
+	root = scratchMediaRoot('dedalo_rcz163_');
+	stateDir = mkdtempSync(join(tmpdir(), 'dedalo_rcz163_state_'));
+	store = join(root, '.publication');
+	overrideMediaProtectionPathsForTests({ mediaRoot: root, authStorePath: join(stateDir, 'auth') });
+	overrideMediaIndexBaseForTests(store);
+	overrideMediaCopyStateDirForTests(stateDir);
+});
+
+afterEach(() => {
+	overrideMediaCopyStateDirForTests(null);
+	overrideMediaIndexBaseForTests(null);
+	overrideMediaProtectionPathsForTests(null);
+	rmSync(root, { recursive: true, force: true });
+	rmSync(stateDir, { recursive: true, force: true });
+	rmSync(`${root}.mounted`, { recursive: true, force: true });
+});
+
+const witness = (): string | null => {
+	const file = join(stateDir, 'marker_store_witness.json');
+	return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { id: string }).id : null;
+};
+
+/** The floor's verdict for a host holding `held` files/markers: null = passes, else the message. */
+async function floor(held = 5): Promise<string | null> {
+	try {
+		await refuseVanishedStores(HOST, held);
+		return null;
+	} catch (error) {
+		expect((error as { code?: string }).code).toBe('media.not_configured');
+		return (error as Error).message;
+	}
+}
+
+/** The volume drops: the real store goes away (kept aside), the mount point stays. */
+function unmount(): void {
+	renameSync(store, `${root}.mounted`);
+}
+
+/** The volume is back: whatever a writer made on the bare mount point is covered again. */
+function remount(): void {
+	rmSync(store, { recursive: true, force: true });
+	renameSync(`${root}.mounted`, store);
+}
+
+/** A copy host holding markers of records 1..3 (no files), for planCopy. */
+const manifest = async (): Promise<MediaManifest> => ({
+	entries: [],
+	irregular: [],
+	markers: [`${TIPO}_1`, `${TIPO}_2`, `${TIPO}_3`],
+});
+
+describe('RCZ-163: the marker store the floor trusts is the one it published from', () => {
+	test('the first round adopts the store a writer stamped', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1, 2, 3], []);
+		const identity = await readMarkerStoreIdentity(store);
+		expect(identity?.origin).toBe('writer');
+		expect(await floor()).toBeNull();
+		expect(witness()).toBe(identity?.id ?? 'missing');
+	});
+
+	test('an outage + one publish: the re-created store is REFUSED by the floor and by planCopy', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1, 2, 3], []);
+		expect(await floor()).toBeNull();
+		unmount();
+		await applyTableState(DB, TABLE, TIPO, [4], []); // data publication needs no media volume
+		expect(existsSync(join(store, 'pub', `${TIPO}_4`))).toBe(true); // "pub/ exists" — fabricated
+		expect(await floor()).toContain('is not the one this server has been publishing from');
+		await expect(planCopy(HOST, { qualities: () => QUALITIES, manifest })).rejects.toThrow(
+			'is not the one this server has been publishing from',
+		);
+		// a host holding nothing has nothing to lose: never held
+		expect(await floor(0)).toBeNull();
+		remount();
+		expect(await floor()).toBeNull(); // the volume back: the round passes again
+	});
+
+	test('a store replaced on purpose passes once a COMPLETE rebuild stamped it', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1], []);
+		expect(await floor()).toBeNull();
+		const first = witness();
+		rmSync(store, { recursive: true, force: true });
+		await applyTableState(DB, TABLE, TIPO, [1], []);
+		expect(await floor()).not.toBeNull(); // a writer's store: refused
+		const report = await rebuildMediaIndexStore([], async () => []);
+		expect(report.ok).toBe(true);
+		expect((await readMarkerStoreIdentity(store))?.origin).toBe('rebuild');
+		expect(await floor()).toBeNull();
+		expect(witness()).not.toBe(first); // adopted
+	});
+
+	test('no identity under a witness, or a torn one, is refused — never adopted', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1], []);
+		expect(await floor()).toBeNull();
+		const adopted = witness();
+		rmSync(join(store, MARKER_STORE_ID_FILE));
+		expect(await floor()).toContain('its identity is absent');
+		writeFileSync(join(store, MARKER_STORE_ID_FILE), '{"id":');
+		expect(await floor()).toContain('is not the one this server has been publishing from');
+		expect(witness()).toBe(adopted);
+	});
+
+	test('a store older than its identity, with no witness yet, is judged by the other floors only', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1], []);
+		rmSync(join(store, MARKER_STORE_ID_FILE));
+		expect(await floor()).toBeNull();
+		expect(witness()).toBeNull(); // nothing to adopt until a writer stamps it
+	});
+});

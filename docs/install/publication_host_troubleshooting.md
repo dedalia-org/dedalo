@@ -980,6 +980,7 @@ museum_org check` (or `apply`), never `bun run provision` from the agent's code 
 | --- | --- | --- |
 | a pending deletion turns red: the agent could not be reached | the publication server's agent was down or unreachable when the record was unpublished | the marker may still be there, so the files may **STILL BE PUBLIC**; bring the host back and run **Reconcile media copy** in the panel. Until then, if consent was withdrawn, take the host or its media offline |
 | a pending deletion turns red: the deletion was not confirmed | the marker was removed but the host's file list still lists the files | the files already answer "not found" (the marker is gone); bring the host back and the next check completes the deletion |
+| every copy round fails with *the publication marker store … is not the one this server has been publishing from* | the media volume of the work server is not mounted, and a publication made meanwhile created a new, almost empty marker store on the bare mount point; the copy stops so that it does not withdraw every published record's media from the host | mount the volume again: the next round passes. If you replaced the media store on purpose (a new disk, a fresh media directory), run **Rebuild media index** in Maintenance → Media control: once it finishes without errors, the copy trusts the rebuilt store |
 
 ## Public check
 

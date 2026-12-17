@@ -828,6 +828,12 @@ const EXEMPT: Readonly<Record<string, ExemptEntry>> = {
 	'src/diffusion/targets/mediastore/media_copy.ts#NdjsonShaCache.open': {
 		why: "Creates the media-copy worker's OWN state directory (mediaCopyStateDir), not a publication target; the module is a target-root module only because it reads pub/ markers.",
 	},
+	'src/diffusion/targets/mediastore/media_copy.ts#adoptStoreWitness': {
+		why: "Writes the media-copy worker's OWN witness of the marker store's identity under mediaCopyStateDir (RCZ-163), not a publication target; the module is a target-root module only because it reads pub/ markers.",
+	},
+	'src/diffusion/targets/mediastore/media_index.ts#stampRebuiltStoreIdentity': {
+		why: "Re-stamps the marker store's identity file (store_id.json — no marker, never read by a web server) after a COMPLETE rebuild, whose every marker write already ran under its fences; one atomic rename, order-free against any runner (a writer only creates the file when it is absent).",
+	},
 	'src/diffusion/targets/mediastore/media_copy.ts#openShaCache': {
 		why: "Opens the media-copy worker's OWN sha cache file under mediaCopyStateDir (read side), not a publication target; the module is a target-root module only because it reads pub/ markers.",
 	},
