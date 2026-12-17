@@ -964,7 +964,10 @@ export function withdrawNow(host: string, keys: readonly string[]): Promise<void
  * its own process, so a flip made elsewhere (a crashed runner, an out-of-machine runner,
  * a relay that ran out of time) is caught by the media_copy reconcile's apply, which
  * calls this BEFORE queueing behind a running lane unit (a long first copy or AV round),
- * never after it. Reads ONE manifest page (hostMediaMarkers). Not a copy host → 0.
+ * never after it. Reads the agent's `pub/` markers only (hostMediaMarkers: media.markers,
+ * paged, never the file list), within the manifest ceilings — the count and characters of
+ * DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_* bound this walk too, past them it refuses (RCZ-188).
+ * Not a copy host → 0.
  */
 export async function withdrawStrayMarkers(host: string): Promise<number> {
 	if (!(await hostTakesCopy(host))) return 0;

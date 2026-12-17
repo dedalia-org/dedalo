@@ -18,6 +18,7 @@
  * `override` argument).
  */
 
+import { int4RowIds } from '../concepts/section_id.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
@@ -51,18 +52,34 @@ export async function recordPublicationVerdicts(
 		return verdicts;
 	}
 	const publicationTipo = await publicationComponentOf(sectionTipo);
-	const rows = (await sql.unsafe(
-		`SELECT section_id, relation FROM "${table}"
-		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-		// Bun.sql binds an array as a PG array LITERAL (node_repository.ts idiom).
-		[sectionTipo, `{${ids.join(',')}}`],
-	)) as { section_id: number; relation: Record<string, unknown> | string | null }[];
 	for (const id of ids) verdicts.set(id, 'absent');
-	for (const row of rows) {
+	for (const row of await readVerdictRows(table, sectionTipo, ids)) {
 		const record = recordOf(sectionTipo, row);
 		verdicts.set(record.section_id, existingVerdict(record, publicationTipo, override));
 	}
 	return verdicts;
+}
+
+type VerdictRow = { section_id: number; relation: Record<string, unknown> | string | null };
+
+/**
+ * The rows of `ids` that exist, in one read. THE INT4 ROW-ID LAW: an id past the int4
+ * `section_id` column names no row — it stays 'absent' (it owes its unpublish), never a
+ * `::int[]` cast that fails the whole verdict read (22003).
+ */
+async function readVerdictRows(
+	table: string,
+	sectionTipo: string,
+	ids: readonly number[],
+): Promise<VerdictRow[]> {
+	const rowIds = int4RowIds(ids);
+	if (rowIds.length === 0) return [];
+	return (await sql.unsafe(
+		`SELECT section_id, relation FROM "${table}"
+		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+		// Bun.sql binds an array as a PG array LITERAL (node_repository.ts idiom).
+		[sectionTipo, `{${rowIds.join(',')}}`],
+	)) as VerdictRow[];
 }
 
 /** An existing row's verdict: the plan override first, then the shared flag rule. */

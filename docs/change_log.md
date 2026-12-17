@@ -1580,6 +1580,10 @@ Merged since the last release; these ship with the next one.
     its waiver), no update run or open order — so a job queued before maintenance was lifted
     no longer runs on a live installation.
 
+- **A publication run no longer fails on a record id too large to exist.**
+
+    A record id larger than any record can have (above 2,147,483,647), reaching a publication through an imported list or a reference to a remote record, made the database refuse the whole read, so the publication batch around it failed, together with the check that a record still exists and the check of its publication flag. Such an id now simply names no record: the records beside it are published, and the id itself is treated as a record that does not exist.
+
 - **An open publication progress window no longer piles up database reads when the database is slow.**
 
     The publication progress bar and the maintenance panel's live publication queue read their state from the database several times a second. When the database answered more slowly than that, each open window started a new read before the previous one had finished, so a slow database received ever more reads from the same windows, which slowed it further for everyone. Each window now waits for its read to finish before starting the next one. Two new counters on the server's counters page, `diffusion_job_streams_opened` and `diffusion_job_streams_closed`, show how many progress windows are open.

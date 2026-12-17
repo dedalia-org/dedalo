@@ -14,7 +14,11 @@
  * projection and allowlist gates are identical to the core reader.
  */
 
-import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
+import {
+	canonicalizeStoredSectionId,
+	int4RowIds,
+	isSectionId,
+} from '../../core/concepts/section_id.ts';
 import type { Sqo } from '../../core/concepts/sqo.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { assertMatrixTable, MATRIX_JSONB_COLUMNS } from '../../core/db/matrix.ts';
@@ -49,6 +53,11 @@ export async function readMatrixRecords(
 		}
 		return address;
 	});
+	// THE INT4 ROW-ID LAW (int4RowIds): an address past the int4 `section_id` column names no
+	// row — absent, like any missing id — never a `::int[]` cast that aborts the whole batch
+	// read (22003) as an untyped failure.
+	const rowIds = int4RowIds(numericIds);
+	if (rowIds.length === 0) return [];
 
 	const jsonbProjection = MATRIX_JSONB_COLUMNS.map(
 		(column) => `"${column}", "${column}"::text AS "${column}__text"`,
@@ -59,7 +68,7 @@ export async function readMatrixRecords(
 		 FROM "${tableName}"
 		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])
 		 ORDER BY section_id ASC`,
-		[sectionTipo, `{${numericIds.join(',')}}`],
+		[sectionTipo, `{${rowIds.join(',')}}`],
 	)) as Record<string, unknown>[];
 
 	return rows.map((row) => {
@@ -153,7 +162,7 @@ export async function* selectRecordBatches(
  * read (DIFF-2 revalidation). A batch is resolved BEFORE its fenced unit takes
  * the target; while it waited, a record may have been deleted from the
  * archive. The runner re-asks under the lock, and a vanished record is
- * unpublished instead of written. Non-address ids are never "existing".
+ * unpublished instead of written. Non-address ids (and ids past int4) are never "existing".
  * Returns canonical-string keys (String(section_id)).
  */
 export async function existingSectionIds(
@@ -161,11 +170,8 @@ export async function existingSectionIds(
 	sectionTipo: string,
 	sectionIds: readonly (number | string)[],
 ): Promise<Set<string>> {
-	const addresses: number[] = [];
-	for (const id of sectionIds) {
-		const address = canonicalizeStoredSectionId(id);
-		if (isSectionId(address)) addresses.push(Number(address));
-	}
+	// Past-int4 addresses name no row (int4RowIds): never "existing", never a failed cast.
+	const addresses = int4RowIds(sectionIds.map((id) => canonicalizeStoredSectionId(id)));
 	if (addresses.length === 0) return new Set();
 	assertMatrixTable(tableName);
 	const rows = (await sql.unsafe(
