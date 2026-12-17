@@ -31,6 +31,7 @@ import {
 	ACTIVITY_DATA_MAX_BYTES,
 	ACTIVITY_FIELD_MAX_CHARS,
 	logActivity,
+	storableText,
 } from '../../src/core/api/handlers/activity_log.ts';
 import { pruneMatrixEventRowsByAge } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -208,6 +209,51 @@ describe('activity row bound (audit 2026-08-26 SEC-21)', () => {
 		expect(stored?.host.length).toBeLessThan(ACTIVITY_FIELD_MAX_CHARS + 64);
 		expect(stored?.host).toContain('truncated');
 	}, 60_000);
+});
+
+describe('a caller string jsonb cannot hold never drops the row (RCZ-071)', () => {
+	test('a login denial whose username holds NUL / a lone high / a lone low surrogate stores ONE row each', async () => {
+		for (const [index, poison] of ['\u0000', '\uD800', '\uDC00'].entries()) {
+			const marker = `${PROBE_SUFFIX}_j${index}`;
+			const before = probeRows(await loginRows(), marker).length;
+			const result = await login(
+				`${marker}_${poison}_x`,
+				'wrong-password',
+				`203.0.113.${90 + index}`,
+			);
+			expect(result.ok).toBe(false);
+			const mine = probeRows(await loginRows(), marker);
+			expect([marker, mine.length - before]).toEqual([marker, 1]);
+			for (const row of mine) plantedSectionIds.push(row.section_id);
+			const stored = String(mine.at(-1)?.payload.username);
+			expect(stored).toBe(`${marker}_\uFFFD_x`);
+		}
+	}, 60_000);
+
+	test('a cut at the field bound never leaves half of an astral pair', async () => {
+		const marker = `${PROBE_SUFFIX}_k`;
+		// the emoji's high surrogate sits at unit 511 — the last unit the bound keeps
+		const field = `${marker}${'a'.repeat(ACTIVITY_FIELD_MAX_CHARS - 1 - marker.length)}😀${'b'.repeat(100)}`;
+		expect(field.charCodeAt(ACTIVITY_FIELD_MAX_CHARS - 1)).toBeGreaterThanOrEqual(0xd800);
+		await logActivity({
+			what: 'LOG IN',
+			tipo: LOGIN_TIPO,
+			userId: -666,
+			host: 'localhost',
+			data: { msg: `cut probe ${marker}`, file_data: field },
+		});
+		const mine = probeRows(await loginRows(), marker);
+		expect(mine.length).toBe(1);
+		plantedSectionIds.push(mine[0]?.section_id as number);
+		const stored = String(mine[0]?.payload.file_data);
+		expect(stored).toContain('truncated');
+		expect(stored.startsWith(`${marker}a`)).toBe(true);
+		expect(stored).not.toContain('😀');
+	}, 60_000);
+
+	test('storableText: NUL and unpaired surrogates become U+FFFD, a pair is kept', () => {
+		expect(storableText('a\u0000b\uD800c\uDC00d😀')).toBe('a\uFFFDb\uFFFDc\uFFFDd😀');
+	});
 });
 
 describe('retention windows actually delete (audit 2026-08-26 PUB-14)', () => {

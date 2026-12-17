@@ -634,6 +634,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-17-account-rank-guard`.
 
+- **An Activity row is no longer lost when the request carried an unusual character.**
+
+    A login name, an option or a file name holding a NUL character or a broken Unicode
+    sequence made the database refuse the whole Activity row, and the action — a refused
+    login, an export, an upload — left no trace in the Activity area. Such characters are
+    now stored as the replacement character (�), and a long value is cut without breaking
+    an emoji in two, so every action keeps its row.
+
 - **A downloaded audiovisual fragment is always the excerpt its index entry describes, and the fragment folders have a size limit.**
 
     The "Download fragment" buttons of an index entry cut an excerpt of the recording. The start and end of that excerpt used to come from the request, so anyone allowed to read a recording could ask for any span under any entry number, and fill each `fragments` folder with full-length copies.
@@ -670,6 +678,14 @@ Merged since the last release; these ship with the next one.
     The web-server rules serve a published file only from a public quality folder, and refuse to treat a folder of the same name deeper in the path as that quality. The subtitles folder and the folder of images inserted into rich text were protected this way only while the public list named them, which is the default. If you set `DEDALO_MEDIA_PUBLIC_QUALITIES` without them, they are now protected too. With the default list, the generated rules do not change.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
+- **The wiped-filter and portal-order reconcile applies now write as the operator who pressed them.**
+
+    In Maintenance › Reconcile, applying `wiped_filter_projects` or `portal_declared_order`
+    wrote every repaired record as the superuser: the Time Machine named root, and the write
+    was not checked against the operator's own grants. Both applies now write as the
+    operator, and each record is checked against that operator's write permission on it; a
+    record the operator may not write is reported as failed with its reason, not written.
 
 - **An upload no longer makes the whole server wait while it checks the user's upload space, and two new per-user upload limits apply.**
 

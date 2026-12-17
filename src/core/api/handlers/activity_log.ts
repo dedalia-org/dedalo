@@ -150,10 +150,35 @@ export interface ActivityEntry {
 export const ACTIVITY_FIELD_MAX_CHARS = 512;
 export const ACTIVITY_DATA_MAX_BYTES = 8 * 1024;
 
-/** Shorten one over-long string, saying what was done. */
+/**
+ * Shorten one over-long string, saying what was done — and make it STORABLE first.
+ *
+ * UNREFUSABLE BY CONSTRUCTION (RCZ-071): the row's strings bind through
+ * encodeForJsonb, which refuses U+0000 and unpaired surrogates (RCX-192). A caller
+ * string holding one (a login username, an export option, an upload filename) made
+ * the whole row throw — swallowed below, so the action left NO audit row at all. So
+ * every stored string is made well-formed here, the ONE door every emitter shares:
+ * U+0000 and each unpaired surrogate become U+FFFD, and the cut lands on a code-point
+ * boundary (a slice at 512 must not split an astral pair into a lone high surrogate).
+ */
 function truncateField(value: string): string {
-	if (value.length <= ACTIVITY_FIELD_MAX_CHARS) return value;
-	return `${value.slice(0, ACTIVITY_FIELD_MAX_CHARS)}…[truncated, ${value.length} chars]`;
+	const clean = storableText(value);
+	if (clean.length <= ACTIVITY_FIELD_MAX_CHARS) return clean;
+	return `${codePointPrefix(clean, ACTIVITY_FIELD_MAX_CHARS)}…[truncated, ${clean.length} chars]`;
+}
+
+/** Every unpaired UTF-16 surrogate (global — json_codec's LONE_SURROGATE, replaced not tested). */
+const LONE_SURROGATES = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** `value` with U+0000 and every unpaired surrogate replaced by U+FFFD: jsonb holds it. */
+export function storableText(value: string): string {
+	return value.replaceAll('\u0000', '\uFFFD').replace(LONE_SURROGATES, '\uFFFD');
+}
+
+/** The first `max` UTF-16 units of a well-formed string, never ending inside a pair. */
+function codePointPrefix(value: string, max: number): string {
+	const last = value.charCodeAt(max - 1);
+	return last >= 0xd800 && last <= 0xdbff ? value.slice(0, max - 1) : value.slice(0, max);
 }
 
 /**
