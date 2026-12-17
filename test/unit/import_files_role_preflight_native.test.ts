@@ -43,6 +43,18 @@
  *      with a stored value links the child and writes both roles.
  *   R5 (RCZ-117, no portal) a pre-matched import whose later VALUE the door
  *      refuses: the values are rehearsed first — no filename, no run, no media.
+ *   R6 (RCZ-117 review fold) a portal import + a target_date role: the capture
+ *      date is read once, OUTSIDE the file's transaction (the reader refuses
+ *      inside one) — imported, the child linked.
+ *   R7 (RCZ-117 review fold) the file-processor path (importIntoPortal): a
+ *      processor output added through the portal + a refused later VALUE rolls
+ *      the child, the link and the filename back. R8 control: a stored value.
+ *   R9 (RCZ-117 review fold) a birth rolled back is FORGOTTEN: the id the
+ *      rollback hands back to the counter, taken by another create before the
+ *      batch's next file names it, is probed for scope like any existing record
+ *      (left marked "born in this run" it would be written unprobed).
+ *   R3 also pins the run: minted before the transaction (the portal add writes),
+ *      it survives the rollback EMPTY — the first-write registry's contract.
  *
  * SITUATION: the generic `test` TLD — test3 records created at runtime (root,
  * a global admin: no permission noise; the refusals here are ROUTING, which
@@ -53,10 +65,20 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { requestStructureLimits } from '../../src/core/api/request_budget.ts';
 import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
+import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
+import * as matrixModule from '../../src/core/db/matrix.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { isInTransaction, sql } from '../../src/core/db/postgres.ts';
 import * as fileDate from '../../src/core/media/file_date.ts';
@@ -66,7 +88,9 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import * as recordScope from '../../src/core/security/record_scope.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { registerFileProcessor } from '../../src/core/tools/import_files_match.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -539,6 +563,14 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 			expect(await readMatrixRecord('matrix_test', SECTION, id), `child ${id}`).toBeNull();
 		}
 		expect(existsSync(staged)).toBe(true);
+		// the run was minted before the transaction (the portal add writes) and
+		// survives the rollback EMPTY: no Time Machine row carries it
+		const run = mustGet(result.bulk_process_id, 'the run minted before the transaction');
+		const carried = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE bulk_process_id = $1',
+			[run],
+		)) as { n: number }[];
+		expect(carried[0]?.n).toBe(0);
 	}, 60_000);
 
 	test('R4 control: the same portal import with a value the door stores links the child and writes both roles', async () => {
@@ -574,4 +606,149 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(result.bulk_process_id).toBeNull();
 		expect(existsSync(staged)).toBe(true);
 	}, 60_000);
+	test('R6 a portal import + a target_date role: the capture date is read once, OUTSIDE the file transaction', async () => {
+		const host = await scratchRecord();
+		stage(`${TOKEN}-r6.jpg`);
+		const request = portalRequest(host, `${TOKEN}-r6.jpg`, [{ value: 7 }]);
+		(request.tool_config.ddo_map as unknown[]).push(DATE_ROLE);
+		const reads: boolean[] = [];
+		const reader = spyOn(fileDate, 'getMediaFileDate').mockImplementation(async () => {
+			reads.push(isInTransaction());
+			return null;
+		});
+		let result: ImportData;
+		try {
+			result = await runImport(request);
+		} finally {
+			reader.mockRestore();
+		}
+		const children = await portalChildrenOf(host);
+		scratchIds.push(...children);
+		expect(reads).toEqual([false]);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		expect(children).toHaveLength(1);
+	}, 120_000);
+
+	/** A test processor: one copy of the upload, added through PORTAL on the host (importIntoPortal). */
+	const PROCESSOR = 'zz_rcz117_split';
+	registerFileProcessor(PROCESSOR, async (input) => {
+		const source = String(input.file_path);
+		const tmpName = `${String(input.file_name).replace(/\.jpg$/, '')}_out.jpg`;
+		copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
+		return {
+			ok: true,
+			message: '',
+			outputs: [{ tmpName, fileName: tmpName, portalComponentTipo: PORTAL }],
+		};
+	});
+
+	/** A processor-flow request onto `host` (default mode): filename role, then the number role. */
+	const processorRequest = (host: number, name: string, numberEntries: unknown[]) => {
+		const request = portalRequest(host, name, numberEntries);
+		(request.tool_config as Record<string, unknown>).file_processor = [
+			{ function_name: PROCESSOR },
+		];
+		request.files_data = [
+			{ name, tmp_name: name, extension: 'jpg', file_processor: PROCESSOR } as never,
+		];
+		return request;
+	};
+
+	test("R7 the file-processor path: a refused later VALUE rolls back the processor output's child, the link and the filename (RCZ-117)", async () => {
+		const host = await scratchRecord();
+		const staged = stage(`${TOKEN}-r7.jpg`);
+		const before = await test3Ceiling();
+		const result = await runImport(processorRequest(host, `${TOKEN}-r7.jpg`, ['not an item']));
+		const after = await test3Ceiling();
+		for (let id = before + 1; id <= after; id++) {
+			if ((await readMatrixRecord('matrix_test', SECTION, id)) !== null) scratchIds.push(id);
+		}
+		expect(result.imported).toBe(0);
+		expect(result.errors.length).toBeGreaterThan(0);
+		expect(await portalChildrenOf(host)).toEqual([]);
+		expect(await filenameOf(host)).toEqual([]);
+		expect(await numberOf(host)).toEqual([]);
+		for (let id = before + 1; id <= after; id++) {
+			expect(await readMatrixRecord('matrix_test', SECTION, id), `child ${id}`).toBeNull();
+		}
+		expect(existsSync(staged)).toBe(true);
+	}, 60_000);
+
+	test('R8 control: the processor path with a stored value links the output and writes both roles', async () => {
+		const host = await scratchRecord();
+		stage(`${TOKEN}-r8.jpg`);
+		const result = await runImport(processorRequest(host, `${TOKEN}-r8.jpg`, [{ value: 7 }]));
+		const children = await portalChildrenOf(host);
+		scratchIds.push(...children);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		expect(children).toHaveLength(1);
+		const names = (await filenameOf(host)) as { value?: unknown }[];
+		expect(names.map((item) => item.value)).toEqual([`${TOKEN}-r8.jpg`]);
+		const numbers = (await numberOf(host)) as { value?: unknown }[];
+		expect(numbers.map((item) => item.value)).toEqual([7]);
+	}, 120_000);
+
+	test('R9 a birth the file transaction rolled back is forgotten: the handed-back id is probed for scope when a later file names it', async () => {
+		// File 1 links a child (the counter's next id N) and is refused by value: the
+		// child rolls back, N returns to the counter. Another create takes N (here,
+		// right before file 2's existence read of N). File 2 names N by its filename
+		// (enumerate): N is an EXISTING record now — someone else's — and must be
+		// asked the record-scope rule, never admitted as "born in this run".
+		const host = await scratchRecord();
+		const first = `${TOKEN}-r9a.jpg`;
+		const reissued = (await currentCounterFloor('matrix_test', SECTION)) + 1;
+		const second = `${reissued}-${TOKEN}-r9b.jpg`;
+		stage(first);
+		stage(second);
+		const original = matrixModule.readMatrixRecord;
+		let taken = false;
+		const reader = spyOn(matrixModule, 'readMatrixRecord').mockImplementation(
+			async (table, sectionTipo, sectionId, ...rest) => {
+				if (!taken && sectionTipo === SECTION && sectionId === reissued && !isInTransaction()) {
+					taken = true;
+					await createSectionRecord(SECTION, USER_ID, new Date(), reissued);
+					scratchIds.push(reissued);
+				}
+				return original(table, sectionTipo, sectionId, ...rest);
+			},
+		);
+		const probed: string[] = [];
+		const probe = spyOn(recordScope, 'assertRecordWriteTarget').mockImplementation(
+			async (sectionTipo: string, sectionId: number, _principal: unknown, door?: string) => {
+				probed.push(`${sectionTipo}/${sectionId} ${door}`);
+			},
+		);
+		try {
+			await runImport({
+				section_tipo: SECTION,
+				tipo: MEDIA,
+				key_dir: KEY_DIR,
+				tool_config: {
+					import_mode: 'section',
+					import_file_name_mode: 'enumerate',
+					ddo_map: [
+						{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+						{ role: 'component_option', tipo: PORTAL, section_tipo: SECTION },
+						filenameRole,
+						VALUE_ROLE,
+					],
+				},
+				components_temp_data: [{ ...VALUE_ROLE, entries: ['not an item'] }],
+				files_data: [
+					{ name: first, tmp_name: first, section_id: host, component_option: PORTAL },
+					{ name: second, tmp_name: second, component_option: PORTAL },
+				],
+			});
+		} finally {
+			reader.mockRestore();
+			probe.mockRestore();
+		}
+		// the situation was built: file 1's child took N and handed it back, another create took it
+		expect(taken).toBe(true);
+		// the RECORD binding's own probe (assertWritableRecord's door) — the role writes'
+		// authorization probes the record under their own doors whatever the memo says
+		expect(probed).toContain(`${SECTION}/${reissued} tool_import_files.import_files`);
+	}, 120_000);
 });

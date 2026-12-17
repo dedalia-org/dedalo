@@ -242,3 +242,14 @@ No wire change. The response shape `{summary, errors, imported, bulk_process_id}
   language — restore, component save and bulk revert touch only the asking language; historical
   `lg-nolan` whole-key rows stay readable, no migration. Contract and gates:
   WC-2026-12-06-translatable-media-lanes. `media_upload_tm_row_native` leg 5 now asserts the fix.
+
+## Addendum 2026-12-17 — a rolled-back portal file may answer an EMPTY run (RCZ-117)
+
+Since RCZ-117 (owner ruling 2026-12-17 (b)) a portal file's add + role writes are ONE transaction
+(`inOneFileTransaction`). The run is minted BEFORE it opens (the first-write mint refuses inside a
+transaction; the portal add always writes, so this is when the add minted it before). When a role
+value is refused, the transaction rolls back and the run stays: a batch whose every file rolled
+back answers `bulk_process_id: <id>` naming a dd800 run that no Time Machine row carries — the
+"possibly empty" case `withRunMintedOnFirstWrite` states. Before, the child committed at the mint,
+so the run held a write. The no-portal path stays lazy (rehearsal; a refusal mints nothing).
+Gate: `import_files_role_preflight_native` R3 pins the run non-null and empty.
