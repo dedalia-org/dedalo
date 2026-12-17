@@ -89,3 +89,15 @@ RCY-146 fixture's portal now DECLARES its `edit` child. Mutants red: keep-if-equ
 coerce-to-parent (3), immediate-parent-only (1), edit column off (2), clamp on `source.model` (1),
 TM verbatim (1), dataframe rule off (`nested_ddo_data` (l)). Equivalent on this fixture: counting
 filled defaults as declarations (it matters only for a portal targeting its own section).
+
+## Addendum 2026-12-17 — the edit clamp judges the sanitized page (RCZ-069)
+
+The one-row clamp of a section EDIT read tested the RAW client limit (`> 1`), while
+`sanitizeClientSqo` maps `0`, a negative and a non-numeric limit to the `CLIENT_MAX_LIMIT`
+ceiling: `limit: 0` kept a 1000-row edit read, every edit column's option datalist per row. The
+clamp now reads the sanitized page: a section EDIT read serves one row unless the client sends
+exactly 1 (the same row). The "edit read is one row" premise above and in `from_rqo.ts` holds.
+
+- **Wire:** `limit` 0 / negative / non-numeric on a section edit read → one row (was 1000).
+- **Gate:** `client_mode_flip_native` (limit 0, -1, 'x', '0' → one row). Mutant: the raw-value
+  test → red.

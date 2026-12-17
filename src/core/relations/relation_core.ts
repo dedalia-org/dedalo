@@ -1335,6 +1335,12 @@ async function frameBagRecord(
 	const frameTable = await getMatrixTableFromTipo(declared);
 	if (frameTable === null) return null;
 	const anchor = { sectionTipo: declared, sectionId: Number(subject.section_id) };
+	// A SIBLING bag is ANOTHER record's content (RCZ-026): the frame door judged
+	// the main section, the column gate the component grant at the sibling —
+	// neither asked whether the caller may read <sibling>/<id>. Out of scope →
+	// no bag (the frame emits empty, like a record with no frames).
+	if (!(await siblingBagReadable(emission, anchor))) return null;
+	assertEmissionScoped('relation_core.frameBagRecord', anchor.sectionTipo, anchor.sectionId);
 	const live = await loadRecordCached(emission, frameTable, declared, anchor.sectionId);
 	if (bound === null) return live;
 	return bound.module.frameBagAsOf(
@@ -1345,6 +1351,39 @@ async function frameBagRecord(
 		frameDdo.tipo,
 		bound.asOf,
 	);
+}
+
+/** Per-emission verdicts of the sibling-bag scope (one probe per sibling record). */
+const SIBLING_BAG_SCOPE = Symbol('relation_core.sibling_bag_scope');
+
+/**
+ * May the current principal read the sibling record holding a frame bag? The
+ * ONE withholding boundary (currentRecordWithholding: unscoped for internal
+ * reads and an unrestricted global admin), memoised per emission so a page of
+ * rows × locators asks each sibling record once.
+ */
+async function siblingBagReadable(
+	emission: EmissionContext,
+	anchor: { sectionTipo: string; sectionId: number },
+): Promise<boolean> {
+	let verdicts = emission.scratch.get(SIBLING_BAG_SCOPE) as
+		| Map<string, Promise<boolean>>
+		| undefined;
+	if (verdicts === undefined) {
+		verdicts = new Map();
+		emission.scratch.set(SIBLING_BAG_SCOPE, verdicts);
+	}
+	const key = `${anchor.sectionTipo}/${anchor.sectionId}`;
+	let verdict = verdicts.get(key);
+	if (verdict === undefined) {
+		verdict = currentRecordWithholding().then(async (withhold) => {
+			if (withhold === undefined) return true;
+			const locator = { section_tipo: anchor.sectionTipo, section_id: anchor.sectionId };
+			return (await withhold([locator])).size === 0;
+		});
+		verdicts.set(key, verdict);
+	}
+	return verdict;
 }
 
 /** A frame emission's TM bound and the (lazily loaded) module that reads it. */

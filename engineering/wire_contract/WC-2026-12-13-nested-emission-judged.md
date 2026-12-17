@@ -67,3 +67,22 @@ admitted) AND the bag is the main record's own (a client-named sibling `section_
 section's frame under a grant judged at the main's). Anything else is a client child judged as
 before. Legs "the frame door: dd560 admitted only under a declaring main, at its own bag";
 mutants (model check off / own-bag check off) red.
+
+## Addendum 2026-12-17 — a sibling frame bag is record-scoped (RCZ-026)
+
+The 2026-12-14 addendum closed the client-named sibling `section_tipo` on a frame for the dd560
+fixed slot only. Every other frame declared at a sibling section Z still read `Z/<row id>` with no
+record scope: the frame door judged the MAIN section, the column gate the component grant at Z.
+Now:
+
+- the frame door judges a non-fixed frame at the section its bag is READ from (the ddo's declared
+  section; the main's when it declares none);
+- `frameBagRecord` puts the sibling record through the ONE withholding boundary
+  (`currentRecordWithholding`, memoised per emission) before reading it, and the emission is a
+  checked emitter (`SCOPE_CHECKED_EMITTERS` += `relation_core.frameBagRecord`).
+- **Wire:** a frame whose sibling record is outside the caller's scope emits EMPTY (`entries: []`,
+  total 0) — the same item as a record with no frames, so existence is not disclosed. Internal
+  reads and an unrestricted global admin are unchanged.
+- **Gate:** `frame_sibling_scope_native` (project-scoped persona: out-of-project Z/1 → no entry;
+  in-project Z/2 and root → served). Mutants: the scope check removed → red (the armed ledger
+  also refuses `relation_core.frameBagRecord`).

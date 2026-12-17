@@ -166,6 +166,7 @@ async function readItems(
 	ddoMap: object[],
 	tipo: string,
 	sourceModel = 'section',
+	limit: unknown = 10,
 ): Promise<Item[]> {
 	const rqo = {
 		action: 'read',
@@ -177,7 +178,7 @@ async function readItems(
 			section_tipo: S,
 			mode,
 		},
-		sqo: { section_tipo: [S], limit: 10, offset: 0 },
+		sqo: { section_tipo: [S], limit, offset: 0 },
 		show: { ddo_map: ddoMap },
 	};
 	const result = await runWithRequestContext(
@@ -306,4 +307,20 @@ describe('…and the one-row edit clamp reads the ONTOLOGY model (RCY-032 review
 		);
 		expect(control.length).toBe(1);
 	});
+
+	// RCZ-069: the clamp judged the RAW client value — 0, a negative and a
+	// non-numeric limit fail `> 1`, while sanitizeClientSqo maps them to the
+	// 1000-row ceiling: a multi-row EDIT read, every edit column's datalist per row.
+	for (const limit of [0, -1, 'x', '0']) {
+		test(`a section EDIT read with limit ${JSON.stringify(limit)} is one row (RCZ-069)`, async () => {
+			const items = await readItems(
+				'edit',
+				[{ tipo: CL, parent: S, section_tipo: S, mode: 'edit' }],
+				CL,
+				'section',
+				limit,
+			);
+			expect(items.length).toBe(1);
+		});
+	}
 });

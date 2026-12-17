@@ -4184,8 +4184,12 @@ export async function readSectionRowsEmission(
 			// The ontology's model, never the client's `source.model` (RCY-032
 			// review fold: a section read naming another model skipped the clamp
 			// and kept a multi-row EDIT read — every column's datalist per row).
+			// The clamp judges the SANITIZED page (RCZ-069): sanitizeClientSqo maps
+			// 0, a negative and a non-numeric limit to the CLIENT_MAX_LIMIT ceiling,
+			// so testing the raw client value let `limit: 0` keep a 1000-row EDIT
+			// read. PHP's missing-or->1 rule then covers every non-1 value.
 			const callerModel = (await getModelByTipo(callerTipo)) ?? source.model;
-			if (callerModel === 'section' && Number(clientLimit) > 1) {
+			if (callerModel === 'section' && sqo.limit !== 1) {
 				sqo.limit = 1;
 			}
 		}

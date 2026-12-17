@@ -38,6 +38,12 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A dataframe read through another section no longer shows the frames of a record the reader may not see.**
+
+    A request could name another section for a portal's dataframe (the rating or role attached to each link) and receive the frames stored on the record of that section with the same number, even when that record belonged to a project the reader cannot access. That record is now checked against the reader's projects first; when it is out of reach the dataframe comes back empty, exactly as for a record with no frames.
+
+    Wire contract: `WC-2026-12-13-nested-emission-judged`.
+
 - **Audiovisual fragment downloads accept only an index tag number, so a fragment can never be published by another record's publication.**
 
     The download of an audiovisual fragment names its file after the index tag. A tag written
@@ -2441,6 +2447,12 @@ Merged since the last release; these ship with the next one.
 ### For developers
 
 #### Security
+
+- **A record's edit view is always read as one record, whatever page size the request names.**
+
+    A section read in edit mode is limited to one record. A request that sent a page size of `0`, a negative number or a non-number escaped that limit and was served 1000 records in edit mode, each carrying the full option list of every select field. Such a read now serves one record.
+
+    Wire contract: `WC-2026-12-13-client-column-mode`.
 
 - **The site builder's starter template moves to Vite 8.4.4, closing a critical advisory in its development server.**
 

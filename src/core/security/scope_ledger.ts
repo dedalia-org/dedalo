@@ -62,7 +62,9 @@ import { currentRequestContext } from './request_context.ts';
  *  - a portal target expanded under a WITHHOLDING regime (the inverse engines —
  *    relation_children, relation_index — whose page is record-scoped:
  *    relation_core.ts expandPortalLocator; an ordinary portal is not record-scoped
- *    by this rule and is not checked).
+ *    by this rule and is not checked);
+ *  - a frame bag read from a SIBLING section's record (relation_core.ts
+ *    frameBagRecord, RCZ-026): another record's dataframe entries.
  */
 export const SCOPE_CHECKED_EMITTERS = [
 	'ts_object.buildNodeData',
@@ -70,6 +72,7 @@ export const SCOPE_CHECKED_EMITTERS = [
 	'read.get_data.context_record',
 	'relation_index.emitPoolEntry',
 	'relation_core.expandPortalLocator',
+	'relation_core.frameBagRecord',
 ] as const;
 
 /** One of {@link SCOPE_CHECKED_EMITTERS}. */

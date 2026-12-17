@@ -95,7 +95,9 @@ export async function admitNestedChild(
  * door's isValidFrameMain rule — a client map naming dd560 under a select or an
  * open literal is no IRI label frame) and the bag is the MAIN record's own (no
  * sibling section the client names: a frame read from another section is judged
- * there). Every other frame is a client child judged as admitNestedChild judges one.
+ * there). Every other frame is a client child judged as admitNestedChild judges one —
+ * at the section its bag is read from (a client-named sibling: there, RCZ-026; the
+ * sibling RECORD is then put through the record scope by relation_core frameBagRecord).
  */
 export async function admitFrameAtMain(
 	emission: EmissionContext,
@@ -105,9 +107,19 @@ export async function admitFrameAtMain(
 ): Promise<boolean> {
 	if (mainNode.childOrigin !== 'client') return true;
 	if (!(await fixedFrameOfMain(frameDdo, main))) {
-		return admitNestedChild(emission, mainNode, frameDdo, main.section);
+		// A frame the client declares at a SIBLING section is read from that
+		// section's record, so it is judged THERE (RCZ-026), never at the main's.
+		return admitNestedChild(emission, mainNode, frameDdo, frameReadSection(frameDdo, main));
 	}
 	return recordedVerdict(emission, mainNode, frameDdo.tipo, main.section, async () => true);
+}
+
+/** The section a frame's bag is read from: the ddo's declared section, else the main's. */
+function frameReadSection(frameDdo: Ddo, main: { readonly section: string }): string {
+	const declared = Array.isArray(frameDdo.section_tipo)
+		? frameDdo.section_tipo[0]
+		: frameDdo.section_tipo;
+	return typeof declared === 'string' && declared !== 'self' ? declared : main.section;
 }
 
 /** Is `frameDdo` a fixed slot the main's model declares, read from the main record's own section? */
