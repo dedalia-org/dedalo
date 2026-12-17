@@ -22,7 +22,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { ParserClassifier } from '../../src/diffusion/plan/compile.ts';
 import { compileElementPlan, PlanCompileError } from '../../src/diffusion/plan/compile.ts';
-import type { FieldPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
+import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import type {
 	VirtualDiffusionTree,
 	VirtualTreeNode,
@@ -33,6 +33,7 @@ import {
 	MARIADB_MAX_ROW_BYTES,
 	tableRowBytes,
 } from '../../src/diffusion/targets/mariadb/sql_generator.ts';
+import { mariadbSqlWriter } from '../../src/diffusion/writers/mariadb_sql.ts';
 import { dropSuiteScratchTables, requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
 import { zzdTargetDatabases } from '../helpers/zzd_diffusion_fixture.ts';
 
@@ -234,5 +235,90 @@ describe('the row-width formula matches the live MariaDB boundary', () => {
 	test(`a table sized at ${MARIADB_MAX_ROW_BYTES + 1} bytes is refused (errno 1118)`, async () => {
 		const section = sectionAtWidth(OVER_LIMIT_TABLE, MARIADB_MAX_ROW_BYTES + 1);
 		expect(await createErrno(section)).toBe(1118);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// RCZ-181 — LIVE: a published table only grows; its retired columns count.
+// ---------------------------------------------------------------------------
+
+const EVOLVE_TABLE = 'dedalo_ts_test_rowsize_evolve';
+
+/** A plan for EVOLVE_TABLE (the writer's own ensureSchema runs it). */
+function evolvePlan(section: SectionPlan): PublicationPlan {
+	return {
+		planId: 'zzrcz181',
+		elementTipo: 'testdd_element',
+		format: 'sql',
+		serviceName: null,
+		target: { kind: 'table', database: TARGET_DATABASE },
+		sections: [section],
+		recursion: { maxLevels: 1 },
+		langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' },
+		warnings: [],
+	};
+}
+
+async function liveColumnNames(): Promise<string[]> {
+	const rows = (await getTargetPool(TARGET_DATABASE).unsafe(
+		'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY COLUMN_NAME',
+		[TARGET_DATABASE, EVOLVE_TABLE],
+	)) as { COLUMN_NAME: string }[];
+	return rows.map((row) => row.COLUMN_NAME);
+}
+
+describe('RCZ-181: ALTER ADD is judged on the LIVE row, retired columns included', () => {
+	beforeAll(async () => {
+		await requireSuiteMariadb('test/unit/diffusion_row_size_native.test.ts', [TARGET_DATABASE]);
+		await dropSuiteScratchTables(TARGET_DATABASE, [EVOLVE_TABLE]);
+	}, 120_000);
+	afterAll(async () => {
+		await dropSuiteScratchTables(TARGET_DATABASE, [EVOLVE_TABLE]);
+		await closeAllTargetPools();
+	});
+
+	test('a field renamed in a near-full table: refused typed and named BEFORE any ALTER; a column that fits is added', async () => {
+		// published: a legal table ~2 KB under the ceiling, one wide column to retire
+		const published = sectionAtWidth(EVOLVE_TABLE, MARIADB_MAX_ROW_BYTES - 2000);
+		const retiredName = 'f_0';
+		await (await mariadbSqlWriter.open(evolvePlan(published))).ensureSchema();
+		const before = await liveColumnNames();
+		expect(before).toContain(retiredName); // floor: the table was really created
+
+		// the ontology renames f_0 → f_renamed: the PLAN still fits (compile accepts it) …
+		const renamed: SectionPlan = {
+			...published,
+			fields: published.fields.map((field) =>
+				field.columnName === retiredName
+					? { ...field, id: 'f_renamed', columnName: 'f_renamed' }
+					: field,
+			),
+		};
+		expect(tableRowBytes(renamed).total).toBeLessThanOrEqual(MARIADB_MAX_ROW_BYTES);
+		// … but the LIVE table keeps f_0: adding f_renamed is past 65535
+		const refusal = await (await mariadbSqlWriter.open(evolvePlan(renamed))).ensureSchema().then(
+			() => null,
+			(error: unknown) => error as { code?: string; message?: string },
+		);
+		expect(refusal?.code).toBe('diffusion.invalid_target');
+		expect(refusal?.message).toContain(`${retiredName} varchar(1000)`);
+		expect(await liveColumnNames()).toEqual(before); // nothing half-applied
+
+		// the formula is the server's: the same ALTER sent raw is errno 1118
+		const raw = await getTargetPool(TARGET_DATABASE)
+			.unsafe(`ALTER TABLE \`${EVOLVE_TABLE}\` ADD COLUMN \`f_renamed\` VARCHAR(1000) NULL`, [])
+			.then(
+				() => null,
+				(error: unknown) => (error as { errno?: number }).errno ?? -1,
+			);
+		expect(raw).toBe(1118);
+
+		// control: a new column that fits beside the retired one is added
+		const grown: SectionPlan = {
+			...published,
+			fields: [...published.fields, column('c_small', 'field_varchar', 40)],
+		};
+		await (await mariadbSqlWriter.open(evolvePlan(grown))).ensureSchema();
+		expect(await liveColumnNames()).toContain('c_small');
 	});
 });

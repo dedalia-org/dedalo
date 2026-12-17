@@ -67,6 +67,8 @@ import {
 	generateKeysQuery,
 	generatePublicationSchemaStatements,
 	generateSelectHeld,
+	type LiveColumn,
+	liveRowSizeViolation,
 	liveTableKeys,
 	mergePublicationSchema,
 	PUBLICATION_SCHEMA_TABLE,
@@ -287,9 +289,7 @@ class MariadbWriterSession implements WriterSession {
 		//    Unbounded on purpose: INFORMATION_SCHEMA takes a high-priority
 		//    metadata lock that never queues behind a pending writer.
 		const columnsQuery = generateColumnsQuery(this.database, table.tableName);
-		const rows = (await pool.unsafe(columnsQuery.sql, columnsQuery.params)) as {
-			COLUMN_NAME: string;
-		}[];
+		const rows = (await pool.unsafe(columnsQuery.sql, columnsQuery.params)) as LiveColumn[];
 		const existingColumns = new Set(rows.map((row) => row.COLUMN_NAME));
 
 		// 3. Additive ALTER ADD for every plan column the table lacks — its index
@@ -299,6 +299,15 @@ class MariadbWriterSession implements WriterSession {
 			.map((field) => field.columnName)
 			.filter((columnName) => !existingColumns.has(columnName));
 		if (missingColumns.length === 0) return;
+		// RCZ-181: the row-width budget judged on the LIVE table (it keeps retired columns),
+		// refused typed and named BEFORE any ALTER — never a half-applied evolution + errno 1118.
+		const tooWide = liveRowSizeViolation(table, rows, missingColumns);
+		if (tooWide !== null) {
+			throw new DedaloError('diffusion.invalid_target', {
+				message: tooWide,
+				coordinates: { database: this.database, table: table.tableName },
+			});
+		}
 		const keysQuery = generateKeysQuery(this.database, table.tableName);
 		const live = liveTableKeys(
 			(await pool.unsafe(keysQuery.sql, keysQuery.params)) as { INDEX_NAME: string }[],

@@ -1594,6 +1594,10 @@ Merged since the last release; these ship with the next one.
     its waiver), no update run or open order — so a job queued before maintenance was lifted
     no longer runs on a live installation.
 
+- **A publication whose table holds old wide columns now stops with a clear message instead of an unexplained failure.**
+
+    A table in the publication database keeps the columns of fields that were renamed or removed. When new columns would take that table past MariaDB's row size limit (65,535 bytes, where each `VARCHAR(n)` column reserves 4 × n), every publication of the element failed with an unexplained error, sometimes after part of the table had already been changed. The publication now stops before changing the table, and names the old columns to drop on the publication database. See [Diffusion data flow](./diffusion/diffusion_data_flow.md).
+
 - **A publication run no longer fails on a record id too large to exist.**
 
     A record id larger than any record can have (above 2,147,483,647), reaching a publication through an imported list or a reference to a remote record, made the database refuse the whole read, so the publication batch around it failed, together with the check that a record still exists and the check of its publication flag. Such an id now simply names no record: the records beside it are published, and the id itself is treated as a record that does not exist.

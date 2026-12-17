@@ -189,7 +189,11 @@ MariaDB limits a table row to 65,535 bytes, and each `VARCHAR(n)` column
 reserves 4 × n bytes of it (utf8mb4) whatever it holds, while a `field_text`
 column takes about 10. A table whose columns add up past the limit is refused
 when the publication plan is built, naming its widest columns — move long
-values to `field_text`.
+values to `field_text`. A published table never loses a column: a field that is
+renamed or removed keeps its old column there. When the new columns would take
+that live table past the limit, the publication stops before changing the table
+and names the old columns; drop them on the publication database (or drop the
+table and publish again).
 
 Sometimes the source data must be processed before it is published. Field
 processing is configured under the field node's `properties->process`: the

@@ -200,6 +200,79 @@ export function tableRowSizeViolation(
 	);
 }
 
+/** One live column as INFORMATION_SCHEMA.COLUMNS answers it (generateColumnsQuery). */
+export interface LiveColumn {
+	COLUMN_NAME: string;
+	COLUMN_TYPE?: string;
+	IS_NULLABLE?: string;
+}
+
+/** Off-row families a live table may hold that the engine never declares (counted, not guessed). */
+const LIVE_OFF_ROW_BYTES: Record<string, number> = { TINYTEXT: 9, LONGTEXT: 12, LONGBLOB: 12 };
+
+/**
+ * The in-row width of a LIVE column's type (INFORMATION_SCHEMA COLUMN_TYPE, e.g.
+ * `varchar(1000)`, `int(12)`, `year(4)`): the engine's own types by columnRowBytes, the few
+ * off-row families an older engine or an operator left, and 0 for any other type — never a
+ * guess that refuses a table that fits (MariaDB still answers 1118 for an under-count, typed
+ * by the writer).
+ */
+export function liveColumnRowBytes(columnType: string): number {
+	const type = columnType
+		.trim()
+		.toUpperCase()
+		.replace(/^YEAR\(\d+\)$/, 'YEAR');
+	if (/^INT\(\d+\)$/.test(type) || /^VARCHAR\(\d+\)$/.test(type)) return columnRowBytes(type);
+	if (LIVE_OFF_ROW_BYTES[type] !== undefined) return LIVE_OFF_ROW_BYTES[type];
+	try {
+		return columnRowBytes(type);
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * RCX-209 class at the row-width budget (RCZ-181): the plan's width is checked at compile
+ * (tableRowSizeViolation), but a published table only GROWS — a column the plan retired
+ * (a renamed field) stays in the live table — so adding the plan's new columns can push the
+ * LIVE row past MARIADB_MAX_ROW_BYTES (errno 1118 at ALTER, every run). Judged on the live
+ * table: its columns' widths + the added ones + the NULL bitmap of every nullable column.
+ * Null when the ALTER fits; else the operator-facing reason naming the live columns the
+ * plan no longer declares (dropping them on the target, or the table, is the fix).
+ */
+export function liveRowSizeViolation(
+	section: SectionPlan,
+	live: readonly LiveColumn[],
+	missingColumnNames: readonly string[],
+): string | null {
+	const planFields = new Map(tableColumnFields(section).map((field) => [field.columnName, field]));
+	let total = 0;
+	let nullable = 0;
+	for (const column of live) {
+		total += liveColumnRowBytes(column.COLUMN_TYPE ?? '');
+		if (column.IS_NULLABLE === 'YES') nullable++;
+	}
+	for (const name of missingColumnNames) {
+		const field = planFields.get(name);
+		if (field === undefined) continue;
+		total += columnRowBytes(sqlTypeFor(field.column, field.outputFormat));
+		nullable++;
+	}
+	total += Math.ceil(nullable / 8);
+	if (total <= MARIADB_MAX_ROW_BYTES) return null;
+	const retired = live
+		.filter((column) => !planFields.has(column.COLUMN_NAME))
+		.filter((column) => column.COLUMN_NAME !== 'section_id' && column.COLUMN_NAME !== 'lang')
+		.map((column) => `${column.COLUMN_NAME} ${column.COLUMN_TYPE ?? '?'}`);
+	return (
+		`table '${section.tableName}' (${section.tableTipo}): adding ${missingColumnNames.join(', ')} ` +
+		`would make the LIVE row ${total} bytes, past MariaDB's ${MARIADB_MAX_ROW_BYTES} — published ` +
+		`tables only grow, and the live table still holds columns the plan no longer declares: ` +
+		`${retired.length > 0 ? retired.join(', ') : '(none — reduce the plan’s varchar widths)'}. ` +
+		`Drop those columns on the target (or drop the table and re-publish); nothing was altered`
+	);
+}
+
 /**
  * COMMENT literal escaping (oracle :235 incl. the DIFFTS-05 fix): escape
  * backslashes BEFORE doubling quotes — in MariaDB's default mode a stray
@@ -409,7 +482,7 @@ export function mergePublicationSchema(
 /** INFORMATION_SCHEMA read listing a table's existing columns (ensure diff). */
 export function generateColumnsQuery(database: string, tableName: string): SqlStatement {
 	return {
-		sql: 'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+		sql: 'SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
 		params: [database, tableName],
 	};
 }
