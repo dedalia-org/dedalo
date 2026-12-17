@@ -1648,6 +1648,10 @@ Merged since the last release; these ship with the next one.
 
     The publication progress bar and the maintenance panel's live publication queue read their state from the database several times a second. When the database answered more slowly than that, each open window started a new read before the previous one had finished, so a slow database received ever more reads from the same windows, which slowed it further for everyone. Each window now waits for its read to finish before starting the next one. Two new counters on the server's counters page, `diffusion_job_streams_opened` and `diffusion_job_streams_closed`, show how many progress windows are open.
 
+- **Publishing texts with many invented record links no longer grows the publication job's memory without limit.**
+
+    Since published texts check whether each record they link to is published, a publication job remembered the section of every link it met, including sections that do not exist, for the whole job. Texts with many distinct invented links could therefore make a long job keep growing. That memory is now bounded like the job's other per-record memories.
+
 - **A publication whose configuration does not compile no longer unpublishes the records it keeps public.**
 
     A diffusion element can mark a whole table as publishable, so its records are published without their own publication flag. When that element's configuration stopped compiling (an error anywhere in it, for example after an ontology update), the pending-unpublish retries and the public-tier reconcile judged those records by their flag alone. They then removed the records' published rows, media markers and files. Now nothing is removed while the configuration cannot be read: the pending unpublish waits, and the reconcile lists the table under `unjudgeable` instead of comparing it. Fix the element and the next run judges it normally.

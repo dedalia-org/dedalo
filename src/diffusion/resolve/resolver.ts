@@ -663,13 +663,21 @@ async function _parentTipoOf(ctx: RunContext, sectionTipo: string): Promise<stri
 interface RecordLoadContext {
 	tableCache: Map<string, string | null>;
 	recordCache: Map<string, MatrixRecord | null>;
+	/** The run's memo bound (the export run's cacheLimit; the publication run: RECORD_CACHE_LIMIT). */
+	cacheLimit?: number;
 }
 
+/**
+ * section_tipo → matrix table, memoized BOUNDED (RCZ-301): since RCY-063 the key is any
+ * section_tipo string an editor writes in a text mark (a dangling address is legal), so the
+ * key space grows with the archive's text, not with the ontology — an LRU like every other
+ * record/data-keyed memo, a stored null (no such section) included.
+ */
 async function matrixTableOf(ctx: RecordLoadContext, sectionTipo: string): Promise<string | null> {
-	const cached = ctx.tableCache.get(sectionTipo);
+	const cached = getBoundedRunMemo(ctx.tableCache, sectionTipo);
 	if (cached !== undefined) return cached;
 	const table = await getMatrixTableFromTipo(sectionTipo);
-	ctx.tableCache.set(sectionTipo, table);
+	setBoundedRunMemo(ctx.tableCache, sectionTipo, table, ctx.cacheLimit ?? RECORD_CACHE_LIMIT);
 	return table;
 }
 
@@ -3635,8 +3643,8 @@ export interface ExportAtomRun {
 	/** Bound of this run's growing memos (record + frontier caches here, the
 	 * projection's caches in export/atoms.ts). Defaults to
 	 * {@link EXPORT_RUN_CACHE_LIMIT}; a gate injects a small one to prove the
-	 * bound holds and the output does not move. `tableCache` is keyed by section
-	 * tipo (bounded by the ontology), so it is not capped. */
+	 * bound holds and the output does not move. `tableCache` is capped by it too
+	 * (RCZ-301: its keys come from text marks, not only the ontology). */
 	cacheLimit: number;
 }
 

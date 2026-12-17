@@ -24,7 +24,11 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { getBoundedRunMemo, setBoundedRunMemo } from '../../src/diffusion/resolve/resolver.ts';
+import {
+	getBoundedRunMemo,
+	setBoundedRunMemo,
+	textLinkVerdictOf,
+} from '../../src/diffusion/resolve/resolver.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const RESOLVER = join(ROOT, 'src/diffusion/resolve/resolver.ts');
@@ -46,7 +50,10 @@ const POSTURE: Record<string, Posture> = {
 		reason: 'built once from the plan sections',
 	},
 	preparedFields: { kind: 'ontology_keyed', reason: 'built once from the plan fields' },
-	tableCache: { kind: 'ontology_keyed', reason: 'section_tipo keyed' },
+	tableCache: {
+		kind: 'lru',
+		reason: 'section_tipo of any text mark an editor writes (RCY-063 link verdict) — RCZ-301',
+	},
 	publicationTipoCache: { kind: 'ontology_keyed', reason: 'section_tipo keyed' },
 	parentTipoCache: { kind: 'ontology_keyed', reason: 'section_tipo keyed' },
 	recordCache: {
@@ -138,6 +145,27 @@ describe('RunContext per-run collections (RCD-35 review)', () => {
 		expect(source).toContain(
 			'if (ctx.recordCache.size > RECORD_CACHE_LIMIT) ctx.recordCache.clear();',
 		);
+	});
+
+	test('E (RCZ-301): N distinct invented text-mark section_tipos keep tableCache within the run bound', async () => {
+		const LIMIT = 25;
+		const ctx = {
+			plan: { langPolicy: { langs: ['lg-eng'] }, sections: [] },
+			options: {},
+			frontierTargetMemo: new Map(),
+			sectionPublishableOverride: new Map(),
+			publicationTipoCache: new Map(),
+			recordCache: new Map(),
+			tableCache: new Map<string, string | null>(),
+			cacheLimit: LIMIT,
+		};
+		const verdict = textLinkVerdictOf(ctx as never);
+		for (let i = 0; i < LIMIT * 4; i++) {
+			// a dangling address is legal: the link is dropped (fail closed), the memo stays bounded
+			expect(await verdict(`zzrcz301_invented_${i}`, 1)).toBe(false);
+		}
+		expect(ctx.tableCache.size).toBe(LIMIT); // floor + bound: it filled, it never grew past
+		expect(ctx.tableCache.has(`zzrcz301_invented_${LIMIT * 4 - 1}`)).toBe(true);
 	});
 
 	test('D: the bounded door holds its limit and keeps a stored undefined/null as a hit', () => {
