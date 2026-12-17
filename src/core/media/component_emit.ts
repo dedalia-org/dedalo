@@ -123,7 +123,14 @@ export const mediaEmitHook: ComponentEmitHook = {
 		// AV/3D: posterframe_url (+ AV edit subtitles) — see emitPosterframe
 		if (model === 'component_av' || model === 'component_3d') {
 			const hasMedia = Array.isArray(storedItems) && storedItems.length > 0;
-			item.posterframe_url = hasMedia ? await softly(null, () => posterframeUrl(context)) : null;
+			// The posterframe of the lang the client edits (RCZ-138 review): a translatable
+			// av/3d's posterframe doors write `<id>_<lang>` (media_action_context
+			// mediaToolLang), so the read names the same file — the lead item's lang,
+			// exactly as base_svg_url does for an image (envelopeLang).
+			const posterLang = await envelopeLang(ddo.tipo, effectiveItems);
+			item.posterframe_url = hasMedia
+				? await softly(null, () => posterframeUrl(context, posterLang))
+				: null;
 			if (hasMedia && model === 'component_av' && ddoMode === 'edit') {
 				const subtitles = await softly(null, () => avSubtitles(context));
 				if (subtitles !== null) item.subtitles = subtitles;
@@ -176,7 +183,10 @@ export function viewLanguageFirst(items: unknown[] | null, lang: string): unknow
  * component_3d_json.php:108-114). posterframe_url is null when the
  * component holds no media yet (PHP empty($value) → null).
  */
-async function posterframeUrl(context: EmitHookContext): Promise<string | null> {
+async function posterframeUrl(
+	context: EmitHookContext,
+	lang: string | null,
+): Promise<string | null> {
 	const { ddo, row, model } = context;
 	const spec = mediaTypeOf(model);
 	// av/3d always have a media spec; null kept as the type guard
@@ -196,7 +206,7 @@ async function posterframeUrl(context: EmitHookContext): Promise<string | null> 
 	// in tools/posterframe.ts — and it silently ignored
 	// `additionalPathOverride`, so on an install that uses that ontology
 	// property the URL would point at a bucket the writer never wrote to.
-	const location = posterframeLocation(spec, mediaIdentity(context), pathOpts);
+	const location = posterframeLocation(spec, { ...mediaIdentity(context), lang }, pathOpts);
 	// AND IT IS EXISTENCE-CHECKED, exactly like its sibling `base_svg_url`.
 	// The URL was emitted by grammar alone, so every record without a
 	// posterframe handed the client a link that 404s — a duplicated record

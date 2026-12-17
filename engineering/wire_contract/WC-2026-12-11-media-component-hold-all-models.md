@@ -43,3 +43,15 @@
   translatable av/3d. Gates: `media_ingest_component_hold_native` (pdf leg),
   `av_record_media_hold_native` (image/pdf/3d record hold, image mover + envelope
   retire/restore), `media_action_context_native` (3D doors held; lang legs).
+
+## Addendum 2026-12-17 — the read serves the posterframe the doors write (review of RCZ-138)
+
+- **Shape before:** after RCZ-138 the posterframe doors of a TRANSLATABLE av/3d wrote
+  `<id>_<lang>.jpg`, but the section read still emitted `posterframe_url` for the lang-less
+  `<id>.jpg` — null after a successful Create posterframe.
+- **Shape after:** `posterframe_url` names the file of the lead item's lang (the view
+  language's item; `envelopeLang`, the same rule as an image's `base_svg_url`); a
+  non-translatable component is unchanged (lang-less).
+- **Gate reconciliation:** `media_action_context_native` — the door's identity names a
+  `_<lang>` file; planted there, the edit emit's `posterframe_url` points at it (lang-null
+  emit mutant red).

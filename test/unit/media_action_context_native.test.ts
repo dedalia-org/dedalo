@@ -46,6 +46,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import type { ActionHandler, ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
@@ -56,10 +58,14 @@ import {
 } from '../../src/core/api/handlers/media_action_context.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
+import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
+import { posterframeLocation } from '../../src/core/media/path.ts';
 import * as resolver from '../../src/core/ontology/resolver.ts';
+import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
@@ -485,6 +491,58 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 				expect(refusal.code).toBe('request.invalid_options');
 			} finally {
 				translatable.mockRestore();
+			}
+		});
+
+		test("a TRANSLATABLE component: the edit read serves the posterframe the door's identity names (review of RCZ-138)", async () => {
+			const lang = mustGet(config.menu.projectsDefaultLangs.at(-1), 'a project lang');
+			const translatable = spyOn(resolver, 'getTranslatableByTipo').mockImplementation(
+				async (tipo: string) => tipo === COMPONENT_3D,
+			);
+			let planted: string | null = null;
+			try {
+				const { ctx } = await resolveMediaActionContext(
+					rqoOf({ tipo: COMPONENT_3D, section_tipo: SECTION, section_id: recordId }, { lang }),
+					contextFor(ids.control),
+					2,
+					'component_3d',
+				);
+				// What a posterframe door writes: the file of the door's own identity.
+				const written = mustGet(
+					posterframeLocation(ctx.spec, ctx.identity, ctx.pathOpts),
+					'the door identity posterframe location',
+				);
+				expect(written.relativePath).toContain(`_${lang}.`);
+				if (existsSync(written.absolutePath))
+					throw new Error(`refusing: ${written.absolutePath} exists`);
+				mkdirSync(dirname(written.absolutePath), { recursive: true });
+				writeFileSync(written.absolutePath, 'the-posterframe');
+				planted = written.absolutePath;
+				// The edit read of a record holding that lang's item.
+				const emission = new EmissionContext();
+				await mediaEmitHook.emitItem?.({
+					ddo: { tipo: COMPONENT_3D, section_tipo: SECTION } as never,
+					record: {
+						section_tipo: SECTION,
+						section_id: recordId,
+						columns: { media: { [COMPONENT_3D]: [{ id: 1, lang, files_info: [] }] } },
+					} as unknown as MatrixRecord,
+					row: { section_tipo: SECTION, section_id: recordId },
+					model: 'component_3d',
+					ddoMode: 'edit',
+					ddoLang: lang,
+					defaultMode: 'edit',
+					defaultLang: lang,
+					callerTipo: SECTION,
+					emission,
+					door: 'read',
+					principal: undefined,
+				});
+				const url = (emission.items[0] as { posterframe_url?: unknown }).posterframe_url;
+				expect(String(url)).toContain(`${written.relativePath}?dv=`);
+			} finally {
+				translatable.mockRestore();
+				if (planted !== null) rmSync(planted, { force: true });
 			}
 		});
 
