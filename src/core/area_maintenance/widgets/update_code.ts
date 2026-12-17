@@ -191,8 +191,13 @@ async function updateCodeOwned(
 			// its version), the run's id and state beside it.
 			return codeRunAnswer(outcome.journal);
 		},
-		// THE lane starvation this class exists to end: an operator's code update
-		// must never queue behind a transcode backlog (PERF-11).
+		// The maintenance lane keeps the code update off the media lane, so it never
+		// queues behind a transcode backlog (PERF-11). It is NOT a reserved lane: the
+		// 2-slot FIFO is shared with every tool's background job (CSV / MARC21 / Zotero
+		// import, propagate_component_data, update_cache, the acquisition previews) and
+		// with update_data_version / update_ontology / backup, so this job waits behind
+		// whatever those users queued (RCZ-142: per-user cap vs a reserved operator slot
+		// is an open owner decision).
 		{ lane: 'maintenance', userId: principal.userId },
 	);
 	return {
