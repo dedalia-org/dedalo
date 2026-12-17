@@ -1005,9 +1005,9 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		for (const statement of program.body as AstNode[]) {
 			if (statement.type === 'ImportDeclaration') continue;
 			// fail CLOSED (review-diff 6 #5/#7): a top-level statement can wire a ranker by
-			// assignment (`h.rankAll = rankByColumns`) — only a string directive is inert
+			// assignment (`h.rankAll = rankByColumns`); a 'use strict' prologue is a directive, not
+			// a statement, so none is inert (review-diff 7 #10)
 			if (statement.type === 'ExpressionStatement') {
-				if ((statement.expression as AstNode).type === 'StringLiteral') continue;
 				throw new Error('order_locators: a top-level expression statement');
 			}
 			if (statement.type === 'ExportNamedDeclaration') {
@@ -1052,6 +1052,22 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		return new Set([...exported].filter(([, local]) => reaching.has(local)).map(([name]) => name));
 	}
 
+	/** The literal specifier of a dynamic load (`import()`, `require()`, `import x = require()`), else null. */
+	function dynamicLoadSpecifier(node: AstNode): string | null {
+		const callee = node.callee as AstNode | undefined;
+		const argument =
+			node.type === 'ImportExpression'
+				? (node.source as AstNode)
+				: node.type === 'CallExpression' &&
+						(callee?.type === 'Import' ||
+							(callee?.type === 'Identifier' && callee.name === 'require'))
+					? (node.arguments as AstNode[])[0]
+					: node.type === 'TSImportEqualsDeclaration'
+						? ((node.moduleReference as AstNode).expression as AstNode | undefined)
+						: undefined;
+		return argument?.type === 'StringLiteral' ? (argument.value as string) : null;
+	}
+
 	/** Every reference site of a ranker in `text`: `file#enclosingFunction` (or `file#<re-export>`). */
 	function rankerReach(file: string, text: string, rankers: ReadonlySet<string>): string[] {
 		const program = parse(text, { sourceType: 'module', plugins: ['typescript'] }).program;
@@ -1081,6 +1097,32 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 				const raw = node.value as AstNode;
 				const value = raw.type === 'AssignmentPattern' ? (raw.left as AstNode) : raw;
 				if (value.type === 'Identifier') locals.add(value.name as string);
+			}
+			// a DYNAMIC load of order_locators (`import()`, `require()`, `import x = require()`) is
+			// a reach site unless destructured, where the ObjectPattern rule above names the
+			// rankers taken (review-diff 7 #9/#11)
+			const loaded = dynamicLoadSpecifier(node);
+			if (loaded !== null && /order_locators(\.[jt]s)?$/.test(loaded)) {
+				let at = ancestors.length - 1;
+				while (
+					at >= 0 &&
+					/^(Await|TSAs|TSNonNull|TSSatisfies|Parenthesized)Expression$/.test(
+						ancestors[at]?.type ?? '',
+					)
+				) {
+					at -= 1;
+				}
+				const holder = ancestors[at];
+				const pattern = holder?.type === 'VariableDeclarator' ? (holder.id as AstNode) : null;
+				const destructured =
+					pattern?.type === 'ObjectPattern' &&
+					!(pattern.properties as AstNode[]).some((entry) => entry.type === 'RestElement');
+				// a NAMED member read on the load (`(await import(…)).rankX`) is the member rule's
+				const property = holder?.property as AstNode | undefined;
+				const namedRead =
+					(holder?.type === 'MemberExpression' || holder?.type === 'OptionalMemberExpression') &&
+					(holder.computed !== true || property?.type === 'StringLiteral');
+				if (!destructured && !namedRead) out.push(`${file}#${enclosingFunction(ancestors)}`);
 			}
 			if (
 				(node.type === 'ExportAllDeclaration' || node.type === 'ExportNamedDeclaration') &&
@@ -1112,10 +1154,15 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 			const memberObject =
 				(parent?.type === 'MemberExpression' || parent?.type === 'OptionalMemberExpression') &&
 				parent.object === node;
+			// a non-literal computed member of the namespace (`ol[k](…)`) may be any ranker (review-diff 7 #2)
+			const computedAny =
+				memberObject &&
+				parent.computed === true &&
+				(parent.property as AstNode).type !== 'StringLiteral';
 			if (
 				node.type === 'Identifier' &&
 				spaces.has(node.name as string) &&
-				!memberObject &&
+				(!memberObject || computedAny) &&
 				parent?.type !== 'ImportNamespaceSpecifier'
 			) {
 				out.push(`${file}#${enclosingFunction(ancestors)}`);
@@ -1178,6 +1225,9 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		expect(() => derive('export const { a } = obj;')).toThrow();
 		expect(() => derive('enum E { A }')).toThrow();
 		expect(() => derive('export const h = {};\nh.rankAll = rankByColumns;')).toThrow();
+		// a real 'use strict' prologue is program.directives, never body: nothing to carve out
+		expect(derivedRankers("'use strict';\nexport function unrelated() { return 1; }").size).toBe(0);
+		expect(() => derive("export function unrelated() { return 1; }\n'stray';")).toThrow();
 		expect(derive('export class K { m() { return rankByColumns(); } }').has('K')).toBe(true);
 		expect(
 			derive(
@@ -1253,6 +1303,15 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 				.length,
 		).toBe(1);
 		expect(planted("import * as ol from './order_locators.ts';\nuse(ol);")).toBe(1);
+		// review-diff 7 #2/#9/#11: a computed namespace member; dynamic loads not destructured
+		expect(
+			planted("import * as ol from './order_locators.ts';\nol[k](a);\nol['unrelated'](a);"),
+		).toBe(1);
+		expect(planted("const m = await import('./order_locators.ts');\nuse(m);")).toBe(1);
+		expect(planted("const { ...rest } = await import('./order_locators.ts');")).toBe(1);
+		expect(planted("const m = require('./order_locators.ts');")).toBe(1);
+		expect(planted("import m = require('./order_locators.ts');")).toBe(1);
+		expect(planted("const { unrelated } = await import('./order_locators.ts');")).toBe(0);
 		// review-diff 5 #4: `implements` is a type position (Babel 8 ClassImplements)
 		expect(
 			planted(
