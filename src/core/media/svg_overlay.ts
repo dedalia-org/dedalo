@@ -200,7 +200,12 @@ export function repointEnvelopeRaster(
  */
 export function repointEnvelopeHref(content: string, rasterUrl: string): string {
 	return replaceFirstHtmlTag(content, /<image\b/iy, (tag) =>
-		tag.replace(/\s(xlink:href|href)="[^"]*"/gi, ` $1="${rasterUrl}"`),
+		// A REPLACER FUNCTION (RCZ-283, the RCY-217 class): a replacement STRING expands
+		// `$&`/`$'`/`$$` in the URL (initial_media_path and the stem are config/data).
+		tag.replace(
+			/\s(xlink:href|href)="[^"]*"/gi,
+			(_match, attr: string) => ` ${attr}="${rasterUrl}"`,
+		),
 	);
 }
 

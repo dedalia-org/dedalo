@@ -50,7 +50,11 @@ import {
 	parseLegacyWebImageSrc,
 	rewriteImgSrcs,
 } from '../../src/core/media/rich_text_image_reconcile.ts';
-import { defaultRasterUrl, svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
+import {
+	defaultRasterUrl,
+	repointEnvelopeHref,
+	svgOverlayLocation,
+} from '../../src/core/media/svg_overlay.ts';
 import {
 	detectActiveSvgContent,
 	ENVELOPE_REFUSALS,
@@ -327,6 +331,13 @@ describe('RCX-010 repair: the envelope raster href lookup is linear', () => {
 			expect(readFileSync(overlayPath, 'utf8')).toBe(
 				drifted.slice(0, at) + expected + drifted.slice(at + oldHref.length),
 			);
+		}
+	});
+
+	test('RCZ-283: repointEnvelopeHref (create / duplicate) writes a $-carrying URL LITERALLY', () => {
+		const envelope = '<svg><image xlink:href="/old.jpg" width="1"/><g>curator</g></svg>';
+		for (const url of ['/a$&b.jpg', "/a$'b.jpg", '/a$$b.jpg', '/a$`b.jpg', '/a$1b.jpg']) {
+			expect(repointEnvelopeHref(envelope, url)).toBe(envelope.split('/old.jpg').join(url));
 		}
 	});
 

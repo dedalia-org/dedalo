@@ -12,11 +12,15 @@
  *  RCY-320  `DEDALO_UPLOAD_SERVICE_CHUNK_FILES=false` (the documented off switch) is not
  *           a number and kept 4 MB chunks; the off switch is 0. Held: v6 `false` migrates
  *           to 0, and 0 reads as 0.
+ *  RCZ-214  its sibling DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT documented `false` (no limit)
+ *           and read it as the default 50. Held per key, and as a CLASS: no number key of
+ *           the catalog labels or documents `false` as a value.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Glob } from 'bun';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { MEDIA_KEYS } from '../../src/config/catalog/media.ts';
 import { classifyLegacyKey } from '../../src/config/migration_map.ts';
 import { isDerivativeSourceExtension, mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -119,5 +123,27 @@ describe('RCY-320 — 0 is the chunking off switch', () => {
 		expect(entry.typeLabel).toBe('int');
 		expect(entry.doc).not.toMatch(/CHUNK_FILES=false/);
 		expect(entry.doc).toContain('`0` switches chunking off');
+	});
+});
+
+describe('RCZ-214 — 0 is the no-limit switch of the upload connection cap; no number key documents false', () => {
+	test('a v6 `false` migrates to 0; a number passes unchanged', () => {
+		const rule = classifyLegacyKey('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT');
+		expect(rule?.target).toBe('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT');
+		expect(rule?.transform?.(false)).toBe(0);
+		expect(rule?.transform?.('false')).toBe(0);
+		expect(rule?.transform?.(8)).toBe(8);
+	});
+
+	test('the CLASS: a number-typed key never labels or exemplifies `false`', () => {
+		const offenders = Object.entries(CONFIG_CATALOG)
+			.filter(([, entry]) => entry.type === 'number')
+			.filter(
+				([key, entry]) =>
+					/\bfalse\b/.test(entry.typeLabel ?? '') ||
+					new RegExp(`${key}=false\\b`).test(entry.doc ?? ''),
+			)
+			.map(([key]) => key);
+		expect(offenders).toEqual([]);
 	});
 });

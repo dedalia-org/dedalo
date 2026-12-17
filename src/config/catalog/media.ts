@@ -1662,10 +1662,10 @@ DEDALO_UPLOAD_SERVICE_CHUNK_FILES=4
 		scope: 'operator',
 		default: 50,
 		heading: 'Defining the maximum number of simultaneous connections for uploading chunked files',
-		typeLabel: 'int || false',
+		typeLabel: 'int',
 		doc: `Defines the maximum number of simultaneous HTTP requests that can be open to the server when uploading a file in chunks.
 
-When set to \`false\`, the internal limit is removed. The browser will then determine the maximum number of concurrent requests, which is typically based on the HTTP protocol version (see below).
+When set to \`0\`, the internal limit is removed. The browser will then determine the maximum number of concurrent requests, which is typically based on the HTTP protocol version (see below). (Dédalo v6 wrote \`false\` for this; the v6 configuration migration turns it into \`0\`.)
 When set to a positive integer (e.g., 50), the client will enforce that limit, ensuring no more than the specified number of chunks are uploaded simultaneously.
 
 Protocol Dependencies:

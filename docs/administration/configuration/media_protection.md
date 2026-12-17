@@ -148,7 +148,9 @@ server — or a server sharing the media tree — also feeds public websites.
 
 1. The runtime override in `<private>/ts_state.json` (`media_access_mode`), written by the
    **media_control** maintenance widget. `null` or absent means "no override"; a stored
-   `false` means "explicitly off" and does **not** fall through to the `.env` value.
+   `false` means "explicitly off" and does **not** fall through to the `.env` value. Any other
+   stored value (a hand-edited typo) is read as `publication`, and the server log names it
+   until it is set again in the widget.
 2. `DEDALO_MEDIA_ACCESS_MODE` from `../private/.env`.
 3. The deprecated `DEDALO_PROTECT_MEDIA_FILES=true`, honored as `private`.
 4. Otherwise: the **fail-closed default, `publication`** — logged-in users see everything,

@@ -169,11 +169,11 @@ import {
 	statSync,
 	unlinkSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { writeAllSync } from '../files/durable.ts';
 import { writeAtomicallySync } from './atomic.ts';
 
 /** Who holds a component lock — the lock file's whole (immutable) content. */
@@ -522,7 +522,7 @@ function writeExclusive(path: string, body: string): boolean {
 		throw error;
 	}
 	try {
-		writeSync(fd, body);
+		writeAllSync(fd, Buffer.from(body, 'utf8')); // the whole body (RCZ-213)
 	} finally {
 		closeSync(fd);
 	}

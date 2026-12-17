@@ -62,7 +62,6 @@ import {
 	statSync,
 	unlinkSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -71,6 +70,7 @@ import { config } from '../../../config/config.ts';
 import { readString } from '../../../config/readers.ts';
 import { trimChars } from '../../concepts/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { writeAllSync } from '../../files/durable.ts';
 import { MEDIA_DIR_MODE } from '../../install/media_tree.ts';
 import { sniffAndValidate } from '../engine/mime.ts';
 import { verifyFileContent } from '../engine/verify_content.ts';
@@ -1176,7 +1176,7 @@ async function copyPartsInto(
 					// put on disk.
 					return { writtenBytes: writtenBytes + read, overflowed: true };
 				}
-				writeSync(out, buffer, 0, read);
+				writeAllSync(out, buffer.subarray(0, read)); // every byte read (RCZ-213)
 				writtenBytes += read;
 				position += read;
 				// Hand the loop back between windows: a 30 GB join is ~30 000 of these,

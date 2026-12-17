@@ -201,6 +201,9 @@ a prune, where the caller is definitionally holding the real store.
 
 1. `ts_state.json` `media_access_mode` — the runtime override the **root-only**
    `media_control` widget writes. `null`/absent = no override; `false` = explicitly OFF.
+   Parsed by readMediaAccessMode's law (RCZ-254, `stateOverrideMode`): anything else is
+   the fail-closed `publication`, logged on every resolution — a typo in the winning
+   layer never opens the tree.
 2. `.env` `DEDALO_MEDIA_ACCESS_MODE` — `private` | `publication`.
 3. legacy `.env` `DEDALO_PROTECT_MEDIA_FILES=true` → `private`.
 4. else `'publication'` — the fail-closed default (2026-08-24, `readMediaAccessMode`). Only an

@@ -41,6 +41,7 @@ import {
 	getDefaultPublicQualities,
 	getPublicQualities,
 	getRulesStatus,
+	getStateOverride,
 	issueSessionMediaKey,
 	layAuthMarker,
 	MARKER_REAP_GRACE_MS,
@@ -120,9 +121,26 @@ describe('mode resolution', () => {
 		expect(resolveMediaAccessMode()).toBe(config.features.mediaAccessMode);
 	});
 
-	test('a garbage override value fails CLOSED to false, never to a mode', () => {
-		setServerState({ media_access_mode: 'publicaton' as unknown as 'publication' });
-		expect(resolveMediaAccessMode()).toBe(false);
+	test('RCZ-254: a garbage override fails CLOSED to publication (the .env law), logged — never OFF', () => {
+		const logged: string[] = [];
+		const log = spyOn(console, 'error').mockImplementation((line: unknown) => {
+			logged.push(String(line));
+		});
+		try {
+			for (const garbage of ['publicaton', 'public', true, 1, 'PRIVATE ']) {
+				setServerState({ media_access_mode: garbage as unknown as 'publication' });
+				expect(resolveMediaAccessMode(), JSON.stringify(garbage)).toBe('publication');
+				expect(getStateOverride(), JSON.stringify(garbage)).toBe('publication');
+			}
+		} finally {
+			log.mockRestore();
+		}
+		expect(logged.join('\n')).toContain('not a valid mode');
+		// the explicit opt-out spellings stay OFF
+		for (const off of [false, 'false', 'off']) {
+			setServerState({ media_access_mode: off as unknown as false });
+			expect(resolveMediaAccessMode(), JSON.stringify(off)).toBe(false);
+		}
 	});
 
 	test('the resolver is never memoized — a mode change is visible immediately', () => {

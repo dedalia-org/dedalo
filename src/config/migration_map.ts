@@ -148,7 +148,6 @@ const SAME_KEYS: readonly string[] = [
 	// PHP install's (core/media_protection); read by core/media/protection.ts.
 	'DEDALO_MEDIA_PUBLIC_QUALITIES',
 	'MEDIA_HTACCESS_ADDONS',
-	'DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT',
 	// ops / backup (DEDALO_BACKUP_PATH changed meaning: RESHAPED/DROPPED below)
 	'DEDALO_BACKUP_TIME_RANGE',
 	'UPDATE_LOG_FILE',
@@ -238,11 +237,13 @@ const asMediaAccessMode = (value: unknown): unknown =>
 		: null;
 
 /**
- * RCY-320: v6 wrote `DEDALO_UPLOAD_SERVICE_CHUNK_FILES=false` to switch chunking off;
- * v7 reads a NUMBER, and `false` is not one — it fell back to 4 MB chunks with a log
- * line. v7's off switch is `0`, so `false` becomes `0`; a number passes unchanged.
+ * RCY-320 / RCZ-214: v6 wrote `false` as the off switch of two NUMBER keys —
+ * `DEDALO_UPLOAD_SERVICE_CHUNK_FILES` (no chunking) and
+ * `DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT` (no client limit). v7 reads a number, and
+ * `false` is not one — it fell back to the default (4 MB chunks; 50 connections) with a
+ * log line. v7's off switch is `0`, so `false` becomes `0`; a number passes unchanged.
  */
-const asChunkMegabytes = (value: unknown): unknown =>
+const asZeroWhenFalse = (value: unknown): unknown =>
 	value === false ||
 	String(value ?? '')
 		.trim()
@@ -286,7 +287,13 @@ const RESHAPED: Readonly<Record<string, MigrationRule>> = {
 	DEDALO_UPLOAD_SERVICE_CHUNK_FILES: {
 		cls: 'RESHAPED',
 		target: 'DEDALO_UPLOAD_SERVICE_CHUNK_FILES',
-		transform: asChunkMegabytes,
+		transform: asZeroWhenFalse,
+	},
+	// RCZ-214 — same name, v6's `false` (no client limit) is v7's `0`.
+	DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT: {
+		cls: 'RESHAPED',
+		target: 'DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT',
+		transform: asZeroWhenFalse,
 	},
 };
 

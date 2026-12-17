@@ -37,6 +37,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
 	closeSync,
 	existsSync,
+	fstatSync,
 	fsyncSync,
 	mkdirSync,
 	opendirSync,
@@ -47,14 +48,15 @@ import {
 	statSync,
 	unlinkSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
-import { readString } from '../../config/readers.ts';
+import { readMediaAccessMode, readString } from '../../config/readers.ts';
 import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
+import { writeAllSync } from '../files/durable.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { writeAtomicallySync } from './atomic.ts';
 import {
@@ -432,9 +434,7 @@ export function resolveMediaAccessModeDetail(): {
 	source: 'state' | 'env' | 'legacy' | 'default';
 } {
 	if (hasStateOverride()) {
-		const override = getServerState().media_access_mode;
-		const mode = override === 'private' || override === 'publication' ? override : false;
-		return { mode, source: 'state' };
+		return { mode: stateOverrideMode(getServerState().media_access_mode), source: 'state' };
 	}
 	return resolveConfigLayerMode();
 }
@@ -476,8 +476,32 @@ function hasStateOverride(): boolean {
  * operator can tell "no override" from an explicit "off". */
 export function getStateOverride(): 'private' | 'publication' | false | null {
 	if (!hasStateOverride()) return null;
-	const override = getServerState().media_access_mode;
-	return override === 'private' || override === 'publication' ? override : false;
+	return stateOverrideMode(getServerState().media_access_mode);
+}
+
+/**
+ * THE ONE PARSER for the ts_state.json override (RCZ-254): the .env key's
+ * (config/readers.ts readMediaAccessMode), so the override layer fails CLOSED the same
+ * way — `private` / `publication`; `false` (or 'false' / 'off' / '0') is the explicit
+ * opt-out; anything else (a hand-edited typo, `true`, a number) is the fail-closed
+ * `publication`, logged loudly on every resolution until it is fixed. It used to read
+ * as OFF: a typo in the layer that WINS opened the whole media tree.
+ */
+function stateOverrideMode(raw: unknown): MediaAccessMode {
+	const text = raw === false ? 'false' : typeof raw === 'string' ? raw.trim() : undefined;
+	const known =
+		text === 'private' ||
+		text === 'publication' ||
+		text === 'false' ||
+		text === 'off' ||
+		text === '0';
+	if (!known) {
+		console.error(
+			`[media_protection] ts_state.json media_access_mode=${JSON.stringify(raw)} is not a valid mode ('private' | 'publication' | false) — the fail-closed 'publication' applies. Set it again in the media_control widget.`,
+		);
+		return 'publication';
+	}
+	return readMediaAccessMode((key) => (key === 'DEDALO_MEDIA_ACCESS_MODE' ? text : undefined));
 }
 
 /** The RAW .env mode key (not the catalog value, which has already folded the legacy
@@ -1741,8 +1765,17 @@ function writeRuleArtifacts(artifacts: readonly RuleArtifact[]): void {
 		writeAtomicallySync(artifact.path, (temp) => {
 			const fd = openSync(temp, 'w', 0o644);
 			try {
-				writeSync(fd, artifact.text);
+				// THE WHOLE TEXT (RCZ-213): writeSync may write fewer bytes (ENOSPC is the
+				// case this writer exists for); writeAllSync loops, and the size is
+				// checked before the rename installs it.
+				const bytes = Buffer.from(artifact.text, 'utf8');
+				writeAllSync(fd, bytes);
 				fsyncSync(fd);
+				if (fstatSync(fd).size !== bytes.byteLength) {
+					throw new DedaloError('media.operation_failed', {
+						message: `${temp}: short write (${fstatSync(fd).size} of ${bytes.byteLength} bytes)`,
+					});
+				}
 			} finally {
 				closeSync(fd);
 			}

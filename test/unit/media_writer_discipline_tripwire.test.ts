@@ -53,6 +53,11 @@
  *     asks ImageMagick about ONE image and the convert then masks ONE image, so a
  *     divergence there would decide on one image's channels and apply the answer
  *     to another's.
+ *  8. NO BARE `writeSync(` (RCZ-213): it may write FEWER bytes than asked (ENOSPC —
+ *     the very case the atomic rules writer exists for) and returns the count; three
+ *     media writers dropped it, so a truncated media gate could be installed
+ *     atomically. `writeAllSync` (core/files/durable.ts) loops. A media writer
+ *     names it, never `writeSync`.
  *  7. NO RUNNER MAY IGNORE THE SPAWN OUTCOME, AND A KILL IS NEVER AN EXCUSE
  *     (audit 2026-08 B2, gate added 2026-08-09, CORRECTED the same day). A command
  *     killed by a signal or a timeout DID NOT SUCCEED, and `SpawnResult.ok` is the
@@ -379,6 +384,20 @@ function exemptSpellingDrift(
  * offender, so one is never quietly folded into AD_HOC_TEMP_EXEMPT instead.
  */
 const AD_HOC_TEMP_RATCHET: Record<string, string> = {};
+
+describe('media writer discipline: no bare writeSync (RCZ-213)', () => {
+	const BARE_WRITE = /(?<![A-Za-z_.])writeSync\s*\(/;
+	test('no media writer calls writeSync — writeAllSync writes the whole buffer', () => {
+		expect(
+			filesMatching(BARE_WRITE),
+			'A short write is silent with writeSync: use writeAllSync (src/core/files/durable.ts)',
+		).toEqual([]);
+	});
+	test('the pattern catches a bare call and spares writeAllSync / fs.writeSync-free code (positive control)', () => {
+		expect(BARE_WRITE.test('\t\twriteSync(fd, body);')).toBe(true);
+		expect(BARE_WRITE.test('\t\twriteAllSync(fd, body);')).toBe(false);
+	});
+});
 
 describe('media writer discipline: temp names come from tempSibling', () => {
 	test('no media writer invents its own temp filename', () => {
