@@ -246,20 +246,47 @@ export function liveRowSizeViolation(
 	missingColumnNames: readonly string[],
 ): string | null {
 	const planFields = new Map(tableColumnFields(section).map((field) => [field.columnName, field]));
-	let total = 0;
+	const current = liveRowBytes(live);
+	const added = addedRowBytes(planFields, missingColumnNames);
+	const total = current.bytes + added.bytes + Math.ceil((current.nullable + added.nullable) / 8);
+	if (total <= MARIADB_MAX_ROW_BYTES) return null;
+	return liveRowSizeMessage(section, live, planFields, missingColumnNames, total);
+}
+
+/** The live columns' in-row bytes and how many are nullable (the NULL bitmap's input). */
+function liveRowBytes(live: readonly LiveColumn[]): { bytes: number; nullable: number } {
+	let bytes = 0;
 	let nullable = 0;
 	for (const column of live) {
-		total += liveColumnRowBytes(column.COLUMN_TYPE ?? '');
+		bytes += liveColumnRowBytes(column.COLUMN_TYPE ?? '');
 		if (column.IS_NULLABLE === 'YES') nullable++;
 	}
+	return { bytes, nullable };
+}
+
+/** The plan columns an ALTER would add: their bytes (each one nullable). */
+function addedRowBytes(
+	planFields: ReadonlyMap<string, FieldPlan>,
+	missingColumnNames: readonly string[],
+): { bytes: number; nullable: number } {
+	let bytes = 0;
+	let nullable = 0;
 	for (const name of missingColumnNames) {
 		const field = planFields.get(name);
 		if (field === undefined) continue;
-		total += columnRowBytes(sqlTypeFor(field.column, field.outputFormat));
+		bytes += columnRowBytes(sqlTypeFor(field.column, field.outputFormat));
 		nullable++;
 	}
-	total += Math.ceil(nullable / 8);
-	if (total <= MARIADB_MAX_ROW_BYTES) return null;
+	return { bytes, nullable };
+}
+
+function liveRowSizeMessage(
+	section: SectionPlan,
+	live: readonly LiveColumn[],
+	planFields: ReadonlyMap<string, FieldPlan>,
+	missingColumnNames: readonly string[],
+	total: number,
+): string {
 	const retired = live
 		.filter((column) => !planFields.has(column.COLUMN_NAME))
 		.filter((column) => column.COLUMN_NAME !== 'section_id' && column.COLUMN_NAME !== 'lang')

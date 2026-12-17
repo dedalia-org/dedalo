@@ -114,6 +114,12 @@ export function __observeMarkScan(observer: ((scanText: string) => void) | null)
 	markScanObserver = observer;
 }
 
+/** The index of the first `:data]` at or after `from`; Infinity when none is left. */
+function nextTerminator(terminators: RegExp, text: string, from: number): number {
+	terminators.lastIndex = from;
+	return terminators.exec(text)?.index ?? Number.POSITIVE_INFINITY;
+}
+
 function buildMarkScanText(text: string, ignoreCase: boolean): string {
 	const flags = ignoreCase ? 'gi' : 'g';
 	const openers = new RegExp(DATA_OPENER, flags);
@@ -123,10 +129,7 @@ function buildMarkScanText(text: string, ignoreCase: boolean): string {
 	let cursor = 0;
 	for (let opener = openers.exec(text); opener !== null; opener = openers.exec(text)) {
 		const from = opener.index + DATA_OPENER.length;
-		if (terminator < from) {
-			terminators.lastIndex = from;
-			terminator = terminators.exec(text)?.index ?? Number.POSITIVE_INFINITY;
-		}
+		if (terminator < from) terminator = nextTerminator(terminators, text, from);
 		if (terminator <= from + MARK_DATA_MAX_CHARS) continue;
 		// Doomed: an ASCII `_` in place of the opener's `d` — same length, same code points.
 		out ??= new PieceJoiner();

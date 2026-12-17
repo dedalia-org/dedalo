@@ -195,17 +195,29 @@ export function overrideLookup(
 	planOf: ElementPlanLookup,
 ): OverrideLookup {
 	return async (sectionTipo, match) => {
-		const overrides: (boolean | undefined)[] = [];
-		let unjudgeable: Unjudgeable | null = null;
+		const matched: DiffusionSqlTarget[] = [];
 		for (const target of targetsBySection.get(sectionTipo) ?? []) {
-			if (!(await match(target))) continue;
-			const plan = await planOf(target.element_tipo);
-			if (plan === null) unjudgeable ??= { unjudgeable: target.element_tipo };
-			else overrides.push(planSectionOverride(plan, sectionTipo));
+			if (await match(target)) matched.push(target);
 		}
-		if (overrides.includes(true)) return true;
-		return unjudgeable ?? combineOverrides(overrides);
+		return judgeOverrides(matched, sectionTipo, planOf);
 	};
+}
+
+/** The matched targets' verdict: any compiled true wins; else a plan that fails is unjudgeable. */
+async function judgeOverrides(
+	matched: readonly DiffusionSqlTarget[],
+	sectionTipo: string,
+	planOf: ElementPlanLookup,
+): Promise<OverrideVerdict> {
+	const overrides: (boolean | undefined)[] = [];
+	let unjudgeable: Unjudgeable | null = null;
+	for (const target of matched) {
+		const plan = await planOf(target.element_tipo);
+		if (plan === null) unjudgeable ??= { unjudgeable: target.element_tipo };
+		else overrides.push(planSectionOverride(plan, sectionTipo));
+	}
+	if (overrides.includes(true)) return true;
+	return unjudgeable ?? combineOverrides(overrides);
 }
 
 /** Note a target the scan did not judge (RCZ-178), once per line. */
