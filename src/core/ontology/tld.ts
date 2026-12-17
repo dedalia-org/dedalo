@@ -20,7 +20,7 @@
  * one copy, shared with the dd_ontology identifier grammar (SURF-1).
  */
 
-import { isValidTld } from '../concepts/ontology.ts';
+import { isValidTld, TLD_PATTERN } from '../concepts/ontology.ts';
 
 /** PHP get_tld_from_tipo: the leading run of two-or-more lowercase letters. */
 const TLD_PREFIX_RE = /^[a-z]{2,}/;
@@ -63,8 +63,14 @@ export function hierarchyTld(raw: unknown): string | null {
 /** The padding hierarchyTld forgives: ASCII spaces at either end (Postgres btrim's set). */
 const LEADING_SPACES = /^ +/;
 const TRAILING_SPACES = / +$/;
-/** What must remain: ASCII letters only, 2+ (TLD_PATTERN before the case fold). */
-const HIERARCHY_TLD_LETTERS = /^[A-Za-z]{2,}$/;
+/**
+ * What must remain: TLD_PATTERN with its letter class widened to both cases — the check
+ * BEFORE the fold. DERIVED, so a TLD_PATTERN change moves the TS and the SQL reading
+ * (ontology_tipos.ts) together; a pattern without `[a-z]` widens nothing and the mixed-case
+ * legs of hierarchy_generate_native go red.
+ */
+export const HIERARCHY_TLD_LETTERS_SOURCE = TLD_PATTERN.source.replace('[a-z]', '[A-Za-z]');
+const HIERARCHY_TLD_LETTERS = new RegExp(HIERARCHY_TLD_LETTERS_SOURCE);
 
 /**
  * The TLD prefix of a tipo (PHP get_tld_from_tipo): `dd0` → `dd`,

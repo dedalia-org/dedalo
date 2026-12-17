@@ -337,6 +337,36 @@ describe('generate_virtual_section — the TLD is read the way the judge reads i
 		expect(split).toEqual([]);
 		// floors: the probe is not all-null — letters and spaces read as a TLD on both sides
 		expect(rows.filter((row) => row.tld !== null).length).toBeGreaterThan(100);
+		// review pass 3 #1: SHAPE and LENGTH read the same too (TLD_PATTERN's {2,} lives in both)
+		const shapes = [
+			'',
+			' ',
+			'  ',
+			'Z',
+			' Z ',
+			'Zz',
+			' Z z ',
+			'Z'.repeat(64),
+			` ${'Zq'.repeat(150)} `,
+		];
+		const shapeRows = (await sql.unsafe(
+			`SELECT ord, ${HIERARCHY_TLD_SQL} AS tld FROM (
+			   SELECT ord, jsonb_build_object('hierarchy6', jsonb_build_array(jsonb_build_object('value', v))) AS string
+			   FROM unnest($1::text[]) WITH ORDINALITY AS shape(v, ord)
+			 ) AS probe ORDER BY ord`,
+			[shapes],
+		)) as { ord: number; tld: string | null }[];
+		expect(shapeRows.map((row) => row.tld)).toEqual(shapes.map((shape) => hierarchyTld(shape)));
+		expect(shapeRows.filter((row) => row.tld !== null)).toHaveLength(3);
+		// review pass 3 #2 #3: the fold is not the cluster's locale — under a Turkish ICU
+		// collation lower('TI') is 'tı'; the grammar's fold reads 'ti', as JS does
+		const turkish = (await sql.unsafe(
+			`SELECT ${hierarchyTldEqualsSql(`$1 COLLATE "tr-TR-x-icu"`)} AS hit
+			   FROM (SELECT jsonb_build_object('hierarchy6', jsonb_build_array(jsonb_build_object('value', 'ti'))) AS string) AS probe`,
+			['TI'],
+		)) as { hit: boolean | null }[];
+		expect(turkish.map((row) => row.hit)).toEqual([true]);
+		expect(hierarchyTld('TI')).toBe('ti');
 		// the cases the review named
 		expect(hierarchyTld(' Es ')).toBe('es');
 		expect(hierarchyTld('es\t')).toBeNull();

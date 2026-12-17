@@ -12,6 +12,8 @@
 
 // --- Ontology definition components (read off a matrix_ontology record) ---
 /** ontology3 — properties.publication flag (DEDALO_ONTOLOGY_PUBLICATION_TIPO). */
+import { HIERARCHY_TLD_LETTERS_SOURCE } from './tld.ts';
+
 export const ONTOLOGY_PUBLICATION = 'ontology3';
 /** ontology4 — is_descriptor flag (DEDALO_ONTOLOGY_IS_DESCRIPTOR_TIPO). */
 export const ONTOLOGY_IS_DESCRIPTOR = 'ontology4';
@@ -76,12 +78,22 @@ export const HIERARCHY_TERM = 'hierarchy5';
 export const HIERARCHY_TLD = 'hierarchy6';
 /**
  * THE SQL side of the one hierarchy6 normaliser (tld.ts hierarchyTld, RCZ-157), the
- * same grammar stated exactly: ASCII spaces trimmed, ASCII letters only (2+), then
- * lowercased; NULL otherwise. `textExpr` is any SQL text expression.
+ * same grammar stated exactly: ASCII spaces trimmed, ASCII letters only (TLD_PATTERN's
+ * length), then folded ASCII-only; NULL otherwise. `textExpr` is any SQL text expression.
  */
 function hierarchyTldSqlOf(textExpr: string): string {
-	return `(CASE WHEN ${textExpr} ~ '^ *[A-Za-z]{2,} *$' THEN lower(btrim(${textExpr}, ' ')) END)`;
+	return `(CASE WHEN ${textExpr} ~ '${SQL_LETTERS}' THEN translate(btrim(${textExpr}, ' '), '${UPPER}', '${LOWER}') END)`;
 }
+
+/** tld.ts's letter check (derived from TLD_PATTERN) with the ASCII-space padding admitted. */
+const SQL_LETTERS = `^ *${HIERARCHY_TLD_LETTERS_SOURCE.slice(1, -1)} *$`;
+/**
+ * The fold is a fixed ASCII TRANSLATE, never `lower()`: lower() folds by the cluster's
+ * locale (or the operand's collation — Turkish folds 'I' to 'ı'), JS toLowerCase on
+ * [A-Za-z] does not. The letters are already checked ASCII, so this is exact everywhere.
+ */
+const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const LOWER = 'abcdefghijklmnopqrstuvwxyz';
 
 /** A row's stored hierarchy6 TLD read by the one grammar (NULL when it is no TLD). */
 export const HIERARCHY_TLD_SQL = hierarchyTldSqlOf(`(string->'${HIERARCHY_TLD}'->0->>'value')`);

@@ -16,11 +16,9 @@
   `rules.nginx.served_copy`: `{ kind: 'none' }`, or `{ kind: 'checked', up_to_date, paths,
   refresh_command? }` (`refresh_command` is set only when the copy is stale; it is the
   `--refresh-units` verb line). `custom_override_stored` (any JSON) is present ONLY when
-  `ts_state.json` holds a value the override grammar does not admit (protection.ts
-  `storedOverrideState`, the parser the resolver uses: `'private'` / `'publication'` /
-  `false` / `'false'` / `'off'` / `'0'`, trimmed — anything else, e.g. a typo or `true`).
-  It is shown verbatim, and `custom_override` stays the reading in force (an invalid value
-  reads as the fail-closed `publication`; a hand-written but valid `'off'` is not flagged). Additive: every earlier key is unchanged. The mode-change `msg` no longer
+  `ts_state.json` holds a value the widget never writes (anything but null / `false` /
+  `'private'` / `'publication'`). It is shown verbatim, and `custom_override` stays the
+  reading in force. Additive: every earlier key is unchanged. The mode-change `msg` no longer
   says "applies immediately":
   - On an installer instance it names each web server whose copy is behind, with the refresh
     clause.
@@ -30,3 +28,14 @@
   publicly fetchable until root refreshed Apache's copy.
 - **Gate reconciliation:** maintenance-widget payload, TS-only; no parity fixture.
 - **Fixture interaction (DEC-14b):** none — no re-harvest.
+
+## Addendum 2026-12-17 — `custom_override_stored` follows the override grammar (df20692a7d)
+
+The condition above was a second copy of the override grammar (the values the widget itself
+writes). Now `custom_override_stored` is present ONLY when `ts_state.json` holds a value the
+ONE grammar does not admit — protection.ts `storedOverrideState`, the parser the resolver uses:
+`'private'` / `'publication'` / `false` / `'false'` / `'off'` / `'0'`, trimmed; an empty string
+counts as no override. Wire: a hand-written but valid value (`'off'`, `'0'`, `' private '`) is
+no longer flagged — `custom_override` shows its reading; a typo or `true` still is, beside the
+fail-closed `publication` in force. Gate: `media_control_mode_native` (`'off'` not flagged,
+`true` shown verbatim).
