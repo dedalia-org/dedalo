@@ -50,11 +50,16 @@ import {
 import { createSectionRecord } from '../section/record/create_record.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions } from '../security/permissions.ts';
-import { assertRecordWriteTarget, scopeRecordHits } from '../security/record_scope.ts';
+import {
+	assertRecordWriteTarget,
+	scopeRecordHits,
+	scopeRecords,
+} from '../security/record_scope.ts';
 import { authorizeRecordCreate } from '../security/write_door.ts';
 import { scopeTargetsSection, type WriterChainScope } from '../security/writer_chain_scope.ts';
 import { withTreeTransaction } from './tree_locks.ts';
 import {
+	absentParentChildrenData,
 	invalidateNode,
 	type ParseLocator,
 	parseChildData,
@@ -525,6 +530,20 @@ async function childrenComponentPage(
 	picker: TreePickerScope,
 ): Promise<TsApiOutcome> {
 	const admitted = await pickerAdmittedSections(picker, principal);
+	// RCZ-125 — THE NAMED-NODE RULE on the read door: the PARENT itself must be a
+	// record the caller may see (section grant or the picker's targets, projects
+	// filter, record ACL — the scope its children are judged by). One it may not
+	// see answers exactly like one that does not exist: no child counted.
+	if (!(await parentVisible(request, principal, admitted))) {
+		return {
+			data: await absentParentChildrenData(
+				request.sectionTipo as string,
+				request.childrenTipo as string,
+				CHILDREN_DEFAULT_LIMIT,
+				request.pagination,
+			),
+		};
+	}
 	const childrenData = await tsGetChildrenData(
 		request.sectionTipo as string,
 		request.sectionId as number,
@@ -545,6 +564,23 @@ async function childrenComponentPage(
 		);
 	}
 	return { data: childrenData };
+}
+
+/** Whether the caller may see the named parent record (record scope, the picker's targets admitted). */
+async function parentVisible(
+	request: ChildrenDataRequest,
+	principal: Principal,
+	admitted: ReadonlySet<string> | undefined,
+): Promise<boolean> {
+	const sectionId = request.sectionId as number;
+	if (!(sectionId >= 1)) return false;
+	const parent = { section_tipo: request.sectionTipo as string, section_id: sectionId };
+	const kept = await scopeRecords(
+		principal,
+		[parent],
+		admitted === undefined ? {} : { admittedSections: admitted },
+	);
+	return kept.length === 1;
 }
 
 /**

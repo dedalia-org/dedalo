@@ -56,8 +56,15 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { CLIENT_MAX_LIMIT } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
-import type { Principal } from '../../src/core/security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { getChildrenData } from '../../src/core/ts_object/ts_api.ts';
+import {
+	ACL_NON_ADMIN_USER_ID,
+	ACL_PROJECT_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 /** A real user id with no project grants — getPermissions resolves it to 0. */
@@ -460,5 +467,73 @@ describe('get_children_data — mode B (children supplied by the caller)', () =>
 			SUPERUSER,
 		);
 		expect(resultOf(response).pagination).toEqual({ limit: 10, offset: 0, total: 1 });
+	});
+});
+
+/**
+ * RCZ-125 — THE NAMED-NODE RULE on the read door: mode A judged only the parent's
+ * SECTION, so a reader granted test3 but scoped to one project got the stored child
+ * total of a parent OUTSIDE its projects (a sweep of ids counted every hidden
+ * record's children). The parent itself is now record-scoped: one the caller may not
+ * see answers exactly like one that does not exist. The reader is the ACL fixture's
+ * non-admin (test3 read 1, project 930021).
+ */
+describe('get_children_data — an out-of-project parent answers as a missing one (RCZ-125)', () => {
+	const IN_PROJECT_PARENT = 929020;
+	const MISSING = 929999;
+	const filter = [
+		{
+			id: 1,
+			type: 'dd675',
+			section_id: String(ACL_PROJECT_ID),
+			section_tipo: 'dd153',
+			from_component_tipo: 'test101',
+		},
+	];
+	let reader: Principal;
+	const read = (sectionId: number, principal: Principal) =>
+		getChildrenData(
+			{
+				dd_api: 'dd_ts_api',
+				action: 'get_children_data',
+				source: { section_tipo: TIPO, section_id: sectionId, children_tipo: CHILDREN_TIPO },
+			} as never,
+			principal,
+		).then(resultOf);
+
+	beforeAll(async () => {
+		await installAclIdentityFixture();
+		clearAclIdentityCaches();
+		reader = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+		// the control: a parent and two children IN the reader's project
+		await seedNode(IN_PROJECT_PARENT, null, 'zz in-project parent');
+		await seedNode(929021, IN_PROJECT_PARENT, 'zz in-project child a');
+		await seedNode(929022, IN_PROJECT_PARENT, 'zz in-project child b');
+		await sql.unsafe(
+			`UPDATE matrix_test SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object('test101', $3::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+			[TIPO, [IN_PROJECT_PARENT, 929021, 929022], JSON.stringify(filter)] as never,
+		);
+	});
+	afterAll(async () => {
+		await removeAclIdentityFixture();
+		clearAclIdentityCaches();
+	});
+
+	test('the parent outside the reader’s projects: no child counted — byte-identical to a parent that does not exist', async () => {
+		// FLOOR: the hidden parent really has children (the superuser counts them)
+		expect((await read(PARENT, SUPERUSER)).pagination?.total).toBe(3);
+		const hidden = await read(PARENT, reader);
+		expect(hidden).toEqual({
+			ar_children_data: [],
+			pagination: { limit: 300, offset: 0, total: 0 },
+		});
+		expect(hidden).toEqual(await read(MISSING, reader));
+	});
+
+	test('CONTROL: a parent IN the reader’s project serves its children and their total', async () => {
+		const page = await read(IN_PROJECT_PARENT, reader);
+		expect(page.pagination?.total).toBe(2);
+		expect(page.ar_children_data).toHaveLength(2);
 	});
 });

@@ -81,3 +81,17 @@ answer publishes a warning (`thesaurus_search_truncated`); "Show more"
   possible; the capture predates both keys). The keys' contract is pinned by
   `test/unit/ts_search_bounds_native.test.ts` S1–S4 (S4: withheld ancestor → no entry,
   superuser control → entry), built on an owned `zztsb*` situation.
+
+## Addendum 2026-12-17 — `get_children_data` mode A judges the PARENT record (RCZ-125)
+
+The DE8 rule above said `get_children_data` refuses an out-of-scope ancestor; it did not —
+mode A judged only the parent's SECTION and served the stored `pagination.total` of a
+parent outside the caller's projects (a sweep of ids counted every hidden record's
+children). The parent is now record-scoped like the nodes it lists (`scopeRecords`, the
+picker's targets admitted): a parent the caller may not see answers EXACTLY like a parent
+that does not exist — `{ar_children_data: [], pagination: {limit, offset, total: 0}}`
+(a client-sent `total` echoed as for a missing one), after the same model check — never a
+refusal that would tell the two apart. Code: `ts_api.ts` `childrenComponentPage` →
+`parentVisible`, `ts_object.ts` `absentParentChildrenData`. Gate:
+`test/unit/ts_api_children_data_native.test.ts` (the out-of-project parent ≡ the missing
+one; the in-project control).

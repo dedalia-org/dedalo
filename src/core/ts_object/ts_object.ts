@@ -1396,6 +1396,50 @@ export interface ChildrenDataResult {
 	pagination: Record<string, unknown>;
 }
 
+/** The caller named a component that cannot have children: a caller fault, the only refusal. */
+async function assertChildrenComponent(childrenTipo: string, sectionTipo: string): Promise<void> {
+	const model = await getModelByTipo(childrenTipo);
+	if (model === 'component_relation_children') return;
+	throw new DedaloError('request.invalid_model', {
+		coordinates: {
+			children_tipo: childrenTipo,
+			section_tipo: sectionTipo,
+			calculated_model: String(model),
+		},
+	});
+}
+
+/** The page the request asks for (a copy), or the default first page. */
+function requestedPage(
+	pagination: Record<string, unknown> | null,
+	defaultLimit: number,
+): Record<string, unknown> {
+	return pagination !== null && pagination !== undefined
+		? { ...pagination }
+		: { limit: defaultLimit, offset: 0 };
+}
+
+/**
+ * RCZ-125 — the children page of a parent the caller may NOT SEE: exactly the page
+ * of a parent that does not exist (no child, a stored total of 0 unless the
+ * client sent its own, the page it asked for echoed), after the same model check.
+ * get_children_data mode A judged only the parent's SECTION, so a sweep of ids
+ * counted the children of every record outside the caller's projects; now an
+ * out-of-scope parent and a missing one answer the same.
+ */
+export async function absentParentChildrenData(
+	sectionTipo: string,
+	childrenTipo: string,
+	defaultLimit: number,
+	pagination: Record<string, unknown> | null,
+): Promise<ChildrenDataResult> {
+	await assertChildrenComponent(childrenTipo, sectionTipo);
+	const page = requestedPage(pagination, defaultLimit);
+	if (page.total === undefined) page.total = 0;
+	if (page.limit === undefined) page.limit = defaultLimit;
+	return { ar_children_data: [], pagination: page };
+}
+
 /**
  * Load, paginate and format the direct children of a node (PHP get_children_data).
  * countChildrenOrNull → load-and-count fallback when null. Paginate whenever
@@ -1413,23 +1457,8 @@ export async function getChildrenData(
 	/** As {@link parseChildData}: sections the door admits without a grant. */
 	admittedSections?: ReadonlySet<string>,
 ): Promise<ChildrenDataResult> {
-	const model = await getModelByTipo(childrenTipo);
-	if (model !== 'component_relation_children') {
-		// The caller named a component that cannot have children: a caller fault,
-		// and the only refusal on this path.
-		throw new DedaloError('request.invalid_model', {
-			coordinates: {
-				children_tipo: childrenTipo,
-				section_tipo: sectionTipo,
-				calculated_model: String(model),
-			},
-		});
-	}
-
-	const currentPagination: Record<string, unknown> =
-		pagination !== null && pagination !== undefined
-			? { ...pagination }
-			: { limit: defaultLimit, offset: 0 };
+	await assertChildrenComponent(childrenTipo, sectionTipo);
+	const currentPagination = requestedPage(pagination, defaultLimit);
 
 	if (currentPagination.total === undefined) {
 		let total = await countChildrenOrNull(sectionId, sectionTipo, childrenTipo);

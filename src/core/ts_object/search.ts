@@ -214,7 +214,8 @@ async function expandSiblings(
  * Record a cut level's page — ONLY under an ancestor the caller may see
  * (RCY-224 review DE8). The stored count of an ancestor withheld as out of
  * scope (withheldNodeData, RCX-110) is a fact of a record the caller cannot
- * read — get_children_data on it refuses — so its level gets no entry; the
+ * read — get_children_data on it answers as for a missing record (RCZ-125: the
+ * parent is record-scoped there too) — so its level gets no entry; the
  * answer's `truncated` still says the tree is partial.
  */
 async function describeCutLevel(
