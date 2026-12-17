@@ -1766,6 +1766,10 @@ Merged since the last release; these ship with the next one.
     and the `sidecar_dropped` field now report the real result. When the copy is still
     there, the message names it so that you can drop it by hand.
 
+- **A database-version build refused because another build is running no longer deletes that build's work file.**
+
+    Only one install-seed build may run at a time on a database cluster. A second build that was refused at that point still deleted the shared `.part` file on its way out, so it could destroy the running build's work in progress. A refused build now touches nothing.
+
 - **A second production install on an SELinux host set up by an earlier release no longer stops at the SELinux step.**
 
     On the RHEL family every instance on a host shares one SELinux policy module, `dedalo_engine`. The installer accepted that module only when its file was byte-equal to the release's own. This release adds a rule to it (the port of each Apache instance's web backend), so installing a second instance on a host that an earlier release had set up stopped at the SELinux step with "an SELinux module named dedalo_engine is loaded that this installer did not write", although that installer had written it. On nginx hosts nothing ever replaced the module, so every later install on such a host was blocked.

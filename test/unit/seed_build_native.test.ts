@@ -23,7 +23,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -165,6 +165,10 @@ describe('seed compiler — one compile per cluster', () => {
 		expect(holder.answer).toBe('t');
 		try {
 			const refusedOut = join(workDir, 'refused.pgsql.gz');
+			// RCZ-147: the running compile's `.part` (one output path, one part name) is not
+			// the refused run's — it survives the refused run's teardown, byte for byte
+			const running = `${refusedOut}.part`;
+			writeFileSync(running, 'the running compile');
 			const refusal = await buildInstallVersion({
 				conn: admin,
 				outFile: refusedOut,
@@ -183,6 +187,8 @@ describe('seed compiler — one compile per cluster', () => {
 				findings: [],
 			});
 			expect(existsSync(refusedOut)).toBe(false);
+			expect(readFileSync(running, 'utf8')).toBe('the running compile');
+			rmSync(running);
 		} finally {
 			await holder.release();
 		}

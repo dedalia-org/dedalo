@@ -1447,13 +1447,16 @@ async function verifyByInstall(build: SeedBuild): Promise<string[]> {
 /**
  * Teardown that must run whatever happened, UNDER the lock (teardownThenRelease):
  * the staging files, then each scratch database — bounded, failures reported.
+ * `<out>.part` is named after the SHARED output path, so it is this run's only when
+ * this run took the lock (RCZ-147): a run refused at the lock removes only what it
+ * created — its own staging dir — never the running compile's `.part`.
  */
-function teardownSteps(build: SeedBuild): TeardownStep[] {
+function teardownSteps(build: SeedBuild, lockTaken: boolean): TeardownStep[] {
 	return [
 		{
 			what: 'remove the staging files',
 			run: async () => {
-				rmSync(build.partFile, { force: true });
+				if (lockTaken) rmSync(build.partFile, { force: true });
 				rmSync(build.stagingDir, { recursive: true, force: true });
 			},
 		},
@@ -1531,7 +1534,7 @@ export async function buildInstallVersion(
 	} catch (error) {
 		throw withReadout(error, build.readout);
 	} finally {
-		await teardownThenRelease(teardownSteps(build), lock?.release, (what, error) =>
+		await teardownThenRelease(teardownSteps(build, lock !== null), lock?.release, (what, error) =>
 			build.readout.findings.push(`not done (${what}): ${failureSentence(error)}`),
 		);
 	}
