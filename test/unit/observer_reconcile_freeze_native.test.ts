@@ -19,12 +19,12 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import { EXTERNAL_REFERENCES_FREEZE } from '../../src/core/section/record/external_laws/types.ts';
 import {
 	classifyReconcileOutcome,
 	reconcileObserverMirrors,
 } from '../../src/core/section/record/observer_reconcile.ts';
 import { recomputeExternalRelation } from '../../src/core/section/record/observers.ts';
-import { EXTERNAL_REFERENCES_FREEZE } from '../../src/core/section/record/external_laws/types.ts';
 
 const SRC_SECTION = 'test999860';
 const TERM_SECTION = 'test999861';
