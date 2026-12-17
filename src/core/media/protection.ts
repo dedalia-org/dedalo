@@ -118,7 +118,11 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // 7 (C5 review, 2026-12-11): Rule B's gap BEFORE the public quality no longer crosses a
 // quality-position name (another tier, the thumb, posterframe) — a bucket named like the
 // public tier under a private one was served anonymously.
-export const TEMPLATE_VERSION = 7;
+// 8 (Z5 RCZ-149, ffbfd40405 + 9068ab9ca3): Rule B's quality-position names are every one
+// the engine writes — the SVG envelope folder, the av transcription tier and the
+// config-named subtitles / web folders (type_folders.ts) — so a bucket named like one of
+// them under a private tier is no longer served through Rule B's gap.
+export const TEMPLATE_VERSION = 8;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;

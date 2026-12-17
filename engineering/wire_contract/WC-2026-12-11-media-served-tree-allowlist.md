@@ -145,3 +145,13 @@
   `mediaTreeEntries` provisions at `<type folder>/<name>` must be in `qualityPositionNames`
   (named exemptions only); floor > 15 entries; planted-directory positive control. Mutant (web
   folder dropped) red. Rendered goldens unchanged.
+
+## Addendum 2026-12-17 — TEMPLATE_VERSION 8 (the RCZ-149 bump that was missing)
+
+- **Shape before:** the two RCZ-149 addenda above changed the rendered rules: the media_rules
+  derivation hash went 32eeab → be6c1c. `TEMPLATE_VERSION` stayed at 7, so an install whose rule
+  inputs were unchanged never regenerated its rule files.
+- **Shape after:** `TEMPLATE_VERSION` is 8, and `engineering/derivation_versions.json` is
+  re-recorded at `{8, be6c1c…}`. The next rule sync on every install rewrites the .htaccess and
+  nginx files.
+- **Gate reconciliation:** `release_manifest_completeness_tripwire` (bank == tree) is green.
