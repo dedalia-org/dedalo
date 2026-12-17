@@ -14,6 +14,7 @@
 
 import { z } from 'zod';
 import { isValidTipo } from '../../../core/concepts/ontology.ts';
+import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
 import { labelByTipo, resolveLabel } from '../../../core/ontology/labels.ts';
 import {
@@ -466,9 +467,11 @@ export const DISCOVERY_SPECS: ToolSpec[] = [
 		write: false,
 		annotations: { ...READ_ANNOTATIONS },
 		inputShape: {
+			// bounded as the SQO path it becomes (RCZ-024): a section and a field per step
 			path: z
 				.array(z.string())
 				.min(2)
+				.max(2 * SCALAR_BOUNDS.pathSteps)
 				.describe('Alternating section / link-field / … / leaf-field references.'),
 		},
 		handler: resolvePath,

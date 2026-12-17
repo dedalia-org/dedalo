@@ -166,17 +166,34 @@
  *    ONE bounded report line, like the drops — 2048 ddos with `limit: 1e9`
  *    make one line, not 2048.
  *
- * ONE ENTRY PER DDO, AND THE BUILD IS CHARGED (RCY-002/003/004, E2). A client
- * map that repeats a ddo VERBATIM is collapsed to its first copy BEFORE any work
- * (collapseRepeatedDdos): an identical copy adds no column, and 2047 copies of
- * one heavy ddo multiplied every per-row cost under every count. Copies that
- * differ in anything (a section, a limit, a view) stay distinct entries, judged
- * one by one as before — their weight is what the request budget bounds. Each
- * FRESH ddo build charges the request
+ * ONE COLUMN PER IDENTITY, AND THE BUILD IS CHARGED (RCY-002/003/004,
+ * RCZ-001/005, E2). A column's IDENTITY is what decides what it emits: its
+ * tipo, its parent, the sections it is read at and its (judged) mode. Nothing
+ * else — a view, a width, a label, a limit, a junk key — makes a second data
+ * column: the client finds a cell by (tipo, section_tipo, section_id), so a
+ * second copy is the same cells again, and 2047 copies of one heavy column (a
+ * whole transcript in edit, a dd1596 backlink scan per row) multiplied every
+ * per-row cost under every count. So a map is collapsed TWICE:
+ *  - BEFORE any work (collapseRepeatedDdos), on the RAW identity — tipo,
+ *    parent, section_tipo and mode as sent: a copy that differs only in
+ *    presentation, limit or junk is dropped, the FIRST copy wins;
+ *  - AFTER the build and the mode judgement (mergeColumnIdentities), on the
+ *    RESOLVED identity — (tipo, parent — every spelling of a direct child's
+ *    one parent alike —, judged mode, whether it names a plain section):
+ *    spellings the raw key cannot see (`S` vs `[S]`, a junk mode judged
+ *    'list', `[S, L1]` vs `[S, L2]`, parent 'self' vs the element) are ONE column, the first copy's
+ *    keys with the UNION of the sections every copy was admitted at (each was
+ *    judged on its own; a direct column is emitted from every row's record
+ *    whatever it declares, a nested one from its parent's targets — the union
+ *    reads exactly the records the copies did).
+ * A map therefore emits at most one column per (tipo, parent, judged mode):
+ * its weight no longer grows with how often the client repeats it. Each FRESH
+ * ddo build charges the request
  * budget one unit, and a parent component's configured targets (an undeclared
  * grandchild's judgement, RCX-016) are resolved ONCE per (parent, section) per
  * request — only for a parent that passes validation and the actor's grant —
- * at REQUEST_CONFIG_BUILD_UNITS each.
+ * at REQUEST_CONFIG_BUILD_UNITS each (parentTargetsAt — the ONE door; the
+ * read.ts column gate uses it too, RCZ-002).
  *
  * WHAT 'self' NAMES. For a SECTION element PHP resolves it to the section
  * tipo itself — exact port. For a COMPONENT element PHP would write the
@@ -230,6 +247,14 @@ export type RqoElement =
 			readonly tipo: string;
 			/** The element's render mode — filled into a ddo that declares none. */
 			readonly mode: string;
+			/**
+			 * The read's rows are NOT clamped to one (RCZ-020): a target section of a
+			 * COMPONENT-sourced read (read.ts stageOneTargetMap) whose sqo asks for more
+			 * than one row — read.ts clamps only a SECTION-sourced edit read. Then no
+			 * direct column keeps 'edit' as an edit column (ModeJudge isEditColumn):
+			 * the weight would be a datalist per row, not one record's.
+			 */
+			readonly manyRows?: boolean;
 	  }
 	| {
 			/** A COMPONENT (portal, autocomplete, …): 'self' is its target sections. */
@@ -932,8 +957,12 @@ function declaredJudgedSections(
 	return [...sections];
 }
 
-/** A parent's configured targets at one section: built once per request, charged first. */
-function parentTargetsAt(parentTipo: string, section: string): Promise<readonly string[]> {
+/**
+ * A parent's configured targets at one section: built once per request, charged
+ * first — THE door for this build on the read path (stage 1 here, and the
+ * read.ts column gate, RCZ-002).
+ */
+export function parentTargetsAt(parentTipo: string, section: string): Promise<readonly string[]> {
 	return memoizedInRequest(
 		`request_config.parent_targets\u0000${parentTipo}\u0000${section}`,
 		async () => {
@@ -945,16 +974,17 @@ function parentTargetsAt(parentTipo: string, section: string): Promise<readonly 
 }
 
 /**
- * ONE ENTRY PER DDO (RCY-002/004): a client map with its VERBATIM repeats
- * collapsed to their first copy before any work — see the module header.
- * Linear: one serialization per entry. Deterministic, so the indexes of a
- * per-target loop's shared outcomes stay aligned across targets.
+ * ONE ENTRY PER RAW IDENTITY (RCY-002/004, RCZ-001/005): a client map with every
+ * copy of a (tipo, parent, section_tipo, mode) — as sent — after the first
+ * dropped before any work; see the module header. Linear: one serialization of
+ * four keys per entry. Deterministic, so the indexes of a per-target loop's
+ * shared outcomes stay aligned across targets.
  */
 function collapseRepeatedDdos(rawMap: readonly unknown[]): unknown[] {
 	const seen = new Set<string>();
 	const map: unknown[] = [];
 	for (const candidate of rawMap) {
-		const key = isObjectBlock(candidate) ? JSON.stringify(candidate) : null;
+		const key = isObjectBlock(candidate) ? rawColumnIdentity(candidate) : null;
 		if (key !== null) {
 			if (seen.has(key)) continue;
 			seen.add(key);
@@ -962,6 +992,68 @@ function collapseRepeatedDdos(rawMap: readonly unknown[]): unknown[] {
 		map.push(candidate);
 	}
 	return map;
+}
+
+/** The raw identity of a client ddo: the four keys that decide what it emits, as sent. */
+function rawColumnIdentity(candidate: Record<string, unknown>): string {
+	return JSON.stringify([
+		candidate.tipo ?? null,
+		candidate.parent ?? null,
+		candidate.section_tipo ?? null,
+		candidate.mode ?? null,
+	]);
+}
+
+/**
+ * ONE COLUMN PER RESOLVED IDENTITY (RCZ-001/005): the built, mode-judged map
+ * with every later copy of a (tipo, parent, judged mode, names-a-plain-section)
+ * folded into the first — whose sections become the union of every copy's (a
+ * COPY: a target-independent outcome is shared across targets). A ddo naming no
+ * plain section (undeclared: its parent's targets) never merges with one that
+ * names sections. Linear: one Map lookup per ddo, one Set per merged column.
+ */
+function mergeColumnIdentities(
+	judged: readonly ConsolidatedDdo[],
+	requestedSourceTipo: unknown,
+	element: RqoElement,
+): ConsolidatedDdo[] {
+	const firstAt = new Map<string, number>();
+	const merged: ConsolidatedDdo[] = [];
+	const sections = new Map<number, Set<string>>();
+	for (const ddo of judged) {
+		const key = JSON.stringify([
+			ddo.tipo,
+			// every spelling of a DIRECT child's parent ('self', the source, the element) is one
+			isDirectChildParent(ddo.parent, requestedSourceTipo, element) ? null : (ddo.parent ?? null),
+			ddo.mode,
+			namesNoPlainSection(ddo.section_tipo),
+		]);
+		const at = firstAt.get(key);
+		if (at === undefined) {
+			firstAt.set(key, merged.length);
+			merged.push(ddo);
+			continue;
+		}
+		let union = sections.get(at);
+		if (union === undefined) {
+			union = new Set(sectionEntriesOf(merged[at]?.section_tipo));
+			sections.set(at, union);
+		}
+		for (const section of sectionEntriesOf(ddo.section_tipo)) union.add(section);
+	}
+	for (const [at, union] of sections) {
+		const kept = merged[at] as ConsolidatedDdo;
+		const before = sectionEntriesOf(kept.section_tipo);
+		if (union.size === before.length) continue;
+		merged[at] = { ...kept, section_tipo: [...union] };
+	}
+	return merged;
+}
+
+/** A consolidated section_tipo as a list of entries (absent = none). */
+function sectionEntriesOf(sectionTipo: string | string[] | undefined): string[] {
+	if (sectionTipo === undefined) return [];
+	return Array.isArray(sectionTipo) ? sectionTipo : [sectionTipo];
 }
 
 /**
@@ -1043,7 +1135,11 @@ async function buildRequestedMap(
 		if (!('why' in outcome)) built.push(outcome.ddo);
 	}
 	reportMapIssues(element.tipo, mapType, dropped, clamped);
-	return withDeclaredModes(built, element);
+	return mergeColumnIdentities(
+		await withDeclaredModes(built, element),
+		requestedSourceTipo,
+		element,
+	);
 }
 
 /**
@@ -1066,18 +1162,36 @@ async function buildRequestedMap(
  *     differs from the default that config fills in (explicit.ts
  *     ownerDefaultDdoMode: a section owner's mode, else 'list'); or
  *   - a DIRECT column of a SECTION EDIT read in 'edit' (the edit read is one
- *     row: read.ts clamps it — the weight is one record's).
+ *     row: read.ts clamps a section-sourced one — the weight is one record's;
+ *     a component-sourced read's target section is NOT clamped, so when its
+ *     sqo asks for more than one row it has no edit column — RqoElement
+ *     manyRows, RCZ-020).
  * Anything else is 'list'. A ddo whose parent is not in the map (or a parent
- * cycle) is judged against the element. Each owner's config is built only
- * when some ddo asks for a non-list mode, once per (owner, section, mode). A
- * coerced ddo is a COPY (a target-independent outcome is shared across
- * targets, sharedOrBuiltOutcome).
+ * cycle) is judged against the element. A coerced ddo is a COPY (a
+ * target-independent outcome is shared across targets, sharedOrBuiltOutcome).
+ *
+ * LINEAR, AND THE OWN-CONFIG BUILDS ARE CHARGED (RCZ-003/006, class K1). The
+ * walk was O(N³) on a linear chain of N client ddos (every step re-walked the
+ * chain and copied its visited set), and each owner's own config — a whole
+ * request_config build — was built once per JUDGE, i.e. once per target of a
+ * component-sourced read, uncharged. Now:
+ *  - a ddo's declaring chain is walked at most MAX_DDO_DEPTH owners up (the
+ *    depth emission refuses past — read.ts emitDdoData), each owner's own mode
+ *    read from the judge's memo; a ddo deeper than that can never be emitted
+ *    and is judged 'list' without a walk. N ddos cost O(N · MAX_DDO_DEPTH);
+ *  - a parent cycle is cut by the judge's in-progress set (no per-step copy);
+ *  - an owner's explicitly declared modes are built once per REQUEST per
+ *    (owner tipo, section, mode, kind), across every judge and every target
+ *    (declaredModesOf: memoizedInRequest), charged REQUEST_CONFIG_BUILD_UNITS
+ *    before the build runs — the price parentTargetsAt pays for the same build;
+ *    and only when some ddo asks for a non-list mode.
  */
 async function withDeclaredModes(
 	built: ConsolidatedDdo[],
 	element: RqoElement,
 ): Promise<ConsolidatedDdo[]> {
-	const judge = new ModeJudge(built, element);
+	const { MAX_DDO_DEPTH } = await import('../element_node.ts');
+	const judge = new ModeJudge(built, element, MAX_DDO_DEPTH);
 	const out: ConsolidatedDdo[] = [];
 	for (const ddo of built) out.push(await judge.judged(ddo));
 	return out;
@@ -1089,6 +1203,8 @@ interface ModeOwner {
 	readonly sectionTipo: string;
 	readonly mode: string;
 	readonly isSection: boolean;
+	/** A section element whose read is clamped to ONE row (RqoElement.manyRows unset). */
+	readonly oneRow?: boolean;
 }
 
 /**
@@ -1104,52 +1220,74 @@ async function isFrameOfItsMain(
 	return (await getModelByTipo(ddo.tipo)) === 'component_dataframe';
 }
 
-/** Per-map memo of judged modes and of each owner's explicitly declared modes (RCY-032). */
+/** Per-map memo of judged modes (RCY-032; linear walk — RCZ-003). */
 class ModeJudge {
 	private readonly byTipo = new Map<string, ConsolidatedDdo>();
 	private readonly modes = new Map<ConsolidatedDdo, string>();
-	private readonly declared = new Map<string, Promise<ReadonlyMap<string, ReadonlySet<string>>>>();
+	/** The ddos whose mode is being judged right now (a parent cycle stops here). */
+	private readonly inProgress = new Set<ConsolidatedDdo>();
 
 	constructor(
 		built: readonly ConsolidatedDdo[],
 		private readonly element: RqoElement,
+		private readonly maxDepth: number,
 	) {
 		for (const ddo of built) if (!this.byTipo.has(ddo.tipo)) this.byTipo.set(ddo.tipo, ddo);
 	}
 
 	async judged(ddo: ConsolidatedDdo): Promise<ConsolidatedDdo> {
-		const mode = await this.modeOf(ddo, new Set());
+		const mode = await this.modeOf(ddo);
 		return mode === ddo.mode ? ddo : { ...ddo, mode };
 	}
 
-	private async modeOf(ddo: ConsolidatedDdo, seen: Set<string>): Promise<string> {
+	private async modeOf(ddo: ConsolidatedDdo): Promise<string> {
 		const known = this.modes.get(ddo);
 		if (known !== undefined) return known;
-		const chain = await this.chainOf(ddo, seen);
-		const mode = (await this.admitted(ddo, chain)) ? ddo.mode : 'list';
-		this.modes.set(ddo, mode);
-		return mode;
+		this.inProgress.add(ddo);
+		try {
+			const mode = await this.judgedMode(ddo);
+			this.modes.set(ddo, mode);
+			return mode;
+		} finally {
+			this.inProgress.delete(ddo);
+		}
 	}
 
-	/** The declaring chain of `ddo`: its parent first, then each ancestor, the element last. */
-	private async chainOf(ddo: ConsolidatedDdo, seen: Set<string>): Promise<ModeOwner[]> {
+	private async judgedMode(ddo: ConsolidatedDdo): Promise<string> {
+		if (ddo.mode === 'list') return 'list';
+		const ancestors = this.ancestorsOf(ddo);
+		// deeper than emission ever goes (read.ts emitDdoData refuses there): never emitted
+		if (ancestors === null) return 'list';
 		const chain: ModeOwner[] = [];
-		let current = ddo;
-		seen.add(current.tipo);
-		for (;;) {
-			const parent = this.parentOf(current);
-			if (parent === undefined || seen.has(parent.tipo)) break;
-			seen.add(parent.tipo);
+		for (const parent of ancestors) {
 			chain.push({
 				tipo: parent.tipo,
 				sectionTipo: this.sectionOf(parent),
-				mode: await this.modeOf(parent, new Set(seen)),
+				mode: await this.modeOf(parent),
 				isSection: false,
 			});
-			current = parent;
 		}
 		chain.push(this.rootOwner());
-		return chain;
+		return (await this.admitted(ddo, chain)) ? ddo.mode : 'list';
+	}
+
+	/**
+	 * The map ancestors of `ddo`, parent first — at most `maxDepth` (null past
+	 * it); a cycle (an ancestor met twice, or one being judged) ends the chain.
+	 */
+	private ancestorsOf(ddo: ConsolidatedDdo): ConsolidatedDdo[] | null {
+		const ancestors: ConsolidatedDdo[] = [];
+		const seen = new Set<string>([ddo.tipo]);
+		let current = ddo;
+		for (;;) {
+			const parent = this.parentOf(current);
+			if (parent === undefined || seen.has(parent.tipo) || this.inProgress.has(parent)) break;
+			if (ancestors.length >= this.maxDepth) return null;
+			seen.add(parent.tipo);
+			ancestors.push(parent);
+			current = parent;
+		}
+		return ancestors;
 	}
 
 	private parentOf(ddo: ConsolidatedDdo): ConsolidatedDdo | undefined {
@@ -1159,32 +1297,34 @@ class ModeJudge {
 	}
 
 	private async admitted(ddo: ConsolidatedDdo, chain: readonly ModeOwner[]): Promise<boolean> {
-		if (ddo.mode === 'list' || this.isEditColumn(ddo, chain)) return true;
+		if (this.isEditColumn(ddo, chain)) return true;
 		for (const owner of chain) {
-			if ((await this.declaredBy(owner)).get(ddo.tipo)?.has(ddo.mode) === true) return true;
+			if ((await declaredModesOf(owner)).get(ddo.tipo)?.has(ddo.mode) === true) return true;
 		}
 		return isFrameOfItsMain(ddo, chain[0]);
 	}
 
-	/** A direct column of a one-row SECTION EDIT read, in 'edit'. */
+	/** A direct column of a one-row SECTION EDIT read, in 'edit' (a many-row read has none — RCZ-020). */
 	private isEditColumn(ddo: ConsolidatedDdo, chain: readonly ModeOwner[]): boolean {
 		const owner = chain[0];
-		return owner?.isSection === true && owner.mode === 'edit' && ddo.mode === 'edit';
-	}
-
-	private declaredBy(owner: ModeOwner): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
-		const key = `${owner.tipo}\u0000${owner.sectionTipo}\u0000${owner.mode}`;
-		const known = this.declared.get(key);
-		if (known !== undefined) return known;
-		const modes = explicitDeclaredModes(owner);
-		this.declared.set(key, modes);
-		return modes;
+		return (
+			owner?.isSection === true &&
+			owner.oneRow === true &&
+			owner.mode === 'edit' &&
+			ddo.mode === 'edit'
+		);
 	}
 
 	private rootOwner(): ModeOwner {
 		const { element } = this;
 		return element.kind === 'section'
-			? { tipo: element.tipo, sectionTipo: element.tipo, mode: element.mode, isSection: true }
+			? {
+					tipo: element.tipo,
+					sectionTipo: element.tipo,
+					mode: element.mode,
+					isSection: true,
+					oneRow: element.manyRows !== true,
+				}
 			: {
 					tipo: element.tipo,
 					sectionTipo: element.sectionTipo,
@@ -1202,6 +1342,22 @@ class ModeJudge {
 			? element.tipo
 			: (element.targetSectionTipos[0] ?? element.sectionTipo);
 	}
+}
+
+/**
+ * An owner's explicitly declared modes (explicitDeclaredModes): built once per
+ * REQUEST per (owner tipo, section, mode, kind) — every judge and every target
+ * of a component-sourced read share it — and charged REQUEST_CONFIG_BUILD_UNITS
+ * before it runs (RCZ-006, the parentTargetsAt price for the same build).
+ */
+function declaredModesOf(owner: ModeOwner): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+	return memoizedInRequest(
+		`request_config.declared_modes\u0000${owner.tipo}\u0000${owner.sectionTipo}\u0000${owner.mode}\u0000${owner.isSection ? 'section' : 'component'}`,
+		async () => {
+			chargeRequestBudget(REQUEST_CONFIG_BUILD_UNITS, 'request_config.declared_modes');
+			return explicitDeclaredModes(owner);
+		},
+	);
 }
 
 /**

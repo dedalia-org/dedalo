@@ -1006,6 +1006,28 @@ describe('a REPLACE releases frames as a remove does (RCX-308)', () => {
 		expect(await targetState(frameB)).toEqual({ row: true, note: false });
 	}, 30000);
 
+	test('RCZ-092: an `update` re-addressing item 1 onto a fresh id releases item 1 as a remove does', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const second = await createSectionRecord(PORTAL_TARGET, USER_ID);
+		const item1 = (await mainItems(hostId)).find((item) => item.id === 1);
+		expect(item1).toBeDefined();
+		const result = await saveComponentData({
+			componentTipo: MAIN,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'update', id: 1, value: { ...item1, id: 9, section_id: second } }],
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+		expect((await mainItems(hostId)).map((item) => item.id)).not.toContain(1); // re-addressed
+		// item 1's frame went with it (delete_target applied); item 2's stays
+		expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toEqual([2]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(frameB)).toEqual({ row: true, note: true });
+	}, 30000);
+
 	test('an unchanged `set_data` of the main releases nothing (control)', async () => {
 		await ensureSlot(SOFT);
 		const { hostId, frameA, frameB } = await seed();

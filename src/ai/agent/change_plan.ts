@@ -308,7 +308,8 @@ async function authorizeCreateOp(
 	door: string,
 ): Promise<void> {
 	await authorizeRecordCreate(principal, sectionTipo, { door });
-	const rules = [...ruleFields(op.args.match), ...ruleFields(op.args.set)];
+	// each DISTINCT field once (RCZ-024): a reference resolves the same every time
+	const rules = new Set([...ruleFields(op.args.match), ...ruleFields(op.args.set)]);
 	for (const field of rules) {
 		const tipo = await resolveFieldReference(sectionTipo, field);
 		await authorizeSectionTarget(

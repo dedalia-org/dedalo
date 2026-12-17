@@ -21,6 +21,9 @@
  */
 
 import { z } from 'zod';
+import { chargeRequestBudget } from '../../../core/api/request_budget.ts';
+import { isValidTipo } from '../../../core/concepts/ontology.ts';
+import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import type { Sqo, SqoFilterLeaf, SqoFilterNode } from '../../../core/concepts/sqo.ts';
 import { sanitizeClientSqo } from '../../../core/concepts/sqo.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
@@ -35,7 +38,12 @@ import { buildSearchSql } from '../../../core/search/sql_assembler.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
 import { authorizeComponentRead } from '../../../core/security/read_door.ts';
 import { buildPagination, Page } from '../envelope.ts';
-import { pickUnambiguous, resolveFieldCandidates } from '../label_resolution.ts';
+import {
+	type LabelCandidate,
+	PreparedFieldLabels,
+	pickUnambiguous,
+	resolveFieldCandidates,
+} from '../label_resolution.ts';
 import { defineTool, type ToolSpec } from '../tool_spec.ts';
 
 const DEFAULT_LIMIT = 20;
@@ -65,30 +73,57 @@ const pathStepSchema = z.object({
 
 const filterSchema: z.ZodType<McpFilter> = z.lazy(() =>
 	z.union([
-		z.object({ and: z.array(filterSchema).min(1) }),
-		z.object({ or: z.array(filterSchema).min(1) }),
+		// bounded as the SQO they become is (RCZ-024): sqoOrderSchema / the filter clauses
+		z.object({ and: z.array(filterSchema).min(1).max(SCALAR_BOUNDS.sqoClauses) }),
+		z.object({ or: z.array(filterSchema).min(1).max(SCALAR_BOUNDS.sqoClauses) }),
 		z.object({
 			field: z.string().optional(),
 			op: z.enum(['contains', 'eq', 'not_empty', 'empty']).optional(),
 			value: z.string().optional(),
 			lang: z.string().optional(),
-			path: z.array(pathStepSchema).optional(),
+			path: z.array(pathStepSchema).max(SCALAR_BOUNDS.pathSteps).optional(),
 		}),
 	]),
 );
 
+/**
+ * The field-reference resolver of ONE search build (RCZ-024, class K1): the
+ * section's labels normalized once (PreparedFieldLabels), each DISTINCT
+ * reference resolved once, and each fresh resolution charged to the request
+ * budget at its real weight — one comparison per field — BEFORE it runs. It was
+ * every label of the section re-normalized for every order clause and filter
+ * leaf, uncharged, before sanitizeClientSqo bounded the tree.
+ */
+class FieldResolver {
+	readonly #prepared: PreparedFieldLabels;
+	readonly #resolved = new Map<string, LabelCandidate[]>();
+
+	constructor(fieldNodes: readonly OntologySubtreeNode[]) {
+		this.#prepared = new PreparedFieldLabels(
+			fieldNodes.map((node) => ({ tipo: node.tipo, term: node.term ?? null })),
+		);
+	}
+
+	candidates(reference: string): LabelCandidate[] {
+		const held = this.#resolved.get(reference);
+		if (held !== undefined) return held;
+		// a tipo is an identifier, never compared against the labels
+		if (!isValidTipo(reference))
+			chargeRequestBudget(Math.max(1, this.#prepared.fields.length), 'mcp.search.field_reference');
+		const fresh = resolveFieldCandidates(reference, this.#prepared);
+		this.#resolved.set(reference, fresh);
+		return fresh;
+	}
+}
+
 /** Resolve one rule's field reference to a component tipo within the section. */
-function resolveRuleField(
-	rule: McpFilterRule,
-	sectionTipo: string,
-	fieldNodes: OntologySubtreeNode[],
-): string {
+function resolveRuleField(rule: McpFilterRule, sectionTipo: string, fields: FieldResolver): string {
 	if (rule.field === undefined) {
 		throw new DedaloError('request.invalid', {
 			publicMessage: 'A filter rule needs `field` or `path`.',
 		});
 	}
-	const candidates = resolveFieldCandidates(rule.field, fieldNodes);
+	const candidates = fields.candidates(rule.field);
 	const picked = pickUnambiguous(candidates);
 	if (picked === null) {
 		throw new DedaloError(candidates.length === 0 ? 'resource.not_found' : 'mcp.label_ambiguous', {
@@ -103,7 +138,7 @@ function resolveRuleField(
 function ruleToLeaf(
 	rule: McpFilterRule,
 	sectionTipo: string,
-	fieldNodes: OntologySubtreeNode[],
+	fields: FieldResolver,
 ): SqoFilterLeaf {
 	const op = rule.op ?? 'contains';
 	let q: string;
@@ -139,7 +174,7 @@ function ruleToLeaf(
 					{
 						section_tipo: sectionTipo,
 						component_tipo: assertValidTipo(
-							resolveRuleField(rule, sectionTipo, fieldNodes),
+							resolveRuleField(rule, sectionTipo, fields),
 							'mcp.search.field',
 						),
 					},
@@ -153,19 +188,19 @@ function ruleToLeaf(
 export function conformTypedFilter(
 	filter: McpFilter,
 	sectionTipo: string,
-	fieldNodes: OntologySubtreeNode[],
+	fields: FieldResolver,
 ): SqoFilterNode {
 	if ('and' in filter && Array.isArray(filter.and)) {
 		return {
-			$and: filter.and.map((child) => conformTypedFilter(child, sectionTipo, fieldNodes)),
+			$and: filter.and.map((child) => conformTypedFilter(child, sectionTipo, fields)),
 		};
 	}
 	if ('or' in filter && Array.isArray(filter.or)) {
 		return {
-			$or: filter.or.map((child) => conformTypedFilter(child, sectionTipo, fieldNodes)),
+			$or: filter.or.map((child) => conformTypedFilter(child, sectionTipo, fields)),
 		};
 	}
-	return { $and: [ruleToLeaf(filter as McpFilterRule, sectionTipo, fieldNodes)] };
+	return { $and: [ruleToLeaf(filter as McpFilterRule, sectionTipo, fields)] };
 }
 
 // ---------------------------------------------------------------------------
@@ -247,8 +282,10 @@ export async function buildGatedSqo(
 ): Promise<{ sqo: GatedSqo; sectionTipo: string; limit: number; offset: number }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.search.section_tipo');
 	await authorizeComponentRead({ principal, door }, { sectionTipo, componentTipo: sectionTipo });
-	const fieldNodes = (await getOrderedSubtree(sectionTipo)).filter(
-		(node) => typeof node.model === 'string' && node.model.startsWith('component_'),
+	const fields = new FieldResolver(
+		(await getOrderedSubtree(sectionTipo)).filter(
+			(node) => typeof node.model === 'string' && node.model.startsWith('component_'),
+		),
 	);
 
 	// Start from the raw_sqo fragment when given (client-SQO sanitized), else empty.
@@ -265,14 +302,14 @@ export async function buildGatedSqo(
 
 	// The typed filter wins over a raw filter when both are given.
 	if (input.filter !== undefined) {
-		candidate.filter = conformTypedFilter(input.filter, sectionTipo, fieldNodes);
+		candidate.filter = conformTypedFilter(input.filter, sectionTipo, fields);
 	}
 
 	// Typed order: resolve field references within the section (a label picks
 	// its tipo; a tipo/data-column passes the identifier gate directly).
 	if (input.order !== undefined) {
 		candidate.order = input.order.map((clause) => {
-			const picked = pickUnambiguous(resolveFieldCandidates(clause.field, fieldNodes));
+			const picked = pickUnambiguous(fields.candidates(clause.field));
 			const component = assertValidTipoOrColumn(picked?.tipo ?? clause.field, 'mcp.search.order');
 			return {
 				direction: clause.direction ?? 'ASC',
@@ -435,6 +472,7 @@ export const SEARCH_SPECS: ToolSpec[] = [
 						direction: z.enum(['ASC', 'DESC']).optional(),
 					}),
 				)
+				.max(SCALAR_BOUNDS.sqoClauses)
 				.optional(),
 			full_count: z
 				.boolean()

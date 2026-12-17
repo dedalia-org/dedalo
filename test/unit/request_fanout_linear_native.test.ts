@@ -13,7 +13,9 @@
  * Legs:
  *  - RCY-013 temporal literal id mint (section/record/temporal.ts applyTemporalLiteralChanges)
  *  - RCY-006 a get_ddo_map directive's repeated columns (request_config/explicit.ts)
- *  - RCY-002/004 a client ddo_map's verbatim repeats collapse before work (from_rqo.ts)
+ *  - RCY-002/004 a client ddo_map's repeats collapse before work (from_rqo.ts; since
+ *    RCZ-001/005 every copy of one column identity, not only a verbatim one —
+ *    request_inner_fanout_native)
  *  - RCY-010 an SQO's repeated sections are one section, and the search key's
  *    per-section verdicts are asked once per search, not per leaf × locator (conform.ts)
  *  - RCY-003 a parent's configured targets resolve once, only for a judged parent (from_rqo.ts)
@@ -225,7 +227,7 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			expect(built.filter((ddo) => ddo.tipo === GRANTED)).toHaveLength(1);
 		});
 
-		test('only a VERBATIM repeat collapses: a copy that differs in anything is its own entry, as before', async () => {
+		test('not only a VERBATIM repeat: a copy differing in presentation or section spelling is the SAME column (RCZ-001/005)', async () => {
 			const built = await stageOneShow([
 				{ tipo: GRANTED, parent: 'self', section_tipo: SECTION },
 				{ tipo: GRANTED, parent: 'self', section_tipo: SECTION },
@@ -235,12 +237,10 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 				{ tipo: GRANTED, parent: 'self', section_tipo: SECTION, view: 'mini' },
 			]);
 			const granted = built.filter((ddo) => ddo.tipo === GRANTED);
-			expect(granted).toHaveLength(3);
-			expect(granted.map((ddo) => String(ddo.view)).sort()).toEqual([
-				'mini',
-				'undefined',
-				'undefined',
-			]);
+			// one identity (tipo, parent, judged mode): the FIRST copy's keys
+			expect(granted).toHaveLength(1);
+			expect(granted[0]?.view).toBeUndefined();
+			// request_inner_fanout_native holds the class (1000 varied copies, unions, parents)
 		});
 
 		test('E2: every FRESH ddo build is charged before it runs — past the budget, refused typed', async () => {
@@ -463,8 +463,9 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			];
 			const budget = new RequestBudget();
 			await runWithRequestBudget(budget, () => stageOneShow(map, root));
-			// six fresh ddo builds (one unit each) + ONE parent build
-			expect(budget.spent).toBe(6 + REQUEST_CONFIG_BUILD_UNITS);
+			// two fresh ddo builds (the five label-varied grandchildren are ONE identity,
+			// collapsed before any work — RCZ-001/005) + ONE parent build
+			expect(budget.spent).toBe(2 + REQUEST_CONFIG_BUILD_UNITS);
 			const spy = spyOn(build, 'getElementTargetSectionTipos');
 			try {
 				await expect(

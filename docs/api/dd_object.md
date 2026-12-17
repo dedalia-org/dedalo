@@ -102,7 +102,7 @@ A `show.ddo_map` is **not** a flat list of independent columns — it is a set o
 
 **Pagination here is an output *slice*, not a fetch limit.** A relation/portal always loads **all** of its references (so they can be sorted) — `src/core/relations/relation_core.ts` loads the full locator array and only then slices the returned rows to `pagination.limit`. The per-ddo `limit` sets that slice; the portal mode default is **1 (list) / 10 (edit)**, and **`limit: 0` returns every row** — the read equivalent of the portal's "show all" button. Because the rows are already loaded, a `limit: 0` on a nested portal ddo simply returns all of them in the **same single read** (used by `tool_print` to render a record's full portal grids without per-portal calls).
 
-> **Practical consequence:** to control a nested portal in one read you can change its `mode`, its columns (sibling ddos), and its `limit` — but you cannot inject a whole alternative `request_config`/`sqo` for it; that is server-derived.
+> **Practical consequence:** to control a nested portal in one read you can change its columns (sibling ddos) and its `limit` — but you cannot inject a whole alternative `request_config`/`sqo` for it; that is server-derived. Nor can you choose its `mode` freely: the server judges every client ddo's mode (next paragraph).
 
 ## Client-sent ddos: the security whitelist
 
@@ -111,6 +111,8 @@ The whitelist IS the zod schema, `ddoSchema`/`ddoMapSchema` in `src/core/concept
 ddos that originate in the **ontology** (server-side, trusted) may use the full property set above. ddos sent **by the client** — in `rqo->show.ddo_map` / `rqo->search.ddo_map` (time machine, graph view, search presets, `tool_print`, …) — are **untrusted** and reduced to a whitelist *before* they reach the request_config build. Any field not on the list is stripped:
 
 `typo`, `tipo`, `section_tipo`, `section_id`, `parent`, `mode`, `lang`, `view`, `label`, `fields_separator`, `records_separator`, `value_with_parents`, `column_id`, `width`, `in_mosaic`, `hover`, **`limit`**, **`offset`**.
+
+**`mode` is accepted but JUDGED.** A client ddo keeps a mode other than `list` only when a configuration of its declaring chain (its parent's own config, or an ancestor's) states that mode for it, when it is a direct column of a section edit read of one record, or when it is a `component_dataframe` in its main's mode; anything else — an `edit` child under an `edit` portal the portal's config does not declare, a `list_thesaurus` or `tm` column, an `edit` column of a many-row read — answers `list` ([request_config — Stage 1](../core/request_config.md#rqo-derived-narrowing-the-reverse-path-partial), `engineering/wire_contract/WC-2026-12-13-client-column-mode.md`). Copies of one column (same `tipo`, parent and `mode`) are one column: the first copy wins.
 
 `limit` / `offset` are accepted **only as non-negative integers** (any other shape is dropped). They control only the *output slice* of an already permission-resolved, fully-loaded component — they are **not** a permission boundary — so a client may legitimately request all rows of a portal it can already read (`limit: 0`), exactly as the UI "show all" does. `model`, `permissions` and other server-authoritative fields are deliberately **absent** from the whitelist — they are recomputed and enforced server-side. `show.ddo_map`, `search.ddo_map` **and** `choose.ddo_map` all wrap the same `rqoDdoBlockSchema`, so the whitelist applies uniformly to all three blocks.
 

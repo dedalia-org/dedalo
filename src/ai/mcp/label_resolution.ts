@@ -97,19 +97,61 @@ export async function resolveSectionCandidates(reference: string): Promise<Label
  */
 export function resolveFieldCandidates(
 	reference: string,
-	fields: { tipo: string; term: Record<string, string> | null }[],
+	fields: { tipo: string; term: Record<string, string> | null }[] | PreparedFieldLabels,
 ): LabelCandidate[] {
 	if (isValidTipo(reference)) {
 		return [{ tipo: reference, label: reference, lang: '', rank: 0 }];
 	}
 	const normalized = normalizeLabel(reference);
 	if (normalized === '') return [];
+	const prepared = fields instanceof PreparedFieldLabels ? fields : new PreparedFieldLabels(fields);
 	const candidates: LabelCandidate[] = [];
-	for (const field of fields) {
-		const match = matchTerm(field.term, normalized);
+	for (const field of prepared.fields) {
+		const match = matchPrepared(field.labels, normalized);
 		if (match !== null) candidates.push({ tipo: field.tipo, ...match });
 	}
 	return candidates.sort(compareCandidates);
+}
+
+/**
+ * A field list with every label NORMALIZED ONCE (RCZ-024, class K1): a caller
+ * resolving many references against one section prepares it once — each
+ * reference then costs string comparisons, never fields × langs NFD
+ * normalizations (one MCP search re-normalized every label of the section for
+ * every order clause and filter leaf: seconds of blocked event loop).
+ */
+export class PreparedFieldLabels {
+	readonly fields: readonly {
+		tipo: string;
+		labels: readonly { lang: string; label: string; normalized: string }[];
+	}[];
+
+	constructor(fields: readonly { tipo: string; term: Record<string, string> | null }[]) {
+		this.fields = fields.map((field) => ({
+			tipo: field.tipo,
+			labels: Object.entries(field.term ?? {})
+				.filter(([, label]) => typeof label === 'string' && label !== '')
+				.map(([lang, label]) => ({ lang, label, normalized: normalizeLabel(label) })),
+		}));
+	}
+}
+
+/** matchTerm over pre-normalized labels (same ranks, same first-best rule). */
+function matchPrepared(
+	labels: readonly { lang: string; label: string; normalized: string }[],
+	normalizedQuery: string,
+): { label: string; lang: string; rank: 0 | 1 | 2 } | null {
+	let best: { label: string; lang: string; rank: 0 | 1 | 2 } | null = null;
+	for (const { lang, label, normalized } of labels) {
+		let rank: 0 | 1 | 2;
+		if (normalized === normalizedQuery) rank = 0;
+		else if (normalized.startsWith(normalizedQuery)) rank = 1;
+		else if (normalized.includes(normalizedQuery)) rank = 2;
+		else continue;
+		if (best === null || rank < best.rank) best = { label, lang, rank };
+		if (best.rank === 0) break;
+	}
+	return best;
 }
 
 /**

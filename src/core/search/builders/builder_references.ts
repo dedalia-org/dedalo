@@ -56,25 +56,34 @@ import { inverseReferencesOwnerSql, requireInverseReferenceIndex } from '../sear
 import { fragment } from './types.ts';
 
 /**
- * The panel's host gate (section/read_facade.ts assertRelatedHostReadable), per
- * distinct target: read >= 1 on its section, then the principal's RECORD scope on
- * the target record (security/record_scope.ts principalCanAccessRecord) — else
- * perm.denied. RCY-385: the leaf asked the section grant only, so a record of
- * another project the panel refuses was answerable here ("which of my records
- * cite it"). Each distinct target is one record-scope probe: charged first.
+ * The panel's host gate (section/read_facade.ts assertRelatedHostReadable) over
+ * the distinct targets: read >= 1 on each section, then the principal's RECORD
+ * scope on the target records — else perm.denied. RCY-385: the leaf asked the
+ * section grant only, so a record of another project the panel refuses was
+ * answerable here ("which of my records cite it").
+ *
+ * THE BATCHED host door (RCZ-090, the RCY-022 class): one grant per section and
+ * one scope statement per section chunk (security/record_scope.ts
+ * assertHostRecordsReadable) — it was one assembler build + one statement PER
+ * TARGET, ~3 300 sequential probes for one filter body. Same refusal (the first
+ * refused host → perm.denied); the per-record unit is still charged first.
  */
 async function authorizeTargetHosts(principal: Principal, body: ReferencesBody): Promise<void> {
 	// CYCLE-BREAKING (CONVENTIONS.md §2, rationale 1): record_scope builds its
 	// predicate through sql_assembler → conform → this builder
-	const { assertHostRecordReadable } = await import('../../security/record_scope.ts');
+	const { assertHostRecordsReadable } = await import('../../security/record_scope.ts');
 	const records = targetRecordsOf(body);
 	chargeRequestBudget(records.size, 'search.references_hosts');
-	// THE host-record door per distinct target (section grant, then the record
-	// the query reads); a section named only with no-record ids is judged by
-	// its grant alone (sectionId null → the door's grant step).
-	for (const { sectionTipo, sectionId } of records.values()) {
-		await assertHostRecordReadable(principal, sectionTipo, sectionId, 'references');
-	}
+	// a section named only with no-record ids is judged by its grant alone (the
+	// door skips a null id after the grant step) — the id read as the query reads it
+	await assertHostRecordsReadable(
+		principal,
+		[...records.values()].map(({ sectionTipo, sectionId }) => ({
+			section_tipo: sectionTipo,
+			section_id: sectionId,
+		})),
+		'references',
+	);
 }
 
 /**

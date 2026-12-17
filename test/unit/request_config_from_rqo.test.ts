@@ -294,11 +294,12 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 		};
 		const internal =
 			(await build({ source: { tipo: SECTION }, show: emailMap }))?.[0]?.show.ddo_map ?? [];
-		expect(internal.map((ddo) => ddo.tipo)).toEqual([GRANTED, GRANTED]);
+		// the two valid copies are ONE column (one identity — RCZ-001), their sections unioned
+		expect(internal.map((ddo) => ddo.tipo)).toEqual([GRANTED]);
 		// PHP validate_requested_ddo judges the tipo, not the section_tipo: an internal
 		// resolution keeps the email-shaped section_tipo VERBATIM (it names no section,
 		// so it resolves no row) …
-		expect(internal[0]?.section_tipo).toBe('admin@example.org');
+		expect(internal[0]?.section_tipo).toEqual(['admin@example.org', SECTION]);
 		// … and a real principal's stage 1 (ddoIsAuthorized, stricter than PHP) judges
 		// EVERY declared section: the unreadable non-section is dropped with its ddo
 		const restricted =
@@ -361,8 +362,9 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 								permissions: 3,
 								limit: 999_999_999,
 							}),
-							child(GRANTED, { limit: 0 }),
-							child(GRANTED, { limit: 7 }),
+							// distinct tipos: copies of ONE column collapse to the first (RCZ-001/005)
+							child('test88', { limit: 0 }),
+							child('test60', { limit: 7 }),
 						],
 					},
 				})
@@ -407,12 +409,10 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 		const restricted = (await build(rqo, sectionElement, nonAdmin))?.[0]?.show.ddo_map ?? [];
 		expect(restricted.map((ddo) => ddo.section_tipo)).toEqual([SECTION, [SECTION]]);
 		// control: unfiltered, both lists stand as declared
+		// control: unfiltered, both lists stand as declared — ONE column (one identity:
+		// tipo, parent, mode — RCZ-001/005), the sections of both copies unioned
 		const internal = (await build(rqo))?.[0]?.show.ddo_map ?? [];
-		expect(internal.map((ddo) => ddo.section_tipo)).toEqual([
-			SECTION,
-			[OTHER_SECTION, SECTION],
-			[OTHER_SECTION],
-		]);
+		expect(internal.map((ddo) => ddo.section_tipo)).toEqual([SECTION, [OTHER_SECTION, SECTION]]);
 	});
 
 	test('SECTION element: a mixed self + source-array grandchild is judged on REAL sections — root loses nothing', async () => {
@@ -542,8 +542,15 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 	test('clamped limits are folded into the ONE bounded line per map, never one line per ddo', async () => {
 		const warn = spyOn(console, 'warn').mockImplementation(() => {});
 		try {
-			// 200 DISTINCT ddos (a verbatim repeat collapses to its first copy — RCY-004)
-			const map = Array.from({ length: 200 }, (_, index) => child(GRANTED, { limit: 1e9 + index }));
+			// 200 DISTINCT columns (copies of one column collapse to the first — RCY-004,
+			// RCZ-001/005): 200 of the suite's own test-TLD components
+			const tipos = (
+				await sql<{ tipo: string }[]>`
+					SELECT tipo FROM dd_ontology
+					WHERE tld = 'test' AND model LIKE 'component_%' ORDER BY tipo LIMIT 200`
+			).map((row) => row.tipo);
+			expect(tipos).toHaveLength(200);
+			const map = tipos.map((tipo, index) => child(tipo, { limit: 1e9 + index }));
 			const built = await build({ source: { tipo: SECTION }, show: { ddo_map: map } });
 			expect(built?.[0]?.show.ddo_map.every((ddo) => ddo.limit === CLIENT_MAX_LIMIT)).toBe(true);
 			const lines = warn.mock.calls.map((call) => String(call[0]));
@@ -673,7 +680,8 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 				}),
 				// controls: the client grammar stands
 				child(GRANTED, { section_tipo: [{ source: 'self' }] }),
-				child(GRANTED, { section_tipo: [{ source: 'section', value: [SECTION] }] }),
+				// (another tipo: the two controls would otherwise be ONE column — RCZ-001/005)
+				child('test88', { section_tipo: [{ source: 'section', value: [SECTION] }] }),
 			];
 			const built = await build(
 				{ source: { tipo: SECTION }, show: { ddo_map: map } },

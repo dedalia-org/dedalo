@@ -821,6 +821,13 @@ function isRelationComponentModel(model: unknown): boolean {
 export interface RelationLeafSink {
 	readonly tokenValues: Record<string, unknown>;
 	readonly nextToken: () => string;
+	/**
+	 * The IN lists this sink already bound, by granted-component list (the
+	 * memoized verdict's array — one per section): a leaf's locators share ONE
+	 * list per section (RCZ-007). One sink is one fragment, one typing context —
+	 * the params.ts law lets its sentence reuse its own tokens.
+	 */
+	inLists?: Map<readonly string[], string>;
 }
 
 /**
@@ -1012,14 +1019,23 @@ async function grantedComponents(
 	return granted;
 }
 
-/** `r.from_component_tipo IN (…)` over bound tokens. */
+/**
+ * `r.from_component_tipo IN (…)` over bound tokens — bound ONCE per (sink,
+ * granted list): it was re-minted per LOCATOR, K tokens each, so a 2 000-locator
+ * leaf of a profile granting K relation components minted 2 000 × K (RCZ-007).
+ */
 function componentInList(components: readonly string[], sink: RelationLeafSink): string {
+	const held = sink.inLists?.get(components);
+	if (held !== undefined) return held;
 	const names = components.map((componentTipo) => {
 		const name = sink.nextToken();
 		sink.tokenValues[name] = componentTipo;
 		return `${name}::text`;
 	});
-	return `r.from_component_tipo IN (${names.join(', ')})`;
+	const condition = `r.from_component_tipo IN (${names.join(', ')})`;
+	if (sink.inLists === undefined) sink.inLists = new Map();
+	sink.inLists.set(components, condition);
+	return condition;
 }
 
 /**

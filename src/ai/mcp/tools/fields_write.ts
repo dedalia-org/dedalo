@@ -19,6 +19,7 @@
 
 import { z } from 'zod';
 import { compareLocators, type Locator } from '../../../core/concepts/locator.ts';
+import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import { readMatrixRecord } from '../../../core/db/matrix.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
 import {
@@ -597,6 +598,8 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 					}),
 				)
 				.min(1)
+				// bounded as the filter clauses it becomes (RCZ-024)
+				.max(SCALAR_BOUNDS.sqoClauses)
 				.describe('Identity fields (e.g. Name + Surname).'),
 			set: z
 				.array(
@@ -606,6 +609,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 						lang: z.string().optional(),
 					}),
 				)
+				.max(SCALAR_BOUNDS.sqoClauses)
 				.optional()
 				.describe('Extra fields filled ONLY when the record is created.'),
 		},

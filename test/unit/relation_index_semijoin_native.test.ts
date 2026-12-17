@@ -224,8 +224,12 @@ test('the operator and time-machine contracts are unchanged', async () => {
 			false,
 		);
 	}
-	// An unresolvable leaf section still contributes nothing.
-	expect(await buildRelationIndexFragment(null, '*', contextFor(''))).toBe(false);
+	// A leaf whose step names no section is NOT dropped (RCZ-101): the predicate is
+	// keyed on the row, so it renders the same as with a section — a silent drop
+	// widened an "orphans only" $and to the whole section.
+	const unnamed = await buildRelationIndexFragment(null, '!*', contextFor(''));
+	expect(unnamed).not.toBe(false);
+	expect(render(unnamed).sql).toContain('NOT EXISTS (SELECT 1 FROM matrix_relation_index');
 	expect(
 		buildRelationIndexFragment(null, '*', {
 			...contextFor(ZZSCALE_SECTION),

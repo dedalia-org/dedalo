@@ -16,6 +16,7 @@
  */
 
 import { z } from 'zod';
+import { assertRequestStructure } from '../../core/api/request_budget.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { runWithWritableSections } from '../../core/security/write_section_scope.ts';
@@ -91,6 +92,13 @@ export async function runTool(
 	// Every refusal below is a THROW inside the one try: the converter is the
 	// single place a failure becomes the structured error (registry code + hint).
 	try {
+		// THE STRUCTURAL WALK at the tool door both transports share (RCZ-024, K3:
+		// stdio and the HTTP bridge): a tool's arguments arrive inside the RQO's
+		// `options` bag — which the parse door's walk checks for depth only — or
+		// over stdio with no parse door at all. Walked here, under the SAME
+		// SERVER_REQUEST_* limits, BEFORE zod and any handler: the arguments are the
+		// tool's request structure (wrapped, so no top-level key reads as a bag).
+		assertRequestStructure({ arguments: input ?? {} });
 		const parsed = z.object(spec.inputShape).safeParse(input ?? {});
 		if (!parsed.success) {
 			throw new DedaloError('request.invalid', {

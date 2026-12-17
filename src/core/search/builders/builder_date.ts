@@ -217,17 +217,30 @@ const EMPTY_DATE: NormalizedDate = {
  * PHP extract_normalized_date_q plain-text branch: `[op]YYYY[-MM[-DD]]`
  * (trait.search_component_date.php:147-163). Returns op + coarse components, or
  * null when the string is not date-shaped.
+ *
+ * NOT DATE-SHAPED includes a prefix that is no comparison (RCZ-100): the picker
+ * sends its typed text to every field, and '#12' (an inventory number), "'98" or
+ * '(1936' threw engine.uncovered_scope — the WHOLE picker search failed, every
+ * other field's matches lost. Such text drops this clause like any other
+ * non-date text. A '-' right before the digits is the year's SIGN (dd_date years
+ * are signed: '-200' is 200 BCE, '<-200' before it). An explicit q_operator is a
+ * deliberate API request and still refuses loudly (buildDateFragment).
  */
 function parsePlainTextDate(q: string): NormalizedDate | null {
 	const match = /^(\W{1,2})?([0-9]{1,10})-?([0-9]{1,2})?-?([0-9]{1,2})?$/.exec(q.trim());
 	if (match === null) return null;
+	let prefix = (match[1] ?? '').trim();
+	const negative = prefix.endsWith('-');
+	if (negative) prefix = prefix.slice(0, -1).trim();
+	if (!COMPARISON_OPERATORS.has(prefix)) return null;
 	const month = bounded(match[3], 1, 12);
 	// PHP nests the day capture inside the month check — no day without a month.
 	const day = month === null ? null : bounded(match[4], 1, 31);
+	const year = Number.parseInt(match[2] as string, 10);
 	return {
 		...EMPTY_DATE,
-		op: (match[1] ?? '').trim(),
-		year: Number.parseInt(match[2] as string, 10),
+		op: prefix,
+		year: negative ? -year : year,
 		month,
 		day,
 	};

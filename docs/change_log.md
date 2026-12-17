@@ -2275,7 +2275,7 @@ Merged since the last release; these ship with the next one.
     - A search for records that are, or are not, indexed (`*` / `!*` on an indexation field) now works when the path does not name the section; it used to be ignored and match every record.
     - Assistant (MCP) tools refuse an oversized request (too many sort or filter clauses, too deep) before any work, on both the local and the in-application connection.
 
-    Wire contract: `WC-2026-12-16-client-column-identity`.
+    Wire contract: `WC-2026-12-16-client-column-identity`, `WC-2026-12-16-search-picker-date-index-mcp-bounds`.
 
 - **The tool developer reference states each action's permission gate as the code declares it.**
 
@@ -2370,7 +2370,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 93 entries"
+??? note "Wire contract — 94 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2464,6 +2464,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-tm-value-filter-secret-free`
     - `WC-2026-12-16-client-column-identity`
     - `WC-2026-12-16-import-files-progress-bounded`
+    - `WC-2026-12-16-search-picker-date-index-mcp-bounds`
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
 
 ## 7.0.0-beta.10 — 2026-12-08

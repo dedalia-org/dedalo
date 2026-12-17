@@ -91,7 +91,7 @@ import {
 	type SortByColumnChange,
 	type SortDataChange,
 	type ToolAddNewElementAccess,
-	validateRelationInsert,
+	validateRelationInsertsInOrder,
 } from '../../relations/save.ts';
 import {
 	dataItemEmptinessOf,
@@ -1761,18 +1761,19 @@ async function replaceRelationItems(
 	stored: unknown[],
 	context: Omit<RelationInsertContext, 'existingItems' | 'storedItems'>,
 ): Promise<unknown[]> {
-	const validatedItems: Record<string, unknown>[] = [];
-	for (const element of rawItems) {
-		if (element === null || typeof element !== 'object') {
-			continue; // PHP wraps a scalar into {value}, which then fails the locator law
-		}
-		const safeElement = await validateRelationInsert(element as Record<string, unknown>, {
-			...context,
-			existingItems: validatedItems,
-			storedItems: stored,
-		});
-		if (safeElement !== null) validatedItems.push(safeElement);
-	}
+	// PHP wraps a scalar into {value}, which then fails the locator law
+	const elements = rawItems.filter(
+		(element): element is Record<string, unknown> =>
+			element !== null && typeof element === 'object',
+	);
+	// ONE batch (RCZ-004, class K1): each element judged against the ones accepted
+	// before it, as the per-element door did — with the dedup / re-persist / cap
+	// indexed once, not rebuilt per element (O(m²) for one set_data of m locators)
+	const validatedItems = await validateRelationInsertsInOrder(elements, {
+		...context,
+		existingItems: [],
+		storedItems: stored,
+	});
 	return adoptStoredLocatorIds(validatedItems, stored, {
 		translatable: context.translatable === true,
 	});
@@ -2940,6 +2941,19 @@ async function applySaveComponentData(
 	if (model === 'component_date') {
 		const { addTimeToDateItem } = await import('../../media/file_date.ts');
 		for (const item of items) addTimeToDateItem(item);
+	}
+
+	// THE ONE RELEASE RULE (RCZ-092 / RCY-168): every item id the MAIN held
+	// before the batch and holds in NO item after it is released — whatever
+	// action dropped it. set_data / clear / remove release their own; an
+	// `update` re-addressing item X onto a fresh id, a monovalue insert and an
+	// add_new_element monovalue replace dropped X with no release, so X's
+	// paired frames paired with nothing (invisible, undeletable) and their
+	// delete_target records were never wiped. Ids already released are not
+	// released twice. A slot (component_dataframe) is not a main: its own
+	// removes carry their entries.
+	if (model !== 'component_dataframe') {
+		appliedRemoves.push(...releasedByReplace(storedValue, items, false, appliedRemoves));
 	}
 
 	// THE LITERAL COLLAPSE (T2-SL-4, collapseEmptyLiteral): an all-empty

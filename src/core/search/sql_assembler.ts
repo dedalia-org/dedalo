@@ -82,6 +82,8 @@ import { createSearchStatement, runSearch, type SearchStatement } from './search
 
 /** Named-token prefix of a filter chain's hop ACL (`_ACL1_`…, NamedTokenCollector). */
 const HOP_ACL_TOKEN_PREFIX = 'ACL';
+/** Named-token prefix of an ORDER chain's hop ACL (`_OACL1_`…, RCZ-109). */
+const ORDER_HOP_ACL_TOKEN_PREFIX = 'OACL';
 
 /** Default SELECT data columns (PHP trait.select.php:122 — relation_search excluded). */
 const DEFAULT_SELECT_COLUMNS = [
@@ -328,8 +330,22 @@ async function buildOrderClauses(
 	scope?: SqlFrontierScope,
 	/** The MAIN matrix table — what the root step's component key is judged on. */
 	mainTable?: string,
+	/**
+	 * The hop ACL of the order chains, bound ONLY when a chain's join is emitted
+	 * (RCZ-109): `scope` mints into `orderAcl` as named tokens and a join reaches
+	 * `params` through substituteUsed the moment it enters the sink — a chain
+	 * whose alias another entry already joined, or a refused one, binds nothing
+	 * (it was bound positionally up front: orphan `$N`, a 500 for the list).
+	 */
+	acl?: { orderAcl: NamedTokenCollector; params: ParamsCollector },
 ): Promise<string[]> {
 	const orderClauses: string[] = [];
+	// One output alias per DISTINCT sort expression (RCZ-099, the RCY-154 class
+	// for component keys): two entries on one tipo (another lang, a main step and
+	// a hop, two hops) built two expressions under ONE `<tipo>_order` alias — an
+	// ambiguous ORDER BY (42702) and a 500. A repeat of the SAME expression
+	// reuses its alias; a different one takes the entry's own.
+	const sortAliases = new Map<string, string>();
 	// PHP build_sql_query_order iterates sqo->order and tolerates a SINGLE order
 	// object as well as an array (an ontology-configured default sort is often
 	// authored as one `{path,direction}` object — e.g. dd542 Activity's dd549).
@@ -464,7 +480,13 @@ async function buildOrderClauses(
 			// can see, which is the whole difference from the shape this replaced.
 			if (!chain.authorized) continue;
 			for (const join of chain.joins) {
-				if (!joinSink.has(join.alias)) joinSink.set(join.alias, join.sql);
+				if (joinSink.has(join.alias)) continue;
+				joinSink.set(
+					join.alias,
+					acl === undefined
+						? join.sql
+						: substituteUsed(acl.params, join.sql, acl.orderAcl.tokenValues),
+				);
 			}
 			orderAlias = chain.lastAlias;
 		}
@@ -499,17 +521,27 @@ async function buildOrderClauses(
 		// (the emitted order path carries the alias tipo; execution hops here).
 		// Re-gated as an identifier of its own (SURF-1): it names the sort alias too.
 		const orderDataTipo = await resolveSqlDataTipo(componentTipo, 'order');
-		const sortAlias = `${orderDataTipo}_order`;
-		const selectExpression = await orderSelectExpression({
-			componentTipo,
-			model,
-			column,
-			source: `${orderAlias}.${column}->'${orderDataTipo}'`,
-			sortAlias,
-			orderAlias,
-			langRaw,
-		});
-		selectExtra.push(selectExpression);
+		const sortSelect = (sortAlias: string) =>
+			orderSelectExpression({
+				componentTipo,
+				model,
+				column,
+				source: `${orderAlias}.${column}->'${orderDataTipo}'`,
+				sortAlias,
+				orderAlias,
+				langRaw,
+			});
+		let sortAlias = `${orderDataTipo}_order`;
+		let selectExpression = await sortSelect(sortAlias);
+		const held = sortAliases.get(sortAlias);
+		if (held !== undefined && held !== selectExpression) {
+			sortAlias = `${orderDataTipo}_${sortAliases.size}_order`;
+			selectExpression = await sortSelect(sortAlias);
+		}
+		if (!sortAliases.has(sortAlias)) {
+			sortAliases.set(sortAlias, selectExpression);
+			selectExtra.push(selectExpression);
+		}
 		orderClauses.push(`${sortAlias} ${direction}`);
 	}
 
@@ -2180,11 +2212,12 @@ async function assemblePlainSearch(
 			params,
 		);
 	// The ORDER paths' ACL scope (SEC-02): the same builders as the filter's,
-	// bound positionally (an order path that renders always binds).
+	// minted as named tokens and bound only for a join that is emitted (RCZ-109).
+	const orderAcl = new NamedTokenCollector(ORDER_HOP_ACL_TOKEN_PREFIX);
 	const pathScope = buildPathScope(
 		principal,
 		sqo.skip_projects_filter === true,
-		params,
+		orderAcl,
 		sectionTipos,
 		options.readFloor,
 	);
@@ -2199,6 +2232,7 @@ async function assemblePlainSearch(
 		joinFragments,
 		pathScope,
 		matrixTable,
+		{ orderAcl, params },
 	);
 
 	// Flatten the explicit-order shape when DISTINCT ON is provably a no-op:

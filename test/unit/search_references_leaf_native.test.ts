@@ -788,7 +788,7 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 		expect(await relatedOf(admin, T3, host)).toBe('NO THROW');
 	});
 
-	test('RCY-385: one record-scope probe per DISTINCT target, charged BEFORE any probe runs', async () => {
+	test('RCY-385 / RCZ-090: the DISTINCT targets judged in ONE batched pass, charged BEFORE it runs', async () => {
 		const ids = [host, hostB, host + 100_000, host + 100_001];
 		const many = {
 			$and: [
@@ -799,7 +799,9 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 				},
 			],
 		};
-		const probes = spyOn(recordScope, 'principalCanAccessRecord');
+		// the batched host door (RCZ-090): never a per-target probe
+		const single = spyOn(recordScope, 'principalCanAccessRecord');
+		const probes = spyOn(recordScope, 'assertHostRecordsReadable');
 		const charges = spyOn(requestBudget, 'chargeRequestBudget');
 		const build = () =>
 			runWithRequestContext(
@@ -813,7 +815,9 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 			expect(await build()).toBe('NO THROW');
 			const charged = charges.mock.calls.filter(([, site]) => site === 'search.references_hosts');
 			expect(charged.map(([units]) => units)).toEqual([ids.length]); // distinct, the repeat dedup'd
-			expect(probes.mock.calls.length).toBe(ids.length);
+			expect(single.mock.calls.length).toBe(0);
+			expect(probes.mock.calls.length).toBe(1);
+			expect((probes.mock.calls[0]?.[1] as unknown[]).length).toBe(ids.length);
 			// the charge refusing → NO probe ran (charged before, never after, the probes)
 			probes.mockClear();
 			charges.mockImplementation(((units: number, site: string) => {
@@ -824,6 +828,7 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 			expect(await build()).toBe('request.budget_exceeded');
 			expect(probes.mock.calls.length).toBe(0);
 		} finally {
+			single.mockRestore();
 			probes.mockRestore();
 			charges.mockRestore();
 		}

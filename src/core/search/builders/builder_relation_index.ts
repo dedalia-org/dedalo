@@ -74,7 +74,10 @@ export async function buildRelationIndexFragment(
 	const { op } = classifyRelationIndex(_rawQ, qOperator);
 	if (op === 'none') return false; // PHP :135-149
 
-	if (context.sectionTipo === '') return false; // unresolvable leaf section
+	// NO section guard (RCZ-101): the predicate is keyed on the ROW (below), so a
+	// path step that omits section_tipo needs none — the old `return false` dropped
+	// the leaf silently, and under $and an "orphans only" search widened to the
+	// whole section (feeding list, count and every bulk tool).
 
 	// The coverage gate keeps the strength the retired scan had: EVERY
 	// relation-capable table, not just the searched one — the dd96 locators

@@ -599,13 +599,60 @@ export interface FrontierRefusal {
 export function noteFrontierRefusal(scope: FrontierScope, refusal: FrontierRefusal): void {
 	const where = `${refusal.sectionTipo}${refusal.componentTipo === undefined ? '' : `.${refusal.componentTipo}`}${refusal.sectionId === undefined ? '' : `#${refusal.sectionId}`}`;
 	const who = scope.principal === undefined ? 'internal' : `user ${scope.principal.userId}`;
+	const context = currentRequestContext();
+	if (context !== undefined) {
+		if (context.frontierRefusals === undefined) context.frontierRefusals = [];
+		const log = refusalLog(context.frontierRefusals);
+		log.noted += 1;
+		// ONCE PER REQUEST per distinct refusal (RCZ-091): N filter leaves on one
+		// hidden component — or one hidden step component on T hop targets, per leaf
+		// — wrote N (N×T) identical log lines and grew the request's array without
+		// bound. The fact is the same each time; the first occurrence carries it.
+		const key = JSON.stringify([
+			who,
+			refusal.surface,
+			refusal.door,
+			refusal.sectionTipo,
+			refusal.componentTipo ?? null,
+			refusal.sectionId ?? null,
+			refusal.key,
+		]);
+		if (log.keys.has(key)) return;
+		log.keys.add(key);
+		context.frontierRefusals.push(refusal);
+	}
 	console.warn(
 		`[frontier] REFUSED ${refusal.surface}/${refusal.door}: ${who} has no ${refusal.key} access to ${where} — the answer is narrowed, not complete`,
 	);
-	const context = currentRequestContext();
-	if (context === undefined) return;
-	if (context.frontierRefusals === undefined) context.frontierRefusals = [];
-	context.frontierRefusals.push(refusal);
+}
+
+/**
+ * The dedupe state of ONE request's refusal array, carried ON the array (a
+ * symbol-keyed, non-enumerable slot): the array is what every derived context
+ * already forwards (read_floor asCaller, the staged-config scope, a job's own
+ * context), so the state travels with it by construction — no module state, no
+ * second field to forward.
+ */
+const REFUSAL_LOG = Symbol('frontier.refusal_log');
+type RefusalLog = { keys: Set<string>; noted: number };
+function refusalLog(refusals: FrontierRefusal[]): RefusalLog {
+	const holder = refusals as FrontierRefusal[] & { [REFUSAL_LOG]?: RefusalLog };
+	let log = holder[REFUSAL_LOG];
+	if (log === undefined) {
+		log = { keys: new Set(), noted: 0 };
+		Object.defineProperty(holder, REFUSAL_LOG, { value: log, enumerable: false });
+	}
+	return log;
+}
+
+/**
+ * How many refusals were NOTED in this request, repeats included — the
+ * "did this step refuse anything?" probe (before/after), which the deduped
+ * array's length can no longer answer.
+ */
+export function frontierRefusalsNoted(): number {
+	const refusals = currentRequestContext()?.frontierRefusals;
+	return refusals === undefined ? 0 : refusalLog(refusals).noted;
 }
 
 /**

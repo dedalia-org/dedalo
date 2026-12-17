@@ -95,7 +95,7 @@ export interface ChildRef {
 }
 
 /** What the write-through needs about the host record and its pair. */
-interface HostContext {
+export interface HostContext {
 	request: SaveRequest;
 	componentTipo: string;
 	sectionTipo: string;
@@ -178,34 +178,83 @@ function namedChild(host: HostContext, change: ChangedDataItem): ChildRef {
 /** One action applied to the working list (PHP set_data's `$data`). */
 type ChangeApplier = (
 	host: HostContext,
-	desired: ChildRef[],
+	desired: DesiredChildren,
 	change: ChangedDataItem,
 	created: number[],
-) => Promise<ChildRef[]>;
+) => Promise<void>;
 
 /** The actions a children save accepts — every other one refuses (see the header). */
 const CHANGE_APPLIERS: Readonly<Record<string, ChangeApplier>> = {
-	set_data: async (host, _desired, change) => setDataList(host, change.value),
-	clear: async () => [],
-	insert: async (host, desired, change) => [...desired, namedChild(host, change)],
-	remove: async (host, desired, change) => {
-		const target = childKey(namedChild(host, change));
-		return desired.filter((child) => childKey(child) !== target);
-	},
+	set_data: async (host, desired, change) => desired.replace(setDataList(host, change.value)),
+	clear: async (_host, desired) => desired.replace([]),
+	insert: async (host, desired, change) => desired.append(namedChild(host, change)),
+	remove: async (host, desired, change) => desired.remove(childKey(namedChild(host, change))),
 	add_new_element: async (host, desired, change, created) => {
 		const child = await createChildRecord(host, String(change.value ?? ''));
 		created.push(child.section_id);
-		return [...desired, child];
+		desired.append(child);
 	},
 };
+
+/**
+ * The working list of a children save, LINEAR in what the changes carry
+ * (RCZ-004, class K1): an append-only array with tombstones and an index of
+ * each record address's positions, so a `remove` costs the entries it removes,
+ * not a copy of the whole list — one set_data of 150 000 locators plus 2 000
+ * removes was 2 000 whole-list filters (seconds of blocked event loop, before
+ * any child is authorized).
+ */
+class DesiredChildren {
+	#entries: (ChildRef | null)[] = [];
+	#positions = new Map<string, number[]>();
+
+	constructor(initial: readonly ChildRef[]) {
+		this.replace(initial);
+	}
+
+	/** The whole list replaced (set_data / clear). */
+	replace(children: readonly ChildRef[]): void {
+		this.#entries = [];
+		this.#positions = new Map();
+		for (const child of children) this.append(child);
+	}
+
+	append(child: ChildRef): void {
+		const key = childKey(child);
+		const at = this.#positions.get(key);
+		if (at === undefined) this.#positions.set(key, [this.#entries.length]);
+		else at.push(this.#entries.length);
+		this.#entries.push(child);
+	}
+
+	/** Every entry at this record address removed (the old `filter`). */
+	remove(key: string): void {
+		for (const at of this.#positions.get(key) ?? []) this.#entries[at] = null;
+		this.#positions.delete(key);
+	}
+
+	/** The surviving entries in order, de-duplicated by record address (first wins). */
+	list(): ChildRef[] {
+		const seen = new Set<string>();
+		const out: ChildRef[] = [];
+		for (const child of this.#entries) {
+			if (child === null) continue;
+			const key = childKey(child);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push(child);
+		}
+		return out;
+	}
+}
 
 /** One change applied to the working list; an unsupported action refuses. */
 function applyChange(
 	host: HostContext,
-	desired: ChildRef[],
+	desired: DesiredChildren,
 	change: ChangedDataItem,
 	created: number[],
-): Promise<ChildRef[]> {
+): Promise<void> {
 	const applier = Object.hasOwn(CHANGE_APPLIERS, change.action)
 		? CHANGE_APPLIERS[change.action]
 		: undefined;
@@ -219,22 +268,16 @@ function applyChange(
 }
 
 /** Apply every change in order; de-duplicate by record address (first wins). */
-async function desiredChildren(
+export async function desiredChildren(
 	host: HostContext,
 	previous: ChildRef[],
 	created: number[],
 ): Promise<ChildRef[]> {
-	let desired = [...previous];
+	const desired = new DesiredChildren(previous);
 	for (const change of host.request.changedData) {
-		desired = await applyChange(host, desired, change, created);
+		await applyChange(host, desired, change, created);
 	}
-	const seen = new Set<string>();
-	return desired.filter((child) => {
-		const key = childKey(child);
-		if (seen.has(key)) return false;
-		seen.add(key);
-		return true;
-	});
+	return desired.list();
 }
 
 /**

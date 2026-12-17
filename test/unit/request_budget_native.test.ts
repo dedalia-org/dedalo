@@ -533,6 +533,10 @@ describe('request weight budget — E2', () => {
 		const MEMO_SITES: Record<string, string> = {
 			'src/core/relations/request_config/from_rqo.ts memoizedInRequest request_config.parent_targets':
 				'request_config.parent_targets: a parent’s configured targets, ontology-derived (no record write changes them); key = parent tipo + section, principal-independent (the grant is judged before the memo is read)',
+			'src/core/relations/request_config/from_rqo.ts memoizedInRequest request_config.declared_modes':
+				'request_config.declared_modes: the modes an owner’s OWN config declares per ddo tipo (RCZ-006), ontology-derived (no record write changes them); key = owner tipo + section + mode + kind; one request = one principal',
+			'src/core/search/hop_scope.ts memoizedInRequest search.hop_targets':
+				'search.hop_targets: a hop component’s configured targets at one source section (RCZ-091), ontology-derived (no record write changes them); key = hop component + source section, principal-independent (each target’s grant is judged after the memo is read)',
 			'src/core/search/conform.ts memoizedForOwner root':
 				'root: the sections of the search mains granted for a root component (ontology + profile derived); owner = the search scope (fixed mains, one principal), key = component',
 			'src/core/search/conform.ts memoizedForOwner relation':
@@ -589,6 +593,11 @@ describe('request weight budget — E2', () => {
 			'src/core/relations/request_config/explicit.ts request_config.get_ddo_map',
 			'src/core/relations/request_config/from_rqo.ts request_config.ddo_map',
 			'src/core/relations/request_config/from_rqo.ts request_config.parent_targets',
+			// Phase C2 Z3 (RCZ-006): the ModeJudge's own-config build
+			'src/core/relations/request_config/from_rqo.ts request_config.declared_modes',
+			'src/ai/mcp/tools/search.ts mcp.search.field_reference',
+			'src/core/search/hop_scope.ts search.hop_scope',
+			'src/core/search/hop_scope.ts search.hop_targets',
 			'src/core/search/conform.ts search.root_key',
 			'src/core/search/conform.ts search.relation_leaf',
 			'src/core/search/conform.ts search.duplicate_aggregate',

@@ -1,0 +1,892 @@
+/**
+ * THE INNER FAN-OUTS ARE LINEAR AND CHARGED — Phase C re-audit, workstream Z3
+ * (class K1: the E2 budget was charged at the DOORS, not at the inner loops
+ * that grow with input).
+ *
+ * Each leg measures an OUTCOME — a count of builds / tokens / columns, or the
+ * time at 4N against N (a quadratic loop is 16×, linear 4×; test/helpers/
+ * linear_timing.ts) — never a spelling.
+ *
+ * Legs:
+ *  - RCZ-001/005 a client map collapses to ONE column per identity (tipo,
+ *    parent, judged mode), sections unioned — whatever presentation, limit,
+ *    junk key or section spelling its copies vary (from_rqo.ts)
+ *  - RCZ-003 the ModeJudge walk is linear in the map (from_rqo.ts)
+ *  - RCZ-006 an owner's declared modes are built once per REQUEST across every
+ *    target of a component-sourced read, charged REQUEST_CONFIG_BUILD_UNITS
+ *  - RCZ-020 a many-row target section keeps no 'edit' column
+ *  - RCZ-007 placeholder substitution is one pass; the named collector is
+ *    capped; a keyed relation leaf binds each section's IN list once
+ *    (params.ts, conform.ts, builder_referenced_by.ts)
+ *  - RCZ-004 one relation set_data and one children change list are linear
+ *    (relations/save.ts, relations/children_write.ts)
+ *  - RCZ-099/109 an ORDER of several entries on one tipo / through one hop runs:
+ *    one alias per distinct sort expression, hop ACL bound only for an emitted
+ *    join (search/sql_assembler.ts) — the assembler's own statement, executed
+ *  - RCZ-100 picker text that is no date drops the date clause, never 503s the
+ *    whole picker search; '-200' is a signed year (search/builders/builder_date.ts)
+ *  - RCZ-101 a relation_index '*'/'!*' leaf whose step omits section_tipo still
+ *    renders (search/builders/builder_relation_index.ts)
+ *  - RCZ-091 one request notes a refusal ONCE however many leaves repeat it, and
+ *    a hop's target build runs once per request, charged (security/frontier_scope.ts,
+ *    search/hop_scope.ts)
+ *  - RCZ-090 a references leaf judges its targets through the BATCHED host door
+ *    (search/builders/builder_references.ts)
+ *  - RCZ-024 the MCP tool door (both transports): every array of every tool's
+ *    input declares a maximum; the arguments pass the structural walk before zod;
+ *    a search resolves each distinct label once, charged (ai/mcp/)
+ *
+ * Mutants (each red, proven while writing): raw-JSON collapse key → A legs;
+ * `new Set(seen)` per step / no depth cap → B; declared modes memoized per judge
+ * (no memoizedInRequest) → C count; isEditColumn without oneRow → D; replaceAll
+ * per token → E timing; per-locator componentInList → E count; per-element
+ * length-1 door / `find` dedup → F timing; filter-per-remove → F children.
+ */
+
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { pickUnambiguous, resolveFieldCandidates } from '../../src/ai/mcp/label_resolution.ts';
+import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { getOrderedSubtree } from '../../src/core/ontology/resolver.ts';
+import {
+	type ChildRef,
+	desiredChildren,
+	type HostContext,
+} from '../../src/core/relations/children_write.ts';
+import * as build from '../../src/core/relations/request_config/build.ts';
+import {
+	buildRequestConfigFromRqo,
+	buildTargetSectionShowMapFromRqo,
+	newStageOneTargetsScope,
+	REQUEST_CONFIG_BUILD_UNITS,
+	type RqoElement,
+} from '../../src/core/relations/request_config/from_rqo.ts';
+import * as ownConfig from '../../src/core/relations/request_config/own_config.ts';
+import { adoptStoredLocatorIds, validateRelationInserts } from '../../src/core/relations/save.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
+import { normalizeDateQ } from '../../src/core/search/builders/builder_date.ts';
+import * as componentKey from '../../src/core/search/component_key.ts';
+import {
+	MAX_STATEMENT_PARAMS,
+	NamedTokenCollector,
+	ParamsCollector,
+	referencedTokenValues,
+} from '../../src/core/search/params.ts';
+import { readSection } from '../../src/core/section/read.ts';
+import {
+	currentFrontierRefusals,
+	frontierRefusalsNoted,
+} from '../../src/core/security/frontier_scope.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import * as recordScope from '../../src/core/security/record_scope.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import {
+	ACL_GRANTED_COMPONENT,
+	ACL_GRANTED_SECTION,
+	ACL_NON_ADMIN_USER_ID,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
+import { assertLinear, LINEAR_RATIO_CEILING } from '../helpers/linear_timing.ts';
+import { buildSearchSql } from '../helpers/search_sql.ts';
+
+const SECTION = ACL_GRANTED_SECTION; // test3
+const GRANTED = ACL_GRANTED_COMPONENT; // test92
+/** test3's component_portal (configured targets of its own). */
+const PORTAL = 'test80';
+const listElement: RqoElement = { kind: 'section', tipo: SECTION, mode: 'list' };
+
+let root: Principal;
+let nonAdmin: Principal;
+beforeAll(async () => {
+	await installAclIdentityFixture();
+	root = await resolvePrincipal(-1);
+	nonAdmin = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+});
+afterAll(async () => {
+	await removeAclIdentityFixture();
+});
+
+const withLangs = <T>(fn: () => Promise<T>): Promise<T> =>
+	runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, fn);
+
+/** Stage 1's show map for a client map on `element` (as root). */
+async function stageOneShow(
+	ddoMap: unknown[],
+	element: RqoElement = listElement,
+): Promise<Record<string, unknown>[]> {
+	const rqo = {
+		source: { tipo: element.tipo, section_tipo: element.tipo, mode: element.mode },
+		show: { ddo_map: ddoMap },
+	};
+	const items = await withLangs(() => buildRequestConfigFromRqo(rqo, element, root));
+	return (items?.[0]?.show.ddo_map ?? []) as unknown as Record<string, unknown>[];
+}
+
+/**
+ * assertLinear's discipline for an ASYNC call (request_fanout_linear_native's):
+ * N and 4N interleaved, the minimum of 5 each, one re-measure before any red; a
+ * 4N run under FLOOR_MS is too cheap to be a hazard whatever its ratio.
+ */
+async function assertLinearAsync(
+	label: string,
+	run: (size: number) => Promise<unknown>,
+	size: number,
+): Promise<void> {
+	const FLOOR_MS = 32;
+	const pair = async (): Promise<{ small: number; large: number }> => {
+		let small = Number.POSITIVE_INFINITY;
+		let large = Number.POSITIVE_INFINITY;
+		for (let index = 0; index < 5; index += 1) {
+			for (const [n, set] of [
+				[size, (ms: number) => (small = Math.min(small, ms))],
+				[4 * size, (ms: number) => (large = Math.min(large, ms))],
+			] as const) {
+				const started = performance.now();
+				await run(n);
+				set(performance.now() - started);
+			}
+		}
+		return { small, large };
+	};
+	await run(size); // warm
+	let measured = await pair();
+	if (measured.large >= LINEAR_RATIO_CEILING * measured.small) measured = await pair();
+	const { small, large } = measured;
+	if (large < FLOOR_MS) return;
+	expect(large, `${label}: t(4N)=${large.toFixed(1)}ms t(N)=${small.toFixed(1)}ms`).toBeLessThan(
+		LINEAR_RATIO_CEILING * small,
+	);
+}
+
+describe('RCZ-001/005 — one column per identity', () => {
+	test('copies varying only in presentation, limit or junk are ONE column (was one per copy)', async () => {
+		const built = await stageOneShow(
+			Array.from({ length: 1000 }, (_, index) => ({
+				tipo: GRANTED,
+				parent: 'self',
+				section_tipo: SECTION,
+				view: `v${index}`,
+				limit: 1 + index,
+				[`junk${index}`]: index,
+			})),
+		);
+		const columns = built.filter((ddo) => ddo.tipo === GRANTED);
+		expect(columns).toHaveLength(1);
+		// the FIRST copy's keys win
+		expect(columns[0]?.view).toBe('v0');
+	});
+
+	test('section spellings and junk modes collapse after the build: one column, sections unioned', async () => {
+		const built = await stageOneShow([
+			{ tipo: GRANTED, parent: 'self', section_tipo: SECTION },
+			{ tipo: GRANTED, parent: 'self', section_tipo: [SECTION] },
+			{ tipo: GRANTED, parent: 'self', section_tipo: [SECTION, 'test65'] },
+			{ tipo: GRANTED, parent: 'self', section_tipo: [SECTION, 'test1'] },
+			...Array.from({ length: 50 }, (_, index) => ({
+				tipo: GRANTED,
+				parent: 'self',
+				section_tipo: SECTION,
+				mode: `junk${index}`, // judged 'list': the same column
+			})),
+		]);
+		const columns = built.filter((ddo) => ddo.tipo === GRANTED);
+		expect(columns).toHaveLength(1);
+		expect(new Set([columns[0]?.section_tipo].flat())).toEqual(
+			new Set([SECTION, 'test65', 'test1']),
+		);
+		expect(columns[0]?.mode).toBe('list');
+	});
+
+	test('control: distinct PARENTS stay distinct columns', async () => {
+		const built = await stageOneShow([
+			{ tipo: PORTAL, parent: 'self', section_tipo: SECTION },
+			{ tipo: 'test62', parent: 'self', section_tipo: SECTION },
+			{ tipo: GRANTED, parent: PORTAL, section_tipo: SECTION },
+			{ tipo: GRANTED, parent: 'test62', section_tipo: 'test65' },
+		]);
+		expect(built.filter((ddo) => ddo.tipo === GRANTED)).toHaveLength(2);
+	});
+});
+
+/** The test TLD's component tipos with their section (the suite's own fixture TLD). */
+async function testComponents(): Promise<{ tipo: string; section: string }[]> {
+	const rows = await sql<{ tipo: string; section: string }[]>`
+		SELECT c.tipo, s.tipo AS section
+		FROM dd_ontology c JOIN dd_ontology s ON s.tipo = c.parent
+		WHERE c.tld = 'test' AND c.model LIKE 'component_%' AND s.model = 'section'
+		ORDER BY c.tipo`;
+	return [...rows];
+}
+
+describe('RCZ-003 — the ModeJudge walk is linear', () => {
+	let components: { tipo: string; section: string }[] = [];
+	beforeAll(async () => {
+		components = await testComponents();
+	});
+
+	/** A linear parent chain of `n` distinct components, each asking for 'edit'. */
+	const chain = (n: number) =>
+		components.slice(0, n).map((component, index) => ({
+			tipo: component.tipo,
+			parent: index === 0 ? 'self' : components[index - 1]?.tipo,
+			section_tipo: component.section,
+			mode: 'edit',
+		}));
+
+	test('a deep chain of edit ddos costs O(N): t(4N) < 8 × t(N)', async () => {
+		const size = Math.floor(components.length / 4);
+		expect(size).toBeGreaterThanOrEqual(30);
+		// the own-config builds are RCZ-006's (counted below): stubbed here so only the walk is timed
+		const own = spyOn(ownConfig, 'resolveOwnRequestConfig').mockImplementation(async () => []);
+		try {
+			await assertLinearAsync(
+				'ModeJudge chain',
+				(n) => runWithRequestBudget(new RequestBudget(), () => stageOneShow(chain(n))),
+				size,
+			);
+		} finally {
+			own.mockRestore();
+		}
+	});
+
+	test('a ddo deeper than MAX_DDO_DEPTH is judged list without a walk (one within it keeps a declared edit)', async () => {
+		// every owner DECLARES every chain tipo in 'edit': only the depth bound can say list
+		const declaresAll = [
+			{
+				show: { ddo_map: components.map((component) => ({ tipo: component.tipo, mode: 'edit' })) },
+			},
+		];
+		const own = spyOn(ownConfig, 'resolveOwnRequestConfig').mockImplementation(
+			async () => declaresAll as never,
+		);
+		try {
+			const built = await runWithRequestBudget(new RequestBudget(), () => stageOneShow(chain(30)));
+			const modeOf = (index: number) =>
+				built.find((ddo) => ddo.tipo === components[index]?.tipo)?.mode;
+			expect(modeOf(5)).toBe('edit'); // control: within the bound, declared → kept
+			expect(modeOf(29)).toBe('list');
+			// owners asked: at most the ancestors within the depth bound of each ddo, each once
+			const owners = new Set(
+				own.mock.calls.map((call) => `${call[0].tipo}@${call[0].sectionTipo}`),
+			);
+			expect(own.mock.calls.length).toBe(owners.size);
+		} finally {
+			own.mockRestore();
+		}
+	});
+});
+
+describe('RCZ-006 — an owner’s declared modes are built once per request, charged', () => {
+	const TARGETS = [SECTION, 'test65', 'test1', 'test2'];
+	const map = [
+		{ tipo: PORTAL, parent: 'self', section_tipo: SECTION },
+		{ tipo: GRANTED, parent: PORTAL, section_tipo: SECTION, mode: 'edit' },
+	];
+	const perTarget = async () => {
+		const scope = newStageOneTargetsScope();
+		const rqo = {
+			source: { tipo: 'test62', section_tipo: SECTION, mode: 'list' },
+			sqo: { section_tipo: TARGETS },
+			show: { ddo_map: map },
+		};
+		for (const target of TARGETS) {
+			await withLangs(() =>
+				buildTargetSectionShowMapFromRqo(
+					rqo,
+					{ kind: 'section', tipo: target, mode: 'list' },
+					root,
+					scope,
+				),
+			);
+		}
+	};
+
+	test('T targets ask the parent owner ONCE (was once per target), charged REQUEST_CONFIG_BUILD_UNITS', async () => {
+		const own = spyOn(ownConfig, 'resolveOwnRequestConfig');
+		try {
+			const budget = new RequestBudget();
+			await runWithRequestBudget(budget, perTarget);
+			// control: the read really judged the nested edit child at every target
+			expect(own.mock.calls.length).toBeGreaterThan(TARGETS.length);
+			const forPortal = own.mock.calls.filter((call) => call[0].tipo === PORTAL);
+			expect(forPortal).toHaveLength(1);
+			expect(budget.spent).toBeGreaterThanOrEqual(REQUEST_CONFIG_BUILD_UNITS);
+		} finally {
+			own.mockRestore();
+		}
+	});
+
+	test('a budget under one owner build refuses typed BEFORE the build runs', async () => {
+		const own = spyOn(ownConfig, 'resolveOwnRequestConfig');
+		try {
+			await expect(
+				runWithRequestBudget(new RequestBudget(REQUEST_CONFIG_BUILD_UNITS - 1), perTarget),
+			).rejects.toMatchObject({ code: 'request.budget_exceeded', details: { bound: 'work' } });
+			expect(own.mock.calls.filter((call) => call[0].tipo === PORTAL)).toHaveLength(0);
+		} finally {
+			own.mockRestore();
+		}
+	});
+});
+
+describe('RCZ-020 — a many-row target section keeps no edit column', () => {
+	const column = [{ tipo: GRANTED, parent: 'self', section_tipo: SECTION, mode: 'edit' }];
+	const modeAt = async (element: RqoElement) =>
+		(await stageOneShow(column, element)).find((ddo) => ddo.tipo === GRANTED)?.mode;
+
+	test('one-row section edit read: the direct column keeps edit (control)', async () => {
+		expect(await modeAt({ kind: 'section', tipo: SECTION, mode: 'edit' })).toBe('edit');
+	});
+
+	test('many-row (a component-sourced read asking > 1 row): list', async () => {
+		expect(await modeAt({ kind: 'section', tipo: SECTION, mode: 'edit', manyRows: true })).toBe(
+			'list',
+		);
+	});
+
+	/** The modes test92's cells carry in a COMPONENT-sourced edit read of test3 asking `limit` rows. */
+	const cellModes = async (limit: number | undefined) => {
+		const rqo = {
+			action: 'read',
+			source: {
+				action: 'search',
+				model: 'component_portal',
+				tipo: PORTAL,
+				section_tipo: SECTION,
+				mode: 'edit',
+			},
+			sqo: { section_tipo: [SECTION], ...(limit === undefined ? {} : { limit }) },
+			show: { ddo_map: [{ tipo: GRANTED, parent: PORTAL, section_tipo: SECTION, mode: 'edit' }] },
+		};
+		const result = await withLangs(() => readSection(rqo as never, root));
+		const cells = ((result.data ?? []) as { tipo?: string; mode?: string }[]).filter(
+			(item) => item.tipo === GRANTED,
+		);
+		return [...new Set(cells.map((item) => item.mode))];
+	};
+
+	test('read.ts: a component-sourced edit read of 5 rows ships list cells; of 1 row, edit (control)', async () => {
+		expect(await cellModes(5)).toEqual(['list']);
+		expect(await cellModes(1)).toEqual(['edit']);
+	});
+});
+
+describe('RCZ-007 — placeholder substitution is linear and capped', () => {
+	/** One fragment carrying `n` tokens, as a relation leaf ORs its locators. */
+	const fragment = (n: number) => {
+		const tokenValues: Record<string, unknown> = {};
+		const parts: string[] = [];
+		for (let index = 1; index <= n; index += 1) {
+			tokenValues[`_Qf${index}_`] = index;
+			parts.push(`(r.target_section_id = _Qf${index}_::integer)`);
+		}
+		return { sentence: parts.join(' OR '), tokenValues };
+	};
+
+	test('one fragment of N tokens substitutes in O(sentence): t(4N) < 8 × t(N)', () => {
+		assertLinear(
+			'substitute',
+			fragment,
+			(input) => new ParamsCollector().substitute(input.sentence, input.tokenValues),
+			500,
+			MAX_STATEMENT_PARAMS / 4,
+		);
+	});
+
+	test('the answer is the replaceAll rule’s: every occurrence of a token one $N, in map order', () => {
+		const params = new ParamsCollector();
+		const out = params.substitute('a=_Q1_ OR b=_Q2_ OR c=_Q1_ OR x_ab12_y', {
+			_Q1_: 'one',
+			_Q2_: 'two',
+		});
+		expect(out).toBe('a=$1 OR b=$2 OR c=$1 OR x_ab12_y');
+		expect(params.toArray()).toEqual(['one', 'two']);
+	});
+
+	test('the NAMED collector is capped as the positional one is (it had no cap)', () => {
+		const named = new NamedTokenCollector('RS1n');
+		for (let index = 0; index < MAX_STATEMENT_PARAMS; index += 1) named.getPlaceholder(index);
+		expect(() => named.getPlaceholder('one too many')).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+	});
+
+	test('referencedTokenValues keeps exactly the referenced entries, in map order, linearly', () => {
+		expect(
+			referencedTokenValues('x = _RS1n2_ AND y = _RS1n10_', {
+				_RS1n1_: 1,
+				_RS1n2_: 2,
+				_RS1n10_: 10,
+			}),
+		).toEqual({ _RS1n2_: 2, _RS1n10_: 10 });
+		assertLinear(
+			'referencedTokenValues',
+			fragment,
+			(input) => referencedTokenValues(input.sentence, input.tokenValues),
+			500,
+			MAX_STATEMENT_PARAMS / 4,
+		);
+	});
+
+	test('a keyed relation leaf binds each section’s IN list ONCE, not once per locator', async () => {
+		// a profile that hides one relation component of test3 and grants the rest
+		const hidden = 'test88'; // one of test3's relation components
+		const readable = spyOn(componentKey, 'searchComponentReadable').mockImplementation(
+			async (_scope, _section, tipo) => tipo !== hidden,
+		);
+		const paramsFor = async (locators: number) => {
+			const sqo = {
+				section_tipo: [SECTION],
+				limit: 10,
+				filter: {
+					$and: [
+						{
+							format: 'relation',
+							path: [{ section_tipo: SECTION, component_tipo: PORTAL }],
+							q: Array.from({ length: locators }, () => ({ section_tipo: 'test65' })),
+						},
+					],
+				},
+			};
+			const built = await runWithRequestBudget(new RequestBudget(), () =>
+				withLangs(() => buildSearchSql(sqo as never, { principal: nonAdmin })),
+			);
+			return built;
+		};
+		try {
+			const ten = await paramsFor(10);
+			const hundred = await paramsFor(100);
+			// control: the key applies — the leaf carries the granted IN list
+			expect(ten.sql).toContain('from_component_tipo IN (');
+			// one token per locator field; the IN list's K tokens once: +90 locators → +90 params
+			expect(hundred.params.length - ten.params.length).toBe(90);
+		} finally {
+			readable.mockRestore();
+		}
+	});
+});
+
+describe('RCZ-004 — one relation set_data and one children change list are linear', () => {
+	const locators = (n: number) =>
+		Array.from({ length: n }, (_, index) => ({
+			type: 'dd151',
+			section_tipo: 'test65',
+			section_id: index + 1,
+			from_component_tipo: PORTAL,
+		}));
+
+	test('a set_data of N stored links (+ N duplicates) is judged in O(N): t(4N) < 8 × t(N)', async () => {
+		const judge = async (n: number) => {
+			const stored = locators(n);
+			const { outcomes } = await validateRelationInserts([...stored, ...stored], {
+				componentTipo: PORTAL,
+				model: 'component_portal',
+				hostSectionTipo: SECTION,
+				hostSectionId: 1,
+				translatable: false,
+				lang: 'lg-nolan',
+				existingItems: [],
+				storedItems: stored,
+				principal: root,
+			});
+			// the outcome is the law's: every stored link accepted once, every repeat a duplicate
+			expect(outcomes.filter((outcome) => outcome.status === 'accepted')).toHaveLength(n);
+			expect(outcomes.filter((outcome) => outcome.code === 'duplicate')).toHaveLength(n);
+		};
+		await assertLinearAsync('validateRelationInserts', judge, 1000);
+	});
+
+	test('adoptStoredLocatorIds pairs N id-less locators with their stored twins in O(N)', () => {
+		const make = (n: number) => {
+			const stored = locators(n).map((locator, index) => ({ ...locator, id: index + 1 }));
+			// reversed: no same-position twin, every one is a "first unclaimed" lookup
+			return { stored, incoming: locators(n).reverse() };
+		};
+		const adopted = adoptStoredLocatorIds(make(3).incoming, make(3).stored, {
+			translatable: false,
+		});
+		expect(adopted.map((item) => item.id)).toEqual([3, 2, 1]);
+		assertLinear(
+			'adoptStoredLocatorIds',
+			make,
+			(input) => adoptStoredLocatorIds(input.incoming, input.stored, { translatable: false }),
+			1000,
+		);
+	});
+
+	test('a children change list (set_data N + N/10 removes) applies in O(N), first-wins dedup kept', async () => {
+		const host = (changedData: unknown[]) =>
+			({
+				request: { changedData },
+				componentTipo: 'x',
+				sectionTipo: SECTION,
+				sectionId: 1,
+				parentTipo: 'y',
+				table: 'matrix',
+			}) as unknown as HostContext;
+		const changes = (n: number) => [
+			{ action: 'set_data', value: [...locators(n), ...locators(n)] },
+			...Array.from({ length: Math.floor(n / 10) }, (_, index) => ({
+				action: 'remove',
+				value: { section_tipo: 'test65', section_id: index + 1 },
+			})),
+			{ action: 'insert', value: { section_tipo: 'test65', section_id: 1 } },
+		];
+		const small = await desiredChildren(host(changes(20)), [], []);
+		expect(small.map((child: ChildRef) => child.section_id)).toEqual([
+			...Array.from({ length: 18 }, (_, index) => index + 3),
+			1,
+		]);
+		await assertLinearAsync(
+			'desiredChildren',
+			(n) => desiredChildren(host(changes(n)), [], []),
+			5000,
+		);
+	});
+});
+
+/** Every ZodArray under `schema` with its declared maximum (rqo_scalar_bound_tripwire's walk). */
+function collectArrays(
+	schema: unknown,
+	path: string,
+	seen: Set<unknown>,
+): { path: string; maximum: number | null }[] {
+	if (schema === null || typeof schema !== 'object' || seen.has(schema)) return [];
+	seen.add(schema);
+	const def = (schema as { def?: Record<string, unknown> }).def;
+	if (def === undefined) return [];
+	const next = (child: unknown, suffix: string) => collectArrays(child, `${path}${suffix}`, seen);
+	switch (def.type as string) {
+		case 'array': {
+			const checks =
+				(def.checks as { _zod?: { def?: { check?: string; maximum?: number } } }[]) ?? [];
+			const max = checks.map((check) => check._zod?.def).find((d) => d?.check === 'max_length');
+			return [{ path, maximum: max?.maximum ?? null }, ...next(def.element, '[]')];
+		}
+		case 'object':
+			return Object.entries(def.shape as Record<string, unknown>).flatMap(([key, child]) =>
+				next(child, `.${key}`),
+			);
+		case 'union':
+			return (def.options as unknown[]).flatMap((option, index) => next(option, `|${index}`));
+		case 'record':
+			return next(def.valueType, '.<value>');
+		case 'optional':
+		case 'nullable':
+		case 'default':
+		case 'catch':
+		case 'readonly':
+		case 'nonoptional':
+			return next(def.innerType, '');
+		case 'lazy':
+			return next((def.getter as () => unknown)(), '');
+		case 'pipe':
+			return [...next(def.in, ''), ...next(def.out, '')];
+		default:
+			return [];
+	}
+}
+
+describe('RCZ-024 — the MCP tool door bounds weight before any work', () => {
+	test('census: every array of every tool input declares a maximum (and the walk sees the search tool’s)', () => {
+		const all = TOOL_REGISTRY.flatMap((spec) =>
+			Object.entries(spec.inputShape).flatMap(([key, child]) =>
+				collectArrays(child, `${spec.name}.${key}`, new Set()),
+			),
+		);
+		// control: the recursive filter's and/or and the order list are reached
+		expect(all.map((node) => node.path)).toEqual(
+			expect.arrayContaining(['dedalo_search_records.order', 'dedalo_search_records.filter|0.and']),
+		);
+		expect(all.filter((node) => node.maximum === null).map((node) => node.path)).toEqual([]);
+	});
+
+	const SEARCH = getToolSpec('dedalo_search_records');
+	const superuser = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+
+	test('an order list past the SQO clause bound is refused typed, before the handler', async () => {
+		const out = await runTool(SEARCH as never, superuser, {
+			section_tipo: SECTION,
+			order: Array.from({ length: 257 }, () => ({ field: 'x' })),
+		});
+		expect(out).toMatchObject({ ok: false, error: { code: 'request.invalid' } });
+	});
+
+	test('arguments heavier than the structural bounds are refused by the walk (stdio and HTTP alike)', async () => {
+		const deep: Record<string, unknown> = {};
+		let cursor = deep;
+		for (let depth = 0; depth < 200; depth += 1) {
+			const child: Record<string, unknown> = {};
+			cursor.and = [child];
+			cursor = child;
+		}
+		const out = await runTool(SEARCH as never, superuser, { section_tipo: SECTION, filter: deep });
+		expect(out).toMatchObject({ ok: false, error: { code: 'request.budget_exceeded' } });
+	});
+
+	test('256 clauses naming ONE label resolve it once — charged once, at the section’s field count', async () => {
+		// a REAL label of the section, so every clause resolves (a miss throws at the first)
+		const nodes = (await getOrderedSubtree(SECTION)).filter((node) =>
+			node.model?.startsWith('component_'),
+		);
+		const label = nodes
+			.flatMap((node) => Object.values(node.term ?? {}))
+			.find((term) => pickUnambiguous(resolveFieldCandidates(term, nodes as never)) !== null);
+		expect(label).toBeDefined();
+		const charged = async (clauses: number) => {
+			const budget = new RequestBudget();
+			await runWithRequestBudget(budget, () =>
+				withLangs(() =>
+					runTool(SEARCH as never, superuser, {
+						section_tipo: SECTION,
+						order: Array.from({ length: clauses }, () => ({ field: label })),
+					}),
+				),
+			);
+			return budget.spent;
+		};
+		const one = await charged(1);
+		expect(one).toBeGreaterThan(1); // control: the resolution is charged at its weight
+		expect(await charged(256)).toBe(one);
+	});
+});
+
+describe('RCZ-099 / RCZ-109 — an ORDER of several entries is one valid statement', () => {
+	/** Run exactly the assembler's statement; every bound param must be referenced. */
+	async function runs(sqo: Record<string, unknown>, principal?: Principal) {
+		const built = await withLangs(() =>
+			buildSearchSql(sqo as never, principal === undefined ? {} : { principal }),
+		);
+		const referenced = new Set(
+			[...built.sql.matchAll(/\$(\d+)/g)].map((match) => Number(match[1])),
+		);
+		expect(built.params.map((_, index) => index + 1).filter((n) => !referenced.has(n))).toEqual([]);
+		return (await sql.unsafe(built.sql, built.params as never)) as unknown[];
+	}
+	const TEXT = 'test52'; // test3's translatable input_text (test80 shows it)
+	const OTHER_TEXT = 'test162';
+	const main = (tipo: string) => ({ section_tipo: SECTION, component_tipo: tipo });
+
+	test('RCZ-099: one tipo in two langs, and as a main step beside a hop, sorts without 42702', async () => {
+		await runs({
+			section_tipo: [SECTION],
+			limit: 5,
+			order: [
+				{ lang: 'lg-spa', path: [main(TEXT)] },
+				{ lang: 'lg-eng', path: [main(TEXT)] },
+			],
+		});
+		await runs({
+			section_tipo: [SECTION],
+			limit: 5,
+			order: [{ path: [main(TEXT)] }, { path: [main(PORTAL), main(TEXT)] }],
+		});
+		// a verbatim repeat reuses its alias (one select expression)
+		const built = await withLangs(() =>
+			buildSearchSql(
+				{
+					section_tipo: [SECTION],
+					limit: 5,
+					order: [{ path: [main(TEXT)] }, { path: [main(TEXT)] }],
+				} as never,
+				{},
+			),
+		);
+		expect(built.sql.split(`AS ${TEXT}_order`).length - 1).toBe(1);
+	});
+
+	test('RCZ-109: a non-admin’s two order chains through one portal bind each hop ACL once — the list runs', async () => {
+		const sqo = {
+			section_tipo: [SECTION],
+			limit: 5,
+			order: [
+				{ path: [main(PORTAL), main(TEXT)] },
+				{ path: [main(PORTAL), main(OTHER_TEXT)] },
+				// a 3-step chain (refused or joined, it must leave no orphan bind)
+				{ path: [main(PORTAL), main(PORTAL), main(TEXT)] },
+			],
+		};
+		// every component readable, so the chains JOIN (the record ACL stays the caller's)
+		const readable = spyOn(componentKey, 'searchComponentReadable').mockImplementation(
+			async () => true,
+		);
+		try {
+			await runs(sqo, nonAdmin);
+			// control: the chains joined and the hop ACL bound for this caller
+			const built = await withLangs(() => buildSearchSql(sqo as never, { principal: nonAdmin }));
+			expect(built.sql).toContain('LEFT JOIN');
+			expect(built.sql).toMatch(/_order/);
+		} finally {
+			readable.mockRestore();
+		}
+	});
+});
+
+describe('RCZ-100 — picker text that is no date drops the date clause', () => {
+	const DATE = 'test145'; // test3's component_date
+
+	test('a non-comparison prefix is not date-shaped; a minus before the digits is the sign', () => {
+		for (const text of ['#12', "'98", '(1936', '€5', '--200']) {
+			expect(normalizeDateQ(text)).toBeNull();
+		}
+		expect(normalizeDateQ('-200')).toMatchObject({ op: '', year: -200 });
+		expect(normalizeDateQ('<-200')).toMatchObject({ op: '<', year: -200 });
+		expect(normalizeDateQ('>=1936')).toMatchObject({ op: '>=', year: 1936 }); // control
+	});
+
+	test('the picker’s $or over [text, date] with "#12" runs — the date field contributes nothing', async () => {
+		const leaf = (tipo: string) => ({
+			q: '#12',
+			path: [{ section_tipo: SECTION, component_tipo: tipo }],
+		});
+		const built = await withLangs(() =>
+			buildSearchSql(
+				{
+					section_tipo: [SECTION],
+					limit: 5,
+					filter: { $or: [leaf('test52'), leaf(DATE)] },
+				} as never,
+				{},
+			),
+		);
+		expect(built.sql).not.toContain(DATE); // dropped, not refused
+		// control: the sibling text leaf still renders (the group is not dropped whole)
+		expect(built.sql).toContain('test52');
+		expect(JSON.stringify(built.params)).toContain('#12');
+		await sql.unsafe(built.sql, built.params as never);
+	});
+});
+
+describe('RCZ-101 — a relation_index leaf needs no declared section', () => {
+	const INDEX = 'test25'; // test3's component_relation_index
+
+	for (const [operator, shape] of [
+		['!*', 'NOT EXISTS (SELECT 1 FROM matrix_relation_index'],
+		['*', 'EXISTS (SELECT 1 FROM matrix_relation_index'],
+	] as const) {
+		test(`'${operator}' without section_tipo renders its row-keyed predicate (never dropped)`, async () => {
+			for (const step of [
+				{ component_tipo: INDEX },
+				{ section_tipo: SECTION, component_tipo: INDEX },
+			]) {
+				const built = await withLangs(() =>
+					buildSearchSql(
+						{
+							section_tipo: [SECTION],
+							limit: 5,
+							filter: { $and: [{ q_operator: operator, path: [step] }] },
+						} as never,
+						{},
+					),
+				);
+				expect(built.sql).toContain(shape);
+				await sql.unsafe(built.sql, built.params as never);
+			}
+		});
+	}
+});
+
+describe('RCZ-091 — a repeated refusal is noted once; a hop’s targets are built once, charged', () => {
+	const HIDDEN = 'test52';
+	const leaves = (count: number, path: (index: number) => unknown[]) => ({
+		section_tipo: [SECTION],
+		limit: 5,
+		filter: {
+			$and: Array.from({ length: count }, (_, index) => ({ q: `a${index}`, path: path(index) })),
+		},
+	});
+	/** The statement for `sqo` as nonAdmin in ONE request; refusals + warn lines + budget. */
+	async function inOneRequest(sqo: Record<string, unknown>) {
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		const readable = spyOn(componentKey, 'searchComponentReadable').mockImplementation(
+			async (_scope, _section, tipo) => tipo !== HIDDEN,
+		);
+		const targets = spyOn(build, 'getElementTargetSectionTipos');
+		const budget = new RequestBudget();
+		try {
+			const { stored: refusals, noted } = await runWithRequestContext(
+				{ principal: nonAdmin, session: null, requestId: 'rcz091', clientIp: '127.0.0.1' } as never,
+				() =>
+					runWithRequestBudget(budget, () =>
+						withLangs(async () => {
+							await buildSearchSql(sqo as never, { principal: nonAdmin });
+							return { stored: currentFrontierRefusals().length, noted: frontierRefusalsNoted() };
+						}),
+					),
+			);
+			const lines = warn.mock.calls.filter((call) =>
+				String(call[0]).startsWith('[frontier] REFUSED'),
+			);
+			return {
+				refusals,
+				noted,
+				lines: lines.length,
+				targetBuilds: targets.mock.calls.length,
+				spent: budget.spent,
+			};
+		} finally {
+			warn.mockRestore();
+			readable.mockRestore();
+			targets.mockRestore();
+		}
+	}
+
+	test('200 leaves on one hidden component: ONE refusal, ONE log line', async () => {
+		const out = await inOneRequest(
+			leaves(200, () => [{ section_tipo: SECTION, component_tipo: HIDDEN }]),
+		);
+		expect(out.refusals).toBe(1);
+		// every repeat is still NOTED (the before/after probe emit.ts reads), only stored once
+		expect(out.noted).toBeGreaterThanOrEqual(200);
+		expect(out.lines).toBe(1);
+	});
+
+	test('200 leaves through one hop onto a hidden step component: one target build, refusals per distinct section', async () => {
+		const out = await inOneRequest(
+			leaves(200, () => [
+				{ section_tipo: SECTION, component_tipo: PORTAL },
+				{ section_tipo: SECTION, component_tipo: HIDDEN },
+			]),
+		);
+		expect(out.targetBuilds).toBe(1); // the hop's configured targets at test3, once
+		expect(out.lines).toBe(out.refusals);
+		expect(out.refusals).toBeGreaterThanOrEqual(1); // control: the hop did refuse
+		expect(out.refusals).toBeLessThanOrEqual(2); // the leaf's own key + the hop target
+		expect(out.spent).toBeGreaterThanOrEqual(1000); // the build is charged at its weight
+	});
+});
+
+describe('RCZ-090 — a references leaf judges its targets in one batched pass', () => {
+	test('400 targets: no per-target probe, one batched door call; an out-of-scope target still refuses', async () => {
+		const single = spyOn(recordScope, 'assertHostRecordReadable');
+		const batched = spyOn(recordScope, 'assertHostRecordsReadable');
+		const locators = Array.from({ length: 400 }, (_, index) => ({
+			section_tipo: SECTION,
+			section_id: String(index + 1),
+		}));
+		try {
+			const outcome = await withLangs(() =>
+				buildSearchSql(
+					{
+						section_tipo: [SECTION],
+						limit: 5,
+						filter: { $and: [{ references: { locators } }] },
+					} as never,
+					{ principal: nonAdmin },
+				),
+			).then(
+				() => 'built',
+				(error: { code?: string }) => error.code,
+			);
+			expect(single).not.toHaveBeenCalled();
+			expect(batched).toHaveBeenCalledTimes(1);
+			// the playground's test3 records are outside the fixture user's project scope
+			expect(outcome).toBe('perm.denied');
+		} finally {
+			single.mockRestore();
+			batched.mockRestore();
+		}
+	});
+});

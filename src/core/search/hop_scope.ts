@@ -42,6 +42,7 @@
  * Ledger: engineering/wire_contract/WC-2026-10-01-search-hop-configured-targets.md.
  */
 
+import { chargeRequestBudget, memoizedInRequest } from '../api/request_budget.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { noteFrontierRefusal, type SqlFrontierScope } from '../security/frontier_scope.ts';
 import { type HopFloor, searchComponentReadable } from './component_key.ts';
@@ -98,7 +99,11 @@ export async function hopScopeClause(
 		return { clause, admitted: [] };
 	}
 	const groups = new Map<string, string[]>();
-	for (const section of await candidateSections(step)) {
+	const candidates = await candidateSections(step);
+	// one grant judgement + one record predicate per candidate (RCZ-091): charged
+	// before they run — a leaf through a 200-target hop is 200 units of work
+	chargeRequestBudget(Math.max(1, candidates.length), 'search.hop_scope');
+	for (const section of candidates) {
 		const predicate = await readablePredicate(scope, step, section);
 		if (predicate !== null) groups.set(predicate, [...(groups.get(predicate) ?? []), section]);
 	}
@@ -135,15 +140,29 @@ async function candidateSections(step: HopScopeStep): Promise<string[]> {
 
 /** The union of the hop component's configured targets over every source section. */
 async function configuredTargets(step: HopScopeStep): Promise<string[]> {
-	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
 	const targets = new Set<string>();
 	for (const source of new Set(step.sourceSections)) {
 		if (source === '') continue;
-		for (const target of await getElementTargetSectionTipos(step.hopComponent, source)) {
-			targets.add(target);
-		}
+		for (const target of await hopTargetsAt(step.hopComponent, source)) targets.add(target);
 	}
 	return [...targets];
+}
+
+/**
+ * A hop component's configured targets at one source section: a full
+ * request_config build, so built ONCE per request and charged at its weight
+ * first (RCZ-091, class K1): every leaf through the same hop rebuilt it,
+ * uncharged — 1 000 leaves × T sources of builds for one ~120 KB body.
+ */
+function hopTargetsAt(hopComponent: string, source: string): Promise<readonly string[]> {
+	return memoizedInRequest(`search.hop_targets\u0000${hopComponent}\u0000${source}`, async () => {
+		const [{ REQUEST_CONFIG_BUILD_UNITS }, { getElementTargetSectionTipos }] = await Promise.all([
+			import('../relations/request_config/from_rqo.ts'),
+			import('../relations/request_config/build.ts'),
+		]);
+		chargeRequestBudget(REQUEST_CONFIG_BUILD_UNITS, 'search.hop_targets');
+		return getElementTargetSectionTipos(hopComponent, source);
+	});
 }
 
 function noteDenied(scope: SqlFrontierScope, section: string, component: string | undefined): void {

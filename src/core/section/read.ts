@@ -1048,6 +1048,25 @@ interface UnscopedColumnFrame {
 	readonly callerTipo: string;
 	readonly ddoMap: readonly Ddo[];
 	readonly clientMap: boolean;
+	/**
+	 * The map indexed by tipo (the FIRST ddo naming it — what `find` answered)
+	 * and each map parent's configured targets, both built once per frame
+	 * (RCZ-002: a `find` plus a parent build per nested ddo per row section).
+	 */
+	readonly byTipo: ReadonlyMap<string, Ddo>;
+	readonly parentTargets: Map<string, Promise<string[]>>;
+}
+
+/** The column gate's frame for one read (UnscopedColumnFrame). */
+function unscopedColumnFrame(
+	rowSections: readonly string[],
+	callerTipo: string,
+	ddoMap: readonly Ddo[],
+	clientMap: boolean,
+): UnscopedColumnFrame {
+	const byTipo = new Map<string, Ddo>();
+	for (const ddo of ddoMap) if (!byTipo.has(ddo.tipo)) byTipo.set(ddo.tipo, ddo);
+	return { rowSections, callerTipo, ddoMap, clientMap, byTipo, parentTargets: new Map() };
 }
 
 /**
@@ -1146,7 +1165,7 @@ async function nestedTargetsAdmit(
 	frame: UnscopedColumnFrame,
 	readSection: string,
 ): Promise<boolean> {
-	const parent = frame.ddoMap.find((candidate) => candidate.tipo === ddo.parent);
+	const parent = typeof ddo.parent === 'string' ? frame.byTipo.get(ddo.parent) : undefined;
 	// an orphan (its parent is not in the map) is never expanded: the read section
 	if (parent === undefined) return ddoIsAuthorized(principal, readSection, ddo.tipo);
 	const targets = await parentConfiguredTargets(parent, frame, new Set());
@@ -1165,20 +1184,39 @@ async function nestedTargetsAdmit(
  * dd1324 resolved 'self' to dd1324 and had its children judged there while they
  * were read from the rows' linked records. A parent chain that loops (or no
  * parent in the map) resolves nothing.
+ *
+ * ONE DOOR, MEMOIZED AND CHARGED (RCZ-002, class K1 — the twin of from_rqo's
+ * RCY-003 fix): each parent's answer is computed once per frame, and each
+ * (parent, section) build goes through from_rqo.ts parentTargetsAt — once per
+ * REQUEST (shared with stage 1, which already built it), charged
+ * REQUEST_CONFIG_BUILD_UNITS before it runs. It was an uncached build per
+ * nested client ddo per row section, uncharged.
  */
-async function parentConfiguredTargets(
+function parentConfiguredTargets(
 	parent: Ddo,
 	frame: UnscopedColumnFrame,
 	chain: ReadonlySet<string>,
 ): Promise<string[]> {
-	if (chain.has(parent.tipo)) return [];
-	const readFrom = await parentReadSections(parent, frame, new Set(chain).add(parent.tipo));
-	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
+	if (chain.has(parent.tipo)) return Promise.resolve([]);
+	let held = frame.parentTargets.get(parent.tipo);
+	if (held === undefined) {
+		held = computedParentTargets(parent, frame, new Set(chain).add(parent.tipo));
+		frame.parentTargets.set(parent.tipo, held);
+	}
+	return held;
+}
+
+/** parentConfiguredTargets' build (its memo's compute). */
+async function computedParentTargets(
+	parent: Ddo,
+	frame: UnscopedColumnFrame,
+	chain: ReadonlySet<string>,
+): Promise<string[]> {
+	const readFrom = await parentReadSections(parent, frame, chain);
+	const { parentTargetsAt } = await import('../relations/request_config/from_rqo.ts');
 	const targets = new Set<string>();
 	for (const section of readFrom) {
-		for (const target of await getElementTargetSectionTipos(parent.tipo, section, 'list')) {
-			targets.add(target);
-		}
+		for (const target of await parentTargetsAt(parent.tipo, section)) targets.add(target);
 	}
 	return [...targets];
 }
@@ -1190,7 +1228,8 @@ async function parentReadSections(
 	chain: ReadonlySet<string>,
 ): Promise<readonly string[]> {
 	if (isDirectColumn(parent, frame.callerTipo)) return frame.rowSections;
-	const grandparent = frame.ddoMap.find((candidate) => candidate.tipo === parent.parent);
+	const grandparent =
+		typeof parent.parent === 'string' ? frame.byTipo.get(parent.parent) : undefined;
 	return grandparent === undefined ? [] : parentConfiguredTargets(grandparent, frame, chain);
 }
 
@@ -3723,10 +3762,21 @@ async function stageOneTargetMap(
 	);
 	return buildTargetSectionShowMapFromRqo(
 		rqo,
-		{ kind: 'section', tipo: target, mode },
+		{ kind: 'section', tipo: target, mode, manyRows: !readsOneRow(rqo) },
 		principal,
 		scope,
 	);
+}
+
+/**
+ * Whether a COMPONENT-sourced read is clamped to one row (RCZ-020): its sqo
+ * sends no limit (the edit default below sets 1) or exactly 1. Otherwise its
+ * target sections are many-row reads with no edit column (from_rqo.ts
+ * RqoElement.manyRows): the section-only edit clamp does not reach them.
+ */
+function readsOneRow(rqo: Rqo): boolean {
+	const limit = (rqo.sqo as { limit?: unknown } | undefined)?.limit;
+	return limit === undefined || limit === null || Number(limit) === 1;
 }
 
 /** One target build's ddo into the merge: first-wins per (tipo, parent), sections unioned. */
@@ -4041,12 +4091,12 @@ export async function readSectionRowsEmission(
 			ddoMap,
 			source.section_tipo ?? callerTipo,
 			readsTimeMachine,
-			{
-				rowSections: plainSqoSections(rqo.sqo, source.section_tipo ?? callerTipo),
+			unscopedColumnFrame(
+				plainSqoSections(rqo.sqo, source.section_tipo ?? callerTipo),
 				callerTipo,
 				ddoMap,
-				clientMap: rootMapOrigin(rqo) === 'client',
-			},
+				rootMapOrigin(rqo) === 'client',
+			),
 		);
 	}
 	if (rqo.sqo === undefined) {

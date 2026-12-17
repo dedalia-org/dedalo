@@ -38,6 +38,7 @@ import { getComponentModel, isLangSlicedKey, isMonovalueModel } from '../compone
 import { compareLocators, isLocatorInArray } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
+	DATAFRAME_TEST_EQUAL_PROPERTIES,
 	type DataframePairing,
 	dataframeEntriesEqual,
 	dataframeEntryMatches,
@@ -661,8 +662,8 @@ async function addedTargetFilter(
  *    other lang lanes are kept only for a LANE-SLICED key (isLangSlicedKey —
  *    never a relation model today), so a translatable select's '+' replaces
  *    every held link and the new one is element 0, the one that is read.
- *    OPEN (shared with that insert): the replaced link's paired frames are not
- *    cascaded (no appliedRemoves entry).
+ *    The replaced link's paired frames cascade through the save door's one
+ *    release rule (save_component.ts, RCZ-092): held before, held nowhere after.
  *  - THE SELECTION CAP (`properties.data_limit`, gate 4's law, one helper
  *    {@link selectionLimitRefusal}) — judged on the held set IN HAND, before
  *    the create; `relation.insert_refused` 400 when the link would grow the
@@ -689,7 +690,7 @@ async function addNewElementLinkLaw(
 			const normalized = await normalizeRelationInsert(
 				{ section_id: newSectionId, section_tipo: where.targetSectionTipo },
 				context,
-				[],
+				new RelationLinkIndex(context.translatable, context.existingItems),
 			);
 			// A duplicate: the held set already links it (a dangling locator to the
 			// fresh id) — unchanged. Any other refusal (an autoreference: the
@@ -936,6 +937,33 @@ export async function validateRelationInsertVerdict(
 }
 
 /**
+ * The length-1 door's contract over a WHOLE array, in ONE batch (RCZ-004): each
+ * element judged exactly as `validateRelationInsert` judges it with the
+ * elements accepted before it as its existing items — a constraint refusal
+ * THROWS (the first, in input order), a PHP-era drop is dropped — and the
+ * accepted values answered in input order. One call builds the dedup / stored /
+ * cap indexes once (validateRelationInserts); calling the length-1 door per
+ * element rebuilt them per element — O(m²) for one set_data of m locators.
+ */
+export async function validateRelationInsertsInOrder(
+	rawValues: readonly Record<string, unknown>[],
+	context: RelationInsertContext,
+): Promise<Record<string, unknown>[]> {
+	const { outcomes } = await validateRelationInserts([...rawValues], context);
+	const accepted: Record<string, unknown>[] = [];
+	for (const outcome of outcomes) {
+		if (outcome.status === 'refused') {
+			if (outcome.code !== undefined && !PHP_ERA_DROPS.has(outcome.code)) {
+				throw refusalToError(outcome, context);
+			}
+			continue;
+		}
+		if (outcome.value !== undefined) accepted.push(outcome.value);
+	}
+	return accepted;
+}
+
+/**
  * The typed error a constraint refusal becomes at the length-1 door. Kept
  * beside the door so the code→error mapping has ONE home; the reason string is
  * the LOG message (Error.message), never the wire — the wire carries the
@@ -1174,9 +1202,23 @@ export async function validateRelationInserts(
 	// attributed user and refuses fail-closed with no identity at all.
 	const actor = context.principal ?? (await ambientPrincipal());
 
+	// LINEAR (RCZ-004, class K1): the dedup, the re-persist test and the cap
+	// count each read an index built ONCE per call — the link identity
+	// (RelationLinkIndex) over existing + accepted and over the stored baseline,
+	// and a running per-scope count. They were a `find` over existing + accepted,
+	// a `some` over the stored array and two whole-array copies PER ELEMENT: one
+	// set_data of m locators was O(m²) synchronous work on the event loop.
+	const linked = new RelationLinkIndex(context.translatable, context.existingItems);
+	const storedLinks = new RelationLinkIndex(context.translatable, context.storedItems ?? []);
+	const capCounts = new CapScopeCounts(context.existingItems);
 	const accepted: Record<string, unknown>[] = [];
+	const accept = (value: Record<string, unknown>): void => {
+		accepted.push(value);
+		linked.add(value);
+		capCounts.add(value);
+	};
 	for (const rawValue of rawValues) {
-		const normalized = await normalizeRelationInsert(rawValue, context, accepted);
+		const normalized = await normalizeRelationInsert(rawValue, context, linked);
 		if (normalized.value === undefined) {
 			outcomes.push({
 				locator: rawValue,
@@ -1191,8 +1233,8 @@ export async function validateRelationInserts(
 		// locator the component already holds is being written back, not
 		// introduced, and none of the gates apply to it (see
 		// refuseByPickerConstraint gate 0 for the full reasoning).
-		if (isAlreadyStored(normalized.value, context)) {
-			accepted.push(normalized.value);
+		if (isAlreadyStored(normalized.value, storedLinks)) {
+			accept(normalized.value);
 			outcomes.push({ locator: rawValue, status: 'accepted', value: normalized.value });
 			continue;
 		}
@@ -1209,13 +1251,14 @@ export async function validateRelationInserts(
 			// caller's baseline excludes the item being rewritten, so this lands
 			// back on the same count — an update never grows the set and never
 			// trips the cap.
-			resultingCountInCapScope([...context.existingItems, ...accepted], scope),
+			resultingCountInCapScope(capCounts, scope),
+			storedLinks,
 		);
 		if (refusal !== null) {
 			outcomes.push({ locator: rawValue, status: 'refused', ...refusal });
 			continue;
 		}
-		accepted.push(normalized.value);
+		accept(normalized.value);
 		outcomes.push({ locator: rawValue, status: 'accepted', value: normalized.value });
 	}
 
@@ -1243,15 +1286,15 @@ function stripClientOnlyLocatorKeys(value: Record<string, unknown>): void {
  * The dedup asks THE link identity ({@link sameRelationLink}, RCY-170), the
  * predicate gate 0 asks too.
  *
- * `batchAccepted` are the locators accepted EARLIER IN THE SAME BATCH: they are
- * part of the dedup scope (PHP resets its lookup map once per set_data call,
- * not once per element), so two identical picks in one submission collapse into
- * one exactly as two successive single saves would.
+ * `linked` indexes the component's existing items AND the locators accepted
+ * EARLIER IN THE SAME BATCH: both are the dedup scope (PHP resets its lookup map
+ * once per set_data call, not once per element), so two identical picks in one
+ * submission collapse into one exactly as two successive single saves would.
  */
 async function normalizeRelationInsert(
 	rawValue: Record<string, unknown>,
 	context: RelationInsertContext,
-	batchAccepted: readonly Record<string, unknown>[],
+	linked: RelationLinkIndex,
 ): Promise<{
 	value?: Record<string, unknown>;
 	code?: RelationInsertRefusalCode;
@@ -1282,13 +1325,7 @@ async function normalizeRelationInsert(
 	// Duplicate rejection over THE link identity (sameRelationLink) — the same
 	// predicate gate 0 asks, so "already linked" and "already stored" are one
 	// question (RCY-170).
-	const existingItems =
-		batchAccepted.length === 0
-			? context.existingItems
-			: [...context.existingItems, ...batchAccepted];
-	const duplicateOf = existingItems.find((item) =>
-		sameRelationLink(item, candidate, context.translatable),
-	);
+	const duplicateOf = linked.find(candidate);
 	if (duplicateOf !== undefined) {
 		return { code: 'duplicate', reason: duplicateReason(candidate, context), duplicateOf };
 	}
@@ -1397,6 +1434,112 @@ export function sameRelationLink(a: unknown, b: unknown, translatable: boolean):
 	);
 }
 
+/**
+ * THE LINK IDENTITY AS AN INDEX (RCZ-004): items bucketed by a key that EVERY
+ * pair sameRelationLink calls equal shares, each lookup refined by
+ * sameRelationLink itself inside its bucket — so the answer is the predicate's,
+ * and a lookup costs one key, not a scan. The key is exact for both identities:
+ *  - a frame (dataframeEntriesEqual): its six identity properties as compared
+ *    (String, null ≡ absent);
+ *  - a link (compareLocators on the address + sameLinkScalars): section_tipo,
+ *    the section_id in the locator law's LOOSE form ('05' ≡ 5 — sectionIdKey),
+ *    `type`, `tag_id` (+ `lang` when translatable) as linkScalar reads them.
+ * A frame never equals a link (dataframeEntriesEqual compares `type`), so the
+ * two key spaces never meet. A non-object never equals anything: not indexed.
+ */
+export class RelationLinkIndex {
+	readonly #buckets = new Map<string, Record<string, unknown>[]>();
+
+	constructor(
+		private readonly translatable: boolean,
+		items: readonly unknown[] = [],
+	) {
+		for (const item of items) this.add(item);
+	}
+
+	add(item: unknown): void {
+		if (!isRecord(item)) return;
+		const key = relationLinkKey(item, this.translatable);
+		const bucket = this.#buckets.get(key);
+		if (bucket === undefined) this.#buckets.set(key, [item]);
+		else bucket.push(item);
+	}
+
+	/** The FIRST indexed item sameRelationLink calls equal to `candidate`, if any. */
+	find(candidate: unknown): Record<string, unknown> | undefined {
+		if (!isRecord(candidate)) return undefined;
+		return this.#buckets
+			.get(relationLinkKey(candidate, this.translatable))
+			?.find((item) => sameRelationLink(item, candidate, this.translatable));
+	}
+}
+
+/** The bucket key of RelationLinkIndex (see there). */
+function relationLinkKey(item: Record<string, unknown>, translatable: boolean): string {
+	if (isDataframeEntry(item)) {
+		return JSON.stringify([
+			'frame',
+			...DATAFRAME_TEST_EQUAL_PROPERTIES.map((property) => {
+				const value = item[property];
+				return value === undefined || value === null ? null : String(value);
+			}),
+		]);
+	}
+	const scalars = translatable ? LINK_SCALARS_TRANSLATABLE : LINK_SCALARS;
+	return JSON.stringify([
+		'link',
+		'section_tipo' in item ? String(item.section_tipo) : null,
+		'section_id' in item ? sectionIdKey(item.section_id) : null,
+		...scalars.map((key) => linkScalar(item[key])),
+	]);
+}
+
+/**
+ * A section_id in the locator law's loose form (concepts/locator.ts
+ * sectionIdLooselyEquals): two ids are loosely equal exactly when their keys
+ * are — a finite number once trimmed compares as that number, anything else as
+ * its String.
+ */
+function sectionIdKey(value: unknown): string {
+	const trimmed = String(value).trim();
+	const numeric = Number(trimmed);
+	return trimmed !== '' && Number.isFinite(numeric) ? `n:${numeric}` : `s:${String(value)}`;
+}
+
+/**
+ * The running count of items per CAP SCOPE (resultingCountInCapScope, made
+ * incremental — RCZ-004): the slot counts every item; a frame's main item counts
+ * the items picker_constraint.inCapScope keeps for it (same main_component_tipo
+ * and id_key, by String) — one Map entry per main item, built once over the
+ * existing items and bumped per accepted one.
+ */
+class CapScopeCounts {
+	#all = 0;
+	readonly #byScope = new Map<string, number>();
+
+	constructor(items: readonly unknown[]) {
+		for (const item of items) this.add(item);
+	}
+
+	add(item: unknown): void {
+		this.#all += 1;
+		if (!isRecord(item)) return;
+		const key = capScopeKey(item.main_component_tipo, item.id_key);
+		this.#byScope.set(key, (this.#byScope.get(key) ?? 0) + 1);
+	}
+
+	/** How many items the scope would hold if one more lands in it. */
+	resultingCount(scope: DataframePairing | null): number {
+		if (scope === null) return this.#all + 1;
+		return (this.#byScope.get(capScopeKey(scope.mainComponentTipo, scope.idKey)) ?? 0) + 1;
+	}
+}
+
+/** One cap scope's key, as inCapScope compares it (String of both fields). */
+function capScopeKey(mainComponentTipo: unknown, idKey: unknown): string {
+	return `${String(mainComponentTipo)}\u0000${String(idKey)}`;
+}
+
 /** `type`, `tag_id` (+ `lang` when translatable) — absent ≡ null ≡ ''. */
 function sameLinkScalars(
 	a: Record<string, unknown>,
@@ -1436,6 +1579,7 @@ async function refuseByPickerConstraint(
 	constraint: PickerConstraint,
 	actor: Principal | undefined,
 	resultingCount: number,
+	storedLinks: RelationLinkIndex,
 ): Promise<{ code: RelationInsertRefusalCode; reason: string } | null> {
 	const targetSectionTipo = String(value.section_tipo);
 
@@ -1452,7 +1596,7 @@ async function refuseByPickerConstraint(
 	//
 	// The gates keep their full force on NET-NEW locators, which is what they
 	// exist to police.
-	if (isAlreadyStored(value, context)) {
+	if (isAlreadyStored(value, storedLinks)) {
 		return null;
 	}
 
@@ -1638,17 +1782,18 @@ function framesOwnScope(frame: Record<string, unknown>, slotTipo: string): Dataf
  * RECORD" instead of "one frame per item", which silently truncates any
  * whole-array re-persist of a multi-item record.
  *
- * @param baseline items already in the set for this save (stored or accepted).
+ * @param baseline the items already in the set for this save (stored or accepted), counted per scope.
  * @param scope    the cap scope (capScopeOf): the main item, or null for the slot.
  */
 function resultingCountInCapScope(
-	baseline: readonly unknown[],
+	baseline: CapScopeCounts,
 	scope: DataframePairing | null,
 ): number {
-	// One scope predicate — `picker_constraint.inCapScope` — so the count the
+	// One scope predicate — `picker_constraint.inCapScope`, kept incrementally by
+	// CapScopeCounts (same fields, same String comparison) — so the count the
 	// resolver makes for `held` and the count made here for `resulting` are
 	// the SAME filter, never two.
-	return inCapScope(baseline, scope).length + 1;
+	return baseline.resultingCount(scope);
 }
 
 /**
@@ -1666,10 +1811,8 @@ function resultingCountInCapScope(
  * law's loose section_id (a stored '05' IS record 5 — the int-vs-string
  * pre-sweep case), so a genuine re-persist is never handed to the gates.
  */
-function isAlreadyStored(value: Record<string, unknown>, context: RelationInsertContext): boolean {
-	const stored = context.storedItems;
-	if (stored === undefined || stored.length === 0) return false;
-	return stored.some((item) => sameRelationLink(item, value, context.translatable));
+function isAlreadyStored(value: Record<string, unknown>, storedLinks: RelationLinkIndex): boolean {
+	return storedLinks.find(value) !== undefined;
 }
 
 /**
@@ -2196,6 +2339,11 @@ function removalResponse(
  * SAME position wins (a repeated target keeps its own id); otherwise the first
  * unclaimed match. No stored id is ever adopted twice, nor one an incoming
  * locator already names.
+ *
+ * LINEAR (RCZ-004): the "first unclaimed match" is read from the stored links
+ * bucketed by the link key (RelationLinkIndex's), each bucket walked from a
+ * cursor that only ever moves past CLAIMED entries — it was a `find` over the
+ * whole stored array per id-less locator, O(m × stored) for one set_data.
  */
 export function adoptStoredLocatorIds(
 	validated: readonly Record<string, unknown>[],
@@ -2214,15 +2362,62 @@ export function adoptStoredLocatorIds(
 	);
 	const claimable = (candidate: Record<string, unknown> | null, locator: Record<string, unknown>) =>
 		candidate !== null && !claimed.has(String(candidate.id)) && sameLink(locator, candidate);
+	const buckets = new StoredLinkBuckets(storedLocators, options.translatable);
 	return validated.map((locator, index) => {
 		if (!lacksId(locator)) return locator;
 		const twin = claimable(storedLocators[index] ?? null, locator)
 			? storedLocators[index]
-			: storedLocators.find((candidate) => claimable(candidate ?? null, locator));
+			: buckets.firstUnclaimed(locator, claimed, claimable);
 		if (twin === undefined || twin === null) return locator;
 		claimed.add(String(twin.id));
 		return { ...locator, id: twin.id };
 	});
+}
+
+/**
+ * The stored links of adoptStoredLocatorIds by link key, in stored order, each
+ * bucket with a cursor past its leading CLAIMED entries (claims only grow, so
+ * a claimed entry is never claimable again — the walk is amortized linear).
+ */
+class StoredLinkBuckets {
+	readonly #buckets = new Map<string, { items: Record<string, unknown>[]; cursor: number }>();
+
+	constructor(
+		storedLocators: readonly (Record<string, unknown> | null)[],
+		private readonly translatable: boolean,
+	) {
+		for (const item of storedLocators) {
+			if (item === null) continue;
+			const key = relationLinkKey(item, translatable);
+			const bucket = this.#buckets.get(key);
+			if (bucket === undefined) this.#buckets.set(key, { items: [item], cursor: 0 });
+			else bucket.items.push(item);
+		}
+	}
+
+	/** The first stored link, in stored order, `claimable` admits for `locator`. */
+	firstUnclaimed(
+		locator: Record<string, unknown>,
+		claimed: ReadonlySet<string>,
+		claimable: (
+			candidate: Record<string, unknown> | null,
+			locator: Record<string, unknown>,
+		) => boolean,
+	): Record<string, unknown> | undefined {
+		const bucket = this.#buckets.get(relationLinkKey(locator, this.translatable));
+		if (bucket === undefined) return undefined;
+		while (
+			bucket.cursor < bucket.items.length &&
+			claimed.has(String(bucket.items[bucket.cursor]?.id))
+		) {
+			bucket.cursor += 1;
+		}
+		for (let at = bucket.cursor; at < bucket.items.length; at += 1) {
+			const candidate = bucket.items[at] as Record<string, unknown>;
+			if (claimable(candidate, locator)) return candidate;
+		}
+		return undefined;
+	}
 }
 
 function lacksId(item: Record<string, unknown>): boolean {

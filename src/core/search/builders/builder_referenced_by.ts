@@ -66,7 +66,7 @@ import {
 	sectionFromComponentCondition,
 } from '../conform.ts';
 import { assertValidTipo } from '../identifier_gate.ts';
-import { NamedTokenCollector } from '../params.ts';
+import { NamedTokenCollector, referencedTokenValues } from '../params.ts';
 import { buildScopedRowSetSql } from '../sql_assembler.ts';
 import { fragment } from './types.ts';
 
@@ -234,14 +234,16 @@ function keySink(depth: number): RelationLeafSink {
 	};
 }
 
-/** The row set's tokens that its SQL actually references (no orphan bind). */
+/**
+ * The row set's tokens that its SQL actually references (no orphan bind) —
+ * linear in SQL + map (params.ts referencedTokenValues, RCZ-007: it was one
+ * `includes` scan of the whole SQL per token).
+ */
 function usedTokens(
 	sqlText: string,
 	tokenValues: Record<string, unknown>,
 ): Record<string, unknown> {
-	return Object.fromEntries(
-		Object.entries(tokenValues).filter(([token]) => sqlText.includes(token)),
-	);
+	return referencedTokenValues(sqlText, tokenValues);
 }
 
 /**

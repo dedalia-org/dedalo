@@ -303,8 +303,9 @@ async function attachTagsPersons(
 	}
 	const { related, locators } = await scopedRelatedSections(context, principal);
 	const { buildTagsPersons } = await import('./tags_persons.ts');
-	const { currentFrontierRefusals } = await import('../../security/frontier_scope.ts');
-	const refusalsBefore = currentFrontierRefusals().length;
+	const { frontierRefusalsNoted } = await import('../../security/frontier_scope.ts');
+	// noted, not the array's length: a repeat refusal is noted but not re-stored (RCZ-091)
+	const refusalsBefore = frontierRefusalsNoted();
 	item.related_sections = related;
 	item.tags_persons = await buildTagsPersons(
 		props.tags_persons,
@@ -355,10 +356,10 @@ async function notePersonsNarrowing(
 	context: EmitHookContext,
 	refusalsBefore: number,
 ): Promise<void> {
-	const { currentFrontierRefusals, frontierRefusalNotice } = await import(
+	const { frontierRefusalsNoted, frontierRefusalNotice } = await import(
 		'../../security/frontier_scope.ts'
 	);
-	if (currentFrontierRefusals().length === refusalsBefore) return;
+	if (frontierRefusalsNoted() === refusalsBefore) return;
 	const notice = frontierRefusalNotice();
 	if (notice !== undefined) context.emission.nodes.addNotices([notice]);
 }

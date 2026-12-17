@@ -376,6 +376,12 @@ all. It is checked on the parsed body BEFORE the request is validated, so the co
 a body is bounded by this number rather than by the body's size. A request past it is refused with \`request.budget_exceeded\` before any validation or
 work runs, and the refusal names this key.
 
+What it counts is the request's STRUCTURE (RCZ-211): the values a save carries in \`data\` and the
+parameters inside \`options\` are checked for nesting depth only. Their size is bounded by the body
+size limits (\`SERVER_MAX_JSON_BODY_AUTH_BYTES\`, \`SERVER_MAX_JSON_BODY_ANON_BYTES\`) and what the
+engine does with them by \`SERVER_REQUEST_WORK_UNITS\`, so raising this key does not admit a larger
+save.
+
 Default \`10000\`: an ordinary read or save carries a few hundred.
 
 \`\`\`bash
@@ -410,8 +416,13 @@ SERVER_REQUEST_MAX_DEPTH=64
 a list of changes in a save, the columns of a read, the sections of a search. A request past it is refused with \`request.budget_exceeded\` before any validation or
 work runs, and the refusal names this key.
 
-Default \`2000\`. A drawn map shape with more points than this in one ring is refused too;
-raise the key if your installation stores such shapes.
+What it counts is the request's STRUCTURE (RCZ-211): the values a save carries in \`data\` and the
+parameters inside \`options\` are checked for nesting depth only. Their size is bounded by the body
+size limits (\`SERVER_MAX_JSON_BODY_AUTH_BYTES\`, \`SERVER_MAX_JSON_BODY_ANON_BYTES\`) and what the
+engine does with them by \`SERVER_REQUEST_WORK_UNITS\`, so raising this key does not admit a larger
+save.
+
+Default \`2000\`.
 
 \`\`\`bash
 SERVER_REQUEST_MAX_ARRAY=2000
@@ -429,6 +440,12 @@ names together. The image attachments of the assistant and of identification by 
 not counted here: they have their own limits. A request past it is refused with \`request.budget_exceeded\` before any validation or
 work runs, and the refusal names this key.
 
+What it counts is the request's STRUCTURE (RCZ-211): the values a save carries in \`data\` and the
+parameters inside \`options\` are checked for nesting depth only. Their size is bounded by the body
+size limits (\`SERVER_MAX_JSON_BODY_AUTH_BYTES\`, \`SERVER_MAX_JSON_BODY_ANON_BYTES\`) and what the
+engine does with them by \`SERVER_REQUEST_WORK_UNITS\`, so raising this key does not admit a larger
+save.
+
 Default \`4194304\` (4 MiB), far above the text of any record save.
 
 \`\`\`bash
@@ -444,10 +461,13 @@ SERVER_REQUEST_MAX_STRING_BYTES=4194304
 		typeLabel: 'int',
 		doc: `The work budget of one API request, in work units. Each step the engine takes over what a
 request asked for — one column of one row, one change applied, one search condition checked —
-costs a unit, and a costly step (building the configuration of a component) costs more. The
-budget is charged before the work, so a request that asks for too much is refused at once
-instead of running for minutes. A request past it is refused with \`request.budget_exceeded\` before any validation or
-work runs, and the refusal names this key.
+costs a unit, and a costly step (building the configuration of a component) costs more. Each
+step is charged just BEFORE it runs, as the request proceeds (RCZ-211, RCZ-262): a request
+that asks for too much is refused with \`request.budget_exceeded\` at the first step past the
+budget, instead of running for minutes, and the refusal names this key. It is not refused before
+validation: the steps already taken have run. A save refuses inside its transaction, so its
+writes roll back; a tool that commits in stages may have committed the stages before the
+refusal.
 
 Default \`1000000\`: the widest list page the client asks for uses a small part of it.
 

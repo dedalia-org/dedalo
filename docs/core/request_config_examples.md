@@ -677,9 +677,9 @@ This document does **not** re-explain the architecture or the wire format — se
               "operator": "$or",
               "value": [
                 {
-                  "q": "numisdata30",
+                  "q": "numisdata77",
                   "path": [
-                    { "section_tipo": "numisdata4", "component_tipo": "numisdata159" }
+                    { "section_tipo": "numisdata4", "component_tipo": "numisdata130" }
                   ],
                   "search_section_id": true
                 }
@@ -704,7 +704,7 @@ This document does **not** re-explain the architecture or the wire format — se
 
 **Explanation**: a `fixed_filter` descriptor is `{source, operator?, value}`; `source` selects one of three resolution strategies (each documented in [request_config.md → `filter` vs `filter_by_list` vs `fixed_filter`](request_config.md#filter-vs-filter_by_list-vs-fixed_filter)):
 - `"fixed_dato"` — embedded SQO filter objects, used as-is (installed-tipo checked).
-- `"component_data"` (shown above) — the filter value is **resolved from the calling record's own data**: with no `ddo_map`, the component named by `q` (`numisdata30`) is read from the *calling* section (here it lives in `numisdata3`, the record currently open); `search_section_id: true` joins the resolved locators' `section_id`s into one comma-separated filter against `path` (targeting `numisdata159` on the portal's `numisdata4` records). This is what makes the portal per-record: the filter changes with every calling record.
+- `"component_data"` (shown above) — the filter value is **resolved from the calling record's own data**: with no `ddo_map`, the component named by `q` (`numisdata77`, the type's *Coins* `component_portal`) is read from the *calling* section (`numisdata3`, the record currently open); `search_section_id: true` joins the resolved locators' `section_id`s into one comma-separated list of ids. That list is a list of RECORD IDS, so `path` must name the target section's own id — its `component_section_id` (`numisdata130` on `numisdata4`) — never a relation component: a relation clause takes a locator `q`, and a comma list sent to one is refused with `request.invalid`. The portal then shows exactly the coins the open type links. This is what makes the portal per-record: the filter changes with every calling record.
 - `"hierarchy_terms"` — a thesaurus subtree (a term's children, flat or recursive) becomes a `section_id IN (...)` filter.
 - **Caching note**: `fixed_filter` reads record data and therefore disables caching for this config. See the [anti-pattern note](#fixed_filter-and-filter_by_list-always-read-live-data).
 
@@ -1057,11 +1057,14 @@ The response's `data` is `{ "total": <int> }`.
     "section_tipo" : ["numisdata3"],
     "filter" : {
       "$and": [
-        { "q": "Rome", "path": [{ "section_tipo": "numisdata3", "component_tipo": "numisdata30" }] },
+        {
+          "q": [{ "section_tipo": "numisdata6", "section_id": "1" }],
+          "path": [{ "section_tipo": "numisdata3", "component_tipo": "numisdata30" }]
+        },
         {
           "$or": [
-            { "q": "aureus", "path": [{ "section_tipo": "numisdata3", "component_tipo": "numisdata27" }] },
-            { "q": "denarius", "path": [{ "section_tipo": "numisdata3", "component_tipo": "numisdata27" }] }
+            { "q": "RRC 44", "path": [{ "section_tipo": "numisdata3", "component_tipo": "numisdata27" }] },
+            { "q": "RRC 45", "path": [{ "section_tipo": "numisdata3", "component_tipo": "numisdata27" }] }
           ]
         }
       ]
@@ -1074,7 +1077,7 @@ The response's `data` is `{ "total": <int> }`.
 
 **Explanation**:
 - `read · search` (the default `source->action`) persists the SQO to the session for section list/edit/list_thesaurus, so the *next* page can continue navigation even if a later call omits the filter.
-- The first clause matches mint = "Rome"; the nested `$or` matches denomination "aureus" or "denarius"; the whole filter is their `$and`. Each `q`/`path` clause is one component-path search term — full grammar in [sqo.md](../api/sqo.md).
+- The first clause matches the types whose *Mint / Region* (`numisdata30`, a `component_autocomplete` into the mints section `numisdata6`) links mint record 1: a relation component is searched by LOCATOR, never by text — a text `q` on it is refused with `request.invalid` (to match a mint by its name, search the mints section, or hop through the relation with a two-step `path`). The nested `$or` matches the *Code* (`numisdata27`, a `component_input_text`) "RRC 44" or "RRC 45"; the whole filter is their `$and`. Each `q`/`path` clause is one component-path search term — full grammar in [sqo.md](../api/sqo.md).
 - The server clamps `limit` regardless of what the client sends; send `limit: null` to accept the mode default.
 
 *See:* [rqo.md → Autocomplete search / `source->action: search`](../api/rqo.md#autocomplete-search-service_autocomplete), [request_config.md → Session Override](request_config.md#session-override), [sqo.md](../api/sqo.md) for the filter grammar.

@@ -277,6 +277,44 @@ describe('the read-side column gate holds with stage 1 bypassed (the literal map
 	test('NO_FIELD cannot read RG through HP — undeclared', async () => {
 		expect(await readAs('noField', H, nested(undefined))).not.toContain(NESTED_SECRET);
 	});
+
+	/**
+	 * RCZ-002 (class K1): the gate builds a map parent's targets ONCE per (parent,
+	 * row section) through from_rqo's parentTargetsAt door — memoized per request,
+	 * charged REQUEST_CONFIG_BUILD_UNITS before it runs. It was an uncached,
+	 * uncharged build per nested client ddo per row section. Mutant: read.ts back
+	 * to a direct getElementTargetSectionTipos per call → the count leg reds.
+	 */
+	test('RCZ-002: 200 nested copies under HP build HP’s targets ONCE, charged', async () => {
+		const build = await import('../../src/core/relations/request_config/build.ts');
+		const { RequestBudget, runWithRequestBudget } = await import(
+			'../../src/core/api/request_budget.ts'
+		);
+		const { REQUEST_CONFIG_BUILD_UNITS } = await import(
+			'../../src/core/relations/request_config/from_rqo.ts'
+		);
+		const map = [
+			{ tipo: HP, parent: 'self', section_tipo: H },
+			...Array.from({ length: 200 }, (_, index) => ({ tipo: RG, parent: HP, view: `v${index}` })),
+		];
+		const spy = spyOn(build, 'getElementTargetSectionTipos');
+		try {
+			const budget = new RequestBudget();
+			const text = await runWithRequestBudget(budget, () => readAs('full', H, map));
+			expect(text).toContain(NESTED_SECRET); // control: the nested column really was judged and served
+			expect(spy.mock.calls.filter((call) => call[0] === HP)).toHaveLength(1);
+			expect(budget.spent).toBeGreaterThanOrEqual(REQUEST_CONFIG_BUILD_UNITS);
+			spy.mockClear();
+			await expect(
+				runWithRequestBudget(new RequestBudget(REQUEST_CONFIG_BUILD_UNITS - 1), () =>
+					readAs('full', H, map),
+				),
+			).rejects.toMatchObject({ code: 'request.budget_exceeded' });
+			expect(spy.mock.calls.filter((call) => call[0] === HP)).toHaveLength(0);
+		} finally {
+			spy.mockRestore();
+		}
+	});
 });
 
 describe('ONE rule for "leaves its section to the parent" — stage 1 and read side share it (S3 #8/#13)', () => {

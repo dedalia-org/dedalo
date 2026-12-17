@@ -40,6 +40,14 @@ import type { BuilderResult, Fragment } from './builders/types.ts';
  */
 export const MAX_STATEMENT_PARAMS = 32_768;
 
+/** The refusal of a statement past MAX_STATEMENT_PARAMS (both collectors). */
+function statementTooLarge(): DedaloError {
+	return new DedaloError('search.invalid_sqo', {
+		message: `search: the statement binds more than ${MAX_STATEMENT_PARAMS} values (RCY-037)`,
+		publicMessage: 'The search is too large to run as one statement — narrow it',
+	});
+}
+
 export class ParamsCollector {
 	private readonly values: unknown[] = [];
 	private referencedBy = false;
@@ -57,10 +65,7 @@ export class ParamsCollector {
 	/** Register a value and return a FRESH '$N' placeholder (never shared — see the header). */
 	getPlaceholder(value: unknown): string {
 		if (this.values.length + this.firstPlaceholder > MAX_STATEMENT_PARAMS) {
-			throw new DedaloError('search.invalid_sqo', {
-				message: `search: the statement binds more than ${MAX_STATEMENT_PARAMS} values (RCY-037)`,
-				publicMessage: 'The search is too large to run as one statement — narrow it',
-			});
+			throw statementTooLarge();
 		}
 		this.values.push(value);
 		return `$${this.values.length - 1 + this.firstPlaceholder}`;
@@ -70,14 +75,28 @@ export class ParamsCollector {
 	 * Resolve a component fragment: replace each named token (e.g. '_Q1_')
 	 * with a fresh positional placeholder for its value — every occurrence of
 	 * one token gets the SAME `$N` (one sentence, one typing context); two
-	 * tokens never share one, even when their values are equal. Token iteration follows the
-	 * map's insertion order, which must match token order in the sentence
-	 * (same contract as the PHP builders).
+	 * tokens never share one, even when their values are equal. Placeholders
+	 * are minted in the map's insertion order, which must match token order in
+	 * the sentence (same contract as the PHP builders).
+	 *
+	 * LINEAR (RCZ-007, class K1): every placeholder is minted first (the
+	 * statement cap refuses BEFORE any rendering), then the sentence is read
+	 * ONCE, each named token (nextNamedToken's grammar) looked up in the map. It
+	 * was one replaceAll over the whole sentence PER TOKEN — tokens × sentence
+	 * length: one 2 000-locator keyed relation leaf held the event loop for 9-60 s.
+	 * A map key outside the named-token grammar (none is minted today) keeps the
+	 * replaceAll, so no value is ever silently left unsubstituted.
 	 */
 	substitute(sentence: string, tokenValues: Record<string, unknown>): string {
-		let resolved = sentence;
+		const placeholders = new Map<string, string>();
+		const irregular: string[] = [];
 		for (const [token, value] of Object.entries(tokenValues)) {
-			resolved = resolved.replaceAll(token, this.getPlaceholder(value));
+			placeholders.set(token, this.getPlaceholder(value));
+			if (!isNamedToken(token)) irregular.push(token);
+		}
+		let resolved = replaceNamedTokens(sentence, placeholders);
+		for (const token of irregular) {
+			resolved = resolved.replaceAll(token, placeholders.get(token) as string);
 		}
 		return resolved;
 	}
@@ -132,6 +151,10 @@ export class NamedTokenCollector extends ParamsCollector {
 	}
 
 	override getPlaceholder(value: unknown): string {
+		// the same statement cap as the base class (RCZ-007): every named token is
+		// bound positionally when its fragment renders, so a source minting past
+		// it could never run — refused before the rendering work, not after
+		if (this.minted >= MAX_STATEMENT_PARAMS) throw statementTooLarge();
 		this.minted += 1;
 		const token = `_${this.prefix}${this.minted}_`;
 		this.tokenValues[token] = value;
@@ -206,6 +229,59 @@ export function nextNamedToken(
 		start = sentence.indexOf('_', end);
 	}
 	return null;
+}
+
+/**
+ * The entries of `tokenValues` whose token `sentence` references, in map order
+ * — O(sentence + map): the sentence's named tokens are read once
+ * (nextNamedToken), never one `includes` scan of the sentence per map entry
+ * (RCZ-007: builder_referenced_by's row-set copy of the RCY-036 shape). A key
+ * outside the named-token grammar is still found by `includes`.
+ */
+export function referencedTokenValues(
+	sentence: string,
+	tokenValues: Record<string, unknown>,
+): Record<string, unknown> {
+	const present = new Set<string>();
+	for (let token = nextNamedToken(sentence, 0); token !== null; ) {
+		// every token-shaped run counts (a superset is harmless: only map keys are kept)
+		present.add(sentence.slice(token.start, token.end));
+		token = nextNamedToken(sentence, token.start + 1);
+	}
+	const used: Record<string, unknown> = {};
+	for (const [token, value] of Object.entries(tokenValues)) {
+		if (isNamedToken(token) ? present.has(token) : sentence.includes(token)) used[token] = value;
+	}
+	return used;
+}
+
+/** Whether `token` is exactly one named token of nextNamedToken's grammar. */
+function isNamedToken(token: string): boolean {
+	const found = nextNamedToken(token, 0);
+	return found !== null && found.start === 0 && found.end === token.length;
+}
+
+/**
+ * `sentence` with every named token found in `replacements` replaced by its
+ * value — ONE left-to-right read (substitute, substituteUsed's scan rule: a
+ * look-alike that is no key resumes one character on).
+ */
+function replaceNamedTokens(sentence: string, replacements: ReadonlyMap<string, string>): string {
+	const parts: string[] = [];
+	let cursor = 0;
+	for (let token = nextNamedToken(sentence, 0); token !== null; ) {
+		const replacement = replacements.get(sentence.slice(token.start, token.end));
+		if (replacement === undefined) {
+			token = nextNamedToken(sentence, token.start + 1);
+			continue;
+		}
+		parts.push(sentence.slice(cursor, token.start), replacement);
+		cursor = token.end;
+		token = nextNamedToken(sentence, token.end);
+	}
+	if (cursor === 0) return sentence;
+	parts.push(sentence.slice(cursor));
+	return parts.join('');
 }
 
 /** A NamedTokenCollector prefix: what nextNamedToken reads back (letters, then letters/digits). */

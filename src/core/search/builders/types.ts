@@ -32,8 +32,8 @@ export interface BuilderContext {
 	 * (identifier_gate.ts SqlTipo: minted only by asSqlTipo / resolveSqlDataTipo). */
 	tipo: SqlTipo;
 	/** The leaf path step's section tipo ('' when the step omits it) — the
-	 * children builder resolves its paired parent against it; the index
-	 * builder scopes the dd96 reference scan by it. */
+	 * children builder resolves its paired parent against it. (The index
+	 * builder needs none: its scan is keyed on the row's own identity.) */
 	sectionTipo: string;
 	/** Physical table (needed by self-join shapes). */
 	table: string;
