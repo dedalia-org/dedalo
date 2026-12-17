@@ -2132,8 +2132,11 @@ export interface ExternalRecomputeOutcome {
  * (+ a copy law's pointer) truth RE-READ under the lock by the law itself —
  * two concurrent saves referencing the same term serialize instead of
  * last-writer-wins dropping the newer referencer, and the TM pair + live write
- * commit atomically. A copy law reads its source row FOR SHARE, always AFTER
- * the target (one lock order). The dry run stays lock-free. The adjudication
+ * commit atomically. A copy law obeys the T1-19 lock law AFTER the target row
+ * (RCY-143, RCZ-097): a record the target already references (in any relation
+ * key) is read UNLOCKED — source_overwrite's source, observed_data's kept tags;
+ * only a tag record it is about to ADD is read FOR KEY SHARE (exact pairs,
+ * RCZ-088). The dry run stays lock-free. The adjudication
  * happens INSIDE the lock — no TOCTOU — and is MEMBERSHIP-based, so a
  * 1-drop+1-add swap is decided per entry, not by length.
  *
@@ -2194,7 +2197,7 @@ export async function recomputeExternalRelation(
 		/**
 		 * A BOUND on every lock wait of the write phase: `SET LOCAL lock_timeout`
 		 * is the FIRST statement of its transaction, so the target's FOR UPDATE
-		 * (and a copy law's FOR SHARE) give up past it — SQLSTATE 55P03, the
+		 * (and observed_data's FOR KEY SHARE on an added tag) give up past it — SQLSTATE 55P03, the
 		 * transaction rolls back, nothing is written, and the error propagates
 		 * to the caller. Grammar `<digits>ms|s`. Set ONLY by the read-level
 		 * refresh door (refreshExternalMirror ← external_refresh.ts

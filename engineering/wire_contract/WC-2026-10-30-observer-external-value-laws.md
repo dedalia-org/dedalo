@@ -206,3 +206,26 @@ string that is not a valid tipo (the same search assert). The grammar is the
 one `search/identifier_gate.ts` `assertValidTipo` enforces
 (`concepts/ontology.ts` `isValidTipo`). Gate: `external_law_classify.test.ts`
 (RED on the previous classifier).
+
+## Addendum 2026-12-17 — `observed_data`'s probe locks exact pairs, and "kept" is the record's (RCZ-088 / RCZ-097)
+
+No wire change. Two holes in the 2026-12-13 lock law:
+
+- **Exact pairs** (RCZ-088). The existence probe matched `section_tipo = ANY(tipos)
+  AND section_id = ANY(ids)` — the cross product — and took `FOR KEY SHARE` on every
+  row it found. Added tags in two sections of one table locked records nobody added,
+  a KEPT tag among them (after the owner row: the inverted order). It now joins the
+  exact `(section_tipo, section_id)` pairs as one JSON recordset (the RCY-147 shape).
+- **Kept = referenced anywhere in the owner row** (RCZ-097). "Kept" was judged against
+  the mirror key only, so a tag the record already linked in ANOTHER relation key (a
+  symbols portal) was locked after the owner row — the delete's inverse search finds
+  the owner through that key and waits on its row: 40P01. The owner read (under its
+  `FOR NO KEY UPDATE`) now also returns every record referenced in every relation
+  key; any of them is kept and read unlocked.
+
+RESIDUAL, accepted (the cost of no deadlock): a tag kept through another key that a
+concurrent delete removes between its inverse search and this recompute's COMMIT is
+copied into the mirror as a dangling locator; the next recompute drops it (the
+gone-record rule) and `observer_reconcile` heals it. Gates:
+`copy_law_lock_order_native` C1 (red under the IN × IN probe), C2 (red with kept
+judged by the mirror key only).

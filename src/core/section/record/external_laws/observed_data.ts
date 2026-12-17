@@ -27,15 +27,23 @@
  * included, but leaves the text (and its tag) alone — without the rule the
  * next recompute (a text save, a refresh, a reconcile) wrote the dead locator
  * back. Existence is read in ONE query per target table (no per-tag round
- * trip), under the T1-19 LOCK LAW (section_record/locator_targets.ts — RCY-143):
- * a tag record the mirror does NOT yet hold is ADDED and is read `FOR KEY
- * SHARE` (a concurrent delete either waits for the recompute's COMMIT — its
- * inverse search then sees the new locator and strips it — or goes first, and
- * the tag is gone); a tag record the mirror ALREADY holds is KEPT and is read
- * unlocked — the delete strips it itself, after waiting for the mirror's row,
- * and a lock on it taken after that row is the inverted order that deadlocked
- * (40P01) against the delete. KEY SHARE never waits on a save of the tag
- * record (FOR NO KEY UPDATE). A tag naming a section with no matrix table is unanswerable — a
+ * trip; the EXACT (section_tipo, section_id) pairs as one JSON recordset — two
+ * IN lists returned, and locked, their cross product: RCZ-088), under the T1-19
+ * LOCK LAW (section_record/locator_targets.ts — RCY-143) judged at RECORD level
+ * (RCZ-097): a tag record the owner row references in NO relation key is ADDED
+ * and is read `FOR KEY SHARE` (a concurrent delete either waits for the
+ * recompute's COMMIT — its inverse search then sees the new locator and strips
+ * it — or goes first, and the tag is gone); a tag record the owner ALREADY
+ * references in ANY relation key (the mirror, or another portal of the same
+ * record) is KEPT and is read unlocked — the delete's inverse search finds the
+ * owner and waits for its row, and a lock on the tag taken after that row is
+ * the inverted order that deadlocked (40P01) against the delete. RESIDUAL,
+ * stated: a tag kept through ANOTHER key that a concurrent delete removes
+ * between its inverse search and this recompute's COMMIT is copied into the
+ * mirror, and the delete strips only the keys its search found — the mirror
+ * holds a dangling locator until its next recompute (this gone-record rule
+ * drops it; observer_reconcile heals it) — the cost of no deadlock. KEY SHARE
+ * never waits on a save of the tag record (FOR NO KEY UPDATE). A tag naming a section with no matrix table is unanswerable — a
  * defect (drops withheld), never silently "gone". `copy` is untouched: its
  * input is a relation bag, which the delete door strips itself.
  *
@@ -53,6 +61,7 @@ import {
 	extractTagLocators,
 	type TagLocator,
 } from '../../../components/component_text_area/tag_grammar.ts';
+import { encodeForJsonb } from '../../../db/json_codec.ts';
 import { sql } from '../../../db/postgres.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../../../ontology/resolver.ts';
 import { fitsInt4Id } from '../../../search/int4_id.ts';
@@ -182,7 +191,20 @@ interface ObservedDataRow {
 	bag: StoredLocator[] | null;
 	idx: unknown;
 	src: unknown;
+	/** Every record the row references in ANY relation key, as [section_tipo, section_id] (locked reads only — RCZ-097). */
+	refs: [unknown, unknown][] | null;
 }
+
+/**
+ * The records the owner row references across EVERY relation key (the T1-19
+ * law's "kept" is the record's, not the mirror key's — RCZ-097), read in the
+ * same statement and under the same lock as the row. A non-array key or a
+ * non-object item contributes nothing.
+ */
+const OWNER_REFERENCES_SELECT = `(SELECT jsonb_agg(DISTINCT jsonb_build_array(item->>'section_tipo', item->>'section_id'))
+	FROM jsonb_each(COALESCE(relation, '{}'::jsonb)) AS slot(key, value)
+	CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(slot.value) = 'array' THEN slot.value ELSE '[]'::jsonb END) AS item
+	WHERE jsonb_typeof(item) = 'object')`;
 
 /**
  * The source component lives on the SAME row: one read, one lock. The column
@@ -196,10 +218,11 @@ async function readObservedDataRow(
 ): Promise<ObservedDataRow | undefined> {
 	const { targetSection, targetId, table, lock } = context;
 	const sourceSelect = readsSource ? `"${requiredColumn(law)}"->$4` : 'NULL';
+	const refsSelect = readsSource && lock ? OWNER_REFERENCES_SELECT : 'NULL';
 	const params = [targetSection, targetId, law.observerTipo];
 	if (readsSource) params.push(law.ddoTipo);
 	const rows = (await sql.unsafe(
-		`SELECT relation->$3 AS bag, relation_search->$3 AS idx, ${sourceSelect} AS src FROM "${table}" WHERE section_tipo = $1 AND section_id = $2${lock ? ' FOR NO KEY UPDATE' : ''}`,
+		`SELECT relation->$3 AS bag, relation_search->$3 AS idx, ${sourceSelect} AS src, ${refsSelect} AS refs FROM "${table}" WHERE section_tipo = $1 AND section_id = $2${lock ? ' FOR NO KEY UPDATE' : ''}`,
 		params,
 	)) as ObservedDataRow[];
 	return rows[0];
@@ -268,10 +291,9 @@ function recordKey(sectionTipo: unknown, sectionId: unknown): string {
 	return `${String(sectionTipo)}|${Number(sectionId)}`;
 }
 
-/** The section tipos and ids to probe in one matrix table. */
+/** The exact records to probe in one matrix table, keyed by recordKey (dedup). */
 interface TableProbe {
-	tipos: Set<string>;
-	ids: Set<number>;
+	pairs: Map<string, { section_tipo: string; section_id: number }>;
 }
 
 /**
@@ -301,9 +323,12 @@ async function groupLocatorsByTable(
 			if (!defects.includes(defect)) defects.push(defect);
 			continue;
 		}
-		const group = byTable.get(table) ?? { tipos: new Set<string>(), ids: new Set<number>() };
-		group.tipos.add(sectionTipo);
-		group.ids.add(Number(locator.section_id));
+		const group = byTable.get(table) ?? { pairs: new Map() };
+		const sectionId = Number(locator.section_id);
+		group.pairs.set(recordKey(sectionTipo, sectionId), {
+			section_tipo: sectionTipo,
+			section_id: sectionId,
+		});
 		byTable.set(table, group);
 	}
 	return { byTable, defects };
@@ -312,22 +337,29 @@ async function groupLocatorsByTable(
 /**
  * The existence keys (recordKey) of the probed records present in one table.
  * Ids that are not int4 integers can match no row and are left out; `lock` takes FOR KEY SHARE
- * on the rows found — ADDED tags only (see the header: the T1-19 lock law).
+ * on the rows found — ADDED tags only (see the header: the T1-19 lock law). The
+ * EXACT pairs join as one recordset (RCZ-088, the RCY-147 door): two IN lists
+ * matched — and locked — every tipo × id combination, a KEPT tag's record
+ * (inverted order) and unrelated records among them.
  */
 async function existingKeysInTable(
 	table: string,
-	{ tipos, ids }: TableProbe,
+	{ pairs }: TableProbe,
 	lock: boolean,
 ): Promise<string[]> {
 	// The int4 law (RCX-106): an id the column cannot hold names no row, and
 	// casting it threw 22003 inside every recompute of the mirror for good.
-	const intIds = [...ids].filter((id) => Number.isSafeInteger(id) && fitsInt4Id(id));
-	if (intIds.length === 0) return [];
+	const bound = [...pairs.values()].filter(
+		(pair) => Number.isSafeInteger(pair.section_id) && fitsInt4Id(pair.section_id),
+	);
+	if (bound.length === 0) return [];
 	const rows = (await sql.unsafe(
 		`SELECT section_tipo, section_id FROM "${table}"
-		 WHERE section_tipo = ANY($1::text[]) AND section_id = ANY($2::int[])
+		 WHERE (section_tipo, section_id) IN (
+		   SELECT pair.section_tipo, pair.section_id
+		   FROM jsonb_to_recordset($1::text::jsonb) AS pair(section_tipo text, section_id int))
 		 ORDER BY section_tipo, section_id${lock ? ' FOR KEY SHARE' : ''}`,
-		[`{${[...tipos].join(',')}}`, `{${intIds.join(',')}}`],
+		[encodeForJsonb(bound)],
 	)) as { section_tipo: string; section_id: number }[];
 	return rows.map((row) => recordKey(row.section_tipo, row.section_id));
 }
@@ -341,13 +373,10 @@ async function existingKeysInTable(
 async function keepExistingRecords(
 	locators: readonly DesiredLocator[],
 	lock: boolean,
-	held: readonly StoredLocator[] | null,
+	heldKeys: ReadonlySet<string>,
 ): Promise<{ kept: DesiredLocator[]; defects: string[] }> {
 	const { defects } = await groupLocatorsByTable(locators);
 	if (defects.length > 0) return { kept: [], defects };
-	const heldKeys = new Set(
-		(held ?? []).map((locator) => recordKey(locator.section_tipo, locator.section_id)),
-	);
 	const isHeld = (locator: DesiredLocator) =>
 		heldKeys.has(recordKey(locator.section_tipo, locator.section_id));
 	// KEPT tags unlocked, ADDED tags under KEY SHARE (the T1-19 lock law — header).
@@ -364,6 +393,18 @@ async function keepExistingRecords(
 		),
 		defects: [],
 	};
+}
+
+/**
+ * The records the owner already references (recordKey): every relation key's
+ * (RCZ-097, read under the owner's lock), plus the mirror bag itself.
+ */
+function ownerHeldKeys(row: ObservedDataRow): Set<string> {
+	const keys = new Set<string>();
+	for (const locator of row.bag ?? [])
+		keys.add(recordKey(locator.section_tipo, locator.section_id));
+	for (const [tipo, id] of row.refs ?? []) keys.add(recordKey(tipo, id));
+	return keys;
 }
 
 /** The existence keys of `locators` (one query per table), `lock` = FOR KEY SHARE. */
@@ -436,7 +477,7 @@ async function computeObservedData(
 	const sourced = desiredFromSource(law, row.src);
 	if (law.fn === 'copy' || sourced.length === 0) return answer(sourced);
 	const desired = await targetedTagLocators(law, context, sourced);
-	const { kept, defects } = await keepExistingRecords(desired, context.lock, row.bag);
+	const { kept, defects } = await keepExistingRecords(desired, context.lock, ownerHeldKeys(row));
 	if (defects.length > 0) {
 		console.error(
 			`observer '${law.observerTipo}' @ ${targetSection}/${targetId}: a tag names a section without a matrix table (${defects.join(', ')}) — drops withheld`,

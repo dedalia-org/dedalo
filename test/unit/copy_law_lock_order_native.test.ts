@@ -21,8 +21,16 @@
  *   B1 law (b), the pointed source held FOR UPDATE → the recompute completes (red
  *      before: FOR SHARE on the source timed out).
  *
+ *   C1 (RCZ-088) ADDED tags in TWO sections of one table whose tipos × ids product
+ *      names the KEPT tag, that kept record held FOR UPDATE → the recompute
+ *      completes (red under the IN × IN probe: it locked the product);
+ *   C2 (RCZ-097) an ADDED-to-the-mirror tag the owner ALREADY references in
+ *      ANOTHER relation key, held FOR UPDATE → the recompute completes (red when
+ *      'kept' is judged by the mirror key alone).
+ *
  * Mutants (each red): FOR SHARE restored on kept tags (A1); no lock on added tags
- * (A2); FOR SHARE on added tags (A3); FOR SHARE on the source (B1).
+ * (A2); FOR SHARE on added tags (A3); FOR SHARE on the source (B1); the IN × IN
+ * product probe (C1); kept judged by the mirror key only (C2).
  *
  * Situation: repo-owned `test` nodes (the coin-legend and catalog-term twins of
  * observer_observed_data_native / external_refresh_native); records created at
@@ -49,6 +57,10 @@ const TERM_SECTION = 'testcoincatalog1';
 const POINTER = 'testcoincatalog1004';
 const MIRROR = 'testcoincatalog1019';
 const TYPE_SECTION = 'test6099';
+/** A second section of the coin table (matrix_test) the tag slot accepts (no target narrowing). */
+const OTHER_COIN_SECTION = 'test6101';
+/** Another relation component of the legend section (a plain autocomplete). */
+const LEGEND_OTHER_KEY = 'test6428';
 const BOUND = { lockTimeout: '700ms' };
 
 const created: { sectionTipo: string; sectionId: number }[] = [];
@@ -59,8 +71,8 @@ async function born(sectionTipo: string): Promise<number> {
 	return sectionId;
 }
 
-const svgTag = (tagId: number, sectionId: number) =>
-	`[svg-n-${tagId}--data:{'section_tipo':'${COIN_SECTION}','section_id':'${sectionId}','component_tipo':'${PAYLOAD_COMPONENT}'}:data]`;
+const svgTag = (tagId: number, sectionId: number, sectionTipo = COIN_SECTION) =>
+	`[svg-n-${tagId}--data:{'section_tipo':'${sectionTipo}','section_id':'${sectionId}','component_tipo':'${PAYLOAD_COMPONENT}'}:data]`;
 
 async function saveLegend(sectionId: number, html: string): Promise<void> {
 	const lang = config.lang.dataLangDefault;
@@ -83,6 +95,16 @@ async function storeLegendRaw(sectionId: number, html: string): Promise<void> {
 		`UPDATE matrix_test SET "string" = jsonb_set(COALESCE("string", '{}'::jsonb), ARRAY[$3::text], $4::text::jsonb)
 		 WHERE section_tipo = $1 AND section_id = $2`,
 		[LEGEND_SECTION, sectionId, LEGEND_TEXT, JSON.stringify([{ id: 1, lang, value: html }])],
+	);
+}
+
+/** One relation key of a legend stored RAW (the situation: a reference in another portal). */
+async function storeRelationRaw(sectionId: number, tipo: string, value: unknown[]): Promise<void> {
+	await assertTestDatabase('copy_law_lock_order_native.storeRelationRaw');
+	await sql.unsafe(
+		`UPDATE matrix_test SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), ARRAY[$3::text], $4::text::jsonb)
+		 WHERE section_tipo = $1 AND section_id = $2`,
+		[LEGEND_SECTION, sectionId, tipo, JSON.stringify(value)],
 	);
 }
 
@@ -213,5 +235,48 @@ describe('RCY-143: the copy laws never lock a kept reference after the owner row
 		const refreshTerm = () =>
 			refreshExternalMirror(MIRROR, TERM_SECTION, term, USER_ID, new Date(), BOUND);
 		expect(await underLock(TYPE_SECTION, type, 'UPDATE', refreshTerm)).toBe('completed');
+	}, 30_000);
+});
+
+describe('RCZ-088 / RCZ-097: only ADDED records are locked — exact pairs, judged across the whole owner row', () => {
+	test('C1 added tags in two sections of one table never lock the KEPT tag their product names', async () => {
+		const owner = await born(LEGEND_SECTION);
+		const keptCoin = await born(COIN_SECTION);
+		const addedCoin = await born(COIN_SECTION);
+		await saveLegend(owner, `<p>${svgTag(1, keptCoin)}</p>`);
+		expect(await slotIds(LEGEND_SECTION, owner, TAG_SLOT)).toEqual([keptCoin]);
+		// ADDED: test6100/addedCoin and test6101/keptCoin (no such record: the pair is
+		// probed and found gone). IN × IN = {6100,6101} × {addedCoin,keptCoin} ∋ the KEPT
+		// test6100/keptCoin, which a delete in progress holds FOR UPDATE.
+		await storeLegendRaw(
+			owner,
+			`<p>${svgTag(1, keptCoin)}${svgTag(2, addedCoin)}${svgTag(3, keptCoin, OTHER_COIN_SECTION)}</p>`,
+		);
+		const refresh = () =>
+			refreshExternalMirror(TAG_SLOT, LEGEND_SECTION, owner, USER_ID, new Date(), BOUND);
+		expect(await underLock(COIN_SECTION, keptCoin, 'UPDATE', refresh)).toBe('completed');
+		expect(await slotIds(LEGEND_SECTION, owner, TAG_SLOT)).toEqual([keptCoin, addedCoin]);
+	}, 30_000);
+
+	test('C2 a tag the owner already references in ANOTHER relation key is kept: its delete does not stop the recompute', async () => {
+		const owner = await born(LEGEND_SECTION);
+		const keptCoin = await born(COIN_SECTION);
+		const otherKeyCoin = await born(COIN_SECTION);
+		await saveLegend(owner, `<p>${svgTag(1, keptCoin)}</p>`);
+		await storeRelationRaw(owner, LEGEND_OTHER_KEY, [
+			{
+				type: 'dd151',
+				section_tipo: COIN_SECTION,
+				section_id: String(otherKeyCoin),
+				from_component_tipo: LEGEND_OTHER_KEY,
+			},
+		]);
+		// the text gains a tag the MIRROR does not hold but the RECORD references (test6428):
+		// a delete of it waits on this owner row — a KEY SHARE taken after it would deadlock
+		await storeLegendRaw(owner, `<p>${svgTag(1, keptCoin)}${svgTag(2, otherKeyCoin)}</p>`);
+		const refresh = () =>
+			refreshExternalMirror(TAG_SLOT, LEGEND_SECTION, owner, USER_ID, new Date(), BOUND);
+		expect(await underLock(COIN_SECTION, otherKeyCoin, 'UPDATE', refresh)).toBe('completed');
+		expect(await slotIds(LEGEND_SECTION, owner, TAG_SLOT)).toEqual([keptCoin, otherKeyCoin]);
 	}, 30_000);
 });
