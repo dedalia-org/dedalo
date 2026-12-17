@@ -78,3 +78,22 @@
 - **Online index** (owner): the `matrix_relation_index (target_section_tipo, target_section_id,
   section_id, section_tipo)` index of the OPEN above is ADOPTED. C4 builds it in the 7.0.0
   migration set (`CREATE INDEX CONCURRENTLY`, next to E9). This entry takes no schema change.
+
+## Addendum 2026-12-17 — the FORWARD relation_list cell clamped the same way (RCZ-018)
+
+- **Gate:** `test/unit/relation_forward_cell_bounded_native.test.ts` (a portal of CEILING + 5
+  locators: 1 the flat cell is 500 target parts + `… (505)`; 2 the cell is weighed 500 ×
+  `RELATED_CELL_UNITS` on the request budget before any target resolves — one unit short refused
+  `request.budget_exceeded`, exact served; 3 `targetCeiling: false` keeps every target). Mutants:
+  window removed (1, 2 red), charge removed (2 red).
+- **Shape before (TS):** a relation_list column over a FORWARD relation (portal, autocomplete,
+  computed relation_index) resolved EVERY stored locator of the cell — each a cell resolution at
+  the target — unweighed; one record holding thousands of locators made one list row as heavy as
+  the whole install.
+- **Shape after (TS):** the same law as the inverse cell — the first 500 targets, then ONE
+  closing part `… (N)` (exact count of the stored locators) or `… (N+)` when the source is the
+  computed relation index (read at CEILING + 1, a lower bound). Under the cap, byte-identical.
+  The export readers (atoms walk) pass `targetCeiling: false`: an export cell is the data, never
+  a cut cell.
+- **Gate reconciliation:** no parity fixture holds a cell with more than 500 locators; no fixture
+  change.

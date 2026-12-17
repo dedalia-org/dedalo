@@ -76,7 +76,12 @@ export async function getReferences(
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<RelatedReference[]> {
-	return inverseHop(tipo, sectionTipo, sectionId, RELATED_REFERENCES_PAGE);
+	const hits = await findInverseReferences(inverseHopFilter(tipo, sectionTipo, sectionId), {
+		limit: RELATED_REFERENCES_PAGE,
+		order: 'section_id',
+		sectionTipos: [sectionTipo],
+	});
+	return hits.map((hit) => inverseHopReference(hit, tipo));
 }
 
 /**
@@ -92,25 +97,24 @@ async function readInverseHop(
 	sectionId: number | string,
 ): Promise<RelatedReference[]> {
 	chargeRequestBudget(RELATED_HOP_UNITS, 'related.inverse_hop');
-	return inverseHop(tipo, sectionTipo, sectionId, false);
+	const hits = await findInverseReferences(inverseHopFilter(tipo, sectionTipo, sectionId), {
+		limit: false,
+		order: 'section_id',
+		sectionTipos: [sectionTipo],
+	});
+	return hits.map((hit) => inverseHopReference(hit, tipo));
 }
 
-async function inverseHop(
+function inverseHopFilter(tipo: string, sectionTipo: string, sectionId: number | string) {
+	return [{ section_tipo: sectionTipo, section_id: Number(sectionId), from_component_tipo: tipo }];
+}
+
+function inverseHopReference(
+	hit: { section_tipo: string; section_id: number },
 	tipo: string,
-	sectionTipo: string,
-	sectionId: number | string,
-	limit: number | false,
-): Promise<RelatedReference[]> {
-	const hits = await findInverseReferences(
-		[{ section_tipo: sectionTipo, section_id: Number(sectionId), from_component_tipo: tipo }],
-		{ limit, order: 'section_id', sectionTipos: [sectionTipo] },
-	);
-	return hits.map((hit) => ({
-		section_tipo: hit.section_tipo,
-		// Already an int out of the inverse search — emitted verbatim.
-		section_id: hit.section_id,
-		from_component_tipo: tipo,
-	}));
+): RelatedReference {
+	// Already an int out of the inverse search — emitted verbatim.
+	return { section_tipo: hit.section_tipo, section_id: hit.section_id, from_component_tipo: tipo };
 }
 
 /**

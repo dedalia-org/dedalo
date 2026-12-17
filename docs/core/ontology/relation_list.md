@@ -133,6 +133,13 @@ ledgered**:
 | media models (`component_image`, `component_svg`, `component_pdf`, `component_av`) | the absolute URL of the model's default quality (`1.5MB`/`web`/`404`) under `DEDALO_MEDIA_EXPORT_BASE`; a missing env value or an unmapped default quality is **ledgered as unresolved**, never guessed |
 | anything else | **ledgered as unresolved** — the cell value is `null` (key omitted from the row) and the model name is collected in `RelationListResult.unresolved`, surfaced to the caller as `errors` rather than silently guessed |
 
+A relation cell (a portal, an autocomplete, a computed relation index, or a
+backlinks field) resolves at most its first 500 targets and then closes with
+one part `… (N)`, where `N` is the number of stored links (`… (N+)` when the
+count is a lower bound). Every resolved target is counted on the request's work
+budget before it is read. The export walk keeps every target: an exported cell
+is never cut.
+
 This "ledger, never guess" contract is deliberate: the resolver enumerates the
 models it has verified and **reports** anything outside that set rather than
 fabricating a value.

@@ -32,6 +32,7 @@
  */
 
 import { config } from '../../config/config.ts';
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import {
 	dateItemToValue,
 	dateModeOf,
@@ -75,7 +76,14 @@ import { getTldFromTipo } from '../ontology/tld.ts';
 import { buildRequestConfigForElement } from '../relations/request_config/build.ts';
 // PHP htmlspecialchars_decode default (ENT_QUOTES) — single pass (CodeQL #7936).
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
-import { optimizeTcIn, optimizeTcOut, secondsToTc, tcToSeconds } from '../resolve/optimize_tc.ts';
+import {
+	optimizeTcIn,
+	optimizeTcOut,
+	prepareTcText,
+	secondsToTc,
+	type TcText,
+	tcToSeconds,
+} from '../resolve/optimize_tc.ts';
 import { currentApplicationLang, currentDataLang } from '../resolve/request_lang.ts';
 import {
 	createMarkIndex,
@@ -240,6 +248,8 @@ interface GridContext {
 	servedGlyphs: ServedGlyphs;
 	/** Untagged fragment previews of THIS grid build, keyed by capped source text. */
 	untaggedPreviews: Map<string, Promise<string>>;
+	/** Prepared quote texts of THIS grid build (RCZ-022), keyed record + component + lang. */
+	texts: GridTextMemo;
 }
 
 async function readRecordOnce(
@@ -893,6 +903,7 @@ async function atomsCell(
 export function fragmentFromTag(
 	tagId: string,
 	rawText: string,
+	prepared?: GridText,
 ): {
 	text: string;
 	tag_in_pos: number | null;
@@ -901,8 +912,7 @@ export function fragmentFromTag(
 	tag_out: string | null;
 } | null {
 	if (tagId === '' || rawText === '') return null;
-	const index = createMarkIndex(rawText);
-	const found = firstTaggedSpan(index, tagId);
+	const found = taggedSpanOf(tagId, rawText, prepared);
 	if (found === null) return null;
 	let text = rawText.slice(found.open.end, found.close.start);
 	if (text !== '') {
@@ -916,6 +926,23 @@ export function fragmentFromTag(
 		tag_in: found.open.mark,
 		tag_out: found.close.mark,
 	};
+}
+
+/** One tag id's entries of a prepared catalog map (none when the text has no such mark). */
+function ofTag<T>(byId: ReadonlyMap<string, readonly T[]>, tagId: string): readonly T[] {
+	return byId.get(tagId) ?? [];
+}
+
+/** The tag's span from the grid's prepared catalog when it has one for this id shape, else by a scan. */
+function taggedSpanOf(
+	tagId: string,
+	rawText: string,
+	prepared: GridText | undefined,
+): { open: MarkMatch; close: MarkMatch } | null {
+	if (prepared === undefined || !CATALOG_TAG_ID.test(tagId)) {
+		return firstTaggedSpan(createMarkIndex(rawText), tagId);
+	}
+	return catalogTaggedSpan(prepared, tagId);
 }
 
 /** The composite's first match: an open of `tagId` and the last close on its line. */
@@ -937,6 +964,140 @@ function firstTaggedSpan(
 	}
 	return null;
 }
+
+/**
+ * ONE TEXT, MANY ROWS (RC deep audit RCZ-022). A grid page quotes one
+ * transcription once per index locator — up to a page of 1000 rows — and every
+ * row rebuilt the mark index, rescanned every index open and close of the
+ * whole text, and asked OptimizeTC two O(text) questions. The text is now
+ * prepared ONCE per grid build: its mark index, its index marks grouped by id
+ * (each group ascending, exactly the marks the id-specific scan finds), the
+ * first position of every mark text, and the OptimizeTC text built on them.
+ * A row is then a lookup plus binary searches.
+ */
+export interface GridText {
+	readonly index: MarkIndex;
+	readonly opens: ReadonlyMap<string, readonly MarkMatch[]>;
+	readonly closes: ReadonlyMap<string, readonly MarkMatch[]>;
+	readonly closeStarts: ReadonlyMap<string, readonly number[]>;
+	/** Each index mark's text → its first code-unit position (OptimizeTC's tag lookup). */
+	readonly firstAt: ReadonlyMap<string, number>;
+	/** The OptimizeTC text, built on first use (only the av layout asks). */
+	tc(): TcText;
+}
+
+/** The ids the catalog groups by: the generic shape's `[0-9]{1,6}` — any other id takes the scan. */
+const CATALOG_TAG_ID = /^[0-9]{1,6}$/;
+
+const ANY_OPEN = markShape({ types: ['index'], slash: 'none', tail: 'group' });
+const ANY_CLOSE = markShape({ types: ['index'], slash: 'required', tail: 'group' });
+
+/** Prepare `text` once: every index open / close, grouped by id (O(text)). */
+export function prepareGridText(text: string): GridText {
+	const index = createMarkIndex(text);
+	const firstAt = new Map<string, number>();
+	const opens = marksById(index, '[index-', ANY_OPEN, firstAt);
+	const closes = marksById(index, '[/index-', ANY_CLOSE, firstAt);
+	const closeStarts = new Map<string, number[]>();
+	for (const [id, list] of closes)
+		closeStarts.set(
+			id,
+			list.map((close) => close.start),
+		);
+	let tc: TcText | null = null;
+	return {
+		index,
+		opens,
+		closes,
+		closeStarts,
+		firstAt,
+		tc() {
+			tc ??= prepareTcText(text, firstAt);
+			return tc;
+		},
+	};
+}
+
+/** Every mark of `shape` at each `needle` occurrence, grouped by id, ascending. */
+function marksById(
+	index: MarkIndex,
+	needle: string,
+	shape: MarkShape,
+	firstAt: Map<string, number>,
+): Map<string, MarkMatch[]> {
+	const byId = new Map<string, MarkMatch[]>();
+	const { text } = index;
+	for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+		const mark = markAt(index, at, shape);
+		if (mark === null) continue;
+		const list = byId.get(mark.id) ?? [];
+		list.push(mark);
+		byId.set(mark.id, list);
+		if (!firstAt.has(mark.mark)) firstAt.set(mark.mark, mark.start);
+	}
+	return byId;
+}
+
+/** {@link firstTaggedSpan} over the prepared catalog: the same open, the same close. */
+function catalogTaggedSpan(
+	prepared: GridText,
+	tagId: string,
+): { open: MarkMatch; close: MarkMatch } | null {
+	const closes = ofTag(prepared.closes, tagId);
+	if (closes.length === 0) return null;
+	const closeStarts = ofTag(prepared.closeStarts, tagId);
+	for (const open of ofTag(prepared.opens, tagId)) {
+		const close = closes[lastIndexAtOrBefore(closeStarts, lineEndFrom(prepared.index, open.end))];
+		if (close !== undefined && close.start >= open.end) return { open, close };
+	}
+	return null;
+}
+
+/**
+ * The prepared form of the text a quote cell reads, once per grid build, keyed
+ * by the record + component + lang it was read from. Charged on the request
+ * budget by its length BEFORE it is prepared (K1: the weight follows the text,
+ * not the row count); every later row of the same text costs one unit.
+ */
+export function gridTextOf(texts: GridTextMemo, key: string, text: string): GridText {
+	const held = texts.get(key);
+	if (held !== undefined && held.text === text) {
+		chargeRequestBudget(GRID_QUOTE_ROW_UNITS, 'indexation_grid.quote_row');
+		return held.prepared;
+	}
+	chargeRequestBudget(
+		GRID_QUOTE_ROW_UNITS + Math.ceil(text.length / GRID_TEXT_CHARS_PER_UNIT),
+		'indexation_grid.quote_text',
+	);
+	const prepared = prepareGridText(text);
+	texts.set(key, { text, prepared });
+	return prepared;
+}
+
+/** The prepared quote text of one cell (none for an empty text), keyed record + component + lang. */
+function quoteTextOf(
+	texts: GridTextMemo,
+	componentKey: string,
+	slice: readonly DataItem[],
+	text: string,
+): GridText | undefined {
+	if (text === '') return undefined;
+	return gridTextOf(texts, `${componentKey}/${slice[0]?.lang ?? ''}`, text);
+}
+
+/** What OptimizeTC reads for a quote: the prepared TC text, else the raw text. */
+function quoteTcText(prepared: GridText | undefined, text: string): TcText | string {
+	return prepared === undefined ? text : prepared.tc();
+}
+
+/** A grid build's prepared quote texts, keyed record + component + lang. */
+export type GridTextMemo = Map<string, { text: string; prepared: GridText }>;
+
+/** One quote cell's work once its text is prepared: lookups + binary searches. */
+export const GRID_QUOTE_ROW_UNITS = 1;
+
+/** Preparing a quoted text: one unit per this many characters (a few linear passes). */
+export const GRID_TEXT_CHARS_PER_UNIT = 4096;
 
 /** The close mark at EVERY start where one matches (non-global: no overlap rule), ascending. */
 function closesAtEveryStart(index: MarkIndex, closeShape: MarkShape): MarkMatch[] {
@@ -1075,7 +1236,13 @@ async function textAreaIndexationCell(
 
 		// fragment (PHP get_fragment_text_from_tag; 220-char preview fallback),
 		// SERVED on webBase (servedFragmentText, T2-D03-b-b)
-		const tagged = tagId !== '' ? fragmentFromTag(tagId, fullRawText) : null;
+		const prepared = quoteTextOf(
+			ctx.texts,
+			`${sectionTipo}/${sectionId}/${ddo.tipo}`,
+			slice,
+			fullRawText,
+		);
+		const tagged = tagId !== '' ? fragmentFromTag(tagId, fullRawText, prepared) : null;
 		if (tagged === null && indexLocator.tag_id === undefined) tagId = '';
 		const fragmentInfo = tagged ?? {
 			text: '',
@@ -1125,10 +1292,10 @@ async function textAreaIndexationCell(
 				// '') yields a null cell, never a computed time code.
 				const tagIn = fragmentInfo.tag_in;
 				const tagOut = fragmentInfo.tag_out;
-				const tcIn =
-					tagIn !== null && tagIn !== '' ? optimizeTcIn(fullRawText, tagIn, null, 0) : null;
+				const tcText = quoteTcText(prepared, fullRawText);
+				const tcIn = tagIn !== null && tagIn !== '' ? optimizeTcIn(tcText, tagIn, null, 0) : null;
 				const tcOut =
-					tagOut !== null && tagOut !== '' ? optimizeTcOut(fullRawText, tagOut, null, 100) : null;
+					tagOut !== null && tagOut !== '' ? optimizeTcOut(tcText, tagOut, null, 100) : null;
 				const tcInSecs = tcToSeconds(tcIn ?? '');
 				const tcOutSecs = tcToSeconds(tcOut ?? '');
 				const durationTc = secondsToTc(tcOutSecs - tcInSecs);
@@ -1386,9 +1553,16 @@ async function relationCell(
 	const directChildren = ddoMap.filter((child) => child.parent === ddo.tipo);
 
 	const arCells: GridCell[] = [];
-	const arColumnsObj: Record<string, unknown>[] = [];
+	const columnOrder = new GridColumnOrder();
 	let subRowCount = 0;
 	let locatorCount = 0;
+	// RCZ-018: the cell walks EVERY stored locator × its direct children, each
+	// a cell resolution at the target (recursing per child) — weighed BEFORE
+	// the walk, the relation_list law (RELATED_CELL_UNITS per resolution).
+	chargeRequestBudget(
+		data.length * Math.max(directChildren.length, 1) * GRID_RELATION_CELL_UNITS,
+		'indexation_grid.relation_cell',
+	);
 
 	let currentKey = -1;
 	for (const rawLocator of data) {
@@ -1446,26 +1620,14 @@ async function relationCell(
 		// ar_columns_obj dedup + group-position insertion (PHP :626-658)
 		for (const currentColumnObj of locatorColumnObj) {
 			if (currentColumnObj === null || typeof currentColumnObj !== 'object') continue;
-			const exists = arColumnsObj.find((entry) => entry.id === currentColumnObj.id);
-			if (exists !== undefined) continue;
 			const pathParts = String(currentColumnObj.id ?? '').split('|');
-			if ((subColumnsDivision && currentKey > 0) || pathParts.length > 1) {
-				let position: number | false = false;
-				for (let i = 0; i < arColumnsObj.length; i++) {
-					if (arColumnsObj[i]?.group === currentColumnObj.group) position = i;
-				}
-				if (position !== false && position !== 0) {
-					arColumnsObj.splice(position + 1, 0, currentColumnObj);
-				} else if (position === 0) {
-					arColumnsObj.splice(1, 0, currentColumnObj);
-				} else {
-					arColumnsObj.push(currentColumnObj);
-				}
-			} else {
-				arColumnsObj.push(currentColumnObj);
-			}
+			columnOrder.add(
+				currentColumnObj,
+				(subColumnsDivision && currentKey > 0) || pathParts.length > 1,
+			);
 		}
 	}
+	const arColumnsObj = columnOrder.toArray();
 
 	let rowCount = Math.max(locatorCount, subRowCount);
 	if (rowCount === 0) rowCount = 1;
@@ -1486,6 +1648,60 @@ async function relationCell(
 	});
 	if (ddo.class_list !== undefined) out.class_list = ddo.class_list;
 	return out;
+}
+
+/** One relation cell's per-locator × per-child weight (RCZ-018 — the relation_list cell law). */
+export const GRID_RELATION_CELL_UNITS = 10;
+
+/**
+ * THE ar_columns_obj ORDER of a relation cell (PHP :626-658), LINEAR (RCZ-018).
+ * PHP's rule: a column id already present is skipped; a GROUPED column (a
+ * divided sub-column, or an id with a `|` path) goes right after the LAST
+ * column of its group — at the end when its group has none; any other column
+ * goes at the end. PHP found that slot by a scan of the whole array and an
+ * array splice per column — O(n²) over a cell's locators. A linked list with a
+ * tail per group places each column in O(1) with the same final order (the
+ * position-0 branch of the old code was the same "after the last of its group").
+ */
+export class GridColumnOrder {
+	readonly #ids = new Set<unknown>();
+	readonly #items: Record<string, unknown>[] = [];
+	readonly #next: number[] = [];
+	readonly #groupTail = new Map<unknown, number>();
+	#head = -1;
+	#tail = -1;
+
+	add(column: Record<string, unknown>, grouped: boolean): void {
+		if (this.#ids.has(column.id)) return;
+		this.#ids.add(column.id);
+		const node = this.#items.length;
+		this.#items.push(column);
+		this.#next.push(-1);
+		const after = grouped ? this.#groupTail.get(column.group) : undefined;
+		if (after === undefined) this.#append(node);
+		else this.#insertAfter(after, node);
+		this.#groupTail.set(column.group, node);
+	}
+
+	toArray(): Record<string, unknown>[] {
+		const out: Record<string, unknown>[] = [];
+		for (let node = this.#head; node !== -1; node = this.#next[node] as number) {
+			out.push(this.#items[node] as Record<string, unknown>);
+		}
+		return out;
+	}
+
+	#append(node: number): void {
+		if (this.#tail === -1) this.#head = node;
+		else this.#next[this.#tail] = node;
+		this.#tail = node;
+	}
+
+	#insertAfter(after: number, node: number): void {
+		this.#next[node] = this.#next[after] as number;
+		this.#next[after] = node;
+		if (this.#tail === after) this.#tail = node;
+	}
 }
 
 /** All recursive descendants of `parentTipo` in the map (PHP get_children_recursive). */
@@ -2160,6 +2376,7 @@ export async function buildIndexationGrid(
 			reader: readerTagLocatorAccess(principal, INDEXATION_GRID_GLYPH_DOOR),
 		},
 		untaggedPreviews: new Map(),
+		texts: new Map(),
 	};
 
 	// Bun-native: prefetch every top record in one query per matrix table.

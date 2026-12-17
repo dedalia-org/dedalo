@@ -636,6 +636,13 @@ describe('request weight budget — E2', () => {
 			'src/core/relations/related.ts related.references_page',
 			'src/core/relations/related.ts related.references_scope',
 			'src/core/relations/related.ts related.reference_labels',
+			// Z1 RCZ-018: every forward relation target a flat cell resolves, at every depth
+			'src/core/resolve/relation_list.ts relation_list.targets',
+			// Z1 RCZ-022 / RCZ-018: the indexation grid's quote texts (by length) and rows,
+			// and its relation cells (locators × children)
+			'src/core/section/indexation_grid.ts indexation_grid.quote_text',
+			'src/core/section/indexation_grid.ts indexation_grid.quote_row',
+			'src/core/section/indexation_grid.ts indexation_grid.relation_cell',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();

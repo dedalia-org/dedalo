@@ -36,7 +36,10 @@ import {
 	computeInfoOutputs,
 	infoOutputValueString,
 } from '../components/component_info/widgets/registry.ts';
-import { boundedInverseEntries } from '../components/component_inverse/emit.ts';
+import {
+	boundedInverseEntries,
+	INVERSE_EMIT_CEILING,
+} from '../components/component_inverse/emit.ts';
 import { type IriLabelFrame, resolveIriTitles } from '../components/component_iri/resolve_title.ts';
 import { getFlatValueFamily } from '../components/registry.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
@@ -70,7 +73,7 @@ import {
 	pointerIsExistenceOnly,
 } from '../relations/config_children.ts';
 import { resolveLocatorLabels } from '../relations/datalist.ts';
-import { componentLocators } from '../relations/locator_source.ts';
+import { componentLocators, locatorSourceOf } from '../relations/locator_source.ts';
 import { filterAuthorizedRelated } from '../relations/request_config/implicit.ts';
 import { findInverseReferences } from '../search/search_related.ts';
 import { cleanRelatedColumnTipos, sectionRelationListTipos } from '../section/related_list.ts';
@@ -244,6 +247,18 @@ export interface CellValueResolveOptions {
 	 * reader — none of them cleans) = plain `JSON.stringify`.
 	 */
 	jsonCleanupInert?: boolean;
+	/**
+	 * THE PER-CELL TARGET CEILING of a forward relation (RC deep audit RCZ-018):
+	 * a relation cell resolves at most this many of its locators' targets and
+	 * then closes with one part `… (N)` (`… (N+)` when the count is a lower
+	 * bound) — never a silent cut, the inverse cell's own rule
+	 * (inverseCellItems, INVERSE_EMIT_CEILING). Each target resolved is charged
+	 * RELATED_CELL_UNITS on the request budget before it is read, at every depth.
+	 * Default INVERSE_EMIT_CEILING (every interactive reader: the relation_list
+	 * panel, Referencias, related labels, term labels); `false` = every target
+	 * — the EXPORT run, whose cell IS the data it writes (still charged).
+	 */
+	targetCeiling?: number | false;
 	/**
 	 * INTERNAL — the cycle guard's PATH (see {@link withCycleGuard}): the
 	 * (record × component) expansions open above this call. Minted by the first
@@ -579,12 +594,15 @@ async function expandRelationTargets(
 	// THE locator source (relations/locator_source.ts): the stored slice, or the
 	// computed set of a model that stores nothing (relation_children /
 	// relation_index) — keyed on the descriptor's resolveData contract.
+	const ceiling = targetCeilingOf(opts);
 	const locators = await componentLocators(
 		{ sectionTipo, sectionId: address, columns: record.columns as Record<string, unknown> },
 		componentTipo,
 		model,
+		ceilingReadLimit(ceiling),
 	);
 	if (locators.length === 0) return [];
+	const window = relationTargetWindow(locators.length, ceiling, model);
 
 	// A per-locator component (config-less relation_index) has no static
 	// children: they are derived per target section below. ANY relation_index
@@ -599,7 +617,7 @@ async function expandRelationTargets(
 		// (single-child configs degrade to exactly the label value, so the
 		// pinned label gates — numisdata30 'Emporion', numisdata585 — hold)
 		const fieldsSeparator = await componentFieldsSeparator(componentTipo);
-		for (let index = 0; index < locators.length; index++) {
+		for (let index = 0; index < window.shown; index++) {
 			const locator = locators[index];
 			const targetSection = locator?.section_tipo;
 			const targetId = locator?.section_id;
@@ -702,7 +720,7 @@ async function expandRelationTargets(
 		}
 	} else {
 		const properties = (await getNode(componentTipo))?.properties ?? null;
-		for (let index = 0; index < locators.length; index++) {
+		for (let index = 0; index < window.shown; index++) {
 			const locator = locators[index] as { section_tipo?: unknown; section_id?: unknown };
 			// THE FRONTIER (T0-1): the label is read from the TARGET record. Its
 			// child set comes from implicit.ts, which already filters it through
@@ -743,7 +761,58 @@ async function expandRelationTargets(
 			});
 		}
 	}
+	appendClosingTarget(targets, window);
 	return targets;
+}
+
+/** The cell's target ceiling (RCZ-018): the caller's, else the interactive default. */
+function targetCeilingOf(opts: CellValueResolveOptions | undefined): number | false {
+	return opts?.targetCeiling ?? INVERSE_EMIT_CEILING;
+}
+
+/** A computed locator source reads one past the ceiling (to know it was cut); none = all. */
+function ceilingReadLimit(ceiling: number | false): number | undefined {
+	return ceiling === false ? undefined : ceiling + 1;
+}
+
+/** How many of a relation cell's targets resolve, and the count its closing part names. */
+interface RelationTargetWindow {
+	shown: number;
+	/** The total to name in the closing part; null = nothing was cut. */
+	total: number | null;
+	totalIsLowerBound: boolean;
+}
+
+/**
+ * The cell's window over `count` locators under `ceiling` (RCZ-018), charged
+ * BEFORE any target is read: RELATED_CELL_UNITS per target it will resolve. A
+ * computed relation_index slice was read with `ceiling + 1`, so its count past
+ * the ceiling is a lower bound; a stored slice is the whole bag.
+ */
+function relationTargetWindow(
+	count: number,
+	ceiling: number | false,
+	model: string,
+): RelationTargetWindow {
+	const shown = ceiling === false ? count : Math.min(count, ceiling);
+	chargeRequestBudget(shown * RELATED_CELL_UNITS, 'relation_list.targets');
+	if (shown === count) return { shown, total: null, totalIsLowerBound: false };
+	return {
+		shown,
+		total: count,
+		totalIsLowerBound: locatorSourceOf(model) === 'relation_index',
+	};
+}
+
+/** A clamped cell closes with `… (N)` / `… (N+)` — a shortened list says so. */
+function appendClosingTarget(targets: RelationTargetValue[], window: RelationTargetWindow): void {
+	if (window.total === null) return;
+	targets.push({
+		index: window.shown,
+		sectionTipo: null,
+		sectionId: null,
+		parts: [`\u2026 (${window.total}${window.totalIsLowerBound ? '+' : ''})`],
+	});
 }
 
 /**

@@ -102,3 +102,18 @@ render fewer rows than the total promises. No client change.
 - `test/parity/indexation_grid_differential.test.ts` — corpus-bound red set unchanged
   (`engineering/parity_baseline.json`); the capture compares `data` as the superuser. No fixture
   edit, no re-harvest.
+
+## Addendum 2026-12-17 — the grid's quotes and relation cells are weighed (RCZ-022, RCZ-018)
+
+- **Gate:** `test/unit/indexation_grid_text_prepared_native.test.ts` (1 the prepared quote
+  catalog + TC text answer byte-identically to the per-row scans and the pre-RCZ-022 OptimizeTC,
+  `test/helpers/optimize_tc_reference.ts`; 2 one text over 1000 rows is prepared once — charged
+  `1 + ceil(length / 4096)` once, 1 unit per later row; 3 1000 rows over a 1 MiB astral text stay
+  bounded; 4 the linear relation-cell column order equals PHP's scan-and-splice order). Census
+  rows in `request_budget_native` leg 6.
+- **Shape before (TS):** every row of a grid page (up to 1000) rebuilt the quoted text's mark
+  index and asked OptimizeTC two O(text) questions; a relation cell walked every locator × every
+  child unweighed and placed its columns by an O(n²) scan.
+- **Shape after (TS):** the grid's payload is byte-identical. A request whose quotes or relation
+  cells exceed the request weight budget is refused `request.budget_exceeded` before the work,
+  instead of holding the server.

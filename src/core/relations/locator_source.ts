@@ -187,13 +187,14 @@ export async function computedIndexLocators(
 	sectionId: number | string,
 	componentTipo: string,
 	question?: IndexQuestion,
+	limit?: number,
 ): Promise<SourcedLocator[]> {
 	const resolved = question ?? (await relationIndexQuestion(componentTipo, sectionTipo));
 	const { findInverseReferenceLocators } = await import('../search/search_related.ts');
 	const { parseInverseEntry } = await import('../resolve/relation_index.ts');
 	const hits = await findInverseReferenceLocators(
 		[{ type: resolved.relationType, section_tipo: sectionTipo, section_id: sectionId }],
-		{ sectionTipos: resolved.targetSections, limit: false, order: 'section_id' },
+		{ sectionTipos: resolved.targetSections, limit: limit ?? false, order: 'section_id' },
 	);
 	return hits.map((hit) => parseInverseEntry(hit) as SourcedLocator);
 }
@@ -230,12 +231,23 @@ export async function componentLocators(
 	},
 	componentTipo: string,
 	model: string,
+	/**
+	 * At most this many of a COMPUTED relation_index set (RCZ-018: a reader that
+	 * shows a window asks for the window + 1, never the whole hub). Absent = all.
+	 */
+	limit?: number,
 ): Promise<SourcedLocator[]> {
 	switch (locatorSourceOf(model)) {
 		case 'relation_children':
 			return computedChildrenLocators(record.sectionTipo, record.sectionId, componentTipo);
 		case 'relation_index':
-			return computedIndexLocators(record.sectionTipo, record.sectionId, componentTipo);
+			return computedIndexLocators(
+				record.sectionTipo,
+				record.sectionId,
+				componentTipo,
+				undefined,
+				limit,
+			);
 		case 'stored':
 			return storedLocatorSlice(record.columns, componentTipo, model);
 	}

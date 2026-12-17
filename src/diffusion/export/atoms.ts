@@ -310,6 +310,10 @@ export function createExportRun(
 			// json items are encoded in bytes the cleanup cannot rewrite, at any
 			// depth (T1-39 review; WC-2026-11-12-export-json-geolocation-cells)
 			jsonCleanupInert: true,
+			// the export cell IS the data it writes: every relation target, never the
+			// interactive readers' window + `… (N)` (relation_list.ts targetCeiling,
+			// RCZ-018 — each target is still charged on the request budget)
+			targetCeiling: false,
 			// THE FRONTIER OF EVERY NESTED CELL READ (T0-1). Inert until the door
 			// sets `atoms.frontier` (grid.ts, non-admins): both functions read the
 			// run's scope at CALL time, and with none they cross everything —

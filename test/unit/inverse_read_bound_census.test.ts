@@ -61,8 +61,11 @@ const SITES: Record<string, Row> = {
 	),
 	// bounded by C1 1f2ae522cf (RCY-130 review fold): RELATED_REFERENCES_PAGE
 	'src/core/relations/related.ts getReferences': bounded,
+	'src/core/relations/related.ts readInverseHop': unbounded(
+		'the related-graph walk hop (RCZ-013): COMPLETE by law — a cut closure is a wrong answer; charged per query, and the walk refuses past RELATED_CLOSURE_MAX_NODES (related_graph_complete_native)',
+	),
 	'src/core/relations/locator_source.ts computedIndexLocators': unbounded(
-		'pre-existing computed index source (limit:false); request-reachable — bound owned by the relations lane (reported by C5)',
+		'the computed index source: a window-showing reader passes ceiling + 1 (relation_list targetCeiling, RCZ-018); the complete set stays for the export and the edit form',
 	),
 	'src/core/relations/children.ts findChildHits': unbounded(
 		'children are a COMPLETE set by model (tree order, cycle guard); bound owned by the tree lane (reported by C5)',
