@@ -4,10 +4,10 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 1063,
-		"functions": 20903,
-		"functionsOverCap": 604,
-		"filesOverCap": 238
+		"files": 1066,
+		"functions": 21212,
+		"functionsOverCap": 603,
+		"filesOverCap": 237
 	},
 	"ledger": [
 		{
@@ -340,6 +340,11 @@
 			"generated": "2026-12-14",
 			"functionsOverCap": 604,
 			"filesOverCap": 238
+		},
+		{
+			"generated": "2026-12-17",
+			"functionsOverCap": 603,
+			"filesOverCap": 237
 		}
 	],
 	"files": {
@@ -347,7 +352,7 @@
 		"src/core/api/access_log.ts": 7,
 		"src/core/api/dedalo_files.ts": 9,
 		"src/core/api/dispatch.ts": 19,
-		"src/core/api/handlers/dd_component_3d_api.ts": 11,
+		"src/core/api/handlers/dd_component_3d_api.ts": 10,
 		"src/core/api/handlers/dd_component_info.ts": 11,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 17,
 		"src/core/api/handlers/dd_core_api.ts": 56,
@@ -355,7 +360,6 @@
 		"src/core/api/handlers/dd_identify_api.ts": 48,
 		"src/core/api/handlers/dd_mcp_api.ts": 26,
 		"src/core/api/handlers/dd_utils_api.ts": 16,
-		"src/core/api/handlers/media_action_context.ts": 12,
 		"src/core/api/handlers/menu.ts": 10,
 		"src/core/api/handlers/read_raw.ts": 11,
 		"src/core/api/handlers/section_terms.ts": 15,
@@ -436,7 +440,7 @@
 		"src/core/mailer/mailer.ts": 11,
 		"src/core/media/alternate_preflight.ts": 7,
 		"src/core/media/av_versions.ts": 7,
-		"src/core/media/component_emit.ts": 15,
+		"src/core/media/component_emit.ts": 13,
 		"src/core/media/engine/ffmpeg.ts": 8,
 		"src/core/media/engine/imagemagick.ts": 10,
 		"src/core/media/engine/mime.ts": 41,
@@ -459,7 +463,7 @@
 		"src/core/media/thumb.ts": 8,
 		"src/core/media/tool_support.ts": 11,
 		"src/core/media/tools/files_info_persist.ts": 9,
-		"src/core/media/tools/fragment.ts": 11,
+		"src/core/media/tools/fragment.ts": 7,
 		"src/core/media/tools/posterframe.ts": 10,
 		"src/core/media/tools/rotation.ts": 23,
 		"src/core/media/tools/subtitles.ts": 16,
