@@ -1282,8 +1282,7 @@ async function textAreaIndexationCell(
 											section_id: locSectionId,
 											tag_id: tagId,
 											lang: ctx.dataLang,
-											tc_in_secs: tcInSecs,
-											tc_out_secs: tcOutSecs,
+											// no tc_in/tc_out: the server cuts the tag's span (RCZ-123)
 											quality: config.media.av.defaultQuality,
 											watermark,
 										},

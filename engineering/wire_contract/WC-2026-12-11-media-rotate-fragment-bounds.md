@@ -69,3 +69,8 @@
   refused. The prune never evicts another cut in progress (a fresh atomic temp); a day-old
   temp is debris. Gate legs + mutants in `media_fragment_cut_native` (lang choice, read law,
   ambiguity, the handler's lang + read-law pass-through, a real cut's prune).
+
+  *Addendum (review of 1fc61a2df7):* the indexation grid's two `download_av_fragment` button
+  actions no longer carry `options.tc_in_secs` / `tc_out_secs` (dead since the server cuts the
+  tag's span); `open_av_player` keeps them (it seeks the player). Golden
+  `test/unit/fixtures/indexation_grid_native/av_grid.golden.json` updated in the same commit.

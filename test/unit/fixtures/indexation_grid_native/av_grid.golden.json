@@ -856,8 +856,6 @@
 																		"section_id": 90002,
 																		"tag_id": "77",
 																		"lang": "lg-spa",
-																		"tc_in_secs": 5,
-																		"tc_out_secs": 12.5,
 																		"quality": "404",
 																		"watermark": false
 																	}
@@ -898,8 +896,6 @@
 																		"section_id": 90002,
 																		"tag_id": "77",
 																		"lang": "lg-spa",
-																		"tc_in_secs": 5,
-																		"tc_out_secs": 12.5,
 																		"quality": "404",
 																		"watermark": true
 																	}
