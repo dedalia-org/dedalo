@@ -59,6 +59,10 @@ const EXEMPT_SUBMITTERS: ReadonlyMap<string, string> = new Map([
 		'The declared-order SWEEP after an ontology change (submitSweepJob): it re-sorts every stored record of the changed portal tipos across the install — the scope is a set of component definitions, not one record, so no section_id/component target exists (the same class as the move_* bulk transform above).',
 	],
 	[
+		'src/core/section_record/obligation_ledger.ts',
+		'The DEFERRED observer recomputes of one save (RCZ-012, observer_deferred_recompute): one job drains a group of up to thousands of dd1604 rows, each a mirror recompute on a DIFFERENT record — a set of records, not one, so no section_id/component target exists (the same class as the declared-order sweep above). A per-record stamp would mislabel the job and let the duplicate guard refuse the next save’s group. Visible in the maintenance lane; each row is a durable dd1604 task.',
+	],
+	[
 		'src/core/tools/background.ts',
 		'The GENERIC tool-background bridge: it runs whatever handler a tool declared backgroundRunnable, so it cannot know a target here. A tool whose background action IS record-scoped stamps its own target inside its handler.',
 	],
