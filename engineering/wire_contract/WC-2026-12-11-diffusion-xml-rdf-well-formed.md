@@ -37,3 +37,16 @@ offset 0, every char an XML `Char`, balanced, one root). `test/unit/diffusion_rd
 "streamed merge == frozen oracle" now compares against `expectedXmlMerge` — the frozen oracle
 minus a nested part's declaration — and carries a mixed-root case. No fixture re-harvest: the
 frozen store holds no xml/rdf file bytes.
+
+## Addendum 2026-12-17 — the merge's root is the part's DOCUMENT ELEMENT by name (RCZ-180)
+
+`xmlInnerBlock` found the first part's root in every later part by SUBSTRING (`indexOf('<coins')`,
+`lastIndexOf('</coins>')`), inherited from the old engine's merge_xml_parts: a later section's
+record whose FIELD is named like the primary table (a types record's `coins` column in a coins
+feed) was replaced in `diffusion_xml_merged.xml` (and its zip) by that field's inner text — the
+feed stayed well-formed, so the RCY-243 reader could not see it. Now a part is unwrapped only when
+its own document element is exactly the root name (the name ends at whitespace, `>` or `/`) and the
+part ends with its close tag; any other part nests whole, minus its declaration. The frozen
+in-memory oracle (`test/helpers/merge_oracle.ts`) keeps the old substring rule; its comparison
+corpus holds no such part. Gate: `test/unit/diffusion_xml_well_formed.test.ts` 'a later section
+whose FIELD is named like the first root keeps every field'. No re-harvest.

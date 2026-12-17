@@ -252,15 +252,29 @@ export function xmlRootElement(text: string): { name: string; attrs: string } | 
  * `<?xml …?>` there made the merged feed ill-formed (a declaration is legal
  * only at the very start of a document). Same bytes as the old engine for
  * every part without a declaration.
+ *
+ * "Such a root" is the part's DOCUMENT ELEMENT by NAME (RCZ-180): the old
+ * substring search found `<coins` anywhere, so a later section's record
+ * whose FIELD is named like the primary table (a type's `coins` column)
+ * collapsed to that field's inner text — content silently lost from a feed
+ * that stays well-formed. Now the part's own first element must be exactly
+ * `rootName` (the name ends at whitespace, `>` or `/`) and the part must end
+ * with its close tag; anything else nests whole.
  */
 function xmlInnerBlock(part: string, rootName: string): string {
-	const open = part.indexOf(`<${rootName}`);
-	const openEnd = part.indexOf('>', open);
-	const close = part.lastIndexOf(`</${rootName}>`);
-	if (open === -1 || close === -1 || openEnd === -1 || close <= openEnd) {
-		return withoutXmlDeclaration(part.trim());
-	}
-	return part.slice(openEnd + 1, close).trim();
+	const body = withoutXmlDeclaration(part.trim());
+	if (!isDocumentElement(body, rootName)) return body;
+	const openEnd = body.indexOf('>');
+	const close = body.length - `</${rootName}>`.length;
+	if (openEnd === -1 || close <= openEnd) return body;
+	return body.slice(openEnd + 1, close).trim();
+}
+
+/** Whether `body` (no declaration, trimmed) is ONE `rootName` element: its opening name exact, its close last. */
+function isDocumentElement(body: string, rootName: string): boolean {
+	if (!body.startsWith(`<${rootName}`) || !body.endsWith(`</${rootName}>`)) return false;
+	const after = body.charAt(rootName.length + 1);
+	return after === '>' || after === '/' || isRegexWhitespace(after);
 }
 
 /** `text` minus a leading `<?xml …?>` declaration (and the whitespace after it). */
@@ -280,7 +294,10 @@ function withoutXmlDeclaration(text: string): string {
  * are joined by a newline (old-engine behaviour); a later part without the
  * root is included trimmed, its own declaration dropped (RCX-198 — a second
  * section's record documents nest as elements; the old engine kept the
- * declaration and the feed was not well-formed). A single part is written untouched. Parts are read
+ * declaration and the feed was not well-formed). "The root" is the part's
+ * document element by name (RCZ-180 — the old engine's substring search
+ * unwrapped a later record at a FIELD named like the root, so the merge is no
+ * longer the frozen oracle's bytes for such a part). A single part is written untouched. Parts are read
  * one at a time; memory is bounded by the two largest. Returns how many
  * non-empty parts were merged (zero ⇒ nothing written).
  */

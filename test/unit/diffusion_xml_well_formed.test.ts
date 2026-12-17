@@ -147,4 +147,40 @@ describe('streamed xml merge across two sections (RCX-198)', () => {
 		expect(document).toContain('<persons>\n  <title>P\uFFFD7</title>\n</persons>');
 		expect(document).toContain('<title>Coin 2</title>');
 	});
+
+	test('a later section whose FIELD is named like the first root keeps every field (RCZ-180)', async () => {
+		// Root matched by the part's DOCUMENT ELEMENT name: a substring search found the
+		// `<coins>` FIELD of a types record (and the `<coinsx` root of another table) and kept
+		// only that field's inner text — content lost from a feed that stays well-formed.
+		const coins = section('coins', 'test3');
+		const types: SectionPlan = {
+			...section('types', 'test4'),
+			fields: [field('coins'), field('title')],
+		};
+		const coinsx = section('coinsx', 'test5');
+		const parts = [
+			renderXmlRecord(coins, [{ sectionId: 1, lang: null, columns: { title: 'Coin' } }]),
+			renderXmlRecord(types, [
+				{ sectionId: 9, lang: null, columns: { coins: '1', title: 'Type A' } },
+			]),
+			renderXmlRecord(coinsx, [{ sectionId: 3, lang: null, columns: { title: 'X3' } }]),
+		];
+		const dir = `${ROOT}/merge_field_named_like_root`;
+		mkdirSync(dir, { recursive: true });
+		const paths = parts.map((part, index) => {
+			const path = `${dir}/part_${index}.xml`;
+			writeFileSync(path, part, 'utf-8');
+			return path;
+		});
+		const outPath = `${dir}/merged.xml`;
+		await writeMergedXml(iterate(paths), outPath);
+		const document = readFileSync(outPath, 'utf-8');
+		expectWellFormed(document);
+		expect(document).toContain('<title>Type A</title>');
+		expect(document).toContain('<types>');
+		expect(document).toContain('<coinsx>');
+		expect(document).toContain('<title>X3</title>');
+		// floor: the first part's own root IS unwrapped (one <coins> root, its title directly under it)
+		expect(document.split('<coins>').length - 1).toBe(2); // the root + the types record's field
+	});
 });
