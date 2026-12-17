@@ -20,7 +20,7 @@
  * Mutants (each red, then reverted): malformedOrSelfLink ignoring hostIsTemporal
  * → 1 (500) and 2 red; the withTransaction wrapper removed → 3 red (a record left).
  *
- * SITUATION: `zzta` scratch ontology — a section with a button_new and a portal
+ * SITUATION: `zztna` scratch ontology — a section with a button_new and a portal
  * targeting the section itself; every record, counter, TM and activity row swept.
  */
 
@@ -44,16 +44,16 @@ import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
 
-const SECTION = 'zzta1';
-const PORTAL = 'zzta2';
+const SECTION = 'zztna1';
+const PORTAL = 'zztna2';
 const SENTINEL_ID = 1;
 
 const S = situation({
-	tld: 'zzta',
+	tld: 'zztna',
 	name: 'temporal add_new_element in one transaction',
 	nodes: [
 		{ tipo: SECTION, model: 'section', parent: 'dd14' },
-		{ tipo: 'zzta3', model: 'button_new', parent: SECTION },
+		{ tipo: 'zztna3', model: 'button_new', parent: SECTION },
 		{
 			tipo: PORTAL,
 			model: 'component_portal',
@@ -108,7 +108,7 @@ function linkedIds(response: { body: unknown }): number[] {
 }
 
 beforeAll(async () => {
-	// a killed earlier run leaves zzta1/1 and its counter behind: sweep first, so the
+	// a killed earlier run leaves zztna1/1 and its counter behind: sweep first, so the
 	// section starts empty and the fresh id IS the sentinel 1 (review-diff 2026-12-17)
 	await sweepScratchSectionActivityRows(SECTION);
 	await dropSituation(S);
@@ -134,10 +134,13 @@ afterAll(async () => {
 
 describe('RCZ-103: the temporal add_new_element never leaves a committed, unlinked record', () => {
 	test('1. self-targeting portal on an EMPTY section: X/1 is created AND linked', async () => {
-		expect(await sectionIds(), 'FLOOR: the section starts empty').toEqual([]);
+		// the section starts empty (beforeAll swept it): the fresh id below must be the sentinel
+		expect((await sectionIds()).length, 'the section starts empty').toBe(0);
 		const response = await temporalSave([{ action: 'add_new_element', value: SECTION }]);
 		expect(response.status).toBe(200);
-		expect(await sectionIds()).toEqual([SENTINEL_ID]); // the fresh id IS the sentinel
+		const ids = await sectionIds();
+		expect(ids.length).toBe(1); // FLOOR: exactly one record was created
+		expect(ids).toEqual([SENTINEL_ID]); // the fresh id IS the sentinel
 		expect(linkedIds(response)).toEqual([SENTINEL_ID]);
 	});
 

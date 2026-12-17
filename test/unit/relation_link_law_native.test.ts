@@ -33,6 +33,11 @@
  *      holds another frame is net-new → judged → refused; a frame for an item
  *      that holds none is accepted even when its target is shared (the cap
  *      scope is the frame's own main item, not the slot — review of RCY-170).
+ *   G  the CSV append's batch door (validateRelationAppendVerdicts, review-diff
+ *      2026-12-17 #12), driven for real: [A, A again, S] onto a portal holding
+ *      S — verdicts in input order, A's repeat names A's ACCEPTED value by
+ *      reference (duplicateOf toBe), S's repeat names the stored item; the
+ *      real merge maps both repeats' ids onto those very items.
  *
  * MUTANTS (each red here, recorded in the commit):
  *   M1 withLinkTo stores `{type:'dd151', …}` raw (old builder)        → A
@@ -43,6 +48,7 @@
  *   M6 isAlreadyStored always false (no re-persist exemption)         → E′
  *   M8 monovalue keeps other-lang links whenever translatable       → C′
  *   M7 cap scope = the slot for a pairing-less frame (capScopeOf → null) → F
+ *   M9 the batch door answers a COPY of the matched item as duplicateOf   → G
  *
  * SITUATION: zz scratch caller nodes (TLD zzanl) box-parked under test3's
  * test34 (stored keys of test3 records, reached by no section walk), host +
@@ -56,8 +62,12 @@ import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { validateRelationInserts } from '../../src/core/relations/save.ts';
+import {
+	validateRelationAppendVerdicts,
+	validateRelationInserts,
+} from '../../src/core/relations/save.ts';
 import { findInverseReferences } from '../../src/core/search/search_related.ts';
+import { mergeAppend } from '../../src/core/section/record/append_merge.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -393,5 +403,57 @@ describe('RCY-170 — gate 0 asks the link identity, not the address', () => {
 			['accepted', null],
 			['accepted', null],
 		]);
+	}, 60000);
+});
+
+describe('review-diff #12 — the append batch door pairs a duplicate by reference', () => {
+	test('G: [A, A again, S] onto S — verdicts in order, duplicateOf IS the matched item', async () => {
+		const [A, S] = TARGETS as [number, number];
+		const stored = [{ id: 1, type: 'dd151', section_id: S, section_tipo: HOST }];
+		const context = {
+			componentTipo: TRANSLATABLE,
+			model: 'component_portal',
+			hostSectionTipo: HOST,
+			hostSectionId: HOST_ID,
+			translatable: false,
+			lang: 'lg-nolan',
+			existingItems: [...stored],
+			pairing: null,
+		};
+		const raws = [
+			{ section_id: A, section_tipo: HOST },
+			{ section_id: String(A), section_tipo: HOST },
+			{ section_id: String(S), section_tipo: HOST },
+		];
+		const verdicts = await validateRelationAppendVerdicts(raws, context);
+		expect(verdicts.map((verdict) => verdict.code ?? 'accepted')).toEqual([
+			'accepted',
+			'duplicate',
+			'duplicate',
+		]);
+		expect(verdicts[0]?.value).not.toBeNull(); // FLOOR
+		expect(verdicts[1]?.duplicateOf).toBe(verdicts[0]?.value);
+		expect(verdicts[2]?.duplicateOf).toBe(stored[0]);
+		// the real merge, with the real door: both repeats map onto those items
+		const result = await mergeAppend({
+			policy: 'items',
+			family: 'relation',
+			stored,
+			incoming: raws.map((raw, index) => ({ id: 100 + index, ...raw })),
+			lang: 'lg-nolan',
+			langSliced: false,
+			componentTipo: TRANSLATABLE,
+			validateRelation: (items, storedItems) =>
+				validateRelationAppendVerdicts(items, { ...context, existingItems: [...storedItems] }),
+		});
+		const plan = new Map(result.idMapPlan.map((entry) => [entry.incomingId, entry.target]));
+		expect(result.items.length).toBe(2);
+		const first = plan.get('100');
+		expect(first?.kind).toBe('new');
+		const firstItem = first?.kind === 'new' ? first.item : undefined;
+		const repeat = plan.get('101');
+		expect(repeat?.kind === 'new' ? repeat.item : undefined).toBe(firstItem); // …same object
+		expect(result.items).toContain(firstItem);
+		expect(plan.get('102')).toEqual({ kind: 'existing', id: 1 });
 	}, 60000);
 });

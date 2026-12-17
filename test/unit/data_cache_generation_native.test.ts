@@ -513,6 +513,39 @@ describe('RCX-271 census: every write to a record-write-channel cache goes throu
 	});
 });
 
+/**
+ * The NARROWED guard (mayMemoizeSectionsAt / memoizeSectionsReadAt, RCZ-089)
+ * trusts its caller's section list: a cache whose value also reads a section
+ * left off that list serves a stale value after that section's write. So its
+ * callers are a CLOSED list, exact both ways, each naming the native gate that
+ * proves its dependency set (an unrelated write keeps the memo, a dependency's
+ * write refuses it, an undeclarable dependency falls back to every write). A
+ * new caller is red until it brings that proof (review-diff 2026-12-17 #19).
+ */
+const NARROWED_GUARD_CALLERS: Record<string, string> = {
+	'src/core/relations/datalist.ts': 'test/unit/datalist_section_generation_native.test.ts',
+};
+const NARROWED_GUARD = /\b(?:mayMemoizeSectionsAt|memoizeSectionsReadAt)\(/;
+
+describe('the narrowed section guard: a closed caller list, each with its dependency proof', () => {
+	test('every caller is listed, every listed file calls it, and its gate imports it', async () => {
+		const callers: string[] = [];
+		// the registered engine-process corpus (src/ tools/ scripts/)
+		for (const path of writePathSourceFiles()) {
+			if (path === 'src/core/section_record/save_event.ts') continue; // the definition
+			const text = stripComments(await Bun.file(join(REPO_ROOT, path)).text());
+			if (NARROWED_GUARD.test(text)) callers.push(path);
+		}
+		expect(callers.length).toBeGreaterThan(0); // FLOOR: the walk finds the adopter
+		expect(callers.sort()).toEqual(Object.keys(NARROWED_GUARD_CALLERS).sort());
+		for (const [caller, gate] of Object.entries(NARROWED_GUARD_CALLERS)) {
+			const gateText = await Bun.file(join(REPO_ROOT, gate)).text();
+			const module = caller.replace(/^src\//, '').replace(/\.ts$/, '');
+			expect(gateText, `${gate} imports ${caller}`).toContain(`/src/${module}.ts'`);
+		}
+	});
+});
+
 describe('the per-cache reader: planted controls', () => {
 	const guarded = `
 const termCache = createDataCache<string, string>((cache) => cache.clear());

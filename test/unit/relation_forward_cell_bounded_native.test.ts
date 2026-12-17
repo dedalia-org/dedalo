@@ -23,6 +23,10 @@
  *     portal with a show map is walked per target by the export (not through
  *     the cell ceiling), and since the default is every target, the export's
  *     own `targetCeiling: false` (atoms.ts) is a belt — no mutant reaches it.
+ *  6. a COMPUTED relation_index cell (review-diff 2026-12-17 #17): S/1 is
+ *     pointed at by every T record (CEILING + 5 pointers); the interactive cell
+ *     reads a page of ceiling + 1 pointers (never the whole set) and closes with
+ *     `… (CEILING+1+)` — a lower bound, said so.
  *
  * Situation (`zzrfc`, built and torn down here): S/1 holds a portal P of
  * CEILING + 5 locators to T records, P's config showing T's text TN; S's
@@ -36,7 +40,9 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { INVERSE_EMIT_CEILING } from '../../src/core/components/component_inverse/emit.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { computedIndexLocators } from '../../src/core/relations/locator_source.ts';
 import {
 	buildRelationList,
 	INTERACTIVE_TARGET_CEILING,
@@ -61,6 +67,10 @@ const P = `${TLD}2`;
 const T = `${TLD}3`;
 const TN = `${TLD}4`;
 const RL = `${TLD}5`;
+/** component_relation_index on S (config_relation dd151). */
+const IX = `${TLD}6`;
+/** component_portal on T: every T record points back at S/1. */
+const TP = `${TLD}7`;
 const LANG = 'lg-nolan';
 const SEPARATOR = '\u0001';
 
@@ -90,6 +100,13 @@ const SITUATION = situation({
 			},
 		},
 		{ tipo: RL, parent: S, model: 'relation_list', relations: [{ tipo: P }] },
+		{
+			tipo: IX,
+			parent: S,
+			model: 'component_relation_index',
+			properties: { config_relation: { relation_type: 'dd151' } },
+		},
+		{ tipo: TP, parent: T, model: 'component_portal' },
 		{ tipo: T, ...SECTION_NODE },
 		{ tipo: TN, parent: T, model: 'component_input_text' },
 	],
@@ -112,7 +129,12 @@ const SITUATION = situation({
 		...TARGETS.map((id) => ({
 			section_tipo: T,
 			section_id: id,
-			columns: { string: { [TN]: [{ id: 1, lang: LANG, value: `target ${id}` }] } },
+			columns: {
+				string: { [TN]: [{ id: 1, lang: LANG, value: `target ${id}` }] },
+				relation: {
+					[TP]: [{ id: 1, type: 'dd151', section_tipo: S, section_id: 1, from_component_tipo: TP }],
+				},
+			},
 		})),
 	],
 });
@@ -205,4 +227,28 @@ test('5. the export walk (tool_export door) writes every target', async () => {
 	expect(value, 'the export cell resolved').not.toBeNull(); // FLOOR
 	expect(String(value)).toContain(`target ${COUNT}`);
 	expect(String(value)).not.toContain('… (');
+});
+
+test('6. a relation_index cell reads ceiling + 1 pointers and closes with "… (N+)"', async () => {
+	// FLOOR: the situation holds more pointers than the ceiling
+	expect((await computedIndexLocators(S, 1, IX)).length).toBe(COUNT);
+	const { result, report } = await runWithQueryTap('rcz018-index-cell', () =>
+		resolveCellValue(S, 1, IX, LANG, [], SEPARATOR, {
+			targetCeiling: INTERACTIVE_TARGET_CEILING,
+		}),
+	);
+	// T carries no term, so each pointer's label is empty; the closing part names the cut
+	expect((result ?? '').split(SEPARATOR).at(-1)).toBe(`… (${INVERSE_EMIT_CEILING + 1}+)`);
+	// The breakdown's owner probe (breakdownQuery) carries up to its owner cap by
+	// design — bounded there, not here; every OTHER statement — the pointer page
+	// itself — carries at most ceiling + 1 rows.
+	expect(report.count).toBeGreaterThan(0); // FLOOR: the tap saw the statements
+	const page = report.callers.filter(
+		(caller) => !caller.frames.startsWith('at async breakdownQuery'),
+	);
+	expect(page.length).toBeGreaterThan(0); // FLOOR: the page statement was seen
+	const widest = page.filter((caller) => caller.maxRows > INVERSE_EMIT_CEILING + 1);
+	expect(widest.map((caller) => `${caller.maxRows} ${caller.frames}`)).toEqual([]);
+	// CONTROL: a reader that never opted in reads every pointer — nothing is cut
+	expect((await resolveCellValue(S, 1, IX, LANG, [], SEPARATOR)) ?? '').not.toContain('…');
 });
