@@ -851,4 +851,33 @@ describe('the clear, end to end through the save door', () => {
 			expect.objectContaining({ section_id: milestone2 }),
 		]);
 	}, 60_000);
+
+	/**
+	 * The VALUE the save records (review of 17514f6843): every leg above plants its
+	 * own high-water; this one replays the payload EXACTLY as persistEntry stored
+	 * it. The pick lands BEFORE the save, so the recorded high-water is past it and
+	 * the owed clear runs. Mutant `tmSince: 0` in persistEntry → red (the pick
+	 * reads as written since the save; the clear is skipped). The opposite side —
+	 * a high-water recorded too HIGH — reddens 'the clear unit, REPLAY' above.
+	 */
+	test('the REPLAY of the payload as recorded (RCZ-078): the save’s own high-water clears a slot picked before it', async () => {
+		await setMilestone(milestone1);
+		await savePerson([locator(PERSON_FIELD, PERSON, personB)]);
+		await setMilestone(milestone2);
+		const payload = await capturedObligation([locator(PERSON_FIELD, PERSON, personA)]);
+		const id = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: HOST, sectionId: host },
+			payload,
+			actor: USER_ID,
+			now: new Date(),
+		});
+		try {
+			expect((await replayPendingObligations(id)).replayed).toBeGreaterThanOrEqual(1);
+			expect(await tasksOfHost(), 'the replayed row did not settle').toEqual([]);
+		} finally {
+			await deletePendingTask(id);
+		}
+		expect(await milestoneOnHost(), 'the recorded high-water skipped the owed clear').toEqual([]);
+	}, 60_000);
 });
