@@ -66,6 +66,7 @@ import {
 	existsSync,
 	openSync,
 	readdirSync,
+	rmdirSync,
 	rmSync,
 	statSync,
 	utimesSync,
@@ -428,9 +429,26 @@ async function sweepAllStaging(
 		for (const keyDir of safeReaddir(resolve(base, userEntry))) {
 			await yieldToLoop();
 			removed += sweepStagedOrphans(userId, keyDir, mediaRoot, now);
+			removeStaleEmptyKeyDir(resolve(base, userEntry, keyDir), now);
 		}
 	}
 	return removed;
+}
+
+/**
+ * Remove a key_dir that holds nothing and has not changed for the orphan TTL: an
+ * empty directory counts as no staged entry, so the ceilings cannot bound it and
+ * only this sweep collects it (review of cb48ee3354). A receipt creates its key_dir
+ * again on demand (upload.ts ensureKeyDir).
+ */
+function removeStaleEmptyKeyDir(path: string, now: number): void {
+	try {
+		if (readdirSync(path).length > 0) return;
+		if (now - statSync(path).mtimeMs <= STAGING_ORPHAN_TTL_MS) return;
+		rmdirSync(path);
+	} catch {
+		// vanished, not a directory, or filled meanwhile (ENOTEMPTY): leave it
+	}
 }
 
 /** Let queued requests run before the next key_dir. */

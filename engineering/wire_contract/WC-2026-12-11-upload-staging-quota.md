@@ -88,3 +88,9 @@
   growth admitted during it may count that growth twice (on disk AND added); such totals are an
   upper bound, so a refusal judged on them walks once more first (bounded: one retry). Gate leg
   6d in `media_staging_ledger_native` (retry removed / overlap flag dropped each red).
+
+  *Addendum (review of cb48ee3354, empty key_dirs):* a key_dir is created only once a receipt
+  passed its checks (`upload.ts` ensureKeyDir — after the sniff / the chunk-index check), and
+  the background sweep removes a key_dir left empty past the orphan TTL. An empty directory is
+  no staged entry, so without both it escaped every ceiling. Gate legs 12/13 in
+  `media_staging_ledger_native` (early mkdir / no sweep rmdir / no TTL each red).

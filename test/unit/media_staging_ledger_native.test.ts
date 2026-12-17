@@ -247,6 +247,37 @@ describe('RCZ-031 a walk that overlapped growth never refuses on its double coun
 	});
 });
 
+describe('RCZ-031 empty key_dirs cannot pile up', () => {
+	test('12. a refused receipt into a fresh key_dir leaves no directory behind', async () => {
+		const user = 92;
+		const bad = chunk({ keyDir: 'kd_badidx', chunkIndex: 9, totalChunks: 4, uploadId: hexId(920) });
+		expect((await refusalOf(door(bad, user))).code).toBe('media.upload_rejected');
+		expect(existsSync(stagingDir(user, 'kd_badidx', ROOT))).toBe(false);
+		const forged = chunk({
+			keyDir: 'kd_sniff',
+			chunked: false,
+			fileName: 'photo.jpg',
+			blob: new TextEncoder().encode('<?php not an image'),
+		});
+		await refusalOf(door(forged, user));
+		expect(existsSync(stagingDir(user, 'kd_sniff', ROOT))).toBe(false);
+	});
+
+	test('13. the sweep removes a key_dir left empty past the TTL, keeps a fresh one', async () => {
+		const user = 93;
+		const stale = stagingDir(user, 'kd_stale', ROOT);
+		const fresh = stagingDir(user, 'kd_fresh', ROOT);
+		mkdirSync(stale, { recursive: true });
+		mkdirSync(fresh, { recursive: true });
+		const old = new Date(Date.now() - STAGING_ORPHAN_TTL_MS - 60_000);
+		utimesSync(stale, old, old);
+		rmSync(resolve(stagingBase(ROOT), STAGING_SWEEP_STAMP), { force: true });
+		await maybeSweepAllStaging(ROOT);
+		expect(existsSync(stale)).toBe(false);
+		expect(existsSync(fresh)).toBe(true);
+	});
+});
+
 describe('RCZ-031 no synchronous fallback', () => {
 	test('7. the synchronous half refuses loudly on a ledger nobody read', () => {
 		expect(() => admitStagingIntake(79, { bytes: 1, entries: 1, transfers: 1 }, ROOT)).toThrow(

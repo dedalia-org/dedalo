@@ -667,7 +667,6 @@ function receiveAdmitted(
 	maxSizeBytes?: number,
 ): UploadReceiveResult {
 	const { dir, upDir, uploadId } = at;
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
 	const proposal = stagedTmpName(parsed.fileName);
 	// TWO NAMES, TWO PURPOSES: `proposal` is the filesystem segment, `name` is the
 	// provenance the record will carry (see UploadReceiveResult.name).
@@ -679,6 +678,7 @@ function receiveAdmitted(
 		// through the SAME completion path a chunked upload takes, so both flows
 		// verify identically and both allocate a collision-free name.
 		sniffAndValidate(parsed.blob, extension);
+		ensureKeyDir(dir);
 		mkdirSync(upDir, { recursive: true, mode: 0o700 });
 		// PER-REQUEST scratch name, not a fixed 'whole': without a client-supplied
 		// upload_id two concurrent single-shot POSTs of the SAME file name DERIVE the
@@ -731,7 +731,22 @@ function receiveAdmitted(
 		}
 	}
 
-	return stageChunkPart(parsed, upDir, { proposal, name, extension, uploadId }, maxSizeBytes);
+	return stageChunkPart(
+		parsed,
+		{ dir, upDir },
+		{ proposal, name, extension, uploadId },
+		maxSizeBytes,
+	);
+}
+
+/**
+ * The key_dir, created only once a receipt passed its checks (review of cb48ee3354):
+ * a refused receipt into a fresh key_dir must leave no empty directory behind — the
+ * staging ceilings count files, so empty key_dirs would escape every one of them.
+ * A key_dir emptied later is collected by the background sweep (staging_gc.ts).
+ */
+function ensureKeyDir(dir: string): void {
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
 }
 
 /**
@@ -741,11 +756,12 @@ function receiveAdmitted(
  */
 function stageChunkPart(
 	parsed: ParsedUpload,
-	upDir: string,
+	at: { dir: string; upDir: string },
 	names: { proposal: string; name: string; extension: string; uploadId: string },
 	maxSizeBytes?: number,
 ): UploadReceiveResult {
 	const { proposal, name, extension, uploadId } = names;
+	const { dir, upDir } = at;
 	// Chunked: store the part inside THIS transfer's artifact dir. The client
 	// drives the join once it has counted all chunks. Echo index/total so its
 	// counter works, and the upload id so the join can find these parts.
@@ -755,6 +771,7 @@ function stageChunkPart(
 			publicMessage: 'upload: chunk_index is outside the declared total_chunks',
 		});
 	}
+	ensureKeyDir(dir);
 	mkdirSync(upDir, { recursive: true, mode: 0o700 });
 	// CUMULATIVE CEILING AT RECEIPT (MEDIA-03). The per-request cap in
 	// parseUploadRequest bounds one part; the documented ceiling is on the file,
