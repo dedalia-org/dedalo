@@ -1048,6 +1048,7 @@ render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-web@$I.service.d/10-dedalo
 [Service]
 User=dw_@@INSTANCE@@
 Group=@@GROUP@@
+ExecStartPre=@@HTTPD@@ -t -f @@RULES_DIR@@/backend.conf
 ExecStart=
 ExecStart=@@HTTPD@@ -DFOREGROUND -f @@RULES_DIR@@/backend.conf
 SocketBindDeny=any
@@ -1055,12 +1056,10 @@ SocketBindAllow=tcp:@@BACKEND_PORT@@
 EOF
 ```
 
-Test the configuration, then start the backend:
+Start the backend. The unit tests its configuration itself before every start (the drop-in's `ExecStartPre`), as `dw_<i>` and after systemd has made its runtime directory `/run/dedalo-web-<i>`. Do not run `apache2 -t -f` / `httpd -t -f` on `backend.conf` as root before the first start: the configuration names that runtime directory, which exists only while the unit runs, so the test fails on the missing directory, whatever the configuration says. A failed test fails the start; `journalctl -u "dedalo-web@$I.service"` shows why.
 
 ```shell
 sudo systemctl daemon-reload
-sudo apache2 -t -f "$RULES/backend.conf"                    # Debian and Ubuntu
-sudo httpd -t -f "$RULES/backend.conf"                      # RHEL family
 sudo systemctl enable --now "dedalo-web@$I.service"
 ```
 

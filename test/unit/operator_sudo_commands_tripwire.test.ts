@@ -1173,16 +1173,6 @@ const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
 		reason:
 			"creates the account of an Apache instance's own web backend (owner ruling E4): its only group the service group, no home, no login — names only",
 	},
-	{
-		argv: 'apache2 -t -f $RULES/backend.conf',
-		reason:
-			"tests the instance backend's configuration (Debian/Ubuntu): reads root's own file under /etc/apache2/dedalo/<i> (the choice block's RULES), changes nothing",
-	},
-	{
-		argv: 'httpd -t -f $RULES/backend.conf',
-		reason:
-			"tests the instance backend's configuration (RHEL family): reads root's own file under /etc/httpd/dedalo/<i>, changes nothing",
-	},
 	{ argv: 'crb enable', reason: "RHEL's CodeReady Builder repository switch: no operand" },
 	{
 		argv: 'a2ensite dedalo-<i>',

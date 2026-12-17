@@ -73,6 +73,11 @@
 # --config: the test reads that file (`<binary> -t -f <file>`): an Apache
 # instance's OWN backend (dedalo-web@<i> — owner ruling E4), which is what
 # includes the Apache copy; its service is that unit, never the host's Apache.
+# With --reload, a backend whose unit is NOT RUNNING is neither tested here nor
+# reloaded (RCZ-037): its configuration's DefaultRuntimeDir is the unit's
+# RuntimeDirectory, absent while it is stopped, so a test as root fails on the
+# directory, never on the copies. The unit tests them itself at its next start
+# (its drop-in's ExecStartPre), and a failed test fails that start.
 #
 # The test and the reload are bounded (60 s — `bounded`): one that hangs fails,
 # and a failed test still puts the previous copies back. Run as root, the
@@ -1448,6 +1453,10 @@ bounded() {
 web_test() {
 	if [ -n "$CONFIG" ]; then bounded "$WEB_BIN" -t -f "$CONFIG"; else bounded "$WEB_BIN" -t; fi
 }
+if [ -n "$CONFIG" ] && [ -n "$SERVICE" ] && ! systemctl is-active --quiet "$SERVICE"; then
+	echo "dedalo-media-rules: $SERVICE is not running — not tested here (its runtime dir exists only while it runs) and not reloaded; its next start tests the copies (ExecStartPre): systemctl start $SERVICE" >&2
+	exit 0
+fi
 if ! web_test >&2; then
 	restore_previous
 	echo "dedalo-media-rules: the web server configuration test FAILED (or did not finish) — the previous copies are back; nothing reloaded" >&2

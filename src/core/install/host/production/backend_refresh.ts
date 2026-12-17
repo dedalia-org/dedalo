@@ -20,8 +20,10 @@
  *     only: the backend's test below judges them), the backend's files (only
  *     those that moved), its template unit when the template decision writes
  *     it, daemon-reload (template or drop-in moved), the backend's
- *     configuration TEST, enable, then a graceful reload — a restart when it
- *     was not running or its unit moved. Nothing moved and the unit running:
+ *     configuration TEST — as root while the unit RUNS (its runtime dir, which
+ *     the configuration names, exists only then — RCZ-037), else by the unit
+ *     itself (ExecStartPre) at the start — enable, then a graceful reload — a
+ *     restart when it was not running or its unit moved. Nothing moved and the unit running:
  *     nothing at all. A failure puts every backend file back as it was, stops a
  *     backend this refresh started, and refuses — the host's site is not
  *     touched yet, so the instance keeps serving as before;
@@ -361,7 +363,13 @@ function convergeBackend(
 	return { due: [...steps, copiesMoved].includes(true), restart: template || dropinMoved };
 }
 
-/** The test, then the unit enabled and (re)started — reloaded gracefully when it runs and its unit did not move. */
+/**
+ * The test, then the unit enabled and (re)started — reloaded gracefully when it runs and
+ * its unit did not move. Root tests only a RUNNING backend (RCZ-037: the configuration's
+ * DefaultRuntimeDir is the unit's RuntimeDirectory, absent while it is stopped — a test
+ * then fails on the directory, never on the configuration); a stopped one is tested by
+ * its own ExecStartPre, and a failed test fails the restart (refused, files put back).
+ */
 function startBackend(
 	ctx: HostPlanCtx,
 	deps: BackendRefreshDeps,
@@ -370,7 +378,7 @@ function startBackend(
 ): void {
 	const unit = backendUnit(ctx.paths.instance);
 	if (restart) deps.systemctl(['daemon-reload']);
-	mustRun(deps, backendConfigTest(ctx).argv, "the web backend's configuration test");
+	if (running) mustRun(deps, backendConfigTest(ctx).argv, "the web backend's configuration test");
 	deps.systemctl(['enable', unit]);
 	deps.systemctl([running && !restart ? 'reload' : 'restart', unit]);
 }

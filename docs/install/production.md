@@ -469,7 +469,7 @@ sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i
   --reload /usr/sbin/apache2 dedalo-web@<i>.service --config /etc/apache2/dedalo/<i>/backend.conf
 ```
 
-On Apache the copy is served by the instance's own web backend, `dedalo-web@<i>.service`: the script tests that backend's configuration (`--config`) and reloads it, and the host's Apache is not touched.
+On Apache the copy is served by the instance's own web backend, `dedalo-web@<i>.service`: the script tests that backend's configuration (`--config`) and reloads it, and the host's Apache is not touched. When the backend is not running, the script neither tests nor reloads it: the configuration names the unit's runtime directory, which exists only while the unit runs. The unit tests the new copy itself at its next start (`systemctl start dedalo-web@<i>.service`), and a failed test fails that start.
 
 The script accepts a rule file only if it is this release's rules with only the values the engine fills in changed, and a copy that fails the configuration test is put back. With `--require-source`, a missing rule file is refused and the current copy stays: the engine writes its rule files in every mode once it has started, so a missing one means the media tree is not mounted. The site itself does not change with the mode: with the gate off, the copy holds only the hardening (no access gate), so turning the gate on later is this refresh, never a new site.
 

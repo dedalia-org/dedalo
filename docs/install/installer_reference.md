@@ -1355,6 +1355,8 @@ instance's own web backend instead (`--reload /usr/sbin/apache2
 dedalo-web@<i>.service --config /etc/apache2/dedalo/<i>/backend.conf`; `httpd`
 on the RHEL family): on Apache every instance runs its own Apache behind the
 host's site ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)).
+A backend that is not running is neither tested nor reloaded: it tests the copy
+itself at its next start (the unit's `ExecStartPre`).
 An update rewrites the engine's rule files, never the copy: when a release
 changes the rules, the web server keeps serving the old gate until root renders
 the copy again. The update's `host_units` check reads the copy and, when it is

@@ -573,6 +573,29 @@ function backendAnswers(variant: HostVariant, identity: ScratchIdentity): Record
 		},
 		{ match: `/usr/bin/getent passwd ${user}`, exit: 2 },
 		{ match: `/usr/bin/id -Gn ${user}`, stdout: `${identity.group}\n` },
+		...backendRuntimeAnswers(variant),
+	];
+}
+
+/**
+ * The backend's runtime dir as systemd keeps it (RCZ-037): the unit's
+ * RuntimeDirectory=dedalo-web-%i exists only once the unit was started. httpd
+ * judges the configuration's DefaultRuntimeDir at PARSE time, so `<httpd> -t -f
+ * backend.conf` answers as the real one does — a syntax error — while the dir is
+ * absent (measured: Apache 2.4.67, "DefaultRuntimeDir must be a valid directory").
+ */
+function backendRuntimeAnswers(variant: HostVariant): RecordedResponse[] {
+	const httpd = osRowById(variant.os).web.apache.backend?.httpd as string;
+	const runtime = `/run/dedalo-web-${INSTANCE}/`;
+	return [
+		{ match: `/usr/bin/systemctl restart dedalo-web@${INSTANCE}.service`, creates: [runtime] },
+		{ match: `/usr/bin/systemctl start dedalo-web@${INSTANCE}.service`, creates: [runtime] },
+		{ match: `${httpd} -t -f `, whenPath: runtime },
+		{
+			match: `${httpd} -t -f `,
+			exit: 1,
+			stderr: `AH00526: Syntax error on line 9 of backend.conf:\nDefaultRuntimeDir must be a valid directory, absolute or relative to ServerRoot\n`,
+		},
 	];
 }
 

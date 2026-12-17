@@ -20,8 +20,12 @@
  *    root:<group>) — one secret per instance, KEPT across re-renders (read back
  *    from the host side), never in a command a Review lists — and the unit's
  *    drop-in;
- *  - THE UNIT dedalo-web@<i>: daemon-reload, the backend's configuration
- *    tested (`<httpd> -t -f backend.conf`), enabled, (re)started.
+ *  - THE UNIT dedalo-web@<i>: daemon-reload, enabled, (re)started — the
+ *    backend's configuration TESTED BY THE UNIT (the drop-in's
+ *    `ExecStartPre=<httpd> -t -f backend.conf`, RCZ-037: run after systemd made
+ *    the runtime dir the configuration names; a root-side test before the
+ *    first start fails on that absent dir, never on the configuration). A
+ *    failed test fails the restart, and the step with it.
  *
  * The host Apache's account never joins the instance group on this topology;
  * a conversion takes it OUT of the group only when the install record says the
@@ -154,7 +158,12 @@ export function backendUserCommand(ctx: HostPlanCtx): ExecCommand {
 	);
 }
 
-/** The backend's configuration test (`<httpd> -t -f <conf>`). */
+/**
+ * The backend's configuration test as root (`<httpd> -t -f <conf>`) — valid ONLY while
+ * the unit runs: the configuration's DefaultRuntimeDir is the unit's RuntimeDirectory,
+ * which exists only then (RCZ-037). The verify (after the start) and a refresh of a
+ * RUNNING backend (before its graceful reload) use it; every start tests in the unit.
+ */
 export function backendConfigTest(ctx: HostPlanCtx): ExecCommand {
 	return {
 		kind: 'exec',
@@ -165,14 +174,22 @@ export function backendConfigTest(ctx: HostPlanCtx): ExecCommand {
 	};
 }
 
-/** daemon-reload, the test, enable, (re)start — the backend serves the new configuration. */
+/**
+ * daemon-reload, enable, (re)start — the backend serves the new configuration. No
+ * root-side test: the unit's ExecStartPre tests it once its runtime dir exists (RCZ-037),
+ * and a failed test fails the restart.
+ */
 export function backendStartCommands(ctx: HostPlanCtx): HostCommand[] {
 	const unit = backendUnit(ctx.paths.instance);
 	return [
 		systemctl(ctx, 'daemon-reload', [], 'reload systemd'),
-		backendConfigTest(ctx),
 		systemctl(ctx, 'enable', [unit], `enable ${unit}`),
-		systemctl(ctx, 'restart', [unit], `start ${unit} (127.0.0.1:${backendOf(ctx).port})`),
+		systemctl(
+			ctx,
+			'restart',
+			[unit],
+			`start ${unit} (127.0.0.1:${backendOf(ctx).port}; the unit tests its configuration first)`,
+		),
 	];
 }
 

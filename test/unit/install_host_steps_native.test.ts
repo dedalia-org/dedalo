@@ -3638,10 +3638,25 @@ describe('owner ruling E4: the Apache instance backend, through the installer', 
 		expect(log).toContain(
 			`/usr/sbin/useradd --system --gid ded_${INSTANCE} --no-user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin ${BACKEND_USER}`,
 		);
-		const test = log.indexOf(`/usr/sbin/apache2 -t -f ${BACKEND_RULES}/backend.conf`);
+		// RCZ-037: the scratch host answers `<httpd> -t -f backend.conf` as httpd does — a
+		// syntax error while the unit's RuntimeDirectory (the configuration's
+		// DefaultRuntimeDir) is absent, i.e. before its first start. The install completes
+		// (outcome above) because the UNIT tests its configuration (ExecStartPre, after
+		// systemd made the dir); no root-side test runs before the start.
 		const start = log.indexOf(`/usr/bin/systemctl restart dedalo-web@${INSTANCE}.service`);
-		expect(test).toBeGreaterThan(-1);
-		expect(start).toBeGreaterThan(test);
+		expect(start).toBeGreaterThan(-1);
+		const firstTest = log.indexOf(`/usr/sbin/apache2 -t -f ${BACKEND_RULES}/backend.conf`);
+		if (firstTest !== -1) expect(firstTest).toBeGreaterThan(start);
+		const dropin = readFileSync(
+			join(
+				host.root,
+				`/etc/systemd/system/dedalo-web@${INSTANCE}.service.d/10-dedalo-install.conf`,
+			),
+			'utf8',
+		);
+		expect(dropin).toContain(
+			`\nExecStartPre=/usr/sbin/apache2 -t -f ${BACKEND_RULES}/backend.conf\n`,
+		);
 		const entry = registryEntryOf(host, INSTANCE) as { web_backend_port?: number } | null;
 		expect(entry?.web_backend_port).toBe(648);
 		const fs = hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json'));
@@ -3678,12 +3693,13 @@ describe('owner ruling E4: the Apache instance backend, through the installer', 
 	});
 
 	test('a failed backend configuration test: the site back to stage 1, the backend files gone, the unit stopped', async () => {
+		// the unit's ExecStartPre test fails: systemd fails the start, so the restart exits 1
 		const { host, outcome } = await freshOn(DEBIAN_APACHE_LE, {
 			responses: [
 				{
-					match: `/usr/sbin/apache2 -t -f ${BACKEND_RULES}/backend.conf`,
+					match: `/usr/bin/systemctl restart dedalo-web@${INSTANCE}.service`,
 					exit: 1,
-					stderr: 'AH00526: Syntax error',
+					stderr: `Job for dedalo-web@${INSTANCE}.service failed because the control process exited with error code.`,
 				},
 			],
 		});

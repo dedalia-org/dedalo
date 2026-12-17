@@ -330,7 +330,17 @@ function publicationVhost(input: SiteInput, backend: ApacheBackend): string[] {
 	];
 }
 
-/** The backend unit's drop-in: its account, and the row's httpd on this configuration. */
+/**
+ * The backend unit's drop-in: its account, and the row's httpd on this configuration —
+ * TESTED BY THE UNIT ITSELF before every start (RCZ-037): `ExecStartPre=<httpd> -t -f
+ * <conf>` runs after systemd made the RuntimeDirectory the configuration names
+ * (`DefaultRuntimeDir`, which httpd judges at parse time: a test run before the unit
+ * ever started — a fresh install, a conversion, a stopped backend — fails on the absent
+ * directory, never on the configuration), as dw_<i> inside the unit's own sandbox: what
+ * it passes is exactly what the start then reads. A failed test fails the start
+ * (`systemctl restart` exits non-zero). A root-side test is run only while the unit runs
+ * (its directory exists), before a graceful reload (backend_refresh.ts startBackend).
+ */
 export function renderBackendDropin(
 	stamp: string,
 	backend: ApacheBackend,
@@ -342,6 +352,7 @@ export function renderBackendDropin(
 		'[Service]',
 		`User=${backendUser(backend.instance)}`,
 		`Group=${group}`,
+		`ExecStartPre=${httpd} -t -f ${backend.files.conf}`,
 		'ExecStart=',
 		`ExecStart=${httpd} -DFOREGROUND -f ${backend.files.conf}`,
 		// its capability binds ITS port and no other (review E4 #1): never the host's

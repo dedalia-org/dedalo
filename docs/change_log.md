@@ -1478,6 +1478,12 @@ Merged since the last release; these ship with the next one.
 
     Every Dédalo table that stores records allows one row per record, except the publication activity log (`matrix_activity_diffusion`): new installations created it without that rule, although the database settings declare it. New installations now include it. An updated installation adds it in the background after the server starts: because v7 is still in beta, the publication activity log is emptied to do so, and the server log says how many rows were removed. Its history of past publications and any pending unpublish retries are lost; the next publication starts the log again.
 
+- **A fresh production install on Apache no longer fails at the site step.**
+
+    Every Apache instance runs its own web backend, `dedalo-web@<i>.service`. The installer tested that backend's configuration as root before its first start, and the test always failed: the configuration names the unit's runtime directory, which exists only while the unit runs. So every fresh Apache production install stopped at the site step, and `--refresh-units` refused to convert an earlier Apache install.
+
+    The backend now tests its configuration itself before every start (`ExecStartPre` in its drop-in), after systemd has made that directory. A failed test fails the start, as before. `--refresh-units` and the media-rules refresh test as root only a backend that is running. A stopped one tests the new configuration at its next start. The manual install no longer runs the test by hand before the first start ([Manual install](./install/manual_install.md)).
+
 - **After "update external data" rewrites a list, the lists that depend on it are now updated reliably, and retried after a failure or a restart.**
 
     The "update external data" button of a related-records list recomputes that list from the current data. When the list changed and other lists are built from it in turn, their update used to run with no record kept: a failure, or a server restart at that moment, left them out of date, and pressing the button again did not fix them because the first list was already current. Their update is now recorded as a pending task together with the change: it is removed once done, kept with its error when it fails, and carried out at the next start of the server when the server stopped first.

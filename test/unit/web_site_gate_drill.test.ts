@@ -69,6 +69,9 @@ import {
 	BACKEND_SECRET_HEADER,
 	backendFiles,
 	PUBLICATION_MEDIA_HOST,
+	renderApacheBackend,
+	renderBackendSecret,
+	renderFrontendSecret,
 } from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { productionMediaRules, renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
@@ -810,6 +813,34 @@ describe.skipIf(apacheMissing && !LINUX)(
 			await withApache('private', publicationLegs, undefined, publicationMedia(true));
 			await withApache('private', publicationUnpushedLegs, undefined, publicationMedia(false));
 		}, 60_000);
+		// RCZ-037: the premise of the installer's command order, on the real httpd — the backend's
+		// configuration names the unit's RuntimeDirectory as DefaultRuntimeDir, which httpd judges
+		// at PARSE time: `-t -f` fails on the absent dir (before the unit's first start), passes
+		// once systemd made it. So the test runs in the unit (ExecStartPre), never as root before.
+		test('(j) RCZ-037: `httpd -t -f backend.conf` fails while the runtime dir is absent, passes once it exists', () => {
+			const root = mkdtempSync(join(DIR, 'runtime_'));
+			const input = siteInput(root, freePort(), join(root, 'engine.sock'), true, 'private');
+			const backend = localBackend(join(root, 'backend', 'zzrt'), 'zzrt', freePort());
+			mkdirSync(backend.dir, { recursive: true });
+			const conf = runnableBackendConf(renderApacheBackend(input, backend), backend);
+			const run = join(backend.dir, 'run');
+			assertDrillScratch('RCZ-037 leg', backend.files.conf, run);
+			writeFileSync(backend.files.conf, conf);
+			writeFileSync(backend.files.frontendSecret, renderFrontendSecret(DRILL_BACKEND_SECRET));
+			writeFileSync(backend.files.backendSecret, renderBackendSecret(DRILL_BACKEND_SECRET));
+			rmSync(run, { recursive: true, force: true });
+			const test = () =>
+				Bun.spawnSync([apacheBinary(), '-t', '-f', backend.files.conf], {
+					stdout: 'pipe',
+					stderr: 'pipe',
+				});
+			const absent = test();
+			expect(absent.exitCode).not.toBe(0);
+			expect(absent.stderr.toString()).toContain('DefaultRuntimeDir must be a valid directory');
+			mkdirSync(run);
+			const present = test();
+			expect(present.exitCode, present.stderr.toString()).toBe(0);
+		});
 		test("(i) the whole one-machine topology: the publication site, from the agent's own web include, serves Rule B through the backend", async () => {
 			let media = '';
 			let config = '';

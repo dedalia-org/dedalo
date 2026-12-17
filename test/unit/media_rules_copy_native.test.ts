@@ -1154,6 +1154,51 @@ describe('(5b) --config: the test reads the named configuration', () => {
 		expect(readFileSync(argvLog, 'utf8')).toBe('-t\n');
 		expect(copied(r)).toBe('previous\n');
 	});
+	/** A `systemctl` shim: `is-active` answers `active` (0) or not (3); every call logged. */
+	function systemctlShim(active: boolean): { dir: string; calls: string } {
+		const dir = mkdtempSync(join(base, 'systemctl_'));
+		const calls = join(dir, 'calls');
+		writeFileSync(
+			join(dir, 'systemctl'),
+			`#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n[ "$1" = is-active ] && exit ${active ? 0 : 3}\nexit 0\n`,
+		);
+		chmodSync(join(dir, 'systemctl'), 0o755);
+		return { dir, calls };
+	}
+	// RCZ-037: the backend's DefaultRuntimeDir is its unit's RuntimeDirectory, absent while the
+	// unit is stopped — a root test then fails on the directory, never on the copies. The binary
+	// below answers as httpd does there (exit 1), so a script that tests a stopped backend refuses.
+	test('RCZ-037: --reload of a STOPPED backend: not tested, not reloaded, the copies stay (its ExecStartPre tests them)', () => {
+		const { bin, argvLog } = recordingBinary();
+		writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${argvLog}'\nexit 1\n`);
+		const shim = systemctlShim(false);
+		const r = run(
+			{},
+			['--apache', '--reload', bin, 'dedalo-web@x.service', '--config', '/etc/b/backend.conf'],
+			undefined,
+			{ pathFirst: shim.dir },
+		);
+		expect(r.code, r.err).toBe(0);
+		expect(r.err).toContain('dedalo-web@x.service is not running');
+		expect(existsSync(argvLog)).toBe(false);
+		expect(readFileSync(shim.calls, 'utf8')).toBe('is-active --quiet dedalo-web@x.service\n');
+		expect(existsSync(join(r.dest, 'media_protection.conf'))).toBe(true);
+	});
+	test('RCZ-037 control: --reload of a RUNNING backend: tested on its configuration, then reloaded', () => {
+		const { bin, argvLog } = recordingBinary();
+		const shim = systemctlShim(true);
+		const r = run(
+			{},
+			['--apache', '--reload', bin, 'dedalo-web@x.service', '--config', '/etc/b/backend.conf'],
+			undefined,
+			{ pathFirst: shim.dir },
+		);
+		expect(r.code, r.err).toBe(0);
+		expect(readFileSync(argvLog, 'utf8')).toBe('-t -f /etc/b/backend.conf\n');
+		expect(readFileSync(shim.calls, 'utf8')).toBe(
+			'is-active --quiet dedalo-web@x.service\nreload dedalo-web@x.service\n',
+		);
+	});
 	test('a relative --config is refused before anything is copied', () => {
 		const r = run({}, ['--apache', '--config', 'backend.conf']);
 		expect(r.code).toBe(1);

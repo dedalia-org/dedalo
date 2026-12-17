@@ -77,6 +77,7 @@ import {
 	siteText,
 	WEB_LOCK_DIR,
 } from '../../src/core/install/host/production/web.ts';
+import { hostRefuse } from '../../src/core/install/host/refuse.ts';
 import { ownEntry, updateEntry } from '../../src/core/install/host/registry.ts';
 import { ROOT_RUN_SCRIPTS } from '../../src/core/install/host/systemd/render.ts';
 import {
@@ -1311,6 +1312,14 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 					return { exitCode: 0, output: `ded_${INSTANCE}\n` };
 				// the backend unit is not running before the conversion
 				if (argv.includes('is-active') && argv.includes(UNIT)) return { exitCode: 3, output: '' };
+				// RCZ-037: so its RuntimeDirectory (the configuration's DefaultRuntimeDir) is
+				// absent, and a root-side test answers as httpd does there — a syntax error
+				if (argv[1] === '-t' && argv[2] === '-f' && argv[3]?.endsWith('/backend.conf'))
+					return {
+						exitCode: 1,
+						output:
+							'DefaultRuntimeDir must be a valid directory, absolute or relative to ServerRoot',
+					};
 				return { exitCode: 0, output: '' };
 			},
 			...over,
@@ -1326,7 +1335,7 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		return { exitCode: 1, output: 'AH00526: Syntax error' };
 	}
 
-	test('converted: dw_<i>, the port claimed, backend files, tested then enabled + started, the site proxies, the recorded membership left', async () => {
+	test('converted: dw_<i>, the port claimed, backend files, enabled + started (the unit tests its configuration — RCZ-037), the site proxies, the recorded membership left', async () => {
 		const scene = await preE4Scene(true);
 		const report = refreshUnitsVerb(INSTANCE, convertingDeps(scene));
 		const root = scene.host.root;
@@ -1334,13 +1343,14 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		const useradd = order.findIndex(
 			(line) => line.includes(`/useradd `) && line.endsWith(BACKEND_USER),
 		);
-		const test = order.indexOf(`<root> /usr/sbin/apache2 -t -f ${RULES}/backend.conf`);
+		// RCZ-037: a stopped backend is never tested as root (its runtime dir is absent:
+		// convertingDeps answers that test as httpd does) — the unit's ExecStartPre tests it
+		expect(order).not.toContain(`<root> /usr/sbin/apache2 -t -f ${RULES}/backend.conf`);
 		const enable = order.indexOf(`enable ${UNIT}`);
 		const restart = order.indexOf(`restart ${UNIT}`);
 		const gpasswd = order.indexOf(`<root> /usr/bin/gpasswd -d www-data ded_${INSTANCE}`);
 		expect(useradd).toBeGreaterThan(-1);
-		expect(test).toBeGreaterThan(useradd);
-		expect(enable).toBeGreaterThan(test);
+		expect(enable).toBeGreaterThan(useradd);
 		expect(restart).toBeGreaterThan(enable);
 		// the host's account leaves the group only once the host's Apache SERVES the
 		// proxying site — after its reload, never before (review E4 #8)
@@ -1406,7 +1416,7 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		).toEqual([]);
 	});
 
-	test('second review #1b: RHEL — the conversion re-loads the module, then labels the port and the runtime dir, before the backend test; the record carries both', async () => {
+	test('second review #1b: RHEL — the conversion re-loads the module, then labels the port and the runtime dir, before the backend starts; the record carries both', async () => {
 		const el: HostVariant = { os: 'el10', web: 'apache', tls: SCENE_VARIANT.tls };
 		const scene = await preE4Scene(false, el);
 		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
@@ -1420,11 +1430,11 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 				line.startsWith('<root> /usr/sbin/semanage fcontext -a -t httpd_var_run_t ') &&
 				line.includes(`dedalo-web-${INSTANCE}`),
 		);
-		const test = order.findIndex((line) => line.includes('/usr/sbin/httpd -t -f '));
+		const start = order.indexOf(`restart ${UNIT}`);
 		expect(load).toBeGreaterThan(-1);
 		expect(port).toBeGreaterThan(load);
 		expect(fcontext).toBeGreaterThan(load);
-		expect(test).toBeGreaterThan(Math.max(port, fcontext));
+		expect(start).toBeGreaterThan(Math.max(port, fcontext));
 		const created = createdOf(scene);
 		expect(created.web_backend_port_label).toBe(true);
 		expect(
@@ -1547,15 +1557,23 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 					for (const path of copyPaths) writeFileSync(path, '# a copy the backend refuses\n');
 				return backendTestFails(scene, argv) ?? failing.runRoot(argv);
 			},
+			// RCZ-037: a stopped backend is tested by its unit (ExecStartPre) — a failed test
+			// fails the start, which systemctl reports as a non-zero exit (the CLI's refusal)
+			systemctl: (argv: readonly string[]) => {
+				failing.systemctl(argv);
+				if (argv[0] === 'restart' && argv[1] === UNIT)
+					hostRefuse('install.step_failed', `systemctl ${argv.join(' ')} exited 1`);
+			},
 		};
-		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/configuration test FAILED/);
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/systemctl restart .* exited 1/);
 		for (const path of [BACKEND_FILES[0], BACKEND_FILES[3]] as string[])
 			expect(existsSync(join(scene.host.root, path)), path).toBe(false);
 		// review E4 #3/#4: the untested copies never stay
 		expect(copyPaths.map((path) => readFileSync(path, 'utf8'))).toEqual(copiesBefore);
 		expect(readFileSync(site, 'utf8')).toBe(siteBefore);
 		expect(lines(scene).filter((line) => line.includes('gpasswd'))).toEqual([]);
-		expect(lines(scene)).not.toContain(`enable ${UNIT}`);
+		// the backend this refresh made is stopped and disabled again
+		expect(lines(scene)).toContain(`<root> /usr/bin/systemctl disable --now ${UNIT}`);
 	});
 
 	test('review E4 #5: a held-back dedalo-web@ template of an EARLIER release runs as it is — no refusal; refused only when absent', async () => {
