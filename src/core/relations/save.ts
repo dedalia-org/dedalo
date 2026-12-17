@@ -937,6 +937,41 @@ export async function validateRelationInsertVerdict(
 }
 
 /**
+ * The CSV APPEND's door (append_merge.ts mergeRelationItems): the length-1
+ * verdict ({@link validateRelationInsertVerdict}) of EVERY incoming locator, in
+ * ONE batch — each judged with `existingItems` (the stored slot) plus the
+ * locators accepted before it, a duplicate naming the item the law matched
+ * (`duplicateOf`, by reference: a stored item or an earlier element's accepted
+ * value). A constraint refusal THROWS, the first in input order — the row
+ * rolls back, as it did when the length-1 door threw at that element. One call
+ * builds the dedup / stored / cap indexes once; the append used to call the
+ * length-1 door per element with `stored + accepted` copied in, rebuilding them
+ * per element — O(m·(s+m)) for an import of m locators onto s stored
+ * (RCZ, Z1 sweep of the RCZ-004 class).
+ */
+export async function validateRelationAppendVerdicts(
+	rawValues: readonly Record<string, unknown>[],
+	context: RelationInsertContext,
+): Promise<
+	{
+		value: Record<string, unknown> | null;
+		code?: RelationInsertRefusalCode;
+		duplicateOf?: unknown;
+	}[]
+> {
+	const { outcomes } = await validateRelationInserts([...rawValues], context);
+	const constraint = outcomes.find(
+		(outcome) => outcome.status === 'refused' && isConstraintRefusal(outcome),
+	);
+	if (constraint !== undefined) throw refusalToError(constraint, context);
+	return outcomes.map((outcome) =>
+		outcome.status === 'refused'
+			? { value: null, code: outcome.code, duplicateOf: outcome.duplicateOf }
+			: { value: outcome.value ?? null },
+	);
+}
+
+/**
  * The length-1 door's contract over a WHOLE array, in ONE batch (RCZ-004): each
  * element judged exactly as `validateRelationInsert` judges it with the
  * elements accepted before it as its existing items — a constraint refusal

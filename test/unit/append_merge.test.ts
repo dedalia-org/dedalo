@@ -21,6 +21,7 @@ import {
 	mergeGeoLayers,
 	paragraphFragment,
 	type RelationAppendValidator,
+	type RelationAppendVerdict,
 	resolveAppendedIdMap,
 } from '../../src/core/section/record/append_merge.ts';
 
@@ -39,15 +40,42 @@ function input(overrides: Partial<AppendMergeInput>): AppendMergeInput {
 	};
 }
 
+/** One locator's verdict given what is already present (the length-1 law). */
+type OneVerdict = (raw: AppendItem, existing: readonly unknown[]) => Promise<RelationAppendVerdict>;
+
+/**
+ * The batch contract of the injected law (relations/save.ts
+ * validateRelationAppendVerdicts), built from a length-1 law: each raw judged
+ * with stored + the values accepted before it, in order — what the real door
+ * does in one indexed pass. `batches` records each batch call.
+ */
+function perItem(
+	one: OneVerdict,
+	batches: (readonly AppendItem[])[] = [],
+): RelationAppendValidator {
+	return async (raws, stored) => {
+		batches.push(raws);
+		const present: unknown[] = [...stored];
+		const verdicts: RelationAppendVerdict[] = [];
+		for (const raw of raws) {
+			const verdict = await one(raw, [...present]);
+			if (verdict.value !== null) present.push(verdict.value);
+			verdicts.push(verdict);
+		}
+		return verdicts;
+	};
+}
+
 /**
  * A stand-in for validateRelationInsert: normalizes (type, from_component_tipo,
  * int section_id) and drops a duplicate over section_id|section_tipo|type|tag_id.
- * Records every call so the test can assert what the merge handed it.
+ * Records every judged locator so the test can assert what the merge handed it.
  */
 function fakeLaw(
 	calls: { raw: AppendItem; existing: readonly unknown[] }[],
+	batches: (readonly AppendItem[])[] = [],
 ): RelationAppendValidator {
-	return async (raw, existing) => {
+	return perItem(async (raw, existing) => {
 		calls.push({ raw, existing });
 		const value: AppendItem = {
 			...raw,
@@ -61,7 +89,7 @@ function fakeLaw(
 		};
 		const match = existing.find((item) => key(item) === key(value));
 		return match === undefined ? { value } : { value: null, code: 'duplicate', duplicateOf: match };
-	};
+	}, batches);
 }
 
 describe('relations (items)', () => {
@@ -135,7 +163,7 @@ describe('relations (items)', () => {
 	});
 
 	test('a drop the law makes for another reason (bad form) pairs with nothing', async () => {
-		const law: RelationAppendValidator = async () => ({ value: null, code: 'bad_form' });
+		const law = perItem(async () => ({ value: null, code: 'bad_form' }));
 		const result = await mergeAppend(
 			input({
 				family: 'relation',
@@ -161,7 +189,11 @@ describe('relations (items)', () => {
 				family: 'relation',
 				stored: [storedA, typedA],
 				incoming: [{ id: 30, section_id: 1, section_tipo: 'test3' }],
-				validateRelation: async () => ({ value: null, code: 'duplicate', duplicateOf: typedA }),
+				validateRelation: perItem(async () => ({
+					value: null,
+					code: 'duplicate',
+					duplicateOf: typedA,
+				})),
 			}),
 		);
 		expect(result.skipped).toEqual([{ index: 0, reason: 'duplicate' }]);
@@ -174,7 +206,7 @@ describe('relations (items)', () => {
 				family: 'relation',
 				stored: [storedA],
 				incoming: [{ id: 31, section_id: 1, section_tipo: 'test3' }],
-				validateRelation: async () => ({ value: null, code: 'autoreference' }),
+				validateRelation: perItem(async () => ({ value: null, code: 'autoreference' })),
 			}),
 		);
 		expect(result.skipped).toEqual([{ index: 0, reason: 'dropped' }]);
@@ -193,7 +225,11 @@ describe('relations (items)', () => {
 				family: 'relation',
 				stored: [legacy],
 				incoming: [{ id: 32, section_id: 5, section_tipo: 'test3' }],
-				validateRelation: async () => ({ value: null, code: 'duplicate', duplicateOf: legacy }),
+				validateRelation: perItem(async () => ({
+					value: null,
+					code: 'duplicate',
+					duplicateOf: legacy,
+				})),
 			}),
 		);
 		expect(result.items[0]).toBe(legacy);
@@ -227,7 +263,11 @@ describe('relations (items)', () => {
 						id_key: 1,
 					},
 				],
-				validateRelation: async () => ({ value: null, code: 'duplicate', duplicateOf: frame }),
+				validateRelation: perItem(async () => ({
+					value: null,
+					code: 'duplicate',
+					duplicateOf: frame,
+				})),
 			}),
 		);
 		expect(result.skipped).toEqual([{ index: 0, reason: 'duplicate' }]);

@@ -1881,17 +1881,17 @@ async function mergeAppendForSave(
 async function relationAppendValidator(
 	context: AppendSaveContext,
 ): Promise<RelationAppendValidator> {
-	const { validateRelationInsertVerdict } = await import('../../relations/save.ts');
+	const { validateRelationAppendVerdicts } = await import('../../relations/save.ts');
 	const { request } = context;
-	return (raw, existingItems) =>
-		validateRelationInsertVerdict(raw, {
+	return (raws, storedItems) =>
+		validateRelationAppendVerdicts(raws, {
 			componentTipo: request.componentTipo,
 			model: context.model,
 			hostSectionTipo: request.sectionTipo,
 			hostSectionId: request.sectionId,
 			translatable: context.translatable,
 			lang: context.lang,
-			existingItems: [...existingItems],
+			existingItems: [...storedItems],
 			pairing: context.dataframePairing,
 			principal: request.principal,
 			// gate 2b's identity of last resort (relations/save.ts attributedUserId)

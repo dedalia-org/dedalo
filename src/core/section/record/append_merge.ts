@@ -69,17 +69,21 @@ import { TC_PATTERN } from '../../resolve/tr_marks.ts';
 export type AppendItem = Record<string, unknown>;
 
 /**
- * The injected relation insert law: `validateRelationInsertVerdict` bound to
- * the save's context, with `existingItems` supplied per call. `value` is the
+ * The injected relation insert law, ONE CALL for the whole import
+ * (`validateRelationAppendVerdicts`, relations/save.ts, bound to the save's
+ * context): one verdict per raw locator, in order, each judged with
+ * `storedItems` plus the locators accepted before it. `value` is the
  * normalized locator, or null for a PHP-era drop (duplicate / bad form /
  * autoreference) — then `code` names which, and a `duplicate` carries the
- * existing item the law matched (`duplicateOf`, by reference). Constraint
- * refusals THROW (and must: the row rolls back).
+ * item the law matched (`duplicateOf`, by reference: a stored item or an
+ * earlier verdict's `value`). Constraint refusals THROW (and must: the row
+ * rolls back). It was a per-locator call handed `stored + accepted` — a copy
+ * and an index rebuild per element, O(m·(s+m)) (Z1 sweep, RCZ-004 class).
  */
 export type RelationAppendValidator = (
-	raw: AppendItem,
-	existingItems: readonly unknown[],
-) => Promise<RelationAppendVerdict>;
+	raws: readonly AppendItem[],
+	storedItems: readonly unknown[],
+) => Promise<RelationAppendVerdict[]>;
 
 export interface RelationAppendVerdict {
 	value: AppendItem | null;
@@ -228,8 +232,8 @@ function recordId(plan: AppendIdMapEntry[], raw: AppendItem, target: AppendIdTar
  * final id is readable after it. Resolving an id-less match by value would
  * freeze `undefined` into the plan.
  */
-function targetOf(match: AppendItem, accepted: readonly AppendItem[]): AppendIdTarget {
-	if (accepted.includes(match) || isAbsentId(match.id)) return { kind: 'new', item: match };
+function targetOf(match: AppendItem, accepted: AcceptedItems): AppendIdTarget {
+	if (accepted.has(match) || isAbsentId(match.id)) return { kind: 'new', item: match };
 	return { kind: 'existing', id: match.id };
 }
 
@@ -250,29 +254,53 @@ async function mergeRelationItems(input: AppendMergeInput): Promise<AppendMergeR
 			message: `append merge: relation append on '${input.componentTipo}' without the insert-law validator`,
 		});
 	}
-	const accepted: AppendItem[] = [];
+	const accepted = new AcceptedItems();
 	const result: AppendMergeResult = { items: [], skipped: [], idMapPlan: [] };
+	const judged = [...input.incoming.entries()].filter((entry): entry is [number, AppendItem] =>
+		isObject(entry[1]),
+	);
+	const verdicts = await validate(
+		judged.map(([, raw]) => withoutKeys(raw, ['id', 'paginated_key'])),
+		input.stored,
+	);
+	const verdictAt = new Map(judged.map(([index], position) => [index, verdicts[position]]));
 	for (const [index, raw] of input.incoming.entries()) {
-		await appendOneRelation(input, validate, accepted, result, index, raw);
+		appendOneRelation(accepted, result, index, raw, verdictAt.get(index));
 	}
-	result.items = [...input.stored, ...accepted];
+	result.items = [...input.stored, ...accepted.items];
 	return result;
 }
 
-async function appendOneRelation(
-	input: AppendMergeInput,
-	validate: RelationAppendValidator,
-	accepted: AppendItem[],
+/**
+ * The items accepted so far, in order, with O(1) membership (targetOf asks
+ * "accepted in this merge?" per duplicate — an array `includes` made that
+ * O(m) per duplicate).
+ */
+class AcceptedItems {
+	readonly items: AppendItem[] = [];
+	readonly #members = new Set<AppendItem>();
+
+	push(item: AppendItem): void {
+		this.items.push(item);
+		this.#members.add(item);
+	}
+
+	has(item: AppendItem): boolean {
+		return this.#members.has(item);
+	}
+}
+
+function appendOneRelation(
+	accepted: AcceptedItems,
 	result: AppendMergeResult,
 	index: number,
 	raw: unknown,
-): Promise<void> {
-	if (!isObject(raw)) {
+	verdict: RelationAppendVerdict | undefined,
+): void {
+	if (!isObject(raw) || verdict === undefined) {
 		result.skipped.push({ index, reason: 'dropped' });
 		return;
 	}
-	const existing = [...input.stored, ...accepted];
-	const verdict = await validate(withoutKeys(raw, ['id', 'paginated_key']), existing);
 	if (verdict.value !== null) {
 		accepted.push(verdict.value);
 		recordId(result.idMapPlan, raw, { kind: 'new', item: verdict.value });
@@ -302,14 +330,107 @@ function mergeLiteralItems(
 	const scope = input.stored.filter(
 		(item): item is AppendItem => isObject(item) && inLiteralScope(item, input),
 	);
-	const accepted: AppendItem[] = [];
+	const state = literalMergeState(input, family, scope);
 	const result: AppendMergeResult = { items: [], skipped: [], idMapPlan: [] };
-	const usedIds = sliceIds(scope);
 	for (const [index, raw] of input.incoming.entries()) {
-		appendOneLiteral(input, family, scope, accepted, result, index, raw, usedIds);
+		appendOneLiteral(input, state, result, index, raw);
 	}
-	result.items = [...input.stored, ...accepted];
+	result.items = [...input.stored, ...state.accepted.items];
 	return result;
+}
+
+/** A literal merge's state over one slice `scope` (the stored items of the lang). */
+function literalMergeState(
+	input: AppendMergeInput,
+	family: LiteralEqualityFamily,
+	scope: readonly AppendItem[],
+): LiteralMergeState {
+	return {
+		family,
+		scopeSize: scope.length,
+		accepted: new AcceptedItems(),
+		present: new LiteralIndex(family, scope),
+		usedIds: sliceIds(scope),
+		reserved: new Set(input.preallocatedIds ?? []),
+	};
+}
+
+/** One literal merge's running state — every lookup O(1) per incoming item. */
+interface LiteralMergeState {
+	family: LiteralEqualityFamily;
+	/** How many items of this slice were stored (a new item's slice position base). */
+	scopeSize: number;
+	accepted: AcceptedItems;
+	/** The slice's items (stored + accepted) by equality key. */
+	present: LiteralIndex;
+	usedIds: Set<string>;
+	/** The executor's pre-allocated ids (any incoming position). */
+	reserved: ReadonlySet<number | undefined>;
+}
+
+/**
+ * The slice's items by their LITERAL EQUALITY KEY ({@link literalKey}): the
+ * first equal item in insertion order is one map read. It was
+ * `[...scope, ...accepted].find(equal)` per incoming item — a copy and a scan
+ * per item, O(m·(s+m)) for an import of m values onto s stored (Z1 sweep). An
+ * item whose key cannot be exact (an iri that is not a string, see
+ * literalKey) switches the index to the exact linear scan.
+ */
+class LiteralIndex {
+	readonly #ordered: AppendItem[] = [];
+	readonly #byKey = new Map<string, AppendItem>();
+	#inexact = 0;
+
+	constructor(
+		private readonly family: LiteralEqualityFamily,
+		items: readonly AppendItem[],
+	) {
+		for (const item of items) this.add(item);
+	}
+
+	add(item: AppendItem): void {
+		this.#ordered.push(item);
+		const key = literalKey(this.family, item);
+		if (key === null) this.#inexact++;
+		else if (!this.#byKey.has(key)) this.#byKey.set(key, item);
+	}
+
+	/** The FIRST present item equal to `raw` (the family's equality), if any. */
+	find(raw: AppendItem): AppendItem | undefined {
+		const key = literalKey(this.family, raw);
+		if (key === null || this.#inexact > 0) {
+			const equal = LITERAL_EQUALITY[this.family];
+			return this.#ordered.find((candidate) => equal(candidate, raw));
+		}
+		return this.#byKey.get(key);
+	}
+}
+
+/**
+ * THE KEY of a family's equality: two items have the same key EXACTLY when
+ * LITERAL_EQUALITY says they are equal (pinned by append_merge_linear_native).
+ * null = no exact key: an iri that is not blank yet stringifies to '' (an
+ * array) equals every blank iri regardless of title, so it is not an
+ * equivalence — the index falls back to the exact scan.
+ */
+export function literalKey(family: LiteralEqualityFamily, item: AppendItem): string | null {
+	switch (family) {
+		case 'string':
+			return canonicalJson(item.value);
+		case 'number':
+			return isNumeric(item.value) ? `n${Number(item.value)}` : `j${canonicalJson(item.value)}`;
+		case 'date':
+			return dateSignature(item);
+		case 'iri':
+			return iriKey(item);
+	}
+}
+
+/** The iri family's key: blank iri → by title; else by iri text (never '' — see literalKey). */
+function iriKey(item: AppendItem): string | null {
+	if (isBlankValue(item.iri)) return `t${looseText(item.title)}`;
+	const iri = String(item.iri);
+	return iri === '' ? null : `i${iri}`;
 }
 
 function inLiteralScope(item: AppendItem, input: AppendMergeInput): boolean {
@@ -318,32 +439,29 @@ function inLiteralScope(item: AppendItem, input: AppendMergeInput): boolean {
 
 function appendOneLiteral(
 	input: AppendMergeInput,
-	family: LiteralEqualityFamily,
-	scope: readonly AppendItem[],
-	accepted: AppendItem[],
+	state: LiteralMergeState,
 	result: AppendMergeResult,
 	index: number,
 	raw: unknown,
-	usedIds: Set<string>,
 ): void {
 	if (!isObject(raw)) {
 		result.skipped.push({ index, reason: 'dropped' });
 		return;
 	}
 	// An EMPTY entry is a no-op (plan §5): append never adds a blank item.
-	if (isEmptyLiteralItem(raw, family)) {
+	if (isEmptyLiteralItem(raw, state.family)) {
 		result.skipped.push({ index, reason: 'empty' });
 		return;
 	}
-	const equal = LITERAL_EQUALITY[family];
-	const match = [...scope, ...accepted].find((candidate) => equal(candidate, raw));
+	const match = state.present.find(raw);
 	if (match !== undefined) {
 		result.skipped.push({ index, reason: 'duplicate' });
-		recordId(result.idMapPlan, raw, targetOf(match, accepted));
+		recordId(result.idMapPlan, raw, targetOf(match, state.accepted));
 		return;
 	}
-	const item = newLiteralItem(raw, input, index, scope.length + accepted.length, usedIds);
-	accepted.push(item);
+	const item = newLiteralItem(raw, input, index, state);
+	state.accepted.push(item);
+	state.present.add(item);
 	recordId(result.idMapPlan, raw, { kind: 'new', item });
 }
 
@@ -367,19 +485,19 @@ function newLiteralItem(
 	raw: AppendItem,
 	input: AppendMergeInput,
 	index: number,
-	slicePosition: number,
-	usedIds: Set<string>,
+	state: LiteralMergeState,
 ): AppendItem {
 	const item = withoutKeys(raw, ['id', 'paginated_key']);
 	if (input.langSliced) item.lang = input.lang;
 	const preallocated = input.preallocatedIds?.[index];
+	const slicePosition = state.scopeSize + state.accepted.items.length;
 	const id =
 		preallocated !== undefined
-			? claimPreallocatedId(input, preallocated, usedIds)
-			: siblingIdFor(input, slicePosition, usedIds);
+			? claimPreallocatedId(input, preallocated, state.usedIds)
+			: siblingIdFor(input, slicePosition, state);
 	if (id !== null) {
 		item.id = id;
-		usedIds.add(String(id));
+		state.usedIds.add(String(id));
 	}
 	return item;
 }
@@ -406,19 +524,15 @@ function claimPreallocatedId(
 function siblingIdFor(
 	input: AppendMergeInput,
 	slicePosition: number,
-	usedIds: ReadonlySet<string>,
+	state: LiteralMergeState,
 ): number | null {
 	if (!input.langSliced) return null;
 	const sibling = input.siblingIdAt?.(slicePosition) ?? null;
-	if (sibling === null || usedIds.has(String(sibling)) || isPreallocated(input, sibling)) {
+	// an id the slice holds, or one reserved for another incoming position
+	if (sibling === null || state.usedIds.has(String(sibling)) || state.reserved.has(sibling)) {
 		return null;
 	}
 	return sibling;
-}
-
-/** Whether an id is reserved for another incoming position of this merge. */
-function isPreallocated(input: AppendMergeInput, id: number): boolean {
-	return (input.preallocatedIds ?? []).some((candidate) => candidate === id);
 }
 
 /**
@@ -460,9 +574,12 @@ const LITERAL_EQUALITY: Readonly<
 
 /** Locator-law loose equality: absent ≡ null ≡ '', else String() compare. */
 function looseEqual(left: unknown, right: unknown): boolean {
-	const l = left === undefined || left === null ? '' : String(left);
-	const r = right === undefined || right === null ? '' : String(right);
-	return l === r;
+	return looseText(left) === looseText(right);
+}
+
+/** The text looseEqual compares: absent / null → '', else String(). */
+function looseText(value: unknown): string {
+	return value === undefined || value === null ? '' : String(value);
 }
 
 function numberValueEqual(left: unknown, right: unknown): boolean {
@@ -902,13 +1019,14 @@ function appendNewTextItem(
 	fragment: string,
 ): void {
 	const raw = input.incoming[index];
-	const slice = result.items.filter((entry) => isObject(entry) && inLiteralScope(entry, input));
+	const slice = result.items.filter(
+		(entry): entry is AppendItem => isObject(entry) && inLiteralScope(entry, input),
+	);
 	const item = newLiteralItem(
 		isObject(raw) ? raw : {},
 		input,
 		index,
-		slice.length,
-		sliceIds(slice),
+		literalMergeState(input, 'string', slice),
 	);
 	item.value = fragment;
 	result.items.push(item);
