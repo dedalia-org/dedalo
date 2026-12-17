@@ -46,6 +46,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import * as nodeFsPromises from 'node:fs/promises';
@@ -73,6 +74,7 @@ import {
 } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { tempSibling } from '../../src/core/media/atomic.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
 	type RagRecordEvent,
@@ -541,15 +543,11 @@ describe.if(DB_READY)(
 			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
 		});
 
-		test('RCZ-212 review: a KILLED copy’s temp sibling (dead writer pid) is swept before the re-copy; a live writer’s is kept', async () => {
+		test('RCZ-212 review: a KILLED copy’s temp sibling (dead writer pid, no write for the age floor) is swept before the re-copy; a fresh one and a live writer’s are kept', async () => {
 			resetMediaRoot(MEDIA_ROOT);
 			const file = manifest.media.files[0] as ArchiveManifest['media']['files'][number];
 			const target = join(MEDIA_ROOT, ...file.path.split('/').filter((p) => p !== ''));
-			const dir = dirname(target);
-			mkdirSync(dir, { recursive: true });
-			const dot = target.lastIndexOf('.');
-			const stemPath = target.slice(0, dot);
-			const ext = target.slice(dot);
+			mkdirSync(dirname(target), { recursive: true });
 			// a pid no process holds on this host
 			let deadPid = 4_000_000;
 			const alive = (pid: number) => {
@@ -561,10 +559,21 @@ describe.if(DB_READY)(
 				}
 			};
 			while (alive(deadPid)) deadPid -= 1;
-			const dead = `${stemPath}.tmp.${deadPid}.${crypto.randomUUID()}${ext}`;
-			const live = `${stemPath}.tmp.${process.pid}.${crypto.randomUUID()}${ext}`;
-			writeFileSync(dead, 'partial master of a killed restore');
+			// Names come from the media tree's OWN temp rule (tempSibling): a change to
+			// its grammar the sweep does not follow leaves the aged temp → red here.
+			const ownPid = `.${process.pid}.`;
+			const asDead = (name: string) => {
+				expect(name, 'tempSibling carries the writer pid').toContain(ownPid);
+				return name.replace(ownPid, `.${deadPid}.`);
+			};
+			const aged = asDead(tempSibling(target));
+			const fresh = asDead(tempSibling(target));
+			const live = tempSibling(target);
+			writeFileSync(aged, 'partial master of a killed restore');
+			writeFileSync(fresh, 'a writer in another pid namespace, in flight');
 			writeFileSync(live, 'another writer, in flight');
+			const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+			utimesSync(aged, hourAgo, hourAgo);
 			try {
 				await restoreArchive({
 					archiveDir: ARCHIVE,
@@ -573,12 +582,14 @@ describe.if(DB_READY)(
 					allowExternal: true,
 					onExistingRecord: 'overwrite' as const,
 				});
-				expect(existsSync(dead), 'the killed copy’s temp is still in the media tree').toBe(false);
+				expect(existsSync(aged), 'the killed copy’s aged temp is still in the media tree').toBe(
+					false,
+				);
+				expect(existsSync(fresh), 'a recently written temp was removed').toBe(true);
 				expect(existsSync(live), 'a live writer’s temp was removed').toBe(true);
 				expect(sha256File(target)).toBe(file.sha256);
 			} finally {
-				rmSync(live, { force: true });
-				rmSync(dead, { force: true });
+				for (const path of [aged, fresh, live]) rmSync(path, { force: true });
 			}
 		});
 

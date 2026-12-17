@@ -96,7 +96,14 @@
  * write steps, each capped at complexity 6 by crap_complexity_ratchet.
  */
 
-import { existsSync, constants as fsConstants, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import {
+	existsSync,
+	constants as fsConstants,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	statSync,
+} from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { dbTimestamp } from '../db/db_timestamp.ts';
@@ -1721,10 +1728,14 @@ async function commitChunk(
  * sees none, and the re-run's temp has a new uuid, so a multi-GB partial master
  * stayed beside the target forever, on exactly the disk-full hosts that need the
  * space. Before copying a target, its OWN temp siblings
- * (`<stem>.tmp.<pid>.<uuid><ext>`, core/media/atomic.ts tempSibling) whose
- * writer pid is not alive are removed. Scoped to this target's stem and the
- * exact temp grammar — never a directory-wide glob; a live pid's temp (another
- * writer, in flight) is left alone.
+ * (`<stem>.tmp.<pid>.<uuid><ext>`, core/media/atomic.ts tempSibling) are removed
+ * when BOTH hold: the writer pid is not alive on this host, AND the temp has not
+ * been written for DEAD_TEMP_AGE_MS. The pid alone is not proof: a writer in
+ * another pid namespace (a second container on the same media volume) is
+ * invisible to `kill(pid, 0)`, and a copy in flight writes its temp
+ * continuously. Scoped to this target's stem and the exact temp grammar — never
+ * a directory-wide glob. LIMIT, stated: a temp younger than the age floor stays
+ * until a later re-run.
  */
 function sweepDeadWriterTemps(target: string): void {
 	const dir = dirname(target);
@@ -1741,10 +1752,25 @@ function sweepDeadWriterTemps(target: string): void {
 	} catch {
 		return;
 	}
+	const now = Date.now();
 	for (const entry of entries) {
 		const pid = grammar.exec(entry)?.[1];
 		if (pid === undefined || pidAlive(Number(pid))) continue;
-		rmSync(join(dir, entry), { force: true });
+		const path = join(dir, entry);
+		if (now - (modifiedAtMs(path) ?? now) < DEAD_TEMP_AGE_MS) continue;
+		rmSync(path, { force: true });
+	}
+}
+
+/** A dead writer's temp is swept only past this long without a write (see sweepDeadWriterTemps). */
+const DEAD_TEMP_AGE_MS = 15 * 60 * 1000;
+
+/** The file's last write, or null when it is gone already. */
+function modifiedAtMs(path: string): number | null {
+	try {
+		return statSync(path).mtimeMs;
+	} catch {
+		return null;
 	}
 }
 
