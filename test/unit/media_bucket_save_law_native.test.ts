@@ -1,0 +1,142 @@
+/**
+ * RCZ-124 residual — THE PATH LAW AT THE SAVE DOOR for every media component's
+ * `properties.additional_path` sibling (stem_rules.ts assertMediaBucketValues).
+ *
+ * Before: only an image_id image's bucket sibling reached a judge. An av / 3d
+ * declaring `additional_path` let an editor store 'box#1' or '../x', and every later
+ * read of the record failed on the path (the emit now falls soft — RCZ-124 — and
+ * this stops the value at the write). The sibling is also routed off the atomic
+ * append (`isImageIdSibling` — the routing question), so an INSERT is judged too.
+ *
+ * Situation: scratch TLD `zzmbk` (a section with an av and a 3d, each naming an
+ * input_text sibling as its folder), built here, torn down after.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { isImageIdSibling } from '../../src/core/media/stem_rules.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import { refusalOf } from '../helpers/refusal.ts';
+
+const USER_ID = -1;
+const SECTION = 'zzmbk1';
+const AV = 'zzmbk3';
+const AV_FOLDER = 'zzmbk4';
+const MODEL_3D = 'zzmbk5';
+const FOLDER_3D = 'zzmbk6';
+const PLAIN_TEXT = 'zzmbk7';
+
+const ONTOLOGY = situation({
+	name: 'media bucket save law',
+	tld: 'zzmbk',
+	nodes: [
+		{
+			tipo: SECTION,
+			parent: 'test1',
+			model: 'section',
+			order_number: 94,
+			term: { 'lg-eng': 'media bucket law — section' },
+			relations: [{ tipo: 'test24' }],
+		},
+		{ tipo: 'zzmbk2', parent: SECTION, model: 'section_group', order_number: 1 },
+		{
+			tipo: AV,
+			parent: 'zzmbk2',
+			model: 'component_av',
+			order_number: 1,
+			properties: { max_items_folder: 1000, additional_path: AV_FOLDER },
+		},
+		{ tipo: AV_FOLDER, parent: 'zzmbk2', model: 'component_input_text', order_number: 2 },
+		{
+			tipo: MODEL_3D,
+			parent: 'zzmbk2',
+			model: 'component_3d',
+			order_number: 3,
+			properties: { max_items_folder: 1000, additional_path: FOLDER_3D },
+		},
+		{ tipo: FOLDER_3D, parent: 'zzmbk2', model: 'component_input_text', order_number: 4 },
+		{ tipo: PLAIN_TEXT, parent: 'zzmbk2', model: 'component_input_text', order_number: 5 },
+	],
+});
+
+const scratch: number[] = [];
+
+beforeAll(async () => {
+	await ensureSituation(ONTOLOGY);
+});
+
+afterAll(async () => {
+	for (const sectionId of scratch) {
+		await deleteSectionRecord(SECTION, sectionId, USER_ID);
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			[SECTION, sectionId],
+		);
+	}
+	expect(await dropSituation(ONTOLOGY)).toBe(0);
+});
+
+function save(sectionId: number, tipo: string, action: 'set_data' | 'insert', value: string) {
+	const item = { value, lang: 'lg-nolan' };
+	return saveComponentData({
+		componentTipo: tipo,
+		sectionTipo: SECTION,
+		sectionId,
+		lang: 'lg-nolan',
+		changedData: [
+			action === 'set_data'
+				? { action, id: null, value: [item] }
+				: { action, id: null, value: item },
+		],
+		userId: USER_ID,
+	});
+}
+
+async function stored(sectionId: number, tipo: string): Promise<unknown> {
+	const table = await getMatrixTableFromTipo(SECTION);
+	if (table === null) throw new Error('no matrix table');
+	const record = await readMatrixRecord(table, SECTION, sectionId);
+	return (record?.columns.string as Record<string, unknown> | null)?.[tipo] ?? null;
+}
+
+describe('RCZ-124 residual: an additional_path sibling of ANY media component obeys the path law at the save', () => {
+	test('av and 3d folders the path builder refuses are never stored — set_data AND insert', async () => {
+		const sectionId = await createSectionRecord(SECTION, USER_ID);
+		scratch.push(sectionId);
+		for (const [tipo, bad] of [
+			[AV_FOLDER, 'box#1'],
+			[AV_FOLDER, '../x'],
+			[AV_FOLDER, 'a"b'],
+			[FOLDER_3D, '50%'],
+			[FOLDER_3D, 'x/../../y'],
+		] as const) {
+			const refusal = await refusalOf(save(sectionId, tipo, 'set_data', bad));
+			expect(refusal.code, `${tipo} '${bad}'`).toBe('media.invalid_identifier');
+			// the INSERT is routed off the atomic append and judged the same way
+			expect((await refusalOf(save(sectionId, tipo, 'insert', bad))).code).toBe(
+				'media.invalid_identifier',
+			);
+			expect(await stored(sectionId, tipo)).toBeNull();
+		}
+	});
+
+	test('a folder the law admits saves; a plain text (no media names it) is not judged', async () => {
+		const sectionId = await createSectionRecord(SECTION, USER_ID);
+		scratch.push(sectionId);
+		await save(sectionId, AV_FOLDER, 'set_data', 'box_1/inv 2');
+		expect(JSON.stringify(await stored(sectionId, AV_FOLDER))).toContain('box_1/inv 2');
+		await save(sectionId, PLAIN_TEXT, 'set_data', 'box#1');
+		expect(JSON.stringify(await stored(sectionId, PLAIN_TEXT))).toContain('box#1');
+		expect(await isImageIdSibling(SECTION, AV_FOLDER)).toBe(true);
+		expect(await isImageIdSibling(SECTION, FOLDER_3D)).toBe(true);
+		expect(await isImageIdSibling(SECTION, PLAIN_TEXT)).toBe(false);
+	});
+});

@@ -32,3 +32,21 @@
 - **Gate reconciliation:** no parity fixture; no re-harvest. `media_item_shape_native`
   (RCZ-124 legs: av and 3d with the record-scoped refusal on the path — stored
   files_info, posterframe_url null, no throw; the refusal is asserted to have occurred).
+
+## Addendum 2026-12-17 — the save door refuses the folder value of ANY media component (RCZ-124 residual)
+
+- **Shape before:** a write of a component that a media component names as its
+  `properties.additional_path` folder was judged only when that media component was an
+  image declaring `image_id`. An av / 3d / pdf / svg / plain-image folder sibling stored
+  any text, including values the path builder refuses (`box#1`, `../x`).
+- **Shape after:** a save of such a sibling (every action — `set_data` and `insert`; the
+  insert no longer takes the atomic append) runs the value through
+  `normalizeAdditionalPath`; a refused value fails the save with `media.invalid_identifier`
+  (message names the component and the refused character), nothing stored. The whole-column
+  doors (Time Machine section restore, undelete) put back a value the record held and are not
+  judged — the emit reads such a value soft (addendum above).
+- **Reason:** one stored folder value outside the path law made every read of the record fail
+  before the emit fell soft, and still leaves the record's media unreachable.
+- **Gate reconciliation:** no parity fixture. `media_bucket_save_law_native` (av + 3d: five
+  refused values × set_data + insert, nothing stored; an admitted folder saves; a plain text no
+  media names is not judged). Mutants (judge removed; old routing) red.

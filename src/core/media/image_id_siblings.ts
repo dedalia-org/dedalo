@@ -11,6 +11,7 @@
  * registry (stem_address.ts): both read it, neither is read by it.
  */
 
+import { isMediaModel } from '../concepts/media.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
@@ -83,6 +84,36 @@ export async function imageIdBucketSiblingsOf(
 		if (bucketTipo !== null) await enrolSibling(buckets, bucketTipo, component.tipo);
 	}
 	await memoizeAtGeneration(BUCKETS_BY_SECTION, sectionTipo, buckets, generation, sectionTipo);
+	return buckets;
+}
+
+/** section tipo → every media component's `additional_path` sibling tipo (cleared on every ontology write). */
+const MEDIA_BUCKETS_BY_SECTION = createOntologyCache<string, ReadonlySet<string>>();
+
+/**
+ * The `additional_path` sibling of EVERY media component a section declares (RCZ-124
+ * residual) — av, 3d, pdf, svg and image alike: the value names a folder of the file's
+ * path, and one the path law refuses made every read of the record fail. The save door
+ * judges a write of any of them (stem_rules.ts assertMediaBucketValues); the image_id
+ * images' buckets are ALSO address-ruled ({@link imageIdBucketSiblingsOf}).
+ */
+export async function mediaBucketSiblingsOf(sectionTipo: string): Promise<ReadonlySet<string>> {
+	const cached = MEDIA_BUCKETS_BY_SECTION.get(sectionTipo);
+	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
+	const buckets = new Set<string>();
+	for (const component of await declaredSectionComponents(sectionTipo)) {
+		if (!isMediaModel(component.model)) continue;
+		const bucketTipo = await declaredAdditionalPathOf(component.tipo);
+		if (bucketTipo !== null) buckets.add(bucketTipo);
+	}
+	await memoizeAtGeneration(
+		MEDIA_BUCKETS_BY_SECTION,
+		sectionTipo,
+		buckets,
+		generation,
+		sectionTipo,
+	);
 	return buckets;
 }
 

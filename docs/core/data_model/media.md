@@ -154,7 +154,7 @@ path passes through before it is used.
 
 Directories are kept from growing unbounded by bucketing. If a section
 property `additional_path` names another component, its value is used
-verbatim; otherwise it **falls back to id-bucketing** from `max_items_folder`
+as the folder; otherwise it **falls back to id-bucketing** from `max_items_folder`
 (normally `1000`) via `additionalPath(sectionId, maxItemsFolder)`
 (`src/core/media/path.ts`):
 
@@ -164,6 +164,12 @@ additional_path = '/' + max_items_folder * floor(section_id / max_items_folder)
 
 So `section_id = 1` → `/0`, `section_id = 1500` → `/1000`, etc. This is why the
 sample paths read `/media/image/1.5MB/0/rsc29_rsc170_1.jpg`.
+
+The named folder is trimmed and given a leading slash. Saving the other
+component refuses a value that cannot be a folder: a `.` or `..` segment, a
+control character, or one of `" < > \ & # ? %` (error
+`media.invalid_identifier`). This holds for every media component that declares
+`additional_path`.
 
 Putting it together for `rsc29_rsc170_1`, quality `1.5MB`, extension `jpg`:
 

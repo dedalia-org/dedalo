@@ -59,6 +59,7 @@ import {
 	type ImageIdSibling,
 	imageIdBucketSiblingsOf,
 	imageIdSiblingsOf,
+	mediaBucketSiblingsOf,
 } from './image_id_siblings.ts';
 import {
 	flatItemsValue,
@@ -101,13 +102,45 @@ export interface StemRuledKey {
 }
 
 /**
- * Whether `key` is a STEM-RULED key on `sectionTipo` — an image_id sibling or
- * an image_id image's bucket sibling (the save door's routing question: neither
- * takes the atomic append, both are judged against the stored row).
+ * Whether `key` is a STEM-RULED key on `sectionTipo` — an image_id sibling, or the
+ * bucket sibling of ANY media component (RCZ-124 residual; an image_id image's
+ * bucket is also address-ruled). The save door's routing question: none takes the
+ * atomic append, every one is judged at the write (normalizeStemRuledItems).
  */
 export async function isImageIdSibling(sectionTipo: string, key: string): Promise<boolean> {
 	if ((await imageIdSiblingsOf(sectionTipo)).has(key)) return true;
-	return (await imageIdBucketSiblingsOf(sectionTipo)).has(key);
+	return (await mediaBucketSiblingsOf(sectionTipo)).has(key);
+}
+
+/**
+ * THE PATH LAW AT THE SAVE DOOR (RCZ-124 residual): a written `additional_path`
+ * sibling of any media component must be a folder the path builder accepts
+ * (ontology_path.ts normalizeAdditionalPath — `" < > \ & # ? %`, a control
+ * character, a `.`/`..` segment or a NUL are refused). Before, only an image_id
+ * image's bucket reached a judge, and a refused folder on an av/3d made every read of
+ * the record fail (the emit now falls soft; this stops the value at the write).
+ * Throws `media.invalid_identifier` naming the component; the write rolls back. The
+ * WHOLE-COLUMN doors (TM section restore, undelete) do not reach it: they put back a
+ * value the record held, and the emit reads such a value soft.
+ */
+async function assertMediaBucketValues(
+	sectionTipo: string,
+	items: readonly { key: string; value: unknown }[],
+): Promise<void> {
+	const buckets = await mediaBucketSiblingsOf(sectionTipo);
+	if (buckets.size === 0) return;
+	for (const item of items) {
+		if (!buckets.has(item.key)) continue;
+		try {
+			normalizeAdditionalPath(flatItemsValue(item.value));
+		} catch (error) {
+			if (!(error instanceof DedaloError)) throw error;
+			throw new DedaloError('media.invalid_identifier', {
+				message: `'${item.key}' names a media folder (properties.additional_path): ${error.message}`,
+				coordinates: { section_tipo: sectionTipo, tipo: item.key, reason: 'additional_path' },
+			});
+		}
+	}
 }
 
 /** The items of a savePath (or bag) that write an image_id sibling, with the value as it will be stored. */
@@ -155,6 +188,7 @@ export async function normalizeStemRuledItems<T extends { key: string; value: un
 	items: readonly T[],
 ): Promise<{ items: T[]; ruled: StemRuledKey[] }> {
 	if (items.length === 0) return { items: [...items], ruled: [] };
+	await assertMediaBucketValues(sectionTipo, items);
 	const siblings = await imageIdSiblingsOf(sectionTipo);
 	if (siblings.size === 0) return { items: [...items], ruled: [] };
 	const buckets = await imageIdBucketSiblingsOf(sectionTipo);
