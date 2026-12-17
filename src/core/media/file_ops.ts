@@ -811,7 +811,8 @@ export async function restoreDeletedSectionMediaFiles(
  * entry of the record's own history (`versions` is oldest-first, deletedVersionOrder):
  * its own versions — section_tipo AND section_id, either kind — plus the ownerless ones
  * when the stem is the record's identifier (which names that record alone). Newest is
- * `_r` (the record's own deletion) or ownerless → take it. Newest is `_f` → nothing: the
+ * `_r` (the record's own deletion) or ownerless → take it (an `_r` of the newest entry's
+ * MINUTE counts as newest: sameMinuteRecordDeletion). Newest is `_f` → nothing: the
  * record outlived that file (a deleted quality, a retired stale twin), and an older
  * backup or an earlier deletion behind it must not come back either. Another record's
  * version is never taken.
@@ -819,6 +820,25 @@ export async function restoreDeletedSectionMediaFiles(
  * stem is NEWER than anything of the record's own: the record's bytes may be among them,
  * a human must say which.
  */
+/**
+ * A record deletion is the LAST thing that happens to a live slot (nothing retires or
+ * backs up its file afterwards without an undelete first), but its stamp has minute
+ * resolution and each tag has its own `-n` ladder — a backup or `_f` of the same minute
+ * can sort after it. Within the newest entry's minute, the record's `_r` wins.
+ */
+function sameMinuteRecordDeletion(history: DeletedVersion[]): DeletedVersion | undefined {
+	const newest = history.at(-1);
+	if (newest === undefined) return undefined;
+	return history
+		.filter(
+			(version) =>
+				version.ofRecordDeletion &&
+				version.date === newest.date &&
+				version.seconds === newest.seconds,
+		)
+		.at(-1);
+}
+
 function ownVersion(
 	versions: DeletedVersion[],
 	owner: MediaOwner,
@@ -831,7 +851,7 @@ function ownVersion(
 	const history = versions.filter(
 		(version) => isOwn(version) || (legacyIsOwn && version.owner === null),
 	);
-	const newest = history.at(-1);
+	const newest = sameMinuteRecordDeletion(history) ?? history.at(-1);
 	const path =
 		newest !== undefined && (newest.owner === null || newest.ofRecordDeletion) ? newest.path : null;
 	const lastIndexOf = (match: (version: DeletedVersion) => boolean): number => {
