@@ -32,6 +32,7 @@
 import { expect, test } from 'bun:test';
 import {
 	getReferencesRecursive,
+	RELATED_BIDIRECTIONAL,
 	RELATED_CLOSURE_BOUNDS,
 	RELATED_MULTIDIRECTIONAL,
 	type RelatedGraphIO,
@@ -160,4 +161,40 @@ test('the gauge publishes the biggest class this process walked', async () => {
 	await walk(starGraph(5));
 	expect(relatedClosureStats().max_closure_nodes).toBe(31);
 	expect(relatedClosureStats().refusals).toBe(0);
+});
+
+test('the node wall governs only the walk that expands every hit (review-diff 2026-12-17 #3)', async () => {
+	const walls: (number | undefined)[] = [];
+	const io: RelatedGraphIO = {
+		getInverse: async (_t, _st, id, wall) => {
+			walls.push(wall);
+			return Number(id) === 0 ? [reference(1)] : [];
+		},
+		readStored: async () => [],
+	};
+	const root = { section_tipo: SECTION, section_id: 0, from_component_tipo: COMPONENT };
+	await getReferencesRecursive(
+		COMPONENT,
+		root,
+		RELATED_MULTIDIRECTIONAL,
+		false,
+		'lg-nolan',
+		new Set(),
+		io,
+	);
+	expect(walls.length).toBeGreaterThan(0); // FLOOR: the hop was read
+	expect(new Set(walls)).toEqual(new Set([RELATED_CLOSURE_BOUNDS.maxNodes]));
+	// a BIDIRECTIONAL hop is one hop, never walled: read complete, never refused
+	walls.length = 0;
+	await getReferencesRecursive(
+		COMPONENT,
+		root,
+		RELATED_BIDIRECTIONAL,
+		false,
+		'lg-nolan',
+		new Set(),
+		io,
+	);
+	expect(walls.length).toBeGreaterThan(0); // FLOOR
+	expect(new Set(walls)).toEqual(new Set([undefined]));
 });

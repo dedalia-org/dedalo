@@ -147,3 +147,9 @@
   [1, cap] (`hubWindowLimit`). Gate `relation_index_hub_bounded_native` legs P (a paginator
   walks all 30 owners past a cap of 8) and O (3 owners × 4 locators under a locator cap of 11 →
   exact 3). Mutants: lookahead dropped → W, P, R; owner count dropped → O.
+- **Pass 2 (same day).** The hub page reads ONE lookahead row: the `+ 1` rides only while a
+  next page exists, so the total settles EXACTLY on the last page and the paginator never
+  asks a page past the end (an empty page there carried no pagination to settle it). Gate leg
+  P asserts no empty page and the settled total. The forward-cell opt-ins of Referencias
+  (`related_sections.ts cellEntry`) and related labels (`related.ts labelOfReference`) are
+  gated (legs 4b, 4c; mutants: each opt-in dropped → red).

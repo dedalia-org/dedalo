@@ -17,7 +17,7 @@
  *
  * Mutants: initials back to `.slice` → legs 1, 6 red; safe_tag_label back to
  * `.slice(0, 22)` → legs 2-4 red; build_data_tag clipping with
- * `label.slice(0, 22)` → 4 red; getTagPersonLabel's initials by unit slice → 6 red.
+ * `label.slice(0, 22)` → 4 red; a module-local safe_tag_label → 4 red; getTagPersonLabel's initials by unit slice → 6 red.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -64,6 +64,12 @@ describe('RCZ-104: person tag cuts count code points', () => {
 	});
 
 	test('4. the client door RUNS the same clip (build_data_tag, evaluated)', async () => {
+		// the binding the evaluation injects IS the module's: imported from the
+		// shared leaf, never redeclared (pass 2 #12 — a local clip would shadow it)
+		const source = await clientSource();
+		expect(source).toMatch(/import\s*\{\s*safe_tag_label\s*\}\s*from\s*'\.\/tag_label\.js'/);
+		expect(source).not.toMatch(/\b(?:const|let|var|function)\s+safe_tag_label\b/);
+		expect(source).not.toMatch(/\bsafe_tag_label\s*=(?!=)/);
 		const buildDataTag = await clientBuildDataTag();
 		const label = `${'x'.repeat(21)}${ASTRAL}`;
 		const tag = buildDataTag.call({}, 'person', 1, 'a', label, '') as string;
@@ -106,13 +112,18 @@ afterAll(async () => {
  * module imports the DOM-bound client, so the method body is evaluated alone
  * with its one free import (`safe_tag_label`) in scope.
  */
-async function clientBuildDataTag(): Promise<(...args: unknown[]) => unknown> {
-	const source = await Bun.file(
+/** component_text_area.js, as served. */
+function clientSource(): Promise<string> {
+	return Bun.file(
 		new URL(
 			'../../client/dedalo/core/component_text_area/js/component_text_area.js',
 			import.meta.url,
 		),
 	).text();
+}
+
+async function clientBuildDataTag(): Promise<(...args: unknown[]) => unknown> {
+	const source = await clientSource();
 	const head = 'component_text_area.prototype.build_data_tag = function';
 	const start = source.indexOf(head);
 	expect(start).toBeGreaterThan(-1); // FLOOR: the method exists

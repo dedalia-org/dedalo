@@ -18,6 +18,10 @@
  *     (review-diff S2 2026-12-17: the window was the default and cut published
  *     term labels); the interactive readers OPT IN (INTERACTIVE_TARGET_CEILING);
  *  4. the relation_list PANEL (buildRelationList) opts in: its cell shows the window;
+ *     4b. Referencias (buildRelatedSections, T/1's referencing S/1) opts in too;
+ *     4c. a related label (getCalculatedReferences → labelOfReference: S/2's
+ *         bidirectional RR is pointed at by S/1, labelled by P) opts in too
+ *     (review-diff 2026-12-17 #2/#4: the default flipped, so each opt-in is gated);
  *  5. the EXPORT walk (compileExportPlan + resolveValueCell, the tool_export
  *     door) writes every target — its cell IS the data. An OUTCOME control: a
  *     portal with a show map is walked per target by the export (not through
@@ -43,6 +47,8 @@ import { INVERSE_EMIT_CEILING } from '../../src/core/components/component_invers
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { computedIndexLocators } from '../../src/core/relations/locator_source.ts';
+import { getCalculatedReferences } from '../../src/core/relations/related.ts';
+import { buildRelatedSections } from '../../src/core/resolve/related_sections.ts';
 import {
 	buildRelationList,
 	INTERACTIVE_TARGET_CEILING,
@@ -67,6 +73,8 @@ const P = `${TLD}2`;
 const T = `${TLD}3`;
 const TN = `${TLD}4`;
 const RL = `${TLD}5`;
+/** component_relation_related on S, BIDIRECTIONAL (dd467): S/1 → S/2. */
+const RR = `${TLD}8`;
 /** component_relation_index on S (config_relation dd151). */
 const IX = `${TLD}6`;
 /** component_portal on T: every T record points back at S/1. */
@@ -107,6 +115,17 @@ const SITUATION = situation({
 			properties: { config_relation: { relation_type: 'dd151' } },
 		},
 		{ tipo: TP, parent: T, model: 'component_portal' },
+		{
+			tipo: RR,
+			parent: S,
+			model: 'component_relation_related',
+			properties: {
+				config_relation: { relation_type_rel: 'dd467' },
+				source: {
+					request_config: [{ sqo: { section_tipo: [{ value: [S], source: 'section' }] } }],
+				},
+			},
+		},
 		{ tipo: T, ...SECTION_NODE },
 		{ tipo: TN, parent: T, model: 'component_input_text' },
 	],
@@ -116,6 +135,7 @@ const SITUATION = situation({
 			section_id: 1,
 			columns: {
 				relation: {
+					[RR]: [{ id: 1, type: 'dd151', section_tipo: S, section_id: 2, from_component_tipo: RR }],
 					[P]: TARGETS.map((id, index) => ({
 						id: index + 1,
 						type: 'dd151',
@@ -126,6 +146,7 @@ const SITUATION = situation({
 				},
 			},
 		},
+		{ section_tipo: S, section_id: 2, columns: {} },
 		...TARGETS.map((id) => ({
 			section_tipo: T,
 			section_id: id,
@@ -210,6 +231,29 @@ test('4. the relation_list panel (buildRelationList) shows the window', async ()
 	) as { value?: string } | undefined;
 	expect(cell?.value, 'the panel row carries the P cell').toBeDefined(); // FLOOR
 	const parts = String(cell?.value).split(' | ');
+	expect(parts.length).toBe(INVERSE_EMIT_CEILING + 1);
+	expect(parts.at(-1)).toBe(`… (${COUNT})`);
+});
+
+test('4b. Referencias (buildRelatedSections) shows the window', async () => {
+	const related = await asRoot(() =>
+		buildRelatedSections([{ section_tipo: T, section_id: 1 }], { callerTipo: T, limit: 10 }),
+	);
+	const cell = related.data.find((entry) => (entry as { tipo?: string }).tipo === P) as
+		| { value?: string[] }
+		| undefined;
+	expect(cell?.value?.length, 'the Referencias row carries the P cell').toBe(1); // FLOOR
+	const parts = String(cell?.value?.[0]).split(' | ');
+	expect(parts.length).toBe(INVERSE_EMIT_CEILING + 1);
+	expect(parts.at(-1)).toBe(`… (${COUNT})`);
+});
+
+test('4c. a related label (labelOfReference) shows the window', async () => {
+	const labelled = (await asRoot(() =>
+		getCalculatedReferences(RR, S, 2, LANG, { showDdoTipos: [P], fieldsSeparator: ' || ' }),
+	)) as { value: { section_id: unknown }; label: string | null }[];
+	expect(labelled.map((entry) => Number(entry.value.section_id))).toEqual([1]); // FLOOR
+	const parts = String(labelled[0]?.label).split(' | ');
 	expect(parts.length).toBe(INVERSE_EMIT_CEILING + 1);
 	expect(parts.at(-1)).toBe(`… (${COUNT})`);
 });

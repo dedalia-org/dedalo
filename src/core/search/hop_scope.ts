@@ -128,8 +128,26 @@ async function readablePredicate(
 	return scope.recordPredicate({ sectionTipo: section, table: step.stepTable, alias: step.alias });
 }
 
+/** What {@link hopCandidateSections} reads of a hop step. */
+export type HopCandidateStep = Pick<
+	HopScopeStep,
+	'hopComponent' | 'sourceSections' | 'stepSection' | 'stepTable'
+>;
+
+/**
+ * The sections a hop's joined rows may belong to — the hop component's
+ * configured targets in the step's table (else the declared section). EXPORTED
+ * for the datalist memo's dependency set (relations/datalist.ts
+ * datalistDependencies): a cached option list filtered through this hop is
+ * evicted by a write to any of them, from the same function the join's scope
+ * uses, so the two cannot drift (review-diff 2026-12-17).
+ */
+export async function hopCandidateSections(step: HopCandidateStep): Promise<string[]> {
+	return candidateSections(step);
+}
+
 /** The hop component's configured targets in the step's table (else the declared section). */
-async function candidateSections(step: HopScopeStep): Promise<string[]> {
+async function candidateSections(step: HopCandidateStep): Promise<string[]> {
 	const targets = await configuredTargets(step);
 	const sameTable: string[] = [];
 	for (const section of new Set(targets)) {
@@ -139,7 +157,7 @@ async function candidateSections(step: HopScopeStep): Promise<string[]> {
 }
 
 /** The union of the hop component's configured targets over every source section. */
-async function configuredTargets(step: HopScopeStep): Promise<string[]> {
+async function configuredTargets(step: HopCandidateStep): Promise<string[]> {
 	const targets = new Set<string>();
 	for (const source of new Set(step.sourceSections)) {
 		if (source === '') continue;

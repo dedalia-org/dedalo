@@ -30,6 +30,17 @@
  *     fixed_filter hops test183.test185 → test38.test164 depends on test38's
  *     records too — a test38 write during the build keeps it out of the memo, and one after
  *     evicts it; an unrelated write still keeps it.
+ *  8. HOP CANDIDATES (review-diff 2026-12-17, second pass): the hop's join reads
+ *     whatever section its locators name — every configured target of the hop
+ *     portal in the step's table, not only the step's declared section. A
+ *     portal (zzdlgen11) targeting zzdlgen12 AND zzdlgen14 (same table), the
+ *     path declaring zzdlgen12: a zzdlgen14 write gates and evicts the list.
+ *  9. UNNAMED HOP (pass 2 #11): leg 7's path with its hop step's section_tipo
+ *     removed is REFUSED by the search (no list, so none stale); the
+ *     dependency set's null for it (the global gate) is a belt, not reachable.
+ *  10. COMPUTED STEP (pass 2 #6): a filter on H's relation_index matches
+ *     pointers OTHER sections hold — no path step names them — so the list
+ *     falls to the global gate: an unrelated write keeps it out and evicts it.
  *  Legs 2, 3 and 7 floor at TWO write rounds inside the build (one round can
  *  land before the build's generation snapshot).
  *
@@ -37,10 +48,12 @@
  * mayMemoizeDerivedAt → 2 red; the section mark not set on notify → 1 and 3
  * red; the clear-epoch check removed → 4 red; the emission memo bypassed → 5
  * red; datalistDependencies answering the target sections always → 6 red;
- * the filter's path sections left out of the dependencies → 7 red.
+ * the filter's path sections left out of the dependencies → 7 red; the hop's
+ * candidate sections left out (declared section only) → 8 red; the computed-step
+ * check removed → 10 red.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { withTransaction } from '../../src/core/db/postgres.ts';
 import {
@@ -54,6 +67,11 @@ import {
 	mayMemoizeDerivedAt,
 	mayMemoizeSectionsAt,
 } from '../../src/core/section_record/save_event.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 
 const SECTION = 'test3'; // the option target (matrix_test)
 const UNRELATED = 'zzdlgen9'; // a section no option list reads (never a table: a notification only)
@@ -117,6 +135,93 @@ const HOP_PROPERTIES = {
 		],
 	},
 };
+
+/** Leg 8: host H's portal HP targets A and B (one table); the path declares A only. */
+const H = 'zzdlgen10';
+const HP = 'zzdlgen11';
+const A = 'zzdlgen12';
+const AN = 'zzdlgen13';
+const B = 'zzdlgen14';
+/** Leg 10: a component_relation_index on H (pointers held by OTHER sections' records). */
+const HX = 'zzdlgen15';
+const SECTION_NODE = { model: 'section', parent: 'test1', relations: [{ tipo: 'test24' }] };
+const CANDIDATES = situation({
+	name: 'datalist hop candidates',
+	tld: 'zzdlgen',
+	nodes: [
+		{ tipo: H, ...SECTION_NODE },
+		{
+			tipo: HP,
+			parent: H,
+			model: 'component_portal',
+			properties: {
+				source: {
+					request_config: [{ sqo: { section_tipo: [{ value: [A, B], source: 'section' }] } }],
+				},
+			},
+		},
+		{ tipo: A, ...SECTION_NODE },
+		{ tipo: AN, parent: A, model: 'component_input_text' },
+		{ tipo: B, ...SECTION_NODE },
+		{
+			tipo: HX,
+			parent: H,
+			model: 'component_relation_index',
+			properties: { config_relation: { relation_type: 'dd151' } },
+		},
+	],
+	records: [
+		{
+			section_tipo: H,
+			section_id: 1,
+			columns: {
+				relation: {
+					[HP]: [{ id: 1, type: 'dd151', section_tipo: A, section_id: 1, from_component_tipo: HP }],
+				},
+			},
+		},
+		{
+			section_tipo: A,
+			section_id: 1,
+			columns: { string: { [AN]: [{ id: 1, lang: 'lg-nolan', value: 'a' }] } },
+		},
+	],
+});
+const CANDIDATE_PROPERTIES = {
+	source: {
+		request_config: [
+			{
+				sqo: {
+					section_tipo: [{ source: 'section', value: [H] }],
+					fixed_filter: [
+						{
+							source: 'fixed_dato',
+							operator: '$and',
+							value: [
+								{
+									q: 'a',
+									path: [
+										{ section_tipo: H, component_tipo: HP },
+										{ section_tipo: A, component_tipo: AN },
+									],
+								},
+							],
+						},
+					],
+				},
+				show: { ddo_map: [{ tipo: 'dd199', parent: H, section_tipo: H }] },
+			},
+		],
+	},
+};
+
+beforeAll(async () => {
+	await ensureSituation(CANDIDATES);
+}, 60_000);
+
+afterAll(async () => {
+	expect(await dropSituation(CANDIDATES)).toBe(0);
+}, 60_000);
 
 /** Build `tipo`'s list while `during` runs over and over; was it memoized? */
 async function buildWhile(
@@ -227,5 +332,50 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 		expect(await getDatalist('zzdlgen7', HOP_PROPERTIES, OWNER, LANG)).toBe(first); // still narrowed
 		await fireSaveEvent(HOP_SECTION);
 		expect(await getDatalist('zzdlgen7', HOP_PROPERTIES, OWNER, LANG)).not.toBe(first);
+	});
+
+	test('8. HOP CANDIDATES: a same-table target the path does not declare gates and evicts', async () => {
+		const during = await buildWhile('zzdlgen8', () => fireSaveEvent(B), CANDIDATE_PROPERTIES);
+		expect(during.rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
+		expect(during.memoized).toBe(false);
+		clearDatalistCache();
+		const first = await getDatalist('zzdlgen8', CANDIDATE_PROPERTIES, OWNER, LANG);
+		expect(await getDatalist('zzdlgen8', CANDIDATE_PROPERTIES, OWNER, LANG)).toBe(first); // FLOOR: it memoizes
+		await fireSaveEvent(UNRELATED);
+		expect(await getDatalist('zzdlgen8', CANDIDATE_PROPERTIES, OWNER, LANG)).toBe(first);
+		await fireSaveEvent(B);
+		expect(await getDatalist('zzdlgen8', CANDIDATE_PROPERTIES, OWNER, LANG)).not.toBe(first);
+	});
+
+	test('9. UNNAMED HOP: a filter step naming no section is refused, never memoized', async () => {
+		const unnamed = structuredClone(HOP_PROPERTIES);
+		const leaf = unnamed.source.request_config[0]?.sqo.fixed_filter[0]?.value[0] as {
+			path: { section_tipo?: string; component_tipo: string }[];
+		};
+		expect(leaf.path[1]?.section_tipo).toBe(HOP_SECTION); // FLOOR: the step we unname
+		leaf.path = [leaf.path[0] as (typeof leaf.path)[0], { component_tipo: 'test164' }];
+		clearDatalistCache();
+		// the search refuses a hop it cannot place — loudly, no list (so none is stale);
+		// datalistDependencies' null for such a step is the belt behind it
+		await expect(getDatalist('zzdlgen9a', unnamed, OWNER, LANG)).rejects.toThrow();
+		await expect(getDatalist('zzdlgen9a', unnamed, OWNER, LANG)).rejects.toThrow();
+	});
+
+	test('10. COMPUTED STEP: a relation_index filter step falls to the global gate', async () => {
+		const computed = structuredClone(CANDIDATE_PROPERTIES);
+		const leaf = computed.source.request_config[0]?.sqo.fixed_filter[0]?.value[0] as {
+			q: unknown;
+			path: { section_tipo: string; component_tipo: string }[];
+		};
+		leaf.path = [{ section_tipo: H, component_tipo: HX }];
+		leaf.q = [{ section_tipo: A, section_id: '1' }];
+		const during = await buildWhile('zzdlgen10a', () => fireSaveEvent(UNRELATED), computed);
+		expect(during.rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
+		expect(during.memoized).toBe(false);
+		clearDatalistCache();
+		const first = await getDatalist('zzdlgen10a', computed, OWNER, LANG);
+		expect(await getDatalist('zzdlgen10a', computed, OWNER, LANG)).toBe(first); // FLOOR: it memoizes
+		await fireSaveEvent(UNRELATED);
+		expect(await getDatalist('zzdlgen10a', computed, OWNER, LANG)).not.toBe(first);
 	});
 });

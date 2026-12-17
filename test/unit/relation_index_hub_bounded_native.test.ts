@@ -35,7 +35,8 @@
  * Mutants (each red, 2026-12-17): the readers back on the plain breakdown +
  * countInverseReferences (HEAD relation_index.ts) → R; hub branch removed
  * (always the under-cap read) → W, N; hub offset dropped → W; hub sections
- * narrowing dropped → N; the full-page lookahead dropped → P; the owner count
+ * narrowing dropped → N; the lookahead dropped (no +1) → P; the +1 on a full
+ * page without a lookahead row (an empty page past the end) → P; the owner count
  * dropped (every hub a lower bound) → O.
  */
 
@@ -183,7 +184,7 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 			lower: true,
 		});
 		expect(result.sections).toEqual([OWNER_A, OWNER_B]);
-		expectBounded(report, OFFSET + PAGE);
+		expectBounded(report, OFFSET + PAGE + 1); // + the lookahead row
 	}, 60_000);
 
 	test('N. narrowed to one owner section: only its rows, judged a hub on its own count', async () => {
@@ -231,11 +232,14 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 				offset,
 				ownerCap: CAP,
 			});
+			expect(page.hits.length, `offset ${offset}: never a page past the end`).toBeGreaterThan(0);
 			seen.push(...keys(page.hits));
 			total = page.total;
 			offset += PAGE; // the client: next_page_offset = offset + limit, offered while < total
 		}
 		expect(seen).toEqual(expectedPage(0, TOTAL));
+		// the total settled EXACTLY on the last page (no lookahead row past it)
+		expect(total).toBe(TOTAL);
 	}, 60_000);
 
 	test('O. a hub of few owners (many locators each) reports the exact owner total', async () => {
@@ -280,9 +284,51 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 				(index.entries ?? []).map((entry) => `${entry.section_tipo}/${Number(entry.section_id)}`),
 			).toEqual(expectedPage(OFFSET, PAGE));
 			expect(index.pagination?.total).toBe(HUB_TOTAL_SEEN);
-			expectBounded(report, OFFSET + PAGE);
+			expectBounded(report, OFFSET + PAGE + 1); // + the lookahead row
 		} finally {
 			seam.mockRestore();
+		}
+	}, 60_000);
+});
+
+describe('the hub doors clamp the page they serve, whatever the caller asked (review-diff 2026-12-17 #1)', () => {
+	test('hubWindowLimit answers an integer in [1, cap] for any input', () => {
+		const cap = searchRelated.hubWindowLimit(Number.MAX_SAFE_INTEGER);
+		expect(cap).toBeGreaterThan(1); // FLOOR: the cap is a page, not a single row
+		const cases: [number, number][] = [
+			[Number.NaN, cap],
+			[Number.POSITIVE_INFINITY, cap],
+			[Number.NEGATIVE_INFINITY, cap], // non-finite = no page asked: the cap
+			[-5, 1],
+			[0, 1],
+			[2.7, 2],
+			[cap * 10, cap],
+			[7, 7],
+		];
+		for (const [input, clamped] of cases) {
+			expect(searchRelated.hubWindowLimit(input), String(input)).toBe(clamped);
+		}
+	});
+
+	test('both doors serve a raw limit as a clamped page, in both branches', async () => {
+		for (const ownerCap of [CAP, TOTAL + 5]) {
+			// the hub branch (cap 8 < 30 owners) and the under-cap branch
+			const huge = await searchRelated.findInverseReferenceWindowBounded(HUB_LOCATOR, {
+				limit: Number.POSITIVE_INFINITY,
+				ownerCap,
+			});
+			expect(huge.hits.length, `window, cap ${ownerCap}`).toBe(TOTAL);
+			const none = await searchRelated.findInverseReferenceWindowBounded(HUB_LOCATOR, {
+				limit: -5,
+				ownerCap,
+			});
+			expect(none.hits.length, `window, cap ${ownerCap}`).toBe(1);
+			const breakdown = await searchRelated.findInverseReferenceLocatorsBounded(
+				HUB_LOCATOR,
+				Number.NaN,
+				{ ownerCap },
+			);
+			expect(breakdown.hits.length, `breakdown, cap ${ownerCap}`).toBe(TOTAL);
 		}
 	}, 60_000);
 });

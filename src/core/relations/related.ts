@@ -87,26 +87,31 @@ export async function getReferences(
 /**
  * The COMPLETE same-section inverse hop of one graph node — the default graph
  * IO's half (RCZ-013). Charged on the request weight budget BEFORE its query
- * (K1: the walk's IO is the work that grows with the class). Read at the walk's
- * node wall + 1 (review-diff 2026-12-17): a hop wider than the wall can never be
- * part of a closure the walk accepts, so it is REFUSED here — before a hub's
- * whole hit set is held in memory — with the wall's own refusal; a hop within it
- * is complete, never a cut.
+ * (K1: the walk's IO is the work that grows with the class).
+ *
+ * `wall` — given only by a walk the node wall governs (MULTIDIRECTIONAL: every
+ * inverse hit is expanded, so a hop wider than the wall can never belong to a
+ * closure the walk accepts): the hop is read at wall + 1 and REFUSED past it —
+ * before a hub's whole hit set is held — with the wall's own refusal. Without
+ * it (a BIDIRECTIONAL walk: one hop, never expanded, never walled) the hop is
+ * read COMPLETE, as before (review-diff 2026-12-17: refusing it there was a new
+ * refusal no ruling made).
  */
 async function readInverseHop(
 	tipo: string,
 	sectionTipo: string,
 	sectionId: number | string,
+	wall?: number,
 ): Promise<RelatedReference[]> {
 	chargeRequestBudget(RELATED_HOP_UNITS, 'related.inverse_hop');
 	const hits = await findInverseReferences(inverseHopFilter(tipo, sectionTipo, sectionId), {
-		limit: RELATED_CLOSURE_MAX_NODES + 1,
+		limit: wall === undefined ? false : wall + 1,
 		order: 'section_id',
 		sectionTipos: [sectionTipo],
 	});
-	if (hits.length > RELATED_CLOSURE_MAX_NODES) {
+	if (wall !== undefined && hits.length > wall) {
 		refuseClosure(
-			`relation graph too WIDE at ${sectionTipo}/${sectionId}: one hop holds more than ${RELATED_CLOSURE_MAX_NODES} nodes (component ${tipo})`,
+			`relation graph too WIDE at ${sectionTipo}/${sectionId}: one hop holds more than ${wall} nodes (component ${tipo})`,
 		);
 	}
 	return hits.map((hit) => inverseHopReference(hit, tipo));
@@ -190,10 +195,12 @@ async function readStoredLinks(
  * fixtures (observer_seed_native.test.ts).
  */
 export interface RelatedGraphIO {
+	/** `wall`: refuse a hop wider than it (see readInverseHop); absent = the whole hop. */
 	getInverse(
 		tipo: string,
 		sectionTipo: string,
 		sectionId: number | string,
+		wall?: number,
 	): Promise<RelatedReference[]>;
 	readStored(
 		tipo: string,
@@ -503,6 +510,8 @@ async function collectInverse(
 		locator.from_component_tipo,
 		locator.section_tipo,
 		locator.section_id,
+		// only a walk that expands every hit is governed by the node wall
+		walk.typeRel === RELATED_MULTIDIRECTIONAL ? RELATED_CLOSURE_MAX_NODES : undefined,
 	);
 	walk.adjacency.set(walkKey(walk, locator), [...inverse]);
 	const own: RelatedReference[] = [];

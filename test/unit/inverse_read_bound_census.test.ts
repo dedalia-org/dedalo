@@ -73,9 +73,9 @@ const SITES: Record<string, Row> = {
 	),
 	// bounded by C1 1f2ae522cf (RCY-130 review fold): RELATED_REFERENCES_PAGE
 	'src/core/relations/related.ts getReferences': bounded,
-	// the related-graph walk hop (RCZ-013): read at the node wall + 1 and REFUSED
-	// past it — complete within the wall, never a cut (review-diff 2026-12-17)
-	'src/core/relations/related.ts readInverseHop': bounded,
+	'src/core/relations/related.ts readInverseHop': unbounded(
+		'the related-graph walk hop (RCZ-013): a MULTIDIRECTIONAL walk reads it at the node wall + 1 and refuses past it; a BIDIRECTIONAL hop (one hop, never walled) is COMPLETE by law — a cut related set is a wrong answer (related_graph_complete_native)',
+	),
 	'src/core/relations/locator_source.ts computedIndexLocators': unbounded(
 		'the computed index source: a window-showing reader passes ceiling + 1 (relation_list targetCeiling, RCZ-018); the complete set stays for the export and the edit form',
 	),
@@ -97,9 +97,14 @@ const CALL =
 	/\b(findInverseReferences|findInverseReferenceLocators|findInverseReferenceLocatorsBounded|findInverseReferenceWindowBounded)\(/g;
 /** The breakdown read: a limit bounds its rows, not its DB work on a hub (RCZ-110). */
 const BREAKDOWN = 'findInverseReferenceLocators';
+/**
+ * The declared unbounded rows: EXACTLY this many — a row moved to `bounded`
+ * lowers it in the same commit (slack would let a new unbounded read in
+ * unseen). 11 = the count this ceiling was introduced over (readInverseHop is
+ * complete on a bidirectional walk, review-diff 2026-12-17 #3).
+ */
+const UNBOUNDED_CEILING = 11;
 /** The doors whose DB work is bounded whatever points at the record (RCY-158, RCZ-110). */
-/** The declared unbounded rows, at most this many — lowered when a row moves to `bounded`. */
-const UNBOUNDED_CEILING = 10;
 const HUB_BOUNDED_DOORS = new Set([
 	'findInverseReferenceLocatorsBounded',
 	'findInverseReferenceWindowBounded',
@@ -243,10 +248,13 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 		expect(found.size).toBeGreaterThanOrEqual(20); // floor: the scan still sees the sites
 	});
 
-	test('the unbounded rows never grow (shrink-only by count)', () => {
+	test('the unbounded rows are exactly the ceiling (shrink-only, no slack)', () => {
 		const declared = Object.values(SITES).filter((row) => row.kind === 'unbounded').length;
 		expect(declared).toBeGreaterThan(0); // FLOOR
-		expect(declared).toBeLessThanOrEqual(UNBOUNDED_CEILING);
+		expect(
+			declared,
+			'the unbounded rows changed: a new one needs a ruling; one fewer lowers UNBOUNDED_CEILING in the same commit',
+		).toBe(UNBOUNDED_CEILING);
 	});
 
 	test('the hub-bounded doors clamp their page in the definition (hubWindowLimit)', () => {
@@ -260,7 +268,6 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 		);
 		expect(
 			doorClampsPage('export async function d(l, n) { const limit = hubWindowLimit(n); }', 'd'),
-			true,
 		).toBe(true);
 	});
 

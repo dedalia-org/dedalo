@@ -82,6 +82,7 @@ import {
 	type TermReadOptions,
 } from '../ts_object/term_resolver.ts';
 import type { FilterDatalistItem } from './filter_projects.ts';
+import { readsComputedLocators } from './locator_source.ts';
 import { buildRequestConfigForElement } from './request_config/build.ts';
 import { extractSqoSectionTipos, type RequestConfigContext } from './request_config/explicit.ts';
 import {
@@ -363,9 +364,17 @@ const RECORD_LOCAL_LABEL_COLUMNS: ReadonlySet<string> = new Set([
 async function datalistDependencies(sources: DatalistSources): Promise<string[] | null> {
 	if (!(await labelsAreRecordLocal([...sources.labelDdos, ...sources.hideDdos]))) return null;
 	// The option FILTER reads records too: a multi-hop path (X.portal → Y.field)
-	// makes the enumeration depend on Y's records (review-diff 2026-12-17). Its
-	// sections join the set; a step naming no section is unknown → the global gate.
-	const filterSections = filterPathSections(sources.filterGroup ?? []);
+	// makes the enumeration depend on Y's records (review-diff 2026-12-17) — and
+	// on every section the hop's join may reach (a target sharing Y's table, a
+	// virtual of Y): the set the search's own hop scope admits
+	// (search/hop_scope.ts hopCandidateSections). A step naming no section → the
+	// global gate. RESIDUE: an internal (principal-less) build's hop join is not
+	// section-filtered, so a STRAY locator to an unconfigured same-table section
+	// is read but not a dependency — the search-side scope question, not this memo's.
+	const filterSections = await filterDependencySections(
+		sources.filterGroup ?? [],
+		sources.targetSections,
+	);
 	return filterSections === null
 		? null
 		: [...new Set([...sources.targetSections, ...filterSections])];
@@ -381,34 +390,117 @@ async function labelsAreRecordLocal(ddos: readonly { tipo: string }[]): Promise<
 	return true;
 }
 
-/** Every section a filter's path steps name; null when a step names none (unknown reads). */
-function filterPathSections(node: unknown): string[] | null {
+/** Every section a filter's paths may read; null when one cannot be named. */
+async function filterDependencySections(
+	filter: unknown,
+	searchSections: readonly string[],
+): Promise<string[] | null> {
+	const paths: unknown[][] = [];
+	collectFilterPaths(filter, paths);
 	const sections = new Set<string>();
-	return collectFilterSections(node, sections) ? [...sections] : null;
+	for (const path of paths) {
+		const reached = await pathReach(path, searchSections);
+		if (reached === null) return null;
+		for (const section of reached) sections.add(section);
+	}
+	return [...sections];
 }
 
-/** Walks a filter node into `sections`; false = a path step named no section. */
-function collectFilterSections(node: unknown, sections: Set<string>): boolean {
-	if (Array.isArray(node)) return node.every((child) => collectFilterSections(child, sections));
-	if (!isPlainObject(node)) return true;
-	const known = pathStepSections(node.path, sections);
-	const nested = Object.entries(node).every(
-		([key, child]) => key === 'path' || key === 'q' || collectFilterSections(child, sections),
-	);
-	return known && nested;
+/** Every `path` array of a filter tree (never a `q`'s content). */
+function collectFilterPaths(node: unknown, paths: unknown[][]): void {
+	if (Array.isArray(node)) {
+		for (const child of node) collectFilterPaths(child, paths);
+		return;
+	}
+	if (!isPlainObject(node)) return;
+	if (Array.isArray(node.path)) paths.push(node.path);
+	for (const child of filterChildren(node)) collectFilterPaths(child, paths);
 }
 
-/** One path's step sections into `sections`; false = a step names none. */
-function pathStepSections(path: unknown, sections: Set<string>): boolean {
-	const named = (Array.isArray(path) ? path : []).map(stepSection);
-	for (const sectionTipo of named) if (sectionTipo !== null) sections.add(sectionTipo);
-	return !named.includes(null);
+/** A filter node's nested values, minus its own `path` and `q`. */
+function filterChildren(node: Record<string, unknown>): unknown[] {
+	return Object.entries(node)
+		.filter(([key]) => key !== 'path' && key !== 'q')
+		.map(([, child]) => child);
 }
 
-/** A path step's section_tipo, or null when it names none. */
-function stepSection(step: unknown): string | null {
-	const sectionTipo = isPlainObject(step) ? step.section_tipo : undefined;
-	return typeof sectionTipo === 'string' && sectionTipo !== '' ? sectionTipo : null;
+/**
+ * The sections one filter path reads: its first step's section, then per hop
+ * the hop's candidate sections (the previous hop's candidates as its sources,
+ * the search's sections for the first). Null when a step names no section, or
+ * a hop has no component or no table.
+ */
+async function pathReach(
+	path: readonly unknown[],
+	searchSections: readonly string[],
+): Promise<string[] | null> {
+	const steps = await placeableSteps(path);
+	if (steps === null) return null;
+	const reached = new Set<string>([(steps[0] as PathStep).section]);
+	let sources: readonly string[] = searchSections;
+	for (let index = 1; index < steps.length; index += 1) {
+		const candidates = await hopReach(
+			steps[index - 1] as PathStep,
+			steps[index] as PathStep,
+			sources,
+		);
+		if (candidates === null) return null;
+		for (const section of candidates) reached.add(section);
+		sources = candidates;
+	}
+	return [...reached];
+}
+
+/** A path's steps when every one names its section and none reads computed locators; else null. */
+async function placeableSteps(path: readonly unknown[]): Promise<PathStep[] | null> {
+	const steps = path.map(pathStep);
+	if (steps.length === 0 || steps.includes(null)) return null;
+	return (await anyStepComputed(steps as PathStep[])) ? null : (steps as PathStep[]);
+}
+
+/**
+ * Whether a step's component READS COMPUTED locators (relation_index,
+ * relation_children): its search matches pointers held by OTHER sections'
+ * records, which no path step names — the list then depends on every section
+ * (review pass 2 #6).
+ */
+async function anyStepComputed(steps: readonly PathStep[]): Promise<boolean> {
+	for (const step of steps) {
+		const model = step.component === undefined ? null : await getModelByTipo(step.component);
+		if (model !== null && readsComputedLocators(model)) return true;
+	}
+	return false;
+}
+
+interface PathStep {
+	section: string;
+	component: string | undefined;
+}
+
+/** One hop's candidate sections plus its declared one; null when unnamed. */
+async function hopReach(
+	previous: PathStep,
+	step: PathStep,
+	sources: readonly string[],
+): Promise<string[] | null> {
+	const stepTable = await getMatrixTableFromTipo(step.section);
+	if (previous.component === undefined || stepTable === null) return null;
+	const { hopCandidateSections } = await import('../search/hop_scope.ts');
+	const candidates = await hopCandidateSections({
+		hopComponent: previous.component,
+		sourceSections: sources,
+		stepSection: step.section,
+		stepTable,
+	});
+	return [...new Set([step.section, ...candidates])];
+}
+
+/** A path step's section and component; null when it names no section. */
+function pathStep(step: unknown): PathStep | null {
+	if (!isPlainObject(step)) return null;
+	const { section_tipo: section, component_tipo: component } = step;
+	if (typeof section !== 'string' || section === '') return null;
+	return { section, component: typeof component === 'string' ? component : undefined };
 }
 
 /**

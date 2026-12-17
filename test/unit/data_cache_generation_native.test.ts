@@ -517,18 +517,24 @@ describe('RCX-271 census: every write to a record-write-channel cache goes throu
  * The NARROWED guard (mayMemoizeSectionsAt / memoizeSectionsReadAt, RCZ-089)
  * trusts its caller's section list: a cache whose value also reads a section
  * left off that list serves a stale value after that section's write. So its
- * callers are a CLOSED list, exact both ways, each naming the native gate that
- * proves its dependency set (an unrelated write keeps the memo, a dependency's
- * write refuses it, an undeclarable dependency falls back to every write). A
- * new caller is red until it brings that proof (review-diff 2026-12-17 #19).
+ * callers are a CLOSED census, exact both ways, each naming the native gate
+ * that must prove its dependency set (an unrelated write keeps the memo, a
+ * dependency's write refuses it, an undeclarable dependency falls back to every
+ * write). A caller is any module that IMPORTS either guard from save_event.ts —
+ * aliased (`as`), re-exported or passed as a value, not only a literal call. The
+ * census checks the named gate imports the caller and drives section writes
+ * (fireSaveEvent); what those legs assert is the gate's own review (review-diff
+ * 2026-12-17 #19, pass 2 #14).
  */
 const NARROWED_GUARD_CALLERS: Record<string, string> = {
 	'src/core/relations/datalist.ts': 'test/unit/datalist_section_generation_native.test.ts',
 };
-const NARROWED_GUARD = /\b(?:mayMemoizeSectionsAt|memoizeSectionsReadAt)\(/;
+/** An import or re-export of either narrowed guard from save_event.ts (any binding form). */
+const NARROWED_GUARD =
+	/\b(?:import|export)\s*(?:type\s+)?\{[^}]*\b(?:mayMemoizeSectionsAt|memoizeSectionsReadAt)\b[^}]*\}\s*from\s*['"][^'"]*section_record\/save_event(?:\.ts)?['"]/;
 
-describe('the narrowed section guard: a closed caller list, each with its dependency proof', () => {
-	test('every caller is listed, every listed file calls it, and its gate imports it', async () => {
+describe('the narrowed section guard: a closed caller census, each naming its dependency gate', () => {
+	test('every importer is listed, every listed file imports it, its gate imports it and writes', async () => {
 		const callers: string[] = [];
 		// the registered engine-process corpus (src/ tools/ scripts/)
 		for (const path of writePathSourceFiles()) {
@@ -542,7 +548,17 @@ describe('the narrowed section guard: a closed caller list, each with its depend
 			const gateText = await Bun.file(join(REPO_ROOT, gate)).text();
 			const module = caller.replace(/^src\//, '').replace(/\.ts$/, '');
 			expect(gateText, `${gate} imports ${caller}`).toContain(`/src/${module}.ts'`);
+			expect(gateText, `${gate} drives section writes`).toMatch(/\bfireSaveEvent\(/);
 		}
+	});
+
+	test('controls: an aliased import and a re-export are callers; a mention is not', () => {
+		const from = "from '../section_record/save_event.ts';";
+		expect(NARROWED_GUARD.test(`import { mayMemoizeSectionsAt as fresh } ${from}`)).toBe(true);
+		expect(NARROWED_GUARD.test(`import {\n\ta,\n\tmemoizeSectionsReadAt,\n} ${from}`)).toBe(true);
+		expect(NARROWED_GUARD.test(`export { memoizeSectionsReadAt } ${from}`)).toBe(true);
+		expect(NARROWED_GUARD.test(`import { mayMemoizeDerivedAt } ${from}`)).toBe(false);
+		expect(NARROWED_GUARD.test('const s = "mayMemoizeSectionsAt(";')).toBe(false);
 	});
 });
 

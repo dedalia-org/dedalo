@@ -1291,7 +1291,9 @@ export async function findInverseReferenceWindowBounded(
 	if ((await probeOwnerRows(locator, ownerCap + 1, place.sectionTipos)) <= ownerCap) {
 		return await underCapWindow(locator, limit, place, ownerCap);
 	}
-	const hits = await hubPage(locator, limit, tables, place);
+	// one row past the page (the LOOKAHEAD): whether a next page exists
+	const page = await hubPage(locator, limit + 1, tables, place);
+	const hits = page.slice(0, limit);
 	const sections = await hubOwnerSections(locator, place.sectionTipos);
 	// The probe counts LOCATORS (one index row each); the total is OWNERS. Many
 	// locators per owner can make a "hub" of few owners: counted exactly (the
@@ -1300,7 +1302,7 @@ export async function findInverseReferenceWindowBounded(
 	if (owners <= ownerCap) return { hits, total: owners, totalIsLowerBound: false, sections };
 	return {
 		hits,
-		total: hubLowerBound(ownerCap, place.offset, hits.length, limit),
+		total: hubLowerBound(ownerCap, place.offset, hits.length, page.length > limit),
 		totalIsLowerBound: true,
 		sections,
 	};
@@ -1309,13 +1311,15 @@ export async function findInverseReferenceWindowBounded(
 /**
  * A hub's reported total — a LOWER bound that never strands a page (review-diff
  * S2, 2026-12-17): at least the cap, at least what this window has seen, and
- * ONE MORE while the page came back full, so a paginator that stops at
- * `total` always offers the next page past the cap (the total grows as the
- * reader pages; an empty page past the end settles it).
+ * ONE MORE while the page's lookahead row exists, so a paginator that stops at
+ * `total` always offers the next page past the cap and never one past the end
+ * (the total grows as the reader pages and settles exactly on the last page —
+ * an empty page past the end would carry no pagination to settle it, review
+ * pass 2 #7).
  */
-function hubLowerBound(ownerCap: number, offset: number, shown: number, limit: number): number {
+function hubLowerBound(ownerCap: number, offset: number, shown: number, more: boolean): number {
 	const seen = Math.max(0, Math.floor(offset)) + shown;
-	return Math.max(ownerCap, shown >= Math.max(1, Math.floor(limit)) ? seen + 1 : seen);
+	return Math.max(ownerCap, more ? seen + 1 : seen);
 }
 
 /** Distinct owners of the locator (owners in `sectionTipos`), counted up to `ceiling` — index only. */
