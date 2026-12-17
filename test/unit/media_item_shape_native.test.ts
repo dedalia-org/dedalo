@@ -11,11 +11,13 @@
  * stored files_info, the good item is rescanned, nothing throws; (3) the save door
  * refuses the shape before anything is stored (scratch test3 record, swept).
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
 import { mediaItemShapeRefusal } from '../../src/core/media/item_shape.ts';
+import * as ontologyPath from '../../src/core/media/ontology_path.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -88,6 +90,54 @@ describe('the component_av emit fails soft per item (RCY-068)', () => {
 		expect(Array.isArray(healthy)).toBe(true);
 		expect(JSON.stringify(healthy)).not.toContain('not_rescanned');
 	});
+});
+
+describe('RCZ-124: the record-scoped path refused (a bad additional_path sibling value) fails SOFT', () => {
+	test.each(['component_av', 'component_3d'] as const)(
+		'%s: stored files_info, posterframe_url null, no throw',
+		async (model) => {
+			const stored = [{ quality: 'original', file_exist: true, file_name: 'kept.glb' }];
+			const record = {
+				section_tipo: SECTION,
+				section_id: 987_656,
+				columns: { media: { [AV]: [{ id: 1, files_info: stored }] } },
+			} as unknown as MatrixRecord;
+			// the resolver refuses the record's additional_path value ('box#1'), as normalizeAdditionalPath does
+			const refuse = spyOn(ontologyPath, 'resolveMediaPathOptions').mockImplementation(() => {
+				throw new DedaloError('media.invalid_identifier', {
+					message: "additional_path 'box#1' refused",
+				});
+			});
+			const logged = spyOn(console, 'error').mockImplementation(() => {});
+			try {
+				const emission = new EmissionContext();
+				await mediaEmitHook.emitItem?.({
+					ddo: { tipo: AV, section_tipo: SECTION } as never,
+					record,
+					row: { section_tipo: SECTION, section_id: 987_656 },
+					model,
+					ddoMode: 'edit',
+					ddoLang: 'lg-nolan',
+					defaultMode: 'edit',
+					defaultLang: 'lg-nolan',
+					callerTipo: SECTION,
+					emission,
+					door: 'read',
+					principal: undefined,
+				});
+				const item = emission.items[0] as {
+					entries?: { files_info: unknown }[];
+					posterframe_url?: unknown;
+				};
+				expect(refuse).toHaveBeenCalled(); // anti-vacuity: the refusal WAS on the path
+				expect(item.entries?.[0]?.files_info).toEqual(stored);
+				expect(item.posterframe_url).toBeNull();
+			} finally {
+				refuse.mockRestore();
+				logged.mockRestore();
+			}
+		},
+	);
 });
 
 const scratch: number[] = [];

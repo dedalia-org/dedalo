@@ -353,10 +353,14 @@ describe('a translatable component_image declaring image_id is refused at every 
 		const sectionId = await scratchRecord();
 		const mediaColumn = { [TRANSLATABLE]: [{ id: 1, lang: 'lg-spa' }] };
 		const snapshot = { media: mediaColumn };
+		// The passes' errors reach the WIRE (the delete/restore/duplicate reports, RCZ-121
+		// wire class): the component and the code's PUBLIC sentence — the internal
+		// refusal text stays in the server log.
 		const reported = (errors: readonly string[], where: string) => {
 			expect(errors.length, where).toBe(1);
 			expect(errors[0], where).toContain(TRANSLATABLE);
-			expect(errors[0], where).toContain(REFUSAL);
+			expect(errors[0], where).toContain('An ontology node definition is unusable');
+			expect(errors[0], where).not.toContain(REFUSAL);
 		};
 		const removed = await removeSectionMediaFiles(SECTION, sectionId, mediaColumn, {
 			mediaRoot: ROOT,

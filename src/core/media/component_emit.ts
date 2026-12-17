@@ -50,13 +50,16 @@ export const mediaEmitHook: ComponentEmitHook = {
 			const { resolveMediaPathOptions } = await import('./ontology_path.ts');
 			const avSpec = mediaTypeOf('component_av');
 			if (avSpec !== null) {
-				const avPathOpts = await resolveMediaPathOptions(
-					ddo.tipo,
-					row.section_tipo,
-					Number(row.section_id),
-					{ record },
+				// FAIL SOFT FOR THE RECORD (RCZ-124): the record-scoped options read the
+				// record's own additional_path / image_id sibling values, which a save may
+				// have stored outside the path law; then every item keeps its stored files_info.
+				const avPathOpts = await softly(null, () =>
+					resolveMediaPathOptions(ddo.tipo, row.section_tipo, Number(row.section_id), {
+						record,
+					}),
 				);
 				effectiveItems = storedItems.map((raw) => {
+					if (avPathOpts === null) return raw;
 					const it = raw as Record<string, unknown>;
 					// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized
 					// name is outside the path grammar (written before the save door judged
@@ -111,21 +114,19 @@ export const mediaEmitHook: ComponentEmitHook = {
 			// base_svg_url: the edit/viewer SVG envelope URL (PHP
 			// get_base_svg_url(test_file=true)). null when no envelope on disk.
 			if (ddoMode !== 'list') {
-				item.base_svg_url = await resolveImageBaseSvgUrl(
-					ddo.tipo,
-					row.section_tipo,
-					Number(row.section_id),
-					record,
-					await envelopeLang(ddo.tipo, effectiveItems),
+				const lang = await envelopeLang(ddo.tipo, effectiveItems);
+				item.base_svg_url = await softly(null, () =>
+					resolveImageBaseSvgUrl(ddo.tipo, row.section_tipo, Number(row.section_id), record, lang),
 				);
 			}
 		}
 		// AV/3D: posterframe_url (+ AV edit subtitles) — see emitPosterframe
 		if (model === 'component_av' || model === 'component_3d') {
 			const hasMedia = Array.isArray(storedItems) && storedItems.length > 0;
-			item.posterframe_url = hasMedia ? await posterframeUrl(context) : null;
+			item.posterframe_url = hasMedia ? await softly(null, () => posterframeUrl(context)) : null;
 			if (hasMedia && model === 'component_av' && ddoMode === 'edit') {
-				item.subtitles = await avSubtitles(context);
+				const subtitles = await softly(null, () => avSubtitles(context));
+				if (subtitles !== null) item.subtitles = subtitles;
 			}
 		}
 		item.row_section_id = row.section_id;
@@ -133,6 +134,27 @@ export const mediaEmitHook: ComponentEmitHook = {
 		emission.items.push(item);
 	},
 };
+
+/**
+ * ONE READ NEVER FAILS FOR ONE RECORD'S MEDIA PATH (RCZ-124, the RCY-068 class at the
+ * record): every path the emit builds is resolved from the record's own values
+ * (additional_path / image_id siblings, item lang/name), any of which may have been
+ * stored outside the path law. A typed refusal is logged and the field falls back
+ * (`fallback`: null URL, stored files_info); the row, the list page and every other
+ * component still emit — and the edit view stays open so the value can be repaired.
+ * Any other error (untyped = a bug; a non-media code = an ontology fault) still throws.
+ */
+async function softly<T, F>(fallback: F, build: () => Promise<T>): Promise<T | F> {
+	try {
+		return await build();
+	} catch (error) {
+		// Only a RECORD VALUE's refusal (media.*) falls soft; an ontology misconfiguration
+		// (ontology.invalid_node: e.g. a translatable image declaring image_id) stays loud.
+		if (!isDedaloError(error) || !error.code.startsWith('media.')) throw error;
+		logError(error, { subsystem: 'media' });
+		return fallback;
+	}
+}
 
 /**
  * The items of `lang` first, every other item after in its stored order (a
