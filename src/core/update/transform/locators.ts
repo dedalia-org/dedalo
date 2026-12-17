@@ -74,12 +74,20 @@ import { scalarCount } from './sql_util.ts';
 
 const TIPO_RE = /^[a-z]+[0-9]+$/;
 
-/** SELECT the destination counter (PHP counter::get_counter_value; 0 if absent). */
+/**
+ * The destination's counter before any table is known (PHP counter::get_counter_value;
+ * 0 if absent) — the HIGHER of its two counter rows (RCZ-293: a `_dd` section is
+ * governed by matrix_counter_dd, never matrix_counter alone). Each table's routed
+ * counter is then read (dry run) or raised (execute) by destinationBase itself.
+ */
 async function counterValue(tipo: string): Promise<number> {
-	const rows = (await sql.unsafe('SELECT value FROM matrix_counter WHERE tipo = $1 LIMIT 1', [
-		tipo,
-	])) as { value: number }[];
-	return rows.length > 0 ? Number(rows[0]?.value ?? 0) : 0;
+	const rows = (await sql.unsafe(
+		`SELECT GREATEST(
+		   COALESCE((SELECT value FROM matrix_counter WHERE tipo = $1), 0),
+		   COALESCE((SELECT value FROM matrix_counter_dd WHERE tipo = $1), 0)) AS value`,
+		[tipo],
+	)) as { value: number }[];
+	return Number(rows[0]?.value ?? 0);
 }
 
 /**
@@ -247,19 +255,25 @@ async function advanceDestinationCounter(
 	const measured = await maxSectionId(tables, recorder.dryRun ? oldTipo : newTipo);
 	if (measured === 0) return;
 	const highest = recorder.dryRun ? measured + base : measured;
-	if (!recorder.dryRun) {
-		await sql.unsafe(
-			`INSERT INTO matrix_counter (tipo, value) VALUES ($1, $2)
-			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter.value, EXCLUDED.value)`,
-			[newTipo, highest],
-		);
+	// RCZ-293: the counter that GOVERNS each table the rows landed in — the same
+	// routing destinationBase fenced and the allocator mints from (counterTableFor);
+	// a hard-coded matrix_counter left a `_dd` section's real counter below the
+	// moved range at COMMIT, so the allocator re-minted ids inside it.
+	for (const counterTable of new Set(tables.map(counterTableFor))) {
+		if (!recorder.dryRun) {
+			await sql.unsafe(
+				`INSERT INTO ${counterTable} (tipo, value) VALUES ($1, $2)
+				 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(${counterTable}.value, EXCLUDED.value)`,
+				[newTipo, highest],
+			);
+		}
+		recorder.record({
+			op: 'advance_counter',
+			table: counterTable,
+			target: newTipo,
+			detail: `value ≥ ${highest} (was ${base})`,
+		});
 	}
-	recorder.record({
-		op: 'advance_counter',
-		table: 'matrix_counter',
-		target: newTipo,
-		detail: `value ≥ ${highest} (was ${base})`,
-	});
 }
 
 /** Test seam of a move_locator run — production passes none. */

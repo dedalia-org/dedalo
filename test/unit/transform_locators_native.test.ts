@@ -1194,6 +1194,47 @@ test(
 );
 
 test(
+	'RCZ-293: a section moved within a _dd table advances matrix_counter_dd — the counter that governs it — and writes no matrix_counter row',
+	async () => {
+		await cleanScratch();
+		const dropDd = async (): Promise<void> => {
+			await sql.unsafe(`DELETE FROM matrix_dd WHERE section_tipo LIKE 'zztloc%'`, []);
+			await sql.unsafe(`DELETE FROM matrix_counter_dd WHERE tipo LIKE 'zztloc%'`, []);
+		};
+		await dropDd();
+		// the source lives in matrix_dd (a dd-family section); its destination's counter
+		// is matrix_counter_dd's, standing at 500
+		await sql.unsafe(
+			`INSERT INTO matrix_dd (section_id, section_tipo, data) VALUES (901170, $1, $2::text::jsonb)`,
+			[OLD_TIPO, JSON.stringify({ [KEY_TIPO]: ['dd row'] })],
+		);
+		await sql.unsafe('INSERT INTO matrix_counter_dd (tipo, value) VALUES ($1, 500)', [NEW_TIPO]);
+		const ddCounter = async (): Promise<number | null> => {
+			const rows = (await sql.unsafe('SELECT value FROM matrix_counter_dd WHERE tipo = $1', [
+				NEW_TIPO,
+			])) as { value: number }[];
+			return rows.length === 0 ? null : Number(rows[0]?.value);
+		};
+		try {
+			const recorder = new TransformRecorder(false);
+			await withTransaction(() => executeChangesInLocators([moveItem()], recorder));
+			expect(recorder.errors).toEqual([]);
+			const moved = (await sql.unsafe('SELECT section_id FROM matrix_dd WHERE section_tipo = $1', [
+				NEW_TIPO,
+			])) as { section_id: number }[];
+			// FLOOR: the record moved, offset by the governing counter
+			expect(moved.map((row) => Number(row.section_id))).toEqual([901170 + 500]);
+			expect(await ddCounter(), 'matrix_counter_dd left below the moved range').toBe(901170 + 500);
+			expect(await counterValue(NEW_TIPO), 'a stray matrix_counter row').toBeNull();
+		} finally {
+			await dropDd();
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
+
+test(
 	'C8 review (43eab97cfe sibling): the move base is the DESTINATION counter FLOOR — a record never lands on a dead destination id',
 	async () => {
 		await cleanScratch();
