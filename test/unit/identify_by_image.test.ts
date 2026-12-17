@@ -371,22 +371,22 @@ describe('identify_by_image — the declines (a registered code, never a 500)', 
 describe('identify_by_image — the compare scope (RCZ-016)', () => {
 	const tipos = (n: number) => Array.from({ length: n }, (_, index) => `a${index + 1}`);
 
-	test('readScope is linear: 4× the entries costs ~4×, never ~16× (the Array.includes shape)', () => {
-		const timed = (n: number) => {
-			const options = { section_tipo: tipos(n) };
+	// NO wall-clock RATIO (review-diff #13): a few-ms linear run is one GC pause away from
+	// any ratio on a loaded full-tier VM. The gate is the BEST of three runs against an
+	// absolute ceiling two orders of magnitude apart from the two shapes: linear measures a
+	// few ms at 60k distinct entries, the quadratic (Array.includes per entry) ~3 s.
+	test('readScope is linear: 60k distinct entries stay far below the quadratic shape (the Array.includes one)', () => {
+		const options = { section_tipo: tipos(60_000) };
+		const runs = [0, 1, 2].map(() => {
 			const started = performance.now();
 			const out = readScope(options);
 			const ms = performance.now() - started;
-			expect(out.length).toBe(n);
+			expect(out.length).toBe(60_000);
 			return ms;
-		};
-		timed(2000); // warm
-		const small = Math.max(timed(15_000), 1);
-		const large = timed(60_000);
-		console.log(`[identify scope] 15k ${small.toFixed(1)} ms, 60k ${large.toFixed(1)} ms`);
-		expect(large).toBeLessThan(small * 10);
-		// the quadratic shape measured ~3 s at 60k
-		expect(large).toBeLessThan(500);
+		});
+		const best = Math.min(...runs);
+		console.log(`[identify scope] 60k best of 3: ${best.toFixed(1)} ms`);
+		expect(best).toBeLessThan(500);
 		// duplicates and junk collapse, first spelling wins
 		expect(readScope({ section_tipo: ['a1', ' a1', 'a1', 7, '', 'not a tipo', 'a2'] })).toEqual([
 			'a1',
