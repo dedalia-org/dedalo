@@ -386,26 +386,27 @@ function exemptSpellingDrift(
 const AD_HOC_TEMP_RATCHET: Record<string, string> = {};
 
 describe('media writer discipline: no bare writeSync (RCZ-213)', () => {
-	// The BINDING is gated, not one spelling (review of f4bb513bc9): a bare call, a
-	// member call (`fs.writeSync(`, `node_fs.writeSync(`), and any import of the name
-	// from node:fs — named or aliased (`{ writeSync as w }`), whose call no spelling
-	// census would see. writeAllSync lives in src/core/files/durable.ts, outside the scan.
-	const WRITE_SYNC = [
-		/(?<![A-Za-z_])writeSync\s*\(/, // bare or member call
-		/import\s*(?:type\s+)?\{[^}]*\bwriteSync\b[^}]*\}\s*from\s*['"](?:node:)?fs['"]/,
-	];
-	const usesWriteSync = (code: string): boolean => WRITE_SYNC.some((pattern) => pattern.test(code));
+	// The NAME is gated, not a call shape (reviews of f4bb513bc9, 0f8cfae50e): ANY
+	// `writeSync` token in code (comments stripped) — a call, a member read
+	// (`const w = fs.writeSync`), a destructure (`const { writeSync: w } = fs`), an
+	// import alias, a bracket key (`fs['writeSync']`). The media writers have no
+	// other use of the word. writeAllSync is a different token, and lives in
+	// src/core/files/durable.ts, outside the scan.
+	const usesWriteSync = (code: string): boolean => /\bwriteSync\b/.test(code);
 	test('no media writer reaches writeSync — writeAllSync writes the whole buffer', () => {
 		expect(
 			scannedFiles().filter((file) => usesWriteSync(readCode(file))),
 			'A short write is silent with writeSync: use writeAllSync (src/core/files/durable.ts)',
 		).toEqual([]);
 	});
-	test('positive controls: bare, member, named and aliased imports caught; writeAllSync spared', () => {
+	test('positive controls: call, member read, destructure, bracket key, imports caught; writeAllSync spared', () => {
 		expect(usesWriteSync('\t\twriteSync(fd, body);')).toBe(true);
 		expect(usesWriteSync('\t\tfs.writeSync(fd, body);')).toBe(true);
 		expect(usesWriteSync("import { closeSync, writeSync } from 'node:fs';")).toBe(true);
 		expect(usesWriteSync("import { writeSync as put } from 'fs';\nput(fd, body);")).toBe(true);
+		expect(usesWriteSync('\t\tconst put = fs.writeSync;\n\t\tput(fd, body);')).toBe(true);
+		expect(usesWriteSync('\t\tconst { writeSync: put } = fs;')).toBe(true);
+		expect(usesWriteSync("\t\tfs['writeSync'](fd, body);")).toBe(true);
 		expect(usesWriteSync('\t\twriteAllSync(fd, body);')).toBe(false);
 		expect(usesWriteSync("import { writeAllSync } from '../files/durable.ts';")).toBe(false);
 	});
