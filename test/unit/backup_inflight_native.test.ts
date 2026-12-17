@@ -746,19 +746,23 @@ describe.if(REAL_BYTES_READY)('OPS-2: handle, ownership, stop, retirement', () =
 		mkdirSync(dir, { recursive: true });
 		const gate = Promise.withResolvers<void>();
 		const depth = mediaJobs.laneDepths().maintenance;
-		for (let slot = depth.active; slot < depth.max; slot += 1) {
+		// The backup is an OPERATOR door (RCZ-142): it takes the lane's reserved slot, so
+		// "full" means every budget slot AND the reserve — held by root's operator work,
+		// the only work it can queue behind.
+		const full = depth.max + (depth.reserved ?? 0);
+		for (let slot = depth.active; slot < full; slot += 1) {
 			mediaJobs.submit(
 				'zz_backup_lane_blocker',
 				async () => {
 					await gate.promise;
 					return true;
 				},
-				{ lane: 'maintenance', userId: -1, deadlineMs: 0 },
+				{ lane: 'maintenance', userId: -1, deadlineMs: 0, operatorSlot: true },
 			);
 		}
 		let response: BackupResponse | null = null;
 		try {
-			expect(mediaJobs.laneDepths().maintenance.active).toBe(depth.max);
+			expect(mediaJobs.laneDepths().maintenance.active).toBe(full);
 			setMode('ok');
 			release();
 			response = await start(dir);

@@ -229,8 +229,9 @@ async function updateOntologyOwned(
 			);
 			return ontologyAnswer(outcome.journal);
 		},
-		// an operator's update never queues behind a transcode backlog (PERF-11)
-		{ lane: 'maintenance', userId: principal.userId },
+		// an operator's update never queues behind a transcode backlog (PERF-11), nor
+		// behind tool work: an OPERATOR door, the lane's reserved slot (RCZ-142)
+		{ lane: 'maintenance', userId: principal.userId, operatorSlot: true },
 	);
 	return {
 		data: true,

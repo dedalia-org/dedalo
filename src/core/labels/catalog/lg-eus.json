@@ -432,6 +432,7 @@
 	"error_tool_source_unavailable": "${site} zerbitzariak ez du erantzuten edo zerbitzuz kanpo dago. Jarri harremanetan bere arduradunarekin",
 	"error_tool_target_not_found": "Tresnaren helburua ez da existitzen",
 	"error_tool_too_many_items": "Elementu gehiegi eskaera bakar batean: ${count} bidali dira, gehienez ${limit} aldi bakoitzean",
+	"error_tool_too_many_maintenance_jobs": "Dagoeneko ${limit} mantentze-lan (inportazioak, hedapenak, cachearen eguneraketak) zain edo martxan dituzu. Itxaron bat amaitu arte, eta saiatu berriro",
 	"error_tool_unsupported_target": "Tresnak ezin du helburu honetan jardun",
 	"error_tool_zotero_call_number_above_limit": "Ez da inportatu: ${count} erreferentziak ${limit} baino handiagoa den ${variable} bat dute, hau da, dagoen erregistro-zenbaki (section_id) handiena baino handiagoa: ${values}. Idatzi zenbaki txikiago bat Zoteron, edo hustu eremua erreferentzia bere Zotero gakoaren bidez identifikatzeko",
 	"error_tool_zotero_item_without_key": "Ez da inportatu: Zotero gakorik gabeko ${count} erreferentziak beste Zotero erreferentzia batena den erregistro bat izendatzen dute (section_id ${section_ids}). Gakorik gabe, inportazioak ezin du jakin erreferentzia bera den, eta, beraz, erregistroa ez da aldatu. Esportatu berriro erreferentzia Zoterotik bere gakoa izan dezan, edo kendu bere ${variable} erregistro berri bat sortzeko",

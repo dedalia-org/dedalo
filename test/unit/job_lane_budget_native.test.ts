@@ -110,6 +110,7 @@ describe('per-lane budgets hold under load (PERF-11)', () => {
 			active: 1,
 			queued: 0,
 			max: 1,
+			reserved: 1, // root's operator slot (RCZ-142)
 		});
 
 		media.release();

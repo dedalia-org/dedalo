@@ -760,6 +760,8 @@ export interface OpsConfig {
 	readonly exportPreviewPageSize: number;
 	/** Export jobs one user may have queued or running at once, >= 1 (DEDALO_EXPORT_JOBS_PER_USER). */
 	readonly exportJobsPerUser: number;
+	/** Maintenance-lane jobs one non-superuser may have queued or running at once, >= 1 (DEDALO_JOB_LANE_MAINTENANCE_PER_USER). */
+	readonly maintenanceJobsPerUser: number;
 	/** Most characters one record's export output may hold, >= 1 Mi (DEDALO_EXPORT_RECORD_MAX_CHARS). */
 	readonly exportRecordMaxChars: number;
 	/** Most row characters one buffered (non-streamed) export answer may hold, >= 1 Mi (DEDALO_EXPORT_BUFFERED_MAX_CHARS). */
@@ -1477,6 +1479,7 @@ export const config: DedaloConfig = Object.freeze({
 		exportArtifactsMinFreeBytes: readNumber('DEDALO_EXPORT_ARTIFACTS_MIN_FREE_BYTES'),
 		exportPreviewPageSize: readNumber('DEDALO_EXPORT_PREVIEW_PAGE_SIZE'),
 		exportJobsPerUser: readNumber('DEDALO_EXPORT_JOBS_PER_USER'),
+		maintenanceJobsPerUser: readNumber('DEDALO_JOB_LANE_MAINTENANCE_PER_USER'),
 		exportRecordMaxChars: readNumber('DEDALO_EXPORT_RECORD_MAX_CHARS'),
 		exportBufferedMaxChars: readNumber('DEDALO_EXPORT_BUFFERED_MAX_CHARS'),
 		tableMaxColumns: readNumber('DEDALO_TABLE_MAX_COLUMNS'),

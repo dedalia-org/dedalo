@@ -1653,6 +1653,21 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The root user's code update, data update, ontology update, backup and database build no longer wait behind other users' imports; one user may queue at most two maintenance jobs.**
+
+    Maintenance work runs in a lane of two background slots. CSV, MARC21 and Zotero imports,
+    propagations, cache updates and acquisition previews share that lane with the root user's own
+    operations. A user could queue many large imports, and the root user's code update then waited
+    hours behind them.
+
+    Now the root user's operations have a slot of their own that no other job can take, and they
+    start ahead of every waiting job. Every other user may have at most two maintenance jobs waiting
+    or running (`DEDALO_JOB_LANE_MAINTENANCE_PER_USER`). A request over that limit is refused with a
+    message that says so, and nothing is queued. The user can start it again when one of their jobs
+    has finished.
+
+    Wire contract: `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`.
+
 - **The publication activity log now refuses a second row for the same record; an updated installation starts that log empty to get there.**
 
     Every Dédalo table that stores records allows one row per record, except the publication activity log (`matrix_activity_diffusion`): new installations created it without that rule, although the database settings declare it. New installations now include it. An updated installation adds it in the background after the server starts: because v7 is still in beta, the publication activity log is emptied to do so, and the server log says how many rows were removed. Its history of past publications and any pending unpublish retries are lost; the next publication starts the log again.
@@ -3028,7 +3043,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 104 entries"
+??? note "Wire contract — 105 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3134,6 +3149,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-publication-host-v2-unix-socket`
     - `WC-2026-12-17-section-terms-id-identity`
     - `WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap`
+    - `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

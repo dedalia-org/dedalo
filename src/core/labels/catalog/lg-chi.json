@@ -432,6 +432,7 @@
 	"error_tool_source_unavailable": "服务器 ${site} 未响应或已停止服务。请联系其维护者",
 	"error_tool_target_not_found": "工具目标不存在",
 	"error_tool_too_many_items": "单个请求中的项目过多：发送了 ${count} 个，每次最多 ${limit} 个",
+	"error_tool_too_many_maintenance_jobs": "您已有 ${limit} 个维护任务（导入、传播、缓存更新）在等待或运行中。请等待其中一个完成后重试",
 	"error_tool_unsupported_target": "该工具无法对此目标执行操作",
 	"error_tool_zotero_call_number_above_limit": "未导入：${count} 条参考文献的 ${variable} 大于 ${limit}，即现有的最大记录编号 (section_id)：${values}。请在 Zotero 中填写较小的编号，或清空该字段，以按其 Zotero 键匹配参考文献",
 	"error_tool_zotero_item_without_key": "未导入：${count} 条没有 Zotero 键的参考文献指向一条已属于另一条 Zotero 参考文献的记录 (section_id ${section_ids})。没有键，导入无法判断是否为同一参考文献，因此未更改该记录。请从 Zotero 重新导出该参考文献，使其带有键，或删除其 ${variable} 以创建新记录",

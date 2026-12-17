@@ -531,6 +531,8 @@ const TRIPWIRES = [
 	'test/unit/tool_reference_permission_claims_tripwire.test.ts',
 	// Z8 / RCZ-157 review — one hierarchy6 normaliser in TS and SQL; every reader of the TLD tipo classified (2026-12-17).
 	'test/unit/hierarchy_tld_reader_census_tripwire.test.ts',
+	// Z8 / RCZ-142 — the maintenance lane: root's reserved operator slot, the per-user cap, every maintenance tool action covered (2026-12-18).
+	'test/unit/maintenance_lane_cap_tripwire.test.ts',
 ];
 
 // ---------------------------------------------------------------------------

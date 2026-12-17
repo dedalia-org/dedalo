@@ -15,10 +15,12 @@
  * Bun Worker executor is a drop-in follow-up behind this same signature.
  */
 
+import { config } from '../../config/config.ts';
 import { DedaloError, ok, toDedaloError, wireMessage } from '../errors/index.ts';
-import { type JobRecord, jobAbortInfo, mediaJobs } from '../media/jobs.ts';
+import { type JobLane, type JobRecord, jobAbortInfo, mediaJobs } from '../media/jobs.ts';
 import type { Principal } from '../security/permissions.ts';
 import { currentRequestContext } from '../security/request_context.ts';
+import { SUPERUSER_ID } from '../security/superuser.ts';
 import type { LoadedTool } from './loader.ts';
 import type { ToolActionSpec, ToolResponse } from './module.ts';
 
@@ -207,6 +209,32 @@ export function runAdmission(
 }
 
 /**
+ * THE MAINTENANCE-LANE CAP (RCZ-142, owner ruling 2026-12-18): a non-superuser owner may
+ * hold at most `config.ops.maintenanceJobsPerUser` LIVE (queued + running) jobs on the
+ * maintenance lane — counted over every maintenance job of theirs in this process, tool
+ * or engine. Past it: `tool.too_many_maintenance_jobs`, synchronous, nothing queued. The
+ * superuser is exempt: its operator doors have a reserved slot (media/jobs.ts
+ * RESERVED_OPERATOR_SLOTS) and its tool work is the operator's own call. Every tool action
+ * on the maintenance lane reaches it — scheduleBackground is the one door
+ * (maintenance_lane_cap_tripwire).
+ */
+export function admitMaintenanceLane(
+	lane: JobLane,
+	userId: number,
+	coordinates: { tool: string; method: string },
+	limit: number = config.ops.maintenanceJobsPerUser,
+): void {
+	if (lane !== 'maintenance' || userId === SUPERUSER_ID) return;
+	const live = mediaJobs.liveJobCount('maintenance', userId);
+	if (live >= limit) {
+		throw new DedaloError('tool.too_many_maintenance_jobs', {
+			details: { limit },
+			coordinates: { ...coordinates, user_id: userId, lane, live },
+		});
+	}
+}
+
+/**
  * Schedule an action to run in the background and return immediately. Refuses
  * (synchronously) when the action is not in the module's backgroundRunnable
  * allowlist — the second gate, matching process_runner's re-check.
@@ -244,6 +272,10 @@ export function scheduleBackground(
 	// between this count and `jobs.set` yields, so two concurrent submissions of
 	// one user cannot both pass a per-user cap (check-then-act, closed).
 	runAdmission(spec, principal, userId, options, { tool: loaded.module.name, method });
+	// THE FRAMEWORK CAP (RCZ-142): on the maintenance lane no tool action — whatever
+	// its own `admit` says, or whether it has one — queues past the per-user cap. Same
+	// synchronous step: the count and the submit below are not separated by a yield.
+	admitMaintenanceLane(lane, userId, { tool: loaded.module.name, method });
 
 	// NO lang is captured here: the job manager pins the submitter's langs (and a
 	// job-owned request context — the principal snapshot, a null session, the

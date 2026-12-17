@@ -4490,12 +4490,41 @@ simultaneous jobs: media derivatives, transcription, index building and the main
 administrator starts by hand. The lanes are independent on purpose — a queue of video
 transcodes must never be able to hold up the code update you are waiting for.
 
-Maintenance is the administrator's own lane: code and data updates, cache rebuilds, imports,
-propagations. Two by default, so that starting an import does not have to wait for a cache
-rebuild to finish. Values below 1 are raised to 1.
+Maintenance is the lane of stored-data work started by hand: cache rebuilds, imports,
+propagations, and the administrator's code and data updates. Two by default, so that starting an
+import does not have to wait for a cache rebuild to finish. Values below 1 are raised to 1.
+
+The root user's own operations — code update and restore, data version update, ontology update,
+backup, database version build — have ONE more slot of their own on top of this number, which no
+other job can take, and they wait ahead of every other job: an update is never queued behind
+imports. How many maintenance jobs one other user may queue is limited separately
+(`DEDALO_JOB_LANE_MAINTENANCE_PER_USER`).
 
 ```bash
 DEDALO_JOB_LANE_MAINTENANCE_CONCURRENCY=2
+```
+
+*Default: 2*
+
+---
+
+### Defining how many maintenance jobs one user may queue
+
+DEDALO_JOB_LANE_MAINTENANCE_PER_USER `int`
+
+This parameter defines how many maintenance jobs one user may have waiting or running at the
+same time: imports (CSV, MARC21, Zotero), propagations, cache updates, acquisition previews.
+
+The maintenance lane has few slots (see `DEDALO_JOB_LANE_MAINTENANCE_CONCURRENCY`), so without a
+limit one user could queue many large imports and make everybody else wait hours behind them. A
+request over the limit is refused at once with a message that says so, and nothing is queued; the
+user can start it again when one of their jobs has finished. The root user is not limited: its
+operations have a slot of their own. Two by default — the lane's own number of slots: a user can
+run an import and a cache update together, but never build a queue longer than one round of the
+lane. Values below 1 are raised to 1.
+
+```bash
+DEDALO_JOB_LANE_MAINTENANCE_PER_USER=2
 ```
 
 *Default: 2*

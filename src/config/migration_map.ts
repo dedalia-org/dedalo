@@ -853,6 +853,7 @@ export const NEW_IN_V7: readonly string[] = [
 	'LOGIN_LOCKOUT_SECONDS',
 	'LOGIN_ACCOUNT_MAX_ATTEMPTS',
 	'LOGIN_SOURCE_MAX_ATTEMPTS',
+	'LOGIN_HELD_SOURCE_MAX_ATTEMPTS',
 	'PERMISSIONS_CACHE_TTL_SECONDS',
 	// mailer + password recovery (no v6 mailer existed)
 	'DEDALO_SMTP_HOST',
@@ -956,6 +957,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_EXPORT_ARTIFACTS_MIN_FREE_BYTES',
 	'DEDALO_EXPORT_PREVIEW_PAGE_SIZE',
 	'DEDALO_EXPORT_JOBS_PER_USER',
+	// RCZ-142 (2026-12-18): v6 had no per-user bound on the maintenance lane.
+	'DEDALO_JOB_LANE_MAINTENANCE_PER_USER',
 	'DEDALO_EXPORT_RECORD_MAX_CHARS',
 	// C10 weight bounds (RC delta re-audit 2026-12-13): v6 bounded none of these
 	// by weight — the buffered export, the table width, the import's records and

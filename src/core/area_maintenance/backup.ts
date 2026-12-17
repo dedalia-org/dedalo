@@ -943,6 +943,9 @@ function startDumpJob(dump: DumpJob, userId: number): StartedDump {
 		{
 			lane: 'maintenance',
 			userId,
+			// An OPERATOR door (RCZ-142): the superuser's backup takes the lane's reserved
+			// slot — a restore point is never queued behind tool work.
+			operatorSlot: true,
 			// No deadline: a dump's length is the database's size, and a deadline that
 			// killed it near the end would throw the whole dump away.
 			deadlineMs: 0,

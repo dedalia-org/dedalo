@@ -192,13 +192,15 @@ async function updateCodeOwned(
 			return codeRunAnswer(outcome.journal);
 		},
 		// The maintenance lane keeps the code update off the media lane, so it never
-		// queues behind a transcode backlog (PERF-11). It is NOT a reserved lane: the
-		// 2-slot FIFO is shared with every tool's background job (CSV / MARC21 / Zotero
-		// import, propagate_component_data, update_cache, the acquisition previews) and
-		// with update_data_version / update_ontology / backup, so this job waits behind
-		// whatever those users queued (RCZ-142: per-user cap vs a reserved operator slot
-		// is an open owner decision).
-		{ lane: 'maintenance', userId: principal.userId },
+		// queues behind a transcode backlog (PERF-11). The lane's 2 budget slots are
+		// SHARED with every tool's background job (CSV / MARC21 / Zotero import,
+		// propagate_component_data, update_cache, the acquisition previews) and the
+		// engine's sweeps — but this is an OPERATOR door (RCZ-142): owned by the
+		// superuser it takes the lane's RESERVED slot, which no tool job can fill, and
+		// waits ahead of every tool job; only another operator job (update_data_version,
+		// update_ontology, a backup, a release build, a restore) can be ahead of it. A
+		// non-superuser's tool work is capped per user (tools/background.ts).
+		{ lane: 'maintenance', userId: principal.userId, operatorSlot: true },
 	);
 	return {
 		data: true,
@@ -263,8 +265,9 @@ async function restoreCodeOwned(
 			holdUpdateRunLock('update_code.restore_code', { principal, options }, () =>
 				restoreCode(options, principal, { onPhase: (frame) => onData(frame) }),
 			),
-		// Same lane as the update it rolls back (PERF-11).
-		{ lane: 'maintenance', userId: principal.userId },
+		// Same lane — and the same reserved OPERATOR slot — as the update it rolls back
+		// (PERF-11, RCZ-142).
+		{ lane: 'maintenance', userId: principal.userId, operatorSlot: true },
 	);
 	return {
 		data: true,

@@ -432,6 +432,7 @@
 	"error_tool_source_unavailable": "Le serveur ${site} ne répond pas ou est hors service. Contactez son responsable",
 	"error_tool_target_not_found": "La cible de l'outil n'existe pas",
 	"error_tool_too_many_items": "Trop d'éléments dans une seule requête : ${count} envoyés, ${limit} au maximum à la fois",
+	"error_tool_too_many_maintenance_jobs": "Vous avez déjà ${limit} tâches de maintenance (importations, propagations, mises à jour du cache) en attente ou en cours. Attendez qu'une d'elles se termine, puis réessayez",
 	"error_tool_unsupported_target": "L'outil ne peut pas agir sur cette cible",
 	"error_tool_zotero_call_number_above_limit": "Non importé : ${count} référence(s) portent un ${variable} supérieur à ${limit}, le numéro d'enregistrement (section_id) le plus élevé existant : ${values}. Saisissez un numéro inférieur dans Zotero, ou videz le champ pour identifier la référence par sa clé Zotero",
 	"error_tool_zotero_item_without_key": "Non importé : ${count} référence(s) sans clé Zotero désignent un enregistrement qui appartient déjà à une autre référence Zotero (section_id ${section_ids}). Sans clé, l'import ne peut pas savoir s'il s'agit de la même référence ; l'enregistrement n'a donc pas été modifié. Exportez de nouveau la référence depuis Zotero pour qu'elle porte sa clé, ou supprimez son ${variable} pour créer un nouvel enregistrement",

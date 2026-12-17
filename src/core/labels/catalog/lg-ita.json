@@ -432,6 +432,7 @@
 	"error_tool_source_unavailable": "Il server ${site} non risponde o è fuori servizio. Contatta il suo responsabile",
 	"error_tool_target_not_found": "La destinazione dello strumento non esiste",
 	"error_tool_too_many_items": "Troppi elementi in una sola richiesta: ${count} inviati, al massimo ${limit} alla volta",
+	"error_tool_too_many_maintenance_jobs": "Hai già ${limit} lavori di manutenzione (importazioni, propagazioni, aggiornamenti della cache) in attesa o in corso. Attendi che uno finisca, poi riprova",
 	"error_tool_unsupported_target": "Lo strumento non può operare su questa destinazione",
 	"error_tool_zotero_call_number_above_limit": "Non importato: ${count} riferimento/i riportano un ${variable} superiore a ${limit}, il numero di registro (section_id) più alto esistente: ${values}. Scrivi un numero più basso in Zotero, oppure svuota il campo per identificare il riferimento tramite la sua chiave Zotero",
 	"error_tool_zotero_item_without_key": "Non importato: ${count} riferimento/i senza chiave Zotero indicano un registro che appartiene già a un altro riferimento Zotero (section_id ${section_ids}). Senza chiave l'importazione non può sapere se si tratta dello stesso riferimento, quindi il registro non è stato modificato. Esporta di nuovo il riferimento da Zotero affinché contenga la sua chiave, oppure rimuovi il suo ${variable} per creare un nuovo registro",

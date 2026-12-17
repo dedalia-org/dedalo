@@ -666,6 +666,10 @@ HERMETIC_TRIPWIRES=(
 	# Z8 / RCZ-157 review (2026-12-17): the hierarchy6 reader census — source text + a constant
 	#     module only (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=1, 4 pass / 0 fail).
 	test/unit/hierarchy_tld_reader_census_tripwire.test.ts
+	# Z8 / RCZ-142 (2026-12-18): the maintenance lane's reserved operator slot + per-user cap —
+	#     private job managers, the tool loader, a source census; DB-free (verified DB_HOST=127.0.0.1
+	#     DB_PORT=1, 13 pass / 0 fail).
+	test/unit/maintenance_lane_cap_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run

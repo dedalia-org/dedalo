@@ -151,8 +151,10 @@ async function updateDataVersionRunOwned(
 			// the rerun meets the same clock — a migration longer than the lane
 			// deadline could never complete. The operator's stop and a shutdown
 			// still abort it (the media and export lanes default to 0 for the
-			// same reason). The owner scopes its frames and its stop (RCX-140).
-			{ lane: 'maintenance', deadlineMs: 0, userId: principal.userId },
+			// same reason). The owner scopes its frames and its stop (RCX-140). An
+			// OPERATOR door: the superuser's run takes the lane's reserved slot, never
+			// queued behind tool work (RCZ-142).
+			{ lane: 'maintenance', deadlineMs: 0, userId: principal.userId, operatorSlot: true },
 		);
 		return {
 			data: true,

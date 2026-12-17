@@ -95,7 +95,8 @@ async function buildInstallOwned(
 				checks: result.manifest.verified.checks,
 			};
 		},
-		{ lane: 'maintenance', userId: principal.userId },
+		// The release build is an OPERATOR door: the lane's reserved slot (RCZ-142).
+		{ lane: 'maintenance', userId: principal.userId, operatorSlot: true },
 	);
 	return {
 		data: true,

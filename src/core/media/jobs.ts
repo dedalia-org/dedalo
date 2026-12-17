@@ -83,6 +83,7 @@ import {
 	type RequestContext,
 	runWithRequestContext,
 } from '../security/request_context.ts';
+import { SUPERUSER_ID } from '../security/superuser.ts';
 import {
 	abandonComponentLock,
 	acquireComponentLock,
@@ -223,11 +224,17 @@ export const JOB_LANES: readonly JobLane[] = [
 	'export_file',
 ] as const;
 
-/** Per-lane {active, queued, max} — the in-process twin of the diffusion depth. */
+/**
+ * Per-lane {active, queued, max} — the in-process twin of the diffusion depth.
+ * `reserved` appears only on a lane with OPERATOR slots (RESERVED_OPERATOR_SLOTS):
+ * slots beyond `max` that only the superuser's operator doors may take, so
+ * `active` may read up to `max + reserved` there.
+ */
 export interface JobLaneDepth {
 	active: number;
 	queued: number;
 	max: number;
+	reserved?: number;
 }
 
 /**
@@ -268,6 +275,32 @@ const DEFAULT_LANE_BUDGETS: Record<JobLane, number> = {
 	maintenance: 2,
 	export: 1,
 	export_file: 2,
+};
+
+/**
+ * RESERVED OPERATOR SLOTS per lane (RCZ-142; owner ruling 2026-12-18) — slots ON TOP
+ * of the lane's budget that only an OPERATOR job may take: a job its door declares
+ * `operatorSlot` AND whose owner is the superuser (update_code / restore_code,
+ * update_data_version, update_ontology, the backup, release_build). Such a job also
+ * waits AHEAD of every other waiter on its lane.
+ *
+ *  maintenance 1   the shared 2 slots are tool work's (CSV / MARC21 / Zotero import,
+ *                  propagate_component_data, update_cache, the acquisition previews,
+ *                  the engine's own sweeps); a code update, a migration, an ontology
+ *                  update or the restore point must never queue behind them. ONE:
+ *                  the operator's doors serialise on the UPDATE_RUN lock anyway, so
+ *                  a second reserved slot would only ever idle.
+ *
+ * A structural constant, not an operator key: it is a guarantee, and a guarantee an
+ * installation could set to 0 is a default, not a guarantee.
+ */
+const RESERVED_OPERATOR_SLOTS: Record<JobLane, number> = {
+	media: 0,
+	transcription: 0,
+	rag: 0,
+	maintenance: 1,
+	export: 0,
+	export_file: 0,
 };
 
 /**
@@ -1197,6 +1230,15 @@ export interface JobSubmitMeta {
 	 * held and name the same target — anything else is an engine defect.
 	 */
 	claim?: JobTargetClaim;
+	/**
+	 * OPERATOR DOOR (RCZ-142): this job is the superuser's own maintenance work and
+	 * may take the lane's RESERVED operator slot, waiting ahead of every other
+	 * waiter. A DECLARATION, not a privilege: it takes effect only when the owner
+	 * (`userId`) IS the superuser and the lane reserves a slot; otherwise the job
+	 * shares the lane like any other. Only the operator doors set it — census:
+	 * maintenance_lane_cap_tripwire.
+	 */
+	operatorSlot?: boolean;
 }
 
 /**
@@ -1230,8 +1272,16 @@ export class MediaJobManager {
 	/** Per-lane budget (slots) and per-lane deadline (ms, 0 = none). */
 	private readonly budgets: Record<JobLane, number>;
 	private readonly deadlinesMs: Record<JobLane, number>;
-	/** Per-lane occupancy: `active` slots taken, `queue` of waiters for a free one. */
-	private readonly lanes = {} as Record<JobLane, { active: number; queue: (() => void)[] }>;
+	/**
+	 * Per-lane occupancy: `active` slots taken, `queue` of waiters for a free one,
+	 * `operatorQueue` of OPERATOR waiters (served first, may take a reserved slot).
+	 */
+	private readonly lanes = {} as Record<
+		JobLane,
+		{ active: number; queue: (() => void)[]; operatorQueue: (() => void)[] }
+	>;
+	/** Live jobs admitted to a reserved operator slot (submit → settle). */
+	private readonly operatorJobs = new Set<string>();
 	private counter = 0;
 	/** Live push consumers per job id (see subscribe) — empty sets are dropped. */
 	private readonly subscribers = new Map<string, Set<(frame: JobStatusFrame) => void>>();
@@ -1283,7 +1333,7 @@ export class MediaJobManager {
 	constructor(options: MediaJobManagerOptions = {}) {
 		this.budgets = resolveLaneMap(options.budgets, DEFAULT_LANE_BUDGETS, 1);
 		this.deadlinesMs = resolveLaneMap(options.deadlinesMs, DEFAULT_LANE_DEADLINES_MS, 0);
-		for (const lane of JOB_LANES) this.lanes[lane] = { active: 0, queue: [] };
+		for (const lane of JOB_LANES) this.lanes[lane] = { active: 0, queue: [], operatorQueue: [] };
 		this.clock = options.clock ?? (() => Math.round(globalThis.performance.now()));
 		this.instance = options.instanceId ?? crypto.randomUUID();
 		this.instanceTag = instanceTagOf(this.instance);
@@ -1975,17 +2025,18 @@ export class MediaJobManager {
 	 * the queue it would stay 'queued' (and its submitter's record 'running')
 	 * until every job ahead of it finished, holding a place it will never use.
 	 */
-	private acquire(lane: JobLane, signal: AbortSignal): Promise<boolean> {
+	private acquire(lane: JobLane, signal: AbortSignal, operator = false): Promise<boolean> {
 		const state = this.lanes[lane];
 		if (signal.aborted) return Promise.resolve(false);
-		if (state.active < this.budgets[lane]) {
+		if (state.active < this.slotLimit(lane, operator)) {
 			state.active += 1;
 			return Promise.resolve(true);
 		}
+		const waiters = operator ? state.operatorQueue : state.queue;
 		return new Promise<boolean>((resolve) => {
 			const onAbort = (): void => {
-				const at = state.queue.indexOf(grant);
-				if (at !== -1) state.queue.splice(at, 1);
+				const at = waiters.indexOf(grant);
+				if (at !== -1) waiters.splice(at, 1);
 				resolve(false);
 			};
 			// `release` has ALREADY counted the slot as ours when it calls this.
@@ -1993,20 +2044,68 @@ export class MediaJobManager {
 				signal.removeEventListener('abort', onAbort);
 				resolve(true);
 			};
-			state.queue.push(grant);
+			waiters.push(grant);
 			signal.addEventListener('abort', onAbort, { once: true });
 		});
 	}
 
-	/** Release a slot in one lane and start the next job WAITING ON THAT LANE. */
+	/** How many slots a job of this class may see taken and still start: the budget, plus the reserve for an operator. */
+	private slotLimit(lane: JobLane, operator: boolean): number {
+		return this.budgets[lane] + (operator ? RESERVED_OPERATOR_SLOTS[lane] : 0);
+	}
+
+	/**
+	 * Release a slot in one lane and start the next job WAITING ON THAT LANE: an
+	 * OPERATOR waiter first (it may take the reserve), else the oldest other waiter
+	 * — but only into a budget slot, never into the reserve.
+	 */
 	private release(lane: JobLane): void {
 		const state = this.lanes[lane];
 		state.active -= 1;
-		const next = state.queue.shift();
+		const next =
+			state.operatorQueue.length > 0 && state.active < this.slotLimit(lane, true)
+				? state.operatorQueue.shift()
+				: state.active < this.slotLimit(lane, false)
+					? state.queue.shift()
+					: undefined;
 		if (next) {
 			state.active += 1;
 			next();
 		}
+	}
+
+	/** The per-job side tables a submit's options fill: its terminal callback, its operator class. */
+	private registerSubmitOptions(id: string, meta: JobSubmitMeta): void {
+		if (meta.onTerminal !== undefined) this.terminalCallbacks.set(id, meta.onTerminal);
+		if (this.takesOperatorSlot(meta)) this.operatorJobs.add(id);
+	}
+
+	/**
+	 * Whether a submit may take the lane's reserved operator slot: its door declared
+	 * `operatorSlot`, its owner IS the superuser, and the lane reserves one.
+	 */
+	private takesOperatorSlot(meta: JobSubmitMeta): boolean {
+		return (
+			meta.operatorSlot === true &&
+			meta.userId === SUPERUSER_ID &&
+			RESERVED_OPERATOR_SLOTS[meta.lane] > 0
+		);
+	}
+
+	/**
+	 * The owner's LIVE (queued or running) jobs on one lane IN THIS PROCESS — what a
+	 * per-user admission counts (tools/background.ts, RCZ-142). Synchronous, from
+	 * the registry: called in the same step as the submit it admits, nothing
+	 * interleaves.
+	 */
+	liveJobCount(lane: JobLane, userId: number): number {
+		let count = 0;
+		for (const record of this.registry.values()) {
+			if (record.lane === lane && record.user_id === userId && isLiveStatus(record.status)) {
+				count += 1;
+			}
+		}
+		return count;
 	}
 
 	/**
@@ -2018,10 +2117,13 @@ export class MediaJobManager {
 	laneDepths(): Record<JobLane, JobLaneDepth> {
 		const depths = {} as Record<JobLane, JobLaneDepth>;
 		for (const lane of JOB_LANES) {
+			const state = this.lanes[lane];
+			const reserved = RESERVED_OPERATOR_SLOTS[lane];
 			depths[lane] = {
-				active: this.lanes[lane].active,
-				queued: this.lanes[lane].queue.length,
+				active: state.active,
+				queued: state.queue.length + state.operatorQueue.length,
 				max: this.budgets[lane],
+				...(reserved > 0 ? { reserved } : {}),
 			};
 		}
 		return depths;
@@ -2070,7 +2172,7 @@ export class MediaJobManager {
 		this.registry.set(id, record);
 		this.armPfileBeat();
 		this.indexLive(record);
-		if (meta.onTerminal !== undefined) this.terminalCallbacks.set(id, meta.onTerminal);
+		this.registerSubmitOptions(id, meta);
 		const controller = new AbortController();
 		this.controllers.set(id, controller);
 		try {
@@ -2084,6 +2186,7 @@ export class MediaJobManager {
 			this.registry.delete(id);
 			this.unindexLive(record);
 			this.terminalCallbacks.delete(id);
+			this.operatorJobs.delete(id);
 			this.controllers.delete(id);
 			throw error;
 		}
@@ -2105,8 +2208,13 @@ export class MediaJobManager {
 		controller: AbortController,
 		scope: JobRunScope,
 	): Promise<void> {
-		const acquired = await this.acquire(record.lane, controller.signal);
+		const acquired = await this.acquire(
+			record.lane,
+			controller.signal,
+			this.operatorJobs.has(record.id),
+		);
 		if (!acquired || controller.signal.aborted) {
+			this.operatorJobs.delete(record.id);
 			this.endNeverStarted(record, acquired, controller.signal);
 			return;
 		}
@@ -2147,6 +2255,7 @@ export class MediaJobManager {
 		} finally {
 			this.activeWorkers.delete(record.id);
 			this.clearDeadline(record.id);
+			this.operatorJobs.delete(record.id);
 			this.release(record.lane);
 			// THE SETTLE: a component held past a deadline is released here (L4).
 			this.unindexLive(record);
@@ -2461,7 +2570,7 @@ export class MediaJobManager {
 	 * to "any lane", which would answer true while the asked-about work is queued.
 	 */
 	hasHeadroom(lane: JobLane = 'media'): boolean {
-		return this.lanes[lane].active < this.budgets[lane];
+		return this.lanes[lane].active < this.slotLimit(lane, false);
 	}
 }
 

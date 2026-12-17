@@ -387,6 +387,19 @@ its own gate — and the held-lane counter is precisely what measures the gap.
 twin of the diffusion queue depth. A boolean cannot say WHICH class is backed up,
 which is the only question worth asking of a saturated box.
 
+**The maintenance lane's operator slot and per-user cap (RCZ-142, 2026-12-18).**
+The maintenance lane is shared by every tool's background job and the superuser's
+own doors (code update and restore, data version update, ontology update, backup,
+release build). Those doors declare `operatorSlot`. Owned by the superuser, such a
+job takes ONE slot on top of the budget (`RESERVED_OPERATOR_SLOTS`, a structural
+constant, not a key) that no other job can take, and waits ahead of every other
+waiter. A non-superuser may hold at most `DEDALO_JOB_LANE_MAINTENANCE_PER_USER`
+(default 2) live maintenance jobs; a tool request past that is refused
+(`tool.too_many_maintenance_jobs`) in `scheduleBackground`'s synchronous step.
+`lanes.maintenance` publishes `reserved: 1`. Gate:
+`test/unit/maintenance_lane_cap_tripwire.test.ts`. Wire:
+WC-2026-12-18-maintenance-lane-operator-slot-and-cap.
+
 Gates: `test/unit/job_lane_budget_native.test.ts` (budgets hold under load, a job
 past its deadline is cancelled, the signal reaches an awaited outbound call),
 `test/unit/job_lane_census_tripwire.test.ts` (every submit site and every
