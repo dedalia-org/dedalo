@@ -94,3 +94,10 @@
   the background sweep removes a key_dir left empty past the orphan TTL. An empty directory is
   no staged entry, so without both it escaped every ceiling. Gate legs 12/13 in
   `media_staging_ledger_native` (early mkdir / no sweep rmdir / no TTL each red).
+
+  *Addendum (review of 7e6dab29ab):* a single-shot receipt the STRUCTURAL verify refuses (after
+  the sniff passed) removes the key_dir it created itself (never a pre-existing one); the
+  overlap flag judges each total separately (a shrinking resend no longer hides entries grown
+  mid-walk). Gates: legs 12 / 6d′; the sweeper legs now measure the cleared HANDLES, the boot
+  call as an unconditional statement in code (comments stripped), and the route by outcome
+  (another user's abandoned transfer survives) with a positive control on the spy.

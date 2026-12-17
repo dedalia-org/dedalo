@@ -678,7 +678,7 @@ function receiveAdmitted(
 		// through the SAME completion path a chunked upload takes, so both flows
 		// verify identically and both allocate a collision-free name.
 		sniffAndValidate(parsed.blob, extension);
-		ensureKeyDir(dir);
+		const keyDirIsOurs = ensureKeyDir(dir);
 		mkdirSync(upDir, { recursive: true, mode: 0o700 });
 		// PER-REQUEST scratch name, not a fixed 'whole': without a client-supplied
 		// upload_id two concurrent single-shot POSTs of the SAME file name DERIVE the
@@ -686,6 +686,7 @@ function receiveAdmitted(
 		// request's bytes be claimed under the other's staged name. A single-shot has
 		// no cross-request rendezvous to preserve, so its payload is simply unique.
 		const whole = resolve(upDir, `w${Math.random().toString(16).slice(2, 12)}`);
+		let staged = false;
 		try {
 			writeFileSync(whole, parsed.blob);
 			verifyFileContent(whole, extension);
@@ -697,6 +698,7 @@ function receiveAdmitted(
 			// proposal — a collision-suffixed twin is a different file.
 			recordStagedDisplayName(dir, tmpName, name);
 			stampReferenceImage(dir, parsed.keyDir, tmpName);
+			staged = true;
 			return {
 				complete: true,
 				tmpName,
@@ -724,9 +726,24 @@ function receiveAdmitted(
 			rmSync(whole, { force: true });
 			try {
 				rmdirSync(upDir);
+				// A key_dir THIS refused receipt created goes too (structural verify
+				// refused after the sniff passed). Harmless if another receipt is entering
+				// it: ENOTEMPTY keeps it, and that receipt's recursive mkdir of its own
+				// transfer dir re-creates it.
 			} catch {
 				// ENOTEMPTY: another request is still using it; the age sweep is the
 				// backstop if that request dies (staging_gc.ts).
+			}
+			// A key_dir THIS refused receipt created goes too (the structural verify
+			// refused after the sniff passed). Harmless if another receipt is entering
+			// it: ENOTEMPTY keeps it, and that receipt's recursive mkdir of its own
+			// transfer dir re-creates it.
+			if (keyDirIsOurs && !staged) {
+				try {
+					rmdirSync(dir);
+				} catch {
+					// ENOTEMPTY / vanished: not ours to remove any more
+				}
 			}
 		}
 	}
@@ -744,9 +761,12 @@ function receiveAdmitted(
  * a refused receipt into a fresh key_dir must leave no empty directory behind — the
  * staging ceilings count files, so empty key_dirs would escape every one of them.
  * A key_dir emptied later is collected by the background sweep (staging_gc.ts).
+ * Returns whether THIS call created it.
  */
-function ensureKeyDir(dir: string): void {
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
+function ensureKeyDir(dir: string): boolean {
+	if (existsSync(dir)) return false;
+	mkdirSync(dir, { recursive: true, mode: 0o750 });
+	return true;
 }
 
 /**

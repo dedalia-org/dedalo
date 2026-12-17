@@ -236,7 +236,8 @@ function startReconcile(ledger: UserLedger, userId: number, mediaRoot?: string):
 			// over-count — `overlapped` keeps a refusal from resting on it.
 			const grown = ledger.grownDuringWalk ?? zeroTotals();
 			addTotals(walked, grown);
-			ledger.overlapped = grown.bytes + grown.entries + grown.transfers > 0;
+			// per component: a shrinking resend (negative bytes) must not hide an entry
+			ledger.overlapped = grown.entries > 0 || grown.transfers > 0 || grown.bytes !== 0;
 			ledger.totals = walked;
 			ledger.totalsRead = read;
 			ledger.reconciledAt = startedAt;

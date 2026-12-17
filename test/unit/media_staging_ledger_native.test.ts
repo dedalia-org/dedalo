@@ -38,6 +38,8 @@ import {
 import * as fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import * as verifyContent from '../../src/core/media/engine/verify_content.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import * as stagingGc from '../../src/core/media/ingest/staging_gc.ts';
 import {
@@ -61,6 +63,7 @@ import type { Session } from '../../src/core/security/session_store.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const ROOT = scratchDir('media_staging_ledger');
 beforeAll(() => resetMediaRoot(ROOT));
@@ -246,6 +249,34 @@ describe('RCZ-031 a walk that overlapped growth never refuses on its double coun
 			walk.mockRestore();
 		}
 	});
+
+	test('6d′. the same with a SHRINKING resend among the growth (signed sums must not hide the entries)', async () => {
+		const user = 96;
+		const ceilings = { maxEntries: 10 };
+		const one = { bytes: 1, entries: 1, transfers: 0 };
+		let walks = 0;
+		const walk = spyOn(stagingQuota, 'walkStagingTotals').mockImplementation(async () => {
+			walks += 1;
+			// three more entries land while walk 2 runs — and the walk sees them too
+			if (walks === 2) {
+				admitStagingIntake(user, { bytes: -100, entries: 0, transfers: 0 }, ROOT, ceilings);
+				admitStagingIntake(user, { ...one, entries: 3 }, ROOT, ceilings);
+			}
+			return { bytes: 0, entries: walks === 1 ? 1 : 4, transfers: 0 };
+		});
+		try {
+			await prepareStagingLedger(user, one, ROOT, ceilings); // walk 1: 1 held
+			admitStagingIntake(user, { ...one, entries: 4 }, ROOT, ceilings); // 5 (cancelled, unseen)
+			const six = { ...one, entries: 6 };
+			// 5 + 6 > 10 → re-read. Walk 2 overlaps the 3: 4 on disk + 3 grown = 7 (a double
+			// count) → 13, refused; walk 3: 4 → 10, which fits
+			await prepareStagingLedger(user, six, ROOT, ceilings);
+			admitStagingIntake(user, six, ROOT, ceilings);
+			expect(walks).toBe(3);
+		} finally {
+			walk.mockRestore();
+		}
+	});
 });
 
 describe('RCZ-031 concurrency and another instance', () => {
@@ -284,7 +315,9 @@ describe('RCZ-031 concurrency and another instance', () => {
 		try {
 			await prepareStagingLedger(user, one, ROOT); // fits: refreshes in the background
 			walked = walk.mock.calls.length;
-			await new Promise((done) => setTimeout(done, 50));
+			// wait for THAT walk, then one loop turn for the `.then` that stores its totals
+			await walk.mock.results[0]?.value;
+			await new Promise((done) => setImmediate(done));
 		} finally {
 			clock.mockRestore();
 			walk.mockRestore();
@@ -310,6 +343,26 @@ describe('RCZ-031 empty key_dirs cannot pile up', () => {
 		});
 		await refusalOf(door(forged, user));
 		expect(existsSync(stagingDir(user, 'kd_sniff', ROOT))).toBe(false);
+		// the sniff passes (a real JPEG head) and the STRUCTURAL verify refuses it
+		const head = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+		const verify = spyOn(verifyContent, 'verifyFileContent').mockImplementation(() => {
+			throw new DedaloError('media.upload_rejected', { message: 'structural verify (test)' });
+		});
+		const verifyRefused = (keyDir: string) =>
+			refusalOf(door(chunk({ keyDir, chunked: false, fileName: 'photo.jpg', blob: head }), user));
+		// an EMPTY key_dir that existed before (another receipt's) is not this refusal's
+		mkdirSync(stagingDir(user, 'kd_kept', ROOT), { recursive: true });
+		let verified = 0;
+		try {
+			await verifyRefused('kd_verify');
+			await verifyRefused('kd_kept');
+			verified = verify.mock.calls.length;
+		} finally {
+			verify.mockRestore();
+		}
+		expect(verified, 'both receipts reached the structural verify').toBe(2);
+		expect(existsSync(stagingDir(user, 'kd_verify', ROOT))).toBe(false);
+		expect(existsSync(stagingDir(user, 'kd_kept', ROOT))).toBe(true);
 	});
 
 	test('13. the sweep removes a key_dir left empty past the TTL, keeps a fresh one', async () => {
@@ -339,8 +392,9 @@ describe('RCZ-031 no synchronous fallback', () => {
 // request path, so its WIRING and its TICK are what keep abandoned transfers from
 // counting against a user forever — each gated here.
 describe('RCZ-031 the background staging sweeper', () => {
-	const stale = (userId: number, id: string): string => {
-		const upDir = join(stagingDir(userId, 'never_listed', ROOT), `.up_${id}`);
+	/** `root` null = the configured (suite) media root — the one the route writes to. */
+	const stale = (userId: number, id: string, root: string | null = ROOT): string => {
+		const upDir = join(stagingDir(userId, 'never_listed', root ?? undefined), `.up_${id}`);
 		mkdirSync(upDir, { recursive: true });
 		writeFileSync(join(upDir, '0.part'), 'x');
 		const old = new Date(Date.now() - STAGING_ORPHAN_TTL_MS - 60_000);
@@ -363,33 +417,55 @@ describe('RCZ-031 the background staging sweeper', () => {
 
 	test('9. start is idempotent (one interval), stop clears both timers, start works again', () => {
 		const intervals = spyOn(globalThis, 'setInterval');
-		const cleared = spyOn(globalThis, 'clearTimeout');
+		const timeouts = spyOn(globalThis, 'setTimeout');
+		const clearedTimeouts = spyOn(globalThis, 'clearTimeout');
+		const clearedIntervals = spyOn(globalThis, 'clearInterval');
 		try {
 			startStagingSweeper({ mediaRoot: ROOT });
 			startStagingSweeper({ mediaRoot: ROOT });
 			expect(intervals.mock.calls.length).toBe(1);
+			expect(timeouts.mock.calls.length).toBe(1);
+			const first = timeouts.mock.results[0]?.value;
+			const every = intervals.mock.results[0]?.value;
 			stopStagingSweeper();
-			expect(cleared.mock.calls.length).toBeGreaterThanOrEqual(1);
+			// THE handles of this sweeper, not just "some" clear call
+			expect(clearedTimeouts.mock.calls.some(([handle]) => handle === first)).toBe(true);
+			expect(clearedIntervals.mock.calls.some(([handle]) => handle === every)).toBe(true);
 			startStagingSweeper({ mediaRoot: ROOT });
 			expect(intervals.mock.calls.length).toBe(2);
 		} finally {
 			stopStagingSweeper();
 			intervals.mockRestore();
-			cleared.mockRestore();
+			timeouts.mockRestore();
+			clearedTimeouts.mockRestore();
+			clearedIntervals.mockRestore();
 		}
 	});
 
 	test('10. the serving process starts it, once, inside the serving-boot guard', () => {
-		const server = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
-		const open = server.indexOf('if (!smokeBoot) {');
-		const close = server.indexOf('} // end if (!smokeBoot)', open);
+		// The guard is located on the source (its end marker is a comment); what is
+		// judged inside it is CODE only (comments stripped): a commented-out call is no call.
+		const raw = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
+		const rawOpen = raw.indexOf('if (!smokeBoot) {');
+		const rawClose = raw.indexOf('} // end if (!smokeBoot)', rawOpen);
+		expect(rawOpen, 'the smoke-boot block').toBeGreaterThan(-1);
+		expect(rawClose, 'its end marker').toBeGreaterThan(rawOpen);
+		const before = stripComments(raw.slice(0, rawOpen));
+		const guarded = stripComments(raw.slice(rawOpen, rawClose));
+		const after = stripComments(raw.slice(rawClose));
+		const server = before + guarded + after;
+		const open = before.length;
+		const close = before.length + guarded.length;
 		const calls = [...server.matchAll(/startStagingSweeper\(\)/g)].map((m) => m.index ?? -1);
-		expect(open, 'the smoke-boot block').toBeGreaterThan(-1);
-		expect(close, 'its end marker').toBeGreaterThan(open);
 		expect(calls).toHaveLength(1);
 		const at = calls[0] ?? -1;
 		expect(at > open && at < close, 'startStagingSweeper() inside the serving-boot guard').toBe(
 			true,
+		);
+		// …as an unconditional statement of a bare block straight under the guard (an
+		// `if (false)` / `&&` / ternary around it is not "starts it").
+		expect(server).toMatch(
+			/\n(\t+)\{\n\t+const \{ startStagingSweeper \} = await import\('\.\/core\/media\/ingest\/staging_gc\.ts'\);\n\t+startStagingSweeper\(\);\n\1\}/,
 		);
 	});
 
@@ -404,8 +480,14 @@ describe('RCZ-031 the background staging sweeper', () => {
 		form.set('total_chunks', '2');
 		form.set('upload_id', '8484848484848484');
 		form.set('csrf_token', 'csrf-z5');
+		// OUTCOME: another user's abandoned transfer in the route's own media root, with
+		// the sweep due (no stamp) — a sweep from the route, sync or async, collects it
+		const elsewhere = stale(85, '8585858585858585', null);
+		rmSync(resolve(stagingBase(), STAGING_SWEEP_STAMP), { force: true });
 		let status = 0;
 		let calls = -1;
+		let survived = false;
+		let control = 0;
 		try {
 			const response = await handleMediaUpload(
 				new Request('http://localhost/api/v1/upload', { method: 'POST', body: form }),
@@ -414,11 +496,23 @@ describe('RCZ-031 the background staging sweeper', () => {
 			);
 			status = response.status;
 			calls = sweep.mock.calls.length;
+			await Bun.sleep(50);
+			survived = existsSync(elsewhere);
+			// POSITIVE CONTROL: the spy does count a call made from inside the module
+			// (the sweeper's tick), so zero above is a measurement, not a blind spot
+			startStagingSweeper({ firstDelayMs: 0, mediaRoot: ROOT });
+			for (let wait = 0; wait < 200 && sweep.mock.calls.length === calls; wait++)
+				await Bun.sleep(10);
+			control = sweep.mock.calls.length - calls;
 		} finally {
+			stopStagingSweeper();
 			sweep.mockRestore();
 			rmSync(resolve(stagingDir(user, 'kd_route'), '..'), { recursive: true, force: true });
+			rmSync(resolve(stagingDir(85, 'never_listed'), '..'), { recursive: true, force: true });
 		}
 		expect(status, 'the route received the chunk').toBe(200);
 		expect(calls, 'no install-wide sweep on the request path').toBe(0);
+		expect(survived, 'another user’s abandoned transfer is untouched by the route').toBe(true);
+		expect(control, 'positive control: the spy sees the tick’s call').toBeGreaterThan(0);
 	});
 });
