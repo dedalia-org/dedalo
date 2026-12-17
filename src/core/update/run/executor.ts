@@ -115,7 +115,15 @@ export interface RunEffects {
 /** Where a drive left the run. */
 export type DriveOutcome =
 	| { state: 'restarting'; journal: RunJournal }
-	| { state: 'ended'; journal: RunJournal };
+	| {
+			state: 'ended';
+			journal: RunJournal;
+			/**
+			 * Ended VERIFIED because the confirm is not this tree's to make (`update.refused`
+			 * from the confirm effect): no retry in this process can change it (review of RCZ-127).
+			 */
+			confirmPermanent?: true;
+	  };
 
 function refused(rule: string, message: string): DedaloError {
 	return new DedaloError('update.refused', {
@@ -447,15 +455,42 @@ async function verifyAndConfirm(journal: RunJournal, effects: RunEffects): Promi
 }
 
 /** The confirm, then CONFIRMED; a confirm that did not land leaves the run VERIFIED, noted. */
+/**
+ * The confirm-failure note, BEST-EFFORT (review of RCZ-127): the volume that refused the
+ * sentinel write (ENOSPC / EIO / EROFS — the very case the retry exists for) usually holds
+ * the run journal too, and a throw here would unwind the resume as if it had settled. The
+ * journal on disk stays VERIFIED either way; the outcome still says so, so the boot
+ * confirmation loop retries.
+ */
+async function noteBestEffort(effects: RunEffects, journal: RunJournal): Promise<RunJournal> {
+	try {
+		return await saved(effects, journal);
+	} catch (error) {
+		console.error(
+			`[update run] ${journal.run_id}: the confirm-failure note could not be journaled either — the run stays VERIFIED and is retried:`,
+			error,
+		);
+		return journal;
+	}
+}
+
 async function confirmRun(verified: RunJournal, effects: RunEffects): Promise<DriveOutcome> {
 	try {
 		await effects.confirm(verified);
 	} catch (error) {
+		if (error instanceof DedaloError && error.code === 'update.refused') {
+			const note = failureSentence('the confirm is not this tree’s to make', error);
+			return {
+				state: 'ended',
+				journal: await noteBestEffort(effects, { ...verified, note }),
+				confirmPermanent: true,
+			};
+		}
 		const note = failureSentence(
 			'the confirm did not land — retried by this process (the boot confirmation loop, RCZ-127) and by the next boot',
 			error,
 		);
-		return { state: 'ended', journal: await saved(effects, { ...verified, note }) };
+		return { state: 'ended', journal: await noteBestEffort(effects, { ...verified, note }) };
 	}
 	return endRun(effects, transition(verified, 'CONFIRMED'));
 }

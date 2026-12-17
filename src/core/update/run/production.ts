@@ -33,6 +33,7 @@ import { getServerState } from '../../resolve/server_state.ts';
 import { setMaintenanceMode } from '../../security/maintenance_mode.ts';
 import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
 import {
+	type BootConfirmOutcome,
 	codeUpdateSentinelPath,
 	confirmBootedCodeUpdate,
 	markCrossingSentinel,
@@ -156,6 +157,30 @@ async function schemaPhase(entry: { release: string }): Promise<PhaseResult> {
  */
 export async function assertSentinelConfirmed(path: string | null): Promise<void> {
 	await assertSentinelStatus(path, 'confirmed');
+}
+
+/**
+ * The run-owned confirm's read-back, telling WHY a sentinel stayed unconfirmed (review of
+ * RCZ-127): a FAILED flip (the write did not land — ENOSPC / EIO / EROFS) is transient and
+ * stays `update.failed`, which the boot confirmation loop retries; a sentinel this tree may
+ * not flip (`nothing_to_do` — another tree's — or `refused`) cannot change in this process
+ * and is `update.refused`, which the loop settles on (a human, or the next boot).
+ */
+async function assertSentinelConfirmedFor(
+	path: string | null,
+	verdict: BootConfirmOutcome,
+): Promise<void> {
+	try {
+		await assertSentinelConfirmed(path);
+	} catch (error) {
+		if (verdict !== 'nothing_to_do' && verdict !== 'refused') throw error;
+		throw new DedaloError('update.refused', {
+			message: `the code sentinel ${path} is not this tree's to confirm (${verdict}) — left to the next boot or a human`,
+			publicMessage:
+				'The code update sentinel belongs to another tree; this boot does not confirm it',
+			coordinates: { rule: 'sentinel_not_this_tree', verdict },
+		});
+	}
 }
 
 /** The phase a run is about to start (`<release> <kind>`), for the crossing log line. */
@@ -345,7 +370,7 @@ export function productionRunEffects(
 			// Only a run that swapped code has a sentinel to flip and an online lane
 			// the boot left to the run (an ontology-only run has neither).
 			if (!journal.plan.some((entry) => entry.step.kind === 'code')) return;
-			await confirmBootedCodeUpdate(
+			const verdict = await confirmBootedCodeUpdate(
 				sentinelPath,
 				undefined,
 				undefined,
@@ -358,7 +383,7 @@ export function productionRunEffects(
 					error: null,
 				},
 			);
-			await assertSentinelConfirmed(sentinelPath);
+			await assertSentinelConfirmedFor(sentinelPath, verdict);
 			startLane();
 		},
 		// AB10: the boot gave the online lane up to this run's confirm; ended on the

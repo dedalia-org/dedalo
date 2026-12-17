@@ -596,5 +596,11 @@ export async function resumeBootRun(
  * it reaches CONFIRMED or the process stops, exactly like the direct confirm.
  */
 function confirmDidNotLand(outcome: DriveOutcome | null): boolean {
-	return outcome?.state === 'ended' && outcome.journal.state === 'VERIFIED';
+	// a confirm that is not this tree's to make (another tree's sentinel) cannot change in
+	// this process: settled, never retried every minute for the life of the process
+	return (
+		outcome?.state === 'ended' &&
+		outcome.journal.state === 'VERIFIED' &&
+		outcome.confirmPermanent !== true
+	);
 }

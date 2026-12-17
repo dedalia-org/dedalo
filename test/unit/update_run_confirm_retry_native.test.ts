@@ -19,6 +19,13 @@
  *
  * Mutant: resumeBootRun answering 'resumed' whatever the outcome → one settle, the run
  * left VERIFIED, maintenance ON → red.
+ *
+ * Driven through confirmBootWhenReachable — the composition server.ts calls — with only
+ * its `resume` seam pointed at scratch roots (review of RCZ-127 #13). Two more legs:
+ *  - the RUNS ROOT is read-only too on the first attempt (the confirm-failure note cannot
+ *    be journaled either — the very ENOSPC/EIO volume): still retried, CONFIRMED (#5);
+ *  - the sentinel names ANOTHER tree (nothing this process can flip): ONE settle, the run
+ *    left VERIFIED — never re-resumed every minute for the life of the process (#16).
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -30,8 +37,9 @@ import type { CodeUpdateSentinel } from '../../src/core/update/boot_confirm.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 import {
+	type BootRunDecision,
+	confirmBootWhenReachable,
 	resumeBootRun,
-	settleBootConfirmationWhenReachable,
 } from '../../src/core/update/run/boot.ts';
 import {
 	createRunJournal,
@@ -43,14 +51,23 @@ import {
 } from '../../src/core/update/run/journal.ts';
 
 const roots: string[] = [];
+/** Directories a leg made read-only: restored FIRST, or rmSync cannot unlink inside them (#19). */
+const lockedDirs: string[] = [];
 const maintenanceBefore = getServerState().maintenance_mode === true;
 afterAll(() => {
 	setServerState({ maintenance_mode: maintenanceBefore });
+	for (const dir of lockedDirs) chmodSync(dir, 0o700);
 	for (const root of roots) {
 		chmodSync(root, 0o700);
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+/** Make `dir` read-only, remembered for the teardown. */
+function lock(dir: string): void {
+	lockedDirs.push(dir);
+	chmodSync(dir, 0o500);
+}
 
 function scratch(): string {
 	const root = mkdtempSync(join(tmpdir(), 'dedalo_confirm_retry_'));
@@ -77,34 +94,58 @@ function verifiedRun() {
 	return transition(journal, 'VERIFIED');
 }
 
-describe('RCZ-127 — the resumed run’s confirm is retried until it lands', () => {
-	test('a failing then succeeding sentinel write: CONFIRMED, maintenance restored, the online lane started — one process', async () => {
-		const runsRoot = scratch();
-		await writeRunJournal(runsRoot, verifiedRun());
-		const sentinelDir = join(scratch(), 'backup_root');
-		mkdirSync(sentinelDir);
-		const sentinelPath = join(sentinelDir, 'last_code_update.json');
-		const sentinel: CodeUpdateSentinel = {
-			version: DEDALO_ENGINE_VERSION,
-			previousVersion: '7.0.0',
-			updateMode: 'tree_swap',
-			stamp: '20261217T000000Z',
-			backupDir: '/nonexistent/backup',
-			...(INSTALLED_DIGEST === null ? {} : { installDigest: INSTALLED_DIGEST }),
-			status: 'pending',
-			rollback_attempted: false,
-		};
-		writeFileSync(sentinelPath, JSON.stringify(sentinel));
-		chmodSync(sentinelDir, 0o500); // the sentinel write fails for real (EACCES on the temp sibling)
-		setServerState({ maintenance_mode: true }); // set at PREFLIGHT_OK by the run
+/** A pending sentinel for `version` in a fresh directory; answers its path and directory. */
+function pendingSentinel(version: string): { sentinelDir: string; sentinelPath: string } {
+	const sentinelDir = join(scratch(), 'backup_root');
+	mkdirSync(sentinelDir);
+	const sentinelPath = join(sentinelDir, 'last_code_update.json');
+	const sentinel: CodeUpdateSentinel = {
+		version,
+		previousVersion: '7.0.0',
+		updateMode: 'tree_swap',
+		stamp: '20261217T000000Z',
+		backupDir: '/nonexistent/backup',
+		...(INSTALLED_DIGEST === null || version !== DEDALO_ENGINE_VERSION
+			? {}
+			: { installDigest: INSTALLED_DIGEST }),
+		status: 'pending',
+		rollback_attempted: false,
+	};
+	writeFileSync(sentinelPath, JSON.stringify(sentinel));
+	return { sentinelDir, sentinelPath };
+}
 
-		let settles = 0;
-		let lanes = 0;
-		const outcome = await settleBootConfirmationWhenReachable({
+/** A boot whose decision is "a run in flight: resume it" (the post-listen plan). */
+const RESUME: BootRunDecision = {
+	bootMigrations: false,
+	onlineMigrations: false,
+	resumeRun: true,
+	confirmSentinel: false,
+	confirmNeedsRestore: false,
+};
+
+/** confirmBootWhenReachable — the production composition — with its resume on scratch roots. */
+async function driveBoot(
+	runsRoot: string,
+	sentinelPath: string,
+	onWait: () => void,
+): Promise<{ outcome: string; settles: number; lanes: number }> {
+	let settles = 0;
+	let lanes = 0;
+	const outcome = await confirmBootWhenReachable(
+		{
+			decision: RESUME,
+			bootRun: null,
+			verdict: () => null,
+			afterConfirmed: null,
+			stopping: () => settles >= 5,
+		},
+		{
 			probe: async () => true,
-			settle: async () => {
+			wait: async () => onWait(),
+			resume: (afterConfirmed, stopping) => {
 				settles++;
-				return resumeBootRun(null, () => false, {
+				return resumeBootRun(afterConfirmed, stopping, {
 					runsRoot,
 					sentinelPath,
 					startOnlineLane: () => {
@@ -112,20 +153,70 @@ describe('RCZ-127 — the resumed run’s confirm is retried until it lands', ()
 					},
 				});
 			},
-			stopping: () => settles >= 5,
-			wait: async () => {
-				chmodSync(sentinelDir, 0o700); // the disk recovered
-			},
+		},
+	);
+	return { outcome, settles, lanes };
+}
+
+async function journalState(runsRoot: string): Promise<unknown> {
+	const [read] = await readRunJournals(runsRoot);
+	return read?.ok === true ? read.journal.state : null;
+}
+
+function sentinelStatus(sentinelPath: string): string {
+	return (JSON.parse(readFileSync(sentinelPath, 'utf8')) as { status: string }).status;
+}
+
+describe('RCZ-127 — the resumed run’s confirm is retried until it lands', () => {
+	test('a failing then succeeding sentinel write: CONFIRMED, maintenance restored, the online lane started — one process', async () => {
+		const runsRoot = scratch();
+		await writeRunJournal(runsRoot, verifiedRun());
+		const { sentinelDir, sentinelPath } = pendingSentinel(DEDALO_ENGINE_VERSION);
+		lock(sentinelDir); // the sentinel write fails for real (EACCES on the temp sibling)
+		setServerState({ maintenance_mode: true }); // set at PREFLIGHT_OK by the run
+
+		const seen = await driveBoot(runsRoot, sentinelPath, () => {
+			chmodSync(sentinelDir, 0o700); // the disk recovered
 		});
 
-		expect(outcome).toBe('settled');
-		expect(settles).toBe(2);
-		const [read] = await readRunJournals(runsRoot);
-		expect(read?.ok === true && read.journal.state).toBe('CONFIRMED');
-		expect((JSON.parse(readFileSync(sentinelPath, 'utf8')) as { status: string }).status).toBe(
-			'confirmed',
-		);
+		expect(seen).toEqual({ outcome: 'settled', settles: 2, lanes: 1 });
+		expect(await journalState(runsRoot)).toBe('CONFIRMED');
+		expect(sentinelStatus(sentinelPath)).toBe('confirmed');
 		expect(getServerState().maintenance_mode).toBe(false);
-		expect(lanes).toBe(1);
+	}, 60_000);
+
+	test('the runs root is read-only too (the note cannot be journaled): still retried, CONFIRMED', async () => {
+		const runsRoot = scratch();
+		await writeRunJournal(runsRoot, verifiedRun());
+		const { sentinelDir, sentinelPath } = pendingSentinel(DEDALO_ENGINE_VERSION);
+		lock(sentinelDir);
+		lock(runsRoot);
+		setServerState({ maintenance_mode: true });
+
+		const seen = await driveBoot(runsRoot, sentinelPath, () => {
+			chmodSync(sentinelDir, 0o700);
+			chmodSync(runsRoot, 0o700);
+		});
+
+		expect(seen).toEqual({ outcome: 'settled', settles: 2, lanes: 1 });
+		expect(await journalState(runsRoot)).toBe('CONFIRMED');
+		expect(sentinelStatus(sentinelPath)).toBe('confirmed');
+	}, 60_000);
+
+	test('a sentinel of ANOTHER tree: one settle, the run left VERIFIED — no retry loop', async () => {
+		const runsRoot = scratch();
+		await writeRunJournal(runsRoot, verifiedRun());
+		const { sentinelPath } = pendingSentinel('9.9.9');
+		setServerState({ maintenance_mode: true });
+		let waits = 0;
+
+		const seen = await driveBoot(runsRoot, sentinelPath, () => {
+			waits++;
+		});
+
+		expect(seen).toEqual({ outcome: 'settled', settles: 1, lanes: 0 });
+		expect(waits).toBe(0);
+		expect(await journalState(runsRoot)).toBe('VERIFIED');
+		expect(sentinelStatus(sentinelPath)).toBe('pending');
 	}, 60_000);
 });

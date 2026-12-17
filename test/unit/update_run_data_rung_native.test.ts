@@ -295,9 +295,14 @@ describe('the REAL production effects, seams injected ((5) #2/#4)', () => {
 		const effects = productionRunEffects(null, null, undefined, {
 			sentinelPath: otherTreeSentinel(),
 		});
-		await expect(
-			effects.confirm(run([{ release: '7.1.0', step: { kind: 'code' } }])),
-		).rejects.toThrow("not 'confirmed'");
+		// another tree's sentinel is a PERMANENT refusal (review of RCZ-127): update.refused,
+		// which the boot confirmation loop settles on instead of retrying every minute
+		const error = await effects.confirm(run([{ release: '7.1.0', step: { kind: 'code' } }])).then(
+			() => null,
+			(caught: unknown) => caught,
+		);
+		expect((error as { code?: string } | null)?.code).toBe('update.refused');
+		expect(String((error as Error).message)).toContain("not this tree's to confirm");
 	});
 
 	test('backup: stale or unproven refuses; fresh names the dump; a waiver journals the user and reads nothing', async () => {
