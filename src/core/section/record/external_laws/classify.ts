@@ -34,8 +34,8 @@
  */
 
 import { incrementCounter } from '../../../api/counters.ts';
-import { isValidTipo } from '../../../concepts/ontology.ts';
 import { LOCATOR_TAG_TYPES } from '../../../components/component_text_area/tag_grammar.ts';
+import { isValidTipo } from '../../../concepts/ontology.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
