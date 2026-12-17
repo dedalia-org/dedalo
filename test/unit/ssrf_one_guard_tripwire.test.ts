@@ -4702,7 +4702,9 @@ function vetterDefaultViolations(sources: ReadonlyMap<string, string>): string[]
 			) {
 				out.push(`${file}:${line} vetter-typed function type`);
 			}
-			for (const param of params) {
+			for (const raw of params) {
+				// a constructor parameter property carries its default one level down
+				const param = raw.type === 'TSParameterProperty' ? (raw.parameter as AstNode) : raw;
 				if (param.type !== 'AssignmentPattern' || !isVetterParam(param)) continue;
 				const fallback = param.right as AstNode;
 				if (fallback.type === 'Identifier' && guardNames.has(fallback.name as string)) continue;
@@ -4915,8 +4917,9 @@ function isJudgedKey(node: AstNode, parent: AstNode | undefined): boolean {
  * How `node` SETS a vetter-typed field to a vetter its setter was not given, or null — every
  * form (review-diff 3 #0/#1, 4 #6/#7/#11): an object or class property / accessor (plain or
  * computed-literal key), an object or class METHOD / getter (always a fresh function), a
- * member assignment `o.vetHop = …` / `o['vetHop'] = …`, a destructuring or parameter-property
- * DEFAULT (only the guard's vetDownloadHop), or the field's name as a string anywhere in code
+ * member assignment `o.vetHop = …` / `o['vetHop'] = …` or a destructuring / for-of TARGET (TS
+ * value wrappers seen through), a destructuring DEFAULT (only the guard's vetDownloadHop), a
+ * constructor PARAMETER PROPERTY (always — its argument is unseen), or the field's name as a string anywhere in code
  * (`defineProperty(o, 'vetHop', …)`, `Object.fromEntries([['vetHop', v]])`, `const k = 'vetHop'`).
  */
 function vetterFieldSet(
@@ -4960,6 +4963,8 @@ function vetterFieldSet(
 		for (; index >= 0; index -= 1) {
 			const holder = ancestors[index] as AstNode;
 			const inPattern =
+				((VALUE_WRAPPER.test(holder.type) || holder.type === 'ParenthesizedExpression') &&
+					holder.expression === child) ||
 				holder.type === 'ArrayPattern' ||
 				holder.type === 'ObjectPattern' ||
 				holder.type === 'RestElement' ||
@@ -5202,6 +5207,28 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 		source:
 			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nfor (o.vetHop of [permissive]) break;\nawait downloadModel(spec, o);",
 	},
+	// review-diff 6 #0/#2: TS value wrappers on a destructuring / for-of target
+	{
+		name: 'vetHop as a non-null destructuring target',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n[o.vetHop!] = [permissive];\nawait downloadModel(spec, o);",
+	},
+	{
+		name: 'vetHop as a cast object-destructuring target',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop as any } = { x: permissive });\nawait downloadModel(spec, o);",
+	},
+	{
+		name: 'vetHop as a non-null for-of head',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nfor (o.vetHop! of [permissive]) break;\nawait downloadModel(spec, o);",
+	},
+	// review-diff 6 #6: even the guard's own default does not make a parameter property safe
+	{
+		name: 'vetHop as a parameter property defaulting to the guard',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nimport { vetDownloadHop } from '../security/ssrf_guard.ts';\nclass O { constructor(public vetHop = vetDownloadHop) {} }\nawait downloadModel(spec, new O(permissive));",
+	},
 	{
 		name: 'a permissive parameter-property default of vetHop',
 		source:
@@ -5242,6 +5269,11 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 			"import { vetDownloadHop } from '../security/ssrf_guard.ts';\nexport function f(options: Opts) {\n\tconst { vetHop } = options;\n\tconst { vetHop: v = vetDownloadHop } = options;\n\treturn [vetHop, v];\n}",
 	},
 	{
+		name: 'vetHop READ in every pattern-adjacent position (review-diff 6 #11)',
+		source:
+			'export function f(o: Opts, y: Opts, a: unknown) {\n\tconst [b] = [o.vetHop];\n\tconst { x = o.vetHop } = y;\n\tfor (const v of [o.vetHop]) use(v);\n\t[a] = [o.vetHop];\n\treturn [b, x, a];\n}',
+	},
+	{
 		name: 'vetHop named in a type position',
 		source: "type P = Pick<Opts, 'vetHop'>;\nexport const x: P['vetHop'] = undefined;",
 	},
@@ -5251,6 +5283,90 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 			"import { transport } from '../../external/transport.ts';\nawait transport(a, b, c, d);",
 	},
 ];
+
+/**
+ * Code BUILT at run time (review-diff 6 #13): every census in this file reads names in the
+ * syntax tree, so `eval`, the `Function` constructor and a NON-literal `import()` are the
+ * forms none of them can follow. Each is a reasoned site keyed `file#enclosingFunction`,
+ * exact both ways; a new one is red until reasoned in.
+ */
+const DYNAMIC_CODE_SITES: Record<string, string> = {
+	'src/server.ts#warmCoreModuleGraph import()':
+		'boot warm-up (CONVENTIONS §2 rationale 4): imports every file of src/core enumerated from the tree itself — no name from a request, a config or the network',
+	'src/core/tools/loader.ts#scanRoots import()':
+		'the tool loader: imports a tool server entry only after realpath confinement inside a configured tool root — a code path chosen by the installation, never by a request',
+};
+
+/** The innermost named function holding a node (`<module>` at top level). */
+function holderName(ancestors: readonly AstNode[]): string {
+	for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+		const named = namedFunction(ancestors[index] as AstNode);
+		if (named !== null) return named[0];
+		const holder = ancestors[index] as AstNode;
+		if (
+			(holder.type === 'ClassMethod' || holder.type === 'ObjectMethod') &&
+			holder.computed !== true
+		) {
+			return nameOf(holder.key);
+		}
+	}
+	return '<module>';
+}
+
+/** Every run-time-built code site of one module: `file#function kind`. */
+function dynamicCodeSites(file: string, source: string): string[] {
+	if (!/\beval\b|\bFunction\b|\bimport\s*\(/.test(source)) return [];
+	const out: string[] = [];
+	walkAst(parseProgram(file, source).body, [], (node, ancestors) => {
+		const site = (kind: string) => out.push(`${file}#${holderName(ancestors)} ${kind}`);
+		if (
+			node.type === 'ImportExpression' ||
+			(node.type === 'CallExpression' && (node.callee as AstNode).type === 'Import')
+		) {
+			const specifier = (node.source ?? (node.arguments as AstNode[] | undefined)?.[0]) as
+				| AstNode
+				| undefined;
+			if (specifier === undefined || literalSpecifier(specifier) === null) site('import()');
+			return;
+		}
+		if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
+		const callee = unwrapValue(node.callee as AstNode);
+		const name =
+			callee.type === 'Identifier'
+				? (callee.name as string)
+				: callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression'
+					? calleeName(callee)
+					: null;
+		if (name === 'eval') site('eval');
+		if (name === 'Function') site('Function');
+	});
+	return out;
+}
+
+describe('no code is built at run time where the censuses read names (review-diff 6 #13)', () => {
+	test('eval / Function / non-literal import() sites are exactly the reasoned list', () => {
+		const found = sourceFiles().flatMap(({ file }) =>
+			dynamicCodeSites(file, readFileSync(join(REPO_ROOT, file), 'utf8')),
+		);
+		expect([...new Set(found)].sort()).toEqual(Object.keys(DYNAMIC_CODE_SITES).sort());
+		expect(found.length).toBe(Object.keys(DYNAMIC_CODE_SITES).length);
+		for (const reason of Object.values(DYNAMIC_CODE_SITES))
+			expect(reason.length).toBeGreaterThan(60);
+	});
+
+	test('planted: every form counts; a literal import() does not', () => {
+		const count = (source: string) => dynamicCodeSites('src/core/planted/dyn.ts', source).length;
+		expect(count("const m = await import('../x' + name);")).toBe(1);
+		expect(count('const m = await import(spec);')).toBe(1);
+		expect(count('eval(code);')).toBe(1);
+		expect(count('globalThis.eval(code);')).toBe(1);
+		expect(count("new Function('a', body);")).toBe(1);
+		expect(count('Function(body)();')).toBe(1);
+		expect(
+			count("const m = await import('./literal.ts');\nconst n = await import(`./t.ts`);"),
+		).toBe(0);
+	});
+});
 
 describe('the pinned-download vetter seam, by its TYPE (RCZ-292)', () => {
 	// RAW text: the parser reads comments as comments (the stripper misreads a `//` inside
@@ -5334,6 +5450,18 @@ describe('the pinned-download vetter seam, by its TYPE (RCZ-292)', () => {
 				"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport class C { go(vet: DownloadHopVetter) { return vet; } }",
 			),
 		).toBe(1);
+		// review-diff 6 #3/#8: a vetter-typed constructor PARAMETER PROPERTY is an unnamed seam
+		// (and its permissive default is reported as well)
+		expect(
+			planted(
+				"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport class C { constructor(private vet: DownloadHopVetter) {} }",
+			),
+		).toBe(1);
+		expect(
+			planted(
+				"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport class C { constructor(private vet: DownloadHopVetter = permissive) {} }",
+			),
+		).toBe(2);
 		// review-diff 3 #3: a function TYPE carrying the vetter types its functions contextually
 		expect(
 			planted(
