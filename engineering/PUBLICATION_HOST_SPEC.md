@@ -1420,8 +1420,9 @@ A manually installed host keeps the copy once (owner ruling 2026-12-17, Q10): `s
 declaration `<CONFIG_BASE>/<instance>.json` (`trusted_chain`; each `"key": "/path"` exactly once on
 its own line, else refused), requires the running script to be agent_dir's own, runs
 `installed_trusted` BEFORE anything is written, then writes `kept/install.sh` (agent_dir's bytes),
-root 0600, under the instance's install lock; no Bun runs. REFRESH (review finding 8, superseding
-Q10's "refuses when a kept copy exists" for the refresh case only): a later `--keep` — after the
+root 0600, under the instance's install lock; no Bun runs. REFRESH (review finding 8; coordinator
+ruling 2026-12-17 under the owner's delegation: Q10's "refuses when a kept copy exists" was a
+coordinator condition, not the owner's, and is withdrawn): a later `--keep` — after the
 same `installed_trusted` — replaces a kept copy whose bytes differ, printing old and new sha256,
 and leaves an identical one alone (said so); an untrusted tree is still refused. DURABLE AND WHOLE
 (finding 6): the copy is `sync`ed before its rename and the directory after; install.sh ends with
