@@ -24,7 +24,13 @@
  * `av/` kept on another volume) is still walked as DESIRED — so its keys stay marked and
  * the copies the agent already holds are never deleted — but its files are never hashed
  * nor put: they go to `plan.linked`, and the round settles `failed` / `linked_quality`
- * (media_copy_apply.ts LINKED_QUALITY) so the panel names why. NARROWING, LEDGERED HERE:
+ * (media_copy_apply.ts LINKED_QUALITY) so the panel names why. A link at ANY DEPTH below
+ * a quality folder (RCZ-195: a per-thousand bucket `av/404/1000` or one file kept on another
+ * volume) is neither walked nor dropped: the walk names it (its relpath joins `plan.linked`),
+ * the agent's copies under it stay out of `del` — even when the link is broken (its volume
+ * unmounted) — and their keys stay desired while published here, the round settles
+ * `failed` / `linked_quality`, and the link counts as evidence for the vanished-quality
+ * floor (a quality made only of links is not an unmounted one). NARROWING, LEDGERED HERE:
  * copy is narrower than a FollowSymLinks shared host (the safe direction); a linked
  * quality is copied only once the operator mounts it in place (a bind mount is not a
  * link).
@@ -136,6 +142,7 @@ import {
 } from './media_copy_apply.ts';
 import {
 	hasPubMarker,
+	type MarkerStoreIdentity,
 	makeMarkerKey,
 	markerStoreBase,
 	readMarkerStoreIdentity,
@@ -256,19 +263,27 @@ function byName(a: Dirent, b: Dirent): number {
 	return a.name < b.name ? -1 : 1;
 }
 
-/** Regular files under root/rel, depth-first, sorted. Symlinks/sockets/fifos are never yielded nor descended. */
-async function* walkFiles(root: string, rel: string): AsyncGenerator<string> {
-	let entries: Dirent[];
+/** A directory's entries, sorted by name; ENOENT → none, any other error propagates. */
+async function readDirSorted(abs: string): Promise<Dirent[]> {
 	try {
-		entries = await fs.readdir(path.join(root, rel), { withFileTypes: true });
+		return (await fs.readdir(abs, { withFileTypes: true })).sort(byName);
 	} catch (error) {
-		if (isEnoent(error)) return;
+		if (isEnoent(error)) return [];
 		throw error;
 	}
-	for (const entry of entries.sort(byName)) {
+}
+
+/**
+ * Regular files under root/rel, depth-first, sorted. Sockets/fifos are skipped; a SYMLINK is
+ * never yielded nor descended (it could point at a master) but NAMED: its relpath joins
+ * `links` (RCZ-195 — header), so its held copies are kept and the round says why.
+ */
+async function* walkFiles(root: string, rel: string, links: string[] = []): AsyncGenerator<string> {
+	for (const entry of await readDirSorted(path.join(root, rel))) {
 		const child = `${rel}/${entry.name}`;
-		if (entry.isDirectory()) yield* walkFiles(root, child);
+		if (entry.isDirectory()) yield* walkFiles(root, child, links);
 		else if (entry.isFile()) yield child;
+		else if (entry.isSymbolicLink()) links.push(child);
 	}
 }
 
@@ -323,13 +338,16 @@ export async function linkedQualities(qualities: readonly string[]): Promise<str
  */
 /**
  * What the planning walk met, per public quality folder: the number of regular files
- * (published or not) — the evidence refuseVanishedTree judges an empty folder by.
+ * (published or not) and links (RCZ-195) — the evidence refuseVanishedTree judges an empty
+ * folder by.
  */
 export type WalkEvidence = Map<string, number>;
 
 export async function* desiredPublicFiles(
 	qualities: readonly string[] = getPublicQualities(),
 	evidence: WalkEvidence = new Map(),
+	/** Out: every symlink the walk met below a quality folder (relpath), in walk order. */
+	links: string[] = [],
 ): AsyncGenerator<DesiredFile> {
 	const allowed = filterPublicQualities(qualities);
 	if (allowed.length === 0) {
@@ -343,14 +361,24 @@ export async function* desiredPublicFiles(
 		published: new Map(),
 		seen: new Set(),
 	};
-	for (const quality of allowed) {
-		evidence.set(quality, evidence.get(quality) ?? 0);
-		for await (const relpath of walkFiles(ctx.root, quality)) {
-			evidence.set(quality, (evidence.get(quality) ?? 0) + 1);
-			const file = await toDesired(ctx, relpath);
-			if (file !== null) yield file;
-		}
+	for (const quality of allowed) yield* walkQuality(ctx, quality, evidence, links);
+}
+
+/** One quality folder's desired files; its evidence counts every file and every link met. */
+async function* walkQuality(
+	ctx: WalkContext,
+	quality: string,
+	evidence: WalkEvidence,
+	links: string[],
+): AsyncGenerator<DesiredFile> {
+	evidence.set(quality, evidence.get(quality) ?? 0);
+	const linksBefore = links.length;
+	for await (const relpath of walkFiles(ctx.root, quality, links)) {
+		evidence.set(quality, (evidence.get(quality) ?? 0) + 1);
+		const file = await toDesired(ctx, relpath);
+		if (file !== null) yield file;
 	}
+	evidence.set(quality, (evidence.get(quality) ?? 0) + links.length - linksBefore);
 }
 
 // ---------------------------------------------------------------------------
@@ -689,11 +717,49 @@ function markDiff(desiredKeys: ReadonlySet<string>, held: ReadonlySet<string>): 
 	];
 }
 
+/**
+ * The links the walk met below the quality folders (RCZ-195): `prefixes` is filled while the
+ * desired set is walked (read after it), `keyOf` answers a held path's record key when that
+ * record is published here (null otherwise).
+ */
+export interface DeepLinks {
+	prefixes: readonly string[];
+	keyOf: (relpath: string) => Promise<string | null>;
+}
+
+const underPrefix = (p: string, prefix: string): boolean =>
+	p === prefix || p.startsWith(`${prefix}/`);
+
+/**
+ * The held paths outside the desired set that are STALE (to delete). RCZ-195: a held copy
+ * under a link is kept instead, and its key joins `keys` while its record is published here.
+ */
+async function heldOutsideDesired(
+	held: Iterable<string>,
+	paths: ReadonlySet<string>,
+	keys: Set<string>,
+	deepLinks: DeepLinks,
+): Promise<string[]> {
+	const linkedHere = (p: string) => deepLinks.prefixes.some((prefix) => underPrefix(p, prefix));
+	const stale: string[] = [];
+	for (const heldPath of held) {
+		if (paths.has(heldPath)) continue;
+		if (!linkedHere(heldPath)) {
+			stale.push(heldPath);
+			continue;
+		}
+		const key = await deepLinks.keyOf(heldPath);
+		if (key !== null) keys.add(key);
+	}
+	return stale;
+}
+
 export async function diffCopyPlan(
 	desired: AsyncIterable<DesiredFile> | Iterable<DesiredFile>,
 	agent: AgentManifestView,
 	sha: (file: DesiredFile) => Promise<string | null>,
 	linkedQualities: readonly string[] = [],
+	deepLinks: DeepLinks = { prefixes: [], keyOf: async () => null },
 ): Promise<CopyPlan> {
 	const plan: CopyPlan = {
 		put: [],
@@ -714,7 +780,8 @@ export async function diffCopyPlan(
 		if (isLinked(file.path)) plan.linked.push(file.path);
 		else await classifyDesired(plan, file, agent, sha);
 	}
-	const stale = [...agent.entries.keys()].filter((p) => !paths.has(p));
+	const stale = await heldOutsideDesired(agent.entries.keys(), paths, keys, deepLinks);
+	plan.linked.push(...deepLinks.prefixes);
 	plan.del = [...stale, ...agent.irregular].sort();
 	plan.mark = markDiff(keys, agent.markers);
 	return plan;
@@ -800,11 +867,32 @@ async function readStoreWitness(): Promise<string | null> {
 		) as { id?: unknown } | null;
 		return typeof value?.id === 'string' && value.id !== '' ? value.id : null;
 	} catch (error) {
-		if (error instanceof SyntaxError) return null; // a torn witness is re-taken from the store
-		const code = (error as NodeJS.ErrnoException | null)?.code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+		if (isAbsentOrTorn(error)) return null; // a torn witness is re-taken from the store
 		throw error;
 	}
+}
+
+/** A missing witness (ENOENT/ENOTDIR) or a torn one (unparseable JSON). */
+function isAbsentOrTorn(error: unknown): boolean {
+	if (error instanceof SyntaxError) return true;
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+type WitnessVerdict = 'same' | 'adopt' | 'foreign' | 'unjudged';
+
+/**
+ * The store's identity against the witness: the same store; one to adopt (no witness yet, or a
+ * deliberate rebuild); a foreign one (a writer identity that differs, or none under a witness);
+ * or unjudged (neither — a store older than its identity: the other floors judge it).
+ */
+function judgeStoreWitness(
+	identity: MarkerStoreIdentity | null,
+	witness: string | null,
+): WitnessVerdict {
+	if (identity === null) return witness === null ? 'unjudged' : 'foreign';
+	if (identity.id === witness) return 'same';
+	return witness === null || identity.origin === 'rebuild' ? 'adopt' : 'foreign';
 }
 
 /** Record `id` as the witness (atomic; the state dir is the copy worker's own). */
@@ -827,12 +915,9 @@ async function adoptStoreWitness(id: string): Promise<void> {
 async function foreignStore(base: string): Promise<string | null> {
 	const identity = await readMarkerStoreIdentity(base);
 	const witness = await readStoreWitness();
-	if (identity !== null && identity.id === witness) return null;
-	if (identity !== null && (witness === null || identity.origin === 'rebuild')) {
-		await adoptStoreWitness(identity.id);
-		return null;
-	}
-	if (witness === null) return null; // a store older than its identity: the other floors judge it
+	const verdict = judgeStoreWitness(identity, witness);
+	if (verdict === 'adopt' && identity !== null) await adoptStoreWitness(identity.id);
+	if (verdict !== 'foreign') return null;
 	return `the publication marker store ${base} is not the one this server has been publishing from (its identity is ${identity === null ? 'absent' : `'${identity.id}', written by a publish`}, the last one seen is '${witness}') — a media volume that is not mounted (a publish re-created the store on the bare mount point); once the volume is back the round passes, and for a store replaced on purpose run the media index rebuild (Maintenance → media control), which this floor adopts`;
 }
 
@@ -897,6 +982,13 @@ export async function refuseMassDeletion(
 }
 
 /** stillPublished for the share floor: the path's public record key has its pub/ marker here (one probe per key). */
+/** The record key of a held path when it is published here (a pub/ marker), else null. */
+function linkedKeyProbe(qualities: readonly string[]): (relpath: string) => Promise<string | null> {
+	const published = publishedKeyProbe(qualities);
+	const classify = publicFileClassifier(qualities);
+	return async (relpath) => ((await published(relpath)) ? classify(relpath) : null);
+}
+
 function publishedKeyProbe(qualities: readonly string[]): (relpath: string) => Promise<boolean> {
 	const classify = publicFileClassifier(qualities);
 	const known = new Map<string, Promise<boolean>>();
@@ -922,11 +1014,13 @@ export async function planCopy(
 	await refuseVanishedStores(host, agent.entries.size + agent.markers.size);
 	const cache = await openShaCache();
 	const evidence: WalkEvidence = new Map();
+	const links: string[] = []; // filled by the walk, read by diffCopyPlan after it
 	const plan = await diffCopyPlan(
-		desiredPublicFiles(qualities, evidence),
+		desiredPublicFiles(qualities, evidence, links),
 		agent,
 		(file) => cache.sha256(file),
 		await linkedQualities(qualities),
+		{ prefixes: links, keyOf: linkedKeyProbe(qualities) },
 	);
 	refuseVanishedQualities(host, agent, evidence);
 	await refuseMassDeletion(

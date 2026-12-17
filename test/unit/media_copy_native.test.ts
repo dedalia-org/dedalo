@@ -529,6 +529,52 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		}
 	});
 
+	test('RCZ-195: a link BELOW a quality folder (a bucket on another volume) is named, its held copies kept, its keys kept — also when the link is broken', async () => {
+		const DEEP = 'av/404/1000';
+		const HELD = `${DEEP}/test95_test3_2.mp4`;
+		plant(IMG1, 'aaa');
+		const volume = mkdtempSync(join(tmpdir(), 'dedalo_media_copy_volume_'));
+		try {
+			mkdirSync(join(root, 'av/404'), { recursive: true });
+			writeFileSync(join(volume, 'test95_test3_2.mp4'), 'vvvvv');
+			symlinkSync(volume, join(root, DEEP)); // av/404 holds ONLY the link
+			publish('test3_1');
+			publish('test3_2');
+			const deps = {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [
+						{ path: IMG1, size: 3, sha256: sha('aaa') },
+						{ path: HELD, size: 5, sha256: sha('vvvvv') },
+					],
+					irregular: [],
+					markers: ['test3_1', 'test3_2'],
+				}),
+			};
+			const plan = await planCopy('scratch', deps); // a link-only quality is not "unmounted"
+			expect(plan.linked).toEqual([DEEP]); // named: the round settles linked_quality
+			expect(plan.del).toEqual([]); // the held copy is never deleted
+			expect(plan.mark).toEqual([]); // its key is never withdrawn
+			expect(plan.put).toEqual([]); // floor: IMG1 is already held
+			expect(plan.present).toBe(1);
+
+			// the volume unmounted: the link is broken — still named, still kept
+			rmSync(volume, { recursive: true, force: true });
+			const broken = await planCopy('scratch', deps);
+			expect(broken.linked).toEqual([DEEP]);
+			expect(broken.del).toEqual([]);
+			expect(broken.mark).toEqual([]);
+
+			// the record unpublished: its key is withdrawn, the copy under the link still kept
+			unlinkSync(join(root, '.publication', 'pub', 'test3_2'));
+			const unpublished = await planCopy('scratch', deps);
+			expect(unpublished.mark).toEqual([{ key: 'test3_2', published: false }]);
+			expect(unpublished.del).toEqual([]);
+		} finally {
+			rmSync(volume, { recursive: true, force: true });
+		}
+	});
+
 	test('RCY-096: an EMPTY media root (an unmounted volume) is refused, never "nothing is public" — no withdrawal, no deletion planned', async () => {
 		const agentHolds = async () => ({
 			entries: [{ path: IMG1, size: 3, sha256: sha('aaa') }],

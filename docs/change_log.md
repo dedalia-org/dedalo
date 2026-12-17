@@ -1666,6 +1666,10 @@ Merged since the last release; these ship with the next one.
 
     The installer reference and the multi-instance guide described `--mysql-name` as the database every publication writes to. It only names the database the installer's connection check opens; each publication names its own target database. The two guides now say so.
 
+- **Copy mode no longer deletes the copies of media kept behind a link inside a quality folder.**
+
+    When a folder or file below a public quality folder was a symbolic link (an AV bucket moved to another volume, for example), a publication server in copy mode ignored it without saying so. Files linked before the first copy were never copied while the round reported success, and copies already held were deleted from the publication server and their records withdrawn there. Such a link is now named on the panel (the round shows *linked quality*), and the copies the publication server already holds under it are kept. See [Publication host troubleshooting](./install/publication_host_troubleshooting.md).
+
 - **Media copy no longer withdraws every record's media when the work server's media volume is not mounted.**
 
     When the media volume of the work server was not mounted, publishing any record created a new marker store on the empty mount point. The next media copy round took that nearly empty store as real and withdrew the media of every other published record from every publication host. Each marker store now has an identity, and the copy round refuses a store that is not the one it was publishing from. Once the volume is mounted again, the copy carries on. A store replaced on purpose is accepted after **Rebuild media index** finishes without errors. See [Copy mode troubleshooting](./install/publication_host_troubleshooting.md#copy-mode).
@@ -1752,6 +1756,15 @@ Merged since the last release; these ship with the next one.
 - **The `--refresh-units` report says which web server tested and serves the media rules.**
 
     After refreshing the installed units, the report always said the media rules had been copied and nginx reloaded — on an Apache host too, where nginx is not involved. It now names the directory and the server: nginx (validated and reloaded) or the instance's own `dedalo-web@<instance>` backend (tested and reloaded with it when the rules changed).
+
+- **A restore that cannot park the current database now says whether the restored copy was really removed.**
+
+    When `scripts/restore.ts` could not rename the current database aside (a connection
+    appeared after the check), it removed the restored copy and always reported
+    "sidecar dropped", even when that removal failed. A full restored copy could stay on
+    the disk without anyone being told, and a rerun would add a second one. The message
+    and the `sidecar_dropped` field now report the real result. When the copy is still
+    there, the message names it so that you can drop it by hand.
 
 - **A second production install on an SELinux host set up by an earlier release no longer stops at the SELinux step.**
 

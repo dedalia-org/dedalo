@@ -1230,7 +1230,10 @@ truth, the `media_index` law.
   (itself or a directory above it, e.g. `av/` on another volume) stays desired — its keys
   stay marked, the agent's copies are kept — but nothing in it is hashed or put; the round
   settles `failed` / `linked_quality` until it is mounted in place (a bind mount is not a
-  link). Narrower than a FollowSymLinks shared host, the safe direction (`media_copy.ts`
+  link). A link at ANY DEPTH below a quality folder (a bucket `av/404/1000`, one file) is the
+  same case (RCZ-195): never followed, named in `plan.linked`, the agent's copies under it
+  kept even while it is broken, their keys kept while published here, and it counts as
+  evidence for the vanished-quality floor. Narrower than a FollowSymLinks shared host, the safe direction (`media_copy.ts`
   header).
 
 ## 6. Agent command set (closed)
