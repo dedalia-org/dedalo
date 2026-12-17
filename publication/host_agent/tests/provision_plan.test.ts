@@ -7,16 +7,20 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { apply } from '../src/provision/apply';
 import { stamp } from '../src/provision/hash';
+import { runtimeLinkVerdict } from '../src/provision/agent_runtime';
+import { renderAuditRotatorVersion } from '../src/provision/audit_rotator';
 import { MAP_GRAMMAR, MAP_RENDERER_FILES, MAP_RENDERER_REVISION } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
-import { derive, markerContent, PUBHOST_GROUP } from '../src/provision/layout';
+import { derive, HOST_MAP_UNIT, markerContent, PUBHOST_GROUP } from '../src/provision/layout';
 import type {
   Action,
   HostState,
   MkdirAction,
   PathFacts,
   RemoveAction,
-  RendererInstallAction,
+  RemoveLeftoverAction,
+  RemoveTreeAction,
+  RuntimeInstallAction,
   SelinuxImportAction,
   SelinuxObserved,
   SelinuxRestoreconAction,
@@ -32,6 +36,7 @@ import {
   describe as describeAction,
   hostDirTemp,
   judgeAncestors,
+  managedUnitNames,
   PlanRefused,
   POLKIT_DAEMON_USER,
   plan,
@@ -43,11 +48,17 @@ import {
   trustProblem,
 } from '../src/provision/plan';
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
+import { hostMapUnitPath } from '../src/provision/render/host_map_unit';
 import type { Renderer } from '../src/provision/render/types';
 import { artifact, PENDING_FACTS } from '../src/provision/render/types';
 import { encodeSelinuxState, parseSelinuxState, restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost, FakeInitHost } from './support/provision_fake_host';
+
+/** A root copy as observed with no `current` link: `installed` the VERSION text the decision reads (agent_runtime.ts). */
+function observedCopy(installed: string | null, ownDigest: string | null): NonNullable<HostState['renderer']> {
+  return { installed, ownDigest, active: null, linkProblem: null, entries: [] };
+}
 
 function layout(): AgentLayout {
   return derive(unixDeclaration());
@@ -885,6 +896,34 @@ describe('SELinux (spec S9, §5.9)', () => {
     expect(plan(l, stateOf(host, l))).toEqual([]);
   });
 
+  // Review v2 #0: a fresh version directory of ANY root copy inherits its parent's usr_t — its Bun is
+  // bin_t only once relabelled (rows P/bun, Q/bun, R/bun: `<root>/[0-9a-f]{64}/bun`). On a converged
+  // enforcing host, a digest change plans the copy root's RECURSIVE restorecon after the install.
+  test('a new version of each root copy on an enforcing host: its root relabelled recursively, after the install', () => {
+    const { l, host } = siteHost(siteDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }), { os: 'el', selinux: 'enforcing' });
+    host.seedFile('/usr/sbin/nginx', '', 0o755);
+    host.seedDir(l.host.nginxConfD);
+    expect(apply(plan(l, stateOf(host, l)), host).ok).toBe(true);
+    expect(plan(l, stateOf(host, l))).toEqual([]);
+    const [OLD, NEW] = ['a'.repeat(64), 'b'.repeat(64)];
+    const serving = { active: OLD, linkProblem: null, entries: [{ name: 'current', type: 'symlink' as const }, { name: OLD, type: 'dir' as const }] };
+    const cases: ReadonlyArray<readonly [string, Partial<HostState>]> = [
+      [l.auditRotatorRoot, { auditRotator: { ...serving, installed: renderAuditRotatorVersion(OLD, 'test'), ownDigest: NEW } }],
+      [l.host.mapRendererRoot, { renderer: { ...serving, installed: JSON.stringify({ digest: OLD, from: 'test', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION - 1 }), ownDigest: NEW } }],
+      [
+        l.agentRuntimeRoot,
+        { agentRuntime: { ...serving, installed: JSON.stringify({ digest: OLD, from: 'test', grammar: 1 }), ownDigest: NEW, files: ['package.json'], problems: [], bunCurrent: true } },
+      ],
+    ];
+    for (const [root, copy] of cases) {
+      const actions = plan(l, stateOf(host, l, copy));
+      const install = actions.findIndex(a => a.op === 'runtime-install' && a.root === root);
+      const relabel = actions.findIndex(a => a.op === 'selinux-restorecon');
+      expect([root, install > -1, relabel > install]).toEqual([root, true, true]);
+      expect((actions[relabel] as SelinuxRestoreconAction).targets).toContainEqual({ path: root, recursive: true });
+    }
+  });
+
   test("an operator rule on one of our specs with another type is REFUSED, never overridden", () => {
     const { l, host } = siteHost(siteDecl(), { os: 'el', selinux: 'enforcing' });
     const v1 = selinuxRules(l).find(r => r.row === 'S/publication_api/v1')!;
@@ -1024,24 +1063,110 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
   test('the renderer copy: installed when absent, never downgraded, refused when agent_dir cannot be read whole', () => {
     const { l, host } = nginxHost();
     const digest = 'a'.repeat(64);
-    const install = plan(l, { ...host.state(), renderer: { installed: null, ownDigest: digest } }).find(a => a.op === 'renderer-install') as RendererInstallAction;
-    expect(install).toMatchObject({ dir: l.host.mapRendererDir, sourceDir: l.agentDir, bun: l.bunBin, why: 'absent' });
+    const install = plan(l, { ...host.state(), renderer: observedCopy(null, digest) }).find(a => a.op === 'runtime-install' && a.root === l.host.mapRendererRoot) as RuntimeInstallAction;
+    // A fresh version directory named by the digest, switched in through `current` (coordinator ruling
+    // 2026-12-17); the renderer's digest leaves the Bun out (host-wide, ordered by revision).
+    expect(install).toMatchObject({ root: l.host.mapRendererRoot, dir: join(l.host.mapRendererRoot, digest), link: l.host.mapRendererDir, sourceDir: l.agentDir, bun: l.bunBin, bunInDigest: false, why: 'absent' });
+    expect(l.host.mapRendererDir).toBe(join(l.host.mapRendererRoot, 'current'));
     expect(install.files).toEqual([...MAP_RENDERER_FILES]);
     expect(install.subdirs).toEqual(['src', 'src/instance', 'src/media', 'src/provision', 'src/rules']);
     expect(JSON.parse(install.versionBody)).toEqual({ digest, from: 'test', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION });
     const newer = JSON.stringify({ digest: 'b'.repeat(64), from: 'other', grammar: MAP_GRAMMAR + 1 });
-    expect(plan(l, { ...host.state(), renderer: { installed: newer, ownDigest: digest } }).some(a => a.op === 'renderer-install')).toBe(false);
+    expect(plan(l, { ...host.state(), renderer: observedCopy(newer, digest) }).some(a => a.op === 'runtime-install' && a.root === l.host.mapRendererRoot)).toBe(false);
     // RCY-267: a sibling on an older agent of the SAME grammar never reverts a newer revision; a copy
     // from before revisions (none recorded) is upgraded; one revision with other bytes is kept
     const at = (revision: number | undefined, bytes: string) =>
       JSON.stringify({ digest: bytes.repeat(64), from: 'other', grammar: MAP_GRAMMAR, ...(revision === undefined ? {} : { revision }) });
     const installs = (installed: string) =>
-      plan(l, { ...host.state(), renderer: { installed, ownDigest: digest } }).find(a => a.op === 'renderer-install') as RendererInstallAction | undefined;
+      plan(l, { ...host.state(), renderer: observedCopy(installed, digest) }).find(a => a.op === 'runtime-install' && a.root === l.host.mapRendererRoot) as RuntimeInstallAction | undefined;
     expect(installs(at(MAP_RENDERER_REVISION + 1, 'b'))).toBeUndefined();
     expect(installs(at(undefined, 'b'))?.why).toBe('newer');
     expect(installs(at(MAP_RENDERER_REVISION, 'b'))).toBeUndefined();
     expect(installs(at(MAP_RENDERER_REVISION, 'a'))).toBeUndefined();
-    expect(refusalsOf(l, { ...host.state(), renderer: { installed: null, ownDigest: null } }).join('\n')).toContain('could not be read whole');
+    expect(refusalsOf(l, { ...host.state(), renderer: observedCopy(null, null) }).join('\n')).toContain('could not be read whole');
+  });
+
+  // Coordinator review of the versioned copies, finding 2: the renderer's `current` that is not root's
+  // switch — refused in the renderer's own words, and said before an unreadable source.
+  test("the renderer copy: a `current` that is not root's switch refused in its own words, before the source's refusal", () => {
+    const { l, host } = nginxHost();
+    const facts = { type: 'dir' as const, uid: 0, text: null, named: null };
+    const verdict = runtimeLinkVerdict(l.host.mapRendererDir, facts, 0, "root's host map renderer copy");
+    expect(verdict.problem).toContain(`root's host map renderer copy: its link '${l.host.mapRendererDir}'`);
+    const broken = { ...observedCopy(null, 'a'.repeat(64)), linkProblem: verdict.problem };
+    expect(refusalsOf(l, { ...host.state(), renderer: broken })).toContain(verdict.problem as string);
+    const both = refusalsOf(l, { ...host.state(), renderer: { ...broken, ownDigest: null } });
+    expect(both).toContain(verdict.problem as string);
+    expect(both.join('\n')).not.toContain('could not be read whole');
+  });
+
+  // Coordinator ruling 2026-12-17: the renderer's real directory holds `current`, its versions — and
+  // identities.json (+ its write temp), which the renderer reads there and no removal may take. Today's
+  // in-place copy (no `current`) migrates: the flat files removed, `src/` retired — all in the tail,
+  // after daemon-reload (finding 0: the loaded unit names the flat bun until the reload).
+  test('the renderer copy: migrated from the in-place copy, a version left by a newer agent removed — identities.json never', () => {
+    const { l, host } = nginxHost();
+    const root = l.host.mapRendererRoot;
+    const digest = 'a'.repeat(64);
+    const entry = (name: string, type: 'file' | 'dir' | 'symlink') => ({ name, type });
+    const identities = [entry('identities.json', 'file'), entry('identities.json.dedalo-provision.tmp', 'file')];
+    const removed = (actions: readonly Action[]) =>
+      actions
+        .filter((a): a is RemoveAction | RemoveLeftoverAction | RemoveTreeAction => (a.op === 'remove' || a.op === 'remove-leftover' || a.op === 'remove-tree') && dirname(a.path) === root)
+        .map(a => [a.op, a.path.slice(root.length + 1)]);
+    const flat = plan(l, { ...host.state(), renderer: { ...observedCopy(null, digest), entries: [...identities, entry('VERSION', 'file'), entry('bun', 'file'), entry('empty.bunfig.toml', 'file'), entry('src', 'dir')] } });
+    expect(flat.some(a => a.op === 'runtime-install' && a.root === root)).toBe(true);
+    expect(removed(flat)).toEqual([['remove-leftover', 'VERSION'], ['remove-leftover', 'bun'], ['remove-leftover', 'empty.bunfig.toml'], ['remove-tree', 'src']]);
+    // A newer revision serving (kept): the version it replaced goes; identities.json stays.
+    const newer = JSON.stringify({ digest: 'b'.repeat(64), from: 'other', grammar: MAP_GRAMMAR + 1 });
+    const kept = plan(l, {
+      ...host.state(),
+      renderer: { ...observedCopy(newer, digest), active: 'b'.repeat(64), entries: [...identities, entry('current', 'symlink'), entry('b'.repeat(64), 'dir'), entry('c'.repeat(64), 'dir')] },
+    });
+    expect(kept.some(a => a.op === 'runtime-install' && a.root === root)).toBe(false);
+    expect(removed(kept)).toEqual([['remove-tree', 'c'.repeat(64)]]);
+  });
+
+  // Coordinator review of the versioned copies, finding 0: the migration rewrites both units (their
+  // paths through `current`) — systemd runs the loaded ones until daemon-reload, so NO removal under
+  // either copy's root comes before it.
+  test('migrating both copies while their units change: every removal under either root comes after daemon-reload', () => {
+    const { l, host } = nginxHost();
+    const entry = (name: string, type: 'file' | 'dir') => ({ name, type });
+    const flat = [entry('VERSION', 'file'), entry('bun', 'file'), entry('empty.bunfig.toml', 'file'), entry('src', 'dir')];
+    const actions = plan(l, {
+      ...host.state(),
+      renderer: { ...observedCopy(null, 'a'.repeat(64)), entries: [entry('identities.json', 'file'), ...flat] },
+      auditRotator: { ...observedCopy(null, 'b'.repeat(64)), entries: flat },
+    });
+    const writes = actions.filter(a => a.op === 'write').map(a => (a as WriteAction).path);
+    expect(writes).toEqual(expect.arrayContaining([hostMapUnitPath(l), auditRotateUnitPath(l)]));
+    const reload = actions.findIndex(a => a.op === 'daemon-reload');
+    expect(reload).toBeGreaterThan(-1);
+    const removals = actions
+      .map((a, index) => ({ a, index }))
+      .filter(({ a }) => (a.op === 'remove' || a.op === 'remove-leftover' || a.op === 'remove-tree') && [l.host.mapRendererRoot, l.auditRotatorRoot].some(root => a.path.startsWith(`${root}/`)));
+    expect(removals.length).toBe(8);
+    for (const { index } of removals) expect(index).toBeGreaterThan(reload);
+  });
+
+  // …and the reload is RESUMABLE: an apply killed between its unit writes and its reload leaves a
+  // unit systemd has not loaded (NeedDaemonReload); the next plan reloads with nothing else to do.
+  // Only the units this plan renders count: the web server's or PHP-FPM's pending reload is not ours.
+  test('NeedDaemonReload of a unit this plan renders plans daemon-reload alone; of the web server, nothing', () => {
+    const l = layout();
+    const host = converged(l);
+    for (const unit of managedUnitNames(l)) {
+      const facts = host.units.get(unit) ?? { enabled: false, active: false };
+      host.units.set(unit, { ...facts, needsReload: true });
+      expect([unit, plan(l, host.state())]).toEqual([unit, [{ op: 'daemon-reload' }]]);
+      host.units.set(unit, facts);
+    }
+    expect(managedUnitNames(l)).toEqual([l.agentUnitName, l.v2.unit, `${l.agentUnitName}-audit-rotate`, `${l.agentUnitName}-audit-rotate.timer`]);
+    host.units.set(l.web.unit, { enabled: true, active: true, needsReload: true });
+    expect(plan(l, host.state())).toEqual([]);
+    const { l: nginx } = nginxHost();
+    expect(managedUnitNames(nginx)).toContain(HOST_MAP_UNIT);
   });
 
   test('the host-wide map and renderer directories: created via temp names, with their modes', () => {
@@ -1053,7 +1178,7 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       expect.arrayContaining([
         [l.host.nginxMapDir, 0o755, 'root'],
         [l.host.nginxContribDir, 0o3770, 'dedalo_pubhost'],
-        [l.host.mapRendererDir, 0o755, 'root'],
+        [l.host.mapRendererRoot, 0o755, 'root'],
       ]),
     );
   });
@@ -1064,7 +1189,7 @@ describe('planReport (spec §5.9 check facts)', () => {
     const l = derive(siteDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
     const state = new FakeHost(l).state();
     const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'other', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION });
-    const drift = (ownDigest: string) => planReport(l, { ...state, hostMap: { live: true, result: null }, renderer: { installed, ownDigest } }).drift.join('\n');
+    const drift = (ownDigest: string) => planReport(l, { ...state, hostMap: { live: true, result: null }, renderer: observedCopy(installed, ownDigest) }).drift.join('\n');
     expect(drift('e'.repeat(64))).toContain(
       `root's host map renderer copy (${l.host.mapRendererDir}, revision ${MAP_RENDERER_REVISION}, installed by 'other') holds other bytes than this agent's revision ${MAP_RENDERER_REVISION}`,
     );
@@ -1079,7 +1204,7 @@ describe('planReport (spec §5.9 check facts)', () => {
       refused: [{ instance: 'other', reason: 'map_contribution_newer' }, { instance: 'third', reason: 'map_envelope_rebind' }],
     });
     const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'test', grammar: 1 });
-    const report = planReport(l, { ...state, hostMap: { live: true, result }, renderer: { installed, ownDigest: 'd'.repeat(64) } });
+    const report = planReport(l, { ...state, hostMap: { live: true, result }, renderer: observedCopy(installed, 'd'.repeat(64)) });
     expect(report.facts).toContain('host map: the live map exists; last render map_contribution_newer, 0 contribution(s), 1 invalid');
     expect(report.facts).toContain(`host map renderer: grammar 1, revision 0, digest ${'d'.repeat(12)}, installed by 'test'`);
     expect(report.facts).toContain("the host map renderer refused 'third': map_envelope_rebind");

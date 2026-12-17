@@ -300,9 +300,23 @@ describe('exact argv through the injected spawner', () => {
       ['systemctl', 'start', TIMER],
       ['systemctl', 'is-enabled', '--quiet', TIMER],
       ['systemctl', 'is-active', '--quiet', TIMER],
+      ['systemctl', 'show', '--property=NeedDaemonReload', '--value', TIMER],
       ['systemctl', 'enable', 'dedalo-publication-host-drill.service'],
     ]);
     expect(() => x.enableUnit('dedalo-publication-host-drill.service')).toThrow(/not a bare unit name/);
+  });
+
+  // Review v2 #1: the one answer a resumed reload rests on — systemd's `yes` (its file changed since it
+  // was loaded) is true; `no`, empty, or a failed show is false.
+  test('unitState.needsReload: NeedDaemonReload=yes is true; no, nothing, a failed show is false', () => {
+    const answering = (stdout: string, code = 0) => {
+      const { spawner } = recording(argv => (argv.includes('show') ? { code, stdout, stderr: '' } : { code: 0, stdout: '', stderr: '' }));
+      return provisionExec(spawner, probeOf({}), '/nonexistent/dd_extract_base').unitState('dedalo-publication-host-drill');
+    };
+    expect(answering('yes\n')).toEqual({ enabled: true, active: true, needsReload: true });
+    expect(answering('no\n').needsReload).toBe(false);
+    expect(answering('').needsReload).toBe(false);
+    expect(answering('', 1).needsReload).toBe(false);
   });
 
   test('an EL FPM install is a real file too; EL has no a2enmod', () => {

@@ -1267,6 +1267,16 @@ function secretMeta(fs: ObserveFs, path: string): SecretFileMeta | null {
   return Object.freeze({ exists: facts.type === 'file', uid: facts.uid, gid: facts.gid, mode: facts.mode });
 }
 
+/**
+ * The VERSION of the renderer version `current` names, read in that version's REAL directory: the
+ * copy is switched whole through the `current` link (coordinator ruling 2026-12-17), and the root
+ * read refuses a link on its path. No version serving (none, or a dangling link): null.
+ */
+function installedRendererVersion(fs: ObserveFs, io: ObservePorts['io'], layout: AgentLayout): string | null {
+  const version = fs.realpath(layout.host.mapRendererDir);
+  return version === null ? null : io.readRootFile(join(version, MAP_RENDERER_VERSION_FILE));
+}
+
 /** The live host map and `_seed.json` that are there (any type: a link there is there too). */
 function hostMapFilesOf(fs: ObserveFs, layout: AgentLayout): readonly string[] {
   const { live, seed } = hostMapSeedFiles(layout.host);
@@ -1535,7 +1545,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
   }
 
   const v2Shared = layout.state.apis.v2.shared;
-  const renderer = parseRendererVersion(io.readRootFile(join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)));
+  const renderer = parseRendererVersion(installedRendererVersion(fs, io, layout));
 
   let hostState: HostState | null = null;
   let planned: DeclaredFacts['plan'] = null;

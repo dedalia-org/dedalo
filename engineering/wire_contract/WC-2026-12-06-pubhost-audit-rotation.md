@@ -458,3 +458,37 @@ after it" — the two lines removed (1).
   rests on it; the spelling backstop (`.mkdir(`, `ensureInitDirs`, `acquireInstanceLock`) now
   covers every closure file but flock.ts/lock.ts. (c) The census is an fs ALLOW-LIST: any other
   imported name (`promises`, `default`, a new door) is a finding; both shapes planted red.
+- **The copy is switched whole** (coordinator ruling 2026-12-17 under the owner's delegation). `D`
+  is now `<host_base>/audit_rotator/<instance>/current` (`AgentLayout.auditRotatorDir`), a root link
+  to a version directory `<digest>/` inside the real directory `AgentLayout.auditRotatorRoot`
+  (root 0755) — the runtime copy's shape and door (`runtime-install`: a fresh directory, the bytes
+  written hashed and held to its name, VERSION last, `current` renamed onto it; leftovers, resume and
+  the tail's removals the same); `renderer-install` is gone. The unit's Exec paths and
+  WorkingDirectory go through `current`, so a rotation never runs a copy torn by a change of
+  agent_dir or bun_bin during it. The host map renderer moved the same way
+  (`<host_base>/map_renderer/current`; `identities.json` stays at the real directory;
+  `MAP_RENDERER_HISTORY` revision 7). SELinux Q/bun and R/bun are `<root>/[0-9a-f]{64}/bun`;
+  fapolicyd's `dir=` lines are unchanged. Migration: a host with the in-place copy has no `current`,
+  so the next apply installs a version and removes the flat entries. Gates
+  (`tests/provision_host_io.test.ts`): "… switched whole: interrupted, or its source changed during
+  the copy …" (real tree: the live copy is the previous version byte-for-byte, the next apply
+  converges, plan `[]`) — red with the digest check off, the switch before the copy, the copy into
+  the serving directory, the half-made directory not cleared; "… migrated from today's in-place copy
+  …" — red with the flat entries kept.
+- **Migration safe across a crash** (review of the versioned copies, finding 0). The flat files
+  are removed in the TAIL (`remove-leftover`, after `daemon-reload` and the restarts), never in the
+  fs phase: the loaded unit names the flat Bun until the reload. `daemon-reload` is resumable:
+  `unitState` reads `systemctl show --property=NeedDaemonReload --value <unit>` and plan reloads when a
+  unit it renders says yes. Gates: `provision_host_io.test.ts` "… killed at daemon-reload …" (real
+  tree: the flat Bun still there for the loaded unit; the rerun reloads before any removal, then
+  converges) — red with the flat files removed in the fs phase, red without the NeedDaemonReload
+  read; `provision_plan.test.ts` "migrating both copies while their units change …", "NeedDaemonReload
+  of a unit this plan renders …".
+- **Review v2** (same change). A leftover `x.dedalo-provision.tmp` (an install killed mid-file) is
+  removed as a temp, never renamed: `x`'s removal renames onto that name first (`apply.ts
+  removeLeftover`; gates: the migration tests of `provision_host_io.test.ts` and
+  `provision_apply.test.ts` plant one — red with the rename kept, ENOENT). A new version of any root
+  copy on an enforcing host plans the copy root's recursive restorecon after the install
+  (`provision_plan.test.ts` "a new version of each root copy on an enforcing host …" — red per copy
+  with `created.add(copy.root)` withheld). The NeedDaemonReload parse is gated on the real door
+  (`init_exec.test.ts`: `yes` → true; red when parsed as `true` or by exit code).

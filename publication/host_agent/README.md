@@ -98,8 +98,8 @@ Neither grant opens a path to root:
   on); a contribution it cannot read as known refuses only that instance, never its siblings; a
   refusal names an instance only from an exact `<instance>.json` entry, and the list is bounded.
 - The hourly `<agent unit>-audit-rotate.service` is a `User=root` oneshot. It runs ROOT'S OWN
-  COPY under `<host_base>/audit_rotator/<instance>/` (the entry's closure, a copied Bun, an empty
-  bunfig passed as `--config=`), never `agent_dir` or `bun_bin`; it refuses an audit directory
+  COPY under `<host_base>/audit_rotator/<instance>/current/` (the entry's closure, a copied Bun, an empty
+  bunfig passed as `--config=`; switched whole like the runtime copy), never `agent_dir` or `bun_bin`; it refuses an audit directory
   (or ancestor) not root-owned or group/other-writable before any operation, changes owners and
   modes only on descriptors, and runs with `PrivateDevices=yes` and a four-capability bound
   (`src/provision/audit_rotator.ts`, `src/audit_rotate_main.ts`, `src/provision/render/audit_rotate.ts`).
@@ -139,12 +139,14 @@ Neither grant opens a path to root:
 /var/lib/dedalo_publication_host/_host/                 host-wide, shared by every instance
   locks/{provision.lock,web.lock}                       flock(2): apply's host items; every configtest+reload
   nginx_map/{dedalo_media_map.nginx.conf,result.json,bindings.json,contrib/<instance>.json}
-  map_renderer/                                         the root map renderer's code copy + its Bun
+  map_renderer/                                         the root map renderer's code copy + its Bun;
+                                                        identities.json (the agent uids it trusts)
   audit_rotator/<instance>/                             root's audit-rotator copy + its Bun (one per instance)
   runtime/<instance>/                                   root's agent runtime copy (package.json, src/, production
                                                         node_modules/, bun): what the agent and v2 units run (RCZ-057)
     <digest>/ + current -> <digest>                     one directory per version; the units name current,
-                                                        switched by rename once a version is whole (finding 7)
+                                                        switched by rename once a version is whole (finding 7);
+                                                        map_renderer/ and audit_rotator/<instance>/ alike
 ```
 
 The state root carries a `.dedalo_host_agent_instance` marker naming the instance, and

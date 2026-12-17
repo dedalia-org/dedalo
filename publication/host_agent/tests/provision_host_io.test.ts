@@ -34,6 +34,7 @@ import { basename, dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import { auditRotateUnitName, auditRotateUnitPath, auditRotateUnitRenderer } from '../src/provision/render/audit_rotate';
 import type { ApplyReport, ProvisionIo } from '../src/provision/apply';
 import { apply, hostIo, observeHost } from '../src/provision/apply';
 import { parseStamp } from '../src/provision/hash';
@@ -58,7 +59,17 @@ const sealed = new Set<string>();
 
 /** Stateful units: once Task 9's units are rendered, a second plan must see the first apply's enable/start. */
 const units = new Map<string, { enabled: boolean; active: boolean }>();
-const unitOf = (unit: string) => units.get(unit) ?? { enabled: false, active: false };
+/**
+ * systemd's LOADED unit files: `daemon-reload` reads the unit directory; NeedDaemonReload is a loaded
+ * unit whose file on disk now says otherwise (coordinator review of the versioned copies, finding 0).
+ */
+const loadedUnits = new Map<string, string>();
+const unitFileOf = (unit: string): string => join(dirname(layout.agentUnitPath), unit.includes('.') ? unit : `${unit}.service`);
+const onDisk = (path: string): string | null => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+const unitOf = (unit: string) => {
+  const loaded = loadedUnits.get(unit);
+  return { ...(units.get(unit) ?? { enabled: false, active: false }), needsReload: loaded !== undefined && onDisk(unitFileOf(unit)) !== loaded };
+};
 
 const stubExec: ProvisionExec = {
   userId: () => uid,
@@ -67,7 +78,12 @@ const stubExec: ProvisionExec = {
   // another (unused) gid: one the engine group could equal is plan's engine_group refusal.
   userGroups: () => ({ primary: OWN_PRIMARY_GID, all: [OWN_PRIMARY_GID] }),
   unitState: unit => unitOf(unit),
-  daemonReload: () => ok,
+  daemonReload: () => {
+    const dir = dirname(layout.agentUnitPath);
+    loadedUnits.clear();
+    for (const name of readdirSync(dir)) if (lstatSync(join(dir, name)).isFile()) loadedUnits.set(name.replace(/\.service$/, ''), readFileSync(join(dir, name), 'utf8'));
+    return ok;
+  },
   enableUnit: unit => {
     units.set(unit, { ...unitOf(unit), enabled: true });
     return ok;
@@ -241,16 +257,16 @@ describe('hostIo + observeHost on a real tree', () => {
     const bun = join(SCRATCH, 'bin/bun');
     const before = observe().auditRotator?.ownDigest;
     expect(before).toMatch(/^[0-9a-f]{64}$/);
-    expect(plan(layout, observe()).filter(a => a.op === 'renderer-install')).toEqual([]);
+    expect(plan(layout, observe()).filter(a => a.op === 'runtime-install')).toEqual([]);
     try {
       writeFileSync(bun, 'a newer bun');
       const after = observe();
       expect(after.auditRotator?.ownDigest).not.toBe(before);
-      const install = plan(layout, after).filter(a => a.op === 'renderer-install' || a.op === 'runtime-install');
-      // Both root copies hold the Bun: the rotator's and the agent runtime's (RCZ-057), each replaced —
-      // the runtime's as a new version directory beside the one serving (finding 7).
-      expect(install.map(a => [(a as { dir: string }).dir, (a as { why: string }).why])).toEqual([
-        [layout.auditRotatorDir, 'digest'],
+      const install = plan(layout, after).filter(a => a.op === 'runtime-install');
+      // Both root copies hold the Bun: the rotator's and the agent runtime's (RCZ-057), each replaced as
+      // a new version directory beside the one serving (finding 7; coordinator ruling 2026-12-17).
+      expect(install.map(a => [a.dir, a.why])).toEqual([
+        [join(layout.auditRotatorRoot, after.auditRotator?.ownDigest as string), 'digest'],
         [join(layout.agentRuntimeRoot, after.agentRuntime?.ownDigest as string), 'digest'],
       ]);
       expect(after.agentRuntime?.bunCurrent).toBe(false);
@@ -271,6 +287,15 @@ describe('hostIo + observeHost on a real tree', () => {
     } catch {
       return false;
     }
+  };
+  /** Every regular file below `dir`, relative path → text: a version's whole bytes. */
+  const bytesOf = (dir: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const rel of readdirSync(dir, { recursive: true }) as string[]) {
+      const path = join(dir, rel);
+      if (lstatSync(path).isFile()) out[rel] = readFileSync(path, 'utf8');
+    }
+    return out;
   };
   const restoreAgentCode = (entry: string, code: string): ApplyReport => {
     writeFileSync(entry, code);
@@ -453,43 +478,186 @@ describe('hostIo + observeHost on a real tree', () => {
     expect(plan(layout, observe())).toEqual([]);
   });
 
-  // Review round 3 #4, the renderer class (owner ruling: same check): `renderer-install` copies IN
-  // PLACE, so the sources are hashed BEFORE the first byte is copied — agent_dir (or bun_bin, part of
-  // the audit rotator's identity) changed after the plan: refused, nothing copied, the previous copy
-  // keeps serving byte-for-byte and its VERSION unchanged. The next apply copies what agent_dir holds.
-  test("the audit rotator's copy: agent_dir or bun_bin changed after the plan — refused before any byte is copied", () => {
-    const rel = AUDIT_ROTATOR_FILES[0] as string;
-    const source = join(layout.agentDir, rel);
-    const bun = join(SCRATCH, 'bin/bun');
-    const original = readFileSync(source, 'utf8');
-    const copy = join(layout.auditRotatorDir, rel);
-    const version = join(layout.auditRotatorDir, 'VERSION');
-    const served = { copy: readFileSync(copy, 'utf8'), bun: readFileSync(join(layout.auditRotatorDir, 'bun'), 'utf8'), version: readFileSync(version, 'utf8') };
-    const rotatorInstall = () => plan(layout, observe()).filter(a => a.op === 'renderer-install' && a.dir === layout.auditRotatorDir);
+  // Coordinator ruling 2026-12-17: the audit rotator's copy is SWITCHED WHOLE like the runtime copy —
+  // so a timer run never reads it half-written. On a real tree: an apply stopped at the copy's second
+  // file, then one whose source changes DURING the copy (a file not yet copied: the bytes written are
+  // not the digest the plan judged) — after each, `current` names the previous version, every byte as
+  // it was, and the new directory has no VERSION. Then one apply converges (the half-made directory
+  // cleared, the previous version removed) and the next plan is empty.
+  test("the audit rotator's copy, switched whole: interrupted, or its source changed during the copy — the live copy is the previous version, whole; the next apply converges", () => {
+    const [firstRel, lastRel] = [AUDIT_ROTATOR_FILES[0] as string, AUDIT_ROTATOR_FILES.at(-1) as string];
+    const first = join(layout.agentDir, firstRel);
+    const last = join(layout.agentDir, lastRel);
+    const originals = { first: readFileSync(first, 'utf8'), last: readFileSync(last, 'utf8') };
+    const serving = realpathSync(layout.auditRotatorDir);
+    expect(dirname(serving)).toBe(layout.auditRotatorRoot);
+    const before = bytesOf(serving);
+    expect(Object.keys(before)).toEqual(expect.arrayContaining(['VERSION', 'bun', firstRel, lastRel]));
+    const rotatorInstall = (): RuntimeInstallAction[] =>
+      plan(layout, observe()).filter((a): a is RuntimeInstallAction => a.op === 'runtime-install' && a.root === layout.auditRotatorRoot);
+    const wrapCopy = (onCopy: (dst: string, nth: number) => void): ProvisionIo => {
+      const live = io();
+      let copied = 0;
+      return {
+        ...live,
+        installFile(src, dst, mode, owner, group) {
+          onCopy(dst, ++copied);
+          return live.installFile?.(src, dst, mode, owner, group) ?? '';
+        },
+      };
+    };
+    const stillServing = (dir: string): void => {
+      expect(realpathSync(layout.auditRotatorDir)).toBe(serving);
+      expect(bytesOf(serving)).toEqual(before);
+      expect(existsSync(join(dir, 'VERSION'))).toBe(false);
+    };
     let restored: ApplyReport | undefined;
     try {
-      for (const [what, change] of [
-        ['agent_dir', () => writeFileSync(source, `${original}// changed after the plan\n`)],
-        ['bun_bin', () => writeFileSync(bun, 'another bun after the plan')],
-      ] as const) {
-        writeFileSync(source, `${original}// judged\n`);
-        const judged = rotatorInstall();
-        expect(judged.length).toBe(1);
-        change();
-        const report = apply(judged, io());
-        expect([what, report.failure?.detail]).toEqual([what, expect.stringContaining('apply: the audit rotator in agent_dir no longer makes the digest the plan judged')]);
-        expect(readFileSync(copy, 'utf8')).toBe(served.copy);
-        expect(readFileSync(join(layout.auditRotatorDir, 'bun'), 'utf8')).toBe(served.bun);
-        expect(readFileSync(version, 'utf8')).toBe(served.version);
-        writeFileSync(bun, '');
-      }
-      expect(apply(rotatorInstall(), io()).failure).toBeNull();
-      expect(readFileSync(copy, 'utf8')).toBe(`${original}// judged\n`);
+      writeFileSync(first, `${originals.first}// the next version\n`);
+      const [stopped] = rotatorInstall();
+      expect(stopped).toMatchObject({ clear: false, link: layout.auditRotatorDir });
+      const dying = wrapCopy((dst, nth) => {
+        if (nth === 2) throw new Error('stopped here');
+      });
+      expect(apply(rotatorInstall(), dying).ok).toBe(false);
+      stillServing(stopped?.dir as string);
+      // The source changes while it is copied: a file not yet copied is rewritten under the copy.
+      const [torn] = rotatorInstall();
+      expect(torn).toMatchObject({ dir: stopped?.dir, clear: true });
+      const changing = wrapCopy((dst, nth) => {
+        if (nth === 1 && dst.startsWith(`${torn?.dir}/`)) writeFileSync(last, `${originals.last}// written during the copy\n`);
+      });
+      const report = apply(rotatorInstall(), changing);
+      expect(report.failure?.detail).toContain(`apply: root's audit rotator copy '${torn?.dir}' does not hold the digest it is named by`);
+      stillServing(torn?.dir as string);
+      // The next apply converges: what agent_dir holds now, switched in; the half-made and previous gone.
+      expect(apply(plan(layout, observe()), io()).failure).toBeNull();
+      const now = realpathSync(layout.auditRotatorDir);
+      expect(now).not.toBe(serving);
+      expect(readFileSync(join(now, lastRel), 'utf8')).toBe(`${originals.last}// written during the copy\n`);
+      expect(readdirSync(layout.auditRotatorRoot).sort()).toEqual([basename(now), 'current'].sort());
+      expect(plan(layout, observe())).toEqual([]);
     } finally {
-      writeFileSync(bun, '');
-      restored = restoreAgentCode(source, original);
+      writeFileSync(last, originals.last);
+      restored = restoreAgentCode(first, originals.first);
     }
     expect(restored?.failure).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  /**
+   * After a gate that moved the rotator's copy around: whatever it left (a missing or real `current`,
+   * flat files, a hand-written unit), one apply converges again and systemd loads what is on disk.
+   * Its own failure is returned, never thrown from a `finally` over the gate's (review v2 #3).
+   */
+  const reconverge = (): string | null => {
+    try {
+      const link = layout.auditRotatorDir;
+      if (lstatExists(link) && !lstatSync(link).isSymbolicLink()) rmSync(link, { recursive: true });
+      const report = apply(plan(layout, observe()), io());
+      stubExec.daemonReload();
+      return report.failure?.detail ?? null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
+  /** The rotator's serving version laid out flat in its real directory, as today's in-place copy: no `current`. */
+  const flattenRotator = (serving: string): void => {
+    for (const name of readdirSync(serving)) renameSync(join(serving, name), join(layout.auditRotatorRoot, name));
+    rmSync(serving, { recursive: true });
+    rmSync(layout.auditRotatorDir);
+  };
+
+  // Migration from the in-place copy every host holds today (coordinator ruling 2026-12-17): the
+  // rotator's files flat in its real directory, no `current` — and a temp an old install killed
+  // mid-file left beside its file (review v2 #2: `bun`'s removal renames onto that name). One apply
+  // installs a version, switches `current` to it and clears every flat entry; the next plan is empty.
+  test("the audit rotator's copy, migrated from today's in-place copy: one apply converges, nothing flat left", () => {
+    const root = layout.auditRotatorRoot;
+    const serving = realpathSync(layout.auditRotatorDir);
+    const before = bytesOf(serving);
+    let reconverged: string | null = null;
+    try {
+      flattenRotator(serving);
+      writeFileSync(join(root, 'bun.dedalo-provision.tmp'), 'an install killed mid-file');
+      expect(readdirSync(root).sort()).toEqual(['VERSION', 'bun', 'bun.dedalo-provision.tmp', 'empty.bunfig.toml', 'src']);
+      const migrate = plan(layout, observe());
+      expect(migrate.filter(a => a.op === 'runtime-install').map(a => (a as RuntimeInstallAction).root)).toEqual([root]);
+      expect(apply(migrate, io()).failure).toBeNull();
+      // The same sources make the same digest: the version is named as before, every byte as before.
+      expect(readdirSync(root).sort()).toEqual([basename(serving), 'current'].sort());
+      expect(realpathSync(layout.auditRotatorDir)).toBe(serving);
+      expect(bytesOf(serving)).toEqual(before);
+    } finally {
+      reconverged = reconverge();
+    }
+    expect(reconverged).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // Coordinator review of the versioned copies, finding 0: the migration REWRITES the rotator's unit
+  // (its paths now through `current`) — systemd runs the loaded one until daemon-reload, so the flat
+  // files it names are removed only after the reload. An apply killed AT the reload: the flat Bun is
+  // still there for the loaded unit, and the next plan reloads (NeedDaemonReload) before any removal
+  // under the copy, then converges.
+  test("the audit rotator's migration, killed at daemon-reload: the loaded unit's flat Bun stays; the rerun reloads first, then converges", () => {
+    const root = layout.auditRotatorRoot;
+    const unitPath = auditRotateUnitPath(layout);
+    const rotate = auditRotateUnitName(layout);
+    const serving = realpathSync(layout.auditRotatorDir);
+    const current = readFileSync(unitPath, 'utf8');
+    let reconverged: string | null = null;
+    try {
+      flattenRotator(serving);
+      // Today's unit, loaded: rendered with the flat copy's directory, as the provisioner wrote it.
+      const flatUnit = auditRotateUnitRenderer.render({ ...layout, auditRotatorDir: root }, PENDING_FACTS).find(a => a.path === unitPath)?.body as string;
+      expect(flatUnit).toContain(`ExecStart=${root}/bun `);
+      writeFileSync(unitPath, flatUnit);
+      stubExec.daemonReload();
+      expect(unitOf(rotate).needsReload).toBe(false);
+      const killedAtReload: ProvisionIo = { ...io(), exec: { ...stubExec, daemonReload: () => { throw new Error('killed at daemon-reload'); } } };
+      const migrate = plan(layout, observe());
+      expect(apply(migrate, killedAtReload).ok).toBe(false);
+      // The unit file says `current`; systemd still runs the flat one — whose Bun is there.
+      expect(readFileSync(unitPath, 'utf8')).toBe(current);
+      expect(unitOf(rotate).needsReload).toBe(true);
+      expect(lstatExists(join(root, 'bun'))).toBe(true);
+      // The rerun: nothing to write, the reload planned from NeedDaemonReload, every removal after it.
+      const rerun = plan(layout, observe());
+      const reload = rerun.findIndex(a => a.op === 'daemon-reload');
+      expect(reload).toBeGreaterThan(-1);
+      const underRoot = rerun.map((a, index) => ('path' in a && a.path.startsWith(`${root}/`) ? index : -1)).filter(index => index !== -1);
+      expect(underRoot.length).toBeGreaterThan(0);
+      expect(Math.min(...underRoot)).toBeGreaterThan(reload);
+      expect(apply(rerun, io()).failure).toBeNull();
+      expect(unitOf(rotate).needsReload).toBe(false);
+      expect(readdirSync(root).sort()).toEqual([basename(serving), 'current'].sort());
+    } finally {
+      reconverged = reconverge();
+    }
+    expect(reconverged).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // Coordinator review of the versioned copies, finding 2, on a real tree: the rotator's `current`
+  // replaced by a link that names a path (not a version beside it) — observed in the rotator's words,
+  // refused, never replaced; put back, the plan is empty again.
+  test("the audit rotator's `current` that is not root's switch: refused in its own words on a real tree, never replaced", () => {
+    const serving = realpathSync(layout.auditRotatorDir);
+    let reconverged: string | null = null;
+    try {
+      rmSync(layout.auditRotatorDir);
+      symlinkSync(serving, layout.auditRotatorDir);
+      const observed = observe();
+      expect(observed.auditRotator?.linkProblem).toContain(`root's audit rotator copy: its link '${layout.auditRotatorDir}'`);
+      expect(() => plan(layout, observed)).toThrow(`root's audit rotator copy: its link '${layout.auditRotatorDir}'`);
+      expect(readlinkSync(layout.auditRotatorDir)).toBe(serving);
+    } finally {
+      rmSync(layout.auditRotatorDir, { force: true });
+      symlinkSync(basename(serving), layout.auditRotatorDir);
+      reconverged = reconverge();
+    }
+    expect(reconverged).toBeNull();
     expect(plan(layout, observe())).toEqual([]);
   });
 

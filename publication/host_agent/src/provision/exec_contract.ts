@@ -149,7 +149,8 @@ export interface ProvisionExec {
   /** The account's database groups: primary + all (primary included). null = unknown user. */
   userGroups(name: string): { primary: number; all: number[] } | null; // ['id','-g',name] + ['id','-G',name]
   /** A bare unit name means `<unit>.service`; a name ending `.timer` is that timer (the audit rotation's). */
-  unitState(unit: string): { enabled: boolean; active: boolean }; // is-enabled / is-active --quiet
+  /** `needsReload`: `systemctl show --property=NeedDaemonReload --value` says yes (absent: not observed). */
+  unitState(unit: string): { enabled: boolean; active: boolean; needsReload?: boolean }; // is-enabled / is-active --quiet / show
   daemonReload(): ExecResult; //                         ['systemctl','daemon-reload']
   enableUnit(unit: string): ExecResult; //               ['systemctl','enable',<unit>.service]
   startUnit(unit: string): ExecResult; //                ['systemctl','start',<unit>.service]

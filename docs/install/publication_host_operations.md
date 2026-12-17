@@ -129,11 +129,13 @@ rotates it once it is a calendar month old or 64 MiB, whichever comes first:
 Check the chain as root:
 
 ```shell
-R=/var/lib/dedalo_publication_host/_host/audit_rotator/<instance>
+R=/var/lib/dedalo_publication_host/_host/audit_rotator/<instance>/current
 $R/bun --no-env-file --no-install --config=$R/empty.bunfig.toml $R/src/audit_rotate_main.ts verify --audit-dir <state_root>/audit
 ```
 
-`$R` is root's own copy of the rotation code, which `apply` installs and refreshes. Root never runs
+`$R` is root's own copy of the rotation code, which `apply` installs and refreshes. Each version of
+the copy has its own directory, and `current` points at the one in use. `apply` copies a new
+version completely before it moves `current`, so a rotation never runs a partly copied version. Root never runs
 the code in `agent_dir`, which is why `apply` refuses an `agent_dir` holding any file or directory
 that an account other than root owns or can write.
 

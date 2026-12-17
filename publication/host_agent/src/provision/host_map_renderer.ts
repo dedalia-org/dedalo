@@ -1,11 +1,13 @@
 /**
  * ROOT'S HOST-MAP RENDERER COPY (spec §13.5) — what `provision apply` installs into
- * HOST_MAP_RENDERER_DIR, and the rule that decides whether it installs.
+ * HOST_MAP_RENDERER_DIR (a version directory `<digest>/` switched in through `current`, beside
+ * `identities.json` — agent_runtime.ts ROOT COPIES SWITCHED WHOLE), and the rule that decides whether
+ * it installs.
  *
  * ONE CODE VERSION RENDERS THE HOST MAP, and it is root's: a copy of the zero-dependency closure
  * of src/rules/host_map_main.ts (MAP_RENDERER_FILES, package-relative), plus the instance's
- * verified Bun binary as `<dir>/bun`, an empty `<dir>/empty.bunfig.toml`, a `VERSION` record and
- * `identities.json` (rewritten on every apply). The unit `dedalo-pubhost-map.service`
+ * verified Bun binary as `<dir>/bun`, an empty `<dir>/empty.bunfig.toml` and a `VERSION` record
+ * (`<dir>` = `current/`), and `identities.json` beside `current` (rewritten on every apply). The unit `dedalo-pubhost-map.service`
  * (render/host_map_unit.ts) runs it with no argument and no environment. The copy is root-owned
  * (`u=rwX,go=rX`), so an agent can start it (its polkit pair) but never change what runs.
  *
@@ -22,7 +24,9 @@
  * installed over — one of the two trees was modified, so no apply flips the host-wide renderer to
  * its own bytes: plan reports it as drift. A copy whose VERSION has no revision (written before
  * RCY-267) is revision 0. Residual: an agent older than RCY-267 decides by grammar and digest only,
- * so ITS apply still replaces a same-grammar copy — upgrade every instance on a host together.
+ * so ITS apply still replaces a same-grammar copy — upgrade every instance on a host together. The
+ * same holds for an agent older than revision 7 (the copy switched whole): it reads no flat
+ * VERSION, judges the renderer absent and installs a flat copy back.
  *
  * PURE, ZERO-DEPENDENCY: node: builtins and the zero-dep src/rules/directives.ts (MAP_GRAMMAR) and
  * src/rules/host_map.ts (IDENTITIES_FILE).
@@ -66,6 +70,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 4, digest: 'b4b531550ae85e0b1283b975b5dedc2496a01a2041a6ccd006c8d0ebade0143c' }, // exec.ts + exec_contract.ts: scratch sweep band-only, provision scratch-clear doors
   { revision: 5, digest: 'a47c8cd6ac5b009759244dea55efee9126325e789c6409c9b965478e726781e8' }, // layout.ts + config.ts + exec.ts: media.backend (one-machine shared media via the work instance's backend)
   { revision: 6, digest: '5bb3a885347c94192f8c5e9ba399412aaf3fefb13c46c8048cda5b24363a1243' }, // Z7b: directives.ts scope law (RCZ-048), host_map(_main).ts (RCZ-051/170/200), txn.ts + exec.ts active poll (RCZ-198/294), layout.ts (v2 unix socket RCZ-049, runtime copy RCZ-057, socket group Q5)
+  { revision: 7, digest: '77b34de514a66d71c773efd2f03ddb41757a99a3e8af18e2570b72bdfac6f473' }, // layout.ts: the renderer and rotator copies switched whole (mapRendererRoot/auditRotatorRoot + `current`; coordinator ruling 2026-12-17); exec.ts unitState observes NeedDaemonReload (review finding 0)
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

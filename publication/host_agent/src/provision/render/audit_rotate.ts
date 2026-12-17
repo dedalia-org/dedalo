@@ -5,7 +5,8 @@
  *
  * The service runs ROOT'S OWN COPY (provision/audit_rotator.ts, RCY-100): the fixed entry
  * src/audit_rotate_main.ts and its zero-dependency closure, and the verified Bun, all under
- * `<host_base>/audit_rotator/<instance>/` (layout auditRotatorDir), installed by apply from a
+ * `<host_base>/audit_rotator/<instance>/current/` (layout auditRotatorDir: the version switched in
+ * whole — a run never reads a copy half-written, agent_runtime.ts), installed by apply from a
  * judged agent_dir — NEVER bun_bin or agent_dir themselves, which in the home layout sit under an
  * account's home. `--no-env-file --no-install --config=<the copy's empty bunfig>`, an EMPTY
  * environment, the working directory the copy: nothing a non-root account can write is run or

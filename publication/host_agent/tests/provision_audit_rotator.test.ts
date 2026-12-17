@@ -38,9 +38,10 @@ import {
 	PlanRefused,
 	plan,
 	RENDERERS,
-	type RendererInstallAction,
+	type RuntimeInstallAction,
 	renderAll,
 } from '../src/provision/plan';
+import { runtimeLinkVerdict } from '../src/provision/agent_runtime';
 import { auditRotateUnitBody } from '../src/provision/render/audit_rotate';
 import { floorRow } from '../src/provision/render/systemd_floors';
 import { SYSTEMD_FLOOR } from '../src/provision/layout';
@@ -347,12 +348,19 @@ describe("the root-unit census (RCY-100): root runs only what is under root's ow
 	test("SELinux: the copy is usr_t, its bun bin_t (the renderer copy's labels)", () => {
 		const layout = LAYOUTS[0]?.[1] as AgentLayout;
 		const rules = selinuxRules(layout).map((r) => [r.row, r.path, r.type]);
-		expect(rules).toContainEqual(['Q', layout.auditRotatorDir, 'usr_t']);
-		expect(rules).toContainEqual(['Q/bun', `${layout.auditRotatorDir}/bun`, 'bin_t']);
+		// On the REAL directory, never `current` (a context matches the resolved path): every version's Bun.
+		expect(rules).toContainEqual(['Q', layout.auditRotatorRoot, 'usr_t']);
+		expect(rules).toContainEqual(['Q/bun', layout.auditRotatorRoot, 'bin_t']);
+		expect(selinuxRules(layout).find((r) => r.row === 'Q/bun')?.spec).toBe(`${layout.auditRotatorRoot}/[0-9a-f]{64}/bun`);
 	});
 });
 
 /* ── the plan: the copy installed, and the tree it is copied from judged ──────────────── */
+
+/** A root copy as observed with no `current` link: `installed` the VERSION text the decision reads (agent_runtime.ts). */
+function observedCopy(installed: string | null, ownDigest: string | null): NonNullable<HostState['auditRotator']> {
+	return { installed, ownDigest, active: null, linkProblem: null, entries: [] };
+}
 
 function refusalsOf(l: AgentLayout, state: HostState): readonly string[] {
 	try {
@@ -368,26 +376,53 @@ describe("plan: root's audit-rotator copy", () => {
 	test('installed when absent or another digest, never when the same; refused when agent_dir is not whole', () => {
 		const l = derive(unixDeclaration());
 		const state = new FakeHost(l).state();
-		const install = plan(l, { ...state, auditRotator: { installed: null, ownDigest: D1 } }).find(
-			(a) => a.op === 'renderer-install' && (a as RendererInstallAction).dir === l.auditRotatorDir,
-		) as RendererInstallAction;
-		expect(install).toMatchObject({ sourceDir: l.agentDir, bun: l.bunBin, why: 'absent' });
+		const install = plan(l, { ...state, auditRotator: observedCopy(null, D1) }).find(
+			(a) => a.op === 'runtime-install' && (a as RuntimeInstallAction).root === l.auditRotatorRoot,
+		) as RuntimeInstallAction;
+		// A fresh version directory switched in through `current` (coordinator ruling 2026-12-17); the
+		// rotator's digest counts its Bun.
+		expect(install).toMatchObject({
+			dir: join(l.auditRotatorRoot, D1),
+			link: l.auditRotatorDir,
+			sourceDir: l.agentDir,
+			bun: l.bunBin,
+			bunInDigest: true,
+			why: 'absent',
+		});
+		expect(l.auditRotatorDir).toBe(join(l.auditRotatorRoot, 'current'));
 		expect(install.files).toEqual([...AUDIT_ROTATOR_FILES]);
 		expect(install.subdirs).toEqual(['src', 'src/instance', 'src/media', 'src/provision']);
 		expect(JSON.parse(install.versionBody)).toEqual({ digest: D1, from: l.instance, grammar: 1 });
 		const same = renderAuditRotatorVersion(D1, l.instance);
 		const other = renderAuditRotatorVersion(D2, 'other');
 		const installs = (installed: string | null) =>
-			plan(l, { ...state, auditRotator: { installed, ownDigest: D1 } }).filter(
+			plan(l, { ...state, auditRotator: observedCopy(installed, D1) }).filter(
 				(a) =>
-					a.op === 'renderer-install' && (a as RendererInstallAction).dir === l.auditRotatorDir,
+					a.op === 'runtime-install' && (a as RuntimeInstallAction).root === l.auditRotatorRoot,
 			).length;
 		expect(installs(same)).toBe(0);
 		expect(installs(other)).toBe(1);
 		expect(installs('not json')).toBe(1);
 		expect(
-			refusalsOf(l, { ...state, auditRotator: { installed: null, ownDigest: null } }).join('\n'),
+			refusalsOf(l, { ...state, auditRotator: observedCopy(null, null) }).join('\n'),
 		).toContain("the audit rotator's files could not be read whole");
+	});
+
+	// Coordinator review of the versioned copies, finding 2: a `current` that is not root's switch (the
+	// verdict in the copy's own words) is refused — nothing installed or removed under the copy — and
+	// said before a source that cannot be read whole (as the runtime's).
+	test("a `current` that is not root's switch: refused in the rotator's words (the plan refused: nothing runs), said before the source's refusal", () => {
+		const l = derive(unixDeclaration());
+		const state = new FakeHost(l).state();
+		// The link is not root's own (uid 1000): another account could have pointed it anywhere.
+		const facts = { type: 'symlink' as const, uid: 1000, text: D2, named: { type: 'dir' as const, uid: 0, mode: 0o755 } };
+		const verdict = runtimeLinkVerdict(l.auditRotatorDir, facts, 0, "root's audit rotator copy");
+		expect(verdict.problem).toContain(`root's audit rotator copy: its link '${l.auditRotatorDir}'`);
+		const broken = { ...observedCopy(null, D1), linkProblem: verdict.problem, entries: [{ name: 'current', type: 'symlink' as const }, { name: 'bun', type: 'file' as const }] };
+		expect(refusalsOf(l, { ...state, auditRotator: broken })).toContain(verdict.problem as string);
+		const both = refusalsOf(l, { ...state, auditRotator: { ...broken, ownDigest: null } });
+		expect(both).toContain(verdict.problem as string);
+		expect(both.join('\n')).not.toContain("the audit rotator's files could not be read whole");
 	});
 
 	test('auditRotatorDecision: per instance, any other digest is replaced (no grammar ordering)', () => {
@@ -404,7 +439,7 @@ describe("plan: root's audit-rotator copy", () => {
 		expect(auditRotatorDecision(higher, D1)).toEqual({ install: true, why: 'digest' });
 	});
 
-	test('the root directory and its per-instance copy are created root 0755', () => {
+	test('the root directory and its per-instance real directory are created root 0755 — never `current` (the install switches it)', () => {
 		const l = derive(unixDeclaration());
 		const made = plan(l, new FakeHost(l).state())
 			.filter((a) => a.op === 'mkdir')
@@ -412,9 +447,10 @@ describe("plan: root's audit-rotator copy", () => {
 		expect(made).toEqual(
 			expect.arrayContaining([
 				[l.host.auditRotatorBase, 0o755],
-				[l.auditRotatorDir, 0o755],
+				[l.auditRotatorRoot, 0o755],
 			]),
 		);
+		expect(made.some(([path]) => path === l.auditRotatorDir)).toBe(false);
 	});
 });
 

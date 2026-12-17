@@ -4,18 +4,18 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/provision/exec_contract';
-import { MAP_RENDERER_FILES, rendererDigest, renderRendererVersion } from '../src/provision/host_map_renderer';
-import { renderAuditRotatorVersion } from '../src/provision/audit_rotator';
+import { MAP_RENDERER_FILES, MAP_RENDERER_REVISION, renderIdentities, rendererDigest, renderRendererVersion } from '../src/provision/host_map_renderer';
 import { BACKUP_SUFFIX, CREATED_SUFFIX, RELOAD_POLL, TEMP_SUFFIX, apply, hostIo, lockHostProvision, observeHost } from '../src/provision/apply';
 import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
 import type { ProvisionIo } from '../src/provision/apply';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { PUBHOST_GROUP, derive } from '../src/provision/layout';
-import type { Action, HostLockRef, RendererInstallAction, WriteAction } from '../src/provision/plan';
+import type { Action, HostLockRef, RuntimeInstallAction, WriteAction } from '../src/provision/plan';
 import { PlanRefused, RENDERERS, plan } from '../src/provision/plan';
 import { recordPath } from '../src/provision/retire';
 import { unixDeclaration } from './fixtures/provision_declaration';
@@ -268,10 +268,9 @@ class SiteHost extends FakeInitHost {
     this.entries.set(dst, { ...from, mode, uid, gid });
     return createHash('sha256').update(from.body).digest('hex');
   }
-  fileSha256(path: string): string {
-    const entry = this.entries.get(path);
-    if (entry?.type !== 'file') throw new Error(`ENOENT: ${path}`);
-    return createHash('sha256').update(entry.body).digest('hex');
+  switchLink(link: string, target: string): void {
+    this.calls.push(`switchLink ${link} ${target}`);
+    this.seedLink(link, target, join(dirname(link), target));
   }
 }
 
@@ -503,11 +502,11 @@ describe('host-wide filesystem ops', () => {
   const SOURCES = ['src/a.ts', 'src/b/c.ts'].map(file => ({ path: file, bytes: new TextEncoder().encode(file) }));
   const BUN_SOURCE = { path: 'bun', bytes: new TextEncoder().encode('BUN') };
 
-  // Review round 3 #4, the renderer class: copied IN PLACE, so the sources are hashed FIRST against
-  // the digest VERSION names — with the Bun when the identity counts it (the audit rotator), without
-  // (the host map renderer). Changed after the plan: nothing copied. Changed DURING the copy: VERSION
-  // not rewritten (the next apply copies again).
-  test('the renderer copy is the digest VERSION names: changed after the plan → nothing copied; during the copy → no VERSION', () => {
+  // Every root copy goes through ONE door (coordinator ruling 2026-12-17): the renderer's identity
+  // leaves its Bun out, the rotator's counts it — each copied into a FRESH `<root>/<digest>/`, VERSION
+  // last, then `current` switched; bytes that do not make the digest (a source changed after the plan
+  // or during the copy) get no VERSION and no switch: the previous version still serves.
+  test('a root copy: a fresh version directory, every file, bun, the bunfig, VERSION, then the switch — never one that is not its digest', () => {
     const seeded = (): SiteHost => {
       const host = siteHost();
       host.seedDir('/r');
@@ -515,71 +514,44 @@ describe('host-wide filesystem ops', () => {
       host.seedFile('/bun', 'BUN', 0o755);
       return host;
     };
-    const action = (digest: string): RendererInstallAction => ({
-      op: 'renderer-install',
-      dir: '/r',
+    const action = (digest: string, bunInDigest: boolean): RuntimeInstallAction => ({
+      op: 'runtime-install',
+      label: "root's host map renderer copy",
+      root: '/r',
+      dir: `/r/${digest}`,
+      link: '/r/current',
+      mode: 0o755,
+      clear: false,
+      resumeRetired: false,
       sourceDir: '/agent',
       files: SOURCES.map(file => file.path),
       subdirs: ['src', 'src/b'],
       bun: '/bun',
-      versionBody: renderAuditRotatorVersion(digest, 'test'),
-      why: 'digest',
-      uid: 0,
-      gid: 0,
-      label: 'the audit rotator',
-    });
-    // The audit rotator's identity counts its Bun: whole → copied, VERSION last.
-    const rotator = seeded();
-    expect(apply([action(rendererDigest([...SOURCES, BUN_SOURCE]))], rotator).failure).toBeNull();
-    expect(rotator.body('/r/src/a.ts')).toBe('src/a.ts');
-    // agent_dir changed after the plan (or a digest that matches neither identity): nothing copied.
-    const after = seeded();
-    after.seedFile('/agent/src/a.ts', 'changed after the plan');
-    const refused = apply([action(rendererDigest([...SOURCES, BUN_SOURCE]))], after);
-    expect(refused.failure?.detail).toContain('the audit rotator in agent_dir no longer makes the digest the plan judged');
-    expect(after.installs).toEqual([]);
-    expect(after.entries.has('/r/VERSION')).toBe(false);
-    // Changed during the copy: what was written is not what was judged — no VERSION.
-    const during = seeded();
-    const copy = during.installFile.bind(during);
-    during.installFile = (src, dst, mode, uid, gid) => {
-      if (dst === '/r/src/a.ts') during.seedFile(src, 'changed during the copy');
-      return copy(src, dst, mode, uid, gid);
-    };
-    const torn = apply([action(rendererDigest([...SOURCES, BUN_SOURCE]))], during);
-    expect(torn.failure?.detail).toContain('changed while it was copied into /r');
-    expect(during.entries.has('/r/VERSION')).toBe(false);
-  });
-
-  test('the renderer copy: subdirectories, every file, bun, the bunfig, and VERSION LAST', () => {
-    const host = siteHost();
-    host.seedDir('/r');
-    for (const file of ['src/a.ts', 'src/b/c.ts']) host.seedFile(`/agent/${file}`, file);
-    host.seedFile('/bun', 'BUN', 0o755);
-    const action: RendererInstallAction = {
-      op: 'renderer-install',
-      dir: '/r',
-      sourceDir: '/agent',
-      files: ['src/a.ts', 'src/b/c.ts'],
-      subdirs: ['src', 'src/b'],
-      bun: '/bun',
-      versionBody: renderRendererVersion({ grammar: 1, revision: 1, digest: rendererDigest(SOURCES), from: 'test' }),
+      bunInDigest,
+      versionBody: renderRendererVersion({ grammar: 1, revision: 1, digest, from: 'test' }),
       why: 'absent',
       uid: 0,
       gid: 0,
-    };
-    const report = apply([action], host);
-    expect(report.failure).toBeNull();
-    expect(host.installs).toEqual(['/r/src/a.ts', '/r/src/b/c.ts', '/r/bun']);
-    expect(host.entries.get('/r/bun')).toMatchObject({ mode: 0o755, body: 'BUN' });
-    expect(host.body('/r/empty.bunfig.toml')).toBe('');
-    const writes = host.calls.filter(call => call.startsWith('rename /r/'));
-    expect(writes.at(-1)).toBe('rename /r/VERSION');
-    expect(report.written).toEqual(['/r/VERSION']);
-    expect(host.body('/r/VERSION')).toBe(action.versionBody);
+    });
+    for (const [bunInDigest, digest] of [[false, rendererDigest(SOURCES)], [true, rendererDigest([...SOURCES, BUN_SOURCE])]] as const) {
+      const host = seeded();
+      const report = apply([action(digest, bunInDigest)], host);
+      expect(report.failure).toBeNull();
+      expect(host.installs).toEqual([`/r/${digest}/src/a.ts`, `/r/${digest}/src/b/c.ts`, `/r/${digest}/bun`]);
+      expect(host.entries.get(`/r/${digest}/bun`)).toMatchObject({ mode: 0o755, body: 'BUN' });
+      expect(host.body(`/r/${digest}/empty.bunfig.toml`)).toBe('');
+      expect(host.calls.filter(call => call.startsWith('rename /r/') || call.startsWith('switchLink')).slice(-2)).toEqual([`rename /r/${digest}/VERSION`, `switchLink /r/current ${digest}`]);
+      expect(report.written).toEqual([`/r/${digest}/VERSION`, '/r/current']);
+      // The other identity's digest is not what these bytes make: no VERSION, no switch.
+      const wrong = seeded();
+      const refused = apply([action(digest, !bunInDigest)], wrong);
+      expect(refused.failure?.detail).toContain(`root's host map renderer copy '/r/${digest}' does not hold the digest it is named by`);
+      expect(wrong.entries.has(`/r/${digest}/VERSION`)).toBe(false);
+      expect(wrong.calls.some(call => call.startsWith('switchLink'))).toBe(false);
+    }
     const bare = new FakeHost(S);
     bare.seedDir('/r');
-    expect(apply([action], bare).failure?.detail).toContain('cannot copy files');
+    expect(apply([action(rendererDigest(SOURCES), false)], bare).failure?.detail).toContain("cannot copy files or switch a link — root's host map renderer copy was not installed");
   });
 });
 
@@ -760,7 +732,7 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     expect(state.contributions?.map(c => c.name)).toEqual(['gone.json', 'test.json']);
     expect(state.siblings).toEqual([{ layout: sibling, agentUid: 2001 }]);
     const own = rendererDigest(MAP_RENDERER_FILES.map(file => ({ path: file, bytes: new TextEncoder().encode(`// ${file}\n`) })));
-    expect(state.renderer).toEqual({ installed: null, ownDigest: own });
+    expect(state.renderer).toEqual({ installed: null, active: null, linkProblem: null, entries: [], ownDigest: own });
     expect(state.hostMap).toEqual({ live: false, result: null });
     // the relabel targets the plan does not create are observed: the home's logs, the media root
     expect(state.paths.has(join(root, 'srv/media'))).toBe(true);
@@ -824,5 +796,136 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     expect(() => io.installFile?.(join(root, 'bin/bun-link'), join(root, 'host/map_renderer/x'), 0o644, uid, 0)).toThrow(/symbolic link/);
     expect(io.lockIo).toBeDefined();
     expect(() => io.sleepSync?.(1)).not.toThrow();
+  });
+
+  // Coordinator review of the versioned copies, findings 1 and 2 — the host map renderer's copy on a
+  // REAL tree, through the real door (observeHost → plan → hostIo): today's in-place copy beside
+  // identities.json migrates to `<root>/<digest>/` + `current`; an install stopped half-way leaves the
+  // previous version serving whole and the next apply converges; identities.json (and its write temp)
+  // stay byte-for-byte; a `current` that is not root's switch is refused, never replaced.
+  /** Every regular file below `dir`, relative path → text: a version's whole bytes. */
+  const bytesOf = (dir: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const rel of readdirSync(dir, { recursive: true }) as string[]) {
+      if (statSync(join(dir, rel)).isFile()) out[rel] = readFileSync(join(dir, rel), 'utf8');
+    }
+    return out;
+  };
+
+  test("the renderer's copy on a real tree: migrated beside identities.json, switched whole, converged; a `current` that is not root's switch refused", () => {
+    const rendererRoot = layout.host.mapRendererRoot;
+    const exec: ProvisionExec = {
+      ...stub('/x'),
+      // The real door's removal (exec.ts removeTree's checks aside): BSD rm has no --one-file-system.
+      removeTree: path => {
+        rmSync(path, { recursive: true });
+        return ok();
+      },
+    };
+    // A sibling on the map: plan judges identities.json (review: its observation moved to the real
+    // directory — read through `current` it is never seen, and rewritten on every run).
+    const sibling = derive({ ...unixDeclaration(), instance: 'other', agent_user: 'other_agent', web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } });
+    const options = { trustRoot: root, renderers, appendOnlyProbe: () => 'writable' as const, readText: () => null, siblings: [{ layout: sibling }] };
+    const observe = () => observeHost(layout, exec, options);
+    const underRoot = (path: string) => path.startsWith(`${rendererRoot}/`);
+    // EVERY action under the renderer's root, whatever its op (the identities' write, chown, chmod too).
+    const rendererActions = (): Action[] =>
+      plan(layout, observe(), undefined, renderers).filter(a => (a.op === 'runtime-install' && a.root === rendererRoot) || ('path' in a && underRoot(a.path)));
+    const identitiesPath = join(rendererRoot, 'identities.json');
+    const expected = renderIdentities({ other: 2001, test: uid });
+    /** identities.json as observeHost sees it: a file at the real directory, the body plan renders. */
+    const identitiesObserved = () => {
+      const state = observe();
+      return [state.paths.get(identitiesPath)?.type, state.contents.get(identitiesPath)];
+    };
+    // The pinned binaries and the agent's entry a whole plan judges (none is what this gate is about).
+    for (const bin of ['nginx', 'php', 'php-fpm8.2']) {
+      writeFileSync(join(root, 'bin', bin), '');
+      chmodSync(join(root, 'bin', bin), 0o755);
+    }
+    writeFileSync(join(root, 'agent/src/index.ts'), '');
+    writeFileSync(join(root, 'agent/package.json'), '{"dependencies":{}}\n');
+    for (const file of AUDIT_ROTATOR_FILES) {
+      if (existsSync(join(root, 'agent', file))) continue;
+      mkdirSync(dirname(join(root, 'agent', file)), { recursive: true });
+      writeFileSync(join(root, 'agent', file), `// ${file}\n`);
+    }
+    for (const sub of ['units', 'polkit', 'pool.d', 'logrotate.d']) mkdirSync(join(root, sub), { recursive: true });
+    chmodSync(layout.host.nginxContribDir, 0o3770);
+    const source = join(root, 'agent', MAP_RENDERER_FILES[0]!);
+    try {
+      // Today's in-place copy, and the identities the renderer reads.
+      writeFileSync(join(rendererRoot, 'bun'), 'BUN-BYTES');
+      writeFileSync(join(rendererRoot, 'VERSION'), '{"digest":"0","from":"old","grammar":1}\n');
+      writeFileSync(join(rendererRoot, 'empty.bunfig.toml'), '');
+      mkdirSync(join(rendererRoot, 'src/rules'), { recursive: true });
+      writeFileSync(join(rendererRoot, 'src/rules/host_map_main.ts'), '// the flat copy\n');
+      const identities = `${JSON.stringify({ test: uid })}\n`;
+      writeFileSync(join(rendererRoot, 'identities.json'), identities);
+      // …and a temp an old install killed mid-file left beside its file (review v2 #2).
+      writeFileSync(join(rendererRoot, `bun${TEMP_SUFFIX}`), 'an install killed mid-file');
+      const io = hostIo(exec, { trustRoot: root });
+      // The first apply rewrites identities.json (a sibling joined), beside the migration.
+      const migrate = rendererActions();
+      expect(migrate.some(a => a.op === 'write' && a.path === identitiesPath)).toBe(true);
+      expect(apply(migrate, io).failure).toBeNull();
+      expect(identitiesObserved()).toEqual(['file', expected]);
+      const first = realpathSync(layout.host.mapRendererDir);
+      expect(dirname(first)).toBe(rendererRoot);
+      expect(readdirSync(rendererRoot).sort()).toEqual([basename(first), 'current', 'identities.json'].sort());
+      // A write of identities.json in flight (its temp): never a leftover of the copy.
+      writeFileSync(join(rendererRoot, `identities.json${TEMP_SUFFIX}`), 'a write in flight');
+      expect(readFileSync(identitiesPath, 'utf8')).toBe(expected);
+      expect(readFileSync(join(first, MAP_RENDERER_FILES[0]!), 'utf8')).toBe(`// ${MAP_RENDERER_FILES[0]}\n`);
+      expect(rendererActions()).toEqual([]);
+      // A NEWER revision (the serving one's VERSION says an older one) with other bytes, its install
+      // stopped at the second file: `current` still names the previous version, every byte as it was.
+      writeFileSync(source, '// the next revision\n');
+      const older = JSON.parse(readFileSync(join(first, 'VERSION'), 'utf8')) as Record<string, unknown>;
+      writeFileSync(join(first, 'VERSION'), `${JSON.stringify({ ...older, revision: MAP_RENDERER_REVISION - 1 })}\n`);
+      const before = bytesOf(first);
+      const own = observe().renderer?.ownDigest as string;
+      const next = rendererActions();
+      // The install, then (in the tail) the previous version's retirement.
+      expect(next.map(a => [a.op, 'dir' in a ? a.dir : 'path' in a ? a.path : null, 'why' in a ? a.why : null])).toEqual([
+        ['runtime-install', join(rendererRoot, own), 'newer'],
+        ['remove-tree', first, null],
+      ]);
+      let copied = 0;
+      const dying: ProvisionIo = {
+        ...io,
+        installFile(src, dst, mode, owner, group) {
+          copied += 1;
+          if (copied === 2) throw new Error('stopped here');
+          return io.installFile?.(src, dst, mode, owner, group) ?? '';
+        },
+      };
+      expect(apply(next, dying).ok).toBe(false);
+      expect(realpathSync(layout.host.mapRendererDir)).toBe(first);
+      expect(bytesOf(first)).toEqual(before);
+      expect(existsSync(join(rendererRoot, own, 'VERSION'))).toBe(false);
+      // The next apply clears the half-made directory, switches, removes the previous version.
+      expect(apply(rendererActions(), io).failure).toBeNull();
+      expect(realpathSync(layout.host.mapRendererDir)).toBe(join(rendererRoot, own));
+      expect(readdirSync(rendererRoot).sort()).toEqual([own, 'current', 'identities.json', `identities.json${TEMP_SUFFIX}`].sort());
+      expect(readFileSync(identitiesPath, 'utf8')).toBe(expected);
+      expect(rendererActions()).toEqual([]);
+      expect(identitiesObserved()).toEqual(['file', expected]);
+      // A `current` that is not root's switch (a real directory in its place): refused by name, never replaced.
+      rmSync(layout.host.mapRendererDir);
+      mkdirSync(layout.host.mapRendererDir);
+      let refusal = '';
+      try {
+        plan(layout, observe(), undefined, renderers);
+      } catch (error) {
+        if (!(error instanceof PlanRefused)) throw error;
+        refusal = error.reasons.join('\n');
+      }
+      expect(refusal).toContain(`root's host map renderer copy: its link '${layout.host.mapRendererDir}'`);
+    } finally {
+      // Whatever the gate left (review v2 #3): the closure's bytes back, no real directory as `current`.
+      writeFileSync(source, `// ${MAP_RENDERER_FILES[0]}\n`);
+      if (existsSync(layout.host.mapRendererDir) && !lstatSync(layout.host.mapRendererDir).isSymbolicLink()) rmSync(layout.host.mapRendererDir, { recursive: true });
+    }
   });
 });

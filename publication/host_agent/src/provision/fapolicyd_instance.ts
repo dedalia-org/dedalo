@@ -140,11 +140,12 @@ export function instanceRuntimeDirs(
 		// the instance's REAL directory, never `current` (a link: fapolicyd matches the resolved path,
 		// so one rule covers every version directory beside it — finding 7).
 		{ dir: layout.agentRuntimeRoot, created: true },
-		// The plan creates the rotator's directory itself (root 0755), like the renderer's below.
-		{ dir: layout.auditRotatorDir, created: true },
-		// The plan creates the renderer's directory itself (root 0755): a level not there yet is its own.
+		// The plan creates the rotator's and the renderer's real directories itself (root 0755), each
+		// holding `current` and its version directories like the runtime copy's: the REAL directory is
+		// named, never `current` (coordinator ruling 2026-12-17) — a level not there yet is its own.
+		{ dir: layout.auditRotatorRoot, created: true },
 		...(layout.web.nginxMap === 'conf_d'
-			? [{ dir: layout.host.mapRendererDir, created: true }]
+			? [{ dir: layout.host.mapRendererRoot, created: true }]
 			: []),
 	];
 }

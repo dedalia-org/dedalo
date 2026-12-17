@@ -265,13 +265,14 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    `publication/host_agent/src/audit_chain.ts`, WC-2026-12-06-pubhost-audit-rotation). Apply
    installs `<agent unit>-audit-rotate.{service,timer}` (`render/audit_rotate.ts`): an hourly
    root oneshot that runs the fixed entry `src/audit_rotate_main.ts` with an empty environment
-   from ROOT'S OWN COPY, `<host_base>/audit_rotator/<instance>/` (RCY-100, the host-map renderer
+   from ROOT'S OWN COPY, `<host_base>/audit_rotator/<instance>/current/` (RCY-100, the host-map renderer
    pattern: `src/provision/audit_rotator.ts`): the entry's value-import closure
    (`AUDIT_ROTATOR_FILES`, held equal to the computed closure by
    `tests/provision_audit_rotator.test.ts`), a copy of the verified Bun as `<dir>/bun`, an empty
    `empty.bunfig.toml` (`--config=`, so no preload) and a `VERSION` record of the copied bytes'
    digest written LAST — the closure AND the Bun, so a Bun-only upgrade reaches the copy too;
-   plan reinstalls when the record is absent or names other bytes. Never
+   plan reinstalls when the record is absent or names other bytes, SWITCHED WHOLE like the runtime
+   copy (see *Root copies switched whole* below). Never
    agent_dir, never the pinned Bun path: no byte a non-root principal can write is executed by
    root (the census in the same gate: every `User=root` unit's Exec paths and WorkingDirectory
    lie under `<host_base>/`). Root copies from agent_dir, so plan refuses an agent_dir holding
@@ -368,13 +369,43 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    as it is written and must make the digest its directory is named by before VERSION and the switch
    (agent_dir changed after the plan: refused, never named — review round 3 #4; gate "agent_dir changed
    between plan and apply …"); a switch temp link left by a killed apply is the next switch's to clear,
-   never a removal after it (round 3 #0). The same check holds for `renderer-install` (the host map
-   renderer, the audit rotator — copied in place): its sources are hashed BEFORE the first byte is
-   copied and must make the digest its VERSION names (the rotator's counting its Bun), else nothing
-   is copied and the previous copy keeps serving; the bytes written are hashed again, and a copy torn
-   by a change during it gets no VERSION (owner ruling on round 3 #4; gates `provision_apply.test.ts`
-   "the renderer copy is the digest VERSION names …", `provision_host_io.test.ts` "the audit
-   rotator's copy: agent_dir or bun_bin changed after the plan …"). Init rollback (owner ruling
+   never a removal after it (round 3 #0).
+   **Root copies switched whole** (coordinator ruling 2026-12-17 under the owner's delegation): the
+   host map renderer (`<host_base>/map_renderer/`, `layout.host.mapRendererRoot`) and each audit
+   rotator (`<host_base>/audit_rotator/<instance>/`, `layout.auditRotatorRoot`) have the runtime
+   copy's shape and go through its ONE door — `plan.ts` `planRootCopy` (one `runtime-install` per
+   copy: label, mode, whether the Bun is in the digest — the renderer's is not, it is host-wide and
+   ordered by revision), `apply.ts` `installRuntimeVersion` / `switchLink` / `clearVersionDir`, the
+   same leftovers, resume and tail removals. Their units name `current`
+   (`layout.host.mapRendererDir`, `layout.auditRotatorDir`), so a run never reads a copy taken
+   while its source changed: those bytes do not make the digest, get no VERSION and are never
+   switched in. The renderer's `identities.json` (and its write temp) stays at the real directory,
+   kept by the removals. A host still holding today's in-place copy migrates on the next apply:
+   no `current` → install; the flat files are removed (`remove-leftover`) and the flat `src/` retired —
+   every removal under a copy's root in the TAIL, after `daemon-reload` and the restarts, because the
+   unit systemd has loaded still names the flat Bun until the reload (review of the versioned copies,
+   finding 0). The reload is RESUMABLE: `exec.unitState` observes `NeedDaemonReload` for the units
+   the plan renders (`plan.ts managedUnitNames`: agent, v2, audit-rotate service + timer, the host map
+   unit when managed — never the web server's or PHP-FPM's), and a yes plans `daemon-reload` with no
+   write, so an apply killed between its unit writes and its reload is finished by the next. MIXED
+   VERSIONS (residual, the RCY-267 one extended): an agent older than renderer revision 7 reads no
+   flat `map_renderer/VERSION`, judges the renderer absent and puts a flat copy back — the two
+   apply runs revert each other until every instance on the host runs revision 7 or later. Upgrade
+   every instance on a host together (as for agents older than RCY-267). fapolicyd
+   names the real directories (unchanged paths); SELinux rows Q and R the real directories, Q/bun
+   and R/bun `<root>/[0-9a-f]{64}/bun`. Gates: `provision_host_io.test.ts` "the audit rotator's copy,
+   switched whole: interrupted, or its source changed during the copy …" (real io: the live copy is
+   the previous version byte-for-byte; the next apply converges, plan `[]`), `provision_apply.test.ts`
+   "a root copy: a fresh version directory …" and "the renderer's copy on a real tree …" (migrated
+   beside identities.json, interrupted then converged, a `current` that is not root's switch
+   refused), `provision_host_io.test.ts` "the audit rotator's migration, killed at daemon-reload …"
+   and "the audit rotator's `current` that is not root's switch …", `provision_plan.test.ts`
+   "migrating both copies while their units change …" and "NeedDaemonReload of a unit this plan
+   renders …", "a new version of each root copy on an enforcing host …" (the copy root's recursive
+   restorecon after the install: a fresh version's Bun is bin_t only once relabelled), `init_exec.test.ts`
+   "unitState.needsReload …". A leftover that is itself a provisioner temp (`x.dedalo-provision.tmp`)
+   is removed as one, never renamed (the removal of `x` may have taken it). A `current` that is not
+   root's switch is said before an unreadable source (all three copies). Init rollback (owner ruling
    2026-12-17, Q7): after `restoreTrees` puts agent_dir back, `provision apply` runs again for
    this instance (when its apply ran in the run) and for every sibling sharing agent_dir
    (`code_install.sharedBy`; each with its own declaration and lock), so no runtime copy is left

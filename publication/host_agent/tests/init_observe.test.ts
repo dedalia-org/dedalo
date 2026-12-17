@@ -1094,7 +1094,12 @@ function declaredHost(homeUid = 1002): { host: FakeHost; declared: DeclaredPorts
   put(host, `${H}/dedalo/.dedalo_host_agent_instance`, 'museum_org\n');
   put(host, `${H}/dedalo/publication_api/v2/shared/v2.env`, null, FILE(0, 0o640));
   host.entries.set(layout.host.locksDir, DIR(0, 0o750));
-  put(host, `${layout.host.mapRendererDir}/VERSION`, `${JSON.stringify({ digest: 'a'.repeat(64), from: 'other_org', grammar: 2 })}\n`);
+  // The renderer version `current` names (coordinator ruling 2026-12-17): its VERSION is read in the
+  // real directory — the root read refuses a link on its path.
+  const rendererVersion = `${layout.host.mapRendererRoot}/${'a'.repeat(64)}`;
+  put(host, `${rendererVersion}/VERSION`, `${JSON.stringify({ digest: 'a'.repeat(64), from: 'other_org', grammar: 2 })}\n`);
+  host.entries.set(layout.host.mapRendererDir, { type: 'symlink', uid: 0, gid: 0, mode: 0o777, target: rendererVersion });
+  host.links.set(layout.host.mapRendererDir, rendererVersion);
   // A `_seed.json` an earlier run left (RCY-262: the hand-map seed is offered only onto none).
   host.entries.set(`${layout.host.nginxContribDir}/_seed.json`, FILE(0, 0o644));
   host.files.set('/etc/dedalo_publication_host/other_org.json', JSON.stringify(SYSTEM_SIBLING));

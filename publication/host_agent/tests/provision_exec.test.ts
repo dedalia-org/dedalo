@@ -84,7 +84,7 @@ describe('provisionExec', () => {
     expect(rootGroups?.primary).toBe(0);
     expect(rootGroups?.all).toContain(0);
     expect(exec.userGroups('dedalo-no-such-user')).toBeNull();
-    expect(exec.unitState('dedalo-no-such-unit')).toEqual({ enabled: false, active: false });
+    expect(exec.unitState('dedalo-no-such-unit')).toEqual({ enabled: false, active: false, needsReload: false });
   });
 });
 

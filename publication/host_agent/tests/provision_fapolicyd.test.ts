@@ -117,8 +117,9 @@ describe('the rule set: by directory, derived from the layout', () => {
   test("a v2-only site: the Bun directory may run; it may open everything of Dédalo's it reads — the agent code, the instance's state (the v2 releases in it), its configuration, the guided install's state, the host-wide state — and its declaration; polkitd may read the instance rule", () => {
     const layout = withFapolicyd();
     const bunDir = dirname(layout.bunBin);
-    // RCY-100: root's audit-rotator copy runs its own Bun (`<auditRotatorDir>/bun`) — a runtime like the instance's.
-    const rotator = layout.auditRotatorDir;
+    // RCY-100: root's audit-rotator copy runs its own Bun (`<auditRotatorRoot>/<digest>/bun`) — a runtime
+    // like the instance's, named by its REAL directory (fapolicyd matches the resolved path, never `current`).
+    const rotator = layout.auditRotatorRoot;
     // RCZ-057: root's agent runtime copy — the Bun the agent and v2 run — is a runtime the same way.
     // The instance's REAL runtime directory, never `current` (fapolicyd matches resolved paths: finding 7).
     const runtime = layout.agentRuntimeRoot;
@@ -176,14 +177,14 @@ describe('the rule set: by directory, derived from the layout', () => {
     expect(lines.filter(line => line.startsWith('allow perm=execute'))).toEqual([
       `allow perm=execute all : dir=${dirname(layout.bunBin)}/`,
       `allow perm=execute all : dir=${layout.agentRuntimeRoot}/`,
-      `allow perm=execute all : dir=${layout.auditRotatorDir}/`,
+      `allow perm=execute all : dir=${layout.auditRotatorRoot}/`,
     ]);
     expect(lines.some(line => line.includes('perm=any'))).toBe(false);
   });
 
   test("nginx conf_d: root's host-map renderer (its own Bun, its own copy of the code) gets the same two kinds of line", () => {
     const layout = withFapolicyd(v2OnlySiteDeclaration({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
-    const renderer = layout.host.mapRendererDir;
+    const renderer = layout.host.mapRendererRoot;
     const lines = linesOf(layout);
     expect(lines).toContain(`allow perm=execute all : dir=${renderer}/`);
     // Its own copy lies under the host-wide state root, which is named whole.
@@ -271,7 +272,7 @@ describe('the rule set: by directory, derived from the layout', () => {
 
     test("root's host-map renderer directory is the plan's own (it creates and fills it): its code beside its Bun is no stranger", () => {
       const layout = withFapolicyd(v2OnlySiteDeclaration({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
-      const derived = instanceFapolicydRules(layout, ROOTS, dir => (dir === layout.host.mapRendererDir ? ['bun', 'src', 'VERSION'] : ['bun']));
+      const derived = instanceFapolicydRules(layout, ROOTS, dir => (dir === layout.host.mapRendererRoot ? ['current', 'a'.repeat(64), 'identities.json'] : ['bun']));
       expect(derived.ok).toBe(true);
     });
   });

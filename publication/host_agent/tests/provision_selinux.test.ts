@@ -151,9 +151,10 @@ describe('the S9 table', () => {
       // instance's real directory and every version directory's Bun (a context matches resolved paths: finding 7).
       ['P', 'a', 'usr_t', '/var/lib/dedalo_publication_host/_host/runtime/test(/.*)?'],
       ['P/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/runtime/test/[0-9a-f]{64}/bun'],
-      // The audit rotator's root-owned copy (RCY-100): code usr_t, its Bun bin_t.
+      // The audit rotator's root-owned copy (RCY-100): code usr_t, its Bun bin_t — switched like P
+      // (coordinator ruling 2026-12-17): the real directory, every version directory's Bun.
       ['Q', 'a', 'usr_t', '/var/lib/dedalo_publication_host/_host/audit_rotator/test(/.*)?'],
-      ['Q/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/audit_rotator/test/bun'],
+      ['Q/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/audit_rotator/test/[0-9a-f]{64}/bun'],
       ['V/tmp', 'a', 'httpd_sys_rw_content_t', '/var/lib/dedalo_publication_host/test/v1/tmp(/.*)?'],
       ['V/log', 'a', 'httpd_log_t', '/var/lib/dedalo_publication_host/test/v1/log(/.*)?'],
     ]);
@@ -257,7 +258,7 @@ describe('the S9 table', () => {
     expect(rowsOf(decl).filter(r => ['N', 'R', 'R/bun'].includes(r[0]))).toEqual([
       ['N', 'a', 'httpd_config_t', '/var/lib/dedalo_publication_host/_host/nginx_map(/.*)?'],
       ['R', 'a', 'usr_t', '/var/lib/dedalo_publication_host/_host/map_renderer(/.*)?'],
-      ['R/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/map_renderer/bun'],
+      ['R/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/map_renderer/[0-9a-f]{64}/bun'],
     ]);
     expect(rowsOf(systemDecl('el', { web: { server: 'nginx', unit: 'nginx' } })).some(r => r[0] === 'N')).toBe(false);
   });

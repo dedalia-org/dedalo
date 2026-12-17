@@ -1,5 +1,5 @@
-# dedalo-provision: _host host_map_unit 474da0fe02b1102deb442c7b1d60b1d6e250d72c03b23aa691ef224343a01ab3
-# Renders the host-wide nginx media map from every instance's contribution (root's copy in /var/lib/dedalo_publication_host/_host/map_renderer).
+# dedalo-provision: _host host_map_unit 3156a11560d2a47c803b1b18c741d0a6887d41e094dd88ce57fe6fbf521d33a7
+# Renders the host-wide nginx media map from every instance's contribution (root's copy in /var/lib/dedalo_publication_host/_host/map_renderer/current).
 # Started by an agent (polkit: start only); never enabled.
 [Unit]
 Description=Dédalo publication host: render the host-wide nginx media map
@@ -9,8 +9,8 @@ After=nginx.service
 Type=oneshot
 User=root
 Group=root
-WorkingDirectory=/var/lib/dedalo_publication_host/_host/map_renderer
-ExecStart=/var/lib/dedalo_publication_host/_host/map_renderer/bun --no-env-file --no-install --config=/var/lib/dedalo_publication_host/_host/map_renderer/empty.bunfig.toml /var/lib/dedalo_publication_host/_host/map_renderer/src/rules/host_map_main.ts
+WorkingDirectory=/var/lib/dedalo_publication_host/_host/map_renderer/current
+ExecStart=/var/lib/dedalo_publication_host/_host/map_renderer/current/bun --no-env-file --no-install --config=/var/lib/dedalo_publication_host/_host/map_renderer/current/empty.bunfig.toml /var/lib/dedalo_publication_host/_host/map_renderer/current/src/rules/host_map_main.ts
 Environment=
 TimeoutStartSec=600
 UMask=0022

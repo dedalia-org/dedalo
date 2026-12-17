@@ -536,15 +536,16 @@ describe('the guided install (provision init) states what the code does', () => 
 					.join(' '),
 			);
 		// The path column is what the rule LABELS: its spec without the escapes and the subtree suffix —
-		// the rule's path for every row but P/bun, whose spec names every version directory's Bun
-		// (`<root>/[0-9a-f]{64}/bun`, review finding 7).
+		// the rule's path for every row but the three root copies' Bun rows, whose spec names every
+		// version directory's Bun (`<root>/[0-9a-f]{64}/bun`, review finding 7; the rotator and renderer
+		// copies switched the same way by coordinator ruling 2026-12-17).
 		const labelled = (spec: string) => spec.replace(/\(\/\.\*\)\?$/, '').replace(/\\\./g, '.');
 		expect(table).toEqual(
 			rules.map((rule) => `${labelled(rule.spec)} ${rule.fileType} ${rule.type}`),
 		);
 		expect(
 			rules.filter((rule) => labelled(rule.spec) !== rule.path).map((rule) => rule.row),
-		).toEqual(['P/bun']);
+		).toEqual(['P/bun', 'Q/bun', 'R/bun']);
 		// One v2 type on every layout: the module's own table names its type, its rule, and the v2
 		// tree of BOTH layouts (the home one is the table above's own row).
 		const homeV2 = rules.find((rule) => rule.row === 'S/publication_api/v2');

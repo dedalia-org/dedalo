@@ -230,7 +230,8 @@ describe('hostMapUnitRenderer', () => {
     const layout = derive(MAP_HOST);
     const [artifact, ...rest] = hostMapUnitRenderer.render(layout, PENDING_FACTS);
     expect(rest).toEqual([]);
-    const dir = HOST_MAP_RENDERER_DIR;
+    // The unit names `current`: the renderer version switched in whole (coordinator ruling 2026-12-17).
+    const dir = `${HOST_MAP_RENDERER_DIR}/current`;
     expect(artifact?.body).toBe(
       [
         `# dedalo-provision: _host host_map_unit ${artifact?.body.split('\n')[0]?.split(' ').at(-1)}`,

@@ -381,8 +381,8 @@ describe('the host map oneshot (spec §13.5): exact bytes', () => {
     const exec = hostMapUnitRenderer.render(conf, FIXTURE_FACTS)[0]!.body.split('\n').find(line => line.startsWith('ExecStart='))!;
     const argv = exec.slice('ExecStart='.length).split(' ');
     expect(argv).not.toContain('-c');
-    expect(argv.filter(arg => arg.startsWith('--config='))).toEqual(['--config=/var/lib/dedalo_publication_host/_host/map_renderer/empty.bunfig.toml']);
-    expect(argv.at(-1)).toBe('/var/lib/dedalo_publication_host/_host/map_renderer/src/rules/host_map_main.ts');
+    expect(argv.filter(arg => arg.startsWith('--config='))).toEqual(['--config=/var/lib/dedalo_publication_host/_host/map_renderer/current/empty.bunfig.toml']);
+    expect(argv.at(-1)).toBe('/var/lib/dedalo_publication_host/_host/map_renderer/current/src/rules/host_map_main.ts');
   });
 
   test('247: oneshot as root, the renderer copy, no argument, an empty environment, stamped _host', () => {
@@ -391,7 +391,7 @@ describe('the host map oneshot (spec §13.5): exact bytes', () => {
     expect(unit.hostWide).toBe(true);
     expect(parseStamp(unit.body)).toMatchObject({ instance: '_host', kind: 'host_map_unit' });
     expect(unit.body.split('\n').slice(1)).toEqual([
-      '# Renders the host-wide nginx media map from every instance\'s contribution (root\'s copy in /var/lib/dedalo_publication_host/_host/map_renderer).',
+      '# Renders the host-wide nginx media map from every instance\'s contribution (root\'s copy in /var/lib/dedalo_publication_host/_host/map_renderer/current).',
       '# Started by an agent (polkit: start only); never enabled.',
       '[Unit]',
       'Description=Dédalo publication host: render the host-wide nginx media map',
@@ -401,8 +401,8 @@ describe('the host map oneshot (spec §13.5): exact bytes', () => {
       'Type=oneshot',
       'User=root',
       'Group=root',
-      'WorkingDirectory=/var/lib/dedalo_publication_host/_host/map_renderer',
-      'ExecStart=/var/lib/dedalo_publication_host/_host/map_renderer/bun --no-env-file --no-install --config=/var/lib/dedalo_publication_host/_host/map_renderer/empty.bunfig.toml /var/lib/dedalo_publication_host/_host/map_renderer/src/rules/host_map_main.ts',
+      'WorkingDirectory=/var/lib/dedalo_publication_host/_host/map_renderer/current',
+      'ExecStart=/var/lib/dedalo_publication_host/_host/map_renderer/current/bun --no-env-file --no-install --config=/var/lib/dedalo_publication_host/_host/map_renderer/current/empty.bunfig.toml /var/lib/dedalo_publication_host/_host/map_renderer/current/src/rules/host_map_main.ts',
       'Environment=',
       'TimeoutStartSec=600',
       'UMask=0022',

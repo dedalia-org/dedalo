@@ -1,7 +1,8 @@
 /**
  * ROOT'S AUDIT-ROTATOR COPY (RCY-100, decided option (a): the host-map renderer's pattern) — what
- * `provision apply` installs into `<host_base>/audit_rotator/<instance>/` (layout auditRotatorDir),
- * and the rule that decides whether it installs.
+ * `provision apply` installs into `<host_base>/audit_rotator/<instance>/` (layout auditRotatorRoot: a
+ * version directory `<digest>/` switched in through `current`, layout auditRotatorDir — agent_runtime.ts
+ * ROOT COPIES SWITCHED WHOLE), and the rule that decides whether it installs.
  *
  * WHY A COPY. The hourly `<agent unit>-audit-rotate.service` is a ROOT oneshot. It ran the pinned
  * Bun and src/audit_rotate_main.ts from the declaration's bun_bin and agent_dir — which, in the

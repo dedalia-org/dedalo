@@ -165,7 +165,7 @@ describe('runtimeFileSet: derived from the manifest and the tree, never listed b
     for (const [over, says] of problems) {
       const verdict = runtimeLinkVerdict(LINK, { ...good, ...over }, 0);
       expect(verdict.active).toBeNull();
-      expect(verdict.problem).toContain(`root's agent runtime link '${LINK}' ${says}`.slice(0, 40));
+      expect(verdict.problem).toContain(`root's agent runtime copy: its link '${LINK}' ${says}`.slice(0, 60));
       expect(verdict.problem).toContain(says);
       expect(verdict.problem).toEndWith('remove /var/lib/x/runtime/test as root (the next provision apply rebuilds it)');
     }
@@ -207,7 +207,7 @@ describe('the copy runs from the derived file set alone (no node_modules above i
     expect(files.some(f => f.startsWith('tests/') || f === '.env.test' || f === 'bunfig.toml' || f.startsWith('node_modules/typescript/'))).toBe(false);
   });
 
-  /** A copy of `files` in an OS scratch directory, as apply's renderer-install lays it out. */
+  /** A copy of `files` in an OS scratch directory, as apply's runtime-install lays it out. */
   const copyOf = (subset: readonly string[]): string => {
     const dir = scratchDir('dd_agent_runtime_copy', { realpath: true });
     for (const rel of subset) {
@@ -432,7 +432,7 @@ describe("plan: root's agent runtime copy", () => {
   /** The removals of the instance runtime directory, in plan order: [op, path, resume?]. */
   const removals = (actions: readonly Action[]) =>
     actions
-      .filter((a): a is Extract<Action, { op: 'remove' | 'remove-tree' }> => a.op === 'remove' || a.op === 'remove-tree')
+      .filter((a): a is Extract<Action, { op: 'remove' | 'remove-leftover' | 'remove-tree' }> => a.op === 'remove' || a.op === 'remove-leftover' || a.op === 'remove-tree')
       .filter(a => a.path.startsWith(`${l.agentRuntimeRoot}/`))
       .map(a => (a.op === 'remove-tree' ? [a.op, a.path, a.resume] : [a.op, a.path]));
 
@@ -515,7 +515,9 @@ describe("plan: root's agent runtime copy", () => {
     expect(restarts(state)).toEqual([l.agentUnitName, l.v2.unit]);
   });
 
-  test('an earlier flat copy and an interrupted removal: files removed now, directories retired after the restarts — the interrupted one resumed first', () => {
+  // Coordinator review of the versioned copies, finding 0: a leftover FILE is removed in the tail too,
+  // after daemon-reload and the restarts — a loaded unit may name a flat file until the reload.
+  test('an earlier flat copy and an interrupted removal: files removed, then directories retired, after the restarts — the interrupted one resumed first', () => {
     const RETIRED = `${D2}.dedalo-provision.retired`;
     const entries = [
       { name: 'bun', type: 'file' },
@@ -526,17 +528,21 @@ describe("plan: root's agent runtime copy", () => {
     ] as const;
     const state = { ...running(), agentRuntime: runtime({ entries }) };
     // Installing: the switch clears its own temp link — never removed too (review round 3 #0).
-    expect(removals(plan(l, state))).toEqual([
-      ['remove', join(l.agentRuntimeRoot, 'bun')],
+    const planned = plan(l, state);
+    expect(removals(planned)).toEqual([
+      ['remove-leftover', join(l.agentRuntimeRoot, 'bun')],
       ['remove-tree', join(l.agentRuntimeRoot, D2), true],
       ['remove-tree', join(l.agentRuntimeRoot, D2), false],
       ['remove-tree', join(l.agentRuntimeRoot, 'src'), false],
     ]);
-    const resumed = plan(l, state).find(a => a.op === 'remove-tree' && a.resume);
+    const lastRestart = planned.map(a => a.op).lastIndexOf('restart');
+    expect(lastRestart).toBeGreaterThan(-1);
+    expect(planned.findIndex(a => a.op === 'remove-leftover')).toBeGreaterThan(lastRestart);
+    const resumed = planned.find(a => a.op === 'remove-tree' && a.resume);
     expect(resumed).toMatchObject({ temp: join(l.agentRuntimeRoot, RETIRED) });
-    // Nothing installed now: no switch will clear it — removed now, before the tail.
+    // Nothing installed now: no switch will clear it — removed in the tail.
     const idle = { ...running(), agentRuntime: servingD2({ ownDigest: D2, entries: [{ name: 'current', type: 'symlink' }, { name: D2, type: 'dir' }, { name: 'current.dedalo-provision.tmp', type: 'symlink' }] }) };
-    expect(removals(plan(l, idle))).toEqual([['remove', join(l.agentRuntimeRoot, 'current.dedalo-provision.tmp')]]);
+    expect(removals(plan(l, idle))).toEqual([['remove-leftover', join(l.agentRuntimeRoot, 'current.dedalo-provision.tmp')]]);
   });
 
   test('refused: a `current` that is not root\'s switch; the serving digest\'s VERSION altered; a source that cannot make a copy, or be read whole', () => {

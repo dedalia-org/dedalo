@@ -74,12 +74,12 @@ import { HOST_MAP_FILE, HOST_MAP_RESULT_FILE } from '../rules/host_map';
 import { RELOAD_ACTIVE_POLL } from '../rules/txn';
 import type { AccountGroups } from './access';
 import type { RuntimeLinkFacts, RuntimeRootEntry, RuntimeTreeEntry } from './agent_runtime';
-import { AGENT_RUNTIME_BUN, AGENT_RUNTIME_BUNFIG, AGENT_RUNTIME_VERSION_FILE, digestOfFileHashes, runtimeFileSet, runtimeLinkVerdict } from './agent_runtime';
+import { AGENT_RUNTIME_BUN, AGENT_RUNTIME_BUNFIG, AGENT_RUNTIME_VERSION_FILE, digestOfFileHashes, PROVISION_TEMP_SUFFIX, runtimeFileSet, runtimeLinkVerdict } from './agent_runtime';
 import { RETIRED_SUFFIX } from './exec_contract';
 import { AUDIT_ROTATOR_BUN, AUDIT_ROTATOR_FILES, AUDIT_ROTATOR_VERSION_FILE } from './audit_rotator';
 import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
-import { IDENTITIES_FILE, MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, parseRendererVersion, rendererDigest } from './host_map_renderer';
+import { IDENTITIES_FILE, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
 import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, singlePorts, tcpPortTypes } from './init/parse/selinux';
 import { parseSystemdVersion } from './init/parse/systemd';
@@ -100,8 +100,8 @@ import type {
   PinExpectation,
   RemoveAction,
   RemoveTreeAction,
-  RendererInstallAction,
   RestoreEntry,
+  RootCopyObserved,
   RuntimeInstallAction,
   SelinuxObserved,
   SiblingFacts,
@@ -118,6 +118,7 @@ import {
   fapolicydLoadedPath,
   hostDirTemp,
   hostLockFiles,
+  managedUnitNames,
   PlanRefused,
   POLKIT_DAEMON_USER,
   RENDERERS,
@@ -128,7 +129,6 @@ import {
   VALIDATED_BACKUP_SUFFIX,
   VALIDATED_CREATED_SUFFIX,
 } from './plan';
-import { auditRotateUnitName } from './render/audit_rotate';
 import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
 import { webIncludePath } from './render/web_include';
@@ -139,7 +139,7 @@ import { NO_MODULE, SELINUX_MODULE_NAME, SELINUX_MODULE_PRIORITY, selinuxModuleP
 import { webReferencePresent } from './web_reference';
 
 /** Suffix of the temp file a write goes through. `removeTemp` refuses anything else. */
-export const TEMP_SUFFIX = '.dedalo-provision.tmp';
+export const TEMP_SUFFIX = PROVISION_TEMP_SUFFIX;
 
 /**
  * The previous sudoers file while the new one is checked against the whole policy, and the previous
@@ -184,17 +184,11 @@ export interface ProvisionIo {
   sleepSync?(ms: number): void;
   /**
    * Copies a root-owned regular file (never followed) to `dst` atomically (temp O_EXCL|O_NOFOLLOW →
-   * fchown/fchmod → rename): the host map renderer copy, its bun binary included. Absent = the
-   * renderer install FAILS naming it. Returns the sha256 (hex) of the bytes it wrote: root's agent
-   * runtime copy must make its digest from them before it is named (review round 3 #4).
+   * fchown/fchmod → rename): every file of a root copy, its bun binary included. Absent = the copy's
+   * install FAILS naming it. Returns the sha256 (hex) of the bytes it wrote: a copy must make its
+   * digest from them before it is named (review round 3 #4).
    */
   installFile?(src: string, dst: string, mode: number, uid: number, gid: number): string;
-  /**
-   * The sha256 (hex) of a root-owned regular file, read through an O_NOFOLLOW descriptor (never a
-   * link): a `renderer-install` hashes its sources before it copies in place. Absent = that install
-   * FAILS naming it.
-   */
-  fileSha256?(path: string): string;
   /**
    * Points the symbolic link `link` at `target` (a name beside it, never a path) by rename: a temp
    * link `<link>.dedalo-provision.tmp` made, chowned `uid:gid` (the link itself), renamed over `link`,
@@ -340,6 +334,17 @@ function configtest(io: ProvisionIo, target: { readonly kind: 'web'; readonly se
 }
 
 /** Removes a file through the one removal door: renamed to the provisioner temp name, then removeTemp. */
+/**
+ * A root copy's leftover (plan.ts RemoveLeftoverAction). One that is itself a provisioner temp
+ * (`x.dedalo-provision.tmp`, left by an install killed mid-file) is removed as one, never renamed:
+ * the removal of `x` — earlier by name — renames onto that name and takes it, so it may be gone
+ * already (review v2 #2: its rename then failed ENOENT and the migration's first apply failed).
+ */
+function removeLeftover(io: ProvisionIo, path: string): void {
+  if (path.endsWith(TEMP_SUFFIX)) io.removeTemp(path);
+  else removeThroughTemp(io, path);
+}
+
 function removeThroughTemp(io: ProvisionIo, path: string): void {
   const temp = `${path}${TEMP_SUFFIX}`;
   io.rename(path, temp);
@@ -433,32 +438,33 @@ function retireValidated(action: RemoveAction, io: ProvisionIo): void {
   }
 }
 
-/** A directory made by this run: root 0755 (the mode re-asserted past the umask), owned `uid:gid`. */
-function rootDir(io: ProvisionIo, path: string, uid: number, gid: number): void {
-  io.mkdir(path, MODES.agentRuntime.mode);
+/** A directory made by this run: `mode` re-asserted past the umask, owned `uid:gid`. */
+function rootDir(io: ProvisionIo, path: string, mode: number, uid: number, gid: number): void {
+  io.mkdir(path, mode);
   io.chown(path, uid, gid);
-  io.chmod(path, MODES.agentRuntime.mode);
+  io.chmod(path, mode);
 }
 
 /**
- * ONE VERSION OF ROOT'S AGENT RUNTIME COPY (plan.ts RuntimeInstallAction, review finding 7): a
+ * ONE VERSION OF ONE OF ROOT'S CODE COPIES — the agent runtime's, the audit rotator's, the host map
+ * renderer's (plan.ts RuntimeInstallAction; review finding 7; coordinator ruling 2026-12-17): a
  * leftover of a stopped install at that name retired first (it was never named), then the FRESH
  * directory filled — each file atomic and fsynced, VERSION last — and only then `current` switched
  * to it by rename. Stopped anywhere before that rename, `current` names the previous version, whole.
  */
 function installRuntimeVersion(action: RuntimeInstallAction, io: ProvisionIo): void {
   if (io.installFile === undefined || io.switchLink === undefined) {
-    throw new Error(`apply: this io cannot copy files or switch a link — root's agent runtime copy was not installed`);
+    throw new Error(`apply: this io cannot copy files or switch a link — ${action.label} was not installed`);
   }
   clearVersionDir(action, io);
-  rootDir(io, action.dir, action.uid, action.gid);
-  for (const sub of action.subdirs) rootDir(io, join(action.dir, sub), action.uid, action.gid);
+  rootDir(io, action.dir, action.mode, action.uid, action.gid);
+  for (const sub of action.subdirs) rootDir(io, join(action.dir, sub), action.mode, action.uid, action.gid);
   // The digest was judged at observe time; the copy is what runs. agent_dir or bun_bin changed since
   // (a re-copy, a code install at the same moment): a torn or other copy is never named — the next
   // apply judges agent_dir again and clears this directory (review round 3 #4).
   const made = copyRuntimeFiles(action, io.installFile.bind(io));
   if (made !== basename(action.dir)) {
-    throw new Error(`apply: root's agent runtime copy '${action.dir}' does not hold the digest it is named by (the copy makes ${made}): agent_dir or bun_bin changed after the plan judged it — not named, the previous version still serves; run provision apply again`);
+    throw new Error(`apply: ${action.label} '${action.dir}' does not hold the digest it is named by (the copy makes ${made}): agent_dir or bun_bin changed after the plan judged it — not named, the previous version still serves; run provision apply again`);
   }
   writeAtomic(io, join(action.dir, AGENT_RUNTIME_BUNFIG), '', 0o644, action.uid, action.gid);
   // LAST before the switch: a version directory is named only once its record says it is whole.
@@ -467,65 +473,13 @@ function installRuntimeVersion(action: RuntimeInstallAction, io: ProvisionIo): v
 }
 
 /**
- * A `renderer-install` (the host map renderer, the audit rotator): copied IN PLACE, so the sources
- * are hashed FIRST and must make the digest VERSION names (review round 3 #4, owner ruling: the
- * runtime copy's check, same class) — changed after the plan, nothing is copied and the previous copy
- * keeps serving. The bytes written are hashed again: a source changed DURING the copy leaves VERSION
- * naming the previous digest, so the next apply copies again.
+ * Copies the files and the Bun into the version directory; the digest of the bytes WRITTEN
+ * (agent_runtime.ts digestOfFileHashes) — the Bun counted when the copy's identity counts it.
  */
-function installRendererCopy(action: RendererInstallAction, io: ProvisionIo): void {
-  const label = action.label ?? 'the host map renderer';
-  if (io.installFile === undefined || io.fileSha256 === undefined) throw new Error(`apply: this io cannot copy files — ${label} was not installed`);
-  const named = parseRendererVersion(action.versionBody)?.digest;
-  const fileSha256 = io.fileSha256.bind(io);
-  const sources = action.files.map(file => ({ path: file, sha256: fileSha256(join(action.sourceDir, file)) }));
-  const withBun = rendererIdentity(named, sources, () => fileSha256(action.bun));
-  if (withBun === null) throw new Error(`apply: ${label} in agent_dir no longer makes the digest the plan judged (${named}): agent_dir or bun_bin changed after the plan — nothing copied, the previous copy keeps serving; run provision apply again`);
-  rendererSubdirs(action, io);
-  if (copyRendererFiles(action, io.installFile.bind(io), withBun) !== named) {
-    throw new Error(`apply: ${label} changed while it was copied into ${action.dir}: its VERSION still names the previous copy — run provision apply again`);
-  }
-  writeAtomic(io, join(action.dir, MAP_RENDERER_BUNFIG), '', 0o644, action.uid, action.gid);
-  // LAST: the record never names a copy that is not whole.
-  writeAtomic(io, join(action.dir, MAP_RENDERER_VERSION_FILE), action.versionBody, 0o644, action.uid, action.gid);
-}
-
-/** Copies the files and the Bun in place; the digest of the bytes WRITTEN, the Bun counted when the identity counts it. */
-function copyRendererFiles(action: RendererInstallAction, installFile: NonNullable<ProvisionIo['installFile']>, withBun: boolean): string {
-  const copied = action.files.map(file => ({ path: file, sha256: installFile(join(action.sourceDir, file), join(action.dir, file), 0o644, action.uid, action.gid) }));
-  const bun = { path: MAP_RENDERER_BUN, sha256: installFile(action.bun, join(action.dir, MAP_RENDERER_BUN), 0o755, action.uid, action.gid) };
-  return digestOfFileHashes(withBun ? [...copied, bun] : copied);
-}
-
-/**
- * Whether the digest VERSION names counts the Bun (`bun`): the audit rotator's identity does, the
- * host-wide renderer's does not (apply.ts ownRendererDigest `withBun`). Told apart by the digest
- * itself — sha256 does not collide — so the action carries no second flag. Null: neither matches.
- */
-function rendererIdentity(named: string | undefined, sources: readonly { readonly path: string; readonly sha256: string }[], bunSha256: () => string): boolean | null {
-  if (digestOfFileHashes(sources) === named) return false;
-  return digestOfFileHashes([...sources, { path: MAP_RENDERER_BUN, sha256: bunSha256() }]) === named ? true : null;
-}
-
-/** The copy's missing subdirectories, root 0755 (one that appeared meanwhile is taken as made). */
-function rendererSubdirs(action: RendererInstallAction, io: ProvisionIo): void {
-  for (const sub of action.subdirs) {
-    const path = join(action.dir, sub);
-    try {
-      io.mkdir(path, MODES.hostMapRenderer.mode);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-    io.chown(path, action.uid, action.gid);
-    io.chmod(path, MODES.hostMapRenderer.mode);
-  }
-}
-
-/** Copies the files and the Bun into the version directory; the digest of the bytes WRITTEN (agent_runtime.ts digestOfFileHashes). */
 function copyRuntimeFiles(action: RuntimeInstallAction, installFile: NonNullable<ProvisionIo['installFile']>): string {
   const copied = action.files.map(file => ({ path: file, sha256: installFile(join(action.sourceDir, file), join(action.dir, file), 0o644, action.uid, action.gid) }));
-  copied.push({ path: AGENT_RUNTIME_BUN, sha256: installFile(action.bun, join(action.dir, AGENT_RUNTIME_BUN), 0o755, action.uid, action.gid) });
-  return digestOfFileHashes(copied);
+  const bun = { path: AGENT_RUNTIME_BUN, sha256: installFile(action.bun, join(action.dir, AGENT_RUNTIME_BUN), 0o755, action.uid, action.gid) };
+  return digestOfFileHashes(action.bunInDigest ? [...copied, bun] : copied);
 }
 
 /**
@@ -657,16 +611,15 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       if (action.validator !== undefined) retireValidated(action, io);
       else removeThroughTemp(io, action.path);
       return;
+    case 'remove-leftover':
+      removeLeftover(io, action.path);
+      return;
     case 'remove-tree':
       retireTree(action, io);
       return;
     case 'provision-record':
       writeAtomic(io, action.path, action.body, MODES.provisionRecord.mode, action.uid, action.gid);
       written.push(action.path);
-      return;
-    case 'renderer-install':
-      installRendererCopy(action, io);
-      written.push(join(action.dir, MAP_RENDERER_VERSION_FILE));
       return;
     case 'runtime-install':
       installRuntimeVersion(action, io);
@@ -1188,11 +1141,6 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
       fsyncDir(dirname(dst));
       return createHash('sha256').update(bytes).digest('hex');
     },
-    fileSha256(path: string): string {
-      const bytes = readNoFollow(path);
-      if (bytes === null) throw new Error(`apply: '${path}' is not a regular file that could be read`);
-      return createHash('sha256').update(bytes).digest('hex');
-    },
     switchLink(link: string, target: string, uid: number, gid: number): void {
       // A name beside the link, never a path or a dot name: the link cannot leave its directory.
       if (!/^[^/.][^/]*$/.test(target)) {
@@ -1476,14 +1424,21 @@ function runtimeLinkFacts(link: string): RuntimeLinkFacts | null {
 }
 
 /** `current` judged, and what the version it names holds: its VERSION text and its Bun's bytes (none when no version serves). */
-function observeServing(layout: AgentLayout, rootUid: number): { readonly facts: Pick<NonNullable<HostState['agentRuntime']>, 'installed' | 'active' | 'linkProblem' | 'entries'>; readonly bun: Buffer | null } {
-  const link = runtimeLinkVerdict(layout.agentRuntimeDir, runtimeLinkFacts(layout.agentRuntimeDir), rootUid);
-  const serving = link.active === null ? null : join(layout.agentRuntimeRoot, link.active);
+function observeServing(copy: ObservedCopyPaths, rootUid: number): { readonly facts: RootCopyObserved; readonly bun: Buffer | null } {
+  const link = runtimeLinkVerdict(copy.link, runtimeLinkFacts(copy.link), rootUid, copy.label);
+  const serving = link.active === null ? null : join(copy.root, link.active);
   const read = (name: string): Buffer | null => (serving === null ? null : readNoFollow(join(serving, name)));
   return {
-    facts: { installed: read(AGENT_RUNTIME_VERSION_FILE)?.toString('utf8') ?? null, active: link.active, linkProblem: link.problem, entries: runtimeRootEntries(layout.agentRuntimeRoot) },
+    facts: { installed: read(AGENT_RUNTIME_VERSION_FILE)?.toString('utf8') ?? null, active: link.active, linkProblem: link.problem, entries: runtimeRootEntries(copy.root) },
     bun: read(AGENT_RUNTIME_BUN),
   };
+}
+
+/** One of root's code copies to observe: its real directory, its `current` link, whose it is (for the words). */
+interface ObservedCopyPaths {
+  readonly root: string;
+  readonly link: string;
+  readonly label: string;
 }
 
 /** The file set derived from agent_dir's walked tree (agent_runtime.ts runtimeFileSet), or why it cannot be. */
@@ -1500,7 +1455,7 @@ function observedRuntimeSet(layout: AgentLayout, agentTree: AgentTree, paths: Ma
  * v2), and the instance runtime directory's own entries (what a switch leaves is removed).
  */
 function observeAgentRuntime(layout: AgentLayout, agentTree: AgentTree, paths: Map<string, PathFacts>, rootUid: number): NonNullable<HostState['agentRuntime']> {
-  const serving = observeServing(layout, rootUid);
+  const serving = observeServing({ root: layout.agentRuntimeRoot, link: layout.agentRuntimeDir, label: "root's agent runtime copy" }, rootUid);
   const set = observedRuntimeSet(layout, agentTree, paths);
   if (set.problems.length > 0) return { ...serving.facts, files: null, problems: set.problems, ownDigest: null, bunCurrent: null };
   const bun = readNoFollow(layout.bunBin);
@@ -1528,7 +1483,7 @@ export function observedContentPaths(layout: AgentLayout, artifactPaths: readonl
     ...artifactPaths,
     recordPath(layout),
     ...recordedFiles,
-    ...(mapManaged ? [join(layout.host.mapRendererDir, IDENTITIES_FILE), join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)] : []),
+    ...(mapManaged ? [join(layout.host.mapRendererRoot, IDENTITIES_FILE), join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)] : []),
     join(layout.auditRotatorDir, AUDIT_ROTATOR_VERSION_FILE),
     join(layout.agentRuntimeDir, AGENT_RUNTIME_VERSION_FILE),
     ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
@@ -1564,14 +1519,7 @@ export function observeHost(
   const artifacts = renderAll(layout, PENDING_FACTS, options.renderers ?? RENDERERS);
   const artifactPaths = artifacts.map(art => art.path);
   const extra = extraDirectories(layout);
-  const identitiesPath = join(layout.host.mapRendererDir, IDENTITIES_FILE);
-  const versionPath = join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE);
-  const subdirsBelow = (dir: string, closure: readonly string[]): string[] => [...new Set(closure.flatMap(file => {
-    const parts = file.split('/').slice(0, -1);
-    return parts.map((_, index) => join(dir, ...parts.slice(0, index + 1)));
-  }))];
-  const rendererSubdirs = subdirsBelow(layout.host.mapRendererDir, MAP_RENDERER_FILES);
-  const rotatorVersionPath = join(layout.auditRotatorDir, AUDIT_ROTATOR_VERSION_FILE);
+  const identitiesPath = join(layout.host.mapRendererRoot, IDENTITIES_FILE);
   const validatedMarkers = artifacts
     .filter(art => art.validate === 'web' || art.validate === 'fpm')
     .flatMap(art => [`${art.path}${BACKUP_SUFFIX}`, `${art.path}${CREATED_SUFFIX}`]);
@@ -1608,11 +1556,10 @@ export function observeHost(
   const recordFacts = facts(record, true);
   const recorded = recordWatch(parseRecord(recordFacts?.type === 'file' ? readOrNull(record) : undefined) ?? { v: 1, artifacts: [], trees: [] });
   watched.push(record, ...recorded.paths);
-  // Relabel targets the plan does not create (spec S9): a shared media root, R/bun.
+  // Relabel targets the plan does not create (spec S9): a shared media root.
   if (layout.media.root !== null) watched.push(layout.media.root);
   const mapManaged = layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d';
-  if (mapManaged) watched.push(identitiesPath, versionPath, ...rendererSubdirs);
-  watched.push(rotatorVersionPath, ...subdirsBelow(layout.auditRotatorDir, AUDIT_ROTATOR_FILES));
+  if (mapManaged) watched.push(identitiesPath);
   const observed = new Set<string>([trustRoot]);
   for (const path of watched) {
     observed.add(path);
@@ -1654,7 +1601,8 @@ export function observeHost(
     if (id !== null) groups.set(name, id);
   }
   const units = new Map<string, UnitFacts>();
-  const unitNames = [layout.agentUnitName, layout.v2.unit, `${auditRotateUnitName(layout)}.timer`];
+  // The managed units (their NeedDaemonReload: a reload an interrupted apply did not run) and the timer's state.
+  const unitNames = [...managedUnitNames(layout)];
   if (layout.site !== null) unitNames.push(layout.web.unit);
   if (layout.site?.v1 != null) unitNames.push(layout.site.v1.fpm.unit);
   unitNames.push(...recorded.units);
@@ -1674,6 +1622,8 @@ export function observeHost(
     siblings = options.siblings.map(sibling => ({ layout: sibling.layout, agentUid: exec.userId(sibling.layout.identity.agentUser) }));
   }
   let contributions: ContributionFacts[] | undefined;
+  // root's uid: the owner every root copy's `current` must have (runtimeLinkVerdict).
+  const rootUid = exec.userId('root') ?? 0;
   let renderer: HostState['renderer'];
   let hostMap: HostState['hostMap'];
   if (mapManaged) {
@@ -1686,17 +1636,18 @@ export function observeHost(
     } catch {
       // absent (created by this plan) or unlistable: nothing to sweep this run
     }
-    renderer = { installed: contents.get(versionPath) ?? null, ownDigest: ownRendererDigest(layout) };
+    const copy = { root: layout.host.mapRendererRoot, link: layout.host.mapRendererDir, label: "root's host map renderer copy" };
+    renderer = { ...observeServing(copy, rootUid).facts, ownDigest: ownRendererDigest(layout) };
     hostMap = {
       live: facts(join(layout.host.nginxMapDir, HOST_MAP_FILE), true)?.type === 'file',
       result: readOrNull(join(layout.host.nginxMapDir, HOST_MAP_RESULT_FILE)),
     };
   }
   const auditRotator: HostState['auditRotator'] = {
-    installed: contents.get(rotatorVersionPath) ?? null,
+    ...observeServing({ root: layout.auditRotatorRoot, link: layout.auditRotatorDir, label: "root's audit rotator copy" }, rootUid).facts,
     ownDigest: ownRendererDigest(layout, AUDIT_ROTATOR_FILES, true),
   };
-  const agentRuntime = observeAgentRuntime(layout, agentTree, paths, exec.userId('root') ?? 0);
+  const agentRuntime = observeAgentRuntime(layout, agentTree, paths, rootUid);
   const isFile = (path: string): boolean => facts(path, true)?.type === 'file';
   const webReference = layout.site === null ? null : observeWebReference(layout, exec, isFile);
   // fapolicyd: the daemon's state, and its own group (a rule file it regrouped is not drift).

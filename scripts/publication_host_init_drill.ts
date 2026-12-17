@@ -1985,12 +1985,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		async run(ctx) {
 			const dir = '/var/lib/dedalo_publication_host/_host';
 			const version = JSON.parse(
-				await must(ctx, `cat ${dir}/map_renderer/VERSION`, 'renderer VERSION'),
+				await must(ctx, `cat ${dir}/map_renderer/current/VERSION`, 'renderer VERSION'),
 			) as { grammar: number; digest: string };
 			// Pretend a newer instance installed a newer renderer: apply of THIS (older) one must keep it.
+			// (The renderer copy is switched whole: VERSION is the serving version's, through `current`.)
 			await putRootFile(
 				ctx,
-				`${dir}/map_renderer/VERSION`,
+				`${dir}/map_renderer/current/VERSION`,
 				`${JSON.stringify({ ...version, grammar: version.grammar + 1 })}\n`,
 				'0644',
 			);
@@ -2000,10 +2001,15 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				'apply of the older instance',
 			);
 			const kept = JSON.parse(
-				await must(ctx, `cat ${dir}/map_renderer/VERSION`, 'renderer VERSION'),
+				await must(ctx, `cat ${dir}/map_renderer/current/VERSION`, 'renderer VERSION'),
 			) as { grammar: number };
 			check(kept.grammar === version.grammar + 1, 'an older apply downgraded the root renderer');
-			await putRootFile(ctx, `${dir}/map_renderer/VERSION`, `${JSON.stringify(version)}\n`, '0644');
+			await putRootFile(
+				ctx,
+				`${dir}/map_renderer/current/VERSION`,
+				`${JSON.stringify(version)}\n`,
+				'0644',
+			);
 			// A contribution of a grammar this renderer does not know, as an agent identities.json NAMES:
 			// only nginx `conf_d` instances are there, so the nginx instance's own file is replaced (and
 			// put back after). The second instance is apache: its file would be refused `undeclared`

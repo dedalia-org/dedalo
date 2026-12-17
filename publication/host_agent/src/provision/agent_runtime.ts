@@ -49,6 +49,11 @@
  * THE INSTANCE'S OWN DIRECTORY (not `runtime/<instance>.<digest>`): fapolicyd's `dir=` and SELinux's
  * file contexts match the RESOLVED path, so every version lies under the one directory the
  * instance's rules already name (fapolicyd_instance.ts, selinux.ts row P) — no rule widens.
+ * THE SAME SHAPE AND DOOR FOR EVERY ROOT COPY (coordinator ruling 2026-12-17, under the owner's
+ * delegation): the audit rotator's (`<host_base>/audit_rotator/<instance>/`, rows Q, Q/bun) and the
+ * host map renderer's (`<host_base>/map_renderer/`, rows R, R/bun — its `identities.json` stays
+ * beside `current`) are installed by the same `runtime-install` action and switched the same way: a
+ * copy taken while its source changes is never named, never read half-written (plan.ts planRootCopy).
  *
  * PURE, ZERO-DEPENDENCY: node: builtins, host_map_renderer.ts (the digest and VERSION format) and
  * layout.ts's types.
@@ -233,6 +238,8 @@ export const AGENT_RUNTIME_VERSION_NAME = /^[0-9a-f]{64}$/;
  * so an install's plan never removes it too (review round 3 #0: the removal would find it gone).
  */
 export const AGENT_RUNTIME_SWITCH_TEMP = `${AGENT_RUNTIME_CURRENT}.dedalo-provision.tmp`;
+/** The provisioner's temp suffix (apply.ts TEMP_SUFFIX, gated equal): a name the write door owns and clears itself. */
+export const PROVISION_TEMP_SUFFIX = '.dedalo-provision.tmp';
 
 /**
  * host_map_renderer.ts rendererDigest, from each file's sha256 instead of its bytes (gated equal): the
@@ -247,7 +254,7 @@ export function digestOfFileHashes(files: readonly { readonly path: string; read
 	return hash.digest('hex');
 }
 
-/** One entry of `<host_base>/runtime/<instance>/`, lstat type (never followed). */
+/** One entry of a root copy's real directory (`<host_base>/runtime/<instance>/` and its twins), lstat type (never followed). */
 export interface RuntimeRootEntry {
 	readonly name: string;
 	readonly type: 'file' | 'dir' | 'symlink' | 'other';
@@ -286,23 +293,24 @@ function linkProblem(facts: RuntimeLinkFacts, rootUid: number): string | null {
  * Whether `current` is root's switch: absent (nothing installed yet), or a link owned by root whose
  * text is a version name beside it, naming a root-owned directory closed to group and others.
  * Anything else is a PROBLEM, refused — the directory is root's alone, so only root put it there:
- * never replaced on a guess. `link`: the path, for the words.
+ * never replaced on a guess. `link`: the path, and `copy`: whose link it is, for the words.
  */
 export function runtimeLinkVerdict(
 	link: string,
 	facts: RuntimeLinkFacts | null,
 	rootUid: number,
+	copy = "root's agent runtime copy",
 ): { readonly active: string | null; readonly problem: string | null } {
 	if (facts === null) return { active: null, problem: null };
 	const why = linkProblem(facts, rootUid);
 	if (why === null) return { active: facts.text, problem: null };
 	return {
 		active: null,
-		problem: `root's agent runtime link '${link}' ${why} — remove ${dirname(link)} as root (the next provision apply rebuilds it)`,
+		problem: `${copy}: its link '${link}' ${why} — remove ${dirname(link)} as root (the next provision apply rebuilds it)`,
 	};
 }
 
-/** What a switch leaves to remove: every entry of the instance's runtime directory but `current` and the versions in `keep`. */
+/** What a switch leaves to remove: every entry of a root copy's real directory but `current` and the names in `keep`. */
 export function runtimeRemovals(entries: readonly RuntimeRootEntry[], keep: ReadonlySet<string>): RuntimeRootEntry[] {
 	return entries
 		.filter((entry) => entry.name !== AGENT_RUNTIME_CURRENT && !keep.has(entry.name))

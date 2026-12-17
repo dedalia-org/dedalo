@@ -188,12 +188,13 @@ function rule(row: string, path: string, fileType: FileType, type: SelinuxType, 
 }
 
 /**
- * Row P/bun: `bin_t` on `<root>/<digest>/bun` for every version directory (agent_runtime.ts
- * AGENT_RUNTIME_VERSION_NAME, spelled as the spec's regex). Its `path` is `<root>` — the inode a
- * restorecon target names: row P's recursive relabel already reaches every Bun below it.
+ * Rows P/bun, Q/bun, R/bun: `bin_t` on `<root>/<digest>/bun` for every version directory of a root
+ * copy (agent_runtime.ts AGENT_RUNTIME_VERSION_NAME, spelled as the spec's regex). Its `path` is
+ * `<root>` — the inode a restorecon target names: the copy's recursive row (P, Q, R) already
+ * relabels every Bun below it.
  */
-function versionBunRule(root: string): FcontextRule {
-  return Object.freeze({ row: 'P/bun', path: root, fileType: 'f', type: 'bin_t', recursive: false, spec: `${escapeSpec(root)}/[0-9a-f]{64}/bun` });
+function versionBunRule(row: string, root: string): FcontextRule {
+  return Object.freeze({ row, path: root, fileType: 'f', type: 'bin_t', recursive: false, spec: `${escapeSpec(root)}/[0-9a-f]{64}/bun` });
 }
 
 /** The layout is the per-site home one (decision B): its three roots live under `site.home`. */
@@ -251,13 +252,14 @@ export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFA
   // matches the resolved path, so P/bun names the Bun of every version directory (finding 7).
   rules.push(
     rule('P', layout.agentRuntimeRoot, 'a', 'usr_t', true),
-    versionBunRule(layout.agentRuntimeRoot),
+    versionBunRule('P/bun', layout.agentRuntimeRoot),
   );
   // Root's audit-rotator copy (RCY-100): what the instance's root audit-rotate unit runs — the
-  // host-map renderer copy's labels (R, R/bun), every instance.
+  // host-map renderer copy's labels (R, R/bun), every instance; on its real directory, every
+  // version's Bun (switched like P: coordinator ruling 2026-12-17).
   rules.push(
-    rule('Q', layout.auditRotatorDir, 'a', 'usr_t', true),
-    rule('Q/bun', join(layout.auditRotatorDir, 'bun'), 'f', 'bin_t', false),
+    rule('Q', layout.auditRotatorRoot, 'a', 'usr_t', true),
+    versionBunRule('Q/bun', layout.auditRotatorRoot),
   );
   // No rule for the site's web logs: they live in /var/log/<server>/<domain> (layout.ts webLogBase),
   // which the policy's own `/var/log/(httpd|nginx)(/.*)?` rule already types httpd_log_t.
@@ -275,8 +277,8 @@ export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFA
   if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {
     rules.push(
       rule('N', layout.host.nginxMapDir, 'a', 'httpd_config_t', true),
-      rule('R', layout.host.mapRendererDir, 'a', 'usr_t', true),
-      rule('R/bun', join(layout.host.mapRendererDir, 'bun'), 'f', 'bin_t', false),
+      rule('R', layout.host.mapRendererRoot, 'a', 'usr_t', true),
+      versionBunRule('R/bun', layout.host.mapRendererRoot),
     );
   }
   return rules;
@@ -316,7 +318,7 @@ export type ImportEntry =
 const TYPE_ALTERNATION = SELINUX_TYPES.join('|');
 /**
  * A spec: an escaped clean absolute path, optionally `(/.*)?`. No quote, no space, no other
- * metacharacter — but the one fixed token `[0-9a-f]{64}`, a version directory's name (row P/bun,
+ * metacharacter — but the one fixed token `[0-9a-f]{64}`, a version directory's name (rows P/bun, Q/bun, R/bun:
  * versionBunRule: finding 7).
  */
 const SPEC_BODY = String.raw`/(?:[A-Za-z0-9_/-]|\\\.|\[0-9a-f\]\{64\})*(?:\(/\.\*\)\?)?`;

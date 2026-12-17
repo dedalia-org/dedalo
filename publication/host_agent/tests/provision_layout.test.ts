@@ -437,13 +437,16 @@ describe('derive — the site block (spec S5, S6)', () => {
       webLock: `${HOST_LOCKS_DIR}/web.lock`,
       nginxMapDir: HOST_NGINX_MAP_DIR,
       nginxContribDir: HOST_NGINX_CONTRIB_DIR,
-      mapRendererDir: HOST_MAP_RENDERER_DIR,
+      mapRendererRoot: HOST_MAP_RENDERER_DIR,
+      mapRendererDir: `${HOST_MAP_RENDERER_DIR}/current`,
       auditRotatorBase: `${HOST_BASE}/audit_rotator`,
       agentRuntimeBase: `${HOST_BASE}/runtime`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,
     });
-    expect(layout.auditRotatorDir).toBe(`${HOST_BASE}/audit_rotator/${layout.instance}`);
+    // Every root copy: a real directory, and the `current` link its unit names (coordinator ruling 2026-12-17).
+    expect(layout.auditRotatorRoot).toBe(`${HOST_BASE}/audit_rotator/${layout.instance}`);
+    expect(layout.auditRotatorDir).toBe(`${HOST_BASE}/audit_rotator/${layout.instance}/current`);
     expect(layout.agentRuntimeRoot).toBe(`${HOST_BASE}/runtime/${layout.instance}`);
     // The path every unit names: the link a whole version replaces by rename (finding 7).
     expect(layout.agentRuntimeDir).toBe(`${HOST_BASE}/runtime/${layout.instance}/current`);

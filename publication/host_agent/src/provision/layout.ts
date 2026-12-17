@@ -329,6 +329,11 @@ export const HOST_BASE = '/var/lib/dedalo_publication_host/_host';
 export const HOST_LOCKS_DIR = `${HOST_BASE}/locks`;
 export const HOST_NGINX_MAP_DIR = `${HOST_BASE}/nginx_map`;
 export const HOST_NGINX_CONTRIB_DIR = `${HOST_NGINX_MAP_DIR}/contrib`;
+/**
+ * The host map renderer's REAL directory (root 0755): `identities.json` (rewritten on every apply,
+ * read here by the renderer), the `current` link and the version directories it switches between
+ * (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts) — the unit runs `<dir>/current/…`.
+ */
 export const HOST_MAP_RENDERER_DIR = `${HOST_BASE}/map_renderer`;
 /** The audit-rotator copies' directory name under host_base (one subdirectory per instance). */
 export const AUDIT_ROTATOR_DIR = 'audit_rotator';
@@ -340,9 +345,11 @@ export const AUDIT_ROTATOR_DIR = 'audit_rotator';
  */
 export const AGENT_RUNTIME_DIR = 'runtime';
 /**
- * The stable name below `<host_base>/runtime/<instance>/` that every unit names (agentRuntimeDir): a
- * root-owned symbolic link to the version directory serving now, `<digest>/` beside it — switched by
- * rename once a new version is whole (review finding 7; agent_runtime.ts header).
+ * The stable name in each of root's code copies' real directories (the agent runtime's, the audit
+ * rotator's, the host map renderer's) that every unit names (agentRuntimeDir, auditRotatorDir,
+ * mapRendererDir): a root-owned symbolic link to the version directory serving now, `<digest>/`
+ * beside it — switched by rename once a new version is whole (review finding 7; coordinator ruling
+ * 2026-12-17 for the rotator and the renderer; agent_runtime.ts header).
  */
 export const AGENT_RUNTIME_CURRENT = 'current';
 /** The root oneshot that renders the host-wide nginx map (spec §13.5), a bare unit name. */
@@ -941,6 +948,9 @@ export interface HostPaths {
   readonly webLock: string;
   readonly nginxMapDir: string;
   readonly nginxContribDir: string;
+  /** `<host_base>/map_renderer` (HOST_MAP_RENDERER_DIR): identities.json, `current`, the version directories. */
+  readonly mapRendererRoot: string;
+  /** `<mapRendererRoot>/current`: the renderer copy the host map unit runs (a whole version, switched). */
   readonly mapRendererDir: string;
   /** `<host_base>/audit_rotator`: the parent of every instance's audit-rotator copy (audit_rotator.ts). */
   readonly auditRotatorBase: string;
@@ -998,8 +1008,14 @@ export interface AgentLayout {
   /** Host-wide paths (spec S11, §13.2), from `paths.host_base` / `paths.nginx_conf_d`. */
   readonly host: HostPaths;
   /**
-   * `<host_base>/audit_rotator/<instance>`: root's copy of the audit rotator the instance's
-   * audit-rotate unit runs (provision/audit_rotator.ts, RCY-100) — never bun_bin or agent_dir.
+   * `<host_base>/audit_rotator/<instance>`: the instance's own real directory (root 0755) of root's
+   * audit-rotator copies — `current` and the version directories it switches between. What the
+   * fapolicyd and SELinux rules name (both match the resolved path).
+   */
+  readonly auditRotatorRoot: string;
+  /**
+   * `<auditRotatorRoot>/current`: root's copy of the audit rotator the instance's audit-rotate unit
+   * runs (provision/audit_rotator.ts, RCY-100) — never bun_bin or agent_dir; a whole version, switched.
    */
   readonly auditRotatorDir: string;
   /**
@@ -1711,7 +1727,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     webLock: join(locksDir, HOST_LOCK_FILES.web),
     nginxMapDir,
     nginxContribDir: join(nginxMapDir, 'contrib'),
-    mapRendererDir: join(hostBase, 'map_renderer'),
+    mapRendererRoot: join(hostBase, 'map_renderer'),
+    mapRendererDir: join(hostBase, 'map_renderer', AGENT_RUNTIME_CURRENT),
     auditRotatorBase: join(hostBase, AUDIT_ROTATOR_DIR),
     agentRuntimeBase: join(hostBase, AGENT_RUNTIME_DIR),
     nginxConfD,
@@ -1943,7 +1960,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     protectHome: homeBound || host.anyHomeBound === true ? 'read-only' : 'yes',
     homeBound,
     host: hostPaths,
-    auditRotatorDir: join(hostPaths.auditRotatorBase, instance),
+    auditRotatorRoot: join(hostPaths.auditRotatorBase, instance),
+    auditRotatorDir: join(hostPaths.auditRotatorBase, instance, AGENT_RUNTIME_CURRENT),
     agentRuntimeRoot: join(hostPaths.agentRuntimeBase, instance),
     agentRuntimeDir: join(hostPaths.agentRuntimeBase, instance, AGENT_RUNTIME_CURRENT),
     agentDir,

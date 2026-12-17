@@ -823,11 +823,13 @@ export function provisionExec(
       }
       return { primary: Number(primaryOut), all: allOut.map(Number) };
     },
-    unitState(unit: string): { enabled: boolean; active: boolean } {
+    unitState(unit: string): { enabled: boolean; active: boolean; needsReload: boolean } {
       const name = provisionUnit(unit);
       return {
         enabled: run(['systemctl', 'is-enabled', '--quiet', name]).code === 0,
         active: run(['systemctl', 'is-active', '--quiet', name]).code === 0,
+        // Its file changed since systemd loaded it: plan reloads (an interrupted apply's reload, finished).
+        needsReload: run(['systemctl', 'show', '--property=NeedDaemonReload', '--value', name]).stdout.trim() === 'yes',
       };
     },
     daemonReload: () => run(['systemctl', 'daemon-reload'], UNIT_JOB_TIMEOUT_MS),

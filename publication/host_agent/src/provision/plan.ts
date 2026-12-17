@@ -71,7 +71,7 @@ import { parseHostMapResult } from '../rules/host_map';
 import type { AccountGroups, Credentials } from './access';
 import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
 import type { RuntimeRootEntry } from './agent_runtime';
-import { AGENT_RUNTIME_SWITCH_TEMP, AGENT_RUNTIME_VERSION_NAME, agentRuntimeDecision, renderAgentRuntimeVersion, runtimeRemovals } from './agent_runtime';
+import { AGENT_RUNTIME_SWITCH_TEMP, AGENT_RUNTIME_VERSION_NAME, PROVISION_TEMP_SUFFIX, agentRuntimeDecision, renderAgentRuntimeVersion, runtimeRemovals } from './agent_runtime';
 import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
@@ -107,7 +107,7 @@ import {
   WEB_CONFIGTEST_CANDIDATES,
   webLogBase,
 } from './layout';
-import { auditRotateTimerRenderer, auditRotateUnitRenderer } from './render/audit_rotate';
+import { auditRotateTimerRenderer, auditRotateUnitName, auditRotateUnitRenderer } from './render/audit_rotate';
 import { engineFragmentRenderer } from './render/engine_fragment';
 import { envRenderer } from './render/env';
 import { fpmPoolRenderer } from './render/fpm_pool';
@@ -262,6 +262,26 @@ export interface PathFacts {
 export interface UnitFacts {
   readonly enabled: boolean;
   readonly active: boolean;
+  /**
+   * systemd's NeedDaemonReload: its unit file changed on disk since it was loaded. Observed for the
+   * units this plan renders (observeHost managedUnitNames); a yes plans `daemon-reload` even with no
+   * write — an apply killed between its unit writes and its reload is finished by the next one
+   * (coordinator review of the versioned copies, finding 0).
+   */
+  readonly needsReload?: boolean;
+}
+
+/**
+ * One of root's code copies as observed (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts): `installed`,
+ * the VERSION text of the version `current` names (null = none); `active`, that version directory's
+ * name (null = no link); `linkProblem`, why `current` is not root's switch (runtimeLinkVerdict —
+ * refused); `entries`, the copy's real directory, one level (what a switch leaves is removed).
+ */
+export interface RootCopyObserved {
+  readonly installed: string | null;
+  readonly active: string | null;
+  readonly linkProblem: string | null;
+  readonly entries: readonly RuntimeRootEntry[];
 }
 
 export interface HostState {
@@ -296,17 +316,17 @@ export interface HostState {
   /** With a site: the web server's own dump lists the include (DUMP_INCLUDES / nginx -T). null/absent = unknown. */
   readonly webReference?: boolean | null;
   /**
-   * nginx `conf_d` (spec §13.5): the installed renderer copy's VERSION text (null = none installed)
-   * and the digest of THIS agent_dir's renderer closure (null = it could not be read whole).
-   * Absent = not observed: the renderer is then not installed by this plan (planReport says so).
+   * nginx `conf_d` (spec §13.5): root's renderer copy as observed (RootCopyObserved) and the digest of
+   * THIS agent_dir's renderer closure (null = it could not be read whole). Absent = not observed: the
+   * renderer is then not installed by this plan (planReport says so).
    */
-  readonly renderer?: { readonly installed: string | null; readonly ownDigest: string | null };
+  readonly renderer?: RootCopyObserved & { readonly ownDigest: string | null };
   /**
-   * Root's audit-rotator copy (audit_rotator.ts, RCY-100): the installed copy's VERSION text (null =
-   * none) and the digest of THIS agent_dir's rotator closure (null = not readable whole). Absent =
-   * not observed: the rotator is then not installed by this plan (and the unit cannot run).
+   * Root's audit-rotator copy (audit_rotator.ts, RCY-100) as observed (RootCopyObserved) and the digest
+   * of THIS agent_dir's rotator closure and bun_bin (null = not readable whole). Absent = not observed:
+   * the rotator is then not installed by this plan (and the unit cannot run).
    */
-  readonly auditRotator?: { readonly installed: string | null; readonly ownDigest: string | null };
+  readonly auditRotator?: RootCopyObserved & { readonly ownDigest: string | null };
   /**
    * Root's agent runtime copy (agent_runtime.ts; owner ruling 2026-12-16, RCZ-057): the VERSION text
    * of the version `current` names (null = none), the file set derived from agent_dir (runtimeFileSet;
@@ -317,15 +337,11 @@ export interface HostState {
    * the instance runtime directory's own entries, one level (what a switch leaves is removed). Absent
    * = not observed: no copy is installed by this plan (and the units cannot start).
    */
-  readonly agentRuntime?: {
-    readonly installed: string | null;
+  readonly agentRuntime?: RootCopyObserved & {
     readonly files: readonly string[] | null;
     readonly problems: readonly string[];
     readonly ownDigest: string | null;
     readonly bunCurrent: boolean | null;
-    readonly active: string | null;
-    readonly linkProblem: string | null;
-    readonly entries: readonly RuntimeRootEntry[];
   };
   /** nginx `conf_d`: the live host map exists, and the root renderer's last `result.json` text (null = none). */
   readonly hostMap?: { readonly live: boolean; readonly result: string | null };
@@ -901,6 +917,17 @@ export interface RemoveTreeAction {
   readonly uid: number;
   readonly gid: number;
 }
+/**
+ * A non-directory a root copy's real directory holds beyond what it serves and keeps (the flat files
+ * of the in-place copy every host held before versions, a stray name): removed IN THE TAIL, after
+ * daemon-reload — the loaded unit may still name it until the reload (coordinator review of the
+ * versioned copies, finding 0) — and after the restarts, like a retired version.
+ */
+export interface RemoveLeftoverAction {
+  readonly op: 'remove-leftover';
+  readonly path: string;
+  readonly why: string;
+}
 /** The provision record (retire.ts), LAST: a run that failed earlier keeps the previous one. */
 export interface ProvisionRecordAction {
   readonly op: 'provision-record';
@@ -910,40 +937,24 @@ export interface ProvisionRecordAction {
   readonly gid: number;
 }
 /**
- * Root's host-map renderer copy (spec §13.5): MAP_RENDERER_FILES copied from agent_dir, the
- * verified bun as `<dir>/bun`, the empty bunfig, then VERSION LAST (the record never names a copy
- * that is not whole). Each file atomic (temp → fchown/fchmod → rename); unchanged copies are rewritten
- * byte-identical (the digest decided).
- */
-export interface RendererInstallAction {
-  readonly op: 'renderer-install';
-  readonly dir: string;
-  readonly sourceDir: string;
-  readonly files: readonly string[];
-  /** The subdirectories the copy needs that are missing (relative, parents first), created root 0755. */
-  readonly subdirs: readonly string[];
-  readonly bun: string;
-  readonly versionBody: string;
-  readonly why: string;
-  readonly uid: number;
-  readonly gid: number;
-  /** What is installed, for describe() (absent: the host map renderer, the action's first user). */
-  readonly label?: string;
-}
-/**
- * Root's agent runtime copy, one VERSION (agent_runtime.ts, review finding 7): the files, the Bun, the
+ * One version of one of root's code copies — the agent runtime's, the audit rotator's, the host map
+ * renderer's (agent_runtime.ts ROOT COPIES SWITCHED WHOLE, review finding 7): the files, the Bun, the
  * empty bunfig and VERSION (last, fsynced) into the FRESH directory `dir` (`<root>/<digest>`, made root
- * 0755 here — a leftover of an install that stopped half-way, never named, retired first: `clear`),
+ * `mode` here — a leftover of an install that stopped half-way, never named, retired first: `clear`),
  * THEN `link` (`<root>/current`) pointed at it by rename. Killed before the rename, `link` still names
  * the previous version, whole. The clear renames onto `<dir>.dedalo-provision.retired`: a retirement
  * of that name cut short earlier is finished first (`resumeRetired`, final review #8/#9).
  */
 export interface RuntimeInstallAction {
   readonly op: 'runtime-install';
-  /** `<host_base>/runtime/<instance>`: must exist (the plan's directories make it). */
+  /** Whose copy, for describe() and apply's refusals ("root's audit rotator copy"). */
+  readonly label: string;
+  /** The copy's real directory (`<host_base>/runtime/<instance>` and its twins): must exist (the plan's directories make it). */
   readonly root: string;
   readonly dir: string;
   readonly link: string;
+  /** The version directory's and its subdirectories' mode (MODES: root 0755 for every copy). */
+  readonly mode: number;
   readonly clear: boolean;
   /**
    * `<dir>.dedalo-provision.retired` is a directory (a retirement of this name cut short): removed
@@ -955,6 +966,11 @@ export interface RuntimeInstallAction {
   /** Every subdirectory the files need (relative, parents first): all made, the directory is fresh. */
   readonly subdirs: readonly string[];
   readonly bun: string;
+  /**
+   * The copied bytes must make `dir`'s digest before VERSION and the switch (review round 3 #4) — the
+   * Bun counted when the copy's identity counts it (the agent runtime, the rotator; not the renderer).
+   */
+  readonly bunInDigest: boolean;
   readonly versionBody: string;
   readonly why: string;
   readonly uid: number;
@@ -1026,7 +1042,6 @@ export type Action =
   | ChmodAction
   | AppendOnlyAction
   | RemoveAction
-  | RendererInstallAction
   | RuntimeInstallAction
   | DaemonReloadAction
   | SelinuxModuleInstallAction
@@ -1044,9 +1059,10 @@ export type Action =
   | GroupCreateAction
   | GroupJoinAction
   | RemoveTreeAction
+  | RemoveLeftoverAction
   | ProvisionRecordAction;
 
-const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'renderer-install', 'runtime-install']);
+const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'runtime-install']);
 const TAIL_ORDER: readonly Action['op'][] = [
   'group-create',
   'group-join',
@@ -1065,6 +1081,7 @@ const TAIL_ORDER: readonly Action['op'][] = [
   'enable',
   'start',
   'restart',
+  'remove-leftover',
   'remove-tree',
   'provision-record',
 ];
@@ -1099,9 +1116,10 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
   const dirs: ExtraDir[] = [
     { path: layout.host.base, modeKey: 'hostBase', hostWide: true },
     { path: layout.host.locksDir, modeKey: 'hostLocks', hostWide: true },
-    // Root's audit-rotator copies (RCY-100): every instance has one, its own directory below.
+    // Root's audit-rotator copies (RCY-100): every instance has one, its own directory below — holding
+    // `current` and the version directories it switches between (made by the install).
     { path: layout.host.auditRotatorBase, modeKey: 'auditRotator', hostWide: true },
-    { path: layout.auditRotatorDir, modeKey: 'auditRotator', hostWide: false },
+    { path: layout.auditRotatorRoot, modeKey: 'auditRotator', hostWide: false },
     // Root's agent runtime copies (RCZ-057): every instance has one, its own directory below — holding
     // the `current` link and the version directories it switches between (finding 7: made by the install).
     { path: layout.host.agentRuntimeBase, modeKey: 'agentRuntime', hostWide: true },
@@ -1111,7 +1129,8 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
     dirs.push(
       { path: layout.host.nginxMapDir, modeKey: 'hostNginxMap', hostWide: true },
       { path: layout.host.nginxContribDir, modeKey: 'hostNginxContrib', hostWide: true },
-      { path: layout.host.mapRendererDir, modeKey: 'hostMapRenderer', hostWide: true },
+      // identities.json, `current` and the renderer's version directories (made by the install).
+      { path: layout.host.mapRendererRoot, modeKey: 'hostMapRenderer', hostWide: true },
     );
   }
   if (layout.site !== null) {
@@ -1143,6 +1162,24 @@ export function hostLockFiles(layout: AgentLayout): { name: HostLockName; path: 
 
 function mapManaged(layout: AgentLayout): boolean {
   return layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d';
+}
+
+/**
+ * A unit file this run writes or removes — or one systemd has not loaded yet (NeedDaemonReload: an
+ * apply killed between its unit writes and its reload; review of the versioned copies, finding 0).
+ */
+function needsDaemonReload(layout: AgentLayout, host: HostState, effects: ReadonlySet<ArtifactEffect>): boolean {
+  return effects.has('daemon_reload') || managedUnitNames(layout).some(unit => host.units.get(unit)?.needsReload === true);
+}
+
+/**
+ * The units whose files this plan renders (the v2 scratch template aside: a template is never
+ * loaded by name) — the ones a NeedDaemonReload of plans `daemon-reload`. Never the web server's or
+ * PHP-FPM's: their files are the operator's, a pending reload of theirs not ours to do.
+ */
+export function managedUnitNames(layout: AgentLayout): readonly string[] {
+  const rotate = auditRotateUnitName(layout);
+  return [layout.agentUnitName, layout.v2.unit, rotate, `${rotate}.timer`, ...(mapManaged(layout) ? [HOST_MAP_UNIT] : [])];
 }
 
 
@@ -1372,7 +1409,7 @@ export function plan(
   const extra = extraDirectories(layout);
   const lockFiles = hostLockFiles(layout);
   const managedDirs = new Set([...layout.directories.map(dir => dir.path), ...extra.map(dir => dir.path)]);
-  const identitiesPath = join(layout.host.mapRendererDir, IDENTITIES_FILE);
+  const identitiesPath = join(layout.host.mapRendererRoot, IDENTITIES_FILE);
   // Rule 1's one exception (apply.ts pinnedParentOf): a managed DIRECTORY (not host-wide: those
   // rename into place) whose parent is a root directory closed to others may have an untrusted
   // grandparent — the directory doors pin the parent. Ubuntu's rsyslog makes /var/log root:syslog
@@ -1750,43 +1787,17 @@ export function plan(
     reserveOwnContribution(layout, host, ownUid, fsActions, ownership);
   }
 
-  // 7c. nginx `conf_d` (spec §13.5): root's renderer copy, never downgraded and never flipped between
-  //     two copies of one revision (rendererInstallDecision, RCY-267; a 'mismatch' is planReport drift).
-  if (mapManaged(layout) && host.renderer !== undefined) {
-    const own = host.renderer.ownDigest;
-    if (own === null) {
-      refusals.push(
-        `the host map renderer's files could not be read whole from agent_dir '${layout.agentDir}' ` +
-          `(${MAP_RENDERER_FILES.join(', ')}) — reinstall the agent checkout`,
-      );
-    } else {
-      const installed = parseRendererVersion(host.renderer.installed);
-      const decision = rendererInstallDecision(installed, { grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own });
-      if (decision.install) {
-        const subdirs = [...new Set(MAP_RENDERER_FILES.flatMap(file => subdirsOf(file)))]
-          .sort()
-          .filter(sub => !host.paths.has(join(layout.host.mapRendererDir, sub)));
-        fsActions.push({
-          op: 'renderer-install',
-          dir: layout.host.mapRendererDir,
-          sourceDir: layout.agentDir,
-          files: [...MAP_RENDERER_FILES],
-          subdirs,
-          bun: layout.bunBin,
-          versionBody: renderRendererVersion({ grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own, from: layout.instance }),
-          why: decision.why,
-          uid: rootUid,
-          gid: host.groups.get('root') ?? 0,
-        });
-      }
-    }
-  }
-
-  // 7d. Root's audit-rotator copy (RCY-100): the instance's own agent's, replaced on any digest change.
-  planAuditRotator(layout, host, rootUid, fsActions, refusals);
-  // 7d'. Root's agent runtime copy (RCZ-057): what the agent and v2 units run, replaced on any digest change.
+  // 7c/7d/7d'. Root's code copies (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts) — each a fresh
+  //     version directory switched in through `current`, what a switch leaves removed in the tail:
+  //     the host map renderer (nginx `conf_d`; never downgraded, never flipped between two copies of
+  //     one revision — rendererInstallDecision, RCY-267: a 'mismatch' is planReport drift), the audit
+  //     rotator (RCY-100) and the agent runtime (RCZ-057), each replaced on its own digest change.
   const runtimeTail: Action[] = [];
-  planAgentRuntime(layout, host, { rootUid, rootGid: host.groups.get('root') ?? 0 }, { fsActions, refusals, effects, created, tail: runtimeTail });
+  const copySink: RuntimeSink = { fsActions, refusals, effects, created, tail: runtimeTail };
+  const copyIds = { rootUid, rootGid: host.groups.get('root') ?? 0 };
+  if (mapManaged(layout)) planHostMapRenderer(layout, host, copyIds, copySink);
+  planAuditRotator(layout, host, copyIds, copySink);
+  planAgentRuntime(layout, host, copyIds, copySink);
 
   // 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
   //     directory, nothing in the trust database), written on drift, never over a file that is
@@ -1859,7 +1870,7 @@ export function plan(
   if (rulesLoad !== null) {
     tail.push({ op: 'restart', unit: POLKIT_UNIT });
   }
-  if (effects.has('daemon_reload')) tail.push({ op: 'daemon-reload' });
+  if (needsDaemonReload(layout, host, effects)) tail.push({ op: 'daemon-reload' });
   tail.push(...strayScratchClears(layout, host));
   tail.push(...socketGroup);
   if (effects.has('reload_fpm') && layout.site?.v1 != null) {
@@ -2251,49 +2262,7 @@ function retireTree(layout: AgentLayout, host: HostState, tree: RecordedTree, ct
   else out.tail.push({ ...removal, resume: false });
 }
 
-/** `src/rules/x.ts` → ['src', 'src/rules']: the directories a relative file needs, parents first. */
-/**
- * Root's audit-rotator copy (audit_rotator.ts): the closure copied from agent_dir (judged whole:
- * agentTreeTrustRefusals), the verified bun, the empty bunfig, VERSION last — the same
- * `renderer-install` action as the host-map renderer, into the instance's own directory.
- */
-function planAuditRotator(
-  layout: AgentLayout,
-  host: HostState,
-  rootUid: number,
-  fsActions: Action[],
-  refusals: string[],
-): void {
-  if (host.auditRotator === undefined) return;
-  const own = host.auditRotator.ownDigest;
-  if (own === null) {
-    refusals.push(
-      `the audit rotator's files could not be read whole from agent_dir '${layout.agentDir}' ` +
-        `(${AUDIT_ROTATOR_FILES.join(', ')}) or bun_bin '${layout.bunBin}' — reinstall the agent checkout or its Bun`,
-    );
-    return;
-  }
-  const decision = auditRotatorDecision(host.auditRotator.installed, own);
-  if (!decision.install) return;
-  fsActions.push({
-    op: 'renderer-install',
-    dir: layout.auditRotatorDir,
-    sourceDir: layout.agentDir,
-    files: [...AUDIT_ROTATOR_FILES],
-    subdirs: [...new Set(AUDIT_ROTATOR_FILES.flatMap(file => subdirsOf(file)))]
-      .sort()
-      .filter(sub => !host.paths.has(join(layout.auditRotatorDir, sub))),
-    bun: layout.bunBin,
-    versionBody: renderAuditRotatorVersion(own, layout.instance),
-    why: decision.why,
-    uid: rootUid,
-    gid: host.groups.get('root') ?? 0,
-    // Named in describe() and in apply's refusals (review round 4 #3: unset, they said "the host map renderer").
-    label: 'the audit rotator',
-  });
-}
-
-/** Where planAgentRuntime puts what it plans. */
+/** Where the root copies' planners put what they plan. */
 interface RuntimeSink {
   readonly fsActions: Action[];
   readonly refusals: string[];
@@ -2302,6 +2271,117 @@ interface RuntimeSink {
   readonly created: Set<string>;
   /** After the restarts: what a switch leaves behind — the previous version, a half-made one (finding 7). */
   readonly tail: Action[];
+}
+
+/** root's uid and gid: the owner of every root copy. */
+interface RootIds {
+  readonly rootUid: number;
+  readonly rootGid: number;
+}
+
+/** A version to install: where its bytes come from, the digest naming it, its VERSION record. */
+interface RootCopyInstall {
+  readonly sourceDir: string;
+  readonly files: readonly string[];
+  readonly bun: string;
+  /** Whether the digest counts the Bun (the agent runtime's and the rotator's do; the host-wide renderer's does not). */
+  readonly bunInDigest: boolean;
+  readonly digest: string;
+  readonly versionBody: string;
+  readonly why: string;
+}
+
+/**
+ * ONE OF ROOT'S CODE COPIES, as planRootCopy plans it (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts;
+ * coordinator ruling 2026-12-17): its real directory `root`, the `link` every unit names, what was
+ * observed there, and the version to install now (null: none). Each copy's own rule decides `install`.
+ */
+interface RootCopy {
+  /** For the words: "root's agent runtime copy", "root's audit rotator copy", "root's host map renderer copy". */
+  readonly label: string;
+  readonly root: string;
+  readonly link: string;
+  readonly mode: number;
+  readonly observed: RootCopyObserved;
+  /** Names in `root` that are not the copy's and are never removed (the renderer's identities.json and its write temp). */
+  readonly keep: readonly string[];
+  readonly install: RootCopyInstall | null;
+  /** What a new version switched in needs (the agent runtime: its units restart; the oneshots: nothing). */
+  readonly onInstall: readonly ArtifactEffect[];
+  /** What a version left by an earlier switch needs (its restarts may not have run either). */
+  readonly onLeftover: readonly ArtifactEffect[];
+}
+
+/**
+ * Root's host-map renderer copy (spec §13.5; host_map_renderer.ts): MAP_RENDERER_FILES and the
+ * verified Bun, ordered across the host's instances by (grammar, revision) — never downgraded, never
+ * flipped between two copies of one revision (rendererInstallDecision, RCY-267: a 'mismatch' is
+ * planReport drift). Its digest leaves the Bun out (host-wide, ordered by revision); identities.json
+ * lives beside `current` and is never a leftover.
+ */
+function planHostMapRenderer(layout: AgentLayout, host: HostState, ids: RootIds, sink: RuntimeSink): void {
+  const renderer = host.renderer;
+  if (renderer === undefined) return;
+  const own = renderer.ownDigest;
+  if (own === null) {
+    // A `current` that is not root's switch is said before the source's refusal (as the runtime's).
+    sink.refusals.push(renderer.linkProblem ?? `the host map renderer's files could not be read whole from agent_dir '${layout.agentDir}' (${MAP_RENDERER_FILES.join(', ')}) — reinstall the agent checkout`);
+    return;
+  }
+  const decision = rendererInstallDecision(parseRendererVersion(renderer.installed), { grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own });
+  const versionBody = renderRendererVersion({ grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own, from: layout.instance });
+  planRootCopy(
+    {
+      label: "root's host map renderer copy",
+      root: layout.host.mapRendererRoot,
+      link: layout.host.mapRendererDir,
+      mode: MODES.hostMapRenderer.mode,
+      observed: renderer,
+      keep: [IDENTITIES_FILE, `${IDENTITIES_FILE}${PROVISION_TEMP_SUFFIX}`],
+      install: decision.install ? { sourceDir: layout.agentDir, files: MAP_RENDERER_FILES, bun: layout.bunBin, bunInDigest: false, digest: own, versionBody, why: decision.why } : null,
+      onInstall: [],
+      onLeftover: [],
+    },
+    ids,
+    sink,
+  );
+}
+
+/**
+ * Root's audit-rotator copy (audit_rotator.ts, RCY-100): the closure copied from agent_dir (judged
+ * whole: agentTreeTrustRefusals) and the verified Bun — its digest counts the Bun — replaced on any
+ * digest change, into the instance's own directory.
+ */
+function planAuditRotator(layout: AgentLayout, host: HostState, ids: RootIds, sink: RuntimeSink): void {
+  const rotator = host.auditRotator;
+  if (rotator === undefined) return;
+  const own = rotator.ownDigest;
+  if (own === null) {
+    // A `current` that is not root's switch is said before the source's refusal (as the runtime's).
+    sink.refusals.push(
+      rotator.linkProblem ??
+        `the audit rotator's files could not be read whole from agent_dir '${layout.agentDir}' ` +
+          `(${AUDIT_ROTATOR_FILES.join(', ')}) or bun_bin '${layout.bunBin}' — reinstall the agent checkout or its Bun`,
+    );
+    return;
+  }
+  const decision = auditRotatorDecision(rotator.installed, own);
+  const versionBody = renderAuditRotatorVersion(own, layout.instance);
+  planRootCopy(
+    {
+      label: "root's audit rotator copy",
+      root: layout.auditRotatorRoot,
+      link: layout.auditRotatorDir,
+      mode: MODES.auditRotator.mode,
+      observed: rotator,
+      keep: [],
+      install: decision.install ? { sourceDir: layout.agentDir, files: AUDIT_ROTATOR_FILES, bun: layout.bunBin, bunInDigest: true, digest: own, versionBody, why: decision.why } : null,
+      onInstall: [],
+      onLeftover: [],
+    },
+    ids,
+    sink,
+  );
 }
 
 /** What a copy is planned from: its file set and digest, both known. */
@@ -2329,19 +2409,13 @@ function agentRuntimeSource(layout: AgentLayout, runtime: NonNullable<HostState[
 
 /**
  * Root's agent runtime copy (agent_runtime.ts, RCZ-057): the derived file set copied from agent_dir
- * (judged whole first: agentTreeTrustRefusals), the verified bun, the empty bunfig, VERSION last —
- * into a FRESH version directory, then `current` switched to it (review finding 7: the
- * `runtime-install` action). What the switch leaves is removed in the tail, after the restarts. A
+ * (judged whole first: agentTreeTrustRefusals) and the verified Bun — its digest counts the Bun. A
  * reinstall restarts the agent (it runs the code it loaded at start) and, when the copied Bun is not
- * bun_bin's bytes yet, v2 (both units exec `<dir>/bun`). A `current` that is not root's switch is
- * refused (runtimeLinkVerdict), never replaced.
+ * bun_bin's bytes yet, v2 (both units exec `<dir>/bun`); a version left by an earlier switch restarts
+ * both (that switch's restarts may not have run). A `current` that is not root's switch is refused
+ * (runtimeLinkVerdict), never replaced — its refusal said before the source's.
  */
-function planAgentRuntime(
-  layout: AgentLayout,
-  host: HostState,
-  ids: { readonly rootUid: number; readonly rootGid: number },
-  sink: RuntimeSink,
-): void {
+function planAgentRuntime(layout: AgentLayout, host: HostState, ids: RootIds, sink: RuntimeSink): void {
   const runtime = host.agentRuntime;
   if (runtime === undefined) return;
   const source = runtime.linkProblem ?? agentRuntimeSource(layout, runtime);
@@ -2350,71 +2424,99 @@ function planAgentRuntime(
     return;
   }
   const decision = agentRuntimeDecision(runtime.installed, source.ownDigest);
-  if (decision.install) planRuntimeInstall(layout, runtime, { ...source, why: decision.why }, ids, sink);
-  planRuntimeRemovals(layout.agentRuntimeRoot, runtime.entries, { serving: decision.install ? source.ownDigest : runtime.active, installing: decision.install }, ids, sink);
-}
-
-/** The `runtime-install` of this agent_dir's digest (or the refusal when that digest serves already, its VERSION not its own). */
-function planRuntimeInstall(
-  layout: AgentLayout,
-  runtime: NonNullable<HostState['agentRuntime']>,
-  source: RuntimeSource & { readonly why: string },
-  ids: { readonly rootUid: number; readonly rootGid: number },
-  sink: RuntimeSink,
-): void {
-  const root = layout.agentRuntimeRoot;
-  const dir = join(root, source.ownDigest);
-  // The serving directory is never written again: one whose VERSION is not its name was altered by hand.
-  if (runtime.active === source.ownDigest) {
-    sink.refusals.push(`root's agent runtime copy '${dir}' serves now, and its VERSION does not name it — remove ${root} as root (the next provision apply rebuilds it)`);
-    return;
-  }
-  const inTheWay = runtimeNamesInTheWay(dir, runtime.entries, source.ownDigest, sink);
-  sink.fsActions.push({
-    op: 'runtime-install',
-    root,
-    dir,
-    link: layout.agentRuntimeDir,
-    ...inTheWay,
-    sourceDir: layout.agentDir,
-    files: [...source.files],
-    subdirs: [...new Set(source.files.flatMap(file => subdirsOf(file)))].sort(),
-    bun: layout.bunBin,
-    versionBody: renderAgentRuntimeVersion(source.ownDigest, layout.instance),
-    why: source.why,
-    uid: ids.rootUid,
-    gid: ids.rootGid,
-  });
-  sink.effects.add('restart_agent');
-  if (runtime.bunCurrent !== true) sink.effects.add('restart_v2');
-  // Row P is recursive over the instance's runtime directory: relabelled after a version is added.
-  sink.created.add(root);
+  const versionBody = renderAgentRuntimeVersion(source.ownDigest, layout.instance);
+  planRootCopy(
+    {
+      label: "root's agent runtime copy",
+      root: layout.agentRuntimeRoot,
+      link: layout.agentRuntimeDir,
+      mode: MODES.agentRuntime.mode,
+      observed: runtime,
+      keep: [],
+      install: decision.install ? { sourceDir: layout.agentDir, files: source.files, bun: layout.bunBin, bunInDigest: true, digest: source.ownDigest, versionBody, why: decision.why } : null,
+      onInstall: runtime.bunCurrent === true ? ['restart_agent'] : ['restart_agent', 'restart_v2'],
+      onLeftover: ['restart_agent', 'restart_v2'],
+    },
+    ids,
+    sink,
+  );
 }
 
 /**
- * Everything of the instance's runtime directory but `current` and the version serving after this
- * run: a non-directory removed now, a directory retired in the tail (after the restarts); among
- * those, an interrupted retirement (`<name>.dedalo-provision.retired`) resumed first, so a name it
- * held is free again for the tail's own renames. The retire temp of the version installed NOW is not
- * here: the install clears it before its rename (final review #8/#9 — the tail runs too late). A version left there while nothing is installed now: an earlier switch ran and its
- * clean-up did not — nor, maybe, its restarts: both units are restarted (they may still run it).
+ * ONE OF ROOT'S CODE COPIES (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts): a `current` that is not
+ * root's switch refused; the version to install, if any, copied into a FRESH directory and switched
+ * in (`runtime-install`); what the switch leaves removed (planCopyRemovals).
  */
-function planRuntimeRemovals(
-  root: string,
-  entries: readonly RuntimeRootEntry[],
-  after: { readonly serving: string | null; readonly installing: boolean },
-  ids: { readonly rootUid: number; readonly rootGid: number },
-  sink: RuntimeSink,
-): void {
-  const gone = runtimeRemovals(entries, runtimeKept(after));
-  const retired = (entry: RuntimeRootEntry): number => (entry.name.endsWith(RETIRED_SUFFIX) ? 0 : 1);
-  for (const entry of [...gone].sort((a, b) => retired(a) - retired(b))) {
-    const action = runtimeRemoval(root, entry, ids);
-    (action.op === 'remove' ? sink.fsActions : sink.tail).push(action);
+function planRootCopy(copy: RootCopy, ids: RootIds, sink: RuntimeSink): void {
+  if (copy.observed.linkProblem !== null) {
+    sink.refusals.push(copy.observed.linkProblem);
+    return;
   }
-  if (after.installing || !gone.some(entry => AGENT_RUNTIME_VERSION_NAME.test(entry.name))) return;
-  sink.effects.add('restart_agent');
-  sink.effects.add('restart_v2');
+  if (copy.install !== null) planCopyInstall(copy, copy.install, ids, sink);
+  planCopyRemovals(copy, ids, sink);
+}
+
+/** The `runtime-install` of one version (or the refusal when that digest serves already, its VERSION not its own). */
+function planCopyInstall(copy: RootCopy, install: RootCopyInstall, ids: RootIds, sink: RuntimeSink): void {
+  const dir = join(copy.root, install.digest);
+  // The serving directory is never written again: one whose VERSION is not its name was altered by hand.
+  if (copy.observed.active === install.digest) {
+    sink.refusals.push(`${copy.label} '${dir}' serves now, and its VERSION does not name it — remove ${copy.root} as root (the next provision apply rebuilds it)`);
+    return;
+  }
+  const inTheWay = runtimeNamesInTheWay(dir, copy.observed.entries, install.digest, sink);
+  sink.fsActions.push({
+    op: 'runtime-install',
+    label: copy.label,
+    root: copy.root,
+    dir,
+    link: copy.link,
+    mode: copy.mode,
+    ...inTheWay,
+    sourceDir: install.sourceDir,
+    files: [...install.files],
+    subdirs: [...new Set(install.files.flatMap(file => subdirsOf(file)))].sort(),
+    bun: install.bun,
+    bunInDigest: install.bunInDigest,
+    versionBody: install.versionBody,
+    why: install.why,
+    uid: ids.rootUid,
+    gid: ids.rootGid,
+  });
+  for (const effect of copy.onInstall) sink.effects.add(effect);
+  // The copy's SELinux row is recursive over its real directory: relabelled after a version is added.
+  sink.created.add(copy.root);
+}
+
+/**
+ * Everything of a copy's real directory but `current`, the version serving after this run and the
+ * names the copy keeps — ALL in the tail, after daemon-reload and the restarts (a loaded unit may name
+ * a flat file of the in-place copy until the reload: coordinator review, finding 0): a non-directory
+ * removed (`remove-leftover`), a directory retired; among those, an interrupted retirement (`<name>.dedalo-provision.retired`) resumed first,
+ * so a name it held is free again for the tail's own renames. The retire temp of the version
+ * installed NOW is not here: the install clears it before its own rename (final review #8/#9 — the
+ * tail runs too late). A version left there while nothing is installed now: an earlier switch ran and
+ * its clean-up did not — nor, maybe, its follow-through (`onLeftover`).
+ */
+function planCopyRemovals(copy: RootCopy, ids: RootIds, sink: RuntimeSink): void {
+  const gone = copyLeftovers(copy);
+  for (const entry of [...gone].sort((a, b) => retiredRank(a) - retiredRank(b))) {
+    sink.tail.push(runtimeRemoval(copy.root, entry, ids));
+  }
+  if (copy.install !== null || !gone.some(entry => AGENT_RUNTIME_VERSION_NAME.test(entry.name))) return;
+  for (const effect of copy.onLeftover) sink.effects.add(effect);
+}
+
+/** A copy's entries beyond `current`, the version serving after this run and the names it keeps. */
+function copyLeftovers(copy: RootCopy): readonly RuntimeRootEntry[] {
+  const installing = copy.install !== null;
+  const serving = installing ? (copy.install?.digest ?? null) : copy.observed.active;
+  return runtimeRemovals(copy.observed.entries, new Set([...runtimeKept({ serving, installing }), ...copy.keep]));
+}
+
+/** An interrupted retirement sorts first: resumed before the tail's own renames, whose names it may hold. */
+function retiredRank(entry: RuntimeRootEntry): number {
+  return entry.name.endsWith(RETIRED_SUFFIX) ? 0 : 1;
 }
 
 /** describe()'s note of what the install clears before it copies. */
@@ -2434,9 +2536,9 @@ function runtimeKept(after: { readonly serving: string | null; readonly installi
 }
 
 /** One leftover's removal: a non-directory through the removal door; a directory as a retired tree (resumed when already renamed). */
-function runtimeRemoval(root: string, entry: RuntimeRootEntry, ids: { readonly rootUid: number; readonly rootGid: number }): RemoveAction | RemoveTreeAction {
+function runtimeRemoval(root: string, entry: RuntimeRootEntry, ids: RootIds): RemoveLeftoverAction | RemoveTreeAction {
   const path = join(root, entry.name);
-  if (entry.type !== 'dir') return { op: 'remove', path, why: "left in root's agent runtime directory by an earlier copy" };
+  if (entry.type !== 'dir') return { op: 'remove-leftover', path, why: `left in ${root} by an earlier copy` };
   const resume = entry.name.endsWith(RETIRED_SUFFIX);
   return {
     op: 'remove-tree',
@@ -2466,6 +2568,7 @@ function runtimeNamesInTheWay(
   return { clear: kinds[0] === 'dir', resumeRetired: kinds[1] === 'dir' };
 }
 
+/** `src/rules/x.ts` → ['src', 'src/rules']: the directories a relative file needs, parents first. */
 function subdirsOf(file: string): string[] {
   const parts = file.split('/').slice(0, -1);
   return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
@@ -2743,7 +2846,7 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
           `root's host map renderer copy (${layout.host.mapRendererDir}, revision ${MAP_RENDERER_REVISION}, installed by ` +
             `'${installed.from}') holds other bytes than this agent's revision ${MAP_RENDERER_REVISION} (digest ` +
             `${installed.digest.slice(0, 12)}, this agent ${own?.slice(0, 12)}): one of the two trees was modified, so apply ` +
-            `does not replace it — reinstall the modified agent, or remove ${layout.host.mapRendererDir}/VERSION to let the next apply install this agent's copy`,
+            `does not replace it — reinstall the modified agent, or remove ${layout.host.mapRendererDir} (the link; the version it names goes with the next apply) to let the next apply install this agent's copy`,
         );
       }
     }
@@ -2853,11 +2956,6 @@ export function assertPlanIsCoherent(actions: readonly Action[], host: HostState
         }
         break;
       }
-      case 'renderer-install':
-        if (!madeDirs.has(action.dir) && host.paths.get(action.dir)?.type !== 'dir') {
-          throw new Error(`plan: '${describe(action)}' has no directory to install into`);
-        }
-        break;
       case 'runtime-install':
         if (!madeDirs.has(action.root) && host.paths.get(action.root)?.type !== 'dir') {
           throw new Error(`plan: '${describe(action)}' has no directory to install beside`);
@@ -2949,14 +3047,14 @@ export function describe(action: Action): string {
       return `chattr +a ${action.path} (append-only audit trail)`;
     case 'remove':
       return `remove ${action.path} (${action.why})${action.validator ? ` — then ${action.validator.bin} -t; restored if it fails` : ''}`;
+    case 'remove-leftover':
+      return `remove ${action.path} (${action.why})`;
     case 'remove-tree':
       return `remove ${action.resume ? `the rest of ${action.temp}` : `${action.path} (retired; via ${action.temp}, root 0700, rm -rf --one-file-system)`}`;
     case 'provision-record':
       return `record what is provisioned in ${action.path}`;
-    case 'renderer-install':
-      return `install ${action.label ?? 'the host map renderer'} into ${action.dir} (${action.why}: ${action.files.length} files + bun from ${action.sourceDir})`;
     case 'runtime-install':
-      return `install root's agent runtime copy into ${action.dir} (${action.why}: ${action.files.length} files + bun from ${action.sourceDir}${runtimeInstallClears(action)}), then point ${action.link} at it`;
+      return `install ${action.label} into ${action.dir} (${action.why}: ${action.files.length} files + bun from ${action.sourceDir}${runtimeInstallClears(action)}), then point ${action.link} at it`;
     case 'daemon-reload':
       return 'systemctl daemon-reload';
     case 'selinux-import':
