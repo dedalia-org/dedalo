@@ -29,7 +29,11 @@ import type { MatrixRecord } from '../db/matrix.ts';
 import { elementLang, getColumnNameByModel, getTranslatableByTipo } from '../ontology/resolver.ts';
 import { ElementNodeRegistry } from '../relations/element_registry.ts';
 import { isEmptyComponentData } from './data_item_emptiness.ts';
-import { emissionBudgetRefusal, emissionItemBudget } from './emission_budget.ts';
+import {
+	chargeEmissionWeight,
+	emissionBudgetRefusal,
+	emissionItemBudget,
+} from './emission_budget.ts';
 import { equivalentLangsOf } from './lang_alias.ts';
 
 /**
@@ -386,6 +390,8 @@ function armEmissionBudget(items: unknown[], cap: number): void {
 	Object.defineProperty(items, 'push', {
 		value(this: unknown[], ...added: unknown[]): number {
 			if (this.length + added.length > cap) throw emissionBudgetRefusal(cap);
+			// and by WEIGHT (RCZ-001/005): the bytes each item puts in the response
+			chargeEmissionWeight(added);
 			return push.apply(this, added);
 		},
 		enumerable: false,

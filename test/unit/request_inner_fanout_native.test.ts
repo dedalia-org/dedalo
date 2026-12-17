@@ -32,6 +32,10 @@
  *    search/hop_scope.ts)
  *  - RCZ-090 a references leaf judges its targets through the BATCHED host door
  *    (search/builders/builder_references.ts)
+ *  - RCZ-001/005 remainder (owner ruling 2026-12-17): every emitted item is charged
+ *    by its WEIGHT (estimated bytes / SERVER_REQUEST_EMIT_BYTES_PER_UNIT) as it enters
+ *    the response; a backlink scan is charged before it runs (resolve/emission_budget.ts,
+ *    components/component_inverse/emit.ts)
  *  - RCZ-024 the MCP tool door (both transports): every array of every tool's
  *    input declares a maximum; the arguments pass the structural walk before zod;
  *    a search resolves each distinct label once, charged (ai/mcp/)
@@ -47,6 +51,10 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { pickUnambiguous, resolveFieldCandidates } from '../../src/ai/mcp/label_resolution.ts';
 import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import {
+	boundedInverseEntries,
+	INVERSE_SCAN_UNITS,
+} from '../../src/core/components/component_inverse/emit.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getOrderedSubtree } from '../../src/core/ontology/resolver.ts';
 import {
@@ -64,6 +72,10 @@ import {
 } from '../../src/core/relations/request_config/from_rqo.ts';
 import * as ownConfig from '../../src/core/relations/request_config/own_config.ts';
 import { adoptStoredLocatorIds, validateRelationInserts } from '../../src/core/relations/save.ts';
+import {
+	emissionBytesPerUnit,
+	estimatedJsonBytes,
+} from '../../src/core/resolve/emission_budget.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { normalizeDateQ } from '../../src/core/search/builders/builder_date.ts';
 import * as componentKey from '../../src/core/search/component_key.ts';
@@ -73,7 +85,10 @@ import {
 	ParamsCollector,
 	referencedTokenValues,
 } from '../../src/core/search/params.ts';
+import * as searchRelated from '../../src/core/search/search_related.ts';
 import { readSection } from '../../src/core/section/read.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	currentFrontierRefusals,
 	frontierRefusalsNoted,
@@ -90,6 +105,7 @@ import {
 } from '../helpers/acl_identity_fixture.ts';
 import { assertLinear, assertLinearAsync } from '../helpers/linear_timing.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = ACL_GRANTED_SECTION; // test3
 const GRANTED = ACL_GRANTED_COMPONENT; // test92
@@ -726,6 +742,7 @@ describe('RCZ-100 — picker text that is no date drops the date clause', () => 
 		expect(JSON.stringify(built.params)).toContain('#12');
 		await sql.unsafe(built.sql, built.params as never);
 	});
+
 	test('under $and the dropped date clause WIDENS — the group keeps only its text leaf (WC addendum 2026-12-17)', async () => {
 		const leaf = (tipo: string) => ({
 			q: '#12',
@@ -875,6 +892,125 @@ describe('RCZ-090 — a references leaf judges its targets in one batched pass',
 		} finally {
 			single.mockRestore();
 			batched.mockRestore();
+		}
+	});
+});
+
+describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
+	const TEXTS = ['test17', 'test84', 'test97', 'test98']; // test3's text_areas: distinct heavy columns
+	const HEAVY = 'x'.repeat(256 * 1024); // 256 KB per field
+	let scratch = 0;
+	beforeAll(async () => {
+		scratch = await createSectionRecord(SECTION, -1);
+		for (const tipo of TEXTS) {
+			const saved = await saveComponentData({
+				componentTipo: tipo,
+				sectionTipo: SECTION,
+				sectionId: scratch,
+				lang: 'lg-eng',
+				changedData: [{ action: 'insert', id: null, value: { value: HEAVY } }],
+				userId: -1,
+			} as never);
+			if (saved.ok !== true) throw new Error(`heavy seed failed: ${saved.message}`);
+		}
+	}, 60000);
+	afterAll(async () => {
+		if (scratch <= 0) return;
+		await cleanScratchRecord(SECTION, scratch);
+		const residue = (await sql`
+			SELECT (SELECT count(*)::int FROM matrix_test WHERE section_tipo = ${SECTION} AND section_id = ${scratch})
+			     + (SELECT count(*)::int FROM matrix_time_machine WHERE section_tipo = ${SECTION} AND section_id = ${scratch}) AS n
+		`) as { n: number }[];
+		expect(residue[0]?.n).toBe(0);
+	});
+
+	const editRead = (copies: number) => ({
+		action: 'read',
+		source: { tipo: SECTION, section_tipo: SECTION, mode: 'edit', model: 'section' },
+		sqo: {
+			section_tipo: [SECTION],
+			limit: 1,
+			filter_by_locators: [{ section_tipo: SECTION, section_id: String(scratch) }],
+		},
+		show: {
+			ddo_map: TEXTS.slice(0, copies).map((tipo) => ({
+				tipo,
+				section_tipo: SECTION,
+				parent: SECTION,
+				mode: 'edit',
+			})),
+		},
+	});
+	const read = async (rqo: unknown, units?: number) => {
+		const budget = units === undefined ? new RequestBudget() : new RequestBudget(units);
+		const outcome = await runWithRequestBudget(budget, () =>
+			withLangs(() => readSection(rqo as never, root)),
+		).then(
+			(result) => ({
+				code: 'ok',
+				message: undefined as string | undefined,
+				items: ((result as { data?: unknown[] }).data ?? []).length,
+			}),
+			(error: { code?: string; message?: string }) => ({
+				code: error.code,
+				message: error.message,
+			}),
+		);
+		return { ...outcome, spent: budget.spent };
+	};
+
+	test('the estimate is the JSON size of an ASCII item (within 2%)', () => {
+		const item = {
+			tipo: 'test17',
+			section_id: 12,
+			entries: [
+				{ id: 1, lang: 'lg-eng', value: HEAVY.slice(0, 5000) },
+				{ id: 2, value: null },
+			],
+			nested: [[1, 2.5, true], { a: 'b' }],
+		};
+		const exact = JSON.stringify(item).length;
+		expect(Math.abs(estimatedJsonBytes(item) - exact) / exact).toBeLessThan(0.02);
+	});
+
+	test('a read is charged its emitted bytes: 4 heavy columns cost ≥ 4 × 256 KB / bytes-per-unit', async () => {
+		const out = await read(editRead(4));
+		expect(out.code).toBe('ok');
+		expect(out.spent).toBeGreaterThanOrEqual((4 * HEAVY.length) / emissionBytesPerUnit());
+		// control: one heavy column costs about a quarter of that
+		const one = await read(editRead(1));
+		expect(one.spent).toBeLessThan(out.spent / 2);
+	});
+
+	test('a budget the heavy columns pass is refused DURING emission, at the weight site', async () => {
+		const full = await read(editRead(4));
+		// room for the first two heavy columns, not the four
+		const refused = await read(editRead(4), Math.floor(full.spent / 2));
+		expect(refused.code).toBe('request.budget_exceeded');
+		expect(refused.message).toContain('emission.weight');
+		// refused AS the items enter: the third heavy column crosses the half budget, so at most
+		// three of four were weighed — a weigh after the build would have charged all four
+		expect(refused.spent).toBeLessThan(full.spent * 0.9);
+		expect((await read(editRead(1), Math.floor(full.spent / 2))).code).toBe('ok'); // control
+	});
+
+	test('a backlink scan is charged BEFORE it runs', async () => {
+		const scan = spyOn(searchRelated, 'findInverseReferenceLocatorsBounded');
+		try {
+			const tooSmall = new RequestBudget(INVERSE_SCAN_UNITS - 1);
+			const refused = await runWithRequestBudget(tooSmall, () =>
+				boundedInverseEntries(SECTION, scratch),
+			).then(
+				() => 'ok',
+				(error: { code?: string }) => error.code,
+			);
+			expect(refused).toBe('request.budget_exceeded');
+			expect(scan).not.toHaveBeenCalled();
+			const enough = new RequestBudget(INVERSE_SCAN_UNITS);
+			await runWithRequestBudget(enough, () => boundedInverseEntries(SECTION, scratch));
+			expect(scan).toHaveBeenCalledTimes(1); // control
+		} finally {
+			scan.mockRestore();
 		}
 	});
 });

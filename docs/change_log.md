@@ -1228,6 +1228,12 @@ Merged since the last release; these ship with the next one.
 
     Some database updates run after the server has started (they build indexes or widen columns without stopping the site). Such an update now runs on a connection of its own instead of borrowing one from the request pool. When the update reconnects the pools, the old connections now close at once; before, they stayed open until the update finished. The connection budget for each process is now `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` (18 with the defaults). The database settings page also now counts the connection every process keeps open so that other processes can tell it is alive, which it left out before. Check that the server, each publication runner and any other Dédalo process together still stay below PostgreSQL's `max_connections`.
 
+- **A read that would build an oversized response is refused while it is built.**
+
+    - Each field value, option list or page of related records a read puts in its response now counts against the request's work budget (`SERVER_REQUEST_WORK_UNITS`) by its size. The new setting `SERVER_REQUEST_EMIT_BYTES_PER_UNIT` says how many bytes one unit buys. A read that would build a larger response than the budget allows is refused with `request.budget_exceeded` while it is being built, instead of exhausting the server's memory. The default, 128 bytes a unit, caps the data of one response at about 128 MB; a 1000-row list page uses at most about 8% of the budget, an edit record well under 1%. See [configuration](./administration/configuration/config.md).
+
+    Wire contract: `WC-2026-12-17-emission-weight`.
+
 - **"Publication host: API v2 listens on its own unix socket; the v2 port is gone."** *(action needed)*
 
     On a publication host, each instance's Publication API v2 now listens on a unix socket,
@@ -2488,7 +2494,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 95 entries"
+??? note "Wire contract — 96 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2584,6 +2590,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-16-import-files-progress-bounded`
     - `WC-2026-12-16-search-picker-date-index-mcp-bounds`
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
+    - `WC-2026-12-17-emission-weight`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
 
 ## 7.0.0-beta.10 — 2026-12-08

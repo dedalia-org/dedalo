@@ -26,6 +26,7 @@
  * null; `[]` when nothing points here).
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { termByTipo } from '../../ontology/labels.ts';
 import { buildDataItem } from '../../resolve/component_data.ts';
@@ -160,6 +161,13 @@ async function scopedEntries(
  */
 export const INVERSE_EMIT_CEILING = 500;
 
+/**
+ * The statements one bounded backlink scan runs (search_related.ts
+ * findInverseReferenceLocatorsBounded: the owner probe, the page — breakdown or
+ * hub — and the scope check of its hits): its work charge, one unit each.
+ */
+export const INVERSE_SCAN_UNITS = 3;
+
 /** A bounded page of backlinks and, when clamped, its total (null = not clamped). */
 export interface BoundedInverseEntries {
 	entries: InverseEntry[];
@@ -181,6 +189,10 @@ export async function boundedInverseEntries(
 	limit: number = INVERSE_EMIT_CEILING,
 ): Promise<BoundedInverseEntries> {
 	if (!sectionId) return { entries: [], total: null, totalIsLowerBound: false };
+	// THE SCAN IS CHARGED BEFORE IT RUNS (RCZ-001, owner ruling 2026-12-17): its
+	// statements, one unit each — the page it returns is weighed by the emission
+	// (resolve/emission_budget.ts) as it enters the response.
+	chargeRequestBudget(INVERSE_SCAN_UNITS, 'inverse.scan');
 	const page = await findInverseReferenceLocatorsBounded(
 		{ section_tipo: sectionTipo, section_id: sectionId },
 		limit,

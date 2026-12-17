@@ -789,6 +789,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'SERVER_REQUEST_MAX_ARRAY',
 	'SERVER_REQUEST_MAX_STRING_BYTES',
 	'SERVER_REQUEST_WORK_UNITS',
+	// RCZ-001/005 (owner ruling 2026-12-17): the emission weight — bytes of response per work unit.
+	'SERVER_REQUEST_EMIT_BYTES_PER_UNIT',
 	'SERVER_IDLE_TIMEOUT_S',
 	'SERVER_SHUTDOWN_GRACE_MS',
 	'TRUSTED_PROXY_HOPS',

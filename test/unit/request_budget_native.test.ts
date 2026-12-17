@@ -598,6 +598,9 @@ describe('request weight budget — E2', () => {
 			'src/ai/mcp/tools/search.ts mcp.search.field_reference',
 			'src/core/search/hop_scope.ts search.hop_scope',
 			'src/core/search/hop_scope.ts search.hop_targets',
+			// RCZ-001/005 remainder (owner ruling 2026-12-17): the emission weight + the inverse scan
+			'src/core/resolve/emission_budget.ts emission.weight',
+			'src/core/components/component_inverse/emit.ts inverse.scan',
 			'src/core/search/conform.ts search.root_key',
 			'src/core/search/conform.ts search.relation_leaf',
 			'src/core/search/conform.ts search.duplicate_aggregate',

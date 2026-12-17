@@ -3228,6 +3228,45 @@ SERVER_REQUEST_WORK_UNITS=1000000
 
 ---
 
+### Defining how much response one unit of request work buys
+
+SERVER_REQUEST_EMIT_BYTES_PER_UNIT `int`
+
+How many bytes of response data one work unit pays for. Every item a read puts in its
+response — a field's value, a list of options, a page of related records — is charged to
+`SERVER_REQUEST_WORK_UNITS` by its size, at this many bytes a unit (at least one unit an item),
+as it enters the response. So the data of one response weighs at most
+`SERVER_REQUEST_WORK_UNITS` × this many bytes, and a read that would build more is refused
+with `request.budget_exceeded` while it is being built, never after the whole response exists
+in memory. The refusal names `SERVER_REQUEST_WORK_UNITS`.
+
+The weight is the UTF-8 size of the values and their keys. The bytes on the wire can be larger:
+escaped characters (quotes, line breaks inside a text), the field descriptions and the envelope
+are not counted, so plan proxy buffers for some headroom above this ceiling.
+
+Default `128` (owner ruling 2026-12-17): with the default work budget of 1,000,000 units, the
+data of a response weighs at most about 128 MB. Measured on a copy of a real installation:
+
+| Read | Weight | Units at 128 | Share of the default budget |
+|---|---|---|---|
+| One record in edit mode | 0.2–0.5 MB | under 1,000 | under 0.1% |
+| A 1000-row list page | 1.3–9 MB | up to about 76,000 | up to 8% |
+| A 1000-row list page with every column of a 57- or 145-column section | 21–32 MB | up to about 265,000 | up to 27% |
+
+The value is derived from the budget: the widest legitimate read (every column of a wide section,
+1000 rows) passes with ample headroom, while one response stays at a size the single server process
+can still serialize. A read that multiplies distinct heavy columns (long transcripts, large option
+lists) is refused before it grows past it. Raise this key, or the work budget, only if your
+installation legitimately serves larger responses.
+
+```bash
+SERVER_REQUEST_EMIT_BYTES_PER_UNIT=128
+```
+
+*Default: 128*
+
+---
+
 ### Defining the shutdown grace period
 
 SERVER_SHUTDOWN_GRACE_MS `int`
