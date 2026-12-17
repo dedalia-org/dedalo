@@ -432,7 +432,6 @@
 	"error_tool_source_unavailable": "الخادم ${site} لا يستجيب أو خارج الخدمة. اتصل بالقائم على صيانته",
 	"error_tool_target_not_found": "هدف الأداة غير موجود",
 	"error_tool_too_many_items": "عناصر كثيرة جدًا في طلب واحد: أُرسل ${count}، والحدّ الأقصى ${limit} في كل مرة",
-	"error_tool_too_many_maintenance_jobs": "لديك بالفعل ${limit} مهام صيانة (استيراد، نشر، تحديث ذاكرة التخزين المؤقت) قيد الانتظار أو التشغيل. انتظر حتى تنتهي إحداها، ثم حاول مرة أخرى",
 	"error_tool_unsupported_target": "لا تستطيع الأداة العمل على هذا الهدف",
 	"error_tool_zotero_call_number_above_limit": "لم يُستورد: ${count} مرجع (مراجع) تحمل ${variable} أكبر من ${limit}، وهو أعلى رقم سجل (section_id) موجود: ${values}. اكتب رقمًا أصغر في Zotero، أو أفرغ الحقل لمطابقة المرجع بمفتاحه في Zotero",
 	"error_tool_zotero_item_without_key": "لم يُستورد: ${count} مرجع (مراجع) بلا مفتاح Zotero تشير إلى سجل ينتمي بالفعل إلى مرجع Zotero آخر (section_id ${section_ids}). بدون مفتاح لا يمكن للاستيراد معرفة ما إذا كان المرجع نفسه، لذا لم يُغيَّر السجل. صدّر المرجع من Zotero مجددًا ليحمل مفتاحه، أو احذف ${variable} الخاص به لإنشاء سجل جديد",

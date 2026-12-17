@@ -432,7 +432,6 @@
 	"error_tool_source_unavailable": "サーバー ${site} が応答していないか、サービスを停止しています。管理者に連絡してください",
 	"error_tool_target_not_found": "ツールの対象が存在しません",
 	"error_tool_too_many_items": "1 回のリクエストの項目が多すぎます：${count} 件送信されました。一度に最大 ${limit} 件までです",
-	"error_tool_too_many_maintenance_jobs": "すでに ${limit} 件のメンテナンスジョブ（インポート、伝播、キャッシュ更新）が待機中または実行中です。1 件が完了するまで待ってから再試行してください",
 	"error_tool_unsupported_target": "このツールはこの対象に対して操作できません",
 	"error_tool_zotero_call_number_above_limit": "インポートされませんでした: ${count} 件の参照に、存在する最大のレコード番号 (section_id) である ${limit} を超える ${variable} があります: ${values}。Zotero でより小さい番号を入力するか、フィールドを空にして参照を Zotero キーで照合させてください",
 	"error_tool_zotero_item_without_key": "インポートされませんでした: Zotero キーのない ${count} 件の参照が、すでに別の Zotero 参照に属するレコードを指しています (section_id ${section_ids})。キーがないと同じ参照かどうかを判別できないため、レコードは変更されていません。キーを含むように Zotero から参照を再度エクスポートするか、${variable} を削除して新しいレコードを作成してください",

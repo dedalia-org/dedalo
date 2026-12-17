@@ -2860,20 +2860,6 @@ export const ERROR_REGISTRY = {
 		retryable: false,
 		details_keys: ['count', 'limit'],
 	},
-	// A non-superuser past the per-user cap on LIVE (queued + running) maintenance-lane
-	// jobs (RCZ-142, owner ruling 2026-12-18; DEDALO_JOB_LANE_MAINTENANCE_PER_USER). Refused
-	// in scheduleBackground in the same synchronous step that would queue the job, so
-	// nothing is queued. Retryable: a finished job gives its place back. `limit` = the cap.
-	'tool.too_many_maintenance_jobs': {
-		category: 'limit',
-		status: 429,
-		label_key: 'error_tool_too_many_maintenance_jobs',
-		message: 'This user already has the maximum number of maintenance jobs queued or running',
-		severity: 'warn',
-		disclosure: 'public',
-		retryable: true,
-		details_keys: ['limit'],
-	},
 	/**
 	 * NOTICES of tool_import_zotero.import_files, never thrown (owner rulings
 	 * 2026-11-18; WC-2026-11-12-zotero-csl-json-import, addendum "the limit and the
