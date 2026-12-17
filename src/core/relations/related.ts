@@ -476,19 +476,8 @@ async function expandNode(
 	depth: number,
 ): Promise<void> {
 	const selfKey = walkKey(walk, locator);
-	// Re-entry of an already-expanded node contributes nothing (see the memo
-	// note above). Callers check first; this stays as the frame's own guard.
-	if (walk.expanded.has(selfKey)) return;
-	// A node an earlier walk of this emission already expanded contributes its
-	// remembered reach, with no frame and no query (RCZ-021).
-	if (recursion && spliceKnownReach(walk, locator, selfKey)) return;
-	walk.frames++;
-	const address = `${locator.section_tipo}/${locator.section_id}`;
-	assertClosureWithinBounds(walk.tipo, address, depth, 0);
-	walk.expanded.add(selfKey);
-	walk.members.push(locator);
-	assertClosureWithinBounds(walk.tipo, address, depth, walk.expanded.size);
-	walk.cache.add(selfKey);
+	if (needsNoFrame(walk, locator, recursion, selfKey)) return;
+	enterFrame(walk, locator, selfKey, depth);
 	const own = await collectInverse(walk, locator);
 	if (walk.typeRel !== RELATED_MULTIDIRECTIONAL) return;
 	await walkStoredLinks(walk, locator, recursion, depth);
@@ -499,6 +488,39 @@ async function expandNode(
 		if (walk.expanded.has(walkKey(walk, current))) continue;
 		await expandNode(walk, current, true, depth + 1);
 	}
+}
+
+/**
+ * Whether a node contributes without a frame of its own: re-entry of an
+ * already-expanded node contributes nothing (see the memo note above — callers
+ * check first; this stays as the frame's own guard), and a node an earlier walk
+ * of this emission already expanded contributes its remembered reach, with no
+ * frame and no query (RCZ-021).
+ */
+function needsNoFrame(
+	walk: ClosureWalk,
+	locator: RelatedReference,
+	recursion: boolean,
+	selfKey: string,
+): boolean {
+	if (walk.expanded.has(selfKey)) return true;
+	return recursion && spliceKnownReach(walk, locator, selfKey);
+}
+
+/** Open a frame: bounds checked before and after the node joins the walk. */
+function enterFrame(
+	walk: ClosureWalk,
+	locator: RelatedReference,
+	selfKey: string,
+	depth: number,
+): void {
+	walk.frames++;
+	const address = `${locator.section_tipo}/${locator.section_id}`;
+	assertClosureWithinBounds(walk.tipo, address, depth, 0);
+	walk.expanded.add(selfKey);
+	walk.members.push(locator);
+	assertClosureWithinBounds(walk.tipo, address, depth, walk.expanded.size);
+	walk.cache.add(selfKey);
 }
 
 /** References to me (inverse hop): appended to the output; the new ones returned. */
@@ -1027,6 +1049,16 @@ function strongComponentOf(
 ): RelatedReference[] {
 	const start = members[0];
 	if (start === undefined) return [];
+	const pointingAt = reverseEdgesWithin(members, lang, adjacencyOf);
+	return reachableFrom(start, lang, (key) => pointingAt.get(key));
+}
+
+/** Node key → the members pointing at it, over edges between `members` only. */
+function reverseEdgesWithin(
+	members: RelatedReference[],
+	lang: string,
+	adjacencyOf: (key: string) => RelatedReference[] | undefined,
+): Map<string, RelatedReference[]> {
 	const byKey = new Map(members.map((member) => [nodeKeyOf(member, lang), member]));
 	const pointingAt = new Map<string, RelatedReference[]>();
 	for (const [key, member] of byKey) {
@@ -1038,7 +1070,7 @@ function strongComponentOf(
 			pointingAt.set(nextKey, list);
 		}
 	}
-	return reachableFrom(start, lang, (key) => pointingAt.get(key));
+	return pointingAt;
 }
 
 /** The walk root's strongly connected component (see RelatedClosureWalk.rootClass). */

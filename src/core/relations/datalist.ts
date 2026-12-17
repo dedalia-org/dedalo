@@ -1227,69 +1227,13 @@ async function buildTargetSectionDatalist(
 	statements: readonly TargetStatement[],
 ): Promise<DatalistItem[]> {
 	const items: DatalistItem[] = [];
-	const { labelDdos, hideDdos } = sources;
-
 	for (const { targetSection, statement } of statements) {
 		const table = (await getMatrixTableFromTipo(targetSection)) as string;
-		const rows = (await runOptionSearch(statement)).map((sectionId) => ({ section_id: sectionId }));
-		for (const row of rows) {
-			const labelParts: string[] = [];
-			const hideItems: DatalistHideItem[] = [];
-			// ONE record read feeding both projections (PHP instantiates a
-			// component per ddo against the same row) — the read is the expensive
-			// part, and a 60k-option thesaurus cannot afford two.
-			if (labelDdos.length > 0 || hideDdos.length > 0) {
-				const record = await memoizedReadMatrixRecord(table, targetSection, row.section_id);
-				if (record !== null) {
-					for (const ddo of labelDdos) {
-						labelParts.push(await resolveDdoLabel(record, ddo.tipo, lang));
-					}
-					for (const ddo of hideDdos) {
-						hideItems.push({
-							literal: await resolveDdoLabel(record, ddo.tipo, lang),
-							tipo: ddo.tipo,
-							section_id: row.section_id,
-							section_tipo: targetSection,
-						});
-					}
-				}
-			}
-			items.push({
-				// The DB column is already an int — no cast in either direction
-				// (a String() here is what made every new select-family value
-				// persist as a string; WC-2026-08-10-section-id-int-canonical).
-				value: { section_tipo: targetSection, section_id: row.section_id },
-				label: labelParts.join(' | '),
-				section_id: row.section_id,
-				hide: hideItems,
-			});
+		for (const sectionId of await runOptionSearch(statement)) {
+			items.push(await buildDatalistItem(table, targetSection, sectionId, sources, lang));
 		}
 	}
-
-	// Sort (PHP get_list_of_values): properties.sort_by custom rule when
-	// declared, else natural-ascending label.
-	const sortBy = (
-		componentProperties as { sort_by?: { path?: string; direction?: string }[] } | null
-	)?.sort_by;
-	const customSort = Array.isArray(sortBy) ? sortBy[0] : undefined;
-	if (customSort !== undefined) {
-		const path = String(customSort.path ?? 'label');
-		const descending = customSort.direction === 'DESC';
-		items.sort((a, b) => {
-			const valueA = (a as unknown as Record<string, unknown>)[path] ?? 0;
-			const valueB = (b as unknown as Record<string, unknown>)[path] ?? 0;
-			const numericA = typeof valueA === 'number' || /^\d+(\.\d+)?$/.test(String(valueA));
-			const numericB = typeof valueB === 'number' || /^\d+(\.\d+)?$/.test(String(valueB));
-			const diff =
-				numericA && numericB
-					? Number(valueA) - Number(valueB)
-					: strnatcmp(String(valueA), String(valueB));
-			return descending ? -diff : diff;
-		});
-	} else {
-		items.sort((a, b) => strnatcmp(a.label, b.label));
-	}
-
+	sortDatalistItems(items, componentProperties);
 	await stampToolsInfo(componentTipo, items, lang);
 	return items;
 }
@@ -1311,13 +1255,101 @@ function rememberDatalist(
 	clearEpoch: number,
 ): void {
 	if (clearEpoch !== datalistClearEpoch) return;
-	if (dependencies === null) {
-		// undeclared (deep-path labels): the global generation, evicted by any write
-		if (!mayMemoizeDerivedAt(generations)) return;
-	} else if (!mayMemoizeSectionsAt(generations, dependencies)) return;
+	if (!mayRememberDatalist(dependencies, generations)) return;
 	if (datalistCache.size >= MAX_DATALIST_CACHE_ENTRIES) clearDatalistCache();
 	if (dependencies === null) memoizeDerivedReadAt(datalistCache, cacheKey, items, generations);
 	else memoizeSectionsReadAt(datalistCache, cacheKey, items, generations, dependencies);
+	indexDatalistKey(cacheKey, dependencies);
+}
+
+/** One option: its locator, label (labelDdos joined) and hide projections. */
+async function buildDatalistItem(
+	table: string,
+	targetSection: string,
+	sectionId: number,
+	sources: DatalistSources,
+	lang: string,
+): Promise<DatalistItem> {
+	const { labelDdos, hideDdos } = sources;
+	const labelParts: string[] = [];
+	const hideItems: DatalistHideItem[] = [];
+	// ONE record read feeding both projections (PHP instantiates a component per
+	// ddo against the same row) — the read is the expensive part, and a
+	// 60k-option thesaurus cannot afford two.
+	const record =
+		labelDdos.length > 0 || hideDdos.length > 0
+			? await memoizedReadMatrixRecord(table, targetSection, sectionId)
+			: null;
+	if (record !== null) {
+		for (const ddo of labelDdos) labelParts.push(await resolveDdoLabel(record, ddo.tipo, lang));
+		for (const ddo of hideDdos) {
+			hideItems.push({
+				literal: await resolveDdoLabel(record, ddo.tipo, lang),
+				tipo: ddo.tipo,
+				section_id: sectionId,
+				section_tipo: targetSection,
+			});
+		}
+	}
+	return {
+		// The DB column is already an int — no cast in either direction (a
+		// String() here is what made every new select-family value persist as a
+		// string; WC-2026-08-10-section-id-int-canonical).
+		value: { section_tipo: targetSection, section_id: sectionId },
+		label: labelParts.join(' | '),
+		section_id: sectionId,
+		hide: hideItems,
+	};
+}
+
+/**
+ * Sort (PHP get_list_of_values): properties.sort_by custom rule when declared,
+ * else natural-ascending label.
+ */
+function sortDatalistItems(items: DatalistItem[], componentProperties: unknown): void {
+	const sortBy = (
+		componentProperties as { sort_by?: { path?: string; direction?: string }[] } | null
+	)?.sort_by;
+	const customSort = Array.isArray(sortBy) ? sortBy[0] : undefined;
+	if (customSort === undefined) {
+		items.sort((a, b) => strnatcmp(a.label, b.label));
+		return;
+	}
+	const path = String(customSort.path ?? 'label');
+	const sign = customSort.direction === 'DESC' ? -1 : 1;
+	items.sort(
+		(a, b) =>
+			sign *
+			compareSortValues(
+				(a as unknown as Record<string, unknown>)[path] ?? 0,
+				(b as unknown as Record<string, unknown>)[path] ?? 0,
+			),
+	);
+}
+
+/** Numeric when both sides are numbers (or numeric strings), else natural order. */
+function compareSortValues(valueA: unknown, valueB: unknown): number {
+	if (isSortNumeric(valueA) && isSortNumeric(valueB)) return Number(valueA) - Number(valueB);
+	return strnatcmp(String(valueA), String(valueB));
+}
+
+function isSortNumeric(value: unknown): boolean {
+	return typeof value === 'number' || /^\d+(\.\d+)?$/.test(String(value));
+}
+
+/** Whether a build at `generations` may be stored for its dependencies. */
+function mayRememberDatalist(
+	dependencies: readonly string[] | null,
+	generations: DerivedGenerations,
+): boolean {
+	// undeclared (deep-path labels): the global generation, evicted by any write
+	return dependencies === null
+		? mayMemoizeDerivedAt(generations)
+		: mayMemoizeSectionsAt(generations, dependencies);
+}
+
+/** Index a stored key under every section whose write evicts it. */
+function indexDatalistKey(cacheKey: string, dependencies: readonly string[] | null): void {
 	for (const targetSection of dependencies ?? [ANY_SECTION]) {
 		let keysOfSection = datalistKeysBySection.get(targetSection);
 		if (keysOfSection === undefined) {
