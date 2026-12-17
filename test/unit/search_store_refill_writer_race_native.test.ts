@@ -86,6 +86,9 @@ describe('RCZ-079: a writer committing during the per-table refill', () => {
 			);
 			await writer.unsafe('COMMIT', []);
 			const response = await refill;
+			// FLOOR: the refill really ran over its one table and refilled a store that holds rows
+			expect(response.success, 'the refill skipped its table').toBe(1);
+			expect(Number(response.matrix_string_search_rows)).toBeGreaterThan(0);
 			expect(response.errors).toEqual([]);
 		} finally {
 			await writer.unsafe('ROLLBACK', []).catch(() => undefined);

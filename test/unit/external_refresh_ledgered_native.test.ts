@@ -207,7 +207,8 @@ describe('the refresh door owes its observers through the ledger (RCZ-087)', () 
 			const mine = inserts.mock.calls
 				.map((call) => call[0])
 				.filter((task) => task.target.sectionTipo === TERM && task.target.sectionId === TERM_ID);
-			expect(mine.length, 'the refresh wrote its obligation row').toBe(1);
+			// FLOOR: the spy saw the refresh's own obligation insert
+			expect(mine, 'the refresh wrote its obligation row').toHaveLength(1);
 			const payload = mine[0]?.payload as {
 				changes: { tipo: string; saved: { section_tipo: string; section_id: unknown }[] }[];
 			};
@@ -242,7 +243,9 @@ describe('the refresh door owes its observers through the ledger (RCZ-087)', () 
 			settle.mockRestore();
 		}
 		expect(await addresses(TERM, TERM_ID, MIRROR)).toEqual([`${REF}/${REF_ID}`]);
-		expect(rows.length, 'the obligation survived the refresh').toBe(1);
+		// FLOOR: termTasks() — the census every `toEqual([])` on the pending rows in this file
+		// reads — sees a live obligation row (a query that matched nothing would leave them vacuous)
+		expect(rows, 'the obligation survived the refresh').toHaveLength(1);
 		// the derived state is lost meanwhile (what the crash took) …
 		await plantRaw(REF, REF_ID, SECOND, []);
 		// … and the next boot's replay re-derives it from the row, then settles it
