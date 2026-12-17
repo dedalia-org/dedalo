@@ -20,8 +20,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import {
@@ -29,6 +28,7 @@ import {
 	exportDirRefusal,
 } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import { copyProgramPathRefusal, gzipToFileProgram } from '../../src/core/ontology/copy_program.ts';
+import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import {
 	REPO_ROOT,
@@ -36,8 +36,8 @@ import {
 	writePathSourceFiles,
 } from '../helpers/write_path_corpus.ts';
 
-const scratch = mkdtempSync(join(tmpdir(), 'dedalo_copy_program_'));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+const scratch = scratchDir('copy_program');
+afterAll(() => removeScratchDir(scratch));
 
 /** Run `program` through /bin/sh with `input` on stdin, as psql's TO PROGRAM does. */
 function runAsPsqlWould(program: string, input: string): number {
@@ -75,14 +75,14 @@ describe('1. a directory with a space and literal metacharacters works, and writ
 describe('2. the bytes that keep a meaning are refused by name; a substitution never runs', () => {
 	const canary = join(scratch, 'PWNED');
 	test.each([
-		[`/tmp/$(touch ${canary})/f.gz`, '$'],
-		[`/tmp/\`touch ${canary}\`/f.gz`, '`'],
-		["/tmp/o'brien/f.gz", "'"],
-		['/tmp/say "hi"/f.gz', '"'],
-		['/tmp/back\\slash/f.gz', '\\'],
-		['/tmp/new\nline/f.gz', '\n'],
-		['/tmp/tab\there/f.gz', '\t'],
-		['/tmp/nul\u0000/f.gz', '\u0000'],
+		[`${scratch}/$(touch ${canary})/f.gz`, '$'],
+		[`${scratch}/\`touch ${canary}\`/f.gz`, '`'],
+		[`${scratch}/o'brien/f.gz`, "'"],
+		[`${scratch}/say "hi"/f.gz`, '"'],
+		[`${scratch}/back\\slash/f.gz`, '\\'],
+		[`${scratch}/new\nline/f.gz`, '\n'],
+		[`${scratch}/tab\there/f.gz`, '\t'],
+		[`${scratch}/nul\u0000/f.gz`, '\u0000'],
 	])('%j', (path, byte) => {
 		expect(gzipToFileProgram(path)).toBeNull();
 		expect(copyProgramPathRefusal(path)).toContain(JSON.stringify(byte));

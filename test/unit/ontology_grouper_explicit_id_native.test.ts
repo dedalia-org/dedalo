@@ -87,7 +87,7 @@ describe('RCZ-277 — ensureMatrixRecord asks the explicit-id headroom', () => {
 			// the saved dangling locator (saves never refuse one) — scratch, rolled back
 			await sql.unsafe(
 				`INSERT INTO matrix_ontology (section_tipo, section_id, relation)
-				 VALUES ('zzrcz2770', 1, $1::text::jsonb)`,
+				 VALUES ('zzrzg2770', 1, $1::text::jsonb)`,
 				[JSON.stringify({ ontology15: [{ section_tipo: SECTION, section_id: String(far) }] })],
 			);
 			try {

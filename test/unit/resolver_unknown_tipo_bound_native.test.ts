@@ -186,7 +186,7 @@ describe('resolver: an over-long tipo is never retained (RCZ-035)', () => {
 		const chars = unknownTipoMemoKeyChars();
 		const body = '1'.repeat(1 << 20);
 		for (let i = 0; i < 64; i++) {
-			const huge = `zzqw${letters(i)}${body}`;
+			const huge = `zzrzw${letters(i)}${body}`;
 			await touch(huge);
 			expect(await getNode(huge)).toBeNull();
 			expect(await getSectionRealTipo(huge)).toBe(huge);
@@ -199,7 +199,7 @@ describe('resolver: an over-long tipo is never retained (RCZ-035)', () => {
 		expect(unknownTipoMemoKeyChars()).toBe(chars);
 		expect(resolverCacheSizes()).toEqual(sizes);
 		// control: the grammar's own bound — a well-formed 64-char unknown tipo IS memoized
-		const longest = `zzqx${'9'.repeat(60)}`;
+		const longest = `zzrzx${'9'.repeat(59)}`;
 		expect(longest.length).toBe(64);
 		expect(await getNode(longest)).toBeNull();
 		expect(unknownTipoMemoKeyChars()).toBe(chars + 64);
