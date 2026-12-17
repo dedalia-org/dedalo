@@ -13,7 +13,7 @@
  * and young transfers, and is throttled by the stamp FILE; (4) a listing by one user
  * collects another user's abandoned transfer (the RCX-091 case).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	closeSync,
 	existsSync,
@@ -29,6 +29,7 @@ import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { listStagedFiles } from '../../src/core/media/ingest/staged_files.ts';
+import * as stagingGc from '../../src/core/media/ingest/staging_gc.ts';
 import {
 	maybeSweepAllStaging,
 	STAGING_ORPHAN_TTL_MS,
@@ -151,7 +152,16 @@ describe('the install-wide staging sweep (RCX-091)', () => {
 		);
 		rmSync(resolve(stagingBase(ROOT), STAGING_SWEEP_STAMP), { force: true });
 		mkdirSync(stagingDir(62, 'image', ROOT), { recursive: true });
-		listStagedFiles(62, 'image', ROOT);
+		// The CALL is measured (the sweep is async: a leftover file proves nothing).
+		const sweep = spyOn(stagingGc, 'maybeSweepAllStaging');
+		let calls = -1;
+		try {
+			listStagedFiles(62, 'image', ROOT);
+			calls = sweep.mock.calls.length;
+		} finally {
+			sweep.mockRestore();
+		}
+		expect(calls, 'no install-wide sweep from a listing').toBe(0);
 		expect(existsSync(orphan), 'the install-wide walk is the background sweeper’s').toBe(true);
 		rmSync(orphan, { recursive: true, force: true });
 	});
