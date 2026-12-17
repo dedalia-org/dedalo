@@ -403,8 +403,19 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 	test('census: no source drops an admin principal before a scope decision', () => {
 		const shortcut = [
 			/isGlobalAdmin\s*\?\s*undefined\b/,
-			/isGlobalAdmin\s*\|\|\s*\(?\s*await\s+(?:isRecordInScope|principalCanAccessRecord|filterLocatorsInScope|scopeRecords)\b/,
+			// an admin `?:` or `||` ahead of a scope door IN THE SAME STATEMENT — the
+			// company pick's helper included, so a shortcut wrapped around the helper at
+			// its call site is caught too (review fold: the outcome leg calls the helper)
+			/isGlobalAdmin\s*(?:\?|\|\|)[^;{}]{0,240}?\b(?:isRecordInScope|principalCanAccessRecord|filterLocatorsInScope|scopeRecords|readableCompanyEntityId)\s*\(/,
 		];
+		// the pattern convicts the shortcut shapes it names (anti-vacuity)
+		for (const planted of [
+			'const id = principal.isGlobalAdmin ? Number(raw) : await readableCompanyEntityId(t, raw, principal);',
+			'const ok = principal.isGlobalAdmin || (await isRecordInScope(t, id, principal));',
+			'const p = principal.isGlobalAdmin ? undefined : principal;',
+		]) {
+			expect([planted, shortcut.some((pattern) => pattern.test(planted))]).toEqual([planted, true]);
+		}
 		const root = join(import.meta.dir, '..', '..');
 		const offenders: string[] = [];
 		let scanned = 0;
