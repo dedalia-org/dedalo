@@ -34,6 +34,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import * as matrix from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
@@ -453,6 +454,35 @@ describe.skipIf(!DB_READY)('M + E: the membership prune and the executor', () =>
 		expect(report.bulk_process_id).toBeNull();
 		expect(report.created).toEqual([]);
 		expect(await links(caller)).toEqual([]);
+	});
+
+	test('E (RCZ-262): a run past the request budget is refused before its FIRST IRI commits', async () => {
+		// The budget was charged per IRI OUTSIDE runIri's try: once IRI 1 committed,
+		// IRI 2's charge threw out of executeRdfImport — IRI 1's records stayed linked
+		// and created, and the caller got an error instead of the report naming them.
+		// Every IRI's ops are now charged before the first one runs.
+		const measure = new RequestBudget(1_000_000);
+		const probeCaller = await newRecord();
+		await runWithRequestBudget(measure, () => rdf(probeCaller, [creatorsPlan('budget-probe', 2)]));
+		const oneIri = measure.spent;
+		expect(oneIri).toBeGreaterThan(0);
+		const caller = await newRecord();
+		const tight = new RequestBudget(oneIri + 1); // IRI 1 alone fits; the run does not
+		const refused = await runWithRequestBudget(tight, () =>
+			rdf(caller, [creatorsPlan('budget-a', 2), creatorsPlan('budget-b', 2)]),
+		).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		expect(isDedaloError(refused) && refused.code).toBe('request.budget_exceeded');
+		expect(await links(caller)).toEqual([]); // nothing of IRI 1 committed
+		// control: the same run within its budget imports both IRIs
+		const roomy = new RequestBudget(oneIri * 4);
+		const report = await runWithRequestBudget(roomy, () =>
+			rdf(caller, [creatorsPlan('budget-c', 2), creatorsPlan('budget-d', 2)]),
+		);
+		expect(report.iris.map((iri) => iri.failure)).toEqual([undefined, undefined]);
+		expect(await links(caller)).toHaveLength(4);
 	});
 
 	test('E (RCY-052): N intermediates cost O(N) record reads — created, then found again', async () => {

@@ -1913,8 +1913,6 @@ async function runIri(
 	// claim or write, as a failed IRI.
 	const refusal = planBoundsRefusal(plan.ops);
 	if (refusal !== null) return failedReport(report, refusal);
-	// each op is a find, a write or a create: the request pays for them first (C3)
-	chargeRequestBudget(plan.ops.length, 'tool_import_rdf.execute_ops');
 	const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
 	report.skipped.push(...onTarget.skipped);
 	const run = newIriRun(caller, principal, bulk, report);
@@ -1996,6 +1994,18 @@ export async function executeRdfImport(request: RdfImportRequest): Promise<RdfIm
 			plans.map((plan) => emptyIriReport(plan.subject)),
 		);
 	}
+	// Each op is a find, a write or a create: the request pays for EVERY IRI's ops
+	// BEFORE the first IRI commits (C3; RCZ-262). Charged per IRI, the charge of IRI
+	// n threw out of the run after IRIs 1..n-1 had committed — their records stayed,
+	// the caller got an error instead of the report naming them. A plan past its
+	// bounds is not charged: runIri fails it before any work.
+	chargeRequestBudget(
+		plans.reduce(
+			(units, plan) => (planBoundsRefusal(plan.ops) === null ? units + plan.ops.length : units),
+			0,
+		),
+		'tool_import_rdf.execute_ops',
+	);
 	const iris: RdfIriReport[] = [];
 	return withLazyLiveBulkRun(async ({ enter, leave }) => {
 		const bulk: LazyBulk = {
