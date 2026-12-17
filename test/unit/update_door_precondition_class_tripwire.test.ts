@@ -37,6 +37,7 @@ import {
 	enterDestructiveDoor,
 	enterDoor,
 	holdUpdateRunLock,
+	holdUpdateRunLockForScript,
 } from '../../src/core/update/door_class.ts';
 import {
 	INFLIGHT_FILE,
@@ -687,6 +688,75 @@ describe('4. terminal-run orders and a queued job’s start (RCZ-040, RCZ-144)',
 				deps(root),
 			);
 			expect(restored).toBe(true);
+		},
+	);
+
+	/**
+	 * Review pass 2 of the Z8 range (#7 #9): the OPERATOR SCRIPT door
+	 * (holdUpdateRunLockForScript — migrate_section_id_locators --apply) meets the same
+	 * run-door answer, before the lock AND under it: an order planted while the lock is
+	 * being taken is caught by the re-check, the body never runs, the lock is released.
+	 */
+	test.each([
+		['rollback_ordered', orderedOut],
+		['restore_pending', restorePending],
+	] as const)(
+		'%s: the operator script door refuses before the lock and again under it',
+		async (rule, plant) => {
+			const SCRIPT = 'migrate_section_id_locators';
+			// 1. before the lock: refused, the lock never asked for, the body never run
+			const planted = scratchRoot();
+			await writeRunJournal(planted, plant());
+			let acquired = 0;
+			let ran = false;
+			const before = await holdUpdateRunLockForScript(
+				SCRIPT,
+				async () => {
+					ran = true;
+				},
+				{
+					runsRoot: planted,
+					imageRequestOutstanding: NO_IMAGE,
+					acquire: async () => {
+						acquired++;
+						return { release: async () => {} };
+					},
+				},
+			).catch((error: unknown) => error);
+			expect(ruleOf(before)).toBe(`update.refused/${rule}`);
+			expect(acquired).toBe(0);
+			expect(ran).toBe(false);
+			// 2. under the lock: the order lands WHILE the lock is taken — the re-check refuses
+			const racing = scratchRoot();
+			const lock = freeLock();
+			const under = await holdUpdateRunLockForScript(
+				SCRIPT,
+				async () => {
+					ran = true;
+				},
+				{
+					runsRoot: racing,
+					imageRequestOutstanding: NO_IMAGE,
+					acquire: async () => {
+						await writeRunJournal(racing, plant());
+						return lock.acquire();
+					},
+				},
+			).catch((error: unknown) => error);
+			expect(ruleOf(under)).toBe(`update.refused/${rule}`);
+			expect(ran).toBe(false);
+			expect(lock.state.held).toBe(false);
+			// control: an empty runs root runs the body and releases the lock
+			const clean = freeLock();
+			await holdUpdateRunLockForScript(
+				SCRIPT,
+				async () => {
+					ran = true;
+				},
+				{ runsRoot: scratchRoot(), imageRequestOutstanding: NO_IMAGE, acquire: clean.acquire },
+			);
+			expect(ran).toBe(true);
+			expect(clean.state.held).toBe(false);
 		},
 	);
 

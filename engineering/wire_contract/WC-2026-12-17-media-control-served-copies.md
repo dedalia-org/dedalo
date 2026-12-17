@@ -16,9 +16,11 @@
   `rules.nginx.served_copy`: `{ kind: 'none' }`, or `{ kind: 'checked', up_to_date, paths,
   refresh_command? }` (`refresh_command` is set only when the copy is stale; it is the
   `--refresh-units` verb line). `custom_override_stored` (any JSON) is present ONLY when
-  `ts_state.json` holds a value the widget never writes (anything but null / `false` /
-  `'private'` / `'publication'`). It is shown verbatim, and `custom_override` stays the
-  reading in force. Additive: every earlier key is unchanged. The mode-change `msg` no longer
+  `ts_state.json` holds a value the override grammar does not admit (protection.ts
+  `storedOverrideState`, the parser the resolver uses: `'private'` / `'publication'` /
+  `false` / `'false'` / `'off'` / `'0'`, trimmed — anything else, e.g. a typo or `true`).
+  It is shown verbatim, and `custom_override` stays the reading in force (an invalid value
+  reads as the fail-closed `publication`; a hand-written but valid `'off'` is not flagged). Additive: every earlier key is unchanged. The mode-change `msg` no longer
   says "applies immediately":
   - On an installer instance it names each web server whose copy is behind, with the refresh
     clause.
