@@ -13,7 +13,10 @@
  *    that one expression rewritten — nothing else may drift. The
  *    relation_children / relation_index leaves key the row's FULL identity
  *    (RCX-130/281, WC-2026-12-06-search-row-identity-keys): rewritten the same
- *    named way.
+ *    named way. The relation_index `*` leaf whose step omits section_tipo
+ *    (RCZ-101, WC-2026-12-16-search-picker-date-index-mcp-bounds) was dropped
+ *    (`false`); it now renders EXACTLY the with-section `*` predicate — its
+ *    expected value is derived from that case, named and counted.
  * 2. Every classifier's twin/has is POSITIVE (classifies 'pos'), renders a
  *    real clause, and every internal mode is reachable only through the
  *    structured opts argument — no q string classifies into one.
@@ -119,6 +122,11 @@ function paddedDateBounds(expected: string): string {
 	});
 }
 
+// RCZ-101 (WC-2026-12-16-search-picker-date-index-mcp-bounds): the unnamed-section
+// `*` leaf renders the same row-keyed predicate as the with-section one, never a drop.
+const UNNAMED_INDEX_CASE = 'relation_index|nosection';
+const NAMED_INDEX_CASE = 'relation_index|*';
+
 /** The deliberate rewrites (RCX-130/281/280/282/283), counted so they cannot go vacuous. */
 function rowIdentityRewrite(key: string, expected: string): string {
 	if (key.startsWith('date|') && key.includes('|matrix_time_machine|'))
@@ -154,12 +162,17 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let exempt = 0;
 		let caseFolded = 0;
 		let rowIdentity = 0;
+		let unnamedIndex = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
 				continue;
 			}
 			let expected = JSON.stringify(before[key]);
+			if (key === UNNAMED_INDEX_CASE && expected === '{"result":false}') {
+				expected = JSON.stringify(before[NAMED_INDEX_CASE]);
+				unnamedIndex++;
+			}
 			if (isStringCaseFoldCase(key)) {
 				const rewritten = expected.replaceAll(CASE_SENSITIVE_EQ, CASE_FOLDED_EQ);
 				if (rewritten !== expected) caseFolded++;
@@ -175,6 +188,8 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(caseFolded).toBeGreaterThan(0);
 		// the row-identity rewrites really happened (children + both index arms)
 		expect(rowIdentity).toBeGreaterThan(2);
+		// the RCZ-101 rewrite really happened, exactly once
+		expect(unnamedIndex).toBe(1);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);

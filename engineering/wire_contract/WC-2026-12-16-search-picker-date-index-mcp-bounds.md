@@ -25,9 +25,13 @@ picker sends; a caller who means "no match" for such text sends no date clause.
 the text leaf kept), RCZ-101 (`*`/`!*` with and without `section_tipo`, executed), RCZ-024 (census:
 every array of every tool input declares a max; oversized `order` refused; deep filter refused by
 the walk; one label resolved once). `test/unit/relation_index_semijoin_native.test.ts` (the
-unnamed-section leg now asserts the rendered predicate).
+unnamed-section leg now asserts the rendered predicate). `test/unit/builder_shallow_snapshot.test.ts`
+(RCZ-101, added 2026-12-17: the `relation_index|nosection` case is a named, counted rewrite — its
+expected value is the with-section `*` case's, so it renders the same predicate, never `false`).
 
-**Fixture interaction (DEC-14b):** none — no frozen fixture carries these shapes; no re-harvest.
+**Fixture interaction (DEC-14b):** no frozen ORACLE fixture carries these shapes; no re-harvest.
+`test/fixtures/builder_shallow_snapshot.json` (the 2026-09-24 builder snapshot) keeps its
+`relation_index|nosection: false` byte-for-byte; the gate rewrites it by name instead of re-capturing it.
 
 ## Addendum 2026-12-17 — the `$and` widening is the contract (RCZ-100, owner ruling)
 
