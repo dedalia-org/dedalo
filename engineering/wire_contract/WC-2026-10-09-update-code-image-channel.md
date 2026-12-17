@@ -165,7 +165,12 @@ unchanged. Gate: `image_update_script_native` (RCD-12 block: stub + REAL git cas
 NEW image renders it from the install record (`.dedalo-install/`, on stdin to
 `scripts/ops/stack_site_render.ts`, network-less one-off container). `status: failed`, nothing
 re-pinned, the previous site in place: the image refused the record (broken, foreign, an answer
-the site needs is absent — no value invented at update time) or the new site failed `nginx -t`.
+the site needs is absent — no value invented at update time), the new site failed `nginx -t`, or
+the previous site could not be copied aside or the new one put in place. `status: failed` with this
+detail ALSO means: a previous site an interrupted run left (`….pre-update`) could not be put back
+or nginx could not be recreated on it — nothing re-pinned, and the served site may NOT be the
+previous one; the copy is kept and the host updater's next pass retries (`--recover`). The same
+outcome from `--recover` itself.
 `status: rolled_back` with this detail: the engine came up healthy but nginx could not be
 recreated with the new site — the previous image, pin and site are back. An unstamped (or
 foreign-stamped) site is kept and named with the command that renders it by hand; it never
@@ -173,7 +178,9 @@ refuses the update. A byte-identical render touches nothing. Gates: `image_updat
 (RCZ-030 block), `install_stack_nginx_native` (the renderer and its entry).
 
 **Version skew of the new detail (who records it).** Every path that emits `site_render_failed`
-leaves the FROM image pinned, so the outcome is recorded by the FROM engine (the host updater's
+leaves the FROM image pinned — except a `rollback_failed` whose re-tag or re-pin failed (TARGET
+still pinned, so the TARGET engine records it, and it knows the detail) — so the outcome is
+recorded by the FROM engine (the host updater's
 `channel_oneoff`, then the running engine). An engine older than this addendum validates
 `detail` against its own closed `OUTCOME_DETAILS`, rejects the outcome, and the request is later
 settled as `failed / interrupted` by the orphan sweep: the panel shows *interrupted* and the real

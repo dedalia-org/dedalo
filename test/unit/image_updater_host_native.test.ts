@@ -553,13 +553,30 @@ describe('a request a previous pass never finished', () => {
 describe('a previous nginx site an interrupted update left', () => {
 	const PREV = 'deploy/nginx.docker.generated.conf.pre-update';
 
-	test('alone (no pin marker): the pass runs --recover, which puts it back', () => {
+	test('alone (no pin marker): the pass runs --recover, BEFORE the engine is touched (heartbeat)', () => {
 		const stack = makeStack();
 		writeFileSync(join(stack.dir, PREV), '# the previous site\n');
 		const result = runUpdater(stack);
 		expect(result.code, result.stderr).toBe(0);
 		expect(result.calls).toContain('update --recover');
 		expect(result.stderr + result.stdout).toContain('interrupted before it re-pinned');
+		// review 3 #14: the site is settled before the pass reaches the engine
+		const heartbeat = result.calls.findIndex((line) => HEARTBEAT.test(line));
+		expect(heartbeat).toBeGreaterThan(-1);
+		expect(result.calls.indexOf('update --recover')).toBeLessThan(heartbeat);
+	});
+
+	test('--recover fails: said, left for the next pass, and the pass goes on (the heartbeat still beats)', () => {
+		const stack = makeStack({ state: { update_silent: '' } });
+		writeFileSync(join(stack.dir, PREV), '# the previous site\n');
+		const result = runUpdater(stack);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stderr + result.stdout).toContain(
+			'the previous site could not be put back (exit 1) — it is left for the next pass',
+		);
+		const heartbeat = result.calls.findIndex((line) => HEARTBEAT.test(line));
+		expect(heartbeat).toBeGreaterThan(result.calls.indexOf('update --recover'));
+		expect(result.calls.indexOf('update --recover')).toBeGreaterThan(-1);
 	});
 
 	test('beside a pin marker: left to reconcile_pin, whose rollback restores it — --recover runs once', () => {

@@ -504,7 +504,8 @@ export async function importHierarchyRows(
  * An extra announcement after a rollback only re-reads what is there (idempotent). LIMIT:
  * a transaction still `in progress` when KILLED_UNIT_SETTLE_MS ran out is announced
  * BEFORE it may commit; a read in between can re-cache the old rows and nothing announces
- * the later commit (no second read of its outcome exists yet — ledgered as open).
+ * the later commit. OPEN: no second read of its outcome exists yet — the fix is a deferred
+ * re-read of the xid's status that announces on a later `committed`.
  */
 async function announceIfMaybeCommitted(seeds: SeedFiles, res: ImportUnitResult): Promise<void> {
 	if (res.aborted?.outcome !== 'unknown') return;

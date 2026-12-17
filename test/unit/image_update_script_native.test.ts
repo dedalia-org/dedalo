@@ -45,6 +45,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -414,6 +415,9 @@ exec ${REAL_MKTEMP} "$@"
  */
 const SYNC_STUB = `#!/bin/bash
 S="$STUB_STATE"
+# every call's arguments, in order (review 3 #7: the site copy's removal made durable
+# before the pin marker's)
+printf '%s\\n' "$*" >>"$S/sync_calls"
 if [ "$1" = .dedalo-image-update.pin ] && [ -e "$S/signal_on_marker_sync" ]; then
 	sig="$(cat "$S/signal_on_marker_sync")"; rm -f "$S/signal_on_marker_sync"
 	kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
@@ -438,11 +442,37 @@ const REAL_MV = Bun.which('mv', { PATH: '/usr/bin:/bin' }) ?? '/bin/mv';
 const MV_STUB = `#!/bin/bash
 ${REAL_MV} "$@" || exit
 for last in "$@"; do :; done
+# kill_on_mv_to: SIGKILL ONCE right after a mv onto the path the flag names (review 3 #0:
+# each rename of the site swap, a power cut between them)
+if [ -e "$STUB_STATE/kill_on_mv_to" ] && [ "$last" = "$(cat "$STUB_STATE/kill_on_mv_to")" ]; then
+	rm -f "$STUB_STATE/kill_on_mv_to"
+	kill -KILL "$(cat .dedalo-image-update.lock/pid)"
+fi
 if [ "$last" = .dedalo-image-update.pin ] && [ -e "$STUB_STATE/signal_on_marker_mv" ]; then
 	sig="$(cat "$STUB_STATE/signal_on_marker_mv")"; rm -f "$STUB_STATE/signal_on_marker_mv"
 	kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
 fi
 exit 0
+`;
+
+/**
+ * cp: the real one, except `cp_partial_fail` — a copy into the site's temporary copy
+ * (deploy/.nginx-site-copy.*) writes HALF the source and fails, as ENOSPC or a signal
+ * mid-write does (review 3 #1/#3).
+ */
+const REAL_CP = Bun.which('cp', { PATH: '/usr/bin:/bin' }) ?? '/bin/cp';
+const CP_STUB = `#!/bin/bash
+for last in "$@"; do :; done
+case "$last" in
+	deploy/.nginx-site-copy.*)
+		if [ -e "$STUB_STATE/cp_partial_fail" ]; then
+			for src in "$@"; do [ -f "$src" ] && [ "$src" != "$last" ] && break; done
+			head -c "$(( $(wc -c <"$src") / 2 ))" "$src" >"$last"
+			exit 1
+		fi
+		;;
+esac
+exec ${REAL_CP} "$@"
 `;
 
 // ---------------------------------------------------------------------------
@@ -530,6 +560,7 @@ function makeStack(situation: Situation = {}): Stack {
 		sync: SYNC_STUB,
 		mktemp: MKTEMP_STUB,
 		mv: MV_STUB,
+		cp: CP_STUB,
 	};
 	if (situation.cosign !== false) stubs.cosign = COSIGN_STUB;
 	for (const [name, body] of Object.entries(stubs)) {
@@ -2391,6 +2422,27 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 		expect(killed.env).toBe(repinned(stack, '7.0.1'));
 	});
 
+	test('--recover with a checkout marker AND a previous site it cannot serve: the checkout goes back FIRST, the site failure does not block it (review 3 #9)', () => {
+		const stack = operatorStack({ signal_on_build: 'KILL' });
+		const before = checkoutOf(stack);
+		runUpdate(stack, ['--version', '7.0.1']);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(true);
+		// a site the dead run had replaced, its nginx that cannot be recreated now
+		const site = 'deploy/nginx.docker.generated.conf';
+		mkdirSync(join(stack.dir, 'deploy'), { recursive: true });
+		writeFileSync(join(stack.dir, site), '# the new site\n');
+		writeFileSync(join(stack.dir, `${site}.pre-update`), '# the previous site\n');
+		writeFileSync(join(stack.state, 'nginx_up_fail'), '');
+		rmSync(join(stack.state, 'signal_on_build'), { force: true });
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code).not.toBe(0);
+		expect(recovered.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+		expect(checkoutOf(stack)).toEqual(before);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		// the copy kept for the next pass
+		expect(existsSync(join(stack.dir, `${site}.pre-update`))).toBe(true);
+	});
+
 	test("mark_pin_healthy's fallback (healthy=1 cannot be written), then KILLED: no lone checkout marker; the release checkout stays", () => {
 		const stack = operatorStack({ mktemp_fail_healthy: '', signal_on_image_ls: 'KILL' });
 		const killed = runUpdate(stack, ['--version', '7.0.1']);
@@ -3041,6 +3093,27 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		// back to the install's, then rendered again by THIS run from the new image
 		expect(siteAfter(stack)).toBe(NEW_SITE);
 		expect(at(result.calls, NGINX_TEST_CALL)).toBeGreaterThan(-1);
+		// the previous site SERVED before this run renders (review 3 #11): nginx recreated
+		// on it under the pin that runs, ahead of the render
+		const served = result.calls.filter((line) => NGINX_RECREATE.test(line));
+		expect(served.length).toBeGreaterThan(0);
+		expect(served[0]).toContain('[DEDALO_VERSION=7.0.0]');
+		expect(result.calls.indexOf(served[0] ?? '')).toBeLessThan(at(result.calls, RENDER_CALL));
+	});
+
+	test('a previous site an earlier run left that cannot be served stops the update before it renders: failed / site_render_failed, nothing re-pinned, the copy kept', () => {
+		const stack = siteStack(NEW_SITE, { render: NEW_SITE, nginx_up_fail: '' });
+		writeFileSync(join(stack.dir, `${SITE}.pre-update`), OLD_SITE);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+		validSiteOutcome(result);
+		expect(result.env).toBe(stack.envBefore);
+		expect(at(result.calls, RENDER_CALL)).toBe(-1);
+		expect(at(result.calls, /\] up -d dedalo backup$/)).toBe(-1);
+		// the bytes are back; the copy stays — the retry handle until nginx serves them
+		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(OLD_SITE);
+		expect(readFileSync(join(stack.dir, `${SITE}.pre-update`), 'utf8')).toBe(OLD_SITE);
 	});
 
 	test('a stack that does not serve the generated site (the trial) renders nothing', () => {
@@ -3096,7 +3169,8 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(killed.outcome).toBeNull();
 		expect(killed.env).toBe(stack.envBefore);
 		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
-		// the path held a whole file at every moment: the new site, its previous copy beside it
+		// the state the kill left: the new site at the name, its previous copy beside it
+		// (each moment of the swap itself: the kill-point gate below)
 		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(NEW_SITE);
 		expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
 		rmSync(join(stack.state, 'nginx_t_kill'));
@@ -3108,13 +3182,96 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(recreations(recovered.calls.slice(before))).toHaveLength(1);
 	});
 
-	test('a lone previous site whose nginx cannot be recreated: --recover fails loudly, naming it', () => {
+	test('a lone previous site whose nginx cannot be recreated: --recover fails loudly and KEEPS the copy; the next pass serves it', () => {
 		const stack = siteStack(NEW_SITE, { nginx_up_fail: '' });
 		writeFileSync(join(stack.dir, PREV), OLD_SITE);
 		const recovered = runUpdate(stack, ['--recover']);
 		expect(recovered.code).not.toBe(0);
+		expect(recovered.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+		validSiteOutcome(recovered);
+		expect(recovered.env).toBe(stack.envBefore);
 		expect(recovered.stderr).toContain('nginx could not be recreated with the previous');
 		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(OLD_SITE);
+		// review 3 #2/#8: the retry handle survives a failed recreate
+		expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
+		// the next pass (the failure gone): served, then dropped
+		const before = recovered.calls.length;
+		const again = runUpdate(stack, ['--recover']);
+		expect(again.code, again.stderr).toBe(0);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		expect(recreations(again.calls.slice(before))).toHaveLength(1);
+	});
+
+	// review 3 #0: a kill at EACH rename of the swap leaves a whole site at the name, and
+	// --recover serves the previous one. RED on the two-rename swap (site → copy, new →
+	// site): a kill between them left no file at the name (Docker then binds a directory).
+	for (const point of ['copy', 'site'] as const) {
+		test(`SIGKILL right after the swap's rename onto the ${point === 'copy' ? 'previous copy' : 'site'}: a whole site at the name; --recover serves the previous one`, () => {
+			const target = point === 'copy' ? PREV : SITE;
+			const stack = siteStack(OLD_SITE, { render: NEW_SITE, kill_on_mv_to: target });
+			const killed = runUpdate(stack, ['--version', '7.0.1']);
+			expect(killed.outcome).toBeNull();
+			expect(existsSync(join(stack.state, 'kill_on_mv_to')), 'the kill point was reached').toBe(
+				false,
+			);
+			expect(killed.env).toBe(stack.envBefore);
+			expect(statSync(join(stack.dir, SITE)).isFile()).toBe(true);
+			expect([OLD_SITE, NEW_SITE]).toContain(readFileSync(join(stack.dir, SITE), 'utf8'));
+			expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
+			const recovered = runUpdate(stack, ['--recover']);
+			expect(recovered.code, recovered.stderr).toBe(0);
+			expect(siteAfter(stack)).toBe(OLD_SITE);
+			expect(
+				readdirSync(join(stack.dir, 'deploy')).filter((name) =>
+					name.startsWith('.nginx-site-copy.'),
+				),
+			).toEqual([]);
+		});
+	}
+
+	test('a copy of the previous site that fails half-written touches nothing: failed / site_render_failed, the site intact, no copy left (review 3 #1/#3)', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, cp_partial_fail: '' });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+		validSiteOutcome(result);
+		expect(result.stderr).toContain('could not keep a copy');
+		expect(result.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		expect(
+			readdirSync(join(stack.dir, 'deploy')).filter((name) => name.startsWith('.nginx-site-copy.')),
+		).toEqual([]);
+		expect(at(result.calls, NGINX_TEST_CALL)).toBe(-1);
+	});
+
+	test("green: the site copy's removal is made durable BEFORE the pin marker's (review 3 #7)", () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(siteAfter(stack)).toBe(NEW_SITE);
+		const syncs = readFileSync(join(stack.state, 'sync_calls'), 'utf8').split('\n');
+		const dropped = syncs.lastIndexOf('deploy');
+		const markerGone = syncs.lastIndexOf('.');
+		expect(dropped).toBeGreaterThan(-1);
+		expect(markerGone).toBeGreaterThan(dropped);
+	});
+
+	test("mark_pin_healthy's fallback, then KILLED: the site copy went before the pin marker — --recover keeps the NEW site (review 3 #10)", () => {
+		const stack = siteStack(OLD_SITE, {
+			render: NEW_SITE,
+			mktemp_fail_healthy: '',
+			signal_on_image_ls: 'KILL',
+		});
+		const killed = runUpdate(stack, ['--version', '7.0.1']);
+		expect(killed.outcome).toBeNull();
+		expect(killed.stderr).toContain('could not mark');
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
+		expect(existsSync(join(stack.dir, PREV))).toBe(false);
+		rmSync(join(stack.state, 'signal_on_image_ls'));
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.stderr).not.toContain('putting the previous site back');
+		expect(siteAfter(stack)).toBe(NEW_SITE);
 	});
 
 	test('a rollback whose re-tag fails keeps the previous site for --recover (the marker stays); --recover then restores it', () => {

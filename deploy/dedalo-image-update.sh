@@ -372,8 +372,11 @@ mark_pin_healthy() {
 	fi
 	rm -f "$tmp"
 	say "could not mark $(pwd)/$PIN_MARKER healthy — removing it (the pin is confirmed)"
-	# the checkout marker first (a green build: the release checkout IS the stack)
+	# the checkout marker and the site's previous copy first (a green build: the release
+	# checkout IS the stack; the new site is served) — never a lone copy that
+	# reconcile_site would read as an interrupted run's (review 3 #10)
 	drop_checkout_marker
+	if [ "$SITE_OWNED" = 'true' ]; then drop_site_prev; fi
 	rm -f "$PIN_MARKER"
 	sync . 2>/dev/null || sync
 }
@@ -427,14 +430,19 @@ refuse_if_interrupted() {
 recover() {
 	local pinned="$FROM"
 	if ! [ -f "$PIN_MARKER" ]; then
-		SITE_OWNED='true'
-		restore_interrupted_site ||
-			finish failed site_render_failed "the previous $SITE_CONF ($(pwd)/$SITE_PREV) could not be put back and served — move it to $SITE_CONF by hand, then recreate the nginx service"
+		# the operator's checkout FIRST (review 3 #9): nginx is recreated under the stack
+		# file it names, and a site that cannot be served never blocks the checkout's return
+		local found='false'
 		if [ -f "$CHECKOUT_MARKER" ]; then
 			restore_interrupted_checkout
-			exit 0
+			found='true'
 		fi
-		say 'no interrupted update to recover'
+		if [ -f "$SITE_PREV" ]; then
+			SITE_OWNED='true' found='true'
+			restore_interrupted_site ||
+				finish failed site_render_failed "the previous site an interrupted update left ($(pwd)/$SITE_PREV) could not be put back and served — it is kept: the next pass retries, or copy it to $SITE_CONF by hand and recreate the nginx service"
+		fi
+		[ "$found" = 'true' ] || say 'no interrupted update to recover'
 		exit 0
 	fi
 	read_pin_marker ||
@@ -1141,43 +1149,79 @@ sync_site_paths() {
 	sync "$@" deploy 2>/dev/null || sync
 }
 
-# restore_site — the previous site back in place (status 1 when it cannot be): ONE
-# rename over the name, never a moment without a file there (a bind mount of a missing
-# source makes Docker create a DIRECTORY at it).
-restore_site() {
-	[ -f "$SITE_PREV" ] || return 0
-	mv -f "$SITE_PREV" "$SITE_CONF" || return 1
-	sync_site_paths "$SITE_CONF"
+# copy_into_place SRC DEST — SRC's bytes at DEST in ONE rename: a temporary copy in
+# deploy/, durable, renamed over DEST, the rename durable. Status 1: DEST untouched and
+# the temporary copy gone — a half-written file never takes a name (review 3 #1/#3).
+SITE_TMP_PREFIX='deploy/.nginx-site-copy.'
+copy_into_place() {
+	local tmp=''
+	tmp="$(mktemp "${SITE_TMP_PREFIX}XXXXXX")" || return 1
+	if cp -p "$1" "$tmp" && sync_site_paths "$tmp" && mv -f "$tmp" "$2"; then
+		sync_site_paths "$2"
+		return 0
+	fi
+	rm -f "$tmp"
+	return 1
 }
 
-# restore_interrupted_site — a run killed after it replaced the site and before it
-# re-pinned left the previous one beside it (the green paths drop it: settle_site, and
-# --recover's healthy-marker branch). Back first, and nginx recreated on it: a restart
-# since (a reboot) may run it on the new site under the old engine. Status 1: it could
-# not. The host updater runs this through --recover on its next pass (reconcile_site).
+# restore_site — the previous site's bytes back at the name (status 1: they could not
+# be). A COPY: $SITE_PREV stays until nginx serves what it holds (drop_site_prev) — the
+# retry handle of a run that dies between the two (review 3 #2/#8). Never a moment
+# without a file there (a bind mount of a missing source makes Docker create a DIRECTORY).
+restore_site() {
+	[ -f "$SITE_PREV" ] || return 0
+	copy_into_place "$SITE_PREV" "$SITE_CONF"
+}
+
+# drop_site_prev — the previous copy gone, durably: before the pin marker's removal on
+# green (settle order), so a crash never leaves it without the marker over a site that
+# went green (review 3 #7 — reconcile_site would put it back).
+drop_site_prev() {
+	[ -f "$SITE_PREV" ] || return 0
+	rm -f "$SITE_PREV"
+	sync deploy 2>/dev/null || sync
+}
+
+# restore_interrupted_site — a run killed after it kept the previous site aside and
+# before it re-pinned left it beside the name (the green paths drop it: settle_site,
+# mark_pin_healthy's fallback, --recover's healthy-marker branch). Back first, and nginx
+# recreated on it — a restart since (a reboot) may run it on the new site under the old
+# engine — and only then dropped. Status 1: it could not; $SITE_PREV stays, and the host
+# updater's next pass retries (reconcile_site → --recover).
 restore_interrupted_site() {
+	# a killed run's render and temporary copies: never a name the site is served from
+	rm -f "$SITE_TMP_PREFIX"?????? "$SITE_CONF.next"
 	[ -f "$SITE_PREV" ] || return 0
 	say "an earlier update replaced $SITE_CONF and was cut short before it re-pinned — putting the previous site back"
 	restore_site || {
-		say "could not put $SITE_PREV back"
+		say "could not copy $SITE_PREV back to $SITE_CONF"
 		return 1
 	}
 	dc up -d --no-build --no-deps --force-recreate nginx || {
 		say "nginx could not be recreated with the previous $SITE_CONF"
 		return 1
 	}
+	drop_site_prev
 }
 
-# settle_site STATUS — green keeps the new site; any other outcome puts the previous
-# one back, except a failed rollback whose marker stays (--recover's rollback does it).
+# settle_site STATUS — green keeps the new site (its previous copy dropped, durably).
+# Any other outcome of a run that replaced the site puts the previous one back and
+# drops the copy; if it cannot, the copy stays for --recover. Never another run's copy
+# (SITE_REPLACED false: an interrupted run's, kept for its own retry), never a failed
+# rollback's (its marker stays — --recover's rollback does it).
 settle_site() {
 	[ "$SITE_OWNED" = 'true' ] && [ -f "$SITE_PREV" ] || return 0
 	if [ "$1" = 'green' ]; then
-		rm -f "$SITE_PREV"
+		drop_site_prev
 		return 0
 	fi
+	[ "$SITE_REPLACED" = 'true' ] || return 0
 	pin_marker_stays "$1" && return 0
-	restore_site || say "could not put $SITE_PREV back — move it to $SITE_CONF by hand"
+	if restore_site; then
+		drop_site_prev
+		return 0
+	fi
+	say "could not copy $SITE_PREV back to $SITE_CONF — kept: the host updater's next pass puts it back (--recover), or copy it there by hand and recreate the nginx service"
 }
 
 # refresh_stack_site — step 7c (the header).
@@ -1186,7 +1230,7 @@ refresh_stack_site() {
 	[ "$(dedalo_env_get "$ENV_FILE" DEDALO_NGINX_CONF)" = "${SITE_CONF#deploy/}" ] || return 0
 	SITE_OWNED='true'
 	restore_interrupted_site ||
-		finish failed site_render_failed "the previous $SITE_CONF ($(pwd)/$SITE_PREV) an interrupted update left could not be put back and served — nothing re-pinned"
+		finish failed site_render_failed "the previous site an interrupted update left ($(pwd)/$SITE_PREV) could not be put back and served — it is kept for the next pass (--recover); nothing re-pinned"
 	stamp="$(head -n 1 "$SITE_CONF" 2>/dev/null || true)"
 	if ! [[ "$stamp" =~ $SITE_STAMP_RE ]]; then
 		say "kept $SITE_CONF: it does not start with the installer's stamp, so this update does not replace it. To render this release's site by hand: $(site_hand_command)"
@@ -1208,20 +1252,22 @@ refresh_stack_site() {
 		say "$SITE_CONF: unchanged in $TARGET"
 		return 0
 	fi
-	# The previous site COPIED aside (durable first), then the new one renamed over the
-	# name: the path always holds a whole file (review 2 #11/#12). The running nginx keeps
-	# the inode it opened (a bind mount follows it) until it is recreated.
-	cp -p "$SITE_CONF" "$SITE_PREV" && sync_site_paths "$SITE_PREV" "$next" &&
-		mv -f "$next" "$SITE_CONF" && sync_site_paths "$SITE_CONF" || {
+	# The previous site COPIED aside under its own name (copy_into_place: whole or absent),
+	# then the new one renamed over the name: the path always holds a whole file (review
+	# 2 #11/#12). The running nginx keeps the inode it opened (a bind mount follows it)
+	# until it is recreated. A copy that fails touched nothing: no restore (review 3 #1).
+	copy_into_place "$SITE_CONF" "$SITE_PREV" || {
 		rm -f "$next"
-		restore_site || true
-		finish failed site_render_failed "could not put the new $SITE_CONF in place — nothing re-pinned"
+		finish failed site_render_failed "could not keep a copy of $SITE_CONF before replacing it — nothing replaced, nothing re-pinned"
 	}
+	# from here any outcome but green puts the copy back (settle_site)
 	SITE_REPLACED='true'
-	dc run --rm --no-deps --entrypoint nginx nginx -t || {
-		restore_site || true
-		finish failed site_render_failed "the site $IMAGE:$TARGET renders fails nginx -t — the previous site is back, nothing re-pinned"
+	{ sync_site_paths "$next" && mv -f "$next" "$SITE_CONF" && sync_site_paths "$SITE_CONF"; } || {
+		rm -f "$next"
+		finish failed site_render_failed "could not put the new $SITE_CONF in place — the previous site is back, nothing re-pinned"
 	}
+	dc run --rm --no-deps --entrypoint nginx nginx -t ||
+		finish failed site_render_failed "the site $IMAGE:$TARGET renders fails nginx -t — the previous site is back, nothing re-pinned"
 	say "rendered $SITE_CONF from $IMAGE:$TARGET (nginx -t passed); nginx is recreated with it once the engine is healthy"
 }
 
@@ -1296,12 +1342,15 @@ roll_back() {
 	# the previous site, BEFORE nginx is recreated with it (RCZ-030)
 	local site_back='false'
 	if [ -f "$SITE_PREV" ] && [ "$SITE_OWNED" = 'true' ]; then
-		restore_site || finish rollback_failed "$failure" "could not put $SITE_PREV back in place"
+		restore_site || finish rollback_failed "$failure" "could not copy $SITE_PREV back to $SITE_CONF"
 		site_back='true'
 	fi
 	if dc up -d --no-build dedalo backup && health_wait; then
-		if [ "$site_back" = 'true' ] && ! dc up -d --no-build --no-deps --force-recreate nginx; then
-			finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — recreate the nginx service by hand"
+		if [ "$site_back" = 'true' ]; then
+			dc up -d --no-build --no-deps --force-recreate nginx ||
+				finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — recreate the nginx service by hand"
+			# served: the copy goes (kept until here — --recover's rollback redoes it)
+			drop_site_prev
 		fi
 		finish rolled_back "$failure" "back on $FROM, healthy — the update FAILED; the database backup is ${BACKUP_PATH:-not taken}"
 	fi
