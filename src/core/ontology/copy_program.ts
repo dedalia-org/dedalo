@@ -28,7 +28,7 @@
 import { isAbsolute } from 'node:path';
 
 /** The bytes that keep a meaning inside psql '…' + sh "…" (see the header). */
-const SHELL_HOSTILE = new Set(["'", '"', '\\', '$', '`']);
+const SHELL_HOSTILE: ReadonlySet<string> = new Set(["'", '"', '\\', '$', '`']);
 
 /** The first hostile byte of `path` (a SHELL_HOSTILE byte or a C0/DEL control), or null. */
 function firstHostileByte(path: string): string | null {
