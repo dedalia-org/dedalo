@@ -142,6 +142,7 @@ import { mediaJobs } from ${repoModule('src/core/media/jobs.ts')};
 import { getServerState, setServerState } from ${repoModule('src/core/resolve/server_state.ts')};
 import { updateVersion } from ${repoModule('src/core/update/engine.ts')};
 import { assertTestDatabase } from ${repoModule('src/core/test_data/test_database_marker.ts')};
+import { runWithRequestContext } from ${repoModule('src/core/security/request_context.ts')};
 await assertTestDatabase('maintenance_door_unbounded_native');
 const ROOT = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 /** How long the holder keeps the lock AFTER the action is seen waiting on it (> the 300ms ceiling). */
@@ -263,20 +264,28 @@ async function runExecute(source, options) {
 	// A move_* execute is a destructive_shared door (core/update/door_class.ts):
 	// maintenance mode, and the backup waived (its leg is gated in
 	// update_door_precondition_class_tripwire — this law is about the pool).
+	// Maintenance stays ON until the JOB ends, not just the dispatch: the queued job
+	// re-checks its door's preconditions when it STARTS (RCZ-144 job-start recheck).
 	const maintenanceBefore = getServerState().maintenance_mode === true;
 	setServerState({ maintenance_mode: true });
-	let response;
+	let status;
+	let id;
 	try {
-		response = await dispatchWidgetRequest(ROOT, source, { ...options, waive_backup: true });
+		// Submitted INSIDE a request context, as the HTTP door always is: the job pins the
+		// submitter's principal, and a transform's writes are attributed to it (RCZ-128).
+		const response = await runWithRequestContext(
+			{ principal: ROOT, session: null, requestId: 'maintenance_door_unbounded', clientIp: '127.0.0.1' },
+			() => dispatchWidgetRequest(ROOT, source, { ...options, waive_backup: true }),
+		);
+		id = String(response.extend?.pfile ?? '').slice(0, -'.json'.length);
+		const deadline = Date.now() + 60000;
+		status = mediaJobs.status(id);
+		while (status !== null && (status.status === 'queued' || status.status === 'running') && Date.now() < deadline) {
+			await Bun.sleep(50);
+			status = mediaJobs.status(id);
+		}
 	} finally {
 		setServerState({ maintenance_mode: maintenanceBefore });
-	}
-	const id = String(response.extend?.pfile ?? '').slice(0, -'.json'.length);
-	const deadline = Date.now() + 60000;
-	let status = mediaJobs.status(id);
-	while (status !== null && (status.status === 'queued' || status.status === 'running') && Date.now() < deadline) {
-		await Bun.sleep(50);
-		status = mediaJobs.status(id);
 	}
 	if (status?.status !== 'done' || status.data?.ok !== true) {
 		throw Object.assign(new Error(\`\${source.model} job \${id} ended \${status?.status}: \${status?.data?.msg} \${JSON.stringify(status?.data?.errors ?? status?.errors)}\`), { code: 'maintenance.action_failed' });
