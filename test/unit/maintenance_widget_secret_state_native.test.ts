@@ -1,0 +1,105 @@
+/**
+ * GATE — NO MAINTENANCE WIDGET PAYLOAD CARRIES THE INSTALLER'S SECRET STATE (RCZ-150).
+ *
+ * ts_state.json holds, beside the runtime switches, the installer's `information` /
+ * `info_key`: the v6 password-encryption material an operator types while moving a
+ * v6 install. With any copy of the v6 password values they decrypt every user's
+ * password. check_config used to ship the WHOLE state to every maintenance admin
+ * (developers included); it now serves an allowlisted projection
+ * (check_config.ts SERVED_STATE_KEYS).
+ *
+ * OUTCOME, the class not the instance: with both keys planted (unique canaries) in the
+ * suite's scratch state file, the maintenance catalog (every widget's eager value —
+ * what an admin's area read carries) and every widget's get_value hold neither canary,
+ * nor the keys' names. Control: the same canary planted in an ALLOWED key
+ * (`notification`) IS seen — the walk reads the payloads it claims to.
+ *
+ * Mutant: `state` served whole again → red.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import {
+	SERVED_STATE_KEYS,
+	servedStateOf,
+} from '../../src/core/area_maintenance/widgets/check_config.ts';
+import {
+	ALL_WIDGET_MODULES,
+	dispatchGetWidgetValue,
+	getMaintenanceWidgets,
+} from '../../src/core/area_maintenance/widgets/registry.ts';
+import {
+	getServerState,
+	type ServerState,
+	setServerState,
+	statePath,
+} from '../../src/core/resolve/server_state.ts';
+import { type Principal, SUPERUSER_ID } from '../../src/core/security/permissions.ts';
+
+const ROOT: Principal = { userId: SUPERUSER_ID, isGlobalAdmin: true, isDeveloper: true };
+const INFO = 'zz_rcz150_information_canary_7f3a';
+const KEY = 'zz_rcz150_info_key_canary_91bd';
+
+let before: ServerState;
+
+beforeAll(() => {
+	// the preload seams the state file into the suite's scratch dir — never the install's
+	expect(statePath()).not.toContain('/private/ts_state.json');
+	before = getServerState();
+	setServerState({ information: INFO, info_key: KEY });
+});
+
+afterAll(() => {
+	const { information: _i, info_key: _k, ...rest } = getServerState();
+	setServerState({ ...rest, ...before });
+});
+
+/** Every widget's get_value, serialized (a widget that refuses or fails here is its own gate's). */
+async function everyGetValue(): Promise<{ text: string; read: number }> {
+	const parts: string[] = [];
+	for (const module of ALL_WIDGET_MODULES) {
+		if (module.getValue === undefined) continue;
+		try {
+			parts.push(JSON.stringify(await dispatchGetWidgetValue(ROOT, { model: module.spec.id })));
+		} catch {
+			// unavailable on this install (serve_code, error_reports…): nothing served
+		}
+	}
+	return { text: parts.join('\n'), read: parts.length };
+}
+
+describe('RCZ-150 — the installer secret never reaches a maintenance payload', () => {
+	test('the projection is an allowlist that names neither secret key', () => {
+		expect(SERVED_STATE_KEYS as readonly string[]).not.toContain('information');
+		expect(SERVED_STATE_KEYS as readonly string[]).not.toContain('info_key');
+		const served = servedStateOf(getServerState()) as Record<string, unknown>;
+		expect(served.information).toBeUndefined();
+		expect(served.info_key).toBeUndefined();
+		expect(
+			Object.keys(served).every((key) => (SERVED_STATE_KEYS as readonly string[]).includes(key)),
+		).toBe(true);
+	});
+
+	test('the catalog (every eager value) and every get_value hold neither canary nor key name', async () => {
+		expect(getServerState().information).toBe(INFO); // planted
+		const catalog = JSON.stringify(await getMaintenanceWidgets(ALL_WIDGET_MODULES));
+		const { text, read } = await everyGetValue();
+		expect(read).toBeGreaterThan(10);
+		for (const payload of [catalog, text]) {
+			expect(payload).not.toContain(INFO);
+			expect(payload).not.toContain(KEY);
+			expect(payload).not.toContain('"info_key"');
+			expect(payload).not.toContain('"information"');
+		}
+	}, 180_000);
+
+	test('control: a canary in an ALLOWED key is seen (the walk reads what it claims)', async () => {
+		const notification = getServerState().notification;
+		setServerState({ notification: INFO });
+		try {
+			const body = await dispatchGetWidgetValue(ROOT, { model: 'check_config' });
+			expect(JSON.stringify(body)).toContain(INFO);
+		} finally {
+			setServerState({ notification });
+		}
+	}, 60_000);
+});

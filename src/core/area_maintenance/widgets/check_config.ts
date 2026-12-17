@@ -21,6 +21,7 @@ import { isDiffusionLangCode } from '../../../config/lang_code.ts';
 import { describePgTransport, resolvePgTransport } from '../../../config/pg_transport.ts';
 import { sql } from '../../db/postgres.ts';
 import { probeSchemaHealth } from '../../db/schema_probe.ts';
+import type { ServerState } from '../../resolve/server_state.ts';
 import {
 	refuseAction,
 	type WidgetHandler,
@@ -484,10 +485,38 @@ async function computeCheckConfig(): Promise<{
 			db_info: dbInfo,
 			runtime_mode: runtimeMode,
 			diffusion_langs: coherence.row,
-			state,
+			state: servedStateOf(state),
 		},
 		errors,
 	};
+}
+
+/**
+ * THE STATE KEYS THE PANEL MAY SEE (RCZ-150) — an ALLOWLIST, never the whole file.
+ * ts_state.json also holds the installer's `information` / `info_key` (the v6
+ * password-encryption material an operator typed while moving a v6 install): with
+ * any copy of the v6 password values they decrypt every user's password, and they
+ * reached every maintenance admin (developers included) through this payload. A key
+ * added to ServerState later is withheld until it is named here.
+ * Gate: test/unit/maintenance_widget_secret_state_native.test.ts.
+ */
+export const SERVED_STATE_KEYS = [
+	'maintenance_mode',
+	'notification',
+	'areas_deny',
+	'areas_allow',
+	'menu_skip_tipos',
+	'media_access_mode',
+	'install_status',
+] as const satisfies readonly (keyof ServerState)[];
+
+/** The served projection of the runtime state: the allowlisted keys that are present. */
+export function servedStateOf(state: ServerState): Partial<ServerState> {
+	const served: Record<string, unknown> = {};
+	for (const key of SERVED_STATE_KEYS) {
+		if (state[key] !== undefined) served[key] = state[key];
+	}
+	return served as Partial<ServerState>;
 }
 
 /**
