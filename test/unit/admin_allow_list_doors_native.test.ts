@@ -642,8 +642,9 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 	// (dd478 included) applies only to a principal it is GIVEN. Bound by import binding
 	// (renamed, destructured off a dynamic import, a namespace member); `principal:
 	// undefined`/`null`, a missing or opaque options argument, or the function handed on as
-	// a value are offenders. Blind by construction (a syntax census): a name BUILT at run time
-	// (concatenation, a non-literal computed key, eval) — refused at review, not here.
+	// a value are offenders. Blind by construction (a syntax census): a name assembled from
+	// pieces (concatenation, a non-literal computed key); eval / Function / a non-literal
+	// import() are censused in ssrf_one_guard_tripwire (DYNAMIC_CODE_SITES).
 	// The engine's own internal callers are a reasoned list keyed PER
 	// ENCLOSING FUNCTION with an exact site count (review-diff 2 #3/#5/#6): a new unbound
 	// call anywhere — an exempt file included — is red until reasoned in; live both ways.
@@ -1002,8 +1003,13 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 			throw new Error(`order_locators: unclassified top-level ${declaration.type}`);
 		};
 		for (const statement of program.body as AstNode[]) {
-			if (statement.type === 'ImportDeclaration' || statement.type === 'ExpressionStatement')
-				continue;
+			if (statement.type === 'ImportDeclaration') continue;
+			// fail CLOSED (review-diff 6 #5/#7): a top-level statement can wire a ranker by
+			// assignment (`h.rankAll = rankByColumns`) — only a string directive is inert
+			if (statement.type === 'ExpressionStatement') {
+				if ((statement.expression as AstNode).type === 'StringLiteral') continue;
+				throw new Error('order_locators: a top-level expression statement');
+			}
 			if (statement.type === 'ExportNamedDeclaration') {
 				if (statement.exportKind === 'type') continue;
 				if (statement.source) throw new Error('order_locators: a re-export from another module');
@@ -1017,7 +1023,14 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 			if (statement.type === 'ExportDefaultDeclaration') {
 				const declaration = statement.declaration as AstNode;
 				if (declaration.type === 'Identifier') exported.set('default', declaration.name as string);
-				else {
+				else if (
+					(declaration.type === 'FunctionDeclaration' || declaration.type === 'ClassDeclaration') &&
+					declaration.id
+				) {
+					// a NAMED default keeps its local name for the in-module closure (review-diff 6 #9/#10)
+					bind(declaration, false);
+					exported.set('default', nameOf(declaration.id as AstNode));
+				} else {
 					references.set('<default>', referencedIn(declaration));
 					exported.set('default', '<default>');
 				}
@@ -1043,10 +1056,22 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 	function rankerReach(file: string, text: string, rankers: ReadonlySet<string>): string[] {
 		const program = parse(text, { sourceType: 'module', plugins: ['typescript'] }).program;
 		const locals = new Set<string>();
+		const spaces = new Set<string>();
 		const out: string[] = [];
 		walkAst(program, [], (node, ancestors) => {
 			if (node.type === 'ImportSpecifier' && rankers.has(nameOf(node.imported as AstNode))) {
 				locals.add(nameOf(node.local as AstNode));
+			}
+			// a default / namespace import of order_locators (review-diff 6 #1/#4)
+			const fromRankers =
+				node.type === 'ImportDeclaration' &&
+				node.importKind !== 'type' &&
+				/order_locators(\.[jt]s)?$/.test((node.source as AstNode).value as string);
+			for (const specifier of fromRankers ? (node.specifiers as AstNode[]) : []) {
+				const local = nameOf(specifier.local as AstNode);
+				if (specifier.type === 'ImportDefaultSpecifier' && rankers.has('default'))
+					locals.add(local);
+				if (specifier.type === 'ImportNamespaceSpecifier') spaces.add(local);
 			}
 			if (
 				node.type === 'ObjectProperty' &&
@@ -1083,9 +1108,23 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 				out.push(`${file}#${enclosingFunction(ancestors)}`);
 				return;
 			}
+			// the whole namespace handed on as a value carries every ranker with it
+			const memberObject =
+				(parent?.type === 'MemberExpression' || parent?.type === 'OptionalMemberExpression') &&
+				parent.object === node;
+			if (
+				node.type === 'Identifier' &&
+				spaces.has(node.name as string) &&
+				!memberObject &&
+				parent?.type !== 'ImportNamespaceSpecifier'
+			) {
+				out.push(`${file}#${enclosingFunction(ancestors)}`);
+				return;
+			}
 			if (node.type !== 'Identifier' || !locals.has(node.name as string)) return;
 			if (
 				parent?.type === 'ImportSpecifier' ||
+				parent?.type === 'ImportDefaultSpecifier' ||
 				(parent?.type === 'MemberExpression' && parent.property === node)
 			)
 				return;
@@ -1134,6 +1173,17 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		expect(derive('export default rankByColumns;').has('default')).toBe(true);
 		expect(derive('export function unrelated() { return 1; }').has('unrelated')).toBe(false);
 		expect(() => derive("export * from './x.ts';")).toThrow();
+		// review-diff 6 #5/#7/#9/#10/#12: every fail-closed branch, the named default, a class
+		expect(() => derive("export { a } from './x.ts';")).toThrow();
+		expect(() => derive('export const { a } = obj;')).toThrow();
+		expect(() => derive('enum E { A }')).toThrow();
+		expect(() => derive('export const h = {};\nh.rankAll = rankByColumns;')).toThrow();
+		expect(derive('export class K { m() { return rankByColumns(); } }').has('K')).toBe(true);
+		expect(
+			derive(
+				'export default function rankX() { return rankLocatorsByColumns(); }\nexport function wrapper() { return rankX(); }',
+			).has('wrapper'),
+		).toBe(true);
 		const RANKER_SITES: Record<string, { sites: number; reason: string }> = {
 			'src/core/relations/save.ts#applySortByColumn': {
 				sites: 1,
@@ -1196,6 +1246,13 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 				"import type { rankByViewColumn } from './order_locators.ts';\ntype T = typeof rankByViewColumn;",
 			),
 		).toBe(0);
+		// review-diff 6 #1/#4: a default import (when a default is derived) and a namespace handed on
+		const withDefault = new Set([...rankers, 'default']);
+		expect(
+			rankerReach('planted.ts', "import r from './order_locators.ts';\nawait r(a);", withDefault)
+				.length,
+		).toBe(1);
+		expect(planted("import * as ol from './order_locators.ts';\nuse(ol);")).toBe(1);
 		// review-diff 5 #4: `implements` is a type position (Babel 8 ClassImplements)
 		expect(
 			planted(
