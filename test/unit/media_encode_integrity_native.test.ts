@@ -45,7 +45,7 @@
 // from a tipo to scripts/lib/tld_census.ts. `libx` is not an ontology TLD and
 // should leave INSTALL_TLDS; until it does, the entry stays frozen.
 
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import {
 	chmodSync,
 	existsSync,
@@ -591,15 +591,28 @@ describe('a bad encode never reaches the archive', () => {
 		writeFileSync(original, 'THE ORIGINAL');
 		const target = await seedExistingDerivative('240', 'THE GOOD DERIVATIVE');
 
-		const jobId = await submitAvVersionBuild(av, identity, pathOpts, '240', 'mp4');
-		for (let i = 0; i < 200; i++) {
-			const status = mediaJobs.status(jobId)?.status;
-			if (status !== 'queued' && status !== 'running') break;
-			await new Promise((resolve) => setTimeout(resolve, 100));
+		const logged: string[] = [];
+		const log = spyOn(console, 'error').mockImplementation((...line: unknown[]) => {
+			logged.push(line.map(String).join(' '));
+		});
+		let jobId = '';
+		try {
+			jobId = await submitAvVersionBuild(av, identity, pathOpts, '240', 'mp4');
+			for (let i = 0; i < 200; i++) {
+				const status = mediaJobs.status(jobId)?.status;
+				if (status !== 'queued' && status !== 'running') break;
+				await new Promise((resolve) => setTimeout(resolve, 100));
+			}
+		} finally {
+			log.mockRestore();
 		}
 		const job = mediaJobs.status(jobId);
 		expect(job?.status).toBe('error');
-		expect(job?.errors.join(' ')).toMatch(/SIGKILL|signal|pass 2|pass 1/i);
+		// the frame carries the wire sentence (RCZ-272); the diagnostic is the job's LOG line
+		expect(job?.errors.length).toBeGreaterThan(0);
+		expect(logged.filter((line) => line.includes(jobId)).join(' ')).toMatch(
+			/SIGKILL|signal|pass 2|pass 1/i,
+		);
 		expect(readFileSync(target, 'utf8')).toBe('THE GOOD DERIVATIVE');
 		expect(leftoversBeside(target)).toEqual([]);
 	}, 30_000);

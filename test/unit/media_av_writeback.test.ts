@@ -28,7 +28,7 @@
 // from a tipo to scripts/lib/tld_census.ts. `libx` is not an ontology TLD and
 // should leave INSTALL_TLDS; until it does, the entry stays frozen.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -316,11 +316,24 @@ describe('av transcode → files_info write-back', () => {
 			// ffprobe answers a bare `{}` for this — read as "no streams" it would skip both tiers.
 			await Bun.write(original, (await Bun.file(original).bytes()).slice(0, 600));
 
-			const jobId = submitAvTranscode(av, identity, pathOpts, 'mp4');
-			await awaitJob(jobId);
+			const logged: string[] = [];
+			const log = spyOn(console, 'error').mockImplementation((...line: unknown[]) => {
+				logged.push(line.map(String).join(' '));
+			});
+			let jobId = '';
+			try {
+				jobId = submitAvTranscode(av, identity, pathOpts, 'mp4');
+				await awaitJob(jobId);
+			} finally {
+				log.mockRestore();
+			}
 			const job = mediaJobs.status(jobId);
 			expect(job?.status).toBe('error');
-			expect((job?.errors ?? []).join(' ')).toMatch(/could not read the streams/);
+			// the frame carries the wire sentence (RCZ-272); the diagnostic is the job's LOG line
+			expect((job?.errors ?? []).length).toBeGreaterThan(0);
+			expect(logged.filter((line) => line.includes(jobId)).join(' ')).toMatch(
+				/could not read the streams/,
+			);
 		},
 		90_000,
 	);

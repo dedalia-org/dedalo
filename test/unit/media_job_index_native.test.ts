@@ -192,7 +192,9 @@ describe('jobsForRecord', () => {
 		expect(found[0]?.status).toBe('error');
 		// Reverting an errored tier to a blank cell is the "never built" lie this
 		// whole change exists to remove.
-		expect(found[0]?.errors.join(' ')).toContain('no profile');
+		// (its line is the wire sentence, RCZ-272 — the raw text goes to the log only)
+		expect(found[0]?.errors.length).toBeGreaterThan(0);
+		expect(found[0]?.errors.join(' ')).not.toContain('no profile');
 	});
 
 	test('an untargeted job is not attributed to any record', async () => {

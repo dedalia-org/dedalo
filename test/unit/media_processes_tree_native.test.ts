@@ -233,6 +233,46 @@ describe('activity reads are bounded by owner and recency; terminal pfiles prune
 		for (const path of [...planted, mine]) rmSync(path, { force: true });
 	});
 
+	test("RCZ-136: after one learning pass, jobsForRecord opens only the asked record's pfiles", async () => {
+		const target = (sectionId: number) => ({
+			section_tipo: 'test3',
+			section_id: sectionId,
+			component_tipo: 'test94',
+			lang: null,
+			quality: '404',
+		});
+		const planted: string[] = [];
+		for (let n = 0; n < 40; n += 1) {
+			planted.push(
+				plantPfile(`test_kind_u999_other_${n + 1}`, { target: target(1000 + n) } as never, 1000),
+			);
+			planted.push(plantPfile(`test_kind_u999_none_${n + 1}`, {}, 1000));
+		}
+		const mine = plantPfile('test_kind_u999_mine_1', { target: target(1) } as never, 1000);
+		// past the 1 s directory-listing memo, so the planted pfiles are listed
+		await new Promise((resolve) => setTimeout(resolve, 1100));
+		const m = new MediaJobManager({ instanceId: 'rec', lockHeartbeatMs: 0, pfileBeatMs: 0 });
+		expect(m.jobsForRecord('test3', 1).map((job) => job.id)).toEqual(['test_kind_u999_mine_1']);
+		const reads = spyOn(fs, 'readFileSync');
+		try {
+			// a component_av edit render's recheck, and another record's
+			const again = m.jobsForRecord('test3', 1);
+			const other = m.jobsForRecord('test3', 1005);
+			const readPaths = reads.mock.calls
+				.map(([path]) => String(path))
+				.filter((path) => path.startsWith(PROCESSES));
+			expect(
+				readPaths.filter((path) => planted.includes(path) && !path.endsWith('_other_6.json')),
+			).toEqual([]);
+			expect(readPaths).toContain(mine); // anti-vacuity: the matching pfile IS re-read (its status may change)
+			expect(again.map((job) => job.id)).toEqual(['test_kind_u999_mine_1']);
+			expect(other.map((job) => job.id)).toEqual(['test_kind_u999_other_6']);
+		} finally {
+			reads.mockRestore();
+		}
+		for (const path of [...planted, mine]) rmSync(path, { force: true });
+	});
+
 	test('pruneExpiredTerminalPfiles drops terminal pfiles past retention, keeps live and recent ones', async () => {
 		const month = 31 * 24 * 60 * 60 * 1000;
 		const expired = plantPfile('test_kind_u7_expired_1', { status: 'done' }, month);

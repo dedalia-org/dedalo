@@ -493,6 +493,11 @@ function recordKeyPrefix(sectionTipo: string, sectionId: number): string {
 	return `${sectionTipo}|${sectionId}|`;
 }
 
+/** The record key prefix a target names (the same shape as recordKeyPrefix). */
+function recordPrefixOfTarget(target: JobTarget): string {
+	return recordKeyPrefix(target.section_tipo, target.section_id);
+}
+
 /** The persisted job record (also the poll payload the client reads). */
 export interface JobRecord {
 	id: string;
@@ -1213,6 +1218,14 @@ export interface JobTargetClaim {
 
 export class MediaJobManager {
 	private readonly registry = new Map<string, JobRecord>();
+	/**
+	 * RCZ-136 — the RECORD INDEX of the pfile mirror: job id → its target's record key
+	 * prefix (`<section_tipo>|<section_id>|`, '' = no target). A job's target never
+	 * changes, so each pfile is opened ONCE per process life to learn it; jobsForRecord
+	 * then opens only the pfiles of the asked record. Ids gone from the listing are
+	 * dropped, so it is bounded by the 30-day pfile window.
+	 */
+	private readonly pfileRecordPrefix = new Map<string, string>();
 	private readonly controllers = new Map<string, AbortController>();
 	/** Per-lane budget (slots) and per-lane deadline (ms, 0 = none). */
 	private readonly budgets: Record<JobLane, number>;
@@ -1911,9 +1924,29 @@ export class MediaJobManager {
 	 */
 	jobsForRecord(sectionTipo: string, sectionId: number): JobRecord[] {
 		const prefix = recordKeyPrefix(sectionTipo, sectionId);
-		return this.allKnownRecords().filter((record) =>
+		const index = this.pfileRecordPrefix;
+		// BOUNDED BY RECORD (RCZ-136, the RCY-294 class): a pfile already known to name
+		// another record — or no target — is never opened again.
+		const keep = (id: string): boolean => {
+			const known = index.get(id);
+			return known === undefined || known === prefix;
+		};
+		const records = this.allKnownRecords(keep);
+		for (const record of records) {
+			index.set(record.id, record.target === undefined ? '' : recordPrefixOfTarget(record.target));
+		}
+		this.pruneRecordIndex();
+		return records.filter((record) =>
 			record.target === undefined ? false : jobTargetKey(record.target).startsWith(prefix),
 		);
+	}
+
+	/** Forget index entries whose pfile left the listing (pruned or expired). */
+	private pruneRecordIndex(): void {
+		const listed = new Set(persistedJobIds());
+		for (const id of this.pfileRecordPrefix.keys()) {
+			if (!listed.has(id)) this.pfileRecordPrefix.delete(id);
+		}
 	}
 
 	/**
