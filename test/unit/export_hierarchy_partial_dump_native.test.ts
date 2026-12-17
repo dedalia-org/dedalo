@@ -126,7 +126,8 @@ afterAll(async () => {
 
 /** The file the copy command pipes gzip into (whatever name the export chose). */
 function gzipTarget(sql: string): string {
-	const match = /gzip -c > (\S+) && sync/.exec(sql);
+	// copy_program.ts (RCZ-158) double-quotes the path for sh — the ONE shell door
+	const match = /gzip -c > "([^"]+)" && sync/.exec(sql);
 	if (match?.[1] === undefined) throw new Error('no gzip target in the psql command');
 	return match[1];
 }
