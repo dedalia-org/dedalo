@@ -172,8 +172,8 @@
 #             "service_major_mismatch"|"service_pin_failed"|"site_render_failed",
 #    "backup":"/backups/db/…"|null,"digest":"sha256:…"|null,"started_at":ISO,"finished_at":ISO}
 # `refused` changed nothing; `failed` tried and left the running stack as it was.
-# A usage error (exit 2) writes no outcome. Exit 3: --recover with no pin marker, whose
-# checkout settled and whose interrupted nginx site alone could not be put back.
+# A usage error (exit 2) writes no outcome. Exit 3: --recover with no pin marker, with no
+# checkout left to settle, whose interrupted nginx site alone could not be put back.
 #
 # THREAT NOTE. The host decides the repository, the mode and every flag; a caller
 # chooses only a version, and that version still has to walk forward, survive the
@@ -433,24 +433,36 @@ refuse_if_interrupted() {
 # update cut short in its cleanup: settled as green, never rolled back.
 recover() {
 	local pinned="$FROM"
+	# a killed run's render and temporary copies, whichever branch reconciles it (review 5 #5)
+	sweep_site_leftovers
 	if ! [ -f "$PIN_MARKER" ]; then
-		# the operator's checkout FIRST (review 3 #9): nginx is recreated under the stack
-		# file it names, and a site that cannot be served never blocks the checkout's return
-		# A checkout that cannot move is refused only AFTER the site was tried (review 4
-		# #4). Exit 3 = only the site failed (the checkout is settled): the host updater
-		# tells the two apart (review 4 #5).
+		# The operator's checkout FIRST (review 3 #9): nginx is recreated under the stack
+		# file it names, and a site that cannot be served never blocks the checkout's return.
+		# A checkout that cannot move is refused AFTER the site's bytes went back (review 4
+		# #4), with nginx left for the pass that puts the checkout back (review 5 #4).
+		# Exit 3 = only the site failed (no checkout left to settle): the host updater tells
+		# the two apart (review 4 #5).
 		local found='false'
-		sweep_site_leftovers
 		if [ -f "$CHECKOUT_MARKER" ]; then
 			if [ -f "$SITE_PREV" ]; then CHECKOUT_REFUSAL_DEFERRED='true'; fi
 			restore_interrupted_checkout
 			found='true'
 		fi
-		if [ -f "$SITE_PREV" ]; then
+		if [ -f "$SITE_PREV" ] && [ -n "$CHECKOUT_REFUSAL" ]; then
+			# the checkout stays on the release: the previous site's BYTES go back (a restart
+			# never serves the new one), nginx is NOT recreated under the release's stack file
+			# — the copy stays, and the pass that puts the checkout back recreates it under the
+			# operator's (review 5 #4)
+			SITE_OWNED='true' found='true'
+			if restore_site; then
+				say "the previous site's bytes are back in $SITE_CONF; nginx is recreated on it once the checkout is back (its copy $SITE_PREV kept until then)"
+			else
+				say "could not copy $SITE_PREV back to $SITE_CONF"
+			fi
+		elif [ -f "$SITE_PREV" ]; then
 			SITE_OWNED='true' found='true'
 			if ! restore_interrupted_site; then
-				[ -z "$CHECKOUT_REFUSAL" ] || say "$CHECKOUT_REFUSAL"
-				SITE_ONLY_FAILED="$([ -z "$CHECKOUT_REFUSAL" ] && echo true || echo false)"
+				SITE_ONLY_FAILED='true'
 				finish failed site_render_failed "the previous site an interrupted update left ($(pwd)/$SITE_PREV) could not be put back and served — it is kept: the next pass retries, or copy it to $SITE_CONF by hand and recreate the nginx service"
 			fi
 		fi
@@ -1208,7 +1220,7 @@ drop_site_prev() {
 }
 
 # sweep_site_leftovers — a killed run's render and temporary copies (never a name the
-# site is served from): every reconcile of an interrupted run, with or without a copy.
+# site is served from): every --recover (both branches) and step 7c's reconcile.
 sweep_site_leftovers() {
 	rm -f "$SITE_TMP_PREFIX"?????? "$SITE_CONF.next"
 }

@@ -2466,25 +2466,78 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 		expect(existsSync(join(stack.dir, `${site}.pre-update`))).toBe(true);
 	});
 
-	test('--recover with a checkout it cannot put back AND an interrupted site: the site goes back first, then the refusal (review 4 #4)', () => {
+	/** A build killed mid-run, its marker replaced by `marker`, a site it had replaced beside it. */
+	const refusedCheckout = (
+		marker: (real: string) => string,
+		flags: Record<string, string> = {},
+	) => {
 		const stack = operatorStack({ signal_on_build: 'KILL' });
+		const before = checkoutOf(stack);
 		const killed = runUpdate(stack, ['--version', '7.0.1']);
-		// a marker --recover cannot read: the checkout refuses
-		writeFileSync(join(stack.dir, CHECKOUT_MARKER), 'garbage\n');
+		const real = readFileSync(join(stack.dir, CHECKOUT_MARKER), 'utf8');
+		writeFileSync(join(stack.dir, CHECKOUT_MARKER), marker(real));
 		const site = 'deploy/nginx.docker.generated.conf';
 		mkdirSync(join(stack.dir, 'deploy'), { recursive: true });
 		writeFileSync(join(stack.dir, site), '# the new site\n');
 		writeFileSync(join(stack.dir, `${site}.pre-update`), '# the previous site\n');
-		const before = killed.calls.length;
+		for (const [name, content] of Object.entries(flags))
+			writeFileSync(join(stack.state, name), content);
+		return { stack, before, killed, real, site, prev: `${site}.pre-update` };
+	};
+
+	for (const [why, marker, said] of [
+		['unreadable', () => 'garbage\n', 'is unreadable'],
+		[
+			'not where it says',
+			(real: string) =>
+				real
+					.replace(/^prev_head=.*$/m, `prev_head=${'f'.repeat(40)}`)
+					.replace(/^prev_branch=.*$/m, 'prev_branch='),
+			'is not where',
+		],
+	] as const) {
+		test(`--recover, a checkout it cannot put back (${why}) AND an interrupted site: the site's bytes back, nginx NOT recreated under the release, the copy kept, then the refusal (review 4 #4, review 5 #2 #4)`, () => {
+			const { stack, killed, site, prev } = refusedCheckout(marker);
+			const recovered = runUpdate(stack, ['--recover']);
+			expect(recovered.code).toBe(1);
+			expect(recovered.outcome).toMatchObject({ status: 'refused', detail: 'interrupted' });
+			expect(recovered.stderr).toContain(said);
+			expect(recovered.stderr).toContain("the previous site's bytes are back");
+			expect(readFileSync(join(stack.dir, site), 'utf8')).toBe('# the previous site\n');
+			expect(readFileSync(join(stack.dir, prev), 'utf8')).toBe('# the previous site\n');
+			expect(
+				recovered.calls.slice(killed.calls.length).filter((line) => NGINX_RECREATE.test(line)),
+			).toEqual([]);
+			expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(true);
+		});
+	}
+
+	test("… and the pass that puts the checkout back recreates nginx on the previous site under the operator's stack file, then drops the copy (review 5 #4)", () => {
+		const { stack, before, real, site, prev } = refusedCheckout(() => 'garbage\n');
+		const refused = runUpdate(stack, ['--recover']);
+		expect(refused.code).toBe(1);
+		// the operator fixes the marker; the next pass
+		writeFileSync(join(stack.dir, CHECKOUT_MARKER), real);
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(checkoutOf(stack)).toEqual(before);
+		expect(readFileSync(join(stack.dir, site), 'utf8')).toBe('# the previous site\n');
+		expect(existsSync(join(stack.dir, prev))).toBe(false);
+		const served = recovered.calls
+			.slice(refused.calls.length)
+			.filter((line) => NGINX_RECREATE.test(line));
+		expect(served).toHaveLength(1);
+	});
+
+	test('--recover, a refused checkout AND a site whose bytes cannot be copied back: exit 1 (never 3 — the checkout is not settled), the copy and the marker kept (review 5 #1 #6)', () => {
+		const { stack, site, prev } = refusedCheckout(() => 'garbage\n', { cp_fail_from_prev: '' });
 		const recovered = runUpdate(stack, ['--recover']);
 		expect(recovered.code).toBe(1);
 		expect(recovered.outcome).toMatchObject({ status: 'refused', detail: 'interrupted' });
 		expect(recovered.stderr).toContain('is unreadable');
-		expect(readFileSync(join(stack.dir, site), 'utf8')).toBe('# the previous site\n');
-		expect(existsSync(join(stack.dir, `${site}.pre-update`))).toBe(false);
-		expect(recovered.calls.slice(before).filter((line) => NGINX_RECREATE.test(line))).toHaveLength(
-			1,
-		);
+		expect(recovered.stderr).toContain(`could not copy ${prev} back`);
+		expect(readFileSync(join(stack.dir, site), 'utf8')).toBe('# the new site\n');
+		expect(readFileSync(join(stack.dir, prev), 'utf8')).toBe('# the previous site\n');
 		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(true);
 	});
 
@@ -3297,21 +3350,39 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		});
 	}
 
-	test('SIGKILL after the temporary copy is written, before its rename: no copy at the name; the next update sweeps it and goes green (review 4 #3 #6)', () => {
-		const stack = siteStack(OLD_SITE, { render: NEW_SITE, kill_on_cp_tmp: '' });
+	for (const sweeper of ['--recover', 'the next update'] as const) {
+		test(`SIGKILL after the temporary copy is written, before its rename: no copy at the name; ${sweeper} sweeps it (review 4 #3 #6, review 5 #3)`, () => {
+			const stack = siteStack(OLD_SITE, { render: NEW_SITE, kill_on_cp_tmp: '' });
+			const killed = runUpdate(stack, ['--version', '7.0.1']);
+			expect(killed.outcome).toBeNull();
+			expect(tmpCopies(stack)).toHaveLength(1);
+			expect(existsSync(join(stack.dir, PREV))).toBe(false);
+			expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(OLD_SITE);
+			const swept =
+				sweeper === '--recover'
+					? runUpdate(stack, ['--recover'])
+					: runUpdate(stack, ['--version', '7.0.1']);
+			expect(swept.code, swept.stderr).toBe(0);
+			expect(tmpCopies(stack)).toEqual([]);
+			expect(siteAfter(stack)).toBe(sweeper === '--recover' ? OLD_SITE : NEW_SITE);
+		});
+	}
+
+	test('a temporary copy a killed ROLLBACK left (pin marker branch): --recover sweeps it too (review 5 #5)', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, signal_on_up_1: 'KILL' });
 		const killed = runUpdate(stack, ['--version', '7.0.1']);
 		expect(killed.outcome).toBeNull();
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(true);
+		rmSync(join(stack.state, 'signal_on_up_1'));
+		// the rollback's copy-back killed after its temporary copy is written
+		writeFileSync(join(stack.state, 'kill_on_cp_tmp'), '');
+		const first = runUpdate(stack, ['--recover']);
+		expect(first.outcome).toBeNull();
 		expect(tmpCopies(stack)).toHaveLength(1);
-		expect(existsSync(join(stack.dir, PREV))).toBe(false);
-		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(OLD_SITE);
-		// --recover sweeps it too (no copy to put back)
 		const recovered = runUpdate(stack, ['--recover']);
-		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.outcome).toMatchObject({ status: 'rolled_back', detail: 'interrupted' });
 		expect(tmpCopies(stack)).toEqual([]);
-		const next = runUpdate(stack, ['--version', '7.0.1']);
-		expect(next.code, next.stderr).toBe(0);
-		expect(siteAfter(stack)).toBe(NEW_SITE);
-		expect(tmpCopies(stack)).toEqual([]);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
 	});
 
 	test('the new site cannot take the name (mv fails): failed / site_render_failed, the previous site back, nothing left (review 4 #8)', () => {
