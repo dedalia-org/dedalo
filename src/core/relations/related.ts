@@ -17,6 +17,7 @@
  * the show-ddo label build), get_type_rel :231.
  */
 
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
@@ -57,20 +58,52 @@ export function getRelationTypeRel(properties: unknown): string {
  * get_references :387). from_component_tipo on the results is always the
  * querying component — the recursion instantiates the same component type.
  *
- * BOUNDED (RCY-130 review, WC-2026-12-13-related-feed-bounded addendum): the FIRST
- * {@link RELATED_REFERENCES_PAGE} by section_id — the component's own page. Its
- * one caller, the tree node builder, runs it on EVERY node of every paint, and
- * only needs presence (the EQ/BI icon); unbounded, a hub term pointed at by
- * thousands of records materialized them all per paint.
+ * THE TREE ICON PROBE — BOUNDED (RCY-130 review, WC-2026-12-13-related-feed-bounded
+ * addendum): the FIRST {@link RELATED_REFERENCES_PAGE} by section_id. Its ONE
+ * caller is the tree node builder (ts_object relatedInverseReferences), which
+ * runs it on EVERY node of every paint and only needs presence plus a first
+ * page (the EQ/BI icon); unbounded, a hub term pointed at by thousands of
+ * records materialized them all per paint.
+ *
+ * NEVER the graph walk's hop (RC deep audit RCZ-013): the related-graph walk,
+ * the observer seed, the equivalence expansion and the export column read the
+ * COMPLETE inverse hop through {@link readInverseHop} — a capped hop silently
+ * narrowed every closure past 100 holders (see CLOSURE BOUNDS: a cut closure
+ * is a wrong answer).
  */
 export async function getReferences(
 	tipo: string,
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<RelatedReference[]> {
+	return inverseHop(tipo, sectionTipo, sectionId, RELATED_REFERENCES_PAGE);
+}
+
+/**
+ * The COMPLETE same-section inverse hop of one graph node — the default graph
+ * IO's half (RCZ-013). Charged on the request weight budget BEFORE its query
+ * (K1: the walk's IO is the work that grows with the class). Its size is not
+ * capped here: the walk's node wall (RELATED_CLOSURE_MAX_NODES) refuses a class
+ * that outgrows it, loudly, never a cut.
+ */
+async function readInverseHop(
+	tipo: string,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<RelatedReference[]> {
+	chargeRequestBudget(RELATED_HOP_UNITS, 'related.inverse_hop');
+	return inverseHop(tipo, sectionTipo, sectionId, false);
+}
+
+async function inverseHop(
+	tipo: string,
+	sectionTipo: string,
+	sectionId: number | string,
+	limit: number | false,
+): Promise<RelatedReference[]> {
 	const hits = await findInverseReferences(
 		[{ section_tipo: sectionTipo, section_id: Number(sectionId), from_component_tipo: tipo }],
-		{ limit: RELATED_REFERENCES_PAGE, order: 'section_id', sectionTipos: [sectionTipo] },
+		{ limit, order: 'section_id', sectionTipos: [sectionTipo] },
 	);
 	return hits.map((hit) => ({
 		section_tipo: hit.section_tipo,
@@ -78,6 +111,25 @@ export async function getReferences(
 		section_id: hit.section_id,
 		from_component_tipo: tipo,
 	}));
+}
+
+/**
+ * Weight of ONE graph query (an inverse hop, a stored-bag read, a page count, a
+ * scope probe) on the request budget: an indexed statement, half a relation
+ * cell (RELATED_CELL_UNITS = 10 is a cell's whole resolution).
+ */
+export const RELATED_HOP_UNITS = 5;
+
+/**
+ * In-memory reach work (RCZ-021): nodes spliced from, or searched in, the
+ * per-emission reach memo — no query, a Set lookup and a push each, so one unit
+ * stands for this many nodes.
+ */
+export const RELATED_REACH_NODES_PER_UNIT = 64;
+
+function chargeReachNodes(nodes: number): void {
+	if (nodes > 0)
+		chargeRequestBudget(Math.ceil(nodes / RELATED_REACH_NODES_PER_UNIT), 'related.reach');
 }
 
 /**
@@ -106,6 +158,7 @@ async function readStoredLinks(
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<StoredRelationLink[]> {
+	chargeRequestBudget(RELATED_HOP_UNITS, 'related.stored_hop');
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return [];
 	const record = await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId));
@@ -139,7 +192,7 @@ export interface RelatedGraphIO {
 }
 
 // Immutable function-pair default (never mutated — module_state rule satisfied).
-const DB_GRAPH_IO: RelatedGraphIO = { getInverse: getReferences, readStored: readStoredLinks };
+const DB_GRAPH_IO: RelatedGraphIO = { getInverse: readInverseHop, readStored: readStoredLinks };
 
 /**
  * CLOSURE BOUNDS (audit PERF-04). The walk is linear in QUERIES, but nothing
@@ -313,6 +366,12 @@ export interface RelatedClosureWalk {
 	members: RelatedReference[];
 	/** Walk frames entered (one per node when the walk is linear — the RCY-031 gate). */
 	frames: number;
+	/**
+	 * The members whose own walk reaches EXACTLY `members` (RCZ-021): the root's
+	 * strongly connected component in the walked graph — every member the root
+	 * is reachable from. Only these may reuse the class verbatim.
+	 */
+	rootClass: RelatedReference[];
 }
 
 /** A root walk that also hands back the class it covered (the per-emission class memo). */
@@ -322,11 +381,23 @@ export async function walkRelatedClosure(
 	typeRel: string,
 	lang: string,
 	io: RelatedGraphIO = DB_GRAPH_IO,
+	reach?: RelatedReachMemo,
 ): Promise<RelatedClosureWalk> {
 	const walk = newClosureWalk(tipo, typeRel, lang, new Set(), io, new Set());
+	walk.graph = reach === undefined ? undefined : reachGraphOf(reach, tipo, lang);
 	await expandNode(walk, root, false, 0);
 	publishClosureSize(false, walk.expanded.size);
-	return { references: walk.out, members: walk.members, frames: walk.frames };
+	// Only a COMPLETE walk enters the memo (a refused one threw above): every
+	// node it expanded fresh now has its whole adjacency recorded.
+	if (walk.graph !== undefined) {
+		for (const [key, edges] of walk.adjacency) walk.graph.adjacency.set(key, edges);
+	}
+	return {
+		references: walk.out,
+		members: walk.members,
+		frames: walk.frames,
+		rootClass: rootStrongComponent(walk, root),
+	};
 }
 
 /** The state ONE root walk shares across its frames. */
@@ -342,6 +413,10 @@ interface ClosureWalk {
 	/** Expanded nodes in expansion order. */
 	members: RelatedReference[];
 	frames: number;
+	/** Each FRESHLY expanded node's whole adjacency (inverse hits, then stored elements). */
+	adjacency: Map<string, RelatedReference[]>;
+	/** The emission's reach memo for this (component, lang), when the caller holds one. */
+	graph?: ReachGraph;
 }
 
 function newClosureWalk(
@@ -352,7 +427,18 @@ function newClosureWalk(
 	io: RelatedGraphIO,
 	expanded: Set<string>,
 ): ClosureWalk {
-	return { tipo, typeRel, lang, cache, expanded, io, out: [], members: [], frames: 0 };
+	return {
+		tipo,
+		typeRel,
+		lang,
+		cache,
+		expanded,
+		io,
+		out: [],
+		members: [],
+		frames: 0,
+		adjacency: new Map(),
+	};
 }
 
 /** The visited-cache key of a node (PHP "section_tipo_section_id_lang"). */
@@ -371,13 +457,16 @@ async function expandNode(
 	recursion: boolean,
 	depth: number,
 ): Promise<void> {
-	walk.frames++;
-	const address = `${locator.section_tipo}/${locator.section_id}`;
-	assertClosureWithinBounds(walk.tipo, address, depth, 0);
 	const selfKey = walkKey(walk, locator);
 	// Re-entry of an already-expanded node contributes nothing (see the memo
 	// note above). Callers check first; this stays as the frame's own guard.
 	if (walk.expanded.has(selfKey)) return;
+	// A node an earlier walk of this emission already expanded contributes its
+	// remembered reach, with no frame and no query (RCZ-021).
+	if (recursion && spliceKnownReach(walk, locator, selfKey)) return;
+	walk.frames++;
+	const address = `${locator.section_tipo}/${locator.section_id}`;
+	assertClosureWithinBounds(walk.tipo, address, depth, 0);
 	walk.expanded.add(selfKey);
 	walk.members.push(locator);
 	assertClosureWithinBounds(walk.tipo, address, depth, walk.expanded.size);
@@ -404,6 +493,7 @@ async function collectInverse(
 		locator.section_tipo,
 		locator.section_id,
 	);
+	walk.adjacency.set(walkKey(walk, locator), [...inverse]);
 	const own: RelatedReference[] = [];
 	for (const result of inverse) {
 		const key = walkKey(walk, result);
@@ -427,6 +517,7 @@ async function walkStoredLinks(
 		locator.section_tipo,
 		locator.section_id,
 	);
+	recordStoredEdges(walk, locator, stored);
 	const elements = newStoredElements(walk, stored, locator.from_component_tipo);
 	// The ROOT's stored targets are its own data — never returned (PHP
 	// :333-336). They are ALL marked before any is expanded (RCY-031 review): a
@@ -477,6 +568,20 @@ function newStoredElements(
 		elements.push(element);
 	}
 	return elements;
+}
+
+/** Append the node's stored elements to its recorded adjacency (the reach memo's edges). */
+function recordStoredEdges(
+	walk: ClosureWalk,
+	locator: RelatedReference,
+	stored: StoredRelationLink[],
+): void {
+	const edges = walk.adjacency.get(walkKey(walk, locator)) ?? [];
+	for (const dataLocator of stored) {
+		const element = storedElement(dataLocator, locator.from_component_tipo);
+		if (element !== null) edges.push(element);
+	}
+	walk.adjacency.set(walkKey(walk, locator), edges);
 }
 
 /**
@@ -694,6 +799,8 @@ export interface ReferencesPageOptions {
 	labels?: Map<string, string | null>;
 	/** Per-emission CLASS memo (RCY-031): one MULTIDIRECTIONAL walk per equivalence class. */
 	classes?: RelatedClassMemo;
+	/** Per-emission REACH memo (RCZ-021): each graph node expanded once per emission. */
+	reach?: RelatedReachMemo;
 }
 
 /**
@@ -724,7 +831,14 @@ export async function getCalculatedReferencesPage(
 	if (typeRel === RELATED_BIDIRECTIONAL) {
 		({ page, total } = await inversePage(tipo, sectionTipo, sectionId));
 	} else if (typeRel === RELATED_MULTIDIRECTIONAL) {
-		({ page, total } = await closurePage(tipo, root, lang, options.io, options.classes));
+		({ page, total } = await closurePage(
+			tipo,
+			root,
+			lang,
+			options.io,
+			options.classes,
+			options.reach,
+		));
 	} else {
 		return { references: [], total: 0 };
 	}
@@ -745,19 +859,35 @@ export type RelatedClassMemo = Map<string, RelatedClass>;
 
 /**
  * MULTIDIRECTIONAL page + total of one root, walking each CLASS once per
- * emission (RC deep audit RCY-031). A list page whose rows share one class
- * walked the whole class once PER ROW (only the IO was memoised): N rows over
- * a class of C nodes cost O(N·C). The class of every member is the same node
- * set, so the first member's walk is remembered under every member's key, and
- * a later member's result is DERIVED: the class minus the member itself minus
- * its root-only stored targets (a root's own stored links are walked but never
- * returned — they are its stored data; a target that also points back is an
- * inverse hit and stays). Total cost O(N + C): per row only its own two memo
- * hits and a page scan.
+ * emission (RC deep audit RCY-031, RCZ-021). A list page whose rows share one
+ * class walked the whole class once PER ROW (only the IO was memoised): N rows
+ * over a class of C nodes cost O(N·C).
  *
- * ORDER: the first member of a class keeps its own walk order (a single-record
- * read is unchanged); a later member takes the class's expansion order
- * (WC-2026-12-06-related-references-page-scope, addendum 2026-12-13).
+ * TWO MEMOS, both exact:
+ *  - `classes` (the class memo): a walk remembers its class under every member
+ *    of the ROOT'S STRONGLY CONNECTED COMPONENT — exactly the members whose own
+ *    walk reaches the same node set. RCY-031 remembered only a class whose
+ *    members all sat in the root's section (a sufficient case: the inverse hop
+ *    is section-bound, so only same-section edges are two-way); a class that
+ *    spans sections (hierarchy94 'Equivalent terms' over every toponymy) was
+ *    walked in full per row (RCZ-021). Its non-root members are not reused —
+ *    their reach is a SUBSET (zzA/1 → zzB/9 → zzA/3: zzA/3 alone reaches nothing).
+ *  - `reach` (the reach memo, RCZ-021): every node an earlier walk of the
+ *    emission expanded keeps its adjacency; a later root already in it derives
+ *    its class from that graph in memory, and a later walk that REACHES such a
+ *    node splices the node's remembered reach instead of expanding it. Each node
+ *    is expanded (queried) once per emission: O(N + C) frames for N rows over a
+ *    class of C, whatever its sections.
+ *
+ * A later member's page is DERIVED from its class: the class minus the member
+ * itself minus its root-only stored targets (a root's own stored links are
+ * walked but never returned — they are its stored data; a target that also
+ * points back is an inverse hit and stays).
+ *
+ * ORDER: a root walked before any other row of the emission keeps its own walk
+ * order (a single-record read is unchanged); a derived or spliced row takes its
+ * class's memo order (WC-2026-12-06-related-references-page-scope, addenda
+ * 2026-12-13 and 2026-12-17). The SET and the total are exact either way.
  */
 export async function closurePage(
 	tipo: string,
@@ -765,46 +895,179 @@ export async function closurePage(
 	lang: string,
 	io: RelatedGraphIO = DB_GRAPH_IO,
 	classes?: RelatedClassMemo,
+	reach?: RelatedReachMemo,
 ): Promise<{ page: RelatedReference[]; total: number }> {
-	const known = classes?.get(classMemoKey(tipo, root, lang));
+	const known =
+		classes?.get(classMemoKey(tipo, root, lang)) ?? knownReachClass(reach, tipo, root, lang);
 	if (known !== undefined) return memberPage(known, root, lang, io);
-	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io);
-	if (classes !== undefined && isSymmetricClass(walk.members, root, tipo)) {
-		rememberClass(classes, tipo, lang, walk.members);
-	}
+	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io, reach);
+	if (classes !== undefined) rememberClass(classes, tipo, lang, walk.members, walk.rootClass);
 	return { page: walk.references.slice(0, RELATED_REFERENCES_PAGE), total: walk.references.length };
 }
 
 /**
- * Is the walked class the SAME node set from every member? Only when every
- * member is the root's section + component: the inverse hop finds holders in
- * the node's OWN section through its OWN component (getReferences), so an edge
- * between two such nodes is traversable both ways; a member elsewhere makes
- * edges one-way (zzA/1 → zzB/9 → zzA/3: zzA/3 alone reaches nothing — RCY-031
- * review). Such a class is walked per root, never derived.
+ * The per-emission REACH memo (RCZ-021) — see {@link closurePage}. One graph per
+ * (component, lang): the walk keys a node by section + id + lang only, so two
+ * components never share adjacency. Dies with its emission (no module state).
  */
-function isSymmetricClass(
-	members: RelatedReference[],
-	root: RelatedReference,
+export interface RelatedReachMemo {
+	graphs: Map<string, ReachGraph>;
+}
+
+/** The walked graph of one (component, lang) in one emission. */
+interface ReachGraph {
+	/** Node key → its whole adjacency, for every node a COMPLETE walk expanded. */
+	adjacency: Map<string, RelatedReference[]>;
+	/** Node key → its class ({node} ∪ its reach), shared by its strongly connected component. */
+	classes: Map<string, RelatedClass>;
+}
+
+/** A fresh reach memo for one emission. */
+export function newRelatedReachMemo(): RelatedReachMemo {
+	return { graphs: new Map() };
+}
+
+function reachGraphOf(reach: RelatedReachMemo, tipo: string, lang: string): ReachGraph {
+	const key = `${tipo}|${lang}`;
+	let graph = reach.graphs.get(key);
+	if (graph === undefined) {
+		graph = { adjacency: new Map(), classes: new Map() };
+		reach.graphs.set(key, graph);
+	}
+	return graph;
+}
+
+/** The class of a root an earlier walk already expanded, or undefined. */
+function knownReachClass(
+	reach: RelatedReachMemo | undefined,
 	tipo: string,
-): boolean {
-	return members.every(
-		(member) => member.section_tipo === root.section_tipo && member.from_component_tipo === tipo,
-	);
+	root: RelatedReference,
+	lang: string,
+): RelatedClass | undefined {
+	const graph = reach?.graphs.get(`${tipo}|${lang}`);
+	const key = nodeKeyOf(root, lang);
+	if (graph === undefined || !graph.adjacency.has(key)) return undefined;
+	return reachClassOf(graph, root, lang);
+}
+
+/**
+ * `node`'s class from the recorded graph: its reach (breadth-first over the
+ * remembered adjacency — complete, because every node reachable from an
+ * expanded node was expanded by the same complete walk), remembered under every
+ * member of its strongly connected component. Charged by the nodes it touches.
+ */
+function reachClassOf(graph: ReachGraph, node: RelatedReference, lang: string): RelatedClass {
+	const key = nodeKeyOf(node, lang);
+	const known = graph.classes.get(key);
+	if (known !== undefined) return known;
+	const members = reachableFrom(node, lang, (k) => graph.adjacency.get(k));
+	chargeReachNodes(members.length);
+	const cls = classOfMembers(members, lang);
+	const adjacencyOf = (k: string) => graph.adjacency.get(k);
+	for (const member of strongComponentOf(members, lang, adjacencyOf)) {
+		graph.classes.set(nodeKeyOf(member, lang), cls);
+	}
+	return cls;
+}
+
+/** {start} ∪ everything reachable from it over `adjacencyOf`, breadth-first. */
+function reachableFrom(
+	start: RelatedReference,
+	lang: string,
+	adjacencyOf: (key: string) => RelatedReference[] | undefined,
+): RelatedReference[] {
+	const seen = new Set<string>([nodeKeyOf(start, lang)]);
+	const members: RelatedReference[] = [start];
+	for (let index = 0; index < members.length; index++) {
+		const current = members[index] as RelatedReference;
+		for (const next of adjacencyOf(nodeKeyOf(current, lang)) ?? []) {
+			const nextKey = nodeKeyOf(next, lang);
+			if (seen.has(nextKey)) continue;
+			seen.add(nextKey);
+			members.push(next);
+		}
+	}
+	return members;
+}
+
+/**
+ * The members of `members` (a reach set, its start FIRST) from which the start
+ * is reachable — the start's strongly connected component: one reverse
+ * breadth-first pass over the members' own edges.
+ */
+function strongComponentOf(
+	members: RelatedReference[],
+	lang: string,
+	adjacencyOf: (key: string) => RelatedReference[] | undefined,
+): RelatedReference[] {
+	const start = members[0];
+	if (start === undefined) return [];
+	const byKey = new Map(members.map((member) => [nodeKeyOf(member, lang), member]));
+	const pointingAt = new Map<string, RelatedReference[]>();
+	for (const [key, member] of byKey) {
+		for (const next of adjacencyOf(key) ?? []) {
+			const nextKey = nodeKeyOf(next, lang);
+			if (!byKey.has(nextKey)) continue;
+			const list = pointingAt.get(nextKey) ?? [];
+			list.push(member);
+			pointingAt.set(nextKey, list);
+		}
+	}
+	return reachableFrom(start, lang, (key) => pointingAt.get(key));
+}
+
+/** The walk root's strongly connected component (see RelatedClosureWalk.rootClass). */
+function rootStrongComponent(walk: ClosureWalk, root: RelatedReference): RelatedReference[] {
+	// The root FIRST, then the walk's other members: strongComponentOf starts there.
+	const rootKey = walkKey(walk, root);
+	const ordered = [root, ...walk.members.filter((m) => walkKey(walk, m) !== rootKey)];
+	chargeReachNodes(ordered.length);
+	// Only freshly expanded nodes can reach the root: a node an EARLIER walk
+	// expanded that reached this root would have expanded it then.
+	return strongComponentOf(ordered, walk.lang, (key) => walk.adjacency.get(key));
+}
+
+/**
+ * Splice a node an earlier walk of this emission expanded: its whole reach
+ * joins this walk with no frame and no query. The same set the walk would have
+ * expanded — every node reachable from it — and each joins `out` exactly when
+ * the walk would have returned it (not yet seen: a root-only stored target was
+ * pre-marked and stays unreturned).
+ */
+function spliceKnownReach(walk: ClosureWalk, node: RelatedReference, key: string): boolean {
+	const graph = walk.graph;
+	if (graph === undefined || !graph.adjacency.has(key)) return false;
+	const cls = reachClassOf(graph, node, walk.lang);
+	chargeReachNodes(cls.members.length);
+	for (const member of cls.members) spliceMember(walk, member);
+	assertClosureWithinBounds(walk.tipo, key, 0, walk.expanded.size);
+	return true;
+}
+
+function spliceMember(walk: ClosureWalk, member: RelatedReference): void {
+	const key = walkKey(walk, member);
+	if (walk.expanded.has(key)) return;
+	walk.expanded.add(key);
+	walk.members.push(member);
+	if (walk.cache.has(key)) return;
+	walk.out.push(member);
+	walk.cache.add(key);
 }
 
 function classMemoKey(tipo: string, node: RelatedReference, lang: string): string {
 	return `${tipo}|${nodeKeyOf(node, lang)}`;
 }
 
+/** Remember the class under each member whose own walk reaches it all (`sharers`). */
 function rememberClass(
 	classes: RelatedClassMemo,
 	tipo: string,
 	lang: string,
 	members: RelatedReference[],
+	sharers: RelatedReference[],
 ): RelatedClass {
 	const cls = classOfMembers(members, lang);
-	for (const member of members) classes.set(classMemoKey(tipo, member, lang), cls);
+	for (const member of sharers) classes.set(classMemoKey(tipo, member, lang), cls);
 	return cls;
 }
 
@@ -817,8 +1080,9 @@ function classOfMembers(members: RelatedReference[], lang: string): RelatedClass
  * first ({root} ∪ its stored links ∪ its references) — walking each SYMMETRIC
  * class once per memo (RC deep audit RCZ-012: the observer equivalence
  * expansion and every target's seed walked the class once PER MEMBER, N walks
- * of N nodes per save). A non-symmetric class (see {@link isSymmetricClass})
- * is walked per root and never remembered. The memo's lifetime is the
+ * of N nodes per save). The class is remembered under the members of the
+ * root's strongly connected component only (RCZ-021 — {@link closurePage}): a
+ * member outside it reaches a subset and is walked from itself. The memo's lifetime is the
  * caller's: a class read through it is as old as its walk.
  */
 export async function equivalenceClassOf(
@@ -831,10 +1095,7 @@ export async function equivalenceClassOf(
 	const known = classes.get(classMemoKey(tipo, root, lang));
 	if (known !== undefined) return known;
 	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io);
-	if (isSymmetricClass(walk.members, root, tipo)) {
-		return rememberClass(classes, tipo, lang, walk.members);
-	}
-	return classOfMembers(walk.members, lang);
+	return rememberClass(classes, tipo, lang, walk.members, walk.rootClass);
 }
 
 /** A later member's page, derived from its class (see {@link closurePage}). */
@@ -884,6 +1145,7 @@ async function inversePage(
 	const filter = [
 		{ section_tipo: sectionTipo, section_id: Number(sectionId), from_component_tipo: tipo },
 	];
+	chargeRequestBudget(RELATED_HOP_UNITS, 'related.references_page');
 	const hits = await findInverseReferences(filter, {
 		limit: RELATED_REFERENCES_PAGE,
 		order: 'section_id',
@@ -895,39 +1157,94 @@ async function inversePage(
 		from_component_tipo: tipo,
 	}));
 	if (page.length < RELATED_REFERENCES_PAGE) return { page, total: page.length };
+	chargeRequestBudget(RELATED_HOP_UNITS, 'related.references_page');
 	const { total } = await countInverseReferences(filter, { sectionTipos: [sectionTipo] });
 	return { page, total };
 }
 
-/** Wrap a page {value, label}: labels only for admitted records and readable columns. */
+/**
+ * Wrap a page {value, label}: labels only for admitted records and readable
+ * columns. WEIGHED BEFORE THE WORK (RC deep audit RCZ-014, K1): the references
+ * of every emitted item — list cells included — resolve up to a page of labels
+ * × show columns, each a relation-list cell's resolution; the labels this
+ * emission has not resolved yet are charged at RELATED_CELL_UNITS each (the
+ * relation_list.cells law) before the first one is read, so an over-weight read
+ * is refused with nothing resolved.
+ */
 async function labelPage(
 	page: readonly RelatedReference[],
 	lang: string,
 	options: ReferencesPageOptions,
 ): Promise<CalculatedReference[]> {
 	const readable = await readableReferenceKeys(page, options.principal);
-	const columnsBySection = new Map<string, string[]>();
+	const columnsBySection = await readableColumnsBySection(page, readable, options);
+	const plan = page.map((reference) => labelPlanOf(reference, readable, columnsBySection, options));
+	await chargeLabelWork(plan);
 	const wrapped: CalculatedReference[] = [];
-	for (const reference of page) {
-		const key = `${reference.section_tipo}_${reference.section_id}`;
-		if (readable !== null && !readable.has(key)) {
-			wrapped.push({ value: reference, label: null });
+	for (const step of plan) {
+		if (step.columns === null) {
+			wrapped.push({ value: step.reference, label: null });
 			continue;
 		}
-		let columns = columnsBySection.get(reference.section_tipo);
-		if (columns === undefined) {
-			columns = await readableColumns(reference.section_tipo, options);
-			columnsBySection.set(reference.section_tipo, columns);
-		}
-		const memoKey = `${key}|${columns.join(',')}`;
-		let label = options.labels?.get(memoKey);
+		let label = options.labels?.get(step.memoKey);
 		if (label === undefined) {
-			label = await labelOfReference(reference, columns, options.fieldsSeparator, lang);
-			options.labels?.set(memoKey, label);
+			label = await labelOfReference(step.reference, step.columns, options.fieldsSeparator, lang);
+			options.labels?.set(step.memoKey, label);
 		}
-		wrapped.push({ value: reference, label });
+		wrapped.push({ value: step.reference, label });
 	}
 	return wrapped;
+}
+
+/** One reference's label work: null columns = existence only (not admitted). */
+interface LabelStep {
+	reference: RelatedReference;
+	columns: string[] | null;
+	memoKey: string;
+	/** Columns still to resolve (0 when the emission's label memo holds it). */
+	pending: number;
+}
+
+function labelPlanOf(
+	reference: RelatedReference,
+	readable: Set<string> | null,
+	columnsBySection: Map<string, string[]>,
+	options: ReferencesPageOptions,
+): LabelStep {
+	const key = `${reference.section_tipo}_${reference.section_id}`;
+	if (readable !== null && !readable.has(key)) {
+		return { reference, columns: null, memoKey: key, pending: 0 };
+	}
+	const columns = columnsBySection.get(reference.section_tipo) ?? [];
+	const memoKey = `${key}|${columns.join(',')}`;
+	const pending = options.labels?.has(memoKey) === true ? 0 : columns.length;
+	return { reference, columns, memoKey, pending };
+}
+
+/** Charge the page's unresolved label cells (RCZ-014) — before any is read. */
+async function chargeLabelWork(plan: readonly LabelStep[]): Promise<void> {
+	let cells = 0;
+	for (const step of plan) cells += step.pending;
+	if (cells === 0) return;
+	const { RELATED_CELL_UNITS } = await import('../resolve/relation_list.ts');
+	chargeRequestBudget(cells * RELATED_CELL_UNITS, 'related.reference_labels');
+}
+
+/** The readable show columns of every section the admitted references sit in. */
+async function readableColumnsBySection(
+	page: readonly RelatedReference[],
+	readable: Set<string> | null,
+	options: ReferencesPageOptions,
+): Promise<Map<string, string[]>> {
+	const bySection = new Map<string, string[]>();
+	for (const reference of page) {
+		if (bySection.has(reference.section_tipo)) continue;
+		if (readable !== null && !readable.has(`${reference.section_tipo}_${reference.section_id}`)) {
+			continue;
+		}
+		bySection.set(reference.section_tipo, await readableColumns(reference.section_tipo, options));
+	}
+	return bySection;
 }
 
 /** The record keys of `page` the principal's scope admits; null = no principal (internal). */
@@ -936,6 +1253,7 @@ async function readableReferenceKeys(
 	principal: Principal | undefined,
 ): Promise<Set<string> | null> {
 	if (principal === undefined) return null;
+	if (page.length > 0) chargeRequestBudget(RELATED_HOP_UNITS, 'related.references_scope');
 	const kept = await scopeRecords(principal, page);
 	return new Set(kept.map((reference) => `${reference.section_tipo}_${reference.section_id}`));
 }

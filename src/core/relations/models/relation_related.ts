@@ -30,7 +30,8 @@ import { portalResolver } from './portal.ts';
 /**
  * Per-EMISSION memo of the references walk (RC deep audit RCX-125 / RCY-031):
  * one graph memo, one CLASS memo (each equivalence class walked once, not once
- * per row) and one label memo shared by every row of one read, kept in the
+ * per row), one REACH memo (RCZ-021: each graph node expanded once per
+ * emission, whatever sections its class spans) and one label memo shared by every row of one read, kept in the
  * emission's own scratch (EmissionContext.scratch) so it dies with the read —
  * no module state outlives a request.
  */
@@ -39,6 +40,7 @@ const REFERENCES_MEMO = Symbol('relation_related.references_memo');
 type ReferencesMemo = {
 	io: import('../related.ts').RelatedGraphIO;
 	classes: import('../related.ts').RelatedClassMemo;
+	reach: import('../related.ts').RelatedReachMemo;
 	labels: Map<string, string | null>;
 };
 
@@ -69,6 +71,7 @@ async function attachReferences(
 			io: memo.io,
 			labels: memo.labels,
 			classes: memo.classes,
+			reach: memo.reach,
 		},
 	);
 	if (references.length === 0) return;
@@ -104,8 +107,13 @@ async function referencesShow(
 async function emissionMemoOf(emission: RelationEmitContext['emission']): Promise<ReferencesMemo> {
 	const existing = emission.scratch.get(REFERENCES_MEMO) as ReferencesMemo | undefined;
 	if (existing !== undefined) return existing;
-	const { memoizedGraphIO } = await import('../related.ts');
-	const memo: ReferencesMemo = { io: memoizedGraphIO(), classes: new Map(), labels: new Map() };
+	const { memoizedGraphIO, newRelatedReachMemo } = await import('../related.ts');
+	const memo: ReferencesMemo = {
+		io: memoizedGraphIO(),
+		classes: new Map(),
+		reach: newRelatedReachMemo(),
+		labels: new Map(),
+	};
 	emission.scratch.set(REFERENCES_MEMO, memo);
 	return memo;
 }

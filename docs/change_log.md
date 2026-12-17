@@ -287,6 +287,12 @@ Merged since the last release; these ship with the next one.
     image files stayed in the live media folders, named after a record that no longer exists.
     They are now moved to the `deleted` folder with the record.
 
+- **Related terms over a widely linked record are complete again, and showing them no longer slows down large lists.**
+
+    A record linked from more than 100 others through a bidirectional or multidirectional *related* field (an equivalence between thesaurus terms, for example) lost every link past the first 100: the computed references shown on the record and their total, the values a field copied from it, and the exported references all came out short, with no warning. They are complete again; only the thesaurus tree icon still reads a first page. A list whose rows share one equivalence class that spans several thesauri now resolves the class once per list instead of once per row, and the references a list or record shows are counted on the request's work budget before they are read, so an oversized request is refused instead of stalling the server. See [component_relation_related](./core/components/component_relation_related.md).
+
+    Wire contract: `WC-2026-12-13-related-feed-bounded`, `WC-2026-12-06-related-references-page-scope`.
+
 - **Numismatic and bibliographic acquisition imports no longer merge distinct auctions or persons whose names happen to join alike.**
 
     Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.

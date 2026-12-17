@@ -64,3 +64,28 @@ cell (section name + section_id, `render_target_existence`) with no opener.
   walked per root, never derived. The "set and total unchanged" claim above now holds.
 - **Gate:** `related_class_memo_native` D (both stored orders, derived = alone) and E (cross-
   section class not reused). Mutants red: no pre-mark (D), guard dropped (E).
+
+## Addendum 2026-12-17 — strongly connected classes, a reach memo, weighed labels (RCZ-021, RCZ-014)
+
+- **The "list read is O(N + C)" claim above held only for single-section classes.** A dd621
+  class that spans sections (hierarchy94 'Equivalent terms' over every toponymy) was walked in
+  full per row. Now (`closurePage`):
+  - the class memo remembers a walk's class under every member of the ROOT'S STRONGLY
+    CONNECTED COMPONENT (the members its own walk reaches exactly), not "same section";
+  - a per-emission REACH memo (`RelatedReachMemo`) keeps every expanded node's adjacency: a
+    later root already in it derives its class in memory, and a walk that reaches such a node
+    splices its remembered reach instead of expanding it. Each node is queried once per
+    emission: O(N + C) for N rows over a class of C, whatever its sections.
+- **Wire:** `references` SET and `references_total` unchanged (exact). ORDER: a root walked
+  before any other row of the emission keeps its walk order; a derived or spliced row takes
+  the memo's order.
+- **Weight (RCZ-014):** each item's references are on the request budget before the work —
+  each graph query (inverse hop, stored read, page query, count, scope probe) 5 units
+  (`RELATED_HOP_UNITS`), in-memory reach work 1 unit per 64 nodes, and every label cell this
+  emission has not resolved yet 10 units (`RELATED_CELL_UNITS`, the relation_list law), charged
+  before the first label. Past the budget: `request.budget_exceeded`, no label resolved.
+- **Gates:** `related_class_memo_native` F (one-way into a cross-section ring: raw IO O(N + C),
+  totals exact; mutant: no splice), G (strongly connected cross-section class remembered for
+  every member; mutant: root class = root alone); E still reds when the root class is every
+  member. `related_graph_complete_native` 3 (one unit short → refused, 0 labels; mutant: no
+  label charge).

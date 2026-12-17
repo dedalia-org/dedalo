@@ -48,3 +48,19 @@
   resolution. Past the budget: `request.budget_exceeded`, nothing read.
 - **Gate:** `related_feed_bounded_native` B (spied: notes, related cells, relation-list grid, persons) +
   `ts_object_related_inverse_icon_native` 7 (hub of 101 referrers → page of 100, icon shown).
+
+## Addendum 2026-12-17 — the tree probe is not the graph hop (RCZ-013)
+
+The self-review addendum above capped `getReferences` and called the tree node builder its one
+caller. It was also the related-graph walk's default IO, so every walk lost the holders past
+100 with nothing red: the observer related-mode seed (`getStoredWithReferences`), the
+equivalence-target expansion, the export column (`getCalculatedReferences`) and the dd621
+`references_total`. Now the walk reads the COMPLETE same-section hop (`readInverseHop`, charged
+5 units per query on the request budget; the walk's 50 000-node wall refuses an oversized
+class loudly). `getReferences` keeps the first page for the tree icon only.
+
+- **Wire:** tree node payload unchanged. Observer mirrors, exports and `references_total` over
+  a hub of more than 100 holders are complete again (the pre-RCY-130 values).
+- **Gate:** `related_graph_complete_native` 1–2 (a 121-holder dd467 / dd621 hub: seed, export
+  and closure total read every holder; the tree probe one page). Mutant: the walk's IO =
+  `getReferences` → red.

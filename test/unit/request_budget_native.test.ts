@@ -626,6 +626,14 @@ describe('request weight budget — E2', () => {
 			'tools/tool_time_machine/server/tool_time_machine.ts tool_time_machine.apply_value.history',
 			// Z10 RCZ-009: import_files weighs its files_data before the per-file loop
 			'tools/tool_import_files/server/index.ts tool_import_files.files_data',
+			// Z1 RCZ-013/014/021: the related graph's queries, its in-memory reach work
+			// and the references page + labels, each before its work
+			'src/core/relations/related.ts related.inverse_hop',
+			'src/core/relations/related.ts related.stored_hop',
+			'src/core/relations/related.ts related.reach',
+			'src/core/relations/related.ts related.references_page',
+			'src/core/relations/related.ts related.references_scope',
+			'src/core/relations/related.ts related.reference_labels',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();
