@@ -735,6 +735,19 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-17-check-config-state-allowlist`.
 
+- **Hierarchy and ontology exports now work in a folder whose path contains a space, and refuse a path the shell would run.**
+
+    The hierarchy export (**Maintenance → Export hierarchy**) and the ontology export pass
+    the dump's path to `gzip` through a shell. That path was not quoted. In an export
+    folder whose path contains a space (for example `My Dedalo`), the shell split the path,
+    and the dump went to a different file, outside the export folder, which it could
+    overwrite. Characters such as `;`, `&` or `|` in the path were read as shell syntax.
+
+    Both exports now quote the path, so a folder with spaces or with those characters works
+    and nothing is written outside it. A path that contains `$`, a backtick, a quote, a
+    backslash or a control character is refused by name before anything runs, because
+    those still mean something inside quotes. A relative path is refused too.
+
 - **The installer's Review shows the SQL it feeds to the database, and the digest you approve covers it.**
 
     The database steps of a host install (create the role and the database, drop them on an undo) feed their SQL to `psql` on its standard input. The Review listed only the `psql` command line, so the statements themselves were neither shown nor covered by the digest you approve: what ran could differ from what you read. The Review now shows each step's SQL under its command, the approved digest covers it, and a changed statement changes the digest. Secrets fed the same way are still never shown — only their names.
@@ -755,6 +768,8 @@ Merged since the last release; these ship with the next one.
     - A media mode that was hand-edited in the state file and is not valid is now shown
       exactly as stored, next to the mode that is actually in force (`publication`, the
       safe default).
+
+    Wire contract: `WC-2026-12-17-media-control-served-copies`.
 
 - **Replacing or restoring the session store now also removes the old sessions' media access.**
 

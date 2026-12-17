@@ -4,6 +4,7 @@ type: security
 audience: admin
 date: 2026-12-17
 breaking: false
+wc: WC-2026-12-17-media-control-served-copies
 ---
 On an instance set up by the installer, the web server does not read Dédalo's own
 media rules. Both nginx and Apache serve a root-owned copy of them. After you changed
