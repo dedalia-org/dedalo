@@ -999,6 +999,43 @@ describe('the shipped-template digest ledger: append-only, current render and HE
 		).toBe(false);
 	});
 
+	/**
+	 * The ledger is a TRUST list (review S3 #8): a digest in it is upgraded in place. So
+	 * every digest must be a render this tree or some commit produced — a render made
+	 * between two runs of the updater and never committed would otherwise make a hand-made
+	 * file with those bytes "shipped".
+	 */
+	const strayDigests = (ledger: ReturnType<typeof readShippedDigests>): string[] => {
+		const stray: string[] = [];
+		for (const name of UNIT_TEMPLATES) {
+			const known = new Set(OS_ROWS.map((row) => digestOf(renderTemplate(name, row, REPO_ROOT))));
+			for (const sha of commitsTouching(`deploy/systemd/${name}`)) {
+				const committed = committedText(sha, `deploy/systemd/${name}`);
+				if (committed === null) continue;
+				for (const row of OS_ROWS)
+					known.add(digestOf(committed.replace(/@@PG_SERVICE@@/g, row.pgService)));
+			}
+			for (const digest of ledger.templates[name] ?? [])
+				if (!known.has(digest)) stray.push(`${name} ${digest}`);
+		}
+		return stray;
+	};
+
+	test('every digest in the ledger is a render of this tree or of a commit (no stray trust)', () => {
+		const ledger = readShippedDigests(REPO_ROOT);
+		expect(Object.values(ledger.templates).flat().length).toBeGreaterThan(UNIT_TEMPLATES.length);
+		expect(strayDigests(ledger)).toEqual([]);
+		// positive control: a digest nothing rendered is named
+		const planted = {
+			...ledger,
+			templates: {
+				...ledger.templates,
+				'dedalo-ts@.service': [...(ledger.templates['dedalo-ts@.service'] ?? []), 'f'.repeat(64)],
+			},
+		};
+		expect(strayDigests(planted)).toEqual([`dedalo-ts@.service ${'f'.repeat(64)}`]);
+	});
+
 	test('positive controls: a digest no release shipped is not shipped; a malformed ledger is refused by its reason', () => {
 		const ledger = readShippedDigests(REPO_ROOT);
 		expect(isShippedDigest(ledger, 'dedalo-ts@.service', 'f'.repeat(64))).toBe(false);
@@ -1025,11 +1062,22 @@ describe('the shipped-template digest ledger: append-only, current render and HE
  * dedalo_engine module a release shipped, so a second install on a host an earlier
  * release set up UPGRADES that module instead of refusing it as foreign (production/
  * selinux.ts moduleVerdict). The same laws as (j): the current render and every
- * COMMITTED render are in it, append-only against history. And the module is ADDITIVE
- * (the upgrade applies at once to every instance on the host, whatever release each
- * runs): every rule line of every committed render since the engine domain
- * (59a96b9058) is still in the current one — a rule dropped reds here.
+ * COMMITTED render are in it, append-only against history, and nothing else is (no
+ * stray trust). And the module is ADDITIVE (the upgrade applies at once to every instance
+ * on the host, whatever release each runs): every rule line of every committed render —
+ * every digest the ledger accepts — is still in the current one, a rule dropped reds here.
+ * ONE named exemption (review S3 #4), {@link NEVER_RELEASED_ALONE}.
  */
+
+/**
+ * Committed renders whose rules the current module may drop, each with why no released
+ * install ever loaded it. Shrink-only; a stale entry (no longer needed, or not older than
+ * the engine domain) reds.
+ */
+const NEVER_RELEASED_ALONE: Readonly<Record<string, string>> = {
+	'6b9d72f945':
+		'the pre-domain render (httpd_t → unconfined_service_t): it and the engine domain (59a96b9058) were committed the same day and both first shipped in 7.0.0-beta.6, so only an unreleased checkout between the two ever loaded it',
+};
 describe('the SELinux module ledger: current and every committed render present, append-only, additive (k)', () => {
 	const MODULE_TPL = 'deploy/selinux/dedalo_engine.cil.tpl';
 	const render = (text: string) => text.replace('@@STAMP@@', 'dedalo-install');
@@ -1044,6 +1092,28 @@ describe('the SELinux module ledger: current and every committed render present,
 			.filter((sha) => sha !== '')
 			.map((sha) => ({ sha, text: render(git('show', `${sha}:${MODULE_TPL}`)) }));
 	const ledger = () => readDigestLedger(MODULE_DIGESTS_FILE, REPO_ROOT).templates;
+	const rules = (text: string) =>
+		text
+			.split('\n')
+			.map((line) => line.trim())
+			.filter((line) => line !== '' && !line.startsWith(';'));
+	/** Each committed render's rule lines the current render lacks (exempt renders skipped). */
+	const droppedRules = (current: ReadonlySet<string>): string[] =>
+		committedRenders()
+			.filter(({ sha }) => !Object.keys(NEVER_RELEASED_ALONE).some((e) => sha.startsWith(e)))
+			.flatMap(({ sha, text }) =>
+				rules(text)
+					.filter((line) => !current.has(line))
+					.map((line) => `${sha.slice(0, 10)}: ${line}`),
+			);
+	/** Ledger digests that neither the current nor any committed render produced (review S3 #8). */
+	const strays = (digests: readonly string[]): string[] => {
+		const known = new Set([
+			sha256Text(render(readFileSync(join(REPO_ROOT, MODULE_TPL), 'utf8'))),
+			...committedRenders().map(({ text }) => sha256Text(text)),
+		]);
+		return digests.filter((digest) => !known.has(digest));
+	};
 
 	test('the ledger names exactly the module and holds the current render and every committed one', () => {
 		expect(Object.keys(ledger())).toEqual([MODULE_LEDGER_NAME]);
@@ -1074,24 +1144,50 @@ describe('the SELinux module ledger: current and every committed render present,
 		expect(dropped).toEqual([]);
 	});
 
-	test('additive: every rule line of every committed render since the engine domain is in the current render', () => {
-		const rules = (text: string) =>
-			text
-				.split('\n')
-				.map((line) => line.trim())
-				.filter((line) => line !== '' && !line.startsWith(';'));
+	test('no stray trust: every ledger digest is the current render or a committed one', () => {
+		const digests = ledger()[MODULE_LEDGER_NAME] ?? [];
+		expect(digests.length).toBeGreaterThan(2);
+		expect(strays(digests)).toEqual([]);
+		// positive control: a digest nothing rendered is named
+		expect(strays([...digests, 'f'.repeat(64)])).toEqual(['f'.repeat(64)]);
+	});
+
+	test('additive: every rule line of every committed render the ledger accepts is in the current render', () => {
+		const current = new Set(rules(readFileSync(join(REPO_ROOT, MODULE_TPL), 'utf8')));
+		// floors (review S3 #14): the walk read real rules, from every committed render
+		expect(current.size).toBeGreaterThan(5);
+		const renders = committedRenders();
+		expect(renders.length).toBeGreaterThan(2);
+		expect(renders.filter(({ text }) => rules(text).length === 0).map(({ sha }) => sha)).toEqual(
+			[],
+		);
+		expect(droppedRules(current)).toEqual([]);
+		// positive control through the SAME derivation: a current render lacking one rule of
+		// the engine-domain render names exactly that rule
+		const domain = renders.find(({ sha }) => sha.startsWith('59a96b9058'));
+		expect(domain, 'the engine-domain commit is visible').toBeDefined();
+		const victim = rules(domain?.text ?? '').find((line) => line.startsWith('(allow')) ?? '';
+		expect(victim).not.toBe('');
+		const lacking = new Set([...current].filter((line) => line !== victim));
+		expect(droppedRules(lacking).some((line) => line.endsWith(`: ${victim}`))).toBe(true);
+	});
+
+	test('the exemptions are needed and older than the engine domain (shrink-only)', () => {
 		const current = new Set(rules(readFileSync(join(REPO_ROOT, MODULE_TPL), 'utf8')));
 		const renders = committedRenders();
 		const epoch = renders.findIndex(({ sha }) => sha.startsWith('59a96b9058'));
-		expect(epoch, 'the engine-domain commit is visible').toBeGreaterThan(-1);
-		const dropped = renders.slice(0, epoch + 1).flatMap(({ sha, text }) =>
-			rules(text)
-				.filter((line) => !current.has(line))
-				.map((line) => `${sha.slice(0, 10)}: ${line}`),
-		);
-		expect(dropped).toEqual([]);
-		// positive control: a rule the current render lacks is caught
-		expect(current.has('(allow httpd_t user_home_t (dir (read)))')).toBe(false);
+		expect(epoch).toBeGreaterThan(-1);
+		expect(Object.keys(NEVER_RELEASED_ALONE).length).toBeLessThanOrEqual(1);
+		for (const prefix of Object.keys(NEVER_RELEASED_ALONE)) {
+			const at = renders.findIndex(({ sha }) => sha.startsWith(prefix));
+			// git log lists newest first: an exempt render comes AFTER the domain in the list
+			expect(at, `${prefix} is not older than the engine domain`).toBeGreaterThan(epoch);
+			const exempt = renders[at];
+			expect(
+				rules(exempt?.text ?? '').some((line) => !current.has(line)),
+				`${prefix}: every rule is still there — the exemption is stale, remove it`,
+			).toBe(true);
+		}
 	});
 });
 

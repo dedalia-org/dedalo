@@ -48,7 +48,9 @@
  *    templates' law, systemd/shipped_digests.ts): this release's render is
  *    kept, an EARLIER release's is upgraded in place (every instance runs the
  *    new module at once: the template is ADDITIVE — a release never drops a
- *    rule an earlier engine uses; install_host_render_tripwire (k) holds it),
+ *    rule an earlier released module held; install_host_render_tripwire (k)
+ *    holds it over every render the ledger accepts, with one named exemption:
+ *    the pre-domain render, which no release shipped alone),
  *    any other bytes — another program's, a hand edit, a LATER release's — or
  *    no file at all are refused, never replaced. Judged and written under the
  *    host-wide template lock. --refresh-units runs the same door
@@ -515,7 +517,7 @@ export const host_selinux: HostStepDefinition = {
 				`SELinux: the engine runs as ${ENGINE_DOMAIN}; the web server (httpd_t) may connect to it and to no other service's socket`,
 				...(verdict === 'shipped'
 					? [
-							"SELinux: the dedalo_engine module an earlier Dédalo release loaded was upgraded to this release's (every instance on this host runs under it at once; the module only ever gains rules)",
+							"SELinux: the dedalo_engine module an earlier Dédalo release loaded was upgraded to this release's (every instance on this host runs under it at once; every rule an earlier release's module held is kept)",
 						]
 					: []),
 			],
