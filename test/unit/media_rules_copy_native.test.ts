@@ -34,9 +34,12 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
+	closeSync,
 	existsSync,
+	constants as fsConstants,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
@@ -108,6 +111,8 @@ interface Run {
 interface Spawn {
 	wrap?: string[];
 	pathFirst?: string;
+	/** A safety net only (a hung script is killed); no assertion reads elapsed time. */
+	timeoutMs?: number;
 }
 
 function run(
@@ -131,6 +136,7 @@ function run(
 			env: { PATH: `${spawn.pathFirst ? `${spawn.pathFirst}:` : ''}/usr/bin:/bin`, TMPDIR: dir },
 			stdout: 'pipe',
 			stderr: 'pipe',
+			...(spawn.timeoutMs === undefined ? {} : { timeout: spawn.timeoutMs }),
 		},
 	);
 	return {
@@ -1101,36 +1107,66 @@ describe('(5) --test', () => {
 		expect(existsSync(join(r.dest, '.media_protection.conf.new'))).toBe(false);
 	});
 	// Review C7a R3 #10: a test that HANGS is ended by the script's own bound, so the
-	// previous copies come back before any outer bound kills the whole group. The shim
-	// `timeout` stands in for coreutils' with a 1 s bound (perl alarm: the signal ends it).
+	// previous copies come back before any outer bound kills the whole group. Judged on
+	// the OUTCOME, never on elapsed time (a wall-clock bound flakes under load): the
+	// "web server" blocks for good on a FIFO no one writes, so only the bound can end it.
+	// The shim `timeout` stands in for coreutils': it waits until the command has started,
+	// kills it and answers 124, as the real one does when its bound fires. The outer
+	// spawn timeout is a safety net for a script WITHOUT the bound (it would block
+	// forever); no assertion reads it — a script it ended restores nothing and says nothing.
 	test("a test that hangs: ended by the script's bound, the previous copies back", () => {
 		const shims = mkdtempSync(join(base, 'shims_'));
 		const log = join(shims, 'calls');
+		const bin = mkdtempSync(join(base, 'bin_'));
+		const started = join(bin, 'started');
+		const fifo = join(bin, 'never_written');
+		const hang = join(bin, 'web');
+		expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
 		writeFileSync(
 			join(shims, 'timeout'),
-			`#!/bin/sh\necho "timeout $*" >> '${log}'\nshift\nexec perl -e 'alarm 1; exec @ARGV or die' "$@"\n`,
+			[
+				'#!/bin/sh',
+				`echo "timeout $*" >> '${log}'`,
+				'shift',
+				// Every other bounded command (the script reads its sources under `timeout`) runs as is.
+				`[ "$1" = '${hang}' ] || exec "$@"`,
+				'"$@" &',
+				'pid=$!',
+				`while [ ! -e '${started}' ]; do sleep 0.05; done`,
+				'kill "$pid"',
+				'wait "$pid"',
+				`echo "bound fired" >> '${log}'`,
+				'exit 124',
+				'',
+			].join('\n'),
 		);
 		chmodSync(join(shims, 'timeout'), 0o755);
-		const hang = join(mkdtempSync(join(base, 'bin_')), 'web');
-		writeFileSync(hang, '#!/bin/sh\nexec sleep 4\n');
+		writeFileSync(hang, `#!/bin/sh\ntouch '${started}'\nexec cat '${fifo}'\n`);
 		chmodSync(hang, 0o755);
-		const t0 = Date.now();
-		const r = run(
-			{ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() },
-			['--test', hang],
-			(dest) => {
-				mkdirSync(dest);
-				writeFileSync(join(dest, 'media_protection.conf'), 'previous\n');
-			},
-			{ pathFirst: shims },
-		);
-		expect(r.code).toBe(1);
-		expect(r.err).toContain('did not finish');
-		expect(copied(r)).toBe('previous\n');
-		expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
-		expect(readFileSync(log, 'utf8')).toContain(`timeout 60 ${hang} -t`);
-		expect(Date.now() - t0).toBeLessThan(3500);
-	});
+		try {
+			const r = run(
+				{ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() },
+				['--test', hang],
+				(dest) => {
+					mkdirSync(dest);
+					writeFileSync(join(dest, 'media_protection.conf'), 'previous\n');
+				},
+				{ pathFirst: shims, timeoutMs: 30_000 },
+			);
+			expect(readFileSync(log, 'utf8')).toContain(`timeout 60 ${hang} -t\nbound fired\n`);
+			expect(existsSync(started)).toBe(true);
+			expect(r.code, r.err).toBe(1);
+			expect(r.err).toContain('did not finish');
+			expect(copied(r)).toBe('previous\n');
+			expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
+		} finally {
+			// A reader still blocked (a script without the bound) gets EOF and ends; with the
+			// bound it was killed, and the open finds no reader (ENXIO).
+			try {
+				closeSync(openSync(fifo, fsConstants.O_WRONLY | fsConstants.O_NONBLOCK));
+			} catch {}
+		}
+	}, 60_000);
 	test('a passing test: the new copies stay', () => {
 		const r = run({ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() }, [
 			'--test',
