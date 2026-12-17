@@ -1576,6 +1576,10 @@ Merged since the last release; these ship with the next one.
     its waiver), no update run or open order — so a job queued before maintenance was lifted
     no longer runs on a live installation.
 
+- **An open publication progress window no longer piles up database reads when the database is slow.**
+
+    The publication progress bar and the maintenance panel's live publication queue read their state from the database several times a second. When the database answered more slowly than that, each open window started a new read before the previous one had finished, so a slow database received ever more reads from the same windows, which slowed it further for everyone. Each window now waits for its read to finish before starting the next one. Two new counters on the server's counters page, `diffusion_job_streams_opened` and `diffusion_job_streams_closed`, show how many progress windows are open.
+
 - **The install guides no longer add the host's Apache account to an instance's group.**
 
     On Apache every instance runs its own web backend, `dedalo-web@<i>`, as its own account, and the host's Apache account (`www-data`, `apache`) is in no instance's group. Several pages still told an operator to add it — the v6 migration guide's Phase E (`usermod -aG <group> www-data`) and a troubleshooting fix among them — which gave that shared account, and every PHP site running as it, direct read access to the instance's media and client and a direct path to its engine socket.
@@ -1624,6 +1628,18 @@ Merged since the last release; these ship with the next one.
     - `DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT` documents `0` for "no limit" (the documented
       `false` was read as the default 50). The v6 configuration migration turns `false` into `0`.
     - An image annotation file is written correctly when the media path contains a `$` sign.
+
+- **The move_tld and move_to_table transforms now update the search index, the caches and the dependent values of the records they move.**
+
+    **move_tld** renames identifiers across the stored records while the server is running.
+    Until now it rewrote the rows directly: the semantic search index kept the moved
+    records under their old identifier and never indexed them under the new one, lists and
+    caches built over the sections kept showing the pre-move state until a restart, and
+    values computed from the renamed fields (mirrors, observers) were not recalculated.
+    Each renamed or rewritten record is now handled like any other record save: the index
+    forgets the old address and indexes the new one, the caches are refreshed after the
+    change is committed, and the dependent values are recalculated. **move_to_table** now
+    refreshes the caches of the section it moves.
 
 - **A database that is not UTF8 is now refused at boot even when it starts after the server.**
 

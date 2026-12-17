@@ -141,6 +141,28 @@ function ownerScope(principal: Principal): number | null {
 }
 
 /**
+ * A poll tick that never OVERLAPS the previous one (RCZ-187): a timer tick arriving while the
+ * last read is still waiting is skipped, not queued. setInterval does not wait for an async
+ * callback, so under database latency L a stream polling every P ms kept ~L/P reads of its own in
+ * flight — and the slowness those reads caused raised L: positive feedback on the pool every
+ * other request shares. With the guard each stream holds at most ONE read in flight. `poll`
+ * catches its own errors (terminal frame + close); a rejection reaching here is still logged,
+ * never left floating (Bun kills the process on the first one). Exported for the gate.
+ */
+export function serialTick(poll: () => Promise<unknown>, label: string): () => void {
+	let inFlight = false;
+	return () => {
+		if (inFlight) return;
+		inFlight = true;
+		poll()
+			.catch((error) => console.error(`[diffusion sse] ${label} failed:`, error))
+			.finally(() => {
+				inFlight = false;
+			});
+	};
+}
+
+/**
  * Build an SSE stream that follows ONE job until it leaves the running states.
  * `resolveJob` re-reads the row each poll (the stream survives runner
  * restarts — it observes the durable row, not a process). Emits on every
@@ -161,7 +183,12 @@ export function buildJobFollowStream(
 	let lastSerialized = '';
 	let closed = false;
 
+	// The leak alarm the queue stream already has (RCZ-187): opened and closed must converge
+	// once the last client of a job is gone. cleanup() is idempotent, so the close counter is
+	// gated on the transition, not the call.
+	incrementCounter('diffusion_job_streams_opened');
 	const cleanup = () => {
+		if (!closed) incrementCounter('diffusion_job_streams_closed');
 		closed = true;
 		if (pollTimer !== undefined) clearInterval(pollTimer);
 		if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
@@ -228,9 +255,18 @@ export function buildJobFollowStream(
 				}
 			};
 
-			// Initial state immediately (old engine sends it before any update).
-			void poll();
-			pollTimer = setInterval(() => void poll(), pollMs);
+			// Initial state immediately (old engine sends it before any update). One read in
+			// flight at most, per stream (serialTick, RCZ-187).
+			const tick = serialTick(poll, 'job poll');
+			tick();
+			pollTimer = setInterval(tick, pollMs);
+			// diffuse heartbeat: re-send current state (keeps proxies warm). A heartbeat read
+			// failure is non-fatal (the poll loop owns the terminal error path) but must never
+			// float (S1-15); it never overlaps itself either.
+			const heartbeatRead = serialTick(async () => {
+				const job = await resolveJob();
+				if (job !== null) push(encodeSseChunk(progressDataFromJob(job)));
+			}, 'heartbeat poll');
 			heartbeatTimer = setInterval(
 				() => {
 					if (options.commentHeartbeat) {
@@ -238,14 +274,7 @@ export function buildJobFollowStream(
 						push(encodeSseCommentHeartbeat());
 						return;
 					}
-					// diffuse heartbeat: re-send current state (keeps proxies warm).
-					// Caught: a heartbeat read failure is non-fatal (the poll loop
-					// owns the terminal error path) but must never float (S1-15).
-					void resolveJob()
-						.then((job) => {
-							if (job !== null) push(encodeSseChunk(progressDataFromJob(job)));
-						})
-						.catch((error) => console.error('[diffusion sse] heartbeat poll failed:', error));
+					heartbeatRead();
 				},
 				options.commentHeartbeat ? STATUS_COMMENT_HEARTBEAT_MS : DIFFUSE_HEARTBEAT_MS,
 			);
@@ -409,8 +438,9 @@ export function buildQueueFollowStream(
 				}
 			};
 
-			void poll();
-			pollTimer = setInterval(() => void poll(), options.pollMs);
+			const tick = serialTick(poll, 'queue poll'); // one read in flight at most (RCZ-187)
+			tick();
+			pollTimer = setInterval(tick, options.pollMs);
 			heartbeatTimer = setInterval(() => push(encodeSseCommentHeartbeat()), heartbeatMs);
 			deadlineTimer = setTimeout(() => {
 				if (closed) return;

@@ -944,6 +944,16 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   dropped socket fires `cancel()`; the stream's unconditional 15 s heartbeat and
   its 15-minute hard lifetime exist to bound the damage either way, so a gap
   should also self-heal within ~15 min.
+- **`diffusion_job_streams_opened` / `_closed` (RCZ-187)** — the same alarm for
+  the per-job progress stream (`dd_diffusion_api::diffuse` and
+  `get_process_status`, the tool_diffusion progress bar). Each open stream polls
+  its job row every `update_rate` (250 ms–10 s) for as long as the job runs —
+  hours on a large section — holding at most ONE read in flight (a slow
+  database skips ticks rather than stacking reads). The two converge when the
+  job ends or the client goes; a growing gap means loops outlive their clients.
+  Unlike the queue stream it has no hard lifetime yet (a lifetime needs the
+  client to reconnect a still-running job's stream), so its bound on a dropped
+  peer is the 2 s state heartbeat / 15 s comment heartbeat write.
 - **Table-statistics health (WC-073)** — the Database-info panel computes a
   `statistics` verdict and shows a warning when it reads `degraded`. Two
   signals: tables ≥64 MB with `last_analyze` AND `last_autoanalyze` NULL, and
