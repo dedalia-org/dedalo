@@ -677,6 +677,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-csrf-exempt-json-only`.
 
+- **The maintenance configuration panel no longer sends the v6 password keys to the browser.**
+
+    When a v6 installation was moved with the installer, the v6 password-encryption keys typed
+    there were kept in the server state file, and the maintenance **Check config** panel sent
+    that whole file to every maintenance administrator. The panel now sends only the runtime
+    switches it shows (maintenance mode, the banner, area and menu settings, the media access
+    override, the install status); the keys never leave the server.
+
+    Wire contract: `WC-2026-12-17-check-config-state-allowlist`.
+
 - **Replacing or restoring the session store now also removes the old sessions' media access.**
 
     When the session store (`dedalo_ts_sessions.sqlite`) was deleted to log everyone out, or restored from a backup, the sessions it no longer held were refused at once, but their media access stayed valid at the web server for up to twelve hours (or forever, with `SESSION_ABSOLUTE_TTL_SECONDS=0`).
@@ -1591,6 +1601,10 @@ Merged since the last release; these ship with the next one.
       `false` was read as the default 50). The v6 configuration migration turns `false` into `0`.
     - An image annotation file is written correctly when the media path contains a `$` sign.
 
+- **A public audiovisual request no longer makes the publication API hold many times the transcription in memory.**
+
+    The public API v2 reads the whole transcription of an audiovisual record to place a fragment on its video (`av-fragments`, the MCP `get_av_fragment` tool and `av-indexation-fragment`). On a large transcription with dense markup it kept an object for every mark, tag or entity, and one request could use 15 to 40 times the size of the text: about a gigabyte for a 16 MB transcription, enough for repeated anonymous requests to exhaust a small publication server. It now keeps only the time codes and a count every few thousand characters, so a request uses a few bytes per character of the transcription. The answers are unchanged. See [the API's denial-of-service bounds](./diffusion/publication_api/v2/security.md#denial-of-service-bounds).
+
 - **A second production install on an SELinux host set up by an earlier release no longer stops at the SELinux step.**
 
     On the RHEL family every instance on a host shares one SELinux policy module, `dedalo_engine`. The installer accepted that module only when its file was byte-equal to the release's own. This release adds a rule to it (the port of each Apache instance's web backend), so installing a second instance on a host that an earlier release had set up stopped at the SELinux step with "an SELinux module named dedalo_engine is loaded that this installer did not write", although that installer had written it. On nginx hosts nothing ever replaced the module, so every later install on such a host was blocked.
@@ -1604,6 +1618,15 @@ Merged since the last release; these ship with the next one.
     Each deleted file now records which record it belongs to, and restoring a record takes only the files its deletion removed. A file you deleted while the record still existed (a quality, a version) stays deleted. A file deleted before this change whose name came from `image_id` cannot be matched to its record: the restore leaves it in the `deleted` folder and says so, and an administrator can put it back by hand.
 
     Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
+
+- **A code update whose confirmation could not be written is retried at once, not left until the next restart.**
+
+    After a code update the new version confirms the update run when it starts. When that
+    confirmation could not be written (a full or read-only disk), the run stayed unconfirmed
+    for the whole life of the process: maintenance mode stayed ON for everyone, the online
+    migrations never started, and the supervisor could still roll a healthy, verified version
+    back. The server now keeps retrying the confirmation on its usual backoff until it lands
+    (or the server stops), then ends maintenance and starts the online migrations as usual.
 
 - **A restore stopped while copying media no longer leaves a broken file that blocks running it again.**
 
@@ -2680,7 +2703,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 98 entries"
+??? note "Wire contract — 99 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2777,6 +2800,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-16-search-picker-date-index-mcp-bounds`
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
     - `WC-2026-12-17-account-rank-guard`
+    - `WC-2026-12-17-check-config-state-allowlist`
     - `WC-2026-12-17-emission-weight`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
     - `WC-2026-12-17-section-terms-id-identity`

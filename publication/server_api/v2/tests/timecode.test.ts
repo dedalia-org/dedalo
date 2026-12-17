@@ -10,7 +10,7 @@ import {
 	posterframeUrl,
 	stripMarkup,
 	subtitlesWindowUrl,
-	tcMarks,
+	tcMarkTable,
 	timecodeAt,
 } from '../src/utils/timecode';
 
@@ -25,13 +25,19 @@ const tc = (seconds: number) => {
 	return `[TC_${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${s}_TC]`;
 };
 
-describe('tcMarks', () => {
+describe('tcMarkTable', () => {
 	test('reads the real point-mark grammar, milliseconds kept', () => {
-		expect(tcMarks(`${tc(0)} a ${tc(3714.569)} b`).map((m) => m.seconds)).toEqual([0, 3714.569]);
+		const text = `${tc(0)} a ${tc(3714.569)} b`;
+		const marks = tcMarkTable(text);
+		expect(marks.count).toBe(2);
+		expect([...marks.seconds.subarray(0, marks.count)]).toEqual([0, 3714.569]);
+		expect([...marks.start.subarray(0, marks.count)]).toEqual([0, text.lastIndexOf('[TC_')]);
+		expect(marks.end[1]).toBe(text.lastIndexOf('_TC]') + 4);
 	});
 
 	test('ignores the invented [tc-in-out] span grammar', () => {
-		expect(tcMarks('[tc-0-10] hello')).toEqual([]);
+		expect(tcMarkTable('[tc-0-10] hello').count).toBe(0);
+		expect(tcMarkTable(`[tc-0-10] ${tc(1)}`).count).toBe(1); // floor: a real mark beside it IS read
 	});
 });
 

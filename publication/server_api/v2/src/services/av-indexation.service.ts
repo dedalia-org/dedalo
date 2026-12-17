@@ -24,7 +24,7 @@ import { dbExecute } from '../db/pool';
 import { avSchema, SQL_IDENTIFIER } from '../config';
 import { NotFoundError, ValidationError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
-import { firstMarkMatch, stripMarkup, tcMarks } from '../utils/timecode';
+import { firstMarkMatch, forEachTcMark, stripMarkup } from '../utils/timecode';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
 import { listTables, tableExists, tableHasColumn, withTableProjection, quotedColumns } from './schema.service';
 import type { Locator, AvIndexationFragment, Speaker, TableInfo } from '../db/types';
@@ -102,10 +102,17 @@ export function tagPassage(transcription: string, tagId: number): { text: string
   const close = firstMarkMatch(transcription.slice(from), indexMark(tagId, true));
   if (close === null) return null;
   const to = from + close.index;
-  const marks = tcMarks(transcription);
-  const before = marks.filter(mark => mark.start <= open.index).at(-1);
-  const after = marks.find(mark => mark.start >= to);
-  return { text: stripMarkers(transcription.slice(from, to)), tcIn: before?.seconds ?? 0, tcOut: after?.seconds ?? 0 };
+  // The marks stream past (nothing kept, RCZ-193): the last at or before the in-mark, the first
+  // at or after the out-mark.
+  let tcIn = 0;
+  let tcOut = 0;
+  forEachTcMark(transcription, mark => {
+    if (mark.start <= open.index) tcIn = mark.seconds;
+    if (mark.start < to) return true;
+    tcOut = mark.seconds;
+    return false;
+  });
+  return { text: stripMarkers(transcription.slice(from, to)), tcIn, tcOut };
 }
 
 /**
@@ -182,34 +189,33 @@ async function getSpeakers(db: string, avId: number, lang: string | undefined): 
  * Twice broken before, silently both times: an old scan never closed a window opening at
  * index 0 (whole text back) and closed later windows on their own opening marker (empty
  * string); later, the scan read an invented `[tc-in-out]` span grammar no producer writes, so
- * every real transcription came back whole (TODO-105).
+ * every real transcription came back whole (TODO-105). EXPORTED FOR THE TESTS.
  */
-function extractTranscriptionFragment(transcription: string, tcIn: number, tcOut: number): string {
+export function extractTranscriptionFragment(transcription: string, tcIn: number, tcOut: number): string {
   if (!transcription) return '';
 
   // No window asked for (a locator carrying no timecodes): the whole transcription is the answer.
   if (!(tcOut > tcIn)) return stripMarkers(transcription);
 
-  const marks = tcMarks(transcription);
+  // Stretch boundaries: text start at second 0, then every mark — streamed, one stretch at a
+  // time, and only the stretches the window keeps are held (RCZ-193).
+  const selected: string[] = [];
+  let from = { start: 0, seconds: 0 };
+  let marked = false;
+  const take = (end: number, endSeconds: number) => {
+    if (end <= from.start) return; // empty lead-in (text opens with a mark)
+    if (from.seconds < tcOut && endSeconds > tcIn) selected.push(transcription.slice(from.start, end));
+  };
+  forEachTcMark(transcription, mark => {
+    marked = true;
+    take(mark.start, mark.seconds);
+    from = mark;
+  });
 
   // An unannotated transcription has no timeline to cut against — serve it whole.
-  if (marks.length === 0) return stripMarkers(transcription);
-
-  // Stretch boundaries: text start at second 0, then every mark.
-  const points = [{ start: 0, seconds: 0 }, ...marks];
-  const selected: string[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const from = points[i];
-    const to = points[i + 1];
-    const end = to?.start ?? transcription.length;
-    if (end <= from.start) continue; // empty lead-in (text opens with a mark)
-    // The last stretch runs on to the end of the media: it overlaps any window past its start.
-    const stretchEnd = to ? to.seconds : Number.POSITIVE_INFINITY;
-    if (from.seconds < tcOut && stretchEnd > tcIn) {
-      selected.push(transcription.slice(from.start, end));
-    }
-  }
-
+  if (!marked) return stripMarkers(transcription);
+  // The last stretch runs on to the end of the media: it overlaps any window past its start.
+  take(transcription.length, Number.POSITIVE_INFINITY);
   return stripMarkers(selected.join(' '));
 }
 

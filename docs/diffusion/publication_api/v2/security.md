@@ -68,6 +68,7 @@ Several independent caps keep a single request (or a flood of them) from monopol
 | Fragment search terms | `10` distinct terms (`MAX_FRAGMENT_TERMS`) | — |
 | Fragment term length | `64` characters per term (`MAX_TERM_LENGTH`) | — |
 | Text scanned per fragment | `1 MB` / `1_000_000` chars (`MAX_SCAN_LENGTH`) | — |
+| Audiovisual transcription walked per request | the whole text (the speaking rate and an indexation tag can be anywhere in it), in one linear pass; the working memory stays a few bytes per character of the transcription, whatever its markup | — |
 | Fragment excerpt length | `max_characters` 10–5000, default `320` | request param |
 | Fragment occurrences | `max_occurrences` 1–10, default `1` | request param |
 | Batch size | `20` queries (`MAX_BATCH_QUERIES`) | — |

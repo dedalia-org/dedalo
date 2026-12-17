@@ -35,10 +35,15 @@
  * markup-blind and often lands mid `[index-…-data:…:data]` tag): a half tag no longer
  * matches the grammar and would count as speech.
  *
- * Bounded: the markup is found in ONE pass per timeline (one per request), which records a
- * spoken-character count at every markup boundary and every CHECKPOINT_UNITS of plain text;
- * a lookup is a binary search plus at most CHECKPOINT_UNITS of counting, never a re-walk of
- * a stretch.
+ * Bounded (RCZ-193) — every door walks the WHOLE transcription (an AV record is not cut at
+ * MAX_SCAN_LENGTH: the speaking rate and an indexation tag can sit anywhere), so the bound is per
+ * TEXT, linear in CPU and a small constant in heap, whatever the markup density:
+ *   - nothing keeps an object per match: scans stream (one live match), marks live in typed
+ *     arrays (16 bytes a mark), and a text the doors rebuild is joined in bounded batches;
+ *   - the timeline keeps no span or per-span anchor: ONE pass records a spoken-character
+ *     CHECKPOINT every CHECKPOINT_UNITS of text, at a position outside markup, and a lookup
+ *     re-scans at most one checkpoint gap (plus one mark's length) from the checkpoint before it.
+ * Gate: tests/av-heap.test.ts (peak heap per door, per character of text).
  */
 
 import { config } from '../config';
@@ -53,6 +58,28 @@ import {
 const DATA_OPENER = '-data:';
 
 /**
+ * A text rebuilt from many pieces, joined in batches: a flat array of every piece is one object
+ * per piece (a dense markup run is millions), so pieces are joined into a chunk every
+ * PIECES_PER_CHUNK and only the chunks are kept until the end.
+ */
+const PIECES_PER_CHUNK = 1024;
+class PieceJoiner {
+	private pieces: string[] = [];
+	private chunks: string[] = [];
+	push(piece: string): void {
+		this.pieces.push(piece);
+		if (this.pieces.length >= PIECES_PER_CHUNK) {
+			this.chunks.push(this.pieces.join(''));
+			this.pieces = [];
+		}
+	}
+	join(): string {
+		this.chunks.push(this.pieces.join(''));
+		return this.chunks.join('');
+	}
+}
+
+/**
  * The text a mark regex is RUN on (RCY-269) — same length, same marks, linear to scan.
  *
  * DEDALO_MARK_PATTERN's `-data:[\s\S]{0,4096}?:data]` payload is bounded per OPENER, not per
@@ -60,14 +87,15 @@ const DATA_OPENER = '-data:';
  * 4096 lengths before the regex gives up, so a published text flooded with `[index-a-1-data:`
  * cost ~200 ms per megabyte of a single-threaded server on every anonymous AV request.
  *
- * Which openers can never terminate is known in ONE linear pass: the `:data]` positions,
- * sorted, and per opener a binary search for one within its payload range. Those openers get
- * their `d` replaced (`-_ata:`): the data alternative then fails at once instead of after 4096
- * steps, and nothing else changes — the character is not a `-`, `]` or `:` the grammar keys
- * on, so every other alternative and every terminator of a REAL payload matches exactly as in
- * the original (gate: tests/timecode-scan.test.ts). Same length, so a match's index and length
- * address the ORIGINAL text: callers match here and slice there. `ignoreCase` mirrors the flags
- * of the regex the caller runs (the timeline matches case-insensitively).
+ * Which openers can never terminate is known in ONE linear pass: the openers in order, and the
+ * first `:data]` at or after each (a forward cursor — the terminator search never re-scans text
+ * it has passed, and keeps no list of them: RCZ-193). Those openers get their `d` replaced
+ * (`-_ata:`): the data alternative then fails at once instead of after 4096 steps, and nothing
+ * else changes — the character is not a `-`, `]` or `:` the grammar keys on, so every other
+ * alternative and every terminator of a REAL payload matches exactly as in the original (gate:
+ * tests/timecode-scan.test.ts). Same length, so a match's index and length address the ORIGINAL
+ * text: callers match here and slice there. `ignoreCase` mirrors the flags of the regex the
+ * caller runs (the timeline matches case-insensitively).
  */
 export function markScanText(text: string, ignoreCase = false): string {
 	const scan = buildMarkScanText(text, ignoreCase);
@@ -88,37 +116,27 @@ export function __observeMarkScan(observer: ((scanText: string) => void) | null)
 
 function buildMarkScanText(text: string, ignoreCase: boolean): string {
 	const flags = ignoreCase ? 'gi' : 'g';
-	const terminators = [...text.matchAll(new RegExp(':data\\]', flags))].map((match) => match.index);
-	const doomed: number[] = [];
-	for (const opener of text.matchAll(new RegExp(DATA_OPENER, flags))) {
-		const from = opener.index + DATA_OPENER.length;
-		if (!hasTerminatorWithin(terminators, from, from + MARK_DATA_MAX_CHARS)) doomed.push(opener.index + 1);
-	}
-	return doomed.length === 0 ? text : withPlaceholders(text, doomed);
-}
-
-/** Whether a sorted `terminators` holds one in [from, to]. */
-function hasTerminatorWithin(terminators: readonly number[], from: number, to: number): boolean {
-	let lo = 0;
-	let hi = terminators.length;
-	while (lo < hi) {
-		const mid = (lo + hi) >> 1;
-		if (terminators[mid] < from) lo = mid + 1;
-		else hi = mid;
-	}
-	return lo < terminators.length && terminators[lo] <= to;
-}
-
-/** `text` with an ASCII `_` at each (ascending) position — same length, same code points. */
-function withPlaceholders(text: string, positions: readonly number[]): string {
-	const parts: string[] = [];
+	const openers = new RegExp(DATA_OPENER, flags);
+	const terminators = new RegExp(':data\\]', flags);
+	let terminator = -1; // the first `:data]` at or after the last opener's payload start; Infinity: none left
+	let out: PieceJoiner | null = null;
 	let cursor = 0;
-	for (const position of positions) {
-		parts.push(text.slice(cursor, position), '_');
-		cursor = position + 1;
+	for (let opener = openers.exec(text); opener !== null; opener = openers.exec(text)) {
+		const from = opener.index + DATA_OPENER.length;
+		if (terminator < from) {
+			terminators.lastIndex = from;
+			terminator = terminators.exec(text)?.index ?? Number.POSITIVE_INFINITY;
+		}
+		if (terminator <= from + MARK_DATA_MAX_CHARS) continue;
+		// Doomed: an ASCII `_` in place of the opener's `d` — same length, same code points.
+		out ??= new PieceJoiner();
+		out.push(text.slice(cursor, opener.index + 1));
+		out.push('_');
+		cursor = opener.index + 2;
 	}
-	parts.push(text.slice(cursor));
-	return parts.join('');
+	if (out === null) return text;
+	out.push(text.slice(cursor));
+	return out.join();
 }
 
 /** One `[TC_…_TC]` point mark: where it sits (UTF-16 offsets) and the second it pins. */
@@ -128,45 +146,104 @@ export interface TcMark {
 	seconds: number;
 }
 
-/** A spoken-character count at a UTF-16 offset that is never inside markup. */
-interface Anchor {
-	unit: number;
-	spoken: number;
-}
-
-/** A transcription prepared for timecode lookups — build once per text, query many times. */
-export interface Timeline {
-	text: string;
-	marks: TcMark[];
-	/** Markup spans [start, end), in text order, non-overlapping. */
-	spans: Array<{ start: number; end: number }>;
-	/** Ascending by unit: every span boundary plus a checkpoint every CHECKPOINT_UNITS of plain text. */
-	anchors: Anchor[];
-	/** Seconds per spoken character, first → last mark; null when unknowable. */
-	rate: number | null;
-}
-
-/** Longest plain-text run a lookup ever counts character by character. */
-const CHECKPOINT_UNITS = 4096;
-
-/** Marks, HTML tags and entities, in one alternation (entities are markup that speaks ONE character). */
-const MARKUP_SOURCE = `(${DEDALO_MARK_PATTERN.source})|(${HTML_TAG_PATTERN.source})|(${HTML_ENTITY_PATTERN.source})`;
-
 /** `HH:MM:SS(.mmm)` → seconds, milliseconds kept. */
 function tcToSeconds(hours: string, minutes: string, seconds: string): number {
 	return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
 }
 
-/** Every `[TC_…_TC]` mark of `text`, in text order. */
-export function tcMarks(text: string): TcMark[] {
+/**
+ * Every `[TC_…_TC]` mark of `text`, in text order, handed to `visit` one at a time — nothing is
+ * kept (RCZ-193). `visit` answers `false` to stop the scan.
+ */
+export function forEachTcMark(text: string, visit: (mark: TcMark) => boolean | undefined): void {
 	// Fresh /g regex per call: a shared one carries `lastIndex` between callers.
 	const pattern = new RegExp(TC_TAG_PATTERN.source, 'g');
-	return [...text.matchAll(pattern)].map((match) => ({
-		start: match.index,
-		end: match.index + match[0].length,
-		seconds: tcToSeconds(match[1], match[2], match[3]),
-	}));
+	for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+		const mark = {
+			start: match.index,
+			end: match.index + match[0].length,
+			seconds: tcToSeconds(match[1] as string, match[2] as string, match[3] as string),
+		};
+		if (visit(mark) === false) return;
+	}
 }
+
+/** A growable column of int32 — a typed array, doubled when full (no object per entry). */
+class Int32Column {
+	length = 0;
+	values = new Int32Array(16);
+	push(value: number): void {
+		if (this.length === this.values.length) {
+			const wider = new Int32Array(this.values.length * 2);
+			wider.set(this.values);
+			this.values = wider;
+		}
+		this.values[this.length++] = value;
+	}
+}
+
+/** The TC marks of a text as columns: `start[i]`, `end[i]`, `seconds[i]`, i < `count`, in text order. */
+export interface TcMarkTable {
+	count: number;
+	start: Int32Array;
+	end: Int32Array;
+	seconds: Float64Array;
+}
+
+/**
+ * Every `[TC_…_TC]` mark of `text`, in text order, as columns of exactly 16 bytes a mark: the
+ * marks are counted first and the columns sized once (a doubled column would keep every
+ * outgrown copy until the collector runs).
+ */
+export function tcMarkTable(text: string): TcMarkTable {
+	let count = 0;
+	forEachTcMark(text, () => {
+		count++;
+	});
+	const table: TcMarkTable = {
+		count,
+		start: new Int32Array(count),
+		end: new Int32Array(count),
+		seconds: new Float64Array(count),
+	};
+	let i = 0;
+	forEachTcMark(text, (mark) => {
+		table.start[i] = mark.start;
+		table.end[i] = mark.end;
+		table.seconds[i] = mark.seconds;
+		i++;
+	});
+	return table;
+}
+
+/** A transcription prepared for timecode lookups — build once per text, query many times. */
+export interface Timeline {
+	text: string;
+	/** The text the markup regex runs on (markScanText, case-insensitive): same length and marks, linear. */
+	scan: string;
+	marks: TcMarkTable;
+	/**
+	 * Ascending by unit, the first at 0: a spoken-character count at a position outside markup,
+	 * at most CHECKPOINT_UNITS + MAX_MARKUP_UNITS after the previous one.
+	 */
+	checkpoints: { count: number; unit: Int32Array; spoken: Int32Array };
+	/** Seconds per spoken character, first → last mark; null when unknowable. */
+	rate: number | null;
+}
+
+/** The text between two checkpoints: the most a lookup ever re-scans (plus one markup span). */
+const CHECKPOINT_UNITS = 4096;
+
+/**
+ * The longest markup span, in UTF-16 units: a mark with the longest label and a full
+ * `-data:` payload (`[reference-z-999999-<22>-data:<4096>:data]`); an HTML tag is ≤ 1027,
+ * an entity ≤ 34. A span that starts before a position ends within this of it. Pinned against
+ * the patterns by tests/timecode-scan.test.ts.
+ */
+export const MAX_MARKUP_UNITS = MARK_DATA_MAX_CHARS + 64;
+
+/** Marks, HTML tags and entities, in one alternation (entities are markup that speaks ONE character). */
+const MARKUP_SOURCE = `(${DEDALO_MARK_PATTERN.source})|(${HTML_TAG_PATTERN.source})|(${HTML_ENTITY_PATTERN.source})`;
 
 /** Code points in a plain-text run. */
 function codePoints(text: string, from: number, to: number): number {
@@ -178,59 +255,72 @@ function codePoints(text: string, from: number, to: number): number {
 	return count;
 }
 
+/** A plain-text step of at most CHECKPOINT_UNITS from `from` toward `to`, never splitting a surrogate pair. */
+function plainStep(text: string, from: number, to: number): number {
+	if (to - from <= CHECKPOINT_UNITS) return to;
+	const next = from + CHECKPOINT_UNITS;
+	const code = text.charCodeAt(next);
+	return code >= 0xdc00 && code <= 0xdfff ? next + 1 : next;
+}
+
 export function buildTimeline(text: string): Timeline {
-	const marks = tcMarks(text);
+	const marks = tcMarkTable(text);
+	// One checkpoint per CHECKPOINT_UNITS of text at most: the columns stay a 2048th of the text.
+	const unit = new Int32Column();
+	const spoken = new Int32Column();
+	unit.push(0);
+	spoken.push(0);
 	const timeline: Timeline = {
 		text,
+		scan: text,
 		marks,
-		spans: [],
-		anchors: [{ unit: 0, spoken: 0 }],
+		checkpoints: { count: 1, unit: unit.values, spoken: spoken.values },
 		rate: null,
 	};
 	// No mark, nothing to estimate: skip the markup pass.
-	if (marks.length === 0) return timeline;
+	if (marks.count === 0) return timeline;
+	timeline.scan = markScanText(text, true);
 
-	const { spans, anchors } = timeline;
-	let spoken = 0;
-	let cursor = 0;
-	const plainTo = (to: number) => {
-		// Checkpoints inside a plain run keep every lookup's count bounded.
-		while (to - cursor > CHECKPOINT_UNITS) {
-			let next = cursor + CHECKPOINT_UNITS;
-			const code = text.charCodeAt(next);
-			if (code >= 0xdc00 && code <= 0xdfff) next++; // never split a surrogate pair
-			spoken += codePoints(text, cursor, next);
-			cursor = next;
-			anchors.push({ unit: cursor, spoken });
-		}
-		spoken += codePoints(text, cursor, to);
-		cursor = to;
+	let count = 0; // spoken characters before `cursor`
+	let cursor = 0; // never inside markup
+	let last = 0; // the last checkpoint's unit
+	const checkpoint = () => {
+		if (cursor - last < CHECKPOINT_UNITS) return;
+		unit.push(cursor);
+		spoken.push(count);
+		last = cursor;
 	};
-
+	const plainTo = (to: number) => {
+		while (cursor < to) {
+			const next = plainStep(text, cursor, to);
+			count += codePoints(text, cursor, next);
+			cursor = next;
+			checkpoint();
+		}
+	};
 	// Matched on the scan text (same length and marks, linear: RCY-269), counted on the original.
-	for (const match of markScanText(text, true).matchAll(new RegExp(MARKUP_SOURCE, 'gi'))) {
+	const markup = new RegExp(MARKUP_SOURCE, 'gi');
+	for (let match = markup.exec(timeline.scan); match !== null; match = markup.exec(timeline.scan)) {
 		plainTo(match.index);
-		anchors.push({ unit: match.index, spoken });
-		spans.push({ start: match.index, end: match.index + match[0].length });
-		if (match[3] !== undefined) spoken += 1; // an entity is one spoken character
+		if (match[3] !== undefined) count += 1; // an entity is one spoken character
 		cursor = match.index + match[0].length;
-		anchors.push({ unit: cursor, spoken });
+		checkpoint();
 	}
 	plainTo(text.length);
-	anchors.push({ unit: text.length, spoken });
+	timeline.checkpoints = { count: unit.length, unit: unit.values, spoken: spoken.values };
 
-	if (marks.length >= 2) timeline.rate = stretchRate(timeline, marks[0], marks[marks.length - 1]);
+	if (marks.count >= 2) timeline.rate = stretchRate(timeline, 0, marks.count - 1);
 	return timeline;
 }
 
-/** Last index of `items` whose `key` is ≤ `value`, -1 when none. */
-function lastAtOrBefore<T>(items: T[], key: (item: T) => number, value: number): number {
+/** Last index i < `count` with `keys[i]` ≤ `value`, -1 when none (`keys` ascending). */
+function lastAtOrBefore(keys: Int32Array, count: number, value: number): number {
 	let lo = 0;
-	let hi = items.length - 1;
+	let hi = count - 1;
 	let found = -1;
 	while (lo <= hi) {
 		const mid = (lo + hi) >> 1;
-		if (key(items[mid]) <= value) {
+		if ((keys[mid] as number) <= value) {
 			found = mid;
 			lo = mid + 1;
 		} else {
@@ -240,25 +330,42 @@ function lastAtOrBefore<T>(items: T[], key: (item: T) => number, value: number):
 	return found;
 }
 
-/** `position` moved to the start of the markup span it falls strictly inside, else unchanged. */
-function outOfMarkup(timeline: Timeline, position: number): number {
-	const i = lastAtOrBefore(timeline.spans, (span) => span.start, position);
-	const span = timeline.spans[i];
-	return span && position > span.start && position < span.end ? span.start : position;
+/**
+ * Spoken characters from the start of the text to `position` — moved to the start of the
+ * markup span it falls strictly inside, if any. Re-scans the markup from the checkpoint before
+ * the position, on a window that ends one span past it: a span that starts before the position
+ * ends inside the window, so the window matches exactly what the whole-text pass matched there.
+ * EXPORTED FOR THE TESTS (tests/timecode-scan.test.ts proves it against the bare regex).
+ */
+export function spokenAt(timeline: Timeline, position: number): number {
+	const { text, scan, checkpoints } = timeline;
+	const at = Math.min(Math.max(position, 0), text.length);
+	const i = lastAtOrBefore(checkpoints.unit, checkpoints.count, at);
+	let cursor = checkpoints.unit[i] as number;
+	let count = checkpoints.spoken[i] as number;
+	const window = scan.slice(0, Math.min(text.length, at + MAX_MARKUP_UNITS));
+	const markup = new RegExp(MARKUP_SOURCE, 'gi');
+	markup.lastIndex = cursor;
+	for (
+		let match = markup.exec(window);
+		match !== null && match.index < at;
+		match = markup.exec(window)
+	) {
+		const end = match.index + match[0].length;
+		if (end > at) return count + codePoints(text, cursor, match.index); // inside the span: its start
+		count += codePoints(text, cursor, match.index) + (match[3] !== undefined ? 1 : 0);
+		cursor = end;
+	}
+	return count + codePoints(text, cursor, at);
 }
 
-/** Spoken characters from the start of the text to `position` (moved out of markup). */
-function spokenAt(timeline: Timeline, position: number): number {
-	const at = outOfMarkup(timeline, Math.min(Math.max(position, 0), timeline.text.length));
-	const anchor = timeline.anchors[lastAtOrBefore(timeline.anchors, (a) => a.unit, at)];
-	return anchor.spoken + codePoints(timeline.text, anchor.unit, at);
-}
-
-/** Seconds per spoken character over a stretch of two marks; null when it says nothing (no time or no speech). */
-function stretchRate(timeline: Timeline, from: TcMark, to: TcMark): number | null {
-	const seconds = to.seconds - from.seconds;
+/** Seconds per spoken character over the stretch of marks `from` → `to`; null when it says nothing (no time or no speech). */
+function stretchRate(timeline: Timeline, from: number, to: number): number | null {
+	const { marks } = timeline;
+	const seconds = (marks.seconds[to] as number) - (marks.seconds[from] as number);
 	if (!(seconds > 0)) return null;
-	const chars = spokenAt(timeline, to.start) - spokenAt(timeline, from.end);
+	const chars =
+		spokenAt(timeline, marks.start[to] as number) - spokenAt(timeline, marks.end[from] as number);
 	return chars > 0 ? seconds / chars : null;
 }
 
@@ -272,24 +379,29 @@ export function stripMarkup(text: string): string {
 
 /**
  * `text` without what `pattern` (a fresh /g regex) matches — matched on markScanText, cut from
- * the original (RCY-269). Same result as `text.replace(pattern, '')`, linear in the text.
+ * the original (RCY-269), joined in bounded batches (RCZ-193). Same result as
+ * `text.replace(pattern, '')`, linear in the text.
  */
 function withoutMatches(text: string, pattern: RegExp): string {
-	const parts: string[] = [];
+	const scan = markScanText(text, pattern.ignoreCase);
+	const out = new PieceJoiner();
 	let cursor = 0;
-	for (const match of markScanText(text, pattern.ignoreCase).matchAll(pattern)) {
-		parts.push(text.slice(cursor, match.index));
+	for (let match = pattern.exec(scan); match !== null; match = pattern.exec(scan)) {
+		out.push(text.slice(cursor, match.index));
 		cursor = match.index + match[0].length;
 	}
-	parts.push(text.slice(cursor));
-	return parts.join('');
+	out.push(text.slice(cursor));
+	return out.join();
 }
 
 /**
  * The first match of an index-mark regex in `text`, found on markScanText (RCY-269), or null.
  * Index and length address the original text.
  */
-export function firstMarkMatch(text: string, pattern: RegExp): { index: number; length: number } | null {
+export function firstMarkMatch(
+	text: string,
+	pattern: RegExp,
+): { index: number; length: number } | null {
 	const match = pattern.exec(markScanText(text, pattern.ignoreCase));
 	return match === null ? null : { index: match.index, length: match[0].length };
 }
@@ -301,35 +413,36 @@ export function firstMarkMatch(text: string, pattern: RegExp): { index: number; 
  */
 export function timecodeAt(timeline: Timeline, position: number): number | null {
 	const { marks, rate } = timeline;
-	if (marks.length === 0) return null;
+	if (marks.count === 0) return null;
 
-	const i = lastAtOrBefore(marks, (mark) => mark.start, position);
+	const i = lastAtOrBefore(marks.start, marks.count, position);
 
 	// Before the first mark: walk back from it at the record's rate (never below 0).
 	if (i < 0) {
-		const next = marks[0];
+		const nextSeconds = marks.seconds[0] as number;
 		return rate === null
 			? 0
 			: Math.max(
 					0,
-					next.seconds - (spokenAt(timeline, next.start) - spokenAt(timeline, position)) * rate,
+					nextSeconds -
+						(spokenAt(timeline, marks.start[0] as number) - spokenAt(timeline, position)) * rate,
 				);
 	}
 
-	const prev = marks[i];
-	if (position < prev.end) return prev.seconds; // inside the mark itself
-	const spokenSince = spokenAt(timeline, position) - spokenAt(timeline, prev.end);
-	const next = marks[i + 1];
+	const prevSeconds = marks.seconds[i] as number;
+	if (position < (marks.end[i] as number)) return prevSeconds; // inside the mark itself
+	const spokenSince = spokenAt(timeline, position) - spokenAt(timeline, marks.end[i] as number);
 
 	// After the last mark: the record's rate, or unplaceable.
-	if (!next) return rate === null ? null : prev.seconds + spokenSince * rate;
+	if (i + 1 >= marks.count) return rate === null ? null : prevSeconds + spokenSince * rate;
 
 	// Inside a stretch: its own rate. A stretch whose marks do not advance (equal or
 	// out-of-order time codes) carries no rate — the speech stays at the earlier mark.
-	const stretch = next.seconds > prev.seconds ? stretchRate(timeline, prev, next) : null;
+	const nextSeconds = marks.seconds[i + 1] as number;
+	const stretch = nextSeconds > prevSeconds ? stretchRate(timeline, i, i + 1) : null;
 	return stretch === null
-		? prev.seconds
-		: Math.min(prev.seconds + spokenSince * stretch, next.seconds);
+		? prevSeconds
+		: Math.min(prevSeconds + spokenSince * stretch, nextSeconds);
 }
 
 /**
@@ -344,11 +457,11 @@ export function fragmentWindow(
 	end: number,
 ): { tcIn: number; tcOut: number } {
 	const { marks } = timeline;
-	if (marks.length === 0) return { tcIn: 0, tcOut: 0 };
+	if (marks.count === 0) return { tcIn: 0, tcOut: 0 };
 	// An unplaceable start still has the last mark before it as a lower bound.
 	const inSeconds =
 		timecodeAt(timeline, start) ??
-		marks[lastAtOrBefore(marks, (mark) => mark.start, start)].seconds;
+		(marks.seconds[lastAtOrBefore(marks.start, marks.count, start)] as number);
 	const outSeconds = timecodeAt(timeline, end);
 	const tcIn = Math.floor(inSeconds);
 	const tcOut = outSeconds === null ? 0 : Math.ceil(outSeconds);

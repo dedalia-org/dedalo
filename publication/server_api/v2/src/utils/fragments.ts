@@ -8,7 +8,9 @@
  * so the module is written around BOUNDS rather than around features. All three
  * come from constants.ts and multiply into the cost of one request:
  *
- *   - MAX_SCAN_LENGTH caps the text actually scanned (the first 1 MB);
+ *   - MAX_SCAN_LENGTH caps the text actually scanned (the first 1 MB) — for the passages
+ *     cut HERE; the AV doors' timeline (utils/timecode) walks the whole transcription, bounded
+ *     there per character of text instead (RCZ-193);
  *   - MAX_FRAGMENT_TERMS caps how many separate regex passes that text gets;
  *   - MAX_TERM_LENGTH rejects a term no human would type.
  *

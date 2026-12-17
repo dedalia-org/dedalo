@@ -23,7 +23,9 @@ import {
 	__observeMarkScan,
 	buildTimeline,
 	firstMarkMatch,
+	MAX_MARKUP_UNITS,
 	markScanText,
+	spokenAt,
 	stripMarkup,
 } from '../src/utils/timecode';
 
@@ -102,15 +104,61 @@ describe('RCY-269: the linear scan answers exactly what the bare regex answers',
 		}
 	});
 
-	test('buildTimeline records the spans the bare markup regex finds', () => {
+	test('the timeline counts exactly the speech the bare markup regex leaves (RCZ-193: no span list kept)', () => {
+		// The reference: spoken characters before a position, from the bare regex's spans on the
+		// original text — a position inside a span counts up to the span's start.
+		const referenceSpokenAt = (text: string, position: number) => {
+			let count = 0;
+			let cursor = 0;
+			for (const match of text.matchAll(new RegExp(MARKUP_SOURCE, 'gi'))) {
+				if (match.index >= position) break;
+				const end = match.index + match[0].length;
+				count += [...text.slice(cursor, match.index)].length;
+				if (end > position) return count;
+				if (match[3] !== undefined) count += 1;
+				cursor = end;
+			}
+			return count + [...text.slice(cursor, position)].length;
+		};
+		let probed = 0;
 		for (const text of corpus) {
 			const withMark = `[TC_00:00:00.000_TC]${text}`;
-			const spans = buildTimeline(withMark).spans.map((span) => [
-				span.start,
-				span.end - span.start,
-			]);
-			expect(spans).toEqual(spansOf(withMark, MARKUP_SOURCE, 'gi'));
+			const timeline = buildTimeline(withMark);
+			const positions = new Set<number>([0, withMark.length]);
+			for (const match of withMark.matchAll(new RegExp(MARKUP_SOURCE, 'gi'))) {
+				for (const at of [match.index, match.index + 1, match.index + match[0].length])
+					positions.add(at);
+			}
+			for (let at = 0; at < withMark.length; at += 997) positions.add(at);
+			for (const at of positions) {
+				if (at > withMark.length) continue;
+				// A position inside a surrogate pair is no boundary the reference can count to.
+				const code = withMark.charCodeAt(at);
+				if (code >= 0xdc00 && code <= 0xdfff) continue;
+				expect(spokenAt(timeline, at)).toBe(referenceSpokenAt(withMark, at));
+				probed++;
+			}
 		}
+		expect(probed).toBeGreaterThan(10_000);
+	});
+
+	test('MAX_MARKUP_UNITS holds the longest span each alternative can match', () => {
+		const longest = [
+			`[reference-z-999999-${'l'.repeat(22)}-data:${'p'.repeat(MARK_DATA_MAX_CHARS)}:data]`,
+			`[person-z-999999-${'l'.repeat(22)}-data:${'p'.repeat(MARK_DATA_MAX_CHARS)}:data]`,
+			`[/reference-z-999999-${'l'.repeat(22)}-data:${'p'.repeat(MARK_DATA_MAX_CHARS)}:data]`,
+			`<a${'x'.repeat(1024)}>`,
+			`&#x${'f'.repeat(8)};`,
+			`&a${'b'.repeat(31)};`,
+		];
+		for (const span of longest) {
+			const match = new RegExp(MARKUP_SOURCE, 'gi').exec(span);
+			expect(match?.[0]).toBe(span); // each IS one whole span…
+			expect(span.length).toBeLessThanOrEqual(MAX_MARKUP_UNITS); // …that the bound covers
+		}
+		// Floor: one unit more of payload is no longer a mark (the {0,4096} bound the constant follows).
+		const over = `[reference-z-1-data:${'p'.repeat(MARK_DATA_MAX_CHARS + 1)}:data]`;
+		expect(new RegExp(MARKUP_SOURCE, 'gi').exec(over)?.[0]).not.toBe(over);
 	});
 
 	test('firstMarkMatch equals the bare exec', () => {
