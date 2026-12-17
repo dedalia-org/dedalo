@@ -32,6 +32,8 @@ import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/path.ts';
 import * as toolSupport from '../../src/core/media/tool_support.ts';
 import * as filesInfoPersist from '../../src/core/media/tools/files_info_persist.ts';
+import * as rotation from '../../src/core/media/tools/rotation.ts';
+import * as versions from '../../src/core/media/tools/versions.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -272,25 +274,47 @@ describe('RCX-094: the image tool doors refuse while the component is held, the 
 	}
 
 	test.if(HAVE_MAGICK)(
-		'apply_rotation reads the stored files_info UNDER the claim (an upload landing before it is rotated too)',
+		"apply_rotation scans THIS identity's files UNDER the claim — never the stored cache, never items[0] (RCZ-139)",
 		async () => {
-			const heldAtRead: boolean[] = [];
-			const real = toolSupport.resolveMediaToolContext;
-			const resolve = spyOn(toolSupport, 'resolveMediaToolContext').mockImplementation(
-				async (options) => {
+			const scans: { held: boolean; lang: string | null }[] = [];
+			const real = versions.getFilesInfoCore;
+			const scan = spyOn(versions, 'getFilesInfoCore').mockImplementation(
+				(spec, identity, pathOpts) => {
 					const probe = mediaJobs.claimTarget(avComponentTarget(toolIdentity, 'probe'));
 					probe?.release();
-					heldAtRead.push(probe === null);
-					return real(options);
+					scans.push({ held: probe === null, lang: identity.lang });
+					return real(spec, identity, pathOpts);
 				},
+			);
+			const rotated: unknown[] = [];
+			const realRotate = rotation.applyRotationCore;
+			const rotate = spyOn(rotation, 'applyRotationCore').mockImplementation(
+				(spec, identity, pathOpts, entries, options) => {
+					rotated.push(entries);
+					return realRotate(spec, identity, pathOpts, entries, options);
+				},
+			);
+			// the stored key leads with ANOTHER language's item (a translatable [spa, eng] key):
+			// reading items[0] would take spa's cached tier list and scan nothing
+			const realContext = toolSupport.resolveMediaToolContext;
+			const context = spyOn(toolSupport, 'resolveMediaToolContext').mockImplementation(
+				async (options) => ({
+					...(await realContext(options)),
+					items: [{ lang: 'lg-spa', files_info: [{ quality: 'original', file_exist: false }] }],
+				}),
 			);
 			try {
 				await call('tool_image_rotation', 'apply_rotation', { rotation_degrees: 0 });
 			} finally {
-				resolve.mockRestore();
+				scan.mockRestore();
+				context.mockRestore();
+				rotate.mockRestore();
 			}
-			// the files_info read (the LAST resolve) happens while the component is held
-			expect(heldAtRead.at(-1)).toBe(true);
+			// the tier list handed to the rotation is a live scan of the requested identity,
+			// taken while it is held — never the injected other-language cache entry
+			expect(scans[0]).toEqual({ held: true, lang: toolIdentity.lang });
+			expect(rotated.length).toBe(1);
+			expect(JSON.stringify(rotated[0])).not.toContain('"file_exist":false');
 		},
 	);
 });

@@ -254,6 +254,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Rotating a translatable image rotates the retouched master of the language being edited, so a later rebuild no longer undoes the rotation.**
+
+    On an image that has one file per language, the rotation tool took its list of files from the
+    first language stored, not from the language being edited. A retouched master of the edited
+    language could be left unrotated while its smaller versions were rotated, and the next rebuild
+    of those versions brought the old orientation back. The tool now reads the edited language's
+    own files on disk.
+
 - **A record whose media folder value is invalid no longer makes its section's list and edit views fail; the value can be corrected from the record.**
 
     When an audiovisual or 3D component takes its folder from another field of the record

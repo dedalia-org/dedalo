@@ -32,12 +32,12 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 	// The rewrite AND its write-back hold the component (RCX-094): an upload or a
 	// rebuild of the same image cannot interleave with it.
 	return withAvComponentClaim(spec, identity, 'rotation', async () => {
-		// The tiers to touch come from the stored files_info (all non-original), read
-		// UNDER the claim: read before it, an upload that landed in between would leave
-		// its fresh tiers out of the rotation.
-		const { items } = await resolveMediaToolContext(ctx.options);
-		const filesInfo = (items[0]?.files_info as RotationTargetEntry[] | undefined) ?? [];
-		const entries = filesInfo.length > 0 ? filesInfo : getFilesInfoCore(spec, identity, pathOpts);
+		// The tiers to touch come from a LIVE SCAN of THIS identity's files (its
+		// language included), UNDER the claim: an upload that landed before the claim is
+		// in it. Never the stored files_info: it is a cache, and items[0] was another
+		// language's on a translatable image (RCZ-139) — the requested language's retouch
+		// was skipped while its derived tiers rotated, so the next rebuild undid it.
+		const entries = getFilesInfoCore(spec, identity, pathOpts);
 		const result = await applyRotationCore(
 			spec,
 			identity,
