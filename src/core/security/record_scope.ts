@@ -29,6 +29,7 @@
  * per-record answer EQUALS the list answer, record by record".
  */
 
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import type { StoredSectionId } from '../concepts/locator.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
 import { hostRecordId } from '../concepts/section_id.ts';
@@ -705,27 +706,67 @@ export async function filterLocatorsInScope<T extends Record<string, unknown>>(
 	usersSectionTipo: string,
 ): Promise<T[]> {
 	if (principal === undefined || locators.length === 0) return [...locators];
-	if ((await globalAdminAllowList(principal))?.unrestricted === true) return [...locators];
-	const scoped: T[] = [];
+	const admin = await globalAdminAllowList(principal);
+	if (admin?.unrestricted === true) return [...locators];
+	noteScopeConsulted();
+	// RCZ-073: each DISTINCT record once, one batched probe per section (the
+	// assertHostRecordsInScope shape), charged to the request budget BEFORE the probes —
+	// a stored scratch pick of thousands of locators was one statement per locator.
+	const bySection = new Map<string, Set<number>>();
 	for (const locator of locators) {
-		const locSectionTipo = locator.section_tipo;
-		const locSectionId = locator.section_id;
-		if (typeof locSectionTipo !== 'string' || locSectionId === undefined || locSectionId === null) {
-			scoped.push(locator);
-			continue;
-		}
-		// The root user locator (dd128/-1) resolves to a LABEL only, and PHP
-		// resolves it for any caller with section-level permission — activity "who"
-		// chips must render. Record access stays blocked by the assembler's
-		// section_id > 0 filter and principalCanAccessRecord.
-		if (locSectionTipo === usersSectionTipo && Number(locSectionId) === -1) {
-			scoped.push(locator);
-			continue;
-		}
-		// the shared per-record door: a global admin's dd478 included (RCY-163)
-		if (await principalCanAccessRecord(locSectionTipo, Number(locSectionId), principal)) {
-			scoped.push(locator);
-		}
+		const address = scopedLocatorAddress(locator, usersSectionTipo);
+		if (address === null) continue;
+		const ids = bySection.get(address.section_tipo) ?? new Set<number>();
+		ids.add(address.section_id);
+		bySection.set(address.section_tipo, ids);
 	}
-	return scoped;
+	chargeRequestBudget(
+		[...bySection.values()].reduce((sum, ids) => sum + ids.size, 0),
+		'record_scope.locators',
+	);
+	const admitted = new Map<string, Set<number>>();
+	for (const [sectionTipo, ids] of bySection) {
+		admitted.set(sectionTipo, await admittedRecordIds(sectionTipo, [...ids], principal, admin));
+	}
+	return locators.filter((locator) => {
+		const address = scopedLocatorAddress(locator, usersSectionTipo);
+		return address === null || admitted.get(address.section_tipo)?.has(address.section_id) === true;
+	});
+}
+
+/**
+ * The record a locator addresses, or null when it addresses none to scope: no
+ * (section_tipo, section_id) identity, or the root user locator (dd128/-1) — that one
+ * resolves to a LABEL only, and PHP resolves it for any caller with section-level
+ * permission (activity "who" chips must render); record access to it stays blocked by
+ * the assembler's section_id > 0 filter and principalCanAccessRecord.
+ */
+function scopedLocatorAddress(
+	locator: Record<string, unknown>,
+	usersSectionTipo: string,
+): { section_tipo: string; section_id: number } | null {
+	const sectionTipo = locator.section_tipo;
+	const sectionId = locator.section_id;
+	if (typeof sectionTipo !== 'string' || sectionId === undefined || sectionId === null) return null;
+	if (sectionTipo === usersSectionTipo && Number(sectionId) === -1) return null;
+	return { section_tipo: sectionTipo, section_id: Number(sectionId) };
+}
+
+/**
+ * The ids of one section the principal may open — principalCanAccessRecord's rule,
+ * batched: a non-positive or non-integer id is never a record; a restricted global
+ * admin by their own dd478 list (RCY-163); everyone else through the batched projects /
+ * ACL probe. Admitted in the scope ledger either way.
+ */
+async function admittedRecordIds(
+	sectionTipo: string,
+	ids: readonly number[],
+	principal: Principal,
+	admin: AllowListJudge | null,
+): Promise<Set<number>> {
+	const records = ids.filter((id) => Number.isInteger(id) && id >= 1);
+	if (admin !== null) {
+		return new Set(records.filter((id) => admittedByList(admin, sectionTipo, id)));
+	}
+	return records.length === 0 ? new Set() : visibleSectionIds(sectionTipo, records, principal);
 }

@@ -628,6 +628,8 @@ describe('request weight budget — E2', () => {
 			'tools/tool_import_files/server/index.ts tool_import_files.files_data',
 			// Z2 RCZ-016: identify_by_image weighs its compare scope before the grant loop
 			'src/core/api/handlers/dd_identify_api.ts identify.scope',
+			// Z2 RCZ-073: a stored locator list's read-time scope, per distinct record
+			'src/core/security/record_scope.ts record_scope.locators',
 			// Z1 RCZ-013/014/021: the related graph's queries, its in-memory reach work
 			// and the references page + labels, each before its work
 			'src/core/relations/related.ts related.inverse_hop',
