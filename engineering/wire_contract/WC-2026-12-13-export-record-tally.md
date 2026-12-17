@@ -98,3 +98,25 @@ Gates: `export_record_tally_native` A/B (leaf path weight), J (fan-out visits �
 refuse), K (media capture); `export_gate_b_native` "THE ORDER, frame half". Mutants red: fan-out
 charge dropped (J), media charge dropped (K), leaf weight dropped (A, B, K), frame scan moved
 before Gate B (frame half).
+
+## Addendum 2026-12-17 (b) — the declared path is bounded at open (RCZ-042, coordinator ruling)
+
+The walk is O(1) per node (above), but a declared path was still bounded only by the options
+bag (512 KiB ≈ 11k steps), so one self-looping record was walked that many times, by the caller's
+design. Now each `ar_ddo_to_export[n].path` may have at most `SCALAR_BOUNDS.pathSteps` (32) steps,
+the bound an SQO component path already has. There is no new key and no new number. A longer path
+is refused at open by `grid.ts` `assertDeclaredPathSteps`, called from `distinctExportDdos`, so in
+`openExportGridInScope` it comes with the other caller checks: before identity dedupe, Gate A/B,
+the plan compiler or any record read. The refusal is `request.invalid_options`, whose
+`publicMessage` is `ar_ddo_to_export[<n>].path has <steps> steps; at most 32`, where `<n>` is the
+caller's own index. The path is refused, never cut. This applies on the request path and on the
+background artifact build (the same opener).
+
+Wire: an export declaring a path over 32 steps, which was accepted before, is refused before the
+first line. Shipped and tool-built paths are a few steps long.
+
+Gate: `test/unit/export_declared_path_bound_native.test.ts`, driven through
+`toolExportGetExportGrid`: 32 steps export; 33 steps are refused with the caller's index after a
+removed duplicate; an 11 001-step path of no ontology node is refused by the bound, not by Gate B
+or the compiler. Three mutants were tried, and each turns the gate red: an off-by-one bound, no
+check, and the index narrowed after dedupe.

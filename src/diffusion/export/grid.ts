@@ -56,6 +56,7 @@ import { computeInfoWidgets } from '../../core/components/component_info/widgets
 import { normalizeWidgetEntryKeys } from '../../core/components/component_info/widgets/widget_common.ts';
 import { resolveInverseEntries } from '../../core/components/component_inverse/emit.ts';
 import { getFlatValueFamily, isDerivedModel } from '../../core/components/registry.ts';
+import { SCALAR_BOUNDS } from '../../core/concepts/scalar_bounds.ts';
 import { CLIENT_MAX_LIMIT, getSectionTipos, sanitizeClientSqo } from '../../core/concepts/sqo.ts';
 import { DedaloError, ok } from '../../core/errors/index.ts';
 import { termByTipo } from '../../core/ontology/labels.ts';
@@ -1302,6 +1303,7 @@ function distinctExportDdos(raw: unknown): { ddos: ExportDdoInput[]; ordinals: n
 	assertColumnRoom(raw.length - 1, config.ops.tableMaxColumns);
 	const seen = new Set<string>();
 	for (const [index, ddo] of (raw as ExportDdoInput[]).entries()) {
+		assertDeclaredPathSteps(ddo, index);
 		// key order is not identity: {path, x} and {x, path} are the same ddo
 		const key = JSON.stringify(ddo, sortedObjectKeys) ?? 'undefined';
 		if (seen.has(key)) continue;
@@ -1313,6 +1315,22 @@ function distinctExportDdos(raw: unknown): { ddos: ExportDdoInput[]; ordinals: n
 		ordinals.push(index);
 	}
 	return { ddos, ordinals };
+}
+
+/**
+ * Refuse a declared column path longer than one component path may be (RCZ-042):
+ * SCALAR_BOUNDS.pathSteps, the bound an SQO path already carries. The walk copies
+ * its hop owners and index vector once per node, as long as the path, so a path
+ * bounded only by the options bag (~11k steps) pinned GBs on one self-looping
+ * record before an atom was charged. Judged per caller entry (its own index in the
+ * message), before identity, Gate B or the compiler — never cut.
+ */
+function assertDeclaredPathSteps(ddo: unknown, index: number): void {
+	const path = (ddo as { path?: unknown } | null)?.path;
+	if (!Array.isArray(path) || path.length <= SCALAR_BOUNDS.pathSteps) return;
+	throw new DedaloError('request.invalid_options', {
+		publicMessage: `ar_ddo_to_export[${index}].path has ${path.length} steps; at most ${SCALAR_BOUNDS.pathSteps}`,
+	});
 }
 
 /** JSON.stringify replacer: plain objects serialize with their keys sorted. */
