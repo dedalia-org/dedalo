@@ -24,7 +24,11 @@
  *       dd1604 insert naming the mirror's change), the second-order mirror
  *       converges in the same call, and nothing is left behind (settled);
  *   L2  a process that dies before the settle: the row survives the refresh,
- *       and the next boot's replay re-derives the second-order mirror from it.
+ *       and the next boot's replay re-derives the second-order mirror from it;
+ *   L3  the other side of the hatch: a SAVE whose cascade recomputes the same
+ *       mirror records only its own root obligation — no ledger row for the
+ *       cascade's mirror write (mutant: the ledgered entry taken unconditionally
+ *       → red).
  * Mutant (refreshExternalMirror back to recomputeMirrorAndHop + the
  * cascade-owned write) → L1 and L2 red: no row is ever written.
  */
@@ -34,6 +38,7 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { refreshExternalMirror } from '../../src/core/section/record/observers.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	OBSERVER_OBLIGATION_KIND,
 	replayPendingObligations,
@@ -242,6 +247,53 @@ describe('the refresh door owes its observers through the ledger (RCZ-087)', () 
 		await plantRaw(REF, REF_ID, SECOND, []);
 		// … and the next boot's replay re-derives it from the row, then settles it
 		await replayPendingObligations(rows[0] as number);
+		expect(await addresses(REF, REF_ID, SECOND)).toEqual([`${TERM}/${TERM_ID}`]);
+		expect(await termTasks()).toEqual([]);
+	}, 60_000);
+
+	test('L3 the SAVE path stays cascade-owned: a save that recomputes the mirror writes only its own root obligation', async () => {
+		await plantRaw(REF, REF_ID, INDEXER, []);
+		await plantRaw(TERM, TERM_ID, MIRROR, []);
+		await plantRaw(REF, REF_ID, SECOND, []);
+		const inserts = spyOn(store, 'insertPendingTask');
+		let targets: string[];
+		try {
+			const result = await saveComponentData({
+				componentTipo: INDEXER,
+				sectionTipo: REF,
+				sectionId: REF_ID,
+				lang: 'lg-nolan',
+				userId: ACTOR,
+				changedData: [
+					{
+						action: 'set_data',
+						id: null,
+						value: [
+							{
+								type: 'dd96',
+								section_id: TERM_ID,
+								section_tipo: TERM,
+								from_component_tipo: INDEXER,
+							},
+						],
+					},
+				] as never,
+			});
+			expect(result.ok, result.message).toBe(true);
+			targets = inserts.mock.calls.map(
+				(call) => `${call[0].target.sectionTipo}/${call[0].target.sectionId}`,
+			);
+		} finally {
+			inserts.mockRestore();
+		}
+		// FLOOR: the save itself recorded its own obligation …
+		expect(targets, 'the save recorded no root obligation').toContain(`${REF}/${REF_ID}`);
+		// … and the cascade's mirror write recorded NONE (the root obligation covers the chain)
+		expect(
+			targets.filter((target) => target === `${TERM}/${TERM_ID}`),
+			'a cascade mirror write took the LEDGERED entry: the save path re-enters its own obligation',
+		).toEqual([]);
+		expect(await addresses(TERM, TERM_ID, MIRROR)).toEqual([`${REF}/${REF_ID}`]);
 		expect(await addresses(REF, REF_ID, SECOND)).toEqual([`${TERM}/${TERM_ID}`]);
 		expect(await termTasks()).toEqual([]);
 	}, 60_000);
