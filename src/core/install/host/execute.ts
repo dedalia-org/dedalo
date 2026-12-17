@@ -105,9 +105,11 @@ function stdinOf(command: ExecCommand, secrets: Secrets): string | undefined {
 /** The runner request of an exec command. */
 export function requestOf(command: ExecCommand, ctx: HostCtx): RunRequest {
 	const stdin = stdinOf(command, ctx.secrets);
+	const shown = stdinShown(command);
 	return {
 		argv: effectiveArgv(command, ctx.row, ctx.paths),
 		...(stdin === undefined ? {} : { stdin }),
+		...(shown === null ? {} : { stdinShown: shown }),
 		...(command.cwd === undefined ? {} : { cwd: command.cwd }),
 		...(command.env === undefined ? {} : { env: command.env }),
 		...(command.timeoutMs === undefined ? {} : { timeoutMs: command.timeoutMs }),
@@ -199,13 +201,25 @@ function octal(mode: number): string {
 	return mode.toString(8).padStart(4, '0');
 }
 
-/** The stdin part of a Review line (keys only for secrets). */
-function stdinText(command: ExecCommand): string {
+/**
+ * The stdin of a command AS THE REVIEW SHOWS IT (null: none) — a `text` stdin VERBATIM,
+ * one JSON-quoted line (the SQL root runs as the PostgreSQL superuser is what the
+ * operator consents to: RCZ-284), secrets by their keys only. Part of the Review line,
+ * so commandsDigest freezes it; handed to the runner with the request (`stdinShown`),
+ * so a gate's recording runner can hold the run to what the Review showed.
+ */
+export function stdinShown(command: ExecCommand): string | null {
 	const stdin = command.stdin;
-	if (stdin === undefined) return '';
-	if (!('secrets' in stdin)) return '  < text on stdin';
+	if (stdin === undefined) return null;
+	if (!('secrets' in stdin)) return JSON.stringify(stdin.text);
 	const what = stdin.with === undefined ? '' : `${Object.keys(stdin.with).join(', ')} + `;
-	return `  < {${what}secrets: ${stdin.secrets.join(', ') || 'none'}} on stdin`;
+	return `{${what}secrets: ${stdin.secrets.join(', ') || 'none'}}`;
+}
+
+/** The stdin part of a Review line. */
+function stdinText(command: ExecCommand): string {
+	const shown = stdinShown(command);
+	return shown === null ? '' : `  < ${shown} on stdin`;
 }
 
 /** One exec as the Review shows it (the exact argv, the stdin keys, the `unless` probe). */

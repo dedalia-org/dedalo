@@ -72,11 +72,18 @@ import { dirname, join } from 'node:path';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import type {
+	ExecCommand,
 	HostCommand,
 	HostPlanCtx,
 	MkdirCommand,
 } from '../../src/core/install/host/contract.ts';
-import { effectiveArgv, instanceMkdirExec } from '../../src/core/install/host/execute.ts';
+import {
+	commandsDigest,
+	commandText,
+	effectiveArgv,
+	instanceMkdirExec,
+	stdinShown,
+} from '../../src/core/install/host/execute.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
 import {
 	type HostExecutorOptions,
@@ -87,7 +94,10 @@ import { hostReview, hostTable } from '../../src/core/install/host/host_table.ts
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { osRowById, supportedOsList } from '../../src/core/install/host/os_support.ts';
 import { sitePath } from '../../src/core/install/host/production/common.ts';
-import { databaseCommands } from '../../src/core/install/host/production/database.ts';
+import {
+	databaseCommands,
+	sqlIdentifier,
+} from '../../src/core/install/host/production/database.ts';
 import {
 	abortRequest,
 	engineAnswers,
@@ -167,6 +177,7 @@ import {
 	asServiceHomeDying,
 	BUN_PIN,
 	CERT_PATHS,
+	changesHost,
 	freshRequest,
 	HOST_VARIANTS,
 	type HostVariant,
@@ -180,6 +191,7 @@ import {
 	localCaScratchAuthority,
 	loggedCommands,
 	loggedRequests,
+	loggedRuns,
 	mintCertificate,
 	productionPlan,
 	productionPlanCtx,
@@ -298,7 +310,9 @@ function reviewCommands(ctx: HostPlanCtx): { step: HostStepId; command: HostComm
 
 /** An exec command as the runner logs it. */
 function logged(ctx: HostPlanCtx, command: HostCommand & { kind: 'exec' }): string {
-	return effectiveArgv(command, ctx.row, ctx.paths).join(' ');
+	const shown = stdinShown(command);
+	const stdin = shown === null ? '' : `  < ${shown} on stdin`;
+	return `${effectiveArgv(command, ctx.row, ctx.paths).join(' ')}${stdin}`;
 }
 
 /** The commands a run may log without the Review listing them: READ-ONLY probes only. */
@@ -373,6 +387,51 @@ function mutatingLog(log: readonly string[]): string[] {
 
 // ── (a)–(d) every variant ────────────────────────────────────────────────────
 
+// RCZ-284/302: the SQL root runs as the PostgreSQL superuser is ON the Review, frozen in its
+// digest, and held to the run; the read-only allow-list excuses only the probes' own statements.
+describe('RCZ-284/302: the superuser SQL is shown, frozen and checked', () => {
+	const ctx = productionPlanCtx(UBUNTU_NGINX_LE);
+	const commands = databaseCommands(ctx);
+	test('every host_database statement is on its Review line, verbatim', () => {
+		const lines = commands.map((command) => commandText(command, ctx.row, ctx.paths));
+		expect(lines).toHaveLength(3);
+		for (const [index, sql] of [CREATE_ROLE, CREATE_DATABASE, CONNECT_ONLY].entries()) {
+			expect(lines[index]).toContain(`  < ${JSON.stringify(sql)} on stdin`);
+		}
+	});
+	test('a changed statement changes the frozen digest (same argv)', () => {
+		const first = commands[0] as ExecCommand;
+		const escalated = {
+			...first,
+			stdin: { text: CREATE_ROLE.replace('LOGIN;', 'LOGIN SUPERUSER;') },
+		} as ExecCommand;
+		expect(commandsDigest([escalated], ctx.row, ctx.paths)).not.toBe(
+			commandsDigest([first], ctx.row, ctx.paths),
+		);
+	});
+	test("the read-only allow-list excuses no statement but the probes' own", () => {
+		const psqlSuper = `/usr/sbin/runuser -u postgres -- ${PG}/psql`;
+		const disguised = [
+			`${psqlSuper} -XAtq -d postgres -c ALTER ROLE x SUPERUSER`,
+			`${psqlSuper} -XAtq -c DROP DATABASE x`,
+			`${PSQL_POSTGRES} -c SELECT 1; DROP ROLE x`,
+			`${PSQL_POSTGRES} -c SELECT pg_terminate_backend(1)`,
+			'/usr/bin/find /srv/x -user ded_x -delete -print -quit',
+			'/usr/bin/find /srv/x -user ded_x -exec rm {} ; -print -quit',
+			'/usr/bin/find /srv/x -delete -user ded_x -print -quit',
+		];
+		expect(disguised.filter((line) => !changesHost(line))).toEqual([]);
+		// controls: the probes as the installer spells them stay excused
+		const genuine = [
+			`${psqlSuper} -XAtq -d postgres -c SELECT (SELECT count(*) FROM pg_database WHERE datname = 'd''x') || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = 'r')`,
+			`${PSQL_POSTGRES} -c SELECT 1 / count(*) FROM pg_roles WHERE rolname = 'ded_x'`,
+			'/usr/bin/find /srv/x /home/ded_x -user ded_x -print -quit',
+		];
+		expect(genuine.filter((line) => changesHost(line))).toEqual([]);
+		expect(genuine.length + disguised.length).toBe(10);
+	});
+});
+
 describe('every production variant runs end to end: Review ≡ run, files landed, idempotent, no secret (a–d)', () => {
 	test('the matrix is every supported row × nginx|apache × letsencrypt|files', () => {
 		expect(HOST_VARIANTS.length).toBe(12);
@@ -391,7 +450,7 @@ describe('every production variant runs end to end: Review ≡ run, files landed
 			const ctx = frozenContext(host);
 			const log = loggedCommands(host.root);
 			// (a) Review equals run.
-			expect(reviewEqualsRun(ctx, log)).toEqual([]);
+			expect(reviewEqualsRun(ctx, loggedRuns(host.root))).toEqual([]);
 			expect(mutatingReview(ctx).length).toBeGreaterThan(20);
 			// (b) what landed.
 			expect(landedProblems(host, ctx)).toEqual([]);
@@ -554,11 +613,23 @@ function decoysIntact(host: ScratchHost, files: ReadonlyMap<string, string>): st
 		.map(([path]) => path);
 }
 
-/** The logged runs of `argv` that were fed a stdin (psql's CREATE/DROP travel there). */
-function stdinRuns(host: ScratchHost, argv: string): number {
-	return loggedRequests(host.root).filter((entry) => entry.stdin && entry.argv.join(' ') === argv)
-		.length;
+/**
+ * The SQL of every logged run of `argv` fed a stdin, in order (psql's CREATE/GRANT/DROP
+ * travel there) — the statements themselves, never a count (RCZ-302: a DROP ROLE in
+ * place of a DROP DATABASE keeps every count).
+ */
+function stdinSql(host: ScratchHost, argv: string): string[] {
+	return loggedRequests(host.root)
+		.filter((entry) => entry.stdin && entry.argv.join(' ') === argv)
+		.map((entry) => JSON.parse(entry.stdinShown ?? 'null') as string);
 }
+
+/** The statements host_database runs as postgres, by name (production/database.ts). */
+const CREATE_ROLE = `CREATE ROLE ${sqlIdentifier(`ded_${INSTANCE}`)} LOGIN;\n`;
+const CREATE_DATABASE = `CREATE DATABASE ${sqlIdentifier(DB)} OWNER ${sqlIdentifier(`ded_${INSTANCE}`)} ENCODING 'UTF8' TEMPLATE template0;\n`;
+const CONNECT_ONLY = `REVOKE CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(DB)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(DB)} TO ${sqlIdentifier(`ded_${INSTANCE}`)};\n`;
+const DROP_DATABASE = `DROP DATABASE ${sqlIdentifier(DB)};\n`;
+const DROP_ROLE = `DROP ROLE ${sqlIdentifier(`ded_${INSTANCE}`)};\n`;
 
 describe('abort undoes only what this install created (e)', () => {
 	test('a COMPLETE install: only the host steps after the engine are undone; the instance and every decoy survive', async () => {
@@ -626,13 +697,14 @@ describe('abort undoes only what this install created (e)', () => {
 		expect(fresh.outcome.result).toBe('failed');
 		expect(fresh.outcome.failedStep).toBe('host_engine');
 		const psql = `/usr/sbin/runuser -u postgres -- ${pg}/psql -X -q -A -t -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -d postgres`;
-		expect(stdinRuns(host, psql)).toBe(3); // CREATE ROLE, CREATE DATABASE, REVOKE … FROM PUBLIC
+		const created = [CREATE_ROLE, CREATE_DATABASE, CONNECT_ONLY];
+		expect(stdinSql(host, psql)).toEqual(created);
 		// Without the database name typed back: refused, nothing dropped.
 		const beforeRefusal = loggedCommands(host.root).length;
 		const refused = await runHost(host, laterRequest('abort', plan));
 		expect(refused.outcome.result).not.toBe('aborted');
 		expect(refused.outcome.message).toContain(`--confirm-database ${DB}`);
-		expect(stdinRuns(host, psql)).toBe(3);
+		expect(stdinSql(host, psql)).toEqual(created);
 		// Checked BEFORE anything is undone: no engine --abort (it would reset the database on
 		// the operator's behalf), no user removed, no step undone — the install is whole.
 		const duringRefusal = loggedCommands(host.root).slice(beforeRefusal);
@@ -644,7 +716,7 @@ describe('abort undoes only what this install created (e)', () => {
 		const aborted = await runHost(host, laterRequest('abort', plan, DB));
 		expect(aborted.outcome.message).toBeNull();
 		expect(aborted.outcome.result).toBe('aborted');
-		expect(stdinRuns(host, psql)).toBe(5);
+		expect(stdinSql(host, psql)).toEqual([...created, DROP_DATABASE, DROP_ROLE]);
 		expect(aborted.outcome.keptLive).toBe(false);
 		const log = loggedCommands(host.root);
 		expect(log).toContain(`/usr/sbin/userdel ded_${INSTANCE}`);
@@ -1848,10 +1920,11 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		expect(state?.preflight.host?.facts.roleExists).toBeNull();
 		expect(state?.created.host?.pg_role).toBe(false);
 		expect(state?.created.host?.pg_database).toBe(true);
-		expect(stdinRuns(host, PSQL_POSTGRES)).toBe(2); // CREATE DATABASE (+ its REVOKE) only
+		expect(stdinSql(host, PSQL_POSTGRES)).toEqual([CREATE_DATABASE, CONNECT_ONLY]);
 		const aborted = await runHost(host, laterRequest('abort', plan, DB));
 		expect(aborted.outcome.result).toBe('aborted');
-		expect(stdinRuns(host, PSQL_POSTGRES)).toBe(3); // + DROP DATABASE — never DROP ROLE
+		// + DROP DATABASE — never DROP ROLE (the role existed before the install)
+		expect(stdinSql(host, PSQL_POSTGRES)).toEqual([CREATE_DATABASE, CONNECT_ONLY, DROP_DATABASE]);
 		expect(aborted.transcript.lines.join('\n')).toContain(`dropped ${DB}`);
 		expect(aborted.transcript.lines.join('\n')).not.toContain(`ded_${INSTANCE} and`);
 	});
@@ -3190,7 +3263,7 @@ describe('the local CA on production: end to end on every row × web server (g)'
 			expect(first.outcome.result).toBe('complete');
 			const ctx = frozenContext(host);
 			const log = loggedCommands(host.root);
-			expect(reviewEqualsRun(ctx, log)).toEqual([]);
+			expect(reviewEqualsRun(ctx, loggedRuns(host.root))).toEqual([]);
 			expect(landedProblems(host, ctx)).toEqual([]);
 			// The ONE generator, from its root-owned copy, every address a --host (the subject first).
 			expect(log.filter((line) => line.includes('dedalo-tls-rotate.sh'))).toEqual([

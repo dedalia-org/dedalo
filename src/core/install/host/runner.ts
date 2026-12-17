@@ -46,6 +46,7 @@
  * DEDALO_INSTALL_HOST_ROOT (host/scratch.ts), injected directly in-process.
  */
 
+import { createHash } from 'node:crypto';
 import {
 	appendFileSync,
 	chmodSync,
@@ -64,6 +65,12 @@ export interface RunRequest {
 	readonly argv: readonly string[];
 	/** Text written to stdin (secrets travel only here). */
 	readonly stdin?: string;
+	/**
+	 * The stdin AS THE REVIEW SHOWED IT (execute.ts stdinShown: a text verbatim, secrets
+	 * by key) — never a secret value. Not fed to the child: the recording runner logs it,
+	 * so a gate compares a run with its Review on (argv, stdin) — RCZ-284/302.
+	 */
+	readonly stdinShown?: string;
 	readonly cwd?: string;
 	/** Extra environment entries (never a secret). */
 	readonly env?: Readonly<Record<string, string>>;
@@ -424,12 +431,23 @@ export interface RecordedResponse {
 	creates?: (string | { path: string; content: string; mode?: number })[];
 }
 
-/** One logged request (stdin is NEVER kept — it may carry secrets; only whether there was one). */
+/**
+ * One logged request. The FED stdin is never kept (it may carry secrets): only whether
+ * there was one, and what the Review showed of it (`stdinShown` — a text stdin verbatim,
+ * secrets by key; null for a request built outside the Review's commands).
+ */
 export interface RecordedRequest {
 	argv: string[];
 	cwd: string | null;
 	env: Record<string, string>;
 	stdin: boolean;
+	stdinShown: string | null;
+	/**
+	 * sha256 of a TEXT stdin actually FED (null: none, or a secrets stdin — never hashed)
+	 * — never the bytes. With `stdinShown` a gate proves a text stdin ran as the Review
+	 * showed it, not only that both came from one command (RCZ-302).
+	 */
+	stdinSha256: string | null;
 }
 
 /** The joined form a response's `match` / `after` / `until` is compared with. */
@@ -479,14 +497,26 @@ function applies(
 	);
 }
 
-/** A request as the log keeps it (stdin only as a yes/no). */
+/** A request as the log keeps it (the fed stdin only as a yes/no; the Review's form of it). */
 function logEntry(request: RunRequest): RecordedRequest {
 	return {
 		argv: [...request.argv],
 		cwd: request.cwd ?? null,
 		env: { ...(request.env ?? {}) },
 		stdin: request.stdin !== undefined,
+		stdinShown: request.stdinShown ?? null,
+		stdinSha256: textStdinSha256(request),
 	};
+}
+
+/**
+ * sha256 of a stdin the Review showed VERBATIM (a JSON-quoted text) — null otherwise. A
+ * secrets stdin is never hashed: a hash of a low-entropy password is a dictionary away
+ * from the password, and the Review shows it by key only, so there is nothing to compare.
+ */
+function textStdinSha256(request: RunRequest): string | null {
+	if (request.stdin === undefined || !request.stdinShown?.startsWith('"')) return null;
+	return createHash('sha256').update(request.stdin).digest('hex');
 }
 
 /** Hand a canned output to a line listener, line by line. */

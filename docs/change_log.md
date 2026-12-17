@@ -727,6 +727,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-17-check-config-state-allowlist`.
 
+- **The installer's Review shows the SQL it feeds to the database, and the digest you approve covers it.**
+
+    The database steps of a host install (create the role and the database, drop them on an undo) feed their SQL to `psql` on its standard input. The Review listed only the `psql` command line, so the statements themselves were neither shown nor covered by the digest you approve: what ran could differ from what you read. The Review now shows each step's SQL under its command, the approved digest covers it, and a changed statement changes the digest. Secrets fed the same way are still never shown — only their names.
+
 - **Replacing or restoring the session store now also removes the old sessions' media access.**
 
     When the session store (`dedalo_ts_sessions.sqlite`) was deleted to log everyone out, or restored from a backup, the sessions it no longer held were refused at once, but their media access stayed valid at the web server for up to twelve hours (or forever, with `SESSION_ABSOLUTE_TTL_SECONDS=0`).

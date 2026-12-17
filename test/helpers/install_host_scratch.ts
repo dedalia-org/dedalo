@@ -1023,7 +1023,31 @@ export function loggedCommands(root: string): string[] {
 		.map((line) => (JSON.parse(line) as RecordedRequest).argv.join(' '));
 }
 
-/** The logged requests themselves (argv, cwd, env, whether stdin was fed). */
+/**
+ * Every RUN the scratch runner logged, as the Review spells a command: the argv joined,
+ * then the stdin the Review showed (`  < <stdinShown> on stdin` — a text stdin verbatim,
+ * secrets by key). What a Review ≡ run gate compares: two psql runs with one argv and
+ * different SQL are two different lines (RCZ-284/302).
+ */
+export function loggedRuns(root: string): string[] {
+	return loggedRequests(root).map(
+		(entry) =>
+			`${entry.argv.join(' ')}${entry.stdinShown === null ? '' : `  < ${entry.stdinShown} on stdin`}${fedAsShown(entry) ? '' : '  [FED ≠ SHOWN]'}`,
+	);
+}
+
+/**
+ * Was a TEXT stdin fed exactly as the Review showed it? (A secrets stdin is shown by
+ * key: nothing to compare.) A run whose fed bytes differ carries a mark, so it can never
+ * equal its Review line.
+ */
+function fedAsShown(entry: RecordedRequest): boolean {
+	if (entry.stdinShown === null || !entry.stdinShown.startsWith('"')) return true;
+	const text = JSON.parse(entry.stdinShown) as string;
+	return createHash('sha256').update(text).digest('hex') === entry.stdinSha256;
+}
+
+/** The logged requests themselves (argv, cwd, env, whether stdin was fed, its Review form). */
 export function loggedRequests(root: string): RecordedRequest[] {
 	const log = join(root, SCRATCH_DIR, 'argv.log');
 	if (!existsSync(log)) return [];
@@ -1334,6 +1358,21 @@ export function stackResponses(
  * logged command that matches none of these changed something — the gates hold
  * every such command to the Review's list.
  */
+/** A SQL string literal (sqlLiteral: quotes doubled), as a regex source. */
+const SQL_LITERAL = "'(?:[^']|'')*'";
+
+/** facts.ts pgObjectFacts' statement: does the database / the role exist (counts). */
+const FACTS_PG_OBJECTS = `SELECT \\(SELECT count\\(\\*\\) FROM pg_database WHERE datname = ${SQL_LITERAL}\\) \\|\\| ' ' \\|\\| \\(SELECT count\\(\\*\\) FROM pg_roles WHERE rolname = ${SQL_LITERAL}\\)`;
+
+/** The read-only statements the installer's `psql -c` probes run (production/database.ts), whole. */
+const PSQL_READ_STATEMENTS: readonly string[] = Object.freeze([
+	`SELECT 1 / count\\(\\*\\) FROM (pg_roles WHERE rolname|pg_database WHERE datname) = ${SQL_LITERAL}`,
+	`SELECT has_database_privilege\\('public', ${SQL_LITERAL}, 'CONNECT'\\) OR has_database_privilege\\('public', ${SQL_LITERAL}, 'TEMPORARY'\\)`,
+	'SELECT 1',
+	"SELECT count\\(\\*\\) FROM pg_available_extensions WHERE name IN \\('btree_gin', 'pg_trgm', 'unaccent'\\)",
+	"SELECT count\\(\\*\\) FROM pg_class c JOIN pg_namespace n ON n\\.oid = c\\.relnamespace WHERE n\\.nspname NOT IN \\('pg_catalog', 'information_schema', 'pg_toast'\\)",
+]);
+
 export const READ_ONLY_PROBES: readonly RegExp[] = Object.freeze([
 	/^\/usr\/bin\/id -u$/,
 	/^\/usr\/bin\/uname -m$/,
@@ -1342,8 +1381,14 @@ export const READ_ONLY_PROBES: readonly RegExp[] = Object.freeze([
 	/^\/usr\/bin\/systemctl (is-active|is-enabled|show -p|list-unit-files) /,
 	/^\/usr\/bin\/getent (passwd|group)( |$)/,
 	/^\/usr\/bin\/id -Gn? /,
-	/^\/usr\/sbin\/runuser -u postgres -- \S+\/psql -XAtq /,
-	/^\/usr\/sbin\/runuser -u \S+ (-g \S+ )?-- \S+\/psql -X -q -A -t -v ON_ERROR_STOP=1 .* -c SELECT /,
+	// The superuser psql probes, ANCHORED to their whole statement (RCZ-302): an open
+	// `-XAtq …` or `-c SELECT …` excused any statement after the flags — DDL included.
+	new RegExp(
+		`^/usr/sbin/runuser -u postgres -- \\S+/psql -XAtq -d postgres -c ${FACTS_PG_OBJECTS}$`,
+	),
+	new RegExp(
+		`^/usr/sbin/runuser -u \\S+ (-g \\S+ )?-- \\S+/psql -X -q -A -t -v ON_ERROR_STOP=1 -h \\S+ -p \\d+ -d \\S+ -c (${PSQL_READ_STATEMENTS.join('|')})$`,
+	),
 	/^\/usr\/bin\/ss -ltnpH$/,
 	/^\/usr\/sbin\/(nginx -[vTt]|apachectl configtest|apache2ctl -[vSM]|httpd -[vSM])$/,
 	/^\/usr\/bin\/curl -s(S)? -o \/dev\/null -w %\{http_code\} /,
@@ -1360,7 +1405,8 @@ export const READ_ONLY_PROBES: readonly RegExp[] = Object.freeze([
 	/^\/usr\/bin\/firewall-cmd (--get-default-zone|--zone=\S+ --list-(services|ports))$/,
 	/^\/usr\/bin\/cmp -s /,
 	/^\/usr\/sbin\/ufw status$/,
-	/^\/usr\/bin\/find .* -user \S+ -print -quit$/,
+	// identity.ts leftOfUser, exactly: absolute paths, then the one test — never -delete/-exec
+	/^\/usr\/bin\/find( \/\S+)+ -user \S+ -print -quit$/,
 	/^\/usr\/bin\/pg_lsclusters --no-header$/,
 ]);
 

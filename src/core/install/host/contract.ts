@@ -18,9 +18,11 @@
  * instead of failing on its own half-done work (`useradd` of a user it already
  * created).
  *
- * NOTHING SECRET IN A COMMAND: argv, a written file's content and a `text`
- * stdin are shown on the Review and logged. A secret reaches a child ONLY as
- * `stdin: {secrets}` — the run supplies the values, the Review shows the keys.
+ * NOTHING SECRET IN A COMMAND: argv, a written file's content (its hash) and a
+ * `text` stdin (verbatim — the SQL root runs as the PostgreSQL superuser, RCZ-284)
+ * are shown on the Review, frozen in its digest, and logged by the gates'
+ * recording runner. A secret reaches a child ONLY as `stdin: {secrets}` — the run
+ * supplies the values, the Review shows the keys.
  */
 
 import type { Subprocess } from 'bun';
