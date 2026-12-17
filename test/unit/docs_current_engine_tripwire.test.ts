@@ -277,7 +277,12 @@ const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
 	// api/classes page carries) names the removed shape to say it is gone, so it passes.
 	/(?<!\bv1 `)\{\s*result\s*,\s*msg\b/,
 	/\bpermissions_denied\b/, // the v1 refusal token (v2: 403 perm.denied)
-	/\berrors\s*:\s*\[\s*['"](?:not_logged|csrf_failed)['"]/, // v1 errors-array codes (v2: error.code)
+	// RCZ-217 — the v1 failure channel as a CLASS, not two of its codes: an `errors` array of
+	// message strings (v2: error.code, or a coded entry in `notices`), and prose that says a
+	// failure reaches the caller "as `errors`". A payload whose OWN field is `errors` goes in
+	// LEGACY_ENVELOPE_ALLOWED with a reason.
+	/\berrors["']?\s*:\s*\[\s*['"]/,
+	/\bas\s+`errors\b/,
 	/\brender_server_response_error\b/, // the deleted v1 client renderer (v2: render_api_error.js)
 	// RCY-410 — a fenced-JSON sample whose `"result":` key sits on its OWN line (the
 	// pretty-printed envelope: `{` on one line, `"result": [` on the next). The opening-brace
@@ -329,6 +334,18 @@ const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: st
 		line: 'data: { result: <plan|null>, errors, warnings, degradations }',
 		reason:
 			"the compile report's own `result` field (the plan), INSIDE `data` of an ok:true envelope — not the removed top-level key",
+	},
+	{
+		file: 'docs/api/classes/dd_diffusion_api.md',
+		line: '`errors: ["process_id is required"]` — not a JSON refusal, because the caller is already reading a stream',
+		reason:
+			'an SSE progress FRAME (its own `errors` field, src/diffusion/api/actions.ts), not the request envelope — the caller is already reading a stream',
+	},
+	{
+		file: 'docs/development/tools/reference/tool_ontology.md',
+		line: 'data:{ summary:"… Partial success", errors:["Failed to process dd_ontology record …"]',
+		reason:
+			"the ontology tool's partial-success report: its OWN `errors` field INSIDE `data` of an ok:true envelope — not the removed top-level failure channel",
 	},
 	{
 		file: 'docs/api/sqo.md',
@@ -622,6 +639,10 @@ describe('docs current-engine tripwire', () => {
 			// RCZ-234: a payload key read off the removed top-level result, arrow or dot
 			'`add_new_element` additionally reports **`result->created_section_id`**',
 			'open the record at result.created_section_id',
+			// RCZ-217: the v1 errors array of messages, any code; the "as `errors`" prose
+			'// surfaced to the API caller as `errors: ["unresolved relation_list cell',
+			'{ "errors": ["forbidden"] }',
+			'collected in `unresolved`, surfaced to the caller as `errors` rather than guessed',
 		]) {
 			expect(
 				LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(sample)),
@@ -649,6 +670,9 @@ describe('docs current-engine tripwire', () => {
 			'set_environment(api_response.environment.result)',
 			'`environment.result.page_globals`',
 			'response_data(api_response).created_section_id',
+			// RCZ-217: an empty payload list and the extension-key prose are not the v1 channel
+			'data:{ summary:"OK", errors:[], held:[] }',
+			'non-fatal findings in the top-level `errors` extension key',
 		]) {
 			expect(
 				LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(sample)),

@@ -315,9 +315,10 @@ Both are resolved inside `buildExplicitRequestConfig()` (`explicit.ts`) whenever
 
 ### Limit priority (highest → lowest)
 
-1. the RQO's own `sqo.limit` (clamped client-side by `sanitizeClientSqo`, §7.5)
-2. the config's declared `sqo.limit` / `show.sqo_config.limit` (LAST request_config item wins — `ownEditLimit()`)
-3. mode/model heuristic default (below)
+1. the RQO's own `sqo.limit` (clamped client-side by `sanitizeClientSqo`, §7.5) — a key the client SENDS, `null` included (a first load sends `limit: null` to ask for the default)
+2. for a SECTION read with `session_save` on (the default) that is not pinned to one record: the session's stored value, read back for a key the client OMITTED (see [Session override](#session-override))
+3. the config's declared `sqo.limit` / `show.sqo_config.limit` (LAST request_config item wins — `ownEditLimit()`)
+4. mode/model heuristic default (below)
 
 ### Default limits
 
@@ -334,7 +335,9 @@ A component's edit-mode request_config that declares neither `sqo.limit` nor `sh
 
 ### Session override
 
-The per-session SQO store (`src/core/security/session_store.ts`, see [Per-call overlay](#per-call-overlay-session-sqo) above) carries the previous navigation state, but nothing consults it as an automatic limit fallback: a client that omits its filter/limit on a follow-up call gets the mode/model heuristic default above, not its previous session state. Continuity depends on the client reading `sqo_session` from the section context and resending it.
+The per-session SQO store (`src/core/security/session_store.ts`, see [Per-call overlay](#per-call-overlay-session-sqo) above) carries the previous navigation state, and a SECTION read CONSULTS it. With `source.session_save` on (the default) and a read that is not pinned to one record (`filter_by_locators` with a single locator), `readSectionRows` (`src/core/section/read.ts`) fills every navigation key the client did not send — `filter`, `order`, `limit`, `offset`, `filter_by_locators`, `children_recursive` (`mergeSessionSqo`, `src/core/concepts/sqo.ts`) — from the value stored for that section, BEFORE the limit and order are taken. A key the client sends wins, `null` included; a stored `null` fills nothing.
+
+So a follow-up read that omits its filter or offset gets the user's stored navigation, not the default first page: a read of section X with no filter and no offset, in a session that earlier browsed X filtered or on page 3, answers that filtered or offset subset (possibly empty). A caller that wants the default must send `source.session_save: false` (no read-back, no store) or send the keys explicitly (`offset: 0`, an empty `filter`). A read pinned to one record neither reads back nor stores (`WC-2026-12-13-pin-reads-no-navigation`). The client also reads the previous stored value as `sqo_session` from the section context.
 
 ## Caching and the cache key
 

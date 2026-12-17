@@ -95,8 +95,12 @@ export interface ChildrenWithholding {
  * admit (relation_core.ts currentRecordWithholding: section grant + projects +
  * record ACL) expands no child cell, and an unreadable child SECTION ships
  * existence only in the node's sqo. The record scope is asked of the EMITTED
- * PAGE only (expandPortal — RCY-151: never ceil(children/200) statements per
- * emission). Global admins and internal reads (no principal) are unscoped.
+ * PAGE only without a view order (expandPortal — RCY-151: ≤ limit locators per
+ * emission); under a client `sqo.view_order` it is asked of the WHOLE computed
+ * list (ceil(children/200) statements), so a withheld record is never ranked by
+ * its content (RCY-149). Unrestricted global admins and internal reads (no
+ * principal) are unscoped; a global admin's OWN dd478 allow-list binds them
+ * (RCY-163, relation_core.ts currentRecordWithholding).
  */
 export async function withheldChildren(
 	computed: readonly ChildLocator[],

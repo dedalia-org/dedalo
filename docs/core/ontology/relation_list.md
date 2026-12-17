@@ -131,7 +131,7 @@ ledgered**:
 | `component_iri` | the iri value plus its `dd560` label-dataframe pairing (id_key-matched), joined `', '` |
 | datalist-resolvable relation models (`component_select`, `component_radio_button`, `component_check_box`, `component_autocomplete`, `component_autocomplete_hi`, `component_relation_model`, `component_portal`) | the resolved datalist label per locator, **or** — when the component declares export-atom children (a `section_list`-style config) — each child's own flat value, joined by the child's `fields_separator` |
 | media models (`component_image`, `component_svg`, `component_pdf`, `component_av`) | the absolute URL of the model's default quality (`1.5MB`/`web`/`404`) under `DEDALO_MEDIA_EXPORT_BASE`; a missing env value or an unmapped default quality is **ledgered as unresolved**, never guessed |
-| anything else | **ledgered as unresolved** — the cell value is `null` (key omitted from the row) and the model name is collected in `RelationListResult.unresolved`, surfaced to the caller as `errors` rather than silently guessed |
+| anything else | **ledgered as unresolved** — the cell value is `null` (key omitted from the row) and the model name is collected in `RelationListResult.unresolved`, never silently guessed. The API answer still succeeds and carries one `engine.uncovered_scope` entry in `notices` (no model names on the wire); the model names go to the server log |
 
 A relation cell (a portal, an autocomplete, a computed relation index, or a
 backlinks field) resolves at most its first 500 targets and then closes with
@@ -318,9 +318,10 @@ const grid = await buildRelationList('oh1', 1, { limit: 10, offset: 0, lang: 'lg
 ```ts
 const grid = await buildRelationList('rsc197', 7, { limit: 10 });
 if (grid.unresolved.length > 0) {
-	// surfaced to the API caller as `errors: ["unresolved relation_list cell
-	// model: <model>", ...]` — the cell's `value` key is simply absent, never
-	// a guessed or null placeholder.
+	// the cell's `value` key is simply absent, never a guessed or null
+	// placeholder. Through the API the answer still succeeds and carries ONE
+	// notice — notices: [{ code: 'engine.uncovered_scope', label_key, retryable: false }]
+	// — and the model names go to the server log, never to the wire.
 }
 ```
 

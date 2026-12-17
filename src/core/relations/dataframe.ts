@@ -586,8 +586,9 @@ async function assertFrameTargetWriteGrant(
  * THE RECORD SCOPE OF THE TARGETS (RCX-127): the section grant alone let an
  * editor empty frame-target records of projects they cannot see. Every
  * EXISTING target must be a record the actor may reach (the one predicate,
- * security/record_scope.ts scopeRecords: grant + projects + record ACL; global
- * admins unscoped) — one out-of-scope target refuses the whole unlink, as the
+ * security/record_scope.ts scopeRecords: grant + projects + record ACL;
+ * unrestricted global admins unscoped, a global admin's own dd478 allow-list
+ * binds them — RCY-163) — one out-of-scope target refuses the whole unlink, as the
  * section check does. A dangling target (no row) has nothing to wipe and is
  * never refused (a locator may name a missing record).
  */

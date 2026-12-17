@@ -133,7 +133,7 @@ Reads are direct; writes go through the owning component family's save path.
 | operation | how | purpose |
 | --- | --- | --- |
 | read a component's locators | `record.columns.relation[tipo]` (`MatrixRecord`, `src/core/db/matrix.ts`) | The record's locator array for one component tipo. |
-| append a locator | `applyAddNewElement()` — `src/core/relations/save.ts` | Validate + append. Not a generic section method: each relating component family (portal, dataframe, …) writes through its own save path into the same `relation` column. |
+| append a NEW target record's locator | `saveComponentData()` with an `add_new_element` change — `src/core/section/record/save_component.ts` | Creates the target record and persists the link in one save. Its kernel, `applyAddNewElement()` (`src/core/relations/save.ts`), only creates the target and RETURNS the new items — the component save persists them. Not a generic section method: each relating component family (portal, dataframe, …) writes through its own save path into the same `relation` column. |
 | remove a locator | `deletePortalLocator()` — `src/core/relations/save.ts` | Remove a locator by its identifying properties. |
 
 Bulk removal of every locator originating from one component tipo is
@@ -214,23 +214,26 @@ const sectionId = await createSectionRecord('rsc197', principal.userId); // e.g.
 ### Add and remove a relation
 
 ```ts
-import { applyAddNewElement, deletePortalLocator } from '../relations/save.ts';
+import { saveComponentData } from '../section/record/save_component.ts';
+import { deletePortalLocator } from '../relations/save.ts';
 
-// add a relation through the owning component's write path — here the oh1
-// (Oral History) interview's oh24 portal, whose target section is rsc197
-// (People). It judges the link first (the component's relation type, the
-// save's lang on a translatable relation, a single-value model replaces, a
-// link past properties.data_limit is refused BEFORE any record exists), then
-// creates the TARGET record (inheriting the host's project filter) and adds
-// the link locator to the portal's stored items.
-const added = await applyAddNewElement(
-  currentItems,      // the portal's current stored items
-  'rsc197',          // target_section_tipo
-  'oh24',            // the portal component's own tipo (from_component_tipo)
-  'oh1',             // the HOST section_tipo
-  1,                 // the HOST section_id
-);
-// added → { items: [...currentItems, newLocator], sectionId: newSectionId } | null
+// add a relation through the owning component's save — here the oh1 (Oral
+// History) interview's oh24 portal, whose target section is rsc197 (People).
+// The `add_new_element` change judges the link first (the component's relation
+// type, the save's lang on a translatable relation, a single-value model
+// replaces, a link past properties.data_limit is refused BEFORE any record
+// exists), creates the TARGET record (inheriting the host's project filter),
+// and persists the portal's new items — one save, one Time Machine row.
+const saved = await saveComponentData({
+  componentTipo: 'oh24',          // the portal component
+  sectionTipo: 'oh1',             // the HOST section_tipo
+  sectionId: 1,                   // the HOST section_id
+  lang: 'lg-nolan',
+  changedData: [{ action: 'add_new_element', value: 'rsc197' }], // target_section_tipo
+  userId: principal.userId,
+  principal,
+});
+// saved.created_section_id → the new rsc197 record (the portal now links it)
 
 // remove a locator the same way, through the component's own delete action
 const removed = await deletePortalLocator(
@@ -241,11 +244,15 @@ const removed = await deletePortalLocator(
 // removed → { removed: <removed count>, msg: [...] } (a refusal throws: perm.denied, perm.out_of_scope, …)
 ```
 
-!!! note "Mutations persist immediately — there is no in-memory staging step"
-    Each relation-family save function reads the current record, computes the
-    new `relation` column value, and persists it through `persistRecordKeys()`
-    in the same call. Nothing accumulates in memory waiting for a later "save
-    the record" call.
+!!! note "Which calls persist"
+    `saveComponentData()` and `deletePortalLocator()` read the current record,
+    compute the new `relation` column value, and persist it in the same call —
+    nothing accumulates in memory waiting for a later "save the record" call.
+    `applyAddNewElement()` is NOT such a call: it is the `add_new_element`
+    kernel, which creates and commits the TARGET record and RETURNS the host's
+    new items (`{ items, sectionId }`) without writing the host; its caller
+    decides what happens to those items (the component save persists them).
+    Calling it alone leaves an unlinked target record.
 
 ## Related
 

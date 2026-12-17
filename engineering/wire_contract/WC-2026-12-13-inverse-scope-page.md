@@ -43,3 +43,16 @@ asks 4 (mutant red). Wire unchanged. OPEN (weight, partial): one scope statement
 `assertViewOrder` still validates over every locator's section and the configured targets (a
 column unreadable only in a withheld record's section refuses the sort) — not changed: the
 configured-target arm refuses the same section on its own, so the fix needs both arms decided.
+
+## Addendum 2026-12-17 — the admin row and the view-order weight corrected (RCZ-114)
+
+The table's `admin / internal read | unscoped | unchanged` row is SUPERSEDED: since RCY-163
+(`WC-2026-08-12-filter-records-enforced`, addendum "the global-admin arm at every per-record door") only an UNRESTRICTED global
+admin and an internal read (no principal) are unscoped; a global admin WITH their own dd478
+allow-list gets a withholding function and is record-scoped like any viewer (their out-of-list
+children come back as `existence_only` entries). The "asked of the emitted PAGE only" row holds
+WITHOUT a view order; under a client `sqo.view_order` the boundary is asked of the WHOLE computed
+list (ceil(n/200) statements) so the ranker never sees a withheld record's content (RCY-149) —
+the weight row of the table applies to the no-view-order case only. Code unchanged; the
+`relation_children.ts` boundary header and the `dataframe.ts` target-scope header now say the
+same. Wire unchanged.
