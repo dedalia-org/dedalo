@@ -99,13 +99,20 @@ function protocolLines(): Record<string, unknown>[] {
 	];
 }
 
-/** Create a reader job, spool it, end it, and build its ndjson file. */
-async function builtReaderJob(): Promise<ArtifactJobRef> {
+/**
+ * Create a reader job, spool it, end it, and build its ndjson file. `label`: the
+ * caller's options.section_tipo when it differs from the section the records
+ * come from (the recorded SQO).
+ */
+async function builtReaderJob(label: string = ACL_GRANTED_SECTION): Promise<ArtifactJobRef> {
 	const { job } = await store.createJob({
 		userId: ACL_NON_ADMIN_USER_ID,
-		sectionTipo: ACL_GRANTED_SECTION,
+		sectionTipo: label,
 		sections: [ACL_GRANTED_SECTION],
-		options: { data_format: 'standard' },
+		options: {
+			data_format: 'standard',
+			...(label === ACL_GRANTED_SECTION ? {} : { sqo: { section_tipo: [ACL_GRANTED_SECTION] } }),
+		},
 		recordScope: await exportRecordScope(await resolvePrincipal(ACL_NON_ADMIN_USER_ID)),
 		frameColumns: [],
 		applicationLang: 'lg-eng',
@@ -296,6 +303,18 @@ describe('ACTIVITY — every served download writes ONE dd42 DOWNLOAD row; a 404
 		).toEqual([[ACL_GRANTED_SECTION, ended.jobId, BUILT, 'ndjson', 2]]);
 		expect(reader[0]?.host).not.toBe('');
 		expect(await exportActivityRowsSince(mark, ACL_ADMIN_USER_ID)).toEqual([]);
+	});
+
+	test('the row names the section the records CAME FROM, never the caller label (RCZ-041)', async () => {
+		// 'dd655' (temp presets) is granted to everyone and excluded from the activity
+		// log: as the row's section it left the download unaudited.
+		const labelled = await builtReaderJob('dd655');
+		const mark = await activityMark();
+		expect(await statusOf(exportArtifactUrl(labelled.jobId, BUILT), readerCookie)).toBe(200);
+		const rows = await exportActivityRowsSince(mark, ACL_NON_ADMIN_USER_ID);
+		expect(rows.map((row) => [row.where, row.data.job_id])).toEqual([
+			[ACL_GRANTED_SECTION, labelled.jobId],
+		]);
 	});
 });
 
