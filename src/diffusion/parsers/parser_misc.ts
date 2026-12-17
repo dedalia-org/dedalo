@@ -4,6 +4,7 @@
  * parser_info.ts, parser_map.ts (behavior parity).
  */
 
+import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { decodeMarkupKeptEntities } from '../resolve/default_value.ts';
 import {
 	hasCoordinate,
@@ -12,7 +13,7 @@ import {
 	toCoordinate,
 } from '../resolve/geo_coordinate.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
-import type { ItemParserFn, ParserItem } from './types.ts';
+import { type ItemParserFn, MEDIUMTEXT_STORAGE_BYTES, type ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // parser_iri::flat
@@ -299,6 +300,68 @@ export const infoDefault: ItemParserFn = (items, options) => {
 // parser_map::custom
 // ---------------------------------------------------------------------------
 
+/** `', '` — the join between a template field's index results. */
+const JOIN_SEPARATOR_BYTES = 2;
+
+/**
+ * One field's running output tally (RCZ-179; no ceiling given = MEDIUMTEXT_STORAGE_BYTES): `charge(part, extra)` adds the part's UTF-8
+ * bytes (+ `extra`) and refuses past `maxBytes` with `diffusion.value_rejected` — thrown
+ * before the part is kept, so what the field holds never passes its ceiling by more than one
+ * part (itself the size of its inputs).
+ */
+function fieldOutputCharge(
+	maxBytes: number = MEDIUMTEXT_STORAGE_BYTES,
+): (part: string, extra: number) => void {
+	let used = 0;
+	return (part, extra) => {
+		used += Buffer.byteLength(part, 'utf8') + extra;
+		if (used <= maxBytes) return;
+		const message = `parser_map::custom: the mapped value would pass ${maxBytes} bytes, its target column's storage limit — a placeholder with one value is repeated once per value of another, so the record's data multiplies it; the record is held back until its data or the template changes`;
+		throw new DedaloError('diffusion.value_rejected', {
+			message,
+			publicMessage: message,
+			coordinates: { parser: 'parser_map::custom', limit: maxBytes },
+		});
+	};
+}
+
+/** `${id}` placeholders of a map template field. */
+const PLACEHOLDER = /\$\{([a-zA-Z0-9_]+)\}/g;
+
+/**
+ * Per-index interpolation of one template field (mapCustom step 2): a placeholder with ONE value
+ * is broadcast into every index (v6), a multi-valued one pairs by index; the index results join
+ * with ', '. Every part is charged before it is kept (RCZ-179). A literal template (no
+ * placeholders, e.g. table:"publications") is verbatim; all placeholders empty → null (v6).
+ */
+function interpolateTemplateField(
+	tmplValue: string,
+	idMap: Map<string, string[]>,
+	charge: (part: string, extra: number) => void,
+): string | null {
+	const idsUsed = [...tmplValue.matchAll(PLACEHOLDER)].map((m) => m[1] as string);
+	if (idsUsed.length === 0) return tmplValue;
+	const repeatCount = Math.max(1, ...idsUsed.map((idName) => idMap.get(idName)?.length ?? 0));
+	const parts: string[] = [];
+	let anyValue = false; // did ANY placeholder resolve non-empty?
+	for (let i = 0; i < repeatCount; i++) {
+		const part = tmplValue.replace(PLACEHOLDER, (_match, idName: string) => {
+			const v = placeholderValueAt(idMap.get(idName), i);
+			if (v !== '') anyValue = true;
+			return v;
+		});
+		charge(part, Math.min(i, 1) * JOIN_SEPARATOR_BYTES); // before it is kept
+		parts.push(part);
+	}
+	return anyValue ? parts.join(', ') : null;
+}
+
+/** A placeholder's value at index `i`: its only value broadcast, else the i-th (v6). */
+function placeholderValueAt(values: readonly string[] | undefined, i: number): string {
+	if (values === undefined || values.length === 0) return '';
+	return values.length === 1 ? (values[0] ?? '') : (values[i] ?? '');
+}
+
 /**
  * Builds a JSON array of objects from a map template (relation_list output):
  * items group by originating (section_id, section_tipo) record; each group
@@ -310,8 +373,15 @@ export const infoDefault: ItemParserFn = (items, options) => {
  * ", ". A field whose placeholders ALL resolve empty emits null (v6: a
  * publication with no author), and values are strip_tags(trim())-normalized
  * like v6 get_locator_value. Emits ONE item whose value is the object array.
+ *
+ * BOUNDED BY WEIGHT (RCZ-179): a placeholder with ONE value is broadcast into every index (v6
+ * parity, kept), so the output is repeatCount × |value| — one edited record could make the
+ * runner build gigabytes. Every part is charged, as it is built, against the field's output
+ * ceiling (ctx.fieldOutputMaxBytes: its column's storage limit); past it the field is refused
+ * `diffusion.value_rejected` — a field failure, so the record is HELD BACK (RCY-091), never
+ * published cut.
  */
-export const mapCustom: ItemParserFn = (items, options) => {
+export const mapCustom: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
 
 	const mapTemplates = options.map as Record<string, unknown>[] | undefined;
@@ -355,35 +425,7 @@ export const mapCustom: ItemParserFn = (items, options) => {
 
 	if (groups.size === 0) return null;
 
-	// 2. Per-index interpolation of one template field
-	const interpolate = (tmplValue: string, idMap: Map<string, string[]>): string | null => {
-		const idsUsed = [...tmplValue.matchAll(/\$\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1] as string);
-		// Literal template (no placeholders, e.g. table:"publications") → verbatim
-		if (idsUsed.length === 0) return tmplValue;
-
-		let repeatCount = 1;
-		for (const idName of idsUsed) {
-			const arr = idMap.get(idName);
-			if (arr && arr.length > repeatCount) repeatCount = arr.length;
-		}
-
-		const parts: string[] = [];
-		let anyValue = false; // did ANY placeholder resolve non-empty?
-		for (let i = 0; i < repeatCount; i++) {
-			parts.push(
-				tmplValue.replace(/\$\{([a-zA-Z0-9_]+)\}/g, (_match, idName: string) => {
-					const arr = idMap.get(idName);
-					if (!arr || arr.length === 0) return '';
-					const v = arr.length === 1 ? (arr[0] ?? '') : (arr[i] ?? '');
-					if (v !== '') anyValue = true;
-					return v;
-				}),
-			);
-		}
-		// All placeholders empty → only template literals remain → null (v6)
-		if (!anyValue) return null;
-		return parts.join(', ');
-	};
+	const charge = fieldOutputCharge(ctx.fieldOutputMaxBytes);
 
 	// 3. Resolve each group against its template row
 	const resolvedRows: Record<string, string | null>[] = [];
@@ -409,7 +451,7 @@ export const mapCustom: ItemParserFn = (items, options) => {
 				resolved[key] = String(tmplValue);
 				continue;
 			}
-			resolved[key] = interpolate(tmplValue, idMap);
+			resolved[key] = interpolateTemplateField(tmplValue, idMap, charge);
 		}
 
 		resolvedRows.push(resolved);

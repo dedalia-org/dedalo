@@ -28,6 +28,7 @@
  */
 
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
+import { MEDIUMTEXT_STORAGE_BYTES } from '../../parsers/types.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import type { ColumnDef, FieldPlan, SectionPlan } from '../../plan/types.ts';
 import type { ProjectedRow } from '../../project/lang_ladder.ts';
@@ -95,6 +96,27 @@ function sqlTypeFor(column: ColumnDef, outputFormat: string | undefined): string
 		default:
 			return outputFormat === 'int' ? 'INT(8)' : 'TEXT';
 	}
+}
+
+/**
+ * MariaDB's storage limit of a TEXT-family column, in bytes (L < 2^16 / L < 2^24). The ONE
+ * table of them: a field's output ceiling (RCZ-179, resolver fieldOutputMaxBytes) reads it.
+ */
+const TEXT_STORAGE_BYTES: Readonly<Record<string, number>> = {
+	TEXT: 65_535,
+	MEDIUMTEXT: MEDIUMTEXT_STORAGE_BYTES,
+};
+
+/**
+ * The storage limit of a field's MariaDB column, in UTF-8 bytes, or null when its type gives
+ * none a string value could reach (INT, DATE, POINT…): TEXT / MEDIUMTEXT by the table above, a
+ * VARCHAR(n) its n utf8mb4 characters (4n bytes at most).
+ */
+export function columnStorageBytes(field: FieldPlan): number | null {
+	const sqlType = fieldSqlType(field);
+	const varchar = /^VARCHAR\((\d+)\)$/.exec(sqlType);
+	if (varchar !== null) return Number(varchar[1]) * UTF8MB4_BYTES_PER_CHAR;
+	return TEXT_STORAGE_BYTES[sqlType] ?? null;
 }
 
 /**

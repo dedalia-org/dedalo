@@ -110,7 +110,13 @@ import {
 	PATH_NODE_CHARS,
 	type RecordTally,
 } from '../export/record_bound.ts';
-import type { MetaValueIR, ParserContext, ValueMeta } from '../parsers/types.ts';
+import {
+	MEDIUMTEXT_STORAGE_BYTES,
+	type MetaValueIR,
+	type ParserContext,
+	type ValueMeta,
+} from '../parsers/types.ts';
+import { isMariadbTargetFormat } from '../plan/formats.ts';
 import type {
 	FieldPlan,
 	ParserStepConfig,
@@ -126,6 +132,7 @@ import type {
 	ProjectedRow,
 } from '../project/lang_ladder.ts';
 import { NOLAN_KEY, projectRecordRows } from '../project/lang_ladder.ts';
+import { columnStorageBytes } from '../targets/mariadb/sql_generator.ts';
 import type { IconographyOptions, SvgTagPathMemo } from './ddo_fns.ts';
 import {
 	buildGeojsonLayers,
@@ -333,6 +340,19 @@ interface PreparedField {
 	iconography: IconographyOptions | null;
 	/** Unported per-hop component fns (relation-hop-fn warnings) — fail loud. */
 	unsupportedHopFns: string[];
+	/** The field's output ceiling in UTF-8 bytes (RCZ-179, fieldOutputMaxBytes). */
+	outputMaxBytes: number;
+}
+
+/**
+ * A field's output ceiling (RCZ-179): its MariaDB column's storage limit when the element
+ * publishes into a MariaDB target and the column's type gives one (TEXT 64 KiB, MEDIUMTEXT
+ * 16 MiB, VARCHAR(n) 4n bytes), else MEDIUMTEXT_STORAGE_BYTES — the widest text column the
+ * SQL writer declares. A value past it could not be stored anyway.
+ */
+function fieldOutputMaxBytes(plan: PublicationPlan, field: FieldPlan): number {
+	const column = isMariadbTargetFormat(plan.format) ? columnStorageBytes(field) : null;
+	return column ?? MEDIUMTEXT_STORAGE_BYTES;
 }
 
 export interface RunContext {
@@ -1929,6 +1949,7 @@ async function prepareFields(
 				hopEmitsSectionLabels,
 				iconography,
 				unsupportedHopFns: hopFns.filter((fn) => !PORTED_HOP_FNS.has(fn)),
+				outputMaxBytes: fieldOutputMaxBytes(plan, field),
 			});
 		}
 	}
@@ -2923,7 +2944,10 @@ async function processRecord(
 				extraFns: ctx.rewriterFns,
 			};
 			if (prepared.mergeColumns.length > 0) spec.mergeColumns = prepared.mergeColumns;
-			langValues = fieldValuesToColumn(atoms, spec, ctx.parserCtx);
+			langValues = fieldValuesToColumn(atoms, spec, {
+				...ctx.parserCtx,
+				fieldOutputMaxBytes: prepared.outputMaxBytes,
+			});
 		} catch (error) {
 			const failure: FieldResolutionError = {
 				sectionTipo: record.section_tipo,

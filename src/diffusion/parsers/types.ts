@@ -18,7 +18,21 @@ export interface ParserContext {
 	langs: string[];
 	/** Fallback language (old engine langs_config.main_lang), null = none. */
 	mainLang: string | null;
+	/**
+	 * The output ceiling of the FIELD being transformed, in UTF-8 bytes (RCZ-179): its MariaDB
+	 * column's storage limit (sql_generator.ts columnStorageBytes), else
+	 * MEDIUMTEXT_STORAGE_BYTES. A parser whose output can grow multiplicatively charges against
+	 * it as it builds (mapCustom); absent = MEDIUMTEXT_STORAGE_BYTES.
+	 */
+	fieldOutputMaxBytes?: number;
 }
+
+/**
+ * MariaDB MEDIUMTEXT's storage limit (L < 2^24 bytes) — the widest text column the SQL writer
+ * declares (sql_generator.ts sqlTypeFor), so the ceiling of a field whose target gives none
+ * (a non-MariaDB format, a non-text column type). ONE source: columnStorageBytes reads it too.
+ */
+export const MEDIUMTEXT_STORAGE_BYTES = 16_777_215;
 
 /** A runtime parser: pure transform over typed value atoms. Empty array = "no data" (the oracle's null). */
 export type RuntimeParserFn = (

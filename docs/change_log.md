@@ -1653,6 +1653,19 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A publication field built from a map template can no longer grow past its column and crash the publication.**
+
+    A field published with a map template repeats a value that has only one entry once for every entry
+    of another (one surname next to many names). One record's data could make such a field gigabytes
+    long, and the publication process ran out of memory, then repeated the same records on every
+    restart. Each such field is now limited to what its database column can store: 64 KiB for a text
+    column, 16 MiB for a medium-text column, or 16 MiB when no column limit applies. A record whose
+    field would pass it is held back with a message naming the limit. Its previous publication stays,
+    and the rest of the run publishes. Shorten the record's data or the template, and the next run
+    publishes it.
+
+    Wire contract: `WC-2026-12-18-diffusion-map-custom-weight`.
+
 - **The root user's code update, data update, ontology update, backup and database build no longer wait behind other users' imports; one user may queue at most two maintenance jobs.**
 
     Maintenance work runs in a lane of two background slots. CSV, MARC21 and Zotero imports,
@@ -3043,7 +3056,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 105 entries"
+??? note "Wire contract — 106 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3149,6 +3162,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-publication-host-v2-unix-socket`
     - `WC-2026-12-17-section-terms-id-identity`
     - `WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap`
+    - `WC-2026-12-18-diffusion-map-custom-weight`
     - `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`
 
 ## 7.0.0-beta.10 — 2026-12-08
