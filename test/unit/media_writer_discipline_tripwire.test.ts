@@ -386,16 +386,28 @@ function exemptSpellingDrift(
 const AD_HOC_TEMP_RATCHET: Record<string, string> = {};
 
 describe('media writer discipline: no bare writeSync (RCZ-213)', () => {
-	const BARE_WRITE = /(?<![A-Za-z_.])writeSync\s*\(/;
-	test('no media writer calls writeSync — writeAllSync writes the whole buffer', () => {
+	// The BINDING is gated, not one spelling (review of f4bb513bc9): a bare call, a
+	// member call (`fs.writeSync(`, `node_fs.writeSync(`), and any import of the name
+	// from node:fs — named or aliased (`{ writeSync as w }`), whose call no spelling
+	// census would see. writeAllSync lives in src/core/files/durable.ts, outside the scan.
+	const WRITE_SYNC = [
+		/(?<![A-Za-z_])writeSync\s*\(/, // bare or member call
+		/import\s*(?:type\s+)?\{[^}]*\bwriteSync\b[^}]*\}\s*from\s*['"](?:node:)?fs['"]/,
+	];
+	const usesWriteSync = (code: string): boolean => WRITE_SYNC.some((pattern) => pattern.test(code));
+	test('no media writer reaches writeSync — writeAllSync writes the whole buffer', () => {
 		expect(
-			filesMatching(BARE_WRITE),
+			scannedFiles().filter((file) => usesWriteSync(readCode(file))),
 			'A short write is silent with writeSync: use writeAllSync (src/core/files/durable.ts)',
 		).toEqual([]);
 	});
-	test('the pattern catches a bare call and spares writeAllSync / fs.writeSync-free code (positive control)', () => {
-		expect(BARE_WRITE.test('\t\twriteSync(fd, body);')).toBe(true);
-		expect(BARE_WRITE.test('\t\twriteAllSync(fd, body);')).toBe(false);
+	test('positive controls: bare, member, named and aliased imports caught; writeAllSync spared', () => {
+		expect(usesWriteSync('\t\twriteSync(fd, body);')).toBe(true);
+		expect(usesWriteSync('\t\tfs.writeSync(fd, body);')).toBe(true);
+		expect(usesWriteSync("import { closeSync, writeSync } from 'node:fs';")).toBe(true);
+		expect(usesWriteSync("import { writeSync as put } from 'fs';\nput(fd, body);")).toBe(true);
+		expect(usesWriteSync('\t\twriteAllSync(fd, body);')).toBe(false);
+		expect(usesWriteSync("import { writeAllSync } from '../files/durable.ts';")).toBe(false);
 	});
 });
 
