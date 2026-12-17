@@ -26,7 +26,7 @@
 import { sql } from '../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
 import { isCoreOntologyTld, isTestFixtureTld } from './core_tlds.ts';
-import { HIERARCHY_TLD_SQL } from './ontology_tipos.ts';
+import { hierarchyTldEqualsSql } from './ontology_tipos.ts';
 import { getMatrixTableFromTipo } from './resolver.ts';
 
 /** Why a teardown was refused (the `reason` extension key; closed set, D4). */
@@ -85,7 +85,7 @@ export async function anotherRegistryRowDeclaresTld(
 	const rivals = (await sql.unsafe(
 		`SELECT 1 FROM "${table}"
 		 WHERE section_tipo = $1 AND section_id <> $2
-		   AND ${HIERARCHY_TLD_SQL} = $3
+		   AND ${hierarchyTldEqualsSql('$3')}
 		 LIMIT 1`,
 		[registrySectionTipo, sectionId, tld.trim().toLowerCase()],
 	)) as unknown[];

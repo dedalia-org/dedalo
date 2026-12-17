@@ -65,7 +65,7 @@ import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
-import { HIERARCHY_TLD_SQL } from '../ontology/ontology_tipos.ts';
+import { hierarchyTldEqualsSql } from '../ontology/ontology_tipos.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -267,7 +267,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 			`SELECT relation#>'{hierarchy8}' AS lang_items
 			 FROM matrix_hierarchy_main
 			 WHERE section_tipo = 'hierarchy1'
-			   AND ${HIERARCHY_TLD_SQL} = $1
+			   AND ${hierarchyTldEqualsSql('$1')}
 			 LIMIT 1`,
 			[tld],
 		)) as { lang_items: { section_id?: number | string }[] | null }[];

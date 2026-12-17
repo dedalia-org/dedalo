@@ -62,9 +62,9 @@ import {
 	HIERARCHY_SOURCE_REAL_SECTION,
 	HIERARCHY_TERM,
 	HIERARCHY_TLD,
-	HIERARCHY_TLD_SQL,
 	HIERARCHY_TYPES_SECTION,
 	HIERARCHY_TYPOLOGY,
+	hierarchyTldEqualsSql,
 	RELATION_TYPE_LINK,
 } from '../ontology/ontology_tipos.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
@@ -93,7 +93,7 @@ async function findHierarchyByTld(tld: string): Promise<number | null> {
 	const rows = (await sql.unsafe(
 		`SELECT section_id FROM "${HIERARCHY_MAIN_TABLE}"
 		 WHERE section_tipo = $1
-		   AND ${HIERARCHY_TLD_SQL} = $2
+		   AND ${hierarchyTldEqualsSql('$2')}
 		 ORDER BY section_id
 		 LIMIT 1`,
 		[HIERARCHY_SECTION, tld],

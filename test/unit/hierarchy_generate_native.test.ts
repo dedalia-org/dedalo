@@ -27,7 +27,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { exportableTipos } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
+import {
+	exportableTipos,
+	exportTipoRefusal,
+} from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { activationBlocker } from '../../src/core/install/hierarchy_activate.ts';
 import type { HierarchyMeta } from '../../src/core/install/hierarchy_meta.ts';
@@ -42,8 +45,13 @@ import {
 } from '../../src/core/ontology/hierarchy_state.ts';
 import { deleteOntologyByTld } from '../../src/core/ontology/ontology_delete.ts';
 import { listProjectedTlds } from '../../src/core/ontology/ontology_state.ts';
-import { HIERARCHY_TLD_SQL } from '../../src/core/ontology/ontology_tipos.ts';
+import {
+	HIERARCHY_TLD_SQL,
+	hierarchyTldEqualsSql,
+} from '../../src/core/ontology/ontology_tipos.ts';
+import { hierarchyTld } from '../../src/core/ontology/tld.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { getMainLang } from '../../src/core/ts_object/term_resolver.ts';
 import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
 
 const SECTION_TIPO = 'hierarchy1';
@@ -240,13 +248,19 @@ describe('generate_virtual_section — the TLD is read the way the judge reads i
 	 * active hierarchy" to one and "absent" (re-described) to the other. Census:
 	 * hierarchy_tld_reader_census_tripwire.
 	 */
-	test("' Zz ' is `zz` to every SQL judge: the helper, the active-hierarchy judge, the activation lookup, the projection list, the export", async () => {
+	test("' Zz ' is `zz` to every SQL judge — the comparand read by the same grammar: the active-hierarchy judge, the activation lookup, the main lang", async () => {
 		const row = await setStoredTld(' Zz ');
-		const found = (await sql.unsafe(
-			`SELECT section_id FROM "${TABLE}" WHERE section_tipo = $1 AND ${HIERARCHY_TLD_SQL} = $2`,
-			[SECTION_TIPO, TLD],
-		)) as { section_id: number }[];
-		expect(found.map((item) => Number(item.section_id))).toEqual([SCRATCH_ID]);
+		const judged = async (comparand: string): Promise<number[]> =>
+			(
+				(await sql.unsafe(
+					`SELECT section_id FROM "${TABLE}" WHERE section_tipo = $1 AND ${hierarchyTldEqualsSql('$2')}`,
+					[SECTION_TIPO, comparand],
+				)) as { section_id: number }[]
+			).map((item) => Number(item.section_id));
+		// review pass 2 #5: the judge never depends on its caller normalising the comparand
+		expect(await judged(TLD)).toEqual([SCRATCH_ID]);
+		expect(await judged(' ZZ ')).toEqual([SCRATCH_ID]);
+		expect(await judged('zz\t')).toEqual([]);
 		expect(await hasActiveHierarchy(TLD)).toBe(true);
 		// an EXISTING registry row is never re-described: no creation precondition is judged,
 		// so a meta whose typology is no record of this install is still no blocker
@@ -256,18 +270,94 @@ describe('generate_virtual_section — the TLD is read the way the judge reads i
 			lang: { section_id: 2_000_000_000 },
 		} as unknown as HierarchyMeta;
 		expect(await activationBlocker(meta)).toBeNull();
-		expect(await listProjectedTlds()).toContain(TLD);
-		expect(
-			exportableTipos([
-				{ target: `${TLD}1`, model: `${TLD}2`, tld: row.string?.hierarchy6?.[0]?.value as string },
-			]),
-		).toEqual(
-			new Map([
-				[`${TLD}1`, TLD],
-				[`${TLD}2`, TLD],
-			]),
+		// review pass 2 #8: the thesaurus main lang (term_resolver getMainLang) finds the
+		// row's hierarchy8 — the old case-insensitive jsonpath missed a padded TLD and fell
+		// back to lg-eng. The lang record is read on THIS database (the suite's lg1).
+		const spa = (await sql.unsafe(
+			`SELECT section_id FROM matrix_langs WHERE section_tipo = 'lg1'
+			  AND string->'hierarchy41'->0->>'value' = 'spa' ORDER BY section_id LIMIT 1`,
+		)) as { section_id: number }[];
+		expect(spa).toHaveLength(1);
+		const langLocator = [
+			{
+				id: 1,
+				type: 'dd151',
+				section_id: Number(spa[0]?.section_id),
+				section_tipo: 'lg1',
+				from_component_tipo: 'hierarchy8',
+			},
+		];
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = jsonb_set(relation, '{hierarchy8}', $3::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION_TIPO, SCRATCH_ID, JSON.stringify(langLocator)],
 		);
+		try {
+			await clearOntologyDerivedCaches();
+			expect(await getMainLang(`${TLD}1`)).toBe('lg-spa');
+		} finally {
+			await sql.unsafe(
+				`UPDATE "${TABLE}" SET relation = relation - 'hierarchy8' WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION_TIPO, SCRATCH_ID],
+			);
+			await clearOntologyDerivedCaches();
+		}
+		// regression only (the old reading agreed on ' Zz '): the projection list names it
+		expect(row.string?.hierarchy6?.[0]?.value).toBe(' Zz ');
+		expect(await listProjectedTlds()).toContain(TLD);
 	});
+
+	/**
+	 * Review pass 2 of RCZ-157 (#0-#3): JS `trim()` strips every Unicode space, Postgres
+	 * `btrim` U+0020 only — 'zz\t' was `zz` to the TS judges and absent to the SQL ones.
+	 * The grammar is now one both sides state EXACTLY; measured, not spelled: every BMP
+	 * code point before, after and inside a TLD reads the same in SQL and in TS.
+	 */
+	test('ONE grammar, measured: the SQL reading equals hierarchyTld for every BMP code point around and inside a TLD', async () => {
+		const rows = (await sql.unsafe(
+			`SELECT c, t, ${HIERARCHY_TLD_SQL} AS tld FROM (
+			   SELECT c, t, jsonb_build_object('hierarchy6', jsonb_build_array(jsonb_build_object('value',
+			     CASE t WHEN 1 THEN chr(c) || 'Zz' WHEN 2 THEN 'Zz' || chr(c) ELSE 'Z' || chr(c) END))) AS string
+			   FROM generate_series(1, 65535) AS c, (VALUES (1), (2), (3)) AS templates(t)
+			   WHERE c NOT BETWEEN 55296 AND 57343
+			 ) AS probe`,
+		)) as { c: number; t: number; tld: string | null }[];
+		expect(rows).toHaveLength(3 * (65535 - 2048));
+		const textOf = (c: number, t: number): string => {
+			const char = String.fromCharCode(c);
+			return t === 1 ? `${char}Zz` : t === 2 ? `Zz${char}` : `Z${char}`;
+		};
+		const split = rows
+			.filter((row) => hierarchyTld(textOf(row.c, row.t)) !== row.tld)
+			.slice(0, 12)
+			.map(
+				(row) =>
+					`U+${row.c.toString(16)} t${row.t}: sql=${row.tld} ts=${hierarchyTld(textOf(row.c, row.t))}`,
+			);
+		expect(split).toEqual([]);
+		// floors: the probe is not all-null — letters and spaces read as a TLD on both sides
+		expect(rows.filter((row) => row.tld !== null).length).toBeGreaterThan(100);
+		// the cases the review named
+		expect(hierarchyTld(' Es ')).toBe('es');
+		expect(hierarchyTld('es\t')).toBeNull();
+		expect(hierarchyTld('es\u00a0')).toBeNull();
+		expect(hierarchyTld('\u212Ak')).toBeNull();
+		// the export keys by the same grammar: a tab-padded TLD is no hierarchy to dump
+		// (the old `.trim()` read it as `zz` — review pass 2 #6)
+		expect(
+			exportTipoRefusal(
+				`${TLD}1`,
+				exportableTipos([{ target: `${TLD}1`, model: `${TLD}2`, tld: 'Zz\t' }]),
+			),
+		).toContain('Refused');
+		expect(
+			exportTipoRefusal(
+				`${TLD}1`,
+				exportableTipos([{ target: `${TLD}1`, model: `${TLD}2`, tld: ' Zz ' }]),
+			),
+		).toBeNull();
+	});
+
 	/** Review of RCZ-157 (#20): the census (the hierarchy manifest's export) keys the row the same way. */
 	test("the census keys ' Zz ' as `zz` and refuses ' z9 ' as no valid TLD", async () => {
 		const censusOf = async (stored: string): Promise<string[]> => {

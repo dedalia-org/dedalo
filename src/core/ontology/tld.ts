@@ -38,19 +38,33 @@ export function safeTld(tld: string): string | null {
 
 /**
  * THE ONE NORMALISER of a hierarchy registry's TLD (hierarchy6, RCZ-157): the
- * stored text trimmed and lowercased, then validated — `'Es '` is `es`. Every
- * reader of hierarchy6 that JUDGES or BUILDS from it goes through here (the
- * inspect checks, the provision blocker, the Generate door, the census), so the
- * door that is told a hierarchy is provisionable is the door that provisions it.
- * Null when it is empty or not a legal namespace.
+ * stored text with its ASCII SPACES trimmed, then ASCII letters only (2+), then
+ * lowercased — `'Es '` is `es`. Every reader of hierarchy6 that JUDGES or BUILDS
+ * from it goes through here (the inspect checks, the provision blocker, the
+ * Generate door, the census), so the door that is told a hierarchy is
+ * provisionable is the door that provisions it. Null when it is empty or not a
+ * legal namespace.
+ *
+ * The grammar is deliberately the one SQL can state EXACTLY (ontology_tipos.ts
+ * HIERARCHY_TLD_SQL): JS `trim()` strips every Unicode space (a tab, a no-break
+ * space) while Postgres `btrim` strips U+0020 only, and a case fold before the
+ * letter check lets a non-ASCII letter fold INTO ASCII (U+212A KELVIN SIGN → `k`).
+ * So: spaces only, letters checked BEFORE the fold — `'es\t'` is invalid on both
+ * sides, never `es` on one. Equivalence over every BMP code point:
+ * hierarchy_generate_native.
  */
 export function hierarchyTld(raw: unknown): string | null {
-	return safeTld(
-		String(raw ?? '')
-			.trim()
-			.toLowerCase(),
-	);
+	const trimmed = String(raw ?? '')
+		.replace(LEADING_SPACES, '')
+		.replace(TRAILING_SPACES, '');
+	return HIERARCHY_TLD_LETTERS.test(trimmed) ? safeTld(trimmed.toLowerCase()) : null;
 }
+
+/** The padding hierarchyTld forgives: ASCII spaces at either end (Postgres btrim's set). */
+const LEADING_SPACES = /^ +/;
+const TRAILING_SPACES = / +$/;
+/** What must remain: ASCII letters only, 2+ (TLD_PATTERN before the case fold). */
+const HIERARCHY_TLD_LETTERS = /^[A-Za-z]{2,}$/;
 
 /**
  * The TLD prefix of a tipo (PHP get_tld_from_tipo): `dd0` → `dd`,

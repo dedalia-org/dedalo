@@ -75,11 +75,26 @@ export const HIERARCHY_TERM = 'hierarchy5';
 /** hierarchy6 — TLD (DEDALO_HIERARCHY_TLD2_TIPO). */
 export const HIERARCHY_TLD = 'hierarchy6';
 /**
- * THE SQL side of the one hierarchy6 normaliser (tld.ts hierarchyTld, RCZ-157): a stored
- * ' Es ' is the TLD `es` for every judge, in SQL as in TS. Compare it with an already
- * normalised TLD. Census: test/unit/hierarchy_tld_reader_census_tripwire.test.ts.
+ * THE SQL side of the one hierarchy6 normaliser (tld.ts hierarchyTld, RCZ-157), the
+ * same grammar stated exactly: ASCII spaces trimmed, ASCII letters only (2+), then
+ * lowercased; NULL otherwise. `textExpr` is any SQL text expression.
  */
-export const HIERARCHY_TLD_SQL = `lower(btrim(string->'${HIERARCHY_TLD}'->0->>'value'))`;
+function hierarchyTldSqlOf(textExpr: string): string {
+	return `(CASE WHEN ${textExpr} ~ '^ *[A-Za-z]{2,} *$' THEN lower(btrim(${textExpr}, ' ')) END)`;
+}
+
+/** A row's stored hierarchy6 TLD read by the one grammar (NULL when it is no TLD). */
+export const HIERARCHY_TLD_SQL = hierarchyTldSqlOf(`(string->'${HIERARCHY_TLD}'->0->>'value')`);
+
+/**
+ * `<the row's stored TLD> = <the comparand>`, BOTH read by the one grammar: a judge
+ * never depends on its caller having normalised the TLD it binds (' Es ' finds `es`;
+ * no TLD matches nothing). The ONLY way a judge compares hierarchy6 — census:
+ * test/unit/hierarchy_tld_reader_census_tripwire.test.ts.
+ */
+export function hierarchyTldEqualsSql(param: string): string {
+	return `${HIERARCHY_TLD_SQL} = ${hierarchyTldSqlOf(`(${param})::text`)}`;
+}
 /** hierarchy8 — lang (DEDALO_HIERARCHY_LANG_TIPO). */
 export const HIERARCHY_LANG = 'hierarchy8';
 /** hierarchy9 — typology (locator into hierarchy13) (DEDALO_HIERARCHY_TYPOLOGY_TIPO). */

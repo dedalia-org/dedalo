@@ -38,7 +38,7 @@ import {
 import {
 	HIERARCHY_ACTIVE,
 	HIERARCHY_MAIN_SECTION,
-	HIERARCHY_TLD_SQL,
+	hierarchyTldEqualsSql,
 	ONTOLOGY_MAIN_SECTION,
 	SI_NO_YES,
 	YES_NO_SECTION,
@@ -109,7 +109,7 @@ export async function hasActiveHierarchy(tld: string): Promise<boolean> {
 	const rows = (await sql.unsafe(
 		`SELECT relation FROM "${HIERARCHY_MAIN_TABLE}"
 		 WHERE section_tipo = $1
-		   AND ${HIERARCHY_TLD_SQL} = $2`,
+		   AND ${hierarchyTldEqualsSql('$2')}`,
 		[HIERARCHY_MAIN_SECTION, tld],
 	)) as { relation: Record<string, unknown[]> | null }[];
 	return rows.some((row) => {
