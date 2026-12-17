@@ -1054,7 +1054,18 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 
 	/** The literal specifier of a dynamic load (`import()`, `require()`, `import x = require()`), else null. */
 	function dynamicLoadSpecifier(node: AstNode): string | null {
-		const callee = node.callee as AstNode | undefined;
+		// TS value wrappers / parens seen through on the callee and its object (review-diff 9 #5)
+		const bare = (inner: AstNode | undefined): AstNode | undefined => {
+			let at = inner;
+			while (
+				at &&
+				/^(TSAs|TSNonNull|TSSatisfies|TSTypeAssertion|Parenthesized)Expression$/.test(at.type)
+			) {
+				at = at.expression as AstNode;
+			}
+			return at;
+		};
+		const callee = bare(node.callee as AstNode | undefined);
 		const argument =
 			node.type === 'ImportExpression'
 				? (node.source as AstNode)
@@ -1063,7 +1074,7 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 							(callee?.type === 'Identifier' && callee.name === 'require') ||
 							// import.meta.require(…) (review-diff 8 #5)
 							(callee?.type === 'MemberExpression' &&
-								(callee.object as AstNode).type === 'MetaProperty' &&
+								bare(callee.object as AstNode)?.type === 'MetaProperty' &&
 								nameOf(callee.property as AstNode) === 'require'))
 					? (node.arguments as AstNode[])[0]
 					: node.type === 'TSImportEqualsDeclaration'
@@ -1348,6 +1359,10 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		).toBe(1);
 		expect(planted('const m = await import(`./order_locators.ts`);\nuse(m);')).toBe(1);
 		expect(planted("const m = import.meta.require('./order_locators.ts');")).toBe(1);
+		expect(
+			planted("const m = (import.meta as any).require('./order_locators.ts');\nm[k](a);"),
+		).toBe(1);
+		expect(planted("const m = (import.meta.require as any)('./order_locators.ts');")).toBe(1);
 		expect(planted("(await import('./order_locators.ts')).unrelated;")).toBe(1);
 		// review-diff 5 #4: `implements` is a type position (Babel 8 ClassImplements)
 		expect(
