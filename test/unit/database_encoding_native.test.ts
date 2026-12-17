@@ -356,6 +356,7 @@ describe('E. a database down at the first ask is asked again before the first mi
 	function preambleSeams(
 		encoding: () => Promise<MeasuredEncoding | null>,
 		measuredAtBoot: boolean,
+		releaseFails = false,
 	) {
 		const calls: string[] = [];
 		const seams: BootSchemaSeams = {
@@ -391,6 +392,7 @@ describe('E. a database down at the first ask is asked again before the first mi
 		};
 		const release = async () => {
 			calls.push('release');
+			if (releaseFails) throw new Error('EACCES unlink');
 		};
 		return { calls, seams: withEncodingRecheck(seams, measuredAtBoot, release, reading) };
 	}
@@ -415,6 +417,34 @@ describe('E. a database down at the first ask is asked again before the first mi
 		}
 		// review-diff #12: the holding listener (its socket file) is released BEFORE the exit
 		expect(calls).toEqual(['readRun', 'readDataVersion', 'encoding', 'release', 'exit:78']);
+	});
+
+	test('through the boot preamble: a release that THROWS still ends in exit 78 (review-diff 2 #9/#10)', async () => {
+		const { calls, seams } = preambleSeams(
+			async () => ({ database: 'zz_db', encoding: 'SQL_ASCII' }),
+			false,
+			true,
+		);
+		const exit = spyOn(process, 'exit').mockImplementation(((code: number) => {
+			calls.push(`exit:${code}`);
+			throw new Error('exited');
+		}) as never);
+		const logged: string[] = [];
+		const error = spyOn(console, 'error').mockImplementation((...parts: unknown[]) => {
+			logged.push(parts.map(String).join(' '));
+		});
+		try {
+			await expect(runBootSchemaPreamble(false, seams)).rejects.toThrow('exited');
+		} finally {
+			exit.mockRestore();
+			error.mockRestore();
+		}
+		expect(calls).toEqual(['readRun', 'readDataVersion', 'encoding', 'release', 'exit:78']);
+		expect(
+			logged.some((line) =>
+				line.includes('releasing the holding listener before the refusal failed'),
+			),
+		).toBe(true);
 	});
 
 	test('through the boot preamble (control): a late UTF8 verdict migrates; measured at boot asks nothing', async () => {

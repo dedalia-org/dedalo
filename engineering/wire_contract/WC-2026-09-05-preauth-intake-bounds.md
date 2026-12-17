@@ -159,3 +159,27 @@ derived from `NO_LOGIN_ACTIONS`, and the shipped nginx rate ceiling),
 `activity_row_bound_native` (behavioural, suite database: one bounded row per
 oversize denial, the throttled path included, and the prunes deleting planted
 aged rows while the pending publication debt survives).
+
+## Addendum 2026-12-17 (RC Phase C2, Z2 — RCZ-071 + its review follow-up) — the dd551 payload is storable by construction
+
+§3 bounded a row's SIZE; a row could still be REFUSED by the encoder (a NUL, a lone
+surrogate) or hold a value with no JSON meaning, and an audit row that fails to write
+is an action nobody can see. `activity_log.ts boundActivityData` now stores:
+
+- **text**: NUL (U+0000) and every lone surrogate become U+FFFD; the 512-character cut
+  falls on a code-point boundary (never half a pair) — the marker naming the original
+  length is unchanged.
+- **depth**: a structure nested past depth 6 is stored as the string
+  `[nested too deep]` (`ACTIVITY_NESTED_TOO_DEEP`) in place of the subtree. No current
+  emitter nests that deep (auth, export, MCP, tools measured).
+- **scalars with no JSON meaning**: `undefined` / a function / a symbol is DROPPED from an
+  object and stored as `null` in an array slot (what JSON.stringify does — now explicit
+  before the encoder sees it); a `bigint` is stored as its decimal string; `NaN` /
+  `±Infinity` as `null`.
+
+Served shape: the Activity section serves the stored dd551 as before; only a payload
+carrying one of the inputs above changes (a client `component_json` view shows the
+replacement where it used to get a refusal — no row at all — or the raw object).
+
+Gate: `activity_row_bound_native` (NUL / lone-surrogate / code-point cut legs; the depth +
+scalar leg — mutant: depth bound removed, red). No fixture changes; no re-harvest.

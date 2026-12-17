@@ -102,7 +102,7 @@ async function bootDatabaseEncodingVerdict(
  */
 export async function refuseBootOnNonUtf8Database(
 	read: () => Promise<MeasuredEncoding | null> = readEngineDatabaseEncoding,
-	beforeExit: () => Promise<void> = async () => {},
+	beforeExit: () => Promise<unknown> = async () => {},
 ): Promise<boolean> {
 	const verdict = await bootDatabaseEncodingVerdict(read, ENCODING_READ_TIMEOUT_MS);
 	if (verdict.refusal === null) return verdict.measured;
@@ -110,9 +110,15 @@ export async function refuseBootOnNonUtf8Database(
 		`[boot] REFUSED — ${verdict.refusal} (exit ${NOT_INSTALLED_EXIT_CODE}; supervisors must not restart)`,
 	);
 	// a LATE refusal (withEncodingRecheck) may find the holding listener bound: it is
-	// released first, so the exit leaves no socket file behind
-	await beforeExit();
-	process.exit(NOT_INSTALLED_EXIT_CODE);
+	// released first, so the exit leaves no socket file behind — and a release that fails
+	// never cancels the refusal (review-diff 2 #9/#10): the exit is unconditional
+	try {
+		await beforeExit();
+	} catch (error) {
+		console.error('[boot] releasing the holding listener before the refusal failed:', error);
+	} finally {
+		process.exit(NOT_INSTALLED_EXIT_CODE);
+	}
 }
 
 /**
@@ -160,7 +166,7 @@ export function encodingCheckedRead<T>(
 export function withEncodingRecheck<S extends { readonly readDataVersion: () => Promise<unknown> }>(
 	seams: S,
 	measuredAtBoot: boolean,
-	releaseHold: () => Promise<void>,
+	releaseHold: () => Promise<unknown>,
 	read: () => Promise<MeasuredEncoding | null> = readEngineDatabaseEncoding,
 ): S {
 	const ask = () => refuseBootOnNonUtf8Database(read, releaseHold);

@@ -1120,7 +1120,7 @@ function holdingResponse(request: Request, context: RequestContext): Response | 
 function bootHoldFor(
 	socketPath: string,
 	dev: { listener: DevTcpListener | null; tls: DevListenerTlsMaterial | null },
-): { raise: () => Promise<void>; release: () => Promise<void> } {
+): { raise: () => Promise<void>; release: () => Promise<boolean> } {
 	let held: ReturnType<typeof Bun.serve>[] | null = null;
 	const stopHeld = async (listeners: ReturnType<typeof Bun.serve>[]): Promise<void> => {
 		for (const listener of listeners) await listener.stop(true);
@@ -1151,14 +1151,16 @@ function bootHoldFor(
 				`[boot] HOLDING on ${socketPath}${dev.listener === null ? '' : ` and ${dev.listener.url}`}: /health answers red, every other request db.unreachable (503), until the database answers`,
 			);
 		},
+		/** Release the holding listener; true when one was held. Says nothing of what comes next. */
 		async release() {
-			if (held === null) return;
+			if (held === null) return false;
 			process.off('SIGTERM', onSignal);
 			process.off('SIGINT', onSignal);
 			await stopHeld(held);
 			held = null;
 			markBootHolding(false);
-			console.log('[boot] the database answers: holding listener released, the boot goes on');
+			console.log('[boot] holding listener released');
+			return true;
 		},
 	};
 }
@@ -2734,7 +2736,7 @@ export async function startServer() {
 	// The holding listener (if the boot raised one) hands the socket and the dev
 	// port over to the real listeners here, never earlier: until now nothing but
 	// /health was served.
-	await bootHold.release();
+	if (await bootHold.release()) console.log('[boot] the database answers: the boot goes on');
 	const servers: ReturnType<typeof Bun.serve>[] = [];
 	const server = await bindSocketListener(socketPath, handleRequest);
 	servers.push(server);
