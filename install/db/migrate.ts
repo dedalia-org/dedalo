@@ -695,6 +695,10 @@ async function runOnlineStatement(
 			afterDedupe: () => {
 				if (run.stopping) throw new OnlineRunStopped(`online run stopped inside ${file}`);
 			},
+			// between committed dedupe batches, as widen_id asks per batch
+			afterBatch: () => {
+				if (run.stopping) throw new OnlineRunStopped(`online run stopped inside ${file}`);
+			},
 		});
 		if (outcome.removed > 0) {
 			console.warn(

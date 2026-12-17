@@ -18,9 +18,15 @@
  *   1. DUPLICATES (the owner's policy): per (columns) value that occurs more
  *      than once, the NEWEST row — the highest `id`, the table's insertion
  *      order — is kept; every other row is first written IN FULL to the update
- *      log (`update.log`, fsync'd), and only then deleted, in the same
- *      transaction as the row locks that froze it: a log write that fails rolls
- *      the batch back and nothing is deleted;
+ *      log (`update.log`, fsync'd — its directory too when the file is new) as
+ *      a batch's INTENT, and only then deleted, in the same transaction as the
+ *      row locks that froze the WHOLE group (the kept row included: a group
+ *      whose kept row vanished meanwhile is left to the next batch, never
+ *      emptied); after COMMIT one line confirms the batch. A log write that
+ *      fails rolls the batch back and nothing is deleted; a batch the log
+ *      names with no `committed` line deleted nothing. Each batch waits at most
+ *      `SWAP_LOCK_TIMEOUT` for a row lock (retried, id_widening's bound), and
+ *      the runner's stop is asked between batches (`afterBatch`);
  *   2. `CREATE UNIQUE INDEX CONCURRENTLY <constraint> ON <table> (<columns>)` —
  *      writes go on. A duplicate written between stage 1 and the build (the
  *      table has no constraint yet) fails the build (23505) and leaves an
@@ -44,7 +50,8 @@
  * seed-declared one, a re-run a no-op); seed_equals_migrated_native (road A
  * attaches it for real on the previous release's seed).
  */
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import type { sql as SqlClient } from '../../src/core/db/postgres.ts';
 import { updateLogPath } from '../../src/core/update/update_log_path.ts';
@@ -76,6 +83,8 @@ export interface AttachHooks {
 	file?: string;
 	/** Called after each dedupe round, before the index build (a racing writer's shape). */
 	afterDedupe?: (attempt: number) => Promise<void> | void;
+	/** Called after each COMMITTED dedupe batch (the runner's stop latch). */
+	afterBatch?: () => Promise<void> | void;
 }
 
 export interface AttachOutcome {
@@ -145,65 +154,145 @@ async function dedupeAndBuild(
 
 /**
  * Stage 1: every duplicate row but the newest of its group, logged in full and
- * then deleted — a batch of groups per transaction, the rows locked first.
+ * then deleted — a batch of groups per transaction, the whole group locked first.
  */
 async function removeDuplicates(
 	reserved: Reserved,
 	target: AttachTarget,
 	hooks: AttachHooks,
 ): Promise<number> {
-	const columns = target.columns.map((column) => `"${column}"`).join(', ');
-	const notNull = target.columns.map((column) => `"${column}" IS NOT NULL`).join(' AND ');
 	let removed = 0;
 	for (;;) {
-		let batch = 0;
-		await inTransaction(reserved, async (tx) => {
-			// NULLs never collide under UNIQUE: such rows are no duplicates.
-			const rows = (await tx.unsafe(
-				`WITH groups AS (
-				   SELECT ${columns}, max(id) AS keep FROM "${target.table}"
-				    WHERE ${notNull} GROUP BY ${columns} HAVING count(*) > 1 LIMIT $1)
-				 SELECT d.id::text AS id, g.keep::text AS keep, row_to_json(d)::text AS row
-				   FROM "${target.table}" d JOIN groups g USING (${columns})
-				  WHERE d.id <> g.keep ORDER BY d.id FOR UPDATE OF d`,
-				[DEDUPE_GROUP_BATCH],
-			)) as { id: string; keep: string; row: string }[];
-			if (rows.length === 0) return;
-			// THE LOG FIRST (owner ruling): a failed write throws here and the
-			// transaction rolls back with nothing deleted.
-			await appendRemovedRows(target, rows, hooks);
-			const deleted = await tx.unsafe(
-				`DELETE FROM "${target.table}" WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb)::bigint)`,
-				[encodeForJsonb(rows.map((row) => row.id))],
-			);
-			if (deleted.count !== rows.length) {
-				throw new Error(
-					`attach ${target.constraint}: deleted ${deleted.count} of ${rows.length} locked duplicate rows`,
-				);
-			}
-			batch = rows.length;
-		});
-		if (batch === 0) return removed;
-		removed += batch;
+		const batch = await withLockRetry(
+			() => inTransaction(reserved, (tx) => removeDuplicateBatch(tx, target, hooks)),
+			`attach ${target.constraint} dedupe`,
+		);
+		if (batch.deleted === 0 && !batch.skippedGroups) return removed;
+		if (batch.deleted > 0) await appendLogLines(hooks, [batchCommittedLine(target, batch)]);
+		removed += batch.deleted;
+		await hooks.afterBatch?.();
 	}
 }
 
-/** The removed rows, in full, appended to the update log and fsync'd. */
-async function appendRemovedRows(
+/** One committed dedupe batch: its log id, the rows it deleted, whether a group was left for later. */
+interface DedupeBatch {
+	id: string;
+	deleted: number;
+	skippedGroups: boolean;
+}
+
+/** One dedupe transaction (see removeDuplicates). */
+async function removeDuplicateBatch(
+	tx: Reserved,
 	target: AttachTarget,
-	rows: readonly { id: string; keep: string; row: string }[],
 	hooks: AttachHooks,
-): Promise<void> {
+): Promise<DedupeBatch> {
+	await tx.unsafe(`SET LOCAL lock_timeout = '${SWAP_LOCK_TIMEOUT}'`, []);
+	const locked = await lockDuplicateGroups(tx, target);
+	const rows = locked.filter((row) => row.id !== row.keep && keptRowLocked(locked, row.keep));
+	const batch: DedupeBatch = {
+		id: crypto.randomUUID(),
+		deleted: 0,
+		skippedGroups: rows.length < locked.filter((row) => row.id !== row.keep).length,
+	};
+	if (rows.length === 0) return batch;
+	// THE LOG FIRST (owner ruling): a failed write throws here and the
+	// transaction rolls back with nothing deleted.
+	await appendLogLines(hooks, removedRowLines(target, rows, hooks, batch.id));
+	const deleted = await tx.unsafe(
+		`DELETE FROM "${target.table}" WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb)::bigint)`,
+		[encodeForJsonb(rows.map((row) => row.id))],
+	);
+	if (deleted.count !== rows.length) {
+		throw new Error(
+			`attach ${target.constraint}: deleted ${deleted.count} of ${rows.length} locked duplicate rows`,
+		);
+	}
+	batch.deleted = rows.length;
+	return batch;
+}
+
+/** A duplicate row and the id its group keeps. */
+interface LockedRow {
+	id: string;
+	keep: string;
+	row: string;
+}
+
+/**
+ * Lock every row of up to DEDUPE_GROUP_BATCH duplicate groups — the kept row
+ * too, so a concurrent delete cannot remove the survivor under the batch.
+ * NULLs never collide under UNIQUE: such rows are no duplicates.
+ */
+async function lockDuplicateGroups(tx: Reserved, target: AttachTarget): Promise<LockedRow[]> {
+	const columns = target.columns.map((column) => `"${column}"`).join(', ');
+	const notNull = target.columns.map((column) => `"${column}" IS NOT NULL`).join(' AND ');
+	return (await tx.unsafe(
+		`WITH groups AS (
+		   SELECT ${columns}, max(id) AS keep FROM "${target.table}"
+		    WHERE ${notNull} GROUP BY ${columns} HAVING count(*) > 1 LIMIT $1)
+		 SELECT d.id::text AS id, g.keep::text AS keep, row_to_json(d)::text AS row
+		   FROM "${target.table}" d JOIN groups g USING (${columns})
+		  ORDER BY d.id FOR UPDATE OF d`,
+		[DEDUPE_GROUP_BATCH],
+	)) as LockedRow[];
+}
+
+/** Is the group's kept row among the locked ones (not deleted since the group was read)? */
+function keptRowLocked(locked: readonly LockedRow[], keep: string): boolean {
+	return locked.some((row) => row.id === keep);
+}
+
+/** The batch's INTENT lines: a header, then every row to remove, in full. */
+function removedRowLines(
+	target: AttachTarget,
+	rows: readonly LockedRow[],
+	hooks: AttachHooks,
+	batchId: string,
+): string[] {
 	const stamp = new Date().toISOString();
-	const lines = [
-		`\n${stamp} online migration ${hooks.file ?? ''}: attaching ${target.constraint} — removing ${rows.length} duplicate row(s) of ${target.table} (per (${target.columns.join(', ')}) the NEWEST row, highest id, is kept); each removed row in full:`,
+	return [
+		`\n${stamp} online migration ${hooks.file ?? ''}: attaching ${target.constraint} — batch ${batchId}: removing ${rows.length} duplicate row(s) of ${target.table} (per (${target.columns.join(', ')}) the NEWEST row, highest id, is kept); each row in full (deleted only if a 'batch ${batchId} committed' line follows):`,
 		...rows.map(
-			(row) => `${stamp} removed ${target.table} id ${row.id} (kept id ${row.keep}): ${row.row}`,
+			(row) =>
+				`${stamp} removing ${target.table} id ${row.id} (kept id ${row.keep}) batch ${batchId}: ${row.row}`,
 		),
 	];
-	const handle = await open(hooks.logPath ?? updateLogPath(), 'a');
+}
+
+/** The line that confirms a batch's delete COMMITTED. */
+function batchCommittedLine(target: AttachTarget, batch: DedupeBatch): string {
+	return `${new Date().toISOString()} batch ${batch.id} committed: ${batch.deleted} row(s) of ${target.table} deleted`;
+}
+
+/** Append lines to the update log, fsync'd — and its directory, when this call created the file. */
+async function appendLogLines(hooks: AttachHooks, lines: readonly string[]): Promise<void> {
+	const path = hooks.logPath ?? updateLogPath();
+	const created = !(await fileExists(path));
+	const handle = await open(path, 'a');
 	try {
 		await handle.write(`${lines.join('\n')}\n`);
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+	if (created) await syncDirectory(dirname(path));
+}
+
+/** Does `path` exist (a stat that fails = no)? */
+async function fileExists(path: string): Promise<boolean> {
+	try {
+		await stat(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** fsync a directory, so a file created in it survives a crash. */
+async function syncDirectory(dir: string): Promise<void> {
+	const handle = await open(dir, 'r');
+	try {
 		await handle.sync();
 	} finally {
 		await handle.close();

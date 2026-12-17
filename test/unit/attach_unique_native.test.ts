@@ -19,7 +19,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { attachUniqueConstraint } from '../../install/db/attach_unique.ts';
+import { attachUniqueConstraint, MAX_ATTEMPTS } from '../../install/db/attach_unique.ts';
 import { MIGRATIONS_DIR, runMigrations, runOnlineMigrations } from '../../install/db/migrate.ts';
 import { ATTACH_UNIQUE_TARGETS, parseOnlineMigration } from '../../install/db/online_migration.ts';
 import { sql, sqlStateOf } from '../../src/core/db/postgres.ts';
@@ -113,11 +113,17 @@ afterAll(async () => {
 	await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
 	await sql.unsafe(`DROP TABLE IF EXISTS "${CONTROL}"`, []);
 	// the runner leg leaves the real ledger as it found it (a failed leg too)
-	if (realHadConstraint && (await constraintDef(REAL, REAL_CONSTRAINT)) === null) {
+	const present = (await constraintDef(REAL, REAL_CONSTRAINT)) !== null;
+	if (realHadConstraint && !present) {
+		// a failed leg may leave the index without the constraint: drop it first
+		await sql.unsafe(`DROP INDEX IF EXISTS "${REAL_CONSTRAINT}"`, []);
 		await sql.unsafe(
 			`ALTER TABLE "${REAL}" ADD CONSTRAINT "${REAL_CONSTRAINT}" UNIQUE (section_id, section_tipo)`,
 			[],
 		);
+	}
+	if (!realHadConstraint && present) {
+		await sql.unsafe(`ALTER TABLE "${REAL}" DROP CONSTRAINT "${REAL_CONSTRAINT}"`, []);
 	}
 });
 
@@ -153,7 +159,9 @@ describe('online UNIQUE attach (RCZ-080)', () => {
 				data: { n: row.n },
 			});
 		}
-		expect(text.match(/ removed zz_rcz080_attach id /g)?.length).toBe(3);
+		expect(text.match(/ removing zz_rcz080_attach id /g)?.length).toBe(3);
+		// the batch's delete is confirmed AFTER its commit (the lines above were its intent)
+		expect(text).toMatch(/batch [0-9a-f-]{36} committed: 3 row\(s\) of zz_rcz080_attach deleted/);
 		// identical to what the seed's `ADD CONSTRAINT … UNIQUE (…)` produces
 		await buildTable(CONTROL);
 		await sql.unsafe(
@@ -176,6 +184,12 @@ describe('online UNIQUE attach (RCZ-080)', () => {
 	}, 60_000);
 
 	test('A2 a re-run is a no-op: already_attached, the log untouched', async () => {
+		await buildTable(TABLE);
+		await insert([[1, 'test3', 1]]);
+		expect(await attach({ logPath: join(dir, 'a2_first.log') })).toEqual({
+			state: 'attached',
+			removed: 0,
+		});
 		const log = join(dir, 'a2_update.log');
 		expect(await attach({ logPath: log })).toEqual({ state: 'already_attached', removed: 0 });
 		expect(logText(log)).toBe('');
@@ -225,9 +239,86 @@ describe('online UNIQUE attach (RCZ-080)', () => {
 		// the newest (the racer's) survives; the row kept by round 1 was logged and removed
 		expect((await survivors()).map((row) => row.n)).toEqual([3, 9]);
 		expect(logText(log)).toMatch(
-			/ removed zz_rcz080_attach id \d+ \(kept id \d+\): \{[^\n]*"data":\{"n": ?2\}/,
+			/ removing zz_rcz080_attach id \d+ \(kept id \d+\) batch [0-9a-f-]{36}: \{[^\n]*"data":\{"n": ?2\}/,
 		);
 		expect(await constraintDef(TABLE, CONSTRAINT)).toBe('UNIQUE (section_id, section_tipo)');
+	}, 60_000);
+
+	test('A7 re-entry from "index VALID, constraint absent" (stage 2 done): attached, nothing removed, no log', async () => {
+		await buildTable(TABLE);
+		await insert([
+			[1, 'test3', 1],
+			[2, 'test3', 2],
+		]);
+		await sql.unsafe(
+			`CREATE UNIQUE INDEX CONCURRENTLY "${CONSTRAINT}" ON "${TABLE}" (section_id, section_tipo)`,
+			[],
+		);
+		const log = join(dir, 'a7_update.log');
+		expect(await attach({ logPath: log })).toEqual({ state: 'attached', removed: 0 });
+		expect(logText(log)).toBe('');
+		expect(await constraintDef(TABLE, CONSTRAINT)).toBe('UNIQUE (section_id, section_tipo)');
+	}, 60_000);
+
+	test('A8 a constraint of that name with ANOTHER definition is refused, nothing deleted', async () => {
+		await buildTable(TABLE);
+		await insert([[1, 'test3', 1]]);
+		await sql.unsafe(
+			`ALTER TABLE "${TABLE}" ADD CONSTRAINT "${CONSTRAINT}" UNIQUE (section_id)`,
+			[],
+		);
+		const refusal = await attach({ logPath: join(dir, 'a8_update.log') }).then(
+			() => null,
+			(error: unknown) => String(error),
+		);
+		expect(refusal).toMatch(/exists as 'UNIQUE \(section_id\)'/);
+		expect((await survivors()).map((row) => row.n)).toEqual([1]);
+		expect(await constraintDef(TABLE, CONSTRAINT)).toBe('UNIQUE (section_id)');
+	}, 60_000);
+
+	test('A9 duplicates that keep reappearing: the run gives up after MAX_ATTEMPTS rounds, no constraint', async () => {
+		await buildTable(TABLE);
+		await insert([[1, 'test3', 1]]);
+		const rounds: number[] = [];
+		const refusal = await attach({
+			logPath: join(dir, 'a9_update.log'),
+			afterDedupe: async (attempt) => {
+				rounds.push(attempt);
+				await insert([[1, 'test3', 100 + attempt]]);
+			},
+		}).then(
+			() => null,
+			(error: unknown) => String(error),
+		);
+		expect(refusal).toMatch(new RegExp(`through ${MAX_ATTEMPTS} rounds`));
+		expect(rounds).toEqual(Array.from({ length: MAX_ATTEMPTS }, (_, i) => i + 1));
+		expect(await constraintDef(TABLE, CONSTRAINT)).toBeNull();
+	}, 120_000);
+
+	test('A10 the stop latch is asked between COMMITTED batches: a stop leaves the batch done and logged, the re-run finishes', async () => {
+		await buildTable(TABLE);
+		await insert([
+			[1, 'test3', 1],
+			[1, 'test3', 2],
+		]);
+		const log = join(dir, 'a10_update.log');
+		let batches = 0;
+		const stopped = await attach({
+			logPath: log,
+			afterBatch: () => {
+				batches += 1;
+				throw new Error('attach_unique_native: the run is stopping');
+			},
+		}).then(
+			() => null,
+			(error: unknown) => String(error),
+		);
+		expect(stopped).toMatch(/the run is stopping/);
+		expect(batches).toBe(1);
+		expect((await survivors()).map((row) => row.n)).toEqual([2]);
+		expect(logText(log)).toMatch(/committed: 1 row\(s\)/);
+		expect(await constraintDef(TABLE, CONSTRAINT)).toBeNull();
+		expect(await attach({ logPath: log })).toEqual({ state: 'attached', removed: 0 });
 	}, 60_000);
 
 	test('A5 the grammar: the 0021 directive resolves to the declared columns; anything else is refused', () => {
@@ -258,6 +349,16 @@ describe('online UNIQUE attach (RCZ-080)', () => {
 		copyFileSync(join(MIGRATIONS_DIR, FILE), join(runDir, FILE));
 		await sql.unsafe(`DROP TABLE IF EXISTS "${versionTable}"`, []);
 		try {
+			// PRECONDITION (the leg writes to the installation's update.log only for a
+			// duplicate): the suite's ledger holds none, so nothing is logged or removed
+			const [dupes] = (await sql.unsafe(
+				`SELECT count(*)::int AS n FROM (SELECT 1 FROM "${REAL}" GROUP BY section_id, section_tipo HAVING count(*) > 1) g`,
+				[],
+			)) as { n: number }[];
+			expect(
+				dupes?.n,
+				'the suite ledger holds duplicate addresses — this leg would remove them',
+			).toBe(0);
 			// an updated install's state: the ledger without its address constraint
 			await sql.unsafe(`ALTER TABLE "${REAL}" DROP CONSTRAINT IF EXISTS "${REAL_CONSTRAINT}"`, []);
 			// the boot runner defers the ONLINE file (and creates the version table)

@@ -427,14 +427,15 @@ async function canonicalNotNullName(tx: Reserved, target: WideningTarget): Promi
 }
 
 /** `work` in one explicit transaction on the reserved connection (ROLLBACK on any failure). */
-export async function inTransaction(
+export async function inTransaction<T>(
 	reserved: Reserved,
-	work: (tx: Reserved) => Promise<void>,
-): Promise<void> {
+	work: (tx: Reserved) => Promise<T>,
+): Promise<T> {
 	await reserved.unsafe('BEGIN', []);
 	try {
-		await work(reserved);
+		const result = await work(reserved);
 		await reserved.unsafe('COMMIT', []);
+		return result;
 	} catch (error) {
 		await reserved.unsafe('ROLLBACK', []).catch(() => undefined);
 		throw error;

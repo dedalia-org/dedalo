@@ -1653,15 +1653,20 @@ quoting of list keys and the mangled value then outranks the file).
   updated install in the online lane. What to expect:
   - **Duplicates are removed, newest kept, logged first.** Per (section_id,
     section_tipo) the row with the highest `id` stays; every other row is
-    written IN FULL (`removed <table> id <id> (kept id <id>): {…row as JSON…}`)
-    to `update.log` (`UPDATE_LOG_FILE`), fsync'd, and only then deleted, in the
-    same transaction: a log that cannot be written deletes nothing and fails
-    the run (retried next boot). The server log says how many were removed.
-    To put a row back, take its JSON from `update.log`.
+    written IN FULL (`removing <table> id <id> (kept id <id>) batch <uuid>:
+    {…row as JSON…}`) to `update.log` (`UPDATE_LOG_FILE`), fsync'd (its
+    directory too when the file is new), and only then deleted, in the same
+    transaction, the whole group locked (its kept row too). After the COMMIT one
+    line confirms it: `batch <uuid> committed: N row(s) of <table> deleted`. A
+    batch with no `committed` line deleted nothing (its transaction rolled
+    back); a log that cannot be written deletes nothing and fails the run
+    (retried next boot). The server log says how many were removed. To put a
+    row back, take its JSON from `update.log` — only from a committed batch.
   - **Locks.** The unique index is built `CONCURRENTLY` (writes go on); a
     duplicate written meanwhile fails that build — it is removed the same way
-    and the build retried, up to 5 rounds per run. The attach itself is
-    catalogue work under a 5 s lock wait, retried like the widening's.
+    and the build retried, up to 5 rounds per run. Each dedupe batch and the
+    attach itself wait at most 5 s for a lock, retried like the widening's; a
+    shutdown stops the run between dedupe batches (the next boot resumes).
   - A fresh install (the seed has it) and a finished run do nothing.
 - **Integer id headroom — a ledgered limit** (owner ruling 2026-12-13, "leave
   int4, ledger it"). Every other sequence-fed `integer` column stays as it is,
