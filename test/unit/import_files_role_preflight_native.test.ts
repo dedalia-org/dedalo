@@ -36,6 +36,13 @@
  *      the public sentence before any copy, nothing written.
  *   D1 (review fold) a ddo_map of maxArray+1 entries: request.invalid_options,
  *      nothing written. D2 control: exactly the bound runs.
+ *   R3 (RCZ-117, owner ruling 2026-12-17 (b)) a portal import onto an existing
+ *      host + a form VALUE the save door refuses AFTER the filename role saved:
+ *      the portal add and every role write are ONE transaction — no portal
+ *      child, no host link, no filename, no number. R4 control: the same run
+ *      with a stored value links the child and writes both roles.
+ *   R5 (RCZ-117, no portal) a pre-matched import whose later VALUE the door
+ *      refuses: the values are rehearsed first — no filename, no run, no media.
  *
  * SITUATION: the generic `test` TLD — test3 records created at runtime (root,
  * a global admin: no permission noise; the refusals here are ROUTING, which
@@ -471,4 +478,100 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(names.map((item) => item.value)).toEqual([`${TOKEN}-r2.jpg`]);
 		expect(await mediaOf(target)).not.toBeNull();
 	}, 120_000);
+	/** test3's self-target component_portal — the 'default' import mode links the born media record here. */
+	const PORTAL = 'test80';
+
+	/** The host's portal locators' section_ids (empty: no child linked). */
+	async function portalChildrenOf(host: number): Promise<number[]> {
+		const record = await readMatrixRecord('matrix_test', SECTION, host);
+		const relation = (record?.columns.relation ?? {}) as Record<string, { section_id?: unknown }[]>;
+		return (relation[PORTAL] ?? []).map((locator) => Number(locator.section_id));
+	}
+
+	/** The highest test3 id the counter has issued (a rolled-back child may have taken one). */
+	async function test3Ceiling(): Promise<number> {
+		const rows = (await sql.unsafe(
+			'SELECT coalesce(max(section_id), 0)::int AS id FROM matrix_test WHERE section_tipo = $1',
+			[SECTION],
+		)) as { id: number }[];
+		return rows[0]?.id ?? 0;
+	}
+
+	/** A 'default'-mode (portal) request onto `host`: filename role, then the number role. */
+	const portalRequest = (host: number, tmpName: string, numberEntries: unknown[]) => ({
+		section_tipo: SECTION,
+		section_id: host,
+		tipo: PORTAL,
+		key_dir: KEY_DIR,
+		tool_config: {
+			import_mode: 'default',
+			ddo_map: [
+				{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+				filenameRole,
+				VALUE_ROLE,
+			],
+		},
+		components_temp_data: [{ ...VALUE_ROLE, entries: numberEntries }],
+		files_data: [{ name: tmpName, tmp_name: tmpName }],
+	});
+
+	test('R3 a portal import whose LATER role value the door refuses: the host link and the earlier role roll back with it (RCZ-117)', async () => {
+		// Owner ruling 2026-12-17 (b): the portal add (a born child + the host's
+		// locator) and every role write are ONE transaction. They used to commit one
+		// by one: the refused number left the child, the link and the filename behind.
+		const host = await scratchRecord();
+		const staged = stage(`${TOKEN}-r3.jpg`);
+		const before = await test3Ceiling();
+		const result = await runImport(portalRequest(host, `${TOKEN}-r3.jpg`, ['not an item']));
+		const after = await test3Ceiling();
+		// a child the counter issued and that survived goes to the sweep (red runs only)
+		for (let id = before + 1; id <= after; id++) {
+			if ((await readMatrixRecord('matrix_test', SECTION, id)) !== null) scratchIds.push(id);
+		}
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain(`${TOKEN}-r3.jpg`);
+		expect(await portalChildrenOf(host)).toEqual([]);
+		expect(await filenameOf(host)).toEqual([]);
+		expect(await numberOf(host)).toEqual([]);
+		// no child record survives (a committed add_new_element would hold one)
+		for (let id = before + 1; id <= after; id++) {
+			expect(await readMatrixRecord('matrix_test', SECTION, id), `child ${id}`).toBeNull();
+		}
+		expect(existsSync(staged)).toBe(true);
+	}, 60_000);
+
+	test('R4 control: the same portal import with a value the door stores links the child and writes both roles', async () => {
+		const host = await scratchRecord();
+		stage(`${TOKEN}-r4.jpg`);
+		const result = await runImport(portalRequest(host, `${TOKEN}-r4.jpg`, [{ value: 7 }]));
+		const children = await portalChildrenOf(host);
+		scratchIds.push(...children);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		expect(children).toHaveLength(1);
+		expect(await mediaOf(mustGet(children[0], 'child'))).not.toBeNull();
+		const names = (await filenameOf(host)) as { value?: unknown }[];
+		expect(names.map((item) => item.value)).toEqual([`${TOKEN}-r4.jpg`]);
+		const numbers = (await numberOf(host)) as { value?: unknown }[];
+		expect(numbers.map((item) => item.value)).toEqual([7]);
+	}, 120_000);
+
+	test('R5 no portal: a later role VALUE the door refuses leaves the earlier filename role unwritten and mints no run (RCZ-117)', async () => {
+		const target = await scratchRecord();
+		const staged = stage(`${TOKEN}-r5.jpg`);
+		const request = preMatched(target, `${TOKEN}-r5.jpg`, [filenameRole, VALUE_ROLE]);
+		const result = await runImport({
+			...request,
+			components_temp_data: [{ ...VALUE_ROLE, entries: ['not an item'] }],
+		});
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain(`${TOKEN}-r5.jpg`);
+		expect(await filenameOf(target)).toEqual([]);
+		expect(await numberOf(target)).toEqual([]);
+		expect(await mediaOf(target)).toBeNull();
+		expect(result.bulk_process_id).toBeNull();
+		expect(existsSync(staged)).toBe(true);
+	}, 60_000);
 });

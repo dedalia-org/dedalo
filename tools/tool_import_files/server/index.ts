@@ -902,16 +902,33 @@ export async function authorizeRoleWrites(scope: RoleWriteScope): Promise<Author
  * the save itself here: a value the door refuses (`saveRefused`) throws after
  * the roles before it in ddo_map order have committed. The match modes rule that
  * out by rehearsing every value first (`rehearseRoleWrites`, authorizeMatchedFile);
- * the non-match paths (importResolvedFile, importIntoPortal) call this AFTER the
- * host record and the portal child exist and do not rehearse — a refused value
- * there leaves them, and the earlier roles, behind (RCZ-117: known open).
+ * the portal paths (importResolvedFile, importIntoPortal) call this INSIDE the
+ * one transaction that also adds the portal child (RCZ-117, owner ruling
+ * 2026-12-17 (b): `inOneFileTransaction`) — a refused value rolls back the child,
+ * the host's locator and every earlier role. Inside a transaction the caller
+ * passes the run (`bulkProcessId` as a number) and the capture date (`mediaDate`)
+ * read BEFORE it opened: neither may be asked inside one. The no-portal path
+ * rehearses then calls `persistRoleWrites` (no birth to roll back, a lazy run).
  */
 export async function setComponentsData(options: SetComponentsDataOptions): Promise<void> {
-	const writes = await authorizeRoleWrites(options);
-	const context = roleWriteContext(options);
-	for (const write of writes) {
-		await persistRoleWrite(write, context);
-	}
+	await persistRoleWrites(await authorizeRoleWrites(options), options);
+}
+
+/** Write role saves `authorizeRoleWrites` already authorized, in ddo_map order. */
+export async function persistRoleWrites(
+	writes: readonly AuthorizedRoleWrite[],
+	inputs: RoleWriteInputs,
+): Promise<void> {
+	const context = roleWriteContext(inputs);
+	for (const write of writes) await persistRoleWrite(write, context);
+}
+
+/** What one file's transaction (RCZ-117) takes before it opens: the capture date and the run. */
+interface FileTransactionInputs {
+	/** The target_date capture date (undefined: the map has no target_date role). */
+	mediaDate: DdDate | null | undefined;
+	/** The batch's run, minted outside the transaction (null: nothing tracks a run). */
+	run: number | null;
 }
 
 /** What the role saves share: the file, the form, the actor and the run. */
@@ -1418,6 +1435,20 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		writableRecords.add(recordKey(recordSectionTipo, recordSectionId));
 		bornRecords.add(recordKey(recordSectionTipo, recordSectionId));
 	};
+	/**
+	 * UNDO a birth whose transaction ROLLED BACK (RCZ-117): the record does not
+	 * exist, and its id goes back to the counter — a later create (another
+	 * user's included) may take it. Left marked, that someone else's record would
+	 * be admitted as born in this run: no scope probe (the 286fc181f9 race class).
+	 */
+	const forgetBirth = (recordSectionTipo: string, recordSectionId: number): void => {
+		const key = recordKey(recordSectionTipo, recordSectionId);
+		writableRecords.delete(key);
+		bornRecords.delete(key);
+		for (const component of writableComponents) {
+			if (component.startsWith(`${key}/`)) writableComponents.delete(component);
+		}
+	};
 	const assertWritableRecord = async (
 		recordSectionTipo: string,
 		recordSectionId: number,
@@ -1760,6 +1791,93 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		return hostSectionId;
 	};
 
+	/** Does the ddo_map write a target_date role (its capture date must be read first)? */
+	const writesTargetDate = ddoMap.some((ddo) => dataRoleOf(ddo) === 'target_date');
+
+	/**
+	 * ONE FILE'S PORTAL ADD AND ROLE WRITES ARE ONE TRANSACTION (RCZ-117, owner
+	 * ruling 2026-12-17 (b)). On the non-match paths the portal child, the host's
+	 * locator and each role used to commit one by one: a role value the save door
+	 * refused (judged only by the save on these paths — no rehearsal) left the
+	 * child, the link and every earlier role behind, and a retry linked a second
+	 * child. Now `work` runs in ONE transaction: a refusal rolls all of it back,
+	 * and a birth it marked is forgotten (`forgetBirth`).
+	 *
+	 * What may NOT run inside a transaction is taken BEFORE it opens: the run
+	 * (the first-write mint refuses inside one — the portal add always writes, so
+	 * minting it up front is what the add did before) and the capture date of a
+	 * target_date role (a subprocess; RCZ-132). A refusal inside rolls the file
+	 * back but leaves the run, possibly empty: the first-write registry's stated
+	 * contract (bulk_run_registry.ts withRunMintedOnFirstWrite). The media ingest
+	 * stays AFTER the commit: disk work cannot join a transaction. The no-portal
+	 * path births nothing and rehearses instead (importResolvedFile).
+	 */
+	const inOneFileTransaction = async (
+		mediaFilePath: string,
+		work: (
+			prepared: FileTransactionInputs,
+			born: (tipo: string, id: number) => void,
+		) => Promise<void>,
+	): Promise<void> => {
+		const mediaDate = writesTargetDate
+			? await mediaDateOf(mediaFilePath, targetComponentModel ?? '', new Map())
+			: undefined;
+		const run = await runId();
+		const births: [string, number][] = [];
+		const born = (tipo: string, id: number): void => {
+			births.push([tipo, id]);
+			bornInThisRun(tipo, id);
+		};
+		try {
+			await withTransaction(() => work({ mediaDate, run }, born));
+		} catch (error) {
+			for (const [tipo, id] of births) forgetBirth(tipo, id);
+			throw error;
+		}
+	};
+
+	/**
+	 * Create + link ONE media record through `portalTipo` on the host — the
+	 * add_new_element relation hook (relations/save.ts) inside the TM-audited
+	 * saveComponentData (PHP :1217-1232). Runs inside the file's transaction
+	 * (`inOneFileTransaction`), so `run` was minted before it opened. Answers the
+	 * born record's id; a failed create aborts the batch (PHP :1220-1227).
+	 */
+	const addPortalChild = async (
+		portalTipo: string,
+		portalSectionTipo: string,
+		hostSectionId: number,
+		portalTarget: string,
+		run: number | null,
+	): Promise<number> => {
+		const save = await saveComponentData({
+			componentTipo: portalTipo,
+			sectionTipo: portalSectionTipo,
+			sectionId: hostSectionId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'add_new_element', id: null, value: portalTarget }],
+			userId: ctx.userId,
+			principal: ctx.principal,
+			// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
+			// access asks the SECTION level + target_sections, not the New button.
+			toolCreateAccess: toolAddNewElementAccess(ctx.principal, 'tool_import_files'),
+			// the new media record is born into the run (bulk revert removes it)
+			bulkProcessId: run,
+		});
+		const created = (save as { ok: boolean; created_section_id?: number }).created_section_id;
+		if (!save.ok || created == null) {
+			throw new DedaloError('record.save_failed', {
+				coordinates: {
+					tool: 'tool_import_files',
+					section_tipo: portalSectionTipo,
+					tipo: portalTipo,
+				},
+				message: `Error on create portal children: ${save.message}`,
+			});
+		}
+		return created;
+	};
+
 	/**
 	 * Resolve the destination record for ONE staged file (enumerate / named /
 	 * default name-mode + the component_option portal chain), apply the ddo_map
@@ -1789,6 +1907,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		// ── media destination: portal chain vs the record itself ─────────
 		let targetSectionTipo = sectionTipo;
 		let targetSectionId = resolvedSectionId;
+		/** The authorized portal that will receive the new media record (null: the record itself). */
+		let portal: { tipo: string; sectionTipo: string; target: string } | null = null;
 		if (ddoMap.length > 0 && importMode !== 'section_resource') {
 			// PORTAL-LINKING chain (PHP :1108-1251): the component_option ddo
 			// is the portal that receives the new media record's locator.
@@ -1847,58 +1967,60 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// The portal on the HOST record is written (the new locator): asked of the
 			// write door for that triple (req 10).
 			await assertWritableComponent(portalSectionTipo, resolvedSectionId, portalTipo);
-			// Create + link the media record through the portal — the
-			// add_new_element relation hook (relations/save.ts) inside the
-			// tx-wrapped, TM-audited saveComponentData (PHP :1217-1232).
-			const save = await saveComponentData({
-				componentTipo: portalTipo,
-				sectionTipo: portalSectionTipo,
-				sectionId: resolvedSectionId,
-				lang: 'lg-nolan',
-				changedData: [{ action: 'add_new_element', id: null, value: portalTarget }],
-				userId: ctx.userId,
-				principal: ctx.principal,
-				// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
-				// access asks the SECTION level + target_sections, not the New button.
-				toolCreateAccess: toolAddNewElementAccess(ctx.principal, 'tool_import_files'),
-				// the new media record is born into the run (bulk revert removes it)
-				bulkProcessId: await runId(),
-			});
-			const created = (save as { ok: boolean; created_section_id?: number }).created_section_id;
-			if (!save.ok || created == null) {
-				// PHP :1220-1227 aborts the whole batch on portal-create failure.
-				throw new DedaloError('record.save_failed', {
-					coordinates: { tool: 'tool_import_files', section_tipo: targetSectionTipo },
-					message: `Error on create portal children: ${save.message}`,
-				});
-			}
-			targetSectionTipo = portalTarget;
-			targetSectionId = created;
-			bornInThisRun(targetSectionTipo, targetSectionId);
+			portal = { tipo: portalTipo, sectionTipo: portalSectionTipo, target: portalTarget };
 		}
 
-		// Role writes BEFORE the media move (PHP order :1254-1285) — the
-		// staged file is still in place for the target_date capture read.
-		if (ddoMap.length > 0) {
-			await setComponentsData({
-				ddoMap,
-				sectionTipo,
-				sectionId: resolvedSectionId,
-				targetSectionTipo,
-				targetSectionId,
-				currentFileName: resolvedFileName,
-				mediaFilePath: join(
-					stagingDir(ctx.userId, resolvedKeyDir),
-					sanitizeSegment(resolvedTmpName),
-				),
-				targetComponentModel: targetComponentModel ?? '',
-				componentsTempData,
-				userId: ctx.userId,
-				principal: ctx.principal,
-				dataLang,
-				memberMemo,
-				bulkProcessId: runId,
+		// The portal add and the role writes — BEFORE the media move (PHP order
+		// :1254-1285), the staged file still in place for the target_date capture
+		// read — in ONE transaction (RCZ-117).
+		const mediaFilePath = join(
+			stagingDir(ctx.userId, resolvedKeyDir),
+			sanitizeSegment(resolvedTmpName),
+		);
+		const roleOptions = (prepared: FileTransactionInputs): SetComponentsDataOptions => ({
+			ddoMap,
+			sectionTipo,
+			sectionId: resolvedSectionId,
+			targetSectionTipo,
+			targetSectionId,
+			currentFileName: resolvedFileName,
+			mediaFilePath,
+			mediaDate: prepared.mediaDate,
+			targetComponentModel: targetComponentModel ?? '',
+			componentsTempData,
+			userId: ctx.userId,
+			principal: ctx.principal,
+			dataLang,
+			memberMemo,
+			bulkProcessId: prepared.run,
+		});
+		if (portal !== null) {
+			const linked = portal;
+			await inOneFileTransaction(mediaFilePath, async (prepared, born) => {
+				targetSectionTipo = linked.target;
+				targetSectionId = await addPortalChild(
+					linked.tipo,
+					linked.sectionTipo,
+					resolvedSectionId,
+					linked.target,
+					prepared.run,
+				);
+				born(targetSectionTipo, targetSectionId);
+				await setComponentsData(roleOptions(prepared));
 			});
+		} else if (ddoMap.length > 0) {
+			// No portal: nothing is born, so the run stays LAZY (a role that finds its
+			// component filled must mint none). The roles are authorized, then their
+			// VALUES judged by the save door in a rolled-back rehearsal — as the match
+			// modes do — so a refused value leaves no earlier role behind (RCZ-117);
+			// only then written, each save minting the run right before it lands.
+			const mediaDate = writesTargetDate
+				? await mediaDateOf(mediaFilePath, targetComponentModel ?? '', new Map())
+				: undefined;
+			const inputs = { ...roleOptions({ mediaDate, run: null }), bulkProcessId: runId };
+			const writes = await authorizeRoleWrites(inputs);
+			await rehearseRoleWrites([{ writes, inputs }]);
+			await persistRoleWrites(writes, inputs);
 		}
 		await ingest(
 			targetSectionTipo,
@@ -1967,31 +2089,18 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		await assertPortalTargetWritable(ctx.principal, portalTarget, targetComponentTipo, memberMemo);
 		// The processor's portal on the HOST record — the write door's triple (req 10).
 		await assertWritableComponent(sectionTipo, hostSectionId, portalComponentTipo);
-		const save = await saveComponentData({
-			componentTipo: portalComponentTipo,
-			sectionTipo,
-			sectionId: hostSectionId,
-			lang: 'lg-nolan',
-			changedData: [{ action: 'add_new_element', id: null, value: portalTarget }],
-			userId: ctx.userId,
-			principal: ctx.principal,
-			// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
-			// access asks the SECTION level + target_sections, not the New button.
-			toolCreateAccess: toolAddNewElementAccess(ctx.principal, 'tool_import_files'),
-			// the new media record is born into the run (bulk revert removes it)
-			bulkProcessId: await runId(),
-		});
-		const created = (save as { ok: boolean; created_section_id?: number }).created_section_id;
-		if (!save.ok || created == null) {
-			throw new DedaloError('record.save_failed', {
-				coordinates: { tool: 'tool_import_files', section_tipo: portalComponentTipo },
-				message: `Error on create portal children: ${save.message}`,
-			});
-		}
-
-		bornInThisRun(portalTarget, created);
-
-		if (ddoMap.length > 0) {
+		// The portal add and the role writes in ONE transaction (RCZ-117).
+		let created = 0;
+		await inOneFileTransaction(sourceFilePath, async (prepared, born) => {
+			created = await addPortalChild(
+				portalComponentTipo,
+				sectionTipo,
+				hostSectionId,
+				portalTarget,
+				prepared.run,
+			);
+			born(portalTarget, created);
+			if (ddoMap.length === 0) return;
 			await setComponentsData({
 				ddoMap,
 				sectionTipo,
@@ -2000,15 +2109,16 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				targetSectionId: created,
 				currentFileName: sourceFileName,
 				mediaFilePath: sourceFilePath,
+				mediaDate: prepared.mediaDate,
 				targetComponentModel: targetComponentModel ?? '',
 				componentsTempData,
 				userId: ctx.userId,
 				principal: ctx.principal,
 				dataLang,
 				memberMemo,
-				bulkProcessId: runId,
+				bulkProcessId: prepared.run,
 			});
-		}
+		});
 		await ingest(
 			portalTarget,
 			created,
