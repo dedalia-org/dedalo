@@ -34,15 +34,20 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import type { MediaTypeSpec } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
-import { buildMediaLocation } from '../../src/core/media/path.ts';
+import {
+	buildMediaLocation,
+	type MediaIdentity,
+	type MediaPathOptions,
+} from '../../src/core/media/path.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
 import * as posterframeCore from '../../src/core/media/tools/posterframe.ts';
 import { termByTipo } from '../../src/core/ontology/labels.ts';
@@ -632,6 +637,42 @@ describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342
 		// …and the audit trail pairs its birth with a DELETE through the door.
 		expect(await activityRowsFor('zzpf8', id, 'new')).toBe(1);
 		expect(await activityRowsFor('zzpf8', id, 'delete')).toBe(1);
+	});
+
+	test('RCZ-160: a failure AFTER the capture wrote files leaves NO born file in the live tree', async () => {
+		const written: string[] = [];
+		const source = spyOn(posterframeCore, 'resolvePosterframeSource').mockImplementation(
+			(async () => ({ path: '/nonexistent/forced.mp4', width: 320, height: 240 })) as never,
+		);
+		// the capture writes the frame and a derivative under the born identity, then the
+		// regen dies — the state a failed ImageMagick or persist leaves on disk
+		const capture = spyOn(posterframeCore, 'createIdentifyingImageCore').mockImplementation((async (
+			_av: unknown,
+			image: { spec: MediaTypeSpec; identity: MediaIdentity; pathOpts: MediaPathOptions },
+		) => {
+			for (const quality of [image.spec.originalQuality, image.spec.defaultQuality]) {
+				const at = buildMediaLocation(
+					image.spec,
+					image.identity,
+					quality,
+					'jpg',
+					image.pathOpts,
+				).absolutePath;
+				mkdirSync(dirname(at), { recursive: true });
+				writeFileSync(at, 'frame');
+				written.push(at);
+			}
+			throw new DedaloError('tool.action_failed', { message: 'forced regen failure' });
+		}) as never);
+		try {
+			const refusal = await refusalOf(createFrom(RCY_ITEM) as Promise<unknown>);
+			expect(refusal.code).toBe('tool.action_failed');
+		} finally {
+			source.mockRestore();
+			capture.mockRestore();
+		}
+		expect(written.length).toBe(2); // anti-vacuity: the files WERE there
+		for (const at of written) expect(existsSync(at), at).toBe(false);
 	});
 
 	test('RCY-230: a payload image the portal does not declare is refused before anything is created', async () => {

@@ -279,6 +279,13 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
 
+- **A failed identifying-image capture no longer leaves image files of the removed record in the media folders.**
+
+    When creating an identifying image from a video failed after the frame was extracted (for
+    example when the image derivatives could not be built), the new record was removed but its
+    image files stayed in the live media folders, named after a record that no longer exists.
+    They are now moved to the `deleted` folder with the record.
+
 - **Numismatic and bibliographic acquisition imports no longer merge distinct auctions or persons whose names happen to join alike.**
 
     Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.

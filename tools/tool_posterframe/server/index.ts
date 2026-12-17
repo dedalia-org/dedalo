@@ -17,6 +17,7 @@
 import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { mediaTypeOf } from '../../../src/core/concepts/media.ts';
 import { DedaloError, logError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
+import { removeSectionMediaFiles } from '../../../src/core/media/file_ops.ts';
 import { resolveMediaPathOptions } from '../../../src/core/media/ontology_path.ts';
 import type { MediaIdentity } from '../../../src/core/media/path.ts';
 import {
@@ -174,7 +175,10 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 	const newSectionId = saveResult.created_section_id;
 	// What can still fail past here (the frame extraction, the regen, the persist)
 	// leaves no born record behind: the delete door removes it AND the portal's
-	// locator to it (removeAllInverseReferences), audited like any delete.
+	// locator to it (removeAllInverseReferences), audited like any delete. And no
+	// born FILES (RCZ-160): the delete door sweeps the record's media column, still
+	// empty when the regen or the persist failed, so the frame and its derivatives
+	// are moved to deleted/ by the born identity first.
 	try {
 		return await fillIdentifyingImage(ctx, {
 			avContext,
@@ -185,6 +189,16 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 			currentTime,
 		});
 	} catch (error) {
+		await sweepBornImageFiles(
+			portalTargetSectionTipo,
+			newSectionId,
+			imageTarget.componentTipo,
+		).catch((cleanup: unknown) => {
+			logError(toDedaloError(cleanup), {
+				subsystem: 'tool_posterframe',
+				requestId: toolRequestId(ctx),
+			});
+		});
 		await deleteRecordsThroughDoor({
 			principal: ctx.principal,
 			sectionTipo: portalTargetSectionTipo,
@@ -201,6 +215,38 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 			});
 		});
 		throw error;
+	}
+}
+
+/**
+ * The language a born record's frame is written under: the request's DATA language
+ * for a translatable image, none otherwise — currentDataLang(), NOT
+ * config.menu.dataLang (P0-7/DATA-01): the install default filed the frame against a
+ * language the operator was not looking at. One source for the writer and the sweep.
+ */
+async function bornImageLang(imageTipo: string): Promise<string | null> {
+	return (await getTranslatableByTipo(imageTipo)) ? currentDataLang() : null;
+}
+
+/**
+ * RCZ-160: every file the failed capture may have written under the born image's
+ * identity — frame, derivatives, envelope — moved to deleted/ through the record
+ * mover (removeSectionMediaFiles), while the record still resolves its path. Its
+ * errors are thrown so the caller logs them; they never mask the capture's failure.
+ */
+async function sweepBornImageFiles(
+	sectionTipo: string,
+	sectionId: number,
+	imageTipo: string,
+): Promise<void> {
+	const lang = await bornImageLang(imageTipo);
+	const swept = await removeSectionMediaFiles(sectionTipo, sectionId, {
+		[imageTipo]: [{ lang }],
+	});
+	if (swept.errors.length > 0) {
+		throw new DedaloError('media.operation_failed', {
+			message: `tool_posterframe: born files of ${sectionTipo}/${String(sectionId)} not swept: ${swept.errors.join('; ')}`,
+		});
 	}
 }
 
@@ -223,15 +269,11 @@ async function fillIdentifyingImage(
 	// Build the IMAGE target context on the new record.
 	const imageSpec = mediaTypeOf('component_image');
 	if (imageSpec === null) throw posterframeFailed('component_image media spec unavailable');
-	const translatable = await getTranslatableByTipo(imageTarget.componentTipo);
 	const imageIdentity: MediaIdentity = {
 		componentTipo: imageTarget.componentTipo,
 		sectionTipo: portalTargetSectionTipo,
 		sectionId: newSectionId,
-		// currentDataLang(), NOT config.menu.dataLang (P0-7/DATA-01): this is the
-		// MEDIA IDENTITY the poster frame is written under, so the install default
-		// filed the frame against a language the operator was not looking at.
-		lang: translatable ? currentDataLang() : null,
+		lang: await bornImageLang(imageTarget.componentTipo),
 	};
 	// Record-scoped (T1-10): the new record's bucket and image_id stem, both empty
 	// on a fresh record unless the portal's defaults filled them.
