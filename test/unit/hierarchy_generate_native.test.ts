@@ -208,7 +208,10 @@ describe('generate_virtual_section — the TLD is read the way the judge reads i
 		});
 		expect(response.errors).toEqual([]);
 		expect(response.ok).toBe(true);
-		expect(await nodeRecordIds()).toEqual([1, 2]);
+		// the probe's floor: it reads the provisioned nodes (the ' z9 ' leg's [] means something)
+		const provisioned = await nodeRecordIds();
+		expect(provisioned).toHaveLength(2);
+		expect(provisioned).toEqual([1, 2]);
 	});
 
 	test("' z9 ' (not a namespace): the judge blocks it AND Generate refuses it cleanly — never a throw", async () => {

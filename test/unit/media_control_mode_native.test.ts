@@ -419,6 +419,12 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 			nginx: NONE,
 			apache: checked(false, '/etc/httpd/dedalo/zzinst/m.conf'),
 		};
+		// positive control: the same probe on two STALE copies sees one note per server
+		const bothStale: ServedCopies = {
+			nginx: checked(true, '/etc/nginx/dedalo/zzinst/x.conf'),
+			apache: checked(true, '/etc/httpd/dedalo/zzinst/m.conf'),
+		};
+		expect(accessModeNotes(false, status, bothStale)).toHaveLength(2);
 		expect(accessModeNotes(false, status, current)).toEqual([]);
 		const direct = accessModeNotes(false, status, { nginx: NONE, apache: NONE });
 		expect(direct.join(' ')).toContain('nginx: RELOAD REQUIRED');
