@@ -315,13 +315,13 @@ Merged since the last release; these ship with the next one.
 
 - **A list column over a field holding thousands of links shows the first 500 and their total, and the indexation grid of a long transcription no longer stalls the server.**
 
-    A list column showing a portal or autocomplete field resolved every linked record of the cell, however many there were; it now shows the first 500 and a closing `… (N)` with the total, like a backlinks column already did. Exports, published values and thesaurus term labels still carry every link. The indexation grid of a long transcription quoted each row by rescanning the whole text; the text is now read once per grid, with the same result, and the grid's quotes and relation cells count on the request's work budget, so an oversized request is refused instead of stalling the server.
+    A list column showing a portal or autocomplete field resolved every linked record of the cell, however many there were; it now shows the first 500 and a closing `… (N)` with the total, like a backlinks column already did. Exports still carry every link. The indexation grid of a long transcription quoted each row by rescanning the whole text; the text is now read once per grid, with the same result, and the grid's quotes and relation cells count on the request's work budget, so an oversized request is refused instead of stalling the server.
 
     Wire contract: `WC-2026-11-30-inverse-emit-ceiling`, `WC-2026-11-10-indexation-grid-read-door`.
 
 - **Opening a thesaurus term indexed very many times no longer stalls the server.**
 
-    The indexations field of a term indexed by more than 10,000 records reads only the page it shows. It no longer counts every indexation on each paint and page turn. For such a term the paginator shows at least 10,000 and grows as you page, instead of the exact count; every indexation stays reachable.
+    The indexations field of a term indexed by more than 10,000 records reads only the page it shows. It no longer counts every indexation on each paint and page turn. For such a term the paginator total is 10,000 (at least that many exist) instead of the exact count.
 
 - **Summed durations that end in March of year 0 count February of that year as 29 days.**
 
@@ -696,7 +696,11 @@ Merged since the last release; these ship with the next one.
     sequence made the database refuse the whole Activity row, and the action — a refused
     login, an export, an upload — left no trace in the Activity area. Such characters are
     now stored as the replacement character (�), and a long value is cut without breaking
-    an emoji in two, so every action keeps its row.
+    an emoji in two, so every action keeps its row. A detail nested deeper than six levels
+    is stored as `[nested too deep]`, and a value with no meaning in JSON (a missing value,
+    an infinite number) is stored as empty, so no such detail can refuse the row either.
+
+    Wire contract: `WC-2026-09-05-preauth-intake-bounds`.
 
 - **An Apache instance's web backend now bounds how long it waits for a request.**
 
