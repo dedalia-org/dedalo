@@ -270,35 +270,61 @@ describe('E9: the online run holds no lane generation (review of a9c88e7ffa)', (
 	 * withDedicatedSession) the retired generation has no holder and closes at
 	 * once. Mutant (the door reserves from the lane) → red: the warmed main
 	 * connections are still there after the recycle.
+	 *
+	 * NO WAITING (wave-2, load-sensitive at 5.3 s): the warmed backends are TAGGED
+	 * — each holds a SESSION advisory lock, which only its backend's exit frees —
+	 * and the dedicated session then TAKES those locks: each is granted the moment
+	 * its backend is gone. No sleep, no poll, no count by application_name (the
+	 * NEW generation, or any other main work in the process, opens backends under
+	 * the same name, so a name count need never reach 0). `lock_timeout` bounds
+	 * only the refusal: a backend still open is a 55P03, never a slow pass.
 	 */
 	test('W8 a recycle inside the dedicated session closes the retired main generation at once', async () => {
-		const [own] = (await sql.unsafe(
-			'SELECT application_name AS name FROM pg_stat_activity WHERE pid = pg_backend_pid()',
-			[],
-		)) as { name: string }[];
-		const mainName = own?.name ?? '';
-		// warm: several main-pool connections open at once
-		await Promise.all(Array.from({ length: 6 }, () => sql.unsafe('SELECT pg_sleep(0.1)', [])));
-		const mainBackends = (session: typeof sql) =>
-			session.unsafe(
-				`SELECT count(*)::int AS n FROM pg_stat_activity
-				  WHERE datname = current_database() AND application_name = $1 AND pid <> pg_backend_pid()`,
-				[mainName],
-			) as Promise<{ n: number }[]>;
-		const left = await withDedicatedSession(`dedalo_w8:${process.pid}`, async (session) => {
-			const [before] = await mainBackends(session);
-			// FLOOR: the warm-up opened main connections for the recycle to retire
-			expect(before?.n ?? 0).toBeGreaterThan(1);
+		const tags = Array.from({ length: 4 }, (_, index) => `dedalo_w8:${process.pid}:${index}`);
+		// warm: main connections reserved TOGETHER (so each is its own backend),
+		// each tagged, then handed back to the pool idle
+		const reserved = await Promise.all(tags.map(() => sql.reserve()));
+		try {
+			await Promise.all(
+				reserved.map((connection, index) =>
+					connection.unsafe('SELECT pg_advisory_lock(hashtextextended($1, 0))', [tags[index]]),
+				),
+			);
+		} finally {
+			for (const connection of reserved) connection.release();
+		}
+		const outcome = await withDedicatedSession(`dedalo_w8:${process.pid}`, async (session) => {
+			const taken = async (tag: string) =>
+				(
+					(await session.unsafe('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok', [
+						tag,
+					])) as { ok: boolean }[]
+				)[0]?.ok === true;
+			const heldElsewhere: string[] = [];
+			for (const tag of tags) if (!(await taken(tag))) heldElsewhere.push(tag);
 			recyclePoolConnections('W8 drill');
-			for (let i = 0; i < 50; i++) {
-				const [now] = await mainBackends(session);
-				if ((now?.n ?? 0) === 0) return 0;
-				await Bun.sleep(100);
-			}
-			const [after] = await mainBackends(session);
-			return after?.n ?? -1;
+			await session.unsafe(`SET lock_timeout = '20s'`, []);
+			// The FIRST still-open backend spends the bound; the rest are then only
+			// probed (one pool closes them all, or none).
+			const stillOpen: string[] = [];
+			const granted = async (tag: string) => {
+				if (stillOpen.length > 0) return taken(tag);
+				try {
+					await session.unsafe('SELECT pg_advisory_lock(hashtextextended($1, 0))', [tag]);
+					return true;
+				} catch (error) {
+					if (sqlStateOf(error) !== '55P03') throw error;
+					return false;
+				}
+			};
+			for (const tag of heldElsewhere) if (!(await granted(tag))) stillOpen.push(tag);
+			await session.unsafe('SELECT pg_advisory_unlock_all()', []);
+			return { heldElsewhere, stillOpen };
 		});
-		expect(left, 'retired main connections still open after the recycle').toBe(0);
+		// FLOOR: every tagged backend was a live main connection for the recycle to retire
+		expect(outcome.heldElsewhere).toHaveLength(4);
+		expect(outcome.heldElsewhere).toEqual(tags);
+		expect(outcome.stillOpen, 'retired main connections still open after the recycle').toEqual([]);
 	}, 60_000);
 });
 
