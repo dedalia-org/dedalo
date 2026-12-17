@@ -341,6 +341,16 @@ export async function getNode(tipo: string): Promise<ResolvedNode | null> {
 	}
 	if (unknownTipoCache.has(tipo)) return null;
 	const generation = currentOntologyGeneration();
+	const node = await selectNode(tipo);
+	if (node !== null && !isInTransaction()) reportRetiredProperties(node);
+	// an ontology write cleared the caches while this SELECT was in flight:
+	// the row may be pre-write — cacheSet serves it, never memoizes it
+	cacheSet(tipo, node, generation);
+	return node;
+}
+
+/** The one dd_ontology row for `tipo` as a ResolvedNode, or null — uncached (getNode caches). */
+async function selectNode(tipo: string): Promise<ResolvedNode | null> {
 	const rows = (await sql`
 		SELECT tipo, model, parent, is_translatable, properties, relations
 		FROM dd_ontology
@@ -355,22 +365,16 @@ export async function getNode(tipo: string): Promise<ResolvedNode | null> {
 		relations: unknown;
 	}[];
 	const row = rows[0];
-	const node: ResolvedNode | null =
-		row === undefined
-			? null
-			: {
-					tipo: row.tipo,
-					model: row.model,
-					parent: row.parent,
-					translatable: row.is_translatable === true,
-					properties: row.properties,
-					relations: row.relations,
-				};
-	if (node !== null && !isInTransaction()) reportRetiredProperties(node);
-	// an ontology write cleared the caches while this SELECT was in flight:
-	// the row may be pre-write — cacheSet serves it, never memoizes it
-	cacheSet(tipo, node, generation);
-	return node;
+	return row === undefined
+		? null
+		: {
+				tipo: row.tipo,
+				model: row.model,
+				parent: row.parent,
+				translatable: row.is_translatable === true,
+				properties: row.properties,
+				relations: row.relations,
+			};
 }
 
 /**

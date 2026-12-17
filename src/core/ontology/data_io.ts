@@ -326,15 +326,7 @@ export async function getActiveOntologies(
 		}
 		const nameItems = stringCol[HIERARCHY_TERM] as { lang?: string; value?: unknown }[] | undefined;
 		const nameValue = pickLangValue(nameItems, appLang);
-		const typologyLocator = (
-			relationCol[HIERARCHY_TYPOLOGY] as { section_id?: unknown }[] | undefined
-		)?.[0];
-		const typologyId =
-			typologyLocator?.section_id !== undefined && typologyLocator.section_id !== null
-				? Math.trunc(Number(typologyLocator.section_id))
-				: null;
-		const typologyName =
-			typologyId !== null ? await resolveTypologyName(typologyId, appLang) : null;
+		const { typologyId, typologyName } = await registryTypology(relationCol, appLang);
 
 		const dependencies = declaredDependencies(row, tld.toLowerCase(), errors);
 
@@ -354,6 +346,22 @@ export async function getActiveOntologies(
 	}
 
 	return { ontologies, errors };
+}
+
+/** A registry row's typology (hierarchy9 first locator): its id and its name in `appLang`, or nulls. */
+async function registryTypology(
+	relationCol: Record<string, unknown>,
+	appLang: string,
+): Promise<{ typologyId: number | null; typologyName: string | null }> {
+	const typologyLocator = (
+		relationCol[HIERARCHY_TYPOLOGY] as { section_id?: unknown }[] | undefined
+	)?.[0];
+	const typologyId =
+		typologyLocator?.section_id !== undefined && typologyLocator.section_id !== null
+			? Math.trunc(Number(typologyLocator.section_id))
+			: null;
+	const typologyName = typologyId !== null ? await resolveTypologyName(typologyId, appLang) : null;
+	return { typologyId, typologyName };
 }
 
 /** The census a master advertises: the suite's `test` fixture never reaches an installation. */
