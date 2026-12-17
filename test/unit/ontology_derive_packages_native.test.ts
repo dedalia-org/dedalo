@@ -64,11 +64,12 @@
  *
  * Scratch: tlds `zzyda` (section zzyda0) + `zzydb`; registry rows of `zzyda` in
  * matrix_ontology_main (and their TM rows) are swept too; the scratch typology records
- * `ontologytype0/942611` + `hierarchytype0/942612` and their nodes. Zero residue asserted.
+ * `ontologytype0/<floor+1>` + `hierarchytype0/<floor+1>` and their nodes. Zero residue asserted.
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { deleteTldNodesExcept, readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
+import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { inspectOntology, rebuildOntology } from '../../src/core/ontology/ontology_state.ts';
@@ -93,12 +94,16 @@ const USER_ID = -1;
 /**
  * A typology id no install carries, so the grouper `ontologytype<id>` and its matrix record
  * `ontologytype0/<id>` are ABSENT unless a door builds them (G1d): explicit and swept, never a
- * reserved band (there is none).
+ * reserved band (there is none). It is the section's counter floor + 1: absent by construction
+ * (the floor witnesses every id the section ever held) and inside the explicit-id headroom
+ * ensureMatrixRecord asks (RCZ-277) — a far constant (942611) was itself the irreversible
+ * counter raise that door now refuses.
  */
-const SCRATCH_TYPOLOGY = 942611;
+const SCRATCH_TYPOLOGY = (await currentCounterFloor('matrix_ontology', 'ontologytype0')) + 1;
 const SCRATCH_GROUPER = `ontologytype${SCRATCH_TYPOLOGY}`;
 /** G1h: a hierarchy typology no install carries (its `hierarchytype0/<id>` record, swept). */
-const SCRATCH_HIERARCHY_TYPOLOGY = 942612;
+const SCRATCH_HIERARCHY_TYPOLOGY =
+	(await currentCounterFloor('matrix_ontology', 'hierarchytype0')) + 1;
 const SCRATCH_HIERARCHY_GROUPER = `${HIERARCHY_TYPE_TLD}${SCRATCH_HIERARCHY_TYPOLOGY}`;
 
 const DEVELOPER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };

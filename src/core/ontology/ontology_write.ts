@@ -41,6 +41,7 @@ import {
 	updateDdOntologyColumns,
 	upsertDdOntologyNode,
 } from '../db/dd_ontology.ts';
+import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { updateMatrixKeyData } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
@@ -206,7 +207,19 @@ async function matrixRecordExists(
 	return rows.length > 0;
 }
 
-/** Ensure a matrix record with an explicit id exists (create with audit metadata if missing). */
+/**
+ * Ensure a matrix record with an explicit id exists (create with audit metadata if
+ * missing).
+ *
+ * THE HEADROOM IS ASKED HERE, AT THE DOOR (RCZ-277, the RCX-079 / RCY-376 class): the id
+ * reaches this function from data a person stored — a typology id (hierarchy9 /
+ * ontology typology) through createParentGrouper, a parent grouper's address through
+ * ensureGrouperParent — and a create at an explicit id raises the section's counter for
+ * good. A far id (`hierarchytype0/2146000000` from an edited locator) would leave every
+ * later create in that section a million ids below the ceiling. Asking it in the one
+ * function every caller goes through closes the class for callers old and new; an id
+ * the record already holds is never a raise and is not asked.
+ */
 async function ensureMatrixRecord(
 	sectionTipo: string,
 	sectionId: number,
@@ -219,9 +232,11 @@ async function ensureMatrixRecord(
 			coordinates: { section_tipo: sectionTipo },
 		});
 	}
-	if (!(await matrixRecordExists(table, sectionTipo, sectionId))) {
-		await createSectionRecord(sectionTipo, userId, new Date(), sectionId);
-	}
+	if (await matrixRecordExists(table, sectionTipo, sectionId)) return;
+	await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
+		door: 'ontology_write.ensureMatrixRecord',
+	});
+	await createSectionRecord(sectionTipo, userId, new Date(), sectionId);
 }
 
 // --- main-record readers (PHP get_main_*) ------------------------------------

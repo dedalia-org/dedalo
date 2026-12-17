@@ -39,6 +39,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
+import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { VENDORED_ONTOLOGY_DIR } from '../../src/core/install/paths.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
@@ -75,8 +76,17 @@ const ROOT = `${TLD}0`;
 /** A grouper tld the release does not define (D2). */
 const UNDEFINED_GROUPER = 'zzorq';
 const USER_ID = -1;
-/** Typology records these legs build UNDER a grouper — explicit, rolled back, never committed. */
-const SCRATCH_TYPOLOGY = 942631;
+/**
+ * Typology records these legs build UNDER a grouper — explicit, rolled back, never committed.
+ * Above the counter floor of BOTH grouper sections the residue probe reads (absent by
+ * construction) and inside the explicit-id headroom ensureMatrixRecord asks (RCZ-277): a far
+ * constant (942631) is the irreversible counter raise that door now refuses.
+ */
+const SCRATCH_TYPOLOGY =
+	Math.max(
+		await currentCounterFloor('matrix_ontology', 'hierarchytype0'),
+		await currentCounterFloor('matrix_ontology', 'hierarchymtype0'),
+	) + 1;
 
 const ROLLBACK = Symbol('rollback');
 

@@ -100,9 +100,11 @@ const CENSUS: Record<string, Row> = {
 		kind: 'engine',
 		reason: 'hierarchy provisioning: the fixed root/model term ids 1 and 2',
 	},
+	// RCZ-277: the id is a stored typology id / grouper address — person-edited data
+	// (createParentGrouper, ensureGrouperParent): the door asks the headroom itself.
 	'src/core/ontology/ontology_write.ts#ensureMatrixRecord': {
-		kind: 'engine',
-		reason: "ontology write: the node's own section_id parsed from its tipo",
+		kind: 'user',
+		gate: 'test/unit/ontology_grouper_explicit_id_native.test.ts',
 	},
 	'tools/tool_numisdata_acquisition/server/index.ts#resolveCompanyEntityId': {
 		kind: 'engine',
