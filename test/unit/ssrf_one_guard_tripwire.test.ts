@@ -4959,24 +4959,34 @@ function vetterFieldSet(
 		const name = staticKey(node.property as AstNode, node.computed);
 		if (name === null || !fields.has(name)) return null;
 		let child: AstNode = node;
+		let crossedPattern = false;
 		let index = ancestors.length - 1;
 		for (; index >= 0; index -= 1) {
 			const holder = ancestors[index] as AstNode;
+			// a TS value wrapper / parens is transparent (review-diff 6 #0/#2)
+			if (
+				(VALUE_WRAPPER.test(holder.type) || holder.type === 'ParenthesizedExpression') &&
+				holder.expression === child
+			) {
+				child = holder;
+				continue;
+			}
 			const inPattern =
-				((VALUE_WRAPPER.test(holder.type) || holder.type === 'ParenthesizedExpression') &&
-					holder.expression === child) ||
 				holder.type === 'ArrayPattern' ||
 				holder.type === 'ObjectPattern' ||
 				holder.type === 'RestElement' ||
 				(holder.type === 'ObjectProperty' && holder.value === child) ||
 				(holder.type === 'AssignmentPattern' && holder.left === child);
 			if (!inPattern) break;
+			crossedPattern = true;
 			child = holder;
 		}
 		const holder = ancestors[index];
-		if (child === node) {
+		if (!crossedPattern) {
+			// only wrappers crossed: a loop head is a target; a plain `o.vetHop! = …` is the
+			// AssignmentExpression branch's, which judges a forwarded vetter (review-diff 7 #8)
 			const loop = holder?.type === 'ForOfStatement' || holder?.type === 'ForInStatement';
-			return loop && holder.left === node ? `${name} field assigned by a loop` : null;
+			return loop && holder.left === child ? `${name} field assigned by a loop` : null;
 		}
 		const target =
 			(holder?.type === 'AssignmentExpression' ||
@@ -5254,6 +5264,11 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 			"import { followVettedDownload, type DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport async function f(u: string, vet: DownloadHopVetter = d) { return followVettedDownload(u, send, vet); }",
 	},
 	{
+		name: 'a wrapped plain assignment forwarding its own vetter (review-diff 7 #8)',
+		source:
+			"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport function f(o: Opts, vet: DownloadHopVetter = d) { o.vetHop! = vet; (o.vetHop as DownloadHopVetter) = vet; return o; }",
+	},
+	{
 		name: 'a seam named in a type position, and a type-only re-export',
 		source:
 			"import { transport } from '../ai/model_fetch.ts';\nexport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\ntype T = typeof transport;\nawait transport(p, u, false);",
@@ -5285,15 +5300,15 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 ];
 
 /**
- * Code BUILT at run time (review-diff 6 #13): every census in this file reads names in the
- * syntax tree, so `eval`, the `Function` constructor and a NON-literal `import()` are the
- * forms none of them can follow. Each is a reasoned site keyed `file#enclosingFunction`,
+ * Code BUILT at run time (review-diff 6 #13, 7): every census in this file reads names in the
+ * syntax tree, so `eval`, the `Function` constructor (or a function's `.constructor`), `vm`
+ * and a NON-literal `import()` / `require()` are the forms none of them can follow. Each is a reasoned site keyed `file#enclosingFunction`,
  * exact both ways; a new one is red until reasoned in.
  */
 const DYNAMIC_CODE_SITES: Record<string, string> = {
-	'src/server.ts#warmCoreModuleGraph import()':
+	'src/server.ts#warmCoreModuleGraph load()':
 		'boot warm-up (CONVENTIONS §2 rationale 4): imports every file of src/core enumerated from the tree itself — no name from a request, a config or the network',
-	'src/core/tools/loader.ts#scanRoots import()':
+	'src/core/tools/loader.ts#scanRoots load()':
 		'the tool loader: imports a tool server entry only after realpath confinement inside a configured tool root — a code path chosen by the installation, never by a request',
 };
 
@@ -5313,38 +5328,68 @@ function holderName(ancestors: readonly AstNode[]): string {
 	return '<module>';
 }
 
-/** Every run-time-built code site of one module: `file#function kind`. */
+/** Is an identifier here a VALUE reference (not a key, a member name, a binding, a type)? */
+function isValueReference(node: AstNode, ancestors: readonly AstNode[]): boolean {
+	const parent = ancestors.at(-1);
+	if (parent === undefined) return true;
+	if (isNameOnly(node, parent)) return false;
+	if (ancestors.some((ancestor) => TYPE_POSITION.test(ancestor.type))) return false;
+	if (/^(Import|Export)/.test(parent.type)) return false;
+	if (parent.id === node || (parent.key === node && parent.computed !== true)) return false;
+	return !/^(Labeled|Break|Continue)Statement$/.test(parent.type);
+}
+
+/**
+ * Every run-time-built code site of one module: `file#function kind` (review-diff 6 #13, 7):
+ * a LOAD whose specifier is not a literal (`import()` / `require()` through the file's own
+ * loadedSpecifier, and `import.meta.require()`), ANY value reference to the globals `eval` /
+ * `Function` (a call, an alias, `(0, eval)`, a hand-over to Reflect), a `.constructor(…)`
+ * call (the Function constructor reached from any function), and an import of `vm`.
+ */
 function dynamicCodeSites(file: string, source: string): string[] {
-	if (!/\beval\b|\bFunction\b|\bimport\s*\(/.test(source)) return [];
+	if (!/\beval\b|\bFunction\b|\bimport\s*\(|\brequire\b|\bconstructor\b|\bvm\b/.test(source)) {
+		return [];
+	}
 	const out: string[] = [];
 	walkAst(parseProgram(file, source).body, [], (node, ancestors) => {
 		const site = (kind: string) => out.push(`${file}#${holderName(ancestors)} ${kind}`);
 		if (
-			node.type === 'ImportExpression' ||
-			(node.type === 'CallExpression' && (node.callee as AstNode).type === 'Import')
+			node.type === 'ImportDeclaration' &&
+			/^(node:)?vm$/.test((node.source as AstNode).value as string)
 		) {
-			const specifier = (node.source ?? (node.arguments as AstNode[] | undefined)?.[0]) as
-				| AstNode
-				| undefined;
-			if (specifier === undefined || literalSpecifier(specifier) === null) site('import()');
+			site('vm');
 			return;
 		}
-		if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
-		const callee = unwrapValue(node.callee as AstNode);
-		const name =
-			callee.type === 'Identifier'
-				? (callee.name as string)
-				: callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression'
-					? calleeName(callee)
-					: null;
-		if (name === 'eval') site('eval');
-		if (name === 'Function') site('Function');
+		if (loadedSpecifier(node) === null) site('load()');
+		if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+			const callee = unwrapValue(node.callee as AstNode);
+			const member =
+				callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression';
+			const name = member ? calleeName(callee) : null;
+			const first = (node.arguments as AstNode[])[0];
+			if (
+				name === 'require' &&
+				(callee.object as AstNode).type === 'MetaProperty' &&
+				literalSpecifier(first) === null
+			) {
+				site('load()');
+			}
+			if (name === 'constructor') site('constructor');
+			if (name === 'eval' || name === 'Function') site(name);
+		}
+		if (
+			node.type === 'Identifier' &&
+			(node.name === 'eval' || node.name === 'Function') &&
+			isValueReference(node, ancestors)
+		) {
+			site(node.name as string);
+		}
 	});
 	return out;
 }
 
 describe('no code is built at run time where the censuses read names (review-diff 6 #13)', () => {
-	test('eval / Function / non-literal import() sites are exactly the reasoned list', () => {
+	test('eval / Function / constructor / vm / non-literal load sites are exactly the reasoned list', () => {
 		const found = sourceFiles().flatMap(({ file }) =>
 			dynamicCodeSites(file, readFileSync(join(REPO_ROOT, file), 'utf8')),
 		);
@@ -5365,6 +5410,19 @@ describe('no code is built at run time where the censuses read names (review-dif
 		expect(
 			count("const m = await import('./literal.ts');\nconst n = await import(`./t.ts`);"),
 		).toBe(0);
+		// review-diff 7: require, import.meta.require, aliases, indirect eval, .constructor, vm
+		expect(count("const h = require('node:' + proto);")).toBe(1);
+		expect(count('const h = require(`./${x}`);')).toBe(1);
+		expect(count('const h = import.meta.require(spec);')).toBe(1);
+		expect(
+			count("const a = require('./lit.ts');\nconst b = import.meta.require('./lit.ts');"),
+		).toBe(0);
+		expect(count('const e = eval;\ne(code);')).toBe(1);
+		expect(count('(0, eval)(code);')).toBe(1);
+		expect(count('Reflect.construct(Function, [body]);')).toBe(1);
+		expect(count('(async () => {}).constructor(body);')).toBe(1);
+		expect(count("import vm from 'node:vm';")).toBe(1);
+		expect(count('const o = { eval: 1, Function: 2 };\no.eval;\ntype F = Function;')).toBe(0);
 	});
 });
 
