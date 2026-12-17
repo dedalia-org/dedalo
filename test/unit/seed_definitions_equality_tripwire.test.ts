@@ -18,6 +18,11 @@
  *    shape can use them, and every one is maintained on EVERY SAVE: +32%
  *    measured on the relation write path from one family of the five.
  *
+ * RCZ-080 (2026-12-17, owner ruling): the same equality for `ar_constraint` —
+ * a declared constraint on a table the seed ships IS in the seed (an updated
+ * install receives it through a numbered migration: seed_equals_migrated_native
+ * proves that road ends on the same schema).
+ *
  * NO SIDE EFFECTS, deliberately. The gate that appeared to cover this compares
  * two SOURCE files and never the artefact — and it CREATES the declared indexes
  * on the test database before inspecting, so it is structurally incapable of
@@ -81,6 +86,11 @@ async function seedIndexNames(): Promise<Set<string>> {
 	const names = new Set<string>();
 	for (const match of text.matchAll(INDEX_NAME)) names.add((match[1] as string).toLowerCase());
 	return names;
+}
+
+/** The seed's SQL text (decompressed in-process — see seedIndexNames). */
+async function seedText(): Promise<string> {
+	return new TextDecoder().decode(Bun.gunzipSync(await Bun.file(SEED).bytes()));
 }
 
 /** Every index the definitions declare, expanded per table exactly as rebuildTemplated does. */
@@ -171,6 +181,36 @@ describe('the shipped seed equals the declared definitions', () => {
 			'The seed creates indexes that are neither declared in ar_index, nor a known retired ' +
 				'family, nor in the enumerated ungoverned list. An index nobody declares is an ' +
 				`index nobody maintains.\n  ${surprises.join('\n  ')}`,
+		).toEqual([]);
+	});
+
+	test('every DECLARED constraint is in the seed, on every table the seed ships (RCZ-080)', async () => {
+		// The index census alone let matrix_activity_diffusion ship without the
+		// UNIQUE (section_id, section_tipo) ar_constraint declares for it: a fresh
+		// install's dd1758 address was not unique, and the first "recreate DB
+		// assets" built it under ACCESS EXCLUSIVE (or failed on a duplicate).
+		const seed = await seedText();
+		const tables = new Set(
+			[...seed.matchAll(/CREATE TABLE public\.([A-Za-z0-9_]+) \(/g)].map((match) => match[1]),
+		);
+		const declared: string[] = [];
+		for (const entry of definitions.ar_constraint as AssetEntry[]) {
+			for (const table of entry.tables ?? []) {
+				if (!tables.has(table)) continue; // ALTER TABLE IF EXISTS: no such table here
+				const add = entry.add.replaceAll('{$table}', table);
+				const match = /ADD\s+CONSTRAINT\s+([A-Za-z0-9_]+)\s+(.+?);?$/i.exec(add.trim());
+				if (match) declared.push(`${match[1]} ${(match[2] as string).replace(/;$/, '')}`);
+			}
+		}
+		expect(declared.length, 'anti-vacuity: constraints declared on seeded tables').toBeGreaterThan(
+			20,
+		);
+		const flat = seed.replace(/\s+/g, ' ');
+		const missing = declared.filter((clause) => !flat.includes(`ADD CONSTRAINT ${clause};`)).sort();
+		expect(
+			missing,
+			'These constraints are DECLARED (ar_constraint) on a table the seed ships, but the seed ' +
+				`does not add them (name + definition):\n  ${missing.join('\n  ')}`,
 		).toEqual([]);
 	});
 

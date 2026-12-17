@@ -10,7 +10,8 @@
 			"0013_dd_ontology_identifier_grammar.sql",
 			"0015_dd_ontology_machine_names.sql",
 			"0018_record_generation_epoch_bigint.sql",
-			"0019_log_ids_bigint_online.sql"
+			"0019_log_ids_bigint_online.sql",
+			"0021_activity_diffusion_address_unique_online.sql"
 		]
 	},
 	"rulings": [
@@ -19,6 +20,12 @@
 			"files": ["0018_record_generation_epoch_bigint.sql", "0019_log_ids_bigint_online.sql"],
 			"date": "2026-12-13",
 			"ruling": "Owner (RC deep audit E9): unseal 7.0.0 — v7 is pre-stable, so the log-id bigint widening ships in 7.0.0 instead of 7.1.0; 7.0.0 re-sealed with these two files."
+		},
+		{
+			"triple": "7.0.0",
+			"files": ["0021_activity_diffusion_address_unique_online.sql"],
+			"date": "2026-12-17",
+			"ruling": "Owner (RC Phase C RCZ-080): the seed ships matrix_activity_diffusion's declared UNIQUE (section_id, section_tipo) and an updated 7.0.0 install receives it through an online attach (duplicates: newest row kept, every removed row logged in full first) — 7.0.0 re-sealed with this file."
 		}
 	]
 }

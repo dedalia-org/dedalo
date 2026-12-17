@@ -95,13 +95,17 @@
  * ONLINE CLASS (2026-09-27, install/db/online_migration.ts): a file tagged
  * `-- ONLINE MIGRATION:` is NOT run by the boot runner (it is not a hole —
  * later boot files still apply) but by `runOnlineMigrations`, in the
- * background AFTER the listener binds. Three statement kinds (RCZ-153):
+ * background AFTER the listener binds. Four statement kinds (RCZ-153, RCZ-080):
  * `CREATE INDEX CONCURRENTLY` (outside any transaction; the file is recorded
  * once every index it names is VALID), `ANALYZE`, and the `widen_id` directive
  * (install/db/id_widening.ts — it WRITES every row of a log table once, in
  * short batch transactions, and takes three brief ACCESS EXCLUSIVE catalogue
  * locks under a 5 s wait, the last its swap; duration and locks:
- * engineering/PRODUCTION.md → "Log id widening"). A full-heap index build on a shared table belongs there — pre-listen it kept
+ * engineering/PRODUCTION.md → "Log id widening"), and the `attach_unique`
+ * directive (install/db/attach_unique.ts — duplicate rows of a declared record
+ * address written in full to update.log, then deleted; the index CONCURRENTLY;
+ * one brief catalogue lock to attach the constraint; PRODUCTION.md → "Online
+ * UNIQUE attach"). A full-heap index build on a shared table belongs there — pre-listen it kept
  * the socket closed past the systemd watchdog (migration_shared_row_tripwire).
  *
  * Evolving a TS-owned table = append a new numbered .sql here AND ledger it in
@@ -121,6 +125,7 @@ import {
 	ensureTmRoleColumn,
 } from '../../src/core/db/record_generation.ts';
 import { compareVersionArrays, parseVersionString } from '../../src/core/update/version.ts';
+import { attachUniqueConstraint } from './attach_unique.ts';
 import { widenIdColumn } from './id_widening.ts';
 import {
 	ledgerMismatch,
@@ -680,6 +685,22 @@ async function runOnlineStatement(
 				if (run.stopping) throw new OnlineRunStopped(`online run stopped inside ${file}`);
 			},
 		});
+		return;
+	}
+	if (statement.kind === 'attach_unique') {
+		// RCZ-080: duplicates logged in full to update.log, then removed; the
+		// index CONCURRENTLY; the constraint USING INDEX (attach_unique.ts).
+		const outcome = await attachUniqueConstraint(reserved, statement, {
+			file,
+			afterDedupe: () => {
+				if (run.stopping) throw new OnlineRunStopped(`online run stopped inside ${file}`);
+			},
+		});
+		if (outcome.removed > 0) {
+			console.warn(
+				`[migrations] ${file}: removed ${outcome.removed} duplicate row(s) of ${statement.table} before attaching ${statement.constraint} — each written in full to update.log`,
+			);
+		}
 		return;
 	}
 	if ((await indexValidity(reserved, statement.indexName)) === false) {

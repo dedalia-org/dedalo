@@ -254,12 +254,14 @@ describe('migration content-hash tripwire — install/db/migrations.lock.json', 
 			}
 			expect(judged).toBeGreaterThan(0);
 			expect(drift).toEqual([]);
-			// 7.0.0 was sealed retroactively at beta.8 with exactly 7 files, and the owner's
-			// E9 ruling (2026-12-13) admitted exactly two more: both numbers are history now
+			// 7.0.0 was sealed retroactively at beta.8 with exactly 7 files; the owner's
+			// E9 ruling (2026-12-13) admitted exactly two more and the RCZ-080 ruling
+			// (2026-12-17) one more: these numbers are history now
 			const ruled = ruledFiles(seal, '7.0.0');
 			expect([...ruled].sort()).toEqual([
 				'0018_record_generation_epoch_bigint.sql',
 				'0019_log_ids_bigint_online.sql',
+				'0021_activity_diffusion_address_unique_online.sql',
 			]);
 			expect(seal.triples['7.0.0']?.filter((file) => !ruled.has(file))).toHaveLength(7);
 			expect(rulingProblems(seal)).toEqual([]);

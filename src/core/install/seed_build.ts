@@ -629,6 +629,9 @@ export async function applyMigrationFiles(
  * never SQL: the seed's schema.sql already declares those log ids bigint, so here
  * it is an assertion — a schema still saying integer refuses the compile
  * instead of shipping a seed every fresh install would have to widen online.
+ * A `dedalo_attach_unique_constraint` directive (install/db/attach_unique.ts,
+ * RCZ-080) is likewise an assertion: schema.sql must already declare the
+ * constraint with exactly the directive's columns.
  */
 async function applyOnlineMigration(
 	conn: DbConnDescriptor,
@@ -639,6 +642,8 @@ async function applyOnlineMigration(
 	for (const statement of parseOnlineMigration(file, content)) {
 		if (statement.kind === 'widen_id') {
 			await assertSeedColumnWide(conn, database, file, statement.table, statement.column);
+		} else if (statement.kind === 'attach_unique') {
+			await assertSeedConstraint(conn, database, file, statement);
 		} else {
 			await psqlSqlOk(conn, database, `${statement.sql};`, `apply migration ${file}`);
 		}
@@ -661,6 +666,26 @@ async function assertSeedColumnWide(
 	if (type !== 'bigint') {
 		fail(
 			`migration ${file}: ${table}.${column} is '${type ?? 'absent'}' in install/db/seed/schema.sql — the seed must already declare it bigint`,
+		);
+	}
+}
+
+async function assertSeedConstraint(
+	conn: DbConnDescriptor,
+	database: string,
+	file: string,
+	target: { table: string; constraint: string; columns: readonly string[] },
+): Promise<void> {
+	const [definition] = await psqlColumn(
+		conn,
+		database,
+		`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass('public.${target.table}') AND conname = '${target.constraint}'`,
+		`read ${target.table}.${target.constraint}`,
+	);
+	const expected = `UNIQUE (${target.columns.join(', ')})`;
+	if (definition !== expected) {
+		fail(
+			`migration ${file}: ${target.table}.${target.constraint} is '${definition ?? 'absent'}' in install/db/seed/schema.sql — the seed must already declare it ${expected}`,
 		);
 	}
 }

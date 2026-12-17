@@ -1548,10 +1548,12 @@ quoting of list keys and the mangled value then outranks the file).
   before the seal existed). Only an OWNER RULING reopens a sealed triple, and it
   is data, not prose: a `rulings[]` entry of the seal file names the triple, the
   exact files, the date and the ruling; the history gate admits those files and
-  nothing else, and a committed ruling is append-only. One exists: 2026-12-13,
+  nothing else, and a committed ruling is append-only. Two exist: 2026-12-13,
   E9 — v7 is pre-stable, so `0018` + `0019` (the log-id bigint widening) joined
-  7.0.0 (nine files). A rollback between two 7.0.0 builds across them is not
-  same-model; the restore door's `confirm_downgrade` is the guard. A boot file never builds an index on a
+  7.0.0 (nine files); 2026-12-17, RCZ-080 — `0021` (the dd1758 ledger's
+  record-address UNIQUE, attached online) joined it (ten files). A rollback
+  between two 7.0.0 builds across them is not same-model; the restore door's
+  `confirm_downgrade` is the guard. A boot file never builds an index on a
   shared table — that is the ONLINE lane (`migration_shared_row_tripwire`).
   Subsystem lazy `CREATE TABLE IF NOT EXISTS` bootstraps remain as fallback.
   Every file's lock WAIT is bounded (`SET LOCAL lock_timeout` = `MIGRATION_LOCK_TIMEOUT` of
@@ -1567,11 +1569,13 @@ quoting of list keys and the mangled value then outranks the file).
   (below).
 - **Online migrations** (`-- ONLINE MIGRATION:` tag, grammar in
   `install/db/online_migration.ts`: only `CREATE INDEX CONCURRENTLY IF NOT
-  EXISTS`, `ANALYZE` and the `dedalo_widen_id_column` directive — see *Log id
-  widening* below). Today `0011_tm_role_hidden_index.sql`,
+  EXISTS`, `ANALYZE`, the `dedalo_widen_id_column` directive — see *Log id
+  widening* below — and the `dedalo_attach_unique_constraint` directive — see
+  *Online UNIQUE attach*). Today `0011_tm_role_hidden_index.sql`,
   `0012_tm_history_visible_index.sql`, `0017_declared_indexes_online.sql`
-  (time machine / activity), `0019_log_ids_bigint_online.sql` and
-  `0020_relation_index_referrer_online.sql` (`matrix_relation_index`). The boot
+  (time machine / activity), `0019_log_ids_bigint_online.sql`,
+  `0020_relation_index_referrer_online.sql` (`matrix_relation_index`) and
+  `0021_activity_diffusion_address_unique_online.sql`. The boot
   runner defers them; `startOnlineMigrations` runs them in the BACKGROUND after
   the listener binds (never in a smoke boot). What an operator must expect:
   - **Load right after an upgrade.** Each is a full-heap index build + ANALYZE
@@ -1640,6 +1644,25 @@ quoting of list keys and the mangled value then outranks the file).
     the process never holds two full pools' worth of connections.
   - Index attribute names in `\d <index>` may still read `id_wide` after the
     swap: a label only — every definition names the column `id`.
+- **Online UNIQUE attach** (`0021_activity_diffusion_address_unique_online.sql`,
+  RC Phase C RCZ-080, owner ruling 2026-12-17). `matrix_activity_diffusion`
+  (the dd1758 diffusion ledger) shipped without the `UNIQUE (section_id,
+  section_tipo)` every other matrix table carries; the seed now has it, and
+  the directive (`install/db/attach_unique.ts`, closed to
+  `ATTACH_UNIQUE_TARGETS` of `install/db/online_migration.ts`) gives it to an
+  updated install in the online lane. What to expect:
+  - **Duplicates are removed, newest kept, logged first.** Per (section_id,
+    section_tipo) the row with the highest `id` stays; every other row is
+    written IN FULL (`removed <table> id <id> (kept id <id>): {…row as JSON…}`)
+    to `update.log` (`UPDATE_LOG_FILE`), fsync'd, and only then deleted, in the
+    same transaction: a log that cannot be written deletes nothing and fails
+    the run (retried next boot). The server log says how many were removed.
+    To put a row back, take its JSON from `update.log`.
+  - **Locks.** The unique index is built `CONCURRENTLY` (writes go on); a
+    duplicate written meanwhile fails that build — it is removed the same way
+    and the build retried, up to 5 rounds per run. The attach itself is
+    catalogue work under a 5 s lock wait, retried like the widening's.
+  - A fresh install (the seed has it) and a finished run do nothing.
 - **Integer id headroom — a ledgered limit** (owner ruling 2026-12-13, "leave
   int4, ledger it"). Every other sequence-fed `integer` column stays as it is,
   above all `matrix_activity.section_id` (one value per audited action): at its

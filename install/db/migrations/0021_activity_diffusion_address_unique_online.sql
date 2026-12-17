@@ -1,0 +1,23 @@
+-- 0021 — matrix_activity_diffusion's record address becomes UNIQUE, ONLINE
+-- (RC Phase C RCZ-080 / RCY-133 / RCX-194; owner ruling 2026-12-17).
+--
+-- WHY. db_pg_definitions.json declares `<table>_section_id_section_tipo_key
+-- UNIQUE (section_id, section_tipo)` on every matrix table, the dd1758 ledger
+-- included — but the seeds up to this release shipped the ledger without it, so
+-- its record address was not unique on a fresh install, and the first
+-- "Recreate database assets" built it under ACCESS EXCLUSIVE (or failed on a
+-- duplicate). The seed now ships it; this file gives it to an UPDATED install.
+--
+-- HOW. The directive runs install/db/attach_unique.ts after the server serves:
+-- per (section_id, section_tipo) the NEWEST row (highest id) is kept and every
+-- other row is first written IN FULL to update.log, then deleted; the unique
+-- index is built CONCURRENTLY (a duplicate written meanwhile is removed the same
+-- way and the build retried); then one short catalogue lock attaches the
+-- constraint USING the index. A fresh install (the seed has it) answers at once.
+--
+-- RELEASE. Incompatible by the ledger's rule (a UNIQUE rejects writes), yet in
+-- 7.0.0: owner seal ruling of 2026-12-17 (install/db/migrations.sealed.json).
+--
+-- ONLINE MIGRATION: a unique index build on the shared diffusion ledger never holds the listener.
+
+SELECT dedalo_attach_unique_constraint('matrix_activity_diffusion', 'matrix_activity_diffusion_section_id_section_tipo_key');

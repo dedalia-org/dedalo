@@ -33,8 +33,16 @@
  *     backfill, validated NOT NULL, CONCURRENT index twins, one short catalogue
  *     swap). A DIRECTIVE, never sent to Postgres (no such function exists:
  *     psql running the file fails loudly), and closed to WIDEN_ID_TARGETS.
- *     It is the one online statement that writes rows — each row's own id
- *     into its twin column, meaning unchanged.
+ *     It writes rows — each row's own id into its twin column, meaning unchanged.
+ *   - `SELECT dedalo_attach_unique_constraint('<table>', '<constraint>')` — a
+ *     declared UNIQUE constraint ATTACHED online (RCZ-080, owner ruling
+ *     2026-12-17; install/db/attach_unique.ts: duplicates removed — the newest
+ *     row kept, every removed row written in full to the update log first —,
+ *     the index built CONCURRENTLY, then `ADD CONSTRAINT … UNIQUE USING
+ *     INDEX`). A DIRECTIVE, never sent to Postgres, closed to
+ *     ATTACH_UNIQUE_TARGETS — which also names the columns (the file names none).
+ *     The one online statement that DELETES rows, and only duplicates of a
+ *     declared record address.
  * No transaction control, no `SET` (the runner sets the session bounds on its
  * reserved connection), nothing else that writes a row.
  *
@@ -48,7 +56,14 @@ export const ONLINE_MIGRATION_TAG = '-- ONLINE MIGRATION:';
 export type OnlineStatement =
 	| { kind: 'create_index'; indexName: string; sql: string }
 	| { kind: 'analyze'; sql: string }
-	| { kind: 'widen_id'; table: string; column: string; sql: string };
+	| { kind: 'widen_id'; table: string; column: string; sql: string }
+	| {
+			kind: 'attach_unique';
+			table: string;
+			constraint: string;
+			columns: readonly string[];
+			sql: string;
+	  };
 
 /**
  * The columns an ID WIDENING may name — the append-only logs whose row id
@@ -60,6 +75,22 @@ export const WIDEN_ID_TARGETS: readonly string[] = Object.freeze([
 	'matrix_activity.id',
 	'matrix_activity_diffusion.id',
 ]);
+
+/**
+ * The constraints an ONLINE ATTACH may name, `<table>.<constraint>` → its
+ * columns — exactly the ar_constraint expansion (db_pg_definitions.json
+ * `all_matrix_constraint_section_id_section_tipo_key`) for a table whose
+ * shipped schema lacked it (RCZ-080). Closed: anything else is refused.
+ */
+export const ATTACH_UNIQUE_TARGETS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	'matrix_activity_diffusion.matrix_activity_diffusion_section_id_section_tipo_key': Object.freeze([
+		'section_id',
+		'section_tipo',
+	]),
+});
+
+const ATTACH_UNIQUE =
+	/^SELECT\s+dedalo_attach_unique_constraint\(\s*'([a-z_][a-z0-9_]*)'\s*,\s*'([a-z_][a-z0-9_]*)'\s*\)$/i;
 
 const WIDEN_ID =
 	/^SELECT\s+dedalo_widen_id_column\(\s*'([a-z_][a-z0-9_]*)'\s*,\s*'([a-z_][a-z0-9_]*)'\s*\)$/i;
@@ -96,11 +127,13 @@ export function parseOnlineMigration(file: string, content: string): OnlineState
 function parseOnlineStatement(file: string, text: string): OnlineStatement {
 	const widen = WIDEN_ID.exec(text);
 	if (widen !== null) return widenStatement(file, widen[1] as string, widen[2] as string, text);
+	const attach = ATTACH_UNIQUE.exec(text);
+	if (attach !== null) return attachStatement(file, attach[1] as string, attach[2] as string, text);
 	const index = CREATE_INDEX_CONCURRENTLY.exec(text);
 	if (index !== null) return { kind: 'create_index', indexName: index[1] as string, sql: text };
 	if (ANALYZE.test(text)) return { kind: 'analyze', sql: text };
 	throw new Error(
-		`online migration ${file}: statement outside the grammar (CREATE INDEX CONCURRENTLY IF NOT EXISTS | ANALYZE | SELECT dedalo_widen_id_column): ${text.slice(0, 120)}`,
+		`online migration ${file}: statement outside the grammar (CREATE INDEX CONCURRENTLY IF NOT EXISTS | ANALYZE | SELECT dedalo_widen_id_column | SELECT dedalo_attach_unique_constraint): ${text.slice(0, 120)}`,
 	);
 }
 
@@ -117,4 +150,20 @@ function widenStatement(
 		);
 	}
 	return { kind: 'widen_id', table, column, sql: text };
+}
+
+/** An attach directive, refused unless it names an ATTACH_UNIQUE_TARGETS constraint. */
+function attachStatement(
+	file: string,
+	table: string,
+	constraint: string,
+	text: string,
+): OnlineStatement {
+	const columns = ATTACH_UNIQUE_TARGETS[`${table}.${constraint}`];
+	if (columns === undefined) {
+		throw new Error(
+			`online migration ${file}: ${table}.${constraint} is not a declared online attach (ATTACH_UNIQUE_TARGETS)`,
+		);
+	}
+	return { kind: 'attach_unique', table, constraint, columns, sql: text };
 }

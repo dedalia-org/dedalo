@@ -427,7 +427,7 @@ async function canonicalNotNullName(tx: Reserved, target: WideningTarget): Promi
 }
 
 /** `work` in one explicit transaction on the reserved connection (ROLLBACK on any failure). */
-async function inTransaction(
+export async function inTransaction(
 	reserved: Reserved,
 	work: (tx: Reserved) => Promise<void>,
 ): Promise<void> {
@@ -447,14 +447,17 @@ function isLockTimeout(error: unknown): boolean {
 	return errno === LOCK_NOT_AVAILABLE || code === LOCK_NOT_AVAILABLE;
 }
 
-/** Run `step`, retrying on a lock timeout (55P03) after a backoff; the last failure propagates. */
-async function withLockRetry<T>(step: () => Promise<T>): Promise<T> {
+/**
+ * Run `step`, retrying on a lock timeout (55P03) after a backoff; the last
+ * failure propagates. Shared with the online UNIQUE attach (attach_unique.ts).
+ */
+export async function withLockRetry<T>(step: () => Promise<T>, label = 'id widening'): Promise<T> {
 	for (const delay of SWAP_RETRY_DELAYS_MS) {
 		try {
 			return await step();
 		} catch (error) {
 			if (!isLockTimeout(error)) throw error;
-			console.warn(`[migrations] id widening: lock wait timed out, retrying in ${delay}ms`);
+			console.warn(`[migrations] ${label}: lock wait timed out, retrying in ${delay}ms`);
 			await Bun.sleep(delay);
 		}
 	}
