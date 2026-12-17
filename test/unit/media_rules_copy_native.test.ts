@@ -312,18 +312,42 @@ console.log(JSON.stringify({
 			expect(copied(r)).toBe(at(text, r.source));
 		});
 	}
-	test('the holes are judged by grammar: a regex, a hidden folder, a list without deleted — refused', () => {
+	test('the holes are judged by grammar: a regex, a hidden folder, a list without deleted — each refused by ITS judge', () => {
 		const text = mustString(rendered.apache_publication);
-		for (const [from, to] of [
-			['(?:3d|vid|img_2|pdf|svg)/', '(?:3d|vid|.*|pdf|svg)/'],
-			['(?:3d|vid|img_2|pdf|svg)/', '(?:3d|vid|\\.git|pdf|svg)/'],
-			['|[dD][eE][lL][eE][tT][eE][dD])/)[^/.][^/]*/)*[^/]*_', ')/)[^/.][^/]*/)*[^/]*_'],
-			['[mM][aA][sS][tT][eE][rR]|', '[mM][aA][sS][tT][eE][rR]|.+|'],
+		// The @MASTERS@ hole is the refused-name list BELOW the quality: the one followed
+		// by the file-name tail. The same names also sit inside every @QUALITIES@
+		// alternative, so a substitution that is not anchored on this tail would be
+		// refused by the qualities judge first and prove nothing about masters_of
+		// (review of 5057e4fa30). Each leg pins the judge that must refuse it.
+		const MASTERS_TAIL = '|[dD][eE][lL][eE][tT][eE][dD])/)[^/.][^/]*/)*[^/]*_';
+		for (const [from, to, why] of [
+			[
+				'(?:3d|vid|img_2|pdf|svg)/',
+				'(?:3d|vid|.*|pdf|svg)/',
+				'the served type folders are not literal folder names',
+			],
+			[
+				'(?:3d|vid|img_2|pdf|svg)/',
+				'(?:3d|vid|\\.git|pdf|svg)/',
+				'a served type folder is a hidden name',
+			],
+			[MASTERS_TAIL, ')/)[^/.][^/]*/)*[^/]*_', 'rule B no longer refuses deleted/'],
+			[
+				MASTERS_TAIL,
+				'|[dD][eE][lL][eE][tT][eE][dD]|.+)/)[^/.][^/]*/)*[^/]*_',
+				"rule B's refused names are not literal folder names",
+			],
+			[
+				MASTERS_TAIL,
+				'|[dD][eE][lL][eE][tT][eE][dD])/)/)[^/.][^/]*/)*[^/]*_',
+				"rule B's refused names are not literal folder names",
+			],
 		] as const) {
 			expect(text.includes(from), from).toBe(true);
+			if (from === MASTERS_TAIL) expect(text.split(from).length - 1, 'one masters hole').toBe(1);
 			const r = run({ [HTACCESS]: text.split(from).join(to) }, ['--apache']);
 			expect(r.code, `${from} -> ${to}`).toBe(1);
-			expect(r.err).toContain('REFUSED');
+			expect(r.err, `${from} -> ${to}`).toContain(why);
 		}
 	});
 });
