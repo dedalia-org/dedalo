@@ -451,7 +451,10 @@ async function confirmRun(verified: RunJournal, effects: RunEffects): Promise<Dr
 	try {
 		await effects.confirm(verified);
 	} catch (error) {
-		const note = failureSentence('the confirm did not land — the next boot retries it', error);
+		const note = failureSentence(
+			'the confirm did not land — retried by this process (the boot confirmation loop, RCZ-127) and by the next boot',
+			error,
+		);
 		return { state: 'ended', journal: await saved(effects, { ...verified, note }) };
 	}
 	return endRun(effects, transition(verified, 'CONFIRMED'));

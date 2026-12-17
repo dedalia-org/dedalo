@@ -17,7 +17,7 @@ import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
 import { type BootConfirmOutcome, confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import type { DataVersionState } from '../boot_state.ts';
-import { resumeUpdateRun } from './executor.ts';
+import { type DriveOutcome, resumeUpdateRun } from './executor.ts';
 import {
 	type BootedTree,
 	blockingRun,
@@ -28,7 +28,7 @@ import {
 	unclosedRestore,
 	updateRunsRoot,
 } from './journal.ts';
-import { productionRunEffects } from './production.ts';
+import { type ProductionSeams, productionRunEffects } from './production.ts';
 
 /** The tree this process runs (a seam: gates name another) — journal.ts's one definition. */
 export type { BootedTree } from './journal.ts';
@@ -334,10 +334,9 @@ export async function settleBootConfirmation(
 	) => Promise<BootConfirmOutcome> = (hook, schema, needsRestore) =>
 		confirmBootedCodeUpdate(undefined, undefined, undefined, hook, schema, needsRestore),
 ): Promise<BootConfirmOutcome | 'resumed'> {
-	if (decision.resumeRun) {
-		await resumeBootRun(afterConfirmed, stopping);
-		return 'resumed';
-	}
+	// a resumed run whose confirm did not land answers 'failed': the caller's backoff
+	// loop resumes it again (RCZ-127)
+	if (decision.resumeRun) return resumeBootRun(afterConfirmed, stopping);
 	if (bootRun?.restorePending === true) reportRestorePending(bootRun.journal);
 	if (bootRun?.rollbackOrdered === true) reportRollbackOrdered(bootRun.journal);
 	if (!decision.confirmSentinel) return 'nothing_to_do';
@@ -499,7 +498,10 @@ export interface BootConfirmationSeams {
 	probe?: () => Promise<boolean>;
 	wait?: (ms: number) => Promise<void>;
 	confirm?: Parameters<typeof settleBootConfirmation>[5];
-	resume?: (afterConfirmed: (() => void) | null, stopping: () => boolean) => Promise<void>;
+	resume?: (
+		afterConfirmed: (() => void) | null,
+		stopping: () => boolean,
+	) => Promise<'resumed' | 'failed'>;
 }
 
 /**
@@ -564,10 +566,12 @@ export async function resumeBootRun(
 	afterConfirmed: (() => void) | null = null,
 	/** server.ts: true once shutdownGracefully started (a phase it kills stays resumable). */
 	stopping?: () => boolean,
-): Promise<void> {
+	/** Test seams (scratch runs root, sentinel, online lane); production passes none. */
+	seams: ProductionSeams = {},
+): Promise<'resumed' | 'failed'> {
 	try {
 		const outcome = await resumeUpdateRun(
-			productionRunEffects(null, afterConfirmed, stopping),
+			productionRunEffects(null, afterConfirmed, stopping, seams),
 			RESUME_LOCK_RETRY_MS,
 		);
 		if (outcome !== null) {
@@ -575,7 +579,22 @@ export async function resumeBootRun(
 				`[update run] ${outcome.journal.run_id}: ${outcome.journal.state} (${outcome.state})`,
 			);
 		}
+		return confirmDidNotLand(outcome) ? 'failed' : 'resumed';
 	} catch (error) {
 		console.error('[update run] resume failed — the journal keeps the run in flight:', error);
+		return 'resumed';
 	}
+}
+
+/**
+ * RCZ-127 (the RCY-315 class on the RUN-OWNED confirm): a resumed run that ENDED at
+ * VERIFIED is one whose confirm did not land (the sentinel write failed: ENOSPC,
+ * EIO, EROFS). Nothing restarts the process then — /health is green, maintenance
+ * stays ON, the online lane never starts and the sentinel stays pending for the
+ * watchdog — so it is a FAILED settle: the post-listen loop
+ * (settleBootConfirmationWhenReachable) resumes the run again on its backoff until
+ * it reaches CONFIRMED or the process stops, exactly like the direct confirm.
+ */
+function confirmDidNotLand(outcome: DriveOutcome | null): boolean {
+	return outcome?.state === 'ended' && outcome.journal.state === 'VERIFIED';
 }

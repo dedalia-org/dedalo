@@ -203,6 +203,7 @@ async function boot(
 					),
 				resume: async () => {
 					resumes++;
+					return 'resumed';
 				},
 			},
 		);
@@ -508,6 +509,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 					},
 					resume: async (_hook, resumeStopping) => {
 						resumedWith.push(resumeStopping === stopping);
+						return 'resumed';
 					},
 				},
 			);
