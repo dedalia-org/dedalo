@@ -239,23 +239,30 @@ describe('RCZ-010 svgEnvelopeRefusal (the structural envelope parse) is linear',
 		// alone, is subtracted: what is compared is what the SIBLINGS cost.
 		const heavyAncestors = `<svg ${SVG_ROOT_NS}>${heavyOpen}${close}</svg>`;
 		const bareAncestors = `<svg ${SVG_ROOT_NS}>${bareOpen}${close}</svg>`;
-		const median = (text: string): number => {
-			const runs: number[] = [];
-			for (let run = 0; run < 5; run += 1) {
+		// MIN of runs, not a median: load on a shared CI host only ADDS time, so the
+		// fastest run is the honest cost. Up to three attempts — the stack measures
+		// ≈1×, the retired copy ≈30×+, so noise can redo a measurement but never turn
+		// a copy into a pass.
+		const fastest = (text: string): number => {
+			let best = Number.POSITIVE_INFINITY;
+			for (let run = 0; run < 7; run += 1) {
 				const start = performance.now();
 				svgEnvelopeRefusal(text);
-				runs.push(performance.now() - start);
+				best = Math.min(best, performance.now() - start);
 			}
-			return runs.sort((a, b) => a - b)[2] ?? 0;
+			return best;
 		};
-		median(heavy); // warm
-		const heavySiblings = Math.max(0, median(heavy) - median(heavyAncestors));
-		const bareSiblings = Math.max(0.5, median(bare) - median(bareAncestors));
-		// The stack: ≈1×. The retired copy: hundreds to thousands ×. 4× is far from both.
-		expect(
-			heavySiblings / bareSiblings,
-			`20 000 siblings cost ${heavySiblings.toFixed(1)} ms under a full scope vs ${bareSiblings.toFixed(1)} ms bare`,
-		).toBeLessThan(4);
+		fastest(heavy); // warm
+		let ratio = Number.POSITIVE_INFINITY;
+		let detail = '';
+		for (let attempt = 0; attempt < 3 && ratio >= 4; attempt += 1) {
+			const heavySiblings = Math.max(0, fastest(heavy) - fastest(heavyAncestors));
+			const bareSiblings = Math.max(0.5, fastest(bare) - fastest(bareAncestors));
+			ratio = heavySiblings / bareSiblings;
+			detail = `20 000 siblings cost ${heavySiblings.toFixed(1)} ms under a full scope vs ${bareSiblings.toFixed(1)} ms bare`;
+		}
+		// The stack: ≈1×. The retired copy: tens to thousands ×. 4× is far from both.
+		expect(ratio, detail).toBeLessThan(4);
 	});
 
 	test('mismatched close tags at the depth cap (htmlparser2 walks its open stack per close)', () => {
