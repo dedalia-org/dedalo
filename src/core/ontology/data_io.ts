@@ -54,6 +54,7 @@ import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { sql } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { publishTempAsync, writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { tempPathFor } from '../files/temp_path.ts';
 import { connFromConfig, runPsqlScript } from '../install/pg_exec.ts';
@@ -64,6 +65,7 @@ import {
 	DEDALO_VERSION_MAJOR_MINOR,
 	formatVersion,
 } from '../update/version.ts';
+import { copyProgramPathRefusal, gzipToFileProgram } from './copy_program.ts';
 import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { pickLangValue } from './manifest_lang_pick.ts';
 import {
@@ -692,7 +694,15 @@ async function runCopyExport(
 ): Promise<{ stderr: string }> {
 	const temp = tempPathFor(filePath);
 	try {
-		const copyCommand = `\\copy (${copySelect}) TO PROGRAM 'gzip -c > ${temp}';`;
+		// THE one shell door (copy_program.ts, RCZ-158): the path double-quoted for sh.
+		// confinedCopyPath refused a hostile path already; the temp suffix adds none.
+		const program = gzipToFileProgram(temp);
+		if (program === null) {
+			throw new DedaloError('internal.invariant', {
+				message: `ontology export: ${copyProgramPathRefusal(temp)}`,
+			});
+		}
+		const copyCommand = `\\copy (${copySelect}) TO PROGRAM '${program}';`;
 		const { exitCode, stderr } = await runCopy(copyCommand);
 		const failure =
 			exitCode !== 0
@@ -714,14 +724,15 @@ async function runCopyExport(
 
 /**
  * Confine + shell-safety gate on the output path BEFORE it is interpolated
- * into the single-quoted TO PROGRAM string (COMP-06): the resolved path must
- * live under the IO dir, and may not carry quote/whitespace/backslash bytes
- * (any of which would break out of the quoted gzip redirect).
+ * into the TO PROGRAM string (COMP-06): the resolved path must live under the
+ * IO dir, and pass the ONE shell door's refusal (copy_program.ts, RCZ-158 —
+ * it used to screen quotes/whitespace/backslash only: `$(…)` and backticks
+ * passed; a space is now a legal, double-quoted byte).
  */
 function confinedCopyPath(ioPath: string, fileName: string): string | null {
 	const resolved = resolve(join(ioPath, fileName));
 	if (!resolved.startsWith(resolve(ioPath) + sep)) return null;
-	if (/['"\\\s]/.test(resolved)) return null;
+	if (copyProgramPathRefusal(resolved) !== null) return null;
 	return resolved;
 }
 

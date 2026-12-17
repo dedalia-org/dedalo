@@ -35,7 +35,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -273,7 +273,7 @@ describe('the psql command and its neighbours', () => {
 			'/tmp/testgeoa1.copy.gz',
 		);
 		expect(command.startsWith('\\copy (SELECT section_id,section_tipo,')).toBe(true);
-		expect(command).toContain("TO PROGRAM 'gzip -c > /tmp/testgeoa1.copy.gz && sync'");
+		expect(command).toContain(`TO PROGRAM 'gzip -c > "/tmp/testgeoa1.copy.gz" && sync'`);
 	});
 
 	test('the import hint names the one table dumps go back into', () => {
@@ -338,6 +338,28 @@ describe('a real dump of a scratch active hierarchy', () => {
 		// under load, alone as well as after a neighbour (measured 2026-08-21), which
 		// is a flake reporting "export is broken" when export is fine. The budget is
 		// still bounded: a dump that really hangs still reddens this gate.
+	}, 30000);
+
+	// RCZ-158: the export dir is inlined into psql's TO PROGRAM shell command. A directory
+	// with a space (a macOS "My Dedalo" checkout) used to redirect to its first word —
+	// a file created or TRUNCATED outside the dir — and the dump never landed.
+	test('a destination with a space and shell punctuation: the dump lands there, nothing is written beside it', async () => {
+		const parent = mkdtempSync(join(outDir, 'rcz158_'));
+		const spaced = join(parent, 'My Dedalo; (export) & co');
+		mkdirSync(spaced);
+		const response = await exportHierarchy({ section_tipo: SCRATCH_TIPO }, { outDir: spaced });
+		expect(response.errors ?? []).toEqual([]);
+		const text = gunzipSync(readFileSync(join(spaced, `${SCRATCH_TIPO}.copy.gz`))).toString('utf8');
+		for (const id of SCRATCH_IDS) expect(text).toContain(String(id));
+		expect(readdirSync(parent)).toEqual(['My Dedalo; (export) & co']);
+		expect(readdirSync(spaced)).toEqual([`${SCRATCH_TIPO}.copy.gz`]);
+		// …and a `$` in the destination is refused by name, before psql runs
+		const dollar = await exportHierarchy(
+			{ section_tipo: SCRATCH_TIPO },
+			{ outDir: `${parent}/$HOME` },
+		);
+		expect(response.data).toBe(true);
+		expect((dollar.errors ?? []).join(' ')).toContain('"$"');
 	}, 30000);
 
 	test('refused tipos are error LINES that write nothing — the valid one still lands', async () => {

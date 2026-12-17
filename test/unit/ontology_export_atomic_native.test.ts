@@ -51,7 +51,7 @@ const tempRoots: string[] = [];
 function situation(name: string): { ioBaseDir: string; ioPath: string; served: string } {
 	const root = mkdtempSync(join(tmpdir(), 'zz_export_atomic_'));
 	tempRoots.push(root);
-	// confinedCopyPath refuses whitespace/quotes — such a temp root would read as a refusal.
+	// confinedCopyPath refuses quotes/backslash (copy_program.ts) — such a temp root would read as a refusal.
 	expect(/[\s'"\\]/.test(root)).toBe(false);
 	const ioBaseDir = join(root, 'io');
 	mkdirSync(ioBaseDir);
@@ -62,9 +62,9 @@ function situation(name: string): { ioBaseDir: string; ioPath: string; served: s
 	return { ioBaseDir, ioPath, served };
 }
 
-/** The temp path the export asked gzip to write (`gzip -c > <path>'`). */
+/** The temp path the export asked gzip to write (`gzip -c > "<path>"` — copy_program.ts). */
 function gzipTarget(script: string): string {
-	const match = /gzip -c > ([^']+)'/.exec(script);
+	const match = /gzip -c > "([^"]+)"/.exec(script);
 	expect(match).not.toBeNull();
 	return (match as RegExpExecArray)[1] as string;
 }

@@ -31,6 +31,7 @@ import { isTempSibling, tempPathFor } from '../../files/temp_path.ts';
 import { isCoreHierarchyTld } from '../../install/hierarchy_meta.ts';
 import { HIERARCHY_IMPORT_DIR } from '../../install/paths.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from '../../install/pg_exec.ts';
+import { copyProgramPathRefusal, gzipToFileProgram } from '../../ontology/copy_program.ts';
 import { buildHierarchyManifest } from '../../ontology/hierarchy_census.ts';
 import {
 	HIERARCHY_MANIFEST_FILE,
@@ -288,9 +289,18 @@ export function exportCopyCommand(
 	outFile: string,
 ): string {
 	const columns = MATRIX_COPY_COLUMNS.join(',');
+	// THE one shell door (ontology/copy_program.ts, RCZ-158): the path double-quoted for
+	// sh, its hostile bytes refused. exportDirRefusal refused such a directory already,
+	// and the file name is a safeExportTipo + a temp suffix — a null here is a bug.
+	const program = gzipToFileProgram(outFile, { sync: true });
+	if (program === null) {
+		throw new DedaloError('internal.invariant', {
+			message: `export_hierarchy: ${copyProgramPathRefusal(outFile)}`,
+		});
+	}
 	return (
 		`\\copy (SELECT ${columns} FROM ${table} WHERE ${where} ORDER BY ${order})` +
-		` TO PROGRAM 'gzip -c > ${outFile} && sync'`
+		` TO PROGRAM '${program}'`
 	);
 }
 
@@ -320,15 +330,17 @@ export interface ExportedFile {
  * outcome shape must not spell the wire envelope (error_taxonomy_tripwire B1).
  * The caller turns this into one error line of a batch report.
  *
- * The single-quote screen is not paranoia about the operator: the path is
- * inlined into a psql-quoted shell command (`TO PROGRAM '…'`), so a repo
- * checked out under a directory whose name contains `'` would break OUT of that
- * quoting. It cannot be escaped away inside a nested quoting context, so it is
- * refused loudly instead of silently producing a broken command.
+ * The path is inlined into a psql-quoted shell command (`TO PROGRAM '…'`): the ONE
+ * shell door (ontology/copy_program.ts, RCZ-158) double-quotes it for sh, so a space,
+ * `;`, `&`, `(` … are plain file-name bytes, and REFUSES — loudly, naming the byte —
+ * the few that keep a meaning inside those quotes (`'` `"` `\` `$` and backtick,
+ * control characters). It used to screen only `'` and line ends: a directory with a
+ * space truncated a file outside the export dir, and `$(…)` ran as the server.
  */
 export function exportDirRefusal(dir: string): string | null {
-	if (/['\r\n\0]/.test(dir)) {
-		return `the hierarchy export directory path cannot be used in a shell command: ${dir}`;
+	const unsafe = copyProgramPathRefusal(dir);
+	if (unsafe !== null) {
+		return `the hierarchy export directory path cannot be used in a shell command (${unsafe})`;
 	}
 	if (!existsSync(dir)) {
 		return `hierarchy export directory does not exist: ${dir}`;

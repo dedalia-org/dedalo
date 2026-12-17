@@ -114,9 +114,10 @@ export function assertTlsVerificationOn(): void {
 }
 
 /**
- * Confine a filename under a base dir and reject shell-hostile bytes (the
- * data_io.ts confinedCopyPath rule — duplicated here because that one is
- * module-private and export-side).
+ * Confine a filename under a base dir and reject quote/backslash/whitespace bytes.
+ * NOT the TO PROGRAM shell door (that is ontology/copy_program.ts, RCZ-158 — the
+ * export side; nothing here hands a path to a shell): a stricter, older screen on
+ * the import side's own paths.
  */
 export function confinedPath(baseDir: string, fileName: string): string | null {
 	if (fileName.includes('/') || fileName.includes('..') || fileName.includes('\0')) return null;
