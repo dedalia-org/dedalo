@@ -43,6 +43,10 @@ import {
 	withoutTrailingSeparator,
 } from '../../src/diffusion/parsers/parser_helper.ts';
 import { columnAtRow } from '../../src/diffusion/targets/mariadb/db.ts';
+import {
+	qualityFolderJudge,
+	refusedSegmentMatcher,
+} from '../../src/diffusion/targets/mediastore/copy_scope.ts';
 import { publicFileClassifier } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { sanitizeMdValue } from '../../src/diffusion/writers/markdown.ts';
 import { xmlRootElement } from '../../src/diffusion/writers/xml.ts';
@@ -1043,8 +1047,24 @@ describe('ReDoS timing proofs — core / diffusion', () => {
 	});
 
 	test('media_copy.ts: the hardening denial and the Rule B classifier scale linearly', () => {
-		// HARDENING_DENIED = `\.(?:ext|…|script deny)$` (i); Rule B =
-		// `^(?:qualities)/(?:.+/)?<MEDIA_FILENAME_GRAMMAR>` over relpaths.
+		// HARDENING_DENIED = `\.(?:ext|…|script deny)$` (i); Rule B = the generated
+		// protection.ts ruleBPathPattern (per-segment lookahead over the refused names, a
+		// nested quality's leading gap) over relpaths.
+		const nested = publicFileClassifier(['image/1.5MB', 'av/404', 'web']);
+		assertLinear('rule B gap run', (n) => `image/${'a/'.repeat(n)}x`, nested, 5_000);
+		assertLinear(
+			'rule B quality-name gap run',
+			(n) => `image/${'1.5MB/'.repeat(n)}x`,
+			nested,
+			5_000,
+		);
+		assertLinear(
+			'rule B near-refused run',
+			(n) => `image/${'deletex/'.repeat(n)}1.5MB/x_a_1.jpg`,
+			nested,
+			5_000,
+		);
+		assertLinear('rule B long segment', (n) => `av/${'a'.repeat(n)}/404/x_a_1.mp4`, nested, 5_000);
 		const classify = publicFileClassifier(['1.5MB', 'web']);
 		assertLinear('classifier dot run', (n) => `web/${'.a'.repeat(n)}`, classify, 5_000);
 		assertLinear('classifier slash run', (n) => `web/${'a/'.repeat(n)}x_a_1.jpg`, classify, 5_000);
@@ -1054,5 +1074,14 @@ describe('ReDoS timing proofs — core / diffusion', () => {
 			classify,
 			5_000,
 		);
+	});
+
+	test('copy_scope.ts: the refused-segment matcher and the quality locator scale linearly', () => {
+		// `^(?:<case-classed master tiers | deleted>)$` — an anchored literal alternation.
+		const isRefused = refusedSegmentMatcher();
+		assertLinear('refused near-miss', (n) => `${'deleted'.repeat(n)}`, isRefused, 5_000);
+		assertLinear('refused case run', (n) => `${'DeLeTe'.repeat(n)}d`, isRefused, 5_000);
+		const judge = qualityFolderJudge(['image/1.5MB', 'av/404']);
+		assertLinear('locator gap run', (n) => `image/${'a/'.repeat(n)}x.jpg`, judge, 5_000);
 	});
 });

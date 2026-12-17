@@ -162,10 +162,10 @@ describe('RunContext per-run collections (RCD-35 review)', () => {
 		const verdict = textLinkVerdictOf(ctx as never);
 		for (let i = 0; i < LIMIT * 4; i++) {
 			// a dangling address is legal: the link is dropped (fail closed), the memo stays bounded
-			expect(await verdict(`zzrcz301_invented_${i}`, 1)).toBe(false);
+			expect(await verdict(`zzrunctx301_invented_${i}`, 1)).toBe(false);
 		}
 		expect(ctx.tableCache.size).toBe(LIMIT); // floor + bound: it filled, it never grew past
-		expect(ctx.tableCache.has(`zzrcz301_invented_${LIMIT * 4 - 1}`)).toBe(true);
+		expect(ctx.tableCache.has(`zzrunctx301_invented_${LIMIT * 4 - 1}`)).toBe(true);
 	});
 
 	test('D: the bounded door holds its limit and keeps a stored undefined/null as a hit', () => {

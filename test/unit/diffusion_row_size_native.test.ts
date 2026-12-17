@@ -248,7 +248,7 @@ const EVOLVE_TABLE = 'dedalo_ts_test_rowsize_evolve';
 /** A plan for EVOLVE_TABLE (the writer's own ensureSchema runs it). */
 function evolvePlan(section: SectionPlan): PublicationPlan {
 	return {
-		planId: 'zzrcz181',
+		planId: 'zzrowsz181',
 		elementTipo: 'testdd_element',
 		format: 'sql',
 		serviceName: null,

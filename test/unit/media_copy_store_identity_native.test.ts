@@ -51,8 +51,8 @@ import { spyFileHandleSync } from '../helpers/file_handle_sync_spy.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const HOST = 'rcz163';
-const DB = 'zzrcz163_db';
-const TABLE = 'zzrcz163_t';
+const DB = 'zzstoreid163_db';
+const TABLE = 'zzstoreid163_t';
 const TIPO = 'test3';
 const QUALITIES = ['image/1.5MB'];
 

@@ -68,10 +68,21 @@ function qualityAt(
 /** Where a path stands: under a public quality (and where that quality folder ends), in the gap, or out. */
 type Located = { quality: string; folderEnd: number } | typeof IN_INITIAL_GAP | null;
 
-function locator(allowed: readonly string[]): (relpath: string) => Located {
+/**
+ * A segment no surface serves, at ANY depth (RCZ-271): hidden, a master tier, or `deleted`
+ * (the soft-delete and bulk stores — the hardening 404s them everywhere) — Rule B's own
+ * case-classed names (protection.ts ruleBRefusedAlternation). THE one compile of them for the
+ * copy round (this locator and media_copy.ts's classifier), per judge: the master tiers are
+ * config-derived. An anchored literal alternation (ReDoS-exempt with its timing proof).
+ */
+export function refusedSegmentMatcher(): (segment: string) => boolean {
 	const refused = new RegExp(`^(?:${ruleBRefusedAlternation()})$`);
+	return (segment) => segment.startsWith('.') || refused.test(segment);
+}
+
+function locator(allowed: readonly string[]): (relpath: string) => Located {
 	const byFolder = folderQualities(allowed);
-	const isRefused = (segment: string) => segment.startsWith('.') || refused.test(segment);
+	const isRefused = refusedSegmentMatcher();
 	return (relpath) => {
 		const segments = relpath.split('/');
 		const folder = byFolder.get(segments[0] ?? '');

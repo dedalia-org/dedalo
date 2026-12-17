@@ -189,11 +189,22 @@ const UNPROVEN: Readonly<Record<string, readonly Exemption[]>> = {
 			proof: 'media_copy.ts: the hardening denial and the Rule B classifier scale linearly',
 		},
 		{
-			site: "new RegExp( `^(?:${allowed.map(escapeRegexLiteral).join('|')})/(?:.+/)?${MEDIA_FILENAME_GRAMMAR}`, )",
+			site: 'new RegExp(`^(?:${ruleBPathPattern(allowed)})`)',
 			reason:
-				'HARDENING_DENIED (an extension alternation from constants) and Rule B (the runtime quality list, ' +
-				'may hold `/`), both anchored.',
+				'Rule B as generated for the web server (protection.ts ruleBPathPattern over the runtime quality ' +
+				'list): anchored; each crossable segment is a fixed-literal lookahead then `[^/.][^/]*/`, so a ' +
+				'segment is consumed one way only (Z6, RCZ-271).',
 			proof: 'media_copy.ts: the hardening denial and the Rule B classifier scale linearly',
+		},
+	],
+	'src/diffusion/targets/mediastore/copy_scope.ts': [
+		{
+			site: 'new RegExp(`^(?:${ruleBRefusedAlternation()})$`)',
+			reason:
+				'Rule B refused segment names (case-classed master tiers + `deleted`, config-derived): an ' +
+				'anchored literal alternation, tested per path segment. The ONE compile for the copy round ' +
+				'(the locator and the media_copy classifier share it).',
+			proof: 'copy_scope.ts: the refused-segment matcher and the quality locator scale linearly',
 		},
 	],
 };

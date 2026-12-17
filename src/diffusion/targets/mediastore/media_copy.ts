@@ -116,7 +116,6 @@ import {
 	MEDIA_WORKING_FILE_EXTENSIONS,
 	mediaRoot,
 	ruleBPathPattern,
-	ruleBRefusedAlternation,
 } from '../../../core/media/protection.ts';
 import { MEDIA_ACTIVE_DOCUMENT_EXTENSIONS } from '../../../core/media/svg_safety.ts';
 import {
@@ -132,7 +131,12 @@ import { getHost, RegistryError } from '../../../core/publication_host/registry.
 import { updateHostRuntime } from '../../../core/publication_host/runtime.ts';
 import { isAgentMediaRelpath } from '../../../core/publication_host/transport.ts';
 import { engineFailure, hostError, registryError } from '../../../core/publication_host/wire.ts';
-import { type CopyScope, copyScopeJudge, qualityFolderJudge } from './copy_scope.ts';
+import {
+	type CopyScope,
+	copyScopeJudge,
+	qualityFolderJudge,
+	refusedSegmentMatcher,
+} from './copy_scope.ts';
 import {
 	type ApplyPlan,
 	applyCopyWith,
@@ -198,16 +202,10 @@ function isReservedRelpath(relpath: string): boolean {
 	return AGENT_RESERVED_TOP_LEVEL.has(relpath.split('/', 1)[0] ?? '');
 }
 
-/**
- * A segment no surface serves, at ANY depth (RCZ-271): hidden, a master tier, or `deleted`
- * (the soft-delete and bulk stores — the hardening 404s them everywhere) — Rule B's own
- * case-classed names (protection.ts ruleBRefusedAlternation), compiled per classifier
- * (they are config-derived).
- */
+/** A relpath with a segment no surface serves (copy_scope.ts refusedSegmentMatcher). */
 function refusedSegmentTest(): (relpath: string) => boolean {
-	const refused = new RegExp(`^(?:${ruleBRefusedAlternation()})$`);
-	return (relpath) =>
-		relpath.split('/').some((segment) => segment.startsWith('.') || refused.test(segment));
+	const isRefused = refusedSegmentMatcher();
+	return (relpath) => relpath.split('/').some(isRefused);
 }
 
 /** Rule B compiled once for a quality list: relpath → record key, or null (not public). */
@@ -506,6 +504,15 @@ export function mediaCopyStateDir(): string {
 	return stateDirOverrideForTests ?? path.join(privateDir, 'media_copy');
 }
 
+/**
+ * Create the copy round's state dir (the sha cache, the store witness) — owner-only: engine
+ * state outside the served tree. THE one mode literal of this file (the MEDIA_DIR_MODE census
+ * registers it, media_tree_provision_native).
+ */
+async function ensureMediaCopyStateDir(dir: string): Promise<void> {
+	await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+}
+
 interface ShaEntry {
 	p: string;
 	s: number;
@@ -618,7 +625,7 @@ class NdjsonShaCache implements ShaCache {
 
 	/** Create the 0700 state dir and load the ndjson — asynchronously. */
 	static async open(root: string, dir: string): Promise<NdjsonShaCache> {
-		await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+		await ensureMediaCopyStateDir(dir);
 		const cache = new NdjsonShaCache(root, path.join(dir, SHA_CACHE_FILE));
 		for (const line of (await readCacheText(cache.#file)).split('\n')) cache.#ingest(line);
 		return cache;
@@ -1005,7 +1012,7 @@ function judgeStoreWitness(
  */
 async function adoptStoreWitness(id: string): Promise<void> {
 	const dir = mediaCopyStateDir();
-	await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+	await ensureMediaCopyStateDir(dir);
 	const witness = path.join(dir, STORE_WITNESS_FILE);
 	const held = holdFileLock(`${witness}.lock`);
 	if (held === null) return;
