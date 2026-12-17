@@ -130,3 +130,18 @@
   master/retouched qualities: Apache and nginx, private and publication, copied
   byte-equal; a regex, a hidden folder or a list without `deleted` refused (each check's
   mutant red).
+
+## Addendum 2026-12-17 — the config-named quality-position folders join the list; a census holds it (RCZ-149 review)
+
+- **Shape before:** `qualityPositionNames` held `svg` and `audio_tr` but not the av subtitles
+  folder (`DEDALO_SUBTITLES_FOLDER`) nor the rich-text image folder (`DEDALO_IMAGE_WEB_FOLDER`),
+  both provisioned at the quality position. They were refused only while the public list also
+  named them (the default); a `DEDALO_MEDIA_PUBLIC_QUALITIES` override without them let Rule B
+  cross them before a public tier.
+- **Shape after:** both are refused names, read from the same config the writers use, appended
+  after the model constants — the DEFAULT render is byte-identical (they were already in the
+  refused set, in this order). With an override that omits them they stay refused.
+- **Gate reconciliation:** `media_protection_tripwire` RCZ-149 census — every directory
+  `mediaTreeEntries` provisions at `<type folder>/<name>` must be in `qualityPositionNames`
+  (named exemptions only); floor > 15 entries; planted-directory positive control. Mutant (web
+  folder dropped) red. Rendered goldens unchanged.

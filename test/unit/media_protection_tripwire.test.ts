@@ -40,6 +40,7 @@ import {
 	classifyMediaPath as classifyAgentMediaPath,
 } from '../../publication/host_agent/src/media/grammar.ts';
 import { config } from '../../src/config/config.ts';
+import { mediaTreeEntries } from '../../src/core/install/media_tree.ts';
 import {
 	buildHtaccess,
 	buildNginxConf,
@@ -63,6 +64,7 @@ import {
 	SVG_QUARANTINE_CSP,
 	SVG_QUARANTINE_DISPOSITION,
 } from '../../src/core/media/svg_safety.ts';
+import { mediaTypeFolderNames, qualityPositionNames } from '../../src/core/media/type_folders.ts';
 import { publicFileKey } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { makeMarkerKey } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { mediaSvgSafetyHeaders } from '../../src/server.ts';
@@ -377,6 +379,53 @@ const GATE_CASES: { path: string; key: string | null; why: string }[] = [
 		why: 'under the public posterframe segment',
 	},
 ];
+
+/**
+ * RCZ-149 CENSUS (review-1 #6): every directory the media-tree provisioner creates at
+ * the QUALITY position of a type folder (`<folder>/<name>`) is a name Rule B's leading
+ * gap refuses to cross (type_folders.ts qualityPositionNames). Derived from the
+ * provisioner's own entries, never a spelled list: a writer that adds a folder there
+ * without naming it in the rule is red here. A deliberate exception needs a named
+ * reason in QUALITY_POSITION_EXEMPT.
+ */
+const QUALITY_POSITION_EXEMPT: Readonly<Record<string, string>> = {};
+
+function unnamedQualityPositionDirs(entries: readonly { path: string; base: string }[]): string[] {
+	const typeFolders = new Set(mediaTypeFolderNames());
+	return entries
+		.filter((entry) => entry.base === 'media')
+		.map((entry) => entry.path.split('/'))
+		.filter(([folder, name, ...rest]) => {
+			if (rest.length > 0 || name === undefined || !typeFolders.has(folder as string)) return false;
+			return !qualityPositionNames(folder as string).includes(name);
+		})
+		.map((segments) => segments.join('/'))
+		.filter((path) => QUALITY_POSITION_EXEMPT[path] === undefined);
+}
+
+describe('RCZ-149 census: every provisioned quality-position directory is a name Rule B knows', () => {
+	test('the provisioner’s entries hold no unnamed directory at the quality position', () => {
+		const entries = mediaTreeEntries('/nonexistent/dedalo_media_root');
+		const atQualityPosition = entries.filter(
+			(entry) => entry.base === 'media' && entry.path.split('/').length === 2,
+		);
+		// floor: the walk saw the tiers, the svg envelope, audio_tr, subtitles and web
+		expect(atQualityPosition.length).toBeGreaterThan(15);
+		expect(unnamedQualityPositionDirs(entries)).toEqual([]);
+	});
+
+	test('positive control: a planted directory at the quality position is reported', () => {
+		expect(
+			unnamedQualityPositionDirs([
+				{ path: 'image/newdir', base: 'media' },
+				{ path: 'av/also_new', base: 'media' },
+				{ path: 'image/newdir/1.5MB', base: 'media' },
+				{ path: 'not_a_type_folder/x', base: 'media' },
+				{ path: 'image/svg', base: 'external' },
+			]),
+		).toEqual(['image/newdir', 'av/also_new']);
+	});
+});
 
 describe('media protection: Rule B crosses initial_media_path, never a master or deleted/ (RCY-219, RCX-254)', () => {
 	for (const surface of [

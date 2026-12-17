@@ -14,6 +14,8 @@
 
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { config } from '../../config/config.ts';
+import { readString } from '../../config/readers.ts';
 import { trimChars } from '../concepts/linear_text.ts';
 import {
 	AUDIO_TR_QUALITY,
@@ -54,19 +56,29 @@ export const MEDIA_SEGMENT_NAMES: readonly string[] = Object.freeze(['posterfram
 /**
  * The directories ONE model writes at the quality position beside its configured
  * tiers (RCZ-149): the image SVG envelope folder (svg_location.ts) and the av
- * transcription WAV tier (tools/transcription.ts) — the writers' own constants.
+ * transcription WAV tier (tools/transcription.ts) — the writers' own constants —
+ * then the CONFIG-named ones: the av subtitles folder (path.ts subtitlesPath,
+ * DEDALO_SUBTITLES_FOLDER) and the rich-text image folder (ingest/upload.ts
+ * publishWebImage, DEDALO_IMAGE_WEB_FOLDER). Every directory the media-tree
+ * provisioner creates at that position is held to this list by a census
+ * (media_protection_tripwire — RCZ-149 census). The config names come LAST: the
+ * default render already refused them as public names, in this order.
  */
-const MODEL_QUALITY_POSITION_NAMES: Readonly<Partial<Record<MediaModel, readonly string[]>>> =
-	Object.freeze({
-		component_image: [SVG_ENVELOPE_SEGMENT],
-		component_av: [AUDIO_TR_QUALITY],
-	});
+function modelQualityPositionNames(model: MediaModel): string[] {
+	if (model === 'component_image') {
+		return [SVG_ENVELOPE_SEGMENT, trimChars(readString('DEDALO_IMAGE_WEB_FOLDER'), '/')];
+	}
+	if (model === 'component_av') {
+		return [AUDIO_TR_QUALITY, trimChars(config.media.avExtras.subtitlesFolder, '/')];
+	}
+	return [];
+}
 
 /**
  * Every directory name the engine writes at the QUALITY position of a type folder
  * (`<folder><initial_media_path>/<HERE><bucket>`, path.ts): every configured
  * quality, every master tier, the thumb, the named segments and the model's own
- * (MODEL_QUALITY_POSITION_NAMES: `svg`, `audio_tr`), of every model that
+ * (modelQualityPositionNames: `svg`, `audio_tr`, the subtitles and web folders), of every model that
  * lives in that folder. The generated Rule B may not cross one of these BEFORE the
  * public quality (protection.ts ruleBPathPattern): there, a public quality name met
  * deeper in the path is a bucket under another tier, not the tier itself.
@@ -79,7 +91,7 @@ export function qualityPositionNames(folder: string): string[] {
 		for (const quality of [
 			...spec.qualities,
 			...spec.masterQualities,
-			...(MODEL_QUALITY_POSITION_NAMES[model] ?? []),
+			...modelQualityPositionNames(model),
 		])
 			names.add(quality);
 	}
