@@ -187,7 +187,12 @@ import {
 } from './machine_name.ts';
 import type { ProjectionDefect } from './machine_name_rules.ts';
 import { type ModelRuleViolation, modelRuleViolations } from './model_rules.ts';
-import { ONTOLOGY_MAIN_SECTION, ONTOLOGY_TLD, ONTOLOGY_TYPE_TLD } from './ontology_tipos.ts';
+import {
+	HIERARCHY_TLD,
+	ONTOLOGY_MAIN_SECTION,
+	ONTOLOGY_TLD,
+	ONTOLOGY_TYPE_TLD,
+} from './ontology_tipos.ts';
 import {
 	createDdOntologyRootNode,
 	ensureMainSection,
@@ -209,6 +214,7 @@ import {
 } from './resolver.ts';
 import {
 	getTldFromTipo,
+	hierarchyTld,
 	LOCAL_ONTOLOGY_SECTION,
 	mapTldToTargetSectionTipo,
 	safeTld,
@@ -1893,13 +1899,17 @@ export async function listProjectedTlds(): Promise<string[]> {
 		tld: string;
 	}[];
 	const registered = (await sql.unsafe(
-		`SELECT DISTINCT lower(trim(item->>'value')) AS tld
-		   FROM matrix_hierarchy_main, jsonb_array_elements(string->'hierarchy6') AS item
+		`SELECT DISTINCT item->>'value' AS tld
+		   FROM matrix_hierarchy_main, jsonb_array_elements(string->'${HIERARCHY_TLD}') AS item
 		  WHERE section_tipo = 'hierarchy1'`,
 	)) as { tld: string | null }[];
 	const out = new Set<string>();
-	for (const row of [...stored, ...registered]) {
+	for (const row of stored) {
 		const tld = row.tld === null ? null : safeTld(row.tld);
+		if (tld !== null) out.add(tld);
+	}
+	for (const row of registered) {
+		const tld = hierarchyTld(row.tld);
 		if (tld !== null) out.add(tld);
 	}
 	return [...out].sort();

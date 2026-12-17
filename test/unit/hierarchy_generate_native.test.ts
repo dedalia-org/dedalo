@@ -27,8 +27,13 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { exportableTipos } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { activationBlocker } from '../../src/core/install/hierarchy_activate.ts';
+import type { HierarchyMeta } from '../../src/core/install/hierarchy_meta.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { hasActiveHierarchy } from '../../src/core/ontology/dependency_report.ts';
+import { buildHierarchyManifest } from '../../src/core/ontology/hierarchy_census.ts';
 import { generateVirtualSection } from '../../src/core/ontology/hierarchy_provision.ts';
 import {
 	inspectHierarchy,
@@ -36,6 +41,8 @@ import {
 	type RegistryRow,
 } from '../../src/core/ontology/hierarchy_state.ts';
 import { deleteOntologyByTld } from '../../src/core/ontology/ontology_delete.ts';
+import { listProjectedTlds } from '../../src/core/ontology/ontology_state.ts';
+import { HIERARCHY_TLD_SQL } from '../../src/core/ontology/ontology_tipos.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
 
@@ -225,5 +232,56 @@ describe('generate_virtual_section — the TLD is read the way the judge reads i
 		expect(response.ok).toBe(false);
 		expect(response.errors.join(' ')).toContain('hierarchy6');
 		expect(await nodeRecordIds()).toEqual([]);
+	});
+	/**
+	 * Review of RCZ-157: the one normaliser has an SQL side (HIERARCHY_TLD_SQL) — the
+	 * dependency report's active-hierarchy judge and the activation's registry lookup
+	 * compared `lower(…)` untrimmed, so the row the provisioner calls `zz` was "no
+	 * active hierarchy" to one and "absent" (re-described) to the other. Census:
+	 * hierarchy_tld_reader_census_tripwire.
+	 */
+	test("' Zz ' is `zz` to every SQL judge: the helper, the active-hierarchy judge, the activation lookup, the projection list, the export", async () => {
+		const row = await setStoredTld(' Zz ');
+		const found = (await sql.unsafe(
+			`SELECT section_id FROM "${TABLE}" WHERE section_tipo = $1 AND ${HIERARCHY_TLD_SQL} = $2`,
+			[SECTION_TIPO, TLD],
+		)) as { section_id: number }[];
+		expect(found.map((item) => Number(item.section_id))).toEqual([SCRATCH_ID]);
+		expect(await hasActiveHierarchy(TLD)).toBe(true);
+		// an EXISTING registry row is never re-described: no creation precondition is judged,
+		// so a meta whose typology is no record of this install is still no blocker
+		const meta = {
+			tld: TLD,
+			typology_id: 2_000_000_000,
+			lang: { section_id: 2_000_000_000 },
+		} as unknown as HierarchyMeta;
+		expect(await activationBlocker(meta)).toBeNull();
+		expect(await listProjectedTlds()).toContain(TLD);
+		expect(
+			exportableTipos([
+				{ target: `${TLD}1`, model: `${TLD}2`, tld: row.string?.hierarchy6?.[0]?.value as string },
+			]),
+		).toEqual(
+			new Map([
+				[`${TLD}1`, TLD],
+				[`${TLD}2`, TLD],
+			]),
+		);
+	});
+	/** Review of RCZ-157 (#20): the census (the hierarchy manifest's export) keys the row the same way. */
+	test("the census keys ' Zz ' as `zz` and refuses ' z9 ' as no valid TLD", async () => {
+		const censusOf = async (stored: string): Promise<string[]> => {
+			await setStoredTld(stored);
+			const { errors } = await buildHierarchyManifest({ dataDir: '/nonexistent-z8-census' });
+			return errors.filter((line) => line.includes(`${SECTION_TIPO}/${SCRATCH_ID}`));
+		};
+		const zz = await censusOf(' Zz ');
+		// the scratch row has no lang (hierarchy8): the census names WHY, keyed by the tld it read
+		expect(zz).toHaveLength(1);
+		expect(zz[0]).toContain(`'${TLD}':`);
+		expect(zz[0]).not.toContain('no valid tld');
+		const z9 = await censusOf(' z9 ');
+		expect(z9).toHaveLength(1);
+		expect(z9[0]).toContain('no valid tld (hierarchy6)');
 	});
 });

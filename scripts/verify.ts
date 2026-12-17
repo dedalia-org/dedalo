@@ -529,6 +529,8 @@ const TRIPWIRES = [
 	'test/unit/install_child_env_tripwire.test.ts',
 	// Z4 / RCZ-220 — a tool reference page's permission claims equal the loaded apiActions (2026-12-16).
 	'test/unit/tool_reference_permission_claims_tripwire.test.ts',
+	// Z8 / RCZ-157 review — one hierarchy6 normaliser in TS and SQL; every reader of the TLD tipo classified (2026-12-17).
+	'test/unit/hierarchy_tld_reader_census_tripwire.test.ts',
 ];
 
 // ---------------------------------------------------------------------------

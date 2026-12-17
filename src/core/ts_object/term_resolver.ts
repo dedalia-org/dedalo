@@ -65,6 +65,7 @@ import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import { HIERARCHY_TLD_SQL } from '../ontology/ontology_tipos.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -257,7 +258,8 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 	let mainLang: string | null = null;
 	const tld = (getTldFromTipo(sectionTipo) ?? '').toLowerCase();
 	if (tld !== '') {
-		// hierarchy1 record whose hierarchy6 TLD value equals the node's TLD.
+		// hierarchy1 record whose hierarchy6 TLD value equals the node's TLD — read through the
+		// one SQL normaliser (a stored ' Es ' is `es`, RCZ-157).
 		// KEPT UNION on lang_items[].section_id: a stored relation slice off
 		// matrix_hierarchy_main — an install whose sweep has not run still holds
 		// the string form here (WC-2026-08-10-section-id-int-canonical).
@@ -265,7 +267,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 			`SELECT relation#>'{hierarchy8}' AS lang_items
 			 FROM matrix_hierarchy_main
 			 WHERE section_tipo = 'hierarchy1'
-			   AND string @? ('$.hierarchy6[*].value ? (@ like_regex "^' || $1 || '$" flag "i")')::jsonpath
+			   AND ${HIERARCHY_TLD_SQL} = $1
 			 LIMIT 1`,
 			[tld],
 		)) as { lang_items: { section_id?: number | string }[] | null }[];

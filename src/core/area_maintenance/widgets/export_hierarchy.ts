@@ -40,6 +40,7 @@ import {
 	serializeHierarchyManifest,
 } from '../../ontology/hierarchy_manifest_format.ts';
 import { HIERARCHY_MAIN_SECTION } from '../../ontology/ontology_tipos.ts';
+import { hierarchyTld } from '../../ontology/tld.ts';
 import { composeContains, locatorJsonVariants } from '../../search/containment.ts';
 import type { saveComponentData } from '../../section/record/save_component.ts';
 import type { Principal } from '../../security/permissions.ts';
@@ -403,7 +404,7 @@ export function exportableTipos(
 ): Map<string, string> {
 	const exportable = new Map<string, string>();
 	for (const row of rows) {
-		const tld = (row.tld ?? '').trim().toLowerCase();
+		const tld = hierarchyTld(row.tld) ?? '';
 		for (const tipo of [row.target, row.model]) {
 			if (typeof tipo === 'string' && tipo !== '') exportable.set(tipo, tld);
 		}

@@ -663,6 +663,9 @@ HERMETIC_TRIPWIRES=(
 	# Z4 / RCZ-220 (2026-12-16): tool reference permission claims vs the loaded apiActions —
 	#     docs + the tool loader only (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=1, 2 pass / 0 fail).
 	test/unit/tool_reference_permission_claims_tripwire.test.ts
+	# Z8 / RCZ-157 review (2026-12-17): the hierarchy6 reader census — source text + a constant
+	#     module only (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=1, 4 pass / 0 fail).
+	test/unit/hierarchy_tld_reader_census_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run

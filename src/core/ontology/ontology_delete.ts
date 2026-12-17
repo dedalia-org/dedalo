@@ -67,7 +67,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
 import { retractOntology } from './ontology_state.ts';
-import { ONTOLOGY_MAIN_SECTION } from './ontology_tipos.ts';
+import { HIERARCHY_TLD, ONTOLOGY_MAIN_SECTION } from './ontology_tipos.ts';
 import { getOntologyMainFromTld } from './ontology_write.ts';
 import { getMatrixTableFromTipo } from './resolver.ts';
 import {
@@ -75,7 +75,7 @@ import {
 	isProtectedTld,
 	teardownRefused,
 } from './teardown_scope.ts';
-import { mapTldToTargetSectionTipo, safeTld } from './tld.ts';
+import { hierarchyTld, mapTldToTargetSectionTipo, safeTld } from './tld.ts';
 
 /** Registry sections whose record deletion cascades (PHP sections::delete). */
 export const ONTOLOGY_MAIN_SECTIONS: ReadonlySet<string> = new Set(['hierarchy1', 'ontology35']);
@@ -125,11 +125,11 @@ async function readRegistryTld(
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return null;
 	const rows = (await sql.unsafe(
-		`SELECT string->'hierarchy6'->0->>'value' AS tld FROM "${table}"
+		`SELECT string->'${HIERARCHY_TLD}'->0->>'value' AS tld FROM "${table}"
 		 WHERE section_tipo = $1 AND section_id = $2 ${lockClause}`,
 		[sectionTipo, sectionId],
 	)) as { tld: string | null }[];
-	return safeTld((rows[0]?.tld ?? '').trim().toLowerCase());
+	return hierarchyTld(rows[0]?.tld);
 }
 
 /**

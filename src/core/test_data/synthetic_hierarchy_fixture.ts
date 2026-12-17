@@ -85,7 +85,7 @@ import { DedaloError } from '../errors/index.ts';
 import { activateHierarchy } from '../install/hierarchy_activate.ts';
 import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
 import { deleteOntologyByTld } from '../ontology/ontology_delete.ts';
-import { RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
+import { HIERARCHY_TLD_SQL, RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
 import { resolveRegistryLangId } from '../ontology/ontology_write.ts';
 import { deleteSectionRecord } from '../section/record/delete_record.ts';
 import { scratchHierarchyEntry } from './hierarchy_entry_fixture.ts';
@@ -285,12 +285,12 @@ export async function dropSyntheticHierarchies(): Promise<void> {
 		// the audit sweep below.
 		const registry = (await sql.unsafe(
 			`SELECT section_id FROM "${HIERARCHY_MAIN_TABLE}" WHERE section_tipo = $1
-			   AND lower(string->'hierarchy6'->0->>'value') = $2`,
+			   AND ${HIERARCHY_TLD_SQL} = $2`,
 			[HIERARCHY_REGISTRY_SECTION, tld],
 		)) as { section_id: number }[];
 		await sql.unsafe(
 			`DELETE FROM "${HIERARCHY_MAIN_TABLE}" WHERE section_tipo = $1
-			   AND lower(string->'hierarchy6'->0->>'value') = $2`,
+			   AND ${HIERARCHY_TLD_SQL} = $2`,
 			[HIERARCHY_REGISTRY_SECTION, tld],
 		);
 		// The corpus + the twins' rows, the audit tail, the counters.

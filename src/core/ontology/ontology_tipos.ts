@@ -74,6 +74,12 @@ export const HIERARCHY_ACTIVE = 'hierarchy4';
 export const HIERARCHY_TERM = 'hierarchy5';
 /** hierarchy6 — TLD (DEDALO_HIERARCHY_TLD2_TIPO). */
 export const HIERARCHY_TLD = 'hierarchy6';
+/**
+ * THE SQL side of the one hierarchy6 normaliser (tld.ts hierarchyTld, RCZ-157): a stored
+ * ' Es ' is the TLD `es` for every judge, in SQL as in TS. Compare it with an already
+ * normalised TLD. Census: test/unit/hierarchy_tld_reader_census_tripwire.test.ts.
+ */
+export const HIERARCHY_TLD_SQL = `lower(btrim(string->'${HIERARCHY_TLD}'->0->>'value'))`;
 /** hierarchy8 — lang (DEDALO_HIERARCHY_LANG_TIPO). */
 export const HIERARCHY_LANG = 'hierarchy8';
 /** hierarchy9 — typology (locator into hierarchy13) (DEDALO_HIERARCHY_TYPOLOGY_TIPO). */

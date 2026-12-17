@@ -88,6 +88,7 @@ import {
 	YES_NO_SECTION,
 } from './ontology_tipos.ts';
 import { getColumnNameByModel, getMatrixTableFromTipo, getModelByTipo } from './resolver.ts';
+import { hierarchyTld } from './tld.ts';
 
 /** The dd0 main-section identity of the ontology metadata record (PHP dd1). */
 const INFO_SECTION_TIPO = 'dd0';
@@ -318,7 +319,7 @@ export async function getActiveOntologies(
 			);
 			continue;
 		}
-		const tld = pickLangValue(stringCol[HIERARCHY_TLD] as never, appLang);
+		const tld = hierarchyTld(pickLangValue(stringCol[HIERARCHY_TLD] as never, appLang)) ?? '';
 		if (tld === '') {
 			errors.push(`Skipped hierarchy without tld: ${ONTOLOGY_MAIN_SECTION}, ${row.section_id} `);
 			continue;
