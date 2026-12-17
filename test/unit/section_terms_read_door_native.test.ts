@@ -36,7 +36,11 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../src/core/security/record_scope.ts';
-import { getTermTipos } from '../../src/core/ts_object/term_resolver.ts';
+import {
+	clearTermCache,
+	getTermTipos,
+	termCacheKeyBytes,
+} from '../../src/core/ts_object/term_resolver.ts';
 import {
 	clearTermsGridDoorCaches,
 	installTermsGridDoorFixture,
@@ -210,6 +214,29 @@ describe('get_section_terms — ids that address no record', () => {
 			const body = await terms(persona, [{ section_tipo: TG_SECTION, section_id: 0 }]);
 			expect(body.data).toEqual({});
 		}
+	});
+});
+
+describe('get_section_terms — what a request leaves in the process (RCZ-034)', () => {
+	test('padded spellings of one address leave ONE canonical cache key; an oversized non-address is dropped', async () => {
+		clearTermCache();
+		const keyBytes: number[] = [];
+		for (const pad of [10_000, 20_000, 40_000]) {
+			const spelled = `${'0'.repeat(pad)}${TG_IN_SCOPE_RECORD}`;
+			const body = await terms(control, [{ section_tipo: TG_SECTION, section_id: spelled }]);
+			// the client's own key still answers, with the real term
+			expect(body.data[`${TG_SECTION}_${spelled}`]).toBe(TG_IN_SCOPE_TERM);
+			keyBytes.push(termCacheKeyBytes());
+		}
+		// the retained key bytes do not grow with the spelling, and stay small
+		expect(keyBytes[0]).toBeGreaterThan(0);
+		expect(keyBytes[2]).toBe(keyBytes[0]);
+		expect(keyBytes[2]).toBeLessThan(512);
+		// a non-address id past the identifier bound never reaches the term read
+		const junk = 'x'.repeat(10_000);
+		const body = await terms(control, [{ section_tipo: TG_SECTION, section_id: junk }]);
+		expect(body.data).toEqual({});
+		expect(termCacheKeyBytes()).toBe(keyBytes[0]);
 	});
 });
 

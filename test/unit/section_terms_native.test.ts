@@ -29,6 +29,7 @@ import { coreApiActions } from '../../src/core/api/handlers/dd_core_api.ts';
 import {
 	MAX_TERM_LOCATORS,
 	normalizeTermLocators,
+	termIdentity,
 } from '../../src/core/api/handlers/section_terms.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -236,6 +237,24 @@ describe('normalizeTermLocators — the 1000 cap', () => {
 // REWIRE — the handler must CALL the extraction, and the inline loop be gone
 // ---------------------------------------------------------------------------
 
+describe('the term identity (RCZ-034)', () => {
+	test('an address reads and caches under its canonical int; a non-address as sent', () => {
+		expect(termIdentity(`${'0'.repeat(5000)}7`)).toBe(7);
+		expect(termIdentity('7')).toBe(7);
+		expect(termIdentity(7)).toBe(7);
+		expect(termIdentity('tg9376token')).toBe('tg9376token');
+	});
+
+	test('a non-address past the identifier bound is dropped; a long address spelling is kept', () => {
+		const batch = normalizeTermLocators([
+			{ section_tipo: 'test3', section_id: 'x'.repeat(129) },
+			{ section_tipo: 'test3', section_id: 'x'.repeat(128) },
+			{ section_tipo: 'test3', section_id: `${'0'.repeat(5000)}7` },
+		]);
+		expect(batch.map((entry) => String(entry.section_id).length)).toEqual([128, 5001]);
+	});
+});
+
 describe('get_section_terms is REWIRED onto normalizeTermLocators', () => {
 	const handlerSource = readFileSync(
 		join(REPO_ROOT, 'src/core/api/handlers/dd_core_api.ts'),
@@ -243,7 +262,9 @@ describe('get_section_terms is REWIRED onto normalizeTermLocators', () => {
 	);
 
 	test('the handler calls the extraction', () => {
-		expect(handlerSource).toContain("import { normalizeTermLocators } from './section_terms.ts';");
+		expect(handlerSource).toMatch(
+			/import \{[^}]*\bnormalizeTermLocators\b[^}]*\} from '\.\/section_terms\.ts';/,
+		);
 		expect(handlerSource).toContain('normalizeTermLocators(rawLocators)');
 	});
 

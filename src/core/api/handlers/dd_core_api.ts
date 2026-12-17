@@ -63,7 +63,7 @@ import {
 import { chargeRequestBudget } from '../request_budget.ts';
 import type { ApiResult } from '../response.ts';
 import { relationTargetsAction } from './relation_targets.ts';
-import { normalizeTermLocators } from './section_terms.ts';
+import { normalizeTermLocators, termIdentity } from './section_terms.ts';
 import { admitTermLocators } from './section_terms_access.ts';
 
 /**
@@ -2080,8 +2080,10 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		const admitted = await admitTermLocators(principal, locatorEntries, scope);
 		const terms: Record<string, string | null> = {};
 		for (const { key, section_tipo: sectionTipo, section_id: sectionId } of admitted) {
+			// The term's identity is the canonical address, never the raw spelling
+			// (RCZ-034: the term cache is process-wide); the map keeps the client's key.
 			terms[key] = await getTermByLocator(
-				{ section_tipo: sectionTipo, section_id: sectionId },
+				{ section_tipo: sectionTipo, section_id: termIdentity(sectionId) },
 				lang,
 				true, // from_cache
 				scope,

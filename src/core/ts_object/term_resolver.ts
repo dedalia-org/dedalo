@@ -157,6 +157,17 @@ const termByLocatorCache = createDataCache<string, TermText>((cache, sectionTipo
 export function clearTermCache(): void {
 	termByLocatorCache.clear();
 }
+
+/**
+ * The total length of the cache's keys — what a request can make the process retain
+ * through a key (RCZ-034: a raw client section_id spelling once keyed it). Read-only;
+ * the bound gate is section_terms_read_door_native.
+ */
+export function termCacheKeyBytes(): number {
+	let total = 0;
+	for (const key of termByLocatorCache.keys()) total += key.length;
+	return total;
+}
 registerOntologyCacheClearer(clearTermCache);
 
 /**
