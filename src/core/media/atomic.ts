@@ -66,6 +66,18 @@ export function tempSibling(target: string): string {
 	return `${dir}/${stem}.tmp.${unique}${ext}`;
 }
 
+/**
+ * Is `name` (a bare file name) one {@link tempSibling} produced —
+ * `<stem>.tmp.<pid>.<uuid><ext>`? The one predicate for "a write in progress or its
+ * crash debris", built from the same pieces tempSibling joins (a reader that
+ * hand-matched `.tmp.` would drift from the writer silently).
+ */
+export function isTempSiblingName(name: string): boolean {
+	return TEMP_SIBLING_NAME.test(name);
+}
+const TEMP_SIBLING_NAME =
+	/\.tmp\.[0-9]+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.[^./]*)?$/;
+
 /** Ensure the parent dir of `absolutePath` exists. */
 export function ensureDir(absolutePath: string): void {
 	const dir = dirname(absolutePath);

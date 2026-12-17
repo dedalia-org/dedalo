@@ -35,6 +35,7 @@ import { config } from '../../src/config/config.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import { isTempSiblingName, tempSibling } from '../../src/core/media/atomic.ts';
 import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { buildMediaLocation, stemRecord } from '../../src/core/media/path.ts';
@@ -451,6 +452,16 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 	}
 });
 
+describe('the temp predicate is the writer’s grammar', () => {
+	test('isTempSiblingName(tempSibling(x)) round-trips; final names are not temps', () => {
+		for (const target of ['/m/a/fragment_x_17_0-2000.mp4', '/m/a/plain', '/m/a/x.tar.gz']) {
+			expect(isTempSiblingName(basename(tempSibling(target)))).toBe(true);
+			expect(isTempSiblingName(basename(target))).toBe(false);
+		}
+		expect(isTempSiblingName('fragment_x_17.tmp.notes.mp4')).toBe(false);
+	});
+});
+
 describe('a cut file is named by its content (review of 74bf4ef1ea)', () => {
 	test('another span or the watermark is another name; none parses to a record', () => {
 		const plain = { tcInSeconds: 0, tcOutSeconds: 2, watermark: false };
@@ -561,8 +572,9 @@ describe('RCZ-123 A: fragments/ is a byte budget', () => {
 
 	test('another cut IN PROGRESS is never evicted under it; a day-old temp is debris and goes', () => {
 		const { folder, keep } = plantFolder(0, 100);
-		const live = join(folder, `fragment_${AV}_${SECTION}_${RECORD}_18.tmp.1.aaaa.mp4`);
-		const debris = join(folder, `fragment_${AV}_${SECTION}_${RECORD}_19.tmp.1.bbbb.mp4`);
+		// the WRITER's own temp names (atomic.ts tempSibling), never hand-spelled
+		const live = tempSibling(join(folder, `fragment_${AV}_${SECTION}_${RECORD}_18.mp4`));
+		const debris = tempSibling(join(folder, `fragment_${AV}_${SECTION}_${RECORD}_19.mp4`));
 		writeFileSync(live, Buffer.alloc(1000));
 		writeFileSync(debris, Buffer.alloc(10));
 		const old = (Date.now() - FRAGMENT_TEMP_DEBRIS_AGE_MS - 60_000) / 1000;

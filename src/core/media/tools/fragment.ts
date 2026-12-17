@@ -69,7 +69,7 @@ import { config } from '../../../config/config.ts';
 import { assertValidQuality, type MediaTypeSpec } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { secondsToTc } from '../../resolve/tr_marks.ts';
-import { withTempSibling, writeAtomically } from '../atomic.ts';
+import { isTempSiblingName, withTempSibling, writeAtomically } from '../atomic.ts';
 import { withAvSlot } from '../engine/admission.ts';
 import { buildFragmentArgv, probeFormat, producerSpawnOptions } from '../engine/ffmpeg.ts';
 import { assertSpawnOk, runBinary } from '../engine/spawn.ts';
@@ -432,7 +432,7 @@ function fragmentEntries(
 			.filter((name) => name.startsWith('fragment_'))
 			.map((name) => ({ name, path: join(dir, name) }))
 			.filter(({ path }) => path !== keep)
-			.map(({ name, path }) => ({ temp: name.includes('.tmp.'), path, info: statSync(path) }))
+			.map(({ name, path }) => ({ temp: isTempSiblingName(name), path, info: statSync(path) }))
 			.filter(({ temp, info }) => !temp || now - info.mtimeMs >= FRAGMENT_TEMP_DEBRIS_AGE_MS)
 			.map(({ temp, path, info }) => ({
 				path,
