@@ -120,7 +120,7 @@ import {
 	setBoundedRunMemo,
 } from '../resolve/resolver.ts';
 import { atomCharsBound, joinExportAtoms, joinExportAtomsMirrored } from './join_atoms.ts';
-import { chargeRecordOutput, PATH_NODE_CHARS } from './record_bound.ts';
+import { chargeRecordOutput, chargeWalkNode, PATH_NODE_CHARS } from './record_bound.ts';
 
 /** PHP export_value records_separator — the depth-0 records glue, and the
  * input_text/date/iri leaf item glue default (emitLiteralItemAtoms). */
@@ -209,12 +209,50 @@ export interface ExportRun {
 	 * a scoped copy per value cell, never on the run itself.
 	 */
 	referencesMediaSink?: MediaReadAddress[];
+	/**
+	 * RCZ-129: the address keys each media list of THIS run already holds, so a
+	 * capture dedupes in O(1) (a linear scan per read made a record reaching M
+	 * media records cost M²/2). Per run, shared by its scoped copies; absent on
+	 * a hand-built run (then the linear door, addMediaReadAddress).
+	 */
+	mediaKeys?: WeakMap<MediaReadAddress[], Set<string>>;
 }
+
+/**
+ * THE one door a media address enters one of the run's lists through: O(1)
+ * dedupe on the run's key index. Answers whether it was NEW to `list`.
+ */
+function addRunMediaAddress(
+	run: ExportRun,
+	list: MediaReadAddress[],
+	read: MediaReadAddress,
+): boolean {
+	const index = run.mediaKeys;
+	if (index === undefined) {
+		const before = list.length;
+		addMediaReadAddress(list, read);
+		return list.length > before;
+	}
+	let keys = index.get(list);
+	if (keys === undefined) {
+		keys = new Set(list.map(mediaAddressKey));
+		index.set(list, keys);
+	}
+	const key = mediaAddressKey(read);
+	if (keys.has(key)) return false;
+	keys.add(key);
+	list.push(read);
+	return true;
+}
+
+/** The identity of a media address (section, id, component). */
+const mediaAddressKey = (read: MediaReadAddress): string =>
+	`${read.sectionTipo}\u0000${String(read.sectionId)}\u0000${read.componentTipo}`;
 
 /** Keep the media of a dropped (empty-valued) atom on the walk's sink. */
 function noteDroppedMedia(run: ExportRun, media: readonly MediaReadAddress[] | undefined): void {
 	if (run.droppedMedia === undefined || media === undefined) return;
-	for (const read of media) addMediaReadAddress(run.droppedMedia, read);
+	for (const read of media) addRunMediaAddress(run, run.droppedMedia, read);
 }
 
 /**
@@ -234,8 +272,14 @@ function mediaCapture(
 		opts: {
 			...base,
 			onMediaRead: (read) => {
-				addMediaReadAddress(media, read);
-				if (sink !== undefined) addMediaReadAddress(sink, read);
+				// RCZ-129: a captured address is output the record builds (its
+				// tuple, its media.ndjson line) — charged to the record tally like
+				// every other producer, kept value or dropped (a URL-less media
+				// leaf resolves null and never reaches pushAtom).
+				if (addRunMediaAddress(run, media, read)) {
+					chargeRecordOutput(run.atoms.recordTally, PATH_NODE_CHARS, 'record output');
+				}
+				if (sink !== undefined) addRunMediaAddress(run, sink, read);
 			},
 		},
 	};
@@ -258,6 +302,7 @@ export function createExportRun(
 		ownChildren: new Map(),
 		parentsChains: new Map(),
 		mediaReach: new Map(),
+		mediaKeys: new WeakMap(),
 		cellOpts: {
 			loadRecord: (tableName, sectionTipo, sectionId) =>
 				loadExportRecordFromTable(atoms, tableName, sectionTipo, sectionId),
@@ -1522,7 +1567,7 @@ async function emitCompactCells(
 		};
 		if (referenceAtoms.length > 0) {
 			for (const atom of referenceAtoms) {
-				for (const read of atom.media ?? []) addMediaReadAddress(referenceMedia, read);
+				for (const read of atom.media ?? []) addRunMediaAddress(ctx.run, referenceMedia, read);
 			}
 			const value = joinExportAtoms(referenceAtoms);
 			if (value === '') noteDroppedMedia(ctx.run, referenceMedia);
@@ -1589,7 +1634,10 @@ interface FanOutLocator {
  *
  * TERMINATION: no depth ceiling (a long chain of DISTINCT records is walked,
  * PHP-like); a DATA CYCLE — the same component expanded again on the same
- * record along the current path — stops, noted `relation_cycle:<tipo>`.
+ * record along the current path — stops, noted `relation_cycle:<tipo>`. The
+ * WORK is bounded: every (locator × child) visit charges the record tally
+ * (chargeWalkNode, RCZ-027), so N^depth visits are refused at the record
+ * bound whatever the leaves hold.
  */
 async function fanOutRelation(
 	ctx: WalkContext,
@@ -1669,6 +1717,12 @@ async function fanOutRelation(
 			crossingReach(ctx, { reads: await nonDataframeTipos(readable.map((child) => child.tipo)) }),
 		);
 		for (const child of readable) {
+			// RCZ-027 (RCY-047 class): EVERY (locator × child) visit is a walk
+			// node, charged before its crossing / recursion / leaf read — at every
+			// depth, frames and compact/references sub-walks included (they all
+			// re-enter here). A fan-out whose leaves are empty keeps nothing, so
+			// pushAtom never charged it: its path count is bounded HERE.
+			await chargeWalkNode(run.atoms.recordTally);
 			const childModel = (await getModelByTipo(child.tipo)) ?? String(child.model ?? '');
 			if (childModel === '') continue; // PHP: missing TLD → skip (debug log)
 

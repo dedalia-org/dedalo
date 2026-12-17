@@ -1077,6 +1077,10 @@ async function resolveExportFrameColumns(
 		if (top === null) continue;
 		const key = frameColumnsKey(top.section, top.component);
 		if (resolved.has(key)) continue;
+		// RCZ-028: a pair whose component the ontology does not know holds no
+		// frame column — and costs no whole-section scan (an admin's invented
+		// tipo; a non-admin's never gets here: Gate B refused it first).
+		if ((await getModelByTipo(top.component)) === null) continue;
 		resolved.set(key, {
 			section_tipo: top.section,
 			component_tipo: top.component,
@@ -1118,13 +1122,13 @@ export async function assertExportDeclarationReadable(
 	const declaredDdos = Array.isArray(options.ar_ddo_to_export)
 		? (options.ar_ddo_to_export as ExportDdoInput[])
 		: [];
-	const frameColumns =
+	const resolveFrames = async (): Promise<ExportFrameColumns[]> =>
 		gate.frameColumns !== undefined
 			? copyFrameColumns(gate.frameColumns)
 			: dataFormat === 'dedalo_raw'
 				? await resolveExportFrameColumns(declaredDdos)
 				: [];
-	if (principal.isGlobalAdmin) return { frameColumns };
+	if (principal.isGlobalAdmin) return { frameColumns: await resolveFrames() };
 	const exportScope: FrontierScope = {
 		principal,
 		surface: 'export',
@@ -1133,7 +1137,12 @@ export async function assertExportDeclarationReadable(
 	const note = (refusal: FrontierRefusal): void => {
 		if (gate.noteRefusals !== false) noteFrontierRefusal(exportScope, refusal);
 	};
+	// RCZ-028 — JUDGE BEFORE THE DATA WORK: Gate A/B run FIRST, so the frame
+	// set's whole-section scans (one per distinct top pair) only ever run over
+	// (section, component) pairs this caller was granted — never 2000 scans of
+	// a table the caller holds no grant on before the refusal.
 	await assertDeclaredSegmentsReadable(principal, options, note);
+	const frameColumns = await resolveFrames();
 	await assertFrameColumnsReadable(principal, frameColumns, note);
 	return { frameColumns };
 }
@@ -1845,7 +1854,12 @@ async function openExportGridInScope(
 				// ONE running output tally per record (RCY-014): the walk, the atoms,
 				// the raw cells, the mirror and the row copies all charge it.
 				// The id as the row lines carry it (`rec`), so every refusal names it alike.
-				const tally = openRecordTally(String(record.section_id), runOptions.recordMaxChars);
+				// The tally's checkpoint asks the cursor INSIDE the record too
+				// (every WALK_CHECKPOINT_EVERY walk nodes — RCZ-027): a cut cursor
+				// stops a heavy record's walk, not only the next record.
+				const tally = openRecordTally(String(record.section_id), runOptions.recordMaxChars, () =>
+					cursor.assertLive(),
+				);
 				const recordLines = await scoped(async () =>
 					tabulator.recordLines(
 						await buildEntries(record, tally),

@@ -21,7 +21,11 @@
  *     data_format / breakdown recorded as the run's fallback, the meta line
  *     carries the value the run used;
  *  I. RCX-073 residue — a request-path cursor CUT by its lifetime stops the
- *     walk at the next record, not after its already-fetched page.
+ *     walk at the next record, not after its already-fetched page;
+ *  J. RCZ-027 — every relation fan-out (locator × child) visit charges the
+ *     tally, so a fan-out of empty leaves is refused at the bound;
+ *  K. RCZ-129 — a captured media address charges the tally once (kept or
+ *     dropped value); A/B also pin RCZ-042's per-leaf path weight.
  *
  * Built situation only (the zzbib chain, the test3 playground read-only).
  */
@@ -46,9 +50,12 @@ import { manifestOptions } from '../../tools/tool_export/server/export_job.ts';
 import {
 	ZZBIB_AUTHORSHIP,
 	ZZBIB_DATE,
+	ZZBIB_IMAGE,
 	ZZBIB_LITERAL,
 	ZZBIB_MAIN_ID,
 	ZZBIB_MAIN_SECTION,
+	ZZBIB_MEDIA_ID,
+	ZZBIB_MEDIA_SECTION,
 	ZZBIB_PORTAL,
 	ZZBIB_PUB,
 	ZZBIB_PUB_SECTION,
@@ -137,8 +144,11 @@ describe('RCY-047: the walk and its atoms charge the record tally before they ar
 		const tally = openRecordTally(String(ZZBIB_MAIN_ID), 1_000_000);
 		run.atoms.recordTally = tally;
 		await resolveRecordAtoms(run.atoms, field, ZZBIB_MAIN_SECTION, ZZBIB_MAIN_ID);
-		// main → 3 references → 3 publications
-		expect(tally.chars).toBe(7 * PATH_NODE_CHARS);
+		// main → 3 references → 3 publications = 7 nodes; each of the 3 leaf
+		// events KEEPS a 3-step path (owners + positions), charged by that
+		// weight (RCZ-042 — a constant per node let an 11k-step path pin GBs)
+		expect(tally.chars).toBe(7 * PATH_NODE_CHARS + 3 * (3 * PATH_NODE_CHARS));
+		expect(tally.nodes).toBe(7);
 
 		const bounded = createExportRun();
 		bounded.atoms.recordTally = openRecordTally(String(ZZBIB_MAIN_ID), 6 * PATH_NODE_CHARS);
@@ -169,7 +179,88 @@ describe('RCY-047: the walk and its atoms charge the record tally before they ar
 			(sum, atom) => sum + atomCharsBound(atom) + PATH_NODE_CHARS,
 			0,
 		);
-		expect(tally.chars).toBe(7 * PATH_NODE_CHARS + atomCharges);
+		expect(tally.chars).toBe(7 * PATH_NODE_CHARS + 3 * (3 * PATH_NODE_CHARS) + atomCharges);
+	});
+
+	test('J RCZ-027 every relation fan-out visit is charged — a fan-out of empty leaves is bounded too', async () => {
+		// [PORTAL] as the LEAF: the walk fans out into the portal's own config
+		// children per locator (fanOutRelation). Those visits keep atoms only
+		// when a value is there; the bound must count the VISITS.
+		const plan = await compileExportPlan([{ path: [PORTAL] }], ZZBIB_MAIN_SECTION);
+		const field = plan.sections[0]?.fields[0] as NonNullable<
+			(typeof plan.sections)[0]
+		>['fields'][0];
+		const run = createExportRun();
+		const tally = openRecordTally(String(ZZBIB_MAIN_ID), 1_000_000);
+		run.atoms.recordTally = tally;
+		const atoms = await collectGridAtoms(
+			run,
+			field,
+			ZZBIB_MAIN_SECTION,
+			ZZBIB_MAIN_ID,
+			config.menu.applicationLang,
+			[],
+		);
+		const declared = 1; // the one declared node (the portal on the main record)
+		const visits = (tally.nodes ?? 0) - declared;
+		// FLOOR: 3 locators × at least one config child each
+		expect(visits, 'FLOOR: the fan-out visited').toBeGreaterThanOrEqual(3);
+		expect(
+			atoms.length,
+			'FLOOR: the fan-out kept atoms (so the visits are real reads)',
+		).toBeGreaterThan(0);
+		// THE VISITS ALONE REFUSE: a bound that admits everything this record
+		// charged EXCEPT its fan-out visits — exactly what a walk that did not
+		// charge them would total — refuses it.
+		const bounded = createExportRun();
+		bounded.atoms.recordTally = openRecordTally(
+			String(ZZBIB_MAIN_ID),
+			tally.chars - visits * PATH_NODE_CHARS,
+		);
+		const refusal = await collectGridAtoms(
+			bounded,
+			field,
+			ZZBIB_MAIN_SECTION,
+			ZZBIB_MAIN_ID,
+			config.menu.applicationLang,
+			[],
+		).catch((error: unknown) => error);
+		expect(isDedaloError(refusal) && refusal.code).toBe('export.record_too_large');
+	});
+
+	test('K RCZ-129 a captured media read is charged, kept or dropped; a repeat read is not', async () => {
+		const plan = await compileExportPlan(
+			[{ path: [step(ZZBIB_MEDIA_SECTION, ZZBIB_IMAGE, 'component_image')] }],
+			ZZBIB_MEDIA_SECTION,
+		);
+		const field = plan.sections[0]?.fields[0] as NonNullable<
+			(typeof plan.sections)[0]
+		>['fields'][0];
+		const charged = async (capture: boolean, dropped?: unknown[]) => {
+			const run = createExportRun();
+			if (capture) run.captureMedia = true;
+			if (dropped !== undefined) run.droppedMedia = dropped as never;
+			const tally = openRecordTally(String(ZZBIB_MEDIA_ID), 1_000_000);
+			run.atoms.recordTally = tally;
+			const atoms = await collectGridAtoms(
+				run,
+				field,
+				ZZBIB_MEDIA_SECTION,
+				ZZBIB_MEDIA_ID,
+				config.menu.applicationLang,
+				[],
+			);
+			const atomCharges = atoms.reduce(
+				(sum, atom) => sum + atomCharsBound(atom) + PATH_NODE_CHARS,
+				0,
+			);
+			return tally.chars - 2 * PATH_NODE_CHARS - atomCharges;
+		};
+		// without capture nothing but the node, its path and its atoms
+		expect(await charged(false)).toBe(0);
+		// a capturing walk: the one distinct address read is charged once
+		expect(await charged(true)).toBe(PATH_NODE_CHARS);
+		expect(await charged(true, [])).toBe(PATH_NODE_CHARS);
 	});
 });
 

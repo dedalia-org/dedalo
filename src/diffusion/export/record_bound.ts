@@ -27,6 +27,11 @@
  * the data, is refused at DEDALO_EXPORT_RECORD_MAX_CHARS. A node or an atom is
  * charged its text plus a fixed overhead ({@link PATH_NODE_CHARS}) — the
  * segment it carries — so an output of empty values is bounded too.
+ * RCZ-027/042/129 (Phase C re-audit): the RELATION FAN-OUT (fanOutRelation,
+ * every depth), the declared hop's path weight (a node carrying P steps is
+ * charged P × {@link PATH_NODE_CHARS}) and every captured media address charge
+ * it too, through ONE door ({@link chargeWalkNode}); the walk yields and asks
+ * the cursor's liveness inside the record.
  * Gate: test/unit/export_record_tally_native.test.ts.
  */
 
@@ -70,11 +75,58 @@ export interface RecordTally {
 	readonly record: number | string;
 	/** The run's bound; DEDALO_EXPORT_RECORD_MAX_CHARS when absent. */
 	readonly limit?: number;
+	/** Walk nodes charged so far ({@link chargeWalkNode}) — the yield cadence. */
+	nodes?: number;
+	/**
+	 * Asked every {@link WALK_CHECKPOINT_EVERY} walk nodes, INSIDE the record
+	 * (RCZ-027): a cut cursor (its lifetime or idle window) stops the walk there,
+	 * not at the next record boundary. Throws to stop.
+	 */
+	readonly checkpoint?: () => void;
 }
 
 /** A fresh tally for `record` under the run's bound. */
-export function openRecordTally(record: number | string, limit?: number): RecordTally {
-	return limit === undefined ? { chars: 0, record } : { chars: 0, record, limit };
+export function openRecordTally(
+	record: number | string,
+	limit?: number,
+	checkpoint?: () => void,
+): RecordTally {
+	return {
+		chars: 0,
+		record,
+		...(limit === undefined ? {} : { limit }),
+		...(checkpoint === undefined ? {} : { checkpoint }),
+	};
+}
+
+/**
+ * How many walk nodes run between two event-loop yields + checkpoints. A walk
+ * over cached records awaits only resolved promises (microtasks), so without a
+ * macrotask yield a half-million-node record starves every other request for
+ * its whole duration (RCZ-042 measured 13.7 s, a 100 ms timer fired 0 times).
+ */
+export const WALK_CHECKPOINT_EVERY = 1024;
+
+/**
+ * THE WALK NODE CHARGE (RCZ-027 / RCZ-042 / RCZ-129 — RCY-047 class: "charge
+ * every producer, by weight"). Every node a record's export walk visits — a
+ * declared hop, a fan-out (locator × child) visit at any depth (frames,
+ * compact and references sub-walks included), a captured media address — is
+ * charged `weight` BEFORE the work it stands for, so a walk whose leaves are
+ * empty is bounded by its node count, and a node that carries a P-step path is
+ * charged P steps. Every {@link WALK_CHECKPOINT_EVERY} nodes the walk yields
+ * one macrotask and asks the tally's checkpoint.
+ */
+export async function chargeWalkNode(
+	tally: RecordTally | undefined | null,
+	weight: number = PATH_NODE_CHARS,
+): Promise<void> {
+	if (tally === undefined || tally === null) return;
+	chargeRecordOutput(tally, weight, 'record output');
+	tally.nodes = (tally.nodes ?? 0) + 1;
+	if (tally.nodes % WALK_CHECKPOINT_EVERY !== 0) return;
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	tally.checkpoint?.();
 }
 
 /**

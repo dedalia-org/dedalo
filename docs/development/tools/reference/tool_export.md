@@ -93,7 +93,7 @@ Key options read by `get_export_grid` and `build_export_artifact`:
 
 Every limit refuses the export; nothing is ever cut short, because a cut value would look like the record's real value.
 
-- **One record.** Everything one record builds, in every format, counts towards `DEDALO_EXPORT_RECORD_MAX_CHARS`: each step the export takes through a relation, each value it keeps (with the separators that will join it), each `dedalo_raw` cell, each copy of a value that *Fill the gaps* repeats on another row, and the parents column. A record over the limit is refused with `export.record_too_large` `{limit, section_id}`.
+- **One record.** Everything one record builds, in every format, counts towards `DEDALO_EXPORT_RECORD_MAX_CHARS`: each step the export takes through a relation (also one that finds nothing, and a long chosen path counts each of its steps), each media file it reads, each value it keeps (with the separators that will join it), each `dedalo_raw` cell, each copy of a value that *Fill the gaps* repeats on another row, and the parents column. A record over the limit is refused with `export.record_too_large` `{limit, section_id}`.
 - **Columns.** A breakdown export creates one column per item position it spreads over; past `DEDALO_TABLE_MAX_COLUMNS` it is refused with `export.format_limit` `{format:'table_columns', limit}`.
 - **One answer.** See `ndjson_stream` above (`DEDALO_EXPORT_BUFFERED_MAX_CHARS`).
 - **A streamed export** that reaches its one-hour lifetime stops at the next record (`export.deadline_exceeded`), not after the rest of the records it had already fetched.

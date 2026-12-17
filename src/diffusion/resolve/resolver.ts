@@ -104,7 +104,12 @@ import {
 } from '../../core/security/host_component_read.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { getTermByLocator, getTermDataByLocator } from '../../core/ts_object/term_resolver.ts';
-import { chargeRecordOutput, PATH_NODE_CHARS, type RecordTally } from '../export/record_bound.ts';
+import {
+	chargeRecordOutput,
+	chargeWalkNode,
+	PATH_NODE_CHARS,
+	type RecordTally,
+} from '../export/record_bound.ts';
 import type { MetaValueIR, ParserContext, ValueMeta } from '../parsers/types.ts';
 import type {
 	FieldPlan,
@@ -4174,14 +4179,21 @@ export async function resolveRecordAtoms(
 		position: number,
 		ownerTipo: string,
 		ownerId: number | string,
-		indexVector: number[],
-		previousOwners: { sectionTipo: string; sectionId: number | string }[],
+		previous: HopLink | null,
+		reachedBy: number,
 	): Promise<void> => {
 		const step = chain[position] as ExportChainStep;
 		// Legacy guard: an empty component_tipo ends the subtree (no atoms).
 		if (step.tipo === '') return;
-		chargeRecordOutput(run.recordTally, PATH_NODE_CHARS, 'record output');
-		const hopOwners = [...previousOwners, { sectionTipo: ownerTipo, sectionId: ownerId }];
+		// RCZ-042: a node costs O(1) — its owner is ONE parent-linked frame, never
+		// a copy of the whole path so far — and is charged before its work.
+		await chargeWalkNode(run.recordTally);
+		const here: HopLink = {
+			sectionTipo: ownerTipo,
+			sectionId: ownerId,
+			reachedBy,
+			parent: previous,
+		};
 
 		if (position < chain.length - 1) {
 			// Relation HOP: the step's locators (stored slice or computed), recurse
@@ -4220,25 +4232,23 @@ export async function resolveRecordAtoms(
 				// different record). WC-2026-08-10-section-id-int-canonical.
 				const nextOwnerId = canonicalizeStoredSectionId(locator.section_id) as number | string;
 				await assertExportCrossing(run, locator.section_tipo, nextOwnerId, nextTipo);
-				await walk(
-					position + 1,
-					locator.section_tipo,
-					nextOwnerId,
-					[...indexVector, index],
-					hopOwners,
-				);
+				await walk(position + 1, locator.section_tipo, nextOwnerId, here, index);
 			}
 			return;
 		}
 
 		// LEAF: emit the event; relation-column leaves carry their stored
-		// locators (raw positions) for the grid_value per-target expansion.
+		// locators (raw positions) for the grid_value per-target expansion. The
+		// event KEEPS its path (owners + positions, position+1 entries each, and
+		// the projection builds one segment per step from them): charged by that
+		// weight BEFORE it is materialized (RCZ-042), so a long declared path is
+		// refused at the record bound, never held leaf after leaf.
+		chargeRecordOutput(run.recordTally, (position + 1) * PATH_NODE_CHARS, 'record output');
 		const atom: ExportLeafAtom = {
 			step,
 			ownerSectionTipo: ownerTipo,
 			ownerSectionId: ownerId,
-			indexVector,
-			hopOwners,
+			...materializeHopPath(here),
 		};
 		if (getColumnNameByModel(step.model) === 'relation') {
 			const owner = await loadExportRecord(run, ownerTipo, ownerId);
@@ -4284,6 +4294,26 @@ export async function resolveRecordAtoms(
 		out.push(atom);
 	};
 
-	await walk(0, sectionTipo, sectionId, [], []);
+	await walk(0, sectionTipo, sectionId, null, -1);
 	return out;
+}
+
+/** One owner on the export walk's CURRENT path, linked to the one before it. */
+interface HopLink {
+	sectionTipo: string;
+	sectionId: number | string;
+	/** The stored-locator position that reached this owner (-1 at the root). */
+	reachedBy: number;
+	parent: HopLink | null;
+}
+
+/** The path of `leaf` as the event carries it: owners root→leaf and the positions between them. */
+function materializeHopPath(leaf: HopLink): Pick<ExportLeafAtom, 'hopOwners' | 'indexVector'> {
+	const hopOwners: ExportLeafAtom['hopOwners'] = [];
+	const indexVector: number[] = [];
+	for (let link: HopLink | null = leaf; link !== null; link = link.parent) {
+		hopOwners.push({ sectionTipo: link.sectionTipo, sectionId: link.sectionId });
+		if (link.parent !== null) indexVector.push(link.reachedBy);
+	}
+	return { hopOwners: hopOwners.reverse(), indexVector: indexVector.reverse() };
 }

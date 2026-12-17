@@ -67,3 +67,34 @@ buffered/streamed size bounds; ordinary exports are byte-identical.
 - Gates: `export_record_tally_native` D2 (key order, caller index), D3 (count), F2 (exact serialized
   boundary). Mutants red: sorted key dropped (D2), ordinal = narrowed index (D2), count check dropped
   (D3), held-character count restored (F2).
+
+## Addendum 2026-12-17 — Phase C re-audit (Z6: RCZ-027, RCZ-042, RCZ-129, RCZ-028)
+
+CLASS (RCY-047, "charge every producer, by weight"): three producers of one record's export walk
+still charged nothing or a constant. All now charge through ONE door, `chargeWalkNode`
+(`record_bound.ts`), before the work:
+
+| Site | Before | After |
+|---|---|---|
+| relation fan-out (`atoms.ts` `fanOutRelation`, every depth: frames, compact and references sub-walks re-enter it) | nothing per visit; a fan-out of empty leaves was unbounded CPU | `PATH_NODE_CHARS` per (locator × child) visit |
+| declared walk (`resolver.ts` `resolveRecordAtoms`) | 64 per node, but every node copied two arrays as long as its depth and every leaf event kept them | a node is one parent-linked frame (O(1)); a leaf event is charged `(steps + 1) × PATH_NODE_CHARS` before its path is materialized |
+| media capture (`atoms.ts` `mediaCapture`) | nothing (a URL-less leaf resolves null and never reached `pushAtom`); dedupe by linear scan (O(M²)) | each NEW address of an atom charged `PATH_NODE_CHARS`; dedupe O(1) on the run's key index (`ExportRun.mediaKeys`) |
+
+Every `WALK_CHECKPOINT_EVERY` (1024) walk nodes the walk yields one macrotask and asks the cursor's
+liveness (`RecordTally.checkpoint` = `SelectionCursor.assertLive`): a cut cursor stops a heavy
+record's walk inside the record, and the walk no longer starves the event loop.
+
+RCZ-028 (judge before the data work): `assertExportDeclarationReadable` runs Gate A/B BEFORE it
+resolves the `dedalo_raw` frame columns, so the whole-section slot scans run only over pairs the
+caller was granted; a pair whose component the ontology does not know is never scanned (admins
+included).
+
+Wire: an export that passed before may now refuse `export.record_too_large` {limit, section_id}
+when its fan-out visits, its long declared path or its media reads push the record past
+`DEDALO_EXPORT_RECORD_MAX_CHARS` (default unchanged). A non-admin's denied `dedalo_raw` pair is
+refused `perm.denied` as before, sooner.
+
+Gates: `export_record_tally_native` A/B (leaf path weight), J (fan-out visits — the visits alone
+refuse), K (media capture); `export_gate_b_native` "THE ORDER, frame half". Mutants red: fan-out
+charge dropped (J), media charge dropped (K), leaf weight dropped (A, B, K), frame scan moved
+before Gate B (frame half).

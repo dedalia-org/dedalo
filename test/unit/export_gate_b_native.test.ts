@@ -67,9 +67,10 @@
  * Scratch band 931500-931599 (this file's own), swept in afterAll.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as dataframeSlots from '../../src/core/relations/dataframe_slots.ts';
 import {
 	ddoIsAuthorized,
 	getPermissions,
@@ -78,7 +79,10 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
-import { exportGridUnified } from '../../src/diffusion/export/grid.ts';
+import {
+	assertExportDeclarationReadable,
+	exportGridUnified,
+} from '../../src/diffusion/export/grid.ts';
 import { toolExportGetExportGrid } from '../../tools/tool_export/server/tool_export.ts';
 import {
 	ACL_ADMIN_USER_ID,
@@ -514,6 +518,52 @@ describe.if(DB_READY)('export Gate B — an unauthorized ddo segment is REFUSED'
 		expect(
 			(refusal as unknown as { coordinates?: Record<string, unknown> }).coordinates?.section_tipo,
 		).toBe(UNREADABLE_SECTION);
+	});
+
+	test('THE ORDER, frame half (RCZ-028): a dedalo_raw declaration is judged BEFORE any frame-column scan runs', async () => {
+		// resolveSectionSlotTipos is a whole-section jsonb scan per distinct top
+		// pair. It used to run for EVERY declared pair before Gate A/B, so a
+		// reader could make one request scan any matrix table 2000 times for
+		// components it holds no grant on. Counted on the module's own export.
+		const scans = spyOn(dataframeSlots, 'resolveSectionSlotTipos');
+		try {
+			const denied = Array.from({ length: 5 }, (_, i) => ({
+				path: [{ section_tipo: 'dd542', component_tipo: `x${i}` }],
+			}));
+			const options = {
+				...exportOf(
+					[{ section_tipo: SECTION, component_tipo: ACL_DENIED_COMPONENT }],
+					'dedalo_raw',
+				),
+				ar_ddo_to_export: [
+					{ path: [{ section_tipo: SECTION, component_tipo: ACL_DENIED_COMPONENT }] },
+					...denied,
+				],
+			};
+			const refusal = await refusalOf(assertExportDeclarationReadable(reader, options));
+			expect(refusal.code).toBe('perm.denied');
+			expect(scans).toHaveBeenCalledTimes(0);
+			// Non-degenerate: a GRANTED raw pair does reach the scan (once), so the
+			// zero above is the order, not a spy that never sees the call.
+			const granted = await assertExportDeclarationReadable(
+				reader,
+				exportOf([{ section_tipo: SECTION, component_tipo: ACL_GRANTED_COMPONENT }], 'dedalo_raw'),
+			);
+			expect(granted.frameColumns.map((column) => column.component_tipo)).toEqual([
+				ACL_GRANTED_COMPONENT,
+			]);
+			expect(scans).toHaveBeenCalledTimes(1);
+			// An admin's invented tipo costs no scan either (the ontology knows no such component).
+			scans.mockClear();
+			const adminDeclared = await assertExportDeclarationReadable(admin, {
+				...exportOf([], 'dedalo_raw'),
+				ar_ddo_to_export: denied,
+			});
+			expect(adminDeclared.frameColumns.length).toBe(0);
+			expect(scans).toHaveBeenCalledTimes(0);
+		} finally {
+			scans.mockRestore();
+		}
 	});
 
 	test('a GLOBAL ADMIN is exempt by design (the refusal is scoped, not universal)', async () => {
