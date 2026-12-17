@@ -1172,7 +1172,13 @@ export function servedTypeFolders(): string[] {
 	return mediaTypeFolderNames();
 }
 
-function typeFolderAlternation(): string {
+/**
+ * The type-folder alternation every served-tree rule carries (`3d|av|image|pdf|svg`
+ * by default). CONFIG-DERIVED (DEDALO_*_FOLDER), so root's copy script reads it as a
+ * hole judged by grammar, never as fixed text (scripts/media_rules_templates.ts
+ * @TYPEFOLDERS@, RCZ-043).
+ */
+export function typeFolderAlternation(): string {
 	return servedTypeFolders().map(escapeRegexLiteral).join('|');
 }
 
@@ -1232,10 +1238,19 @@ function anyCaseLiteral(value: string): string {
  * `original/`), nor any of `alsoRefused`.
  */
 function ruleBSegment(alsoRefused: readonly string[] = []): string {
-	const refused = [...new Set([...masterQualitiesFolded(), 'deleted', ...alsoRefused])]
+	return `(?!(?:${ruleBRefusedAlternation(alsoRefused)})/)[^/.][^/]*/`;
+}
+
+/**
+ * The names a Rule B segment refuses, case-classed and `|`-joined: every master tier
+ * (DEDALO_*_QUALITY_ORIGINAL, DEDALO_IMAGE_QUALITY_RETOUCHED — CONFIG-DERIVED, so a
+ * grammar-judged hole for root's copy script, @MASTERS@, RCZ-043), `deleted`, and
+ * `alsoRefused`.
+ */
+export function ruleBRefusedAlternation(alsoRefused: readonly string[] = []): string {
+	return [...new Set([...masterQualitiesFolded(), 'deleted', ...alsoRefused])]
 		.map(anyCaseLiteral)
 		.join('|');
-	return `(?!(?:${refused})/)[^/.][^/]*/`;
 }
 
 /**

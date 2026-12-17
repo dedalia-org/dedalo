@@ -112,3 +112,21 @@
 - **Gate reconciliation:** `media_protection_tripwire` GATE_CASES (+3 rows),
   `media_protection_served_drill` (both under a real nginx and Apache: 404; each name's
   mutant red).
+
+## Addendum 2026-12-17 — root's copy reads the config-derived names as grammar holes (RCZ-043)
+
+- **Shape before:** the engine writes the served type-folder alternation from
+  DEDALO_*_FOLDER and Rule B's refused list from the master-quality keys, but root's copy
+  script held both as FIXED release text, so an install that renamed a type folder (or, in
+  publication mode, a master quality) had every rules copy refused — installer stage 2 and
+  every refresh — and kept serving its previous copies.
+- **Shape after:** two new holes, `@TYPEFOLDERS@` (literal `|`-joined names, no hidden
+  one) and `@MASTERS@` (case-classed literal names, `deleted` required), read from the
+  copy and judged by grammar; an absent file renders the release defaults (templates
+  `default_typefolders`, `default_masters`). The engine's output is unchanged
+  (`typeFolderAlternation` / `ruleBRefusedAlternation` exported for the template generator).
+- **Gate reconciliation:** `media_rules_copy_native` (2c) — the REAL generator in a
+  subprocess under DEDALO_IMAGE_FOLDER=/img_2, DEDALO_AV_FOLDER=/vid and renamed image
+  master/retouched qualities: Apache and nginx, private and publication, copied
+  byte-equal; a regex, a hidden folder or a list without `deleted` refused (each check's
+  mutant red).

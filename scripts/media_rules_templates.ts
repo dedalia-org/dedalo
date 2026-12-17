@@ -18,6 +18,11 @@
  *   @HASH@       the config-hash comment (64 hex)
  *   @QUALITIES@  rule B's public-quality alternation (literal folders, `\.` escaped)
  *   @PREFIX@     the SVG envelope prefix `<media dir>/<image folder>` (literal)
+ *   @TYPEFOLDERS@ the served type-folder alternation (DEDALO_*_FOLDER — literal
+ *                names; RCZ-043), the release default in template default_typefolders
+ *   @MASTERS@    Rule B's refused-name list below the quality (the master tiers,
+ *                case-classed, and `deleted` — which the script REQUIRES; RCZ-043),
+ *                the release default in template default_masters
  *   @ADDONS@     (Apache) the MEDIA_HTACCESS_ADDONS lines — a CLOSED GRAMMAR the
  *                script checks line by line (RCX-245 ruling)
  *
@@ -36,6 +41,8 @@ import {
 	buildNginxConf,
 	buildNginxMap,
 	mediaRoot,
+	ruleBRefusedAlternation,
+	typeFolderAlternation,
 } from '../src/core/media/protection.ts';
 
 /** The script the templates live in. */
@@ -102,6 +109,8 @@ function holes(text: string, root: string): string {
 	let out = swap(text, root, '@ROOT@');
 	out = out.replace(/^# config-hash: [0-9a-f]{64}$/gm, '# config-hash: @HASH@');
 	out = swap(out, qualityAlternative().one, '@QUALITIES@');
+	out = swap(out, typeFolderAlternation(), '@TYPEFOLDERS@');
+	out = swap(out, ruleBRefusedAlternation(), '@MASTERS@');
 	out = swap(out, ADDON_SENTINEL, '@ADDONS@');
 	out = swap(out, `/dedalo/${envelopePrefix()}/`, '/dedalo/@PREFIX@/');
 	return swap(out, `/dedalo/${config.mediaDir}`, '/dedalo/@MEDIADIR@');
@@ -138,6 +147,9 @@ export function mediaRuleTemplates(): MediaRuleTemplate[] {
 		...raw.map(([name, text]) => ({ name, text: holes(text, root) })),
 		// The fixed text after each quality's folder (the script tokenizes the hole by it).
 		{ name: 'quality_mid', text: `${qualityAlternative().mid}\n` },
+		// The release defaults of the config-derived holes (an ABSENT file renders with them).
+		{ name: 'default_typefolders', text: `${typeFolderAlternation()}\n` },
+		{ name: 'default_masters', text: `${ruleBRefusedAlternation()}\n` },
 	];
 }
 

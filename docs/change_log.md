@@ -1326,6 +1326,16 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Installations that rename a media folder or a master quality can install and refresh their web-server media rules again.**
+
+    When an installation set its own name for a media folder (for example `DEDALO_IMAGE_FOLDER`)
+    or, with published media, for a master quality, the root script that copies the media rules
+    into the web server refused every copy: the installation step stopped, and a later refresh
+    kept the old rules, so the newer protections never reached the web server. The script now
+    accepts these names when they are plain folder names, and still refuses anything else.
+
+    Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
 - **A restore stopped while copying media no longer leaves a broken file that blocks running it again.**
 
     An archive restore copies the media files after writing the records. A copy that stopped part-way

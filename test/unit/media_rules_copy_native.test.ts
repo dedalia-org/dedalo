@@ -52,9 +52,9 @@ import {
 } from '../../scripts/media_rules_templates.ts';
 import { sameMapRules } from '../../src/core/install/host/web/nginx.ts';
 import {
+	addonTokens,
 	buildHtaccess,
 	buildNginxConf,
-	addonTokens,
 	buildNginxMap,
 	validateHtaccessAddons,
 } from '../../src/core/media/protection.ts';
@@ -139,6 +139,10 @@ function run(
 	};
 }
 
+const mustString = (value: string | undefined): string => {
+	if (value === undefined) throw new Error('the renamed render is missing a file');
+	return value;
+};
 const copied = (r: Run, name = 'media_protection.conf') => readFileSync(join(r.dest, name), 'utf8');
 
 /** A refusal: exit 1, REFUSED, nothing installed, and the planted marker never echoed. */
@@ -226,7 +230,7 @@ describe('(2) Apache (--apache): every .htaccess the generator writes is copied 
 	// Review C7a R3 #8: the Apache twin of the nginx non-default-holes legs — @MEDIADIR@
 	// (the type-folder <If>) and @PREFIX@ (the SVG envelope) filled with other values.
 	for (const mode of ['private', 'publication'] as const) {
-		test(`${mode}: another media dir (--media-dir m2) and image folder (img_2): accepted byte-equal`, () => {
+		test(`${mode}: another media dir (--media-dir m2) and envelope prefix (img_2): accepted byte-equal — the real folder rename is (2c)`, () => {
 			const text = htaccess(mode)
 				.split('/dedalo/media/')
 				.join('/dedalo/m2/')
@@ -243,6 +247,84 @@ describe('(2) Apache (--apache): every .htaccess the generator writes is copied 
 	test('control: the m2 text against the default --media-dir is refused', () => {
 		const text = htaccess('private').split('/dedalo/media/').join('/dedalo/m2/');
 		expectRefused(run({ [HTACCESS]: text }, ['--apache']));
+	});
+});
+
+/**
+ * RCZ-043: the type-folder alternation and Rule B's master list are CONFIG-DERIVED
+ * (DEDALO_*_FOLDER, DEDALO_*_QUALITY_ORIGINAL, DEDALO_IMAGE_QUALITY_RETOUCHED), so root
+ * reads them as holes judged by grammar. This leg runs the REAL generator under a renamed
+ * config (a subprocess: the config is frozen per process) — never a text substitution.
+ */
+describe('(2c) a renamed type folder and master quality: the real generator, copied byte-equal (RCZ-043)', () => {
+	const RENAMED = {
+		DEDALO_IMAGE_FOLDER: '/img_2',
+		DEDALO_AV_FOLDER: '/vid',
+		DEDALO_IMAGE_QUALITY_ORIGINAL: 'master',
+		DEDALO_IMAGE_QUALITY_RETOUCHED: 'retouched',
+	};
+	const QUALS = ['img_2/1.5MB', 'vid/404', 'thumb'];
+	const rendered = (() => {
+		const code = `const p = await import(${JSON.stringify(join(import.meta.dir, '../../src/core/media/protection.ts'))});
+const q = ${JSON.stringify(QUALS)};
+console.log(JSON.stringify({
+	root: /-f (\\S+)\\/\\.publication\\//.exec(p.buildNginxConf('private'))?.[1] ?? '',
+	apache_private: p.buildHtaccess('private', []),
+	apache_publication: p.buildHtaccess('publication', q),
+	nginx_private: p.buildNginxConf('private'),
+	nginx_publication: p.buildNginxConf('publication', q),
+	map: p.buildNginxMap(),
+}));`;
+		const proc = Bun.spawnSync([process.execPath, '-e', code], {
+			env: { ...process.env, ...RENAMED },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+		return JSON.parse(proc.stdout.toString()) as Record<string, string>;
+	})();
+	const at = (text: string, source: string) => text.split(rendered.root ?? '').join(source);
+	test('non-vacuous: the generator really wrote the renamed names', () => {
+		expect(rendered.apache_publication).toContain('(?:3d|vid|img_2|pdf|svg)');
+		expect(rendered.apache_publication).toContain('[mM][aA][sS][tT][eE][rR]');
+		expect(rendered.apache_publication).toContain('[rR][eE][tT][oO][uU][cC][hH][eE][dD]');
+	});
+	for (const mode of ['private', 'publication'] as const) {
+		test(`Apache ${mode}: accepted byte-equal`, () => {
+			const text = mustString(rendered[`apache_${mode}`]);
+			const dir = mkdtempSync(join(base, 'renamed_'));
+			const r = run(
+				{ [HTACCESS]: (source) => writeFileSync(join(source, HTACCESS), at(text, source)) },
+				['--apache'],
+			);
+			expect(r.code, r.err).toBe(0);
+			expect(copied(r)).toBe(at(text, r.source));
+			rmSync(dir, { recursive: true, force: true });
+		});
+		test(`nginx ${mode}: accepted byte-equal`, () => {
+			const text = mustString(rendered[`nginx_${mode}`]);
+			const map = mustString(rendered.map);
+			const r = run({
+				[SERVER]: (source) => writeFileSync(join(source, SERVER), at(text, source)),
+				[MAP]: map,
+			});
+			expect(r.code, r.err).toBe(0);
+			expect(copied(r)).toBe(at(text, r.source));
+		});
+	}
+	test('the holes are judged by grammar: a regex, a hidden folder, a list without deleted — refused', () => {
+		const text = mustString(rendered.apache_publication);
+		for (const [from, to] of [
+			['(?:3d|vid|img_2|pdf|svg)/', '(?:3d|vid|.*|pdf|svg)/'],
+			['(?:3d|vid|img_2|pdf|svg)/', '(?:3d|vid|\\.git|pdf|svg)/'],
+			['|[dD][eE][lL][eE][tT][eE][dD])/)[^/.][^/]*/)*[^/]*_', ')/)[^/.][^/]*/)*[^/]*_'],
+			['[mM][aA][sS][tT][eE][rR]|', '[mM][aA][sS][tT][eE][rR]|.+|'],
+		] as const) {
+			expect(text.includes(from), from).toBe(true);
+			const r = run({ [HTACCESS]: text.split(from).join(to) }, ['--apache']);
+			expect(r.code, `${from} -> ${to}`).toBe(1);
+			expect(r.err).toContain('REFUSED');
+		}
 	});
 });
 

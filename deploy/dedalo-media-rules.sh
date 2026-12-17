@@ -23,12 +23,17 @@
 #   - rule B's public-quality alternation (literal folders: [A-Za-z0-9_/-], `\.`);
 #   - the SVG envelope prefix `<media dir>/<image folder>` (a literal path whose
 #     first segment must be --media-dir, the root fact — RCY-194);
+#   - the served type-folder alternation (DEDALO_*_FOLDER: literal names, no hidden
+#     one) and rule B's refused names below the quality (the master tiers, case-
+#     classed literals, `deleted` REQUIRED) — config-derived, so grammar holes
+#     (RCZ-043), the release defaults rendering an absent file;
 #   - Apache only: MEDIA_HTACCESS_ADDONS, a CLOSED GRAMMAR (owner ruling RCX-245) —
 #     the engine's own (protection.ts addonLineRefusal), judged again here by root:
 #     `RewriteRule <pattern> - [L]` / `[R=404,L]`, `RewriteCond %{<fixed var>}
 #     <pattern> [NC|OR]` (never a file test), `SetEnvIf <fixed attribute> <pattern>
 #     DEDALO_*[=v]`, `Header [always] <action> <CORS/caching name> [value]
-#     [env=[!]DEDALO_*]` (never expr=), balanced `<IfModule mod_headers|setenvif|
+#     [env=[!]DEDALO_*]` (a literal value or %{DEDALO_*}e; never expr= or another
+#     %; read as Apache reads words — RCZ-044/064), balanced `<IfModule mod_headers|setenvif|
 #     rewrite.c>`, `AddHandler default-handler .<ext>…`.
 # The media root (--source) and the media URL dir (--media-dir) are ROOT FACTS
 # from the instance's frozen plan, never read out of the file. Anything else —
@@ -198,7 +203,7 @@ location ^~ /dedalo/@MEDIADIR@/ {
 	}
 
 	# Only the media TYPE folders are ever served; no `deleted/` dir at any depth.
-	location ~ ^/dedalo/@MEDIADIR@/(?!(?:3d|av|image|pdf|svg)/) {
+	location ~ ^/dedalo/@MEDIADIR@/(?!(?:@TYPEFOLDERS@)/) {
 		deny all;
 		return 404;
 	}
@@ -267,7 +272,7 @@ location ^~ /dedalo/@MEDIADIR@/ {
 	}
 
 	# Only the media TYPE folders are ever served; no `deleted/` dir at any depth.
-	location ~ ^/dedalo/@MEDIADIR@/(?!(?:3d|av|image|pdf|svg)/) {
+	location ~ ^/dedalo/@MEDIADIR@/(?!(?:@TYPEFOLDERS@)/) {
 		deny all;
 		return 404;
 	}
@@ -335,7 +340,7 @@ location ^~ /dedalo/@MEDIADIR@/ {
 	}
 
 	# Only the media TYPE folders are ever served; no `deleted/` dir at any depth.
-	location ~ ^/dedalo/@MEDIADIR@/(?!(?:3d|av|image|pdf|svg)/) {
+	location ~ ^/dedalo/@MEDIADIR@/(?!(?:@TYPEFOLDERS@)/) {
 		deny all;
 		return 404;
 	}
@@ -346,7 +351,7 @@ location ^~ /dedalo/@MEDIADIR@/ {
 
 	# 2. Rule B: public quality folders. Allowed when the publication marker exists
 	#    OR the logged-in auth cookie is valid. The file name identifies the record.
-	location ~ "^/dedalo/@MEDIADIR@/(?:@QUALITIES@)/(?:(?!(?:[oO][rR][iI][gG][iI][nN][aA][lL]|[mM][oO][dD][iI][fF][iI][eE][dD]|[dD][eE][lL][eE][tT][eE][dD])/)[^/.][^/]*/)*[^/]*_(?<dd_s>[a-z0-9]+)_(?<dd_i>[0-9]+)(?:_lg-[a-zA-Z0-9-]{2,12})?\.[A-Za-z0-9]+$" {
+	location ~ "^/dedalo/@MEDIADIR@/(?:@QUALITIES@)/(?:(?!(?:@MASTERS@)/)[^/.][^/]*/)*[^/]*_(?<dd_s>[a-z0-9]+)_(?<dd_i>[0-9]+)(?:_lg-[a-zA-Z0-9-]{2,12})?\.[A-Za-z0-9]+$" {
 		set $dd_pass 0;
 		if (-f @ROOT@/.publication/auth/$dedalo_auth_key) { set $dd_pass 1; }
 		if (-f @ROOT@/.publication/pub/${dd_s}_${dd_i})   { set $dd_pass 1; }
@@ -464,12 +469,12 @@ RewriteRule (^|/)\.publication(/|$) - [R=404,L]
 # at any depth: soft-deleted files keep grammar-valid names. Both as a 404.
 <IfModule mod_rewrite.c>
 RewriteEngine On
-RewriteRule !^(?:3d|av|image|pdf|svg)/ - [R=404,L]
+RewriteRule !^(?:@TYPEFOLDERS@)/ - [R=404,L]
 RewriteRule (?i)(^|/)deleted/ - [R=404,L]
 </IfModule>
 # FAIL CLOSED without mod_rewrite: refused (403) rather than served.
 <IfModule !mod_rewrite.c>
-	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:3d|av|image|pdf|svg)/# || %{REQUEST_URI} =~ m#/deleted/#i">
+	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:@TYPEFOLDERS@)/# || %{REQUEST_URI} =~ m#/deleted/#i">
 		Require all denied
 	</If>
 </IfModule>
@@ -548,12 +553,12 @@ RewriteRule (^|/)\.publication(/|$) - [R=404,L]
 # at any depth: soft-deleted files keep grammar-valid names. Both as a 404.
 <IfModule mod_rewrite.c>
 RewriteEngine On
-RewriteRule !^(?:3d|av|image|pdf|svg)/ - [R=404,L]
+RewriteRule !^(?:@TYPEFOLDERS@)/ - [R=404,L]
 RewriteRule (?i)(^|/)deleted/ - [R=404,L]
 </IfModule>
 # FAIL CLOSED without mod_rewrite: refused (403) rather than served.
 <IfModule !mod_rewrite.c>
-	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:3d|av|image|pdf|svg)/# || %{REQUEST_URI} =~ m#/deleted/#i">
+	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:@TYPEFOLDERS@)/# || %{REQUEST_URI} =~ m#/deleted/#i">
 		Require all denied
 	</If>
 </IfModule>
@@ -648,12 +653,12 @@ RewriteRule (^|/)\.publication(/|$) - [R=404,L]
 # at any depth: soft-deleted files keep grammar-valid names. Both as a 404.
 <IfModule mod_rewrite.c>
 RewriteEngine On
-RewriteRule !^(?:3d|av|image|pdf|svg)/ - [R=404,L]
+RewriteRule !^(?:@TYPEFOLDERS@)/ - [R=404,L]
 RewriteRule (?i)(^|/)deleted/ - [R=404,L]
 </IfModule>
 # FAIL CLOSED without mod_rewrite: refused (403) rather than served.
 <IfModule !mod_rewrite.c>
-	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:3d|av|image|pdf|svg)/# || %{REQUEST_URI} =~ m#/deleted/#i">
+	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:@TYPEFOLDERS@)/# || %{REQUEST_URI} =~ m#/deleted/#i">
 		Require all denied
 	</If>
 </IfModule>
@@ -751,12 +756,12 @@ RewriteRule (^|/)\.publication(/|$) - [R=404,L]
 # at any depth: soft-deleted files keep grammar-valid names. Both as a 404.
 <IfModule mod_rewrite.c>
 RewriteEngine On
-RewriteRule !^(?:3d|av|image|pdf|svg)/ - [R=404,L]
+RewriteRule !^(?:@TYPEFOLDERS@)/ - [R=404,L]
 RewriteRule (?i)(^|/)deleted/ - [R=404,L]
 </IfModule>
 # FAIL CLOSED without mod_rewrite: refused (403) rather than served.
 <IfModule !mod_rewrite.c>
-	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:3d|av|image|pdf|svg)/# || %{REQUEST_URI} =~ m#/deleted/#i">
+	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:@TYPEFOLDERS@)/# || %{REQUEST_URI} =~ m#/deleted/#i">
 		Require all denied
 	</If>
 </IfModule>
@@ -779,7 +784,7 @@ RewriteRule ^ - [L]
 #    diffusion engine maintains. The file name identifies the record:
 #    ...{component_tipo}_{section_tipo}_{section_id}[_lg-xxx].ext
 RewriteCond "@ROOT@/.publication/pub/$1_$2" -f
-RewriteRule ^(?:@QUALITIES@)/(?:(?!(?:[oO][rR][iI][gG][iI][nN][aA][lL]|[mM][oO][dD][iI][fF][iI][eE][dD]|[dD][eE][lL][eE][tT][eE][dD])/)[^/.][^/]*/)*[^/]*_([a-z0-9]+)_([0-9]+)(?:_lg-[a-zA-Z0-9-]{2,12})?\.[A-Za-z0-9]+$ - [L]
+RewriteRule ^(?:@QUALITIES@)/(?:(?!(?:@MASTERS@)/)[^/.][^/]*/)*[^/]*_([a-z0-9]+)_([0-9]+)(?:_lg-[a-zA-Z0-9-]{2,12})?\.[A-Za-z0-9]+$ - [L]
 
 # 3. Default deny: 404 hides the existence of unpublished media.
 RewriteRule ^ - [R=404,L]
@@ -857,12 +862,12 @@ RewriteRule (^|/)\.publication(/|$) - [R=404,L]
 # at any depth: soft-deleted files keep grammar-valid names. Both as a 404.
 <IfModule mod_rewrite.c>
 RewriteEngine On
-RewriteRule !^(?:3d|av|image|pdf|svg)/ - [R=404,L]
+RewriteRule !^(?:@TYPEFOLDERS@)/ - [R=404,L]
 RewriteRule (?i)(^|/)deleted/ - [R=404,L]
 </IfModule>
 # FAIL CLOSED without mod_rewrite: refused (403) rather than served.
 <IfModule !mod_rewrite.c>
-	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:3d|av|image|pdf|svg)/# || %{REQUEST_URI} =~ m#/deleted/#i">
+	<If "%{REQUEST_URI} !~ m#^/dedalo/@MEDIADIR@/(?:@TYPEFOLDERS@)/# || %{REQUEST_URI} =~ m#/deleted/#i">
 		Require all denied
 	</If>
 </IfModule>
@@ -885,7 +890,7 @@ RewriteRule ^ - [L]
 #    diffusion engine maintains. The file name identifies the record:
 #    ...{component_tipo}_{section_tipo}_{section_id}[_lg-xxx].ext
 RewriteCond "@ROOT@/.publication/pub/$1_$2" -f
-RewriteRule ^(?:@QUALITIES@)/(?:(?!(?:[oO][rR][iI][gG][iI][nN][aA][lL]|[mM][oO][dD][iI][fF][iI][eE][dD]|[dD][eE][lL][eE][tT][eE][dD])/)[^/.][^/]*/)*[^/]*_([a-z0-9]+)_([0-9]+)(?:_lg-[a-zA-Z0-9-]{2,12})?\.[A-Za-z0-9]+$ - [L]
+RewriteRule ^(?:@QUALITIES@)/(?:(?!(?:@MASTERS@)/)[^/.][^/]*/)*[^/]*_([a-z0-9]+)_([0-9]+)(?:_lg-[a-zA-Z0-9-]{2,12})?\.[A-Za-z0-9]+$ - [L]
 
 # MEDIA_HTACCESS_ADDONS (from config)
 @ADDONS@
@@ -897,6 +902,14 @@ DEDALO_TEMPLATE
 	;;
 	quality_mid) cat <<'DEDALO_TEMPLATE'
 /(?:(?!(?:[oO][rR][iI][gG][iI][nN][aA][lL]|[mM][oO][dD][iI][fF][iI][eE][dD]|[dD][eE][lL][eE][tT][eE][dD]|[tT][hH][uU][mM][bB]|[pP][oO][sS][tT][eE][rR][fF][rR][aA][mM][eE])/)[^/.][^/]*/)*
+DEDALO_TEMPLATE
+	;;
+	default_typefolders) cat <<'DEDALO_TEMPLATE'
+3d|av|image|pdf|svg
+DEDALO_TEMPLATE
+	;;
+	default_masters) cat <<'DEDALO_TEMPLATE'
+[oO][rR][iI][gG][iI][nN][aA][lL]|[mM][oO][dD][iI][fF][iI][eE][dD]|[dD][eE][lL][eE][tT][eE][dD]
 DEDALO_TEMPLATE
 	;;
 	*) return 1 ;;
@@ -924,6 +937,8 @@ render() {
 			line = repl(line, "@HASH@", ENVIRON["DD_HASH"])
 			line = repl(line, "@QUALITIES@", ENVIRON["DD_QUALITIES"])
 			line = repl(line, "@PREFIX@", ENVIRON["DD_PREFIX"])
+			line = repl(line, "@TYPEFOLDERS@", ENVIRON["DD_TYPEFOLDERS"])
+			line = repl(line, "@MASTERS@", ENVIRON["DD_MASTERS"])
 			line = repl(line, "@MEDIADIR@", ENVIRON["DD_MEDIADIR"])
 			print line
 		}' "$WORK/template" > "$2"
@@ -1004,10 +1019,19 @@ qualities_of() { # qualities_of <copy> <template holding @QUALITIES@> <source>
 			if (pre == "" && (i = index($0, "@QUALITIES@")) > 0) {
 				pre = repl(substr($0, 1, i - 1), "@MEDIADIR@", md)
 				post = repl(substr($0, i + length("@QUALITIES@")), "@MEDIADIR@", md)
+				# a later hole on the line (@MASTERS@, RCZ-043): the alternation ends at the
+				# LAST occurrence of the fixed text before it; the render compare judges the rest
+				if ((m = index(post, "@MASTERS@")) > 0) { cut = substr(post, 1, m - 1); post = "" }
 			}
 			next
 		}
-		pre != "" && index($0, pre) == 1 && length($0) > length(pre) + length(post) &&
+		pre != "" && cut != "" && index($0, pre) == 1 {
+			rest = substr($0, length(pre) + 1); at = 0
+			for (k = 1; k <= length(rest) - length(cut); k++) if (substr(rest, k, length(cut)) == cut) at = k
+			if (at > 1) print substr(rest, 1, at - 1)
+			exit
+		}
+		pre != "" && cut == "" && index($0, pre) == 1 && length($0) > length(pre) + length(post) &&
 			substr($0, length($0) - length(post) + 1) == post {
 			print substr($0, length(pre) + 1, length($0) - length(pre) - length(post))
 			exit
@@ -1067,6 +1091,61 @@ quality_alternation_ok() {
 			}
 			exit 0
 		}'
+}
+# hole_of <copy> <template> <TAG> — the copy's text where the template's FIRST line holding
+# <TAG> has it: that line's fixed text before and after the hole (the other holes already
+# read filled from DD_*) brackets it. Empty when no copy line has that shape.
+hole_of() {
+	template "$2" > "$WORK/htemplate" || refuse "no template $2 in this script"
+	DD_TAG="$3" LC_ALL=C awk '
+		function repl(s, tag, val,   out, i) {
+			out = ""
+			while ((i = index(s, tag)) > 0) { out = out substr(s, 1, i - 1) val; s = substr(s, i + length(tag)) }
+			return out s
+		}
+		function fill(s) {
+			s = repl(s, "@MEDIADIR@", ENVIRON["DD_MEDIADIR"])
+			s = repl(s, "@QUALITIES@", ENVIRON["DD_QUALITIES"])
+			return repl(s, "@TYPEFOLDERS@", ENVIRON["DD_TYPEFOLDERS"])
+		}
+		FNR == NR {
+			if (pre == "" && (i = index($0, ENVIRON["DD_TAG"])) > 0) {
+				pre = fill(substr($0, 1, i - 1)); post = fill(substr($0, i + length(ENVIRON["DD_TAG"])))
+			}
+			next
+		}
+		pre != "" && index($0, pre) == 1 && length($0) > length(pre) + length(post) &&
+			substr($0, length($0) - length(post) + 1) == post {
+			print substr($0, length(pre) + 1, length($0) - length(pre) - length(post))
+			exit
+		}' "$WORK/htemplate" "$1"
+}
+
+# THE CONFIG-DERIVED HOLES (RCZ-043): the engine writes them from DEDALO_*_FOLDER and the
+# master-quality keys, so an install that renames one writes other text — judged here by
+# GRAMMAR, never compared to the release default.
+# typefolders_of <copy> <template> <source> — `|`-joined literal names ([A-Za-z0-9_-], `\.`
+# escaped, never a leading dot). More names serve more of the instance's OWN media dir;
+# none is a regex.
+typefolders_of() {
+	t=$(hole_of "$1" "$2" @TYPEFOLDERS@)
+	[ -n "$t" ] || refuse "$3: the served type-folder list is missing"
+	printf '%s\n' "$t" | LC_ALL=C grep -Eqx '([A-Za-z0-9_-]|\\\.)+(\|([A-Za-z0-9_-]|\\\.)+)*' ||
+		refuse "$3: the served type folders are not literal folder names"
+	case "|$t" in *'|\.'*) refuse "$3: a served type folder is a hidden name" ;; esac
+	printf '%s' "$t"
+}
+# masters_of <copy> <template> <source> — Rule B's refused names below the quality: case-
+# classed literal names (`[xX]`, digits, `_`, `-`, `\.`), `|`-joined, and `deleted` among
+# them (the soft-delete store is never served — RCX-254). Fewer master names than the
+# release default is the instance's own config, not a root guarantee. Empty: no rule B.
+masters_of() {
+	m=$(hole_of "$1" "$2" @MASTERS@)
+	[ -n "$m" ] || return 0
+	printf '%s\n' "$m" | LC_ALL=C grep -Eqx '(\[[A-Za-z][A-Za-z]\]|[0-9_-]|\\\.)+(\|(\[[A-Za-z][A-Za-z]\]|[0-9_-]|\\\.)+)*' ||
+		refuse "$3: rule B's refused names are not literal folder names"
+	case "|$m|" in *'|[dD][eE][lL][eE][tT][eE][dD]|'*) ;; *) refuse "$3: rule B no longer refuses deleted/" ;; esac
+	printf '%s' "$m"
 }
 prefix_of() { # prefix_of <copy> <envelope start> <source>
 	p=$(between "$1" "$2" '/(?:[^/]+/)*svg/')
@@ -1232,6 +1311,9 @@ match_any() {
 }
 
 export DD_ROOT="$ROOT" DD_MEDIADIR="$MEDIA_DIR" DD_HASH="" DD_QUALITIES="" DD_PREFIX=""
+DEFAULT_TYPEFOLDERS=$(template default_typefolders) || refuse "no template default_typefolders in this script"
+DEFAULT_MASTERS=$(template default_masters) || refuse "no template default_masters in this script"
+export DD_TYPEFOLDERS="$DEFAULT_TYPEFOLDERS" DD_MASTERS="$DEFAULT_MASTERS"
 export DD_ADDONS_FILE="$WORK/addons"
 : > "$WORK/addons"
 
@@ -1252,6 +1334,10 @@ server_copy() {
 	DD_HASH=$(hash_of "$WORK/server.source" "$src") || exit 1
 	if [ "$APACHE" = 1 ]; then
 		DD_QUALITIES=$(qualities_of "$WORK/server.source" apache_publication "$src") || exit 1
+		export DD_QUALITIES
+		DD_TYPEFOLDERS=$(typefolders_of "$WORK/server.source" apache_private "$src") || exit 1
+		export DD_TYPEFOLDERS
+		DD_MASTERS=$(masters_of "$WORK/server.source" apache_publication "$src") || exit 1
 		DD_PREFIX=$(prefix_of "$WORK/server.source" 'm#^/dedalo/' "$src") || exit 1
 		addons_of "$WORK/server.source" "$WORK/addons"
 		bad=$(addon_refusal "$WORK/addons")
@@ -1259,9 +1345,13 @@ server_copy() {
 		set -- apache_off apache_private apache_private_addons apache_publication apache_publication_addons
 	else
 		DD_QUALITIES=$(qualities_of "$WORK/server.source" nginx_publication "$src") || exit 1
+		export DD_QUALITIES
+		DD_TYPEFOLDERS=$(typefolders_of "$WORK/server.source" nginx_private "$src") || exit 1
+		export DD_TYPEFOLDERS
+		DD_MASTERS=$(masters_of "$WORK/server.source" nginx_publication "$src") || exit 1
 		set -- nginx_off nginx_private nginx_publication
 	fi
-	export DD_HASH DD_QUALITIES DD_PREFIX
+	export DD_HASH DD_QUALITIES DD_PREFIX DD_TYPEFOLDERS DD_MASTERS
 	match_any "$WORK/server.source" "$out" "$@" ||
 		refuse "$src is not this release's media rules (byte for byte, holes aside) — regenerate it with this release (log in once, or restart the engine)"
 }
