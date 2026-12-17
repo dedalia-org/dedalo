@@ -16,7 +16,8 @@
  *     empty / `.` / `..` segment;
  *   - a PUT additionally: no hidden segment at all, ≥ type/quality/file (a bare type folder
  *     is the ancestor of its master dir — MEDIA-05), never under a segment equal to
- *     `original`/`modified` in any letter case, not a working file, an active document or a
+ *     `original`/`modified` or the soft-delete store `deleted` (SOFT_DELETE_DIR), in any
+ *     letter case, not a working file, an active document or a
  *     script (the hardening block 404s all three for everyone, in any letter case), and a
  *     basename the grammar parses (a file the gate can never serve is
  *     never copied);
@@ -41,6 +42,14 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 
 /** The master tiers EVERY install has (protection.ts masterQualities' literals). */
 export const ALWAYS_MASTER_TIERS = ['original', 'modified'] as const;
+
+/**
+ * The soft-delete store (`<dir>/deleted/`, the bulk `<dir>/deleted/<process>/`): its files
+ * keep grammar-valid names, and the hardening 404s the dir at any depth in any letter case
+ * (protection.ts `(^|/)deleted/`). The engine's copy planner never sends one (RCZ-271);
+ * refusing it here is the agent's own defence in depth.
+ */
+export const SOFT_DELETE_DIR = 'deleted';
 
 /** `pub/<key>` — the grammar's two captures joined, exactly what Rule B stats. */
 export const MARKER_KEY = /^[a-z0-9]+_[0-9]+$/;
@@ -74,6 +83,7 @@ export type MediaPathRefusal =
   | 'reserved_segment'
   | 'too_shallow'
   | 'master_tier'
+  | 'deleted_store'
   | 'working_file'
   | 'denied_extension'
   | 'grammar'
@@ -138,15 +148,24 @@ function isWorkingFile(basename: string): boolean {
   return (MEDIA_WORKING_FILE_EXTENSIONS as readonly string[]).includes(extension);
 }
 
+/** A directory segment no put may sit under, in any letter case: a master tier or the soft-delete store. */
+function directoryRefusal(directories: string[]): MediaPathVerdict | null {
+  const tiers: readonly string[] = ALWAYS_MASTER_TIERS;
+  const master = directories.find(segment => tiers.includes(segment.toLowerCase()));
+  if (master !== undefined) {
+    return refuse('master_tier', `'${master}' is a master tier: masters never leave the work host`);
+  }
+  const store = directories.find(segment => segment.toLowerCase() === SOFT_DELETE_DIR);
+  if (store === undefined) return null;
+  return refuse('deleted_store', `'${store}' is the soft-delete store the gate never serves`);
+}
+
 function putRefusal(segments: string[]): MediaPathVerdict | null {
   if (segments.length < MIN_PUT_SEGMENTS) {
     return refuse('too_shallow', 'a put names <type>/<quality>/…/<file>');
   }
-  const tiers: readonly string[] = ALWAYS_MASTER_TIERS;
-  const master = segments.slice(0, -1).find(segment => tiers.includes(segment.toLowerCase()));
-  if (master !== undefined) {
-    return refuse('master_tier', `'${master}' is a master tier: masters never leave the work host`);
-  }
+  const directory = directoryRefusal(segments.slice(0, -1));
+  if (directory !== null) return directory;
   const basename = segments[segments.length - 1] ?? '';
   if (isWorkingFile(basename)) return refuse('working_file', `'${basename}' is a working file the gate never serves`);
   if (DENIED_EXTENSION.test(basename)) {

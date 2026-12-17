@@ -310,15 +310,21 @@ describe('media protection: the three enforcement surfaces stay in lockstep', ()
  * RC remediation C5 (2026-12-11): the rows the GATES decide differently since TEMPLATE 5,
  * run through all four generated surfaces (work/host × Apache/nginx) AND the publication-copy
  * classifier + its walk scope (diffusion media_copy.ts / copy_scope.ts — RCZ-271: built from
- * the same ruleBPathPattern). Not (yet) in CASES: the host agent's put classifier is a
- * separate lane's file and still disagrees on these rows — recorded as its needed change,
- * never by weakening a row here.
+ * the same ruleBPathPattern) AND the host agent's media.put classifier (its defence in depth:
+ * the engine's copy planner never sends one of these refused rows). The agent checks SHAPE
+ * only (PUBLICATION_HOST_SPEC §2.6): it refuses every master, hidden and deleted/ row; a row
+ * refused only because its tier is private is the engine's decision, so it names that in
+ * `agentAccepts` — a reason, never a silent skip.
  *
  *  - RCY-219: a section's initial_media_path segment(s) between the type folder and the
  *    public quality; never a master tier, a hidden or a deleted/ segment, either side.
  *  - RCX-254: a `deleted/` dir below a public quality (soft delete, bulk store).
  */
-const GATE_CASES: { path: string; key: string | null; why: string }[] = [
+/** A row the agent's shape check accepts: which tiers are public is the engine's to know. */
+const ENGINE_DECIDES_TIER =
+	'tier publicity is the engine’s decision; the agent checks shape (§2.6)';
+
+const GATE_CASES: { path: string; key: string | null; why: string; agentAccepts?: string }[] = [
 	{ path: 'image/sub/1.5MB/0/test94_test3_5.jpg', key: 'test3_5', why: 'one initial segment' },
 	{ path: 'image/a/b/1.5MB/0/test94_test3_5.jpg', key: 'test3_5', why: 'a two-segment initial' },
 	{ path: 'av/sub/404/test94_test3_5.mp4', key: 'test3_5', why: 'initial path, av' },
@@ -344,30 +350,45 @@ const GATE_CASES: { path: string; key: string | null; why: string }[] = [
 		path: 'image/6MB/1.5MB/0/test94_test3_5.jpg',
 		key: null,
 		why: 'a private tier, public-named bucket',
+		agentAccepts: ENGINE_DECIDES_TIER,
 	},
 	{
 		path: 'av/1080/404/test94_test3_5.mp4',
 		key: null,
 		why: 'a private av tier, public-named bucket',
+		agentAccepts: ENGINE_DECIDES_TIER,
 	},
-	{ path: 'av/720/404/test94_test3_5.mp4', key: null, why: 'another private av tier' },
+	{
+		path: 'av/720/404/test94_test3_5.mp4',
+		key: null,
+		why: 'another private av tier',
+		agentAccepts: ENGINE_DECIDES_TIER,
+	},
 	// RCZ-149: the image SVG envelope folder and the av transcription tier are written at
 	// the quality position too — a bucket named like a public tier under them is theirs
 	{
 		path: 'image/svg/1.5MB/test94_test3_5.svg',
 		key: null,
 		why: 'the SVG envelope, public-named bucket',
+		agentAccepts: ENGINE_DECIDES_TIER,
 	},
-	{ path: 'image/svg/thumb/test94_test3_5.svg', key: null, why: 'the SVG envelope, thumb bucket' },
+	{
+		path: 'image/svg/thumb/test94_test3_5.svg',
+		key: null,
+		why: 'the SVG envelope, thumb bucket',
+		agentAccepts: ENGINE_DECIDES_TIER,
+	},
 	{
 		path: 'av/audio_tr/404/test94_test3_5.wav',
 		key: null,
 		why: 'the transcription tier, public-named bucket',
+		agentAccepts: ENGINE_DECIDES_TIER,
 	},
 	{
 		path: 'image/sub/6MB/1.5MB/0/test94_test3_5.jpg',
 		key: null,
 		why: 'an initial, then a private tier',
+		agentAccepts: ENGINE_DECIDES_TIER,
 	},
 	// …while under a PUBLIC tier the same nesting is that public tier's own file
 	{
@@ -471,6 +492,28 @@ describe('media protection: Rule B crosses initial_media_path, never a master or
 		]) {
 			expect(scopeOf(pruned), pruned).toBeNull();
 		}
+	});
+
+	test('RCZ-271: the host AGENT refuses every gate row Rule B refuses by shape, with the same key otherwise', () => {
+		let refused = 0;
+		let engineDecides = 0;
+		for (const row of GATE_CASES) {
+			const verdict = classifyAgentMediaPath(row.path, 'put');
+			const label = `agent put: ${row.path} (${row.why})`;
+			if (row.key !== null) {
+				expect(verdict.ok ? verdict.key : null, label).toBe(row.key);
+			} else if (row.agentAccepts !== undefined) {
+				engineDecides++;
+				// pinned both ways: an agent that learns to refuse it drops the exemption here
+				expect(verdict.ok, `${label}: ${row.agentAccepts}`).toBe(true);
+			} else {
+				refused++;
+				expect(verdict.ok, label).toBe(false);
+			}
+		}
+		// floors: the master, hidden and deleted/ rows were judged, and the exemptions are few
+		expect(refused).toBeGreaterThanOrEqual(8);
+		expect(engineDecides).toBeLessThan(refused);
 	});
 
 	test('every deleted/ row is ALSO denied by the hardening, before Rule B, on all four', () => {
