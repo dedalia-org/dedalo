@@ -106,6 +106,7 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
+import { fsyncDirectory } from '../../../core/files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import {
 	filterPublicQualities,
@@ -549,8 +550,9 @@ async function hashStable(
 /**
  * UNIQUE tmp (0600, 'wx': never an existing file) → write → fsync → rename: a reader sees
  * the old file or the new, never a torn one; a failure removes the tmp. Called ONLY under
- * the compaction lock, so a temp sibling it finds is one a crashed compaction left: swept
- * first (temp siblings are only ever created here).
+ * its file's lock (the sha cache's compaction lock, the witness lock), so a temp sibling of
+ * THAT file it finds is one a crashed writer left: swept first (temp siblings are only ever
+ * created here).
  */
 async function writeAtomic(file: string, text: string): Promise<void> {
 	const prefix = `${path.basename(file)}.`;
@@ -976,13 +978,26 @@ function judgeStoreWitness(
 	return witness === null || identity.origin === 'rebuild' ? 'adopt' : 'foreign';
 }
 
-/** Record `id` as the witness (atomic; the state dir is the copy worker's own). */
+/**
+ * Record `id` as the witness — under the witness's own flock (review of RCZ-163: rounds plan
+ * concurrently in one process and a CLI reconcile in another; writeAtomic sweeps its temp
+ * siblings, so two unlocked adopters deleted each other's temp). A busy lock skips: the
+ * holder is adopting the same store. Durable: the state dir is fsynced after the rename, so
+ * a power loss never reverts the witness to absent (which would adopt any store next boot).
+ */
 async function adoptStoreWitness(id: string): Promise<void> {
-	await fs.mkdir(mediaCopyStateDir(), { recursive: true, mode: 0o700 });
-	await writeAtomic(
-		path.join(mediaCopyStateDir(), STORE_WITNESS_FILE),
-		`${JSON.stringify({ id })}\n`,
-	);
+	const dir = mediaCopyStateDir();
+	await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+	const witness = path.join(dir, STORE_WITNESS_FILE);
+	const held = holdFileLock(`${witness}.lock`);
+	if (held === null) return;
+	try {
+		if ((await readStoreWitness()) === id) return;
+		await writeAtomic(witness, `${JSON.stringify({ id })}\n`);
+		fsyncDirectory(dir);
+	} finally {
+		held.release();
+	}
 }
 
 /**

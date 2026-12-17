@@ -103,6 +103,7 @@ import {
 import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
 import { DirectoryBarrier, syncCreatedLevels } from '../../../core/files/durable.ts';
+import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from '../mariadb/db.ts';
@@ -277,9 +278,13 @@ export async function readMarkerStoreIdentity(base: string): Promise<MarkerStore
 	}
 }
 
-/** Write `identity` to a temp sibling, fsynced, for a link / rename into place. */
+/**
+ * Write `identity` to a temp sibling, fsynced, for a link / rename into place. The name is a
+ * recognised temp sibling (temp_path.ts), so one a crash left is found and swept
+ * (sweepStaleIdentityTemps).
+ */
 async function stagedIdentity(base: string, identity: MarkerStoreIdentity): Promise<string> {
-	const tmp = path.join(base, `${MARKER_STORE_ID_FILE}.${crypto.randomUUID()}.tmp`);
+	const tmp = tempPathFor(path.join(base, MARKER_STORE_ID_FILE));
 	const handle = await fs.open(tmp, 'wx', 0o644);
 	try {
 		await handle.writeFile(`${JSON.stringify(identity)}\n`);
@@ -309,9 +314,28 @@ async function ensureMarkerStoreIdentity(base: string): Promise<void> {
 	}
 }
 
+/**
+ * A staging temp lives milliseconds; one older than this was left by a crashed writer. The
+ * age gate makes the sweep safe beside a writer staging right now (no lock needed).
+ */
+const STALE_IDENTITY_TEMP_MS = 10 * 60_000;
+
+/** Remove the identity staging temps a crash left (review of RCZ-163: never swept before). */
+async function sweepStaleIdentityTemps(base: string): Promise<void> {
+	const prefix = `${MARKER_STORE_ID_FILE}.`;
+	for (const name of await fs.readdir(base)) {
+		if (!name.startsWith(prefix) || !isTempSibling(name)) continue;
+		const stat = await fs.lstat(path.join(base, name)).catch(() => null);
+		if (stat !== null && Date.now() - stat.mtimeMs > STALE_IDENTITY_TEMP_MS) {
+			await fs.rm(path.join(base, name), { force: true });
+		}
+	}
+}
+
 /** A COMPLETE rebuild re-stamps the store: a new id of origin `rebuild` (header). */
 async function stampRebuiltStoreIdentity(base: string): Promise<void> {
 	await fs.mkdir(base, { recursive: true });
+	await sweepStaleIdentityTemps(base);
 	const tmp = await stagedIdentity(base, { id: crypto.randomUUID(), origin: 'rebuild' });
 	try {
 		await fs.rename(tmp, path.join(base, MARKER_STORE_ID_FILE));

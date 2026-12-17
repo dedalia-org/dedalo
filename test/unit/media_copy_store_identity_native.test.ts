@@ -20,7 +20,16 @@
  * floor's identity check removed → red.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { overrideMediaProtectionPathsForTests } from '../../src/core/media/protection.ts';
@@ -149,6 +158,30 @@ describe('RCZ-163: the marker store the floor trusts is the one it published fro
 		writeFileSync(join(store, MARKER_STORE_ID_FILE), '{"id":');
 		expect(await floor()).toContain('is not the one this server has been publishing from');
 		expect(witness()).toBe(adopted);
+	});
+
+	test('review of RCZ-163: concurrent rounds adopting the witness at once never fail each other', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1, 2, 3], []);
+		const identity = await readMarkerStoreIdentity(store);
+		const verdicts = await Promise.all(Array.from({ length: 12 }, () => floor()));
+		expect(verdicts).toEqual(Array.from({ length: 12 }, () => null));
+		expect(witness()).toBe(identity?.id ?? 'missing'); // floor: it was adopted
+		expect(readdirSync(stateDir).filter((name) => name.includes('.tmp-'))).toEqual([]);
+	});
+
+	test('review of RCZ-163: a staging temp a crashed writer left is a temp sibling, swept by the next complete rebuild', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1], []);
+		const stale = join(store, `${MARKER_STORE_ID_FILE}.tmp-crashed1`);
+		const fresh = join(store, `${MARKER_STORE_ID_FILE}.tmp-staging1`);
+		writeFileSync(stale, '{}');
+		writeFileSync(fresh, '{}');
+		const old = new Date(Date.now() - 60 * 60_000);
+		utimesSync(stale, old, old);
+		const report = await rebuildMediaIndexStore([], async () => []);
+		expect(report.ok).toBe(true);
+		expect(existsSync(stale)).toBe(false);
+		expect(existsSync(fresh)).toBe(true); // a writer staging right now is never touched
+		rmSync(fresh);
 	});
 
 	test('a store older than its identity, with no witness yet, is judged by the other floors only', async () => {
