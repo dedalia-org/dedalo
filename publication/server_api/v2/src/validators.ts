@@ -140,6 +140,27 @@ export function clampOffset(offset: number): number {
   return Math.max(Math.trunc(offset), 0);
 }
 
+/**
+ * THE EMPTY-VALUE RULE at the request doors (RCZ-202 — the RCY-350 class, which the
+ * environment already follows): a parameter sent EMPTY (`?limit=`, `"limit": ""` in a /batch
+ * `params` or an MCP call, whitespace only) is ABSENT, so its documented default applies.
+ * `z.coerce.number()` reads '' as 0, and `.default()` fires on undefined only: without this
+ * an empty page-size field was the count-only `limit=0` (a silent `data: []`) and an empty
+ * `tag_id` asked for tag 0 (a 404 instead of the whole transcription). Dropped on the whole
+ * params object, before ANY field schema runs, so no parameter can be added that misses it.
+ * EXPORTED for mcp/tools.ts parseToolArgs (the same rule at that door) and the gate.
+ */
+export function withoutBlankValues(params: unknown): unknown {
+  if (params === null || typeof params !== 'object' || Array.isArray(params)) return params;
+  return Object.fromEntries(
+    Object.entries(params).filter(([, value]) => !(typeof value === 'string' && value.trim() === '')),
+  );
+}
+
+/** A request door's params schema: the empty-value rule, then the declared fields. */
+const requestParams = <Shape extends z.ZodRawShape>(shape: Shape) =>
+  z.preprocess(withoutBlankValues, z.object(shape));
+
 // Left as raw strings on purpose: both carry a JSON object ({"image":"image"}), whose shape
 // is parsed and validated in services/resolve.service.ts, together with the recursion and
 // fan-out bounds that only that layer can enforce.
@@ -148,7 +169,7 @@ const resolveParams = {
   resolve_inverse_relations: z.string().optional(),
 };
 
-export const listRecordsQuerySchema = z.object({
+export const listRecordsQuerySchema = requestParams({
   fields: z.string().optional(),
   sort: z.string().optional(),
   limit: limitSchema,
@@ -158,13 +179,13 @@ export const listRecordsQuerySchema = z.object({
   ...resolveParams,
 });
 
-export const getRecordQuerySchema = z.object({
+export const getRecordQuerySchema = requestParams({
   fields: z.string().optional(),
   lang: langSchema.optional(),
   ...resolveParams,
 });
 
-export const fulltextQuerySchema = z.object({
+export const fulltextQuerySchema = requestParams({
   q: boundedQuery,
   column: z.string().optional(), // omitted → resolved from the table (search.service resolveTextColumn)
   lang: langSchema.optional(),
@@ -178,7 +199,7 @@ export const fulltextQuerySchema = z.object({
 // term becomes a regex scan and each occurrence copies a window of text out of it, so the
 // two multiply into the response size and the CPU cost of one request. The term string is
 // capped at 512 chars here and split into at most MAX_FRAGMENT_TERMS words downstream.
-export const fragmentsQuerySchema = z.object({
+export const fragmentsQuerySchema = requestParams({
   terms: boundedTerms,
   column: z.string().optional(), // omitted → resolved from the table (search.service resolveTextColumn)
   lang: langSchema.optional(),
@@ -186,7 +207,7 @@ export const fragmentsQuerySchema = z.object({
   max_occurrences: boundedMaxOccurrences.default(DEFAULT_MAX_OCCURRENCES),
 });
 
-export const avFragmentsQuerySchema = z.object({
+export const avFragmentsQuerySchema = requestParams({
   terms: boundedTerms,
   lang: langSchema.optional(),
   max_characters: boundedMaxCharacters.default(DEFAULT_MAX_CHARACTERS),
@@ -208,7 +229,7 @@ export type AvFragmentsQuery = z.infer<typeof avFragmentsQuerySchema>;
 // are deliberately not .int() — a timecode is fractional ([TC_00:00:12.500_TC], see
 // TC_TAG_PATTERN). They are non-negative, since they index into a media file from its start.
 // The SAME objects the MCP tool declares (mcpBounded), so the doors cannot drift (RCY-278).
-export const avIndexationParamsSchema = z.object({
+export const avIndexationParamsSchema = requestParams({
   section_id: boundedSectionId,
   section_tipo: z.string().optional(),
   component_tipo: z.string().optional(),

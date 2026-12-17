@@ -21,6 +21,8 @@ The record-listing endpoint `GET /{db}/tables/{table}/records` is the main query
 | `resolve_relations` | JSON string | — | list, single, search | Forward relation resolution. |
 | `resolve_inverse_relations` | `true` \| JSON string | — | list, single, search | Resolves the `dd_relations` column. |
 
+A parameter sent empty (`?limit=`, or `"limit": ""` in a [batch](batch.md) `params` object or an MCP tool call) is treated as absent: its default applies. An empty `limit` is therefore the default page of 100 rows, never the count-only `limit=0`, and an empty `tag_id` on the [indexation fragment](endpoints.md) serves the whole transcription.
+
 The single-record endpoint (`GET /{db}/tables/{table}/records/{id}`) accepts only `fields`, `lang`, `resolve_relations` and `resolve_inverse_relations` — no `filter`, `sort`, `limit`, `offset` or `count`. The fulltext search endpoint (`GET /{db}/tables/{table}/search`) accepts `q`, `column`, `lang`, `limit`, `offset`, `count`, `resolve_relations` and `resolve_inverse_relations` (it has no `filter`/`sort`). For the full endpoint catalogue see [endpoints](endpoints.md).
 
 !!! note "URL-encode the brackets"

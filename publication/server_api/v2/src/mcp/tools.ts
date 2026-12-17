@@ -41,7 +41,7 @@ import { parseSort } from '../utils/query-params';
 import type { FilterCondition } from '../utils/query-params';
 import { ApiError, ValidationError, causeText } from '../errors';
 import { DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
-import { mcpBounded } from '../validators';
+import { mcpBounded, withoutBlankValues } from '../validators';
 import { chargeSerialisedFraming } from '../security/request-budget';
 
 /**
@@ -470,7 +470,8 @@ export async function handleToolCall(name: string, args: Record<string, unknown>
  * so nothing that matters is lost.
  */
 function parseToolArgs(tool: ToolDefinition, args: Record<string, unknown>): Record<string, unknown> {
-  const parsed = z.object(tool.inputSchema).safeParse(args ?? {});
+  // The doors' empty-value rule (validators.ts withoutBlankValues, RCZ-202): `"limit": ""` is absent.
+  const parsed = z.object(tool.inputSchema).safeParse(withoutBlankValues(args ?? {}));
   if (!parsed.success) {
     const detail = parsed.error.issues
       .map(issue => `${issue.path.join('.') || '(argument)'}: ${issue.message}`)

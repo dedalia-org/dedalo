@@ -222,21 +222,25 @@ describe('MCP door — every tool, every bounded parameter (census: TOTAL)', () 
 describe('REST door — every query schema, every bounded parameter (census: TOTAL)', () => {
   /**
    * DERIVED, like the MCP side: every exported zod OBJECT schema in validators.ts (one with
-   * its own `.shape`), not a hand-written map. A REST schema added there with a bounded
-   * parameter and forgotten here would otherwise be unmeasured by this behavioural half.
+   * its own `.shape`, or a request door's — the empty-value rule piped into its object, RCZ-202),
+   * not a hand-written map. A REST schema added there with a bounded parameter and forgotten
+   * here would otherwise be unmeasured by this behavioural half.
    */
-  const restSchemas: Record<string, { shape: Record<string, unknown> }> = Object.fromEntries(
-    Object.entries(validators as Record<string, unknown>).filter(([, value]) => {
-      const candidate = value as { shape?: unknown; safeParse?: unknown };
-      return (
-        !!candidate &&
-        typeof candidate === 'object' &&
-        typeof candidate.safeParse === 'function' &&
-        !!candidate.shape &&
-        typeof candidate.shape === 'object'
-      );
+  const shapeOf = (value: unknown): Record<string, unknown> | undefined => {
+    const candidate = value as { shape?: unknown; out?: { shape?: unknown } } | null;
+    const shape = candidate?.shape ?? candidate?.out?.shape;
+    return shape && typeof shape === 'object' ? (shape as Record<string, unknown>) : undefined;
+  };
+  type RestSchema = { schema: unknown; shape: Record<string, unknown>; safeParse: (v: unknown) => { success: boolean } };
+  const restSchemas: Record<string, RestSchema> = Object.fromEntries(
+    Object.entries(validators as Record<string, unknown>).flatMap(([name, value]) => {
+      const candidate = value as { safeParse?: (v: unknown) => { success: boolean } } | null;
+      const shape = shapeOf(value);
+      if (!candidate || typeof candidate !== 'object' || typeof candidate.safeParse !== 'function' || !shape) return [];
+      const safeParse = candidate.safeParse.bind(candidate);
+      return [[name, { schema: candidate, shape, safeParse }]];
     }),
-  ) as Record<string, { shape: Record<string, unknown> }>;
+  );
 
   test('the derived census actually found the query schemas', () => {
     // Floor: the five bounded query schemas plus the unbounded ones that ride along.
@@ -248,7 +252,7 @@ describe('REST door — every query schema, every bounded parameter (census: TOT
       avFragmentsQuerySchema,
       avIndexationParamsSchema,
     ]) {
-      expect(Object.values(restSchemas).includes(named as never)).toBe(true);
+      expect(Object.values(restSchemas).some(entry => entry.schema === named)).toBe(true);
     }
   });
 
@@ -259,8 +263,7 @@ describe('REST door — every query schema, every bounded parameter (census: TOT
       for (const name of Object.keys(BOUNDED_PARAMETERS)) {
         if (!(name in shape)) continue;
         checked++;
-        const parsed = (schema as never as { safeParse: (v: unknown) => { success: boolean } })
-          .safeParse({ ...minimalRestInput(shape), [name]: OVER_CAP[name] });
+        const parsed = schema.safeParse({ ...minimalRestInput(shape), [name]: OVER_CAP[name] });
         expect({ schema: schemaName, param: name, refused: !parsed.success })
           .toEqual({ schema: schemaName, param: name, refused: true });
       }

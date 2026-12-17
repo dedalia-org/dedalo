@@ -1613,9 +1613,25 @@ Merged since the last release; these ship with the next one.
       `false` was read as the default 50). The v6 configuration migration turns `false` into `0`.
     - An image annotation file is written correctly when the media path contains a `$` sign.
 
+- **A database that is not UTF8 is now refused at boot even when it starts after the server.**
+
+    The server refuses to start on a database whose encoding is not UTF8 (an older install or a
+    restored database in `SQL_ASCII` or `LATIN1`), because it would serve search results and
+    saved text silently wrong. When the database was not yet answering at that moment — a host
+    reboot where the server starts before PostgreSQL — the server waited for it and then ran
+    its migrations and served it without asking again. It now asks again as soon as the
+    database answers, before any migration, and refuses it then
+    ([Troubleshooting](./install/troubleshooting.md)).
+
 - **A public audiovisual request no longer makes the publication API hold many times the transcription in memory.**
 
     The public API v2 reads the whole transcription of an audiovisual record to place a fragment on its video (`av-fragments`, the MCP `get_av_fragment` tool and `av-indexation-fragment`). On a large transcription with dense markup it kept an object for every mark, tag or entity, and one request could use 15 to 40 times the size of the text: about a gigabyte for a 16 MB transcription, enough for repeated anonymous requests to exhaust a small publication server. It now keeps only the time codes and a count every few thousand characters, so a request uses a few bytes per character of the transcription. The answers are unchanged. See [the API's denial-of-service bounds](./diffusion/publication_api/v2/security.md#denial-of-service-bounds).
+
+- **An empty parameter in a public API request now means the same as leaving it out.**
+
+    In the public API v2, a request with an empty page size (`?limit=`, as a website search form sends when its page-size field is left blank) was read as `limit=0`, the count-only request, and answered "no results" for a query that matches rows. An empty `tag_id` on the indexation fragment asked for tag 0 and answered "not found" instead of the whole transcription. Any parameter sent empty, in a query string, in a batch's `params` or in an MCP tool call, now takes its default. See [querying](./diffusion/publication_api/v2/querying.md#parameter-overview).
+
+    Wire contract: `WC-2026-12-17-publication-api-v2-empty-param-absent`.
 
 - **A second production install on an SELinux host set up by an earlier release no longer stops at the SELinux step.**
 
@@ -2715,7 +2731,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 99 entries"
+??? note "Wire contract — 100 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2814,6 +2830,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-account-rank-guard`
     - `WC-2026-12-17-check-config-state-allowlist`
     - `WC-2026-12-17-emission-weight`
+    - `WC-2026-12-17-publication-api-v2-empty-param-absent`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
     - `WC-2026-12-17-section-terms-id-identity`
 
