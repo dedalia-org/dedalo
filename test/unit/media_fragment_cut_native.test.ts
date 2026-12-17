@@ -1,0 +1,341 @@
+/**
+ * RCZ-123 (owner ruling 2026-12-17) — what `download_fragment` cuts, and how much
+ * the `fragments/` cache may hold.
+ *
+ * Before: the span was the caller's `tc_in_secs` / `tc_out_secs` and the tag id only
+ * a file name, so a level-1 reader looped tags t1..t64 with tc 0..1e9 and left 64
+ * full-length served copies in every AV bucket; the cache was bounded by COUNT.
+ *
+ * B — THE SPAN IS THE RECORD'S: the tag id is resolved against the index of the AV's
+ * transcription (the record's component_text_area related to the component_av) and
+ * the seconds are that tag's; a tag the record does not hold is refused.
+ * A — THE CACHE IS A BYTE BUDGET (DEDALO_AV_FRAGMENT_CACHE_BYTES, 2 GiB default):
+ * oldest evicted past it; the cut just made always stays.
+ *
+ * The situation is BUILT (zz scratch TLD, torn down after): a section, its
+ * component_av, a component_text_area whose ontology `relations` name that AV, and
+ * one record whose transcription holds four index tags with time codes. The cuts
+ * that need real bytes synthesize a 3 s clip (`ffmpeg -f lavfi testsrc`) into a
+ * marked scratch media root and are `test.if(ffmpeg present)`, reason in the name.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { config } from '../../src/config/config.ts';
+import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
+import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { buildMediaLocation } from '../../src/core/media/path.ts';
+import {
+	buildAvFragment,
+	FRAGMENT_FOLDER_MAX,
+	fragmentLocation,
+	pruneFragmentFolder,
+	watermarkFilePath,
+} from '../../src/core/media/tools/fragment.ts';
+import { resolveIndexTagSpan } from '../../src/core/media/tools/fragment_tag.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import { mustGet } from '../helpers/assert.ts';
+import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
+import { scratchDir } from '../helpers/scratch_dir.ts';
+
+const ROOT = scratchDir('media_fragment_cut');
+const SECTION = 'zzfrg1';
+const AV = 'zzfrg2';
+const TRANSCRIPT = 'zzfrg3';
+const RECORD = 1;
+/** A second AV of the section, and ITS transcription — whose tags are not the first AV's. */
+const OTHER_AV = 'zzfrg4';
+const OTHER_TRANSCRIPT = 'zzfrg5';
+
+/**
+ * The record's transcription: four index tags, each between its own time codes.
+ *  17: 0 s → 2 s (a normal entry)        18: 1 s → 23:59:00 (out-point past the source)
+ *  19: 600 s → 700 s (past the source)   20: 10 s → 4 s (time codes out of order)
+ * The grid reads a tag's OUT mark 100 characters past the close tag (optimize_tc.ts,
+ * margin 100), so a spoken passage of that length sits between the two.
+ */
+const SPOKEN = 'x'.repeat(100);
+const entry = (tag: number, tcIn: string, tcOut: string): string =>
+	`<p>[TC_${tcIn}_TC][index-n-${tag}]said[/index-n-${tag}]${SPOKEN}[TC_${tcOut}_TC]</p>`;
+const TRANSCRIPT_TEXT = [
+	entry(17, '00:00:00.000', '00:00:02.000'),
+	entry(18, '00:00:01.000', '23:59:00.000'),
+	entry(19, '00:10:00.000', '00:11:40.000'),
+	entry(20, '00:00:10.000', '00:00:04.000'),
+].join('');
+
+const S = situation({
+	name: 'av fragment cut (RCZ-123)',
+	tld: 'zzfrg',
+	nodes: [
+		// test24 = the matrix_test table
+		{ tipo: SECTION, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
+		{ tipo: AV, parent: SECTION, model: 'component_av' },
+		{ tipo: TRANSCRIPT, parent: SECTION, model: 'component_text_area', relations: [{ tipo: AV }] },
+		{ tipo: OTHER_AV, parent: SECTION, model: 'component_av' },
+		{
+			tipo: OTHER_TRANSCRIPT,
+			parent: SECTION,
+			model: 'component_text_area',
+			relations: [{ tipo: OTHER_AV }],
+		},
+	],
+	records: [
+		{
+			section_tipo: SECTION,
+			section_id: RECORD,
+			columns: {
+				string: {
+					[TRANSCRIPT]: [{ id: 1, lang: 'lg-nolan', value: TRANSCRIPT_TEXT }],
+					[OTHER_TRANSCRIPT]: [
+						{ id: 1, lang: 'lg-nolan', value: entry(21, '00:00:00.000', '00:00:01.000') },
+					],
+				},
+			},
+		},
+	],
+});
+
+const av = mustGet(mediaTypeOf('component_av'), 'av spec');
+const identity = { componentTipo: AV, sectionTipo: SECTION, sectionId: RECORD, lang: null };
+const pathOpts = { initialMediaPath: '', maxItemsFolder: 1000, mediaRoot: ROOT };
+const HAVE_FFMPEG = existsSync(config.media.binaries.ffmpeg);
+
+beforeAll(async () => {
+	await ensureSituation(S);
+	resetMediaRoot(ROOT);
+});
+afterAll(async () => {
+	await dropSituation(S);
+	rmSync(ROOT, { recursive: true, force: true });
+});
+
+function request(tagId: string, extra: { watermark?: boolean; quality?: string } = {}) {
+	return {
+		spec: av,
+		identity,
+		pathOpts,
+		quality: extra.quality ?? av.defaultQuality,
+		tagId,
+		lang: 'lg-eng',
+		watermark: extra.watermark ?? false,
+	};
+}
+
+function sourcePath(): string {
+	return buildMediaLocation(av, identity, av.defaultQuality, av.defaultExtension, pathOpts)
+		.absolutePath;
+}
+
+/** A placeholder source (the refusals below happen before any ffmpeg). */
+function plantSource(): void {
+	resetMediaRoot(ROOT);
+	mkdirSync(dirname(sourcePath()), { recursive: true });
+	writeFileSync(sourcePath(), 'not-really-video');
+}
+
+/** Synthesize a 3 s test-pattern clip at the record's default quality. */
+async function synthesizeSource(): Promise<void> {
+	resetMediaRoot(ROOT);
+	mkdirSync(dirname(sourcePath()), { recursive: true });
+	await runBinary(
+		[
+			config.media.binaries.ffmpeg,
+			'-y',
+			'-f',
+			'lavfi',
+			'-i',
+			'testsrc=size=320x240:duration=3',
+			'-f',
+			'lavfi',
+			'-i',
+			'sine=frequency=440:duration=3',
+			'-shortest',
+			sourcePath(),
+		],
+		{ nice: false },
+	);
+	if (!existsSync(sourcePath())) throw new Error('ffmpeg wrote no clip');
+}
+
+/** Run a cut while recording the (start, duration) ffmpeg is handed. */
+async function cutRecording(tagId: string): Promise<{ starts: string[]; durations: number[] }> {
+	const starts: string[] = [];
+	const durations: number[] = [];
+	const real = ffmpeg.buildFragmentArgv;
+	const spy = spyOn(ffmpeg, 'buildFragmentArgv').mockImplementation(
+		(source, target, startTc, durationSeconds) => {
+			starts.push(String(startTc));
+			durations.push(Number(durationSeconds));
+			return real(source, target, startTc, durationSeconds);
+		},
+	);
+	try {
+		await buildAvFragment(request(tagId));
+	} finally {
+		spy.mockRestore();
+	}
+	return { starts, durations };
+}
+
+describe('RCZ-123 B: the span is the record’s index tag', () => {
+	test('the tag resolves to the seconds the grid row shows', async () => {
+		const span = await resolveIndexTagSpan({
+			sectionTipo: SECTION,
+			sectionId: RECORD,
+			avTipo: AV,
+			tagId: '17',
+			lang: 'lg-eng',
+		});
+		expect(span).toEqual({ tcInSeconds: 0, tcOutSeconds: 2 });
+	});
+
+	test('a tag the record does not hold is refused before any spawn', async () => {
+		plantSource();
+		const run = spyOn(ffmpeg, 'buildFragmentArgv');
+		try {
+			await expect(buildAvFragment(request('99'))).rejects.toThrow(/not an index tag/);
+			expect(run).not.toHaveBeenCalled();
+		} finally {
+			run.mockRestore();
+		}
+	});
+
+	test('a tag of ANOTHER AV’s transcription is not this AV’s index', async () => {
+		const target = { sectionTipo: SECTION, sectionId: RECORD, tagId: '21', lang: 'lg-eng' };
+		expect(await resolveIndexTagSpan({ ...target, avTipo: OTHER_AV })).toEqual({
+			tcInSeconds: 0,
+			tcOutSeconds: 1,
+		});
+		await expect(resolveIndexTagSpan({ ...target, avTipo: AV })).rejects.toThrow(
+			/not an index tag/,
+		);
+	});
+
+	test('a tag whose time codes are out of order is refused before any spawn', async () => {
+		plantSource();
+		await expect(buildAvFragment(request('20'))).rejects.toThrow(/no time to cut/);
+	});
+
+	test('a watermark request with no watermark file on disk fails LOUDLY', async () => {
+		plantSource();
+		await expect(buildAvFragment(request('17', { watermark: true }))).rejects.toThrow(/watermark/i);
+	});
+
+	test('a MASTER tier is never a fragment source (RCX-099): refused before any spawn', async () => {
+		const master = mustGet(av.masterQualities[0], 'av master tier');
+		await expect(buildAvFragment(request('17', { quality: master }))).rejects.toThrow(
+			/master tier/,
+		);
+	});
+
+	test.if(HAVE_FFMPEG)(
+		'the cut is the tag’s span: ffmpeg is handed the tag’s in-point and length (needs ffmpeg)',
+		async () => {
+			await synthesizeSource();
+			const { starts, durations } = await cutRecording('17');
+			expect(starts).toEqual(['00:00:00.000']);
+			expect(durations).toEqual([2]);
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'bounded by the SOURCE too (RCX-099): an in-point past its end is refused, a far out-point clamped (needs ffmpeg)',
+		async () => {
+			await synthesizeSource();
+			await expect(buildAvFragment(request('19'))).rejects.toThrow(/past the end/);
+			const { durations } = await cutRecording('18');
+			expect(durations.length).toBeGreaterThan(0);
+			for (const duration of durations) expect(duration).toBeLessThan(3);
+		},
+	);
+
+	for (const watermark of [false, true]) {
+		test.if(HAVE_FFMPEG)(
+			`a real ${watermark ? 'watermarked ' : ''}cut lands in fragments/ and leaves no debris (needs ffmpeg)`,
+			async () => {
+				await synthesizeSource();
+				if (watermark) {
+					const mark = watermarkFilePath(ROOT);
+					mkdirSync(dirname(mark), { recursive: true });
+					writeFileSync(
+						mark,
+						Buffer.from(
+							'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+							'base64',
+						),
+					);
+				}
+				const outcome = await buildAvFragment(request('17', { watermark }));
+				expect(existsSync(outcome.absolutePath)).toBe(true);
+				expect(outcome.url.endsWith(`/fragments/fragment_${AV}_${SECTION}_${RECORD}_17.mp4`)).toBe(
+					true,
+				);
+				expect(readdirSync(dirname(outcome.absolutePath))).toEqual([
+					`fragment_${AV}_${SECTION}_${RECORD}_17.mp4`,
+				]);
+			},
+		);
+	}
+});
+
+describe('RCZ-123 A: fragments/ is a byte budget', () => {
+	/** `count` planted fragments of `bytes` each, oldest first, plus the one just cut. */
+	function plantFolder(
+		count: number,
+		bytes: number,
+	): { folder: string; keep: string; planted: string[] } {
+		resetMediaRoot(ROOT);
+		const keep = fragmentLocation(
+			av,
+			identity,
+			av.defaultQuality,
+			'17',
+			'mp4',
+			pathOpts,
+		).absolutePath;
+		const folder = dirname(keep);
+		mkdirSync(folder, { recursive: true });
+		const planted = Array.from({ length: count }, (_, index) => {
+			const path = join(folder, `fragment_${AV}_${SECTION}_${RECORD}_${String(100 + index)}.mp4`);
+			writeFileSync(path, Buffer.alloc(bytes));
+			const seconds = 1_700_000_000 + index;
+			utimesSync(path, seconds, seconds);
+			return path;
+		});
+		writeFileSync(keep, Buffer.alloc(bytes));
+		return { folder, keep, planted };
+	}
+
+	test('the oldest go until the folder fits the budget; the cut just made stays', () => {
+		const { folder, keep, planted } = plantFolder(10, 100);
+		// budget 450: the cut (100) + the three newest (300) fit, a fourth would not
+		expect(pruneFragmentFolder(folder, keep, 450)).toBe(7);
+		const left = readdirSync(folder).sort();
+		expect(left).toContain(basename(keep));
+		expect(left).toHaveLength(4);
+		for (const path of planted.slice(7)) expect(existsSync(path)).toBe(true);
+		for (const path of planted.slice(0, 7)) expect(existsSync(path)).toBe(false);
+	});
+
+	test('the cut just made stays even when it alone is over the budget', () => {
+		const { folder, keep } = plantFolder(3, 100);
+		expect(pruneFragmentFolder(folder, keep, 50)).toBe(3);
+		expect(readdirSync(folder)).toEqual([basename(keep)]);
+	});
+
+	test('the file count stays bounded inside a large budget', () => {
+		const { folder, keep } = plantFolder(FRAGMENT_FOLDER_MAX + 6, 1);
+		pruneFragmentFolder(folder, keep, 1024 ** 3);
+		expect(readdirSync(folder)).toHaveLength(FRAGMENT_FOLDER_MAX);
+	});
+
+	test('the configured budget is the catalog default (2 GiB)', () => {
+		expect(config.media.fragmentCacheBytes).toBe(2 * 1024 ** 3);
+	});
+});

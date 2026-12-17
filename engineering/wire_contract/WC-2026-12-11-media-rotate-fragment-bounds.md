@@ -32,3 +32,31 @@
 - **Gate reconciliation:** no parity fixture. `media_fragment_name_native` (refused tags;
   accepted tags never capture a tipo under MEDIA_FILENAME_GRAMMAR; the old grammar's
   mutant red). `media_lifecycle_native` (tag '17') unchanged, green.
+
+## Addendum 2026-12-17 — the span is the record's index tag; fragments/ is a byte budget (RCZ-123, owner ruling 2026-12-17)
+
+- **Shape before:** `download_fragment` cut `options.tc_in_secs` … `options.tc_out_secs` —
+  the CALLER's seconds — and used `source.tag_id` only as a file name. A level-1 reader
+  looping tags 1…64 with `tc 0…1e9` left 64 full-length served copies in every AV bucket
+  (the folder bound was a file COUNT).
+- **Shape after:** `options.tc_in_secs` / `options.tc_out_secs` are not read. `source.tag_id`
+  is resolved against the index of the AV's transcription — the record's
+  component_text_area whose ontology `relations` name that component_av; its text in
+  `source.lang` first, then `lg-nolan`, then any lang — and the seconds are that tag's,
+  computed exactly as the indexation grid row shows them (`fragmentFromTag` +
+  `optimizeTcIn(…, 0)` / `optimizeTcOut(…, 100)`). A tag the record does not hold, or one
+  whose time codes give no positive span, answers `media.invalid_timecode` (400) naming
+  the tag. Each `fragments/` folder holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES`
+  (catalog key, default 2 GiB) and FRAGMENT_FOLDER_MAX files; the oldest go first, the
+  fragment just cut always stays. The client (`component_av.js download_av_fragment`)
+  stops sending the two seconds. Success shape unchanged.
+- **Reason:** the archive, not the request, decides what a fragment is: the set of names
+  is the record's index entries and each clip is the excerpt its row shows; the cache is
+  bounded by the disk it can take, not by how many names fit.
+- **Gate reconciliation:** no parity fixture. `media_fragment_cut_native` (built zz
+  situation: section + 2 AVs + their related transcriptions): the tag resolves to the
+  grid's seconds; an absent tag, another AV's tag and an out-of-order tag refused before
+  any spawn; ffmpeg handed the tag's in-point/length; source clamp; byte budget (oldest
+  evicted, the cut kept even alone over budget), count bound, catalog default. Mutants
+  (fixed caller-like span, any text_area, no budget, no count, keep uncounted, no range
+  check) each red. The cut legs moved there from `media_lifecycle_native`.

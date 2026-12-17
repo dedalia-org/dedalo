@@ -991,12 +991,15 @@ export const NEW_IN_V7: readonly string[] = [
 	// The per-user staging quota (RCY-115). NEW_IN_V7 by construction: v6 bounded
 	// nothing a user staged, so there is no v6 constant this could be a rename of.
 	'DEDALO_UPLOAD_STAGING_QUOTA_BYTES',
-	// v6 shipped *_ALTERNATIVE_EXTENSIONS only for image and pdf; v7 has all five.
-	'DEDALO_AV_ALTERNATIVE_EXTENSIONS',
 	// Its two count ceilings (RCZ-031, owner ruling 2026-12-17): in-flight transfers
 	// and staged entries per user. NEW_IN_V7 for the same reason.
 	'DEDALO_UPLOAD_STAGING_MAX_TRANSFERS',
 	'DEDALO_UPLOAD_STAGING_MAX_ENTRIES',
+	// The byte budget of an AV fragments/ cache (RCZ-123, owner ruling 2026-12-17).
+	// NEW_IN_V7: v6 bounded the fragments folder by nothing.
+	'DEDALO_AV_FRAGMENT_CACHE_BYTES',
+	// v6 shipped *_ALTERNATIVE_EXTENSIONS only for image and pdf; v7 has all five.
+	'DEDALO_AV_ALTERNATIVE_EXTENSIONS',
 	'DEDALO_SVG_ALTERNATIVE_EXTENSIONS',
 	'DEDALO_3D_ALTERNATIVE_EXTENSIONS',
 	// ops

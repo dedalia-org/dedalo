@@ -881,6 +881,24 @@ DEDALO_AV_FASTSTART_PATH="/usr/bin/qt-faststart"
 
 ---
 
+### Defining how much disk the cut index fragments may use
+
+DEDALO_AV_FRAGMENT_CACHE_BYTES `int`
+
+This parameter defines how many bytes of cut audiovisual fragments Dédalo keeps, per folder.
+
+Every audiovisual index entry has "Download fragment" buttons. A click cuts the excerpt of the recording that the entry describes and saves it in a `fragments` folder beside the recording's web copy, so the next click on the same entry can be served again. These files are copies, not archival media: when a folder would hold more than this many bytes, the oldest fragments are deleted, and they are cut again the next time someone asks for them. The fragment just cut is always kept.
+
+Two gigabytes by default. Lower it on a small media volume; raise it when the same excerpts are downloaded again and again.
+
+```bash
+DEDALO_AV_FRAGMENT_CACHE_BYTES=2147483648
+```
+
+*Default: 2147483648*
+
+---
+
 ### Audiovisual
 
 DEDALO_AV_FFMPEG_PATH `string`

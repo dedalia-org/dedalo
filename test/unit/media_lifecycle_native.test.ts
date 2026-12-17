@@ -36,22 +36,13 @@
  * runs everywhere the binary does.
  */
 
-import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	utimesSync,
-	writeFileSync,
-} from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import {
@@ -74,9 +65,7 @@ import {
 } from '../../src/core/media/svg_overlay.ts';
 import { detectActiveSvgContent, svgEnvelopeRefusal } from '../../src/core/media/svg_safety.ts';
 import {
-	buildAvFragment,
 	buildFragmentWatermarkArgv,
-	FRAGMENT_FOLDER_MAX,
 	fragmentFileName,
 	fragmentLocation,
 	watermarkFilePath,
@@ -86,7 +75,6 @@ import { deleteSectionRecord } from '../../src/core/section/record/delete_record
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -115,11 +103,10 @@ const avIdentity = {
 const pathOpts = { initialMediaPath: '', maxItemsFolder: 1000, mediaRoot: ROOT };
 
 /**
- * The two binaries the real-bytes cases need. Gated with `test.if` and the
- * reason in the NAME — never an in-body `return`, which bun reports as a PASS
- * with zero assertions.
+ * The binary the real-bytes cases need. Gated with `test.if` and the reason in the
+ * NAME — never an in-body `return`, which bun reports as a PASS with zero
+ * assertions. (The ffmpeg cases moved to media_fragment_cut_native, RCZ-123.)
  */
-const HAVE_FFMPEG = existsSync(config.media.binaries.ffmpeg);
 const HAVE_MAGICK = existsSync(resolveMagick());
 
 /**
@@ -555,230 +542,9 @@ describe('dd_component_av_api::download_fragment', () => {
 		expect(watermarkFilePath(ROOT)).toBe(join(ROOT, 'av/watermark/watermark.png'));
 	});
 
-	test('a watermark request with no watermark file on disk fails LOUDLY', async () => {
-		if (av === null) throw new Error('av spec unavailable');
-		resetMediaRoot(ROOT);
-		plant(
-			buildMediaLocation(av, avIdentity, av.defaultQuality, av.defaultExtension, pathOpts)
-				.absolutePath,
-			'not-really-video',
-		);
-		await expect(
-			buildAvFragment({
-				spec: av,
-				identity: avIdentity,
-				pathOpts,
-				quality: av.defaultQuality,
-				tagId: '17',
-				tcInSeconds: 1,
-				tcOutSeconds: 2,
-				watermark: true,
-			}),
-		).rejects.toThrow(/watermark/i);
-	});
-
-	test('an out-of-order or empty time range is refused before any spawn', async () => {
-		if (av === null) throw new Error('av spec unavailable');
-		resetMediaRoot(ROOT);
-		plant(
-			buildMediaLocation(av, avIdentity, av.defaultQuality, av.defaultExtension, pathOpts)
-				.absolutePath,
-			'not-really-video',
-		);
-		await expect(
-			buildAvFragment({
-				spec: av,
-				identity: avIdentity,
-				pathOpts,
-				quality: av.defaultQuality,
-				tagId: '17',
-				tcInSeconds: 10,
-				tcOutSeconds: 4,
-				watermark: false,
-			}),
-		).rejects.toThrow(/duration/i);
-	});
-
-	test('a MASTER tier is never a fragment source (RCX-099): refused before any spawn', async () => {
-		if (av === null) throw new Error('av spec unavailable');
-		const master = mustGet(av.masterQualities[0], 'av master tier');
-		await expect(
-			buildAvFragment({
-				spec: av,
-				identity: avIdentity,
-				pathOpts,
-				quality: master,
-				tagId: '17',
-				tcInSeconds: 0,
-				tcOutSeconds: 1,
-				watermark: false,
-			}),
-		).rejects.toThrow(/master tier/);
-	});
-
-	/**
-	 * Synthesize a 3 s test-pattern clip at the scratch identity's default
-	 * quality (ffmpeg's lavfi `testsrc` + a sine tone, the tool_posterframe
-	 * idiom) and return its path. Nothing outside ROOT is read.
-	 */
-	async function synthesizeAvSource(): Promise<string> {
-		if (av === null) throw new Error('av spec unavailable');
-		resetMediaRoot(ROOT);
-		const target = buildMediaLocation(
-			av,
-			avIdentity,
-			av.defaultQuality,
-			av.defaultExtension,
-			pathOpts,
-		).absolutePath;
-		mkdirSync(dirname(target), { recursive: true });
-		await runBinary(
-			[
-				config.media.binaries.ffmpeg,
-				'-y',
-				'-f',
-				'lavfi',
-				'-i',
-				'testsrc=size=320x240:duration=3',
-				'-f',
-				'lavfi',
-				'-i',
-				'sine=frequency=440:duration=3',
-				'-shortest',
-				target,
-			],
-			{ nice: false },
-		);
-		if (!existsSync(target)) throw new Error(`ffmpeg wrote no clip at ${target}`);
-		return target;
-	}
-
-	/** A 1×1 PNG — enough for ffmpeg's overlay input, no encoder needed to make it. */
-	const ONE_PIXEL_PNG = Buffer.from(
-		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-		'base64',
-	);
-
-	for (const watermark of [false, true]) {
-		test.if(HAVE_FFMPEG)(
-			`a real ${watermark ? 'watermarked ' : ''}cut of a synthesized clip lands in fragments/ and leaves no debris (needs ffmpeg)`,
-			async () => {
-				if (av === null) throw new Error('av spec unavailable');
-				await synthesizeAvSource();
-				if (watermark) {
-					const mark = watermarkFilePath(ROOT);
-					mkdirSync(dirname(mark), { recursive: true });
-					writeFileSync(mark, ONE_PIXEL_PNG);
-				}
-
-				// ffmpeg is present (the gate above), so a spawn failure here is a
-				// failure of the port — it throws, never returns.
-				const outcome = await buildAvFragment({
-					spec: av,
-					identity: avIdentity,
-					pathOpts,
-					quality: av.defaultQuality,
-					tagId: '17',
-					tcInSeconds: 0,
-					tcOutSeconds: 2,
-					watermark,
-				});
-				expect(existsSync(outcome.absolutePath)).toBe(true);
-				expect(outcome.url.endsWith('/fragments/fragment_test94_test3_987654_17.mp4')).toBe(true);
-				// The two-pass watermark stages an intermediate cut; NOTHING of it may
-				// survive beside the fragment (the atomic writer's finally owns both).
-				expect(readdirSync(dirname(outcome.absolutePath))).toEqual([
-					'fragment_test94_test3_987654_17.mp4',
-				]);
-			},
-		);
-	}
-
-	test.if(HAVE_FFMPEG)(
-		'the cut is bounded by the SOURCE (RCX-099): an in-point past its end is refused, a far out-point is clamped',
-		async () => {
-			if (av === null) throw new Error('av spec unavailable');
-			await synthesizeAvSource();
-			const request = {
-				spec: av,
-				identity: avIdentity,
-				pathOpts,
-				quality: av.defaultQuality,
-				tagId: '18',
-				watermark: false,
-			};
-			await expect(
-				buildAvFragment({ ...request, tcInSeconds: 600, tcOutSeconds: 700 }),
-			).rejects.toThrow(/past the end/);
-			// the clamp is visible in the argv ffmpeg is handed: ffmpeg itself stops at
-			// EOF, so the file exists either way — the DURATION is the outcome
-			const durations: number[] = [];
-			const real = ffmpeg.buildFragmentArgv;
-			const argv = spyOn(ffmpeg, 'buildFragmentArgv').mockImplementation(
-				(source, target, startTc, durationSeconds) => {
-					durations.push(Number(durationSeconds));
-					return real(source, target, startTc, durationSeconds);
-				},
-			);
-			let outcome: Awaited<ReturnType<typeof buildAvFragment>>;
-			try {
-				outcome = await buildAvFragment({ ...request, tcInSeconds: 1, tcOutSeconds: 86_400 });
-			} finally {
-				argv.mockRestore();
-			}
-			expect(existsSync(outcome.absolutePath)).toBe(true);
-			const source = buildMediaLocation(
-				av,
-				avIdentity,
-				av.defaultQuality,
-				av.defaultExtension,
-				pathOpts,
-			);
-			const probed = (await ffmpeg.probeFormat(source.absolutePath)) as {
-				format?: { duration?: unknown };
-			} | null;
-			const length = Number(probed?.format?.duration);
-			expect(length).toBeLessThan(60); // the synthesized source is short
-			expect(durations.length).toBeGreaterThan(0);
-			for (const duration of durations) expect(duration).toBeLessThanOrEqual(length - 1 + 0.01);
-		},
-	);
-
-	test.if(HAVE_FFMPEG)(
-		'fragments/ is a bounded cache (RCX-099): a cut keeps the newest FRAGMENT_FOLDER_MAX, itself included',
-		async () => {
-			if (av === null) throw new Error('av spec unavailable');
-			await synthesizeAvSource();
-			const folder = dirname(
-				fragmentLocation(av, avIdentity, av.defaultQuality, '17', 'mp4', pathOpts).absolutePath,
-			);
-			mkdirSync(folder, { recursive: true });
-			// FRAGMENT_FOLDER_MAX + 6 earlier cuts of OTHER caller-named tags, oldest first.
-			const planted = Array.from({ length: FRAGMENT_FOLDER_MAX + 6 }, (_, index) => {
-				const path = join(folder, `fragment_test94_test3_987654_old${index}.mp4`);
-				writeFileSync(path, 'old');
-				const seconds = 1_700_000_000 + index;
-				utimesSync(path, seconds, seconds);
-				return path;
-			});
-			const outcome = await buildAvFragment({
-				spec: av,
-				identity: avIdentity,
-				pathOpts,
-				quality: av.defaultQuality,
-				tagId: '17',
-				tcInSeconds: 0,
-				tcOutSeconds: 1,
-				watermark: false,
-			});
-			const left = readdirSync(folder);
-			expect(left).toHaveLength(FRAGMENT_FOLDER_MAX);
-			expect(left).toContain(basename(outcome.absolutePath));
-			// The OLDEST went: the first 7 planted are gone, the newest kept.
-			expect(existsSync(mustGet(planted[6], 'planted'))).toBe(false);
-			expect(existsSync(mustGet(planted[7], 'planted'))).toBe(true);
-		},
-	);
+	// The CUT itself — the span from the record's index tag, the source clamp, the
+	// byte-budgeted cache — is gated by media_fragment_cut_native (RCZ-123), which
+	// builds the record and its transcription.
 });
 
 // ---------------------------------------------------------------------------

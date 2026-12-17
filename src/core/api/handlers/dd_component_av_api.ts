@@ -160,8 +160,7 @@ async function mediaStreamsAction(rqo: Rqo, context: ApiRequestContext): Promise
 interface FragmentRequest {
 	readonly quality: string;
 	readonly tagId: string;
-	readonly tcInSeconds: number;
-	readonly tcOutSeconds: number;
+	readonly lang: string;
 	readonly watermark: boolean;
 }
 
@@ -181,18 +180,14 @@ function fragmentWatermark(value: unknown): boolean {
 }
 
 function readFragmentRequest(rqo: Rqo, defaultQuality: string): FragmentRequest {
-	const source = (rqo.source ?? {}) as { tag_id?: unknown };
-	const options = (rqo.options ?? {}) as {
-		quality?: unknown;
-		tc_in_secs?: unknown;
-		tc_out_secs?: unknown;
-		watermark?: unknown;
-	};
+	const source = (rqo.source ?? {}) as { tag_id?: unknown; lang?: unknown };
+	// options.tc_in_secs / tc_out_secs are NOT read (RCZ-123): the span is the
+	// record's index tag, resolved by the fragment core (media/tools/fragment_tag.ts).
+	const options = (rqo.options ?? {}) as { quality?: unknown; watermark?: unknown };
 	return {
 		quality: fragmentQuality(options.quality, defaultQuality),
 		tagId: String(source.tag_id ?? ''),
-		tcInSeconds: Number(options.tc_in_secs ?? 0),
-		tcOutSeconds: Number(options.tc_out_secs ?? 0),
+		lang: typeof source.lang === 'string' ? source.lang : '',
 		watermark: fragmentWatermark(options.watermark),
 	};
 }
@@ -218,8 +213,7 @@ async function downloadFragmentAction(rqo: Rqo, context: ApiRequestContext): Pro
 			pathOpts,
 			quality,
 			tagId,
-			tcInSeconds: request.tcInSeconds,
-			tcOutSeconds: request.tcOutSeconds,
+			lang: request.lang,
 			watermark: request.watermark,
 		});
 		return { status: 200, body: ok(fragment.url, { requestId: context.requestId }) };

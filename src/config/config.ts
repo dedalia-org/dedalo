@@ -517,6 +517,12 @@ export interface MediaConfig {
 	 * separate, larger cap for a PDF's extracted text (`engine/pdf.ts`).
 	 */
 	readonly childOutputMaxBytes: number;
+	/**
+	 * Bytes one AV quality bucket's `fragments/` cache may hold
+	 * (DEDALO_AV_FRAGMENT_CACHE_BYTES, RCZ-123); the oldest are evicted past it.
+	 * The fragment just cut is always kept.
+	 */
+	readonly fragmentCacheBytes: number;
 	readonly pdfTextMaxBytes: number;
 	/**
 	 * MASS-DELETION FLOOR of a media copy plan (RCY-096, DEDALO_MEDIA_COPY_MAX_DELETE_SHARE):
@@ -1025,6 +1031,7 @@ function buildMediaConfig(): MediaConfig {
 			queueSeconds: readNumber('DEDALO_MEDIA_AV_QUEUE_SECONDS'),
 		}),
 		childOutputMaxBytes: readNumber('DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES'),
+		fragmentCacheBytes: readNumber('DEDALO_AV_FRAGMENT_CACHE_BYTES'),
 		pdfTextMaxBytes: readNumber('DEDALO_PDF_TEXT_MAX_BYTES'),
 		copyMaxDeleteShare: readNumber('DEDALO_MEDIA_COPY_MAX_DELETE_SHARE'),
 		imageQualityRetouched: readString('DEDALO_IMAGE_QUALITY_RETOUCHED'),

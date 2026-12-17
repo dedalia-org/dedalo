@@ -571,8 +571,8 @@ export const download_av_fragment = async function(options) {
 		const tag_id		= options.tag_id
 		const lang			= options.lang
 		const quality		= options.quality
-		const tc_in_secs	= options.tc_in_secs || 0 // as seconds
-		const tc_out_secs	= options.tc_out_secs || null // as seconds
+		// options.tc_in_secs / tc_out_secs are not sent: the server cuts the span of
+		// the record's own index tag `tag_id` (RCZ-123, WC-2026-12-11-media-rotate-fragment-bounds)
 		const watermark		= options.watermark!==undefined ? options.watermark : false
 		const button_caller = options.button_caller
 
@@ -620,8 +620,6 @@ export const download_av_fragment = async function(options) {
 				},
 				options : {
 					quality		: quality,
-					tc_in_secs	: tc_in_secs,
-					tc_out_secs	: tc_out_secs,
 					watermark	: watermark
 				}
 			},

@@ -40,17 +40,24 @@
  *    numeric, so no marker can ever exist for one and a fragment is never
  *    anonymously reachable, whatever quality folder it sits in.
  *  - The name is a pure function of (component, record, tag), so re-cutting the
- *    same index entry REPLACES its fragment. But the tag id is the CALLER's (any
- *    number; it is not resolved against the record's index), so
- *    the number of distinct names is not bounded by the index — the earlier claim
- *    that the folder "grows with distinct index entries" was false (RCX-099). The
- *    folder is therefore a bounded CACHE: after each cut the oldest fragments
- *    beyond FRAGMENT_FOLDER_MAX are removed (a fragment is re-cut on its next
- *    download; it is a derivative, not an archival file, so the No-hard-delete
- *    law does not cover it). And each cut is bounded too: the source is a SERVED
- *    tier (never a master), and tc_out is clamped to the source's probed length —
- *    a reader (level 1) asked for `tc_out` far past the end and got a
- *    full-length copy per distinct tag.
+ *    same index entry REPLACES its fragment.
+ *
+ * WHAT A CUT IS, AND HOW MUCH THE FOLDER HOLDS (RCX-099 → RCZ-123, owner ruling
+ * 2026-12-17). The tag id used to be the caller's (any number) and the seconds were
+ * the caller's too, so a level-1 reader could cut any span under any number of names
+ * — the folder's count bound let it hold 64 full-length copies per bucket. Now:
+ *
+ *  - THE SPAN IS THE RECORD'S (B): the tag id is resolved against the index of the
+ *    AV's transcription (fragment_tag.ts) and the in/out seconds are that tag's —
+ *    the request's `tc_in_secs` / `tc_out_secs` are not read. A tag the record does
+ *    not hold is refused. So the distinct names are the record's index entries, and
+ *    each cut is the excerpt its index row shows (still clamped to the source's
+ *    probed length, and cut from a SERVED tier, never a master).
+ *  - THE FOLDER IS A BYTE BUDGET (A): after each cut the oldest fragments go until
+ *    the folder holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES` (default 2 GiB) and at
+ *    most FRAGMENT_FOLDER_MAX files; the fragment just cut is always kept. A fragment
+ *    is a derivative, re-cut on its next download, so the No-hard-delete law does
+ *    not cover it.
  */
 
 /** How many fragments one quality bucket's `fragments/` keeps (the newest win). */
@@ -75,6 +82,7 @@ import {
 	requireMediaRoot,
 	stemRecord,
 } from '../path.ts';
+import { type IndexTagSpan, resolveIndexTagSpan } from './fragment_tag.ts';
 
 /**
  * A tag id reaches the FILESYSTEM as part of a filename, so it is validated, never
@@ -185,10 +193,13 @@ export interface FragmentRequest {
 	pathOpts: MediaPathOptions;
 	/** Quality tier to cut FROM (PHP options.quality). */
 	quality: string;
-	/** The index entry's tag id — part of the fragment filename. */
+	/**
+	 * The index entry's tag id — resolved against the record's AV transcription
+	 * index for the span (fragment_tag.ts), and part of the fragment filename.
+	 */
 	tagId: string;
-	tcInSeconds: number;
-	tcOutSeconds: number;
+	/** The request's data lang — the transcription's lang tried first. */
+	lang: string;
 	watermark: boolean;
 	/** Source container extension; defaults to the type's normalized one. */
 	extension?: string | null;
@@ -227,26 +238,8 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		});
 	}
 
-	// The RANGE is checked before anything spawns. ffmpeg accepts a zero or
-	// negative `-t` by producing an empty (or whole-file) output, which would then
-	// be published as a fragment — a download that is not the excerpt it claims.
-	const tcIn = Number(request.tcInSeconds);
-	const tcOut = Number(request.tcOutSeconds);
-	if (!Number.isFinite(tcIn) || !Number.isFinite(tcOut) || tcIn < 0) {
-		throw new DedaloError('media.invalid_timecode', {
-			message: 'download_fragment: tc_in_secs / tc_out_secs must be finite seconds',
-			publicMessage: 'download_fragment: tc_in_secs / tc_out_secs must be finite seconds',
-		});
-	}
-	if (!(tcOut - tcIn > 0)) {
-		const reason = `download_fragment: the fragment duration is ${String(tcOut - tcIn)}s — tc_out_secs must be later than tc_in_secs`;
-		throw new DedaloError('media.invalid_timecode', { message: reason, publicMessage: reason });
-	}
-	// The IN-POINT goes to ffmpeg as an HH:MM:SS.mmm timecode (PHP
-	// OptimizeTC::seg2tc — the same grammar the tr marks the grid reads use); the
-	// DURATION goes as plain seconds, which is what `buildFragmentArgv` (the ported
-	// recipe, engine/ffmpeg.ts) emits and which ffmpeg's `-t` accepts identically.
-	const startTc = secondsToTc(tcIn);
+	// The tag's grammar before any read (it becomes a file name — RCZ-033).
+	const location = fragmentLocation(spec, identity, quality, tagId, extension, pathOpts);
 
 	const watermarkFile = watermark ? watermarkFilePath(pathOpts.mediaRoot) : null;
 	if (watermarkFile !== null && !existsSync(watermarkFile)) {
@@ -260,9 +253,22 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		});
 	}
 
+	// THE SPAN IS THE RECORD'S (RCZ-123 B): the tag's own seconds, never the caller's.
+	const span = await resolveIndexTagSpan({
+		sectionTipo: identity.sectionTipo,
+		sectionId: identity.sectionId,
+		avTipo: identity.componentTipo,
+		tagId,
+		lang: request.lang,
+	});
+	const tcIn = assertedRange(span);
+	// The IN-POINT goes to ffmpeg as an HH:MM:SS.mmm timecode (PHP
+	// OptimizeTC::seg2tc — the same grammar the tr marks the grid reads use); the
+	// DURATION goes as plain seconds, which is what `buildFragmentArgv` (the ported
+	// recipe, engine/ffmpeg.ts) emits and which ffmpeg's `-t` accepts identically.
+	const startTc = secondsToTc(tcIn);
 	// CLAMPED to the source (RCX-099): the cut ends at the file's end at most.
-	const durationSeconds = (await clampedFragmentEnd(source, tcIn, tcOut)) - tcIn;
-	const location = fragmentLocation(spec, identity, quality, tagId, extension, pathOpts);
+	const durationSeconds = (await clampedFragmentEnd(source, tcIn, span.tcOutSeconds)) - tcIn;
 	await writeAtomically(location.absolutePath, async (temp) => {
 		if (watermarkFile === null) {
 			await runFfmpeg(
@@ -291,6 +297,21 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		relativePath: location.relativePath,
 		absolutePath: location.absolutePath,
 	};
+}
+
+/**
+ * The tag's in-point, once its range is a real one. ffmpeg accepts a zero or
+ * negative `-t` by producing an empty (or whole-file) output, which would then be
+ * published as a fragment — a download that is not the excerpt it claims; an index
+ * tag whose time codes are missing or out of order is refused before any spawn.
+ */
+function assertedRange(span: IndexTagSpan): number {
+	const { tcInSeconds: tcIn, tcOutSeconds: tcOut } = span;
+	if (!Number.isFinite(tcIn) || !Number.isFinite(tcOut) || tcIn < 0 || !(tcOut - tcIn > 0)) {
+		const reason = `download_fragment: the index tag spans ${String(tcIn)}s to ${String(tcOut)}s — no time to cut (check the transcription's time codes around the tag)`;
+		throw new DedaloError('media.invalid_timecode', { message: reason, publicMessage: reason });
+	}
+	return tcIn;
 }
 
 /**
@@ -329,32 +350,70 @@ async function clampedFragmentEnd(source: string, tcIn: number, tcOut: number): 
 }
 
 /**
- * Keep `fragments/` a bounded cache: the newest FRAGMENT_FOLDER_MAX files stay
- * (`keep`, the one just cut, always). Best-effort — a race with another cut or an
- * unreadable entry never fails the download that triggered it.
+ * Keep `fragments/` a bounded cache (RCZ-123 A): newest first, a fragment stays
+ * while the folder's bytes stay within `budgetBytes` (DEDALO_AV_FRAGMENT_CACHE_BYTES)
+ * and its files within FRAGMENT_FOLDER_MAX; `keep`, the one just cut, always stays
+ * and counts first. Best-effort — a race with another cut or an unreadable entry
+ * never fails the download that triggered it.
  */
-export function pruneFragmentFolder(dir: string, keep: string): number {
-	let entries: { path: string; mtimeMs: number }[];
-	try {
-		entries = readdirSync(dir)
-			.filter((name) => name.startsWith('fragment_'))
-			.map((name) => join(dir, name))
-			.filter((path) => path !== keep)
-			.map((path) => ({ path, mtimeMs: statSync(path).mtimeMs }));
-	} catch {
-		return 0;
-	}
+export function pruneFragmentFolder(
+	dir: string,
+	keep: string,
+	budgetBytes: number = config.media.fragmentCacheBytes,
+): number {
+	const entries = fragmentEntries(dir, keep);
+	if (entries === null) return 0;
 	entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+	let held = sizeOf(keep);
+	let kept = 1;
 	let removed = 0;
-	for (const entry of entries.slice(FRAGMENT_FOLDER_MAX - 1)) {
-		try {
-			unlinkSync(entry.path);
-			removed += 1;
-		} catch {
-			// gone already — another cut pruned it
+	for (const entry of entries) {
+		if (kept < FRAGMENT_FOLDER_MAX && held + entry.size <= budgetBytes) {
+			held += entry.size;
+			kept += 1;
+		} else {
+			removed += removeFragment(entry.path);
 		}
 	}
 	return removed;
+}
+
+/** The folder's fragments other than `keep`, with mtime and size; null when unreadable. */
+function fragmentEntries(
+	dir: string,
+	keep: string,
+): { path: string; mtimeMs: number; size: number }[] | null {
+	try {
+		return readdirSync(dir)
+			.filter((name) => name.startsWith('fragment_'))
+			.map((name) => join(dir, name))
+			.filter((path) => path !== keep)
+			.map((path) => {
+				const info = statSync(path);
+				return { path, mtimeMs: info.mtimeMs, size: info.size };
+			});
+	} catch {
+		return null;
+	}
+}
+
+/** The size of the file just cut (0 when it raced away). */
+function sizeOf(path: string): number {
+	try {
+		return statSync(path).size;
+	} catch {
+		return 0;
+	}
+}
+
+/** Unlink one evicted fragment. 1 = removed. */
+function removeFragment(path: string): number {
+	try {
+		unlinkSync(path);
+		return 1;
+	} catch {
+		return 0; // gone already — another cut pruned it
+	}
 }
 
 /**
