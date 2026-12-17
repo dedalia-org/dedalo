@@ -541,6 +541,47 @@ describe.if(DB_READY)(
 			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
 		});
 
+		test('RCZ-212 review: a KILLED copy’s temp sibling (dead writer pid) is swept before the re-copy; a live writer’s is kept', async () => {
+			resetMediaRoot(MEDIA_ROOT);
+			const file = manifest.media.files[0] as ArchiveManifest['media']['files'][number];
+			const target = join(MEDIA_ROOT, ...file.path.split('/').filter((p) => p !== ''));
+			const dir = dirname(target);
+			mkdirSync(dir, { recursive: true });
+			const dot = target.lastIndexOf('.');
+			const stemPath = target.slice(0, dot);
+			const ext = target.slice(dot);
+			// a pid no process holds on this host
+			let deadPid = 4_000_000;
+			const alive = (pid: number) => {
+				try {
+					process.kill(pid, 0);
+					return true;
+				} catch (error) {
+					return (error as { code?: string }).code === 'EPERM';
+				}
+			};
+			while (alive(deadPid)) deadPid -= 1;
+			const dead = `${stemPath}.tmp.${deadPid}.${crypto.randomUUID()}${ext}`;
+			const live = `${stemPath}.tmp.${process.pid}.${crypto.randomUUID()}${ext}`;
+			writeFileSync(dead, 'partial master of a killed restore');
+			writeFileSync(live, 'another writer, in flight');
+			try {
+				await restoreArchive({
+					archiveDir: ARCHIVE,
+					userId: 1,
+					mediaRoot: MEDIA_ROOT,
+					allowExternal: true,
+					onExistingRecord: 'overwrite' as const,
+				});
+				expect(existsSync(dead), 'the killed copy’s temp is still in the media tree').toBe(false);
+				expect(existsSync(live), 'a live writer’s temp was removed').toBe(true);
+				expect(sha256File(target)).toBe(file.sha256);
+			} finally {
+				rmSync(live, { force: true });
+				rmSync(dead, { force: true });
+			}
+		});
+
 		/**
 		 * RCX-185 — a manifest's media list is untrusted input: a copy of ARCHIVE whose
 		 * manifest carries ONE extra media entry (its bytes planted in the archive and

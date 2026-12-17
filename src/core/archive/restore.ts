@@ -96,9 +96,9 @@
  * write steps, each capped at complexity 6 by crap_complexity_ratchet.
  */
 
-import { existsSync, constants as fsConstants, mkdirSync } from 'node:fs';
+import { existsSync, constants as fsConstants, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { dbTimestamp } from '../db/db_timestamp.ts';
 import {
 	type DdOntologyRow,
@@ -1716,6 +1716,53 @@ async function commitChunk(
 }
 
 /**
+ * THE KILLED COPY'S TEMP (review of c295d61a4f): writeAtomically removes its temp
+ * on every failure it SEES — a killed process (SIGKILL, OOM, the host stopped)
+ * sees none, and the re-run's temp has a new uuid, so a multi-GB partial master
+ * stayed beside the target forever, on exactly the disk-full hosts that need the
+ * space. Before copying a target, its OWN temp siblings
+ * (`<stem>.tmp.<pid>.<uuid><ext>`, core/media/atomic.ts tempSibling) whose
+ * writer pid is not alive are removed. Scoped to this target's stem and the
+ * exact temp grammar — never a directory-wide glob; a live pid's temp (another
+ * writer, in flight) is left alone.
+ */
+function sweepDeadWriterTemps(target: string): void {
+	const dir = dirname(target);
+	const name = basename(target);
+	const dot = name.lastIndexOf('.');
+	const stem = dot > 0 ? name.slice(0, dot) : name;
+	const ext = dot > 0 ? name.slice(dot) : '';
+	const grammar = new RegExp(
+		`^${escapeRegExp(stem)}\\.tmp\\.(\\d+)\\.[0-9a-f-]{36}${escapeRegExp(ext)}$`,
+	);
+	let entries: string[];
+	try {
+		entries = readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const entry of entries) {
+		const pid = grammar.exec(entry)?.[1];
+		if (pid === undefined || pidAlive(Number(pid))) continue;
+		rmSync(join(dir, entry), { force: true });
+	}
+}
+
+/** Is a process with this pid alive on this host? (EPERM: alive, not ours.) */
+function pidAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as { code?: string }).code === 'EPERM';
+	}
+}
+
+function escapeRegExp(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
  * A MEDIA FILE LANDS WHOLE OR NOT AT ALL (RCZ-212). The rows are committed when
  * the copies run (the records already point at their files), and a copy can stop
  * part-way — ENOSPC on a multi-GB master, the CLI killed. Copied onto the live
@@ -1733,6 +1780,7 @@ async function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): Promise<
 	for (const { source, target, overwrite } of copies) {
 		const dir = dirname(target);
 		syncCreatedLevels(dir, mkdirSync(dir, { recursive: true, mode: MEDIA_DIR_MODE }), barrier);
+		sweepDeadWriterTemps(target);
 		await writeAtomically(target, async (temp) => {
 			await copyFile(source, temp, fsConstants.COPYFILE_EXCL);
 			fsyncFile(temp);
