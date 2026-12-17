@@ -24,7 +24,6 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as fsp from 'node:fs/promises';
 import {
 	closeSync,
 	existsSync,
@@ -35,6 +34,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import * as fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
@@ -109,7 +109,7 @@ describe('RCZ-031 the ledger: O(1) receipts, a yielding reconcile', () => {
 		try {
 			await door(chunk({ chunkIndex: 1 }), user);
 			const touched = spies
-				.flatMap((spy) => spy.mock.calls)
+				.flatMap((spy) => spy.mock.calls as unknown[][])
 				.filter((call) => String(call[0]).startsWith(many));
 			expect(touched.length, 'the judgement read the ledger, not the disk').toBe(0);
 		} finally {

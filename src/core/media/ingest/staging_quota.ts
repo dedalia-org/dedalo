@@ -326,9 +326,9 @@ export function admitStagingIntake(
 ): void {
 	const ledger = ledgerAt(userRoot(userId, mediaRoot));
 	if (ledger.totalsRead === 0) {
-		throw new Error(
-			`staging ledger of user ${String(userId)} was never read from disk — the reconcile failed or prepareStagingLedger was skipped`,
-		);
+		throw new DedaloError('internal.invariant', {
+			message: `staging ledger of user ${String(userId)} was never read from disk — the reconcile failed or prepareStagingLedger was skipped`,
+		});
 	}
 	const over = excess(ledger.totals, intake, ceilings);
 	if (over !== null) throw stagingRefusal(userId, ledger.totals, intake, over);
@@ -352,7 +352,8 @@ function stagingRefusal(
 	return new DedaloError('media.upload_rejected', {
 		message: `upload: staging ${over.what} ceiling of user ${String(userId)} exceeded (${JSON.stringify(totals)} + ${JSON.stringify(intake)} > ${String(over.limit)})`,
 		publicMessage: `upload: ${why}`,
-		coordinates: over.what === 'bytes' ? { quota_bytes: over.limit } : { [`max_${over.what}`]: over.limit },
+		coordinates:
+			over.what === 'bytes' ? { quota_bytes: over.limit } : { [`max_${over.what}`]: over.limit },
 	});
 }
 
