@@ -4,10 +4,10 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 1066,
-		"functions": 21212,
-		"functionsOverCap": 603,
-		"filesOverCap": 237
+		"files": 1069,
+		"functions": 21448,
+		"functionsOverCap": 598,
+		"filesOverCap": 235
 	},
 	"ledger": [
 		{
@@ -345,6 +345,11 @@
 			"generated": "2026-12-17",
 			"functionsOverCap": 603,
 			"filesOverCap": 237
+		},
+		{
+			"generated": "2026-12-17",
+			"functionsOverCap": 598,
+			"filesOverCap": 235
 		}
 	],
 	"files": {
@@ -362,7 +367,6 @@
 		"src/core/api/handlers/dd_utils_api.ts": 16,
 		"src/core/api/handlers/menu.ts": 10,
 		"src/core/api/handlers/read_raw.ts": 11,
-		"src/core/api/handlers/section_terms.ts": 15,
 		"src/core/api/job_stream.ts": 9,
 		"src/core/api/process_status.ts": 9,
 		"src/core/api/raw_view.ts": 9,
@@ -407,7 +411,7 @@
 		"src/core/components/component_text_area/tag_endpoint.ts": 8,
 		"src/core/components/component_text_area/tag_grammar.ts": 31,
 		"src/core/components/component_text_area/tags_info.ts": 14,
-		"src/core/components/component_text_area/tags_persons.ts": 12,
+		"src/core/components/component_text_area/tags_persons.ts": 9,
 		"src/core/components/registry.ts": 7,
 		"src/core/concepts/locator.ts": 13,
 		"src/core/concepts/media.ts": 11,
@@ -469,9 +473,9 @@
 		"src/core/media/tools/subtitles.ts": 16,
 		"src/core/media/tools/timecode.ts": 9,
 		"src/core/media/tools/versions.ts": 12,
-		"src/core/ontology/data_io.ts": 13,
+		"src/core/ontology/data_io.ts": 11,
 		"src/core/ontology/data_io_import.ts": 18,
-		"src/core/ontology/hierarchy_provision.ts": 19,
+		"src/core/ontology/hierarchy_provision.ts": 18,
 		"src/core/ontology/hierarchy_state.ts": 22,
 		"src/core/ontology/ontology_delete.ts": 8,
 		"src/core/ontology/ontology_state.ts": 15,
@@ -488,7 +492,7 @@
 		"src/core/relations/datalist.ts": 19,
 		"src/core/relations/filter_projects.ts": 13,
 		"src/core/relations/models/portal.ts": 8,
-		"src/core/relations/models/relation_index.ts": 16,
+		"src/core/relations/models/relation_index.ts": 14,
 		"src/core/relations/order_locators.ts": 7,
 		"src/core/relations/parent.ts": 8,
 		"src/core/relations/related.ts": 9,
@@ -506,7 +510,7 @@
 		"src/core/resolve/environment.ts": 12,
 		"src/core/resolve/lang_fallback.ts": 7,
 		"src/core/resolve/media_list_value.ts": 9,
-		"src/core/resolve/optimize_tc.ts": 14,
+		"src/core/resolve/optimize_tc.ts": 11,
 		"src/core/resolve/read_tm.ts": 17,
 		"src/core/resolve/relation_list.ts": 38,
 		"src/core/resolve/section_elements_context.ts": 10,
@@ -528,7 +532,7 @@
 		"src/core/search/search_related.ts": 15,
 		"src/core/search/sql_assembler.ts": 50,
 		"src/core/section/buttons.ts": 16,
-		"src/core/section/indexation_grid.ts": 42,
+		"src/core/section/indexation_grid.ts": 35,
 		"src/core/section/list_definitions/section_list.ts": 8,
 		"src/core/section/locks.ts": 15,
 		"src/core/section/read.ts": 69,
@@ -542,7 +546,7 @@
 		"src/core/section/record/record_defaults.ts": 23,
 		"src/core/section/record/record_metadata.ts": 10,
 		"src/core/section/record/save_component.ts": 83,
-		"src/core/section/record/temporal.ts": 20,
+		"src/core/section/record/temporal.ts": 13,
 		"src/core/section/record/temporal_store.ts": 9,
 		"src/core/section/record_loader.ts": 10,
 		"src/core/section_record/save_event.ts": 7,
@@ -550,7 +554,7 @@
 		"src/core/security/auth.ts": 8,
 		"src/core/security/password_reset.ts": 7,
 		"src/core/security/permissions.ts": 12,
-		"src/core/security/record_scope.ts": 11,
+		"src/core/security/record_scope.ts": 8,
 		"src/core/security/section_permissions.ts": 18,
 		"src/core/security/session_store.ts": 8,
 		"src/core/test_data/seed.ts": 9,
@@ -583,7 +587,6 @@
 		"src/core/update/transform/locator_rewrite.ts": 11,
 		"src/core/update/transform/locators.ts": 9,
 		"src/core/update/transform/portalize.ts": 10,
-		"src/core/update/transform/portalize_plan.ts": 8,
-		"src/core/update/transform/tipos.ts": 7
+		"src/core/update/transform/portalize_plan.ts": 8
 	}
 }
