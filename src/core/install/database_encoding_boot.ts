@@ -134,3 +134,22 @@ export function encodingCheckedRead<T>(
 		return measured ? state : null;
 	};
 }
+
+/**
+ * The boot preamble's seams with the encoding asked again at its FIRST answered
+ * data-version read (RCZ-221) — the one wrapping server.ts hands to
+ * run/boot.ts runBootSchemaPreamble. Every other seam is unchanged; the data
+ * version is the read the preamble takes BEFORE any migration, so a late refusal
+ * lands before the first DDL. Generic over the seams' shape so this module stays
+ * below the update runner (no import of run/boot.ts).
+ */
+export function withEncodingRecheck<S extends { readonly readDataVersion: () => Promise<unknown> }>(
+	seams: S,
+	measuredAtBoot: boolean,
+	ask: () => Promise<boolean> = refuseBootOnNonUtf8Database,
+): S {
+	return {
+		...seams,
+		readDataVersion: encodingCheckedRead(seams.readDataVersion, measuredAtBoot, ask),
+	};
+}

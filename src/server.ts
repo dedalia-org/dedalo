@@ -65,8 +65,8 @@ import { handleTagRequest } from './core/components/component_text_area/tag_endp
 import { mediaTypeOf } from './core/concepts/media.ts';
 import { CLIENT_ROOT, publishClientAtBoot } from './core/install/client_publish.ts';
 import {
-	encodingCheckedRead,
 	refuseBootOnNonUtf8Database,
+	withEncodingRecheck,
 } from './core/install/database_encoding_boot.ts';
 import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
@@ -141,7 +141,6 @@ import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
 import {
-	type BootSchemaSeams,
 	confirmBootWhenReachable,
 	runBootSchemaPreamble,
 	serverBootConfirmationPlan,
@@ -2114,14 +2113,6 @@ async function warmCoreModuleGraph(): Promise<void> {
 	console.log(
 		`[boot] core module graph warmed: ${files.length} modules in ${Math.round(performance.now() - startedAt)}ms`,
 	);
-}
-
-/** The preamble's seams with the encoding asked again at its first answered read (RCZ-221). */
-function withEncodingRecheck(seams: BootSchemaSeams, encodingMeasured: boolean): BootSchemaSeams {
-	return {
-		...seams,
-		readDataVersion: encodingCheckedRead(seams.readDataVersion, encodingMeasured),
-	};
 }
 
 export async function startServer() {

@@ -24,9 +24,12 @@ import { join } from 'node:path';
 import { Glob } from 'bun';
 import { aclFilterCandidates } from '../../src/ai/rag/retrieval.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
+import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { selectMultiDeleteTargets } from '../../src/core/api/handlers/dd_core_api.ts';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { ok } from '../../src/core/errors/convert.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { applyDataframeDeletePolicy } from '../../src/core/relations/dataframe.ts';
 import { currentRecordWithholding } from '../../src/core/relations/relation_core.ts';
@@ -44,13 +47,18 @@ import {
 	principalCanAccessRecord,
 	scopeRecords,
 } from '../../src/core/security/record_scope.ts';
-import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { RECORD_SCOPE_POSTURE } from '../../src/core/security/record_scope_doors.ts';
+import {
+	currentRequestContext,
+	runWithRequestContext,
+} from '../../src/core/security/request_context.ts';
 import {
 	assertDoorAnswerScoped,
 	assertEmissionScoped,
 	isRestrictedAdmin,
 	newRecordScopeLedger,
 } from '../../src/core/security/scope_ledger.ts';
+import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { openExportGrid } from '../../src/diffusion/export/index.ts';
 import { isExternalReferenceSection } from '../../src/external/api/index.ts';
@@ -66,6 +74,9 @@ import {
 } from '../helpers/acl_identity_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
+import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+
+registerSessionCleanup();
 
 const SECTION = ACL_GRANTED_SECTION;
 const IN_LIST = 9301801;
@@ -488,6 +499,56 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		expect(() => assertDoorAnswerScoped('x:y', 'scoped', unconsulted, true)).toThrow();
 		expect(() => assertDoorAnswerScoped('x:y', 'admin_only', unconsulted, true)).not.toThrow();
 		expect(() => assertDoorAnswerScoped('x:y', 'admin_only', unconsulted, false)).toThrow();
+	});
+
+	// RCZ-296 WIRING, through the real door: dispatch must mark a restricted admin's
+	// request ledger (runHandlerScoped) and judge their answers (judgedAnswer), and an
+	// admin_only door must still admit them (judgeRecordScope passes isGlobalAdmin).
+	// A probe handler swapped into the live table answers ok WITHOUT consulting the
+	// record-scope predicate: judged → internal.invariant; the same admin without a list
+	// is unjudged → ok.
+	test('dispatch judges a restricted admin — the wiring, not a hand-set ledger (RCZ-296)', async () => {
+		const token = createSession(ACL_ADMIN_USER_ID, 'rcz296_dispatch', true);
+		const session = getSession(token);
+		expect(session?.isGlobalAdmin).toBe(true);
+		const flags: unknown[] = [];
+		const viaDispatch = async (apiClass: string, action: string): Promise<string> => {
+			const table = actionTableFor(apiClass);
+			if (table === undefined) throw new Error(`${apiClass}: no action table`);
+			const original = table[action];
+			table[action] = async (_rqo, context) => {
+				flags.push(currentRequestContext()?.recordScope?.restrictedAdmin);
+				return { status: 200, body: ok({ probe: true }, { requestId: context.requestId }) };
+			};
+			try {
+				const result = await dispatchRqo(
+					{ action, dd_api: apiClass, options: {} } as Rqo,
+					{
+						requestId: 'rcz296-dispatch',
+						clientIp: '127.0.0.1',
+						session,
+						csrfCandidate: session?.csrfToken ?? null,
+					} as never,
+				);
+				const body = result.body as { ok?: boolean; error?: { code?: string } };
+				return body.ok === true ? 'ok' : (body.error?.code ?? `status ${result.status}`);
+			} finally {
+				if (original === undefined) delete table[action];
+				else table[action] = original;
+			}
+		};
+		expect(RECORD_SCOPE_POSTURE.get('dd_core_api:start')?.records).toBe('scoped');
+		expect(
+			RECORD_SCOPE_POSTURE.get('dd_utils_api:convert_search_object_to_sql_query')?.records,
+		).toBe('admin_only');
+		// judged: a scoped door's unconsulted ok answer is refused
+		expect(await viaDispatch('dd_core_api', 'start')).toBe('internal.invariant');
+		// an admin_only door still admits a global admin who has a list
+		expect(await viaDispatch('dd_utils_api', 'convert_search_object_to_sql_query')).toBe('ok');
+		expect(flags).toEqual([true, true]);
+		// the control: the same admin with no list is unjudged
+		expect(await withoutList(() => viaDispatch('dd_core_api', 'start'))).toBe('ok');
+		expect(flags).toEqual([true, true, false]);
 	});
 
 	test('a real read door, judged for the restricted admin: the listed record is served, the other is not', async () => {

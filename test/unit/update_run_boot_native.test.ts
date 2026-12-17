@@ -26,6 +26,7 @@ import { type BootSchemaVerdict, runBootSchema } from '../../install/db/migrate.
 import { readInstalledDataVersionStrict } from '../../src/core/area_maintenance/backup.ts';
 import { ensureSearchStores } from '../../src/core/db/db_assets.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { withEncodingRecheck } from '../../src/core/install/database_encoding_boot.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
 	type CodeUpdateSentinel,
@@ -919,8 +920,12 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		};
 		const preamble = await localsOf(runBootSchemaPreamble);
 		const seams = await localsOf(productionBootSchemaSeams);
+		// RCZ-221: the ONE declared wrapper — the encoding re-ask around the data-version
+		// read (database_encoding_boot.ts withEncodingRecheck), by identity, never any call
+		const recheck = await localsOf(withEncodingRecheck);
 		expect(preamble.size).toBe(1);
 		expect(seams.size).toBe(1);
+		expect(recheck.size).toBe(1);
 		const calls: { callee: string; node: AstNode }[] = [];
 		walkAst(parseModule(serverRaw), (node) => {
 			const callee = node.callee as AstNode | undefined;
@@ -935,7 +940,12 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		expect(nonImportReferences(serverRaw, seams)).toBe(1);
 		const preambleCalls = calls.filter(({ callee }) => preamble.has(callee));
 		expect(preambleCalls.length).toBe(1);
-		const [, seamsArgument] = (preambleCalls[0]?.node.arguments ?? []) as AstNode[];
+		const [, preambleArgument] = (preambleCalls[0]?.node.arguments ?? []) as AstNode[];
+		expect(preambleArgument?.type).toBe('CallExpression');
+		expect(recheck.has(nameOf(preambleArgument?.callee as AstNode))).toBe(true);
+		const [seamsArgument, measuredArgument] = (preambleArgument?.arguments ?? []) as AstNode[];
+		expect(((preambleArgument?.arguments ?? []) as AstNode[]).length).toBe(2);
+		expect(measuredArgument?.type).toBe('Identifier');
 		expect(seamsArgument?.type).toBe('CallExpression');
 		expect(seams.has(nameOf(seamsArgument?.callee as AstNode))).toBe(true);
 		// The ONE collaborator server.ts may plant is the holding listener (it owns the

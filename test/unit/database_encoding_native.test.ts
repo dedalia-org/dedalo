@@ -47,6 +47,7 @@ import {
 import {
 	bootDatabaseEncodingRefusal,
 	encodingCheckedRead,
+	withEncodingRecheck,
 } from '../../src/core/install/database_encoding_boot.ts';
 import {
 	inspectTargetDatabase,
@@ -56,6 +57,9 @@ import { freshTargetProblems } from '../../src/core/install/fresh_target.ts';
 import { type DbConnDescriptor, runPsql } from '../../src/core/install/pg_exec.ts';
 import { NOTICE_TEXT } from '../../src/core/install/screen_text.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import type { DataVersionState } from '../../src/core/update/boot_state.ts';
+import { type BootSchemaSeams, runBootSchemaPreamble } from '../../src/core/update/run/boot.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const SCRATCH_DB = `${config.db.database}_enc_scratch`;
@@ -293,6 +297,7 @@ describe('D. an unreachable database is not refused (fault-tolerant boot)', () =
 // reaches the boot decision (and so before any migration).
 describe('E. a database down at the first ask is asked again before the first migration (RCZ-221)', () => {
 	const STATE = { version: [7, 0, 0] };
+	const OK_VERSION: DataVersionState = { state: 'ok', installed: '7.0.0', code: '7.0.0' };
 
 	test('unmeasured at boot: the first answered read asks again; a refusal stops it before the state is handed on', async () => {
 		const order: string[] = [];
@@ -339,14 +344,78 @@ describe('E. a database down at the first ask is asked again before the first mi
 		expect(asks).toBe(0);
 	});
 
-	test('the boot wires it (source pin): the preamble reads through encodingCheckedRead with the first ask’s verdict', () => {
-		const source = readFileSync(join(ROOT, 'src/server.ts'), 'utf8');
+	// THE OUTCOME through the real preamble (run/boot.ts runBootSchemaPreamble): a late
+	// refusal lands after the data-version read and BEFORE the first migration / backfill.
+	function preambleSeams(ask: () => Promise<boolean>, measuredAtBoot: boolean) {
+		const calls: string[] = [];
+		const seams: BootSchemaSeams = {
+			readRun: async () => {
+				calls.push('readRun');
+				return null;
+			},
+			recordRun: () => calls.push('recordRun'),
+			readDataVersion: async () => {
+				calls.push('readDataVersion');
+				return OK_VERSION;
+			},
+			refreshDataVersion: async () => {
+				calls.push('refreshDataVersion');
+			},
+			runMigrations: async () => {
+				calls.push('runMigrations');
+				return 'ran';
+			},
+			provisionSearchStores: async () => {
+				calls.push('provisionSearchStores');
+			},
+			wait: async () => {
+				calls.push('wait');
+			},
+			hold: async () => {
+				calls.push('hold');
+			},
+		};
+		const asking = async () => {
+			calls.push('encoding');
+			return ask();
+		};
+		return { calls, seams: withEncodingRecheck(seams, measuredAtBoot, asking) };
+	}
+
+	test('through the boot preamble: a late non-UTF8 verdict stops the boot before any migration', async () => {
+		const { calls, seams } = preambleSeams(async () => {
+			throw new Error('exit 78'); // refuseBootOnNonUtf8Database exits on a measured SQL_ASCII
+		}, false);
+		await expect(runBootSchemaPreamble(false, seams)).rejects.toThrow('exit 78');
+		expect(calls).toEqual(['readRun', 'readDataVersion', 'encoding']);
+	});
+
+	test('through the boot preamble (control): a late UTF8 verdict migrates; measured at boot asks nothing', async () => {
+		const late = preambleSeams(async () => true, false);
+		await runBootSchemaPreamble(false, late.seams);
+		expect(late.calls).toEqual([
+			'readRun',
+			'readDataVersion',
+			'encoding',
+			'runMigrations',
+			'refreshDataVersion',
+			'provisionSearchStores',
+		]);
+		const atBoot = preambleSeams(async () => true, true);
+		await runBootSchemaPreamble(false, atBoot.seams);
+		expect(atBoot.calls).not.toContain('encoding');
+		expect(atBoot.calls).toContain('runMigrations');
+	});
+
+	test('the boot wires it: the preamble call itself takes the wrapped production seams', () => {
+		const source = stripComments(readFileSync(join(ROOT, 'src/server.ts'), 'utf8'));
 		expect(source).toContain('const encodingMeasured = await refuseBootOnNonUtf8Database()');
-		expect(source).toContain(
-			'withEncodingRecheck(productionBootSchemaSeams({ hold: bootHold.raise }), encodingMeasured)',
+		// the ARGUMENT of the one preamble call — not a variable or a comment that names it
+		const calls = [...source.matchAll(/runBootSchemaPreamble\(([\s\S]*?)\);/g)].map((m) =>
+			(m[1] ?? '').replace(/\s+/g, ' ').trim().replace(/,$/, ''),
 		);
-		expect(source).toContain(
-			'readDataVersion: encodingCheckedRead(seams.readDataVersion, encodingMeasured)',
-		);
+		expect(calls).toEqual([
+			'smokeBoot, withEncodingRecheck(productionBootSchemaSeams({ hold: bootHold.raise }), encodingMeasured)',
+		]);
 	});
 });
