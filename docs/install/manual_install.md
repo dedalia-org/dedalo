@@ -957,6 +957,9 @@ Listen 127.0.0.1:@@BACKEND_PORT@@
 <IfModule !proxy_http_module>
 	LoadModule proxy_http_module @@MODULE_DIR@@/mod_proxy_http.so
 </IfModule>
+<IfModule !reqtimeout_module>
+	LoadModule reqtimeout_module @@MODULE_DIR@@/mod_reqtimeout.so
+</IfModule>
 
 ServerName https://@@SERVER_NAME@@:443
 UseCanonicalName Off
@@ -1111,7 +1114,7 @@ server {
 	# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API
 	# multipart upload is moved to /__dedalo_upload/ (SERVER_MAX_BODY_BYTES + headroom).
 	client_max_body_size 9m;
-	if ($http_content_type ~* "^multipart/form-data") {
+	if ($http_content_type ~ "^multipart/form-data") {
 		rewrite ^/(api/v1/|dedalo/core/api/)(.*)$ /__dedalo_upload/$1$2 last;
 	}
 	add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -1295,7 +1298,7 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	RewriteRule ^ - [R=413,L]
 	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 301989888"
 	RewriteRule ^ - [R=413,L]
-	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 9437184 && !(%{REQUEST_URI} =~ m#^/(api/v1/|dedalo/core/api/)# && req('Content-Type') =~ m#^multipart/form-data#i)"
+	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 9437184 && !(%{REQUEST_URI} =~ m#^/(api/v1/|dedalo/core/api/)# && req('Content-Type') =~ m#^multipart/form-data#)"
 	RewriteRule ^ - [R=413,L]
 	# THIS INSTANCE'S OWN BACKEND (dedalo-web@@@INSTANCE@@ — owner ruling E4): the host
 	# never reads its files; the include carries the proxy secret (root only).

@@ -36,7 +36,11 @@
  * the client address). So the host's vhost sets a per-instance random header
  * (`X-Dedalo-Backend`, from a root-only include) and the backend refuses (403)
  * every request without it, before any route; it drops the header before the
- * engine. The secret lives in two root-owned files: the host side 0600
+ * engine. The secret is judged only after the request line and headers are read,
+ * so the read itself is bounded by mod_reqtimeout (BACKEND_MODULES, RCZ-155): a slow
+ * client cannot hold a worker past the module's header/body limits. The secret keeps
+ * a local account from being SERVED, not from connecting.
+ * The secret lives in two root-owned files: the host side 0600
  * root:root (read by the host's root parent), the backend side 0640
  * root:<instance group> (dw_<i> reads it; so can the instance's own service
  * user — its own backend, nothing new). Never in the site file (0644).
@@ -194,6 +198,14 @@ export const BACKEND_MODULES: readonly string[] = Object.freeze([
 	'remoteip',
 	'proxy',
 	'proxy_http',
+	// RCZ-155: the request-read bound. Any local account can connect to the loopback port,
+	// and the proxy secret is judged only once the request line and headers are read; without
+	// this module a worker waits `Timeout` (300 s) per read, so a few hundred slow
+	// connections hold every worker — and then the host Apache's workers that proxy here.
+	// Loaded with no RequestReadTimeout line, the module's own defaults apply (header
+	// 20-40 s, body 20 s, each at MinRate 500 B/s) — the bound the distributions give the
+	// host Apache (Debian/RHEL load it by default).
+	'reqtimeout',
 ]);
 
 /** The host-side include: the header the host's vhost sends the backend. */

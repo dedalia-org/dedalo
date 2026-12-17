@@ -1458,6 +1458,45 @@ describe('owner ruling E4: the backend loads every module the media rules name',
 	});
 });
 
+// RCZ-155: the backend's loopback port is reachable by every local account, and the proxy
+// secret is judged only once the request line and headers are read — so the read itself must
+// be bounded, or a few hundred slow connections hold every worker (then the host Apache's
+// proxying workers). The bound is mod_reqtimeout, loaded in every row's backend render, and
+// no line of that render may switch it off (a `RequestReadTimeout … =0` turns a phase off).
+// Measured on the render the installer writes, per Apache row.
+describe('RCZ-155: every Apache backend bounds the request read (mod_reqtimeout)', () => {
+	const apacheRows = OS_ROWS.filter((row) => row.web.apache.backend !== undefined);
+	const renderFor = (os: (typeof OS_ROWS)[number]['id']) => {
+		const ctx = productionPlanCtx({ ...NGINX_LE, os, web: 'apache' }, REPO_ROOT);
+		return backendWrites(ctx, siteInputOf(ctx, certificatePaths(ctx)))[0]?.content ?? '';
+	};
+	const loadsReqtimeout = (text: string) =>
+		/^\s*LoadModule reqtimeout_module \S+\/mod_reqtimeout\.so$/m.test(text);
+	const disablesIt = (text: string) => /^\s*RequestReadTimeout\b[^\n]*=\s*0(?![\d-])/im.test(text);
+	test('every Apache row loads it, from its own module dir, and never turns a phase off', () => {
+		expect(apacheRows.length).toBeGreaterThan(1);
+		for (const row of apacheRows) {
+			const text = renderFor(row.id);
+			expect(text.length, row.id).toBeGreaterThan(0);
+			expect(text, row.id).toContain(`${row.web.apache.backend?.moduleDir}/mod_reqtimeout.so`);
+			expect(loadsReqtimeout(text), row.id).toBe(true);
+			expect(disablesIt(text), row.id).toBe(false);
+		}
+	});
+	test('the shipped reference backend carries it too', () => {
+		const text = readFileSync(join(REPO_ROOT, 'deploy/apache-backend.conf'), 'utf8');
+		expect(loadsReqtimeout(text)).toBe(true);
+		expect(disablesIt(text)).toBe(false);
+	});
+	test('positive controls: an absent module and a disabled phase are caught', () => {
+		expect(loadsReqtimeout('LoadModule proxy_module /x/mod_proxy.so')).toBe(false);
+		expect(disablesIt('RequestReadTimeout header=0 body=20')).toBe(true);
+		expect(disablesIt('RequestReadTimeout header=20-40,MinRate=500 body=20,MinRate=500')).toBe(
+			false,
+		);
+	});
+});
+
 // Review E4 #1: the backend binds a PRIVILEGED port (no other local account can take it
 // while the backend is down) with the one capability that needs, and the drop-in keeps
 // that capability to its own port — never the host's 80/443. Measured on the EFFECTIVE

@@ -660,6 +660,12 @@ Merged since the last release; these ship with the next one.
     now stored as the replacement character (�), and a long value is cut without breaking
     an emoji in two, so every action keeps its row.
 
+- **An Apache instance's web backend now bounds how long it waits for a request.**
+
+    Every Apache instance runs its own web backend on a loopback port, which any account on the host can connect to. The backend refuses a request without the host's secret header, but only once it has read the request, and it had no bound on that read but its 300-second `Timeout`. So a local account holding a few hundred slow connections could stop an instance's site, and then the host's shared Apache, whose workers wait on the stalled backend.
+
+    The backend now loads `mod_reqtimeout`, with the module's own limits (the request line and headers within 20 to 40 seconds, the body within 20, each at 500 bytes a second at least) — the bound the distributions already give the host's Apache. An existing install takes it with `--refresh-units`, which re-renders the backend's configuration ([Install by hand](./install/manual_install.md)).
+
 - **A downloaded audiovisual fragment is always the excerpt its index entry describes, and the fragment folders have a size limit.**
 
     The "Download fragment" buttons of an index entry cut an excerpt of the recording. The start and end of that excerpt used to come from the request, so anyone allowed to read a recording could ask for any span under any entry number, and fill each `fragments` folder with full-length copies.
@@ -709,6 +715,12 @@ Merged since the last release; these ship with the next one.
     record list. Their list showed only those records, but **Delete** on the whole list
     (the multi-delete) searched the section again without that limit and deleted the hidden
     records too. The multi-delete now selects exactly what the administrator's list shows.
+
+- **A request can no longer claim the upload rate allowance by writing its Content-Type in capitals.**
+
+    The site sends an API multipart upload to its own location, with a larger body limit and, on nginx, a request-rate allowance five times the API's. It recognised an upload whatever the case of its `Content-Type`, while the engine takes as an upload only a lowercase `multipart/form-data` and serves anything else as an ordinary API request. So a client writing `Multipart/Form-Data` had every API call rated as an upload.
+
+    The sites now use the engine's own rule, so only a request the engine handles as an upload gets the upload allowance. An installed site takes it with `--refresh-units`; a site written by hand changes `~*` to `~` in its `if ($http_content_type …)` line (nginx) or drops the final `i` of the `m#^multipart/form-data#i` match (Apache) ([Reverse proxy](./install/reverse_proxy.md)).
 
 - **With a custom list of public media qualities, the subtitles and rich-text image folders still cannot hide a private file.**
 
@@ -1600,16 +1612,6 @@ Merged since the last release; these ship with the next one.
     - `DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT` documents `0` for "no limit" (the documented
       `false` was read as the default 50). The v6 configuration migration turns `false` into `0`.
     - An image annotation file is written correctly when the media path contains a `$` sign.
-
-- **A database that is not UTF8 is now refused at boot even when it starts after the server.**
-
-    The server refuses to start on a database whose encoding is not UTF8 (an older install or a
-    restored database in `SQL_ASCII` or `LATIN1`), because it would serve search results and
-    saved text silently wrong. When the database was not yet answering at that moment — a host
-    reboot where the server starts before PostgreSQL — the server waited for it and then ran
-    its migrations and served it without asking again. It now asks again as soon as the
-    database answers, before any migration, and refuses it then
-    ([Troubleshooting](./install/troubleshooting.md)).
 
 - **A public audiovisual request no longer makes the publication API hold many times the transcription in memory.**
 

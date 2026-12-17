@@ -103,6 +103,19 @@ export function bodyCapsFromEnvText(text: string | null): EngineBodyCaps {
 /** The API paths the engine accepts a body on (JSON or multipart) — the proxy's split. */
 export const API_PATH_PATTERN = '^/(api/v1/|dedalo/core/api/)';
 
+/**
+ * Which request is an UPLOAD, for the proxy — the ONE predicate of both the zone/limit
+ * split here and the engine's own branch (RCZ-148). The engine takes its multipart door
+ * when the Content-Type CONTAINS `multipart/form-data`, compared case-SENSITIVELY
+ * (src/server.ts); a case-insensitive split here sent `Multipart/Form-Data` to the
+ * upload zone (5x the API rate, the upload body limit) while the engine dispatched it as
+ * an ordinary JSON request. Case-sensitive and anchored, every request the proxy calls an
+ * upload is one the engine handles as an upload; any other request is rated and bounded
+ * as an API request — the stricter side. Gate: proxy_body_limits_native (the corpus),
+ * web_site_gate_drill (e) on a real nginx.
+ */
+export const UPLOAD_CONTENT_TYPE_PATTERN = '^multipart/form-data';
+
 /** The internal nginx location an API multipart upload is routed through (never reachable from outside). */
 export const NGINX_UPLOAD_LOCATION = '/__dedalo_upload/';
 
@@ -119,7 +132,7 @@ export function nginxUploadSplitLines(indent: string, limits: ProxyBodyLimits): 
 		`${indent}# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API`,
 		`${indent}# multipart upload is moved to ${NGINX_UPLOAD_LOCATION} (SERVER_MAX_BODY_BYTES + headroom).`,
 		`${indent}client_max_body_size ${nginxSize(limits.apiBytes)};`,
-		`${indent}if ($http_content_type ~* "^multipart/form-data") {`,
+		`${indent}if ($http_content_type ~ "${UPLOAD_CONTENT_TYPE_PATTERN}") {`,
 		`${indent}\trewrite ${API_PATH_PATTERN.replace(')', ')(.*)$')} ${NGINX_UPLOAD_LOCATION}$1$2 last;`,
 		`${indent}}`,
 	];
@@ -147,7 +160,7 @@ export function nginxUploadLocationLines(limits: ProxyBodyLimits): string[] {
  */
 export function apacheBodyLimitLines(indent: string, limits: ProxyBodyLimits): string[] {
 	const declared = "req('Content-Length') =~ /^[0-9]{1,15}$/";
-	const apiUpload = `%{REQUEST_URI} =~ m#${API_PATH_PATTERN}# && req('Content-Type') =~ m#^multipart/form-data#i`;
+	const apiUpload = `%{REQUEST_URI} =~ m#${API_PATH_PATTERN}# && req('Content-Type') =~ m#${UPLOAD_CONTENT_TYPE_PATTERN}#`;
 	return [
 		`${indent}# Request bodies (body_limits.ts): the engine's authenticated API JSON cap`,
 		`${indent}# (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom everywhere; an API multipart`,

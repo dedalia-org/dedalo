@@ -348,12 +348,18 @@ const LANES = 100;
  * red. The wait is inside the measured time, so the derived bound only loosens. */
 const RECONNECTS = 7;
 
-async function oneAnswer(port: number): Promise<{ status: number; resets: number }> {
+/** (e) the client header the pre-fix zone keyed on (RCY-427). */
+const CONTENT_RANGE_FLOOD: Record<string, string> = { 'Content-Range': 'bytes 0-0/1' };
+
+async function oneAnswer(
+	port: number,
+	flood: Record<string, string>,
+): Promise<{ status: number; resets: number }> {
 	for (let resets = 0; ; resets++) {
 		try {
 			const response = await fetch(`https://127.0.0.1:${port}/api/v1/json`, {
 				method: 'GET',
-				headers: { Host: HOST, 'Content-Range': 'bytes 0-0/1' },
+				headers: { Host: HOST, ...flood },
 				tls: { rejectUnauthorized: false },
 			});
 			await response.arrayBuffer();
@@ -365,7 +371,21 @@ async function oneAnswer(port: number): Promise<{ status: number; resets: number
 	}
 }
 
-async function rateLegs(port: number): Promise<void> {
+function rateLegs(port: number): Promise<void> {
+	return floodLegs(port, CONTENT_RANGE_FLOOD);
+}
+
+/**
+ * (e2) RCZ-148: a Content-Type case the engine does NOT take as an upload (it matches
+ * `multipart/form-data` case-sensitively and dispatches anything else as a JSON request)
+ * stays in the API zone — the proxy's split is the same predicate, never a 5x allowance
+ * for a request the engine serves as an ordinary RQO.
+ */
+function mixedCaseUploadLegs(port: number): Promise<void> {
+	return floodLegs(port, { 'Content-Type': 'Multipart/Form-Data; boundary=x' });
+}
+
+async function floodLegs(port: number, flood: Record<string, string>): Promise<void> {
 	const started = performance.now();
 	const answers: number[] = [];
 	let resets = 0;
@@ -374,7 +394,7 @@ async function rateLegs(port: number): Promise<void> {
 		Array.from({ length: LANES }, async () => {
 			while (next < SENT) {
 				next++;
-				const answer = await oneAnswer(port);
+				const answer = await oneAnswer(port, flood);
 				answers.push(answer.status);
 				resets += answer.resets;
 			}
@@ -385,7 +405,8 @@ async function rateLegs(port: number): Promise<void> {
 	const refused = answers.filter((status) => status === 503).length;
 	const report = `refused ${refused} of ${SENT} in ${seconds.toFixed(2)} s (${resets} resets retried)`;
 	// What tells the two shapes apart: the pre-fix zone never limited a Content-Range
-	// request, so it refused NONE. The bound is derived from the measured time (rate
+	// request, so it refused NONE; a mixed-case multipart request was rated in the upload
+	// zone (100r/s, burst 100), which admits the whole flood. The bound is derived from the measured time (rate
 	// 20r/s + burst 40 nodelay, web/nginx.ts), never a fixed share a slow runner misses.
 	expect(refused, report).toBeGreaterThan(0);
 	const admitted = 41 + Math.ceil(20 * seconds) + 5;
@@ -576,6 +597,46 @@ async function backendLegs(port: number, backendPort: number): Promise<void> {
 		expect(await lan.text()).toBe('ENGINE:/dedalo/core/page/');
 		expect({ client, seen: forwardedFor.at(-1) }).toEqual({ client, seen: client });
 	}
+}
+
+/** (k) the most a slow-read connection may live on the backend: well under its `Timeout 300`. */
+const SLOW_READ_BOUND_MS = 45_000;
+
+/**
+ * (k) RCZ-155: a local account that connects to the backend's loopback port and sends its
+ * request line one byte at a time never reaches the secret's 403 — the read itself must be
+ * bounded (mod_reqtimeout: header 20-40 s at MinRate 500). Measured: the backend closes the
+ * stalled connection (a 408, or a plain close) long before `Timeout` (300 s) would.
+ */
+async function slowReadLegs(_port: number, backendPort: number): Promise<void> {
+	const started = Date.now();
+	let answer = '';
+	const closed = new Promise<number>((resolve) => {
+		void Bun.connect({
+			hostname: '127.0.0.1',
+			port: backendPort,
+			socket: {
+				open(socket) {
+					socket.write('G');
+				},
+				data(_socket, chunk) {
+					answer += chunk.toString();
+				},
+				close() {
+					resolve(Date.now() - started);
+				},
+				error() {
+					resolve(Date.now() - started);
+				},
+			},
+		});
+	});
+	const held = new Promise<number>((resolve) => setTimeout(() => resolve(-1), SLOW_READ_BOUND_MS));
+	const elapsed = await Promise.race([closed, held]);
+	expect({ closedWithinBound: elapsed >= 0 }).toEqual({ closedWithinBound: true });
+	// the module's header phase, not some earlier refusal: the request line never completed
+	expect(elapsed).toBeGreaterThan(10_000);
+	expect(answer === '' || answer.startsWith('HTTP/1.1 408')).toBe(true);
 }
 
 /** (h) the published and the unpublished file of the publication legs (MEDIA_FILENAME_GRAMMAR). */
@@ -775,6 +836,9 @@ describe.skipIf(nginxMissing && !LINUX)(
 		test('(e) RCY-427: a client header never moves a request out of the per-address ceiling', async () => {
 			await withNginx('absent', rateLegs);
 		}, 30_000);
+		test('(e2) RCZ-148: a Content-Type case the engine does not take as an upload stays in the API zone', async () => {
+			await withNginx('absent', mixedCaseUploadLegs);
+		}, 30_000);
 		test('(f) RCY-197: an API body (JSON, multipart) is streamed to the engine, never stored first', async () => {
 			await withNginx('absent', streamLegs);
 		}, 30_000);
@@ -813,6 +877,9 @@ describe.skipIf(apacheMissing && !LINUX)(
 			await withApache('private', publicationLegs, undefined, publicationMedia(true));
 			await withApache('private', publicationUnpushedLegs, undefined, publicationMedia(false));
 		}, 60_000);
+		test('(k) RCZ-155: a slow request line on the backend port is cut by its read bound, never held for `Timeout`', async () => {
+			await withApache('private', slowReadLegs);
+		}, 75_000);
 		// RCZ-037: the premise of the installer's command order, on the real httpd — the backend's
 		// configuration names the unit's RuntimeDirectory as DefaultRuntimeDir, which httpd judges
 		// at PARSE time: `-t -f` fails on the absent dir (before the unit's first start), passes
