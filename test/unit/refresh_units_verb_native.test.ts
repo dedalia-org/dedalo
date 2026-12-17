@@ -1636,6 +1636,7 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 // Apache backend conversion. An earlier release's module is upgraded; any other is refused.
 describe('RCZ-038: --refresh-units and the SELinux module, on every web server', () => {
 	const MODULE = '/var/lib/dedalo-install/selinux/dedalo_engine.cil';
+	const STAGED = '/var/lib/dedalo-install/selinux/staged/dedalo_engine.cil';
 	const lines = (scene: Scene) => scene.calls.map((call) => call.join(' '));
 	const EL_NGINX: HostVariant = { os: 'el10', web: 'nginx', tls: SCENE_VARIANT.tls };
 	const earlierRender = (): string => {
@@ -1649,13 +1650,20 @@ describe('RCZ-038: --refresh-units and the SELinux module, on every web server',
 		if (run.exitCode !== 0) throw new Error(run.stderr.toString());
 		return run.stdout.toString().replace('@@STAMP@@', 'dedalo-install');
 	};
-	/** runRoot: the module listed as loaded; every semodule call logged. */
-	const loadedDeps = (scene: Scene) =>
+	/**
+	 * runRoot: the module listed as loaded; every semodule call logged. `load` answers the
+	 * `semodule -i` (exit 0 by default); it may throw, which is a run killed mid-load.
+	 */
+	const loadedDeps = (
+		scene: Scene,
+		load: () => { exitCode: number; output: string } = () => ({ exitCode: 0, output: '' }),
+	) =>
 		depsOf(scene, {
 			runRoot: (argv) => {
 				scene.calls.push(['<root>', ...argv]);
 				if (argv[0]?.endsWith('/semodule') && argv[1] === '-l')
 					return { exitCode: 0, output: 'dedalo_engine\n' };
+				if (argv[0]?.endsWith('/semodule') && argv.includes('-i')) return load();
 				return { exitCode: 0, output: '' };
 			},
 		});
@@ -1670,10 +1678,113 @@ describe('RCZ-038: --refresh-units and the SELinux module, on every web server',
 		const current = readFileSync(join(scene.stage, 'deploy/selinux/dedalo_engine.cil.tpl'), 'utf8');
 		expect(readFileSync(path, 'utf8')).toBe(current.replace('@@STAMP@@', 'dedalo-install'));
 		const order = lines(scene);
-		expect(order).toContain(`<root> /usr/sbin/semodule -X 400 -i ${MODULE}`);
+		expect(order).toContain(`<root> /usr/sbin/semodule -X 400 -i ${STAGED}`);
+		expect(existsSync(join(scene.host.root, STAGED)), 'the staged render left').toBe(false);
 		// a second run: the render is current — nothing loaded again
 		scene.calls.length = 0;
 		refreshUnitsVerb(INSTANCE, loadedDeps(scene));
+		expect(lines(scene).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
+	});
+
+	// review S2 #1: the record is the proof of the load — written only after it succeeded
+	test('nginx (EL): a load that FAILS keeps the earlier record; the next refresh loads again', async () => {
+		const scene = await installedScene(EL_NGINX);
+		const path = join(scene.host.root, MODULE);
+		const earlier = earlierRender();
+		writeFileSync(path, earlier);
+		scene.calls.length = 0;
+		expect(() =>
+			refreshUnitsVerb(
+				INSTANCE,
+				loadedDeps(scene, () => ({ exitCode: 1, output: 'Failed to resolve typeattributeset' })),
+			),
+		).toThrow(/loading the dedalo_engine SELinux module FAILED/);
+		expect(readFileSync(path, 'utf8')).toBe(earlier);
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, loadedDeps(scene));
+		expect(lines(scene)).toContain(`<root> /usr/sbin/semodule -X 400 -i ${STAGED}`);
+		expect(readFileSync(path, 'utf8')).not.toBe(earlier);
+	});
+
+	test('nginx (EL): a run KILLED mid-load keeps the earlier record; the next refresh loads again', async () => {
+		const scene = await installedScene(EL_NGINX);
+		const path = join(scene.host.root, MODULE);
+		const earlier = earlierRender();
+		writeFileSync(path, earlier);
+		scene.calls.length = 0;
+		expect(() =>
+			refreshUnitsVerb(
+				INSTANCE,
+				loadedDeps(scene, () => {
+					throw new Error('killed');
+				}),
+			),
+		).toThrow('killed');
+		expect(readFileSync(path, 'utf8')).toBe(earlier);
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, loadedDeps(scene));
+		expect(lines(scene)).toContain(`<root> /usr/sbin/semodule -X 400 -i ${STAGED}`);
+	});
+
+	test('nginx (EL): killed after the load and before its record: the staged render is the evidence, never `fileless`', async () => {
+		const scene = await installedScene(EL_NGINX);
+		const current = readFileSync(
+			join(scene.stage, 'deploy/selinux/dedalo_engine.cil.tpl'),
+			'utf8',
+		).replace('@@STAMP@@', 'dedalo-install');
+		rmSync(join(scene.host.root, MODULE));
+		mkdirSync(dirname(join(scene.host.root, STAGED)), { recursive: true });
+		writeFileSync(join(scene.host.root, STAGED), current);
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, loadedDeps(scene));
+		expect(lines(scene).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
+		expect(lines(scene).filter((line) => line.includes('semodule -l'))).toHaveLength(1);
+	});
+
+	// review S3 #9: the judge runs first, the LOAD only once every other refusal passed — a
+	// refusal that says "nothing was re-rendered" never follows a host-wide module upgrade
+	test('nginx (EL): a refusal under the web lock (a live holder) loads no module and keeps the earlier record', async () => {
+		const scene = await installedScene(EL_NGINX);
+		const path = join(scene.host.root, MODULE);
+		const earlier = earlierRender();
+		writeFileSync(path, earlier);
+		const holder = Bun.spawn(['/bin/sleep', '30']);
+		try {
+			const lock = join(scene.host.root, WEB_LOCK_DIR, 'install.lock');
+			mkdirSync(dirname(lock), { recursive: true });
+			writeFileSync(
+				lock,
+				`${JSON.stringify({ pid: holder.pid, host: hostname(), started_at: 'x', mode: 'fresh' })}\n`,
+			);
+			scene.calls.length = 0;
+			expect(() => refreshUnitsVerb(INSTANCE, loadedDeps(scene))).toThrow(
+				/nothing was re-rendered/,
+			);
+			expect(lines(scene).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
+			expect(readFileSync(path, 'utf8')).toBe(earlier);
+			expect(existsSync(join(scene.host.root, STAGED))).toBe(false);
+		} finally {
+			holder.kill();
+			await holder.exited;
+		}
+	});
+
+	// review S3 #11: an unreadable listing is never read as "none loaded"
+	test('nginx (EL): `semodule -l` failing refuses the refresh — the module file untouched, nothing loaded', async () => {
+		const scene = await installedScene(EL_NGINX);
+		const path = join(scene.host.root, MODULE);
+		const foreign = '(allow httpd_t user_home_t (dir (read)))\n';
+		writeFileSync(path, foreign);
+		scene.calls.length = 0;
+		const deps = depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				if (argv[0]?.endsWith('/semodule') && argv[1] === '-l') return { exitCode: 1, output: '' };
+				return { exitCode: 0, output: '' };
+			},
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/listing the SELinux modules FAILED/);
+		expect(readFileSync(path, 'utf8')).toBe(foreign);
 		expect(lines(scene).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
 	});
 

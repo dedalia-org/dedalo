@@ -678,7 +678,10 @@ test("the last instance's template removal waits for the template lock too: with
 		},
 	});
 	holder.kill();
-	expect(abort.outcome.failedStep).toBe('host_units');
+	// the FIRST undo that takes the template lock refuses: on this (SELinux) scene that is
+	// host_selinux — its module refcount is under the template lock since RCZ-038 — undone
+	// before host_units; either way nothing shared was removed (asserted below)
+	expect(abort.outcome.failedStep).toBe('host_selinux');
 	expect(abort.outcome.message).toContain('holds the host-wide template lock');
 	expect(fsOf(host).exists(TIMER_PATH)).toBe(true);
 	expect(Object.keys(readTemplateWriters(fsOf(host))).length).toBe(UNIT_TEMPLATES.length);

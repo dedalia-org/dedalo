@@ -16,7 +16,7 @@
  *  3. SELinux (RHEL family): the port label, the runtime dir's file context —
  *     the dedalo_engine module that defines the port type is already this
  *     release's: units_refresh.ts loads it first, on every web server, under
- *     the template lock (selinux.ts refreshModule, RCZ-038);
+ *     the template and web locks (selinux.ts refreshModule, RCZ-038);
  *  4. the media-rule copies (the verb's beforeSite, the staged script — copied
  *     only: the backend's test below judges them), the backend's files (only
  *     those that moved), its template unit when the template decision writes

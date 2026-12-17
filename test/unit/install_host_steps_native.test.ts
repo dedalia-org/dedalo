@@ -357,10 +357,16 @@ function landedProblems(host: ScratchHost, ctx: HostPlanCtx): string[] {
 	const fs = hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json'));
 	const last = new Map<string, HostCommand>();
 	for (const { command } of reviewCommands(ctx)) {
-		if (command.kind === 'write' || command.kind === 'mkdir') last.set(command.path, command);
+		if (command.kind === 'write' || command.kind === 'mkdir' || command.kind === 'remove')
+			last.set(command.path, command);
 	}
 	const problems: string[] = [];
 	for (const [path, command] of last) {
+		// a path the run's own last word removes (the staged SELinux module) must be gone
+		if (command.kind === 'remove') {
+			if (fs.exists(path)) problems.push(`${path}: left, though the run removes it`);
+			continue;
+		}
 		const stat = fs.stat(path);
 		if (command.kind === 'write' && fs.readText(path) !== command.content)
 			problems.push(`${path}: not its render`);

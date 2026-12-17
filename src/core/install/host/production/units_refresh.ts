@@ -46,10 +46,11 @@
  *     `beforeSite` (the media-rule copies the new site includes, from the
  *     verified stage) runs inside it after every other refusal, its `afterSite`
  *     (the root-run scripts, bin/.release last) only once the site is in place;
- *   - on SELinux hosts, the host-wide dedalo_engine module: an earlier release's
- *     upgraded to this release's, one no release shipped refused before any write
- *     (selinux.ts refreshModule, RCZ-038 — every web server, not only Apache's
- *     backend conversion);
+ *   - on SELinux hosts, the host-wide dedalo_engine module: one no release shipped
+ *     refused before any write; an earlier release's upgraded to this release's
+ *     under the web lock once every other refusal passed, before the backend names
+ *     a type it adds (selinux.ts refreshModule, RCZ-038 — every web server, not
+ *     only Apache's backend conversion);
  *   - `systemctl daemon-reload`; the instance is NOT restarted (the operator
  *     chooses the moment: the new unit applies at the next restart).
  *
@@ -242,6 +243,7 @@ function siteUnderWebLock(
 	deps: UnitsRefreshDeps,
 	hooks: UnitsRefreshHooks,
 	decision: TemplateUpgradeDecision,
+	loadModule: () => boolean,
 ): WebRefresh {
 	return withHostWebLockNow(deps.fs, deps.lockNotes ?? QUIET, () => {
 		const ctx = backendPortContext(live.ctx, deps);
@@ -249,6 +251,9 @@ function siteUnderWebLock(
 		// the copies' bytes BEFORE the hook renders them: the backend reads them (a
 		// move reloads it) and its door puts them back on any failure (review E4 #3/#4)
 		const copies = ruleCopyFiles(ctx).map((path) => deps.fs.readText(path));
+		// every refusal above has passed: the host-wide module now, before the backend
+		// names a type it adds (the Apache port label)
+		loadModule();
 		hooks.beforeSite?.(ctx);
 		const backend = refreshBackend(ctx, deps, decision, copies);
 		const mapInclude = applySiteRefresh(site, ctx, deps);
@@ -296,10 +301,10 @@ export function refreshInstanceUnits(
 		notes,
 		() => {
 			const decision = decideTemplates(ctx, deps);
-			// the host-wide SELinux module, on EVERY web server (RCZ-038): an earlier release's
-			// is upgraded before anything names a type it lacks (the Apache backend's port)
-			refreshModule(ctx, deps.fs, deps.runRoot);
-			const web = siteUnderWebLock(live, deps, hooks, decision);
+			// the host-wide SELinux module, on EVERY web server (RCZ-038): judged here (a module
+			// it may not replace refuses before any write), loaded inside the web lock
+			const loadModule = refreshModule(ctx, deps.fs, deps.runRoot);
+			const web = siteUnderWebLock(live, deps, hooks, decision, loadModule);
 			hooks.afterSite?.(web.ctx);
 			return {
 				...web,

@@ -619,14 +619,16 @@ $RU /usr/sbin/restorecon -RF "$DIR/backups"
 
 A folder you did not create, its parent and the account's other files (`~/.ssh`) are never relabelled.
 
-**The policy module** gives the engine its own domain, `dedalo_engine_t`. The web server may connect to that domain's sockets and to no other service's. The module is shared by every instance on the host. When `semodule -l` already lists `dedalo_engine`, look at `/var/lib/dedalo-install/selinux/dedalo_engine.cil` first. If it is byte-equal to your render, it is already loaded. If its sha256 (`sha256sum`) is listed in `$SRC/deploy/selinux/shipped_digests.json`, it is an earlier release's module: replace it with yours, as the installer does (the module only ever gains rules, so every instance keeps what it had). If the file is missing or its sha256 is not listed, the module is someone else's: stop, and do not replace it. Otherwise, load it:
+**The policy module** gives the engine its own domain, `dedalo_engine_t`. The web server may connect to that domain's sockets and to no other service's. The module is shared by every instance on the host. When `semodule -l` already lists `dedalo_engine`, look at `/var/lib/dedalo-install/selinux/dedalo_engine.cil` first. If it is byte-equal to your render, it is already loaded. If its sha256 (`sha256sum`) is listed in `$SRC/deploy/selinux/shipped_digests.json`, it is an earlier release's module: replace it with yours, as the installer does (the module only ever gains rules, so every instance keeps what it had). If the file is missing or its sha256 is not listed, the module is someone else's: stop, and do not replace it. (A file in `/var/lib/dedalo-install/selinux/staged/` counts as that file when the main one is missing: a load the installer was killed after.) Otherwise, load it. The render is loaded from `staged/` and copied to `dedalo_engine.cil` only **after** the load succeeded: that file is the record of what is loaded, which `--refresh-units` reads, so it must never claim a load that failed.
 
 ```shell
-sudo install -d -o root -g root -m 0700 /var/lib/dedalo-install/selinux
+sudo install -d -o root -g root -m 0700 /var/lib/dedalo-install/selinux /var/lib/dedalo-install/selinux/staged
 sed 's/@@STAMP@@/dedalo-install/' "$SRC/deploy/selinux/dedalo_engine.cil.tpl" |
-  sudo tee /var/lib/dedalo-install/selinux/dedalo_engine.cil >/dev/null
-sudo chmod 0600 /var/lib/dedalo-install/selinux/dedalo_engine.cil
-sudo semodule -X 400 -i /var/lib/dedalo-install/selinux/dedalo_engine.cil
+  sudo tee /var/lib/dedalo-install/selinux/staged/dedalo_engine.cil >/dev/null
+sudo chmod 0600 /var/lib/dedalo-install/selinux/staged/dedalo_engine.cil
+sudo semodule -X 400 -i /var/lib/dedalo-install/selinux/staged/dedalo_engine.cil &&
+  sudo install -o root -g root -m 0600 /var/lib/dedalo-install/selinux/staged/dedalo_engine.cil /var/lib/dedalo-install/selinux/dedalo_engine.cil &&
+  sudo rm /var/lib/dedalo-install/selinux/staged/dedalo_engine.cil
 sudo restorecon -F "/opt/dedalo/bun/$PIN/bun"
 ```
 

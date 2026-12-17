@@ -88,6 +88,8 @@ afterAll(() => rmSync(scratchBase, { recursive: true, force: true }));
 
 const CERT = mintCertificate(SERVER_NAME);
 const MODULE = '/var/lib/dedalo-install/selinux/dedalo_engine.cil';
+/** The render `semodule -i` loads; MODULE is written only after that load succeeded. */
+const STAGED = '/var/lib/dedalo-install/selinux/staged/dedalo_engine.cil';
 const TEMPLATE = readFileSync(join(REPO_ROOT, 'deploy/selinux/dedalo_engine.cil.tpl'), 'utf8');
 const OURS = TEMPLATE.replace('@@STAMP@@', 'dedalo-install');
 const HOME_DIR = `/home/ded_${INSTANCE}`;
@@ -176,7 +178,7 @@ describe('SELinux contexts and the one policy rule (a, b)', () => {
 				`${asService()} /usr/sbin/restorecon -RF ${HOME_DIR}/dedalo`,
 				`${asService()} /usr/sbin/restorecon -RF ${HOME_DIR}/private`,
 				`${asService()} /usr/sbin/restorecon -RF ${HOME_DIR}/backups`,
-				`/usr/sbin/semodule -X 400 -i ${MODULE}`,
+				`/usr/sbin/semodule -X 400 -i ${STAGED}`,
 				`/usr/sbin/restorecon -F /opt/dedalo/bun/${BUN_PIN}/bun`,
 				// Owner ruling E4: Apache's own backend — its port httpd may bind (the module's
 				// type, loaded above) and its runtime dir; nginx has no backend.
@@ -189,6 +191,7 @@ describe('SELinux contexts and the one policy rule (a, b)', () => {
 			]);
 			const fs = hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json'));
 			expect(fs.readText(MODULE)).toBe(OURS);
+			expect(fs.exists(STAGED), 'the staged render left').toBe(false);
 			expect(fs.stat(MODULE)?.mode).toBe(0o600);
 			expect(fs.stat(MODULE)?.owner).toBe('root');
 			expect(OURS).toContain('; stamp: dedalo-install');
@@ -519,6 +522,39 @@ describe('a foreign module of the same name is refused (c)', () => {
 				line.includes('module an earlier Dédalo release loaded was upgraded'),
 			),
 		).toBe(true);
+	});
+
+	// review S2 #2: the record is written only once the load succeeded — a failed upgrade
+	// keeps the earlier one, so a later --refresh-units still judges it `shipped` and loads
+	test("RCZ-038: a FAILED load over an earlier release's module keeps the earlier record (never claims the new module)", async () => {
+		const variant = EL('letsencrypt');
+		const earlier = committed('59a96b9058');
+		const host = scratchHost(variant, {
+			files: new Map([[MODULE, earlier]]),
+			responses: [
+				{ match: '/usr/sbin/semodule -l', stdout: 'dedalo_engine\n' },
+				{ match: `/usr/sbin/semodule -X 400 -i ${STAGED}`, exit: 1 },
+			],
+		});
+		const { planFile } = productionPlan(variant);
+		const { outcome } = await runHost(host, freshRequest(planFile));
+		expect(outcome.failedStep).toBe('host_selinux');
+		expect(readFileSync(join(host.root, MODULE), 'utf8')).toBe(earlier);
+	});
+
+	test('RCZ-038: killed after the load, before its record (a fresh host): the staged render is the evidence — the retry is not refused as `fileless`', async () => {
+		const variant = EL('letsencrypt');
+		const host = scratchHost(variant, {
+			files: new Map([[STAGED, TEMPLATE.replace('@@STAMP@@', 'dedalo-install')]]),
+			responses: [{ match: '/usr/sbin/semodule -l', stdout: 'dedalo_engine\n' }],
+		});
+		const { planFile } = productionPlan(variant);
+		const { outcome } = await runHost(host, freshRequest(planFile));
+		expect(outcome.message).toBeNull();
+		expect(outcome.result).toBe('complete');
+		expect(readFileSync(join(host.root, MODULE), 'utf8')).toBe(
+			TEMPLATE.replace('@@STAMP@@', 'dedalo-install'),
+		);
 	});
 
 	test('RCZ-038: a module loaded with NO file of this installer is refused (another program loaded it)', async () => {

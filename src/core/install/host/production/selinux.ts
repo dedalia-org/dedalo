@@ -275,18 +275,21 @@ export function moduleListed(listing: string): boolean {
 }
 
 /**
- * --refresh-units' module door, for EVERY web server (RCZ-038): this release's module
- * written and loaded when the loaded one is an earlier release's, or none is loaded; a
- * module it may not replace refuses before anything is written; a failed load puts the
- * previous file back (the file is the proof of the load the next refresh reads — second
- * review pass #3). Runs under the caller's host-wide template lock. True: loaded now.
+ * --refresh-units' module door, for EVERY web server (RCZ-038), in two halves: this JUDGE
+ * runs first — a module it may not replace refuses before anything is written — and
+ * answers the LOAD, which the caller runs only once its own refusals have passed (review
+ * S3 #9: a refusal that says nothing changed must not follow a host-wide module upgrade).
+ * The load (this release's module when the loaded one is an earlier release's, or none
+ * is loaded) writes its record only after it succeeded (loadModule). Both run under the
+ * caller's host-wide template lock. The load answers true when it loaded.
  */
 export function refreshModule(
 	ctx: HostPlanCtx,
 	fs: HostFs,
 	runRoot: (argv: readonly string[]) => { exitCode: number; output: string },
-): boolean {
-	if (!selinuxApplies(ctx)) return false;
+): () => boolean {
+	const nothing = () => false;
+	if (!selinuxApplies(ctx)) return nothing;
 	const semodule = binaryOf(ctx.row, 'semodule');
 	const listing = runRoot([semodule, '-l']);
 	if (listing.exitCode !== 0) {
@@ -295,28 +298,38 @@ export function refreshModule(
 			`listing the SELinux modules FAILED (semodule -l exited ${listing.exitCode}) — nothing re-rendered; run it again`,
 		);
 	}
-	const previous = fs.readText(modulePath(ctx));
-	const verdict = moduleVerdict(ctx, moduleListed(listing.output), previous);
+	const verdict = moduleVerdict(ctx, moduleListed(listing.output), recordedModule(ctx, fs));
 	const refused = moduleRefusal(ctx, verdict);
 	if (refused !== null) hostRefuse('install.state_conflict', `${refused}; nothing re-rendered`);
-	if (verdict === 'current') return false;
-	loadModule(ctx, fs, () => runRoot([semodule, '-X', '400', '-i', modulePath(ctx)]), previous);
-	return true;
+	if (verdict === 'current') return nothing;
+	return () => {
+		loadModule(ctx, fs, () => runRoot([semodule, '-X', '400', '-i', stagedModulePath(ctx)]));
+		return true;
+	};
 }
 
-/** This release's module written and loaded; a failed load puts `previous` back and refuses. */
+/**
+ * This release's module loaded from its staged file, and only THEN recorded (the module
+ * file is the proof of the load the next refresh reads, so it is written after the load
+ * succeeded — review S2 #1: a run killed mid-load must leave the previous record, which
+ * the next refresh judges `shipped` and loads again). A failed load refuses; the previous
+ * record and module stay.
+ */
 function loadModule(
 	ctx: HostPlanCtx,
 	fs: HostFs,
 	load: () => { exitCode: number; output: string },
-	previous: string | null,
 ): void {
 	fs.mkdir(ctx.paths.selinuxDir, 0o700, 'root', 'root');
-	fs.write(modulePath(ctx), moduleText(ctx), 0o600, 'root', 'root');
+	fs.mkdir(stagedModuleDir(ctx), 0o700, 'root', 'root');
+	fs.write(stagedModulePath(ctx), moduleText(ctx), 0o600, 'root', 'root');
 	const run = load();
-	if (run.exitCode === 0) return;
-	if (previous === null) fs.remove(modulePath(ctx));
-	else fs.write(modulePath(ctx), previous, 0o600, 'root', 'root');
+	if (run.exitCode === 0) {
+		fs.write(modulePath(ctx), moduleText(ctx), 0o600, 'root', 'root');
+		fs.remove(stagedModulePath(ctx));
+		return;
+	}
+	fs.remove(stagedModulePath(ctx));
 	hostRefuse(
 		'install.step_failed',
 		`loading the dedalo_engine SELinux module FAILED (semodule exited ${run.exitCode}: ${run.output.trim().split('\n').slice(-2).join(' ')}) — the previous module stays loaded; fix the cause and run --refresh-units again`,
@@ -333,6 +346,24 @@ export function moduleText(ctx: HostPlanCtx): string {
 
 export function modulePath(ctx: HostPlanCtx): string {
 	return `${ctx.paths.selinuxDir}/dedalo_engine.cil`;
+}
+
+/** Where a render waits for its load — its own dir, because `semodule -i` names the module by the file. */
+export function stagedModuleDir(ctx: HostPlanCtx): string {
+	return `${ctx.paths.selinuxDir}/staged`;
+}
+
+export function stagedModulePath(ctx: HostPlanCtx): string {
+	return `${stagedModuleDir(ctx)}/dedalo_engine.cil`;
+}
+
+/**
+ * The module this installer last loaded: its record, else a staged render — a run killed
+ * between a load that succeeded and the record it writes next leaves only the staged file
+ * (the module is loaded; without this it would read `fileless` and refuse forever).
+ */
+export function recordedModule(ctx: HostPlanCtx, fs: HostFs): string | null {
+	return fs.readText(modulePath(ctx)) ?? fs.readText(stagedModulePath(ctx));
 }
 
 /**
@@ -365,8 +396,16 @@ export function selinuxCommands(ctx: HostPlanCtx, present = ''): HostCommand[] {
 			label: 'the policy module dir',
 		},
 		{
+			kind: 'mkdir',
+			path: stagedModuleDir(ctx),
+			mode: 0o700,
+			owner: 'root',
+			group: 'root',
+			label: 'the staged module dir',
+		},
+		{
 			kind: 'write',
-			path: modulePath(ctx),
+			path: stagedModulePath(ctx),
 			mode: 0o600,
 			owner: 'root',
 			group: 'root',
@@ -377,9 +416,21 @@ export function selinuxCommands(ctx: HostPlanCtx, present = ''): HostCommand[] {
 		exec(
 			ctx,
 			'semodule',
-			['-X', '400', '-i', modulePath(ctx)],
+			['-X', '400', '-i', stagedModulePath(ctx)],
 			'load the dedalo_engine module (httpd → the engine socket)',
 		),
+		// recorded only once loaded: the record is the proof of the load a refresh reads
+		// (review S2 #2 — written first, a failed or killed load left it claiming the new module)
+		{
+			kind: 'write',
+			path: modulePath(ctx),
+			mode: 0o600,
+			owner: 'root',
+			group: 'root',
+			content: moduleText(ctx),
+			label: 'the record of the loaded module',
+		},
+		{ kind: 'remove', path: stagedModulePath(ctx), label: 'the staged module' },
 		exec(ctx, 'restorecon', ['-F', ctx.paths.bun], `label the engine runtime ${ENGINE_EXEC_TYPE}`),
 	];
 }
@@ -409,7 +460,7 @@ function claimFcontexts(ctx: HostCtx, present: string): void {
  */
 async function judgeModule(ctx: HostCtx): Promise<ModuleVerdict> {
 	const loaded = moduleListed(await probeText(ctx, probe(ctx, 'semodule', ['-l'], 'modules')));
-	const verdict = moduleVerdict(ctx, loaded, ctx.fs.readText(modulePath(ctx)));
+	const verdict = moduleVerdict(ctx, loaded, recordedModule(ctx, ctx.fs));
 	const refused = moduleRefusal(ctx, verdict);
 	if (refused !== null) hostRefuse('install.state_conflict', refused);
 	return verdict;
@@ -507,6 +558,7 @@ async function undoSelinux(ctx: HostCtx): Promise<string> {
 			),
 		);
 		commands.push({ kind: 'remove', path: modulePath(ctx), label: 'the module file' });
+		commands.push({ kind: 'remove', path: stagedModulePath(ctx), label: 'a staged module' });
 		// The runtime's label names a type that no longer exists: give it its default back
 		// (host_runtime's undo, which runs next, removes it only when no instance shares it).
 		if (ctx.fs.exists(ctx.paths.bun))
