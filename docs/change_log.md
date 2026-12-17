@@ -637,6 +637,12 @@ Merged since the last release; these ship with the next one.
 
     The installation's identity is kept in a new file, `dedalo_ts_sessions.sqlite.instance`, next to the session store. Keep it when you restore this installation. Delete it in the copy when you clone an installation into a container or machine at the same path.
 
+- **With a custom list of public media qualities, the subtitles and rich-text image folders still cannot hide a private file.**
+
+    The web-server rules serve a published file only from a public quality folder, and refuse to treat a folder of the same name deeper in the path as that quality. The subtitles folder and the folder of images inserted into rich text were protected this way only while the public list named them, which is the default. If you set `DEDALO_MEDIA_PUBLIC_QUALITIES` without them, they are now protected too. With the default list, the generated rules do not change.
+
+    Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
 - **An upload no longer makes the whole server wait while it checks the user's upload space, and two new per-user upload limits apply.**
 
     Before each upload, Dédalo used to go through every file the user had waiting in their upload area. A user with thousands of small unfinished uploads could make every request of every user wait for seconds. The hourly clean-up of abandoned uploads also ran inside whichever request triggered it.
