@@ -43,6 +43,7 @@ import { writeAtomically } from '../../src/core/media/atomic.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { fileFingerprint, stillSameFile } from '../../src/core/media/file_fingerprint.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import * as pdfTranscription from '../../src/core/media/ingest/pdf_transcription.ts';
 import {
 	buildTranscriptionHtml,
 	sliceVisibleLength,
@@ -72,6 +73,7 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { currentDataLang, runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -919,6 +921,86 @@ describe.if(HAVE_PDF_TOOLS)('Z5: failure lines and the stored weight (RCZ-126, R
 		expect(refused.messages.join(' ')).toContain('DEDALO_PDF_TEXT_MAX_BYTES');
 		expect(storedWeightRefusal(html, 'probe', Buffer.byteLength(html))).toBeNull();
 	});
+
+	// THE CALL SITES (review of 9a22f22485): the cap is a frozen config key (min 64 KiB),
+	// so the extraction's own call is driven with the minimum cap through the export
+	// (bun's spyOn reaches the module's internal call) — removing the call is red here.
+	test('RCZ-137: transcribePdf refuses a PDF whose STORED html passes the cap — nothing written', async () => {
+		const id = await newRecord();
+		const source = join(ROOT, 'rcz137_ampersands.pdf');
+		// 200 pages of 100 `&` (a PostScript loop: gs refuses a 20 KB `-c` command).
+		const built = await runBinary(
+			[
+				config.media.binaries.ghostscript,
+				'-q',
+				'-dNOPAUSE',
+				'-dBATCH',
+				'-sDEVICE=pdfwrite',
+				'-o',
+				source,
+				'-c',
+				`<< /PageSize [1400 200] >> setpagedevice /Helvetica findfont 12 scalefont setfont 200 { 20 100 moveto (${'&'.repeat(100)}) show showpage } repeat`,
+			],
+			{ nice: false },
+		);
+		expect(built.ok, built.stderr).toBe(true);
+		const real = pdfTranscription.storedWeightRefusal;
+		const capped = spyOn(pdfTranscription, 'storedWeightRefusal').mockImplementation(
+			(html, label) => real(html, label, 65_536),
+		);
+		let result: Awaited<ReturnType<typeof transcribePdf>>;
+		let calls = 0;
+		try {
+			result = await transcribePdf({
+				spec,
+				identity: identityOf(id),
+				pathOpts: scratchPathOpts,
+				userId: USER_ID,
+				mode: 'overwrite',
+				source,
+				stillCurrent: () => true,
+			});
+			calls = capped.mock.calls.length;
+		} finally {
+			capped.mockRestore();
+		}
+		expect(calls).toBe(1);
+		expect(result.status).toBe('failed');
+		expect(result.messages.join(' ')).toContain('DEDALO_PDF_TEXT_MAX_BYTES');
+		expect(await textItems(id)).toEqual([]);
+	}, 60_000);
+
+	test('RCZ-126: a save that throws a root-bearing error answers the wire line — nothing written', async () => {
+		const id = await newRecord();
+		const source = join(ROOT, 'rcz126_save_fails.pdf');
+		await textPdf(source, ['a page of text']);
+		const save = spyOn(saveModule, 'saveComponentData').mockImplementation(async () => {
+			throw new Error(`${ROOT}/pdf/original/secret.pdf: the disk said no`);
+		});
+		const log = spyOn(console, 'error').mockImplementation(() => undefined);
+		let result: Awaited<ReturnType<typeof transcribePdf>>;
+		let calls = 0;
+		try {
+			result = await transcribePdf({
+				spec,
+				identity: identityOf(id),
+				pathOpts: scratchPathOpts,
+				userId: USER_ID,
+				mode: 'overwrite',
+				source,
+				stillCurrent: () => true,
+			});
+			calls = save.mock.calls.length;
+		} finally {
+			save.mockRestore();
+			log.mockRestore();
+		}
+		expect(calls).toBe(1); // anti-vacuity: the save WAS reached and threw
+		expect(result.status).toBe('failed');
+		expect(result.messages.join(' ')).toContain('save failed');
+		expect(result.messages.join(' ')).not.toContain(ROOT);
+		expect(await textItems(id)).toEqual([]);
+	}, 60_000);
 });
 
 describe.if(HAVE_OCR)('gate 12 (review 2 A): the OCR reads the master JUST INGESTED', () => {
