@@ -75,3 +75,11 @@
   `media_staging_quota_native`'s cross-user listing leg is inverted: a listing no
   longer walks the install.
 
+
+  The background sweeper that replaced the request-path walk is gated too
+  (`media_staging_ledger_native` 8–11, review of cb48ee3354): a tick collects another
+  user's abandoned transfer; start is idempotent and stop clears both timers; the serving
+  process calls `startStagingSweeper()` once, inside the serving-boot guard; the upload
+  ROUTE (`handleMediaUpload`) runs no install-wide sweep. Mutants red: the boot call
+  removed, a no-op tick, a non-idempotent start, a sweep re-added to the route, a stop that
+  leaves the first-tick timer.

@@ -358,35 +358,47 @@ export async function maybeSweepAllStaging(
 /** How soon after boot the first install-wide sweep runs (not inside the boot itself). */
 const FIRST_STAGING_SWEEP_DELAY_MS = 5 * 60 * 1000;
 
-/** The background sweep's timer; null when not started (one per process). */
-let stagingSweepTimer: ReturnType<typeof setInterval> | null = null;
+/** The background sweep's timers; null when not started (one per process). */
+let stagingSweepTimers: {
+	interval: ReturnType<typeof setInterval>;
+	first: ReturnType<typeof setTimeout>;
+} | null = null;
+
+/** Test seams of the background sweep: the first tick's delay and the media root. */
+export interface StagingSweeperOptions {
+	readonly firstDelayMs?: number;
+	readonly mediaRoot?: string;
+}
 
 /**
  * Start the install-wide staging sweep in the background (RCZ-031): five minutes
  * after boot, then every {@link STAGING_SWEEP_INTERVAL_MS} — the stamp file still
  * decides whether a tick walks, so instances sharing a tree share the interval.
  * Idempotent; the timers are `unref`'d so they never hold a draining process open.
- * The caller (`src/server.ts`) starts it only in a serving boot.
+ * The caller (`src/server.ts`) starts it only in a serving boot. `options` are the
+ * gate's (media_staging_ledger_native): a serving boot passes none.
  */
-export function startStagingSweeper(): void {
-	if (stagingSweepTimer !== null) return;
+export function startStagingSweeper(options: StagingSweeperOptions = {}): void {
+	if (stagingSweepTimers !== null) return;
 	const tick = (): void => {
-		void maybeSweepAllStaging().then((removed) => {
+		void maybeSweepAllStaging(options.mediaRoot).then((removed) => {
 			if (removed > 0)
 				console.log(`[staging_gc] install-wide sweep removed ${String(removed)} artifact(s).`);
 		});
 	};
-	stagingSweepTimer = setInterval(tick, STAGING_SWEEP_INTERVAL_MS);
-	stagingSweepTimer.unref?.();
-	const first = setTimeout(tick, FIRST_STAGING_SWEEP_DELAY_MS);
+	const interval = setInterval(tick, STAGING_SWEEP_INTERVAL_MS);
+	interval.unref?.();
+	const first = setTimeout(tick, options.firstDelayMs ?? FIRST_STAGING_SWEEP_DELAY_MS);
 	first.unref?.();
+	stagingSweepTimers = { interval, first };
 }
 
-/** Stop the background sweep (tests, and a shutdown that wants a quiet loop). */
+/** Stop the background sweep — both timers (tests, and a shutdown that wants a quiet loop). */
 export function stopStagingSweeper(): void {
-	if (stagingSweepTimer === null) return;
-	clearInterval(stagingSweepTimer);
-	stagingSweepTimer = null;
+	if (stagingSweepTimers === null) return;
+	clearInterval(stagingSweepTimers.interval);
+	clearTimeout(stagingSweepTimers.first);
+	stagingSweepTimers = null;
 }
 
 /** True (and the stamp moved to `now`) when the last sweep is older than the interval. */

@@ -147,7 +147,7 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	'core/security/session_media.ts:sweepTimer',
 	// The install-wide staging sweep's interval handle (RCZ-031): one per process,
 	// set once by startStagingSweeper at boot — no request identity in it.
-	'core/media/ingest/staging_gc.ts:stagingSweepTimer',
+	'core/media/ingest/staging_gc.ts:stagingSweepTimers',
 	// Warn-once latch for the reconcile refusal (SEC-09, 2026-08-28). The hourly sweeper
 	// skips the marker half when this process holds a throwaway session store against an
 	// unmarked media root; without the latch that warning repeats every hour for the life

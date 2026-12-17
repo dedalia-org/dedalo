@@ -30,6 +30,7 @@ import {
 	ftruncateSync,
 	mkdirSync,
 	openSync,
+	readFileSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -38,17 +39,22 @@ import * as fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import * as stagingGc from '../../src/core/media/ingest/staging_gc.ts';
 import {
 	maybeSweepAllStaging,
 	STAGING_ORPHAN_TTL_MS,
 	STAGING_SWEEP_STAMP,
 	stagingBase,
+	startStagingSweeper,
+	stopStagingSweeper,
 } from '../../src/core/media/ingest/staging_gc.ts';
 import {
 	admitStagingIntake,
 	stagingQuotaBytes,
 } from '../../src/core/media/ingest/staging_quota.ts';
 import { type ParsedUpload, receiveUpload } from '../../src/core/media/ingest/upload.ts';
+import { handleMediaUpload } from '../../src/core/media/ingest/upload_endpoint.ts';
+import type { Session } from '../../src/core/security/session_store.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -217,5 +223,93 @@ describe('RCZ-031 no synchronous fallback', () => {
 		expect(() => admitStagingIntake(79, { bytes: 1, entries: 1, transfers: 1 }, ROOT)).toThrow(
 			/never read from disk/,
 		);
+	});
+});
+
+// THE BACKGROUND SWEEP (review of cb48ee3354): the install-wide collector left the
+// request path, so its WIRING and its TICK are what keep abandoned transfers from
+// counting against a user forever — each gated here.
+describe('RCZ-031 the background staging sweeper', () => {
+	const stale = (userId: number, id: string): string => {
+		const upDir = join(stagingDir(userId, 'never_listed', ROOT), `.up_${id}`);
+		mkdirSync(upDir, { recursive: true });
+		writeFileSync(join(upDir, '0.part'), 'x');
+		const old = new Date(Date.now() - STAGING_ORPHAN_TTL_MS - 60_000);
+		utimesSync(join(upDir, '0.part'), old, old);
+		utimesSync(upDir, old, old);
+		return upDir;
+	};
+
+	test('8. a tick collects another user’s abandoned transfer', async () => {
+		const orphan = stale(81, '8181818181818181');
+		rmSync(resolve(stagingBase(ROOT), STAGING_SWEEP_STAMP), { force: true });
+		startStagingSweeper({ firstDelayMs: 0, mediaRoot: ROOT });
+		try {
+			for (let wait = 0; wait < 200 && existsSync(orphan); wait++) await Bun.sleep(10);
+		} finally {
+			stopStagingSweeper();
+		}
+		expect(existsSync(orphan), 'the first tick swept it').toBe(false);
+	});
+
+	test('9. start is idempotent (one interval), stop clears both timers, start works again', () => {
+		const intervals = spyOn(globalThis, 'setInterval');
+		const cleared = spyOn(globalThis, 'clearTimeout');
+		try {
+			startStagingSweeper({ mediaRoot: ROOT });
+			startStagingSweeper({ mediaRoot: ROOT });
+			expect(intervals.mock.calls.length).toBe(1);
+			stopStagingSweeper();
+			expect(cleared.mock.calls.length).toBeGreaterThanOrEqual(1);
+			startStagingSweeper({ mediaRoot: ROOT });
+			expect(intervals.mock.calls.length).toBe(2);
+		} finally {
+			stopStagingSweeper();
+			intervals.mockRestore();
+			cleared.mockRestore();
+		}
+	});
+
+	test('10. the serving process starts it, once, inside the serving-boot guard', () => {
+		const server = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
+		const open = server.indexOf('if (!smokeBoot) {');
+		const close = server.indexOf('} // end if (!smokeBoot)', open);
+		const calls = [...server.matchAll(/startStagingSweeper\(\)/g)].map((m) => m.index ?? -1);
+		expect(open, 'the smoke-boot block').toBeGreaterThan(-1);
+		expect(close, 'its end marker').toBeGreaterThan(open);
+		expect(calls).toHaveLength(1);
+		const at = calls[0] ?? -1;
+		expect(at > open && at < close, 'startStagingSweeper() inside the serving-boot guard').toBe(
+			true,
+		);
+	});
+
+	test('11. the upload ROUTE never walks the install (the sweep it used to run is the sweeper’s)', async () => {
+		const sweep = spyOn(stagingGc, 'maybeSweepAllStaging');
+		const user = 84;
+		const form = new FormData();
+		form.set('file_to_upload', new Blob([new Uint8Array(1024)]), 'video.mp4');
+		form.set('key_dir', 'kd_route');
+		form.set('chunked', 'true');
+		form.set('chunk_index', '0');
+		form.set('total_chunks', '2');
+		form.set('upload_id', '8484848484848484');
+		form.set('csrf_token', 'csrf-z5');
+		let status = 0;
+		let calls = -1;
+		try {
+			const response = await handleMediaUpload(
+				new Request('http://localhost/api/v1/upload', { method: 'POST', body: form }),
+				{ userId: user, csrfToken: 'csrf-z5' } as Session,
+				null,
+			);
+			status = response.status;
+			calls = sweep.mock.calls.length;
+		} finally {
+			sweep.mockRestore();
+			rmSync(resolve(stagingDir(user, 'kd_route'), '..'), { recursive: true, force: true });
+		}
+		expect(status, 'the route received the chunk').toBe(200);
+		expect(calls, 'no install-wide sweep on the request path').toBe(0);
 	});
 });
