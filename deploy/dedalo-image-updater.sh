@@ -324,7 +324,12 @@ reconcile_checkout() {
 	[ -f "$CHECKOUT_MARKER" ] && ! [ -f "$PIN_MARKER" ] || return 0
 	say "an image build was interrupted before it re-pinned ($CHECKOUT_MARKER) — putting the checkout back"
 	./deploy/dedalo-image-update.sh --recover || code=$?
-	[ "$code" = 0 ] || say "the checkout could not be put back (exit $code) — the marker is left for the next pass"
+	case "$code" in
+		0) ;;
+		# exit 3: the checkout settled, only an interrupted site failed (review 4 #5)
+		3) say "the checkout is back; the previous nginx site could not be put back — it is left for the next pass" ;;
+		*) say "the checkout could not be put back (exit $code) — the marker is left for the next pass" ;;
+	esac
 }
 
 SITE_PREV='deploy/nginx.docker.generated.conf.pre-update'

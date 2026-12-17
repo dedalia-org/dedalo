@@ -169,8 +169,11 @@ the site needs is absent — no value invented at update time), the new site fai
 the previous site could not be copied aside or the new one put in place. `status: failed` with this
 detail ALSO means: a previous site an interrupted run left (`….pre-update`) could not be put back
 or nginx could not be recreated on it — nothing re-pinned, and the served site may NOT be the
-previous one; the copy is kept and the host updater's next pass retries (`--recover`). The same
-outcome from `--recover` itself.
+previous one; the copy is kept and the host updater's next pass retries (`--recover`). The
+host updater's own `--recover` (no pin marker) runs without a request: it records NO outcome —
+it says the failure, exits non-zero (3 when its checkout settled and only the site failed) and
+retries on the next pass. A `rollback_failed` whose nginx could not be recreated on the previous
+site keeps the copy the same way.
 `status: rolled_back` with this detail: the engine came up healthy but nginx could not be
 recreated with the new site — the previous image, pin and site are back. An unstamped (or
 foreign-stamped) site is kept and named with the command that renders it by hand; it never

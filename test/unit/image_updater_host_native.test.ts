@@ -130,6 +130,8 @@ while [ $# -gt 0 ]; do
 	esac
 done
 [ -e "$S/update_silent" ] && exit 1
+# update_exit: --recover exits with this code (3: the checkout settled, only the site failed)
+[ -e "$S/update_exit" ] && exit "$(cat "$S/update_exit")"
 status="$(cat "$S/update_status" 2>/dev/null || echo green)"
 detail="$(cat "$S/update_detail" 2>/dev/null || echo healthy)"
 printf '{"schema":1,"request_id":"%s","from":"7.0.0","to":"%s","mode":"pull","image":"${IMAGE}","status":"%s","detail":"%s","backup":"/backups/db/pre-image-update.dump","digest":null,"started_at":"2026-10-09T10:00:00Z","finished_at":"2026-10-09T10:05:00Z"}\\n' "$id" "$to" "$status" "$detail" > "$out"
@@ -588,6 +590,16 @@ describe('a previous nginx site an interrupted update left', () => {
 		expect(recovers).toHaveLength(1);
 		// reconcile_pin's own (it records an outcome), never a second, site-only one
 		expect(recovers[0]).toContain('--outcome-file');
+	});
+
+	test('exit 3 from --recover (the checkout back, only the site failed): the pass says THAT, not that the checkout failed (review 4 #5)', () => {
+		const stack = makeStack({ state: { update_exit: '3' } });
+		writeFileSync(join(stack.dir, '.dedalo-image-update.checkout'), 'prev_head=abc\n');
+		writeFileSync(join(stack.dir, PREV), '# the previous site\n');
+		const result = runUpdater(stack);
+		const said = result.stderr + result.stdout;
+		expect(said).toContain('the checkout is back; the previous nginx site could not be put back');
+		expect(said).not.toContain('the checkout could not be put back');
 	});
 
 	test('control: no previous site, no marker — no --recover', () => {

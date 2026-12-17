@@ -172,7 +172,8 @@
 #             "service_major_mismatch"|"service_pin_failed"|"site_render_failed",
 #    "backup":"/backups/db/…"|null,"digest":"sha256:…"|null,"started_at":ISO,"finished_at":ISO}
 # `refused` changed nothing; `failed` tried and left the running stack as it was.
-# A usage error (exit 2) writes no outcome.
+# A usage error (exit 2) writes no outcome. Exit 3: --recover with no pin marker, whose
+# checkout settled and whose interrupted nginx site alone could not be put back.
 #
 # THREAT NOTE. The host decides the repository, the mode and every flag; a caller
 # chooses only a version, and that version still has to walk forward, survive the
@@ -320,8 +321,11 @@ finish() {
 	verdict="$(printf '%s' "$status" | tr '[:lower:]_' '[:upper:] ')"
 	say "$verdict ($detail): ${FROM:-?} -> $TARGET${IMAGE:+ ($IMAGE)}"
 	if [ "$status" = 'green' ]; then exit 0; fi
+	# --recover with no pin marker: only the interrupted site failed (recover())
+	if [ "$SITE_ONLY_FAILED" = 'true' ]; then exit 3; fi
 	exit 1
 }
+SITE_ONLY_FAILED='false'
 
 # --- the pin marker (U-20) --------------------------------------------------------
 
@@ -432,16 +436,25 @@ recover() {
 	if ! [ -f "$PIN_MARKER" ]; then
 		# the operator's checkout FIRST (review 3 #9): nginx is recreated under the stack
 		# file it names, and a site that cannot be served never blocks the checkout's return
+		# A checkout that cannot move is refused only AFTER the site was tried (review 4
+		# #4). Exit 3 = only the site failed (the checkout is settled): the host updater
+		# tells the two apart (review 4 #5).
 		local found='false'
+		sweep_site_leftovers
 		if [ -f "$CHECKOUT_MARKER" ]; then
+			if [ -f "$SITE_PREV" ]; then CHECKOUT_REFUSAL_DEFERRED='true'; fi
 			restore_interrupted_checkout
 			found='true'
 		fi
 		if [ -f "$SITE_PREV" ]; then
 			SITE_OWNED='true' found='true'
-			restore_interrupted_site ||
+			if ! restore_interrupted_site; then
+				[ -z "$CHECKOUT_REFUSAL" ] || say "$CHECKOUT_REFUSAL"
+				SITE_ONLY_FAILED="$([ -z "$CHECKOUT_REFUSAL" ] && echo true || echo false)"
 				finish failed site_render_failed "the previous site an interrupted update left ($(pwd)/$SITE_PREV) could not be put back and served — it is kept: the next pass retries, or copy it to $SITE_CONF by hand and recreate the nginx service"
+			fi
 		fi
+		[ -z "$CHECKOUT_REFUSAL" ] || finish refused interrupted "$CHECKOUT_REFUSAL"
 		[ "$found" = 'true' ] || say 'no interrupted update to recover'
 		exit 0
 	fi
@@ -1051,10 +1064,21 @@ reached_repin() {
 # checkout and never the release a dead run left behind; that run's rollback tag
 # is dropped. A pin marker is --recover's (refuse_if_interrupted ran before).
 # A dry run only says it.
+# checkout_refused MESSAGE — restore_interrupted_checkout's refusal: final, unless
+# --recover still has an interrupted site to put back (CHECKOUT_REFUSAL_DEFERRED), which
+# a checkout that cannot move must not block (review 4 #4) — recover() refuses after it.
+CHECKOUT_REFUSAL_DEFERRED='false' CHECKOUT_REFUSAL=''
+checkout_refused() {
+	[ "$CHECKOUT_REFUSAL_DEFERRED" = 'true' ] || finish refused interrupted "$1"
+	CHECKOUT_REFUSAL="$1"
+}
+
 restore_interrupted_checkout() {
 	[ -f "$CHECKOUT_MARKER" ] && ! [ -f "$PIN_MARKER" ] || return 0
-	read_checkout_marker ||
-		finish refused interrupted "the checkout marker $(pwd)/$CHECKOUT_MARKER is unreadable — put the checkout back on your branch by hand (git checkout <branch>), then delete it"
+	read_checkout_marker || {
+		checkout_refused "the checkout marker $(pwd)/$CHECKOUT_MARKER is unreadable — put the checkout back on your branch by hand (git checkout <branch>), then delete it"
+		return 0
+	}
 	# What FINISHED, not that a marker exists (review C2#11): DEDALO_VERSION already
 	# names the marker's target (and it is not where that run started) — with no pin
 	# marker, that run reached its re-pin and settled GREEN; only the marker's own
@@ -1074,7 +1098,8 @@ restore_interrupted_checkout() {
 	CHECKOUT_MOVED='true'
 	if ! put_checkout_back; then
 		CHECKOUT_MOVED='false'
-		finish refused interrupted "the checkout is not where $(pwd)/$CHECKOUT_MARKER says it was — put it back by hand, then delete the marker"
+		checkout_refused "the checkout is not where $(pwd)/$CHECKOUT_MARKER says it was — put it back by hand, then delete the marker"
+		return 0
 	fi
 	if [ -n "$STALE_ROLLBACK" ]; then docker rmi "$STALE_ROLLBACK" >/dev/null 2>&1 || true; fi
 	CHECKOUT_MOVED='false' CHECKOUT_RESTORED='false' PREV_HEAD='' PREV_BRANCH=''
@@ -1149,8 +1174,8 @@ sync_site_paths() {
 	sync "$@" deploy 2>/dev/null || sync
 }
 
-# copy_into_place SRC DEST — SRC's bytes at DEST in ONE rename: a temporary copy in
-# deploy/, durable, renamed over DEST, the rename durable. Status 1: DEST untouched and
+# copy_into_place FILE NAME — the bytes of FILE at NAME in ONE rename: a temporary copy
+# in deploy/, durable, renamed over NAME, the rename durable. Status 1: NAME untouched and
 # the temporary copy gone — a half-written file never takes a name (review 3 #1/#3).
 SITE_TMP_PREFIX='deploy/.nginx-site-copy.'
 copy_into_place() {
@@ -1182,6 +1207,12 @@ drop_site_prev() {
 	sync deploy 2>/dev/null || sync
 }
 
+# sweep_site_leftovers — a killed run's render and temporary copies (never a name the
+# site is served from): every reconcile of an interrupted run, with or without a copy.
+sweep_site_leftovers() {
+	rm -f "$SITE_TMP_PREFIX"?????? "$SITE_CONF.next"
+}
+
 # restore_interrupted_site — a run killed after it kept the previous site aside and
 # before it re-pinned left it beside the name (the green paths drop it: settle_site,
 # mark_pin_healthy's fallback, --recover's healthy-marker branch). Back first, and nginx
@@ -1189,8 +1220,7 @@ drop_site_prev() {
 # engine — and only then dropped. Status 1: it could not; $SITE_PREV stays, and the host
 # updater's next pass retries (reconcile_site → --recover).
 restore_interrupted_site() {
-	# a killed run's render and temporary copies: never a name the site is served from
-	rm -f "$SITE_TMP_PREFIX"?????? "$SITE_CONF.next"
+	sweep_site_leftovers
 	[ -f "$SITE_PREV" ] || return 0
 	say "an earlier update replaced $SITE_CONF and was cut short before it re-pinned — putting the previous site back"
 	restore_site || {
@@ -1343,12 +1373,15 @@ roll_back() {
 	local site_back='false'
 	if [ -f "$SITE_PREV" ] && [ "$SITE_OWNED" = 'true' ]; then
 		restore_site || finish rollback_failed "$failure" "could not copy $SITE_PREV back to $SITE_CONF"
-		site_back='true'
+		# the previous bytes are back: from here the copy is a retry handle until nginx
+		# serves them — settle_site never drops it (review 4 #0); a run that ends before
+		# the recreate leaves it to reconcile_site (--recover) on the next pass
+		site_back='true' SITE_REPLACED='false'
 	fi
 	if dc up -d --no-build dedalo backup && health_wait; then
 		if [ "$site_back" = 'true' ]; then
 			dc up -d --no-build --no-deps --force-recreate nginx ||
-				finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — recreate the nginx service by hand"
+				finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — its copy ($(pwd)/$SITE_PREV) is kept: the host updater's next pass recreates nginx on it (--recover), or recreate the nginx service by hand"
 			# served: the copy goes (kept until here — --recover's rollback redoes it)
 			drop_site_prev
 		fi
