@@ -19,7 +19,17 @@
  * marked scratch media root and are `test.if(ffmpeg present)`, reason in the name.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+	closeSync,
+	existsSync,
+	ftruncateSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -334,6 +344,49 @@ describe('RCZ-123 A: fragments/ is a byte budget', () => {
 		pruneFragmentFolder(folder, keep, 1024 ** 3);
 		expect(readdirSync(folder)).toHaveLength(FRAGMENT_FOLDER_MAX);
 	});
+
+	// THE CALL SITE (review of 1fc61a2df7): a REAL cut prunes its folder with the
+	// CONFIGURED budget. Sparse files (apparent size, no disk) put the folder past the
+	// 2 GiB default; FRAGMENT_FOLDER_MAX + 6 small ones put it past the count.
+	test.if(HAVE_FFMPEG)(
+		'a real cut prunes its folder with the configured byte budget and count (needs ffmpeg)',
+		async () => {
+			await synthesizeSource();
+			const keep = fragmentLocation(
+				av,
+				identity,
+				av.defaultQuality,
+				'17',
+				'mp4',
+				pathOpts,
+			).absolutePath;
+			const folder = dirname(keep);
+			mkdirSync(folder, { recursive: true });
+			const plant = (name: string, bytes: number, age: number): string => {
+				const path = join(folder, `fragment_${AV}_${SECTION}_${RECORD}_${name}.mp4`);
+				const fd = openSync(path, 'w');
+				ftruncateSync(fd, bytes);
+				closeSync(fd);
+				utimesSync(path, 1_700_000_000 + age, 1_700_000_000 + age);
+				return path;
+			};
+			// Three 1 GiB fragments, oldest first: with the cut, only the newest fits 2 GiB.
+			const GIB = 1024 ** 3;
+			const big = [plant('900', GIB, 0), plant('901', GIB, 1), plant('902', GIB, 2)];
+			const outcome = await buildAvFragment(request('17'));
+			expect(existsSync(outcome.absolutePath)).toBe(true);
+			expect(big.map((path) => existsSync(path))).toEqual([false, false, true]);
+			// The count bound through the same call.
+			for (const path of big) rmSync(path, { force: true });
+			const small = Array.from({ length: FRAGMENT_FOLDER_MAX + 6 }, (_, i) =>
+				plant(String(200 + i), 1, i),
+			);
+			await buildAvFragment(request('17'));
+			expect(readdirSync(folder)).toHaveLength(FRAGMENT_FOLDER_MAX);
+			expect(existsSync(mustGet(small[0], 'oldest'))).toBe(false);
+		},
+		60_000,
+	);
 
 	test('the configured budget is the catalog default (2 GiB)', () => {
 		expect(config.media.fragmentCacheBytes).toBe(2 * 1024 ** 3);
