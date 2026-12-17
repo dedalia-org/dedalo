@@ -795,6 +795,67 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 		// anti-vacuity: the splices produce accepted variants, not only refusals
 		expect(judged).toBeGreaterThan(lines.length * 4);
 	});
+	/**
+	 * ROOT'S JUDGE ON THE SAME SPLICES (review-1 #10): the script's own awk `judge`,
+	 * lifted verbatim from the script, run once over every variant with a per-line
+	 * verdict (depth reset per line; an unclosed `<IfModule>` is a refusal, as the
+	 * script's END says). What the script ACCEPTS must be accepted by the engine —
+	 * whose every accepted variant Apache reads as judged (the leg above). A script
+	 * acceptance outside that set is a line root installs and Apache may read with
+	 * other words: red.
+	 */
+	const AWK_PROGRAM =
+		/LC_ALL=C awk -v sq="'" '\n([\s\S]*?)\n\t\t\{ why = judge\(\$0\);[^\n]*\n\t\tEND [^\n]*' "\$1"\n\}/.exec(
+			grammar,
+		)?.[1];
+	const scriptAcceptsEach = (lines: readonly string[]): boolean[] => {
+		if (AWK_PROGRAM === undefined) throw new Error("the script's awk judge was not found");
+		const dir = mkdtempSync(join(base, 'judge_each_'));
+		const file = join(dir, 'variants');
+		writeFileSync(file, `${lines.join('\n')}\n`);
+		const program = `${AWK_PROGRAM}\n{ depth = 0; why = judge($0); if (why == "" && depth != 0) why = "unclosed"; print (why == "" ? "1" : "0") }`;
+		const proc = Bun.spawnSync(['awk', '-v', "sq='", program, file], {
+			env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+		return proc.stdout
+			.toString()
+			.trimEnd()
+			.split('\n')
+			.map((verdict) => verdict === '1');
+	};
+	/**
+	 * Two-quote splices: a quoted run inside a word, which one quote alone never makes.
+	 * (Measured: dropping tokenize's quote-inside-a-word `-1` stays green even with these —
+	 * every such split is refused downstream by the arity / fixed-set checks, so that `-1`
+	 * is defense in depth; the backslash and single-quote refusals are red without them.)
+	 */
+	const QUOTE_PAIR_SPLICES = ['"x"', '"x" ', ' "x"', 'a"b"', '"a b"', '\\"x\\"'];
+	test("root's awk judge accepts no spliced variant the engine refuses (script ⊆ engine)", () => {
+		const lines = [...new Set(ACCEPTED.flat())].filter((line) => line.trim() !== '');
+		const variants = lines.flatMap((line) => {
+			const out = [line];
+			for (let at = 0; at <= line.length; at++)
+				for (const splice of [...SPLICES, ...QUOTE_PAIR_SPLICES])
+					out.push(line.slice(0, at) + splice + line.slice(at));
+			return out;
+		});
+		const verdicts = scriptAcceptsEach(variants);
+		expect(verdicts.length).toBe(variants.length);
+		const opened = variants.filter(
+			(variant, index) => verdicts[index] && validateHtaccessAddons([variant]).refused !== null,
+		);
+		expect(opened).toEqual([]);
+		// anti-vacuity: the script judged both ways over the splices
+		const accepted = verdicts.filter(Boolean).length;
+		expect(accepted).toBeGreaterThan(lines.length * 4);
+		expect(variants.length - accepted).toBeGreaterThan(lines.length * 4);
+		// and the per-line runner IS the script's judge: it agrees with addon_refusal on the corpus
+		for (const line of lines.slice(0, 12))
+			expect(scriptAcceptsEach([line])[0], line).toBe(scriptRefusal([line]) === null);
+	});
 	test('Apache reads every accepted SET as the engine judged it (no line joins another)', () => {
 		for (const set of ACCEPTED)
 			expect(apacheReads(`${set.join('\n')}\n`), JSON.stringify(set)).toEqual(engineReads(set));
