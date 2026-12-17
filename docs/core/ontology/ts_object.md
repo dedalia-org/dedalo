@@ -151,9 +151,12 @@ The unit `ts_object.ts` produces is a flat `TsNodeData` object:
 ```
 
 - **`ts_id` / `ts_parent`** are the node identity: `"{section_tipo}_{section_id}"`
-  (`ts_parent` is `null` for roots). Same identity the client uses. Note
-  `section_id` on the wire is **always a string** — `buildNodeData()` stamps
-  `String(sectionId)`.
+  (`ts_parent` is `null` for roots). Same identity the client uses. A tree
+  node is a matrix record, so `section_id` on the wire is an **integer**, like
+  every record address. Every producer canonicalises it before building:
+  `parseChildData()` at the locator boundary, the `dd_ts_api` door through
+  `coerceSectionId`, and the tree search straight from the integer column.
+  Compare it as a number. Only `ts_id` / `ts_parent` are strings.
 - **`ar_elements`** is the resolved tree row, one entry per `ddo_map` element
   that survives processing. Element `type` ∈ `term` | `icon` | `img` |
   `link_children` | `link_children_nd` (the last one is **synthesized** by
@@ -182,7 +185,7 @@ These are the rules in `resolveElementValue()` / `getComponentDataLang()`
 | `icon` `U` (model `component_relation_index`) | Value becomes `` `${icon}:${total}` `` from `getCountDataGroupBy()`; zero-use icons are dropped. The element also carries a `count_result` whose `totals_group` entries are enriched with their section labels (`termByTipo()`, a direct `dd_ontology.term` read, structure-lang-first). |
 | `icon` `M` | Rendered like any other icon, and additionally carries `model_value` — the **model name** of the term next to it (`"area_tool"`). See [The `M` icon's model badge](#the-m-icons-model-badge) below. |
 | `icon` (other) | Rendered only when the component has data; empty icons are skipped. |
-| `link_children` | Sets `children_tipo` and `has_descriptor_children`; value is `'button show children'` or `'button show children unactive'`. If the node also has ND children, an extra `link_children_nd` element is appended. |
+| `link_children` | Sets `children_tipo` and `has_descriptor_children`; value is `'button show children'` or `'button show children unactive'`. If the node also has ND children, an extra `link_children_nd` element is appended. Both flags come from **one** unordered pass over the node's children, in chunks, which stops as soon as both kinds have been seen. That pass is charged to the request's work budget (`SERVER_REQUEST_WORK_UNITS`, site `ts_object.link_children`), so a request that opens too many large levels is refused with `request.budget_exceeded` rather than reading without bound. |
 | `component_portal` / `component_autocomplete_hi` | Each locator value is replaced by its resolved term string (`getTermByLocator(locator, DATA_LANG, true)`). |
 | legacy `component_relation_struct` | Always skipped (the `model === 'box elements'` guard in `processElementDetails()`). |
 
@@ -281,8 +284,9 @@ plain object property.
 | function | purpose |
 | --- | --- |
 | `buildNodeData(sectionTipo, sectionId, options, tsParent, principal)` | Build the node object: iterate the `ddo_map`, resolve every element, compute `is_descriptor`/`is_indexable`/`children_tipo`/`has_descriptor_children` and the button permissions. Preloads the record **once** for the whole element loop. |
-| `getChildrenData(sectionTipo, sectionId, childrenTipo, defaultLimit, areaModel, tsObjectOptions, pagination, principal)` | Resolve, count (SQL, via `countChildrenOrNull()` with a load-and-count fallback) and paginate a parent's children, then turn each into a node via `parseChildData()`. Returns `{ar_children_data, pagination}` (not a wire body: `dd_ts_api` wraps it as `data`). Throws `request.invalid_model` when `childrenTipo`'s model isn't `component_relation_children`. |
-| `parseChildData(locators, areaModel, tsObjectOptions, parentLocator, principal)` | Turn an array of child locators into node objects. **Prefetches** order + `is_indexable` in one batched query (`fetchNodeInfo()`, parent-aware); a locator absent from the batch gets `order: null` directly. |
+| `getChildrenData(sectionTipo, sectionId, childrenTipo, defaultLimit, areaModel, tsObjectOptions, pagination, principal)` | Resolve, count (SQL, via `countChildrenOrNull()` with a load-and-count fallback) and paginate a parent's children, then turn each into a node via `parseChildData()`. Returns `{ar_children_data, pagination}` (not a wire body: `dd_ts_api` wraps it as `data`). Throws `request.invalid_model` when `childrenTipo`'s model isn't `component_relation_children`. **Record scope:** the page's children pass the record-scope predicate before they are built (see `parseChildData`), so a page can hold **fewer nodes than `limit`** while `pagination.total` still counts every child. When the caller cannot read the parent record itself, the door answers the same empty page as for a missing parent. |
+| `parseChildData(locators, areaModel, tsObjectOptions, parentLocator, principal)` | Turn an array of child locators into node objects. First the locators pass the one record-scope predicate (`scopeRecords`): a record outside the caller's projects, or in a section it cannot read, is **pruned**, exactly as a list would not show it. **Prefetches** order + `is_indexable` in one batched query (`fetchNodeInfo()`, parent-aware); a locator absent from the batch gets `order: null` directly. |
+| `withheldNodeData(sectionTipo, sectionId, order, tsParent)` | The tree search's ancestor that lies **outside** the caller's record scope. It keeps the record's place in the tree so the hit below it can render under a parent, but nothing of the record is read or emitted: no element, no write affordance, never indexable. |
 | `getArElements(sectionTipo, model)` | Read the `section_list_thesaurus` `ddo_map` for the section, with virtual→real section fallback and the `link_children`/`link_children_model` handling for the ontology "model" view. |
 
 ### `ts_object.ts` — node flags & predicates

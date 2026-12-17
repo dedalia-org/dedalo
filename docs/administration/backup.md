@@ -179,7 +179,12 @@ But in some times you will need do a backup manually to fix a specific point. It
 
 To create a full copy of Dédalo work system manually, follow this:
 
-1. Login as global administrator or root account
+1. Log in as **root** (the superuser). Starting a dump is a superuser-only
+   action: a global administrator sees the panel and its list of existing
+   backup files, but the "Make backup" button answers
+   `perm.superuser_required`. A dump runs in the shared maintenance lane and
+   holds it for minutes. Leaving it open to every administrator let
+   repeated presses starve the other maintenance actions.
 2. Enter into Maintenance panel:
 
     > System administration -> Maintenance
@@ -197,8 +202,8 @@ The file lands in `../private/backups/db` (`getBackupDir()` in
 infix before the extension (custom `pg_dump -F c` format, e.g.
 `2026-07-04_205044.my_dedalo_db.postgresql_-1_forced_dbv7-0-0.custom.backup`)
 — otherwise the naming follows `<date>.<db>.postgresql_<user>[_forced]_dbv<version>`.
-The user-id segment is always `-1` (superuser), since the maintenance panel is
-a global-admin/root-only surface.
+The user-id segment is always `-1` (superuser), since only the superuser may
+start a dump.
 
 The database segment is what makes a dump count. Before a destructive maintenance
 action or a code update, the engine looks for a fresh dump it can fully read, and

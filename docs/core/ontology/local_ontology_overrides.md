@@ -229,12 +229,13 @@ master's version and then re-processes them. Your override records are not part
 of those TLDs, so they are kept, and they are **re-applied automatically** when
 the updated nodes are processed.
 
-!!! danger "Never add `localontology` to the ontologies to update"
-    The update widget lets you choose which TLDs to pull from the master
-    (`ACTIVE_ONTOLOGY_TLDS` in `../private/.env`, or the list in the widget). If
-    `localontology` is in that list and the master serves one, the master's
-    local ontology **replaces yours**, and every override is lost. Keep it out of
-    the list.
+!!! note "An update never replaces `localontology`"
+    The local ontology is yours, so an ontology update never replaces it. If
+    `localontology` is listed in `ACTIVE_ONTOLOGY_TLDS` (`../private/.env`), the
+    unattended update leaves it out. If you choose it in the update widget, the
+    whole update is refused before anything is staged (`update.refused`, and the
+    message names the TLD). Unselect it and run the update again. Your overrides
+    are never at risk from an update.
 
 After an update, check that each override still makes sense: if the shared node
 changed (new properties, a different CSS), your override may now replace values
