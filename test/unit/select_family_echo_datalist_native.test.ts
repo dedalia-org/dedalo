@@ -314,8 +314,9 @@ describe('the temporal echo carries the edit read datalist', () => {
 	 * carries the built list and nothing else (datalist.ts DatalistCompletion
 	 * 'picked'); the persisted doors keep the marker (datalist_projects_scope).
 	 */
-	test('a client pick naming an EXISTING row outside the list gets NO restricted entry on the temporal echo (2026-11-14)', async () => {
-		const read = await readEdit('component_select', 'test91', recordId);
+	test('an off-target temporal pick is refused identically for an existing and a missing row (no existence oracle; RCZ-019)', async () => {
+		// The echo-datalist half (no `restricted` completion of an ACCEPTED pick)
+		// lives in datalist_projects_scope_native (temporal echo leg).
 		// test91's options are dd64 records; the test3 playground record exists and is
 		// not one of them — exactly the pick the stored-value marker would complete.
 		const outside = {
@@ -343,9 +344,6 @@ describe('the temporal echo carries the edit read datalist', () => {
 		expect(existing.status).toBe(missing.status);
 		expect(JSON.stringify(errorOf(existing.body))).toBe(
 			JSON.stringify(errorOf(missing.body)).replace('2000000000', String(recordId)),
-		);
-		expect(read.datalist?.some((o) => (o as { restricted?: unknown }).restricted === true)).toBe(
-			false,
 		);
 	});
 

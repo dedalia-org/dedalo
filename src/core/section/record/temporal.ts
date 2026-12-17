@@ -409,7 +409,7 @@ function stampTemporalEchoCreatedSectionId(echo: ApiResult, createdSectionId: nu
  * THE CONFINEMENT OF A CLIENT-SUPPLIED LOCATOR SET (RCZ-019 / RCY-030): ONE LAW,
  * TWO DOORS — the temporal scratch stores only what the persisted door would let
  * this component ADD: the relation insert law (relations/save.ts
- * validateRelationInsertsInOrder — target membership through getSectionRealTipo,
+ * validateRelationInsertVerdict, in order — target membership through getSectionRealTipo,
  * the added-locator rule, selectability, the cap), with the server-held scratch
  * base as its re-persist baseline (gate 0) and every other locator judged as
  * net-new. A constraint refusal THROWS the persisted door's typed
@@ -433,19 +433,28 @@ async function confineTemporalPicks(
 		principal: Principal;
 	},
 ): Promise<Record<string, unknown>[]> {
-	const { validateRelationInsertsInOrder } = await import('../../relations/save.ts');
-	const accepted = await validateRelationInsertsInOrder(picked, {
-		componentTipo: context.componentTipo,
-		model: context.model,
-		hostSectionTipo: context.sectionTipo,
-		hostSectionId: TEMPORAL_SECTION_ID_SENTINEL,
-		translatable: await getTranslatableByTipo(context.componentTipo),
-		lang: context.lang,
-		existingItems: [],
-		storedItems: scratchBase === null ? [] : [...scratchBase],
-		principal: context.principal,
-		attributedUserId: context.principal.userId,
-	});
+	const { validateRelationInsertVerdict } = await import('../../relations/save.ts');
+	const translatable = await getTranslatableByTipo(context.componentTipo);
+	const storedItems = scratchBase === null ? [] : [...scratchBase];
+	const accepted: Record<string, unknown>[] = [];
+	// In order, each judged against what is accepted so far (the batch dedup);
+	// the length-1 verdict door THROWS a constraint refusal, answers a PHP-era
+	// drop as a null value.
+	for (const locator of picked) {
+		const { value } = await validateRelationInsertVerdict(locator, {
+			componentTipo: context.componentTipo,
+			model: context.model,
+			hostSectionTipo: context.sectionTipo,
+			hostSectionId: TEMPORAL_SECTION_ID_SENTINEL,
+			translatable,
+			lang: context.lang,
+			existingItems: [...accepted],
+			storedItems,
+			principal: context.principal,
+			attributedUserId: context.principal.userId,
+		});
+		if (value !== null) accepted.push(value);
+	}
 	return accepted.map((locator, index) => ({ ...locator, id: index + 1 }));
 }
 
@@ -543,6 +552,17 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 		// re-stamps 1..n positionally). Without this an unlink after a reload is a
 		// silent server-side no-op: the row keeps a locator the operator deleted.
 		picked = picked.map((locator, index) => ({ ...locator, id: index + 1 }));
+		// RCZ-019: the picked set meets the persisted door's insert law BEFORE the
+		// add_new_element loop below creates anything — a refused batch leaves no
+		// orphan record in the target section (that loop's own link is judged by
+		// applyAddNewElement before its create, the relation_link_law order).
+		picked = await confineTemporalPicks(picked, scratchBase, {
+			componentTipo,
+			model,
+			sectionTipo,
+			lang,
+			principal,
+		});
 		/** WC-081: the address of the record created below, echoed to the client. */
 		let createdSectionId: number | null = null;
 		for (const change of changedData) {
@@ -600,13 +620,6 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 		// from that call are resolved CHIPS. A stored chip freezes a label the next
 		// reader may want in another language, or may not be allowed to see at all;
 		// the read path re-resolves from locators every time.
-		picked = await confineTemporalPicks(picked, scratchBase, {
-			componentTipo,
-			model,
-			sectionTipo,
-			lang,
-			principal,
-		});
 		await persistTemporalScratch(source, principal, picked);
 		const echo = await resolveRelationEcho({
 			rqo,

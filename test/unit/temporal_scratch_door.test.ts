@@ -269,6 +269,43 @@ describe('RCZ-019 — the temporal scratch is confined to the component targets'
 		expect(await scratchHolds('dd128')).toBe(false);
 	});
 
+	testIfDb('a refused batch creates NO record: the law runs before add_new_element', async () => {
+		await clearTemporalScratch(-1, SCOPE);
+		const maxId = async () =>
+			Number(
+				(
+					(await sql.unsafe(
+						`SELECT coalesce(max(section_id), 0) AS n FROM matrix_test WHERE section_tipo = $1`,
+						[SECTION],
+					)) as { n: number }[]
+				)[0]?.n ?? 0,
+			);
+		const before = await maxId();
+		const refused = await dispatchRqo(
+			{
+				action: 'save',
+				dd_api: 'dd_core_api',
+				source: portal(),
+				data: {
+					changed_data: [
+						{
+							action: 'insert',
+							id: null,
+							value: { type: 'dd151', section_tipo: 'dd128', section_id: '1' },
+						},
+						{ action: 'add_new_element', id: null, value: SECTION },
+					],
+					entries: [],
+				},
+			} as unknown as Rqo,
+			tsContext as never,
+		);
+		expect((refused.body as { error?: { code?: string } }).error?.code).toBe(
+			'relation.insert_refused',
+		);
+		expect(await maxId()).toBe(before);
+	});
+
 	testIfDb('a target locator is stored and read back', async () => {
 		await clearTemporalScratch(-1, SCOPE);
 		// not id 1: the temporal host sentinel IS test3/1 (an autoreference, dropped)

@@ -189,9 +189,10 @@ form). WC-2026-11-12-zotero-csl-json-import.
 ## Addendum 2026-12-16 — the scratch holds only what the component may ADD (RCZ-019 / RCY-030)
 
 A scoped temporal RELATION save now runs the persisted door's insert law
-(`relations/save.ts validateRelationInsertsInOrder`, called by
-`section/record/temporal.ts confineTemporalPicks`) over the picked set before
-the scratch write: target membership, the added-locator rule, selectability,
+(`relations/save.ts validateRelationInsertVerdict`, in order, called by
+`section/record/temporal.ts confineTemporalPicks`) over the picked set BEFORE
+any `add_new_element` of the batch creates a record (a refused batch leaves no
+orphan) and before the scratch write: target membership, the added-locator rule, selectability,
 the cap. The server-held scratch is the re-persist baseline; every other
 locator is net-new. A constraint refusal answers the persisted door's
 `relation.insert_refused` (400) and stores nothing; a PHP-era drop (duplicate,
@@ -201,4 +202,7 @@ a ddo with an undeclared section_tipo — closed only by ontology data. The
 refusal is decided before any row is read, so it is identical for an existing
 and a missing record (no existence oracle). Gates:
 `test/unit/temporal_scratch_door.test.ts` (RCZ-019),
-`test/unit/select_family_echo_datalist_native.test.ts` (out-of-list pick).
+`test/unit/select_family_echo_datalist_native.test.ts` (off-target pick refused
+identically for an existing and a missing row),
+`test/unit/datalist_projects_scope_native.test.ts` (an ACCEPTED in-target pick
+outside the scoped list gets no `restricted` entry on the echo).

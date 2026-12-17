@@ -38,6 +38,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { getLabels } from '../../src/core/labels/catalog.ts';
 import { getComponentFilterTipo } from '../../src/core/ontology/resolver.ts';
@@ -53,6 +54,7 @@ import {
 import { expandFilterByList } from '../../src/core/relations/request_config/filters.ts';
 import { currentApplicationLang } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { resolveTemporalSave } from '../../src/core/section/record/temporal.ts';
 import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import {
 	clearUserProjectsCache,
@@ -348,6 +350,42 @@ describe('every door on the option list is scoped', () => {
 		]);
 		// CONTROL: a stored locator whose target row is GONE gets nothing (PHP).
 		expect(edit.some((item) => item.value.section_id === GONE_ID)).toBe(false);
+	});
+
+	test('the TEMPORAL echo of a pick of the out-of-scope record carries NO restricted entry (no existence oracle)', async () => {
+		// The temporal door's locators are the CLIENT's (datalist.ts
+		// DatalistCompletion 'picked', 2026-11-14): the in-target OUT_ID pick
+		// passes the insert law (RCZ-019), reaches the echo, and the echo's list
+		// is the built one — completing it would answer "this row exists".
+		clearDatalistCache();
+		const rqo = {
+			action: 'save',
+			dd_api: 'dd_core_api',
+			source: {
+				model: 'component_select',
+				tipo: SELECT,
+				section_tipo: OWNER,
+				section_id: 1,
+				mode: 'edit',
+				lang: LANG,
+				is_temporal: true,
+			},
+			data: {
+				changed_data: [{ action: 'insert', key: 0, value: optionLocator(OUT_ID) }],
+				entries: [],
+			},
+		} as unknown as Rqo;
+		const answer = await as(NON_ADMIN, () => resolveTemporalSave(rqo, NON_ADMIN));
+		const items = ((answer.body as { data?: { data?: Record<string, unknown>[] } }).data?.data ??
+			[]) as { tipo?: string; entries?: unknown[]; datalist?: DatalistItem[] }[];
+		const echo = items.find((item) => item.tipo === SELECT);
+		// non-vacuous: the pick reached the echo
+		expect(echo?.entries).toEqual([
+			expect.objectContaining({ section_tipo: TARGET, section_id: OUT_ID }),
+		]);
+		const datalist = echo?.datalist ?? [];
+		expect(datalist.filter((item) => item.restricted === true)).toEqual([]);
+		expect(scratchIds(datalist)).toEqual([IN_ID]);
 	});
 
 	test('the list value marks a stored out-of-scope record as restricted, not blank', async () => {
