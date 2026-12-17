@@ -489,8 +489,15 @@ systemctl cat dedalo-ts@<i>    # what the unit and its drop-ins actually say
     ```shell
     sudo groupadd <name> && sudo usermod -g <name> <service user>
     # now hand the install folder and MEDIA_PATH to <service user>:<name> (Phase E, below)
-    sudo usermod -aG <name> www-data && sudo systemctl restart apache2
+    # nginx only — its user reaches the socket and the files through the group:
+    sudo usermod -aG <name> nginx && sudo systemctl reload nginx    # www-data on Debian/Ubuntu
     ```
+
+    On Apache, **never** add the host's account (`www-data`, `apache`) to the
+    group: each instance's own backend account `dw_<i>` is in it, and the host's
+    Apache reads no instance file ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)).
+    If an earlier version of this page had you add it, take it out:
+    `sudo gpasswd -d www-data <name> && sudo systemctl restart apache2`.
 
     The folders to hand over are this host's own: on an upgraded install, the v6
     install folder and `MEDIA_PATH`, wherever they are. The migration's
@@ -624,12 +631,18 @@ Two variants produce the same `AH01630` with a **correct-looking** path:
 
 - the `<Directory>` block's path does not match the `Alias` target exactly (a
   trailing slash, or a symlinked component — Apache matches the resolved path);
-- the web-server user cannot **traverse** into the tree. A `0700` home denies it
-  before `Require all granted` is ever read:
+- the account that serves the tree cannot **traverse** into it. A `0700` home
+  denies it before `Require all granted` is ever read. On an installer-built
+  instance that account is the instance's own backend, `dw_<i>` (its log:
+  `journalctl -u dedalo-web@<i>`), never the host's Apache account, which reads no
+  instance file:
 
     ```shell
-    sudo -u www-data ls /home/<site>/<clone>/client/dedalo >/dev/null
+    sudo -u dw_<i> ls /home/<site>/<clone>/client/dedalo >/dev/null
     ```
+
+    A site written by hand with no backend is served by the host's account
+    (`www-data`, `apache`): test with that one instead.
 
 ### A client asset `404`s at a path that is not in the repo
 

@@ -531,7 +531,7 @@ Phase D started the engine by hand, as the service user. Phase E makes that perm
 An FPM pool and a systemd unit look like the same idea and are not. The pool was a *configuration block inside the web server*, spawning workers on demand under the web server's identity; the unit is a **separate program with its own identity, lifetime and logs**, that the web server merely talks to. Nothing about v7 is started, stopped or reloaded by touching the web server's configuration.
 
 !!! warning "The ownership rule inverts — this is the part that bites"
-    In v6 the tree had to be group-`www-data`, because the interpreter *was* `www-data` and wrote the media itself. In v7 **nothing runs as `www-data`**, so that requirement is gone. What the web server still needs — connect to the socket, read the client tree and the media — is granted the other way round: `www-data` is added **to the instance's group**, not the instance to `www-data`'s.
+    In v6 the tree had to be group-`www-data`, because the interpreter *was* `www-data` and wrote the media itself. In v7 **nothing runs as `www-data`**, so that requirement is gone. What the web server still needs — connect to the socket, read the client tree and the media — is granted through the instance's group, never the instance joining `www-data`'s. On Apache, the host's Apache account (`www-data`) joins **no** instance group: each instance runs its own Apache backend, `dedalo-web@<i>`, as its own account `dw_<i>`, and that account is the group's only web member ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)). On nginx, the web server's user joins the instance's group.
 
 ### 8.2 Give the adopted user its own group
 
@@ -542,25 +542,31 @@ id _dedalo_user
 # uid=1001(_dedalo_user) gid=33(www-data) groups=33(www-data),100(users)
 ```
 
-There is no group named after the user, so a unit with `Group=_dedalo_user` fails before the engine ever runs — see [troubleshooting](troubleshooting.md#failed-to-determine-group-credentials-no-such-process). Create the group, make it primary, hand the tree over, and let the web server in:
+There is no group named after the user, so a unit with `Group=_dedalo_user` fails before the engine ever runs — see [troubleshooting](troubleshooting.md#failed-to-determine-group-credentials-no-such-process). Create the group, make it primary and hand the tree over:
 
 ```shell
 sudo groupadd _dedalo_user
 sudo usermod -g _dedalo_user _dedalo_user
 sudo chown -R _dedalo_user:_dedalo_user /home/dedalo.dev   # home, repo, ../private, backups
 sudo chown -R _dedalo_user:_dedalo_user /srv/dedalo/media         # and MEDIA_PATH, wherever it is
-sudo usermod -aG _dedalo_user www-data
-sudo systemctl restart apache2      # RESTART, not reload: group membership is read at process start
+```
+
+**Do not add `www-data` to this group.** On Apache the instance's own backend account `dw_<i>` reads the instance's files, and it is created in this group when you set up the backend ([Install by hand › the instance's own Apache backend](manual_install.md#manual-host_web_site)). Putting the host's `www-data` in the group lets that shared account, and every PHP site that runs as it, read the instance's media and client and connect to its engine socket directly, past the backend's checks. With a second instance it is also the cross-instance link race that the per-instance backend exists to close. If an earlier version of this guide had you add `www-data` to this group, take it out again:
+
+```shell
+sudo gpasswd -d www-data _dedalo_user
+sudo systemctl restart apache2      # RESTART, not reload: running workers keep the groups they started with
 ```
 
 Then check the two things that break silently:
 
 ```shell
 stat -c '%U:%G %a' /home/dedalo.dev/private/.env   # _dedalo_user:_dedalo_user 600
-ls -ld /home/dedalo.dev                            # 0751, or 0750 with www-data in the group
+ls -ld /home/dedalo.dev                            # 0751, or 0750 (the backend account is in the group)
+id -nG www-data                                    # must NOT list _dedalo_user
 ```
 
-The home must stay traversable by the web server, or it can reach neither `client/` nor the media tree. `private/` stays `0700` and `.env` `0600` — the web server has no business in either.
+The home must stay traversable by the instance's web backend, or it can reach neither `client/` nor the media tree. `private/` stays `0700` and `.env` `0600` — the web server has no business in either.
 
 !!! danger "Leaving the primary group at `www-data` *works*, and quietly removes the boundary"
     The unit starts, the socket is reachable, everything serves. But `UMask=0007` makes the socket group-writable, so **every member of the web-server group can connect to the engine**, and every group-readable file under the install is readable by them. On a host with a second install, or any other web application, that is the whole isolation boundary gone. Use a per-install group even when there is only one install today.
@@ -616,10 +622,12 @@ and `DocumentRoot` lines point into the old tree and cannot be reused as they ar
 systemctl show dedalo-ts -p User -p Group -p WorkingDirectory
 ls -l /run/dedalo/dedalo_ts.sock          # srw-rw-rw- <service user> <service group>
 ls -ld /run/dedalo                        # drwxr-x--- <service user> <service group> — what guards the socket
-sudo -u www-data test -w /run/dedalo/dedalo_ts.sock && echo "proxy can connect"
+id -nG dw_<i>                             # exactly the service group
+sudo -u dw_<i> test -w /run/dedalo/dedalo_ts.sock && echo "backend can connect"
+sudo -u www-data test -w /run/dedalo/dedalo_ts.sock || echo "host Apache cannot (correct)"
 ```
 
-A `502` on every request through the proxy, with a healthy engine on the socket, is this check failing — see [every request is a 502](troubleshooting.md#every-request-is-a-502).
+On Apache the host's `www-data` must **not** reach the socket: only the instance's backend account `dw_<i>` does. A `502` on every request through the proxy, with a healthy engine on the socket, means the backend is down or cannot connect — see [every request is a 502](troubleshooting.md#every-request-is-a-502); never fix it by adding `www-data` to the group.
 
 !!! warning "Empty your browser cache before you judge the result"
     The address did not change, so your browser still holds the **old engine's**

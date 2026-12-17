@@ -299,6 +299,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-related-feed-bounded`, `WC-2026-12-06-related-references-page-scope`.
 
+- **A list column over a field holding thousands of links shows the first 500 and their total, and the indexation grid of a long transcription no longer stalls the server.**
+
+    A list column showing a portal or autocomplete field resolved every linked record of the cell, however many there were; it now shows the first 500 and a closing `… (N)` with the total, like a backlinks column already did. Exports still carry every link. The indexation grid of a long transcription quoted each row by rescanning the whole text; the text is now read once per grid, with the same result, and the grid's quotes and relation cells count on the request's work budget, so an oversized request is refused instead of stalling the server.
+
+    Wire contract: `WC-2026-11-30-inverse-emit-ceiling`, `WC-2026-11-10-indexation-grid-read-door`.
+
 - **Numismatic and bibliographic acquisition imports no longer merge distinct auctions or persons whose names happen to join alike.**
 
     Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.
@@ -1541,6 +1547,12 @@ Merged since the last release; these ship with the next one.
     now checks every rule again when it starts — maintenance mode, the database backup (or
     its waiver), no update run or open order — so a job queued before maintenance was lifted
     no longer runs on a live installation.
+
+- **The install guides no longer add the host's Apache account to an instance's group.**
+
+    On Apache every instance runs its own web backend, `dedalo-web@<i>`, as its own account, and the host's Apache account (`www-data`, `apache`) is in no instance's group. Several pages still told an operator to add it — the v6 migration guide's Phase E (`usermod -aG <group> www-data`) and a troubleshooting fix among them — which gave that shared account, and every PHP site running as it, direct read access to the instance's media and client and a direct path to its engine socket.
+
+    The pages now say which account joins the group on each web server: nginx's user on nginx, the instance's backend account on Apache. A host that followed the old instruction removes the membership with `sudo gpasswd -d www-data <group>` and restarts Apache ([Migrating from v6](./install/migrating_from_v6.md#82-give-the-adopted-user-its-own-group)).
 
 - **After "update external data" rewrites a list, the lists that depend on it are now updated reliably, and retried after a failure or a restart.**
 

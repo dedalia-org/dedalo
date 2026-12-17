@@ -64,6 +64,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -74,6 +75,7 @@ import type { HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { OS_ROWS, osRowById } from '../../src/core/install/host/os_support.ts';
 import { webServerClash } from '../../src/core/install/host/production/preflight.ts';
+import { siteCommands } from '../../src/core/install/host/production/web.ts';
 import type { InstanceEntry } from '../../src/core/install/host/registry.ts';
 import {
 	instanceDropins,
@@ -107,6 +109,7 @@ import {
 } from '../../src/core/install/install_plan.ts';
 import { readReleaseIdentityOf } from '../../src/core/update/build_stamp.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
+import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const MANUAL = readFileSync(join(REPO_ROOT, 'docs/install/manual_install.md'), 'utf8');
@@ -1039,5 +1042,59 @@ describe('manual_install.md › The release in place: a failed copy is never a s
 	test('red: the pipe without pipefail hides the copying tar failing', () => {
 		const block = COPY.exec(MANUAL)?.[0] as string;
 		expect(copyExit(block.replace('set -o pipefail', ':'), 2, 0)).toBe(0);
+	});
+});
+
+// ── E4 (RCZ-062/266): the host's Apache account joins NO instance group ──────
+
+/**
+ * Owner ruling E4: on Apache every instance runs its own backend (dw_<i>, the
+ * instance group its only group) and the host's Apache account is in no instance
+ * group — the installer's site step adds a web user to the group on nginx only.
+ * A page that tells an Apache operator to `usermod -aG <group> www-data` (or says,
+ * unqualified, that "the web server's user joins" the group) undoes that isolation
+ * on exactly the hosts it protects. Every install page: a group join of the web
+ * account (www-data, apache, $WEBUSER) and a "web server('s user) joins" sentence
+ * must sit on a line that names nginx. Grounded in the code: an Apache install's
+ * site commands carry no usermod at all.
+ */
+describe('E4 (RCZ-062/266): no install page puts the host Apache account in an instance group', () => {
+	const JOIN = /usermod\s+-a?G\s+\S+\s+"?(www-data|apache|\$WEBUSER)"?(\s|$|`)/;
+	const SAYS = /\b(web server's user|web server|its user)\s+joins?\b/i;
+	const offences = (page: string, text: string): string[] =>
+		text
+			.split('\n')
+			.map((line, index) => ({ line, at: `${page}:${index + 1}` }))
+			.filter(({ line }) => (JOIN.test(line) || SAYS.test(line)) && !/nginx/i.test(line))
+			.map(({ at, line }) => `${at}: ${line.trim().slice(0, 120)}`);
+
+	test('every docs/install page: a web-account group join is nginx-scoped', () => {
+		const dir = join(REPO_ROOT, 'docs/install');
+		const pages = readdirSync(dir).filter((name) => name.endsWith('.md'));
+		expect(pages.length).toBeGreaterThan(10);
+		const found = pages.flatMap((name) => offences(name, readFileSync(join(dir, name), 'utf8')));
+		expect(found).toEqual([]);
+	});
+
+	test('positive controls: the retired Apache instructions are caught; an nginx-scoped one passes', () => {
+		expect(offences('x.md', 'sudo usermod -aG _dedalo_user www-data')).toHaveLength(1);
+		expect(
+			offences('x.md', 'sudo usermod -aG <name> www-data && sudo systemctl restart apache2'),
+		).toHaveLength(1);
+		expect(offences('x.md', "The web server's user joins it, to reach the socket")).toHaveLength(1);
+		expect(offences('x.md', 'sudo usermod -aG "$G" "$WEBUSER"   # nginx only')).toEqual([]);
+		expect(offences('x.md', 'sudo gpasswd -d www-data <name>')).toEqual([]);
+	});
+
+	test('the ground: an Apache install adds no account to any group; an nginx one adds its web user', () => {
+		const usermods = (web: 'nginx' | 'apache') =>
+			siteCommands(
+				productionPlanCtx({ os: 'debian13', web, tls: 'letsencrypt' }, REPO_ROOT),
+			).filter(
+				(command) =>
+					command.kind === 'exec' && command.argv.some((arg) => arg.endsWith('/usermod')),
+			);
+		expect(usermods('apache')).toEqual([]);
+		expect(usermods('nginx').length).toBe(1);
 	});
 });

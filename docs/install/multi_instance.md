@@ -35,7 +35,7 @@ With an existing account and no `--service-group`, the web server (on nginx, its
 
 Two components are **shared and trusted**, one each for the whole host:
 
-- **The web server** terminates TLS for every instance and is the media gate for every instance. Its user joins each instance's group, so it can connect to each socket and read each media tree and published client.
+- **The web server** terminates TLS for every instance. On nginx it is also the media gate for every instance: its user joins each instance's group, so it can connect to each socket and read each media tree and published client. On Apache the host's Apache reads no instance file and joins no instance group: it proxies each site to that instance's own backend, `dedalo-web@<i>`, running as `dw_<i>` in that instance's group alone, and the backend is the instance's media gate ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)).
 - **The PostgreSQL cluster** — one server, one database and role per instance. That per-database split is the data isolation boundary: the installer revokes `CONNECT` and `TEMPORARY` on each instance's database from `PUBLIC` and grants them to its role alone, so one instance's role cannot even connect to another instance's database.
 
 ## What the instances share
@@ -76,7 +76,7 @@ Each instance has its own public address and its own certificate. The installer 
 
 ## The isolation model, stated plainly
 
-Each instance is one long-lived process supervised by systemd, running as **its own user**. The security boundary between two instances is therefore ordinary filesystem ownership: instance A's `.env` is `0600` owned by `ded_a`, inside a `0700` directory, and `ded_b`'s process cannot read it. The media trees are `0750`, never world-readable; the web server reads them through each instance's group.
+Each instance is one long-lived process supervised by systemd, running as **its own user**. The security boundary between two instances is therefore ordinary filesystem ownership: instance A's `.env` is `0600` owned by `ded_a`, inside a `0700` directory, and `ded_b`'s process cannot read it. The media trees are `0750`, never world-readable. On nginx, the web server reads them through each instance's group; on Apache, only each instance's own backend account `dw_<i>` does, so no account reads two instances' trees.
 
 !!! danger "Never point two instances at one private directory"
     They would share the session store, `ts_state.json` and the socket path — a silent corruption, not a clean error. The installer gives every instance its own; on a host set up by hand, every instance needs its own instance directory (its `private/` comes with it) or a distinct `DEDALO_PRIVATE_DIR`.
