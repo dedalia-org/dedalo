@@ -29,8 +29,11 @@
  * traversal-global de-duplicator.
  */
 
+import { chargeRequestBudget } from '../../../../api/request_budget.ts';
 import { compareLocators, type Locator } from '../../../../concepts/locator.ts';
+import { int4RowIds } from '../../../../concepts/section_id.ts';
 import { sql } from '../../../../db/postgres.ts';
+import { DedaloError } from '../../../../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../../../../ontology/resolver.ts';
 import {
 	findTyped,
@@ -177,6 +180,8 @@ async function loadThesaurusRows(targetSections: readonly string[]): Promise<The
 			`SELECT section_id, section_tipo, relation FROM "${table}" WHERE section_tipo = $1 ORDER BY section_id`,
 			[tsSection],
 		)) as ThesaurusRow[];
+		// the whole thesaurus is loaded (the routing index); weighed per row read
+		chargeRequestBudget(rows.length, 'get_coins_by_period.thesaurus_rows');
 		tsRows.push(...rows);
 	}
 	return tsRows;
@@ -203,8 +208,18 @@ async function loadOrderedHierarchy(
 	}
 	const childrenIndex = await loadComputedChildren(tsRows, roots);
 	const orderedHierarchy: ThesaurusRow[] = [];
+	// ONE walk state for every root: the emitted-row bound counts the whole flatten
+	const walk = newHierarchyWalk(tsRows);
 	for (const locator of roots) {
-		expandHierarchyChildren(tsRows, locator, null, orderedHierarchy, childrenIndex);
+		expandHierarchyChildren(
+			tsRows,
+			locator,
+			null,
+			orderedHierarchy,
+			childrenIndex,
+			new Set(),
+			walk,
+		);
 	}
 	return orderedHierarchy;
 }
@@ -216,12 +231,13 @@ async function projectHierarchy(
 	lang: string,
 ): Promise<HierarchyEntry[]> {
 	const arHierarchies: HierarchyEntry[] = [];
+	const labels = await resolveThesaurusTerms(orderedHierarchy, lang);
 	for (const section of orderedHierarchy) {
 		arHierarchies.push({
 			section_id: section.section_id,
 			section_tipo: section.section_tipo,
 			parent: section.parent ?? null,
-			label: await resolveThesaurusTerm(section.section_tipo, section.section_id, lang),
+			label: labels.get(termLabelKey(section.section_tipo, section.section_id)) ?? null,
 			count: null,
 			model_section_id: resolveModelSectionId(section.relation, targetModelSectionId),
 		});
@@ -229,15 +245,15 @@ async function projectHierarchy(
 	return arHierarchies;
 }
 
-/** The coin rows the source portal lists, in one bulk read. */
-async function loadCoinRows(
+/** The coin rows the source portal lists, in one bulk read (exported for int4_row_ids_native). */
+export async function loadCoinRows(
 	coinSection: string,
 	portalData: readonly { section_id?: unknown }[],
 ): Promise<CoinRow[]> {
 	const coinTable = (await getMatrixTableFromTipo(coinSection)) ?? 'matrix';
-	const idList = portalData
-		.map((item) => Number(item.section_id))
-		.filter((id) => Number.isFinite(id));
+	// the int4 row-id law: a portal id no row can hold names no coin
+	const idList = int4RowIds(portalData.map((item) => Number(item.section_id)));
+	if (idList.length === 0) return [];
 	return (await sql.unsafe(
 		`SELECT section_id, relation FROM "${coinTable}"
 		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])
@@ -260,8 +276,48 @@ export interface CoinRow {
 	relation: Record<string, unknown[]> | null;
 }
 
+/**
+ * THE ADDRESS KEY of the locator law on (section_tipo, section_id): two values
+ * have the same key EXACTLY when {@link sameAddress} holds — section_tipo
+ * strict (typed), section_id loose the way compareLocators' sectionIdLooselyEquals
+ * is (numeric text and numbers compare as numbers, anything else as its string),
+ * a property absent from the object distinct from every value. It turns the
+ * O(n) `find(sameAddress)` per lookup into one map read (RCZ-011); the
+ * equivalence is pinned by coins_by_period_lattice_native.
+ */
+export function addressKey(value: unknown): string | null {
+	if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+	const record = value as Record<string, unknown>;
+	const tipo =
+		'section_tipo' in record ? `${typeof record.section_tipo}:${String(record.section_tipo)}` : '-';
+	return `${tipo}\u0000${'section_id' in record ? looseIdKey(record.section_id) : '-'}`;
+}
+
+/** sectionIdLooselyEquals as a key: a finite number (from non-empty trimmed text), else the string. */
+function looseIdKey(id: unknown): string {
+	const text = String(id).trim();
+	const number = Number(text);
+	return text !== '' && Number.isFinite(number) ? `n${number}` : `s${String(id)}`;
+}
+
+/** The FIRST element of `list` at each address key — `find(sameAddress)` as a map. */
+export function firstByAddress<T>(list: readonly T[]): Map<string, T> {
+	const index = new Map<string, T>();
+	for (const element of list) {
+		const key = addressKey(element);
+		if (key !== null && !index.has(key)) index.set(key, element);
+	}
+	return index;
+}
+
+/** `list.find((el) => sameAddress(el, address))`, answered from its {@link firstByAddress} index. */
+function findByAddress<T>(index: ReadonlyMap<string, T>, address: unknown): T | undefined {
+	const key = addressKey(address);
+	return key === null ? undefined : index.get(key);
+}
+
 /** Locator-law match on the address pair (section_tipo strict, section_id loose). */
-function sameAddress(
+export function sameAddress(
 	a: { section_tipo?: unknown; section_id?: unknown },
 	b: { section_tipo?: unknown; section_id?: unknown },
 ): boolean {
@@ -314,6 +370,7 @@ export function routeCoinsToPeriods(
 	targetModelSectionId: number | string,
 ): number | null {
 	let emptyPeriodCount: number | null = null;
+	const termsByAddress = firstByAddress(arHierarchies);
 	for (const row of coinRows) {
 		if (isFlagSet(row.relation?.[duplicatedTipo] ?? [])) continue;
 
@@ -326,13 +383,19 @@ export function routeCoinsToPeriods(
 			continue;
 		}
 		for (const currentPeriod of periodData) {
-			const tsTerm = arHierarchies.find((el) => sameAddress(el, currentPeriod));
+			const tsTerm = findByAddress(termsByAddress, currentPeriod);
 			if (tsTerm === undefined) {
 				emptyPeriodCount = (emptyPeriodCount ?? 0) + 1;
 				continue;
 			}
 			if (useParent) {
-				const areaTerm = findParentWithModel(arHierarchies, tsTerm, targetModelSectionId);
+				const areaTerm = findParentWithModel(
+					arHierarchies,
+					tsTerm,
+					targetModelSectionId,
+					new Set(),
+					termsByAddress,
+				);
 				if (areaTerm === null) {
 					emptyPeriodCount = (emptyPeriodCount ?? 0) + 1;
 				} else {
@@ -450,18 +513,66 @@ export function expandHierarchyChildren(
 	out: ThesaurusRow[],
 	childrenIndex: ChildrenIndex,
 	seen: Set<string> = new Set<string>(),
+	walk: HierarchyWalk = newHierarchyWalk(tsRows),
 ): void {
-	const row = tsRows.find((el) => sameAddress(el, locator));
+	const row = findByAddress(walk.rows, locator);
 	if (row === undefined) return;
 	const key = childrenKey(row);
 	if (seen.has(key)) return; // already on THIS path → the edge closes a cycle
+	emitHierarchyRow(walk, locator);
 	row.parent = parent;
 	out.push(row);
 	seen.add(key);
 	for (const child of childrenIndex.get(key) ?? []) {
-		expandHierarchyChildren(tsRows, child, locator, out, childrenIndex, seen);
+		expandHierarchyChildren(tsRows, child, locator, out, childrenIndex, seen, walk);
 	}
 	seen.delete(key);
+}
+
+/**
+ * ONE flatten's shared state (RCZ-011): the rows by address (one map read per
+ * term, not a scan of the thesaurus) and the EMITTED-ROW BOUND. The guard above
+ * is path-scoped by design — a term under two branches is a real period twice —
+ * so a poly-hierarchy DIAMOND LATTICE (A0→{B1,C1}→A1→…, legal) flattens to one
+ * row per PATH: 2^k rows for k diamonds, synchronous. Every emitted row is
+ * charged on the request budget before it is pushed, and past `maxRows`
+ * (CHILDREN_RECURSIVE_MAX_NODES — the children engine's own bound) the widget
+ * REFUSES `relation.subtree_too_large` instead of blocking the event loop.
+ */
+export interface HierarchyWalk {
+	readonly rows: ReadonlyMap<string, ThesaurusRow>;
+	emitted: number;
+	readonly maxRows: number;
+}
+
+/**
+ * The bound on one flatten's emitted rows — the children engine's node bound
+ * (CHILDREN_RECURSIVE_MAX_NODES, equal by gate; not imported: this module reaches
+ * the children engine only through a dynamic import).
+ */
+export const COINS_BY_PERIOD_MAX_ROWS = 200_000;
+
+export function newHierarchyWalk(
+	tsRows: readonly ThesaurusRow[],
+	maxRows: number = COINS_BY_PERIOD_MAX_ROWS,
+): HierarchyWalk {
+	return { rows: firstByAddress(tsRows), emitted: 0, maxRows };
+}
+
+/** Count (charge, bound) one emitted row BEFORE it is pushed. */
+function emitHierarchyRow(walk: HierarchyWalk, locator: AddressLocator): void {
+	walk.emitted++;
+	if (walk.emitted > walk.maxRows) {
+		throw new DedaloError('relation.subtree_too_large', {
+			message: `get_coins_by_period: the period thesaurus flattens to more than ${walk.maxRows} rows (a poly-hierarchy expanded once per path)`,
+			coordinates: {
+				section_tipo: String(locator.section_tipo),
+				section_id: String(locator.section_id),
+			},
+			details: { limit: 'nodes', cap: walk.maxRows },
+		});
+	}
+	chargeRequestBudget(1, 'get_coins_by_period.term_row');
 }
 
 /**
@@ -478,6 +589,7 @@ export function findParentWithModel(
 	term: HierarchyEntry,
 	targetModelSectionId: number | string,
 	seen: Set<string> = new Set<string>(),
+	termsByAddress: ReadonlyMap<string, HierarchyEntry> = firstByAddress(arHierarchies),
 ): HierarchyEntry | null {
 	// a model id (vocabulary record), not a locator: plain numeric identity
 	const termModel = Number(term.model_section_id);
@@ -487,39 +599,94 @@ export function findParentWithModel(
 	seen.add(key);
 	const parent = term.parent;
 	if (parent === null || parent === undefined) return null;
-	const parentTerm = arHierarchies.find((el) => sameAddress(el, parent));
+	const parentTerm = findByAddress(termsByAddress, parent);
 	if (parentTerm === undefined) return null;
-	return findParentWithModel(arHierarchies, parentTerm, targetModelSectionId, seen);
+	return findParentWithModel(arHierarchies, parentTerm, targetModelSectionId, seen, termsByAddress);
 }
 
-/** Thesaurus term label (PHP ts_object::get_term_by_locator): section_map term slice. */
-async function resolveThesaurusTerm(
-	sectionTipo: unknown,
-	sectionId: unknown,
+/** The label map key of a term (its own section_tipo + numeric section_id). */
+function termLabelKey(sectionTipo: unknown, sectionId: unknown): string {
+	return `${String(sectionTipo)}/${Number(sectionId)}`;
+}
+
+/**
+ * Every flattened term's label (PHP ts_object::get_term_by_locator: the
+ * section_map term slice), ONE READ PER SECTION (RCZ-011): a term emitted on
+ * several paths, and every term of a section, share one statement — it was one
+ * statement + one section_map lookup per emitted row. Each distinct term is
+ * charged before the read.
+ */
+async function resolveThesaurusTerms(
+	rows: readonly ThesaurusRow[],
 	lang: string,
-): Promise<string | null> {
-	const table = await getMatrixTableFromTipo(String(sectionTipo));
-	if (table === null) return null;
-	// Canonical (virtual-aware, cached) section_map accessor — S2-27: a raw
-	// `WHERE parent = tipo` query returns nothing for a VIRTUAL thesaurus
-	// section, silently falling back to hierarchy25 (wrong/empty term).
+): Promise<Map<string, string | null>> {
+	const idsBySection = new Map<string, number[]>();
+	for (const row of rows) {
+		const ids = idsBySection.get(String(row.section_tipo)) ?? [];
+		ids.push(Number(row.section_id));
+		idsBySection.set(String(row.section_tipo), ids);
+	}
+	const labels = new Map<string, string | null>();
+	for (const [sectionTipo, sectionIds] of idsBySection) {
+		const ids = int4RowIds(sectionIds);
+		chargeRequestBudget(ids.length, 'get_coins_by_period.term_labels');
+		for (const [sectionId, label] of await readSectionTermLabels(sectionTipo, ids, lang)) {
+			labels.set(termLabelKey(sectionTipo, sectionId), label);
+		}
+	}
+	return labels;
+}
+
+/** One section's term labels for `ids`, in one statement (absent records: no entry). */
+async function readSectionTermLabels(
+	sectionTipo: string,
+	ids: readonly number[],
+	lang: string,
+): Promise<Map<number, string | null>> {
+	const labels = new Map<number, string | null>();
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null || ids.length === 0) return labels;
+	const termComponents = await termComponentsOf(sectionTipo);
+	const rows = (await sql.unsafe(
+		`SELECT section_id, string, data FROM "${table}"
+		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+		[sectionTipo, `{${ids.join(',')}}`],
+	)) as TermRecord[];
+	for (const record of rows) {
+		labels.set(Number(record.section_id), termLabelOf(record, termComponents, lang));
+	}
+	return labels;
+}
+
+/** A thesaurus record's label columns. */
+interface TermRecord {
+	section_id: unknown;
+	string: Record<string, unknown[]> | null;
+	data: Record<string, unknown[]> | null;
+}
+
+/**
+ * The term components of a thesaurus section: its section_map `thesaurus.term`,
+ * else hierarchy25. Canonical (virtual-aware, cached) section_map accessor —
+ * S2-27: a raw `WHERE parent = tipo` query returns nothing for a VIRTUAL
+ * thesaurus section, silently falling back to hierarchy25 (wrong/empty term).
+ */
+async function termComponentsOf(sectionTipo: string): Promise<string[]> {
 	const { getSectionMap } = await import('../../../../ontology/section_map.ts');
-	const sectionMap = (await getSectionMap(String(sectionTipo))) as {
+	const sectionMap = (await getSectionMap(sectionTipo)) as {
 		thesaurus?: { term?: string | string[] };
 	} | null;
 	const declared = sectionMap?.thesaurus?.term;
-	const termComponents =
-		declared === undefined || declared === null
-			? ['hierarchy25']
-			: Array.isArray(declared)
-				? declared
-				: [declared];
-	const rows = (await sql.unsafe(
-		`SELECT string, data FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
-		[String(sectionTipo), Number(sectionId)],
-	)) as { string: Record<string, unknown[]> | null; data: Record<string, unknown[]> | null }[];
-	const record = rows[0];
-	if (record === undefined) return null;
+	if (declared === undefined || declared === null) return ['hierarchy25'];
+	return Array.isArray(declared) ? declared : [declared];
+}
+
+/** The first non-empty term value of the record: the lang's item, else the first item. */
+function termLabelOf(
+	record: TermRecord,
+	termComponents: readonly string[],
+	lang: string,
+): string | null {
 	for (const component of termComponents) {
 		const items = (record.string?.[component] ?? record.data?.[component] ?? []) as {
 			lang?: string;

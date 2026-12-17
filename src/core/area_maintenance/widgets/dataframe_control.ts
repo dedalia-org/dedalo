@@ -4,6 +4,7 @@
  */
 
 import { config } from '../../../config/config.ts';
+import { int4RowIds } from '../../concepts/section_id.ts';
 import { sql, sqlStateOf, withTransaction } from '../../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../errors/index.ts';
 import { getModelByTipo } from '../../ontology/resolver.ts';
@@ -252,7 +253,7 @@ function batchRowScope(): { sql: string; params: unknown[] } {
 	if (rows === undefined) return { sql: '', params: [] };
 	return {
 		sql: ' AND section_tipo = $2 AND section_id = ANY($3::int[])',
-		params: [rows.sectionTipo, [...rows.sectionIds]],
+		params: [rows.sectionTipo, int4RowIds([...rows.sectionIds])],
 	};
 }
 

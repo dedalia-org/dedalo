@@ -1,0 +1,73 @@
+/**
+ * THE INT4 ROW-ID LAW at its remaining `= ANY(…::int[])` bind sites (RC deep
+ * audit, Z1 sweep after RCZ-076).
+ *
+ * A section id outside the int4 `section_id` column (or not an integer) names
+ * no row. Bound raw into `section_id = ANY($n::int[])` it aborted the whole
+ * statement (22003 out of range / 22P02 invalid text) as an untyped 500. The
+ * law is ONE function, concepts/section_id.ts int4RowIds (db/matrix.ts's row
+ * readers, closed in RCZ-076, now call it too); this gate drives the three
+ * sites the sweep closed with a past-int4 id beside a real one.
+ *
+ * Legs:
+ *  0. the law: integers in int4, de-duplicated, first-seen order; everything
+ *     else (past int4, fractional, text, NaN) dropped.
+ *  1. relations/children.ts readOrderRowsChunked — the sibling order read.
+ *  2. get_coins_by_period loadCoinRows — the widget's portal coin read.
+ *  3. dataframe_control's scan narrowed (test scope) to a past-int4 id —
+ *     reports, never a failed batch.
+ *
+ * Mutants (each red, then reverted): int4RowIds removed at the site → 1 / 2 /
+ * 3 red (22003); the law keeping past-int4 ids → 0 red.
+ */
+
+import { expect, test } from 'bun:test';
+import { dataframeControlScan } from '../../src/core/area_maintenance/widgets/dataframe_control.ts';
+import { runDataframeScanUnderTestScope } from '../../src/core/area_maintenance/widgets/dataframe_scan_test_scope.ts';
+import { loadCoinRows } from '../../src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts';
+import { INT4_MAX, INT4_MIN, int4RowIds } from '../../src/core/concepts/section_id.ts';
+import { readOrderRowsChunked } from '../../src/core/relations/children.ts';
+
+const SECTION = 'test3';
+const PAST_INT4 = 3_000_000_000;
+
+test('0. the law: int4 integers, de-duplicated, in first-seen order', () => {
+	expect(
+		int4RowIds([
+			7,
+			1,
+			7,
+			PAST_INT4,
+			-PAST_INT4,
+			1.5,
+			'3',
+			Number.NaN,
+			INT4_MAX,
+			INT4_MIN,
+			INT4_MAX + 1,
+		]),
+	).toEqual([7, 1, INT4_MAX, INT4_MIN]);
+});
+
+test('1. the sibling order read answers for a set holding a past-int4 id', async () => {
+	const rows = await readOrderRowsChunked(SECTION, [1, PAST_INT4], 'test201');
+	expect(rows.map((row) => Number(row.section_id))).toEqual([1]);
+	// a set of ONLY unaddressable ids reads nothing
+	expect(await readOrderRowsChunked(SECTION, [PAST_INT4], 'test201')).toHaveLength(0);
+});
+
+test('2. the coin read answers for a portal holding a past-int4 id', async () => {
+	const rows = await loadCoinRows(SECTION, [{ section_id: 1 }, { section_id: PAST_INT4 }]);
+	expect(rows.map((row) => Number(row.section_id))).toEqual([1]);
+	expect(await loadCoinRows(SECTION, [{ section_id: PAST_INT4 }])).toHaveLength(0);
+});
+
+test('3. the dataframe scan narrowed to a past-int4 id reports, never a failed batch', async () => {
+	const response = (await runDataframeScanUnderTestScope(
+		{ rows: { sectionTipo: SECTION, sectionIds: [PAST_INT4] } },
+		() => dataframeControlScan(false, ['matrix_test']),
+	)) as { data: { coverage: { table: string; status: string; reason?: string }[] } };
+	expect(response.data.coverage.map((table) => [table.table, table.status, table.reason])).toEqual([
+		['matrix_test', 'complete', undefined],
+	]);
+});

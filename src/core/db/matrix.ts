@@ -23,7 +23,7 @@
  */
 
 import { MATCH_TRIM_PATTERN } from '../concepts/match_text.ts';
-import { INT4_MAX, INT4_MIN } from '../concepts/section_id.ts';
+import { int4RowIds } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { encodeForJsonb } from './json_codec.ts';
 import { sql } from './postgres.ts';
@@ -153,17 +153,6 @@ export function assertMatrixTable(tableName: string): void {
  * Read one record by (section_tipo, section_id) from a matrix table.
  * Returns null when the record does not exist.
  */
-/**
- * The ids of a set that a row CAN hold, de-duplicated: the int4 law (RCZ-076) —
- * an id outside the int4 `section_id` column (or not an integer) names no row,
- * so it is simply absent from the answer, never a `::int[]` cast that aborts the
- * statement (22003 / 22P02) as an untyped 500.
- */
-function rowAddressableIds(sectionIds: readonly number[]): number[] {
-	return [...new Set(sectionIds)].filter(
-		(id) => Number.isInteger(id) && id >= INT4_MIN && id <= INT4_MAX,
-	);
-}
 
 /**
  * Which of `sectionIds` already exist in the section — ONE query for the whole
@@ -177,7 +166,7 @@ export async function readExistingSectionIds(
 	sectionIds: readonly number[],
 ): Promise<Set<number>> {
 	assertMatrixTable(tableName);
-	const ids = rowAddressableIds(sectionIds);
+	const ids = int4RowIds(sectionIds);
 	if (ids.length === 0) return new Set();
 	// The table identifier is allowlist-validated; both values are bound. The id set
 	// rides as a comma string through string_to_array (the driver does not bind a JS
@@ -501,7 +490,7 @@ export async function readMatrixRecordBatch(
 ): Promise<Map<number, MatrixRecord>> {
 	assertMatrixTable(tableName);
 	const byId = new Map<number, MatrixRecord>();
-	const ids = rowAddressableIds(sectionIds);
+	const ids = int4RowIds(sectionIds);
 	if (ids.length === 0) return byId;
 
 	const jsonbProjection = MATRIX_JSONB_COLUMNS.map(

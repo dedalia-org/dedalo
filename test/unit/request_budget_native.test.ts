@@ -643,6 +643,10 @@ describe('request weight budget — E2', () => {
 			'src/core/section/indexation_grid.ts indexation_grid.quote_text',
 			'src/core/section/indexation_grid.ts indexation_grid.quote_row',
 			'src/core/section/indexation_grid.ts indexation_grid.relation_cell',
+			// Z1 RCZ-011: the coins-by-period widget's thesaurus load, flatten rows, term labels
+			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts get_coins_by_period.thesaurus_rows',
+			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts get_coins_by_period.term_row',
+			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts get_coins_by_period.term_labels',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();

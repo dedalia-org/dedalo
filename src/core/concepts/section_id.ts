@@ -98,6 +98,24 @@ export const INT4_MIN = -2147483648;
 export const INT4_MAX = 2147483647;
 
 /**
+ * THE INT4 ROW-ID LAW (RCZ-076, closed at every `= ANY(…::int[])` bind by
+ * RCZ-011's sweep): the ids of a set that a matrix row CAN hold, de-duplicated,
+ * first-seen order. An id outside the int4 `section_id` column (or not an
+ * integer) names no row, so it is simply absent from the answer — never a
+ * `::int[]` cast that aborts the statement (22003 / 22P02) as an untyped 500.
+ * Gate: int4_row_ids_native (the law + its bind sites).
+ */
+export function int4RowIds(sectionIds: readonly unknown[]): number[] {
+	const ids: number[] = [];
+	for (const id of new Set(sectionIds)) {
+		if (typeof id === 'number' && Number.isInteger(id) && id >= INT4_MIN && id <= INT4_MAX) {
+			ids.push(id);
+		}
+	}
+	return ids;
+}
+
+/**
  * THE HIGHEST id an EXPLICIT-id insert may raise a section's counter to
  * (RCX-079, WC-2026-11-30-explicit-id-ceiling). A counter can only go up (no
  * writer may lower one), and the counter-driven allocator adds 1 to it: an

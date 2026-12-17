@@ -60,3 +60,15 @@ save stores the dangling locator (dangling locators are allowed: a save never
 refuses a locator to a missing record), the lock doors skip it, the batch readers
 answer it absent. No frozen fixture covers it; no re-harvest. Gate:
 `test/unit/locator_int4_bound_native.test.ts` L1–L3.
+
+## Addendum 2026-12-17 (2) — one law, three more binds (Z1 sweep)
+
+The law is now ONE function, `concepts/section_id.ts int4RowIds` (the batch readers of
+`db/matrix.ts` call it). Three more `= ANY(…::int[])` binds go through it: the sibling order
+read (`relations/children.ts readOrderRows`), the coins-by-period portal coin read
+(`get_coins_by_period loadCoinRows`) and dataframe_control's test-scope narrowing. Before: a
+past-int4 id in the set failed the statement with 22003 (500). After: it names no row. Gate:
+`test/unit/int4_row_ids_native.test.ts` 0–3. No fixture change. Remaining `::int[]` binds of
+other subsystems are listed in the Z1 report (ts_object node_repository, diffusion selection,
+diffusion_bridge record_verdict, pending_task_store, search_related, sql_assembler) — inputs not
+traced here.

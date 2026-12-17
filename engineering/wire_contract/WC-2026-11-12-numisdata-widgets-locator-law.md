@@ -59,3 +59,21 @@
   WC-2026-09-03-info-stored-value-never-served), so there is no data to repair. Published
   values: info columns published NULL before WC-2026-11-12-info-live-publication-export (same
   release), whose republish note covers these columns too.
+
+## Addendum 2026-12-17 — get_coins_by_period on a poly-hierarchy lattice (RCZ-011)
+
+- **Gate:** `test/unit/coins_by_period_lattice_native.test.ts` (1 a 16-diamond lattice —
+  262,141 paths — refused, 15 served, 30 refused fast; 2 the flatten equals the pre-RCZ-011 one
+  on generated thesauri — rows, order, parent stamps; 3 every emitted row charged, one unit short
+  refused; 4 the address key equals the locator law, indexed routing equals find-based routing;
+  5 the bound equals CHILDREN_RECURSIVE_MAX_NODES).
+- **Shape before (TS):** the path-scoped flatten (a term under two branches listed twice, by
+  design) expanded a legal diamond lattice once per PATH — 2^k rows for k diamonds,
+  synchronous, an O(n) thesaurus scan per row, one label statement per row, unweighed. 30
+  diamonds blocked the process.
+- **Shape after (TS):** the same rows in the same order under the bound; past
+  `COINS_BY_PERIOD_MAX_ROWS` (200,000 = the children engine's node bound) the widget is refused
+  `relation.subtree_too_large` {limit: 'nodes', cap}. Rows found by address key (one map read),
+  labels one statement per section, every loaded thesaurus row, emitted row and distinct label
+  charged on the request budget. Under the bound: byte-identical.
+- **Gate reconciliation:** no parity fixture holds a lattice; no fixture change.

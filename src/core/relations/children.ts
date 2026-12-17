@@ -43,6 +43,7 @@
  */
 
 import { isValidTipo } from '../concepts/ontology.ts';
+import { int4RowIds } from '../concepts/section_id.ts';
 import { assertMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
@@ -271,11 +272,14 @@ async function readOrderRows(
 	const parentSelect =
 		parentRelationTipo === null ? '' : `, relation->'${parentRelationTipo}' AS parent_arr`;
 
+	// the int4 row-id law: an id no row can hold gets no order (it sinks last)
+	const ids = int4RowIds(sectionIds);
+	if (ids.length === 0) return [];
 	return (await sql.unsafe(
 		`SELECT section_id, "number"->'${orderComponentTipo}' AS order_arr${parentSelect}
 		 FROM "${table}"
 		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-		[childSectionTipo, `{${sectionIds.join(',')}}`],
+		[childSectionTipo, `{${ids.join(',')}}`],
 	)) as Record<string, unknown>[];
 }
 
