@@ -157,6 +157,9 @@ export const OUTCOME_DETAILS = [
 	'service_major_mismatch',
 	// a queued third-party service pin could not be pulled or its service recreated (C25)
 	'service_pin_failed',
+	// the new image could not render the full stack's nginx site from the install record,
+	// the site failed `nginx -t`, or nginx could not be recreated with it (RCZ-030)
+	'site_render_failed',
 ] as const;
 
 /** One update's result (deploy/dedalo-image-update.sh --outcome-file). */

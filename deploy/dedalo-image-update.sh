@@ -106,6 +106,20 @@
 #       is `failed / service_pin_failed`: nothing re-pinned, the engine untouched, the
 #       operator's checkout put back in build mode (a service already recreated
 #       keeps the release's pin — the rollback of step 11 moves the ENGINE only);
+#   7c. THE FULL STACK'S SITE (RCZ-030, coordinator ruling 2026-12-17): when the stack
+#       serves deploy/nginx.docker.generated.conf (DEDALO_NGINX_CONF), the NEW image
+#       renders it again from the install record (.dedalo-install/, fed on stdin to
+#       scripts/ops/stack_site_render.ts in a network-less one-off container — the
+#       checkout's code never renders: in pull mode it is the install-time release).
+#       A file whose first line is not the installer's stamp, or whose stamp is not
+#       this record's, is KEPT and named with the command that renders it by hand;
+#       byte-identical is left untouched (no rewrite, no recreation). Otherwise the new
+#       site replaces it (the previous one kept as <site>.pre-update) and must pass
+#       `nginx -t` in a one-off nginx container, else it goes back: `failed /
+#       site_render_failed` (a render the image refuses — a broken record, an answer
+#       the site needs and the record lacks — is the same outcome, before anything
+#       moved). nginx is recreated with it once the engine is healthy (step 10); every
+#       other outcome puts the previous site back (step 11, or the settlement);
 #    8. DEDALO_VERSION is re-pinned (the ONE key this script writes) — first the
 #       PIN MARKER is written (.dedalo-image-update.pin: from, to, the rollback
 #       tag, the request id, the checkout to restore) and TERM/INT/HUP are trapped;
@@ -155,7 +169,7 @@
 #    "detail":"healthy"|"health_timeout"|"unhealthy"|"pull_failed"|"verify_failed"|
 #             "build_failed"|"backup_failed"|"version_refused"|"same_version"|
 #             "downgrade_refused"|"not_running"|"env_incomplete"|"locked"|"interrupted"|
-#             "service_major_mismatch"|"service_pin_failed",
+#             "service_major_mismatch"|"service_pin_failed"|"site_render_failed",
 #    "backup":"/backups/db/…"|null,"digest":"sha256:…"|null,"started_at":ISO,"finished_at":ISO}
 # `refused` changed nothing; `failed` tried and left the running stack as it was.
 # A usage error (exit 2) writes no outcome.
@@ -301,6 +315,7 @@ finish() {
 	# which --recover settles as green), never a lone checkout marker that reads as
 	# "interrupted before the re-pin" under a release that went green (review C2#11).
 	settle_checkout "$status"
+	settle_site "$status"
 	settle_pin_marker "$status"
 	verdict="$(printf '%s' "$status" | tr '[:lower:]_' '[:upper:] ')"
 	say "$verdict ($detail): ${FROM:-?} -> $TARGET${IMAGE:+ ($IMAGE)}"
@@ -412,6 +427,8 @@ refuse_if_interrupted() {
 recover() {
 	local pinned="$FROM"
 	if ! [ -f "$PIN_MARKER" ]; then
+		SITE_OWNED='true'
+		restore_interrupted_site
 		if [ -f "$CHECKOUT_MARKER" ]; then
 			restore_interrupted_checkout
 			exit 0
@@ -431,7 +448,7 @@ recover() {
 	if [ "$pinned" != "$TARGET" ] && [ "$pinned" != "$FROM" ]; then
 		finish rollback_failed interrupted "DEDALO_VERSION is $pinned, but the interrupted update moved it $FROM -> $TARGET — someone changed it: check it by hand, then delete $(pwd)/$PIN_MARKER"
 	fi
-	MARKER_OWNED='true' PIN_MOVED='true'
+	MARKER_OWNED='true' PIN_MOVED='true' SITE_OWNED='true'
 	# a build run's marker names the operator's checkout: the rollback puts it back
 	if [ -n "$PREV_HEAD" ]; then CHECKOUT_MOVED='true'; fi
 	roll_back interrupted
@@ -1087,6 +1104,114 @@ build_image() {
 		finish failed build_failed "the build of $ref failed — the running stack is unchanged"
 }
 
+# --- 7c. the full stack's site, rendered by the NEW image (RCZ-030) ------------------
+
+SITE_CONF='deploy/nginx.docker.generated.conf'
+SITE_PREV="$SITE_CONF.pre-update"
+SITE_RECORD='.dedalo-install'
+SITE_STAMP_RE='^# dedalo-install docker [0-9a-f]{16}$'
+# SITE_OWNED: this run holds the lock and may settle a previous site (never another
+# run's, e.g. on a `locked` refusal). SITE_REPLACED: this run put a new site in place.
+SITE_OWNED='false' SITE_REPLACED='false'
+
+# site_record — the install record as the renderer reads it: {"plan":…,"state":…}.
+site_record() {
+	printf '{"plan":' && cat "$SITE_RECORD/install.plan.json" &&
+		printf ',"state":' && cat "$SITE_RECORD/install.state.json" && printf '}'
+}
+
+# render_site — this release's site on stdout, rendered INSIDE the new image.
+render_site() {
+	site_record | docker run --rm -i --network none --entrypoint bun "$IMAGE:$TARGET" \
+		run scripts/ops/stack_site_render.ts
+}
+
+# site_hand_command — the render an operator runs by hand (a kept, unstamped site).
+site_hand_command() {
+	printf "{ printf '{\"plan\":'; cat %s/install.plan.json; printf ',\"state\":'; cat %s/install.state.json; printf '}'; } | docker run --rm -i --network none --entrypoint bun %s run scripts/ops/stack_site_render.ts > %s.new — compare it with the site, move it into place, then recreate the nginx service" \
+		"$SITE_RECORD" "$SITE_RECORD" "$IMAGE:$TARGET" "$SITE_CONF"
+}
+
+# restore_site — the previous site back in place (status 1 when it cannot be).
+restore_site() {
+	[ -f "$SITE_PREV" ] || return 0
+	mv -f "$SITE_PREV" "$SITE_CONF" || return 1
+	sync . 2>/dev/null || sync
+}
+
+# restore_interrupted_site — a run killed after it replaced the site and before its
+# outcome left the previous one beside it: back first (its engine never moved, or
+# --recover rolled it back).
+restore_interrupted_site() {
+	[ -f "$SITE_PREV" ] || return 0
+	say "an earlier update replaced $SITE_CONF and was cut short — putting the previous site back"
+	restore_site || say "could not put $SITE_PREV back — move it to $SITE_CONF by hand"
+}
+
+# settle_site STATUS — green keeps the new site; any other outcome puts the previous
+# one back, except a failed rollback whose marker stays (--recover's rollback does it).
+settle_site() {
+	[ "$SITE_OWNED" = 'true' ] && [ -f "$SITE_PREV" ] || return 0
+	if [ "$1" = 'green' ]; then
+		rm -f "$SITE_PREV"
+		return 0
+	fi
+	pin_marker_stays "$1" && return 0
+	restore_site || say "could not put $SITE_PREV back — move it to $SITE_CONF by hand"
+}
+
+# refresh_stack_site — step 7c (the header).
+refresh_stack_site() {
+	local stamp='' next="$SITE_CONF.next"
+	[ "$(dedalo_env_get "$ENV_FILE" DEDALO_NGINX_CONF)" = "${SITE_CONF#deploy/}" ] || return 0
+	SITE_OWNED='true'
+	restore_interrupted_site
+	stamp="$(head -n 1 "$SITE_CONF" 2>/dev/null || true)"
+	if ! [[ "$stamp" =~ $SITE_STAMP_RE ]]; then
+		say "kept $SITE_CONF: it does not start with the installer's stamp, so this update does not replace it. To render this release's site by hand: $(site_hand_command)"
+		return 0
+	fi
+	[ -f "$SITE_RECORD/install.plan.json" ] && [ -f "$SITE_RECORD/install.state.json" ] ||
+		finish failed site_render_failed "$SITE_CONF is the installer's, but its install record ($(pwd)/$SITE_RECORD) is gone — nothing re-pinned, the running stack unchanged"
+	render_site >"$next" || {
+		rm -f "$next"
+		finish failed site_render_failed "$IMAGE:$TARGET could not render the stack's nginx site from the install record — nothing re-pinned, the running stack unchanged"
+	}
+	if [ "$(head -n 1 "$next")" != "$stamp" ]; then
+		rm -f "$next"
+		say "kept $SITE_CONF: its stamp is not the one of this checkout's install record. To render this release's site by hand: $(site_hand_command)"
+		return 0
+	fi
+	if cmp -s "$next" "$SITE_CONF"; then
+		rm -f "$next"
+		say "$SITE_CONF: unchanged in $TARGET"
+		return 0
+	fi
+	# The running nginx keeps the file it opened (a bind mount follows the inode): the
+	# previous site moves aside, the new one takes the name.
+	mv -f "$SITE_CONF" "$SITE_PREV" && mv -f "$next" "$SITE_CONF" || {
+		rm -f "$next"
+		restore_site || true
+		finish failed site_render_failed "could not put the new $SITE_CONF in place — nothing re-pinned"
+	}
+	SITE_REPLACED='true'
+	sync . 2>/dev/null || sync
+	dc run --rm --no-deps --entrypoint nginx nginx -t || {
+		restore_site || true
+		finish failed site_render_failed "the site $IMAGE:$TARGET renders fails nginx -t — the previous site is back, nothing re-pinned"
+	}
+	say "rendered $SITE_CONF from $IMAGE:$TARGET (nginx -t passed); nginx is recreated with it once the engine is healthy"
+}
+
+# serve_site — step 10's last part: nginx recreated with the new site (status 1: red).
+serve_site() {
+	[ "$SITE_REPLACED" = 'true' ] || return 0
+	dc up -d --no-build --no-deps --force-recreate nginx && return 0
+	HEALTH_DETAIL='site_render_failed'
+	say "nginx could not be recreated with the new $SITE_CONF"
+	return 1
+}
+
 # --- 10. health -----------------------------------------------------------------
 
 HEALTH_DETAIL=''
@@ -1146,7 +1271,16 @@ roll_back() {
 	PIN_RESTORED='true'
 	# build mode: the operator's checkout, BEFORE the old engine comes up under it
 	put_checkout_back || true
+	# the previous site, BEFORE nginx is recreated with it (RCZ-030)
+	local site_back='false'
+	if [ -f "$SITE_PREV" ] && [ "$SITE_OWNED" = 'true' ]; then
+		restore_site || finish rollback_failed "$failure" "could not put $SITE_PREV back in place"
+		site_back='true'
+	fi
 	if dc up -d --no-build dedalo backup && health_wait; then
+		if [ "$site_back" = 'true' ] && ! dc up -d --no-build --no-deps --force-recreate nginx; then
+			finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — recreate the nginx service by hand"
+		fi
 		finish rolled_back "$failure" "back on $FROM, healthy — the update FAILED; the database backup is ${BACKUP_PATH:-not taken}"
 	fi
 	finish rollback_failed "$failure" "the rollback to $FROM is NOT healthy either — manual intervention required (backup: ${BACKUP_PATH:-not taken})"
@@ -1189,11 +1323,12 @@ main() {
 	anchor_rollback
 	if [ "$MODE" = 'pull' ]; then pull_image; else build_image; fi
 	reconcile_service_pins
+	refresh_stack_site
 	write_pin_marker || finish failed pull_failed "could not write the pin marker $(pwd)/$PIN_MARKER — nothing re-pinned"
 	PIN_MOVED='true'
 	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$TARGET" || finish failed pull_failed "could not re-pin DEDALO_VERSION in $ENV_FILE"
 	say "pinned DEDALO_VERSION=$TARGET; recreating dedalo and backup…"
-	if dc up -d dedalo backup && health_wait; then
+	if dc up -d dedalo backup && health_wait && serve_site; then
 		# confirmed: from here a signal can only cut the cleanup short
 		trap '' TERM INT HUP
 		mark_pin_healthy

@@ -48,12 +48,16 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { STACK_RUN_DIR } from '../../src/core/install/host/layout.ts';
 import { BUILD_CONTEXT } from '../../src/core/install/host/stack/image.ts';
 import { dataFormatMajorOf } from '../../src/core/install/host/stack/images.ts';
+import { GENERATED_CONF } from '../../src/core/install/host/stack/layout.ts';
+import { PLAN_FILE, STATE_FILE } from '../../src/core/install/run_files_core.ts';
 import { BUILD_INFO_PATH, readReleaseIdentityOf } from '../../src/core/update/build_stamp.ts';
 import { loadImageRegistries } from '../../src/core/update/image_registries.ts';
 import {
@@ -203,6 +207,8 @@ if [ "$1" = compose ]; then
 		up)
 			# a SERVICE recreation (C25: up -d --no-build --no-deps SVC) is not an
 			# engine recreation: it does not move the health probe index
+			# nginx recreated with a new site (RCZ-030): nginx_up_fail fails it ONCE
+			case " $* " in *" --force-recreate nginx "*) [ -e "$S/nginx_up_fail" ] && { rm -f "$S/nginx_up_fail"; exit 1; }; exit 0 ;; esac
 			case " $* " in *" --no-deps "*) [ -e "$S/service_up_fail" ] && exit 1; exit 0 ;; esac
 			n=$(( $(cat "$S/up_count" 2>/dev/null || echo 0) + 1 ))
 			echo "$n" > "$S/up_count"
@@ -214,6 +220,8 @@ if [ "$1" = compose ]; then
 			[ -e "$S/up_fail" ] && exit 1
 			;;
 		run)
+			# the new site's configuration test (RCZ-030): nginx_t_fail fails it
+			case " $* " in *" --entrypoint nginx nginx -t "*) [ -e "$S/nginx_t_fail" ] && exit 1; exit 0 ;; esac
 			# a one-off container of the channel CLI (the host updater's record_outcome):
 			# what it was handed on stdin, kept per verb
 			cat > "$S/recorded_$(last_arg "$@")"
@@ -255,6 +263,13 @@ case "$1" in
 				printf '%s %s\n' "$(cat "$S/restarts_$n" 2>/dev/null || echo 0)" "\${st:-healthy}" ;;
 			*Image*) echo "${IMAGE_ID}" ;;
 		esac
+		;;
+	run)
+		# the site renderer inside the new image (RCZ-030): the record it was fed, kept;
+		# render_fail refuses, else $S/render is the site it prints
+		cat > "$S/render_stdin"
+		[ -e "$S/render_fail" ] && { echo 'stack_site_render: the install record holds no measured host facts' >&2; exit 1; }
+		cat "$S/render" 2>/dev/null || true
 		;;
 	pull)
 		[ -e "$S/pull_fail" ] && exit 1
@@ -2832,3 +2847,211 @@ function isBuildOf(call: string, version: string, context: string): boolean {
 		call.endsWith(` ${context}`)
 	);
 }
+
+// ---------------------------------------------------------------------------
+// RCZ-030 (coordinator ruling 2026-12-17): the full stack's site is rendered again by
+// the NEW image from the install record — replaced only when it differs AND carries the
+// installer's stamp; tested before the re-pin; served once the engine is healthy; back
+// on every other outcome.
+// ---------------------------------------------------------------------------
+
+const SITE = 'deploy/nginx.docker.generated.conf';
+const STAMP = '# dedalo-install docker 0123456789abcdef';
+const OLD_SITE = `${STAMP}\nserver { listen 443; } # the install's\n`;
+const NEW_SITE = `${STAMP}\nserver { listen 443; disable_symlinks if_not_owner; } # this release's\n`;
+const RECORD = { plan: { plan_hash: 'sha256:p' }, state: { schema: 's' } };
+
+/** A docker-route stack serving the generated site, its install record beside it. */
+function siteStack(site: string | null, state: Record<string, string> = {}, record = true): Stack {
+	const stack = makeStack({ state });
+	const env = stack.envBefore.replace(
+		'DEDALO_NGINX_CONF=nginx.simple.conf',
+		'DEDALO_NGINX_CONF=nginx.docker.generated.conf',
+	);
+	writeFileSync(stack.envFile, env, { mode: 0o600 });
+	stack.envBefore = env;
+	if (site !== null) writeFileSync(join(stack.dir, SITE), site);
+	if (record) {
+		mkdirSync(join(stack.dir, '.dedalo-install'));
+		writeFileSync(
+			join(stack.dir, '.dedalo-install', 'install.plan.json'),
+			JSON.stringify(RECORD.plan),
+		);
+		writeFileSync(
+			join(stack.dir, '.dedalo-install', 'install.state.json'),
+			JSON.stringify(RECORD.state),
+		);
+	}
+	return stack;
+}
+
+const RENDER_CALL =
+	/^docker run --rm -i --network none --entrypoint bun ghcr\.io\/dedalia-org\/dedalo:7\.0\.1 run scripts\/ops\/stack_site_render\.ts$/;
+const NGINX_TEST_CALL =
+	/\[DEDALO_VERSION=7\.0\.0\] run --rm --no-deps --entrypoint nginx nginx -t$/;
+const NGINX_RECREATE = /\] up -d --no-build --no-deps --force-recreate nginx$/;
+
+/** The site file afterwards, and no leftovers beside it. */
+function siteAfter(stack: Stack): string {
+	expect(existsSync(join(stack.dir, `${SITE}.pre-update`)), 'the previous site left behind').toBe(
+		false,
+	);
+	expect(existsSync(join(stack.dir, `${SITE}.next`)), 'a render left behind').toBe(false);
+	return readFileSync(join(stack.dir, SITE), 'utf8');
+}
+
+function validSiteOutcome(result: Result): void {
+	expect(outcomeViolations(result.outcome)).toEqual([]);
+	expect(validOutcome(result.outcome)).toBe(true);
+}
+
+describe("RCZ-030: the full stack's site, rendered by the new image", () => {
+	test('a stale stamped site is re-rendered from the record, tested before the re-pin, served once healthy', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+		validSiteOutcome(result);
+		expect(siteAfter(stack)).toBe(NEW_SITE);
+		// the record, exactly as the installer kept it, is what the image rendered from
+		expect(JSON.parse(readFileSync(join(stack.state, 'render_stdin'), 'utf8'))).toEqual(RECORD);
+		const order = [
+			at(result.calls, /^docker pull ghcr\.io\/dedalia-org\/dedalo:7\.0\.1$/),
+			at(result.calls, RENDER_CALL),
+			at(result.calls, NGINX_TEST_CALL),
+			at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d dedalo backup$/),
+			at(
+				result.calls,
+				new RegExp(`\\[DEDALO_VERSION=7\\.0\\.1\\]${NGINX_RECREATE.source.slice(2)}`),
+			),
+		];
+		expect(
+			order.every((index) => index >= 0),
+			result.calls.join('\n'),
+		).toBe(true);
+		expect([...order].sort((a, b) => a - b)).toEqual(order);
+		expect(result.env).toBe(repinned(stack, '7.0.1'));
+	});
+
+	test('a byte-identical render leaves the file untouched: no rewrite, no test, no recreation', () => {
+		const stack = siteStack(OLD_SITE, { render: OLD_SITE });
+		const { ino, mtimeMs } = statSync(join(stack.dir, SITE));
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		validSiteOutcome(result);
+		expect(at(result.calls, RENDER_CALL)).toBeGreaterThan(-1);
+		expect(at(result.calls, NGINX_TEST_CALL)).toBe(-1);
+		expect(at(result.calls, NGINX_RECREATE)).toBe(-1);
+		const after = statSync(join(stack.dir, SITE));
+		expect([after.ino, after.mtimeMs]).toEqual([ino, mtimeMs]);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+	});
+
+	test('an unstamped site is kept, named with the command that renders it by hand; the update goes on', () => {
+		const handWritten = 'server { listen 443; } # mine\n';
+		const stack = siteStack(handWritten, { render: NEW_SITE });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+		validSiteOutcome(result);
+		expect(siteAfter(stack)).toBe(handWritten);
+		expect(at(result.calls, RENDER_CALL)).toBe(-1);
+		expect(at(result.calls, NGINX_RECREATE)).toBe(-1);
+		expect(result.stderr).toContain(`kept ${SITE}`);
+		expect(result.stderr).toContain(
+			'docker run --rm -i --network none --entrypoint bun ghcr.io/dedalia-org/dedalo:7.0.1 run scripts/ops/stack_site_render.ts',
+		);
+	});
+
+	test('a site stamped by another record is kept too (rendered, compared, not replaced)', () => {
+		const foreign = OLD_SITE.replace('0123456789abcdef', 'ffffffffffffffff');
+		const stack = siteStack(foreign, { render: NEW_SITE });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(siteAfter(stack)).toBe(foreign);
+		expect(at(result.calls, NGINX_TEST_CALL)).toBe(-1);
+		expect(result.stderr).toContain('its stamp is not the one of this checkout');
+	});
+
+	test('a render the image refuses: failed / site_render_failed before the re-pin, the site untouched', () => {
+		const stack = siteStack(OLD_SITE, { render_fail: '' });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+		validSiteOutcome(result);
+		expect(result.stderr).toContain('no measured host facts');
+		expect(result.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		expect(at(result.calls, /\] up -d dedalo backup$/)).toBe(-1);
+	});
+
+	test('a stamped site whose install record is gone: failed loudly before anything moves', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE }, false);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+		expect(result.stderr).toContain('install record');
+		expect(at(result.calls, RENDER_CALL)).toBe(-1);
+		expect(result.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+	});
+
+	test('a new site that fails nginx -t goes back: failed / site_render_failed, nothing re-pinned', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, nginx_t_fail: '' });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+		validSiteOutcome(result);
+		expect(at(result.calls, NGINX_TEST_CALL)).toBeGreaterThan(-1);
+		expect(result.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		expect(at(result.calls, /\] up -d dedalo backup$/)).toBe(-1);
+	});
+
+	test('the engine red after the site was replaced: the rollback puts the previous site back and serves it', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, health_1: 'unhealthy' });
+		const result = runUpdate(stack, ['--version', '7.0.1', '--health-timeout', '10']);
+		expect(result.outcome).toMatchObject({ status: 'rolled_back' });
+		validSiteOutcome(result);
+		expect(result.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		// nginx recreated once, by the rollback, with the previous site
+		const recreations = result.calls.filter((line) => NGINX_RECREATE.test(line));
+		expect(recreations).toHaveLength(1);
+		expect(recreations[0]).toContain('[DEDALO_VERSION=7.0.0]');
+	});
+
+	test('nginx cannot be recreated with the new site: rolled_back / site_render_failed, the previous site served', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, nginx_up_fail: '' });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'rolled_back', detail: 'site_render_failed' });
+		validSiteOutcome(result);
+		expect(result.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		expect(result.calls.filter((line) => NGINX_RECREATE.test(line))).toHaveLength(2);
+	});
+
+	test('a site an earlier run replaced and was killed over goes back first', () => {
+		const stack = siteStack(NEW_SITE, { render: NEW_SITE });
+		writeFileSync(join(stack.dir, `${SITE}.pre-update`), OLD_SITE);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stderr).toContain('putting the previous site back');
+		// back to the install's, then rendered again by THIS run from the new image
+		expect(siteAfter(stack)).toBe(NEW_SITE);
+		expect(at(result.calls, NGINX_TEST_CALL)).toBeGreaterThan(-1);
+	});
+
+	test('a stack that does not serve the generated site (the trial) renders nothing', () => {
+		const stack = makeStack({ state: { render: NEW_SITE } });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(at(result.calls, RENDER_CALL)).toBe(-1);
+	});
+
+	test('the site the script refreshes is the one the installer writes (layout.ts GENERATED_CONF)', () => {
+		const script = readFileSync(join(REPO_ROOT, 'deploy', 'dedalo-image-update.sh'), 'utf8');
+		expect(script).toContain(`SITE_CONF='deploy/${GENERATED_CONF}'`);
+		expect(script).toContain(`SITE_RECORD='${STACK_RUN_DIR}'`);
+		expect(script).toContain(`"$SITE_RECORD/${PLAN_FILE}"`);
+		expect(script).toContain(`"$SITE_RECORD/${STATE_FILE}"`);
+	});
+});

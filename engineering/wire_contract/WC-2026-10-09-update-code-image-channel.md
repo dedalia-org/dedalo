@@ -48,7 +48,8 @@
       image: string, status: 'green'|'rolled_back'|'rollback_failed'|'refused'|'failed',
       detail: 'healthy'|'health_timeout'|'unhealthy'|'pull_failed'|'verify_failed'|'build_failed'|
               'backup_failed'|'version_refused'|'downgrade_refused'|'same_version'|'not_running'|'env_incomplete'|
-              'locked'|'interrupted'|'malformed_request'|'service_major_mismatch'|'service_pin_failed',
+              'locked'|'interrupted'|'malformed_request'|'service_major_mismatch'|'service_pin_failed'|
+              'site_render_failed',
       backup: string|null, digest: 'sha256:<64hex>'|null,
       started_at: ISO|null, finished_at: ISO|null, recorded_at: ISO
     } | null
@@ -156,3 +157,17 @@ A same-major pin the release moves is reconciled by step 7b like any other drift
 unchanged. Gate: `image_update_script_native` (RCD-12 block: stub + REAL git cases).
 
 **Addendum 2026-11-30 (W9 review S2-4):** the refusal id never reached the wire through `coordinates` (they never serialize). Superseded by WC-2026-11-30-image-request-refusal-details: `update.image_request_refused` with `details.refusal`; walk / data_version are log-only.
+
+## Addendum 2026-12-17 — the full stack's site is re-rendered by the new image (RCZ-030)
+
+`last_outcome.detail` gains `site_render_failed` (closed enum `OUTCOME_DETAILS`). Step 7c of
+`deploy/dedalo-image-update.sh`: when the stack serves `deploy/nginx.docker.generated.conf`, the
+NEW image renders it from the install record (`.dedalo-install/`, on stdin to
+`scripts/ops/stack_site_render.ts`, network-less one-off container). `status: failed`, nothing
+re-pinned, the previous site in place: the image refused the record (broken, foreign, an answer
+the site needs is absent — no value invented at update time) or the new site failed `nginx -t`.
+`status: rolled_back` with this detail: the engine came up healthy but nginx could not be
+recreated with the new site — the previous image, pin and site are back. An unstamped (or
+foreign-stamped) site is kept and named with the command that renders it by hand; it never
+refuses the update. A byte-identical render touches nothing. Gates: `image_update_script_native`
+(RCZ-030 block), `install_stack_nginx_native` (the renderer and its entry).

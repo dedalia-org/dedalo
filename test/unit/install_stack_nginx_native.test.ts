@@ -61,6 +61,7 @@ import {
 	TRIAL_NGINX_VOLUMES,
 } from '../../src/core/install/host/stack/layout.ts';
 import { composeAtLeast, MIN_COMPOSE } from '../../src/core/install/host/stack/preflight.ts';
+import { renderRecordedStackSite } from '../../src/core/install/host/stack/site_rerender.ts';
 import { STACK_HOST_STEPS } from '../../src/core/install/host/stack/table.ts';
 import {
 	chainTrustVerdict,
@@ -71,6 +72,11 @@ import {
 } from '../../src/core/install/host/tls_trust.ts';
 import { nginxRuleCopies } from '../../src/core/install/host/web/nginx.ts';
 import type { StackHostStepId } from '../../src/core/install/install_plan.ts';
+import {
+	type InstallState,
+	type PlanFile,
+	planHash,
+} from '../../src/core/install/run_files_core.ts';
 import {
 	overrideMediaProtectionPathsForTests,
 	ruleFilePaths,
@@ -138,6 +144,79 @@ function dockerReady(image?: string): boolean {
 
 // ── (a) C3-2 ─────────────────────────────────────────────────────────────────
 
+// RCZ-030: the image update asks the NEW image to render the site again from the
+// install record — the same bytes stack_files wrote for those answers, never a value
+// invented at update time (src/core/install/host/stack/site_rerender.ts).
+describe('the site re-rendered from the install record (RCZ-030)', () => {
+	const recordOf = (ctx: HostPlanCtx, answers?: Record<string, unknown>) => {
+		const plan = { ...ctx.plan, ...(answers === undefined ? {} : { answers }) };
+		return {
+			plan: { ...plan, plan_hash: planHash(plan) } as PlanFile,
+			state: { preflight: { host: { facts: ctx.facts } } } as unknown as InstallState,
+		};
+	};
+
+	test('the record renders exactly what stack_files wrote, stamp included', () => {
+		for (const raw of DOCKER_PLANS) {
+			const ctx = stackPlanCtx(raw);
+			const site = renderRecordedStackSite(recordOf(ctx), REPO_ROOT);
+			expect(site).toBe(renderStackNginx(ctx));
+			expect(site).toContain(`# dedalo-install docker `);
+		}
+	});
+
+	test('a modified record, a trial record, a record without facts: refused', () => {
+		const ctx = stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>);
+		const tampered = recordOf(ctx);
+		const forged = {
+			...tampered,
+			plan: {
+				...tampered.plan,
+				answers: { ...tampered.plan.answers, server_name: 'evil.example' },
+			},
+		};
+		expect(() => renderRecordedStackSite(forged, REPO_ROOT)).toThrow(/plan hash mismatch/);
+		const trial = recordOf(ctx, { ...ctx.plan.answers, route: 'trial' });
+		expect(() => renderRecordedStackSite(trial, REPO_ROOT)).toThrow(/only the docker route/);
+		expect(() => renderRecordedStackSite({ plan: tampered.plan, state: null }, REPO_ROOT)).toThrow(
+			/no measured host facts/,
+		);
+		expect(() => renderRecordedStackSite({ plan: null, state: null }, REPO_ROOT)).toThrow(
+			/no install plan/,
+		);
+	});
+
+	test('a recorded answer the site needs is absent: refused, naming it; one it does not need: rendered', () => {
+		const ctx = stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>);
+		const { server_name: _name, ...noName } = ctx.plan.answers as Record<string, unknown>;
+		expect(() => renderRecordedStackSite(recordOf(ctx, noName), REPO_ROOT)).toThrow(
+			/no answer for [^—]*server_name/,
+		);
+		const { smtp_host: _smtp, ...noSmtp } = ctx.plan.answers as Record<string, unknown>;
+		expect('smtp_host' in noSmtp).toBe(false);
+		expect(renderRecordedStackSite(recordOf(ctx, noSmtp), REPO_ROOT)).toContain('server {');
+	});
+
+	test('the in-image entry renders the same bytes from the record on stdin', () => {
+		const ctx = stackPlanCtx(DOCKER_PLANS[0] as Record<string, unknown>);
+		const record = recordOf(ctx);
+		const run = Bun.spawnSync([process.execPath, 'run', 'scripts/ops/stack_site_render.ts'], {
+			cwd: REPO_ROOT,
+			stdin: new TextEncoder().encode(JSON.stringify(record)),
+		});
+		expect(run.stderr.toString()).toBe('');
+		expect(run.exitCode).toBe(0);
+		expect(run.stdout.toString()).toBe(renderStackNginx(ctx));
+		const refused = Bun.spawnSync([process.execPath, 'run', 'scripts/ops/stack_site_render.ts'], {
+			cwd: REPO_ROOT,
+			stdin: new TextEncoder().encode(JSON.stringify({ plan: record.plan, state: null })),
+		});
+		expect(refused.exitCode).toBe(1);
+		expect(refused.stdout.toString()).toBe('');
+		expect(refused.stderr.toString()).toContain('no measured host facts');
+	});
+});
+
 describe("the full stack's nginx site includes the engine's own rule files (C3-2)", () => {
 	test('the stack names exactly the files the engine writes (its writer, not a literal)', () => {
 		engineMediaRoot();
@@ -178,35 +257,6 @@ describe("the full stack's nginx site includes the engine's own rule files (C3-2
 		expect(includes(off)).toEqual(includes(on));
 		expect(includes(off).length).toBe(2);
 		expect(off).not.toContain('/etc/nginx/dedalo');
-	});
-
-	// RCZ-030: no updater re-renders an installed stack's site, so docker.md hands the
-	// operator the lines an older site may lack — each must be a line of today's render,
-	// at the scope the comment names, or the docs teach a site the renderer never writes.
-	test("docker.md's lines for an older stack's site are today's render, at their scope", () => {
-		const doc = readFileSync(join(REPO_ROOT, 'docs/install/docker.md'), 'utf8');
-		const block =
-			/A stack installed by an earlier release keeps the site[\s\S]*?```nginx\n([\s\S]*?)\n\s*```/.exec(
-				doc,
-			)?.[1];
-		expect(block).toBeDefined();
-		const taught = (block ?? '')
-			.split('\n')
-			.map((line) => /^\s*(\S.*?;)\s*#\s*(.+)$/.exec(line))
-			.flatMap((match) => (match === null ? [] : [{ line: match[1], scope: match[2] }]));
-		expect(taught.length).toBe(3);
-		for (const raw of DOCKER_PLANS) {
-			const lines = renderStackNginx(stackPlanCtx(raw)).split('\n');
-			const https = lines.findIndex((line) => line.includes('listen 443 ssl;'));
-			const zone = lines.findIndex((line) => line.startsWith('limit_req_zone '));
-			for (const { line, scope } of taught) {
-				const at = scope.startsWith('top level')
-					? lines.indexOf(line ?? '')
-					: lines.findIndex((entry, index) => index > https && entry === `\t${line}`);
-				expect(at, `${line} (${scope})`).toBeGreaterThan(-1);
-				if (scope.startsWith('top level')) expect(at).toBeLessThan(zone);
-			}
-		}
 	});
 
 	test('a production site still includes its root-owned copies, with its own lines', () => {
