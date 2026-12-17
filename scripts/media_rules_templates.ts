@@ -262,7 +262,10 @@ function repeatedServerHeaders(conf: string, rules: string): string[] {
 function trialRules(conf: string): string {
 	const rules = trialFilled('nginx_off');
 	const lines = rules.split('\n');
-	const last = lines.findLastIndex((line) => line.startsWith('\tadd_header '));
+	const last = lines.reduce(
+		(found, line, index) => (line.startsWith('\tadd_header ') ? index : found),
+		-1,
+	);
 	if (last < 0) throw new Error('media_rules_templates: the OFF artifact declares no add_header');
 	const repeated = repeatedServerHeaders(conf, rules).map((line) => `\t${line}`);
 	const comment =

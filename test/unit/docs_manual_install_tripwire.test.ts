@@ -64,7 +64,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -109,6 +108,7 @@ import {
 } from '../../src/core/install/install_plan.ts';
 import { readReleaseIdentityOf } from '../../src/core/update/build_stamp.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
+import { docsPages } from '../helpers/docs_corpus.ts';
 import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -1059,7 +1059,16 @@ describe('manual_install.md › The release in place: a failed copy is never a s
  * site commands carry no usermod at all.
  */
 describe('E4 (RCZ-062/266): no install page puts the host Apache account in an instance group', () => {
-	const JOIN = /usermod\s+-a?G\s+\S+\s+"?(www-data|apache|\$WEBUSER)"?(\s|$|`)/;
+	// Every spelling of "add the web account to a group" (review S3 #7): usermod's flag
+	// forms, gpasswd -a/--add, Debian's `adduser <account> <group>`.
+	const ACCOUNT = String.raw`"?(?:www-data|apache|\$\{?WEBUSER\}?)"?(?:\s|$|\`)`;
+	const JOIN = new RegExp(
+		[
+			String.raw`usermod\s+(?:-a?G|-Ga|-a\s+-G|--append\s+--groups(?:=|\s+))\s*\S+\s+${ACCOUNT}`,
+			String.raw`gpasswd\s+(?:-a|--add)\s+${ACCOUNT}`,
+			String.raw`adduser\s+${ACCOUNT}\s*\S+`,
+		].join('|'),
+	);
 	const SAYS = /\b(web server's user|web server|its user)\s+joins?\b/i;
 	const offences = (page: string, text: string): string[] =>
 		text
@@ -1068,11 +1077,13 @@ describe('E4 (RCZ-062/266): no install page puts the host Apache account in an i
 			.filter(({ line }) => (JOIN.test(line) || SAYS.test(line)) && !/nginx/i.test(line))
 			.map(({ at, line }) => `${at}: ${line.trim().slice(0, 120)}`);
 
-	test('every docs/install page: a web-account group join is nginx-scoped', () => {
-		const dir = join(REPO_ROOT, 'docs/install');
-		const pages = readdirSync(dir).filter((name) => name.endsWith('.md'));
-		expect(pages.length).toBeGreaterThan(10);
-		const found = pages.flatMap((name) => offences(name, readFileSync(join(dir, name), 'utf8')));
+	test('every manual page: a web-account group join is nginx-scoped', () => {
+		// the generated change log quotes the retired instruction as history (its fragment says so)
+		const pages = docsPages().filter((page) => page !== 'docs/change_log.md');
+		expect(pages.length).toBeGreaterThan(100);
+		const found = pages.flatMap((page) =>
+			offences(page, readFileSync(join(REPO_ROOT, page), 'utf8')),
+		);
 		expect(found).toEqual([]);
 	});
 
@@ -1083,6 +1094,17 @@ describe('E4 (RCZ-062/266): no install page puts the host Apache account in an i
 		).toHaveLength(1);
 		expect(offences('x.md', "The web server's user joins it, to reach the socket")).toHaveLength(1);
 		expect(offences('x.md', 'sudo usermod -aG "$G" "$WEBUSER"   # nginx only')).toEqual([]);
+		for (const spelling of [
+			'sudo usermod -a -G _dedalo_user www-data',
+			'sudo usermod --append --groups _dedalo_user apache',
+			'sudo gpasswd -a www-data _dedalo_user',
+			'sudo gpasswd --add apache _dedalo_user',
+			'sudo adduser www-data _dedalo_user',
+		]) {
+			expect(offences('x.md', spelling), spelling).toHaveLength(1);
+		}
+		// removing the account from the group is the undo, never a join
+		expect(offences('x.md', 'sudo gpasswd -d www-data _dedalo_user')).toEqual([]);
 		expect(offences('x.md', 'sudo gpasswd -d www-data <name>')).toEqual([]);
 	});
 

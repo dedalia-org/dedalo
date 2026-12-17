@@ -183,14 +183,16 @@ function problems(text: string, mediaDir = 'media'): string[] {
 				out.push('(d) the app page is served from disk, without the engine CSP');
 			// A `^~` that itself proxies to the engine shadows nothing: what it takes from the
 			// page regex (an `.html` export artifact, RCZ-119) still reaches the engine's CSP.
-			const shadow = locations.find(
+			// EVERY one is judged (review S2 #0): a first-match search stopped at the trial
+			// confs' media `^~` and never saw a later shadow.
+			const shadows = locations.filter(
 				(location) =>
 					location.args[0] === '^~' &&
 					(location.args[1] ?? '').startsWith('/dedalo') &&
+					!(location.args[1] ?? '').startsWith(`/dedalo/${mediaDir}/`) &&
 					own(location, 'proxy_pass').length === 0,
 			);
-			if (shadow !== undefined && !(shadow.args[1] ?? '').startsWith(`/dedalo/${mediaDir}/`))
-				out.push(`(d) ^~ ${shadow.args[1]} shadows the page location`);
+			for (const shadow of shadows) out.push(`(d) ^~ ${shadow.args[1]} shadows the page location`);
 		}
 	}
 	return out;
@@ -375,6 +377,21 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 				problems(
 					broken(
 						production,
+						/location \^~ \/dedalo\/export\/artifact\/ \{[^}]*\}/,
+						'location ^~ /dedalo/export/artifact/ { root /srv; }',
+					),
+				).join(),
+			).toContain('(d) ^~ /dedalo/export/artifact/ shadows the page location');
+			// …and in a trial conf, whose media `^~` comes first (review S2 #0)
+			const trial = readFileSync(
+				nginxConfFiles().find((file) => file.endsWith('/nginx.simple.conf')) as string,
+				'utf8',
+			);
+			expect(problems(trial)).toEqual([]);
+			expect(
+				problems(
+					broken(
+						trial,
 						/location \^~ \/dedalo\/export\/artifact\/ \{[^}]*\}/,
 						'location ^~ /dedalo/export/artifact/ { root /srv; }',
 					),
