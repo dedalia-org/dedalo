@@ -75,6 +75,7 @@ import {
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
 	type DiffusionSqlTarget,
+	getAllSectionDiffusionTargets,
 	getSectionDiffusionTargets,
 } from '../../src/core/diffusion_bridge/diffusion_map.ts';
 import { readPublicationHistory } from '../../src/core/diffusion_bridge/publication_history.ts';
@@ -88,6 +89,8 @@ import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusio
 import { removeOrLedgerDebt } from '../../src/diffusion/runner.ts';
 import {
 	combineOverrides,
+	ghostRecheck,
+	isUnjudgeable,
 	overrideLookup,
 	type PublicTierGhost,
 	scanPublicTier,
@@ -658,6 +661,91 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		expect(await lookup(SQL_SECTION, writes(SQL_ELEMENT_B))).toBeUndefined();
 		expect(await lookup(SQL_SECTION, (target) => target.table_name === 'zzui_shared')).toBe(true);
 	});
+
+	test('RCZ-178: an element whose plan does not compile makes its targets UNJUDGEABLE — another element’s compiled true still wins', async () => {
+		const targets = await getSectionDiffusionTargets(SQL_SECTION);
+		const brokenA = async (elementTipo: string) =>
+			elementTipo === SQL_ELEMENT_A ? null : getCompiledPlan(elementTipo);
+		const lookup = overrideLookup(new Map([[SQL_SECTION, targets]]), brokenA);
+		const writes = (element: string) => (target: DiffusionSqlTarget) =>
+			target.element_tipo === element && target.table_name === 'zzui_shared';
+		const verdict = await lookup(SQL_SECTION, writes(SQL_ELEMENT_A));
+		expect(isUnjudgeable(verdict) ? verdict.unjudgeable : verdict).toBe(SQL_ELEMENT_A);
+		// B (compiles, declares nothing) + A (broken): the flag must not decide alone
+		expect(isUnjudgeable(await lookup(SQL_SECTION, (t) => t.table_name === 'zzui_shared'))).toBe(
+			true,
+		);
+		// B broken, A compiles with is_publishable true: A's true publishes the record there
+		const brokenB = overrideLookup(new Map([[SQL_SECTION, targets]]), async (elementTipo) =>
+			elementTipo === SQL_ELEMENT_B ? null : getCompiledPlan(elementTipo),
+		);
+		expect(await brokenB(SQL_SECTION, (t) => t.table_name === 'zzui_shared')).toBe(true);
+	});
+
+	test('RCZ-178: the settle leaves the row pending when the plan cannot be read — never an unpublish by the flag alone', async () => {
+		silence();
+		const sectionId = await liveRecord(); // flagless: the flag alone says unpublishable
+		const row = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_A);
+		const calls = recordingExecutor();
+		await settlePendingRowForTests(row, {
+			verdicts: recordPublicationVerdicts,
+			targets: getSectionDiffusionTargets,
+			override: async () => {
+				throw new Error('injected: PlanCompileError for the whole element');
+			},
+			epoch: recordEpoch,
+		});
+		expect(calls).toEqual([]); // nothing removed
+		// still owed: an ATTEMPT is counted (retried later), never settled as superseded
+		const stamp = (await ledgerMisc(row.section_id))[RETRY_STAMP_KEY] as {
+			attempts?: number;
+			superseded?: string;
+		};
+		expect(stamp?.attempts).toBe(1);
+		expect(stamp?.superseded).toBeUndefined();
+	});
+
+	test('RCZ-178: the SCAN lists the target unjudgeable (no ghost), the apply re-check removes nothing', async () => {
+		silence();
+		const live = await liveRecord();
+		const markerBase = `${ROOT}/markers_rcz178`;
+		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
+		mkdirSync(markerDir, { recursive: true });
+		writeFileSync(`${markerDir}/${SQL_SECTION}_${live}`, '');
+		overrideMediaIndexBaseForTests(markerBase);
+		const brokenA = async (elementTipo: string) =>
+			elementTipo === SQL_ELEMENT_A ? null : getCompiledPlan(elementTipo);
+		try {
+			const poolOf = (() => ({ unsafe: async () => [] })) as unknown as TargetPoolOf;
+			const scan = await scanPublicTier([SQL_SECTION], { poolOf, planOf: brokenA });
+			expect(scan.examined.markers).toBeGreaterThanOrEqual(1); // floor: the marker was read
+			expect(
+				scan.ghosts.filter((ghost) => ghost.section_tipo === SQL_SECTION),
+				'a record the plan publishes, judged by the flag alone',
+			).toEqual([]);
+			expect(scan.unjudgeable).toContain(
+				`marker zzui_db|zzui_shared ${SQL_SECTION}: element ${SQL_ELEMENT_A} does not compile`,
+			);
+			// the apply's re-check under the fence: same rule, fail closed, reported
+			const ghost: PublicTierGhost = {
+				store: 'marker',
+				target: 'zzui_db|zzui_shared',
+				section_tipo: SQL_SECTION,
+				section_id: live,
+				reason: 'unpublishable',
+				path: `${markerDir}/${SQL_SECTION}_${live}`,
+			};
+			const outcome = await unpublishGhosts([ghost], {
+				recheck: ghostRecheck(await getAllSectionDiffusionTargets(), brokenA),
+			});
+			expect(outcome.removed).toBe(0);
+			expect(outcome.failed.join(' ')).toContain(`element ${SQL_ELEMENT_A} does not compile`);
+			expect(existsSync(ghost.path as string)).toBe(true);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+		}
+	}, 120_000);
 
 	test('RCY-251 + RCY-090: the reconcile apply re-asks under the fence; a still-ghost file takes the consolidated set with it', async () => {
 		silence();

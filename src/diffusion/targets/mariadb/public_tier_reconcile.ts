@@ -39,7 +39,12 @@
  * the file by unlinking the exact path the producer named. MISSING stays a
  * report. A MariaDB target that does not answer is REPORTED in
  * `detail.unreachable` and its markers/files are still compared — never
- * silent, never a throw that hides the rest.
+ * silent, never a throw that hides the rest. A store target whose writing
+ * element's plan does not COMPILE is not judged at all (RCZ-178): the plan's
+ * table-level override decides before the flag (RCY-093), so without it a
+ * record the plan publishes would read as a ghost — the target is listed in
+ * `detail.unjudgeable`, neither its ghosts nor its missing side compared, and
+ * the apply's re-check removes nothing from it.
  *
  * `scope` = section tipos: only records of those sections are examined
  * (markers/files keyed by them, targets that publish them). Schedule is
@@ -82,6 +87,7 @@ import {
 	sqlTargetLockKey,
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
+import { DedaloError } from '../../../core/errors/index.ts';
 import { fsyncDirectory } from '../../../core/files/durable.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
@@ -132,6 +138,12 @@ export interface PublicTierScan {
 	 * section, so they are neither compared nor applied. An ontology defect.
 	 */
 	shared_tables: string[];
+	/**
+	 * RCZ-178: store targets whose writing element's plan does not compile (`<store>
+	 * <target> <section>: element <tipo> does not compile`) — not compared: without the
+	 * plan's override a record it publishes would read as a ghost. Fix the element.
+	 */
+	unjudgeable: string[];
 	/** dd1758 unpublish_pending rows still retryable. */
 	pending_debt: number;
 	/** dd1758 rows no retry can settle (reason in misc.dd1758_retry.terminal). */
@@ -161,12 +173,22 @@ type TargetMatch = (target: DiffusionSqlTarget) => boolean | Promise<boolean>;
  * runner's gate decides by FIRST, for the targets of a section that write one
  * store target. Several elements may write it: any `true` wins (a record some
  * plan publishes there is not a ghost), all-`false` → false, otherwise none.
- * An element that does not compile declares nothing.
+ * An element that does not compile makes the target UNJUDGEABLE (RCZ-178) —
+ * unless another element's compiled `true` already publishes the record there.
  */
-export type OverrideLookup = (
-	sectionTipo: string,
-	match: TargetMatch,
-) => Promise<boolean | undefined>;
+export type OverrideLookup = (sectionTipo: string, match: TargetMatch) => Promise<OverrideVerdict>;
+
+/** RCZ-178: the writing element (tipo) whose plan does not compile — no verdict may be read. */
+export interface Unjudgeable {
+	unjudgeable: string;
+}
+
+/** The override a target is judged by, or why it cannot be judged. */
+export type OverrideVerdict = boolean | undefined | Unjudgeable;
+
+export function isUnjudgeable(verdict: OverrideVerdict): verdict is Unjudgeable {
+	return typeof verdict === 'object';
+}
 
 export function overrideLookup(
 	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
@@ -174,13 +196,22 @@ export function overrideLookup(
 ): OverrideLookup {
 	return async (sectionTipo, match) => {
 		const overrides: (boolean | undefined)[] = [];
+		let unjudgeable: Unjudgeable | null = null;
 		for (const target of targetsBySection.get(sectionTipo) ?? []) {
 			if (!(await match(target))) continue;
 			const plan = await planOf(target.element_tipo);
-			overrides.push(plan === null ? undefined : planSectionOverride(plan, sectionTipo));
+			if (plan === null) unjudgeable ??= { unjudgeable: target.element_tipo };
+			else overrides.push(planSectionOverride(plan, sectionTipo));
 		}
-		return combineOverrides(overrides);
+		if (overrides.includes(true)) return true;
+		return unjudgeable ?? combineOverrides(overrides);
 	};
+}
+
+/** Note a target the scan did not judge (RCZ-178), once per line. */
+function noteUnjudgeable(scan: PublicTierScan, what: string, verdict: Unjudgeable): void {
+	const line = `${what}: element ${verdict.unjudgeable} does not compile`;
+	if (!scan.unjudgeable.includes(line)) scan.unjudgeable.push(line);
 }
 
 /** Any true → true; every one false → false; else none. PURE. */
@@ -390,7 +421,8 @@ export type TargetPoolOf = typeof getTargetPool;
  */
 export async function scanPublicTier(
 	scope?: readonly string[],
-	options: { poolOf?: TargetPoolOf } = {},
+	/** Gate seams: the target pool, and the element plans (an element that does not compile). */
+	options: { poolOf?: TargetPoolOf; planOf?: ElementPlanLookup } = {},
 ): Promise<PublicTierScan> {
 	const poolOf = options.poolOf;
 	const inScope = scope === undefined || scope.length === 0 ? null : new Set(scope);
@@ -399,13 +431,14 @@ export async function scanPublicTier(
 		missing: [],
 		unreachable: [],
 		shared_tables: [],
+		unjudgeable: [],
 		pending_debt: 0,
 		terminal_debt: 0,
 		examined: { targets: 0, markers: 0, mariadb_rows: 0, files: 0 },
 	};
 	const verdictOf = verdictMemo();
 	const targetsBySection = await getAllSectionDiffusionTargets();
-	const planOf = elementPlanLookup();
+	const planOf = options.planOf ?? elementPlanLookup();
 	const overrideOf = overrideLookup(targetsBySection, planOf);
 
 	// (a) the marker store — every dbs/<db>/<table>/<key>, whatever the ontology says now.
@@ -426,6 +459,10 @@ export async function scanPublicTier(
 				}
 				for (const [sectionTipo, ids] of byTipo) {
 					const override = await overrideOf(sectionTipo, writesTable(dbName, tableName));
+					if (isUnjudgeable(override)) {
+						noteUnjudgeable(scan, `marker ${dbName}|${tableName} ${sectionTipo}`, override);
+						continue;
+					}
 					const verdicts = await verdictOf(sectionTipo, ids, override);
 					for (const id of ids) {
 						const reason = ghostReason(verdicts.get(id));
@@ -466,6 +503,14 @@ export async function scanPublicTier(
 						sectionTipo,
 						writesTable(target.database_name, table.name),
 					);
+					if (isUnjudgeable(override)) {
+						noteUnjudgeable(
+							scan,
+							`mariadb ${target.database_name}|${table.name} ${sectionTipo}`,
+							override,
+						);
+						continue;
+					}
 					await scanSqlTable(scan, {
 						database: target.database_name,
 						table: table.name,
@@ -497,10 +542,15 @@ export async function scanPublicTier(
 					appendToGroup(byTipo, parsed.sectionTipo, { id: parsed.sectionId, name });
 				}
 				for (const [fileTipo, entries] of byTipo) {
+					const override = await overrideOf(fileTipo, writesFileDir(target.type, service));
+					if (isUnjudgeable(override)) {
+						noteUnjudgeable(scan, `file ${key} ${fileTipo}`, override);
+						continue;
+					}
 					const verdicts = await verdictOf(
 						fileTipo,
 						entries.map((entry) => entry.id),
-						await overrideOf(fileTipo, writesFileDir(target.type, service)),
+						override,
 					);
 					for (const entry of entries) {
 						if (fileTipo === sectionTipo) held.add(entry.id);
@@ -523,6 +573,10 @@ export async function scanPublicTier(
 				}
 			}
 			const fileOverride = await overrideOf(sectionTipo, writesFileDir(target.type, service));
+			if (isUnjudgeable(fileOverride)) {
+				noteUnjudgeable(scan, `file ${key} ${sectionTipo}`, fileOverride);
+				continue;
+			}
 			for (const id of await publishableOf(fileOverride)) {
 				if (!held.has(id))
 					scan.missing.push({ target: key, section_tipo: sectionTipo, section_id: id });
@@ -552,7 +606,7 @@ function sqlTablesOf(target: DiffusionSqlTarget): { name: string; global: boolea
 }
 
 /** The compiled plan of an element (null = it does not compile), once per scan. */
-type ElementPlanLookup = (elementTipo: string) => Promise<PublicationPlan | null>;
+export type ElementPlanLookup = (elementTipo: string) => Promise<PublicationPlan | null>;
 
 function elementPlanLookup(): ElementPlanLookup {
 	const plans = new Map<string, Promise<PublicationPlan | null>>();
@@ -735,13 +789,23 @@ export type GhostRecheck = (
 	ghost: PublicTierGhost,
 ) => Promise<Map<number, MatrixVerdict>>;
 
-/** The production recheck: the scan's own judgement rule over a fresh target map. */
-function ghostRecheck(
+/**
+ * The production recheck: the scan's own judgement rule over a fresh target map.
+ * Exported for the gate (`planOf` is its seam: an element that does not compile).
+ */
+export function ghostRecheck(
 	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+	planOf: ElementPlanLookup = elementPlanLookup(),
 ): GhostRecheck {
-	const overrideOf = overrideLookup(targetsBySection, elementPlanLookup());
+	const overrideOf = overrideLookup(targetsBySection, planOf);
 	return async (sectionTipo, ids, ghost) => {
 		const override = await overrideOf(sectionTipo, ghostTargetMatch(ghost));
+		if (isUnjudgeable(override)) {
+			// fail closed (RCZ-178): stillGhosts reports the group in `failed`, removes nothing
+			throw new DedaloError('diffusion.plan_compile_failed', {
+				message: `element ${override.unjudgeable} does not compile — its table-level override cannot be read`,
+			});
+		}
 		return recordPublicationVerdicts(sectionTipo, ids, override);
 	};
 }

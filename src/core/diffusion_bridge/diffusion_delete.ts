@@ -1498,6 +1498,7 @@ async function probeRowOwed(
 ): Promise<'live' | 'gone' | 'unknown'> {
 	const element = pendingRowElementTipo(row.element_section, row.element_id);
 	const override = await probeOverride(probes, element, row.target_section);
+	if (override === UNREADABLE_OVERRIDE) return 'unknown';
 	const verdict = await probeRecordLive(probes, row.target_section, sectionId, override);
 	if (verdict !== 'live') return verdict;
 	if (row.decided_by === DECIDED_BY_RUNNER) return 'gone';
@@ -1527,25 +1528,31 @@ async function probeSameGeneration(
 	}
 }
 
+/** RCZ-178: the element's override could not be read — the settle judges nothing. */
+const UNREADABLE_OVERRIDE = Symbol('unreadable override');
+
 /**
  * The plan's table-level override for the row's element (RCY-093). A record-
- * level row, a probe set without the seam, or an element whose plan cannot be
- * compiled has none (logged): the per-record flag decides, as before.
+ * level row, or a probe set without the seam, has none: the per-record flag
+ * decides. An element whose plan cannot be compiled is UNREADABLE (RCZ-178,
+ * logged): the override decides before the flag, so the flag alone would read
+ * a record the plan publishes as owed — the row stays pending ('unknown'), like
+ * a failed matrix read, never an unpublish.
  */
 async function probeOverride(
 	probes: SettleProbes,
 	element: string | null,
 	sectionTipo: string,
-): Promise<boolean | undefined> {
+): Promise<boolean | undefined | typeof UNREADABLE_OVERRIDE> {
 	if (element === null || probes.override === undefined) return undefined;
 	try {
 		return await probes.override(element, sectionTipo);
 	} catch (error) {
 		console.error(
-			`[diffusion] the compiled override of ${element}/${sectionTipo} is unreadable — the per-record flag decides:`,
+			`[diffusion] the compiled override of ${element}/${sectionTipo} is unreadable — the row stays pending:`,
 			error,
 		);
-		return undefined;
+		return UNREADABLE_OVERRIDE;
 	}
 }
 

@@ -1602,6 +1602,12 @@ Merged since the last release; these ship with the next one.
 
     The publication progress bar and the maintenance panel's live publication queue read their state from the database several times a second. When the database answered more slowly than that, each open window started a new read before the previous one had finished, so a slow database received ever more reads from the same windows, which slowed it further for everyone. Each window now waits for its read to finish before starting the next one. Two new counters on the server's counters page, `diffusion_job_streams_opened` and `diffusion_job_streams_closed`, show how many progress windows are open.
 
+- **A publication whose configuration does not compile no longer unpublishes the records it keeps public.**
+
+    A diffusion element can mark a whole table as publishable, so its records are published without their own publication flag. When that element's configuration stopped compiling (an error anywhere in it, for example after an ontology update), the pending-unpublish retries and the public-tier reconcile judged those records by their flag alone. They then removed the records' published rows, media markers and files. Now nothing is removed while the configuration cannot be read: the pending unpublish waits, and the reconcile lists the table under `unjudgeable` instead of comparing it. Fix the element and the next run judges it normally.
+
+    Wire contract: `WC-2026-12-17-diffusion-unjudgeable-plan`.
+
 - **The install guides no longer add the host's Apache account to an instance's group.**
 
     On Apache every instance runs its own web backend, `dedalo-web@<i>`, as its own account, and the host's Apache account (`www-data`, `apache`) is in no instance's group. Several pages still told an operator to add it — the v6 migration guide's Phase E (`usermod -aG <group> www-data`) and a troubleshooting fix among them — which gave that shared account, and every PHP site running as it, direct read access to the instance's media and client and a direct path to its engine socket.
@@ -2825,7 +2831,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 100 entries"
+??? note "Wire contract — 101 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2923,6 +2929,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
     - `WC-2026-12-17-account-rank-guard`
     - `WC-2026-12-17-check-config-state-allowlist`
+    - `WC-2026-12-17-diffusion-unjudgeable-plan`
     - `WC-2026-12-17-emission-weight`
     - `WC-2026-12-17-publication-api-v2-empty-param-absent`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
