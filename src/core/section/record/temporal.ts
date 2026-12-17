@@ -521,6 +521,24 @@ function assertTemporalPickWithinEchoBound(
 }
 
 /**
+ * The TARGET section of one `add_new_element` change: caller-supplied, so a
+ * missing or consultation-only target is refused with a 400 (the create engine
+ * would THROW on dd542/dd15 — a 500 where a 400 is the honest answer). The
+ * target stays LOG-ONLY: echoing it back would confirm which sections are
+ * consultation-only. Extracted from applyTemporalAddNewElements (CRAP cap).
+ */
+function addNewElementTarget(change: ChangedDataItem): string {
+	const targetSectionTipo = String(change.value ?? '');
+	if (targetSectionTipo === '' || isConsultationOnlySection(targetSectionTipo)) {
+		throw new DedaloError('request.invalid_source', {
+			message: `add_new_element: invalid target section '${targetSectionTipo}'`,
+			coordinates: { target_section_tipo: targetSectionTipo },
+		});
+	}
+	return targetSectionTipo;
+}
+
+/**
  * The temporal relation save's `add_new_element` changes, in order — the ONE
  * write of the temporal door (see resolveTemporalSave). Run inside the
  * caller's transaction (RCZ-103). Returns the picked set with each new link and
@@ -553,15 +571,7 @@ async function applyTemporalAddNewElements(
 		// the TARGET must be a real, writable section. Without the
 		// consultation-only check the createSectionRecord engine THROWS on
 		// dd542/dd15 — a 500 where a 400 is the honest answer.
-		const targetSectionTipo = String(change.value ?? '');
-		if (targetSectionTipo === '' || isConsultationOnlySection(targetSectionTipo)) {
-			// The target is caller-supplied; it stays LOG-ONLY (echoing it back
-			// would confirm which sections are consultation-only).
-			throw new DedaloError('request.invalid_source', {
-				message: `add_new_element: invalid target section '${targetSectionTipo}'`,
-				coordinates: { target_section_tipo: targetSectionTipo },
-			});
-		}
+		const targetSectionTipo = addNewElementTarget(change);
 		const { applyAddNewElement } = await import('../../relations/save.ts');
 		const outcome = await applyAddNewElement(
 			picked,
