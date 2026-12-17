@@ -377,6 +377,41 @@ describe('executeMoveToTable execute', () => {
 		expect(notified).toEqual([MOVABLE]);
 	});
 
+	test('review of RCZ-128: the moved records keep their inverse index and string-search rows (address-keyed stores re-derived)', async () => {
+		// The stores have no table column: the copy's INSERT trigger indexes each record and
+		// the source DELETE's trigger then deletes those very rows — unless the move re-derives.
+		for (const sectionId of [903001, 903002]) {
+			await sql.unsafe(
+				`INSERT INTO "${SOURCE}" (section_id, section_tipo, "relation", "string")
+				 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb)`,
+				[
+					sectionId,
+					MOVABLE,
+					JSON.stringify({
+						zzt0312: [{ type: 'dd47', section_tipo: BYSTANDER, section_id: '903031' }],
+					}),
+					JSON.stringify({ zzt0313: [{ lang: 'lg-eng', value: `Zz string ${sectionId}` }] }),
+				],
+			);
+		}
+		const stores = async (): Promise<{ rel: number; str: number }> => {
+			const rows = (await sql.unsafe(
+				`SELECT (SELECT count(*)::int FROM matrix_relation_index WHERE section_tipo = $1) AS rel,
+				        (SELECT count(*)::int FROM matrix_string_search WHERE section_tipo = $1) AS str`,
+				[MOVABLE],
+			)) as { rel: number; str: number }[];
+			return { rel: Number(rows[0]?.rel), str: Number(rows[0]?.str) };
+		};
+		// floor: the seed itself is indexed (the triggers fire on the source table)
+		expect(await stores()).toEqual({ rel: 2, str: 2 });
+		await executeMoveToTable(
+			[{ source_section: MOVABLE, source_table: SOURCE, target_table: TARGET }],
+			new TransformRecorder(false),
+		);
+		expect(await countOf(TARGET, MOVABLE), 'FLOOR: the section moved').toBe(2);
+		expect(await stores()).toEqual({ rel: 2, str: 2 });
+	});
+
 	test('the target rows get FRESH ids from the target sequence', async () => {
 		await seed(SOURCE, MOVABLE, [903001, 903002]);
 		const recorder = new TransformRecorder(false);

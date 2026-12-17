@@ -98,6 +98,13 @@ async function sectionRowCount(table: string, sectionTipo: string): Promise<numb
  * holds the same text. What it does owe is the SECTION-DATA fan-out: every cache
  * built over the section's rows (datalists, the security/filter caches) is told,
  * after COMMIT (save_event.ts fireSaveEvent — once per section per transaction).
+ *
+ * …and the TRIGGER-DERIVED STORES (matrix_relation_index, matrix_string_search): they are
+ * keyed by ADDRESS only, with no table column, so the copy's INSERT trigger indexes each
+ * record and the source DELETE's trigger then deletes those very rows — every record of the
+ * section would leave the inverse index and the string search. A no-op `UPDATE OF
+ * section_tipo` on the moved rows, after the DELETE, re-fires both syncs (delete by the old
+ * address, insert from the row) inside the same transaction.
  */
 async function moveRowsWithTasks(move: {
 	kind: 'table';
@@ -112,6 +119,11 @@ async function moveRowsWithTasks(move: {
 			[move.sectionTipo],
 		);
 		await sql.unsafe(`DELETE FROM "${move.fromTable}" WHERE section_tipo = $1`, [move.sectionTipo]);
+		// re-derive the address-keyed stores the source DELETE just took away (see above)
+		await sql.unsafe(
+			`UPDATE "${move.toTable}" SET section_tipo = section_tipo WHERE section_tipo = $1`,
+			[move.sectionTipo],
+		);
 		await fireSaveEvent(move.sectionTipo);
 		// the Pending tasks that address these records now name the new table
 		return carryPendingTaskAddresses(move, true);

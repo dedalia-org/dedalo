@@ -275,14 +275,17 @@ async function rewriteEmbeddedEverywhere(
 type RewrittenRow = {
 	id: number | string;
 	section_tipo: string;
-	section_id: number | string;
+	/** The driver's raw int column — read through Number() (dischargeRebase); never a union type. */
+	section_id: unknown;
 	before: string;
 	after: string;
 };
 
 /**
  * The embedded-tipo rewrite of one RECORD table's column, executing (RCZ-128):
- * keyset-paged, each page locked in its own SELECT, and every rewritten row a
+ * keyset-paged, each page locked in its own SELECT — `FOR NO KEY UPDATE`: the write
+ * changes no key, so it never conflicts with a save's `FOR KEY SHARE` pre-lock (T1-19,
+ * locators.ts rebaseReferencingLocators) — and every rewritten row a
  * keys write through the chokepoint (locators.ts dischargeRebase) with each
  * changed key's before/after. Answers the rewritten row ids.
  */
@@ -301,7 +304,7 @@ async function rewriteRecordColumn(
 		const rows = (await sql.unsafe(
 			`WITH page AS (SELECT id, "${column}"::text AS before FROM "${table}"
 			                WHERE "${column}" IS NOT NULL AND "${column}"::text LIKE $3 AND id > $4
-			                ORDER BY id LIMIT ${REBASE_PAGE_SIZE} FOR UPDATE)
+			                ORDER BY id LIMIT ${REBASE_PAGE_SIZE} FOR NO KEY UPDATE)
 			 UPDATE "${table}" t SET "${column}" = replace(t."${column}"::text, $1::text, $2::text)::jsonb
 			   FROM page WHERE t.id = page.id
 			 RETURNING t.id, t.section_tipo, t.section_id, page.before, t."${column}"::text AS after`,

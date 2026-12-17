@@ -1800,6 +1800,19 @@ Merged since the last release; these ship with the next one.
     change is committed, and the dependent values are recalculated. **move_to_table** now
     refreshes the caches of the section it moves.
 
+- **Moving a section to another table no longer drops its records from text search and the related-records index.**
+
+    **Maintenance → Move to table** moves a section's records to another matrix table. Both
+    the text-search store and the related-records (inverse) index identify a record by its
+    section and id, not by its table. The move inserted each record into the new table and
+    then deleted it from the old one, and that deletion also removed the record's search and
+    index entries. After a move, the section's records stopped matching text searches, and
+    no other record listed them as related, until each record was saved again.
+
+    The move now rebuilds both stores for the moved records in the same transaction. If you
+    moved a section with an earlier version, saving a record rebuilds that record's
+    entries.
+
 - **An exported HTML file downloads as it is produced on an nginx site, not after it is finished.**
 
     nginx sites stream the export download location unbuffered, so a long export starts arriving at once. An export saved as `.html` was taken by the site's HTML-page rule instead, which buffers, so its download waited for the whole file. The export location now wins over every pattern rule (`location ^~ /dedalo/export/artifact/`). The shipped nginx configurations and the reverse-proxy guide carry the same line; a hand-written site should change its export `location` the same way.

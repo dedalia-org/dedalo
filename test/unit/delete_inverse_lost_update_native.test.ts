@@ -866,6 +866,14 @@ const DELETING_ROW_LOCKS: Readonly<Record<string, { count: number; reason: strin
 			'itself (no upgrade); to a locator target the record at the old address is GONE (a move is a ' +
 			'death + birth, the rebase rewrites every locator to it in the same transaction)',
 	},
+	'src/core/update/transform/tipos.ts': {
+		count: 1,
+		reason:
+			'renameSectionRowsIn (RCZ-128, move_tld): the page CTE locks the rows its UPDATE RE-KEYS ' +
+			'(section_tipo — part of the unique key), the key-changing mode, as locators.ts ' +
+			'movePrimaryRows; a rename is a death at the old address + a birth at the new one. Its ' +
+			'embedded-tipo rewrite changes no key and locks FOR NO KEY UPDATE',
+	},
 	'src/diffusion/jobs/queue.ts': {
 		count: 2,
 		reason:

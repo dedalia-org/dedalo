@@ -1604,7 +1604,9 @@ const EXECUTOR_OUTCOME_CASES: Readonly<Record<string, { file: string; test: stri
 	move_lang: { file: OBLIGATION_LEDGER_NATIVE, test: '7e: a move_lang RELABEL' },
 	move_to_portal: { file: OBLIGATION_LEDGER_NATIVE, test: '7i: a move_to_portal RELOCATES' },
 	// owes LESS, by construction: rows relocated verbatim (address + content
-	// unchanged) — only the section-data fan-out (tables.ts moveRowsWithTasks)
+	// unchanged) — the section-data fan-out and the re-derive of the address-keyed
+	// trigger stores the source DELETE takes away (tables.ts moveRowsWithTasks; its
+	// outcome leg: 'the moved records keep their inverse index' in the same file)
 	move_to_table: {
 		file: 'test/unit/transform_tables_native.test.ts',
 		test: 'RCZ-128: a table move on the serving engine fans the section’s data caches out',
