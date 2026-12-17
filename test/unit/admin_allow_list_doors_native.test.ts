@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from '@babel/parser';
 import { Glob } from 'bun';
 import { aclFilterCandidates } from '../../src/ai/rag/retrieval.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
@@ -72,6 +73,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -629,41 +631,176 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		).toEqual([IN_LIST, OUT_OF_LIST]);
 	});
 
-	// RCZ-065 class census: a request door (an API handler, a tool server) never builds a
-	// search without the caller — the assembler applies the record ACL (dd478 included)
-	// only to a principal it is GIVEN. Internal engine doors (observers, diffusion, the
-	// whole-section import lookup) are outside these roots on purpose.
-	test('census: every buildSearchSql call of a request door passes the principal', () => {
-		const callsOf = (text: string): string[] => {
-			const out: string[] = [];
-			let at = text.indexOf('buildSearchSql(');
-			while (at !== -1) {
-				let end = at + 'buildSearchSql('.length;
-				for (let depth = 1; end < text.length && depth > 0; end += 1) {
-					if (text[end] === '(') depth += 1;
-					else if (text[end] === ')') depth -= 1;
-				}
-				out.push(text.slice(at, end));
-				at = text.indexOf('buildSearchSql(', end);
+	// RCZ-065 class census (review-diff #11: by AST, not a spelling over two roots): EVERY
+	// buildSearchSql call of src/ + tools/ hands the assembler a principal — the record ACL
+	// (dd478 included) applies only to a principal it is GIVEN. Bound by import binding
+	// (renamed, destructured off a dynamic import, a namespace member); `principal:
+	// undefined`/`null`, a missing or opaque options argument, or the function handed on as
+	// a value are offenders. The engine's own internal callers are a reasoned list, live both
+	// ways.
+	const INTERNAL_SEARCH_CALLERS: Record<string, string> = {
+		'src/core/search/sql_assembler.ts':
+			"the definer: its re-entries (children_recursive pre-pass, combined SQO) forward the caller's own options",
+		'src/core/section/record/observers.ts':
+			'observer propagation: finds EVERY referencing record to recompute its stored mirror — an engine write, no row reaches a caller',
+		'src/diffusion/resolve/rdf_graph.ts':
+			'diffusion RDF service lookup on the publication side: the published graph, built by the diffusion runner, not per request',
+		'src/core/relations/order_locators.ts':
+			"save-time sort_data_by_column: re-orders a record's OWN stored locators by a target column — the caller's items come back in a new order, no row or value leaves; their scope applies when they are read",
+	};
+
+	/** Every buildSearchSql call of `source` without a principal (or the function used as a value). */
+	function unboundSearches(file: string, source: string): string[] {
+		const program = parse(source, { sourceType: 'module', plugins: ['typescript'] }).program;
+		const names = new Set<string>(['buildSearchSql']);
+		walkAst(program, [], (node) => {
+			if (
+				node.type === 'ImportSpecifier' &&
+				nameOf(node.imported as AstNode) === 'buildSearchSql'
+			) {
+				names.add(nameOf(node.local as AstNode));
 			}
-			return out;
-		};
-		const unbound = (text: string) => callsOf(text).filter((call) => !/\bprincipal\b/.test(call));
-		// anti-vacuity: the shape RCZ-065 shipped is convicted, a bound call is not
-		expect(unbound('await runSearch(await buildSearchSql(sqo, {}));')).toHaveLength(1);
-		expect(unbound('await buildSearchSql(sqo, { principal, idsOnly: true });')).toEqual([]);
+			if (node.type === 'ObjectProperty' && nameOf(node.key as AstNode) === 'buildSearchSql') {
+				const value = node.value as AstNode;
+				if (value.type === 'Identifier') names.add(value.name as string);
+			}
+		});
+		const out: string[] = [];
+		walkAst(program, [], (node, ancestors) => {
+			const parent = ancestors.at(-1);
+			const line = (node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
+			const isRef =
+				(node.type === 'Identifier' && names.has(node.name as string)) ||
+				((node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') &&
+					node.computed !== true &&
+					nameOf(node.property as AstNode) === 'buildSearchSql');
+			if (!isRef || ancestors.some((ancestor) => ancestor.type.startsWith('TS'))) return;
+			if (parent?.type === 'MemberExpression' && parent.property === node) return;
+			if (parent?.type === 'ImportSpecifier' || parent?.type === 'ExportSpecifier') return;
+			if (parent?.type === 'ObjectProperty' && (parent.key === node || parent.value === node))
+				return;
+			if (parent?.type === 'FunctionDeclaration' && parent.id === node) return;
+			if (parent?.type !== 'CallExpression' || parent.callee !== node) {
+				out.push(`${file}:${line} buildSearchSql used as a value`);
+				return;
+			}
+			if (!optionsCarryPrincipal((parent.arguments as AstNode[])[1])) {
+				out.push(`${file}:${line} buildSearchSql without a principal`);
+			}
+		});
+		return out;
+	}
+
+	/**
+	 * Do these options hand the assembler a principal? An object literal: a `principal`
+	 * property that is not `undefined`/`null`. Any other expression (a conditional, a
+	 * spread, a helper call): a principal FLOWS into it — an identifier `principal` or a
+	 * `.principal` read. Honest limit: a conditional whose other branch drops it (`principal
+	 * ? { principal } : {}` — the internal, principal-less path) is judged by that flow.
+	 */
+	function optionsCarryPrincipal(options: AstNode | undefined): boolean {
+		if (options === undefined) return false;
+		if (options.type !== 'ObjectExpression') return flowsPrincipal(options);
+		const own = (options.properties as AstNode[]).find(
+			(property) =>
+				property.type === 'ObjectProperty' &&
+				property.computed !== true &&
+				nameOf(property.key as AstNode) === 'principal',
+		);
+		const value = own?.value as AstNode | undefined;
+		if (value !== undefined) {
+			return (
+				value.type !== 'NullLiteral' && !(value.type === 'Identifier' && value.name === 'undefined')
+			);
+		}
+		// no own property: a spread member may carry it
+		return (options.properties as AstNode[]).some(
+			(property) => property.type === 'SpreadElement' && flowsPrincipal(property),
+		);
+	}
+
+	/** Does an identifier `principal` or a `.principal` read occur under `node`? */
+	function flowsPrincipal(node: AstNode): boolean {
+		let found = false;
+		walkAst(node, [], (inner, ancestors) => {
+			const parent = ancestors.at(-1);
+			if (inner.type === 'Identifier' && inner.name === 'principal') {
+				const keyOnly =
+					parent?.type === 'ObjectProperty' && parent.key === inner && parent.shorthand !== true;
+				if (!keyOnly) found = true;
+			}
+			if (
+				(inner.type === 'MemberExpression' || inner.type === 'OptionalMemberExpression') &&
+				inner.computed !== true &&
+				nameOf(inner.property as AstNode) === 'principal'
+			) {
+				found = true;
+			}
+		});
+		return found;
+	}
+
+	test('census: every buildSearchSql call passes a principal, outside a reasoned internal list (RCZ-065 class)', () => {
+		const planted = (source: string) => unboundSearches('planted.ts', source).length;
+		// anti-vacuity: every escape shape is convicted, a bound call is not
+		expect(planted('await runSearch(await buildSearchSql(sqo, {}));')).toBe(1);
+		expect(planted('await buildSearchSql(sqo);')).toBe(1);
+		expect(planted('await buildSearchSql(sqo, { principal: undefined });')).toBe(1);
+		expect(planted('await buildSearchSql(sqo, opts);')).toBe(1);
+		expect(planted('await buildSearchSql(sqo, { ...base, idsOnly: true });')).toBe(1);
+		expect(planted('await buildSearchSql(sqo, internal ? { idsOnly: true } : {});')).toBe(1);
+		expect(
+			planted("import { buildSearchSql as b } from './sql_assembler.ts';\nawait b(sqo, {});"),
+		).toBe(1);
+		expect(
+			planted("const { buildSearchSql: b } = await import('./sql_assembler.ts');\nawait b(sqo);"),
+		).toBe(1);
+		expect(
+			planted("import * as sa from './sql_assembler.ts';\nawait sa.buildSearchSql(sqo, {});"),
+		).toBe(1);
+		expect(planted('const b = buildSearchSql;')).toBe(1);
+		expect(planted('await buildSearchSql(sqo, { principal, idsOnly: true });')).toBe(0);
+		expect(planted('await buildSearchSql(sqo, principal ? { principal } : {});')).toBe(0);
+		expect(
+			planted(
+				'await buildSearchSql(sqo, { ...(p === undefined ? {} : { principal }), idsOnly: true });',
+			),
+		).toBe(0);
+		expect(planted('await buildSearchSql(sqo, searchOptionsOf(principal, floor));')).toBe(0);
+		expect(
+			planted('await buildSearchSql(sqo, { principal: caller, recordIntent: "write" });'),
+		).toBe(0);
+		expect(
+			planted(
+				"const { buildSearchSql } = await import('./sql_assembler.ts');\nawait buildSearchSql(sqo, { principal });",
+			),
+		).toBe(0);
+
 		const root = join(import.meta.dir, '..', '..');
 		const offenders: string[] = [];
-		let calls = 0;
-		for (const pattern of ['src/core/api/handlers/**/*.ts', 'tools/*/server/**/*.ts']) {
+		const internalSeen = new Set<string>();
+		let files = 0;
+		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
 			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
+				if (file.endsWith('.d.ts')) continue;
 				const text = readFileSync(join(root, file), 'utf8');
-				calls += callsOf(text).length;
-				for (const call of unbound(text)) offenders.push(`${file}: ${call.slice(0, 80)}`);
+				if (!text.includes('buildSearchSql')) continue;
+				files += 1;
+				const found = unboundSearches(file, text);
+				if (Object.hasOwn(INTERNAL_SEARCH_CALLERS, file)) {
+					if (found.length > 0) internalSeen.add(file);
+					continue;
+				}
+				offenders.push(...found);
 			}
 		}
-		expect(calls).toBeGreaterThan(10);
+		expect(files).toBeGreaterThan(30);
 		expect(offenders).toEqual([]);
+		// live both ways: an internal row whose file no longer searches unbound is stale
+		expect([...internalSeen].sort()).toEqual(Object.keys(INTERNAL_SEARCH_CALLERS).sort());
+		for (const reason of Object.values(INTERNAL_SEARCH_CALLERS)) {
+			expect(reason.length).toBeGreaterThan(40);
+		}
 	});
 
 	// The two spellings the shortcut took, censused over every engine + tool source:
