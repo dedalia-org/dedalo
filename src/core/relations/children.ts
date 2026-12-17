@@ -452,6 +452,24 @@ export async function getChildren(
 	}));
 }
 
+/**
+ * RCZ-141 — the direct children of a record as UNORDERED addresses: what a tree
+ * node's affordance (has a child, a descriptor child, an ND child) needs, without
+ * the sibling-order reads getChildren pays for EVERY child before it can slice a
+ * page. Empty when the children/parent tipos are unresolvable.
+ */
+export async function childAddresses(
+	sectionId: number | string,
+	sectionTipo: string,
+	componentTipo?: string | null,
+): Promise<{ section_tipo: string; section_id: number }[]> {
+	const childrenTipo = componentTipo ?? (await getChildrenTipo(sectionTipo));
+	if (childrenTipo === null) return [];
+	const parentTipo = await getRelatedParentTipo(childrenTipo, sectionTipo);
+	if (parentTipo === null) return [];
+	return findChildHits(sectionId, sectionTipo, parentTipo);
+}
+
 /** Direct-children total without loading rows (PHP count_children :597). */
 export async function countChildren(
 	sectionId: number | string,

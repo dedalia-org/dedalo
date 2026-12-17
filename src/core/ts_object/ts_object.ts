@@ -34,6 +34,7 @@
 
 import { statSync } from 'node:fs';
 import { config } from '../../config/config.ts';
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import { getFlatValueFamily } from '../components/registry.ts';
 import type { RenderClass } from '../components/types.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
@@ -63,6 +64,7 @@ import {
 import { getSectionMap, getSectionMapValue } from '../ontology/section_map.ts';
 import {
 	type ChildLocator,
+	childAddresses,
 	countChildrenOrNull,
 	getChildren,
 	getChildrenRecursive,
@@ -462,7 +464,9 @@ async function getComponentDataLang(
 ): Promise<unknown[] | string> {
 	if (model === 'component_relation_index') return [];
 	if (model === 'component_relation_children') {
-		return getChildren(sectionId, sectionTipo, tipo);
+		// only the node's affordance reads it (link_children): UNORDERED addresses,
+		// no sibling-order read per child (RCZ-141)
+		return childAddresses(sectionId, sectionTipo, tipo);
 	}
 	if (model === 'component_section_id') {
 		// Virtual, read-only: its `column` is the section_id PK, not a jsonb bag,
@@ -636,24 +640,41 @@ function toStr(value: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
-// HAS_CHILDREN_OF_TYPE (PHP :714).
+// HAS_CHILDREN_OF_TYPE (PHP :714) — both kinds in ONE bounded pass (RCZ-141).
 // ---------------------------------------------------------------------------
-async function hasChildrenOfType(
-	arChildren: { section_tipo?: string; section_id?: number }[],
-	type: 'descriptor' | 'nd',
-	options: TsOptions,
-): Promise<boolean> {
-	if (arChildren.length === 0) {
-		if (type === 'descriptor') return options.have_children ?? false;
-		return false;
+
+/** Child descriptor flags read per statement (the pass stops once both kinds are seen). */
+const CHILD_FLAG_CHUNK = 500;
+/** Child addresses one E2 work unit covers (the tree's affordance probe, cheap per child). */
+export const CHILD_FLAGS_PER_UNIT = 64;
+
+/**
+ * Whether a node's children include a DESCRIPTOR (flag 1) and an ND (flag 2) —
+ * the link_children affordance. ONE pass over the flags, in chunks, stopping as
+ * soon as both kinds are seen (PHP read every child's flag twice, once per kind),
+ * and CHARGED to the request's E2 work budget before it reads (a tree search
+ * builds up to 5000 nodes, each probing its own children: the budget bounds what
+ * one request can make that cost). An empty child set answers false for both
+ * (the only path that read PHP's `have_children` option never ran: its callers
+ * skipped an empty set).
+ */
+async function childKinds(
+	children: readonly { section_tipo?: string; section_id?: number }[],
+): Promise<{ descriptor: boolean; nd: boolean }> {
+	const kinds = { descriptor: false, nd: false };
+	if (children.length === 0) return kinds;
+	chargeRequestBudget(Math.ceil(children.length / CHILD_FLAGS_PER_UNIT), 'ts_object.link_children');
+	for (let start = 0; start < children.length; start += CHILD_FLAG_CHUNK) {
+		const chunk = children.slice(start, start + CHILD_FLAG_CHUNK) as NodeLocator[];
+		const flags = await batchDescriptorFlags(chunk);
+		for (const locator of chunk) {
+			const flag = flags.get(`${locator.section_tipo}_${locator.section_id}`);
+			if (flag === 1) kinds.descriptor = true;
+			else if (flag === 2) kinds.nd = true;
+		}
+		if (kinds.descriptor && kinds.nd) break;
 	}
-	const descriptorValue = type === 'descriptor' ? 1 : 2;
-	const flags = await batchDescriptorFlags(arChildren as NodeLocator[]);
-	for (const locator of arChildren) {
-		const key = `${locator.section_tipo}_${locator.section_id}`;
-		if (flags.get(key) === descriptorValue) return true;
-	}
-	return false;
+	return kinds;
 }
 
 // ---------------------------------------------------------------------------
@@ -744,7 +765,6 @@ export async function buildNodeData(
 			record,
 			sectionTipo,
 			sectionId,
-			options,
 		);
 		if (valid) {
 			assertImgElementIsRenderable(elementObj, sectionTipo);
@@ -949,7 +969,6 @@ async function processElementDetails(
 	record: MatrixRecord | null,
 	sectionTipo: string,
 	sectionId: number,
-	options: TsOptions,
 ): Promise<boolean> {
 	for (const elementTipo of arElementTipo) {
 		const model = await getModelByTipo(elementTipo);
@@ -975,7 +994,6 @@ async function processElementDetails(
 			record,
 			sectionTipo,
 			sectionId,
-			options,
 		);
 		if (ok === false) return false;
 
@@ -1210,7 +1228,6 @@ async function resolveElementValue(
 	record: MatrixRecord | null,
 	sectionTipo: string,
 	sectionId: number,
-	options: TsOptions,
 ): Promise<boolean> {
 	switch (elementObj.type) {
 		case 'term': {
@@ -1259,15 +1276,13 @@ async function resolveElementValue(
 		case 'link_children': {
 			data.children_tipo = elementTipo;
 			const children = componentData as { section_tipo?: string; section_id?: number }[];
-			data.has_descriptor_children =
-				children.length === 0 ? false : await hasChildrenOfType(children, 'descriptor', options);
+			const kinds = await childKinds(children);
+			data.has_descriptor_children = kinds.descriptor;
 			elementObj.value =
 				data.has_descriptor_children === true
 					? 'button show children'
 					: 'button show children unactive';
-			const hasNd =
-				children.length === 0 ? false : await hasChildrenOfType(children, 'nd', options);
-			if (hasNd === true) {
+			if (kinds.nd) {
 				data.ar_elements.push({ type: 'link_children_nd', tipo: elementTipo, value: 'ND' });
 			}
 			return true;
