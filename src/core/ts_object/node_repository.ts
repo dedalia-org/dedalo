@@ -28,6 +28,7 @@ import {
 	numberFormatOf,
 	resolveNumberFormat,
 } from '../components/component_number/number_format.ts';
+import { int4RowIds } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
@@ -279,7 +280,9 @@ export async function fetchNodeInfo(
 			`SELECT section_id, ${orderSelect}, ${indexableSelect} AS indexable_value
 			 FROM "${table}"
 			 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-			[sectionTipo, `{${sectionIds.join(',')}}`],
+			// THE INT4 ROW-ID LAW (concepts/section_id.ts): a stored past-int4 id
+			// names no row — dropped, never a cast that aborts the batch (22003)
+			[sectionTipo, `{${int4RowIds(sectionIds).join(',')}}`],
 		)) as Record<string, unknown>[];
 
 		for (const row of rows) {
@@ -365,7 +368,9 @@ export async function batchDescriptorFlags(
 			`SELECT section_id, relation->'${safeDescriptorTipo}'->0->>'section_id' AS descriptor_value
 			 FROM "${table}"
 			 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-			[sectionTipo, `{${sectionIds.join(',')}}`],
+			// THE INT4 ROW-ID LAW (concepts/section_id.ts): a stored past-int4 id
+			// names no row — dropped, never a cast that aborts the batch (22003)
+			[sectionTipo, `{${int4RowIds(sectionIds).join(',')}}`],
 		)) as { section_id: number; descriptor_value: string | null }[];
 
 		for (const row of rows) {

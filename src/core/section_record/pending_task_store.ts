@@ -38,7 +38,7 @@
 
 import { ddDateToSeconds } from '../concepts/dd_date_time.ts';
 import { PENDING_TASK_SECTION_TIPO } from '../concepts/section.ts';
-import { movableSectionIdOf, moveSectionAddressPair } from '../concepts/section_id.ts';
+import { int4RowIds, movableSectionIdOf, moveSectionAddressPair } from '../concepts/section_id.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
 import {
 	deleteMatrixRecord,
@@ -973,8 +973,10 @@ export async function loadPendingTasks(ids: readonly number[]): Promise<PendingT
 		`SELECT section_id, "string", "number", misc FROM "${PENDING_TASK_TABLE}"
 		  WHERE section_tipo = $1 AND section_id = ANY($2::int[])
 		  ORDER BY section_id`,
-		// an int array literal of numbers (the ids this store listed) — bound, never interpolated
-		[PENDING_TASK_SECTION_TIPO, `{${ids.map((id) => Math.trunc(id)).join(',')}}`],
+		// an int array literal of the addressable ids (THE INT4 ROW-ID LAW,
+		// concepts/section_id.ts: an id no row can hold is dropped, never a cast
+		// that aborts the read) — bound, never interpolated
+		[PENDING_TASK_SECTION_TIPO, `{${int4RowIds(ids).join(',')}}`],
 	)) as { section_id: number; string: unknown; number: unknown; misc: unknown }[];
 	return rows.map(rowOf);
 }
