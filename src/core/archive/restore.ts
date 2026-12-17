@@ -1739,22 +1739,44 @@ async function commitChunk(
  */
 function sweepDeadWriterTemps(target: string): void {
 	const dir = dirname(target);
-	const grammar = tempSiblingGrammar(basename(target));
+	const name = basename(target);
 	const now = Date.now();
 	for (const entry of readdirOrEmpty(dir)) {
-		const pid = grammar.exec(entry)?.[1];
+		const pid = tempSiblingPid(entry, name);
 		if (pid === undefined || pidAlive(Number(pid))) continue;
 		const path = join(dir, entry);
 		if (now - (modifiedAtMs(path) ?? now) >= DEAD_TEMP_AGE_MS) rmSync(path, { force: true });
 	}
 }
 
-/** The exact temp-sibling grammar of one target name (`<stem>.tmp.<pid>.<uuid><ext>`). */
-function tempSiblingGrammar(name: string): RegExp {
+/**
+ * The writer pid of `entry` when it is a temp sibling of target `name` — the
+ * exact grammar `<stem>.tmp.<pid>.<uuid><ext>` — or undefined. Parsed by
+ * string, never a RegExp compiled from the (untrusted) name.
+ */
+function tempSiblingPid(entry: string, name: string): string | undefined {
 	const dot = name.lastIndexOf('.');
 	const stem = dot > 0 ? name.slice(0, dot) : name;
 	const ext = dot > 0 ? name.slice(dot) : '';
-	return new RegExp(`^${escapeRegExp(stem)}\\.tmp\\.(\\d+)\\.[0-9a-f-]{36}${escapeRegExp(ext)}$`);
+	const middle = tempSiblingMiddle(entry, `${stem}.tmp.`, ext);
+	return middle === undefined ? undefined : pidOfTempMiddle(middle);
+}
+
+/** `entry` between `prefix` and `suffix`, or undefined when it is not framed by both. */
+function tempSiblingMiddle(entry: string, prefix: string, suffix: string): string | undefined {
+	if (entry.length <= prefix.length + suffix.length) return undefined;
+	if (!entry.startsWith(prefix) || !entry.endsWith(suffix)) return undefined;
+	return entry.slice(prefix.length, entry.length - suffix.length);
+}
+
+const TEMP_PID = /^\d+$/;
+const TEMP_UUID = /^[0-9a-f-]{36}$/;
+
+/** `<pid>.<uuid>` → the pid; anything else → undefined. */
+function pidOfTempMiddle(middle: string): string | undefined {
+	const [pid = '', uuid = '', ...rest] = middle.split('.');
+	if (rest.length > 0 || !TEMP_PID.test(pid)) return undefined;
+	return TEMP_UUID.test(uuid) ? pid : undefined;
 }
 
 /** A directory's entries, or none when it cannot be read (gone, not a directory). */
@@ -1786,10 +1808,6 @@ function pidAlive(pid: number): boolean {
 	} catch (error) {
 		return (error as { code?: string }).code === 'EPERM';
 	}
-}
-
-function escapeRegExp(text: string): string {
-	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
