@@ -51,6 +51,7 @@ import {
 import * as stagingQuota from '../../src/core/media/ingest/staging_quota.ts';
 import {
 	admitStagingIntake,
+	LEDGER_MAX_AGE_MS,
 	prepareStagingLedger,
 	stagingQuotaBytes,
 } from '../../src/core/media/ingest/staging_quota.ts';
@@ -244,6 +245,54 @@ describe('RCZ-031 a walk that overlapped growth never refuses on its double coun
 		} finally {
 			walk.mockRestore();
 		}
+	});
+});
+
+describe('RCZ-031 concurrency and another instance', () => {
+	test('6e. two concurrent receipts never share headroom: exactly one of the pair is refused', async () => {
+		const user = 94;
+		const ceilings = { maxEntries: 3 };
+		plantEntries(user, 'kd_conc', 2);
+		const one = { bytes: 1, entries: 1, transfers: 0 };
+		let written = 0;
+		// as the door does: admit, then write in the same tick (no await between)
+		const receipt = async (): Promise<string> => {
+			await prepareStagingLedger(user, one, ROOT, ceilings);
+			admitStagingIntake(user, one, ROOT, ceilings);
+			writeFileSync(join(stagingDir(user, 'kd_conc', ROOT), `w${String(++written)}.jpg`), 'x');
+			return 'admitted';
+		};
+		// the ledger is read first, so both halves pass without a walk: only the
+		// in-tick RECORD of the first receipt can stop the second
+		await prepareStagingLedger(user, one, ROOT, ceilings);
+		const outcomes = await Promise.allSettled([receipt(), receipt()]);
+		expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+		const refused = outcomes.find((o) => o.status === 'rejected') as PromiseRejectedResult;
+		expect((refused.reason as { code?: string }).code).toBe('media.upload_rejected');
+	});
+
+	test('6f. totals older than LEDGER_MAX_AGE_MS are refreshed from disk (another instance’s writes)', async () => {
+		const user = 95;
+		const one = { bytes: 1, entries: 1, transfers: 0 };
+		await prepareStagingLedger(user, one, ROOT); // read: nothing held
+		admitStagingIntake(user, one, ROOT);
+		plantEntries(user, 'kd_other_instance', 5); // written behind this process's ledger
+		const walk = spyOn(stagingQuota, 'walkStagingTotals');
+		const later = Date.now() + LEDGER_MAX_AGE_MS + 1_000;
+		const clock = spyOn(Date, 'now').mockImplementation(() => later);
+		let walked = -1;
+		try {
+			await prepareStagingLedger(user, one, ROOT); // fits: refreshes in the background
+			walked = walk.mock.calls.length;
+			await new Promise((done) => setTimeout(done, 50));
+		} finally {
+			clock.mockRestore();
+			walk.mockRestore();
+		}
+		expect(walked, 'a stale ledger starts a reconcile').toBe(1);
+		// the refreshed totals hold the other instance's 5 entries
+		expect(() => admitStagingIntake(user, one, ROOT, { maxEntries: 5 })).toThrow();
+		admitStagingIntake(user, one, ROOT, { maxEntries: 7 });
 	});
 });
 
