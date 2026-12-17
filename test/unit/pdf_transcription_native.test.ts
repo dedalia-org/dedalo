@@ -910,9 +910,7 @@ describe.if(HAVE_PDF_TOOLS)('Z5: failure lines and the stored weight (RCZ-126, R
 
 	test('RCZ-137: a transcription whose STORED html passes the cap is refused, though its text fits', () => {
 		// The text is 20 KB of `&`: the HTML escapes each to `&amp;` (5×).
-		// HONEST LIMIT: the cap is a frozen config key (min 64 KiB, default 32 MiB), so
-		// the bound is pinned at the function; its one call site (extractTranscription)
-		// is not driven past the default here.
+		// The bound, at the function; its call site is driven by the next leg.
 		const raw = '&'.repeat(20_000);
 		const html = mustGet(buildTranscriptionHtml(raw, 0), 'html');
 		expect(Buffer.byteLength(raw)).toBeLessThan(65_536); // the text fits the cap
