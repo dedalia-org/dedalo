@@ -441,7 +441,7 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		now: Date,
 	): Promise<Record<string, unknown>> {
 		await setValue(sectionId, STEM_SIBLING, stem);
-		const live = `${ROOT}/image/${image.defaultQuality}/${bucketOf(sectionId)}/${stem}.jpg`;
+		const live = `${ROOT}/image/${image?.defaultQuality}/${bucketOf(sectionId)}/${stem}.jpg`;
 		mkdirSync(dirname(live), { recursive: true });
 		writeFileSync(live, bytes);
 		const snapshot = (await readRecord(sectionId)).columns as Record<string, unknown>;
