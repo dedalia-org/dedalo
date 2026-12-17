@@ -83,3 +83,8 @@
   ROUTE (`handleMediaUpload`) runs no install-wide sweep. Mutants red: the boot call
   removed, a no-op tick, a non-idempotent start, a sweep re-added to the route, a stop that
   leaves the first-tick timer.
+
+  *Addendum (review of cb48ee3354, refusal on a double count):* a reconcile walk that overlapped
+  growth admitted during it may count that growth twice (on disk AND added); such totals are an
+  upper bound, so a refusal judged on them walks once more first (bounded: one retry). Gate leg
+  6d in `media_staging_ledger_native` (retry removed / overlap flag dropped each red).

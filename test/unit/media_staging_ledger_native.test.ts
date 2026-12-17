@@ -48,8 +48,10 @@ import {
 	startStagingSweeper,
 	stopStagingSweeper,
 } from '../../src/core/media/ingest/staging_gc.ts';
+import * as stagingQuota from '../../src/core/media/ingest/staging_quota.ts';
 import {
 	admitStagingIntake,
+	prepareStagingLedger,
 	stagingQuotaBytes,
 } from '../../src/core/media/ingest/staging_quota.ts';
 import { type ParsedUpload, receiveUpload } from '../../src/core/media/ingest/upload.ts';
@@ -215,6 +217,33 @@ describe('RCZ-031 the ledger stays correct', () => {
 		rmSync(resolve(stagingBase(ROOT), STAGING_SWEEP_STAMP), { force: true });
 		expect(await maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(1);
 		expect((await receiveUpload(chunk({}), user, ROOT)).complete).toBe(false);
+	});
+});
+
+describe('RCZ-031 a walk that overlapped growth never refuses on its double count', () => {
+	test('6d. growth admitted mid-walk AND seen by the walk is re-walked before a refusal', async () => {
+		const user = 91;
+		const ceilings = { maxEntries: 10 };
+		const one = { bytes: 1, entries: 1, transfers: 0 };
+		let walks = 0;
+		const walk = spyOn(stagingQuota, 'walkStagingTotals').mockImplementation(async () => {
+			walks += 1;
+			// three more entries land while walk 2 runs — and the walk sees them too
+			if (walks === 2) admitStagingIntake(user, { ...one, entries: 3 }, ROOT, ceilings);
+			return { bytes: 0, entries: walks === 1 ? 1 : 4, transfers: 0 };
+		});
+		try {
+			await prepareStagingLedger(user, one, ROOT, ceilings); // walk 1: 1 held
+			admitStagingIntake(user, { ...one, entries: 4 }, ROOT, ceilings); // 5 (cancelled, unseen)
+			const six = { ...one, entries: 6 };
+			// 5 + 6 > 10 → re-read. Walk 2 overlaps the 3: 4 on disk + 3 grown = 7 (a double
+			// count) → 13, refused; walk 3: 4 → 10, which fits
+			await prepareStagingLedger(user, six, ROOT, ceilings);
+			admitStagingIntake(user, six, ROOT, ceilings);
+			expect(walks).toBe(3);
+		} finally {
+			walk.mockRestore();
+		}
 	});
 });
 

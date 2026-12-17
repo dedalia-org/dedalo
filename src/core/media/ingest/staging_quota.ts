@@ -87,6 +87,11 @@ interface UserLedger {
 	inFlight: Promise<void> | null;
 	/** Growth admitted while a walk runs — added to its result. */
 	grownDuringWalk: StagingTotals | null;
+	/**
+	 * Did growth land during the walk behind the totals? Then they may count it twice
+	 * (the walk saw it on disk AND it was added): an upper bound, never a refusal's basis.
+	 */
+	overlapped: boolean;
 }
 
 /**
@@ -114,6 +119,7 @@ function ledgerAt(userRoot: string): UserLedger {
 			totalsRead: 0,
 			inFlight: null,
 			grownDuringWalk: null,
+			overlapped: false,
 		};
 		stagingLedgers.set(userRoot, ledger);
 	}
@@ -227,8 +233,10 @@ function startReconcile(ledger: UserLedger, userId: number, mediaRoot?: string):
 	ledger.inFlight = walkStagingTotals(userId, mediaRoot)
 		.then((walked) => {
 			// Growth recorded during the walk may already be in `walked` too: an
-			// over-count, the safe side — the next reconcile corrects it.
-			if (ledger.grownDuringWalk !== null) addTotals(walked, ledger.grownDuringWalk);
+			// over-count — `overlapped` keeps a refusal from resting on it.
+			const grown = ledger.grownDuringWalk ?? zeroTotals();
+			addTotals(walked, grown);
+			ledger.overlapped = grown.bytes + grown.entries + grown.transfers > 0;
 			ledger.totals = walked;
 			ledger.totalsRead = read;
 			ledger.reconciledAt = startedAt;
@@ -290,7 +298,8 @@ function excess(
  * Makes `userId`'s totals usable without blocking the event loop: never read →
  * awaits a reconcile; `intake` would be REFUSED → awaits a reconcile started after
  * this call, so a refusal is never judged on an over-count left by an unreported
- * decrease; older than {@link LEDGER_MAX_AGE_MS} → refreshes in the background
+ * decrease (and one more when that walk overlapped admitted growth, which it may
+ * have counted twice); older than {@link LEDGER_MAX_AGE_MS} → refreshes in the background
  * (another instance's writes). Never throws (a failed reconcile is logged; the
  * synchronous half then refuses loudly if the totals were never read).
  */
@@ -303,6 +312,11 @@ export async function prepareStagingLedger(
 	const ledger = ledgerAt(userRoot(userId, mediaRoot));
 	if (ledger.totalsRead === 0 || excess(ledger.totals, intake, ceilings) !== null) {
 		await reconcileAfter(ledger, ledger.readsStarted, userId, mediaRoot);
+		// A refusal judged on a walk that overlapped admitted growth may be judging a
+		// double count: walk once more (bounded — a second overlap is judged as is).
+		if (ledger.overlapped && excess(ledger.totals, intake, ceilings) !== null) {
+			await reconcileAfter(ledger, ledger.readsStarted, userId, mediaRoot);
+		}
 		return;
 	}
 	if (Date.now() - ledger.reconciledAt > LEDGER_MAX_AGE_MS && ledger.inFlight === null) {
