@@ -319,8 +319,11 @@ export async function withApplyPreconditions<T>(
 		const { requireFreshBackup } = await import('../src/core/update/preconditions.ts');
 		await (deps.requireBackup ?? (() => requireFreshBackup()))();
 	}
-	const { holdUpdateRunLock } = await import('../src/core/update/door_class.ts');
-	return holdUpdateRunLock('migrate_section_id_locators', body, deps.acquire, deps.runsRoot);
+	const { holdUpdateRunLockForScript } = await import('../src/core/update/door_class.ts');
+	return holdUpdateRunLockForScript('migrate_section_id_locators', body, {
+		...(deps.acquire === undefined ? {} : { acquire: deps.acquire }),
+		...(deps.runsRoot === undefined ? {} : { runsRoot: deps.runsRoot }),
+	});
 }
 
 /**

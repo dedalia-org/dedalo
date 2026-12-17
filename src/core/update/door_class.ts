@@ -573,3 +573,39 @@ export async function holdUpdateRunLock<T>(
 		await lock.release();
 	}
 }
+
+/**
+ * An OPERATOR SCRIPT's apply (scripts/migrate_section_id_locators.ts) holds the UPDATE_RUN
+ * lock for its whole run, as a destructive job does, and meets the same run-door answer
+ * (a run in flight, an open rollback order or restore — RCZ-040) and image-update fence,
+ * before the lock and again under it. It is not a request: the shell that runs it is the
+ * authority (no principal), and the script proves its own backup or waiver first (U-49).
+ * Nothing here is waived that the script met before RCZ-040 (lock + in-flight run + image).
+ */
+export async function holdUpdateRunLockForScript<T>(
+	what: string,
+	body: () => Promise<T>,
+	seams: Partial<
+		Pick<DoorDeps, 'acquire' | 'runsRoot' | 'imageRequestOutstanding' | 'booted'>
+	> = {},
+): Promise<T> {
+	const deps = { ...productionDeps(), ...seams };
+	const fence = async (): Promise<void> => {
+		await refuseOnRunDoorBlock(what, deps.runsRoot, deps.booted);
+		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
+	};
+	await fence();
+	const lock = await deps.acquire();
+	if (lock === null) {
+		throw refused(
+			'run_locked',
+			`${what}: an update or another destructive operation holds the update lock`,
+		);
+	}
+	await underLockOrRelease(lock, fence);
+	try {
+		return await body();
+	} finally {
+		await lock.release();
+	}
+}
