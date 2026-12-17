@@ -135,8 +135,20 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	// B's successful wire save of the control's username wrote a SAVE activity row about
+	// dd128/<control> — swept here (the address lives in misc->dd551, not data). Floored:
+	// the leg always saves, so a predicate that matches nothing is itself a failure.
+	const swept = await sql.unsafe(
+		`DELETE FROM matrix_activity
+		 WHERE section_tipo = 'dd542'
+		   AND misc->'dd551'->0->'value'->>'section_tipo' = $1
+		   AND misc->'dd551'->0->'value'->>'section_id' = $2
+		 RETURNING 1`,
+		[USERS, String(AUTHZ_CONTROL_USER_ID)],
+	);
 	await removeAuthzDoorFixture();
 	resetSessionStoreForTests();
+	expect(swept.length).toBeGreaterThanOrEqual(1);
 });
 
 describe('A — the level: a credential of an account that outranks the writer is read-only', () => {
