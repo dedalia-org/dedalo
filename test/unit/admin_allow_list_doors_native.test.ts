@@ -74,6 +74,9 @@ import {
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
+
+const VALUE_WRAPPER = /^TS(As|Satisfies|NonNull|TypeAssertion|Instantiation)Expression$/;
+
 import { DB_READY } from '../helpers/db_ready.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -636,31 +639,54 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 	// (dd478 included) applies only to a principal it is GIVEN. Bound by import binding
 	// (renamed, destructured off a dynamic import, a namespace member); `principal:
 	// undefined`/`null`, a missing or opaque options argument, or the function handed on as
-	// a value are offenders. The engine's own internal callers are a reasoned list, live both
-	// ways.
-	const INTERNAL_SEARCH_CALLERS: Record<string, string> = {
-		'src/core/search/sql_assembler.ts':
-			"the definer: its re-entries (children_recursive pre-pass, combined SQO) forward the caller's own options",
-		'src/core/section/record/observers.ts':
-			'observer propagation: finds EVERY referencing record to recompute its stored mirror — an engine write, no row reaches a caller',
-		'src/diffusion/resolve/rdf_graph.ts':
-			'diffusion RDF service lookup on the publication side: the published graph, built by the diffusion runner, not per request',
-		'src/core/relations/order_locators.ts':
-			"save-time sort_data_by_column: re-orders a record's OWN stored locators by a target column — the caller's items come back in a new order, no row or value leaves; their scope applies when they are read",
+	// a value are offenders. The engine's own internal callers are a reasoned list keyed PER
+	// ENCLOSING FUNCTION with an exact site count (review-diff 2 #3/#5/#6): a new unbound
+	// call anywhere — an exempt file included — is red until reasoned in; live both ways.
+	const INTERNAL_SEARCH_CALLERS: Record<string, { sites: number; reason: string }> = {
+		'src/core/search/sql_assembler.ts#searchChildrenRecursiveRoots': {
+			sites: 1,
+			reason:
+				"the definer's children_recursive roots pass: re-enters with the caller's OWN options spread (`{ ...options, idsOnly }` — the principal rides in them)",
+		},
+		'src/core/search/sql_assembler.ts#buildChildrenRecursiveSql': {
+			sites: 2,
+			reason:
+				"the definer's children_recursive plain / combined-SQO re-entries: forward the caller's own options unchanged",
+		},
+		'src/core/section/record/observers.ts#recomputeInfoObserver': {
+			sites: 1,
+			reason:
+				'observer propagation: finds EVERY referencing record to recompute its stored mirror — an engine write, no row reaches a caller',
+		},
+		'src/diffusion/resolve/rdf_graph.ts#servicesRecord': {
+			sites: 1,
+			reason:
+				'diffusion RDF service lookup on the publication side: the published graph, built by the diffusion runner, not per request',
+		},
+		'src/core/relations/order_locators.ts#rankLocatorsByColumns': {
+			sites: 1,
+			reason:
+				"the ONE ranking engine, two callers: save-time sort_data_by_column (re-orders a record's OWN stored locators) and the read-time portal view_order (relation_core rankedForView). It returns only the caller's items in a new order — no row or value leaves — and the read path is safe only because assertViewOrder pair-checks every order-path step (column offered + readable) and scopedPortalPage ranks only the ADMITTED locators",
+		},
 	};
 
 	/** Every buildSearchSql call of `source` without a principal (or the function used as a value). */
 	function unboundSearches(file: string, source: string): string[] {
 		const program = parse(source, { sourceType: 'module', plugins: ['typescript'] }).program;
 		const names = new Set<string>(['buildSearchSql']);
-		walkAst(program, [], (node) => {
+		walkAst(program, [], (node, ancestors) => {
 			if (
 				node.type === 'ImportSpecifier' &&
 				nameOf(node.imported as AstNode) === 'buildSearchSql'
 			) {
 				names.add(nameOf(node.local as AstNode));
 			}
-			if (node.type === 'ObjectProperty' && nameOf(node.key as AstNode) === 'buildSearchSql') {
+			// a DESTRUCTURING binding (`const { buildSearchSql: b } = await import(…)`)
+			if (
+				node.type === 'ObjectProperty' &&
+				ancestors.at(-1)?.type === 'ObjectPattern' &&
+				nameOf(node.key as AstNode) === 'buildSearchSql'
+			) {
 				const value = node.value as AstNode;
 				if (value.type === 'Identifier') names.add(value.name as string);
 			}
@@ -674,21 +700,58 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 				((node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') &&
 					node.computed !== true &&
 					nameOf(node.property as AstNode) === 'buildSearchSql');
-			if (!isRef || ancestors.some((ancestor) => ancestor.type.startsWith('TS'))) return;
+			// a TYPE position is not a use; a TS VALUE wrapper (`as`, `!`, `satisfies`) is looked
+			// through (review-diff 2 #2)
+			if (!isRef || ancestors.some((a) => a.type.startsWith('TS') && !VALUE_WRAPPER.test(a.type)))
+				return;
 			if (parent?.type === 'MemberExpression' && parent.property === node) return;
 			if (parent?.type === 'ImportSpecifier' || parent?.type === 'ExportSpecifier') return;
-			if (parent?.type === 'ObjectProperty' && (parent.key === node || parent.value === node))
+			// a key, or a destructuring binding — but a VALUE in an object literal is a hand-over
+			if (parent?.type === 'ObjectProperty' && parent.key === node && parent.value !== node) return;
+			if (
+				parent?.type === 'ObjectProperty' &&
+				parent.value === node &&
+				ancestors.at(-2)?.type === 'ObjectPattern'
+			)
 				return;
 			if (parent?.type === 'FunctionDeclaration' && parent.id === node) return;
-			if (parent?.type !== 'CallExpression' || parent.callee !== node) {
-				out.push(`${file}:${line} buildSearchSql used as a value`);
+			let position = ancestors.length - 1;
+			let operand: AstNode = node;
+			while (position >= 0 && VALUE_WRAPPER.test((ancestors[position] as AstNode).type)) {
+				operand = ancestors[position] as AstNode;
+				position -= 1;
+			}
+			const user = ancestors[position];
+			const where = `${file}#${enclosingFunction(ancestors)}:${line}`;
+			if (user?.type !== 'CallExpression' || user.callee !== operand) {
+				out.push(`${where} buildSearchSql used as a value`);
 				return;
 			}
-			if (!optionsCarryPrincipal((parent.arguments as AstNode[])[1])) {
-				out.push(`${file}:${line} buildSearchSql without a principal`);
+			if (!optionsCarryPrincipal((user.arguments as AstNode[])[1])) {
+				out.push(`${where} buildSearchSql without a principal`);
 			}
 		});
 		return out;
+	}
+
+	/** The name of the innermost NAMED function holding a node (`<module>` at top level). */
+	function enclosingFunction(ancestors: readonly AstNode[]): string {
+		for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+			const holder = ancestors[index] as AstNode;
+			if (holder.type === 'FunctionDeclaration' && holder.id) return nameOf(holder.id as AstNode);
+			if (
+				(holder.type === 'ObjectMethod' || holder.type === 'ClassMethod') &&
+				holder.computed !== true
+			)
+				return nameOf(holder.key as AstNode);
+			if (
+				holder.type === 'VariableDeclarator' &&
+				(holder.id as AstNode).type === 'Identifier' &&
+				/Function/.test(((holder.init as AstNode | null)?.type as string | undefined) ?? '')
+			)
+				return nameOf(holder.id as AstNode);
+		}
+		return '<module>';
 	}
 
 	/**
@@ -759,6 +822,14 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			planted("import * as sa from './sql_assembler.ts';\nawait sa.buildSearchSql(sqo, {});"),
 		).toBe(1);
 		expect(planted('const b = buildSearchSql;')).toBe(1);
+		// review-diff 2 #2: an object-literal hand-over and TS value wrappers
+		expect(planted('const ops = { find: buildSearchSql };\nawait ops.find(sqo, {});')).toBe(1);
+		expect(planted('const ops = { buildSearchSql };')).toBe(1);
+		expect(planted('await (buildSearchSql as any)(sqo, {});')).toBe(1);
+		expect(planted('await buildSearchSql!(sqo);')).toBe(1);
+		expect(planted('const b = buildSearchSql as typeof buildSearchSql;')).toBe(1);
+		expect(planted('await (buildSearchSql as typeof buildSearchSql)(sqo, { principal });')).toBe(0);
+		expect(planted('type B = typeof buildSearchSql;')).toBe(0);
 		expect(planted('await buildSearchSql(sqo, { principal, idsOnly: true });')).toBe(0);
 		expect(planted('await buildSearchSql(sqo, principal ? { principal } : {});')).toBe(0);
 		expect(
@@ -778,7 +849,7 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 
 		const root = join(import.meta.dir, '..', '..');
 		const offenders: string[] = [];
-		const internalSeen = new Set<string>();
+		const internalSeen = new Map<string, number>();
 		let files = 0;
 		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
 			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
@@ -786,20 +857,27 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 				const text = readFileSync(join(root, file), 'utf8');
 				if (!text.includes('buildSearchSql')) continue;
 				files += 1;
-				const found = unboundSearches(file, text);
-				if (Object.hasOwn(INTERNAL_SEARCH_CALLERS, file)) {
-					if (found.length > 0) internalSeen.add(file);
-					continue;
+				for (const entry of unboundSearches(file, text)) {
+					const site = entry.slice(0, entry.lastIndexOf(':', entry.indexOf(' ')));
+					if (Object.hasOwn(INTERNAL_SEARCH_CALLERS, site)) {
+						internalSeen.set(site, (internalSeen.get(site) ?? 0) + 1);
+					} else offenders.push(entry);
 				}
-				offenders.push(...found);
 			}
 		}
 		expect(files).toBeGreaterThan(30);
 		expect(offenders).toEqual([]);
-		// live both ways: an internal row whose file no longer searches unbound is stale
-		expect([...internalSeen].sort()).toEqual(Object.keys(INTERNAL_SEARCH_CALLERS).sort());
-		for (const reason of Object.values(INTERNAL_SEARCH_CALLERS)) {
-			expect(reason.length).toBeGreaterThan(40);
+		// live both ways, per site COUNT: a further unbound call in an exempt function is red,
+		// and a row whose calls are gone is stale
+		expect(Object.fromEntries([...internalSeen].sort())).toEqual(
+			Object.fromEntries(
+				Object.entries(INTERNAL_SEARCH_CALLERS)
+					.map(([site, row]) => [site, row.sites])
+					.sort(),
+			),
+		);
+		for (const row of Object.values(INTERNAL_SEARCH_CALLERS)) {
+			expect(row.reason.length).toBeGreaterThan(40);
 		}
 	});
 
