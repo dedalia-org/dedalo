@@ -1060,12 +1060,22 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 				? (node.source as AstNode)
 				: node.type === 'CallExpression' &&
 						(callee?.type === 'Import' ||
-							(callee?.type === 'Identifier' && callee.name === 'require'))
+							(callee?.type === 'Identifier' && callee.name === 'require') ||
+							// import.meta.require(…) (review-diff 8 #5)
+							(callee?.type === 'MemberExpression' &&
+								(callee.object as AstNode).type === 'MetaProperty' &&
+								nameOf(callee.property as AstNode) === 'require'))
 					? (node.arguments as AstNode[])[0]
 					: node.type === 'TSImportEqualsDeclaration'
 						? ((node.moduleReference as AstNode).expression as AstNode | undefined)
 						: undefined;
-		return argument?.type === 'StringLiteral' ? (argument.value as string) : null;
+		if (argument?.type === 'StringLiteral') return argument.value as string;
+		// a template with no expression is a literal too (a non-literal load is censused as
+		// run-time code in ssrf_one_guard_tripwire — DYNAMIC_CODE_SITES)
+		const quasis = argument?.quasis as AstNode[] | undefined;
+		return argument?.type === 'TemplateLiteral' && quasis?.length === 1
+			? ((quasis[0] as AstNode).value as { cooked: string }).cooked
+			: null;
 	}
 
 	/** Every reference site of a ranker in `text`: `file#enclosingFunction` (or `file#<re-export>`). */
@@ -1114,14 +1124,31 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 				}
 				const holder = ancestors[at];
 				const pattern = holder?.type === 'VariableDeclarator' ? (holder.id as AstNode) : null;
+				// FAIL CLOSED (review-diff 8 #0/#4/#5/#7/#12): only a flat destructuring — every key
+				// static, every value a plain binding, no rest — names exactly what it takes (the
+				// ObjectPattern rule above then counts a ranker taken)
 				const destructured =
 					pattern?.type === 'ObjectPattern' &&
-					!(pattern.properties as AstNode[]).some((entry) => entry.type === 'RestElement');
-				// a NAMED member read on the load (`(await import(…)).rankX`) is the member rule's
+					(pattern.properties as AstNode[]).every((entry) => {
+						if (entry.type !== 'ObjectProperty') return false;
+						const key = entry.key as AstNode;
+						if (entry.computed === true && key.type !== 'StringLiteral') return false;
+						const raw = entry.value as AstNode;
+						const value = raw.type === 'AssignmentPattern' ? (raw.left as AstNode) : raw;
+						return value.type === 'Identifier';
+					});
+				// …and a member read NAMED after a ranker is the member rule's; any other read
+				// (`.then(cb)`, `[k]`, `.unrelated`) hands the module on: a site
 				const property = holder?.property as AstNode | undefined;
-				const namedRead =
-					(holder?.type === 'MemberExpression' || holder?.type === 'OptionalMemberExpression') &&
-					(holder.computed !== true || property?.type === 'StringLiteral');
+				const readName =
+					holder?.type !== 'MemberExpression' && holder?.type !== 'OptionalMemberExpression'
+						? null
+						: holder.computed !== true
+							? nameOf(property as AstNode)
+							: property?.type === 'StringLiteral'
+								? (property.value as string)
+								: null;
+				const namedRead = readName !== null && rankers.has(readName);
 				if (!destructured && !namedRead) out.push(`${file}#${enclosingFunction(ancestors)}`);
 			}
 			if (
@@ -1312,6 +1339,16 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		expect(planted("const m = require('./order_locators.ts');")).toBe(1);
 		expect(planted("import m = require('./order_locators.ts');")).toBe(1);
 		expect(planted("const { unrelated } = await import('./order_locators.ts');")).toBe(0);
+		// review-diff 8: .then hand-ons, computed / nested destructuring, other spellings
+		expect(planted("import('./order_locators.ts').then((m) => m[k](a));")).toBe(1);
+		expect(planted("import('./order_locators.ts').then(handler);")).toBe(1);
+		expect(planted("const { [k]: f } = await import('./order_locators.ts');")).toBe(1);
+		expect(
+			planted("const { rankByViewColumn: { call } } = await import('./order_locators.ts');"),
+		).toBe(1);
+		expect(planted('const m = await import(`./order_locators.ts`);\nuse(m);')).toBe(1);
+		expect(planted("const m = import.meta.require('./order_locators.ts');")).toBe(1);
+		expect(planted("(await import('./order_locators.ts')).unrelated;")).toBe(1);
 		// review-diff 5 #4: `implements` is a type position (Babel 8 ClassImplements)
 		expect(
 			planted(
