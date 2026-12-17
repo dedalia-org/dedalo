@@ -529,11 +529,14 @@ describe('every media model is held by the record doors (RCZ-122) — the envelo
 				busy.release();
 			}
 			const removed = await removeSectionMediaFiles(SECTION, identity.sectionId, media);
+			// corpus floor: the walk moved BOTH files (a walk that reached nothing has no errors either)
+			expect(removed.files).toHaveLength(2);
 			expect(removed.errors).toEqual([]);
 			expect(existsSync(tier)).toBe(false);
 			expect(existsSync(envelope)).toBe(false); // RCZ-156: the drawing left the live tree
 			expect(removed.files.some((file) => file.endsWith('.svg'))).toBe(true);
 			const restored = await restoreDeletedSectionMediaFiles(SECTION, identity.sectionId, media);
+			expect(restored.files).toHaveLength(2); // corpus floor: both came back
 			expect(restored.errors).toEqual([]);
 			expect(readFileSync(envelope, 'utf8')).toBe('<svg/>'); // …and came back with the record
 			expect(existsSync(tier)).toBe(true);
