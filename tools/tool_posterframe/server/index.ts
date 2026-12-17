@@ -225,7 +225,8 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
  * language the operator was not looking at. One source for the writer and the sweep.
  */
 async function bornImageLang(imageTipo: string): Promise<string | null> {
-	return (await getTranslatableByTipo(imageTipo)) ? currentDataLang() : null;
+	const translatable = await getTranslatableByTipo(imageTipo);
+	return translatable ? currentDataLang() : null;
 }
 
 /**
