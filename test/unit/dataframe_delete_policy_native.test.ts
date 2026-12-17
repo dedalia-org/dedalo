@@ -135,6 +135,7 @@ const FRAME_SECTION = 'zzdfdp4'; // section: frame-private targets
 const FRAME_NOTE = 'zzdfdp5'; // component_input_text on the frame target
 const PORTAL_TARGET = 'zzdfdp6'; // section: what the main's items point at
 const FRAME_NOTE_2 = 'zzdfdp7'; // a SECOND literal on the frame target (the atomicity case)
+const PORTAL_TARGET_NEW = 'zzdfdp8'; // button_new on PORTAL_TARGET (add_new_element's create door)
 const USER_ID = SUPERUSER_ID;
 /** The one destructive opt-in: soft, row kept. */
 const SOFT = { dataframe: { delete_policy: 'delete_target' } } as const;
@@ -143,6 +144,7 @@ const SOFT = { dataframe: { delete_policy: 'delete_target' } } as const;
 function situationWithSlot(
 	slotProperties: Record<string, unknown>,
 	mainExtra: Record<string, unknown> = {},
+	mainModel = 'component_portal',
 ): Situation {
 	return situation({
 		tld: TLD,
@@ -150,6 +152,7 @@ function situationWithSlot(
 		nodes: [
 			{ tipo: HOST, model: 'section', parent: 'dd14' },
 			{ tipo: PORTAL_TARGET, model: 'section', parent: 'dd14' },
+			{ tipo: PORTAL_TARGET_NEW, model: 'button_new', parent: PORTAL_TARGET },
 			{ tipo: FRAME_SECTION, model: 'section', parent: 'dd14' },
 			{
 				tipo: FRAME_NOTE,
@@ -167,7 +170,7 @@ function situationWithSlot(
 			},
 			{
 				tipo: MAIN,
-				model: 'component_portal',
+				model: mainModel,
 				parent: HOST,
 				properties: {
 					source: {
@@ -224,8 +227,9 @@ let FRAME_TABLE = '';
 async function ensureSlot(
 	slotProperties: Record<string, unknown>,
 	mainExtra: Record<string, unknown> = {},
+	mainModel = 'component_portal',
 ): Promise<void> {
-	current = situationWithSlot(slotProperties, mainExtra);
+	current = situationWithSlot(slotProperties, mainExtra, mainModel);
 	await ensureSituation(current);
 	clearOntologyCaches();
 }
@@ -1025,6 +1029,86 @@ describe('a REPLACE releases frames as a remove does (RCX-308)', () => {
 		// item 1's frame went with it (delete_target applied); item 2's stays
 		expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toEqual([2]);
 		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(frameB)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	// A MONOVALUE main (component_select: the `monovalue` facet) REPLACES its one
+	// item on an insert and on add_new_element — the replaced ids are released.
+	const MONOVALUE_MAIN = 'component_select';
+
+	test('RCZ-092: a monovalue insert replaces the stored items and releases them', async () => {
+		await ensureSlot(SOFT, {}, MONOVALUE_MAIN);
+		const { hostId, frameA, frameB } = await seed();
+		const second = await createSectionRecord(PORTAL_TARGET, USER_ID);
+		const result = await saveComponentData({
+			componentTipo: MAIN,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData: [
+				{
+					action: 'insert',
+					id: null,
+					value: { type: 'dd151', section_tipo: PORTAL_TARGET, section_id: second },
+				},
+			],
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+		const after = (await mainItems(hostId)).map((item) => item.id);
+		expect(after).toHaveLength(1); // replaced, not appended
+		expect(after).not.toContain(1);
+		expect(after).not.toContain(2);
+		expect(await slotEntries(hostId)).toEqual([]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(frameB)).toEqual({ row: true, note: false });
+	}, 30000);
+
+	test('RCZ-092: a monovalue add_new_element replaces the stored items and releases them', async () => {
+		await ensureSlot(SOFT, {}, MONOVALUE_MAIN);
+		const { hostId, frameA, frameB } = await seed();
+		const result = await saveComponentData({
+			componentTipo: MAIN,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'add_new_element', value: PORTAL_TARGET }],
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+		const after = (await mainItems(hostId)).map((item) => item.id);
+		expect(after).toHaveLength(1);
+		expect(after).not.toContain(1);
+		expect(after).not.toContain(2);
+		expect(await slotEntries(hostId)).toEqual([]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(frameB)).toEqual({ row: true, note: false });
+	}, 30000);
+
+	test('an atomic insert into a multivalue main releases nothing (control)', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const second = await createSectionRecord(PORTAL_TARGET, USER_ID);
+		const result = await saveComponentData({
+			componentTipo: MAIN,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData: [
+				{
+					action: 'insert',
+					id: null,
+					value: { type: 'dd151', section_tipo: PORTAL_TARGET, section_id: second },
+				},
+			],
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+		expect((await mainItems(hostId)).map((item) => item.id)).toEqual(
+			expect.arrayContaining([1, 2]),
+		);
+		expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toEqual([1, 2]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
 		expect(await targetState(frameB)).toEqual({ row: true, note: true });
 	}, 30000);
 

@@ -137,3 +137,54 @@ export function assertLinear<T>(
 	}
 	return measure;
 }
+
+/**
+ * THE ASYNC TWIN of assertLinear — the same discipline for a call that awaits
+ * (a request build, a DB-backed judge): `run(n)` is timed whole at N and 4N
+ * (the caller builds its input inside, so its cost must be part of what scales),
+ * N grown from `startN` (doubled) until the small run reaches MIN_SMALL_MS or
+ * `maxN / 4`, one warm-up run first, the pairs INTERLEAVED, the minimum of
+ * REPEATS kept, ONE re-measure before any red, and the absolute floor verdict
+ * when the small run stays under MIN_SMALL_MS at the cap.
+ */
+export async function assertLinearAsync(
+	label: string,
+	run: (n: number) => Promise<unknown>,
+	startN: number,
+	maxN = DEFAULT_MAX_N,
+): Promise<ScalingMeasure> {
+	await run(startN); // warm: first-call caches, JIT
+	let first = await measureAtAsync(run, startN);
+	while (first.smallMs < MIN_SMALL_MS && first.n * 8 <= maxN) {
+		first = await measureAtAsync(run, first.n * 2);
+	}
+	const measure = breachesLinear(first) ? await measureAtAsync(run, first.n) : first;
+	if (measure.smallMs < MIN_SMALL_MS) {
+		if (measure.largeMs < FLOOR_MS) return { ...measure, tooCheapToTime: true };
+		throw new Error(
+			`NOT LINEAR — ${describeScaling(label, measure)} (small run under ${MIN_SMALL_MS} ms at the N cap)`,
+		);
+	}
+	if (!(measure.ratio < LINEAR_RATIO_CEILING)) {
+		throw new Error(`NOT LINEAR — ${describeScaling(label, measure)}`);
+	}
+	return measure;
+}
+
+/** The interleaved N / 4N measure of an async run at a fixed N. */
+async function measureAtAsync(
+	run: (n: number) => Promise<unknown>,
+	n: number,
+): Promise<ScalingMeasure> {
+	let smallMs = Number.POSITIVE_INFINITY;
+	let largeMs = Number.POSITIVE_INFINITY;
+	for (let index = 0; index < REPEATS; index += 1) {
+		let started = performance.now();
+		await run(n);
+		smallMs = Math.min(smallMs, performance.now() - started);
+		started = performance.now();
+		await run(n * 4);
+		largeMs = Math.min(largeMs, performance.now() - started);
+	}
+	return { n, smallMs, largeMs, ratio: largeMs / Math.max(smallMs, 0.001) };
+}

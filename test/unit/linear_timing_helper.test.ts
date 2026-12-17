@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { assertLinear } from '../helpers/linear_timing.ts';
+import { assertLinear, assertLinearAsync } from '../helpers/linear_timing.ts';
 
 /** Busy work proportional to `units` (not optimisable away: the sum is returned). */
 function spin(units: number): number {
@@ -71,5 +71,51 @@ describe('assertLinear', () => {
 				64,
 			),
 		).toThrow('NOT LINEAR');
+	});
+});
+
+describe('assertLinearAsync (the awaiting twin)', () => {
+	const later = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
+
+	test('a quadratic async run is NOT linear', async () => {
+		await expect(
+			assertLinearAsync('quadratic async stub', (n) => later(() => spin(n * n)), 64, 1 << 14),
+		).rejects.toThrow('NOT LINEAR');
+	});
+
+	test('a linear async run is linear, N grown until measurable', async () => {
+		const measure = await assertLinearAsync(
+			'linear async stub',
+			(n) => later(() => spin(n * 64)),
+			16,
+		);
+		expect(measure.tooCheapToTime).toBeUndefined();
+		expect(measure.smallMs).toBeGreaterThanOrEqual(4);
+		expect(measure.n).toBeGreaterThan(16); // grown, not ratio'd at the start size
+	});
+
+	test('a constant sub-ms async run at the N cap is judged by the absolute floor', async () => {
+		const busy = (ms: number) => {
+			const until = performance.now() + ms;
+			while (performance.now() < until) {}
+		};
+		const measure = await assertLinearAsync(
+			'sub-ms async stub',
+			(n) => later(() => busy(n > 16 ? 0.3 : 0.02)),
+			8,
+			64,
+		);
+		expect(measure.tooCheapToTime).toBe(true);
+	});
+
+	test('a sub-ms small async run whose 4N run is expensive is red', async () => {
+		await expect(
+			assertLinearAsync(
+				'cliff async stub',
+				(n) => later(() => (n > 16 ? spin(40_000_000) : spin(100))),
+				8,
+				64,
+			),
+		).rejects.toThrow('NOT LINEAR');
 	});
 });

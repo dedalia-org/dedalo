@@ -16,8 +16,13 @@
 | MCP tool arguments past `SERVER_REQUEST_*` structure bounds (stdio or HTTP bridge) | reached zod and the handler | `request.budget_exceeded`, before zod |
 | MCP `order` / filter `and`/`or` past the SQO clause bound; `path` past the path-step bound; `find_or_create` `match`/`set` past the clause bound | accepted | `request.invalid` (zod `.max()`) |
 
-A dropped date clause under `$and` narrows nothing — identical to every other non-date text the
-picker sends; a caller who means "no match" for such text sends no date clause.
+**Deliberate widening under `$and` (RCZ-100, kept by owner ruling 2026-12-17).** A dropped date
+clause contributes NOTHING to its group, in every group. Under `$or` that is the picker's intent
+(the text matches through its other leaves). Under `$and` it WIDENS the result: `$and[date '#12',
+X]` returns every record matching `X`, where before the whole search failed (503) and a strict
+reading would return none. That widening is the contract, the same rule every other non-date text the
+picker sends already follows. It is not a "no match". A caller who means "no match" for such text
+sends no date clause (or an explicit `q_operator`, which still refuses: row 3).
 
 ## Gates
 

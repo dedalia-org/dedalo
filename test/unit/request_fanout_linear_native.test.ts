@@ -45,7 +45,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
-import { assertLinear, LINEAR_RATIO_CEILING } from '../helpers/linear_timing.ts';
+import { assertLinear, assertLinearAsync } from '../helpers/linear_timing.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 
 const SECTION = ACL_GRANTED_SECTION; // test3
@@ -80,42 +80,6 @@ async function stageOneShow(
 	};
 	const items = await withLangs(() => buildRequestConfigFromRqo(rqo, sectionElement, principal));
 	return (items?.[0]?.show.ddo_map ?? []) as unknown as Record<string, unknown>[];
-}
-
-/**
- * assertLinear's discipline (test/helpers/linear_timing.ts) for an ASYNC call:
- * N and 4N INTERLEAVED, the minimum of 5 each, one re-measure before any red;
- * a 4N run under FLOOR_MS is too cheap to be a hazard whatever its ratio.
- */
-async function assertLinearAsync(
-	label: string,
-	run: (size: number) => Promise<unknown>,
-	size: number,
-): Promise<void> {
-	const FLOOR_MS = 32;
-	const pair = async (): Promise<{ small: number; large: number }> => {
-		let small = Number.POSITIVE_INFINITY;
-		let large = Number.POSITIVE_INFINITY;
-		for (let index = 0; index < 5; index += 1) {
-			for (const [n, set] of [
-				[size, (ms: number) => (small = Math.min(small, ms))],
-				[4 * size, (ms: number) => (large = Math.min(large, ms))],
-			] as const) {
-				const started = performance.now();
-				await run(n);
-				set(performance.now() - started);
-			}
-		}
-		return { small, large };
-	};
-	await run(size); // warm
-	let measured = await pair();
-	if (measured.large >= LINEAR_RATIO_CEILING * measured.small) measured = await pair();
-	const { small, large } = measured;
-	if (large < FLOOR_MS) return;
-	expect(large, `${label}: t(4N)=${large.toFixed(1)}ms t(N)=${small.toFixed(1)}ms`).toBeLessThan(
-		LINEAR_RATIO_CEILING * small,
-	);
 }
 
 describe('request fan-out is linear (C3 S1 sites)', () => {
