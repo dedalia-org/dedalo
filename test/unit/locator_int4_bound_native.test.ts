@@ -20,7 +20,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readExistingSectionIds, readMatrixRecordBatch } from '../../src/core/db/matrix.ts';
+import {
+	readExistingSectionIds,
+	readMatrixRecord,
+	readMatrixRecordBatch,
+} from '../../src/core/db/matrix.ts';
 import {
 	lockMatrixRowsForKeyShare,
 	lockMatrixRowsForUpdate,
@@ -64,7 +68,16 @@ describe('RCZ-076: an id past int4 names no row', () => {
 			],
 			userId: -1,
 		});
-		expect(JSON.stringify(outcome)).toContain(String(PAST_INT4));
+		expect(outcome.ok).toBe(true);
+		// the stored row holds the dangling locator (never refused, never dropped)
+		const stored = await readMatrixRecord(table, SECTION, host);
+		const links = ((stored?.columns.relation as Record<string, unknown[]> | null)?.[PORTAL] ??
+			[]) as { section_tipo?: unknown; section_id?: unknown }[];
+		expect(
+			links.some(
+				(link) => link.section_tipo === SECTION && String(link.section_id) === String(PAST_INT4),
+			),
+		).toBe(true);
 	});
 
 	test('L2 the row lock doors drop it like a missing row', async () => {

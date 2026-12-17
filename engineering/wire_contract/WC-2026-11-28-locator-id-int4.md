@@ -46,3 +46,17 @@ breakdown, count over past-int4, string, non-integer ids).
   Gate: `test/unit/tm_filter.test.ts` 'the int4 law on a TM history pin' — the refusal leg, plus
   a CONTROL on a TM row the test plants that counts exactly that row. An implementation refusing
   every pin is red. No fixture change.
+
+## Addendum 2026-12-17 — the row doors (RCZ-076)
+
+The int4 law reaches the record doors that bound ids as `::int[]`: the save
+door's pre-lock (`section_record/locator_targets.ts addressOf`), the row lock
+grouping (`db/matrix_write.ts groupRowsForLocking`) and the batch readers
+(`db/matrix.ts readExistingSectionIds` / `readMatrixRecordBatch`, which feed a
+CSV import's id sets and list pages). Before: a relation save, import or batch
+read naming a `section_id` past 2 147 483 647 failed with 22003 →
+`internal.unexpected` (500), nothing stored. After: such an id names no row — the
+save stores the dangling locator (dangling locators are allowed: a save never
+refuses a locator to a missing record), the lock doors skip it, the batch readers
+answer it absent. No frozen fixture covers it; no re-harvest. Gate:
+`test/unit/locator_int4_bound_native.test.ts` L1–L3.
