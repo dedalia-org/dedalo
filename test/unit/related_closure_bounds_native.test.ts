@@ -212,14 +212,16 @@ test('the node wall governs only the walk that expands every hit (review-diff 20
  * table lookup (getMatrixTableFromTipo → null: no record) are spied, so no
  * statement reaches a database.
  */
-function spyRealDoors(): { limits: unknown[]; restore: () => void } {
+function spyRealDoors(
+	hits: (sectionId: number) => { section_tipo: string; section_id: number }[] = () => [],
+): { limits: unknown[]; restore: () => void } {
 	const limits: unknown[] = [];
 	const inverse = spyOn(searchRelated, 'findInverseReferences').mockImplementation((async (
-		_filter: unknown,
+		filter: { section_id: number }[],
 		options: { limit?: unknown },
 	) => {
 		limits.push(options.limit);
-		return [];
+		return hits(Number(filter[0]?.section_id));
 	}) as never);
 	const table = spyOn(resolver, 'getMatrixTableFromTipo').mockImplementation(
 		(async () => null) as never,
@@ -270,15 +272,32 @@ test('the REAL graph IO doors carry the wall to the DB read: default and the emi
 });
 
 test('a page derived from a known class reads its root hop walled — a memo hit, no second read (review pass 4)', async () => {
-	const doors = spyRealDoors();
+	// the root (0) is pointed at by node 1: a re-walk would also ask node 1's hop
+	const doors = spyRealDoors((id) => (id === 0 ? [{ section_tipo: SECTION, section_id: 1 }] : []));
 	try {
-		const io = memoizedGraphIO();
+		const memo = memoizedGraphIO();
+		const log: string[] = [];
+		const io: RelatedGraphIO = {
+			getInverse: (tipo, sectionTipo, sectionId, wall) => {
+				log.push(`inverse ${sectionId} ${wall ?? 'all'}`);
+				return memo.getInverse(tipo, sectionTipo, sectionId, wall);
+			},
+			readStored: (tipo, sectionTipo, sectionId) => {
+				log.push(`stored ${sectionId}`);
+				return memo.readStored(tipo, sectionTipo, sectionId);
+			},
+		};
 		const classes: RelatedClassMemo = new Map();
+		const wall = RELATED_CLOSURE_BOUNDS.maxNodes;
 		await closurePage(COMPONENT, ROOT, 'lg-nolan', io, classes);
-		expect(doors.limits).toEqual([RELATED_CLOSURE_BOUNDS.maxNodes + 1]); // FLOOR: the walk read it
+		expect(log).toContain(`inverse 1 ${wall}`); // FLOOR: the walk expanded node 1
 		expect(classes.size).toBeGreaterThan(0); // FLOOR: the class was remembered
-		await closurePage(COMPONENT, ROOT, 'lg-nolan', io, classes); // memberPage → rootOnlyStoredKeys
-		expect(doors.limits).toEqual([RELATED_CLOSURE_BOUNDS.maxNodes + 1]);
+		const reads = doors.limits.length;
+		log.length = 0;
+		await closurePage(COMPONENT, ROOT, 'lg-nolan', io, classes);
+		// memberPage → rootOnlyStoredKeys: the root's own two reads, walled — no re-walk
+		expect([...log].sort()).toEqual([`inverse 0 ${wall}`, 'stored 0']);
+		expect(doors.limits.length).toBe(reads); // both answered by the memo
 	} finally {
 		doors.restore();
 	}

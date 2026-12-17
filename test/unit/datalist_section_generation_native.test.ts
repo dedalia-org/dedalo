@@ -43,12 +43,12 @@
  *     falls to the global gate: an unrelated write keeps it out and evicts it.
  *  11. LATER HOPS (pass 3 #7): H.HP → A.AP2 → C.CN, AP2 targeting C and D
  *     (one table): EVERY hop's candidates join the set, not only the first's —
- *     a D write gates and evicts the list. NOT gated here: that a hop resolves
- *     its candidates FROM the previous hop's (the `sources` chaining) — a
- *     static config names the same targets from any source, and a `self`
- *     config only names sections already in the set; it is load-bearing only
- *     for a source-model twin (`section_model`), which needs an ontology
- *     pairing this file does not build (reported open, pass 4).
+ *     a D write gates and evicts the list.
+ *  12. CHAINED SOURCES (pass 5): each hop resolves its candidates FROM the
+ *     previous hop's (`sources` chaining — load-bearing for a source-relative
+ *     config such as a `section_model` twin, which a static config cannot
+ *     show): the second hop is asked with the first hop's answer as its
+ *     sources, observed on hop_scope.hopCandidateSections itself.
  *  Legs 2, 3 and 7 floor at TWO write rounds inside the build (one round can
  *  land before the build's generation snapshot).
  *
@@ -58,10 +58,11 @@
  * red; datalistDependencies answering the target sections always → 6 red;
  * the filter's path sections left out of the dependencies → 7 red; the hop's
  * candidate sections left out (declared section only) → 8 red; the computed-step
- * check removed → 10 red; only the first hop expanded → 11 red.
+ * check removed → 10 red; only the first hop expanded → 11 red; the sources not
+ * chained (the search's sections on every hop) → 12 red.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { withTransaction } from '../../src/core/db/postgres.ts';
 import {
@@ -69,6 +70,7 @@ import {
 	type DatalistItem,
 	getDatalist as getComponentDatalist,
 } from '../../src/core/relations/datalist.ts';
+import * as hopScope from '../../src/core/search/hop_scope.ts';
 import {
 	currentDerivedGenerations,
 	fireSaveEvent,
@@ -410,15 +412,7 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 	});
 
 	test('11. LATER HOPS: every hop’s candidate sections are dependencies', async () => {
-		const chained = structuredClone(CANDIDATE_PROPERTIES);
-		const leaf = chained.source.request_config[0]?.sqo.fixed_filter[0]?.value[0] as {
-			path: { section_tipo: string; component_tipo: string }[];
-		};
-		leaf.path = [
-			{ section_tipo: H, component_tipo: HP },
-			{ section_tipo: A, component_tipo: AP2 },
-			{ section_tipo: C, component_tipo: CN },
-		];
+		const chained = chainedProperties();
 		const during = await buildWhile('zzdlgen11a', () => fireSaveEvent(D), chained);
 		expect(during.rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
 		expect(during.memoized).toBe(false);
@@ -430,4 +424,38 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 		await fireSaveEvent(D);
 		expect(await getDatalist('zzdlgen11a', chained, OWNER, LANG)).not.toBe(first);
 	});
+
+	test('12. CHAINED SOURCES: a hop is resolved from the previous hop’s candidates', async () => {
+		const calls: { sources: readonly string[]; answer: string[] }[] = [];
+		const real = hopScope.hopCandidateSections;
+		const spy = spyOn(hopScope, 'hopCandidateSections').mockImplementation(async (step) => {
+			const answer = await real(step);
+			calls.push({ sources: [...step.sourceSections], answer });
+			return answer;
+		});
+		try {
+			clearDatalistCache();
+			await getDatalist('zzdlgen12a', chainedProperties(), OWNER, LANG);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls.length).toBe(2); // FLOOR: both hops were resolved
+		expect(calls[0]?.sources).toEqual([H]); // the first hop: the search's sections
+		expect(calls[0]?.answer.sort()).toEqual([A, B].sort());
+		expect([...(calls[1]?.sources ?? [])].sort()).toEqual([A, B].sort()); // chained
+	});
 });
+
+/** Leg 11/12's two-hop path: H.HP → A.AP2 → C.CN. */
+function chainedProperties(): typeof CANDIDATE_PROPERTIES {
+	const chained = structuredClone(CANDIDATE_PROPERTIES);
+	const leaf = chained.source.request_config[0]?.sqo.fixed_filter[0]?.value[0] as {
+		path: { section_tipo: string; component_tipo: string }[];
+	};
+	leaf.path = [
+		{ section_tipo: H, component_tipo: HP },
+		{ section_tipo: A, component_tipo: AP2 },
+		{ section_tipo: C, component_tipo: CN },
+	];
+	return chained;
+}
