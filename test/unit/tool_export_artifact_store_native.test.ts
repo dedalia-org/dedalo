@@ -2268,6 +2268,8 @@ describe('RCZ-036 — request retention and the recorded columns', () => {
 					x: [[], [], []],
 					path: [{ section_tipo: 'test3', component_tipo: 'test52', name: 'n', y: { z: [] } }],
 				},
+				// the producer reads a step's section_tipo as string | string[] (review fold)
+				{ id: 'c2', path: [{ section_tipo: ['test3'], component_tipo: 'test52', model: [[1]] }] },
 			],
 		});
 		expect(recorded.ar_ddo_to_export).toEqual([
@@ -2277,6 +2279,7 @@ describe('RCZ-036 — request retention and the recorded columns', () => {
 				value_with_parents: true,
 				path: [{ section_tipo: 'test3', component_tipo: 'test52', name: 'n' }],
 			},
+			{ id: 'c2', path: [{ section_tipo: ['test3'], component_tipo: 'test52' }] },
 		]);
 	});
 });

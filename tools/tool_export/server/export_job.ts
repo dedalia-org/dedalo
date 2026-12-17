@@ -463,20 +463,31 @@ const EXPORT_PATH_STEP_KEYS = [
 	'fields_separator',
 ] as const;
 
-/** `source`'s `keys` whose value is a scalar (string, number, boolean, null). */
+/** A scalar (string, number, boolean, null). */
+function isScalar(value: unknown): boolean {
+	return value === null || ['string', 'number', 'boolean'].includes(typeof value);
+}
+
+/**
+ * `source`'s `keys` whose value is a scalar or a FLAT LIST of scalars — the
+ * producer reads a step's section_tipo as `string | string[]` (grid.ts
+ * RawPathStep; element [0]), so a list of scalars is a value, not junk. A
+ * nested structure is dropped.
+ */
 function scalarKeys(source: unknown, keys: readonly string[]): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
 	if (source === null || typeof source !== 'object' || Array.isArray(source)) return out;
 	for (const key of keys) {
 		const value = (source as Record<string, unknown>)[key];
-		if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) out[key] = value;
+		if (isScalar(value)) out[key] = value;
+		else if (Array.isArray(value) && value.every(isScalar)) out[key] = [...value];
 	}
 	return out;
 }
 
 /**
  * One declared column AS RECORDED (RCZ-036): its known keys with scalar
- * values, and its path as steps of the keys the producer reads. A non-object
+ * (or flat scalar-list) values, and its path as steps of the keys the producer reads. A non-object
  * entry is kept as given (the producer refuses it, loudly).
  */
 function recordedExportDdo(ddo: unknown): unknown {
