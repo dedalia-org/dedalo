@@ -958,9 +958,16 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   hours on a large section — holding at most ONE read in flight (a slow
   database skips ticks rather than stacking reads). The two converge when the
   job ends or the client goes; a growing gap means loops outlive their clients.
-  Unlike the queue stream it has no hard lifetime yet (a lifetime needs the
-  client to reconnect a still-running job's stream), so its bound on a dropped
-  peer is the 2 s state heartbeat / 15 s comment heartbeat write.
+  It has the queue stream's 15-minute hard lifetime (the same constant): a
+  still-running job's stream then ends with its last state and
+  `reconnect: true`, and the client reopens `get_process_status` for the same
+  process id. So a gap self-heals within ~15 min here too.
+- **The per-user follow-stream cap (RCZ-187)** — one user holds at most 4 open
+  diffusion follow streams (`diffuse`, `get_process_status`, `follow_queue`
+  together). Past it a new one is refused `diffusion.too_many_streams`
+  {limit} (429, retryable) before anything runs — for `diffuse`, before the job
+  is queued. A stream gives its slot back however it ends. A user who keeps
+  hitting it has tabs or a script holding streams open.
 - **Table-statistics health (WC-073)** — the Database-info panel computes a
   `statistics` verdict and shows a warning when it reads `degraded`. Two
   signals: tables ≥64 MB with `last_analyze` AND `last_autoanalyze` NULL, and

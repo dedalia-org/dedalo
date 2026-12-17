@@ -57,6 +57,9 @@ export interface ProgressData {
 	total_time: string;
 	errors: string[];
 	result?: Record<string, unknown>;
+	/** Set only on the job stream's max-lifetime final frame (RCZ-187): the job is still
+	 * running (`is_running: true`) — reconnect with get_process_status, nothing is wrong. */
+	reconnect?: true;
 }
 
 const encoder = new TextEncoder();

@@ -1433,6 +1433,18 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **A publication progress window now reconnects every 15 minutes, and one user can have at most 4 open at once.**
+
+    Each open publication progress window (the progress bar of a publication, and the maintenance
+    panel's live queue) keeps reading from the database for as long as it is open. Nothing ended one
+    whose browser tab had gone away without saying so, and one user could open any number of them. A
+    progress window's connection now ends after 15 minutes, as the live queue's already did. Its last
+    message says the publication is still running and asks the window to reconnect. One user can have
+    at most 4 such windows open at once. A fifth is refused with a message that says so, and a
+    publication started from it is not queued. Closing a window frees its place.
+
+    Wire contract: `WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap`.
+
 - **Each Dédalo process may now hold one more database connection while a database update runs after start-up; the connection budget is now 4 more than the pool sizes.**
 
     Some database updates run after the server has started (they build indexes or widen columns without stopping the site). Such an update now runs on a connection of its own instead of borrowing one from the request pool. When the update reconnects the pools, the old connections now close at once; before, they stayed open until the update finished. The connection budget for each process is now `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` (18 with the defaults). The database settings page also now counts the connection every process keeps open so that other processes can tell it is alive, which it left out before, and its pool-size figure for a server with two publication runners is corrected from 36 to 54 connections. Check that the server, each publication runner and any other Dédalo process together still stay below PostgreSQL's `max_connections`.
@@ -3016,7 +3028,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 103 entries"
+??? note "Wire contract — 104 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3121,6 +3133,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-publication-api-v2-empty-param-absent`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
     - `WC-2026-12-17-section-terms-id-identity`
+    - `WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

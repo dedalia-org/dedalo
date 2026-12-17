@@ -2127,6 +2127,20 @@ export const ERROR_REGISTRY = {
 		disclosure: 'public',
 		retryable: true,
 	},
+	// A user past the per-user cap on concurrent diffusion follow streams (RCZ-187, owner
+	// ruling 2026-12-18: diffuse / get_process_status / follow_queue — each one a poll loop on
+	// the shared pool for its whole life). Refused before anything runs; for diffuse, before
+	// the job is queued. Retryable: a closed stream gives its slot back. `limit` = the cap.
+	'diffusion.too_many_streams': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_diffusion_too_many_streams',
+		message: 'This user already has the maximum number of publication progress streams open',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
+	},
 	'diffusion.runner_spawn_failed': {
 		category: 'unavailable',
 		status: 503,
@@ -2845,6 +2859,20 @@ export const ERROR_REGISTRY = {
 		disclosure: 'public',
 		retryable: false,
 		details_keys: ['count', 'limit'],
+	},
+	// A non-superuser past the per-user cap on LIVE (queued + running) maintenance-lane
+	// jobs (RCZ-142, owner ruling 2026-12-18; DEDALO_JOB_LANE_MAINTENANCE_PER_USER). Refused
+	// in scheduleBackground in the same synchronous step that would queue the job, so
+	// nothing is queued. Retryable: a finished job gives its place back. `limit` = the cap.
+	'tool.too_many_maintenance_jobs': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_tool_too_many_maintenance_jobs',
+		message: 'This user already has the maximum number of maintenance jobs queued or running',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
 	},
 	/**
 	 * NOTICES of tool_import_zotero.import_files, never thrown (owner rulings

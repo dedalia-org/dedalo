@@ -52,7 +52,7 @@ import {
 	STALE_AFTER_SECONDS,
 	schedulerTick,
 } from '../jobs/scheduler.ts';
-import type { QueueFrame } from '../jobs/sse.ts';
+import type { ProgressData, QueueFrame } from '../jobs/sse.ts';
 import {
 	encodeQueueSseChunk,
 	encodeSseChunk,
@@ -68,6 +68,7 @@ import {
 	OPERATOR_AUDIT_BUDGET,
 	sweepPhantomLangs,
 } from '../targets/mariadb/lang_sweep.ts';
+import { admitFollowStream } from './follow_stream_slots.ts';
 
 /**
  * The dd1758 drain's advisory-lock key, re-exported through the FACADE — ONE
@@ -176,23 +177,38 @@ export function buildJobFollowStream(
 	resolveJob: () => Promise<DiffusionJobRow | null>,
 	processIdForNotFound: string,
 	pollMs: number,
-	/** heartbeatMs: a gate's seam (the period is DIFFUSE/STATUS_COMMENT_HEARTBEAT_MS otherwise). */
-	options: { commentHeartbeat: boolean; heartbeatMs?: number },
+	/**
+	 * heartbeatMs / maxMs: a gate's seams (the periods are DIFFUSE/STATUS_COMMENT_HEARTBEAT_MS
+	 * and FOLLOW_STREAM_MAX_MS otherwise). onClose: called ONCE when the stream closes, any
+	 * way it ends (the follow-stream slot's release).
+	 */
+	options: {
+		commentHeartbeat: boolean;
+		heartbeatMs?: number;
+		maxMs?: number;
+		onClose?: () => void;
+	},
 ): ReadableStream<Uint8Array> {
 	let pollTimer: ReturnType<typeof setInterval> | undefined;
 	let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+	let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 	let lastSerialized = '';
+	let lastSnapshot: ProgressData | null = null;
 	let closed = false;
 
 	// The leak alarm the queue stream already has (RCZ-187): opened and closed must converge
-	// once the last client of a job is gone. cleanup() is idempotent, so the close counter is
-	// gated on the transition, not the call.
+	// once the last client of a job is gone. cleanup() is idempotent, so the close counter and
+	// the slot release are gated on the transition, not the call.
 	incrementCounter('diffusion_job_streams_opened');
 	const cleanup = () => {
-		if (!closed) incrementCounter('diffusion_job_streams_closed');
+		if (!closed) {
+			incrementCounter('diffusion_job_streams_closed');
+			options.onClose?.();
+		}
 		closed = true;
 		if (pollTimer !== undefined) clearInterval(pollTimer);
 		if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
+		if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
 	};
 
 	return new ReadableStream<Uint8Array>({
@@ -225,6 +241,7 @@ export function buildJobFollowStream(
 						return;
 					}
 					const snapshot = progressDataFromJob(job);
+					lastSnapshot = snapshot;
 					// total_time ticks every second while running — strip it from the
 					// change signature so we emit on REAL changes plus heartbeats,
 					// not every poll.
@@ -280,11 +297,33 @@ export function buildJobFollowStream(
 				options.heartbeatMs ??
 					(options.commentHeartbeat ? STATUS_COMMENT_HEARTBEAT_MS : DIFFUSE_HEARTBEAT_MS),
 			);
+			// THE hard lifetime (RCZ-187, the queue stream's deadline note): a job may run for
+			// hours, and nothing in-process proves a dropped socket fires cancel(). The final
+			// frame is the last state seen, still running, with reconnect:true — the client
+			// reopens get_process_status for the same process_id; nothing is wrong.
+			deadlineTimer = setTimeout(() => {
+				if (closed) return;
+				push(encodeSseChunk(reconnectFrame(lastSnapshot, processIdForNotFound)));
+				finish();
+			}, options.maxMs ?? FOLLOW_STREAM_MAX_MS);
 		},
 		cancel() {
 			cleanup();
 		},
 	});
+}
+
+/** The job stream's max-lifetime final frame: the last state seen (or a bare running one). */
+function reconnectFrame(last: ProgressData | null, processId: string): ProgressData {
+	const base: ProgressData = last ?? {
+		process_id: processId,
+		is_running: true,
+		started_at: Date.now(),
+		data: { msg: '', counter: 0, total: 0 },
+		total_time: '0 sec',
+		errors: [],
+	};
+	return { ...base, is_running: true, reconnect: true };
 }
 
 /** ApiResult carrying an SSE stream (server.ts turns it into the raw Response). */
@@ -302,8 +341,12 @@ function sseResult(stream: ReadableStream<Uint8Array>): ApiResult {
 const QUEUE_POLL_MS = 1000;
 /** Same 15s comment cadence as get_process_status — but unconditional here. */
 const QUEUE_HEARTBEAT_MS = STATUS_COMMENT_HEARTBEAT_MS;
-/** Hard lifetime cap; see the deadline note in buildQueueFollowStream. */
-const QUEUE_STREAM_MAX_MS = 900000;
+/**
+ * THE hard lifetime of every diffusion follow stream — the queue feed and the job progress
+ * stream alike (RCZ-187); see the deadline note in buildQueueFollowStream. A stream past it
+ * sends a final `reconnect: true` frame and closes.
+ */
+const FOLLOW_STREAM_MAX_MS = 900000;
 
 /** What a queue tick reads: the active set plus the scheduler's own state. */
 export interface QueueSnapshot {
@@ -340,7 +383,7 @@ export interface QueueSnapshot {
  */
 export function buildQueueFollowStream(
 	resolveSnapshot: () => Promise<QueueSnapshot>,
-	options: { pollMs: number; maxMs: number; heartbeatMs?: number },
+	options: { pollMs: number; maxMs: number; heartbeatMs?: number; onClose?: () => void },
 ): ReadableStream<Uint8Array> {
 	const heartbeatMs = options.heartbeatMs ?? QUEUE_HEARTBEAT_MS;
 	let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -355,13 +398,16 @@ export function buildQueueFollowStream(
 	 * because no test in this codebase can assert that a dropped socket fires
 	 * cancel(). A persistent gap between these two on /api/v1/counters means
 	 * poll loops are outliving their clients; they should converge within
-	 * QUEUE_STREAM_MAX_MS of the last tab closing. cleanup() is idempotent
+	 * FOLLOW_STREAM_MAX_MS of the last tab closing. cleanup() is idempotent
 	 * (deadline-then-cancel is a normal sequence), so the close counter is
 	 * gated on the transition, not the call.
 	 */
 	incrementCounter('diffusion_queue_streams_opened');
 	const cleanup = () => {
-		if (!closed) incrementCounter('diffusion_queue_streams_closed');
+		if (!closed) {
+			incrementCounter('diffusion_queue_streams_closed');
+			options.onClose?.();
+		}
 		closed = true;
 		if (pollTimer !== undefined) clearInterval(pollTimer);
 		if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
@@ -525,7 +571,8 @@ export function queueRefusalStream(msg: string): ApiResult {
  * every field is an id, a number or a state token — so there is nothing to
  * resolve per tick anyway; that is a property of the frame design, not luck.
  */
-export async function followQueueAction(_rqo: Rqo, _principal: Principal): Promise<ApiResult> {
+export async function followQueueAction(_rqo: Rqo, principal: Principal): Promise<ApiResult> {
+	const release = admitFollowStream(principal.userId); // RCZ-187: per-user cap, before any poll
 	return sseResult(
 		buildQueueFollowStream(
 			async () => {
@@ -544,7 +591,7 @@ export async function followQueueAction(_rqo: Rqo, _principal: Principal): Promi
 					jobs: rows.map(queueJobView),
 				};
 			},
-			{ pollMs: QUEUE_POLL_MS, maxMs: QUEUE_STREAM_MAX_MS },
+			{ pollMs: QUEUE_POLL_MS, maxMs: FOLLOW_STREAM_MAX_MS, onClose: release },
 		),
 	);
 }
@@ -642,18 +689,27 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 	// test-process only); every other client key is dropped.
 	const runnerOptions = runnerOptionsFor(options, principal);
 
-	const { job } = await enqueueDiffusionJob({
-		ownerUserId: principal.userId,
-		clientProcessId,
-		spec: {
-			diffusion_element_tipo: elementTipo,
-			section_tipo: sectionTipo,
-			type: typeof options.type === 'string' ? options.type : 'sql',
-			sqo: sqo as unknown as Record<string, unknown>,
-			estimated_total: estimatedTotal,
-			options: runnerOptions as Record<string, unknown>,
-		},
-	});
+	// RCZ-187: the follow stream's per-user slot is taken BEFORE the job is queued — a caller
+	// past the cap is refused with nothing enqueued (never a job running with no stream).
+	const release = admitFollowStream(principal.userId);
+	let job: DiffusionJobRow;
+	try {
+		({ job } = await enqueueDiffusionJob({
+			ownerUserId: principal.userId,
+			clientProcessId,
+			spec: {
+				diffusion_element_tipo: elementTipo,
+				section_tipo: sectionTipo,
+				type: typeof options.type === 'string' ? options.type : 'sql',
+				sqo: sqo as unknown as Record<string, unknown>,
+				estimated_total: estimatedTotal,
+				options: runnerOptions as Record<string, unknown>,
+			},
+		}));
+	} catch (error) {
+		release(); // nothing queued: the slot goes back
+		throw error;
+	}
 
 	// Immediate spawn attempt — no 2s scheduler-tick latency on the first chunk.
 	void schedulerTick();
@@ -666,7 +722,7 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 			() => getOwnedJobById(job.job_id, principal.userId),
 			clientProcessId,
 			DIFFUSE_POLL_MS,
-			{ commentHeartbeat: false },
+			{ commentHeartbeat: false, onClose: release },
 		),
 	);
 }
@@ -702,9 +758,11 @@ export async function getProcessStatusAction(rqo: Rqo, principal: Principal): Pr
 		),
 	);
 	const scope = ownerScope(principal);
+	const release = admitFollowStream(principal.userId); // RCZ-187: per-user cap
 	return sseResult(
 		buildJobFollowStream(() => getJobByClientProcessId(processId, scope), processId, updateRate, {
 			commentHeartbeat: true,
+			onClose: release,
 		}),
 	);
 }

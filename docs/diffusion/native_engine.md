@@ -286,6 +286,7 @@ the shapes below are the `data` payload.
 | `diffuse` | Enqueue-or-attach + SSE stream |
 | `get_process_status` | Reconnect stream by client process label (poll rate honored, `:\n` heartbeat, pinned not-found chunk) |
 | `list_processes` | `data: { processes: progress_data[] }`, 24 h window — the reconnect-by-label predicate **actually works** (the old engine only ever exposed its internal UUID, so the client's reconnect could never match) |
+| — every follow stream | `diffuse`, `get_process_status` and `follow_queue` end after 15 minutes with a final frame carrying `reconnect: true` (for a job: its last state, `is_running: true`; reopen `get_process_status` for the same label). A user holds at most 4 of them open at once; past that a new one is refused `diffusion.too_many_streams` {limit} (429, retryable), and for `diffuse` nothing is queued. |
 | `cancel_process` | `data: { cancelled, message }` — owner-scoped; a cancel that finds nothing is not a failure (`cancelled: false`); a malformed id is refused as `diffusion.invalid_process_id` |
 | `get_diffusion_info` | Panel descriptors from the virtual tree, with a real per-target-database `connection_status` (`{ ok, message }`, plus `code` when `ok` is `false`; `null` for non-MariaDB formats — WC-065). This object lives inside `data`; it is not the response envelope |
 | `get_engine_advisory` | Native subsystem health (there is no separate engine process to be "down") |
