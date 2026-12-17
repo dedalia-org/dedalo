@@ -43,7 +43,15 @@ import {
 	REQUEST_FILE,
 	requestOutstanding,
 } from '../../src/core/update/image_update_channel.ts';
-import { createRunJournal, writeRunJournal } from '../../src/core/update/run/journal.ts';
+import {
+	createRunJournal,
+	finishPhase,
+	type RunJournal,
+	startPhase,
+	thisTree,
+	transition,
+	writeRunJournal,
+} from '../../src/core/update/run/journal.ts';
 
 // A non-superuser global admin who PASSES the maintenance rule (T2-O15-2), so the
 // door's own superuser rule is what refuses. DB-FREE (this is a hermetic tripwire):
@@ -240,6 +248,19 @@ describe('3. the remaining legs, through seams', () => {
 		roots.push(root);
 		return root;
 	};
+	/** A real destructive JOB door, and the superuser's submission of it. */
+	const JOB_DOOR = 'move_tld.move_tld';
+	const SUPER_JOB = { principal: SUPERUSER, options: { dry_run: false } };
+	/** A job's seams: a scratch runs root, a proven backup, no image request. */
+	const jobDeps = (
+		runsRoot: string,
+		acquire: () => Promise<{ release: () => Promise<void> } | null>,
+	) => ({
+		runsRoot,
+		requireBackup: async () => {},
+		acquire,
+		imageRequestOutstanding: NO_IMAGE,
+	});
 
 	test('an update run in flight refuses; the backup is required unless waived (and the waiver is logged)', async () => {
 		setServerState({ maintenance_mode: true });
@@ -350,16 +371,18 @@ describe('3. the remaining legs, through seams', () => {
 		const lock = lockSpy();
 		const root = scratchRoot();
 		let inside = false;
+		setServerState({ maintenance_mode: true });
+		const deps = jobDeps(root, lock.acquire);
 		await holdUpdateRunLock(
-			'job',
+			JOB_DOOR,
+			SUPER_JOB,
 			async () => {
 				inside = lock.state.held;
-				expect(await codeOf(holdUpdateRunLock('second', async () => {}, lock.acquire, root))).toBe(
+				expect(await codeOf(holdUpdateRunLock(JOB_DOOR, SUPER_JOB, async () => {}, deps))).toBe(
 					'update.refused',
 				);
 			},
-			lock.acquire,
-			root,
+			deps,
 		);
 		expect(inside).toBe(true);
 		expect(lock.state.held).toBe(false);
@@ -396,13 +419,12 @@ describe('3. the remaining legs, through seams', () => {
 			expect(backupAsked).toBe(false);
 			let ran = false;
 			const jobRefusal = await holdUpdateRunLock(
-				'job',
+				JOB_DOOR,
+				SUPER_JOB,
 				async () => {
 					ran = true;
 				},
-				lock.acquire,
-				scratchRoot(),
-				outstanding,
+				{ ...jobDeps(scratchRoot(), lock.acquire), imageRequestOutstanding: outstanding },
 			).catch((error: unknown) => error);
 			expect(isDedaloError(jobRefusal) && jobRefusal.coordinates?.rule, file).toBe(
 				'image_update_outstanding',
@@ -427,13 +449,15 @@ describe('3. the remaining legs, through seams', () => {
 		await release();
 		let ran = false;
 		await holdUpdateRunLock(
-			'job',
+			JOB_DOOR,
+			SUPER_JOB,
 			async () => {
 				ran = true;
 			},
-			lock.acquire,
-			scratchRoot(),
-			() => requestOutstanding(empty),
+			{
+				...jobDeps(scratchRoot(), lock.acquire),
+				imageRequestOutstanding: () => requestOutstanding(empty),
+			},
 		);
 		expect(ran).toBe(true);
 	});
@@ -515,17 +539,260 @@ describe('3. the remaining legs, through seams', () => {
 				plan: [],
 			}),
 		);
+		setServerState({ maintenance_mode: true });
 		let ran = false;
 		const refusal = await holdUpdateRunLock(
-			'job',
+			JOB_DOOR,
+			SUPER_JOB,
 			async () => {
 				ran = true;
 			},
-			lock.acquire,
-			root,
+			jobDeps(root, lock.acquire),
 		).catch((error: unknown) => error);
 		expect(isDedaloError(refusal) && refusal.coordinates?.rule).toBe('run_in_flight');
 		expect(ran).toBe(false);
 		expect(lock.state.held).toBe(false);
+	});
+});
+
+/**
+ * RCZ-040 (RCY-078 class on the destructive doors): an open order of a TERMINAL run —
+ * a code rollback ordered against THIS tree, an unclosed database restore — refuses
+ * every data-moving destructive door, at the door AND at its job's start; restore_code
+ * (the human remedy, `remedy: true`) stays open. RCZ-144: a job meets at its START the
+ * rules the door met at submission — maintenance lifted while it queued, a backup no
+ * longer proven — and refuses before its body runs.
+ */
+describe('4. terminal-run orders and a queued job’s start (RCZ-040, RCZ-144)', () => {
+	const NO_IMAGE = () => false;
+	const scratchRoot = () => {
+		const root = mkdtempSync(join(tmpdir(), 'dedalo_door_class_'));
+		roots.push(root);
+		return root;
+	};
+	const freeLock = () => {
+		const state = { held: false };
+		const acquire = async () => {
+			if (state.held) return null;
+			state.held = true;
+			return {
+				release: async () => {
+					state.held = false;
+				},
+			};
+		};
+		return { state, acquire };
+	};
+	const deps = (runsRoot: string, requireBackup: () => Promise<void> = async () => {}) => ({
+		runsRoot,
+		requireBackup,
+		acquire: freeLock().acquire,
+		imageRequestOutstanding: NO_IMAGE,
+	});
+
+	/** A run that swapped code onto THIS tree, then ended ROLLED_BACK_CODE, unclosed. */
+	function orderedOut(): RunJournal {
+		const tree = thisTree();
+		let journal = createRunJournal({
+			from: { release: '7.0.0', data: '7.0.0', model: '7.0.0' },
+			to: {
+				release: tree.release,
+				data: '7.0.0',
+				model: '7.0.0',
+				...(tree.digest === null ? {} : { digest: tree.digest }),
+			},
+			plan: [{ release: tree.release, step: { kind: 'code' } }],
+		});
+		journal = transition(transition(journal, 'PREFLIGHT_OK'), 'BACKED_UP');
+		journal = finishPhase(startPhase(journal), 'ok', {});
+		return transition(journal, 'ROLLED_BACK_CODE', 'planted');
+	}
+	/** A run that ended NEEDS_DB_RESTORE, no human closed it. */
+	function restorePending(): RunJournal {
+		let journal = createRunJournal({
+			from: { release: '7.0.0', data: '7.0.0', model: '7.0.0' },
+			to: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
+			plan: [
+				{ release: '7.0.1', step: { kind: 'ontology' } },
+				{ release: '7.0.1', step: { kind: 'code' } },
+				{ release: '7.0.1', step: { kind: 'schema' } },
+			],
+		});
+		journal = transition(transition(journal, 'PREFLIGHT_OK'), 'BACKED_UP');
+		for (let at = 0; at < 2; at++) journal = finishPhase(startPhase(journal), 'ok', {});
+		return transition(journal, 'NEEDS_DB_RESTORE', 'planted');
+	}
+
+	const ruleOf = (error: unknown) =>
+		isDedaloError(error) ? `${error.code}/${String(error.coordinates?.rule ?? '')}` : String(error);
+
+	const dataMoving = destructive.filter((what) => DOOR_CLASSES[what]?.remedy !== true);
+
+	test.each([
+		['rollback_ordered', orderedOut],
+		['restore_pending', restorePending],
+	] as const)(
+		'%s: every data-moving destructive door refuses at the door and at its job’s start; restore_code stays open',
+		async (rule, plant) => {
+			setServerState({ maintenance_mode: true });
+			const root = scratchRoot();
+			await writeRunJournal(root, plant());
+			expect(dataMoving.length).toBeGreaterThanOrEqual(7);
+			for (const what of dataMoving) {
+				const refusal = await enterDestructiveDoor(
+					what,
+					SUPERUSER,
+					executeOf(what),
+					deps(root),
+				).catch((error: unknown) => error);
+				expect(ruleOf(refusal), what).toBe(`update.refused/${rule}`);
+				if (DOOR_CLASSES[what]?.job === undefined) continue;
+				let ran = false;
+				const jobRefusal = await holdUpdateRunLock(
+					what,
+					{ principal: SUPERUSER, options: executeOf(what) },
+					async () => {
+						ran = true;
+					},
+					deps(root),
+				).catch((error: unknown) => error);
+				expect(ruleOf(jobRefusal), what).toBe(`update.refused/${rule}`);
+				expect(ran, what).toBe(false);
+			}
+			// the remedy: restore_code passes both
+			const release = await enterDestructiveDoor(
+				'update_code.restore_code',
+				SUPERUSER,
+				{},
+				deps(root),
+			);
+			await release();
+			let restored = false;
+			await holdUpdateRunLock(
+				'update_code.restore_code',
+				{ principal: SUPERUSER, options: {} },
+				async () => {
+					restored = true;
+				},
+				deps(root),
+			);
+			expect(restored).toBe(true);
+		},
+	);
+
+	test('control: an ordered rollback against ANOTHER tree does not refuse (the previous tree, put back)', async () => {
+		setServerState({ maintenance_mode: true });
+		const root = scratchRoot();
+		await writeRunJournal(root, orderedOut());
+		const release = await enterDestructiveDoor(
+			'add_hierarchy.reset_hierarchies',
+			SUPERUSER,
+			{},
+			{
+				...deps(root),
+				booted: { release: '0.0.1-previous', digest: 'sha256:previous' },
+			},
+		);
+		await release();
+	});
+
+	test('RCZ-144: a queued job whose maintenance window closed refuses at its start; its body never runs', async () => {
+		const root = scratchRoot();
+		setServerState({ maintenance_mode: true });
+		// submission passes (the door releases the lock to its job)
+		await enterDestructiveDoor('move_tld.move_tld', SUPERUSER, { dry_run: false }, deps(root));
+		setServerState({ maintenance_mode: false }); // lifted while the job queued
+		let ran = false;
+		const refusal = await holdUpdateRunLock(
+			'move_tld.move_tld',
+			{ principal: SUPERUSER, options: { dry_run: false } },
+			async () => {
+				ran = true;
+			},
+			deps(root),
+		).catch((error: unknown) => error);
+		expect(isDedaloError(refusal) && refusal.code).toBe('maintenance.mode_required');
+		expect(ran).toBe(false);
+	});
+
+	test('RCZ-144: maintenance lifted WHILE the job waited for the lock refuses it UNDER the lock; the lock is released', async () => {
+		const root = scratchRoot();
+		setServerState({ maintenance_mode: true });
+		const lock = freeLock();
+		let ran = false;
+		const refusal = await holdUpdateRunLock(
+			'update_data_version.update_data_version',
+			{ principal: SUPERUSER, options: { background_running: true } },
+			async () => {
+				ran = true;
+			},
+			{
+				...deps(root),
+				acquire: async () => {
+					setServerState({ maintenance_mode: false });
+					return lock.acquire();
+				},
+			},
+		).catch((error: unknown) => error);
+		expect(isDedaloError(refusal) && refusal.code).toBe('maintenance.mode_required');
+		expect(ran).toBe(false);
+		expect(lock.state.held).toBe(false);
+	});
+
+	test('RCZ-144: a job re-proves the backup at its start (a backup gone stale refuses), unless the submission waived it', async () => {
+		const root = scratchRoot();
+		setServerState({ maintenance_mode: true });
+		const stale = async () => {
+			throw new Error('planted: backup no longer fresh');
+		};
+		let ran = false;
+		const refusal = await holdUpdateRunLock(
+			'update_code.restore_code',
+			{ principal: SUPERUSER, options: {} },
+			async () => {
+				ran = true;
+			},
+			deps(root, stale),
+		).catch((error: unknown) => error);
+		expect(String(refusal)).toContain('planted: backup no longer fresh');
+		expect(ran).toBe(false);
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		await holdUpdateRunLock(
+			'update_code.restore_code',
+			{ principal: SUPERUSER, options: { waive_backup: true } },
+			async () => {
+				ran = true;
+			},
+			deps(root, stale),
+		);
+		warn.mockRestore();
+		expect(ran).toBe(true);
+	});
+
+	test('a job of a non-superuser, or under a key that is not a destructive job door, never runs', async () => {
+		setServerState({ maintenance_mode: true });
+		const root = scratchRoot();
+		let ran = false;
+		const body = async () => {
+			ran = true;
+		};
+		expect(
+			await codeOf(
+				holdUpdateRunLock('move_tld.move_tld', { principal: ADMIN, options: {} }, body, deps(root)),
+			),
+		).toBe('perm.superuser_required');
+		for (const what of [
+			'move_tld',
+			'add_hierarchy.reset_hierarchies',
+			'check_config.set_notification',
+		]) {
+			expect(
+				await codeOf(
+					holdUpdateRunLock(what, { principal: SUPERUSER, options: {} }, body, deps(root)),
+				),
+				what,
+			).toBe('internal.invariant');
+		}
+		expect(ran).toBe(false);
 	});
 });

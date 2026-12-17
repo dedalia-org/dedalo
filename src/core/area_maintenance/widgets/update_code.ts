@@ -255,7 +255,7 @@ async function restoreCodeOwned(
 			// phase frames stream through the job's data channel as it advances.
 			// A destructive door's job holds the UPDATE_RUN lock for its life
 			// (core/update/door_class.ts) — the restart ends it with the session.
-			holdUpdateRunLock('restore_code', () =>
+			holdUpdateRunLock('update_code.restore_code', { principal, options }, () =>
 				restoreCode(options, principal, { onPhase: (frame) => onData(frame) }),
 			),
 		// Same lane as the update it rolls back (PERF-11).

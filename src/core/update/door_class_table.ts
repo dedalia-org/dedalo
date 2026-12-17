@@ -21,7 +21,7 @@ export const DOOR_TABLE_PAGE = 'docs/core/areas/area_maintenance.md';
 
 const CLASS_RULE: Readonly<Record<DoorDeclaration['class'], string>> = {
 	destructive_shared:
-		'the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight',
+		'the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts',
 	update_run: 'the superuser (starts or withdraws an update run)',
 	release_build: 'the superuser',
 	superuser_state: 'the superuser',
@@ -31,7 +31,12 @@ const CLASS_RULE: Readonly<Record<DoorDeclaration['class'], string>> = {
 
 /** One row's rule sentence. */
 function ruleOf(declared: DoorDeclaration): string {
-	const base = declared.superuser === true ? 'the superuser' : CLASS_RULE[declared.class];
+	const base =
+		declared.superuser === true
+			? 'the superuser'
+			: declared.remedy === true
+				? `${CLASS_RULE[declared.class]} — except those open orders: it is their remedy`
+				: CLASS_RULE[declared.class];
 	const rule =
 		declared.superuserWhen === undefined
 			? base

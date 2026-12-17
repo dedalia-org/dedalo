@@ -180,10 +180,10 @@ server applies.
 | Operation | Class | Who may run it |
 |---|---|---|
 | `add_hierarchy.install_hierarchies` | reversible_admin | a maintenance admin |
-| `add_hierarchy.reset_hierarchies` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `add_hierarchy.reset_hierarchies` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts |
 | `build_database_version.build_install_version` | reversible_admin | a maintenance admin |
 | `build_database_version.build_recovery_version_file` | reversible_admin | the superuser |
-| `build_database_version.restore_dd_ontology_recovery_from_file` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `build_database_version.restore_dd_ontology_recovery_from_file` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts |
 | `build_database_version.seed_preflight` | read | a maintenance admin |
 | `check_config.set_maintenance_mode` | superuser_state | the superuser |
 | `check_config.set_notification` | superuser_state | the superuser |
@@ -223,11 +223,11 @@ server applies.
 | `media_control.rebuild_media_index` | reversible_admin | a maintenance admin |
 | `media_control.set_media_access_mode` | superuser_state | the superuser |
 | `menu_skip_tipos.save_menu_skip_tipos` | reversible_admin | a maintenance admin |
-| `move_lang.move_lang` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
-| `move_locator.move_locator` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
-| `move_tld.move_tld` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
-| `move_to_portal.move_to_portal` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
-| `move_to_table.move_to_table` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
+| `move_lang.move_lang` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts; its dry run (the default): a maintenance admin |
+| `move_locator.move_locator` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts; its dry run (the default): a maintenance admin |
+| `move_tld.move_tld` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts; its dry run (the default): a maintenance admin |
+| `move_to_portal.move_to_portal` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts; its dry run (the default): a maintenance admin |
+| `move_to_table.move_to_table` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts; its dry run (the default): a maintenance admin |
 | `publication_hosts.apply_rules` | reversible_admin | the superuser |
 | `publication_hosts.build_kit` | reversible_admin | the superuser |
 | `publication_hosts.download_kit` | read | the superuser |
@@ -253,9 +253,9 @@ server applies.
 | `update_code.cancel_image_update_request` | update_run | the superuser (starts or withdraws an update run) |
 | `update_code.delete_restore_point` | reversible_admin | the superuser |
 | `update_code.request_image_update` | update_run | the superuser (starts or withdraws an update run) |
-| `update_code.restore_code` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `update_code.restore_code` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts — except those open orders: it is their remedy |
 | `update_code.update_code` | update_run | the superuser (starts or withdraws an update run) |
-| `update_data_version.update_data_version` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `update_data_version.update_data_version` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts |
 | `update_ontology.export_to_translate` | read | a maintenance admin |
 | `update_ontology.rebuild_lang_files` | read | a maintenance admin |
 | `update_ontology.update_ontology` | update_run | the superuser (starts or withdraws an update run) |

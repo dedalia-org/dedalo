@@ -54,7 +54,13 @@ import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
 import { requestOutstanding } from './image_update_channel.ts';
 import { requireFreshBackup } from './preconditions.ts';
-import { blockingRun, updateRunsRoot } from './run/journal.ts';
+import {
+	type BootedTree,
+	type RunDoorBlock,
+	runDoorBlock,
+	thisTree,
+	updateRunsRoot,
+} from './run/journal.ts';
 import { tryAcquireUpdateRunLock, type UpdateRunLock } from './run/lock.ts';
 
 export type DoorClass =
@@ -81,6 +87,13 @@ export interface DoorDeclaration {
 	reason?: string;
 	/** reversible_admin / read: the superuser only, enforced by enterDoor (RCX-295). */
 	superuser?: true;
+	/**
+	 * destructive_shared: the door IS the human remedy for a terminal run's open
+	 * order (an ordered code rollback, an unclosed database restore), so those two
+	 * blocks do not refuse it — every other destructive door is refused by them
+	 * (RCZ-040). Only `update_code.restore_code` (the documented remedy) declares it.
+	 */
+	remedy?: true;
 	/**
 	 * reversible_admin / read: the door is a maintenance admin's, but its handler
 	 * refuses some requests to anyone but the superuser — the condition, in words
@@ -114,6 +127,7 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	'update_code.restore_code': {
 		...DJ,
 		reason: 'a code restore swaps the tree (D-2: across a data model a human decides)',
+		remedy: true,
 	},
 	'build_database_version.restore_dd_ontology_recovery_from_file': {
 		...D,
@@ -292,6 +306,8 @@ export interface DoorDeps {
 	 * REQUIRED: a seam that left it out would read the installation's own channel.
 	 */
 	imageRequestOutstanding: () => boolean;
+	/** The tree the door runs on (an open rollback order against it refuses); default: this process's. */
+	booted?: BootedTree;
 }
 
 function productionDeps(): DoorDeps {
@@ -300,6 +316,7 @@ function productionDeps(): DoorDeps {
 		requireBackup: () => requireFreshBackup(),
 		acquire: tryAcquireUpdateRunLock,
 		imageRequestOutstanding: () => requestOutstanding(),
+		booted: thisTree(),
 	};
 }
 
@@ -318,14 +335,46 @@ function refuseWhileImageRequestOutstanding(outstanding: () => boolean): void {
 	}
 }
 
-/** No update run may be in flight beside a destructive door (an unreadable journal counts). */
-async function refuseWhileRunInFlight(root: string): Promise<void> {
-	if ((await blockingRun(root)) !== null) {
-		throw refused(
-			'run_in_flight',
-			'An update run is in flight — let it end (or end it with bun run update abort) first',
-		);
+/**
+ * THE RUN DOOR'S OWN ANSWER (journal.ts runDoorBlock — RCY-078 class, RCZ-040):
+ * no update run in flight (an unreadable journal counts), and no TERMINAL run
+ * whose order is still open — an unclosed database restore (D-2), or a code
+ * rollback ordered against the tree this door runs on (ROLLED_BACK_CODE). A data
+ * rung, a move or a reset on an ordered-out tree crosses the database while the
+ * sentinel still says `pending`, and the rollback then puts the previous code
+ * over a crossed database. The ONE door that is the remedy for those orders
+ * (`remedy: true` — restore_code) is refused only by a run in flight or a torn
+ * journal. The refusal's `rule` is the block's reason.
+ */
+async function refuseOnRunDoorBlock(
+	what: string,
+	root: string,
+	booted: BootedTree = thisTree(),
+): Promise<void> {
+	const block = await runDoorBlock(root, booted);
+	if (block === null) return;
+	if (DOOR_CLASSES[what]?.remedy === true && TERMINAL_ORDERS.has(block.reason)) return;
+	throw refused(block.reason, runBlockSentence(block));
+}
+
+/** The run-door blocks that are an open order of a TERMINAL run (a human closes them). */
+const TERMINAL_ORDERS: ReadonlySet<RunDoorBlock['reason']> = new Set([
+	'restore_pending',
+	'rollback_ordered',
+]);
+
+/** The operator sentence of a run-door block, on a destructive door. */
+function runBlockSentence(block: RunDoorBlock): string {
+	if (block.reason === 'restore_pending') {
+		return `Update run ${block.run_id} needs a database restore: restore it, then close the run (bun run update abort <note>) first`;
 	}
+	if (block.reason === 'rollback_ordered') {
+		return `Update run ${block.run_id} ordered this code version out (ROLLED_BACK_CODE): let the previous version come back (or restore it), or close the run on purpose (bun run update abort <note>), first`;
+	}
+	if (block.reason === 'run_in_flight') {
+		return 'An update run is in flight — let it end (or end it with bun run update abort) first';
+	}
+	return 'An update run journal cannot be read: a human must look at it (bun run update status) first';
 }
 
 /** The backup, or the operator's waiver — logged with the user, never silent. */
@@ -351,27 +400,50 @@ export async function enterDestructiveDoor(
 	options: Record<string, unknown>,
 	deps: DoorDeps = productionDeps(),
 ): Promise<() => Promise<void>> {
-	requireSuperuser(principal, what);
-	requireMaintenance(what);
-	await refuseWhileRunInFlight(deps.runsRoot);
-	refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
-	await backupOrWaiver(what, principal, options, deps);
-	const lock = await deps.acquire();
-	if (lock === null) {
-		throw refused('run_locked', 'An update or another destructive operation holds the update lock');
-	}
-	// UNDER the lock, again (review F4/F5): the backup proof above can take minutes, and an
-	// image request (underRunDoor) or a run written in that window would otherwise let a
-	// synchronous door start beside a container swap. The early checks stay as fast refusals.
-	await underLockOrRelease(lock, async () => {
-		await refuseWhileRunInFlight(deps.runsRoot);
-		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
-	});
+	const lock = await lockedDestructiveRules(what, principal, options, deps);
 	if (submitsJob(what, options)) {
 		await lock.release();
 		return async () => {};
 	}
 	return () => lock.release();
+}
+
+/**
+ * EVERY destructive_shared rule, then the lock, then the rules that can move
+ * while the caller waited re-asserted UNDER it — returned held. ONE sequence for
+ * the door (enterDestructiveDoor) and for a job's start (holdUpdateRunLock): a
+ * job that waited in the 2-slot maintenance lane meets the very rules the door
+ * met at submission (RCZ-144 — maintenance lifted, a backup gone stale, a run or
+ * an order written while it queued), never a shorter list.
+ */
+async function lockedDestructiveRules(
+	what: string,
+	principal: Principal,
+	options: Record<string, unknown>,
+	deps: DoorDeps,
+): Promise<UpdateRunLock> {
+	requireSuperuser(principal, what);
+	requireMaintenance(what);
+	await refuseOnRunDoorBlock(what, deps.runsRoot, deps.booted);
+	refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
+	await backupOrWaiver(what, principal, options, deps);
+	const lock = await deps.acquire();
+	if (lock === null) {
+		throw refused(
+			'run_locked',
+			`${what}: an update or another destructive operation holds the update lock`,
+		);
+	}
+	// UNDER the lock, again (review F4/F5): the backup proof above can take minutes, and an
+	// image request (underRunDoor), a run written in that window, or maintenance lifted would
+	// otherwise let a door start beside a container swap or on a live install. The early checks
+	// stay as fast refusals.
+	await underLockOrRelease(lock, async () => {
+		requireMaintenance(what);
+		await refuseOnRunDoorBlock(what, deps.runsRoot, deps.booted);
+		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
+	});
+	return lock;
 }
 
 /** Run `checks` holding `lock`; a refusal releases the lock before it propagates. */
@@ -466,33 +538,36 @@ export async function enterDoor(
 	return enterDestructiveDoor(what, principal, options, deps);
 }
 
+/** Who submitted a destructive job, and the request it submitted (its `waive_backup`). */
+export interface DestructiveJob {
+	principal: Principal;
+	options: Record<string, unknown>;
+}
+
 /**
  * A destructive door's BACKGROUND JOB holds the UPDATE_RUN lock for its whole
- * life (the request that submitted it already returned). Refused when the lock
- * is held — the job then fails before it touches anything.
+ * life (the request that submitted it already returned). At its START it meets
+ * every rule the door met at submission (lockedDestructiveRules — RCZ-144): the
+ * superuser, maintenance mode, the run door's answer (a run in flight, an open
+ * rollback order or restore — RCZ-040), no image update, the backup or its
+ * waiver, then the lock — refused before it touches anything. `what` is the
+ * door key (`<widget>.<action>`) the job was submitted through: a key that is
+ * not a destructive JOB door is an invariant break, never a silent pass.
  */
 export async function holdUpdateRunLock<T>(
 	what: string,
+	job: DestructiveJob,
 	body: () => Promise<T>,
-	acquire: () => Promise<UpdateRunLock | null> = tryAcquireUpdateRunLock,
-	runsRoot: string = updateRunsRoot(),
-	imageRequestOutstanding: () => boolean = requestOutstanding,
+	deps: DoorDeps = productionDeps(),
 ): Promise<T> {
-	const lock = await acquire();
-	if (lock === null) {
-		throw refused(
-			'run_locked',
-			`${what}: an update or another destructive operation holds the update lock`,
-		);
+	const declared = DOOR_CLASSES[what];
+	if (declared?.class !== 'destructive_shared' || declared.job === undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: `holdUpdateRunLock: ${what} is not a destructive job door (src/core/update/door_class.ts)`,
+		});
 	}
+	const lock = await lockedDestructiveRules(what, job.principal, job.options, deps);
 	try {
-		// The lock is free in a run's RESTART window too (the code phase releases
-		// it as the process exits into the new tree): the journal fences what the
-		// lock cannot — a job queued at the door re-checks it once it holds the
-		// lock (review 2026-10-30 #9).
-		await refuseWhileRunInFlight(runsRoot);
-		// …and an image update requested while the job waited in the queue (RCY-076 class)
-		refuseWhileImageRequestOutstanding(imageRequestOutstanding);
 		return await body();
 	} finally {
 		await lock.release();

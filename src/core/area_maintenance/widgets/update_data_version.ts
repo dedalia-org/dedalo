@@ -139,8 +139,10 @@ async function updateDataVersionRunOwned(
 				// A destructive door's job holds the UPDATE_RUN lock for its life
 				// (core/update/door_class.ts): no code update starts mid-rung.
 				const { holdUpdateRunLock } = await import('../../update/door_class.ts');
-				return await holdUpdateRunLock('update_data_version', () =>
-					updateVersion(updatesChecked, {}, { signal }),
+				return await holdUpdateRunLock(
+					'update_data_version.update_data_version',
+					{ principal, options },
+					() => updateVersion(updatesChecked, {}, { signal }),
 				);
 			},
 			// Operator work, not media: it must not queue behind an ingest (PERF-11).

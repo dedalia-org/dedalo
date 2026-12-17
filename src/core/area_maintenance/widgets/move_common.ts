@@ -190,11 +190,12 @@ async function submitTransformJob(
 				const transform = () =>
 					withUnboundedStatements(() => runTransform(widget, options, executor, { signal }));
 				const { holdUpdateRunLock } = await import('../../update/door_class.ts');
-				const report = await (dryRun ? transform() : holdUpdateRunLock(widget, transform)).catch(
-					(error: unknown) => {
-						throw typedMaintenanceLockWait(error);
-					},
-				);
+				const report = await (dryRun
+					? transform()
+					: holdUpdateRunLock(`${widget}.${widget}`, { principal, options }, transform)
+				).catch((error: unknown) => {
+					throw typedMaintenanceLockWait(error);
+				});
 				const data = reportData(report);
 				if (report.ok || signal.aborted) return data;
 				onData(data);
