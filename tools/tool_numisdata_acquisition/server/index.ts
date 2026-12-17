@@ -573,7 +573,7 @@ async function importImagePair(
 	const extension = extensionFromUrl(sourceUrl, imageResponse.contentType);
 	const fileName = `${T().object}_${sectionId}.${extension}`;
 
-	const staged = receiveUpload(
+	const staged = await receiveUpload(
 		{
 			keyDir: IMPORT_KEY_DIR,
 			fileName,

@@ -72,7 +72,7 @@ afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 describe('upload receiver — single-shot', () => {
 	test.if(HAVE_MAGICK)('sniffs + stages a valid jpg; complete=true', async () => {
 		const bytes = await jpegBytes();
-		const result = receiveUpload(parsed({}, bytes), USER, ROOT);
+		const result = await receiveUpload(parsed({}, bytes), USER, ROOT);
 		expect(result.complete).toBe(true);
 		expect(result.extension).toBe('jpg');
 		expect(result.tmpName).toBe('photo.jpg');
@@ -82,25 +82,27 @@ describe('upload receiver — single-shot', () => {
 		'rejects a jpg declared as .png (signature mismatch, fail closed)',
 		async () => {
 			const bytes = await jpegBytes();
-			expect(() => receiveUpload(parsed({ fileName: 'evil.png' }, bytes), USER, ROOT)).toThrow();
+			await expect(
+				receiveUpload(parsed({ fileName: 'evil.png' }, bytes), USER, ROOT),
+			).rejects.toThrow();
 		},
 	);
 
-	test('rejects unknown bytes declared as an image (fail closed)', () => {
+	test('rejects unknown bytes declared as an image (fail closed)', async () => {
 		const junk = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
-		expect(() => receiveUpload(parsed({ fileName: 'x.jpg' }, junk), USER, ROOT)).toThrow();
+		await expect(receiveUpload(parsed({ fileName: 'x.jpg' }, junk), USER, ROOT)).rejects.toThrow();
 	});
 
-	test('rejects a ZERO-BYTE upload (no signature → fail closed, nothing staged)', () => {
+	test('rejects a ZERO-BYTE upload (no signature → fail closed, nothing staged)', async () => {
 		// Pinned contract: empty bytes carry no recognizable signature, so the
 		// sniffer rejects them before anything is written.
-		expect(() =>
+		await expect(
 			receiveUpload(
 				parsed({ keyDir: 'kd0', fileName: 'empty.jpg' }, new Uint8Array(0)),
 				USER,
 				ROOT,
 			),
-		).toThrow(/Unrecognized file signature/);
+		).rejects.toThrow(/Unrecognized file signature/);
 		expect(existsSync(join(stagingDir(USER, 'kd0', ROOT), 'empty.jpg'))).toBe(false);
 	});
 
@@ -136,12 +138,20 @@ describe('upload receiver — chunked store + join (client contract)', () => {
 		const mid = Math.floor(bytes.length / 2);
 		const base = { keyDir: 'kdc', fileName: 'big.jpg', chunked: true, totalChunks: 2 };
 		// Chunk POSTs store the part and echo the counter fields (client counts these).
-		const r0 = receiveUpload(parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, mid)), USER, ROOT);
+		const r0 = await receiveUpload(
+			parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, mid)),
+			USER,
+			ROOT,
+		);
 		expect(r0.complete).toBe(false);
 		expect(r0.chunkIndex).toBe(0);
 		expect(r0.totalChunks).toBe(2);
 		expect(r0.tmpName).toBe('big.jpg'); // present on EVERY chunk (was the bug)
-		const r1 = receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(mid)), USER, ROOT);
+		const r1 = await receiveUpload(
+			parsed({ ...base, chunkIndex: 1 }, bytes.slice(mid)),
+			USER,
+			ROOT,
+		);
 		expect(r1.complete).toBe(false);
 		// The client, having counted all chunks, fires the join.
 		const joined = await joinChunkedUpload({
@@ -163,8 +173,8 @@ describe('upload receiver — chunked store + join (client contract)', () => {
 			// the join's re-sniff must reject.
 			const pdfBytes = new TextEncoder().encode('%PDF-1.4\n...body...');
 			const base = { keyDir: 'kdp', fileName: 'sneaky.jpg', chunked: true, totalChunks: 2 };
-			receiveUpload(parsed({ ...base, chunkIndex: 0 }, pdfBytes.slice(0, 5)), USER, ROOT);
-			receiveUpload(parsed({ ...base, chunkIndex: 1 }, pdfBytes.slice(5)), USER, ROOT);
+			await receiveUpload(parsed({ ...base, chunkIndex: 0 }, pdfBytes.slice(0, 5)), USER, ROOT);
+			await receiveUpload(parsed({ ...base, chunkIndex: 1 }, pdfBytes.slice(5)), USER, ROOT);
 			expect(
 				joinChunkedUpload({
 					keyDir: 'kdp',
@@ -207,13 +217,13 @@ describe('upload receiver — chunked store + join (client contract)', () => {
 		const body = Array.from({ length: 195 }, (_, i) => i % 251);
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, ...body, 0xff, 0xd9]);
 		const base = { keyDir: 'kde', fileName: 'extra.jpg', chunked: true, totalChunks: 3 };
-		const first = receiveUpload(
+		const first = await receiveUpload(
 			parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, 100)),
 			USER,
 			ROOT,
 		);
-		receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(100, 200)), USER, ROOT);
-		receiveUpload(parsed({ ...base, chunkIndex: 2 }, bytes.slice(200)), USER, ROOT);
+		await receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(100, 200)), USER, ROOT);
+		await receiveUpload(parsed({ ...base, chunkIndex: 2 }, new Uint8Array([0])), USER, ROOT);
 		// The client declares 2 chunks at join time, but 3 parts were delivered.
 		const joined = await joinChunkedUpload({
 			keyDir: 'kde',
@@ -236,7 +246,11 @@ describe('upload receiver — chunked store + join (client contract)', () => {
 describe('full ingest: upload → add_file → regenerate', () => {
 	test.if(HAVE_MAGICK)('staged upload ingests into derivatives', async () => {
 		const bytes = await jpegBytes('2400x1600');
-		const staged = receiveUpload(parsed({ keyDir: 'kdi', fileName: 'in.jpg' }, bytes), USER, ROOT);
+		const staged = await receiveUpload(
+			parsed({ keyDir: 'kdi', fileName: 'in.jpg' }, bytes),
+			USER,
+			ROOT,
+		);
 		expect(staged.complete).toBe(true);
 		const identity: MediaIdentity = {
 			componentTipo: 'test99',
@@ -288,7 +302,7 @@ describe('staged files — listing, deletion, confinement (WC-078)', () => {
 
 	test.if(HAVE_MAGICK)('lists completed files and hides in-flight artifacts', async () => {
 		const bytes = await jpegBytes();
-		receiveUpload(parsed({ keyDir: KEY, fileName: 'listed.jpg' }, bytes), USER, ROOT);
+		await receiveUpload(parsed({ keyDir: KEY, fileName: 'listed.jpg' }, bytes), USER, ROOT);
 		// An in-flight chunk and a half-assembled join must NOT be listed: showing
 		// them would offer the user a "restorable" row for a partial upload.
 		const { writeFileSync } = await import('node:fs');
@@ -309,7 +323,7 @@ describe('staged files — listing, deletion, confinement (WC-078)', () => {
 
 	test.if(HAVE_MAGICK)('deleting removes the file; a second delete is a no-op', async () => {
 		const bytes = await jpegBytes();
-		receiveUpload(parsed({ keyDir: KEY, fileName: 'doomed.jpg' }, bytes), USER, ROOT);
+		await receiveUpload(parsed({ keyDir: KEY, fileName: 'doomed.jpg' }, bytes), USER, ROOT);
 		const target = join(stagingDir(USER, KEY, ROOT), 'doomed.jpg');
 		expect(existsSync(target)).toBe(true);
 
@@ -445,19 +459,23 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 		);
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0x42, 0xff, 0xd9]);
 		// One transfer that will be abandoned after its first part…
-		const abandoned = receiveUpload(
+		const abandoned = await receiveUpload(
 			parsed({ keyDir: KEY, fileName: 'gone.jpg', chunked: true, totalChunks: 4 }, bytes),
 			USER,
 			ROOT,
 		);
 		// …one that is still arriving…
-		const live = receiveUpload(
+		const live = await receiveUpload(
 			parsed({ keyDir: KEY, fileName: 'live.jpg', chunked: true, totalChunks: 4 }, bytes),
 			USER,
 			ROOT,
 		);
 		// …and one COMPLETED staged file, which the sweeper must never touch.
-		const done = receiveUpload(parsed({ keyDir: KEY, fileName: 'kept.jpg' }, bytes), USER, ROOT);
+		const done = await receiveUpload(
+			parsed({ keyDir: KEY, fileName: 'kept.jpg' }, bytes),
+			USER,
+			ROOT,
+		);
 		const dir = stagingDir(USER, KEY, ROOT);
 		const upDir = (id: string | undefined): string => join(dir, `.up_${id}`);
 		expect(existsSync(upDir(abandoned.uploadId))).toBe(true);
@@ -496,12 +514,12 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 		const { cancelStagedUpload } = await import('../../src/core/media/ingest/staging_gc.ts');
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0xff, 0xd9]);
 		const KEY_C = 'kd_cancel';
-		const a = receiveUpload(
+		const a = await receiveUpload(
 			parsed({ keyDir: KEY_C, fileName: 'a.jpg', chunked: true, totalChunks: 2 }, bytes),
 			USER,
 			ROOT,
 		);
-		const b = receiveUpload(
+		const b = await receiveUpload(
 			parsed({ keyDir: KEY_C, fileName: 'b.jpg', chunked: true, totalChunks: 2 }, bytes),
 			USER,
 			ROOT,
@@ -602,8 +620,12 @@ describe('join rejection quarantines the transfer instead of deleting it', () =>
 		// sniff, i.e. the cheapest possible rejection — and previously fatal.
 		const pdf = new TextEncoder().encode('%PDF-1.4\n a curator’s forty-hour master \n');
 		const base = { keyDir: KEY, fileName: 'master.jpg', chunked: true, totalChunks: 2 };
-		const first = receiveUpload(parsed({ ...base, chunkIndex: 0 }, pdf.slice(0, 9)), USER, ROOT);
-		receiveUpload(parsed({ ...base, chunkIndex: 1 }, pdf.slice(9)), USER, ROOT);
+		const first = await receiveUpload(
+			parsed({ ...base, chunkIndex: 0 }, pdf.slice(0, 9)),
+			USER,
+			ROOT,
+		);
+		await receiveUpload(parsed({ ...base, chunkIndex: 1 }, pdf.slice(9)), USER, ROOT);
 
 		await expect(
 			joinChunkedUpload({
@@ -671,8 +693,12 @@ describe('interrupted join — parts survive, and a stale assembly is recovered'
 		const { writeFileSync, utimesSync } = await import('node:fs');
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0x42, 0x43, 0xff, 0xd9]);
 		const base = { keyDir: KEY, fileName: 'retry.jpg', chunked: true, totalChunks: 2 };
-		const first = receiveUpload(parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, 4)), USER, ROOT);
-		receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(4)), USER, ROOT);
+		const first = await receiveUpload(
+			parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, 4)),
+			USER,
+			ROOT,
+		);
+		await receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(4)), USER, ROOT);
 		const upDir = join(stagingDir(USER, KEY, ROOT), `.up_${first.uploadId}`);
 		const call = (): Promise<unknown> =>
 			joinChunkedUpload({
@@ -709,11 +735,15 @@ describe('interrupted join — parts survive, and a stale assembly is recovered'
 	});
 
 	/** Stages a two-part transfer and returns its dir + a join call. */
-	const stage = (fileName: string) => {
+	const stage = async (fileName: string) => {
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0x42, 0x43, 0xff, 0xd9]);
 		const base = { keyDir: KEY, fileName, chunked: true, totalChunks: 2 };
-		const first = receiveUpload(parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, 4)), USER, ROOT);
-		receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(4)), USER, ROOT);
+		const first = await receiveUpload(
+			parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, 4)),
+			USER,
+			ROOT,
+		);
+		await receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(4)), USER, ROOT);
 		const upDir = join(stagingDir(USER, KEY, ROOT), `.up_${first.uploadId}`);
 		const call = () =>
 			joinChunkedUpload({
@@ -763,7 +793,7 @@ describe('interrupted join — parts survive, and a stale assembly is recovered'
 			{ name: 'legacy', owner: 'a-previous-process', recovered: false },
 		];
 		for (const { name, owner, recovered } of cases) {
-			const { bytes, upDir, call } = stage(`writer_${name.replace(' ', '_')}.jpg`);
+			const { bytes, upDir, call } = await stage(`writer_${name.replace(' ', '_')}.jpg`);
 			writeFileSync(join(upDir, 'assembled'), 'partial');
 			writeFileSync(join(upDir, 'assembled.owner'), owner);
 			if (recovered) {
@@ -781,7 +811,7 @@ describe('interrupted join — parts survive, and a stale assembly is recovered'
 
 	test('a join that failed unheard is answered ONCE, so the poll ends instead of re-copying forever', async () => {
 		const { mkdirSync, writeFileSync } = await import('node:fs');
-		const { bytes, upDir, call } = stage('failing.jpg');
+		const { bytes, upDir, call } = await stage('failing.jpg');
 		// An I/O failure in the copy (a directory where a part should be: EISDIR,
 		// the same shape as ENOSPC — untyped, raised after the output was claimed).
 		const part = join(upDir, '1.part');
@@ -811,11 +841,15 @@ describe('interrupted join — parts survive, and a stale assembly is recovered'
 describe('resent join — idempotent per upload_id', () => {
 	const KEY = 'kd_resend';
 
-	const stageTwoParts = (fileName: string): string => {
+	const stageTwoParts = async (fileName: string): Promise<string> => {
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0x42, 0x43, 0xff, 0xd9]);
 		const base = { keyDir: KEY, fileName, chunked: true, totalChunks: 2 };
-		const first = receiveUpload(parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, 4)), USER, ROOT);
-		receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(4)), USER, ROOT);
+		const first = await receiveUpload(
+			parsed({ ...base, chunkIndex: 0 }, bytes.slice(0, 4)),
+			USER,
+			ROOT,
+		);
+		await receiveUpload(parsed({ ...base, chunkIndex: 1 }, bytes.slice(4)), USER, ROOT);
 		return first.uploadId as string;
 	};
 	const join2 = (fileName: string, uploadId: string) =>
@@ -834,7 +868,7 @@ describe('resent join — idempotent per upload_id', () => {
 		// resend then (correctly) REPLAYS — the conflict leg went red on a fast box.
 		// A fresh `assembled` with no writer identity yet is exactly what a running
 		// join looks like (writerIsGone: a missing identity is live).
-		const uploadId = stageTwoParts('resend.jpg');
+		const uploadId = await stageTwoParts('resend.jpg');
 		const assembled = join(stagingDir(USER, KEY, ROOT), `.up_${uploadId}`, 'assembled');
 		writeFileSync(assembled, 'partial');
 		expect((await refusalOf(join2('resend.jpg', uploadId))).code).toBe('media.upload_assembling');
@@ -852,7 +886,7 @@ describe('resent join — idempotent per upload_id', () => {
 	test('two REAL concurrent joins: the second is a conflict or the identical replay — never a second copy', async () => {
 		// Timing decides WHICH of the two correct answers the resend gets, so the leg
 		// asserts the set (one expect either way: the count must not read timing).
-		const uploadId = stageTwoParts('race.jpg');
+		const uploadId = await stageTwoParts('race.jpg');
 		const running = join2('race.jpg', uploadId);
 		const second = await join2('race.jpg', uploadId).then(
 			(result) => ({ result }),
@@ -872,7 +906,7 @@ describe('resent join — idempotent per upload_id', () => {
 	});
 
 	test('no replay once the staged file is gone', async () => {
-		const uploadId = stageTwoParts('gone.jpg');
+		const uploadId = await stageTwoParts('gone.jpg');
 		const first = await join2('gone.jpg', uploadId);
 		rmSync(join(stagingDir(USER, KEY, ROOT), first.tmpName as string));
 		await expect(join2('gone.jpg', uploadId)).rejects.toThrow(/missing chunk 0 of 2/);

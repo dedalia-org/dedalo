@@ -991,6 +991,10 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_UPLOAD_STAGING_QUOTA_BYTES',
 	// v6 shipped *_ALTERNATIVE_EXTENSIONS only for image and pdf; v7 has all five.
 	'DEDALO_AV_ALTERNATIVE_EXTENSIONS',
+	// Its two count ceilings (RCZ-031, owner ruling 2026-12-17): in-flight transfers
+	// and staged entries per user. NEW_IN_V7 for the same reason.
+	'DEDALO_UPLOAD_STAGING_MAX_TRANSFERS',
+	'DEDALO_UPLOAD_STAGING_MAX_ENTRIES',
 	'DEDALO_SVG_ALTERNATIVE_EXTENSIONS',
 	'DEDALO_3D_ALTERNATIVE_EXTENSIONS',
 	// ops

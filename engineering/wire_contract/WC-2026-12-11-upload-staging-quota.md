@@ -24,3 +24,54 @@
 - **Gate reconciliation:** no parity fixture records an upload; no re-harvest. Gate:
   `media_staging_quota_native` (quota arithmetic, door refusal before write + other user
   unaffected, install-wide sweep + throttle, cross-user collection by a listing).
+
+## Addendum 2026-12-17 — the quota is judged on a ledger; two count ceilings; the sweep leaves the request path (RCZ-031)
+
+- **Shape before:** every receipt walked the user's whole staging subtree synchronously
+  (bytes bounded, entries not), and the install-wide sweep ran inside whichever upload or
+  listing triggered it: 50 000 empty transfers made every later request of that account
+  — and every request of the process meanwhile — stall for seconds.
+- **Shape after:**
+  - **Owner ruling 2026-12-17.** The receipt judges a per-user running ledger
+    (bytes, entries, in-flight transfers) in O(1). It is reconciled from disk
+    asynchronously (yielding) on the user's first receipt after a restart, in the
+    background past one minute, and before ANY refusal. That last rule means an
+    over-count left by an unreported decrease (join, cancel, delete, ingest, sweep)
+    never refuses. There is no synchronous read.
+  - **Two new per-user ceilings**, catalog keys, both `0` = off, refused
+    `media.upload_rejected` (400) before a byte is written:
+    - `DEDALO_UPLOAD_STAGING_MAX_TRANSFERS` (default 64) caps unfinished `.up_<id>`
+      transfers. Public message: "you have N unfinished uploads (at most M) — let them
+      finish, or cancel the ones you do not need, and try again".
+    - `DEDALO_UPLOAD_STAGING_MAX_ENTRIES` (default 10 000) caps completed staged files
+      plus received parts; companions are not counted. Public message: "your upload
+      area holds too many files (N, at most M) — …".
+  - **A zero-length chunk** is refused, public message "upload: an empty chunk was
+    sent". A zero-length single-shot body was already refused by the sniffer.
+  - **The install-wide sweep** no longer runs on any request. A background timer runs
+    it hourly, from five minutes after a serving boot, and yields between key_dirs.
+    The `.last_sweep` stamp still throttles instances on one tree. A staged-file
+    listing still sweeps the caller's own key_dir.
+  - **The in-process receiver** `receiveUpload` (HTTP, rich-text image, MCP
+    `upload_media`, the acquisition tools) is now `async`.
+  - The byte-quota refusal sentence and its `coordinates.quota_bytes` are unchanged.
+    Success payloads are unchanged.
+- **Reason:** bound weight, not count (D2/E2); a per-request walk of attacker-sized
+  directories on Bun's single event loop is a process-wide stall.
+- **Gate reconciliation:** no parity fixture records an upload. Gate:
+  `media_staging_ledger_native`, 10 legs, every one an outcome:
+  - a receipt touches none of 3 000 other entries;
+  - the reconcile yields;
+  - the 65th transfer is refused;
+  - the 10 001st entry is refused;
+  - a zero-length chunk is refused;
+  - an unreported decrease never refuses;
+  - a restart judges from disk;
+  - a sweep frees the user at once;
+  - an unread ledger refuses loudly.
+
+  Mutants red: always walk, synchronous walk, each ceiling's branch, the empty-chunk
+  check, the re-read before refusal, and the unread guard.
+  `media_staging_quota_native`'s cross-user listing leg is inverted: a listing no
+  longer walks the install.
+

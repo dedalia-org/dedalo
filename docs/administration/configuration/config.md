@@ -2154,15 +2154,53 @@ DEDALO_UPLOAD_STAGING_QUOTA_BYTES `int`
 
 This parameter defines how many bytes of uploaded files one user may hold on the server, waiting to be processed, at the same time.
 
-An upload is first STAGED: its parts, and then the assembled file, wait in the user's upload area until a tool (the upload or the import tool) moves them into the archive. Everything a user has staged counts: finished files not yet imported, transfers still arriving, and transfers that were stopped or refused and are waiting to be collected. A part that would take the user past this amount is refused before it is written, with a message that says so; the upload succeeds again once the user imports or removes staged files, or abandoned transfers have been collected. Abandoned transfers are collected once nothing has touched them for 24 hours, by a sweep that runs over every user's upload area at most once an hour, whenever anyone uploads or opens an upload list. Finished files waiting for import are never removed by it.
+An upload is first STAGED: its parts, and then the assembled file, wait in the user's upload area until a tool (the upload or the import tool) moves them into the archive. Everything a user has staged counts: finished files not yet imported, transfers still arriving, and transfers that were stopped or refused and are waiting to be collected. A part that would take the user past this amount is refused before it is written, with a message that says so; the upload succeeds again once the user imports or removes staged files, or abandoned transfers have been collected. Abandoned transfers are collected once nothing has touched them for 24 hours, by a sweep that runs over every user's upload area in the background, once an hour. Finished files waiting for import are never removed by it.
 
 Twenty gigabytes by default — ten files of the default maximum upload size. A value smaller than `DEDALO_UPLOAD_MAX_SIZE_BYTES` acts as that size: one file of the maximum size always fits. Set `0` to switch the quota off; size the media volume for this amount times the number of users who upload at once.
+
+Two more limits apply beside this one: `DEDALO_UPLOAD_STAGING_MAX_TRANSFERS` (unfinished uploads) and `DEDALO_UPLOAD_STAGING_MAX_ENTRIES` (files).
 
 ```bash
 DEDALO_UPLOAD_STAGING_QUOTA_BYTES=21474836480
 ```
 
 *Default: 21474836480*
+
+---
+
+### Defining how many unfinished uploads one user may have
+
+DEDALO_UPLOAD_STAGING_MAX_TRANSFERS `int`
+
+This parameter defines how many uploads one user may have UNFINISHED at the same time: transfers whose parts are still arriving, and transfers that were stopped or refused and wait to be cancelled or collected.
+
+A part that would open one more is refused before it is written, with a message that says so; the upload succeeds again once a transfer finishes, is cancelled, or is collected (an abandoned transfer is collected once nothing has touched it for 24 hours — see `DEDALO_UPLOAD_STAGING_QUOTA_BYTES`).
+
+Sixty-four by default — far more than the upload tools send at once. Without this limit, an account could open thousands of empty transfers and make every later upload check slow for everyone. Set `0` to switch it off.
+
+```bash
+DEDALO_UPLOAD_STAGING_MAX_TRANSFERS=64
+```
+
+*Default: 64*
+
+---
+
+### Defining how many staged files one user may hold
+
+DEDALO_UPLOAD_STAGING_MAX_ENTRIES `int`
+
+This parameter defines how many files one user may hold in the upload area at the same time: finished files waiting for import, plus the parts of transfers still arriving (with the default chunk size of 4 MB, one 4 GB video in transit is about 1 000 parts). The small companion files Dédalo keeps beside them (preview thumbnails, original names) are not counted.
+
+A part or file that would take the user past this number is refused before it is written, with a message that says so; the upload succeeds again once the user imports or removes staged files, or cancels unfinished uploads.
+
+Ten thousand by default. Raise it for curators who stage very large batches before importing them. Set `0` to switch it off.
+
+```bash
+DEDALO_UPLOAD_STAGING_MAX_ENTRIES=10000
+```
+
+*Default: 10000*
 
 ---
 

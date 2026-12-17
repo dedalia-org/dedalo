@@ -52,10 +52,15 @@ function jpegBytes(): Uint8Array {
 }
 
 /** Stage HUMAN through the real single-shot receiver; its answer is what the client relays. */
-function stage(): { keyDir: string; tmpName: string; extension: string; name: string } {
+async function stage(): Promise<{
+	keyDir: string;
+	tmpName: string;
+	extension: string;
+	name: string;
+}> {
 	const keyDir = `rcy085_${crypto.randomUUID()}`;
 	KEY_DIRS.push(keyDir);
-	const staged = receiveUpload(
+	const staged = await receiveUpload(
 		{
 			keyDir,
 			fileName: HUMAN,
@@ -108,7 +113,7 @@ describe('the stored original_file_name is the name the file arrived with (RCY-0
 	test('tool_upload process_uploaded_file — exactly the file_data the client relays', async () => {
 		const sectionId = await createSectionRecord(SECTION, USER_ID);
 		scratch.push(sectionId);
-		const staged = stage();
+		const staged = await stage();
 		const action = (await getLoadedTool('tool_upload'))?.module.apiActions.process_uploaded_file;
 		if (action === undefined) throw new Error('tool_upload process_uploaded_file not loaded');
 		const response = (await action.handler({
@@ -134,7 +139,7 @@ describe('the stored original_file_name is the name the file arrived with (RCY-0
 	test('ingestAndPersist with no stated name — the record half reads the ingest’s answer', async () => {
 		const sectionId = await createSectionRecord(SECTION, USER_ID);
 		scratch.push(sectionId);
-		const staged = stage();
+		const staged = await stage();
 		const spec = mustGet(mediaTypeOf('component_image'), 'component_image spec');
 		const pathOpts = await resolveMediaPathOptions(IMAGE, SECTION, sectionId);
 		const result = await ingestAndPersist(

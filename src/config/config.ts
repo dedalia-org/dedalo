@@ -385,6 +385,16 @@ export interface MediaUploadConfig {
 	 * maxSizeBytes in effect (media/ingest/staging_quota.ts).
 	 */
 	readonly stagingQuotaBytes: number;
+	/**
+	 * In-flight transfers (`.up_<id>` dirs) one user may hold at once
+	 * (DEDALO_UPLOAD_STAGING_MAX_TRANSFERS, RCZ-031); 0 = no ceiling.
+	 */
+	readonly stagingMaxTransfers: number;
+	/**
+	 * Staged files plus received parts one user may hold at once
+	 * (DEDALO_UPLOAD_STAGING_MAX_ENTRIES, RCZ-031); 0 = no ceiling.
+	 */
+	readonly stagingMaxEntries: number;
 }
 
 /** The whole media catalog (engineering/MEDIA_SPEC.md §3). */
@@ -1052,6 +1062,8 @@ function buildMediaConfig(): MediaConfig {
 			maxSizeBytes: readNumber('DEDALO_UPLOAD_MAX_SIZE_BYTES'),
 			sessionCacheExpire: readNumber('DEDALO_SESSION_CACHE_EXPIRE'),
 			stagingQuotaBytes: readNumber('DEDALO_UPLOAD_STAGING_QUOTA_BYTES'),
+			stagingMaxTransfers: readNumber('DEDALO_UPLOAD_STAGING_MAX_TRANSFERS'),
+			stagingMaxEntries: readNumber('DEDALO_UPLOAD_STAGING_MAX_ENTRIES'),
 		}),
 	});
 }

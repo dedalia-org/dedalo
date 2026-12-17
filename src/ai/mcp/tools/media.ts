@@ -245,7 +245,7 @@ export async function uploadMedia(
 	// sniffs the magic bytes against the extension and confines the write to
 	// the per-user staging dir.
 	const keyDir = `mcp_${crypto.randomUUID()}`;
-	const staged = receiveUpload(
+	const staged = await receiveUpload(
 		// csrfToken is the HTTP endpoint's form-field CSRF twin; this in-process
 		// caller never crosses a browser boundary, so there is nothing to echo.
 		{

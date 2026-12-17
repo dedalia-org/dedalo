@@ -77,14 +77,14 @@ function single(keyDir: string, fileName: string, blob: Uint8Array): ParsedUploa
 }
 
 /** Stage `blob` through the real receiver; its staged name. */
-function stage(
+async function stage(
 	userId: number,
 	keyDir: string,
 	fileName: string,
 	blob: Uint8Array,
 	root?: string,
-): string {
-	const received = receiveUpload(single(keyDir, fileName, blob), userId, root);
+): Promise<string> {
+	const received = await receiveUpload(single(keyDir, fileName, blob), userId, root);
 	expect(received.complete).toBe(true);
 	return received.tmpName as string;
 }
@@ -111,16 +111,16 @@ describe('by-reference images: a bounded lifetime', () => {
 		expect([...REFERENCE_IMAGE_KEY_DIRS].sort()).toEqual(['assistant', 'identify']);
 	});
 
-	test('1. the sweep collects an expired picture with its thumbnail and name record; keeps the rest', () => {
+	test('1. the sweep collects an expired picture with its thumbnail and name record; keeps the rest', async () => {
 		const user = 51;
 		const dir = stagingDir(user, 'assistant', ROOT);
 		// an ordinary key_dir: a completed file, however old, waits for its import (staged
 		// FIRST: every upload sweeps the uploader's expired pictures before its quota check)
-		const media = stage(user, 'kd_media', 'batch.png', PNG, ROOT);
+		const media = await stage(user, 'kd_media', 'batch.png', PNG, ROOT);
 		const mediaPath = join(stagingDir(user, 'kd_media', ROOT), media);
 		age(mediaPath, 30 * 24 * 60 * 60 * 1000);
-		const old = stage(user, 'assistant', 'old.png', PNG, ROOT);
-		const fresh = stage(user, 'assistant', 'fresh.png', PNG, ROOT);
+		const old = await stage(user, 'assistant', 'old.png', PNG, ROOT);
+		const fresh = await stage(user, 'assistant', 'fresh.png', PNG, ROOT);
 		mkdirSync(join(dir, STAGED_THUMB_DIR), { recursive: true });
 		writeFileSync(join(dir, STAGED_THUMB_DIR, `${old}.jpg`), 'thumb');
 		const nameRecord = join(dir, STAGED_NAME_DIR, old);
@@ -136,15 +136,15 @@ describe('by-reference images: a bounded lifetime', () => {
 		expect(existsSync(mediaPath), 'a completed media upload is never collected').toBe(true);
 	});
 
-	test('2. THE QUOTA: staging filled by an EXPIRED reference picture admits the next real upload', () => {
+	test('2. THE QUOTA: staging filled by an EXPIRED reference picture admits the next real upload', async () => {
 		const quota = stagingQuotaBytes();
 		expect(quota, 'the staging quota is switched on by default').not.toBeNull();
 		const user = 52;
 		const filler = holdSparse(user, 'identify', 'filler.png', quota as number);
 		age(filler, EXPIRED);
-		expect(stagedBytesOfUser(user, ROOT)).toBeGreaterThanOrEqual(quota as number);
+		expect(await stagedBytesOfUser(user, ROOT)).toBeGreaterThanOrEqual(quota as number);
 		// a real media upload, into another key_dir
-		stage(user, 'kd_media', 'record.png', PNG, ROOT);
+		await stage(user, 'kd_media', 'record.png', PNG, ROOT);
 		expect(existsSync(filler), 'the expired picture was swept before the quota check').toBe(false);
 	});
 
@@ -153,21 +153,19 @@ describe('by-reference images: a bounded lifetime', () => {
 		const user = 53;
 		const filler = holdSparse(user, 'identify', 'filler.png', quota);
 		const refusal = await refusalOf(
-			Promise.resolve().then(() =>
-				receiveUpload(single('kd_media', 'record.png', PNG), user, ROOT),
-			),
+			receiveUpload(single('kd_media', 'record.png', PNG), user, ROOT),
 		);
 		expect(refusal.code).toBe('media.upload_rejected');
 		expect(existsSync(filler)).toBe(true);
 	});
 
-	test('1b. the staging stamp is THIS server’s clock, and only in a reserved dir', () => {
+	test('1b. the staging stamp is THIS server’s clock, and only in a reserved dir', async () => {
 		// (a file server's own mtime, an hour behind, would expire a picture on arrival —
 		// not reproducible on a local disk, so the stamp itself is driven)
 		const user = 55;
-		const kept = stage(user, 'kd_media', 'keep.png', PNG, ROOT);
+		const kept = await stage(user, 'kd_media', 'keep.png', PNG, ROOT);
 		const keptPath = join(stagingDir(user, 'kd_media', ROOT), kept);
-		const picture = stage(user, 'assistant', 'pic.png', PNG, ROOT);
+		const picture = await stage(user, 'assistant', 'pic.png', PNG, ROOT);
 		const picturePath = join(stagingDir(user, 'assistant', ROOT), picture);
 		age(keptPath, EXPIRED);
 		age(picturePath, EXPIRED);
@@ -177,13 +175,13 @@ describe('by-reference images: a bounded lifetime', () => {
 		expect(Date.now() - statSync(keptPath).mtimeMs).toBeGreaterThan(REFERENCE_IMAGE_TTL_MS);
 	});
 
-	test('3. the install-wide walk collects an expired picture of a user who never uploads again', () => {
+	test('3. the install-wide walk collects an expired picture of a user who never uploads again', async () => {
 		const user = 54;
 		const dir = stagingDir(user, 'identify', ROOT);
-		const old = stage(user, 'identify', 'gone.png', PNG, ROOT);
+		const old = await stage(user, 'identify', 'gone.png', PNG, ROOT);
 		age(join(dir, old), EXPIRED);
 		rmSync(join(dirname(dirname(dir)), '.last_sweep'), { force: true });
-		expect(maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(1);
+		expect(await maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(1);
 		expect(existsSync(join(dir, old))).toBe(false);
 	});
 });
@@ -196,18 +194,18 @@ describe('the reader refuses what has no lifetime or outlived it', () => {
 	});
 
 	test('4. fresh in a reserved dir: read; expired: expired; another key_dir: malformed', async () => {
-		const fresh = stage(user, 'identify', 'fresh.png', PNG);
+		const fresh = await stage(user, 'identify', 'fresh.png', PNG);
 		const read = await readStagedImage(user, { key_dir: 'identify', tmp_name: fresh }, 1024);
 		expect(read.ok).toBe(true);
 
-		const old = stage(user, 'assistant', 'old.png', PNG);
+		const old = await stage(user, 'assistant', 'old.png', PNG);
 		age(join(stagingDir(user, 'assistant'), old), EXPIRED);
 		expect(await readStagedImage(user, { key_dir: 'assistant', tmp_name: old }, 1024)).toEqual({
 			ok: false,
 			reason: 'expired',
 		});
 
-		const elsewhere = stage(user, 'kd_other', 'x.png', PNG);
+		const elsewhere = await stage(user, 'kd_other', 'x.png', PNG);
 		expect(await readStagedImage(user, { key_dir: 'kd_other', tmp_name: elsewhere }, 1024)).toEqual(
 			{
 				ok: false,

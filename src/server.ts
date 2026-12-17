@@ -2323,6 +2323,16 @@ export async function startServer() {
 			startExpiredSessionSweeper();
 		}
 
+		// INSTALL-WIDE STAGING SWEEP (RCY-115 / RCZ-031): abandoned upload transfers of
+		// every user, hourly in the background and yielding between key_dirs — it used to
+		// run inside whichever upload or listing triggered it, stalling every request of
+		// the process for the length of an install-wide walk. Same guard as above: a
+		// smoke boot has no staging to collect.
+		{
+			const { startStagingSweeper } = await import('./core/media/ingest/staging_gc.ts');
+			startStagingSweeper();
+		}
+
 		// section_id deprecation counters (WC-2026-08-10-section-id-int-canonical,
 		// D10): the pure concepts leaf can't import api/counters, so the observer
 		// is wired here — every legacy string→int coercion increments a per-door

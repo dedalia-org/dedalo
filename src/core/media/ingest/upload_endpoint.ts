@@ -28,7 +28,6 @@ import type { Session } from '../../security/session_store.ts';
 import { verifyCsrf } from '../../security/session_store.ts';
 import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
 import { createStagedThumbnail } from './staged_thumbnail.ts';
-import { maybeSweepAllStaging } from './staging_gc.ts';
 import {
 	assertWebImageFormat,
 	parseUploadRequest,
@@ -85,17 +84,13 @@ export async function handleMediaUpload(
 	if (!verifyCsrf(session, csrfCandidate) && !verifyCsrf(session, parsed.csrfToken)) {
 		return refusal(new DedaloError('auth.csrf_failed'), requestId);
 	}
-	// THE INSTALL-WIDE STAGING SWEEP (RCY-115): at most hourly, every user's every
-	// key_dir — BEFORE the receipt, so abandoned bytes stop counting against the
-	// staging quota the receipt checks (staging_quota.ts). Never throws.
-	maybeSweepAllStaging();
 	// Rich-text editor image (CKEditor SimpleUploadAdapter, PHP `case 'web'`): its
 	// wire is a bare { url } — the adapter reads `url`, or `error.message` on refusal.
 	if (parsed.keyDir === WEB_IMAGE_KEY_DIR) {
 		return await webImageUpload(request, parsed, session.userId, requestId);
 	}
 	try {
-		const received = receiveUpload(parsed, session.userId);
+		const received = await receiveUpload(parsed, session.userId);
 		const thumbnailUrl = await stagedThumbnailUrl(session.userId, parsed.keyDir, received);
 		return json(
 			ok(true, {
@@ -149,7 +144,7 @@ export async function handleMediaUpload(
 async function stagedThumbnailUrl(
 	userId: number,
 	keyDir: string,
-	received: ReturnType<typeof receiveUpload>,
+	received: Awaited<ReturnType<typeof receiveUpload>>,
 ): Promise<string | null> {
 	if (!received.complete || !received.tmpName) return null;
 	return await createStagedThumbnail(userId, keyDir, received.tmpName, received.extension ?? null);
@@ -207,7 +202,7 @@ async function webImageUpload(
 		throw error;
 	}
 	try {
-		const received = receiveUpload({ ...parsed, chunked: false }, userId);
+		const received = await receiveUpload({ ...parsed, chunked: false }, userId);
 		const path = publishWebImage(userId, received.tmpName ?? '', {
 			sectionTipo: grant.sectionTipo,
 			sectionId: grant.sectionId,

@@ -145,6 +145,9 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// process-wide: it bounds this box's cores, which no request owns.
 	'core/media/engine/admission.ts:processAvAdmission',
 	'core/security/session_media.ts:sweepTimer',
+	// The install-wide staging sweep's interval handle (RCZ-031): one per process,
+	// set once by startStagingSweeper at boot — no request identity in it.
+	'core/media/ingest/staging_gc.ts:stagingSweepTimer',
 	// Warn-once latch for the reconcile refusal (SEC-09, 2026-08-28). The hourly sweeper
 	// skips the marker half when this process holds a throwaway session store against an
 	// unmarked media root; without the latch that warning repeats every hour for the life
@@ -674,6 +677,12 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// new key. Lifecycle: bounded (oldest evicted past 1024), inconclusive probes
 	// dropped, process restart otherwise.
 	'core/media/ingest/companion_writes.ts:measuredDurationByFile',
+	// Per-user staging totals (media/ingest/staging_quota.ts, RCZ-031): key = the
+	// user's staging root, value = three counts read from that user's own subtree — a
+	// fact about files, never a principal's grants or a language. Lifecycle: re-read
+	// from disk before any refusal and in the background past one minute; bounded by
+	// the users who uploaded since boot; a restart re-reads on the first request.
+	'core/media/ingest/staging_quota.ts:stagingLedgers',
 	// Tool filesystem-root resolution: cleared by resetPathsCache via
 	// invalidateAllToolCaches on TS-side tool writes; COEX restart rule for
 	// PHP-side writes (tools/cache.ts header).

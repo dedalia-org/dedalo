@@ -95,25 +95,25 @@ describe('the upload door enforces the quota (RCY-115)', () => {
 	test('a part past the user quota is refused before a byte is written; another user is unaffected', async () => {
 		const limit = stagingQuotaBytes() as number;
 		const held = holdSparse(41, 'other_key_dir', 'waiting.mp4', limit - 512);
-		expect(stagedBytesOfUser(41, ROOT)).toBe(limit - 512);
-		const refusal = await refusalOf(
-			Promise.resolve().then(() => receiveUpload(chunk({}), 41, ROOT)),
-		);
+		expect(await stagedBytesOfUser(41, ROOT)).toBe(limit - 512);
+		const refusal = await refusalOf(receiveUpload(chunk({}), 41, ROOT));
 		expect(refusal.code).toBe('media.upload_rejected');
 		expect(refusal.publicMessage).toContain('upload area is full');
 		// nothing of the refused part reached the disk (the user's subtree holds only `held`)
 		expect(existsSync(join(stagingDir(41, 'kd', ROOT), '.up_abcdef0123456789'))).toBe(false);
-		expect(stagedBytesOfUser(41, ROOT)).toBe(limit - 512);
+		expect(await stagedBytesOfUser(41, ROOT)).toBe(limit - 512);
 		// a part that still fits is received
-		expect(receiveUpload(chunk({ blob: new Uint8Array(256) }), 41, ROOT).complete).toBe(false);
+		expect((await receiveUpload(chunk({ blob: new Uint8Array(256) }), 41, ROOT)).complete).toBe(
+			false,
+		);
 		// a different user's quota is their own
-		expect(receiveUpload(chunk({}), 42, ROOT).complete).toBe(false);
+		expect((await receiveUpload(chunk({}), 42, ROOT)).complete).toBe(false);
 		rmSync(held);
 	});
 });
 
 describe('the install-wide staging sweep (RCX-091)', () => {
-	test('collects every user and key_dir; keeps completed and young; throttled by the stamp file', () => {
+	test('collects every user and key_dir; keeps completed and young; throttled by the stamp file', async () => {
 		const stale = STAGING_ORPHAN_TTL_MS + 60_000;
 		const a = plantArtifact(51, 'image', 'aaaaaaaaaaaaaaaa', stale);
 		const b = plantArtifact(52, 'import_files', 'bbbbbbbbbbbbbbbb', stale);
@@ -123,7 +123,7 @@ describe('the install-wide staging sweep (RCX-091)', () => {
 		const stamp = resolve(stagingBase(ROOT), STAGING_SWEEP_STAMP);
 		rmSync(stamp, { force: true });
 
-		expect(maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(2);
+		expect(await maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(2);
 		expect(existsSync(a)).toBe(false);
 		expect(existsSync(b)).toBe(false);
 		expect(existsSync(young)).toBe(true);
@@ -132,17 +132,17 @@ describe('the install-wide staging sweep (RCX-091)', () => {
 
 		// throttled: a second call inside the interval walks nothing…
 		const again = plantArtifact(53, 'image', 'dddddddddddddddd', stale);
-		expect(maybeSweepAllStaging(ROOT)).toBe(0);
+		expect(await maybeSweepAllStaging(ROOT)).toBe(0);
 		expect(existsSync(again)).toBe(true);
 		// …and once the interval has passed (the stamp's mtime IS the throttle) it does
 		const past = new Date(Date.now() - STAGING_SWEEP_INTERVAL_MS - 1000);
 		utimesSync(stamp, past, past);
-		expect(maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(1);
+		expect(await maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(1);
 		expect(existsSync(again)).toBe(false);
 		expect(statSync(stamp).mtimeMs).toBeGreaterThan(past.getTime());
 	});
 
-	test('a listing by ONE user collects ANOTHER user’s abandoned transfer', () => {
+	test('RCZ-031: no request path walks the install — a listing leaves ANOTHER user’s transfer to the background sweep', () => {
 		const orphan = plantArtifact(
 			61,
 			'never_listed_again',
@@ -152,6 +152,7 @@ describe('the install-wide staging sweep (RCX-091)', () => {
 		rmSync(resolve(stagingBase(ROOT), STAGING_SWEEP_STAMP), { force: true });
 		mkdirSync(stagingDir(62, 'image', ROOT), { recursive: true });
 		listStagedFiles(62, 'image', ROOT);
-		expect(existsSync(orphan)).toBe(false);
+		expect(existsSync(orphan), 'the install-wide walk is the background sweeper’s').toBe(true);
+		rmSync(orphan, { recursive: true, force: true });
 	});
 });

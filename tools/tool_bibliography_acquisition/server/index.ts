@@ -848,7 +848,7 @@ async function importDocumentForPublication(
 	const bytes = pdfResponse.bytes;
 	const fileName = `${T().publication}_${sectionId}.pdf`;
 
-	const staged = receiveUpload(
+	const staged = await receiveUpload(
 		{
 			keyDir: IMPORT_KEY_DIR,
 			fileName,

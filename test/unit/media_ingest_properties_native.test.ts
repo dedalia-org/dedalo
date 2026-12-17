@@ -668,8 +668,8 @@ describe('the receiver carries the human file name beside the staged one', () =>
 		expect(displayFileName(`${'x'.repeat(400)}.jpg`).length).toBeLessThanOrEqual(255);
 	});
 
-	test('single-shot: name is the human one, tmp_name the sanitized staged one', () => {
-		const received = receiveUpload(parsed({}), USER_ID, ROOT);
+	test('single-shot: name is the human one, tmp_name the sanitized staged one', async () => {
+		const received = await receiveUpload(parsed({}), USER_ID, ROOT);
 		expect(received.complete).toBe(true);
 		expect(received.name).toBe('María Piñón.jpg');
 		// The FILESYSTEM name is still protected — a different concern, not the same value.
@@ -682,7 +682,7 @@ describe('the receiver carries the human file name beside the staged one', () =>
 		const tail = jpegBytes(8).slice(20);
 		const uploadId = 'chunkednamecarry01';
 		for (let index = 0; index < 2; index++) {
-			receiveUpload(
+			await receiveUpload(
 				parsed({
 					keyDir: 'kd_join',
 					chunked: true,
@@ -890,7 +890,7 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 
 	test('DOOR 1 (single-shot): the archive records the curator name, not the staged one', async () => {
 		const sectionId = await scratchRecord(IMAGE_SECTION);
-		const received = receiveUpload(parsedFor('kd_door1'), USER_ID, ROOT);
+		const received = await receiveUpload(parsedFor('kd_door1'), USER_ID, ROOT);
 		expect(received.complete).toBe(true);
 		const tmpName = received.tmpName as string;
 		// The staged segment IS lossy — that is the whole point of the two names.
@@ -907,7 +907,7 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		const bytes = jpegBytes(8);
 		const uploadId = 'joindoornamecarry1';
 		for (let index = 0; index < 2; index++) {
-			receiveUpload(
+			await receiveUpload(
 				parsedFor('kd_door2', {
 					chunked: true,
 					chunkIndex: index,
@@ -935,7 +935,7 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 
 	test('an EXPLICIT caller name still outranks the server record (tool_import_files)', async () => {
 		const sectionId = await scratchRecord(IMAGE_SECTION);
-		const received = receiveUpload(parsedFor('kd_rank'), USER_ID, ROOT);
+		const received = await receiveUpload(parsedFor('kd_rank'), USER_ID, ROOT);
 		const result = await ingestAsToolUploadDoes(sectionId, 'kd_rank', received.tmpName as string, {
 			originalFileName: 'Entrevista 1974 — cinta A.jpg',
 		});
@@ -956,7 +956,7 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 
 	test('the name record is consumed by the ingest and never shown as a staged file', async () => {
 		const sectionId = await scratchRecord(IMAGE_SECTION);
-		const received = receiveUpload(parsedFor('kd_residue'), USER_ID, ROOT);
+		const received = await receiveUpload(parsedFor('kd_residue'), USER_ID, ROOT);
 		const tmpName = received.tmpName as string;
 		const dir = stagingDir(USER_ID, 'kd_residue', ROOT);
 		// Recorded while the file is staged...
@@ -971,8 +971,8 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		expect(existsSync(`${dir}/${STAGED_NAME_DIR}/${tmpName}`)).toBe(false);
 	}, 120_000);
 
-	test('deleting a staged row drops its name record with the file', () => {
-		const received = receiveUpload(parsedFor('kd_delete'), USER_ID, ROOT);
+	test('deleting a staged row drops its name record with the file', async () => {
+		const received = await receiveUpload(parsedFor('kd_delete'), USER_ID, ROOT);
 		const tmpName = received.tmpName as string;
 		const dir = stagingDir(USER_ID, 'kd_delete', ROOT);
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
@@ -980,8 +980,8 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		expect(readStagedDisplayName(dir, tmpName)).toBeNull();
 	});
 
-	test('the STAGING SWEEPER collects an orphaned record and never a live one', () => {
-		const received = receiveUpload(parsedFor('kd_sweep'), USER_ID, ROOT);
+	test('the STAGING SWEEPER collects an orphaned record and never a live one', async () => {
+		const received = await receiveUpload(parsedFor('kd_sweep'), USER_ID, ROOT);
 		const tmpName = received.tmpName as string;
 		const dir = stagingDir(USER_ID, 'kd_sweep', ROOT);
 		const future = Date.now() + 10 * STAGING_ORPHAN_TTL_MS;

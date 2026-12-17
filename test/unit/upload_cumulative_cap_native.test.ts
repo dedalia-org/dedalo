@@ -55,7 +55,7 @@ import {
 	receiveUpload,
 } from '../../src/core/media/ingest/upload.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
-import { refusalOf, refusalOfSync } from '../helpers/refusal.ts';
+import { refusalOf } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const ROOT = scratchDir('upload_cap');
@@ -93,15 +93,15 @@ beforeAll(() => {
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
 describe('MEDIA-03 — the ceiling is counted at receipt', () => {
-	test('the chunk that would cross the cap is refused and NOT written; the transfer is quarantined', () => {
+	test('the chunk that would cross the cap is refused and NOT written; the transfer is quarantined', async () => {
 		const keyDir = 'cap_receipt';
 		const uploadId = 'receiptcap0001';
 		const base = { keyDir, uploadId, totalChunks: 3, fileName: 'x.png' };
-		receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 100);
+		await receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 100);
 		const upDir = uploadArtifactDir(USER, keyDir, uploadId, ROOT);
 		expect(existsSync(join(upDir, '0.part'))).toBe(true);
 
-		const refusal = refusalOfSync(() =>
+		const refusal = await refusalOf(
 			receiveUpload(chunk({ ...base, chunkIndex: 1 }, filler(60)), USER, ROOT, 100),
 		);
 		expect(refusal.code).toBe('media.too_large');
@@ -119,18 +119,23 @@ describe('MEDIA-03 — the ceiling is counted at receipt', () => {
 		expect(marker.parts_kept).toBe(true);
 	});
 
-	test('a RESEND of a part already on disk replaces it instead of adding to the total', () => {
+	test('a RESEND of a part already on disk replaces it instead of adding to the total', async () => {
 		// The running total must be a total of the transfer, not of the requests:
 		// the client transport retries a chunk, and a retry that double-counted
 		// would refuse a transfer that is comfortably under the ceiling.
 		const keyDir = 'cap_resend';
 		const uploadId = 'resendcap00001';
 		const base = { keyDir, uploadId, totalChunks: 2, fileName: 'x.png' };
-		receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 150);
-		receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 150);
-		receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 150);
+		await receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 150);
+		await receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 150);
+		await receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT, 150);
 		// Three POSTs of the same part = 60 bytes staged, not 180.
-		const second = receiveUpload(chunk({ ...base, chunkIndex: 1 }, filler(60)), USER, ROOT, 150);
+		const second = await receiveUpload(
+			chunk({ ...base, chunkIndex: 1 }, filler(60)),
+			USER,
+			ROOT,
+			150,
+		);
 		expect(second.complete).toBe(false);
 		const upDir = uploadArtifactDir(USER, keyDir, uploadId, ROOT);
 		expect(existsSync(join(upDir, REJECTION_MARKER))).toBe(false);
@@ -145,7 +150,7 @@ describe('MEDIA-03 — the ceiling is counted at the join', () => {
 		const base = { keyDir, uploadId, totalChunks: 3, fileName: 'x.png' };
 		// Staged under the DEFAULT ceiling (no override) — nothing refuses here.
 		for (let i = 0; i < 3; i++) {
-			receiveUpload(chunk({ ...base, chunkIndex: i }, filler(60)), USER, ROOT);
+			await receiveUpload(chunk({ ...base, chunkIndex: i }, filler(60)), USER, ROOT);
 		}
 		const upDir = uploadArtifactDir(USER, keyDir, uploadId, ROOT);
 		// A DISCRIMINATOR, not decoration: an `assembled` file with a fresh mtime is
@@ -183,8 +188,8 @@ describe('MEDIA-03 — the ceiling is counted at the join', () => {
 		const keyDir = 'cap_assembly';
 		const uploadId = 'assemblycap001';
 		const base = { keyDir, uploadId, totalChunks: 2, fileName: 'x.png' };
-		receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT);
-		receiveUpload(chunk({ ...base, chunkIndex: 1 }, filler(60)), USER, ROOT);
+		await receiveUpload(chunk({ ...base, chunkIndex: 0 }, filler(60)), USER, ROOT);
+		await receiveUpload(chunk({ ...base, chunkIndex: 1 }, filler(60)), USER, ROOT);
 		const upDir = uploadArtifactDir(USER, keyDir, uploadId, ROOT);
 
 		// 120 bytes staged, ceiling 150 → the pre-check passes. The join then runs
@@ -234,8 +239,8 @@ describe('MEDIA-03 — the ceiling is counted at the join', () => {
 		const uploadId = 'undercap000001';
 		const mid = Math.floor(PNG.length / 2);
 		const base = { keyDir, uploadId, totalChunks: 2, fileName: 'small.png' };
-		receiveUpload(chunk({ ...base, chunkIndex: 0 }, PNG.slice(0, mid)), USER, ROOT);
-		receiveUpload(chunk({ ...base, chunkIndex: 1 }, PNG.slice(mid)), USER, ROOT);
+		await receiveUpload(chunk({ ...base, chunkIndex: 0 }, PNG.slice(0, mid)), USER, ROOT);
+		await receiveUpload(chunk({ ...base, chunkIndex: 1 }, PNG.slice(mid)), USER, ROOT);
 		const joined = await joinChunkedUpload({
 			keyDir,
 			tmpName: 'small.png',

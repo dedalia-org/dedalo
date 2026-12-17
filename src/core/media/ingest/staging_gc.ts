@@ -24,18 +24,21 @@
  * institutional policy, and the value only has to be far larger than any
  * possible client-side stall — which it is by three orders of magnitude.
  *
- * WHERE IT RUNS (RCY-115 / RCX-091). Per (user, key_dir): on `listStagedFiles`
- * and on a completed join — the caller's own tree, path rebuilt through
- * `stagingDir`. INSTALL-WIDE: {@link maybeSweepAllStaging} walks EVERY user's
- * every key_dir, at most once per {@link STAGING_SWEEP_INTERVAL_MS}, from every
- * upload request and every listing (any user's) — so an abandoned transfer of a
- * user who never comes back, or of a key_dir nobody lists again, is collected
- * too. The throttle is a FILE, not process state: the mtime of
- * `<staging base>/.last_sweep` — so two engine instances on one media tree share
- * it, and a restart does not reset it. Before RCX-091 only the per-(user,
- * key_dir) hooks existed, and a quarantined transfer the error sentences said
- * "the 24 h sweep" collects was collected only if that same user re-listed that
- * same key_dir. COMPLETED staged files are never collected (a curator's batch
+ * WHERE IT RUNS (RCY-115 / RCX-091 / RCZ-031). Per (user, key_dir): on
+ * `listStagedFiles` and on a completed join — the caller's own tree, path rebuilt
+ * through `stagingDir`, bounded by that user's staging ceilings (staging_quota.ts).
+ * INSTALL-WIDE: {@link maybeSweepAllStaging} walks EVERY user's every key_dir, at
+ * most once per {@link STAGING_SWEEP_INTERVAL_MS}, from a BACKGROUND TIMER
+ * ({@link startStagingSweeper}, started at boot) — never on a request path, and
+ * yielding the event loop between key_dirs: an install-wide walk inside whichever
+ * upload or listing triggered it stalled every request of the process for its
+ * duration (RCZ-031). So an abandoned transfer of a user who never comes back, or
+ * of a key_dir nobody lists again, is collected too. The throttle is a FILE, not
+ * process state: the mtime of `<staging base>/.last_sweep` — so two engine
+ * instances on one media tree share it, and a restart does not reset it. Before
+ * RCX-091 only the per-(user, key_dir) hooks existed, and a quarantined transfer
+ * the error sentences said "the 24 h sweep" collects was collected only if that
+ * same user re-listed that same key_dir. COMPLETED staged files are never collected (a curator's batch
  * may wait days for its import); their total is bounded per user by the staging
  * quota (staging_quota.ts) — with ONE exception:
  *
@@ -49,10 +52,10 @@
  * file there EXPIRES {@link REFERENCE_IMAGE_TTL_MS} after it was staged (its mtime,
  * stamped with this server's clock — {@link stampReferenceImage}). From then the
  * readers refuse it, and the next sweep of that dir deletes it with its preview
- * thumbnail and display-name record. Sweeps are not a timer: the uploading user's
- * own runs before every upload's quota check ({@link sweepReferenceImages} in
- * upload.ts receiveUpload — so an expired picture never refuses an upload), and the
- * install-wide walk runs at most hourly, triggered by any upload or staging listing.
+ * thumbnail and display-name record. The uploading user's own sweep runs before
+ * every upload's quota check ({@link sweepReferenceImages} in upload.ts
+ * receiveUpload — so an expired picture never refuses an upload), and the
+ * install-wide walk runs hourly in the background.
  * On an idle install an expired file may stay on disk until then; it counts against
  * nobody's upload. Not consumed on read: a request retried after a relogin names the
  * same bytes.
@@ -331,21 +334,59 @@ export function stagingBase(mediaRoot?: string): string {
 
 /**
  * Sweep every user's every key_dir — at most once per interval (RCY-115). Claims
- * the interval FIRST (the stamp's mtime moves to `now`), so concurrent requests
- * do not all walk the tree; a lost race only means two walks, and a walk is
- * idempotent. Returns how many artifacts were removed (0 when throttled).
- * Best effort by contract: never throws (an upload or a listing calls it).
+ * the interval FIRST (the stamp's mtime moves to `now`), so two instances on one
+ * tree do not both walk it; a lost race only means two walks, and a walk is
+ * idempotent. Yields the event loop between key_dirs (RCZ-031): one user's
+ * key_dir is bounded by their staging ceilings, the install is not. Returns how
+ * many artifacts were removed (0 when throttled). Best effort: never rejects.
  */
-export function maybeSweepAllStaging(mediaRoot?: string, now: number = Date.now()): number {
+export async function maybeSweepAllStaging(
+	mediaRoot?: string,
+	now: number = Date.now(),
+): Promise<number> {
 	try {
 		const base = stagingBase(mediaRoot);
 		if (!existsSync(base)) return 0;
 		if (!claimSweepInterval(resolve(base, STAGING_SWEEP_STAMP), now)) return 0;
-		return sweepAllStaging(base, mediaRoot, now);
+		return await sweepAllStaging(base, mediaRoot, now);
 	} catch (error) {
 		console.warn('[staging_gc] install-wide sweep failed:', (error as Error).message);
 		return 0;
 	}
+}
+
+/** How soon after boot the first install-wide sweep runs (not inside the boot itself). */
+const FIRST_STAGING_SWEEP_DELAY_MS = 5 * 60 * 1000;
+
+/** The background sweep's timer; null when not started (one per process). */
+let stagingSweepTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Start the install-wide staging sweep in the background (RCZ-031): five minutes
+ * after boot, then every {@link STAGING_SWEEP_INTERVAL_MS} — the stamp file still
+ * decides whether a tick walks, so instances sharing a tree share the interval.
+ * Idempotent; the timers are `unref`'d so they never hold a draining process open.
+ * The caller (`src/server.ts`) starts it only in a serving boot.
+ */
+export function startStagingSweeper(): void {
+	if (stagingSweepTimer !== null) return;
+	const tick = (): void => {
+		void maybeSweepAllStaging().then((removed) => {
+			if (removed > 0)
+				console.log(`[staging_gc] install-wide sweep removed ${String(removed)} artifact(s).`);
+		});
+	};
+	stagingSweepTimer = setInterval(tick, STAGING_SWEEP_INTERVAL_MS);
+	stagingSweepTimer.unref?.();
+	const first = setTimeout(tick, FIRST_STAGING_SWEEP_DELAY_MS);
+	first.unref?.();
+}
+
+/** Stop the background sweep (tests, and a shutdown that wants a quiet loop). */
+export function stopStagingSweeper(): void {
+	if (stagingSweepTimer === null) return;
+	clearInterval(stagingSweepTimer);
+	stagingSweepTimer = null;
 }
 
 /** True (and the stamp moved to `now`) when the last sweep is older than the interval. */
@@ -363,16 +404,26 @@ function claimSweepInterval(stamp: string, now: number): boolean {
 }
 
 /** Walk `<base>/<user id>/<key_dir>` and sweep each — the user id re-parsed, never trusted. */
-function sweepAllStaging(base: string, mediaRoot: string | undefined, now: number): number {
+async function sweepAllStaging(
+	base: string,
+	mediaRoot: string | undefined,
+	now: number,
+): Promise<number> {
 	let removed = 0;
 	for (const userEntry of safeReaddir(base)) {
 		const userId = Number(userEntry);
 		if (!/^-?[1-9][0-9]*$/.test(userEntry) || !Number.isSafeInteger(userId)) continue;
 		for (const keyDir of safeReaddir(resolve(base, userEntry))) {
+			await yieldToLoop();
 			removed += sweepStagedOrphans(userId, keyDir, mediaRoot, now);
 		}
 	}
 	return removed;
+}
+
+/** Let queued requests run before the next key_dir. */
+function yieldToLoop(): Promise<void> {
+	return new Promise((done) => setImmediate(done));
 }
 
 /** readdir that answers [] for an unreadable or vanished directory. */

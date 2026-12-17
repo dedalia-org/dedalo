@@ -85,7 +85,7 @@ import {
 	UPLOAD_DIR_PREFIX,
 	uploadArtifactDir,
 } from './staging_gc.ts';
-import { assertStagingQuota } from './staging_quota.ts';
+import { admitStagingIntake, prepareStagingLedger, type StagingIntake } from './staging_quota.ts';
 
 /** The parsed upload request fields. */
 export interface ParsedUpload {
@@ -599,23 +599,74 @@ function sumPartBytes(upDir: string): number {
  * the configured ceiling for gates; it is a function argument, never a wire
  * field.
  */
-export function receiveUpload(
+export async function receiveUpload(
 	parsed: ParsedUpload,
 	userId: number,
 	mediaRoot?: string,
 	maxSizeBytes?: number,
-): UploadReceiveResult {
+): Promise<UploadReceiveResult> {
 	// Identity BEFORE any filesystem effect: a refused upload_id must leave no
 	// trace at all, not even an empty staging dir.
 	const uploadId = resolveUploadId(parsed);
 	const dir = stagingDir(userId, parsed.keyDir, mediaRoot);
 	const upDir = uploadArtifactDir(userId, parsed.keyDir, uploadId, mediaRoot);
-	// THE USER'S STAGING QUOTA (RCY-115), before any byte is written: the transfer
-	// cap below bounds ONE upload, this bounds everything the user holds staged.
-	// Expired by-reference images go first (RCY-023 review round 2): they are nobody's
-	// to delete, so they must never be what refuses this upload.
+	// A ZERO-LENGTH PART carries nothing and only adds an entry (RCZ-031): refused.
+	if (parsed.chunked && parsed.blob.length === 0) {
+		throw new DedaloError('media.upload_rejected', {
+			message: 'upload: an empty chunk was sent',
+			publicMessage: 'upload: an empty chunk was sent',
+		});
+	}
+	// THE USER'S STAGING CEILINGS (RCY-115 / RCZ-031), before any byte is written: the
+	// transfer cap below bounds ONE upload, these bound everything the user holds
+	// staged — bytes, in-flight transfers, entries. Expired by-reference images go
+	// first (RCY-023 review round 2): they are nobody's to delete, so they must never
+	// be what refuses this upload. Then the ledger's ASYNCHRONOUS half — a reconcile
+	// from disk when one is due, yielding the loop — and, with NO await after it, the
+	// judgement in O(1), recorded in the same tick as the write it admits
+	// (staging_quota.ts). The intake is re-read after the await: a concurrent part may
+	// have opened this transfer meanwhile.
 	sweepReferenceImages(userId, mediaRoot);
-	assertStagingQuota(userId, parsed.blob.length, mediaRoot);
+	await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	// A receipt refused below (a sniff, the transfer cap) leaves the admitted intake
+	// counted: an over-count, which never refuses (staging_quota.ts).
+	return receiveAdmitted(parsed, { dir, upDir, uploadId }, maxSizeBytes);
+}
+
+/** Where this request's part lives inside its transfer dir. */
+function chunkPartPath(upDir: string, parsed: ParsedUpload): string {
+	return resolve(upDir, `${parsed.chunkIndex}.part`);
+}
+
+/**
+ * What one receipt would add to the user's staging totals (RCZ-031) — the upload
+ * door's asynchronous half (prepareStagingLedger) and its synchronous half
+ * (admitStagingIntake) judge the same intake. A resend of a part on disk adds no entry and only its size change.
+ */
+export function stagingIntakeOf(parsed: ParsedUpload, upDir: string): StagingIntake {
+	if (!parsed.chunked) return { bytes: parsed.blob.length, entries: 1, transfers: 0 };
+	const partPath = chunkPartPath(upDir, parsed);
+	let replacing: number | null = null;
+	try {
+		replacing = statSync(partPath).size;
+	} catch {
+		// a new part
+	}
+	return {
+		bytes: parsed.blob.length - (replacing ?? 0),
+		entries: replacing === null ? 1 : 0,
+		transfers: existsSync(upDir) ? 0 : 1,
+	};
+}
+
+/** The receipt once the staging ceilings admitted it (receiveUpload). */
+function receiveAdmitted(
+	parsed: ParsedUpload,
+	at: { dir: string; upDir: string; uploadId: string },
+	maxSizeBytes?: number,
+): UploadReceiveResult {
+	const { dir, upDir, uploadId } = at;
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
 	const proposal = stagedTmpName(parsed.fileName);
 	// TWO NAMES, TWO PURPOSES: `proposal` is the filesystem segment, `name` is the
@@ -716,7 +767,7 @@ function stageChunkPart(
 	// authority. The join's pre-check and assembly total (which stat the parts
 	// that actually exist) are what the ceiling is finally enforced by.
 	const cap = assembledCap(maxSizeBytes);
-	const partPath = resolve(upDir, `${parsed.chunkIndex}.part`);
+	const partPath = chunkPartPath(upDir, parsed);
 	let replacing = 0;
 	try {
 		replacing = statSync(partPath).size;
