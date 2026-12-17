@@ -209,18 +209,34 @@ describe('RCZ-185: a sub-query past the request deadline is an INLINE 504 — th
 			const res = await handler(
 				new Request('http://localhost/batch', {
 					method: 'POST',
-					headers: { 'content-type': 'application/json', 'x-forwarded-for': `198.18.73.${++ipSeq}` },
+					headers: {
+						'content-type': 'application/json',
+						'x-forwarded-for': `198.18.73.${++ipSeq}`,
+					},
 					body: JSON.stringify({
 						queries: [
-							{ id: 'fast', path: `/${DB}/tables/src/records`, params: { limit: 2, fields: 'section_id' } },
-							{ id: 'slow', path: `/${DB}/tables/slow/records`, params: { limit: 2, fields: 'section_id' } },
+							{
+								id: 'fast',
+								path: `/${DB}/tables/src/records`,
+								params: { limit: 2, fields: 'section_id' },
+							},
+							{
+								id: 'slow',
+								path: `/${DB}/tables/slow/records`,
+								params: { limit: 2, fields: 'section_id' },
+							},
 						],
 					}),
 				}),
 			);
 			expect(res.status).toBe(200);
 			const body = (await res.json()) as {
-				results: Array<{ id: string; status: number; data?: { data?: unknown[] }; problem?: { status: number; type: string } }>;
+				results: Array<{
+					id: string;
+					status: number;
+					data?: { data?: unknown[] };
+					problem?: { status: number; type: string };
+				}>;
 			};
 			const byId = Object.fromEntries(body.results.map((result) => [result.id, result]));
 			expect(byId.fast?.status).toBe(200);
@@ -236,6 +252,36 @@ describe('RCZ-185: a sub-query past the request deadline is an INLINE 504 — th
 });
 
 describe('RCZ-185: the RESPONSE race never answers POST /batch — its own deadline races do', () => {
+	test('a body still arriving at the deadline is the ENVELOPE 504 (the body read is raced, not the response)', async () => {
+		const saved = config.REQUEST_TIMEOUT_MS;
+		config.REQUEST_TIMEOUT_MS = 100;
+		// A body that opens and never ends: only the body read's own deadline race can answer.
+		const neverEnds = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode('{"queries":['));
+			},
+		});
+		try {
+			const started = Date.now();
+			const res = await handler(
+				new Request('http://localhost/batch', {
+					method: 'POST',
+					headers: {
+						'content-type': 'application/json',
+						'x-forwarded-for': `198.18.73.${++ipSeq}`,
+					},
+					body: neverEnds,
+					duplex: 'half',
+				} as RequestInit),
+			);
+			expect(res.status).toBe(504);
+			expect(((await res.json()) as { status: number }).status).toBe(504);
+			expect(Date.now() - started).toBeLessThan(2_000);
+		} finally {
+			config.REQUEST_TIMEOUT_MS = saved;
+		}
+	}, 5_000);
+
 	test('a /batch run that outlives the deadline is not cut by the envelope race; a GET is', async () => {
 		const saved = config.REQUEST_TIMEOUT_MS;
 		config.REQUEST_TIMEOUT_MS = 30;
