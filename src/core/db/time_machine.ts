@@ -642,21 +642,26 @@ function speakingRowByLang(
 	items: readonly HistoryItem[],
 	rowsDesc: readonly { id: number; lang: string | null }[],
 ): Map<string, number> {
-	const carriedLangs = new Map<number, Set<string>>();
-	for (const item of items) {
-		const langs = carriedLangs.get(item.rowId) ?? new Set<string>();
-		langs.add(item.lang);
-		carriedLangs.set(item.rowId, langs);
-	}
+	const carriedLangs = langsCarriedByRow(items);
 	const speaking = new Map<string, number>();
-	const claim = (lang: string, rowId: number) => {
-		if (!speaking.has(lang)) speaking.set(lang, rowId);
-	};
 	for (const row of rowsDesc) {
-		if (row.lang !== null) claim(row.lang, row.id);
-		for (const lang of carriedLangs.get(row.id) ?? []) claim(lang, row.id);
+		const langs = carriedLangs.get(row.id) ?? [];
+		for (const lang of row.lang === null ? langs : [row.lang, ...langs]) {
+			if (!speaking.has(lang)) speaking.set(lang, row.id);
+		}
 	}
 	return speaking;
+}
+
+/** The languages each history row carries an item of (rowId → langs). */
+function langsCarriedByRow(items: readonly HistoryItem[]): Map<number, Set<string>> {
+	const carried = new Map<number, Set<string>>();
+	for (const item of items) {
+		const langs = carried.get(item.rowId) ?? new Set<string>();
+		langs.add(item.lang);
+		carried.set(item.rowId, langs);
+	}
+	return carried;
 }
 
 // ---------------------------------------------------------------------------

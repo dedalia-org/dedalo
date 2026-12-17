@@ -1745,20 +1745,28 @@ export async function afterRecordWrite(
  */
 function floorItemCounters(values: MatrixWriteValues, liveColumns: Record<string, unknown>): void {
 	if (!('meta' in values)) return;
-	const liveMeta = liveColumns.meta;
-	if (liveMeta === null || typeof liveMeta !== 'object' || Array.isArray(liveMeta)) return;
-	const image = values.meta;
-	const floored: Record<string, unknown> =
-		image !== null && typeof image === 'object' && !Array.isArray(image)
-			? { ...(image as Record<string, unknown>) }
-			: {};
-	for (const [key, liveEntry] of Object.entries(liveMeta as Record<string, unknown>)) {
-		const liveCount = itemCounterOf(liveEntry);
-		if (liveCount === null) continue;
-		const imageCount = itemCounterOf(floored[key]);
-		if (imageCount === null || imageCount < liveCount) floored[key] = liveEntry;
+	const liveMeta = plainObjectOrNull(liveColumns.meta);
+	if (liveMeta === null) return;
+	const floored: Record<string, unknown> = { ...(plainObjectOrNull(values.meta) ?? {}) };
+	for (const [key, liveEntry] of Object.entries(liveMeta)) {
+		if (liveCounterWins(liveEntry, floored[key])) floored[key] = liveEntry;
 	}
 	values.meta = floored;
+}
+
+/** A plain object (not null, not an array), or null. */
+function plainObjectOrNull(value: unknown): Record<string, unknown> | null {
+	return value !== null && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: null;
+}
+
+/** Does a LIVE counter entry beat the image's (a live counter the image lacks or holds lower)? */
+function liveCounterWins(liveEntry: unknown, imageEntry: unknown): boolean {
+	const liveCount = itemCounterOf(liveEntry);
+	if (liveCount === null) return false;
+	const imageCount = itemCounterOf(imageEntry);
+	return imageCount === null || imageCount < liveCount;
 }
 
 /** The `count` of one `meta` counter entry (`[{count: N}]`), or null when it is none. */

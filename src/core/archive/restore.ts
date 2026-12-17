@@ -1739,26 +1739,30 @@ async function commitChunk(
  */
 function sweepDeadWriterTemps(target: string): void {
 	const dir = dirname(target);
-	const name = basename(target);
-	const dot = name.lastIndexOf('.');
-	const stem = dot > 0 ? name.slice(0, dot) : name;
-	const ext = dot > 0 ? name.slice(dot) : '';
-	const grammar = new RegExp(
-		`^${escapeRegExp(stem)}\\.tmp\\.(\\d+)\\.[0-9a-f-]{36}${escapeRegExp(ext)}$`,
-	);
-	let entries: string[];
-	try {
-		entries = readdirSync(dir);
-	} catch {
-		return;
-	}
+	const grammar = tempSiblingGrammar(basename(target));
 	const now = Date.now();
-	for (const entry of entries) {
+	for (const entry of readdirOrEmpty(dir)) {
 		const pid = grammar.exec(entry)?.[1];
 		if (pid === undefined || pidAlive(Number(pid))) continue;
 		const path = join(dir, entry);
-		if (now - (modifiedAtMs(path) ?? now) < DEAD_TEMP_AGE_MS) continue;
-		rmSync(path, { force: true });
+		if (now - (modifiedAtMs(path) ?? now) >= DEAD_TEMP_AGE_MS) rmSync(path, { force: true });
+	}
+}
+
+/** The exact temp-sibling grammar of one target name (`<stem>.tmp.<pid>.<uuid><ext>`). */
+function tempSiblingGrammar(name: string): RegExp {
+	const dot = name.lastIndexOf('.');
+	const stem = dot > 0 ? name.slice(0, dot) : name;
+	const ext = dot > 0 ? name.slice(dot) : '';
+	return new RegExp(`^${escapeRegExp(stem)}\\.tmp\\.(\\d+)\\.[0-9a-f-]{36}${escapeRegExp(ext)}$`);
+}
+
+/** A directory's entries, or none when it cannot be read (gone, not a directory). */
+function readdirOrEmpty(dir: string): string[] {
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
 	}
 }
 
