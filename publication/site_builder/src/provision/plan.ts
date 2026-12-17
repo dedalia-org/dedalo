@@ -467,6 +467,7 @@ export type ExecStep =
   | 'daemon_stop'
   | 'legacy_runs_stop'
   | 'quiesce_proof'
+  | 'shared_inode_proof'
   | 'normalise_ownership'
   | 'normalise_modes'
   | 'agent_sockets_disable'
@@ -634,6 +635,17 @@ const DEFAULT_WEB_UNITS: Readonly<Record<'nginx' | 'apache', string>> = Object.f
   nginx: 'nginx',
   apache: 'apache2',
 });
+
+/**
+ * THE WEB SERVER'S UNIT, ONE ANSWER FOR EVERY VERB THAT RELOADS IT (RCZ-204): what the host's
+ * observer saw (`apache2` on Debian, `httpd` on RHEL — `apply.ts` `observeWebServer`), else the
+ * default. `plan()` and `removalPlan()` both ask HERE: a second, private default in removal
+ * planned `systemctl reload apache2` on an httpd host, which halted a decommission half way and
+ * let its re-run report "decommissioned" without ever reloading.
+ */
+export function webServerUnitFor(layout: Pick<InstanceLayout, 'webServer'>, observed: string | undefined): string {
+  return observed ?? DEFAULT_WEB_UNITS[layout.webServer];
+}
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * plan()
@@ -1044,13 +1056,22 @@ export interface OrphanedVhost {
  *
  * IT IS REPORTED AND NEVER ACTED ON. Removing one would be a deletion, and this provisioner
  * does not delete — `provision remove` archives, and it works on a whole tenancy. So the
- * answer is a loud, specific notice naming every file, and a non-zero run.
+ * answer is a loud, specific notice naming every file, and a non-zero run. `provision remove`
+ * reads the SAME census and REFUSES while it is non-empty (RCZ-055): a decommission that
+ * reported "decommissioned" with a dropped site still served would be the last verb ever to
+ * look at it. The retirement by hand is `cli.ts` `orphanRemedyLines` — and it ends with the
+ * file OUT of these directories (RCZ-174): a stamped file left in `sites-available` is still a
+ * candidate here, enabled or not, so a remedy that only removed the link never converged.
  *
  * An observer that did not list the directories (a hand-built `HostState` in a gate) yields
  * nothing: "I did not look" must not read as "there were none", but it must not read as a
  * refusal either — this is a notice, and the plan around it is unaffected.
  */
-export function orphanedVhosts(layout: InstanceLayout, host: HostState): OrphanedVhost[] {
+/** The two observed facts the orphan census reads — all of `HostState` it needs, so `remove` (RCZ-055)
+ * feeds it the same listing and stamps `apply` does without observing a whole host. */
+export type VhostCensus = Pick<HostState, 'vhostDirEntries' | 'vhostStamps'>;
+
+export function orphanedVhosts(layout: InstanceLayout, host: VhostCensus): OrphanedVhost[] {
   const listing = host.vhostDirEntries;
   if (!listing) return [];
 
@@ -1081,7 +1102,7 @@ export function orphanedVhosts(layout: InstanceLayout, host: HostState): Orphane
  * reporting them would tell `ab`'s operator to retire a live museum's site by hand. A file with
  * no readable stamp is not provably ours, and is not spoken about.
  */
-function isOrphanOf(layout: InstanceLayout, host: HostState, dir: string, name: string, prefix: string, ours: ReadonlySet<string>): boolean {
+function isOrphanOf(layout: InstanceLayout, host: VhostCensus, dir: string, name: string, prefix: string, ours: ReadonlySet<string>): boolean {
   if (!name.startsWith(prefix) || !name.endsWith('.conf') || ours.has(name)) return false;
   return host.vhostStamps?.[join(dir, name)] === layout.instance;
 }
@@ -1728,12 +1749,20 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
  *      daemon's own uid) is left (`pgrep -U`, success = exit 1). One that
  *      is HALTS the apply here, before anything is re-owned — a live writer in a workspace
  *      root is about to walk is exactly the race this phase exists to close;
- *   4. each earlier owner's files become the site identity's: `chown -R -h -P --from=<owner>`,
- *      coreutils' fts walk (FTS_PHYSICAL, relative to directory descriptors, symlinks changed
- *      and never followed), so a component swapped mid-walk cannot redirect it out of the
- *      workspace. Only the named earlier owners are touched: root's, the service user's
- *      (`.builder/`) and the site's own files stay as they are;
- *   5. the SERVICE USER's entries outside `.builder` are opened to the group, never re-owned
+ *   4. PROOF, per workspace: no entry either walk below would change has a SECOND NAME
+ *      (`sharedInodeProofArgv`, RCZ-203). A hard link is the one redirect `-P` cannot see —
+ *      the same inode under a name inside the workspace and another outside it (the audit
+ *      trail, another site's published file) — so a walk that changed it would change the
+ *      outside file too. One found HALTS the apply here, naming it, before anything is
+ *      re-owned or opened; and both walks match single-link non-directories only
+ *      (`-links 1`) besides, so a link planted after the proof is skipped, never followed;
+ *   5. each earlier owner's files become the site identity's (`ownershipArgvs`): find(1) `-P`
+ *      `-xdev`, `-user <owner>`, directories and SINGLE-LINK entries only, `chown -h` by bare
+ *      name via `-execdir` — symlinks changed and never followed, no intermediate component
+ *      resolved by path, so neither a component swapped mid-walk nor a hard link can redirect
+ *      it out of the workspace. Only the named earlier owners are touched: root's, the
+ *      service user's (`.builder/`) and the site's own files stay as they are;
+ *   6. the SERVICE USER's entries outside `.builder` are opened to the group, never re-owned
  *      (`normalise_modes`, `svcModesArgv`): what an agent wrote AS the service user before
  *      per-site identities (2750 directories, 0640 files, `.git` included) becomes what the
  *      identity's own UMask=0007 would have made it — directories g+rwx, owner-writable files
@@ -1793,20 +1822,41 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
         `that is halts the apply here, before anything is changed`,
     });
   }
+  // EVERY workspace is proved free of shared inodes BEFORE any of them is walked: a refusal
+  // in the second site must not leave the first one half normalised.
+  for (const site of agents.normalise) {
+    const root = join(layout.roots.workspaces, site.slug);
+    actions.push({
+      kind: 'exec',
+      phase: 'quiesce',
+      step: 'shared_inode_proof',
+      argv: sharedInodeProofArgv(site.from, layout.identity.user),
+      in: root,
+      absentOk: root,
+      reason:
+        `no entry of '${site.slug}' that the walks below would re-own or open may have a second name (a hard ` +
+        `link): it is the same inode as a file elsewhere — another site's, the audit trail — and changing it ` +
+        `would change that file too. One found halts the apply here, named; give it back its own inode ` +
+        `(\`cp -p <name> <name>.own && mv <name>.own <name>\`) or remove the link, then apply again`,
+    });
+  }
   for (const site of agents.normalise) {
     const root = join(layout.roots.workspaces, site.slug);
     for (const owner of site.from) {
-      actions.push({
-        kind: 'exec',
-        phase: 'quiesce',
-        step: 'normalise_ownership',
-        argv: ['chown', '-R', '-h', '-P', `--from=${owner}`, site.name, '.'],
-        in: root,
-        absentOk: root,
-        reason:
-          `site '${site.slug}' now runs as '${site.name}' (s${site.k}); what '${owner}' wrote in its workspace ` +
-          `becomes that identity's, so its runs can keep writing it`,
-      });
+      for (const argv of ownershipArgvs(owner, site.name)) {
+        actions.push({
+          kind: 'exec',
+          phase: 'quiesce',
+          step: 'normalise_ownership',
+          argv,
+          in: root,
+          absentOk: root,
+          reason:
+            `site '${site.slug}' now runs as '${site.name}' (s${site.k}); what '${owner}' wrote in its workspace ` +
+            `becomes that identity's, so its runs can keep writing it (single-link entries only: a hard link is ` +
+            `another file's inode)`,
+        });
+      }
     }
     for (const argv of svcModesArgvs(layout.identity.user)) {
       actions.push({
@@ -1870,9 +1920,54 @@ export function svcModesArgvs(serviceUser: string): string[][] {
       'find', '-P', '.', '-mindepth', '1', '-xdev',
       '-path', './.builder', '-prune',
       '-o', ...user, '-type', 'd', '-execdir', 'chmod', 'g+rwx', '{}', '+',
-      '-o', ...user, '-type', 'f', '-perm', '-u=w', '-execdir', 'chmod', 'g+rw', '{}', '+',
+      // SINGLE-LINK files only (RCZ-203): a file with a second name is an inode shared with a
+      // path outside this workspace, and chmod changes the inode. A directory cannot be hard
+      // linked, so the directory branches need no such test (and `-links 1` would match no
+      // directory at all).
+      '-o', ...user, '-type', 'f', '-links', '1', '-perm', '-u=w', '-execdir', 'chmod', 'g+rw', '{}', '+',
     ],
   ];
+}
+
+/**
+ * AN EARLIER OWNER'S ENTRIES IN ONE WORKSPACE, RE-OWNED TO THE SITE'S IDENTITY — the two argvs,
+ * exactly (RCZ-203). This replaced `chown -R -h -P --from=<owner> <identity> .`: fts never
+ * follows a symlink, but a HARD link is no link to it — the same inode under a second name —
+ * and `chown -R` re-owned it, handing the file it shares with another site's workspace to this
+ * site's identity. find(1) `-P`, the workspace itself first (depth 0, a directory: `-exec` —
+ * BSD find would run `-execdir` on the starting point from the caller's directory), then
+ * everything below it (`-mindepth 1`, `-xdev`) that the earlier owner owns and that is a
+ * DIRECTORY (never hard linked) or has exactly ONE name; `chown -h` (a symlink's own owner,
+ * never its target) by bare name from the entry's own directory (`-execdir`).
+ */
+export function ownershipArgvs(owner: string, identity: string): string[][] {
+  const from = ['-user', owner];
+  return [
+    ['find', '-P', '.', '-maxdepth', '0', ...from, '-type', 'd', '-exec', 'chown', '-h', identity, '{}', '+'],
+    [
+      'find', '-P', '.', '-mindepth', '1', '-xdev', ...from,
+      '(', '-type', 'd', '-o', '-links', '1', ')',
+      '-execdir', 'chown', '-h', identity, '{}', '+',
+    ],
+  ];
+}
+
+/**
+ * THE PROOF THE TWO WALKS ABOVE DEPEND ON (RCZ-203): no entry either of them would have
+ * changed has a second name. Exactly their predicates — an earlier owner's non-directory
+ * anywhere (`ownershipArgvs`), the service user's owner-writable file outside `.builder`
+ * (`svcModesArgvs`) — with `-links +1`; each one found is PRINTED (the apply's failure detail
+ * names it) and `-exec false {} +` makes find exit non-zero, which halts the apply before any
+ * walk. Skipping it silently would leave the earlier owner's file unwalkable by the identity
+ * with nothing saying why; changing it would change the file it shares an inode with.
+ */
+export function sharedInodeProofArgv(earlierOwners: readonly string[], serviceUser: string): string[] {
+  const terms: string[][] = [
+    ...earlierOwners.map(owner => ['-user', owner]),
+    ['(', '-user', serviceUser, '-type', 'f', '-perm', '-u=w', '!', '-path', './.builder/*', ')'],
+  ];
+  const anyOf = terms.flatMap((term, index) => (index === 0 ? term : ['-o', ...term]));
+  return ['find', '-P', '.', '-xdev', '!', '-type', 'd', '-links', '+1', '(', ...anyOf, ')', '-print', '-exec', 'false', '{}', '+'];
 }
 
 /**
@@ -2430,7 +2525,7 @@ function webActions(layout: InstanceLayout, host: HostState, planned: Action[]):
   // else happened to change a vhost.
   if (!changed && enabled.length === 0) return [];
 
-  const unit = host.webServerUnit ?? DEFAULT_WEB_UNITS[layout.webServer];
+  const unit = webServerUnitFor(layout, host.webServerUnit);
   const configtest: readonly string[] =
     layout.webServer === 'apache' ? ['apachectl', 'configtest'] : ['nginx', '-t'];
 

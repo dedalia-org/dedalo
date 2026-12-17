@@ -21,6 +21,15 @@
  *      whose stamp is absent, unreadable, or names ANOTHER instance is left exactly where it
  *      is and reported. That is the difference between removing an instance's unit and
  *      removing whatever happened to be at the path an instance's unit would have.
+ *   3b. IT REFUSES WHILE A SITE THE DECLARATION DROPPED IS STILL HERE (RCZ-055). Everything
+ *      above is derived from the CURRENT declaration, so a site removed from `sites[]` before
+ *      the decommission — its stamped vhosts still enabled, its webspace still holding every
+ *      release — is invisible to every step, and the run would report "decommissioned" with a
+ *      museum's site still on the internet and nothing left that would ever report it again.
+ *      The census is `apply`'s own (`observeWebServer` → `orphanedVhosts`, read in `cli.ts`
+ *      `runRemove`), and it is a refusal and never a retirement: the vhost is not this
+ *      declaration's to prove, and the tree its DocumentRoot names is not one removal derived.
+ *      `--purge-published` does not get past it. The by-hand retirement is printed with it.
  *   4. IT NEVER FREES A UID. The account is locked, not deleted, and neither is the group.
  *      Every archived byte above is owned by a NUMBER; deleting the user returns that number
  *      to the pool the next `useradd` draws from, and the next museum on this host would
@@ -51,7 +60,7 @@ import { legacyTransientUnitGlob, parseAgentIdentityName } from '../drivers/agen
 import { parseStamp } from './hash';
 import { inPinnedParent, type PinOptions } from './pinned_path';
 import { type AgentLedger, RETIRED_EXPIRE_DAYS } from './identities';
-import { agentRunGlobs } from './plan';
+import { agentRunGlobs, webServerUnitFor } from './plan';
 import {
   AUDIT_FILE_NAME,
   SURFACES,
@@ -103,6 +112,12 @@ export interface RemovalHost {
    * known (the retired per-museum agent and the service user are locked regardless).
    */
   readonly agentLedger?: AgentLedger;
+  /**
+   * The web server's systemd unit AS THE HOST SPELLS IT (`apply.ts` `observeWebServer` — the
+   * observer `apply` uses), or absent when nothing answered. The reload's unit comes from
+   * `webServerUnitFor(layout, this)` and from nowhere else (RCZ-204).
+   */
+  readonly webServerUnit?: string;
 }
 
 /**
@@ -189,7 +204,6 @@ export function removalPlan(
   artifacts: readonly Artifact[],
   host: RemovalHost,
   at: Date,
-  options: { readonly webServerUnit?: string } = {},
 ): RemovalStep[] {
   const steps: RemovalStep[] = [];
 
@@ -283,7 +297,10 @@ export function removalPlan(
 
   /* 3 — the web server, gated by its own configtest. */
   if (removedAVhost) {
-    const unit = options.webServerUnit ?? (layout.webServer === 'apache' ? 'apache2' : 'nginx');
+    // THE UNIT THE HOST HAS (RCZ-204): `httpd` on RHEL, `apache2` on Debian — one source with
+    // `plan()`'s reload. A guessed `apache2` on an httpd host fails here (fatal), and the re-run,
+    // finding every vhost already gone, would plan no reload at all.
+    const unit = webServerUnitFor(layout, host.webServerUnit);
     // FATAL, both of them. A configtest that fails means the configuration this removal just
     // produced does not parse; reloading anyway takes down every site on the host, and
     // continuing past it would go on to archive a museum's trees and lock its account while

@@ -55,6 +55,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -63,6 +64,7 @@ import {
   apply,
   check,
   observeHost,
+  observeWebServer,
   type ExecResult,
   type PathFacts,
   type ProvisionIo,
@@ -90,6 +92,7 @@ import {
   type PathObservation,
 } from '../src/provision/plan';
 import { renderAll, type Artifact } from '../src/provision/render';
+import { orphanRemedyLines } from '../src/provision/cli';
 import { ledgerOrdinals } from '../src/provision/identities';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
 import { parseManifest } from '../src/provision/schema';
@@ -1072,6 +1075,66 @@ describe('observeHost → orphanedVhosts on a real tree (RCY-286 wiring)', () =>
     const state = observeHost(layout, instance.manifest);
     expect(state.vhostStamps?.[own]).toBe(layout.instance);
     expect(orphanedVhosts(layout, state).map(o => o.path)).toEqual([own]);
+  });
+});
+
+/* RCZ-174: THE PRINTED REMEDY, CARRIED OUT ON A REAL TREE, LEAVES NO ORPHAN. The census is
+ * `observeWebServer` — the one observer `apply`, `check` and `remove` share (RCZ-055) — read
+ * after each step. Removing only the enabled link (the remedy as it was) left the stamped
+ * `sites-available` file a candidate, so every later run stayed REFUSED. */
+describe('RCZ-174: the by-hand retirement of a dropped site converges on a real tree', () => {
+  test('link removed → still an orphan; the FILE moved out of the vhost dir → none, by the shared observer and by observeHost', () => {
+    const instance = makeInstance();
+    // Both vhost directories inside the scratch prefix (the fixture relocates only `vhost_dir`).
+    const layout: InstanceLayout = { ...instance.layout, vhostEnabledDir: join(instance.prefix, 'etc/nginx/sites-enabled') };
+    const rendered = renderAll(layout, instance.manifest).find(a => a.path.startsWith(`${layout.vhostDir}/`));
+    expect(rendered).toBeDefined();
+    mkdirSync(layout.vhostDir, { recursive: true });
+    const name = `dedalo-site-${layout.instance}-gone-public.conf`;
+    const file = join(layout.vhostDir, name);
+    const link = join(layout.vhostEnabledDir, name);
+    writeFileSync(file, rendered!.body);
+    mkdirSync(layout.vhostEnabledDir, { recursive: true });
+    symlinkSync(file, link);
+    const census = (): string[] => orphanedVhosts(layout, observeWebServer(layout)).map(o => o.path);
+    expect(census()).toEqual([file, link].sort());
+    // The printed remedy, step by step (`orphanRemedyLines`): 1. the enabled link …
+    const remedy = orphanRemedyLines(layout, undefined).join('\n');
+    expect([remedy.includes(`remove its enabled link from ${layout.vhostEnabledDir}`), remedy.includes(`move the vhost FILE out of ${layout.vhostDir}`)]).toEqual([true, true]);
+    unlinkSync(link);
+    expect(census()).toEqual([file]); // where the old remedy stopped: an orphan forever
+    // … 3. the FILE out of the vhost directory.
+    const aside = join(instance.prefix, 'root', 'retired-vhosts');
+    mkdirSync(aside, { recursive: true });
+    renameSync(file, join(aside, name));
+    expect(census()).toEqual([]);
+    expect(orphanedVhosts(layout, observeHost(layout, instance.manifest))).toEqual([]);
+  });
+});
+
+describe('RCZ-174: docs/administration/site_builder.md teaches the printed remedy, step for step', () => {
+  // The docs' numbered list (the one after "prints the same steps") against orphanRemedyLines'
+  // steps 1-4 on a split-directory layout: each printed step's ACT (its verbs and objects) must
+  // stand in the docs' step of the same number — a reorder or a dropped step on either side reds.
+  const ACT_WORDS = ['enabled', 'link', 'test', 'reload', 'move', 'file', 'out', 'webspace', 'aside'];
+  const actOf = (line: string): string[] => {
+    const words = line.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/);
+    return ACT_WORDS.filter(act => words.some(word => word === act || word === `${act}s`));
+  };
+  test('the four steps, in order, carry the same acts', () => {
+    const instance = makeInstance();
+    const layout: InstanceLayout = { ...instance.layout, vhostEnabledDir: join(instance.prefix, 'etc/nginx/sites-enabled') };
+    const printed = orphanRemedyLines(layout, undefined).filter(line => /^ {2}[1-4]\. /.test(line));
+    const docs = readFileSync(join(import.meta.dir, '../../../docs/administration/site_builder.md'), 'utf8');
+    const list = docs.slice(docs.indexOf('prints the same steps'));
+    const steps = [...list.matchAll(/^([1-4])\. ([\s\S]*?)(?=^\d\. |^\s*$)/gm)].slice(0, 4).map(m => m[2]!);
+    expect(printed.length).toBe(4);
+    expect(steps.length).toBe(4);
+    printed.forEach((line, index) => {
+      const acts = actOf(line);
+      expect(acts.length).toBeGreaterThan(1); // the vocabulary still reads the printed step
+      expect({ step: index + 1, missing: acts.filter(act => !actOf(steps[index]!).includes(act)) }).toEqual({ step: index + 1, missing: [] });
+    });
   });
 });
 

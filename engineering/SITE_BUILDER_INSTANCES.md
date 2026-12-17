@@ -335,14 +335,19 @@ When a site's identity changes under it — the migration off the per-museum age
 re-declared slug, or an env that binds another ordinal than the ledger (an apply that died
 between `useradd` and the env write) — the resume epoch moves, and the daemon is stopped,
 the museum's pre-LEAD-1b transient runs are stopped as root, no process of an earlier
-owner is proved left (`pgrep -U`; one halts the apply), and only then are that owner's files
-re-owned with `chown -R -h -P --from=<owner>` (a descriptor-relative walk that never follows
-a link). In the same stopped window the SERVICE USER's entries of each such workspace are
+owner is proved left (`pgrep -U`; one halts the apply), then no entry either walk below would
+change is proved to have a SECOND NAME (`sharedInodeProofArgv` — a hard link is the one
+redirect a `-P` walk cannot see: the same inode inside the workspace and outside it, the audit
+trail or another site's file; one found HALTS the apply, naming it, RCZ-203), and only then are
+that owner's files re-owned: find(1) `-P -xdev`, directories and SINGLE-LINK entries only
+(`-links 1`), `chown -h` by bare name via `-execdir` (`ownershipArgvs`). It replaced
+`chown -R -h -P --from=<owner>`, which never followed a symlink but re-owned a hard-linked
+inode. In the same stopped window the SERVICE USER's entries of each such workspace are
 opened to the group, never re-owned (`normalise_modes`, `svcModesArgvs` in
 `src/provision/plan.ts`): from 2026-07-15 to 2026-09-05 turns and git ran as the service user
 under `UMask=0027`, so a workspace of that era holds svc-owned 2750 directories and 0640 files,
 `.git` included, which the identity can neither commit into nor edit. `find -P`, `.builder`
-pruned, directories g+rwx and owner-writable files g+rw (what the identity's `UMask=0007` would
+pruned, single-link files only (RCZ-203), directories g+rwx and owner-writable files g+rw (what the identity's `UMask=0007` would
 have made; a read-only git object stays read-only). Not `chown`: the daemon writes back only
 inodes it owns, so re-owning `site.json` to the identity would break every later write of it.
 The FIRST apply that binds identities (no `AGENT_IDENTITIES` in the env on the host) does this
@@ -769,7 +774,11 @@ The mechanics:
   prefix, and names every file no declared site would produce; `check` counts it as drift
   and `apply` exits non-zero on it. It is read off the DIRECTORIES rather than out of the
   previous site table, which the same run rewrites — a memory kept there would last exactly
-  one run and then agree that nothing was wrong.
+  one run and then agree that nothing was wrong. Both directories, enabled or not: so the
+  printed retirement (`cli.ts` `orphanRemedyLines`, the one spelling `check`, `apply` and
+  `remove` print and the operator docs mirror — gated step for step) ends with the FILE out of
+  the vhost directory, not only its link removed; a remedy that stopped at the link never
+  converged (RCZ-174).
 
 ### 4.3 The rendered output is COMMITTED, and gated
 
@@ -1137,6 +1146,13 @@ name after it.
    points at a RELEASE — not merely that a link exists, which would fire on every provisioned
    instance forever, and a refusal that always fires is one that gets worked around with a
    flag on the first day. `--purge-published` is how someone says they meant it.
+   **It also refuses while a site the declaration DROPPED is still on the host** (RCZ-055):
+   every step below is derived from the current declaration, so a stamped vhost of an
+   undeclared site — still enabled, its webspace still holding every release — would be
+   invisible to all of them and the run would report "decommissioned" with the site still
+   served. The census is `apply`'s (`observeWebServer` → `orphanedVhosts`); the answer is a
+   refusal naming each file with the by-hand retirement, never a retirement, and
+   `--purge-published` does not get past it.
 2. **It archives; it never deletes.** Every tree with a museum's bytes in it — each site's
    webspace with both release stores, the workspaces root, the agent's HOME, the audit trail —
    is RENAMED beside itself as `<path>.retired-<utc>`, one instant for the whole run. A rename
@@ -1146,7 +1162,11 @@ name after it.
 3. **It disables before it deletes, and a failed configtest STOPS it.** Every vhost's
    enabling link is unlinked first (proved ours by its TARGET, since a symlink carries no
    stamp) and only then the vhost itself: the other order leaves a dangling include, and the
-   configtest three steps later then fails for every museum on the host. And that configtest
+   configtest three steps later then fails for every museum on the host. The reload names the
+   unit the host has (`apache2` on Debian, `httpd` on RHEL — `plan.ts` `webServerUnitFor`, the
+   one answer `plan()` and `removalPlan()` both ask, from the observer `apply` uses; RCZ-204: a
+   private `apache2` default halted an httpd decommission half way, and the re-run, finding
+   every vhost gone, planned no reload at all). And that configtest
    is fatal rather than "skipped" — every failing command used to be downgraded, which is
    right for `systemctl stop` on an already-stopped unit and catastrophic here: the reload
    was issued anyway and the run reported "decommissioned" and exited 0.

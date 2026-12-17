@@ -1619,7 +1619,7 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     layout.identity.engineGroup,
   ];
 
-  const vhostListing = directoryListings([layout.vhostDir, layout.vhostEnabledDir]);
+  const web = observeWebServer(layout);
   return Object.freeze({
     // The service user (the retired per-museum agent is read into the ledger instead: it is
     // only ever locked, never created).
@@ -1634,16 +1634,8 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     unitActive: systemctlSays('is-active', layout.unitName),
     htpasswdUsers: htpasswdNames(layout.htpasswd),
     nologinShell: [`/usr/sbin/nologin`, `/sbin/nologin`].find(shell => existsSync(shell)),
-    webServerUnit: webServerUnitOf(layout),
-    // THE TWO VHOST DIRECTORIES, LISTED. Not a named path but a directory's contents, and
-    // the only such read in this observer: it is what lets the plan see a vhost belonging to
-    // a site the declaration used to carry (`orphanedVhosts`), which nothing else on the
-    // host remembers. A directory that cannot be read contributes no entry rather than an
-    // empty one — the same rule as every stat above.
-    vhostDirEntries: vhostListing,
-    // WHOSE each candidate is, by the stamp INSIDE it (RCY-286): a name carrying this instance's
-    // prefix is only a candidate — instance `ab-x`'s vhosts carry `ab`'s prefix too.
-    vhostStamps: vhostStamps(vhostListing, `${USER_PREFIX}${layout.instance}-`),
+    // The web server's unit and the orphan census — ONE observer, shared with `remove`.
+    ...web,
     // EACH TURN HOME, LISTED (S3-HOME): the closed world the daemon holds it to — a stray entry
     // at HOME level or in `.config` is what the plan rebuilds the HOME for. Root reads it; the
     // names only, never a byte of what a turn wrote.
@@ -1654,6 +1646,37 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     polkitVersion: readPolkitVersion(),
     enabledSockets: Object.freeze(readSockets(layout, ledgerAllOrdinals(layout, agentLedger), 'is-enabled')),
     activeSockets: Object.freeze(readSockets(layout, ledgerAllOrdinals(layout, agentLedger), 'is-active')),
+  });
+}
+
+/** What `observeWebServer` reads: the unit, and the census `orphanedVhosts` judges. */
+export interface WebServerObservation {
+  readonly webServerUnit?: string;
+  readonly vhostDirEntries: Readonly<Record<string, readonly string[]>>;
+  readonly vhostStamps: Readonly<Record<string, string>>;
+}
+
+/**
+ * THE WEB SERVER, AS THIS HOST HAS IT — read by `observeHost()` for `check`/`apply` AND by
+ * `provision remove`, so the two verbs cannot disagree about it (RCZ-055, RCZ-204): which unit
+ * a reload names, and which generated vhosts of this instance stand in its directories.
+ *
+ *   - THE TWO VHOST DIRECTORIES, LISTED. Not a named path but a directory's contents: it is
+ *     what lets a verb see a vhost belonging to a site the declaration used to carry
+ *     (`orphanedVhosts`), which nothing else on the host remembers. A directory that cannot be
+ *     read contributes no entry rather than an empty one — the same rule as every stat.
+ *   - WHOSE each candidate is, by the stamp INSIDE it (RCY-286): a name carrying this
+ *     instance's prefix is only a candidate — instance `ab-x`'s vhosts carry `ab`'s prefix too.
+ *   - The UNIT as the host spells it (`webServerUnitOf`); absent when nothing answers, and the
+ *     one default is `plan.ts` `webServerUnitFor`.
+ */
+export function observeWebServer(layout: InstanceLayout): WebServerObservation {
+  const listing = directoryListings([layout.vhostDir, layout.vhostEnabledDir]);
+  const unit = webServerUnitOf(layout);
+  return Object.freeze({
+    ...(unit !== undefined ? { webServerUnit: unit } : {}),
+    vhostDirEntries: Object.freeze(listing),
+    vhostStamps: vhostStamps(listing, `${USER_PREFIX}${layout.instance}-`),
   });
 }
 

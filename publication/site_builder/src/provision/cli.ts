@@ -55,9 +55,10 @@ import type { Artifact } from './render';
 import { TOKEN_PLACEHOLDER } from './render/engine_fragment';
 import { assertFleetDisjoint, loadFleet } from './fleet';
 import type { Fleet, FleetMember, FleetMembers } from './fleet';
-import { changesTheHost, describe, orphanedVhosts, plan } from './plan';
-import type { Action, HostState, OrphanedVhost } from './plan';
-import { apply, check, hostIo, observeHost, readAgentLedger } from './apply';
+import { changesTheHost, describe, orphanedVhosts, plan, webServerUnitFor } from './plan';
+import type { Action, HostState, OrphanedVhost, VhostCensus } from './plan';
+import { apply, check, hostIo, observeHost, observeWebServer, readAgentLedger } from './apply';
+import type { WebServerObservation } from './apply';
 import { type AgentLedger, ledgerOrdinals } from './identities';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
 import type { ApplyReport, CheckReport, ProvisionIo } from './apply';
@@ -161,7 +162,7 @@ export interface ProvisionDeps {
   observeHost(layout: InstanceLayout, manifest: InstanceManifest): HostState;
   plan(layout: InstanceLayout, manifest: InstanceManifest, host: HostState): Action[];
   /** The generated vhosts this host still holds that no declared site would produce. */
-  orphanedVhosts(layout: InstanceLayout, host: HostState): OrphanedVhost[];
+  orphanedVhosts(layout: InstanceLayout, host: VhostCensus): OrphanedVhost[];
   /** The plan's own words. One voice: a `check` line and an `apply` line are the same line. */
   describe(action: Action): string;
   /** Would this action touch the host? An 'awaiting' file is a notice, not work. */
@@ -190,6 +191,11 @@ export interface ProvisionDeps {
 
   /* ── decommissioning. ── */
   removalIo(base: AdoptIo): RemovalIo;
+  /**
+   * The web server as `apply` observes it — its unit and the orphan census — read by `remove`
+   * from the SAME observer (RCZ-055, RCZ-204), never a second guess of its own.
+   */
+  observeWebServer(layout: InstanceLayout): WebServerObservation;
   publishedSites(layout: InstanceLayout, io: AdoptIo): { slug: string; domain: string; release: string }[];
   observeForRemoval(layout: InstanceLayout, artifacts: readonly Artifact[], io: RemovalIo): RemovalHost;
   /**
@@ -227,6 +233,7 @@ export function hostDeps(): ProvisionDeps {
     relocateExpectations,
     verifyServing,
     removalIo,
+    observeWebServer,
     publishedSites,
     observeForRemoval,
     observeAgentLedger: readAgentLedger,
@@ -911,7 +918,7 @@ function runCheck(context: VerbContext): number {
     // still print "nothing to do", which is exactly why it must not be a footnote.
     const orphans = deps.orphanedVhosts(member.layout, planned.host);
     if (orphans.length > 0) {
-      reportOrphans(context, member.instance, orphans);
+      reportOrphans(context, member.layout, orphans, planned.host.webServerUnit);
       code = worse(code, EXIT.DRIFT);
     }
 
@@ -977,11 +984,16 @@ function reportAwaiting(context: VerbContext, instance: string, awaiting: readon
  * archives rather than deletes — so what it owes you is the exact list, with the paths, and
  * a non-zero run.
  */
-function reportOrphans(context: VerbContext, instance: string, orphans: readonly OrphanedVhost[]): void {
+function reportOrphans(
+  context: VerbContext,
+  layout: InstanceLayout,
+  orphans: readonly OrphanedVhost[],
+  observedUnit: string | undefined,
+): void {
   const { err } = context;
   const enabled = orphans.filter(orphan => orphan.enabled).length;
   err(
-    `provision: instance '${instance}' still holds ${orphans.length} generated vhost(s) that no ` +
+    `provision: instance '${layout.instance}' still holds ${orphans.length} generated vhost(s) that no ` +
       `declared site would produce${enabled > 0 ? `, ${enabled} of them ENABLED and being served` : ''}:`,
   );
   for (const orphan of orphans) err(`  ${orphan.path}${orphan.enabled ? '   (enabled)' : ''}`);
@@ -989,8 +1001,39 @@ function reportOrphans(context: VerbContext, instance: string, orphans: readonly
   err(`  stays, and the webspace still holds every release — so the site is still on the`);
   err(`  internet with nothing in the declaration saying it exists. This provisioner never`);
   err(`  deletes, so it will not take them away: put the site back in the declaration if that`);
-  err(`  was a mistake, or retire it by hand (remove the enabled link, test and reload the web`);
-  err(`  server, then move the webspace aside) if it was not.`);
+  err(`  was a mistake, or retire it by hand if it was not.`);
+  for (const line of orphanRemedyLines(layout, observedUnit)) err(`  ${line}`);
+}
+
+/**
+ * THE BY-HAND RETIREMENT OF A DROPPED SITE — the one spelling, printed by `check`, `apply` and
+ * the `remove` refusal alike, and mirrored by docs/administration/site_builder.md.
+ *
+ * COMPLETE, because the census it answers is (RCZ-174): `orphanedVhosts` reads BOTH vhost
+ * directories and keeps every stamped undeclared file, enabled or not. A remedy that removed
+ * only the enabled link left the `sites-available` file stamped where it was, so every later
+ * `apply` exited REFUSED and every `check` DRIFT, repeating advice already followed. The FILE
+ * has to leave the directory; renaming it in place is not enough on a server that includes the
+ * whole directory. Order: the link first (a link to a moved file is a dangling include the
+ * configtest refuses), then test + reload, then the file, then the webspace.
+ */
+export function orphanRemedyLines(layout: InstanceLayout, observedUnit: string | undefined): string[] {
+  const configtest = layout.webServer === 'apache' ? 'apachectl -t' : 'nginx -t';
+  const reload = `${configtest} && systemctl reload ${webServerUnitFor(layout, observedUnit)}`;
+  const sameDirectory = layout.vhostDir === layout.vhostEnabledDir;
+  return [
+    'To retire a dropped site by hand, for each file listed above, in this order:',
+    sameDirectory
+      ? `  1. move the vhost file OUT of ${layout.vhostDir} (here the file IS the enabled configuration),`
+      : `  1. remove its enabled link from ${layout.vhostEnabledDir},`,
+    `  2. test and reload the web server: ${reload}`,
+    sameDirectory
+      ? `  3. (the file already left ${layout.vhostDir} in step 1),`
+      : `  3. move the vhost FILE out of ${layout.vhostDir} — a stamped file left there is still this` +
+        ` instance's, and every later check and apply reports it again,`,
+    "  4. move the site's webspace aside (mv <webspace> <webspace>.retired-<date>), never delete it.",
+    'Then check reports no undeclared vhost and apply exits 0.',
+  ];
 }
 
 /** `byKind` as one line, in a stable order — the summary an operator reads first. */
@@ -1065,7 +1108,7 @@ function convergeOne(context: VerbContext, member: FleetMember): number {
   // The code is decided HERE, before any early return (RCY-287): the steady state after a site
   // is dropped is exactly the run with no work, and that run must not exit 0.
   const orphans = deps.orphanedVhosts(member.layout, planned.host);
-  if (orphans.length > 0) reportOrphans(context, member.instance, orphans);
+  if (orphans.length > 0) reportOrphans(context, member.layout, orphans, planned.host.webServerUnit);
   const orphanCode = orphans.length > 0 ? EXIT.REFUSED : EXIT.OK;
 
   const work = planned.actions.filter(action => deps.changesTheHost(action));
@@ -1429,6 +1472,16 @@ function runRemove(context: VerbContext): number {
   const layout = member.layout;
   const io = deps.removalIo(deps.adoptIo());
 
+  // A SITE THE DECLARATION DROPPED, STILL HERE (RCZ-055). Every step below is derived from the
+  // CURRENT declaration, so such a site's vhosts and webspace are invisible to all of them: the
+  // run would report "decommissioned" while it goes on serving, and with the manifest deleted
+  // afterwards nothing would ever report it again. Read with `apply`'s own observer and census,
+  // and REFUSED — before P6, and whatever --purge-published says: the files are not this
+  // declaration's to prove, and the by-hand retirement is printed with the refusal.
+  const web = deps.observeWebServer(layout);
+  const orphans = deps.orphanedVhosts(layout, web);
+  if (orphans.length > 0) return refuseOrphans(context, layout, orphans, web.webServerUnit);
+
   // P6, FIRST HALF: A PUBLISHED SITE IS A MUSEUM'S LIVE WEBSITE. "Published" is the served
   // link pointing at a RELEASE of its own store — not merely a link existing, which is true
   // of every provisioned site from the moment its placeholder is created.
@@ -1443,7 +1496,7 @@ function runRemove(context: VerbContext): number {
     return EXIT.REFUSED;
   }
 
-  const steps = removalFor(context, member, io);
+  const steps = removalFor(context, member, io, web.webServerUnit);
   if (typeof steps === 'number') return steps;
 
   out(`provision remove: instance '${instance}' — ${steps.length} step(s).`);
@@ -1460,6 +1513,34 @@ function runRemove(context: VerbContext): number {
   }
 
   return reportRemoval(context, member, report);
+}
+
+/**
+ * THE REMOVAL REFUSAL FOR A DROPPED SITE — the P6 voice: what is still here, that NOTHING was
+ * removed, and the way out. Retire each site by hand (the remedy `check` and `apply` print),
+ * or put it back in the declaration so this removal derives it; then run remove again.
+ */
+function refuseOrphans(
+  context: VerbContext,
+  layout: InstanceLayout,
+  orphans: readonly OrphanedVhost[],
+  observedUnit: string | undefined,
+): number {
+  const { err } = context;
+  const enabled = orphans.filter(orphan => orphan.enabled).length;
+  err(
+    `provision remove: instance '${layout.instance}' still holds ${orphans.length} generated vhost(s) of a site ` +
+      `its declaration no longer carries${enabled > 0 ? `, ${enabled} of them ENABLED and being served` : ''}:`,
+  );
+  for (const orphan of orphans) err(`  ${orphan.path}${orphan.enabled ? '   (enabled)' : ''}`);
+  err('');
+  err(`Nothing was removed. A decommission works from the declaration, so it can neither unlink`);
+  err(`these nor archive the webspace they serve — it would report the tenancy decommissioned`);
+  err(`while that site stays on the internet. --purge-published does not change this. Either put`);
+  err(`the site back in the declaration (remove then takes it down with the rest), or:`);
+  for (const line of orphanRemedyLines(layout, observedUnit)) err(`  ${line}`);
+  err(`Then run remove again.`);
+  return EXIT.REFUSED;
 }
 
 /** The declared instance, or null after saying why it will not be acted on. */
@@ -1485,7 +1566,12 @@ function declaredMember(context: VerbContext, instance: string): FleetMember | n
  * by rendering what this declaration produces; a plan the removal module refuses is a plan
  * that was not shaped like a removal.
  */
-function removalFor(context: VerbContext, member: FleetMember, io: RemovalIo): readonly RemovalStep[] | number {
+function removalFor(
+  context: VerbContext,
+  member: FleetMember,
+  io: RemovalIo,
+  webServerUnit: string | undefined,
+): readonly RemovalStep[] | number {
   const { deps, err } = context;
 
   // The agent units are rendered for the identities the host's ledger binds (the version
@@ -1504,7 +1590,13 @@ function removalFor(context: VerbContext, member: FleetMember, io: RemovalIo): r
 
   try {
     const observed = deps.observeForRemoval(member.layout, artifacts, io);
-    return deps.removalPlan(member.layout, artifacts, agentLedger ? { ...observed, agentLedger } : observed, new Date());
+    // The unit `apply` observed (RCZ-204) — the reload names what this host runs.
+    const host: RemovalHost = {
+      ...observed,
+      ...(agentLedger ? { agentLedger } : {}),
+      ...(webServerUnit !== undefined ? { webServerUnit } : {}),
+    };
+    return deps.removalPlan(member.layout, artifacts, host, new Date());
   } catch (error) {
     err(`provision remove: refusing instance '${member.instance}' — ${messageOf(error)}`);
     return EXIT.REFUSED;

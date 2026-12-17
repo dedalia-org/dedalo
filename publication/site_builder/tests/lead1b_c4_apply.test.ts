@@ -19,6 +19,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -54,6 +55,8 @@ const INSTANCE = 'museo';
 const SVC = `dedalo-site-${INSTANCE}`;
 const LEGACY = `dedalo-agent-${INSTANCE}`;
 const SVC_UID = 990;
+/** A uid no account on any test machine has — the fake host's earlier owners, for a real `find`. */
+const NOBODY_UID = 2147483646;
 const INSTANCE_GID = 990;
 
 /** Site k's identity (the leaf's spelling, or the spec's while the leaf is absent — G1 owns that red). */
@@ -269,7 +272,12 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
       if (argv[0] === 'find') {
         // Never over this process's own directory: a walk handed no directory is a failed command here.
         if (inDir === undefined) return { code: 2, stdout: '', stderr: 'find: this fake runs a tree walk only IN a directory' };
-        const real = argv.map((arg, index) => (index > 0 && argv[index - 1] === '-user' && arg === SVC ? String(userInfo().uid) : arg));
+        // Any OTHER owner (an earlier owner of `normalise_ownership`, RCZ-203) owns nothing this
+        // gate created: a uid no account has, so the real walk matches nothing — and never dies
+        // on a name this machine does not know.
+        const real = argv.map((arg, index) =>
+          index > 0 && argv[index - 1] === '-user' ? (arg === SVC ? String(userInfo().uid) : String(NOBODY_UID)) : arg,
+        );
         // IN the workspace (ExecAction.in): the command's `.` — the fake host's copy of that directory.
         const ran = spawnSync(real[0] as string, real.slice(1), { encoding: 'utf8', cwd: inDir === undefined ? undefined : on(inDir) });
         return { code: ran.status ?? 1, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '' };
@@ -620,8 +628,8 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       expect(() => assertPlanIsCoherent(plantedIn(target, [...argv]), s.layout), `${target.kind}: ${argv.join(' ')}`).toThrow(/names '.*', a path under a tree this instance declares/);
     }
     // What the operator reads says WHERE: the plan line, the check report, apply's own detail.
-    expect(describeAction(walk)).toContain(`chown -R -h -P --from=${LEGACY}`);
-    expect(describeAction(walk)).toContain(` . (in ${walk.in})`);
+    expect(describeAction(walk)).toContain(`find -P . -maxdepth 0 -user ${LEGACY} -type d -exec chown -h`);
+    expect(describeAction(walk)).toContain(` {} + (in ${walk.in})`);
     const report = check(actions);
     expect(report.execDirs?.length).toBe(report.execs.length);
     expect(report.execs.map((argv, index) => [argv.includes('.') && (argv[0] === 'chown' || argv[0] === 'find'), report.execDirs?.[index] != null]).filter(([walks, hasDir]) => walks !== hasDir)).toEqual([]);
@@ -711,7 +719,8 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       step: halted.failure?.action.kind === 'exec' ? halted.failure.action.step : null,
       says126: /refusing to reach/.test(halted.failure?.detail ?? ''),
       nothingAfter: halted.outcomes.slice(at + 1).every(outcome => outcome.status !== 'done'),
-    }).toEqual({ ok: false, failedIn: tAlpha, step: 'normalise_ownership', says126: true, nothingAfter: true });
+    // The first command over the workspace is the shared-inode proof (RCZ-203): it halts first.
+    }).toEqual({ ok: false, failedIn: tAlpha, step: 'shared_inode_proof', says126: true, nothingAfter: true });
   });
 
   test('upgrade: stop → legacy runs stopped → proof → normalise ownership → units → rule → env → start → lock legacy → archive HOME (beside itself)', async () => {
@@ -721,7 +730,9 @@ describe('G18 — provision apply, in the spec §5 order', () => {
     const unitName = escapeRegExp(s.layout.unitName);
     const stop = firstIndex(s, isExec(new RegExp(`^systemctl stop ${unitName}$`)));
     const start = lastIndex(s, isExec(new RegExp(`^systemctl (start|restart) ${unitName}$`)));
-    const normalise = execs(s).filter(({ op }) => (op.args[0] as string[])[0] === 'chown');
+    // The re-owning walks (RCZ-203: find … -execdir chown -h, single-link entries only).
+    const normalise = execs(s).filter(({ op }) => (op.args[0] as string[]).includes('chown'));
+    const sharedInodeProofs = execs(s).filter(({ op }) => (op.args[0] as string[]).includes('false'));
     const legacyGlob = legacyTransientUnitGlob(s.layout.agentUnitPrefix);
     const legacyStop = firstIndex(s, isExecLine(`systemctl stop ${legacyGlob}`));
     const proof = firstIndex(s, isExecLine(`pgrep -U ${LEGACY}`));
@@ -738,13 +749,11 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       // The pre-LEAD-1b transient runs are stopped AS ROOT, then no process of the old owner is
       // proved left, and only then is anything re-owned.
       legacyRunsStoppedFirst: legacyStop > stop && proof > legacyStop && normalise.every(({ index }) => index > proof),
-      // coreutils' fts walk: recursive, physical (never follows), the link itself changed, and
-      // ONLY the earlier owner's files.
-      normaliseTargets: normalise.map(({ op }) => {
-        const argv = op.args[0] as string[];
-        // The tree is the directory the command runs IN; its operand is `.`, never the path.
-        return { argv: argv.slice(0, 5).join(' '), owner: argv[5], operand: argv[6], root: op.args[1] };
-      }),
+      // RCZ-203: every workspace is proved free of shared inodes BEFORE the first walk.
+      inodeProofsFirst: sharedInodeProofs.length === 2 && sharedInodeProofs.every(({ index }) => index > proof && normalise.every(walk => walk.index > index)),
+      // find(1), physical (never follows), the link itself changed (`chown -h`), ONLY the earlier
+      // owner's files, and only DIRECTORIES or SINGLE-LINK entries — the exact argv.
+      normaliseTargets: normalise.map(({ op }) => ({ argv: op.args[0] as string[], root: op.args[1] })),
       unitsAfterStop: unitWrites.every(index => index > stop),
       ruleBeforeStart: rule >= 0 && rule < start,
       envBeforeStart: env >= 0 && env < start,
@@ -755,13 +764,23 @@ describe('G18 — provision apply, in the spec §5 order', () => {
     }).toEqual({
       stopped: true,
       started: true,
-      normalisedSites: 2,
+      normalisedSites: 4,
       normaliseWhileStopped: true,
       legacyRunsStoppedFirst: true,
-      normaliseTargets: [
-        { argv: `chown -R -h -P --from=${LEGACY}`, owner: id1, operand: '.', root: join(s.layout.roots.workspaces, 'alpha') },
-        { argv: `chown -R -h -P --from=${LEGACY}`, owner: id2, operand: '.', root: join(s.layout.roots.workspaces, 'beta') },
-      ],
+      inodeProofsFirst: true,
+      normaliseTargets: (
+        [
+          [id1, 'alpha'],
+          [id2, 'beta'],
+        ] as const
+      ).flatMap(([id, slug]) => [
+        // The tree is the directory the command runs IN; its operand is `.`, never the path.
+        { argv: ['find', '-P', '.', '-maxdepth', '0', '-user', LEGACY, '-type', 'd', '-exec', 'chown', '-h', id, '{}', '+'], root: join(s.layout.roots.workspaces, slug) },
+        {
+          argv: ['find', '-P', '.', '-mindepth', '1', '-xdev', '-user', LEGACY, '(', '-type', 'd', '-o', '-links', '1', ')', '-execdir', 'chown', '-h', id, '{}', '+'],
+          root: join(s.layout.roots.workspaces, slug),
+        },
+      ]),
       unitsAfterStop: true,
       ruleBeforeStart: true,
       envBeforeStart: true,
@@ -818,7 +837,7 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       const second = plan(s.layout, s.manifest, observe(s));
       const identityCommands = commandsOf(second)
         .map(argv => argv.join(' '))
-        .filter(line => /^(useradd|groupadd|usermod|gpasswd|chown|pgrep)\b/.test(line) || line.startsWith('systemctl stop'));
+        .filter(line => /^(useradd|groupadd|usermod|gpasswd|chown|find|pgrep)\b/.test(line) || line.startsWith('systemctl stop'));
       expect({ upgrade, identityCommands, changes: second.filter(changesTheHost).length }).toEqual({ upgrade, identityCommands: [], changes: 0 });
       // The env the first apply wrote is the env the second plan keeps: same ordinals, same epoch.
       expect(/^AGENT_IDENTITY_EPOCH="(\d+)"$/m.exec(envBefore)?.[1]).toBe(upgrade ? '1' : '1');
@@ -836,7 +855,7 @@ describe('G18 — provision apply, in the spec §5 order', () => {
    * read-only files left read-only, nothing re-owned (the daemon writes back only its own inodes).
    */
   test('svc era → LEAD-1b: the first binding opens the service user’s workspace entries to the group, daemon stopped, .builder untouched; only existing workspaces; once', async () => {
-    const { svcModesArgvs } = await import('../src/provision/plan');
+    const { svcModesArgvs, sharedInodeProofArgv } = await import('../src/provision/plan');
     const s = synthetic(['alpha', 'beta']);
     const { modes } = svcEraHost(s);
     const before = modes();
@@ -850,7 +869,7 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       finds: finds.map(({ op }) => op.args[0]),
       ranIn: finds.map(({ op }) => op.args[1]),
       whileStopped: finds.every(({ index }) => stop >= 0 && index > stop && index < start),
-    }).toEqual({ finds: svcModesArgvs(SVC), ranIn: [alphaRoot, alphaRoot], whileStopped: true });
+    }).toEqual({ finds: [sharedInodeProofArgv([], SVC), ...svcModesArgvs(SVC)], ranIn: [alphaRoot, alphaRoot, alphaRoot], whileStopped: true });
     expect({ before, after: modes() }).toEqual({
       before,
       after: {
@@ -882,7 +901,7 @@ describe('G18 — provision apply, in the spec §5 order', () => {
   // answers 5 — and only `succeedsOn: [0, 5]` keeps that from halting every such apply at
   // daemon_stop, before any walk (second review of C7b, S3 #5).
   test('quiesce on a host whose daemon unit is not loaded: stop exits 5, the apply goes on and the walks run', async () => {
-    const { svcModesArgvs } = await import('../src/provision/plan');
+    const { svcModesArgvs, sharedInodeProofArgv } = await import('../src/provision/plan');
     const s = synthetic(['alpha', 'beta']);
     svcEraHost(s);
     s.host.unitLoaded = false;
@@ -893,8 +912,62 @@ describe('G18 — provision apply, in the spec §5 order', () => {
     expect({ ok: report.ok, stop: stop?.status, walks: finds.map(({ op }) => op.args[0]) }).toEqual({
       ok: true,
       stop: 'done',
-      walks: svcModesArgvs(SVC),
+      walks: [sharedInodeProofArgv([], SVC), ...svcModesArgvs(SVC)],
     });
+  });
+
+  /**
+   * RCZ-203: A HARD LINK IS THE REDIRECT `-P` CANNOT SEE. An agent turn of the service-user era
+   * could `ln <audit trail> <workspace>/notes.txt` (same mount, its own inode): `chmod g+rw` on
+   * the workspace name opened the TRAIL to every site identity. The exact argvs are pinned (a
+   * dropped `-links 1` is red here, not only in the outcome), the apply HALTS at the proof naming
+   * the link, and — the walk itself, run for real past the proof — the outside inode keeps 0600.
+   */
+  test('RCZ-203: a hard link in a workspace to an outside 0600 file — the proof halts the apply naming it; the walks never change the outside inode', async () => {
+    const { svcModesArgvs, ownershipArgvs, sharedInodeProofArgv } = await import('../src/provision/plan');
+    // The exact argvs: single-link files only; directories (never hard linked) as before.
+    expect(svcModesArgvs(SVC)[1]).toEqual([
+      'find', '-P', '.', '-mindepth', '1', '-xdev', '-path', './.builder', '-prune',
+      '-o', '-user', SVC, '-type', 'd', '-execdir', 'chmod', 'g+rwx', '{}', '+',
+      '-o', '-user', SVC, '-type', 'f', '-links', '1', '-perm', '-u=w', '-execdir', 'chmod', 'g+rw', '{}', '+',
+    ]);
+    expect(ownershipArgvs(LEGACY, 'id')[1]).toEqual([
+      'find', '-P', '.', '-mindepth', '1', '-xdev', '-user', LEGACY, '(', '-type', 'd', '-o', '-links', '1', ')', '-execdir', 'chown', '-h', 'id', '{}', '+',
+    ]);
+    expect(sharedInodeProofArgv([LEGACY], SVC)).toEqual([
+      'find', '-P', '.', '-xdev', '!', '-type', 'd', '-links', '+1',
+      '(', '-user', LEGACY, '-o', '(', '-user', SVC, '-type', 'f', '-perm', '-u=w', '!', '-path', './.builder/*', ')', ')',
+      '-print', '-exec', 'false', '{}', '+',
+    ]);
+
+    const s = synthetic(['alpha', 'beta']);
+    const { workspace, modes } = svcEraHost(s);
+    // The audit trail of the era, OUTSIDE the workspace, svc's 0600 — linked in under a new name.
+    const outside = onHost(s.prefix, s.layout.auditFile);
+    mkdirSync(dirname(outside), { recursive: true });
+    writeFileSync(outside, '{"audit":1}\n');
+    chmodSync(outside, 0o600);
+    linkSync(outside, join(workspace, 'notes.txt'));
+    const before = modes();
+    const report = apply(plan(s.layout, s.manifest, observe(s)), s.io);
+    const failed = report.failure?.action;
+    expect({
+      ok: report.ok,
+      step: failed?.kind === 'exec' ? failed.step : null,
+      named: /\.\/notes\.txt/.test(report.failure?.detail ?? ''),
+      // NOTHING walked: the proof stands before every walk of every workspace.
+      walked: execs(s).some(({ op }) => (op.args[0] as string[]).some(arg => arg === 'chmod' || arg === 'chown')),
+      outside: lstatSync(outside).mode & 0o7777,
+      workspace: modes(),
+    }).toEqual({ ok: false, step: 'shared_inode_proof', named: true, walked: false, outside: 0o600, workspace: before });
+
+    // THE WALK ITSELF, past the proof (an entry linked AFTER it, between two commands): the
+    // modes walk runs for real and opens the workspace's own files, never the shared inode.
+    for (const argv of svcModesArgvs(String(userInfo().uid))) {
+      const ran = spawnSync(argv[0] as string, argv.slice(1), { cwd: workspace, encoding: 'utf8' });
+      expect([argv.join(' '), ran.status]).toEqual([argv.join(' '), 0]);
+    }
+    expect({ outside: lstatSync(outside).mode & 0o7777, own: lstatSync(join(workspace, 'src/index.html')).mode & 0o7777 }).toEqual({ outside: 0o600, own: 0o660 });
   });
 
   test('a live process of the old owner HALTS the upgrade before anything is re-owned: daemon left stopped, nothing chowned, nothing started', () => {

@@ -369,8 +369,20 @@ such file, says which are enabled, and exits `1`; `apply` lists them and exits `
 counts only when the provisioner stamp on its first line names this instance. On a host with
 instances `ab` and `ab-x`, the files of `ab-x` begin with `ab`'s prefix too, and they are never
 reported as `ab`'s. A file with no stamp is not reported either. Retiring
-a single site is a manual, deliberate act — remove its enabled link, `nginx -t && systemctl
-reload nginx`, then move its webspace aside — and the run tells you exactly which paths.
+a single site is a manual, deliberate act, and the run prints the same steps with this host's
+paths:
+
+1. remove its enabled links from the enabled-vhost directory (`sites-enabled/`);
+2. test and reload the web server: `nginx -t && systemctl reload nginx` (Apache:
+   `apachectl -t && systemctl reload apache2`, or `httpd` on RHEL);
+3. move both vhost **files** out of the vhost directory (`sites-available/`). A stamped file
+   left there still counts as this instance's undeclared vhost, enabled or not, so `check`
+   and `apply` would go on reporting it;
+4. move the site's webspace aside (`mv <webspace> <webspace>.retired-<date>`). Do not delete it.
+
+On a `conf.d` host, where the vhost directory and the enabled directory are the same, the file
+is the enabled configuration: move it out first, then test and reload. After these steps
+`check` reports no undeclared vhost and an idle `apply` exits `0`.
 
 Then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d`, and add the DNS record. TLS follows
 `serving.prod.tls.mode`: `letsencrypt` (with `account_email`), `files` (with `certificate`
@@ -553,14 +565,23 @@ points at a real release. Taking a museum's public website off the internet is a
 act, never a side effect of retiring a daemon. `--purge-published` is how you say you meant
 it.
 
+It also **refuses while a site you removed from `sites[]` is still on the host**: a vhost of
+this instance, stamped with its name, that the declaration no longer produces. The removal
+works from the declaration, so it could neither unlink that vhost nor archive the webspace it
+serves, and the site would stay online after the run reported the tenancy decommissioned.
+`--purge-published` does not override this refusal. Retire that site by hand first (the
+steps under [Giving a site its own domain](#giving-a-site-its-own-domain) above, which the refusal prints too), or put it back
+in `sites[]` so the removal takes it down with the rest.
+
 What it then does:
 
 - stops and disables the unit, and reloads systemd;
 - deletes only the generated artifacts whose stamp proves **this** instance wrote them. A
   file at one of those paths with no readable stamp, or one stamped for another museum, is
   left exactly where it is and reported by name;
-- runs the web server's configuration test before reloading it, and only if a vhost was
-  actually removed — and **a failed test stops the run**. It is not downgraded to "skipped"
+- runs the web server's configuration test before reloading it — the unit as this host
+  names it (`apache2` on Debian, `httpd` on RHEL, `nginx`), observed the way `apply` observes
+  it — and only if a vhost was actually removed — and **a failed test stops the run**. It is not downgraded to "skipped"
   the way an already-stopped `systemctl stop` is: reloading a configuration that does not
   parse takes down every other museum on this host too, so the run halts and exits `4`
   rather than carrying on to archive trees and lock an account;

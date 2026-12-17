@@ -47,13 +47,14 @@ import type { ServingReport, SurfaceExpectation } from '../src/provision/verify'
 import {
   changesTheHost as removalChangesTheHost,
   describeRemoval,
+  removalPlan,
   type RemovalIo,
   type RemovalReport,
   type RemovalStep,
 } from '../src/provision/remove';
 import { parseManifest } from '../src/provision/schema';
-import type { Action, OrphanedVhost } from '../src/provision/plan';
-import type { ActionOutcome, ApplyReport, CheckReport, ProvisionIo } from '../src/provision/apply';
+import { orphanedVhosts, type Action, type OrphanedVhost } from '../src/provision/plan';
+import type { ActionOutcome, ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from '../src/provision/apply';
 import type { Fleet, FleetMember, FleetRefusal } from '../src/provision/fleet';
 import {
   EXIT,
@@ -256,6 +257,8 @@ interface FakeOptions {
   readonly removal?: readonly RemovalStep[];
   readonly removalFails?: boolean;
   readonly removalPlanThrows?: string;
+  /** What the web-server observer `apply` and `remove` share reads. Default: nothing listed, no unit. */
+  readonly web?: WebServerObservation;
 }
 
 function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDeps; calls: Calls } {
@@ -356,6 +359,9 @@ function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDep
 
     removalIo(base) {
       return base as RemovalIo;
+    },
+    observeWebServer() {
+      return options.web ?? { vhostDirEntries: {}, vhostStamps: {} };
     },
     publishedSites() {
       return [...(options.published ?? [])];
@@ -832,6 +838,50 @@ describe('vhosts no declared site would produce', () => {
     expect([quiet.code, joined(quiet.out).includes('converged — nothing to do')]).toEqual([EXIT.OK, true]);
   });
 
+  /**
+   * RCZ-174: THE PRINTED REMEDY MUST REACH A HOST THE TOOL ACCEPTS. It used to stop at the
+   * enabled link and the webspace; the stamped `sites-available` file stayed, still an orphan,
+   * so every later idle apply exited REFUSED and every check DRIFT — repeating advice already
+   * followed. The census is the REAL `orphanedVhosts`; the host is the listing each remedy
+   * leaves behind (the real-tree twin is provision_apply.test.ts, RCZ-174).
+   */
+  test('RCZ-174: the host the printed remedy leaves converges — an idle apply exits 0; the old remedy (link only) stayed REFUSED', () => {
+    const layout = EXAMPLE.layout;
+    const name = `dedalo-site-${layout.instance}-archivo.conf`;
+    const applyOn = (dirs: Record<string, string[]>) => {
+      const { deps } = fakeDeps(fleetOf([EXAMPLE]), { plans: { example: [] } });
+      deps.observeHost = () => ({
+        users: [],
+        groups: [],
+        entries: {},
+        unitEnabled: false,
+        unitActive: false,
+        vhostDirEntries: dirs,
+        vhostStamps: Object.fromEntries(Object.entries(dirs).flatMap(([dir, names]) => names.map(entry => [join(dir, entry), layout.instance]))),
+      });
+      deps.orphanedVhosts = orphanedVhosts;
+      return invoke(['apply', '--instance', 'example'], { deps });
+    };
+    const dropped = applyOn({ [layout.vhostDir]: [name], [layout.vhostEnabledDir]: [name] });
+    const remedy = dropped.err.filter(line => /^ {4}\d\. /.test(line)).map(line => line.trim());
+    // The remedy names, in order: the enabled link, the configtest + reload, the FILE out of the
+    // vhost directory, the webspace aside.
+    expect({ code: dropped.code, remedy }).toEqual({
+      code: EXIT.REFUSED,
+      remedy: [
+        `1. remove its enabled link from ${layout.vhostEnabledDir},`,
+        '2. test and reload the web server: nginx -t && systemctl reload nginx',
+        `3. move the vhost FILE out of ${layout.vhostDir} — a stamped file left there is still this instance's, and every later check and apply reports it again,`,
+        "4. move the site's webspace aside (mv <webspace> <webspace>.retired-<date>), never delete it.",
+      ],
+    });
+    // Steps 1-2 only (the old remedy): still an orphan, still REFUSED.
+    expect(applyOn({ [layout.vhostDir]: [name], [layout.vhostEnabledDir]: [] }).code).toBe(EXIT.REFUSED);
+    // Steps 1-3: converged, and it says so.
+    const settled = applyOn({ [layout.vhostDir]: [], [layout.vhostEnabledDir]: [] });
+    expect([settled.code, joined(settled.out).includes('converged'), joined(settled.err).includes('undeclared')]).toEqual([EXIT.OK, true, false]);
+  });
+
   test('a host with none of them is silent about it', () => {
     const { deps } = fakeDeps(fleetOf([EXAMPLE]));
     const result = invoke(['check', '--instance', 'example'], { deps });
@@ -1140,6 +1190,88 @@ describe('remove (P6)', () => {
     expect(joined(result.err)).toContain("'ghost' is not declared");
   });
 
+  /**
+   * RCZ-055: EVERY removal input is derived from the CURRENT declaration, so a site dropped
+   * from `sites[]` before the decommission — its stamped vhost still ENABLED — was invisible to
+   * all of them: "decommissioned", exit 0, the site still served. The census here is the REAL
+   * `orphanedVhosts` over what the shared web-server observer listed.
+   */
+  test('RCZ-055: an undeclared stamped ENABLED vhost of this instance REFUSES the removal — named, with the remedy, nothing removed, --purge-published or not', () => {
+    const layout = EXAMPLE.layout;
+    const name = `dedalo-site-${layout.instance}-archivo.conf`;
+    const available = join(layout.vhostDir, name);
+    const enabled = join(layout.vhostEnabledDir, name);
+    const census = (dirs: Record<string, string[]>): WebServerObservation => ({
+      vhostDirEntries: dirs,
+      vhostStamps: Object.fromEntries(Object.entries(dirs).flatMap(([dir, names]) => names.map(entry => [join(dir, entry), layout.instance]))),
+    });
+    const steps: RemovalStep[] = [{ kind: 'exec', what: 'stop it', argv: ['systemctl', 'stop', layout.unitName], onFailure: 'tolerate' }];
+    const removeWith = (web: WebServerObservation, argv: string[]) => {
+      const { deps, calls } = fakeDeps(fleetOf([EXAMPLE]), { web, removal: steps });
+      deps.orphanedVhosts = orphanedVhosts;
+      return { result: invoke(argv, { deps }), calls };
+    };
+    for (const argv of [['remove', '--instance', 'example'], ['remove', '--instance', 'example', '--purge-published']]) {
+      const { result, calls } = removeWith(census({ [layout.vhostDir]: [name], [layout.vhostEnabledDir]: [name] }), argv);
+      const text = joined(result.err);
+      expect({
+        argv: argv.join(' '),
+        code: result.code,
+        removed: calls.removal.length,
+        printedAPlan: result.out.length,
+        namesTheEnabledLink: text.includes(`${enabled}   (enabled)`),
+        namesTheFile: text.includes(available),
+        // The by-hand way out, complete (RCZ-174): the FILE leaves the vhost directory too.
+        remedyMovesTheFile: text.includes(`move the vhost FILE out of ${layout.vhostDir}`),
+        saysNothingRemoved: text.includes('Nothing was removed'),
+      }).toEqual({
+        argv: argv.join(' '),
+        code: EXIT.REFUSED,
+        removed: 0,
+        printedAPlan: 0,
+        namesTheEnabledLink: true,
+        namesTheFile: true,
+        remedyMovesTheFile: true,
+        saysNothingRemoved: true,
+      });
+    }
+    // An undeclared stamped file NOT enabled is refused too: nothing would ever report it again.
+    expect(removeWith(census({ [layout.vhostDir]: [name] }), ['remove', '--instance', 'example']).result.code).toBe(EXIT.REFUSED);
+    // CONTROL: the host after the printed remedy (link gone, file moved out) — the removal runs.
+    const settled = removeWith(census({ [layout.vhostDir]: [], [layout.vhostEnabledDir]: [] }), ['remove', '--instance', 'example']);
+    expect([settled.result.code, settled.calls.removal.length]).toEqual([EXIT.OK, 1]);
+  });
+
+  /**
+   * RCZ-204: the reload names the unit THE HOST runs, from the observer `apply` uses — never a
+   * private `apache2` default (on RHEL it is `httpd`: the guessed reload failed, the run halted
+   * half way, and its re-run reported "decommissioned" with no reload at all).
+   */
+  test('RCZ-204: an apache host whose observed unit is httpd plans `systemctl reload httpd` — the unit apply observes, not a guess', () => {
+    const raw: Record<string, unknown> = structuredClone(EXAMPLE_RAW);
+    raw.web = { ...(raw.web as Record<string, unknown>), server: 'apache' };
+    const manifest = parseManifest(raw);
+    const layout = derive(manifest);
+    const apacheMember: FleetMember = { instance: layout.instance, manifestPath: layout.manifestPath, manifest, layout };
+    const reloadFor = (web: WebServerObservation): string[] => {
+      const { deps, calls } = fakeDeps(fleetOf([apacheMember]), { web });
+      // Every generated artifact present and stamped (its own rendered bytes), so the vhosts are
+      // unlinked and the removal reloads; the REAL removal plan decides the argv.
+      deps.observeForRemoval = (_layout, artifacts) => ({
+        artifactBodies: Object.fromEntries(artifacts.map(artifact => [artifact.path, artifact.body])),
+        present: {},
+        links: {},
+        claims: {},
+      });
+      deps.removalPlan = removalPlan;
+      expect(invoke(['remove', '--instance', layout.instance], { deps }).code).toBe(EXIT.OK);
+      return (calls.removal[0] ?? []).flatMap(step => (step.kind === 'exec' && step.argv[1] === 'reload' ? [step.argv.join(' ')] : []));
+    };
+    expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {} })).toEqual(['systemctl reload httpd']);
+    // CONTROL: nothing answered — the ONE default (`webServerUnitFor`), the same as apply's.
+    expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {} })).toEqual(['systemctl reload apache2']);
+  });
+
   test('a declared but REFUSED instance is not removed either', () => {
     const { deps } = fakeDeps(fleetOf([], [{ instance: 'broken', manifestPath: '/etc/x/broken/instance.json', reason: 'bad json' }]));
     const result = invoke(['remove', '--instance', 'broken'], { deps });
@@ -1367,7 +1499,7 @@ describe('the real wiring', () => {
       'apply', 'check', 'hostIo',
       'adoptIo', 'observePreInstance', 'inferManifest', 'derive', 'migrationSteps',
       'describeMigration', 'applyMigration', 'expectationsFor', 'verifyServing',
-      'removalIo', 'publishedSites', 'observeForRemoval', 'removalPlan', 'describeRemoval',
+      'removalIo', 'observeWebServer', 'publishedSites', 'observeForRemoval', 'removalPlan', 'describeRemoval',
       'removalChangesTheHost', 'applyRemoval',
     ] as const) {
       expect(typeof deps[name]).toBe('function');
