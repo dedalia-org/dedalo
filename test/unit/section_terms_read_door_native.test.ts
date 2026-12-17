@@ -236,7 +236,7 @@ describe('get_section_terms — what a request leaves in the process (RCZ-034)',
 		const junk = 'x'.repeat(10_000);
 		const body = await terms(control, [{ section_tipo: TG_SECTION, section_id: junk }]);
 		expect(body.data).toEqual({});
-		expect(termCacheKeyBytes()).toBe(keyBytes[0]);
+		expect(termCacheKeyBytes()).toBe(keyBytes[0] ?? -1);
 	});
 });
 
