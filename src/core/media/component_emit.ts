@@ -35,60 +35,8 @@ export const mediaEmitHook: ComponentEmitHook = {
 		const { getMediaListValue } = await import('../resolve/media_list_value.ts');
 		const { readComponentItems } = await import('../resolve/component_data.ts');
 		const storedItems = readComponentItems(record, ddo.tipo, model);
-		// component_av: its quality derivatives (e.g. '404', 'audio') are built
-		// by an ASYNC transcode job that completes AFTER process_uploaded_file
-		// persisted files_info — so the stored copy only ever carries 'original'.
-		// PHP re-derives files_info by scanning the disk on EVERY read (the stored
-		// copy is a cache, not authoritative); mirror that for av so the freshly
-		// transcoded qualities show up on the next read. Without this the client
-		// defaults to quality '404', can't find it in the stale files_info, and
-		// shows an empty player even though the video is on disk. (Image/pdf/svg/3d
-		// build derivatives synchronously, so their stored cache is already complete.)
-		let effectiveItems: unknown[] | null = storedItems;
-		if (model === 'component_av' && Array.isArray(storedItems) && storedItems.length > 0) {
-			const { scanFilesInfo } = await import('./files_info.ts');
-			const { resolveMediaPathOptions } = await import('./ontology_path.ts');
-			const avSpec = mediaTypeOf('component_av');
-			if (avSpec !== null) {
-				// FAIL SOFT FOR THE RECORD (RCZ-124): the record-scoped options read the
-				// record's own additional_path / image_id sibling values, which a save may
-				// have stored outside the path law; then every item keeps its stored files_info.
-				const avPathOpts = await softly(null, () =>
-					resolveMediaPathOptions(ddo.tipo, row.section_tipo, Number(row.section_id), {
-						record,
-					}),
-				);
-				effectiveItems = storedItems.map((raw) => {
-					if (avPathOpts === null) return raw;
-					const it = raw as Record<string, unknown>;
-					// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized
-					// name is outside the path grammar (written before the save door judged
-					// it — media/item_shape.ts) makes the path builder throw. A read never
-					// throws for it: that item keeps its STORED files_info, the line is
-					// logged, every other item and every other component still emit.
-					try {
-						const freshFilesInfo = scanFilesInfo(
-							avSpec,
-							{
-								componentTipo: ddo.tipo,
-								sectionTipo: row.section_tipo,
-								sectionId: Number(row.section_id),
-								lang: (it.lang as string | null) ?? null,
-							},
-							avPathOpts,
-							{
-								originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null,
-							},
-						);
-						return { ...it, files_info: freshFilesInfo };
-					} catch (error) {
-						if (!isDedaloError(error)) throw error;
-						logError(error, { subsystem: 'media' });
-						return { ...it, files_info: Array.isArray(it.files_info) ? it.files_info : [] };
-					}
-				});
-			}
-		}
+		let effectiveItems: unknown[] | null =
+			model === 'component_av' ? await freshAvItems(context, storedItems) : storedItems;
 		// THE VIEW LANGUAGE'S ITEMS FIRST (WC-2026-12-06-translatable-media-lanes):
 		// a translatable media key holds one item per language, and the client
 		// shows and edits entries[0] (component_image / vector_editor) — so the
@@ -141,6 +89,62 @@ export const mediaEmitHook: ComponentEmitHook = {
 		emission.items.push(item);
 	},
 };
+
+/**
+ * component_av: its quality derivatives (e.g. '404', 'audio') are built by an ASYNC
+ * transcode job that completes AFTER process_uploaded_file persisted files_info — so the
+ * stored copy only ever carries 'original'. PHP re-derives files_info by scanning the disk
+ * on EVERY read (the stored copy is a cache, not authoritative); mirror that for av so the
+ * freshly transcoded qualities show up on the next read. Without this the client defaults
+ * to quality '404', can't find it in the stale files_info, and shows an empty player even
+ * though the video is on disk. (Image/pdf/svg/3d build derivatives synchronously, so their
+ * stored cache is already complete.)
+ */
+async function freshAvItems(
+	context: EmitHookContext,
+	storedItems: unknown[] | null,
+): Promise<unknown[] | null> {
+	const avSpec = mediaTypeOf('component_av');
+	if (avSpec === null || !Array.isArray(storedItems) || storedItems.length === 0) {
+		return storedItems;
+	}
+	const { ddo, record, row } = context;
+	const { resolveMediaPathOptions } = await import('./ontology_path.ts');
+	// FAIL SOFT FOR THE RECORD (RCZ-124): the record-scoped options read the record's own
+	// additional_path / image_id sibling values, which a save may have stored outside the
+	// path law; then every item keeps its stored files_info.
+	const avPathOpts = await softly(null, () =>
+		resolveMediaPathOptions(ddo.tipo, row.section_tipo, Number(row.section_id), { record }),
+	);
+	if (avPathOpts === null) return storedItems;
+	const { scanFilesInfo } = await import('./files_info.ts');
+	const identity = {
+		componentTipo: ddo.tipo,
+		sectionTipo: row.section_tipo,
+		sectionId: Number(row.section_id),
+	};
+	return storedItems.map((raw) => {
+		const it = raw as Record<string, unknown>;
+		// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized name is
+		// outside the path grammar (written before the save door judged it —
+		// media/item_shape.ts) makes the path builder throw. A read never throws for it:
+		// that item keeps its STORED files_info, the line is logged, every other item and
+		// every other component still emit.
+		try {
+			const filesInfo = scanFilesInfo(
+				avSpec,
+				{ ...identity, lang: (it.lang as string | null) ?? null },
+				avPathOpts,
+				{ originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null },
+			);
+			return { ...it, files_info: filesInfo };
+		} catch (error) {
+			if (!isDedaloError(error)) throw error;
+			logError(error, { subsystem: 'media' });
+			return { ...it, files_info: Array.isArray(it.files_info) ? it.files_info : [] };
+		}
+	});
+}
 
 /**
  * ONE READ NEVER FAILS FOR ONE RECORD'S MEDIA PATH (RCZ-124, the RCY-068 class at the

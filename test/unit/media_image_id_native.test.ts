@@ -739,17 +739,14 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		expect(ownerless.map((call) => `${call.file}${call.inBackup ? ' (backup)' : ''}`)).toEqual([
 			'src/core/media/file_ops.ts (backup)',
 		]);
-		// floor: the retirement doors the census sees (record deletion ×2, twins ×2, repair,
+		// floor: the retirement doors the census sees (record deletion — one walk over recordMediaPaths, twins ×2, repair,
 		// thumb, overlay, posterframe, ingest ×2, versions ×3, backup) — a scan that finds
 		// nothing would pass vacuously
-		expect(calls.length).toBeGreaterThanOrEqual(14);
+		expect(calls.length).toBeGreaterThanOrEqual(13);
 		// the `_r` kind — the one an undelete takes — is the record deletion's ALONE
 		expect(
 			calls.filter((call) => call.recordKind).map((call) => `${call.file} ${call.enclosing}`),
-		).toEqual([
-			'src/core/media/file_ops.ts function removeSectionMediaFiles(',
-			'src/core/media/file_ops.ts function removeSectionMediaFiles(',
-		]);
+		).toEqual(['src/core/media/file_ops.ts function removeSectionMediaFiles(']);
 	});
 
 	test('an OWNERLESS version of a shared stem is never taken: the restore says so, nothing moves', async () => {

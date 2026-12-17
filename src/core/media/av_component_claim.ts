@@ -209,9 +209,13 @@ async function mediaColumnMediaTipos(
 	if (mediaColumn === null || typeof mediaColumn !== 'object') return [];
 	const found: string[] = [];
 	for (const tipo of Object.keys(mediaColumn)) {
-		if (known.has(tipo)) continue;
-		const model = await getModelByTipo(tipo);
-		if (model !== null && isMediaModel(model)) found.push(tipo);
+		if (!known.has(tipo) && (await isMediaTipo(tipo))) found.push(tipo);
 	}
 	return found;
+}
+
+/** Whether `tipo` resolves to a media model. */
+async function isMediaTipo(tipo: string): Promise<boolean> {
+	const model = await getModelByTipo(tipo);
+	return model !== null && isMediaModel(model);
 }

@@ -122,7 +122,9 @@ describe('file ops — no-hard-delete + duplication + deleted-scan', () => {
 	});
 
 	test('moveToDeleted on an absent file is a no-op (null)', () => {
-		expect(moveToDeleted(`${ROOT}/image/25MB/nope.jpg`, { mediaRoot: ROOT, owner: null })).toBeNull();
+		expect(
+			moveToDeleted(`${ROOT}/image/25MB/nope.jpg`, { mediaRoot: ROOT, owner: null }),
+		).toBeNull();
 	});
 
 	test('renameOldFiles backs up before overwrite', () => {

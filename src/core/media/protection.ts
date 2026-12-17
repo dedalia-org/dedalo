@@ -489,6 +489,21 @@ export function getStateOverride(): 'private' | 'publication' | false | null {
 	return stateOverrideMode(getServerState().media_access_mode);
 }
 
+/** The words the ts_state.json override may hold (the .env key's grammar). */
+const STATE_OVERRIDE_WORDS: ReadonlySet<string> = new Set([
+	'private',
+	'publication',
+	'false',
+	'off',
+	'0',
+]);
+
+/** The override value as text: `false` → 'false', a string trimmed, anything else undefined. */
+function stateOverrideText(raw: unknown): string | undefined {
+	if (raw === false) return 'false';
+	return typeof raw === 'string' ? raw.trim() : undefined;
+}
+
 /**
  * THE ONE PARSER for the ts_state.json override (RCZ-254): the .env key's
  * (config/readers.ts readMediaAccessMode), so the override layer fails CLOSED the same
@@ -498,14 +513,8 @@ export function getStateOverride(): 'private' | 'publication' | false | null {
  * as OFF: a typo in the layer that WINS opened the whole media tree.
  */
 function stateOverrideMode(raw: unknown): MediaAccessMode {
-	const text = raw === false ? 'false' : typeof raw === 'string' ? raw.trim() : undefined;
-	const known =
-		text === 'private' ||
-		text === 'publication' ||
-		text === 'false' ||
-		text === 'off' ||
-		text === '0';
-	if (!known) {
+	const text = stateOverrideText(raw);
+	if (text === undefined || !STATE_OVERRIDE_WORDS.has(text)) {
 		console.error(
 			`[media_protection] ts_state.json media_access_mode=${JSON.stringify(raw)} is not a valid mode ('private' | 'publication' | false) — the fail-closed 'publication' applies. Set it again in the media_control widget.`,
 		);
@@ -945,9 +954,13 @@ export function addonLineRefusal(line: string): string | null {
 	if (textRefusal !== null) return textRefusal;
 	const trimmed = line.trim();
 	if (trimmed === '' || trimmed.startsWith('#')) return null; // blank / comment
-	if (trimmed.includes("'")) return 'a single quote (Apache reads a quoted word)';
-	if (/\\[ \t"]/.test(trimmed))
-		return 'a backslash before a blank or a quote (Apache reads it as an escape)';
+	return addonDirectiveRefusal(trimmed);
+}
+
+/** A non-blank, non-comment addon line: its quoting, its words, its directive's grammar. */
+function addonDirectiveRefusal(trimmed: string): string | null {
+	const quoting = addonQuotingRefusal(trimmed);
+	if (quoting !== null) return quoting;
 	const tokens = addonTokens(trimmed);
 	if (tokens === null) return 'a quote inside a word, or an unterminated quote';
 	const [directive = '', ...args] = tokens;
@@ -956,6 +969,14 @@ export function addonLineRefusal(line: string): string | null {
 		return `the directive ${JSON.stringify(directive)} (only ${Object.keys(ADDON_DIRECTIVES).join(' ')})`;
 	}
 	return validator(args);
+}
+
+/** A quote or escape Apache would read with other words than the engine. */
+function addonQuotingRefusal(trimmed: string): string | null {
+	if (trimmed.includes("'")) return 'a single quote (Apache reads a quoted word)';
+	if (/\\[ \t"]/.test(trimmed))
+		return 'a backslash before a blank or a quote (Apache reads it as an escape)';
+	return null;
 }
 
 /** The grammar's validator for one directive name; undefined when it is not allowed. */
@@ -1910,14 +1931,25 @@ export function syncAuthMarkers(
 	mkdirSync(dir, { recursive: true, mode: AUTH_MARKER_DIR_MODE });
 	const keep = layValidMarkers(dir, values, ownership?.self ?? registeredMarkerOwner);
 
-	// Rotation: drop markers for values that are no longer valid — of THIS store only,
-	// or old enough to be nobody's (RCY-114, markerMinAgeMs).
+	rotateAuthMarkers(dir, keep, reapGraceMs, ownership);
+	return settledIssuedKeys(dir, keep, ownership);
+}
+
+/**
+ * Rotation: drop markers for values that are no longer valid — of THIS store only, or
+ * old enough to be nobody's (RCY-114, markerMinAgeMs).
+ */
+function rotateAuthMarkers(
+	dir: string,
+	keep: ReadonlySet<string>,
+	reapGraceMs: number,
+	ownership: MarkerOwnership | null,
+): void {
 	for (const entry of readdirSync(dir)) {
 		if (keep.has(entry)) continue;
 		const minAgeMs = markerMinAgeMs(dir, entry, reapGraceMs, ownership);
 		if (minAgeMs !== null) dropRotatedMarker(join(dir, entry), Date.now() - minAgeMs, minAgeMs);
 	}
-	return settledIssuedKeys(dir, keep, ownership);
 }
 
 /**
@@ -1965,16 +1997,20 @@ export function stampMarker(marker: string, text: string): void {
 		// writer put there (CodeQL #9413/#9503: a racing writer's content survives).
 		if (text === '') return;
 		const wanted = Buffer.from(text, 'utf8');
-		const size = fstatSync(fd).size;
-		if (size === wanted.length) {
-			const held = Buffer.alloc(size);
-			if (readSync(fd, held, 0, size, 0) === size && held.equals(wanted)) return;
-		}
-		if (size > 0) ftruncateSync(fd, 0);
-		if (wanted.length > 0) writeAllSync(fd, wanted);
+		if (markerHolds(fd, wanted)) return;
+		ftruncateSync(fd, 0); // rewritten IN PLACE: same inode, a reader never sees it vanish
+		writeAllSync(fd, wanted);
 	} finally {
 		closeSync(fd);
 	}
+}
+
+/** Whether the open marker already holds exactly `wanted` (a re-stamp writes nothing). */
+function markerHolds(fd: number, wanted: Buffer): boolean {
+	const size = fstatSync(fd).size;
+	if (size !== wanted.length) return false;
+	const held = Buffer.alloc(size);
+	return readSync(fd, held, 0, size, 0) === size && held.equals(wanted);
 }
 
 /** O_RDWR | O_CREAT | O_APPEND ('a+'), never through a symlink. */
@@ -1990,26 +2026,34 @@ const MARKER_STAMP_FLAGS =
 const NOT_A_MARKER_CODES: ReadonlySet<string> = new Set(['ELOOP', 'ENXIO', 'EOPNOTSUPP']);
 
 function openMarkerForStamp(marker: string): number {
-	for (let attempt = 0; ; attempt++) {
-		let fd: number | null = null;
-		try {
-			fd = openSync(marker, MARKER_STAMP_FLAGS, 0o666);
-			if (fstatSync(fd).isFile()) return fd;
-		} catch (error) {
-			// ELOOP: a symlink (O_NOFOLLOW); ENXIO (Linux) / EOPNOTSUPP (macOS): a socket —
-			// none is ours to write through
-			const code = String((error as NodeJS.ErrnoException).code);
-			if (!NOT_A_MARKER_CODES.has(code) || attempt > 0) throw error;
-		}
-		if (fd !== null) closeSync(fd);
-		if (attempt > 0) {
-			throw new DedaloError('media.invalid_path', {
-				message: `stampMarker: ${marker} is not a regular file`,
-			});
-		}
-		console.warn(`[media protection] ${marker} is not a regular file — replaced`);
-		unlinkSync(marker);
+	const first = openRegularMarker(marker, false);
+	if (first !== null) return first;
+	console.warn(`[media protection] ${marker} is not a regular file — replaced`);
+	unlinkSync(marker);
+	const second = openRegularMarker(marker, true);
+	if (second !== null) return second;
+	throw new DedaloError('media.invalid_path', {
+		message: `stampMarker: ${marker} is not a regular file`,
+	});
+}
+
+/**
+ * One open of a marker to stamp: the fd of a REGULAR file, or null when the entry is
+ * not one (closed again). ELOOP (a symlink, O_NOFOLLOW) and ENXIO / EOPNOTSUPP (a socket,
+ * Linux / macOS) are "not one" on the first try; `strict` (the retry) rethrows every error.
+ */
+function openRegularMarker(marker: string, strict: boolean): number | null {
+	let fd: number;
+	try {
+		fd = openSync(marker, MARKER_STAMP_FLAGS, 0o666);
+	} catch (error) {
+		const code = String((error as NodeJS.ErrnoException).code);
+		if (strict || !NOT_A_MARKER_CODES.has(code)) throw error;
+		return null;
 	}
+	if (fstatSync(fd).isFile()) return fd;
+	closeSync(fd);
+	return null;
 }
 
 /**

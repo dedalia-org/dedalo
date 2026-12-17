@@ -69,12 +69,16 @@ async function transcriptionTiposOf(sectionTipo: string, avTipo: string): Promis
 	const found: string[] = [];
 	for (const owner of owners) {
 		for (const tipo of await getRecursiveChildrenTipos(owner)) {
-			if (found.includes(tipo)) continue;
-			if ((await getModelByTipo(tipo)) !== 'component_text_area') continue;
-			if ((await relatedTipoByModel(tipo, 'component_av')) === avTipo) found.push(tipo);
+			if (!found.includes(tipo) && (await isTranscriptionOf(tipo, avTipo))) found.push(tipo);
 		}
 	}
 	return found;
+}
+
+/** Whether `tipo` is a component_text_area whose related component_av is `avTipo`. */
+async function isTranscriptionOf(tipo: string, avTipo: string): Promise<boolean> {
+	if ((await getModelByTipo(tipo)) !== 'component_text_area') return false;
+	return (await relatedTipoByModel(tipo, 'component_av')) === avTipo;
 }
 
 /**
@@ -101,23 +105,41 @@ function spanInText(text: string, tagId: string): IndexTagSpan | null {
 	return { tcInSeconds: tcToSeconds(tcIn), tcOutSeconds: tcToSeconds(tcOut) };
 }
 
+/** The span of `tagId` in every READABLE transcription of the record that holds it. */
+async function indexTagSpans(target: IndexTagTarget): Promise<IndexTagSpan[]> {
+	const { sectionTipo, sectionId, avTipo, tagId, lang, canRead } = target;
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	const record = table !== null ? await readMatrixRecord(table, sectionTipo, sectionId) : null;
+	if (record === null) return [];
+	const spans: IndexTagSpan[] = [];
+	for (const textTipo of await transcriptionTiposOf(sectionTipo, avTipo)) {
+		if (!(await canRead(textTipo))) continue;
+		const span = await spanInTranscription(record, textTipo, tagId, lang);
+		if (span !== null) spans.push(span);
+	}
+	return spans;
+}
+
+/** The span of `tagId` in one transcription's grid text, or null when it does not hold it. */
+async function spanInTranscription(
+	record: MatrixRecord,
+	textTipo: string,
+	tagId: string,
+	lang: string,
+): Promise<IndexTagSpan | null> {
+	const items = readComponentItems(record, textTipo, 'component_text_area');
+	const text = await gridText(items ?? [], lang, textTipo);
+	return text === null ? null : spanInText(text, tagId);
+}
+
 /**
  * Resolve `tagId` against the record's AV transcription index. Throws
  * `media.invalid_timecode` when no readable transcription holds the tag, or when
  * two of them hold it at different spans (no single row to follow).
  */
 export async function resolveIndexTagSpan(target: IndexTagTarget): Promise<IndexTagSpan> {
-	const { sectionTipo, sectionId, avTipo, tagId, lang, canRead } = target;
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	const record = table !== null ? await readMatrixRecord(table, sectionTipo, sectionId) : null;
-	const spans: IndexTagSpan[] = [];
-	for (const textTipo of record === null ? [] : await transcriptionTiposOf(sectionTipo, avTipo)) {
-		if (!(await canRead(textTipo))) continue;
-		const items = readComponentItems(record as MatrixRecord, textTipo, 'component_text_area');
-		const text = await gridText(items ?? [], lang, textTipo);
-		const span = text === null ? null : spanInText(text, tagId);
-		if (span !== null) spans.push(span);
-	}
+	const { tagId } = target;
+	const spans = await indexTagSpans(target);
 	const [first] = spans;
 	const ambiguous = spans.some(
 		(span) => span.tcInSeconds !== first?.tcInSeconds || span.tcOutSeconds !== first?.tcOutSeconds,

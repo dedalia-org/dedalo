@@ -307,16 +307,21 @@ class NamespaceScope {
 	declare(attribs: Record<string, string>): number {
 		const declared: string[] = [];
 		for (const [name, value] of Object.entries(attribs)) {
-			const prefix = name === 'xmlns' ? '' : name.startsWith('xmlns:') ? name.slice(6) : null;
+			const prefix = declaredPrefix(name);
 			if (prefix === null) continue;
-			const stack = this.bindings.get(prefix);
-			if (stack === undefined) this.bindings.set(prefix, [value]);
-			else stack.push(value);
+			this.bind(prefix, value);
 			declared.push(prefix);
 		}
 		if (declared.length > 0 && this.frames.length > 0)
 			this.frames[this.frames.length - 1] = declared;
 		return declared.length;
+	}
+
+	/** Push one binding of `prefix` (its stack is popped when the declaring element closes). */
+	private bind(prefix: string, value: string): void {
+		const stack = this.bindings.get(prefix);
+		if (stack === undefined) this.bindings.set(prefix, [value]);
+		else stack.push(value);
 	}
 
 	/** The innermost open element closed: unbind what it declared. */
@@ -328,6 +333,12 @@ class NamespaceScope {
 	resolve(prefix: string | null): string | null {
 		return this.bindings.get(prefix ?? '')?.at(-1) ?? null;
 	}
+}
+
+/** The prefix an attribute declares (`xmlns` → '', `xmlns:p` → 'p'), or null when it declares none. */
+function declaredPrefix(name: string): string | null {
+	if (name === 'xmlns') return '';
+	return name.startsWith('xmlns:') ? name.slice(6) : null;
 }
 
 /** Why one attribute is refused, or null (any namespace: an `on…` name is refused whatever its prefix). */

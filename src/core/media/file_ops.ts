@@ -736,26 +736,8 @@ export async function removeSectionMediaFiles(
 		walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, (spec, identity, pathOpts) => {
 			requireMoverSlot(hold, identity);
 			const moved: string[] = [];
-			for (const [quality, extension] of managedFileSlots(spec)) {
-				const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
+			for (const path of recordMediaPaths(spec, identity, pathOpts)) {
 				const target = moveToDeleted(path, {
-					now,
-					mediaRoot: pathOpts.mediaRoot,
-					bulkProcessId: options.bulkProcessId,
-					owner: identity,
-					ofRecordDeletion: true,
-				});
-				if (target !== null) moved.push(target);
-			}
-			// THE POSTERFRAME IS NOT A QUALITY, and no quality walk can reach it. PHP
-			// overrides the whole method on component_av for exactly this file; the TS
-			// delete path moved it in neither shape, so a deleted interview left its
-			// still frame in a live folder — the one image of the record every list
-			// view shows.
-			const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
-			for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
-				if (extra === null) continue;
-				const target = moveToDeleted(extra, {
 					now,
 					mediaRoot: pathOpts.mediaRoot,
 					bulkProcessId: options.bulkProcessId,
@@ -767,6 +749,30 @@ export async function removeSectionMediaFiles(
 			return moved;
 		}),
 	);
+}
+
+/**
+ * Every live path a record's media component owns: each managed quality × extension,
+ * then the posterframe and the SVG envelope when the model has them. THE POSTERFRAME IS
+ * NOT A QUALITY, and no quality walk can reach it: PHP overrides the whole method on
+ * component_av for exactly this file; the TS delete path once moved it in neither shape,
+ * so a deleted interview left its still frame in a live folder — the one image of the
+ * record every list view shows. Delete and undelete walk this ONE list.
+ */
+function recordMediaPaths(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): string[] {
+	const paths = managedFileSlots(spec).map(
+		([quality, extension]) =>
+			buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
+	);
+	const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
+	for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
+		if (extra !== null) paths.push(extra);
+	}
+	return paths;
 }
 
 /**
@@ -803,16 +809,8 @@ export async function restoreDeletedSectionMediaFiles(
 			// An identifier stem names ONE record, so its ownerless versions are its own;
 			// an `image_id` stem (T1-10) is free text another record may have held.
 			const legacyIsOwn = typeof pathOpts.fileIdOverride !== 'string';
-			const lives: string[] = managedFileSlots(spec).map(
-				([quality, extension]) =>
-					buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
-			);
-			const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
-			for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
-				if (extra !== null) lives.push(extra);
-			}
 			const restored: string[] = [];
-			for (const live of lives) {
+			for (const live of recordMediaPaths(spec, identity, pathOpts)) {
 				const { dir, stem, extension } = splitPath(live);
 				const pick = ownVersion(deletedVersionsIn(dir, stem, extension), identity, legacyIsOwn);
 				if (pick.unattributed) unattributed.add(unattributedLine(identity, extension));

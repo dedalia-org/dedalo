@@ -52,6 +52,7 @@
  * record (the target is judged later, by the ingest door, through
  * authorizeRecordAccess); what bounds a session holder here are these ceilings.
  */
+import type { Stats } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { config } from '../../../config/config.ts';
@@ -186,28 +187,35 @@ export async function walkStagingTotals(
 ): Promise<StagingTotals> {
 	const totals = zeroTotals();
 	const walk = async (dir: string, depth: number, place: Place): Promise<void> => {
-		let names: string[];
-		try {
-			names = await readdir(dir);
-		} catch {
-			return;
-		}
-		for (const name of names) {
+		for (const name of await readdirOrNone(dir)) {
 			const full = resolve(dir, name);
-			let info: Awaited<ReturnType<typeof stat>>;
-			try {
-				info = await stat(full);
-			} catch {
-				continue;
-			}
-			if (info.isDirectory()) {
+			const info = await statOrNull(full);
+			if (info?.isDirectory()) {
 				if (depth === 1 && name.startsWith(UPLOAD_DIR_PREFIX)) totals.transfers += 1;
 				await walk(full, depth + 1, childPlace(depth, name));
-			} else if (info.isFile()) countFile(totals, place, name, info.size);
+			} else if (info?.isFile()) countFile(totals, place, name, info.size);
 		}
 	};
 	await walk(userRoot(userId, mediaRoot), 0, 'other');
 	return totals;
+}
+
+/** A directory's names, or none when it cannot be read (gone mid-walk, a permission). */
+async function readdirOrNone(dir: string): Promise<string[]> {
+	try {
+		return await readdir(dir);
+	} catch {
+		return [];
+	}
+}
+
+/** An entry's stat, or null when it vanished mid-walk. */
+async function statOrNull(path: string): Promise<Stats | null> {
+	try {
+		return await stat(path);
+	} catch {
+		return null;
+	}
 }
 
 /** Bytes a user holds under their staging subtree, read from disk (0 when there is none). */
@@ -282,23 +290,24 @@ function excess(
 	intake: StagingIntake,
 	ceilings: StagingCeilings,
 ): { what: string; limit: number } | null {
-	const bytes = stagingQuotaBytes(ceilings.quota ?? config.media.upload.stagingQuotaBytes);
-	if (bytes !== null && intake.bytes > 0 && totals.bytes + intake.bytes > bytes) {
-		return { what: 'bytes', limit: bytes };
-	}
-	const transfers = countCeiling(ceilings.maxTransfers ?? config.media.upload.stagingMaxTransfers);
-	if (
-		transfers !== null &&
-		intake.transfers > 0 &&
-		totals.transfers + intake.transfers > transfers
-	) {
-		return { what: 'transfers', limit: transfers };
-	}
-	const entries = countCeiling(ceilings.maxEntries ?? config.media.upload.stagingMaxEntries);
-	if (entries !== null && intake.entries > 0 && totals.entries + intake.entries > entries) {
-		return { what: 'entries', limit: entries };
+	for (const [what, limit] of stagingLimits(ceilings)) {
+		if (limit !== null && intake[what] > 0 && totals[what] + intake[what] > limit) {
+			return { what, limit };
+		}
 	}
 	return null;
+}
+
+/** The three ceilings in force, in the order a refusal names them (bytes first). */
+function stagingLimits(
+	ceilings: StagingCeilings,
+): [what: 'bytes' | 'transfers' | 'entries', limit: number | null][] {
+	const upload = config.media.upload;
+	return [
+		['bytes', stagingQuotaBytes(ceilings.quota ?? upload.stagingQuotaBytes)],
+		['transfers', countCeiling(ceilings.maxTransfers ?? upload.stagingMaxTransfers)],
+		['entries', countCeiling(ceilings.maxEntries ?? upload.stagingMaxEntries)],
+	];
 }
 
 /**
@@ -318,15 +327,21 @@ export async function prepareStagingLedger(
 	ceilings: StagingCeilings = {},
 ): Promise<void> {
 	const ledger = ledgerAt(userRoot(userId, mediaRoot));
-	if (ledger.totalsRead === 0 || excess(ledger.totals, intake, ceilings) !== null) {
+	const refused = () => excess(ledger.totals, intake, ceilings) !== null;
+	if (ledger.totalsRead === 0 || refused()) {
 		await reconcileAfter(ledger, ledger.readsStarted, userId, mediaRoot);
 		// A refusal judged on a walk that overlapped admitted growth may be judging a
 		// double count: walk once more (bounded — a second overlap is judged as is).
-		if (ledger.overlapped && excess(ledger.totals, intake, ceilings) !== null) {
+		if (ledger.overlapped && refused()) {
 			await reconcileAfter(ledger, ledger.readsStarted, userId, mediaRoot);
 		}
 		return;
 	}
+	refreshIfStale(ledger, userId, mediaRoot);
+}
+
+/** Older than {@link LEDGER_MAX_AGE_MS} and no walk in flight: refresh in the background. */
+function refreshIfStale(ledger: UserLedger, userId: number, mediaRoot?: string): void {
 	if (Date.now() - ledger.reconciledAt > LEDGER_MAX_AGE_MS && ledger.inFlight === null) {
 		void startReconcile(ledger, userId, mediaRoot);
 	}
@@ -355,11 +370,18 @@ export function admitStagingIntake(
 	const over = excess(ledger.totals, intake, ceilings);
 	if (over !== null) throw stagingRefusal(userId, ledger.totals, intake, over);
 	addTotals(ledger.totals, intake);
-	if (ledger.grownDuringWalk !== null) {
-		addTotals(ledger.grownDuringWalk, intake);
-		if (intake.entries > 0 || intake.transfers > 0 || intake.bytes > 0) {
-			ledger.grewDuringWalk = true;
-		}
+	recordGrowthDuringWalk(ledger, intake);
+}
+
+/**
+ * A walk in flight may or may not see this intake: record it as growth during the walk
+ * (added to the walk's result), and flag the walk as overlapped when it really grew.
+ */
+function recordGrowthDuringWalk(ledger: UserLedger, intake: StagingIntake): void {
+	if (ledger.grownDuringWalk === null) return;
+	addTotals(ledger.grownDuringWalk, intake);
+	if (intake.entries > 0 || intake.transfers > 0 || intake.bytes > 0) {
+		ledger.grewDuringWalk = true;
 	}
 }
 
