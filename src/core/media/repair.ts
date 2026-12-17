@@ -399,6 +399,7 @@ export async function regenerateMissingDerivatives(
 				moveToDeleted(location.absolutePath, {
 					mediaRoot: pathOpts.mediaRoot ?? undefined,
 					bulkProcessId: options.bulkProcessId !== null ? String(options.bulkProcessId) : undefined,
+					owner: identity,
 				});
 			}
 		}

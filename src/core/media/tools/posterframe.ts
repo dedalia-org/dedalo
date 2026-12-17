@@ -473,7 +473,7 @@ export async function deletePosterframe(ctx: MediaContext): Promise<DeletePoster
 	if (!existsSync(target)) {
 		return { ok: false, retiredThumb: null, rebuiltThumb: null };
 	}
-	moveToDeleted(target, { mediaRoot: ctx.pathOpts.mediaRoot });
+	moveToDeleted(target, { mediaRoot: ctx.pathOpts.mediaRoot, owner: ctx.identity });
 
 	const { rebuildThumb, retireThumb } = await import('../thumb.ts');
 	// Retire FIRST: whatever happens next, the thumb that depicted the deleted

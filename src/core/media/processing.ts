@@ -811,7 +811,7 @@ export function retireOrphanTwins(
 		if (existsSync(tierFile)) continue;
 		for (const extension of extensions) {
 			const twin = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
-			if (moveToDeleted(twin, { mediaRoot: pathOpts.mediaRoot })) {
+			if (moveToDeleted(twin, { mediaRoot: pathOpts.mediaRoot, owner: identity })) {
 				retired.push(`${quality}.${extension}`);
 			}
 		}
@@ -971,7 +971,8 @@ export async function buildAlternateVersions(
 	 */
 	const retire = (twin: string, label: string): void => {
 		try {
-			if (moveToDeleted(twin, { mediaRoot: pathOpts.mediaRoot })) result.retired.push(label);
+			if (moveToDeleted(twin, { mediaRoot: pathOpts.mediaRoot, owner: identity }))
+				result.retired.push(label);
 		} catch (error) {
 			result.errors.push(wireLine(`${label}: could not be retired`, error));
 		}

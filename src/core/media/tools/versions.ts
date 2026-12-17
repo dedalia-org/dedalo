@@ -283,7 +283,7 @@ export function deleteVersionCore(
 ): string | null {
 	assertValidQuality(spec, quality);
 	const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
-	return moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot });
+	return moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 }
 
 /**
@@ -311,7 +311,7 @@ export function deleteQualityCore(
 			entry.extension,
 			pathOpts,
 		).absolutePath;
-		const target = moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot });
+		const target = moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 		if (target !== null) moved.push(target);
 	}
 	return moved;
@@ -547,7 +547,7 @@ export async function conformHeadersCore(
 	}
 	// An EARLIER `_untouched` is a preserved original of this tier: soft-deleted
 	// (No-hard-delete law), never renamed over by this conform (RCX-101).
-	moveToDeleted(untouchedPathOf(source), { mediaRoot: pathOpts.mediaRoot });
+	moveToDeleted(untouchedPathOf(source), { mediaRoot: pathOpts.mediaRoot, owner: identity });
 	await conformHeader(source);
 	return true;
 }

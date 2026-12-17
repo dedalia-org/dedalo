@@ -294,11 +294,11 @@ function retireStalePosterframeAndThumb(
 	try {
 		const poster = posterframeLocation(spec, identity, pathOpts);
 		if (poster !== null && existsSync(poster.absolutePath)) {
-			moveToDeleted(poster.absolutePath, { mediaRoot: pathOpts.mediaRoot });
+			moveToDeleted(poster.absolutePath, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 		}
 		const thumb = mediaThumbLocation(spec, identity, pathOpts);
 		if (thumb !== null && existsSync(thumb.absolutePath)) {
-			moveToDeleted(thumb.absolutePath, { mediaRoot: pathOpts.mediaRoot });
+			moveToDeleted(thumb.absolutePath, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 		}
 		return [];
 	} catch (error) {

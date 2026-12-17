@@ -186,7 +186,10 @@ export async function rebuildThumb(ctx: ThumbContext): Promise<ThumbBuildResult>
 export function retireThumb(ctx: ThumbContext): string | null {
 	const location = mediaThumbLocation(ctx.spec, ctx.identity, ctx.pathOpts);
 	if (location === null) return null;
-	return moveToDeleted(location.absolutePath, { mediaRoot: ctx.pathOpts.mediaRoot });
+	return moveToDeleted(location.absolutePath, {
+		mediaRoot: ctx.pathOpts.mediaRoot,
+		owner: ctx.identity,
+	});
 }
 
 /**

@@ -66,6 +66,7 @@ import {
 	svgOverlayLocation,
 } from '../../src/core/media/svg_overlay.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
+import { deleteVersionCore } from '../../src/core/media/tools/versions.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -451,7 +452,7 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 			now,
 		});
 		expect(removed.errors).toEqual([]);
-		expect(removed.files.some((path) => path.endsWith(`_s${sectionId}.jpg`))).toBe(true);
+		expect(removed.files.some((path) => path.endsWith(`_rzzmiid1_${sectionId}.jpg`))).toBe(true);
 		await setValue(sectionId, STEM_SIBLING, ''); // the stem is free for the next holder
 		return snapshot;
 	}
@@ -489,6 +490,49 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		expect(restoredSecond.errors).toEqual([]);
 		expect(readFileSync(live, 'utf8')).toBe('SECOND');
 		rmSync(live);
+	}, 60_000);
+
+	test('a version of ANOTHER section with the same section_id is never taken (the tag names section_tipo AND section_id)', async () => {
+		const sectionId = await scratchRecord();
+		const stem = `cross_${sectionId}`;
+		const snapshot = await holdThenDelete(sectionId, stem, 'MINE', new Date(2026, 0, 1, 10, 0));
+		// A record of another section sharing the type folder held the stem later, with
+		// the same section_id (ids are per section): its version is the NEWEST.
+		const dir = `${ROOT}/image/${image?.defaultQuality}/${bucketOf(sectionId)}`;
+		const theirs = `${dir}/deleted/${stem}_deleted_2026-01-02_1000_rzzother1_${sectionId}.jpg`;
+		writeFileSync(theirs, 'THEIRS');
+		const restored = await restoreDeletedSectionMediaFiles(SECTION, sectionId, MEDIA_COLUMN, {
+			mediaRoot: ROOT,
+			snapshot,
+		});
+		expect(restored.errors).toEqual([]);
+		expect(readFileSync(`${dir}/${stem}.jpg`, 'utf8')).toBe('MINE');
+		expect(readFileSync(theirs, 'utf8')).toBe('THEIRS');
+		rmSync(`${dir}/${stem}.jpg`);
+		rmSync(theirs);
+	}, 60_000);
+
+	test('a FILE-level retirement names its record too: a later undelete reports no unattributed version', async () => {
+		const sectionId = await scratchRecord();
+		const stem = `filelevel_${sectionId}`;
+		await setValue(sectionId, STEM_SIBLING, stem);
+		const pathOpts = {
+			...(await resolveMediaPathOptions(IMAGE, SECTION, sectionId)),
+			mediaRoot: ROOT,
+		};
+		const identity = { componentTipo: IMAGE, sectionTipo: SECTION, sectionId, lang: null };
+		const modified = buildMediaLocation(image, identity, 'modified', 'jpg', pathOpts).absolutePath;
+		mkdirSync(dirname(modified), { recursive: true });
+		writeFileSync(modified, 'EDIT');
+		const retired = deleteVersionCore(image, identity, pathOpts, 'modified', 'jpg');
+		expect(retired ?? '').toEndWith(`_r${SECTION}_${sectionId}.jpg`);
+		const snapshot = await holdThenDelete(sectionId, stem, 'MINE', new Date(2026, 0, 3, 10, 0));
+		const restored = await restoreDeletedSectionMediaFiles(SECTION, sectionId, MEDIA_COLUMN, {
+			mediaRoot: ROOT,
+			snapshot,
+		});
+		expect(restored.errors).toEqual([]);
+		for (const path of restored.files) rmSync(path, { force: true });
 	}, 60_000);
 
 	test('an OWNERLESS version of a shared stem is never taken: the restore says so, nothing moves', async () => {
@@ -1007,7 +1051,7 @@ describe('L10 deleted versions match ONE stem exactly (T1-10 review)', () => {
 			});
 			expect(removed.errors).toEqual([]);
 		}
-		const deletedB = `${dirOf(b)}/deleted/${stemB}_deleted_2026-11-12_1400_s${String(b)}.jpg`;
+		const deletedB = `${dirOf(b)}/deleted/${stemB}_deleted_2026-11-12_1400_r${SECTION}_${String(b)}.jpg`;
 		expect(existsSync(deletedB)).toBe(true);
 		const restored = await restoreDeletedSectionMediaFiles(SECTION, a, mediaColumn, {
 			mediaRoot: ROOT,

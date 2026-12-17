@@ -401,16 +401,25 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   the NEWEST version of the stem. Two records that held one `image_id` stem at different times
   (the first deleted, the stem freed, the second given it, then deleted too) left two versions,
   and the undelete of the FIRST restored the SECOND record's bytes.
-- **After:** the record deletion's name carries the owner:
-  `<stem>_deleted_<stamp>_s<section_id>[-n].<ext>` (PHP: `<id>_deleted_<Y-m-d_Hi>.<ext>`). The
-  undelete of record N takes the newest version tagged `_s<N>`; failing that, the newest UNTAGGED
+- **After:** every retirement's name carries the owner RECORD — section_tipo AND section_id,
+  because a section_id alone is per section and two sections can share a type folder (the
+  cross-section address rule, addendum 2026-11-28):
+  `<stem>_deleted_<stamp>_r<section_tipo>_<section_id>[-n].<ext>` (PHP: `<id>_deleted_<Y-m-d_Hi>.<ext>`).
+  This holds for the record deletion and for every FILE-level retirement (a deleted quality or
+  version, a retired twin, thumb, overlay, posterframe — `moveToDeleted`'s `owner` is required),
+  so an untagged name means an older deletion or an overwrite backup. The
+  undelete of record T/N takes the newest version tagged `_rT_N`; failing that, the newest UNTAGGED
   one only when the stem is the record's identifier (which names that record alone). An untagged
   version of an `image_id` stem is never taken: the restore reports "not restored … restore it by
   hand" in its `errors` (the TM surfaces it as the `tool.media_not_restored` notice), and the file
-  stays in `deleted/`. Overwrite backups (`renameOldFiles`) stay untagged.
+  stays in `deleted/` (one line per component and extension). Overwrite backups
+  (`renameOldFiles`) stay untagged. The `_s<section_id>` tag of the first cut of this addendum
+  (same day, never released) is not read: TS-era data before 7.0.0 carries no compatibility.
 - **Data already written:** untagged versions of identifier stems restore as before; untagged
   versions of `image_id` stems are recovered by hand.
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L7b (two holders, both
-  deleted: each undelete takes its own bytes; an untagged shared-stem version is refused, nothing
-  moves) and L10; `media_lifecycle_native` pins the tagged names. Mutants (newest-any,
-  legacy-always, legacy-never, no tag, no report) red.
+  deleted: each undelete takes its own bytes; another section's newer version with the same
+  section_id is not taken; a file-level retirement is tagged, so the undelete reports nothing
+  unattributed; an untagged shared-stem version is refused, nothing moves) and L10;
+  `media_lifecycle_native` pins the tagged names. Mutants (newest-any, legacy-always,
+  legacy-never, no tag, no report, no section_tipo compare, file-level untagged) red.

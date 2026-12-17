@@ -57,7 +57,7 @@ describe('no backup replaces another (RCX-089)', () => {
 			const target =
 				bytes === 'second'
 					? renameOldFiles(path, now, ROOT)
-					: moveToDeleted(path, { now, mediaRoot: ROOT });
+					: moveToDeleted(path, { now, mediaRoot: ROOT, owner: null });
 			moved.push(mustGet(target, 'moved'));
 		}
 		expect(new Set(moved).size).toBe(3);

@@ -1620,7 +1620,7 @@ describe('the holder', () => {
 		const a = manager('inst-a');
 		let moved: unknown = 'not reached';
 		const job = liveJob(a, target(26), undefined, async () => {
-			moved = moveToDeleted(file, { mediaRoot: media });
+			moved = moveToDeleted(file, { mediaRoot: media, owner: null });
 		});
 		rmSync(lockPath(26));
 		plant(26, { ...FAR, token: 'thief' }, 0);
@@ -1630,7 +1630,7 @@ describe('the holder', () => {
 		expect(readdirSync(dir)).toEqual(['test94_test3_26.mp4']); // not even deleted/ made
 		unplant(26, 'thief');
 		// The same door outside a held job moves (the check is the hold's, not the door's).
-		expect(moveToDeleted(file, { mediaRoot: media })).not.toBeNull();
+		expect(moveToDeleted(file, { mediaRoot: media, owner: null })).not.toBeNull();
 		expect(existsSync(file)).toBe(false);
 	});
 

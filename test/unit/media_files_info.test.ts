@@ -114,6 +114,7 @@ describe('file ops — no-hard-delete + duplication + deleted-scan', () => {
 		const target = moveToDeleted(`${ROOT}/image/6MB/test99_test3_5.jpg`, {
 			now: new Date('2024-11-15T14:30:00'),
 			mediaRoot: ROOT,
+			owner: null,
 		});
 		expect(target).toContain('/image/6MB/deleted/test99_test3_5_deleted_2024-11-15_1430.jpg');
 		expect(existsSync(target as string)).toBe(true);
@@ -121,7 +122,7 @@ describe('file ops — no-hard-delete + duplication + deleted-scan', () => {
 	});
 
 	test('moveToDeleted on an absent file is a no-op (null)', () => {
-		expect(moveToDeleted(`${ROOT}/image/25MB/nope.jpg`, { mediaRoot: ROOT })).toBeNull();
+		expect(moveToDeleted(`${ROOT}/image/25MB/nope.jpg`, { mediaRoot: ROOT, owner: null })).toBeNull();
 	});
 
 	test('renameOldFiles backs up before overwrite', () => {

@@ -546,5 +546,5 @@ export function retireOverlayIfNoMediaFiles(
 	if (identityHasMediaFiles(spec, identity, pathOpts)) return null;
 	const overlay = svgOverlayLocation(spec, identity, pathOpts);
 	if (!existsSync(overlay.absolutePath)) return null;
-	return moveToDeleted(overlay.absolutePath, { mediaRoot: pathOpts.mediaRoot });
+	return moveToDeleted(overlay.absolutePath, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 }
