@@ -40,19 +40,15 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { loadToolModules } from '../../src/core/tools/loader.ts';
+import { docsPages } from '../helpers/docs_corpus.ts';
 
-const REFERENCE_DIR = join(
-	import.meta.dir,
-	'..',
-	'..',
-	'docs',
-	'development',
-	'tools',
-	'reference',
-);
+const REPO_ROOT = join(import.meta.dir, '..', '..');
+
+/** The tool reference pages' directory, repo-relative — a filter over the manual's ONE lister (docs_corpus). */
+const REFERENCE_DIR = 'docs/development/tools/reference';
 
 /** One permission claim read from a reference page. */
 interface PermissionClaim {
@@ -151,7 +147,10 @@ describe('tool reference pages state the gate apiActions declares (RCZ-220)', ()
 	test('every parsed permission claim matches the loaded tool', async () => {
 		const registry = await loadToolModules();
 		expect(registry.size).toBeGreaterThan(10);
-		const pages = readdirSync(REFERENCE_DIR).filter((name) => /^tool_[a-z0-9_]+\.md$/.test(name));
+		const pages = docsPages()
+			.filter((path) => dirname(path) === REFERENCE_DIR)
+			.map((path) => basename(path))
+			.filter((name) => /^tool_[a-z0-9_]+\.md$/.test(name));
 		const mismatches: string[] = [];
 		let claimCount = 0;
 		const pagesWithClaims = new Set<string>();
@@ -160,7 +159,7 @@ describe('tool reference pages state the gate apiActions declares (RCZ-220)', ()
 			if (loaded === undefined) continue;
 			const specs = loaded.module.apiActions as Readonly<Record<string, DeclaredGate>>;
 			const claims = readPermissionClaims(
-				readFileSync(join(REFERENCE_DIR, page), 'utf8'),
+				readFileSync(join(REPO_ROOT, REFERENCE_DIR, page), 'utf8'),
 				Object.keys(specs),
 			);
 			if (claims.length > 0) pagesWithClaims.add(page);

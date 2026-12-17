@@ -41,8 +41,8 @@ import * as nodeFs from 'node:fs';
 import {
 	cpSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
-	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -83,6 +83,7 @@ import {
 import { DB_READY } from '../helpers/db_ready.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+import { scratchRunEntries } from '../helpers/scratch_run_entries.ts';
 import {
 	dropSituation,
 	ensureZzarc,
@@ -219,9 +220,9 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		const files: string[] = [];
 		const walk = (dir: string): void => {
 			dirs.push(dir);
-			for (const entry of readdirSync(dir, { withFileTypes: true })) {
-				const path = join(dir, entry.name);
-				if (entry.isDirectory()) walk(path);
+			for (const name of scratchRunEntries(dir)) {
+				const path = join(dir, name);
+				if (lstatSync(path).isDirectory()) walk(path);
 				else files.push(path);
 			}
 		};
@@ -532,7 +533,7 @@ describe.if(DB_READY)(
 				if (existsSync(target)) expect(sha256File(target), file.path).toBe(file.sha256);
 				const dir = dirname(target);
 				const leftovers = existsSync(dir)
-					? readdirSync(dir).filter((name) => name.includes('.tmp.'))
+					? scratchRunEntries(dir).filter((name) => name.includes('.tmp.'))
 					: [];
 				expect(leftovers, `temp siblings in ${dirname(target)}`).toEqual([]);
 			}
