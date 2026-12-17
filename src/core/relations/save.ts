@@ -928,7 +928,7 @@ export async function validateRelationInsertVerdict(
 	const { outcomes } = await validateRelationInserts([rawValue], context);
 	const outcome = outcomes[0];
 	if (outcome === undefined || outcome.status === 'refused') {
-		if (outcome?.code !== undefined && !PHP_ERA_DROPS.has(outcome.code)) {
+		if (outcome !== undefined && isConstraintRefusal(outcome)) {
 			throw refusalToError(outcome, context);
 		}
 		return { value: null, code: outcome?.code, duplicateOf: outcome?.duplicateOf };
@@ -953,14 +953,22 @@ export async function validateRelationInsertsInOrder(
 	const accepted: Record<string, unknown>[] = [];
 	for (const outcome of outcomes) {
 		if (outcome.status === 'refused') {
-			if (outcome.code !== undefined && !PHP_ERA_DROPS.has(outcome.code)) {
-				throw refusalToError(outcome, context);
-			}
+			if (isConstraintRefusal(outcome)) throw refusalToError(outcome, context);
 			continue;
 		}
 		if (outcome.value !== undefined) accepted.push(outcome.value);
 	}
 	return accepted;
+}
+
+/**
+ * Whether a refused outcome is a CONSTRAINT refusal (it throws) rather than a
+ * PHP-era drop (dropped silently) — the ONE verdict both insert doors read. The
+ * code is a relation-insert verdict (RelationInsertRefusalCode), never a
+ * write-door refusal: write_door.ts's classifiers do not apply to it.
+ */
+function isConstraintRefusal(outcome: RelationInsertOutcome): boolean {
+	return outcome.code !== undefined && !PHP_ERA_DROPS.has(outcome.code);
 }
 
 /**

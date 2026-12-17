@@ -93,10 +93,10 @@ const EXEMPT: Readonly<Record<string, { reason: string; rows: number }>> = {
 		reason:
 			'the DECLARATIVE tool gate of ONE request (a kind’s up-front check, before the handler), not a batch: it maps perm.denied / perm.out_of_scope / request.invalid to the kind’s wire sentence and lets every other code — step 4b’s request.invalid_data included — propagate as the refusal it is (no row to skip).',
 	},
-	'src/core/relations/save.ts#validateRelationInsertVerdict': {
+	'src/core/relations/save.ts#isConstraintRefusal': {
 		rows: 1,
 		reason:
-			'a FALSE POSITIVE of the deliberately over-approximate `.has(<code read>)` shape: `PHP_ERA_DROPS.has(outcome.code)` reads a relation-insert constraint verdict’s code (RelationInsertRefusalCode), never a write-door refusal.',
+			'a FALSE POSITIVE of the deliberately over-approximate `.has(<code read>)` shape: `PHP_ERA_DROPS.has(outcome.code)` reads a relation-insert constraint verdict’s code (RelationInsertRefusalCode), never a write-door refusal — the ONE predicate both insert doors (validateRelationInsertVerdict, validateRelationInsertsInOrder, RCZ-004) share, so the false positive has one home.',
 	},
 };
 
