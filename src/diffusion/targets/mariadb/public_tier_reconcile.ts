@@ -88,7 +88,7 @@ import {
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
-import { fsyncDirectory } from '../../../core/files/durable.ts';
+import { DirectoryBarrier } from '../../../core/files/durable.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
@@ -904,37 +904,83 @@ async function unpublishTargetGhosts(
 		if (result.deleted.includes(target.target)) outcome.removed += ids.length;
 		else outcome.failed.push(...result.errors);
 	}
-	for (const ghost of ghosts) {
-		try {
-			if (ghost.store === 'marker') {
-				const [database_name, table_name] = ghost.target.split('|') as [string, string];
-				const applied = await applyTableState(
-					database_name,
-					table_name,
-					ghost.section_tipo,
-					[],
-					[ghost.section_id],
-				);
-				if (applied.applied === 1) outcome.removed++;
-				else
-					outcome.failed.push(
-						`marker ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: not applied`,
-					);
-			} else if (ghost.store === 'file' && ghost.path !== undefined) {
-				// RCY-090 / RCZ-046: THE file-record withdrawal rule — the directory's
-				// merged document + zip still carry the record, so they go FIRST (a
-				// failure keeps the record file, so the next apply repeats both); the
-				// next run re-renders them.
-				const dir = path.dirname(ghost.path);
-				withdrawRecordFiles(dir, ghost.target.slice(0, ghost.target.indexOf(':')), [ghost.path]);
-				fsyncDirectory(dir);
-				outcome.removed++;
-			}
-		} catch (error) {
-			outcome.failed.push(
-				`${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: ${error instanceof Error ? error.message : String(error)}`,
-			);
+	// file ghosts' directories: durable ONCE per directory, after the loop (review of
+	// RCZ-046: a synchronous fsync per ghost stalled the server's one event loop)
+	const barrier = new DirectoryBarrier();
+	try {
+		for (const ghost of ghosts) await unpublishOneGhost(ghost, outcome, barrier);
+	} finally {
+		flushGhostDirectories(barrier, outcome);
+	}
+}
+
+/** One ghost's removal (marker or file); a failure is the ghost's, never the batch's. */
+async function unpublishOneGhost(
+	ghost: PublicTierGhost,
+	outcome: { removed: number; failed: string[] },
+	barrier: DirectoryBarrier,
+): Promise<void> {
+	try {
+		if (ghost.store === 'marker') await unpublishMarkerGhost(ghost, outcome);
+		else if (ghost.store === 'file' && ghost.path !== undefined) {
+			withdrawFileGhost(ghost, ghost.path, barrier);
+			outcome.removed++;
 		}
+	} catch (error) {
+		outcome.failed.push(
+			`${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+}
+
+async function unpublishMarkerGhost(
+	ghost: PublicTierGhost,
+	outcome: { removed: number; failed: string[] },
+): Promise<void> {
+	const [database_name, table_name] = ghost.target.split('|') as [string, string];
+	const applied = await applyTableState(
+		database_name,
+		table_name,
+		ghost.section_tipo,
+		[],
+		[ghost.section_id],
+	);
+	if (applied.applied === 1) outcome.removed++;
+	else
+		outcome.failed.push(
+			`marker ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: not applied`,
+		);
+}
+
+/**
+ * RCY-090 / RCZ-046: THE file-record withdrawal rule — the directory's merged document +
+ * zip still carry the record, so they go FIRST (a failure keeps the record file, so the
+ * next apply repeats both); the next run re-renders them. Durable at `barrier`'s flush.
+ */
+function withdrawFileGhost(
+	ghost: PublicTierGhost,
+	filePath: string,
+	barrier: DirectoryBarrier,
+): void {
+	const dir = path.dirname(filePath);
+	withdrawRecordFiles(dir, ghost.target.slice(0, ghost.target.indexOf(':')), [filePath]);
+	barrier.add(dir);
+}
+
+/**
+ * The file ghosts' directories made durable; a directory that refuses its fsync is a
+ * failure line (its unlinks happened, their survival of a power cut is not assured).
+ */
+function flushGhostDirectories(
+	barrier: DirectoryBarrier,
+	outcome: { removed: number; failed: string[] },
+): void {
+	try {
+		barrier.flush();
+	} catch (error) {
+		outcome.failed.push(
+			`file ghosts: directory fsync: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 }
 

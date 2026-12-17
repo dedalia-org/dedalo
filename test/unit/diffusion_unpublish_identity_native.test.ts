@@ -28,6 +28,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as nodeFs from 'node:fs';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readEnv } from '../../src/config/env.ts';
 import {
@@ -818,6 +819,37 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		expect(existsSync(republished.path as string)).toBe(false);
 		for (const name of XML_CONSOLIDATED) expect(existsSync(`${dir}/${name}`)).toBe(false);
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('review of RCZ-046: many file ghosts of one directory cost ONE directory fsync, after the loop', async () => {
+		silence();
+		const dir = `${ROOT}/xml/${ALIAS_SERVICE}`;
+		mkdirSync(dir, { recursive: true });
+		const ghosts: PublicTierGhost[] = [31, 32, 33, 34, 35].map((id) => {
+			const path = `${dir}/${FILE_SECTION}_${id}.xml`;
+			writeFileSync(path, '<r/>');
+			return {
+				store: 'file',
+				target: `xml:${ALIAS_SERVICE}`,
+				section_tipo: FILE_SECTION,
+				section_id: id,
+				reason: 'record_absent',
+				path,
+			};
+		});
+		const fsyncs = spyOn(nodeFs, 'fsyncSync');
+		try {
+			const outcome = await unpublishGhosts(ghosts, {
+				recheck: async (_s, ids) => new Map(ids.map((id) => [id, 'absent' as MatrixVerdict])),
+			});
+			expect(outcome).toEqual({ removed: 5, failed: [] });
+			for (const ghost of ghosts) expect(existsSync(ghost.path as string)).toBe(false);
+			// durable (floor: the directory WAS fsynced) — once, not once per ghost
+			expect(fsyncs.mock.calls.length).toBe(1);
+		} finally {
+			fsyncs.mockRestore();
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('RCZ-289 (RCY-251 gate): the DEFAULT recheck re-reads under the fence — a record republished while the apply waits is kept; still absent → removed', async () => {
