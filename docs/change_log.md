@@ -679,14 +679,6 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
 
-- **The wiped-filter and portal-order reconcile applies now write as the operator who pressed them.**
-
-    In Maintenance › Reconcile, applying `wiped_filter_projects` or `portal_declared_order`
-    wrote every repaired record as the superuser: the Time Machine named root, and the write
-    was not checked against the operator's own grants. Both applies now write as the
-    operator, and each record is checked against that operator's write permission on it; a
-    record the operator may not write is reported as failed with its reason, not written.
-
 - **An upload no longer makes the whole server wait while it checks the user's upload space, and two new per-user upload limits apply.**
 
     Before each upload, Dédalo used to go through every file the user had waiting in their upload area. A user with thousands of small unfinished uploads could make every request of every user wait for seconds. The hourly clean-up of abandoned uploads also ran inside whichever request triggered it.
