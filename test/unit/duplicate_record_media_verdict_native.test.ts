@@ -16,7 +16,8 @@
  * root, through the STABLE door `duplicateSectionRecord`):
  *   A  happy path: every stored and history `file_path` of the clone names the
  *      clone; none names the source; no verdict.
- *   B  a refused bucket (`additional_path` value '../../x'): the duplicate still
+ *   B  a refused bucket (`additional_path` value '../../x', planted RAW — the save
+ *      door refuses it since assertMediaBucketValues): the duplicate still
  *      returns an id; the incompleteness is COUNTED (`duplicate_media_incomplete`)
  *      and LOGGED (`media.operation_failed`); no source-id path is stored.
  *   C  a copy failure (a directory planted at the clone's target file): same.
@@ -189,6 +190,22 @@ async function setBucket(sectionId: number, value: string): Promise<void> {
 		changedData: [{ action: 'set_data', id: null, value: [{ value }] }] as never,
 	});
 	expect(result.ok, result.message).toBe(true);
+}
+
+/**
+ * Plant a bucket value RAW, past the save door. The door now refuses a bucket outside
+ * the path law (stem_rules.ts assertMediaBucketValues → media.invalid_identifier), so
+ * leg B cannot build its state through it. A record written before that door, or by an
+ * import, still holds such a value, and the duplicate must still COUNT and LOG it.
+ * Same stored shape as the door's own write (lg-nolan item). Lane suite DB only
+ * (assertTestDatabase in beforeAll).
+ */
+async function plantBucketRaw(sectionId: number, value: string): Promise<void> {
+	await sql.unsafe(
+		`UPDATE "${TABLE}" SET string = COALESCE(string, '{}'::jsonb) || $3::text::jsonb
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[SECTION, sectionId, JSON.stringify({ [BUCKET_TEXT]: [{ id: 1, lang: 'lg-nolan', value }] })],
+	);
 }
 
 async function setMedia(
@@ -527,7 +544,9 @@ describe('duplicate with media: a verdict, and a clone that never indexes the so
 
 	test('B a refused bucket (additional_path ../../x): the duplicate returns, and the incompleteness is COUNTED and LOGGED', async () => {
 		const source = await createSectionRecord(SECTION, USER_ID);
-		await setBucket(source, '../../x');
+		await plantBucketRaw(source, '../../x');
+		// the plant took: the path law refuses this record's bucket on a read
+		await expect(optsFor(BUCKETED, source)).rejects.toThrow();
 		// the source index claims one existing file (wherever the refused bucket put it)
 		const claim = {
 			quality: QUALITY,
