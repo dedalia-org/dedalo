@@ -20,7 +20,7 @@
  * here is refused before its dd800 run exists — asserted by the report's null).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -32,6 +32,7 @@ import {
 } from '../../src/core/api/request_budget.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import * as ceilingModule from '../../src/core/tools/import_ceiling.ts';
 import {
 	countSeparators,
 	type ImportCeiling,
@@ -40,6 +41,7 @@ import {
 	splitImportList,
 	weighJsonArray,
 } from '../../src/core/tools/import_ceiling.ts';
+import { IMPORT_CONFORM } from '../../src/core/tools/import_conform.ts';
 import {
 	type CsvColumn,
 	parseCsvDetailed,
@@ -582,33 +584,93 @@ describe('list values inside a flat cell are charged before the split (RCZ-008)'
 		}
 	});
 
+	/**
+	 * EVERY conform facet, DERIVED from IMPORT_CONFORM (review fold): a splitting
+	 * facet names a model + a 10-piece list cell per separator it splits on; a
+	 * facet that splits nothing says why. A new facet with neither is red here.
+	 */
+	const many = (piece: string, separator: string) => `${`${piece}${separator}`.repeat(9)}${piece}`;
+	const SPLITTING: Record<string, { model: string; tipo: string; cells: string[] }> = {
+		relation: { model: 'component_portal', tipo: PORTAL, cells: [many('1', ',')] },
+		date: { model: 'component_date', tipo: DATE, cells: [many('2020', '|'), many('2020', '<>')] },
+		iri: {
+			model: 'component_iri',
+			tipo: IRI,
+			cells: [many('http://a.test', ' | '), `${'a, '.repeat(9)}http://a.test`],
+		},
+		email: { model: 'component_email', tipo: 'test52', cells: [many('a@x.test', ' | ')] },
+		geolocation: { model: 'component_geolocation', tipo: 'test52', cells: [many('1', ',')] },
+		select_lang: { model: 'component_select_lang', tipo: 'test89', cells: [many('lg-eng', ',')] },
+	};
+	const NOT_SPLITTING: Record<string, string> = {
+		input_text: 'one text value per cell (a JSON cell is weighed by the parser)',
+		text_area: 'one text value per cell',
+		number: 'one number per cell',
+		json: 'the value IS the JSON document, weighed by the parser',
+	};
+
+	test('U every facet of IMPORT_CONFORM is classified: splitting (with its cells) or not, with a reason', () => {
+		const facets = Object.keys(IMPORT_CONFORM).sort();
+		expect(facets.length).toBeGreaterThanOrEqual(10);
+		expect(facets).toEqual([...Object.keys(SPLITTING), ...Object.keys(NOT_SPLITTING)].sort());
+	});
+
 	test('U every splitting facet refuses a list past the ceiling BEFORE it splits (review fold)', async () => {
-		const many = (piece: string, separator: string) =>
-			`${`${piece}${separator}`.repeat(9)}${piece}`;
-		const cases: [string, string, string][] = [
-			['component_portal', PORTAL, many('1', ',')],
-			['component_date', DATE, many('2020', '|')],
-			['component_date', DATE, many('2020', '<>')],
-			['component_iri', IRI, many('http://a.test', ' | ')],
-			['component_email', 'test52', many('a@x.test', ' | ')],
-			['component_geolocation', 'test52', many('1', ',')],
-			['component_select_lang', 'test89', many('lg-eng', ',')],
-		];
-		for (const [model, tipo, cell] of cases) {
-			const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: 5 });
-			const refusal = await conformWith(model, tipo, cell, ceiling).then(
-				() => 'conformed',
-				(error: unknown) => (isDedaloError(error) ? error.publicMessage : String(error)),
-			);
-			expect([model, cell.slice(0, 12), refusal]).toEqual([
-				model,
-				cell.slice(0, 12),
-				expect.stringContaining('more than 5 values'),
-			]);
+		for (const [facet, { model, tipo, cells }] of Object.entries(SPLITTING)) {
+			for (const cell of cells) {
+				const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: 5 });
+				const refusal = await conformWith(model, tipo, cell, ceiling).then(
+					() => 'conformed',
+					(error: unknown) => (isDedaloError(error) ? error.publicMessage : String(error)),
+				);
+				expect([facet, cell.slice(0, 16), refusal]).toEqual([
+					facet,
+					cell.slice(0, 16),
+					expect.stringContaining('more than 5 values'),
+				]);
+			}
 		}
 	});
 
-	test('T tripwire: a conform facet never splits a value but through splitImportList', () => {
+	test('U a value conformed WITHOUT a file ceiling (Zotero, MARC21) is bounded at exactly maxUnits leaves', async () => {
+		// conformImportData opens the value's own ceiling (import_data.ts valueCeiling):
+		// the value is its first unit, each split adds its extra pieces.
+		// the configured bound pinned to 5 (config is frozen: the opener is spied)
+		const opener = spyOn(ceilingModule, 'openImportCeiling').mockImplementation(() => ({
+			records: 0,
+			units: 0,
+			limits: { maxRecords: 1e9, maxUnits: 5 },
+		}));
+		try {
+			const conformAlone = (model: string, tipo: string, value: string) =>
+				conformImportData({
+					importValue: value,
+					model,
+					columnName: tipo,
+					sectionTipo: 'test3',
+					sectionId: 1,
+					componentTipo: tipo,
+				}).then(
+					() => 'conformed',
+					(error: unknown) => (isDedaloError(error) ? error.publicMessage : String(error)),
+				);
+			expect(await conformAlone('component_portal', PORTAL, '1,2,3,4,5')).toBe('conformed');
+			expect(await conformAlone('component_portal', PORTAL, '1,2,3,4,5,6')).toContain(
+				'more than 5 values',
+			);
+			// nested: 2020<>2021|2022<>2023|2024 = 5 leaves; one more leaf is refused
+			expect(await conformAlone('component_date', DATE, '2020<>2021|2022<>2023|2024')).toBe(
+				'conformed',
+			);
+			expect(
+				await conformAlone('component_date', DATE, '2020<>2021|2022<>2023|2024<>2025'),
+			).toContain('more than 5 values');
+		} finally {
+			opener.mockRestore();
+		}
+	});
+
+	test('T tripwire (backstop to the derived U legs): a conform facet never splits a value but through splitImportList', () => {
 		// The facets live in import_conform.ts (descriptors name them, importConform)
 		// and are driven by import_data.ts. A bare `.split(` there builds a piece per
 		// separator uncharged — the RCZ-008 DoS. The one allowed site splits a date
