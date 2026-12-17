@@ -88,13 +88,13 @@ import {
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
+import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import type { PublicationPlan } from '../../plan/types.ts';
-import { fsyncDirectoryAsync } from '../fsync_directory_async.ts';
 import { applyTableState, markerStoreBase } from '../mediastore/media_index.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
 import { executeSqlDeleteTargets } from './delete_record.ts';
@@ -975,7 +975,7 @@ async function flushGhostDirectories(
 ): Promise<void> {
 	for (const dir of [...dirs].sort()) {
 		try {
-			await fsyncDirectoryAsync(dir);
+			await syncPathAsync(dir, true);
 		} catch (error) {
 			outcome.failed.push(
 				`file ghosts: directory fsync ${dir}: ${error instanceof Error ? error.message : String(error)}`,

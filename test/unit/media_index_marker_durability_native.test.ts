@@ -101,7 +101,7 @@ interface Recorder {
  */
 /**
  * The FileHandle prototype: an ASYNC fsync (`(await fs.promises.open(dir)).sync()`,
- * src/diffusion/targets/fsync_directory_async.ts) is a directory flush the recorder must see
+ * core/files/durable_async.ts syncPathAsync) is a directory flush the recorder must see
  * too. Read once, from a read-only open of the OS temp directory.
  */
 const FILE_HANDLE_PROTO = await (async () => {

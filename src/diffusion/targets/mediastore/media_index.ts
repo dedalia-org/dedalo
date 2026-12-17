@@ -103,10 +103,10 @@ import {
 import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
 import { DirectoryBarrier, syncCreatedLevels } from '../../../core/files/durable.ts';
+import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
-import { fsyncDirectoryAsync } from '../fsync_directory_async.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from '../mariadb/db.ts';
 import { emitPubTransition } from './pub_transitions.ts';
 
@@ -305,7 +305,7 @@ async function ensureMarkerStoreIdentity(base: string): Promise<void> {
 	const tmp = await stagedIdentity(base, { id: crypto.randomUUID(), origin: 'writer' });
 	try {
 		await fs.link(tmp, path.join(base, MARKER_STORE_ID_FILE));
-		await fsyncDirectoryAsync(base);
+		await syncPathAsync(base, true);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
 	} finally {
@@ -341,7 +341,7 @@ async function stampRebuiltStoreIdentity(base: string): Promise<void> {
 	} finally {
 		await fs.rm(tmp, { force: true });
 	}
-	await fsyncDirectoryAsync(base);
+	await syncPathAsync(base, true);
 }
 
 /** Chains fn onto the per-key mutation queue (oracle with_key_lock). */

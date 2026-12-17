@@ -28,7 +28,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, fstatSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readEnv } from '../../src/config/env.ts';
 import {
 	insertMatrixRecordWithCounter,
@@ -837,10 +837,16 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 				path,
 			};
 		});
-		// each fsync records whether EVERY ghost was already unlinked when it ran (after the loop)
-		const sawAllGone: boolean[] = [];
-		const fsyncs = await spyFileHandleSync(() => {
-			sawAllGone.push(ghosts.every((ghost) => !existsSync(ghost.path as string)));
+		// each fsync records WHICH directory it flushed (the ghosts' own: same inode) and whether
+		// EVERY ghost was already unlinked when it ran (after the loop)
+		const ghostDirIno = statSync(dir).ino;
+		const calls: { ghostDir: boolean; allGone: boolean }[] = [];
+		const fsyncs = await spyFileHandleSync((fd) => {
+			const stat = fstatSync(fd);
+			calls.push({
+				ghostDir: stat.isDirectory() && stat.ino === ghostDirIno,
+				allGone: ghosts.every((ghost) => !existsSync(ghost.path as string)),
+			});
 		});
 		try {
 			const outcome = await unpublishGhosts(ghosts, {
@@ -849,7 +855,7 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 			expect(outcome).toEqual({ removed: 5, failed: [] });
 			for (const ghost of ghosts) expect(existsSync(ghost.path as string)).toBe(false);
 			// durable (floor: the directory WAS fsynced) — once, not once per ghost, AFTER every unlink
-			expect(sawAllGone).toEqual([true]);
+			expect(calls).toEqual([{ ghostDir: true, allGone: true }]);
 		} finally {
 			fsyncs.mockRestore();
 			rmSync(dir, { recursive: true, force: true });

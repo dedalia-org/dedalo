@@ -1,8 +1,9 @@
 /**
  * A spy on every ASYNC fsync — `FileHandle.sync()` (node:fs/promises), which is how the
- * served diffusion doors flush a directory (src/diffusion/targets/fsync_directory_async.ts).
+ * served doors flush a directory (core/files/durable_async.ts syncPathAsync).
  * `observe` sees each call's fd BEFORE it runs (fstat it, check what else is on disk);
- * `fail` makes every sync reject with EIO instead of calling through. Restore it
+ * `fail` makes every sync reject with that errno code (`true` = EIO) instead of calling
+ * through. Restore it
  * (`mockRestore`) in a finally. Writes nothing: the prototype comes from a read-only open
  * of the OS temp directory.
  */
@@ -12,7 +13,7 @@ import { tmpdir } from 'node:os';
 
 export async function spyFileHandleSync(
 	observe: (fd: number) => void,
-	options: { fail?: boolean } = {},
+	options: { fail?: boolean | string } = {},
 ): Promise<{ mockRestore: () => void }> {
 	const probe = await fs.open(tmpdir(), 'r');
 	const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
@@ -20,8 +21,9 @@ export async function spyFileHandleSync(
 	const original = proto.sync;
 	return spyOn(proto, 'sync').mockImplementation(function (this: { fd: number }) {
 		observe(this.fd);
-		if (options.fail === true) {
-			return Promise.reject(Object.assign(new Error('injected EIO'), { code: 'EIO' }));
+		if (options.fail !== undefined && options.fail !== false) {
+			const code = options.fail === true ? 'EIO' : options.fail;
+			return Promise.reject(Object.assign(new Error(`injected ${code}`), { code }));
 		}
 		return original.call(this);
 	});

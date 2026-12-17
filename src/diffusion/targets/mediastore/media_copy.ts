@@ -107,6 +107,7 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
+import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import {
 	filterPublicQualities,
@@ -131,7 +132,6 @@ import { getHost, RegistryError } from '../../../core/publication_host/registry.
 import { updateHostRuntime } from '../../../core/publication_host/runtime.ts';
 import { isAgentMediaRelpath } from '../../../core/publication_host/transport.ts';
 import { engineFailure, hostError, registryError } from '../../../core/publication_host/wire.ts';
-import { fsyncDirectoryAsync } from '../fsync_directory_async.ts';
 import { type CopyScope, copyScopeJudge, qualityFolderJudge } from './copy_scope.ts';
 import {
 	type ApplyPlan,
@@ -1012,7 +1012,7 @@ async function adoptStoreWitness(id: string): Promise<void> {
 	try {
 		if ((await readStoreWitness()) === id) return;
 		await writeAtomic(witness, `${JSON.stringify({ id })}\n`);
-		await fsyncDirectoryAsync(dir);
+		await syncPathAsync(dir, true);
 	} finally {
 		held.release();
 	}
@@ -1114,11 +1114,22 @@ function heldInEmptyFolders(
 	const held = new Map<string, string[]>();
 	for (const heldPath of agent.entries.keys()) {
 		const folder = folderOf(heldPath);
-		if (folder === null || (evidence.get(folder) ?? 0) > 0) continue;
-		if (links.some((link) => underPrefix(heldPath, link))) continue;
-		appendTo(held, folder, heldPath);
+		if (folder !== null && isJudged(folder, heldPath, evidence, links)) {
+			appendTo(held, folder, heldPath);
+		}
 	}
 	return held;
+}
+
+/** A held path is judged when its folder is empty here and no walked link lies above it. */
+function isJudged(
+	folder: string,
+	heldPath: string,
+	evidence: WalkEvidence,
+	links: readonly string[],
+): boolean {
+	if ((evidence.get(folder) ?? 0) > 0) return false;
+	return !links.some((link) => underPrefix(heldPath, link));
 }
 
 function appendTo(map: Map<string, string[]>, key: string, value: string): void {

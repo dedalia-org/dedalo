@@ -162,6 +162,41 @@ describe('RCZ-163: the marker store the floor trusts is the one it published fro
 		expect(witness()).toBe(adopted);
 	});
 
+	test("review 4 of RCZ-163: the store identity is made durable — a writer's first stamp and a rebuild's re-stamp each fsync the STORE directory once the identity is in place", async () => {
+		const identityFile = join(store, MARKER_STORE_ID_FILE);
+		/** Per fsync: the store directory (same inode)? and the identity's origin at that moment. */
+		const observe = (calls: { storeDir: boolean; origin: string | null }[]) => (fd: number) => {
+			const stat = nodeFs.fstatSync(fd);
+			const storeIno = existsSync(store) ? nodeFs.statSync(store).ino : -1;
+			calls.push({
+				storeDir: stat.isDirectory() && stat.ino === storeIno,
+				origin: existsSync(identityFile)
+					? ((JSON.parse(readFileSync(identityFile, 'utf8')) as { origin?: string }).origin ?? null)
+					: null,
+			});
+		};
+		const stamped: { storeDir: boolean; origin: string | null }[] = [];
+		const first = await spyFileHandleSync(observe(stamped));
+		try {
+			await applyTableState(DB, TABLE, TIPO, [1], []); // a fresh store: the writer stamps it
+		} finally {
+			first.mockRestore();
+		}
+		expect(
+			stamped.filter((call) => call.storeDir && call.origin === 'writer').length,
+		).toBeGreaterThan(0);
+		const restamped: { storeDir: boolean; origin: string | null }[] = [];
+		const second = await spyFileHandleSync(observe(restamped));
+		try {
+			expect((await rebuildMediaIndexStore([], async () => [])).ok).toBe(true);
+		} finally {
+			second.mockRestore();
+		}
+		expect(
+			restamped.filter((call) => call.storeDir && call.origin === 'rebuild').length,
+		).toBeGreaterThan(0);
+	});
+
 	test('review 2 of RCZ-163: an adopted witness is made durable — the state dir is fsynced AFTER the witness is in place', async () => {
 		await applyTableState(DB, TABLE, TIPO, [1, 2, 3], []);
 		const witnessFile = join(stateDir, 'marker_store_witness.json');

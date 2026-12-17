@@ -315,27 +315,62 @@ describe('desiredPublicFiles — pub/ ∩ public files', () => {
 		});
 	});
 
-	test('review 3 of RCZ-271: the floor is linear in the host manifest — 100k held paths of one empty folder judged in bounded time', async () => {
-		const entries = new Map<string, { size: number; sha256: string }>();
-		for (let index = 0; index < 100_000; index++) {
-			entries.set(`image/1.5MB/${Math.floor(index / 1000) * 1000}/test94_test3_${index}.jpg`, {
-				size: 1,
-				sha256: sha('x'),
-			});
-		}
+	test('review 3 of RCZ-271: the floor is linear in the host manifest — 4× the held paths of one empty folder cost ~4× the time, not 16×', async () => {
+		/** Judge `count` held paths of an emptied folder; answers [paths judged, best ms of 3]. */
+		const judge = async (count: number): Promise<[number, number]> => {
+			const entries = new Map<string, { size: number; sha256: string }>();
+			for (let index = 0; index < count; index++) {
+				entries.set(`image/1.5MB/${Math.floor(index / 1000) * 1000}/test94_test3_${index}.jpg`, {
+					size: 1,
+					sha256: sha('x'),
+				});
+			}
+			const agent: AgentManifestView = { entries, irregular: new Set(), markers: new Set() };
+			let judged = 0;
+			let best = Number.POSITIVE_INFINITY;
+			for (let round = 0; round < 3; round++) {
+				judged = 0;
+				const started = performance.now();
+				await refuseVanishedQualities('scratch', agent, new Map(), {
+					qualities: QUALITIES,
+					present: new Set(),
+					stillPublished: async () => {
+						judged++;
+						return false; // every record unpublished: an emptied folder, never refused
+					},
+				});
+				best = Math.min(best, performance.now() - started);
+			}
+			return [judged, best];
+		};
+		const [smallJudged, small] = await judge(25_000);
+		const [largeJudged, large] = await judge(100_000);
+		expect(smallJudged).toBe(25_000); // floor: every held path reached the judge
+		expect(largeJudged).toBe(100_000);
+		// a ratio, so a uniformly slow host never reds it: linear ≈ 4, the O(n²) rebuild ≈ 16
+		expect(large / Math.max(small, 1)).toBeLessThan(8);
+	}, 60_000);
+
+	test('review 4 of RCZ-271: the floor stops at the FIRST vanished file — one probe, however many follow', async () => {
+		const entries = new Map<string, { size: number; sha256: string }>([
+			[AV1, { size: 5, sha256: sha('vvvvv') }],
+			...[9, 10, 11].map(
+				(id) => [`av/404/test95_test3_${id}.mp4`, { size: 5, sha256: sha('z') }] as const,
+			),
+		]);
 		const agent: AgentManifestView = { entries, irregular: new Set(), markers: new Set() };
-		let judged = 0;
-		const started = performance.now();
-		await refuseVanishedQualities('scratch', agent, new Map(), {
-			qualities: QUALITIES,
-			present: new Set(),
-			stillPublished: async () => {
-				judged++;
-				return false; // every record unpublished: an emptied folder, never refused
-			},
-		});
-		expect(judged).toBe(100_000); // floor: every held path reached the judge
-		expect(performance.now() - started).toBeLessThan(3000); // the O(n²) array rebuild took ~10 s
+		const probed: string[] = [];
+		await expect(
+			refuseVanishedQualities('scratch', agent, new Map(), {
+				qualities: QUALITIES,
+				present: new Set(),
+				stillPublished: async (relpath) => {
+					probed.push(relpath);
+					return relpath === AV1; // test3_1 still published; 9–11 deleted
+				},
+			}),
+		).rejects.toMatchObject({ code: 'media.not_configured' });
+		expect(probed).toEqual([AV1]);
 	});
 
 	test('review 2 of RCZ-271: an initial folder kept as a link in the type folder — its held copies are kept, never judged vanished', async () => {
