@@ -2153,8 +2153,9 @@ export const ERROR_REGISTRY = {
 	},
 	// RCZ-181: a published table only grows (retired columns stay), so adding a plan column
 	// can pass MariaDB's row-size ceiling on the LIVE table though the plan fits. Refused
-	// before any ALTER; PUBLIC like value_rejected — the message names the table, its widest
-	// live columns and the ones to add, and that IS the fix (drop retired columns, or narrow).
+	// before any ALTER; PUBLIC like value_rejected — the message names the table, the columns
+	// to add, the live row width and EVERY live column the plan no longer declares, and that IS
+	// the fix (drop those columns, or narrow the plan).
 	'diffusion.table_too_wide': {
 		category: 'caller',
 		status: 400,

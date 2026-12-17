@@ -128,15 +128,12 @@ function rdfLegacyVariants(dir: string, base: string): string[] {
 }
 
 /**
- * THE FILE-RECORD WITHDRAWAL RULE (RCY-090 / RCZ-046), applied by the three
- * doors that unlink a per-record file today — the delete door
- * (diffusion_delete.ts unlinkRecordFiles), the reconcile file-ghost apply
- * (public_tier_reconcile.ts withdrawFileGhost) and a publication run's own
- * removeRecords (writers/files.ts); each has its own behaviour leg
+ * THE FILE-RECORD WITHDRAWAL RULE (RCY-090 / RCZ-046). Its callers — the delete
+ * door (diffusion_delete.ts unlinkRecordFiles), the reconcile file-ghost apply
+ * (public_tier_reconcile.ts withdrawFileGhost), a publication run's own
+ * removeRecords (writers/files.ts) — each have a behaviour leg
  * (diffusion_consolidated_withdrawn_native, diffusion_unpublish_identity_native).
- * Every other unlink under src/diffusion is a temp or a partial; a new door that
- * unlinks a record file calls this — no census holds that. When the record HAD a file
- * (`recordFiles` non-empty), the directory's consolidated set goes FIRST, then
+ * When the record HAD a file (`recordFiles` non-empty), the directory's consolidated set goes FIRST, then
  * the record's files: a failure after the set leaves the record file in place,
  * so a retry repeats the whole step; a run that never reaches its close (a
  * cancel, a failed later batch) leaves no merged copy still holding the record.

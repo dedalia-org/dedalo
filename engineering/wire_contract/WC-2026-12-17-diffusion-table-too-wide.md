@@ -8,11 +8,15 @@
   report model):
   - RCZ-181 as first landed: `error.code` `diffusion.invalid_target` (category `caller`, 400,
     disclosure `operator`) → the wire message was the generic "The publication target does not
-    match the writer"; the table, its widest live columns and the columns to add stayed in the
+    match the writer"; the table, the columns to add and the retired live columns stayed in the
     log-only `message`. → `error.code` `diffusion.table_too_wide` (caller, 400, `public`,
     not retryable; label `error_diffusion_table_too_wide`), `error.message` = the full cause
-    ("table '…': adding … would take the live row to N bytes … widest live columns: f_0
-    varchar(1000), …").
+    (sql_generator.ts liveRowSizeMessage): "table '<table>' (<tipo>): adding <columns> would
+    make the LIVE row N bytes, past MariaDB's 65535 — published tables only grow, and the live
+    table still holds columns the plan no longer declares: f_0 varchar(1000), …. Drop those
+    columns on the target (or drop the table and re-publish); nothing was altered". The list is
+    EVERY live column the plan no longer declares (section_id/lang excluded), unranked and
+    uncapped; none → "(none — reduce the plan’s varchar widths)".
   - Before RCZ-181 (the pre-fix behaviour): errno 1118 at the ALTER, a half-applied evolution,
     surfaced as an untyped `diffusion.run_failed`.
   - Unchanged: the compile-time twin (a PLAN past the limit) stays a `diffusion.plan_compile_failed`

@@ -19,7 +19,8 @@
  * never adopted. Mutants: adoption of a `writer` identity under a witness → red; the
  * floor's identity check removed → red.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as nodeFs from 'node:fs';
 import {
 	existsSync,
 	mkdtempSync,
@@ -158,6 +159,36 @@ describe('RCZ-163: the marker store the floor trusts is the one it published fro
 		writeFileSync(join(store, MARKER_STORE_ID_FILE), '{"id":');
 		expect(await floor()).toContain('is not the one this server has been publishing from');
 		expect(witness()).toBe(adopted);
+	});
+
+	test('review 2 of RCZ-163: an adopted witness is made durable — the state dir is fsynced AFTER the witness is in place', async () => {
+		await applyTableState(DB, TABLE, TIPO, [1, 2, 3], []);
+		const witnessFile = join(stateDir, 'marker_store_witness.json');
+		const callThrough = nodeFs.fsyncSync;
+		const sawWitness: boolean[] = [];
+		const fsyncs = spyOn(nodeFs, 'fsyncSync').mockImplementation((fd) => {
+			sawWitness.push(existsSync(witnessFile));
+			return callThrough(fd);
+		});
+		try {
+			expect(await floor()).toBeNull();
+		} finally {
+			fsyncs.mockRestore();
+		}
+		expect(witness()).not.toBeNull(); // floor: it adopted
+		expect(sawWitness).toContain(true);
+		// a second round adopts nothing: no write, no fsync
+		const again: boolean[] = [];
+		const quiet = spyOn(nodeFs, 'fsyncSync').mockImplementation((fd) => {
+			again.push(true);
+			return callThrough(fd);
+		});
+		try {
+			expect(await floor()).toBeNull();
+		} finally {
+			quiet.mockRestore();
+		}
+		expect(again).toEqual([]);
 	});
 
 	test('review of RCZ-163: concurrent rounds adopting the witness at once never fail each other', async () => {

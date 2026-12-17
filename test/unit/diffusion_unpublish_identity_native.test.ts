@@ -837,18 +837,58 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 				path,
 			};
 		});
-		const fsyncs = spyOn(nodeFs, 'fsyncSync');
+		// each fsync records whether EVERY ghost was already unlinked when it ran (after the loop)
+		const callThrough = nodeFs.fsyncSync;
+		const sawAllGone: boolean[] = [];
+		const fsyncs = spyOn(nodeFs, 'fsyncSync').mockImplementation((fd) => {
+			sawAllGone.push(ghosts.every((ghost) => !existsSync(ghost.path as string)));
+			return callThrough(fd);
+		});
 		try {
 			const outcome = await unpublishGhosts(ghosts, {
 				recheck: async (_s, ids) => new Map(ids.map((id) => [id, 'absent' as MatrixVerdict])),
 			});
 			expect(outcome).toEqual({ removed: 5, failed: [] });
 			for (const ghost of ghosts) expect(existsSync(ghost.path as string)).toBe(false);
-			// durable (floor: the directory WAS fsynced) — once, not once per ghost
-			expect(fsyncs.mock.calls.length).toBe(1);
+			// durable (floor: the directory WAS fsynced) — once, not once per ghost, AFTER every unlink
+			expect(sawAllGone).toEqual([true]);
 		} finally {
 			fsyncs.mockRestore();
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('review 2 of RCZ-046: a directory whose fsync fails is its own failure line; every other directory is still attempted', async () => {
+		silence();
+		const dirs = [`${ROOT}/xml/${ALIAS_SERVICE}`, `${ROOT}/xml/${ALIAS_SERVICE}_b`];
+		const ghosts: PublicTierGhost[] = dirs.map((dir, index) => {
+			mkdirSync(dir, { recursive: true });
+			const path = `${dir}/${FILE_SECTION}_${41 + index}.xml`;
+			writeFileSync(path, '<r/>');
+			return {
+				store: 'file',
+				target: `xml:${ALIAS_SERVICE}`,
+				section_tipo: FILE_SECTION,
+				section_id: 41 + index,
+				reason: 'record_absent',
+				path,
+			};
+		});
+		const fsyncs = spyOn(nodeFs, 'fsyncSync').mockImplementation(() => {
+			throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
+		});
+		try {
+			const outcome = await unpublishGhosts(ghosts, {
+				recheck: async (_s, ids) => new Map(ids.map((id) => [id, 'absent' as MatrixVerdict])),
+			});
+			expect(outcome.removed).toBe(2); // the unlinks happened
+			expect(outcome.failed).toHaveLength(2); // one line per directory, both attempted
+			for (const dir of dirs) {
+				expect(outcome.failed.some((line) => line.includes(`directory fsync ${dir}:`))).toBe(true);
+			}
+		} finally {
+			fsyncs.mockRestore();
+			for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
