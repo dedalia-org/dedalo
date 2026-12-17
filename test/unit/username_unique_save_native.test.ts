@@ -222,6 +222,8 @@ describe('2. every chokepoint entry refuses a taken username', () => {
 			recordWrite.persistRelationRemovalKeys(target, namePath(victimName), false, DERIVED),
 		persistObserverMirrorKeys: () =>
 			recordWrite.persistObserverMirrorKeys(target, namePath(victimName), false, DERIVED),
+		persistRefreshedMirrorKeys: () =>
+			recordWrite.persistRefreshedMirrorKeys(target, namePath(victimName), false, DERIVED),
 		persistObserverResaveKeys: () =>
 			recordWrite.persistObserverResaveKeys(target, namePath(victimName), false, DERIVED),
 		persistAppendedKeyItems: () =>

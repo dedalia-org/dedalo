@@ -253,6 +253,18 @@ const CHOKEPOINT_PROBES: Record<
 				DERIVED,
 			),
 	},
+	persistRefreshedMirrorKeys: {
+		refuses: true,
+		// The refresh door's LEDGERED mirror write (RCZ-087): refused before any write,
+		// so no obligation row is ledgered either.
+		drive: () =>
+			recordWrite.persistRefreshedMirrorKeys(
+				ROOT_TARGET,
+				passwordPath(FOREIGN_ITEMS),
+				false,
+				DERIVED,
+			),
+	},
 	persistObserverResaveKeys: {
 		refuses: true,
 		drive: () =>
