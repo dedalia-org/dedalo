@@ -509,16 +509,6 @@ describe('the promotion client uses these rules, and decides nothing itself', ()
 		);
 	});
 
-	test('both write runs — confirm and retry — lock the whole block', () => {
-		const source = read('tools/tool_identify/js/render_tool_identify_clusters.js');
-		const locks = source.match(/lock_flow_controls\(/g) ?? [];
-		expect(locks.length).toBe(2);
-		// the block, not the button that was pressed
-		expect(source).toContain("closest('.identify_promote')");
-		// and always released
-		expect((source.match(/unlock\(\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
-	});
-
 	test('the tool ships the rules module it imports (staleness self-test)', () => {
 		expect(read('tools/tool_identify/js/promote_rules.js')).toContain(
 			'export const attach_outcome',

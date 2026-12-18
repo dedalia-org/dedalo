@@ -225,6 +225,7 @@ export const tool_suites_green = [
 	'test_tool_bibliography_acquisition', // the OAI-PMH journal acquisition client, same harness and the same contract: preview_url/commit_publications wire bodies, a failed job's frame error rendered (the public sentence reaches the operator), never "Done." + on_success(undefined).
 	'test_acquisition_commit_honesty',    // both acquisition tools: a COMMIT re-arms only on a known outcome or an explicit decision — an outstanding commit disables Preview (a re-preview drew a new ENABLED Confirm → second commit); an uncoded terminal end (interrupted / stopped mid-run / vanished pfile) is stated, not settled; no blind "did not start" beside an ended job of this kind.
 	'test_acquisition_preview_commit_exclusion', // both acquisition tools: Preview and a commit exclude each other both ways — a Confirm clicked while a re-preview is in flight dispatches NO commit and the superseded review leaves at the Preview click; the new review's Confirm starts exactly one commit.
+	'test_tool_identify_clusters',
 	'test_tool_numisdata_epigraphy',
 	'test_tool_numisdata_order_coins',
 	'test_tool_ontology',

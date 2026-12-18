@@ -54,6 +54,8 @@
 * 5. A RUN LOCKS THE WHOLE BLOCK. While members are being written, no control in
 *    this promote block is live — not the review button (it detaches the node the
 *    outcomes are written into), not the promote toggle, not a second confirm.
+*    Nor is the panel's own "Group these records": it empties the list the block
+*    is in (RCZ-259). Other groups stay usable.
 *
 * @module render_tool_identify_clusters
 */
@@ -1204,7 +1206,7 @@ const render_promote_review = function(self, cluster, plan) {
 		// the run reports into nothing — and the promote toggle would close the
 		// form; either also starts a SECOND concurrent attach over the same
 		// members. The unit of locking is the promote block.
-		const unlock = lock_flow_controls(node.closest('.identify_promote') || node)
+		const unlock = lock_run(self, node)
 
 		outcome_node.replaceChildren()
 
@@ -1228,6 +1230,35 @@ const render_promote_review = function(self, cluster, plan) {
 
 	return node
 }//end render_promote_review
+
+
+
+/**
+* LOCK_RUN
+* What a write run (promotion or retry) freezes: its whole promote block, and the panel's
+* run button for as long as ANY run of the panel is writing.
+*
+* @param {Object} self
+* @param {HTMLElement} node - a node of the run's promote block
+* @returns {Function} unlock
+*/
+const lock_run = function(self, node) {
+
+	const button_cluster	= node.closest('.identify_clusters')?.querySelector('.identify_cluster_run') ?? null
+	const unlock_block		= lock_flow_controls(node.closest('.identify_promote') || node)
+	const hold				= (delta) => {
+		self.promotion_runs = (self.promotion_runs || 0) + delta
+		if (button_cluster) {
+			button_cluster.disabled = self.promotion_runs > 0
+		}
+	}
+	hold(1)
+
+	return function unlock() {
+		unlock_block()
+		hold(-1)
+	}
+}//end lock_run
 
 
 
@@ -1467,7 +1498,7 @@ const render_promotion_summary = function(self, options) {
 		retry.addEventListener('click', async function(e) {
 			e.stopPropagation()
 			// a retry is a run: the same whole-block lock, for the same reason
-			const unlock = lock_flow_controls(container.closest('.identify_promote') || container)
+			const unlock = lock_run(self, container)
 			retry.disabled	= true
 			summary.remove()
 			open_type.remove()
