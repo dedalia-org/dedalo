@@ -116,7 +116,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import type { SQL } from 'bun';
 import { Glob } from 'bun';
 import {
@@ -137,6 +137,11 @@ import { readString } from '../../src/config/readers.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
+import {
+	INSTALL_PLANT,
+	writePathSourceFiles,
+	writePathSources,
+} from '../helpers/write_path_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (file: string): string => readFileSync(join(REPO_ROOT, file), 'utf-8');
@@ -146,17 +151,8 @@ const VECTOR_STORE = 'src/ai/rag/vector_store.ts';
 /** The guard module — the only file entitled to name the marker literals. */
 const GUARD_MODULE = 'src/ai/rag/test_rag_db.ts';
 
-/** Every `.ts` under the engine + its scripts, repo-relative, tests excluded. */
-function engineSources(): string[] {
-	const files: string[] = [];
-	for (const dir of ['src', 'tools', 'scripts']) {
-		for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
-			if (match.endsWith('.test.ts')) continue;
-			files.push(relative(REPO_ROOT, join(REPO_ROOT, dir, match)));
-		}
-	}
-	return files.sort();
-}
+/** Every `.ts` of the engine, its scripts and its installer, repo-relative, tests excluded. */
+const engineSources = writePathSourceFiles;
 
 // ---------------------------------------------------------------------------
 // RULE 1 — the write-door inventory, DERIVED from vector_store.ts.
@@ -944,13 +940,17 @@ describe('rule 5 — one setter per tier', () => {
 	});
 
 	test('NO engine source arms itself — the key is set from the test tiers only', () => {
-		// A `src/` or `tools/` file setting the key would arm the guard inside a
+		// A `src/`, `tools/` or `install/` file setting the key would arm the guard inside a
 		// SERVING process, where a legitimately unmarked installation index would
 		// then refuse every index write. The seam is a property of a RUN, never of
 		// the engine.
-		const offenders = engineSources().filter(
-			(file) => !file.startsWith('scripts/') && setsSeamKey(read(file)),
-		);
+		const armed = (sources: ReadonlyMap<string, string>): string[] =>
+			[...sources]
+				.filter(([file, text]) => !file.startsWith('scripts/') && setsSeamKey(text))
+				.map(([file]) => file);
+		const planted = { [INSTALL_PLANT]: 'process.env.DEDALO_TEST_RAG_DB_NAME = name;' };
+		expect(armed(writePathSources(planted))).toEqual([INSTALL_PLANT]);
+		const offenders = armed(writePathSources());
 		expect(
 			offenders,
 			`Production code must never arm the test-vector-database seam: ${offenders.join(', ')}`,

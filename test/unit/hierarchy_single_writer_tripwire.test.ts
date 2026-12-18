@@ -23,16 +23,12 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-
-const REPO_ROOT = join(import.meta.dir, '../..');
-/**
- * `scripts` is scanned too: an operator script is exactly where a second
- * "just provision it / just fix the locator" writer appears, and it runs
- * against a production DB with no review path.
- */
-const SEARCH_ROOTS = ['src', 'tools', 'scripts'];
+import {
+	INSTALL_PLANT,
+	WRITE_PATH_CORPUS_FLOOR,
+	writePathSourceFiles,
+	writePathSources,
+} from '../helpers/write_path_corpus.ts';
 
 /** The module that owns the invariant. */
 const OWNER = 'src/core/ontology/hierarchy_state.ts';
@@ -53,71 +49,60 @@ const ROOT_TERM_WRITER_EXEMPT = new Set([
 	'src/core/test_data/test_corpus/ensure.ts',
 ]);
 
-function sourceFiles(): string[] {
-	const found: string[] = [];
-	const walk = (dir: string): void => {
-		for (const entry of readdirSync(dir)) {
-			if (entry === 'node_modules' || entry.startsWith('.')) continue;
-			const full = join(dir, entry);
-			if (statSync(full).isDirectory()) {
-				walk(full);
-			} else if (entry.endsWith('.ts')) {
-				found.push(full);
-			}
-		}
-	};
-	for (const root of SEARCH_ROOTS) walk(join(REPO_ROOT, root));
-	return found;
-}
-
 /** Strip comments — a mention in prose is documentation, not a second writer. */
 function code(text: string): string {
 	return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 }
 
+/**
+ * The files naming the provisioner outside its owner. The NAME, not the call site:
+ * `import { generateVirtualSection as gvs }` followed by `gvs(...)` is the same second
+ * writer, and a call-shaped regex (`generateVirtualSection\s*\(`) waved it through.
+ */
+function provisionerUsers(sources: ReadonlyMap<string, string>): string[] {
+	return [...sources]
+		.filter(
+			([file, text]) =>
+				file !== OWNER && file !== PROVISIONER && /\bgenerateVirtualSection\b/.test(code(text)),
+		)
+		.map(([file]) => file);
+}
+
+/**
+ * THE CONSTANT NAME PLUS A WRITE VERB (P2-21 / GATE-36), which is how the provisioner
+ * rule was already written. Three SYNTACTIC shapes used to require the tipo to appear
+ * inside the call, so ordinary ES shorthand walked through:
+ *
+ *   const componentTipo = HIERARCHY_GENERAL_TERM;
+ *   await saveComponentData({ …, componentTipo, … });
+ *
+ * The invariant that produced the dangling-root-term incident was held by a matcher
+ * one refactor weaker than its sibling in the same file.
+ */
+function writesRootTerm(body: string): boolean {
+	return (
+		/\b(HIERARCHY_GENERAL_TERM|HIERARCHY_GENERAL_TERM_MODEL)\b|'hierarchy45'|'hierarchy59'/.test(
+			body,
+		) &&
+		/\b(saveComponentData|updateMatrixKeyData|insertMatrixRecord\w*|upsertDdOntologyNode)\s*\(/.test(
+			body,
+		)
+	);
+}
+
+function rootTermWriters(sources: ReadonlyMap<string, string>): string[] {
+	return [...sources]
+		.filter(([file, text]) => !ROOT_TERM_WRITER_EXEMPT.has(file) && writesRootTerm(code(text)))
+		.map(([file]) => file);
+}
+
 describe('hierarchy consistency has one writer', () => {
 	test('generateVirtualSection is called only by hierarchy_state.ts', () => {
-		const offenders: string[] = [];
-		for (const file of sourceFiles()) {
-			const rel = relative(REPO_ROOT, file);
-			if (rel === OWNER || rel === PROVISIONER) continue;
-			// The NAME, not the call site: `import { generateVirtualSection as gvs }`
-			// followed by `gvs(...)` is the same second writer, and a call-shaped
-			// regex (`generateVirtualSection\s*\(`) waved it straight through.
-			if (/\bgenerateVirtualSection\b/.test(code(readFileSync(file, 'utf8')))) {
-				offenders.push(rel);
-			}
-		}
-		expect(offenders).toEqual([]);
+		expect(provisionerUsers(writePathSources())).toEqual([]);
 	});
 
 	test('a root-term locator (hierarchy45/59) is written only by hierarchy_state.ts', () => {
-		const offenders: string[] = [];
-		for (const file of sourceFiles()) {
-			const rel = relative(REPO_ROOT, file);
-			if (ROOT_TERM_WRITER_EXEMPT.has(rel)) continue;
-			const body = code(readFileSync(file, 'utf8'));
-			// THE CONSTANT NAME PLUS A WRITE VERB (P2-21 / GATE-36), which is how
-			// this file's FIRST assertion was already written — with a comment
-			// saying so. This one kept three SYNTACTIC shapes requiring the tipo to
-			// appear inside the call, so ordinary ES shorthand walked through:
-			//
-			//   const componentTipo = HIERARCHY_GENERAL_TERM;
-			//   await saveComponentData({ …, componentTipo, … });
-			//
-			// matches none of the three. The invariant that produced the
-			// dangling-root-term incident was held by a matcher one refactor weaker
-			// than its sibling in the same file.
-			const namesRootTerm =
-				/\b(HIERARCHY_GENERAL_TERM|HIERARCHY_GENERAL_TERM_MODEL)\b|'hierarchy45'|'hierarchy59'/.test(
-					body,
-				);
-			const persists =
-				/\b(saveComponentData|updateMatrixKeyData|insertMatrixRecord\w*|upsertDdOntologyNode)\s*\(/.test(
-					body,
-				);
-			if (namesRootTerm && persists) offenders.push(rel);
-		}
+		const offenders = rootTermWriters(writePathSources());
 		expect(
 			offenders,
 			'Only hierarchy_state.ts may write a root-term locator. A file that NAMES the ' +
@@ -125,21 +110,28 @@ describe('hierarchy consistency has one writer', () => {
 		).toEqual([]);
 	});
 
+	test('both rules reach install/ (planted)', () => {
+		const files = writePathSourceFiles();
+		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
+		const planted = writePathSources({
+			[INSTALL_PLANT]:
+				"await generateVirtualSection(tld);\nawait updateMatrixKeyData('matrix_hierarchy_main', 'hierarchy45');",
+		});
+		expect(provisionerUsers(planted)).toEqual([INSTALL_PLANT]);
+		expect(rootTermWriters(planted)).toEqual([INSTALL_PLANT]);
+	});
+
 	test('anti-vacuity: the shorthand shape that used to walk through is caught', () => {
 		// The mutation control the audit asks for: the evading shape must red the
 		// matcher, and an ordinary READ must still be free.
 		const shorthand =
 			'const componentTipo = HIERARCHY_GENERAL_TERM;\nawait saveComponentData({ componentTipo });';
-		const names =
-			/\b(HIERARCHY_GENERAL_TERM|HIERARCHY_GENERAL_TERM_MODEL)\b|'hierarchy45'|'hierarchy59'/;
-		const persists =
-			/\b(saveComponentData|updateMatrixKeyData|insertMatrixRecord\w*|upsertDdOntologyNode)\s*\(/;
-		expect(names.test(shorthand) && persists.test(shorthand)).toBe(true);
+		expect(writesRootTerm(shorthand)).toBe(true);
 		// The three OLD shapes all scored zero on it — that is the defect.
 		expect(/componentTipo:\s*HIERARCHY_GENERAL_TERM/.test(shorthand)).toBe(false);
 		expect(/updateMatrixKeyData\([^)]*?HIERARCHY_GENERAL_TERM/s.test(shorthand)).toBe(false);
 		// A pure READ of the tree is still free.
 		const reader = 'const tree = await readHierarchy(HIERARCHY_GENERAL_TERM);';
-		expect(names.test(reader) && persists.test(reader)).toBe(false);
+		expect(writesRootTerm(reader)).toBe(false);
 	});
 });

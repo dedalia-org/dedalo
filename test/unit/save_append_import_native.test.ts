@@ -33,7 +33,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { join } from 'node:path';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
@@ -54,6 +53,7 @@ import {
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
+import { INSTALL_PLANT, writePathSources } from '../helpers/write_path_corpus.ts';
 
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
@@ -709,17 +709,14 @@ const APPEND_IMPORT_CALLERS = [
 ];
 
 describe('appendImport — the server-side callers', () => {
-	test('only the censused executors set appendImport', async () => {
-		const setter = /\bappendImport\s*:/;
-		const found: string[] = [];
-		const repoRoot = join(import.meta.dir, '..', '..');
-		for (const root of ['src', 'tools', 'scripts']) {
-			for await (const file of new Bun.Glob(`${root}/**/*.ts`).scan({ cwd: repoRoot })) {
-				if (file.endsWith('.test.ts') || file.endsWith('.d.ts')) continue;
-				if (setter.test(await Bun.file(join(repoRoot, file)).text())) found.push(file);
-			}
-		}
-		expect(found.sort()).toEqual([...APPEND_IMPORT_CALLERS].sort());
+	const setters = (sources: ReadonlyMap<string, string>): string[] =>
+		[...sources].filter(([, text]) => /\bappendImport\s*:/.test(text)).map(([file]) => file);
+
+	test('only the censused executors set appendImport', () => {
+		expect(setters(writePathSources())).toEqual([...APPEND_IMPORT_CALLERS].sort());
+		// ...and a setter under install/ would be found (planted)
+		const planted = writePathSources({ [INSTALL_PLANT]: 'save({ appendImport: true });' });
+		expect(setters(planted)).toEqual([...APPEND_IMPORT_CALLERS, INSTALL_PLANT].sort());
 	});
 });
 

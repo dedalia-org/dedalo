@@ -24,53 +24,58 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { Glob } from 'bun';
 import { ARGON2_OPTIONS, needsPasswordRehash } from '../../src/core/security/argon2_params.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
+import { INSTALL_PLANT, writePathSources } from '../helpers/write_path_corpus.ts';
 
 const PARAMS_MODULE = 'src/core/security/argon2_params.ts';
 
-/** Every non-test .ts under the given roots. */
-function sourceFiles(): string[] {
-	const out: string[] = [];
-	for (const root of ['src', 'tools', 'scripts']) {
-		for (const file of new Glob('**/*.ts').scanSync({ cwd: root, absolute: false })) {
-			if (file.includes('.test.')) continue;
-			out.push(`${root}/${file}`);
+/** The hash calls that state their own options. */
+function ownOptions(sources: ReadonlyMap<string, string>): string[] {
+	const offenders: string[] = [];
+	for (const [file, source] of sources) {
+		// Up to the statement END, not the first ')': the decoy hashes
+		// `crypto.randomUUID()`, whose own paren would truncate a lazy match and
+		// report a compliant call site as an offender.
+		for (const match of source.matchAll(/Bun\.password\.hash\(([\s\S]*?)\);/g)) {
+			const args = match[1] ?? '';
+			if (!args.includes('ARGON2_OPTIONS')) offenders.push(`${file}: ${args.trim()}`);
 		}
 	}
-	return out;
+	return offenders;
+}
+
+/**
+ * The files stating a cost literal. CODE only: `parallelism` is an ordinary English
+ * word and appears in prose about the external transport's concurrency cap.
+ */
+function costLiterals(sources: ReadonlyMap<string, string>): string[] {
+	return [...sources]
+		.filter(
+			([file, source]) =>
+				file !== PARAMS_MODULE &&
+				/\b(memoryCost|timeCost|parallelism)\s*:/.test(stripComments(source)),
+		)
+		.map(([file]) => file);
 }
 
 describe('argon2 cost: one definition', () => {
 	test('no hash call anywhere passes its own options', () => {
 		// A cost chosen per call site is a cost that drifts per call site, and a weaker
 		// hash looks exactly like a stronger one.
-		const offenders: string[] = [];
-		for (const file of sourceFiles()) {
-			const source = readFileSync(file, 'utf8');
-			// Up to the statement END, not the first ')': the decoy hashes
-			// `crypto.randomUUID()`, whose own paren would truncate a lazy match and
-			// report a compliant call site as an offender.
-			for (const match of source.matchAll(/Bun\.password\.hash\(([\s\S]*?)\);/g)) {
-				const args = match[1] ?? '';
-				if (!args.includes('ARGON2_OPTIONS')) offenders.push(`${file}: ${args.trim()}`);
-			}
-		}
-		expect(offenders).toEqual([]);
+		expect(ownOptions(writePathSources())).toEqual([]);
+	});
+
+	test('both rules reach install/ (planted)', () => {
+		const planted = writePathSources({
+			[INSTALL_PLANT]: "await Bun.password.hash(word, { algorithm: 'argon2id', timeCost: 1 });",
+		});
+		expect(ownOptions(planted)).toHaveLength(1);
+		expect(costLiterals(planted)).toEqual([INSTALL_PLANT]);
 	});
 
 	test('the cost literals live ONLY in the params module', () => {
-		// CODE only: `parallelism` is an ordinary English word and appears in prose
-		// about the external transport's concurrency cap. Strip comments first, which
-		// is what the rest of this repo's source scans do for the same reason.
-		const offenders = sourceFiles().filter((file) => {
-			if (file === PARAMS_MODULE) return false;
-			const code = stripComments(readFileSync(file, 'utf8'));
-			return /\b(memoryCost|timeCost|parallelism)\s*:/.test(code);
-		});
-		expect(offenders).toEqual([]);
+		expect(costLiterals(writePathSources())).toEqual([]);
 	});
 
 	test('ANTI-VACUITY: the literal scan really fires on an offender', () => {
@@ -81,9 +86,9 @@ describe('argon2 cost: one definition', () => {
 	test('every hashing call site imports the constant (anti-vacuity)', () => {
 		// If the scan above ever matched nothing, it would pass silently. Pin the
 		// census of real hashing sites so an emptied scan is red.
-		const importers = sourceFiles().filter((file) =>
-			readFileSync(file, 'utf8').includes('ARGON2_OPTIONS'),
-		);
+		const importers = [...writePathSources()]
+			.filter(([, source]) => source.includes('ARGON2_OPTIONS'))
+			.map(([file]) => file);
 		expect(importers.length).toBeGreaterThanOrEqual(6);
 		expect(importers).toContain('src/core/security/password_hash.ts');
 		// The DECOY must be cost-matched or the failure path is distinguishable again

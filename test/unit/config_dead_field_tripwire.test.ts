@@ -30,8 +30,8 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Glob } from 'bun';
 import { config } from '../../src/config/config.ts';
+import { INSTALL_PLANT, writePathSources } from '../helpers/write_path_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
@@ -65,23 +65,26 @@ function configLeaves(): string[] {
 }
 
 /** Every `config.a.b` read OUTSIDE src/config/ (where reads are by construction). */
-function configReads(): Set<string> {
+function configReads(sources: ReadonlyMap<string, string>): Set<string> {
 	const read = new Set<string>();
-	for (const dir of ['src', 'tools', 'scripts'] as const) {
-		for (const rel of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
-			const file = `${dir}/${rel}`;
-			if (file.startsWith('src/config/')) continue;
-			for (const match of readFileSync(join(REPO_ROOT, file), 'utf8').matchAll(CONFIG_BINDINGS)) {
-				read.add(match[1] as string);
-			}
-		}
+	for (const [file, text] of sources) {
+		if (file.startsWith('src/config/')) continue;
+		for (const match of text.matchAll(CONFIG_BINDINGS)) read.add(match[1] as string);
 	}
 	return read;
 }
 
+/** The leaves neither read nor under a read ancestor. */
+function unreadLeaves(leaves: readonly string[], read: ReadonlySet<string>): string[] {
+	return leaves.filter((leaf) => {
+		const parts = leaf.split('.');
+		return !parts.some((_, i) => read.has(parts.slice(0, i + 1).join('.')));
+	});
+}
+
 describe('no dead typed config field', () => {
 	const leaves = configLeaves();
-	const read = configReads();
+	const read = configReads(writePathSources());
 
 	test('the census sees both sides (anti-vacuity)', () => {
 		// Either side coming back empty would make the rule below vacuous.
@@ -90,16 +93,18 @@ describe('no dead typed config field', () => {
 		expect(read.has('media.rootPath') || read.has('media')).toBe(true);
 	});
 
+	test('a read in install/ is a reader, and only a read is (planted)', () => {
+		// Here the corpus holds the READERS: a tree left out invents dead fields.
+		const field = 'zzPlanted.leaf';
+		expect(unreadLeaves([field], read)).toEqual([field]);
+		const planted = writePathSources({ [INSTALL_PLANT]: `use(config.${field});` });
+		expect(unreadLeaves([field], configReads(planted))).toEqual([]);
+	});
+
 	test('every config property has a reader', () => {
-		const dead = leaves
-			.filter((leaf) => NO_READER_BY_DESIGN[leaf] === undefined)
-			.filter((leaf) => {
-				const parts = leaf.split('.');
-				for (let i = parts.length; i > 0; i--) {
-					if (read.has(parts.slice(0, i).join('.'))) return false;
-				}
-				return true;
-			});
+		const dead = unreadLeaves(leaves, read).filter(
+			(leaf) => NO_READER_BY_DESIGN[leaf] === undefined,
+		);
 		expect(
 			dead,
 			'These typed config fields are read by NOTHING outside src/config/. A field built ' +

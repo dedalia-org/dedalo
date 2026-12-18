@@ -22,6 +22,7 @@
  * not in; a `.test.ts` anywhere is a gate, not a writer.
  */
 
+import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Glob } from 'bun';
 
@@ -47,4 +48,27 @@ export function writePathSourceFiles(): string[] {
 		}
 	}
 	return files.sort();
+}
+
+/** The file a gate plants its offender in, to prove that its rule reaches `install/`. */
+export const INSTALL_PLANT = 'install/db/migrate.ts';
+
+/**
+ * The corpus with its text, by path. A gate proves a rule on `planted`: text
+ * added to a corpus file, so a plant in a tree the walk does not read throws.
+ */
+export function writePathSources(
+	planted: Readonly<Record<string, string>> = {},
+): Map<string, string> {
+	const sources = new Map(
+		writePathSourceFiles().map((file) => [file, readFileSync(join(REPO_ROOT, file), 'utf8')]),
+	);
+	if (sources.size < WRITE_PATH_CORPUS_FLOOR)
+		throw new Error(`write-path corpus: ${sources.size} files read — a broken walk`);
+	for (const [file, text] of Object.entries(planted)) {
+		const own = sources.get(file);
+		if (own === undefined) throw new Error(`write-path corpus: it does not read '${file}'`);
+		sources.set(file, `${own}\n${text}\n`);
+	}
+	return sources;
 }

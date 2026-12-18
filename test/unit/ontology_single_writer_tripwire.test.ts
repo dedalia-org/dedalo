@@ -37,12 +37,12 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-
-const REPO_ROOT = join(import.meta.dir, '../..');
-/** `scripts` too — an operator script wiping a tld is the same second authority. */
-const SEARCH_ROOTS = ['src', 'tools', 'scripts'];
+import {
+	INSTALL_PLANT,
+	WRITE_PATH_CORPUS_FLOOR,
+	writePathSourceFiles,
+	writePathSources,
+} from '../helpers/write_path_corpus.ts';
 
 /** Whole-tld delete primitive users that are NOT "some new module wipes a tld". */
 const DELETE_TLD_ALLOWLIST = new Set([
@@ -92,18 +92,9 @@ function uncheckedTeardownOffenders(sources: readonly { rel: string; text: strin
 		.map((source) => source.rel);
 }
 
-function sourceFiles(): string[] {
-	const found: string[] = [];
-	const walk = (dir: string): void => {
-		for (const entry of readdirSync(dir)) {
-			if (entry === 'node_modules' || entry.startsWith('.')) continue;
-			const full = join(dir, entry);
-			if (statSync(full).isDirectory()) walk(full);
-			else if (entry.endsWith('.ts')) found.push(full);
-		}
-	};
-	for (const root of SEARCH_ROOTS) walk(join(REPO_ROOT, root));
-	return found;
+/** The corpus as `{ rel, text }` rows, with `planted` text added to its files. */
+function corpus(planted: Readonly<Record<string, string>> = {}): { rel: string; text: string }[] {
+	return [...writePathSources(planted)].map(([rel, text]) => ({ rel, text }));
 }
 
 /** Strip comments — a mention in prose is documentation, not a call. */
@@ -158,15 +149,44 @@ function parseOffenders(sources: readonly { rel: string; text: string }[]): stri
 		.map((source) => source.rel);
 }
 
+/** The files naming the retired whole-tld regenerator. */
+function regeneratorUsers(sources: readonly { rel: string; text: string }[]): string[] {
+	return sources
+		.filter((source) => /\bregenerateRecordsInDdOntology\b/.test(code(source.text)))
+		.map((source) => source.rel);
+}
+
+/** The files naming a whole-tld delete primitive in CODE, outside the allowlist. */
+function deleteTldOffenders(sources: readonly { rel: string; text: string }[]): string[] {
+	const matcher = new RegExp(`\\b(?:${deleteTldPrimitives().join('|')})\\b`);
+	return sources
+		.filter((source) => !DELETE_TLD_ALLOWLIST.has(source.rel) && matcher.test(code(source.text)))
+		.map((source) => source.rel);
+}
+
 describe('dd_ontology has one reconcile/rebuild authority', () => {
+	test('every rule reaches install/ (planted)', () => {
+		const files = writePathSourceFiles();
+		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
+		const planted = corpus({
+			[INSTALL_PLANT]: [
+				'await regenerateRecordsInDdOntology(tld);',
+				'await deleteTldNodes(tld);',
+				'await parseSectionRecordToOntologyNode(section, id);',
+				'await deleteOntologyByTld(tld, del);',
+			].join('\n'),
+		});
+		for (const rule of [
+			regeneratorUsers,
+			deleteTldOffenders,
+			parseOffenders,
+			uncheckedTeardownOffenders,
+		])
+			expect(rule(planted), rule.name).toEqual([INSTALL_PLANT]);
+	});
+
 	test('regenerateRecordsInDdOntology is retired (exists nowhere)', () => {
-		const offenders: string[] = [];
-		for (const file of sourceFiles()) {
-			if (/\bregenerateRecordsInDdOntology\b/.test(code(readFileSync(file, 'utf8')))) {
-				offenders.push(relative(REPO_ROOT, file));
-			}
-		}
-		expect(offenders).toEqual([]);
+		expect(regeneratorUsers(corpus())).toEqual([]);
 	});
 
 	test('the primitive list is derived from dd_ontology.ts (anti-vacuity floor)', () => {
@@ -198,16 +218,8 @@ describe('dd_ontology has one reconcile/rebuild authority', () => {
 	});
 
 	test('every whole-tld delete primitive is used only by the allowlisted modules', () => {
-		const names = deleteTldPrimitives();
-		expect(names.length).toBeGreaterThan(0);
-		const matcher = new RegExp(`\\b(?:${names.join('|')})\\b`);
-		const offenders: string[] = [];
-		for (const file of sourceFiles()) {
-			const rel = relative(REPO_ROOT, file);
-			if (DELETE_TLD_ALLOWLIST.has(rel)) continue;
-			if (matcher.test(code(readFileSync(file, 'utf8')))) offenders.push(rel);
-		}
-		expect(offenders).toEqual([]);
+		expect(deleteTldPrimitives().length).toBeGreaterThan(0);
+		expect(deleteTldOffenders(corpus())).toEqual([]);
 	});
 
 	test('the parse primitive list is derived from parser.ts (anti-vacuity floor)', () => {
@@ -238,10 +250,7 @@ describe('dd_ontology has one reconcile/rebuild authority', () => {
 	});
 
 	test('only the per-record door and the whole-tld door parse an ontology record', () => {
-		const sources = sourceFiles().map((file) => ({
-			rel: relative(REPO_ROOT, file),
-			text: readFileSync(file, 'utf8'),
-		}));
+		const sources = corpus();
 		// Floor: the census saw the two sanctioned consumers (it is not reading an empty tree).
 		const users = sources.filter((source) =>
 			/\bparseSectionRecordToOntologyNode\w*\b/.test(code(source.text)),
@@ -272,10 +281,7 @@ describe('dd_ontology has one reconcile/rebuild authority', () => {
 	});
 
 	test('only ontology_delete.ts and the suite test_data name the unchecked tld teardown', () => {
-		const sources = sourceFiles().map((file) => ({
-			rel: relative(REPO_ROOT, file),
-			text: readFileSync(file, 'utf8'),
-		}));
+		const sources = corpus();
 		// Floor: the census sees the definition and a fixture user (not an empty tree).
 		const users = sources.filter((source) => /\bdeleteOntologyByTld\b/.test(code(source.text)));
 		expect(users.map((source) => source.rel)).toEqual(

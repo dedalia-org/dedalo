@@ -47,6 +47,7 @@ import { subtitlesPath, subtitlesRelativePath } from '../../src/core/media/path.
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { absentScratchPath } from '../helpers/scratch_dir.ts';
 import { TEST_MEDIA_MARKER } from '../helpers/test_media_root.ts';
+import { INSTALL_PLANT, writePathSources } from '../helpers/write_path_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
@@ -1120,22 +1121,16 @@ const DIR_MODE_REGISTER: Readonly<Record<string, DirModeRow>> = Object.freeze({
  */
 const OPEN_MEDIA_DIR_MODE_DEBT = 8;
 
-/** file → sorted numeric mkdir mode literals, scanned from the tracked sources. */
-function dirModeCensus(): Record<string, string[]> {
+/** file → sorted numeric mkdir mode literals, scanned from the engine's sources. */
+function dirModeCensus(sources: ReadonlyMap<string, string>): Record<string, string[]> {
 	const found: Record<string, string[]> = {};
 	// Single-line match: `mode:` inside one mkdir call, never across statements. The async
 	// durable door (files/durable_async.ts mkdirDurablyAsync) takes the same `mode:` and is
 	// counted too; a multi-line options object is then read up to its closing brace.
 	const pattern = /\bmkdir(?:Sync|DurablyAsync)?\s*\([^;]*?\bmode:\s*(0o[0-7]+|[0-9]+)/g;
-	for (const dir of ['src', 'tools', 'scripts']) {
-		const glob = new Glob('**/*.ts');
-		for (const rel of glob.scanSync({ cwd: join(REPO_ROOT, dir) })) {
-			const relPath = `${dir}/${rel}`;
-			const modes = [...readFileSync(join(REPO_ROOT, relPath), 'utf8').matchAll(pattern)]
-				.map((match) => match[1] as string)
-				.sort();
-			if (modes.length > 0) found[relPath] = modes;
-		}
+	for (const [file, text] of sources) {
+		const modes = [...text.matchAll(pattern)].map((match) => match[1] as string).sort();
+		if (modes.length > 0) found[file] = modes;
 	}
 	return found;
 }
@@ -1150,7 +1145,7 @@ describe('MEDIA_DIR_MODE census (the "no mode literals" invariant)', () => {
 	});
 
 	test('every mkdir mode literal in the engine is registered, with the same modes', () => {
-		const census = dirModeCensus();
+		const census = dirModeCensus(writePathSources());
 		// Compare as sorted JSON so a diff names the file AND the modes.
 		const asRows = (source: Record<string, readonly string[]>) =>
 			Object.keys(source)
@@ -1163,6 +1158,11 @@ describe('MEDIA_DIR_MODE census (the "no mode literals" invariant)', () => {
 		// fix landed: DELETE the row (a dead register entry is debris, and it
 		// would hide the next regression in that file).
 		expect(asRows(census)).toEqual(asRows(registered));
+	});
+
+	test('the census reaches install/ (planted)', () => {
+		const planted = writePathSources({ [INSTALL_PLANT]: 'mkdirSync(dir, { mode: 0o775 });' });
+		expect(dirModeCensus(planted)[INSTALL_PLANT]).toEqual(['0o775']);
 	});
 
 	test('the media-root debt only ever SHRINKS', () => {

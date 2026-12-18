@@ -310,16 +310,12 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 	'test/unit/date_flat_value_single_source_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/diffusion_boundaries.test.ts': 'DEBT: the src/ boundary glob is never floored.',
-	'test/unit/hierarchy_single_writer_tripwire.test.ts':
-		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/import_scc_tripwire.test.ts': 'DEBT: the src/ + tools/ import walk is never floored.',
 	'test/unit/info_widget_registry_tripwire.test.ts':
 		'DEBT: the two widget-directory walks are never floored (the 11 floor is on the registry).',
 	'test/unit/local_db_stores_tripwire.test.ts':
 		'DEBT: the `readdirSync` store walk is never floored.',
 	'test/unit/media_job_target_tripwire.test.ts':
-		'DEBT: the recursive `readdirSync` walk is never floored.',
-	'test/unit/ontology_single_writer_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/remove_sentinel_native.test.ts':
 		'DEBT: `scanFiles()` over src/ is never floored (floors are on call sites and reasons).',
@@ -330,7 +326,7 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 };
 
 /** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273). */
-const FLOORLESS_WALK_COUNT = 18;
+const FLOORLESS_WALK_COUNT = 16;
 
 /**
  * GATES THAT CHOOSE A WALK ROOT — by a derivation call of their own, or by the
@@ -387,7 +383,6 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/component_teardown_tripwire.test.ts':
 		'ROOTS: `client` `tools` — through `git ls-files`, tracked browser JS only.',
 	'test/unit/compose_invocation_tripwire.test.ts': 'ROOTS: `deploy`; `docs/install`.',
-	'test/unit/config_dead_field_tripwire.test.ts': 'ROOTS: `scripts` `src` `tools`.',
 	'test/unit/config_env_tripwire.test.ts': 'ROOTS: `src` `tools`.',
 	'test/unit/css_build_tripwire.test.ts':
 		'ROOTS: `.` — `*.less` anywhere in the repo, with client/ and tools/ as the expected homes.',
@@ -423,7 +418,6 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 		'ROOTS: `src/external` — the root it hands the parameterized `no_write_scan` lister — a private choice, so it is written here.',
 	'test/unit/generic_tld_tripwire.test.ts':
 		'ROOTS: `client/dedalo/test/client/js` `src/core/test_data` `test` — the registered tld_census roots re-walked one by one to prove each contributes files.',
-	'test/unit/hierarchy_single_writer_tripwire.test.ts': 'ROOTS: `scripts` `src` `tools`.',
 	'test/unit/host_agent_requested_mode_tripwire.test.ts':
 		"ROOTS: `publication/host_agent/src/media` — the agent's media tree, `*.ts` (T0-6: no create requests a mode; fs_modes.ts applies them). No shared lister owns that tree.",
 	'test/unit/html_text_tripwire.test.ts':
@@ -454,11 +448,9 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/module_state_tripwire.test.ts': 'ROOTS: `src` `tools` ×2.',
 	'test/unit/no_remote_code_tripwire.test.ts':
 		'ROOTS: `client/dedalo` `publication` `src` `tools` `vendor` — the five trees whose code may load code (GATE-54 added vendor/ and publication/).',
-	'test/unit/ontology_single_writer_tripwire.test.ts': 'ROOTS: `scripts` `src` `tools`.',
 	'test/unit/operator_commands_tripwire.test.ts':
 		'NO-ROOT: [opaque: 5] readdirSync lists the scratch backup trees the gate builds under mkdtemp(tmpdir()) (moved out of test/ 2026-10-21: in-tree scratch raced the parallel hermetic workers).',
 	'test/unit/outbound_fetch_tripwire.test.ts': 'ROOTS: `src` `tools`.',
-	'test/unit/password_cost_tripwire.test.ts': 'ROOTS: `scripts` `src` `tools`.',
 	'test/unit/production_entrypoint_coverage_tripwire.test.ts':
 		'ROOTS: `deploy` `scripts` `src` `test` `tools` — servers.',
 	'test/unit/proxy_trust_tripwire.test.ts': 'ROOTS: `src`.',
@@ -476,11 +468,10 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/suite_assertion_floor_tripwire.test.ts': 'ROOTS: `test`.',
 	'test/unit/temporal_instance_tripwire.test.ts': 'ROOTS: `client` `src` `tools`.',
 	'test/unit/test_db_marker_tripwire.test.ts':
-		'ROOTS: `install/db/migrations`; `scripts` `src` `tools`; `src` — the writer roots are walked by the shared lister test/helpers/marker_law_census.ts.',
+		'ROOTS: `install/db/migrations`; `src` — the writer roots are walked by the shared lister test/helpers/marker_law_census.ts.',
 	'test/unit/test_media_root_tripwire.test.ts':
 		'ROOTS: `scripts` ×2; `src` `tools` ×2; `test/preload` [opaque: 1] — the opaque site is `readdirSync` over a scratch root the gate creates.',
-	'test/unit/test_rag_db_tripwire.test.ts':
-		'ROOTS: `install/db`; `scripts` `src` `tools`; `test/helpers`; `test/preload`.',
+	'test/unit/test_rag_db_tripwire.test.ts': 'ROOTS: `install/db`; `test/helpers`; `test/preload`.',
 	'test/unit/test_timeout_tripwire.test.ts':
 		'ROOTS: `.github/workflows` `.github/workflows-selfhosted` `scripts` — the scripts and both workflow trees; test/ is NOT walked here.',
 	'test/unit/thesaurus_picker_tripwire.test.ts':
@@ -507,7 +498,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 };
 
 /** The private-walker baseline's exact size — it only shrinks. */
-const PRIVATE_ROOT_WALKER_CAP = 99;
+const PRIVATE_ROOT_WALKER_CAP = 95;
 
 /**
  * The exact number of walk sites this rule cannot evaluate across the baseline — each written as `[opaque: n]`.

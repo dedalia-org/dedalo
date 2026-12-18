@@ -27,7 +27,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { Glob } from 'bun';
 import { REASON_CODES, RELEASE_REFUSAL_REASONS } from '../../publication/host_agent/src/errors.ts';
 import {
 	ERROR_CODES,
@@ -53,6 +52,7 @@ import {
 	registryError,
 } from '../../src/core/publication_host/wire.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
+import { INSTALL_PLANT, writePathSources } from '../helpers/write_path_corpus.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '../..');
 const TABLE: Record<string, ErrorSpec> = ERROR_REGISTRY;
@@ -517,18 +517,36 @@ describe('source law: rejected / failed are minted only by wire.ts', () => {
 	/** A family code assembled at runtime: `publication_host.${x}` or 'publication_host.' + x. */
 	const DYNAMIC = /`publication_host\.\$\{|['"`]publication_host\.['"`]\s*\+/;
 
-	/** Non-test TypeScript under the three trees the engine ships (comments stripped, literals kept). */
-	function sources(): Map<string, string> {
-		const found = new Map<string, string>();
-		for (const dir of ['src', 'tools', 'scripts']) {
-			for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
-				const path = `${dir}/${match.split('\\').join('/')}`;
-				if (path.endsWith('.test.ts') || path.includes('/node_modules/')) continue;
-				found.set(path, stripComments(readFileSync(join(REPO_ROOT, path), 'utf8')));
-			}
-		}
-		return found;
+	/** Non-test TypeScript of the trees the engine ships (comments stripped, literals kept). */
+	function sources(planted: Readonly<Record<string, string>> = {}): Map<string, string> {
+		return new Map(
+			[...writePathSources(planted)].map(([path, text]) => [path, stripComments(text)]),
+		);
 	}
+	/** The files spelling an answer code. */
+	const spellers = (all: ReadonlyMap<string, string>): string[] =>
+		[...all]
+			.filter(([path, code]) => path !== 'src/core/errors/registry.ts' && ANSWER_LITERAL.test(code))
+			.map(([path]) => path);
+	/** The files assembling a family code at runtime. */
+	const assemblers = (all: ReadonlyMap<string, string>): string[] =>
+		[...all].filter(([path, code]) => path !== WIRE && DYNAMIC.test(code)).map(([path]) => path);
+	/** The files outside wire.ts reading an answer-code export. */
+	const readersOf = (all: ReadonlyMap<string, string>) =>
+		[...all]
+			.filter(([path]) => path !== WIRE)
+			.map(([path, code]) => ({ path, reads: reads(code), constructs: CONSTRUCTS.test(code) }))
+			.filter((r) => r.reads.length > 0);
+
+	test('the three rules reach install/ (planted)', () => {
+		const planted = sources({
+			[INSTALL_PLANT]:
+				"refuse('publication_host.failed'); refuse('publication_host.' + kind); use(AGENT_ANSWER_CODES);",
+		});
+		expect(spellers(planted)).toEqual([INSTALL_PLANT, WIRE]);
+		expect(assemblers(planted)).toEqual([INSTALL_PLANT]);
+		expect(readersOf(planted).map((r) => r.path)).toContain(INSTALL_PLANT);
+	});
 
 	test('the scanners see what they claim (synthetic sources)', () => {
 		expect(ANSWER_LITERAL.test("x('publication_host.failed')")).toBe(true);
@@ -556,24 +574,15 @@ describe('source law: rejected / failed are minted only by wire.ts', () => {
 		const all = sources();
 		expect(all.size).toBeGreaterThan(500); // anti-vacuity: the trees were walked
 		expect(all.has(WIRE)).toBe(true);
-		const spelling = [...all]
-			.filter(([path, code]) => path !== 'src/core/errors/registry.ts' && ANSWER_LITERAL.test(code))
-			.map(([path]) => path);
-		expect(spelling).toEqual([WIRE]);
+		expect(spellers(all)).toEqual([WIRE]);
 	});
 
 	test('no file but wire.ts assembles a publication_host code at runtime', () => {
-		const dynamic = [...sources()]
-			.filter(([path, code]) => path !== WIRE && DYNAMIC.test(code))
-			.map(([path]) => path);
-		expect(dynamic).toEqual([]);
+		expect(assemblers(sources())).toEqual([]);
 	});
 
 	test('every answer-code export of wire.ts is read only by the declared classifiers, and none of them constructs a DedaloError', () => {
-		const readers = [...sources()]
-			.filter(([path]) => path !== WIRE)
-			.map(([path, code]) => ({ path, reads: reads(code), constructs: CONSTRUCTS.test(code) }))
-			.filter((r) => r.reads.length > 0);
+		const readers = readersOf(sources());
 		expect(Object.fromEntries(readers.map((r) => [r.path, r.reads]))).toEqual(
 			Object.fromEntries(
 				Object.entries(ANSWER_CODE_READERS).map(([path, entry]) => [path, entry.reads]),

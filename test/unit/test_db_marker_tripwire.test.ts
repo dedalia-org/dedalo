@@ -139,7 +139,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { Glob } from 'bun';
 import {
 	assertServedDatabase,
@@ -181,6 +181,11 @@ import {
 } from '../helpers/test_database.ts';
 import { testMediaRootPath } from '../helpers/test_media_root.ts';
 import { installationRagDatabaseName, suiteRagDatabaseName } from '../helpers/test_rag_database.ts';
+import {
+	INSTALL_PLANT,
+	writePathSourceFiles,
+	writePathSources,
+} from '../helpers/write_path_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (file: string): string => readFileSync(join(REPO_ROOT, file), 'utf-8');
@@ -1702,23 +1707,20 @@ describe('rule 3 — the marker on the suite database', () => {
 // RULES 4 + 5 — no bypass, the one producer.
 // ---------------------------------------------------------------------------
 
-/** Every tracked `.ts` under `src/`, `tools/` and `scripts/`, repo-relative. */
-function engineSources(): string[] {
-	const files: string[] = [];
-	for (const dir of ['src', 'tools', 'scripts']) {
-		for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
-			if (match.endsWith('.test.ts')) continue;
-			files.push(relative(REPO_ROOT, join(REPO_ROOT, dir, match)));
-		}
-	}
-	return files.sort();
-}
+/** Every `.ts` of the engine, its scripts and its installer, repo-relative, tests excluded. */
+const engineSources = writePathSourceFiles;
 
 describe('rule 4 — no bypass of the marker exists', () => {
 	test('`allowAnyDatabase` occurs in no engine source (comments stripped)', () => {
-		const users = engineSources().filter((file) =>
-			stripComments(read(file)).includes('allowAnyDatabase'),
-		);
+		const bypasses = (sources: ReadonlyMap<string, string>): string[] =>
+			[...sources]
+				.filter(([, text]) => stripComments(text).includes('allowAnyDatabase'))
+				.map(([file]) => file);
+		const planted = {
+			[INSTALL_PLANT]: 'await assertTestDatabase(door, { allowAnyDatabase: true });',
+		};
+		expect(bypasses(writePathSources(planted))).toEqual([INSTALL_PLANT]);
+		const users = bypasses(writePathSources());
 		expect(
 			users,
 			'A bypass of the test-database marker came back. An installation receives no test fixture (the install seed is core-only); a writer that needs the test TLD must run on a database built by `bun run test:db:setup`.',
