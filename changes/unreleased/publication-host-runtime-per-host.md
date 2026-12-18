@@ -3,6 +3,7 @@ title: Each publication host keeps its own runtime record, so one host's undelet
 type: fixed
 audience: admin
 date: 2026-12-18
+wc: WC-2026-10-03-publication-hosts-widget
 ---
 The engine records what it observes about each publication host: its API releases, its media
 copy and the files still waiting to be deleted there, and its public-URL check. All hosts used

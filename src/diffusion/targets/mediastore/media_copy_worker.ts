@@ -81,7 +81,7 @@ export interface MediaCopyWorkerDeps {
 	 * Withdraw `keys` on `host` AT ONCE, outside the lane (media_copy_apply.ts
 	 * withdrawNowWith): never behind a running put unit. Absent = only the lane withdraws.
 	 */
-	withdrawNow?(host: string, keys: readonly string[]): Promise<void>;
+	withdrawNow?(host: string, keys: readonly string[]): Promise<unknown>;
 	/** Told after every run that produced a report (the phase-6 probe trigger). */
 	afterSync?(host: string, report: CopyApplyReport): void;
 }
@@ -219,7 +219,9 @@ export class MediaCopyWorker {
 	private withdrawAtOnce(host: string, lane: HostLane, keys: readonly string[]): void {
 		const withdrawNow = this.deps.withdrawNow;
 		if (withdrawNow === undefined || keys.length === 0) return;
-		const sent: Promise<void> = runDetachedFromTransaction(() => withdrawNow(host, keys))
+		const sent: Promise<void> = runDetachedFromTransaction(async () => {
+			await withdrawNow(host, keys);
+		})
 			.catch((error: unknown) => {
 				console.error(
 					`[media_copy] ${host}: immediate withdrawal failed (the queued run withdraws again):`,
@@ -338,7 +340,7 @@ export const MEDIA_COPY_RELAY_DRAIN_MS = 60_000;
 
 export interface MediaCopyRelayDeps {
 	listHosts(): string[];
-	withdrawNow(host: string, keys: readonly string[]): Promise<void>;
+	withdrawNow(host: string, keys: readonly string[]): Promise<unknown>;
 }
 
 /**
@@ -403,9 +405,9 @@ export class MediaCopyRelay {
 		const keys = [...this.keys];
 		this.keys.clear();
 		for (const host of this.hostsOrNone()) {
-			const sent: Promise<void> = runDetachedFromTransaction(() =>
-				this.deps.withdrawNow(host, keys),
-			)
+			const sent: Promise<void> = runDetachedFromTransaction(async () => {
+				await this.deps.withdrawNow(host, keys);
+			})
 				.catch((error: unknown) => {
 					console.error(
 						`[media_copy] relay: ${host}: withdrawal failed (the media_copy reconcile withdraws again):`,

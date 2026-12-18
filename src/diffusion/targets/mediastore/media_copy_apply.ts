@@ -420,32 +420,42 @@ function withPending(
 
 /**
  * recordPending for a WINDOW (planned, pre-empted or withdrawn now), within the host's own
- * bound (RCZ-164): false — NOTHING recorded, so nothing of the window may be sent — when the
- * record would grow past PENDING_DELETIONS_MAX_WEIGHT. pendingWeight bounds each entry from
- * above and the bound keeps a window free, so the file itself never reaches `too_large`.
- * Re-sending what is already pending never grows it.
+ * bound (RCZ-164). Answers the paths RECORDED — the only ones the caller may send. Within
+ * the bound, all of them. Past it (the record would grow past PENDING_DELETIONS_MAX_WEIGHT)
+ * only the GROWTH waits: the paths already pending are re-recorded and re-sent (they add no
+ * weight, and their verify is what drains the debt), the new ones wait for a later round.
+ * pendingWeight bounds each entry from above and the bound keeps a window free, so the file
+ * itself never reaches `too_large`.
  */
 async function recordWindowPending(
 	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
 	host: string,
 	paths: readonly string[],
 	renew = false,
-): Promise<boolean> {
-	if (paths.length === 0) return true;
-	const since = deps.now().toISOString();
+): Promise<ReadonlySet<string>> {
 	const wanted = new Set(paths);
-	let full = false;
+	if (wanted.size === 0) return wanted;
+	const since = deps.now().toISOString();
+	let admitted: ReadonlySet<string> = wanted;
 	await deps.updateRuntime(host, (cur) => {
 		const next = withPending(cur, wanted, since, renew);
-		full = isPastOwnBound(cur, next);
-		return full ? cur : next;
+		if (!isPastOwnBound(cur, next)) return next;
+		admitted = alreadyPending(cur, wanted);
+		return withPending(cur, admitted, since, renew);
 	});
-	if (full) {
+	if (admitted.size < wanted.size) {
 		console.error(
-			`[media_copy] ${host}: pending deletions at the host's own bound — ${wanted.size} path(s) wait for a later round`,
+			`[media_copy] ${host}: pending deletions at the host's own bound — ${wanted.size - admitted.size} new path(s) wait for a later round`,
 		);
 	}
-	return !full;
+	return admitted;
+}
+
+/** The members of `wanted` already in the host's pending deletions. */
+function alreadyPending(cur: MediaCopyRuntime, wanted: ReadonlySet<string>): Set<string> {
+	const pending = new Set<string>();
+	for (const entry of cur.pending_deletions) if (wanted.has(entry.path)) pending.add(entry.path);
+	return pending;
 }
 
 /** The record grew (new paths) past the host's own bound. */
@@ -574,7 +584,7 @@ async function recordWindow(
 	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
 	host: string,
 	window: DeletionWindow,
-): Promise<{ recorded: boolean; paths: string[]; deferred: boolean }> {
+): Promise<{ keys: string[]; paths: string[]; deferred: boolean }> {
 	const markers = window.keys.map(agentMarkerPath);
 	let paths = window.paths;
 	if (paths.length > 0) {
@@ -584,9 +594,16 @@ async function recordWindow(
 			paths = window.paths.filter((path) => known.has(path));
 		}
 	}
-	const recorded = await recordWindowPending(deps, host, [...markers, ...paths]);
-	if (!recorded) return { recorded, paths: [], deferred: true };
-	return { recorded, paths, deferred: paths.length < window.paths.length };
+	const admitted = await recordWindowPending(deps, host, [...markers, ...paths]);
+	const keys = window.keys.filter((key) => admitted.has(agentMarkerPath(key)));
+	// a key held back keeps its marker: none of this window's files go (unmark before delete)
+	const sendable =
+		keys.length === window.keys.length ? paths.filter((path) => admitted.has(path)) : [];
+	return {
+		keys,
+		paths: sendable,
+		deferred: sendable.length + keys.length < window.paths.length + window.keys.length,
+	};
 }
 
 /**
@@ -602,11 +619,7 @@ async function withdrawWindow(
 	report: CopyApplyReport,
 ): Promise<{ goOn: boolean; failure: unknown }> {
 	const recorded = await recordWindow(deps, host, window);
-	if (!recorded.recorded) {
-		report.deferred += 1; // past the host's own bound: this window and the rest wait
-		return { goOn: false, failure: null };
-	}
-	const unmarked = await unmarkUnits(deps, host, window.keys, report);
+	const unmarked = await unmarkUnits(deps, host, recorded.keys, report);
 	if (!unmarked.acquired) return { goOn: false, failure: unmarked.failure };
 	const deleted = await deleteUnits(deps, host, recorded.paths, report);
 	if (recorded.deferred) report.deferred += 1;
@@ -664,16 +677,24 @@ async function preempt(round: Round): Promise<void> {
  */
 async function preemptWindow(round: Round, keys: readonly string[]): Promise<boolean> {
 	const { deps, host, report } = round;
-	if (!(await recordWindowPending(deps, host, keys.map(agentMarkerPath), true))) {
-		report.deferred += 1;
-		return false;
-	}
-	const { acquired, failure } = await unmarkUnits(deps, host, keys, report, (done) => {
+	const sendable = await recordedKeys(deps, host, keys);
+	const { acquired, failure } = await unmarkUnits(deps, host, sendable, report, (done) => {
 		for (const key of done) round.known.delete(key);
 		if (done.length > 0) round.reverify = true;
 	});
 	if (failure !== null) throw failure;
-	return acquired;
+	if (sendable.length < keys.length) report.deferred += 1;
+	return acquired && sendable.length === keys.length;
+}
+
+/** The keys whose marker withdrawal recordWindowPending recorded (renewed): the ones to send. */
+async function recordedKeys(
+	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
+	host: string,
+	keys: readonly string[],
+): Promise<string[]> {
+	const admitted = await recordWindowPending(deps, host, keys.map(agentMarkerPath), true);
+	return keys.filter((key) => admitted.has(agentMarkerPath(key)));
 }
 
 const MARKER_PREFIX = agentMarkerPath('');
@@ -1284,45 +1305,48 @@ async function clearWithdrawnMarkers(
  * the files are the queued run's plan to delete, the marker its manifest to verify.
  * PER WINDOW (RCY-097): a flush of a mass unpublish is cut by deletionWindows — each
  * window recorded, unmarked, and (when another follows) its markers read back and the
- * deleted ones cleared before the next is recorded, so the ONE shared runtime file never
+ * deleted ones cleared before the next is recorded, so the host's runtime file never
  * takes a flush in a single write. Best-effort across windows as across keys; a transient
  * failure stops at once. Throws the first failure (the worker logs it; the queued run
- * withdraws again).
+ * withdraws again). Answers the keys actually withdrawn — never more: keys held back at the
+ * host's own bound (RCZ-164) were not sent, and the queued run withdraws them.
  */
 export async function withdrawNowWith(
 	rawDeps: WithdrawNowDeps,
 	host: string,
 	keys: readonly string[],
-): Promise<void> {
+): Promise<number> {
 	const unique = [...new Set(keys)];
-	if (unique.length === 0 || !(await rawDeps.takesCopy(host))) return;
+	if (unique.length === 0 || !(await rawDeps.takesCopy(host))) return 0;
 	const deps = copyHostDeps(rawDeps);
 	const windows = deletionWindows(unique, []);
 	let failure: unknown = null;
+	let withdrawn = 0;
 	for (const [index, window] of windows.entries()) {
 		const sent = await withdrawNowWindow(deps, host, window.keys);
 		failure ??= sent.failure;
+		withdrawn += sent.done.length;
 		if (!sent.goOn) break;
 		if (index < windows.length - 1) await clearWithdrawnMarkers(deps, host, sent.done);
 	}
 	if (failure !== null) throw failure;
+	return withdrawn;
 }
 
 /**
- * One withdraw-now window: recorded, then unmarked key by key. goOn false = stop: the host
- * is past its own bound (nothing sent; the rest waits for the worker's queued run) or a
- * transient failure.
+ * One withdraw-now window: recorded, then unmarked key by key (only the keys recorded).
+ * goOn false = stop: keys held back at the host's own bound (they wait for the worker's
+ * queued run) or a transient failure.
  */
 async function withdrawNowWindow(
 	deps: Pick<CopyDeps, 'updateRuntime' | 'now' | 'mark'>,
 	host: string,
 	keys: readonly string[],
 ): Promise<{ goOn: boolean; done: string[]; failure: unknown }> {
-	if (!(await recordWindowPending(deps, host, keys.map(agentMarkerPath), true))) {
-		return { goOn: false, done: [], failure: null };
-	}
-	const { done, failure } = await unmarkEach(deps, host, keys);
-	return { goOn: failure === null || !isTransient(failure), done, failure };
+	const sendable = await recordedKeys(deps, host, keys);
+	const { done, failure } = await unmarkEach(deps, host, sendable);
+	const stopped = sendable.length < keys.length || (failure !== null && isTransient(failure));
+	return { goOn: !stopped, done, failure };
 }
 
 export interface SyncDeps {

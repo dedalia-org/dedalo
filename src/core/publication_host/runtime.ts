@@ -196,7 +196,7 @@ export function removeHostRuntime(name: string): Promise<void> {
 export async function loadRuntimeAt(dir: string): Promise<Record<string, HostRuntime>> {
 	if (!(await runtimeDirPresent(dir))) return {};
 	const hosts: Record<string, HostRuntime> = {};
-	for (const entry of (await readdir(dir)).sort()) {
+	for (const entry of (await listRuntimeDir(dir)).sort()) {
 		const name = HOST_FILE.exec(entry)?.[1];
 		if (name === undefined) continue;
 		const runtime = await readHostFile(hostRuntimePath(dir, name));
@@ -255,6 +255,15 @@ async function applyHostUpdate(
 	}
 	writeJsonFileAtomic(path, { version: 1, host: next }, FILE_OPTIONS);
 	return structuredClone(next);
+}
+
+/** The runtime directory's entries; a directory that cannot be listed is `unreadable`, never a crash. */
+async function listRuntimeDir(dir: string): Promise<string[]> {
+	try {
+		return await readdir(dir);
+	} catch (error) {
+		throw new RuntimeStateError('unreadable', dir, String(error));
+	}
 }
 
 /** One host file: absent → null; anything not exactly the shape → RuntimeStateError. */

@@ -1710,6 +1710,8 @@ Merged since the last release; these ship with the next one.
     The old shared file is no longer read. You can delete it: the next reconcile rebuilds every
     host's record from what the hosts hold.
 
+    Wire contract: `WC-2026-10-03-publication-hosts-widget`.
+
 - **The user activity panel now shows each user's whole history on new installations too; the daily activity statistics are saved every night.**
 
     The activity panel of a user record shows the user's whole history from saved daily statistics,

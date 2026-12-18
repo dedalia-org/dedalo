@@ -32,7 +32,8 @@ Nothing: the frozen PHP engine had no publication host. Before this entry (TS):
   for an http-only intranet).*). `data` unchanged.
 - **Registry file** `<private>/publication_hosts.json`: an `http://` `public_url` is valid.
 - **Probe verdict** (`probe_public` `data`, `apply_rules`'s `probe` key, `get_value` rows'
-  `public_probe`, and `<private>/publication_hosts_runtime.json` `runtime.probe`):
+  `public_probe`, and `<private>/publication_hosts_runtime/<host>.json` `runtime.probe`, one file per host since
+  RCZ-164):
   - `detail` may be NON-NULL with `state: 'ok'`: when one side followed the http → https
     upgrade, `http redirects to https — set the public URL to https://<host>` (kept when the
     copy-host check turns a 404 into `unknown`).

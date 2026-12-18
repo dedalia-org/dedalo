@@ -420,3 +420,15 @@ suites `test_publication_hosts.js` / `test_publication_host_setup.js`.
   reason and details are unchanged: only the sentence changed. Gate:
   `test/unit/publication_host_wire_native.test.ts` ('map_contribution_newer: the sentence tells
   the instance-scoped refusal').
+
+## Addendum 2026-12-18: the runtime is one file per host (RCZ-164, owner ruling 2026-12-18)
+
+- The runtime the widget reads moved from `<private>/publication_hosts_runtime.json` to
+  `<private>/publication_hosts_runtime/<host>.json`: one file per host, each with its own lock and
+  size bound (`src/core/publication_host/runtime.ts`). Undeletable files on one host can no longer
+  get another host's records refused.
+- `get_value` still reads the runtime ONCE per call. `runtime_invalid` keeps its shape and reasons.
+  It is now set when ANY host's file is bad, so one corrupt file still degrades the whole panel. It
+  is also set to `unreadable` when the directory itself is wrong: not a real 0700 directory, a link,
+  or a directory the server cannot list.
+- Gates: `test/unit/publication_host_runtime_native.test.ts`.

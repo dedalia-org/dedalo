@@ -1303,7 +1303,7 @@ export function applyCopy(
 }
 
 /** Withdraw `keys` on `host` at once, outside the lane (media_copy_apply.ts withdrawNowWith). */
-export function withdrawNow(host: string, keys: readonly string[]): Promise<void> {
+export function withdrawNow(host: string, keys: readonly string[]): Promise<number> {
 	const deps = realCopyDeps();
 	return withdrawNowWith(
 		{
@@ -1336,8 +1336,8 @@ export async function withdrawStrayMarkers(host: string): Promise<number> {
 	for (const key of markers) {
 		if (isAgentMarkerKey(key) && !(await hasPubMarker(key))) stray.push(key);
 	}
-	if (stray.length > 0) await withdrawNow(host, stray);
-	return stray.length;
+	// what was SENT, never what was found: keys held back at the host's own bound wait
+	return stray.length > 0 ? withdrawNow(host, stray) : 0;
 }
 
 /** One worker run for one host: withdraw the hook's keys first, then plan + apply. */

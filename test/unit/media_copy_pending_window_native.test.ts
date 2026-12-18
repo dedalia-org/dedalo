@@ -344,10 +344,92 @@ describe('RCZ-164: a host past its OWN bound waits alone — its withdrawals def
 		await fillToTheBrim('pub1', 200);
 		const { world } = withdrawAndPutWorld();
 		const { deps } = realRuntimeDeps(world);
-		await withdrawNowWith({ ...deps, takesCopy: async () => true }, 'pub1', ['test3_9']);
+		// answers what it SENT (the stray-marker count of a reconcile), never what it was handed
+		expect(
+			await withdrawNowWith({ ...deps, takesCopy: async () => true }, 'pub1', ['test3_9']),
+		).toBe(0);
 		expect(world.agentMarkers.has('test3_9')).toBe(true);
 		expect(world.calls.filter((call) => call.includes('test3_9'))).toEqual([]);
 	}, 120_000);
+
+	test('withdraw-now past the bound: an ALREADY-pending withdrawal is re-sent, only the new one waits — the answer counts the sent', async () => {
+		await fillPastOwnBound('pub1');
+		await updateHostRuntime('pub1', (cur) => ({
+			...cur,
+			media_copy: {
+				...cur.media_copy,
+				pending_deletions: [
+					...cur.media_copy.pending_deletions,
+					{ path: agentMarkerPath('test3_8'), since: '2026-12-01T00:00:00.000Z' },
+				],
+			},
+		}));
+		const { world } = withdrawAndPutWorld();
+		world.agentMarkers.add('test3_8');
+		const { deps } = realRuntimeDeps(world);
+		const sent = await withdrawNowWith({ ...deps, takesCopy: async () => true }, 'pub1', [
+			'test3_8',
+			'test3_9',
+		]);
+		expect(sent).toBe(1);
+		expect(world.agentMarkers.has('test3_8')).toBe(false); // known: re-sent
+		expect(world.agentMarkers.has('test3_9')).toBe(true); // new: waits
+	}, 120_000);
+
+	test('past its own bound a held-back key keeps its files too: unmark before delete holds in a mixed window', async () => {
+		await fillPastOwnBound('pub1');
+		const { world } = withdrawAndPutWorld(); // test3_9: unpublished, marker held (new)
+		const file = mediaPath('test3_9');
+		world.agentFiles.set(file, 'x'); // its file: already pending from an earlier round
+		await updateHostRuntime('pub1', (cur) => ({
+			...cur,
+			media_copy: {
+				...cur.media_copy,
+				pending_deletions: [
+					...cur.media_copy.pending_deletions,
+					{ path: file, since: '2026-12-01T00:00:00.000Z' },
+				],
+			},
+		}));
+		const plan = planFrom(world);
+		expect(plan.del).toContain(file);
+		const { deps } = realRuntimeDeps(world);
+		const report = await applyCopyWith(deps, 'pub1', plan);
+		expect(report.deferred).toBeGreaterThan(0);
+		expect(world.agentMarkers.has('test3_9')).toBe(true);
+		expect(world.agentFiles.has(file)).toBe(true); // never deleted while its marker stands
+	}, 120_000);
+
+	test('past its own bound only the GROWTH waits: the already-pending withdrawals are re-sent, so a fixed agent drains the debt and the new one goes next round', async () => {
+		const world = newWorld();
+		const fresh = longKey(0);
+		world.agentMarkers.add(fresh); // a new unpublish, first in the plan's order: window 0
+		const per = pendingWeight(agentMarkerPath(longKey(1)));
+		const debt: { path: string; since: string }[] = [];
+		for (let id = 1; id <= Math.ceil(PENDING_DELETIONS_MAX_WEIGHT / per) + 1; id++) {
+			world.agentMarkers.add(longKey(id)); // the agent refused these before; it is fixed now
+			debt.push({ path: agentMarkerPath(longKey(id)), since: '2026-12-01T00:00:00.000Z' });
+		}
+		await updateHostRuntime('pub1', (cur) => ({
+			...cur,
+			media_copy: { ...cur.media_copy, pending_deletions: debt },
+		}));
+		const plan = planFrom(world);
+		const withdrawn = plan.mark.filter((mark) => !mark.published).map((mark) => mark.key);
+		const [first, second] = deletionWindows(withdrawn, []);
+		expect(first?.keys).toContain(fresh); // known and new mixed in window 0
+		expect(second?.keys.length ?? 0).toBeGreaterThan(0);
+		const { deps } = realRuntimeDeps(world);
+
+		const round1 = await applyCopyWith(deps, 'pub1', plan);
+		expect(round1.deferred).toBeGreaterThan(0);
+		expect(round1.withdrawn).toBe((first?.keys.length ?? 0) - 1); // window 0's known, re-sent
+		expect(world.agentMarkers.has(fresh)).toBe(true); // the growth waited
+
+		const round2 = await applyCopyWith(deps, 'pub1', planFrom(world));
+		expect(round2).toMatchObject({ state: 'ok', error: null, deferred: 0, pending_deletions: 0 });
+		expect(world.agentMarkers.size).toBe(0);
+	}, 180_000);
 
 	test('another host converges while pub1 is at its brim: its own file, its own bound', async () => {
 		await fillToTheBrim('pub1', 200);

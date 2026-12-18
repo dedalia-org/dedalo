@@ -9,7 +9,7 @@
  * forbidden class.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
 	chmodSync,
 	mkdirSync,
@@ -21,6 +21,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
@@ -292,6 +293,19 @@ describe('publication host runtime store', () => {
 		expect(await reasonOf(() => loadRuntimeAt(dir))).toBe('unreadable');
 	});
 
+	test('a runtime dir that cannot be listed is `unreadable` (the panel shows runtime_invalid, never a 500)', async () => {
+		await updateHostRuntimeAt(dir, 'museum', probeOk);
+		// a real 0700 dir the server cannot list (another owner's, EIO, EMFILE): the listing refuses
+		const listing = spyOn(fsPromises, 'readdir').mockImplementation((async () => {
+			throw Object.assign(new Error('EACCES: permission denied, scandir'), { code: 'EACCES' });
+		}) as never);
+		try {
+			expect(await reasonOf(() => loadRuntimeAt(dir))).toBe('unreadable');
+		} finally {
+			listing.mockRestore();
+		}
+	});
+
 	test('an unreadable host path (a directory) is `unreadable`, never an empty runtime', async () => {
 		mkdirSync(file, { recursive: true });
 		chmodSync(dir, 0o700);
@@ -380,6 +394,37 @@ describe('publication host runtime store', () => {
 				[],
 			);
 		}
+	});
+
+	test("runtime.ts touches the filesystem outside the kernel ONLY on its directory and ONE host-file removal under that host's lock", () => {
+		// node:fs/promises calls by enclosing function: anything else (a raw writeFile of a state
+		// file, an rm outside the lock) must go through atomic_json.ts or be named here, reasoned
+		const ASYNC_FS =
+			/(?<![.\w])(rm|rmdir|unlink|mkdir|chmod|chown|readdir|lstat|stat|readFile|writeFile|appendFile|open|rename|truncate|copyFile|symlink|link|utimes)\(/g;
+		const callsByFunction = (code: string): Record<string, string[]> => {
+			const found: Record<string, string[]> = {};
+			for (const match of code.matchAll(ASYNC_FS)) {
+				const before = code.slice(0, match.index);
+				const owner = [...before.matchAll(/\bfunction\s+(\w+)\s*\(/g)].at(-1)?.[1] ?? '<module>';
+				found[owner] = [...(found[owner] ?? []), match[1] as string];
+			}
+			return found;
+		};
+		// Anti-vacuity: a planted raw state-file write is seen, under its function
+		expect(callsByFunction("async function save(p) { await writeFile(p, 'x'); }")).toEqual({
+			save: ['writeFile'],
+		});
+		const runtime = stripComments(
+			readFileSync(join(REPO_ROOT, 'src/core/publication_host/runtime.ts'), 'utf8'),
+		);
+		expect(callsByFunction(runtime)).toEqual({
+			applyHostRemoval: ['rm'], // the host's own file, inside withJsonFileLockAsync (below)
+			listRuntimeDir: ['readdir'],
+			runtimeDirPresent: ['lstat'],
+			ensureRuntimeDir: ['mkdir', 'lstat', 'chmod'], // the 0700 directory, never a state file
+		});
+		expect(runtime).toContain('withJsonFileLockAsync(path, () => applyHostRemoval(path))');
+		expect(runtime.match(/applyHostRemoval\(/g) ?? []).toHaveLength(2); // its definition + that one call
 	});
 
 	test('runtime.ts and atomic_json.ts make no call from the sync-I/O forbidden class, and runtime.ts never waits synchronously', () => {
