@@ -52,14 +52,12 @@
  * (media/job_scope.ts) reaches the limiter's wait and the fetch: a stopped job leaves
  * the queue and releases its socket — unless another caller shares the flight, which
  * then goes on for it and is cancelled only when the last caller has gone. A tool action
- * in a plain HTTP request has NO signal today (the process has no `request.signal`
- * plumbing, api/dispatch.ts gate 4; `ToolActionContext.signal` exists only under the
- * background executor), so the call runs to its bounds — the wait ceiling plus the
- * service's deadline — and its re-send shares it; the sibling interactive profile can
- * demand a signal because its route is core and wraps `runWithJobSignal(request.signal)`,
- * which a tool action cannot do. When the dispatcher hands a foreground action its
- * request's signal, an action that wraps its calls in `runWithJobSignal` makes them
- * stoppable with no change here.
+ * in a plain HTTP request is handed its client's signal (`ToolActionContext.clientSignal`),
+ * and its calls here become stoppable only where it wraps them in `whileCallerWaits`
+ * (core/tools/module.ts). Unwrapped, a call has no signal and runs to its bounds — the
+ * wait ceiling plus the service's deadline — and its re-send shares it; the sibling
+ * interactive profile can DEMAND a signal because its route is core and wraps
+ * `runWithJobSignal(request.signal)` itself.
  */
 
 import { currentJobSignal } from '../media/job_scope.ts';

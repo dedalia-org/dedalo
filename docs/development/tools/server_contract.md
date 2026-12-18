@@ -47,7 +47,7 @@ interface ToolActionSpec {
 interface WriteTarget { section_tipo: unknown; tipo?: unknown; section_id?: unknown }
 ```
 
-`handler` receives `{ principal, userId, options, background, publishProgress?, clientIp? }` and returns a `ToolResponse`, which **replaces the API envelope wholesale**. So a `ToolResponse` **is** the API envelope: build it with `ok(data, …)`, and add the extra top-level fields the client reads by name (a streaming body, a job id, a per-item report) as `extend`.
+`handler` receives `{ principal, userId, options, background, publishProgress?, clientSignal?, clientIp? }` and returns a `ToolResponse`, which **replaces the API envelope wholesale**. So a `ToolResponse` **is** the API envelope: build it with `ok(data, …)`, and add the extra top-level fields the client reads by name (a streaming body, a job id, a per-item report) as `extend`.
 
 **To fail, throw — never build a failure body.** A thrown `DedaloError` carries a registered code from the closed set, and the tools dispatcher converts it into the standard error envelope with the status that code's category implies. There is no `failed()` helper and no `'Error. Request failed.'` prefix any more.
 
@@ -62,11 +62,12 @@ handler: async ({ options, principal }) => {
 
 Note where the per-item failures went: **inside `data`**. A run that processed 117 records and could not process 3 is a SUCCESS with a report — `ok: false` is reserved for "this run did not happen". The same rule as elsewhere in the engine: `ok` describes the request, not the quality of every row it touched. See [the API reference](../../api/dedalo_api_v1.md#response-envelope) for the envelope's full field list.
 
-Two of those fields are optional and carry a caveat:
+Three of those fields are optional and carry a caveat:
 
 | field | when it is present |
 | --- | --- |
 | `publishProgress` | Background execution only — a foreground call has no job record to publish into. |
+| `clientSignal` | Foreground execution only. It fires when the person closes the window or loses the connection. Wrap a wait that only **reads** (a preview of a remote page) in `whileCallerWaits(context, …)`, so that nobody's request stays queued. Never use it around a write: an action that has begun to write finishes. |
 | `clientIp` | The proxy-validated client address, for an action that appends an [activity row](../../core/system/logger.md). Under background execution it is the value captured at **submit** time: the job outlives the request that started it, so there is no live socket to ask. |
 
 Pass `clientIp` through `hostFromClientIp` rather than deriving the host rule yourself.

@@ -8,12 +8,14 @@
  *
  *   A  no option: the configured compare_scope (another section) is searched;
  *   B  `compare_scope` names the scope itself, over the configured one;
- *   C  a seed whose section configures none meets its own section, and only that.
+ *   C  a seed whose section configures none meets its own section, and only that;
+ *   D  a `compare_scope` that names no section is refused, never replaced by another.
  *
  * THE SITUATION: a scratch VIRTUAL section of test2 (`zzragsc1`) whose rag context says
  * `compare_scope: ['test3']`; one seed on it, one record on test3, two on test2. Vectors
  * are written straight into the suite RAG store; all share one vector, so only the scope
- * separates them. Mutant (red): the scope read from `section_tipo` again → A + B.
+ * separates them. Mutant (red): the scope read from `section_tipo` again → A + B;
+ * the malformed scope falling back to the configured one → D.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -155,6 +157,16 @@ describe('RCZ-162 — the neighbour scope of a seeded search', () => {
 				...both,
 				'test3/946792',
 			]);
+		});
+
+		test(`D: ${action} refuses a malformed compare_scope`, async () => {
+			for (const compare_scope of ['', [], [5], ['test2', 5], { section_tipo: 'test2' }]) {
+				const call = ragApiActions[action](
+					{ options: { ...SEED, group: GROUP, compare_scope } } as never as Rqo,
+					{ requestId: 'rcz162', session: null, principal: ROOT } as never,
+				);
+				await expect(call).rejects.toMatchObject({ code: 'request.invalid_options' });
+			}
 		});
 
 		test(`C: ${action} from a section that configures none stays in that section`, async () => {

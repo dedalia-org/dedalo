@@ -241,6 +241,17 @@ describe('indexRecordImages', () => {
 		expect(calls.stale).toEqual([]);
 	});
 
+	test('a context that could not be READ writes nothing, prunes nothing and is retried (RCZ-175)', async () => {
+		const { store, calls } = fakeStore(new Map([['test88|lg-nolan|0', 'stored']]));
+		const { image } = fakeImageDeps({});
+		image.contextSummary = async () => {
+			throw new Error('Connection closed');
+		};
+		expect(await buildIndexer({ store, image }).indexRecordImages(LOCATOR)).toBe(false);
+		expect(calls.upserts).toEqual([]);
+		expect(calls.stale).toEqual([]);
+	});
+
 	test('an embed failure writes nothing, prunes nothing, and is retryable', async () => {
 		const { store, calls } = fakeStore();
 		// The provider contract is [] on ANY failure — never a partial batch.

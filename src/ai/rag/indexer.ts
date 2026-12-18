@@ -106,6 +106,14 @@ export interface RagIndexerDeps {
 	image?: RagImageDeps;
 }
 
+/** A pass that stopped on a failed read says why: the queue marker keeps no cause. */
+function logUnread(locator: { sectionTipo: string; sectionId: number }, error: unknown): void {
+	console.error(
+		`rag: ${locator.sectionTipo}/${locator.sectionId} could not be read — stored vectors kept, retried`,
+		error,
+	);
+}
+
 /** Everything the image pass needs, all injectable. */
 export interface RagImageDeps {
 	provider: MultimodalEmbeddingProvider;
@@ -193,7 +201,8 @@ export class RagIndexer {
 				metadata,
 				dataLang: this.deps.langs[0] ?? this.deps.nolan,
 			});
-		} catch {
+		} catch (error) {
+			logUnread(locator, error);
 			return false; // retryable: matrix/store read failed
 		}
 
@@ -344,7 +353,8 @@ export class RagIndexer {
 				nolan: this.deps.nolan,
 			});
 			existingHashes = await this.deps.store.diffHashes(locator, model, 'text');
-		} catch {
+		} catch (error) {
+			logUnread(locator, error);
 			return false; // retryable: matrix/store read failed
 		}
 

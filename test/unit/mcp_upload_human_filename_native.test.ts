@@ -11,8 +11,16 @@
  * the last segment is a file name).
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { uploadMedia } from '../../src/ai/mcp/tools/media.ts';
 import { config } from '../../src/config/config.ts';
@@ -174,6 +182,29 @@ describe('dedalo_upload_media leaves nothing in the staging area (RCZ-176)', () 
 		await expect(upload(IMAGE, 'a.pdf', pdf)).rejects.toThrow();
 		expect(mcpKeyDirs()).toEqual(before);
 		expect(await stagedBytesOfUser(USER_ID)).toBe(stagedBefore);
+	}, 60_000);
+
+	test('a staging directory the disk will not let go never turns a stored upload into a failure', async () => {
+		const id = '00000000-0000-4000-8000-0000000rcz176'.replace('rcz', '000') as ReturnType<
+			typeof crypto.randomUUID
+		>;
+		const locked = join(stagingRoot(), `mcp_${id}`, 'locked');
+		mkdirSync(locked, { recursive: true });
+		writeFileSync(join(locked, 'held'), '');
+		chmodSync(locked, 0o500); // its file cannot be removed: rm -r answers EACCES
+		const uuid = spyOn(crypto, 'randomUUID').mockReturnValue(id);
+		const logged = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const result = await upload(IMAGE, 'a.jpg');
+			expect(Array.isArray(result.files_info)).toBe(true);
+			expect(existsSync(join(locked, 'held'))).toBe(true); // the situation was real
+			expect(logged.mock.calls.flat().join('\n')).toContain(`mcp_${id}`);
+		} finally {
+			uuid.mockRestore();
+			logged.mockRestore();
+			chmodSync(locked, 0o700);
+			rmSync(join(stagingRoot(), `mcp_${id}`), { recursive: true, force: true });
+		}
 	}, 60_000);
 
 	test('a success leaves not even its empty directory', async () => {

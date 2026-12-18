@@ -115,15 +115,11 @@ function queryOption(rqo: Rqo): string {
 }
 
 /**
- * Read an optional section-tipo scope (accepts a string or string[]) from `key`:
- * `section_tipo` for a query; `compare_scope` for a SEEDED search, whose
- * `section_tipo` is the seed's own address (neighbourScope).
+ * Read a QUERY's optional `section_tipo` scope (accepts a string or string[]). A
+ * SEEDED search's `section_tipo` is the seed's own address: see neighbourScope.
  */
-function optionScope(
-	options: Record<string, unknown> | undefined,
-	key: 'section_tipo' | 'compare_scope' = 'section_tipo',
-): string[] | undefined {
-	const value = options?.[key];
+function optionScope(options: Record<string, unknown> | undefined): string[] | undefined {
+	const value = options?.section_tipo;
 	if (typeof value === 'string' && value !== '') return [value];
 	if (Array.isArray(value)) {
 		const out = value.filter((x): x is string => typeof x === 'string' && x !== '');
@@ -226,10 +222,16 @@ async function neighbourScope(
 	options: Record<string, unknown> | undefined,
 	seedSectionTipo: string,
 ): Promise<string[]> {
-	return (
-		optionScope(options, 'compare_scope') ??
-		(await new RagConfig(defaultOntologyPort()).getCompareScope(seedSectionTipo))
-	);
+	const named = options?.compare_scope ?? null;
+	if (named === null) {
+		return new RagConfig(defaultOntologyPort()).getCompareScope(seedSectionTipo);
+	}
+	// A scope the caller named and got wrong is refused, never replaced by another one.
+	const tipos = Array.isArray(named) ? named : [named];
+	if (tipos.length === 0 || !tipos.every((tipo) => typeof tipo === 'string' && tipo !== '')) {
+		return badRequest('Invalid compare_scope: a section tipo, or a non-empty list of them');
+	}
+	return tipos;
 }
 
 /** similar_to (records similar to a seed). */

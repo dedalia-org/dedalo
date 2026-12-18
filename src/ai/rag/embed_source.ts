@@ -198,17 +198,68 @@ export function defaultEmbedSourceDeps(): EmbedSourceDeps {
  *     (compact target-term own-config resolution — an edit-mode portal would
  *     expand the target's whole edit form).
  */
-async function effectiveEmbedMap(ddoMap: Ddo[], deps: EmbedSourceDeps): Promise<Ddo[]> {
+async function effectiveEmbedMap(
+	group: RagEmbedGroup,
+	input: ResolveEmbedDocsInput,
+	deps: EmbedSourceDeps,
+): Promise<Ddo[]> {
 	const out: Ddo[] = [];
-	for (const ddo of ddoMap) {
+	for (const ddo of group.ddoMap) {
 		if (ddo.mode !== undefined) {
 			out.push(ddo); // explicit author intent wins
 			continue;
 		}
-		const relation = await deps.isRelation(ddo.tipo);
-		out.push({ ...ddo, mode: relation ? 'list' : 'edit' });
+		const relation = await askEntry(group, ddo, input, () => deps.isRelation(ddo.tipo));
+		if (relation !== REFUSED) out.push({ ...ddo, mode: relation ? 'list' : 'edit' });
 	}
 	return out;
+}
+
+/** The answer of an entry whose question is settled as refused: the entry is dropped. */
+const REFUSED = Symbol('refused');
+
+/**
+ * Ask one question about one entry of a group. A SETTLED refusal (a misauthored
+ * entry: the same on every re-index, so the doc and its hash stay stable) drops that
+ * entry alone. COULD NOT READ is not NO CONTENT (RCZ-175): a dropped connection or a
+ * statement timeout throws, because a doc without this text would make the indexer
+ * prune the stored vectors as content gone. Both are logged with the entry's name:
+ * the queue keeps no cause of its own.
+ */
+async function askEntry<T>(
+	group: RagEmbedGroup,
+	entry: Ddo,
+	input: ResolveEmbedDocsInput,
+	ask: () => Promise<T>,
+): Promise<T | typeof REFUSED> {
+	try {
+		return await ask();
+	} catch (error) {
+		const settled = isSettledRefusal(error);
+		console.error(
+			`rag: embed group '${group.id}' entry '${entry.tipo}' ${settled ? 'failed to resolve' : 'could not be read (stored vectors kept, retried)'} for ${input.sectionTipo}-${input.sectionId}: ${String(error)}`,
+		);
+		if (!settled) throw error;
+		return REFUSED;
+	}
+}
+
+/** The entries that answer whether they are lang-sensitive, and whether any is. */
+async function langSensitivity(
+	group: RagEmbedGroup,
+	entries: Ddo[],
+	input: ResolveEmbedDocsInput,
+	deps: EmbedSourceDeps,
+): Promise<{ topLevel: Ddo[]; usesLangs: boolean }> {
+	const topLevel: Ddo[] = [];
+	let usesLangs = false;
+	for (const entry of entries) {
+		const sensitive = await askEntry(group, entry, input, () => deps.entryUsesLangs(entry.tipo));
+		if (sensitive === REFUSED) continue;
+		topLevel.push(entry);
+		usesLangs ||= sensitive;
+	}
+	return { topLevel, usesLangs };
 }
 
 export interface ResolveEmbedDocsInput {
@@ -244,20 +295,18 @@ export async function resolveEmbedDocs(
 	for (const group of groups) {
 		// Full-value mode rewrite (see effectiveEmbedMap): literals → 'edit',
 		// relations keep their authored mode.
-		const embedMap = await effectiveEmbedMap(group.ddoMap, deps);
-		const topLevel = embedMap.filter((d) => d.parent === undefined || d.parent === SELF_SENTINEL);
-		if (topLevel.length === 0) continue;
+		const embedMap = await effectiveEmbedMap(group, input, deps);
 
 		// A group resolves per data lang when ANY of its entries is lang-sensitive;
 		// a fully lang-independent group resolves once under nolan (mirrors the
 		// old extract() rule, lifted from component to group granularity).
-		let usesLangs = false;
-		for (const entry of topLevel) {
-			if (await deps.entryUsesLangs(entry.tipo)) {
-				usesLangs = true;
-				break;
-			}
-		}
+		const { topLevel, usesLangs } = await langSensitivity(
+			group,
+			embedMap.filter((d) => d.parent === undefined || d.parent === SELF_SENTINEL),
+			input,
+			deps,
+		);
+		if (topLevel.length === 0) continue;
 		const docLangs = usesLangs && input.langs.length > 0 ? input.langs : [input.nolan];
 
 		for (const lang of docLangs) {
@@ -310,10 +359,10 @@ async function resolveGroupDocInner(
 
 	for (const entry of topLevel) {
 		const emission = new EmissionContext();
-		try {
-			// mode 'list' unless the ddo pins one — the read path's cell semantics
-			// (the effective list config drives a relation's own-config children).
-			await deps.emitDdo(
+		// mode 'list' unless the ddo pins one — the read path's cell semantics
+		// (the effective list config drives a relation's own-config children).
+		const emitted = await askEntry(group, entry, input, () =>
+			deps.emitDdo(
 				entry,
 				embedMap,
 				record,
@@ -323,25 +372,15 @@ async function resolveGroupDocInner(
 				input.sectionTipo,
 				emission,
 				/* allowOwnConfigChildren */ true,
-			);
-		} catch (error) {
-			// COULD NOT READ is not NO CONTENT (RCZ-175): a dropped connection or a
-			// statement timeout here would leave the doc without this text, and the
-			// indexer would prune the stored vectors as content gone.
-			if (!isSettledRefusal(error)) throw error;
-			// Loud but deterministic: a misauthored entry is dropped the same way on
-			// every re-index, so the doc/hash stays stable. Never silently — the
-			// operator must see the map is wrong.
-			console.error(
-				`rag: embed group '${group.id}' entry '${entry.tipo}' failed to resolve for ${input.sectionTipo}-${input.sectionId}: ${String(error)}`,
-			);
-			continue;
-		}
+			),
+		);
+		if (emitted === REFUSED) continue;
 		const harvest = harvestLeafText(emission.items);
 		if (harvest.text === '') continue;
 
-		const label = (await deps.labelOf(entry.tipo, lang)) ?? entry.tipo;
-		parts.push(`## ${label}\n${harvest.text}`);
+		const label = await askEntry(group, entry, input, () => deps.labelOf(entry.tipo, lang));
+		if (label === REFUSED) continue;
+		parts.push(`## ${label ?? entry.tipo}\n${harvest.text}`);
 		contributors.push({
 			componentTipo: entry.tipo,
 			sectionTipos: harvest.sectionTipos,

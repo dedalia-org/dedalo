@@ -28,7 +28,8 @@
  * NULL MEANS "NO PICTURE", never "could not read it" (RCZ-175). No derivative on
  * disk, an empty file, a component that cannot be embedded: null, and the caller
  * PRUNES the stored vector. A read that failed — the database, the disk, a media
- * root that is not there (an unmounted volume) — THROWS: the picture may well
+ * root that holds no media tree (an unmounted volume leaves an EMPTY directory on
+ * Linux; type_folders.ts bareMediaRootReason is the one judge) — THROWS: the picture may well
  * exist, so the caller keeps the vector and retries. A dead ImageMagick is neither:
  * the dimensions stay unknown and the full-size derivative is embedded.
  *
@@ -45,6 +46,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { assertValidQuality, type MediaTypeSpec, mediaTypeOf } from '../../core/concepts/media.ts';
+import { DedaloError } from '../../core/errors/index.ts';
 import {
 	backgroundForTarget,
 	convertImage,
@@ -60,6 +62,7 @@ import {
 	requireMediaRoot,
 } from '../../core/media/path.ts';
 import { isMasterQuality } from '../../core/media/protection.ts';
+import { bareMediaRootReason } from '../../core/media/type_folders.ts';
 import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
@@ -125,7 +128,7 @@ export function qualityIsEmbeddable(spec: MediaTypeSpec, quality: string): boole
  * tier as jpg, webp or avif depending on when it was generated, so trying only
  * the type's default extension silently yields "no image" for a whole corpus.
  */
-function resolveExistingSource(
+export function resolveExistingSource(
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,
 	quality: string,
@@ -143,8 +146,9 @@ function resolveExistingSource(
 		const location = buildMediaLocation(spec, identity, quality, extension, options);
 		if (fileIsThere(location.absolutePath)) return location.absolutePath;
 	}
-	// "Not there" under a root that is not there itself says nothing about the picture.
-	statSync(requireMediaRoot(options.mediaRoot));
+	// "Not there" under a root that holds no media tree says nothing about the picture.
+	const bare = bareMediaRootReason(requireMediaRoot(options.mediaRoot));
+	if (bare !== null) throw new DedaloError('media.not_configured', { message: bare });
 	return null;
 }
 
@@ -405,12 +409,15 @@ const SUMMARY_SEPARATOR = ' · ';
  * contributing role components are returned beside the text: the READ of the
  * row is per caller, and the ACL gate requires ≥1 on each of them (RCD-08).
  */
-export async function buildImageContextSummary(input: {
-	sectionTipo: string;
-	sectionId: number;
-	metadata: Record<string, string>;
-	dataLang: string;
-}): Promise<ImageContextSummary> {
+export async function buildImageContextSummary(
+	input: {
+		sectionTipo: string;
+		sectionId: number;
+		metadata: Record<string, string>;
+		dataLang: string;
+	},
+	readText: typeof readComponentText = readComponentText,
+): Promise<ImageContextSummary> {
 	const roles = Object.entries(input.metadata);
 	if (roles.length === 0) return { text: '', contributors: [] };
 
@@ -433,7 +440,7 @@ export async function buildImageContextSummary(input: {
 						try {
 							const model = await getModelByTipo(componentTipo);
 							if (model === null) continue;
-							const text = await readComponentText({
+							const text = await readText({
 								matrixTable,
 								componentTipo,
 								model,
@@ -450,10 +457,11 @@ export async function buildImageContextSummary(input: {
 						} catch (error) {
 							// A misauthored role must not cost the record its summary; one
 							// that could not be READ must not cost it that role (RCZ-175).
-							if (!isSettledRefusal(error)) throw error;
+							const settled = isSettledRefusal(error);
 							console.error(
-								`[rag_image] context role '${role}' (${componentTipo}) refused for ${input.sectionTipo}/${input.sectionId}: ${String(error)}`,
+								`[rag_image] context role '${role}' (${componentTipo}) ${settled ? 'refused' : 'could not be read (retried)'} for ${input.sectionTipo}/${input.sectionId}: ${String(error)}`,
 							);
+							if (!settled) throw error;
 						}
 					}
 					return { text: parts.join(SUMMARY_SEPARATOR), contributors };

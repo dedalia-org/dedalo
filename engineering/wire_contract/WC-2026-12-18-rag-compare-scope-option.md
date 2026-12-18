@@ -14,6 +14,8 @@ either action, while `characterize_object` and tool_identify did read it.
 - New optional option `compare_scope`: string or string[], the sections searched.
 - Absent: the seed section's configured compare scope; the seed's own section when it
   configures none.
+- Present but not a section tipo or a non-empty list of them: refused `request.invalid_options`,
+  never replaced by another scope.
 - `section_tipo` is only the seed's address. The response shape is unchanged.
 
 ## Reason

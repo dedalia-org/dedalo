@@ -253,6 +253,26 @@ describe('resolveEmbedDocs', () => {
 		}
 	});
 
+	test('one broken entry (a bad alias) costs the document that entry only, at every question', async () => {
+		const broken = new DedaloError('ontology.invalid_node');
+		const groups = [{ ...GROUP, ddoMap: GROUP.ddoMap.map((ddo) => ({ ...ddo, mode: undefined })) }];
+		for (const dep of ['isRelation', 'entryUsesLangs', 'labelOf'] as const) {
+			const intact = fakeDeps()[dep] as (tipo: string, lang: string) => Promise<never>;
+			const failing = async (tipo: string, lang: string) => {
+				if (tipo === 'test138') throw broken;
+				return intact(tipo, lang);
+			};
+			const docs = await resolveEmbedDocs(
+				{ ...INPUT, groups } as never,
+				fakeDeps({ [dep]: failing }),
+			);
+			expect([dep, docs.map((doc) => doc.text)]).toEqual([
+				dep,
+				['## Título\nMoneda de plata', expect.stringMatching(/^## Title\n[^#]+$/)],
+			]);
+		}
+	});
+
 	test('MODE RULE: explicit mode honored verbatim; absent mode defaults literal→edit, relation→list', async () => {
 		// The live bug this pins: mode 'list' triggers component_text_area's
 		// 130-char list-preview truncation — a 2.1 MB transcription embedded as

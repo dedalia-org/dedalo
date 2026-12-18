@@ -5,6 +5,10 @@
  * `extractImageForEmbedding`'s happy path needs a real media tree, so the end-to-end
  * ingest test covers it; what lives here is the pure logic that guards the archival
  * masters and the cache key, and the two answers it gives when it returns no picture.
+ *
+ * RCZ-175 mutants (red here): the bare-root throw removed from resolveExistingSource →
+ * the unmounted-volume leg; the rethrow removed from buildImageContextSummary → the
+ * unread-role leg; a code or the `cause` rule dropped from isSettledRefusal → the table.
  */
 // Migrated to the generic `test` TLD 2026-08-20 (AGENTS.md hard rule). The tipos
 // here are OPAQUE IDENTIFIERS — this gate builds and inspects a descriptor, it never
@@ -14,15 +18,19 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
+	buildImageContextSummary,
 	embeddingMediaIdentity,
 	extractImageForEmbedding,
 	IMAGE_HASH_VERSION,
 	imageSourceHash,
 	qualityIsEmbeddable,
+	resolveExistingSource,
 } from '../../src/ai/rag/image_source.ts';
 import { endpointIsLocal } from '../../src/ai/rag/multimodal_config.ts';
+import { isSettledRefusal } from '../../src/ai/rag/read_failure.ts';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import {
 	buildMediaLocation,
@@ -30,6 +38,8 @@ import {
 	mediaThumbUrl,
 } from '../../src/core/media/path.ts';
 import { filterPublicQualities, masterQualities } from '../../src/core/media/protection.ts';
+import { mediaTypeFolders } from '../../src/core/media/type_folders.ts';
+import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 describe('qualityIsEmbeddable', () => {
 	const spec = mediaTypeOf('component_image') as NonNullable<ReturnType<typeof mediaTypeOf>>;
@@ -241,6 +251,65 @@ describe('extractImageForEmbedding: no picture is null; a picture that could not
 			await expect(extractImageForEmbedding(PICTURE)).rejects.toThrow('ELOOP');
 		} finally {
 			rmSync(absolutePath, { force: true });
+		}
+	});
+
+	test('an unmounted media volume (an EMPTY root) throws; a tree without the file is null', async () => {
+		const spec = mediaTypeOf('component_image') as NonNullable<ReturnType<typeof mediaTypeOf>>;
+		const mediaRoot = scratchMediaRoot('rcz175_bare');
+		const find = () =>
+			resolveExistingSource(spec, { ...PICTURE, lang: null }, spec.defaultQuality, {
+				mediaRoot,
+				initialMediaPath: '',
+				maxItemsFolder: null,
+			});
+		try {
+			expect(find).toThrow('holds none of the media type folders');
+			mkdirSync(mediaTypeFolders(mediaRoot)[0] as string, { recursive: true });
+			expect(find()).toBeNull();
+		} finally {
+			rmSync(mediaRoot, { recursive: true, force: true });
+		}
+	});
+});
+
+describe('buildImageContextSummary: a role that could not be read is not a role without text (RCZ-175)', () => {
+	const summary = (failure: Error) =>
+		buildImageContextSummary(
+			{
+				sectionTipo: 'test2',
+				sectionId: 946798,
+				metadata: { typology: 'test52', period: 'test162' },
+				dataLang: 'lg-eng',
+			},
+			async ({ componentTipo }) => {
+				if (componentTipo === 'test162') throw failure;
+				return 'amphora';
+			},
+		);
+
+	test('a failed read throws; a settled refusal costs only that role', async () => {
+		const failure = new Error('Connection closed');
+		await expect(summary(failure)).rejects.toBe(failure);
+		expect(await summary(new DedaloError('engine.uncovered_scope'))).toEqual({
+			text: 'typology: amphora',
+			contributors: ['test52'],
+		});
+	});
+
+	test('isSettledRefusal: what the next pass is sure to meet again, and nothing else', () => {
+		const cause = new Error('Connection closed');
+		for (const [error, settled] of [
+			[new DedaloError('request.invalid_model'), true],
+			[new DedaloError('media.file_not_found'), true],
+			[new DedaloError('engine.uncovered_scope'), true],
+			[new DedaloError('ontology.invalid_node'), true],
+			[new DedaloError('ontology.invalid_node', { cause }), false],
+			[new DedaloError('media.not_configured'), false],
+			[new DedaloError('rate.limited'), false],
+			[cause, false],
+		] as const) {
+			expect([String(error), isSettledRefusal(error)]).toEqual([String(error), settled]);
 		}
 	});
 });

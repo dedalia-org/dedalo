@@ -269,7 +269,20 @@ export async function uploadMedia(
 			job_id: result.transcodeJobId,
 		};
 	} finally {
-		rmSync(stagingDir(principal.userId, keyDir), { recursive: true, force: true });
+		discardStaging(stagingDir(principal.userId, keyDir));
+	}
+}
+
+/**
+ * Remove the call's staging area. BEST EFFORT: it runs after the file was stored, so
+ * a directory the disk will not let go (an NFS `.nfsXXXX`) is logged, never thrown —
+ * a throw here would report a committed upload as failed and hide a real refusal.
+ */
+function discardStaging(dir: string): void {
+	try {
+		rmSync(dir, { recursive: true, force: true });
+	} catch (error) {
+		console.error(`[mcp.upload_media] staging directory not removed: ${dir}: ${String(error)}`);
 	}
 }
 

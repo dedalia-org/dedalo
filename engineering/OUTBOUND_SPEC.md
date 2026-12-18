@@ -168,12 +168,13 @@ allowed to ask. A caller that is stopped (a job's signal) leaves ITS
 wait and the call goes on for the callers that remain; it is cancelled, socket released and slot
 handed on, only when the last one has gone. The stoppability contract is the job's signal where
 one is in scope and the bounds elsewhere: unlike `interactiveFetch`, whose route is core and
-wraps the request's signal, a tool action in a plain request has no signal (the process has no
-`request.signal` plumbing, `api/dispatch.ts` gate 4; `ToolActionContext.signal` exists only
-under the background executor), so the call is NOT refused without one — it runs to its bounds
-(the limiter's wait ceiling plus the service's deadline) and its re-send shares it. When the
-dispatcher hands a foreground action its request's signal, an action that wraps its calls in
-`runWithJobSignal` makes them stoppable with no change to the module. The User-Agent
+wraps the request's signal, a tool action in a plain request listens to its caller only where it
+wraps the READ-ONLY wait in `whileCallerWaits` (`src/core/tools/module.ts`, over
+`ToolActionContext.clientSignal`; a write never does: a handler that began writing finishes), so
+the call is NOT refused without a signal — it runs to its bounds (the limiter's wait ceiling plus
+the service's deadline) and its re-send shares it. The harvesting door's foreground callers (the
+two acquisition previews) wrap theirs: a preview whose operator left gives up its place in the
+site's queue. The User-Agent
 identifies the installation (release identity, the project site, and its public origin only when
 a provider could reach it: never a loopback, private or reserved address, a single-label name
 or a `.local`/`.internal`/`.lan`/`.home.arpa`/`.test`-style name, since that header goes to five
