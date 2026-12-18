@@ -32,7 +32,8 @@
  * A source scan says what the code SPELLS; the helper's own behaviour is RUN
  * here: two scratch dirs are distinct, private (0700) and under the temp dir; an
  * absent path really is absent; the cleanup refuses anything that is not one of
- * its own dirs.
+ * its own dirs. And the exempted RENDEZVOUS directories (the suite run lock, the
+ * client suite's socket dir) go through one verifying door, private_tmp_dir.ts.
  *
  * ── HONEST LIMITS ────────────────────────────────────────────────────────────
  * Static: a temp root reaching a join through a function parameter or a `let`
@@ -43,7 +44,15 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	statSync,
+	symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
@@ -52,6 +61,7 @@ import {
 	predictableTmpFindings,
 	SCRATCH_HELPER,
 } from '../../scripts/lib/predictable_tmp_census.ts';
+import { verifiedPrivateDir } from '../helpers/private_tmp_dir.ts';
 import {
 	absentScratchPath,
 	removeScratchDir,
@@ -59,6 +69,7 @@ import {
 	scratchDir,
 	scratchFile,
 } from '../helpers/scratch_dir.ts';
+import { acquireSuiteRunLock } from '../helpers/suite_run_lock.ts';
 
 /** Repo root — derived locally: this gate imports no config and needs no database (hermetic tier). */
 const REPO_ROOT = resolve(import.meta.dir, '..', '..');
@@ -73,7 +84,7 @@ const EXEMPTIONS: Readonly<Record<string, Exemption>> = {
 	'test/helpers/suite_run_lock.ts': {
 		count: 1,
 		reason:
-			'cross-process RENDEZVOUS: bun test, test:client and test:crawl, started independently, must find the SAME lock file for one suite database — its directory must be derivable; the lock file itself is created exclusively (O_EXCL) and holds no data',
+			'cross-process RENDEZVOUS: bun test, test:client and test:crawl, started independently, must find the SAME lock file for one suite database — its directory must be derivable; it is VERIFIED instead (private_tmp_dir.ts: real dir, owned by this uid, 0700) and refused otherwise, since O_EXCL on the file does not protect it from the directory’s owner',
 	},
 	'scripts/client_test_server.ts': {
 		count: 1,
@@ -207,6 +218,49 @@ describe('predictable tmp — the matcher, both directions (positive controls)',
 		expect(
 			count(`${helper}\nexport const FIXED = join(tmpdir(), 'dedalo_fixed');\n`, SCRATCH_HELPER),
 		).toBe(1);
+	});
+});
+
+describe('predictable tmp — a FIXED rendezvous directory is verified, RUN (RCZ-287)', () => {
+	const UID = process.getuid?.() as number;
+
+	test('our own directory is accepted and closed to group and other', () => {
+		const base = scratchDir('private-dir-');
+		const open = join(base, 'open');
+		mkdirSync(open);
+		chmodSync(open, 0o777);
+		expect(verifiedPrivateDir(open, 'gate')).toBe(open);
+		expect(statSync(open).mode & 0o777).toBe(0o700);
+		const made = verifiedPrivateDir(join(base, 'made'), 'gate');
+		expect(statSync(made).mode & 0o777).toBe(0o700);
+		removeScratchDir(base);
+	});
+
+	test('a directory of ANOTHER account, a symlink and a file are refused by name, untouched', () => {
+		const base = scratchDir('private-dir-');
+		const foreign = join(base, 'foreign');
+		mkdirSync(foreign);
+		chmodSync(foreign, 0o777);
+		// no gate can create another account's directory: it is read as another uid's
+		expect(() => verifiedPrivateDir(foreign, 'gate', UID + 1)).toThrow(`REFUSING '${foreign}'`);
+		expect(statSync(foreign).mode & 0o777).toBe(0o777);
+		const link = join(base, 'link');
+		symlinkSync(foreign, link);
+		expect(() => verifiedPrivateDir(link, 'gate')).toThrow(`REFUSING '${link}'`);
+		removeScratchDir(base);
+	});
+
+	test('the suite run lock takes no lock inside an unverified directory', () => {
+		const base = scratchDir('private-dir-');
+		const target = join(base, 'target');
+		mkdirSync(target);
+		const link = join(base, 'locks');
+		symlinkSync(target, link);
+		expect(() => acquireSuiteRunLock('zz_gate_db', 'gate', { dir: link })).toThrow(
+			`suite run lock: REFUSING '${link}'`,
+		);
+		expect(readdirSync(target)).toHaveLength(0);
+		removeScratchDir(base);
 	});
 });
 

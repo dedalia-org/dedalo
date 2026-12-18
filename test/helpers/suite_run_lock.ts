@@ -14,11 +14,16 @@
  * dead is stale and reclaimed. A child process of the holder (a gate that
  * spawns `bun test`, a runner's own server) inherits the holder's token through
  * the environment and passes without taking the lock again.
+ *
+ * The lock's DIRECTORY has a fixed name under the shared temp dir, so it is verified
+ * (private_tmp_dir.ts): O_EXCL protects the creation of the file, not a directory another
+ * account owns — its owner could plant a lock that never goes stale or remove a live one.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { verifiedPrivateDir } from './private_tmp_dir.ts';
 import { atRunEnd } from './run_end.ts';
 
 const TOKEN_ENV = 'DEDALO_SUITE_RUN_LOCK';
@@ -56,7 +61,7 @@ export function acquireSuiteRunLock(
 	options: { dir?: string } = {},
 ): () => void {
 	const path = suiteRunLockPath(suiteDb, options.dir);
-	mkdirSync(join(path, '..'), { recursive: true });
+	verifiedPrivateDir(dirname(path), 'suite run lock');
 	// A `bun test --parallel` worker locks on behalf of the run — the parent every sibling
 	// shares — and never removes it: the lock goes stale (reclaimed) when that run ends.
 	const owner = process.env.BUN_TEST_WORKER_ID ? process.ppid : process.pid;

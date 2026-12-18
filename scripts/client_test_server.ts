@@ -43,11 +43,12 @@
  * probe and exercise it against a stub server.
  */
 
-import { chmodSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readEnv } from '../src/config/env.ts';
 import { PLAIN_HTTP_DEV_LISTENER_ENV } from '../src/config/tcp_listener.ts';
+import { verifiedPrivateDir } from '../test/helpers/private_tmp_dir.ts';
 import { suiteMariadbEnvironment, suiteSocketPresent } from '../test/helpers/suite_mariadb_env.ts';
 import { applicationDatabaseName, testDatabaseName } from '../test/helpers/test_database.ts';
 import { ensureTestMediaRoot } from '../test/helpers/test_media_root.ts';
@@ -276,19 +277,9 @@ export function suiteServerPaths(pid: number = process.pid): {
 	// A FIXED name on purpose: the runner and the server it spawns derive these
 	// paths independently (pid-keyed), so the directory is a rendezvous, not a
 	// scratch. A fixed name in a shared temp dir is squattable, so it is VERIFIED
-	// rather than trusted: a real directory (never a symlink), owned by this uid,
-	// mode 0700 — anything else is refused before a socket or session store lands
-	// in it (predictable_tmp_tripwire names this exemption).
-	const dir = join(tmpdir(), 'dedalo_client_test');
-	mkdirSync(dir, { recursive: true }); // 0700 enforced below, after the owner check
-	const stat = lstatSync(dir);
-	const uid = process.getuid?.();
-	if (!stat.isDirectory() || stat.isSymbolicLink() || (uid !== undefined && stat.uid !== uid)) {
-		throw new Error(
-			`client suite: REFUSING '${dir}' — not a real directory owned by this user (a squatted temp name?). Remove it and rerun.`,
-		);
-	}
-	if ((stat.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+	// rather than trusted (private_tmp_dir.ts) — anything else is refused before a
+	// socket or session store lands in it (predictable_tmp_tripwire names this exemption).
+	const dir = verifiedPrivateDir(join(tmpdir(), 'dedalo_client_test'), 'client suite');
 	return {
 		socketPath: join(dir, `server_${pid}.sock`),
 		sessionDbPath: join(dir, `sessions_${pid}.sqlite`),
