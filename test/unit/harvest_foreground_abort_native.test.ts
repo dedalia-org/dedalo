@@ -12,8 +12,9 @@
  *   B  the two handlers alone, so a tool whose handler stops passing the signal is red
  *      on its own.
  *   C  a background call keeps the JOB's signal: a client signal never replaces it.
- *   D  census: who runs under `whileCallerWaits` or reads `clientSignal` outside the
- *      request layer. Each is REVIEWED as read-only: a write never stops half-way.
+ *   D  census: who names `whileCallerWaits` or `clientSignal`, anywhere. Each site is
+ *      REVIEWED; that a COMMIT finishes for a caller who left is measured by the two
+ *      tools' own commit gates (every commit there runs with the client gone).
  *
  * Nothing here reaches a site: robots.txt is answered by a scripted hop before the call,
  * and the request never gets its turn (the holder's turn outlives the assertion).
@@ -89,10 +90,22 @@ describe('RCZ-166 — a foreground preview waits only as long as its caller', ()
 					clientSignal: client.signal,
 				} as never,
 			);
-			const answer = settled(call);
-			while (originLoad(new URL(url).origin) < 2) await Bun.sleep(5); // the holder and this call
+			let early: unknown;
+			call.then(
+				(answered) => (early = { answered }),
+				(error) => (early = error),
+			);
+			const deadline = Date.now() + 10_000;
+			while (originLoad(new URL(url).origin) < 2) {
+				// the holder and this call; one that ends before it queues says why
+				expect(early).toBeUndefined();
+				expect(Date.now()).toBeLessThan(deadline);
+				await Bun.sleep(5);
+			}
 			client.abort();
-			expect(await answer).toMatchObject({ coordinates: { reason: 'aborted', stage: 'queue' } });
+			expect(await settled(call)).toMatchObject({
+				coordinates: { reason: 'aborted', stage: 'queue' },
+			});
 			release();
 		}, 20_000);
 
@@ -130,26 +143,33 @@ describe('RCZ-166 — a foreground preview waits only as long as its caller', ()
 	});
 });
 
-/** Every tool-layer site that ends with its caller, and why it can: it only reads. */
+/** Every site that knows the caller's signal, and why a write never ends with it. */
 const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
+	'src/server.ts': { count: 1, reason: 'the request layer: where the signal is born' },
+	'src/core/api/handler_context.ts': { count: 1, reason: 'the request layer: its declaration' },
+	'src/core/api/handlers/dd_tools_api.ts': { count: 1, reason: 'hands it to the tool dispatcher' },
+	'src/core/api/handlers/dd_external_api.ts': {
+		count: 1,
+		reason: 'a read of an external record service',
+	},
 	'src/core/tools/dispatch.ts': { count: 2, reason: 'hands the signal to the handler context' },
 	'src/core/tools/module.ts': { count: 5, reason: 'the definition itself' },
 	'tools/tool_bibliography_acquisition/server/index.ts': {
-		count: 1,
-		reason: 'preview_url: fetches and parses a page; commit_publications is another action',
+		count: 2,
+		reason: 'import + preview_url: fetches and parses a page',
 	},
 	'tools/tool_numisdata_acquisition/server/index.ts': {
-		count: 1,
-		reason: 'preview_url: fetches and parses a page; commit_lots is another action',
+		count: 2,
+		reason: 'import + preview_url: fetches and parses a page',
 	},
 };
 
 test('D: only reviewed, read-only work ends with its caller', () => {
 	const repo = join(import.meta.dir, '..', '..');
-	const SITE = /\bwhileCallerWaits\s*[(<]|\bclientSignal\b/g;
+	const SITE = /\bwhileCallerWaits\b|\bclientSignal\b/g;
 	const found: Record<string, number> = {};
 	let scanned = 0;
-	for (const root of ['src/core/tools', 'src/ai', 'src/external', 'tools']) {
+	for (const root of ['src', 'tools']) {
 		for (const path of new Bun.Glob(`${root}/**/*.ts`).scanSync({ cwd: repo })) {
 			if (path.endsWith('.test.ts')) continue;
 			scanned++;

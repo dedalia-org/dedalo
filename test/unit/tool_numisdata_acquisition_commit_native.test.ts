@@ -149,7 +149,7 @@ const SITUATION = situation({
 		component(TARGETS.reverseDesign, TARGETS.object, 'component_text_area', true),
 		component(TARGETS.publicRemark, TARGETS.object, 'component_text_area', true),
 		component(TARGETS.sourceUri, TARGETS.object, 'component_iri'),
-		component(TARGETS.typeRelation, TARGETS.object, 'component_autocomplete'),
+		{ ...component(TARGETS.typeRelation, TARGETS.object, 'component_autocomplete'), ...INDEX_LINK },
 		// The face portals TARGET the image section (as the real numisdata portals
 		// target rsc170): an add_new_element outside a portal's target_sections is
 		// refused (T0-2 / D2), so the situation declares what the install declares.
@@ -183,6 +183,34 @@ const SITUATION = situation({
 		// New-button doors too.
 		component('zzna62', TARGETS.imageSection, 'button_new'),
 	],
+	// One curated Type ('ZZCAT-77') a lot's description can cite.
+	records: [
+		{
+			section_tipo: TARGETS.catalogueSection,
+			section_id: 1,
+			columns: {
+				string: { [TARGETS.catalogueName]: [{ id: 1, lang: 'lg-nolan', value: 'ZZCAT' }] },
+			},
+		},
+		{
+			section_tipo: TARGETS.typeSection,
+			section_id: 1,
+			columns: {
+				string: { [TARGETS.typeCode]: [{ id: 1, lang: 'lg-nolan', value: '77' }] },
+				relation: {
+					[TARGETS.typeCatalogueRelation]: [
+						{
+							id: 1,
+							type: 'dd151',
+							section_tipo: TARGETS.catalogueSection,
+							section_id: 1,
+							from_component_tipo: TARGETS.typeCatalogueRelation,
+						},
+					],
+				},
+			},
+		},
+	],
 });
 
 const IMAGE_URL = 'https://www.jesusvico.com/zz/coin_pair.png';
@@ -211,6 +239,7 @@ async function contextFor(options: Record<string, unknown>): Promise<ToolActionC
 		userId: USER_ID,
 		options,
 		background: false,
+		clientSignal: AbortSignal.abort(), // the client is GONE: a write finishes all the same
 	};
 }
 
@@ -339,7 +368,7 @@ const AUCTION = {
 const lot = (lotNumber: string, lotId = lotNumber) => ({
 	lotIdentifier: `jesusvico:180:${lotId}`,
 	lotNumber,
-	description: 'A/ Laureate head right. R/ Eagle standing left.',
+	description: 'A/ Laureate head right. R/ Eagle standing left. ZZCAT-77.',
 	weight: '3.85 g',
 	diameter: '18 mm',
 	images: [{ sourceUrl: IMAGE_URL }],
@@ -439,6 +468,9 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(
 			await relationOf(TARGETS.auctionSection, auctionIds[0] as number, TARGETS.auctionCompany),
 		).toMatchObject([{ type: 'dd96', section_tipo: TARGETS.entitySection }]);
+		expect(await relationOf(TARGETS.object, objectId, TARGETS.typeRelation)).toMatchObject([
+			{ type: 'dd96', section_tipo: TARGETS.typeSection, section_id: 1 },
+		]);
 		// Both faces: two image records, one per portal.
 		expect(result?.images_created).toHaveLength(2);
 		const images = await idsOf(TARGETS.imageSection);

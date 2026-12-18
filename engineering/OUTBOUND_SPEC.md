@@ -172,9 +172,10 @@ wraps the request's signal, a tool action in a plain request listens to its call
 wraps the READ-ONLY wait in `whileCallerWaits` (`src/core/tools/module.ts`, over
 `ToolActionContext.clientSignal`; a write never does: a handler that began writing finishes), so
 the call is NOT refused without a signal — it runs to its bounds (the limiter's wait ceiling plus
-the service's deadline) and its re-send shares it. The harvesting door's foreground callers (the
-two acquisition previews) wrap theirs: a preview whose operator left gives up its place in the
-site's queue. The User-Agent
+the service's deadline) and its re-send shares it. The two acquisition previews wrap
+their harvest: a preview whose operator left gives up its place in the site's queue.
+`tool_import_rdf` does NOT: its one action reads and then writes, so an import whose answer is
+lost still finishes, and its waits are bounded by the per-IRI deadline. The User-Agent
 identifies the installation (release identity, the project site, and its public origin only when
 a provider could reach it: never a loopback, private or reserved address, a single-label name
 or a `.local`/`.internal`/`.lan`/`.home.arpa`/`.test`-style name, since that header goes to five

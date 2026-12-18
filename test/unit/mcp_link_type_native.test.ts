@@ -32,6 +32,7 @@ import {
 	portalUnlink,
 	setField,
 } from '../../src/ai/mcp/tools/fields_write.ts';
+import { allComponentModels } from '../../src/core/components/registry.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
@@ -229,7 +230,15 @@ const REVIEWED: Record<string, { count: number; reason: string }> = {
 
 test('C: no writer outside src/core names a relation type', () => {
 	// A relation-type tipo as a whole literal, wherever it stands, or a constant that holds one.
-	const NAMED = /['"`]dd(?:47|48|96|151|490|675)['"`]|\b(?:[A-Z]+_)?RELATION_TYPE(?:_[A-Z]+)*\b/g;
+	// The tipos are the component registry's own, so a new relation type joins by itself.
+	const types = new Set(allComponentModels().flatMap((model) => model.defaultRelationType ?? []));
+	for (const tipo of ['dd47', 'dd48', 'dd89', 'dd96', 'dd98', 'dd151']) {
+		expect(types).toContain(tipo);
+	}
+	const NAMED = new RegExp(
+		`['"\`](?:${[...types].join('|')})['"\`]|\\btype['"]?\\s*:\\s*['"\`]dd\\d+['"\`]|\\b\\w*RELATION_TYPE\\w*`,
+		'g',
+	);
 	const found: Record<string, number> = {};
 	let scanned = 0;
 	const paths = ['src/ai', 'src/external', 'src/diffusion', 'tools'].flatMap((root) => [
@@ -249,6 +258,9 @@ test('C: no writer outside src/core names a relation type', () => {
 		"{ 'type': 'dd151' }",
 		'{ type: PARENT_RELATION_TYPE }',
 		'{ type: RELATION_TYPE_LINK }',
+		'{ type: ZZSCALE_INDEX_RELATION_TYPE }',
+		"{ type: 'dd89' }",
+		"{ type: 'dd1' }",
 	]) {
 		expect([planted, planted.match(NAMED)?.length]).toEqual([planted, 1]);
 	}

@@ -165,6 +165,7 @@ async function contextFor(options: Record<string, unknown>): Promise<ToolActionC
 		userId: USER_ID,
 		options,
 		background: false,
+		clientSignal: AbortSignal.abort(), // the client is GONE: a write finishes all the same
 	};
 }
 

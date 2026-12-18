@@ -33,6 +33,7 @@ import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { sweepActivityRows } from '../helpers/activity_rows.ts';
 
 const SECTION = 'test3';
 const IMAGE = 'test99';
@@ -81,6 +82,7 @@ afterAll(async () => {
 			[SECTION, sectionId],
 		);
 	}
+	await sweepActivityRows(SECTION, scratch);
 	for (const path of filesUnder(MEDIA_ROOT)) {
 		if (!mediaBefore.has(path)) rmSync(path, { force: true });
 	}
