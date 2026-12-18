@@ -38,6 +38,10 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **The Default view of the transcription print tool shows people's names and note titles as text, whatever characters they contain.**
+
+    A name or a note title that contained HTML code was inserted into the printed page as code: a name could add links, forms or redirections to the page of every user who opened the view. Names and note titles are now always shown as they were typed. A mark stored inside an HTML attribute stays there, and a person or note mark that cannot be read no longer leaves the view empty.
+
 - **A dataframe read through another section no longer shows the frames of a record the reader may not see.**
 
     A request could name another section for a portal's dataframe (the rating or role attached to each link) and receive the frames stored on the record of that section with the same number, even when that record belonged to a project the reader cannot access. That record is now checked against the reader's projects first; when it is out of reach the dataframe comes back empty, exactly as for a record with no frames.
