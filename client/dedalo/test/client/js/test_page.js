@@ -60,7 +60,11 @@ describe("PAGE TEST", function() {
 		// a dev checkout's dedalo_build is null (WC-2026-08-23-build-provenance)
 		const text = (info_data) => render_debug_info_bar({data : {info_data}})
 			.querySelector('.dedalo_version').textContent
+		// the bar falls back to the page's own build, which a release install has
+		const page_build = page_globals.dedalo_build
+		page_globals.dedalo_build = null
 		const dev = text({dedalo_version : '7.0.0-dev', dedalo_build : null})
+		page_globals.dedalo_build = page_build
 		assert.equal(dev, 'Code v. 7.0.0-dev')
 		assert.notInclude(dev, 'null')
 		// CONTROL: a release's build date is shown
