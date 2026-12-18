@@ -26,7 +26,11 @@
  *
  * The waits honour the running job's signal (media/job_scope.ts): a stopped job
  * leaves the queue or its pause at once, and its place still releases the next
- * caller — never before the caller ahead of it has finished.
+ * caller — never before the caller ahead of it has finished. A FOREGROUND tool
+ * preview runs its waits under its HTTP client's signal the same way
+ * (tools/module.ts whileCallerWaits, RCZ-166): a caller who went away leaves the
+ * queue and its request never fires. The queue's LENGTH and a waiting person's
+ * longest wait are not capped here (an open owner decision, RCZ-166).
  */
 
 import { currentJobSignal } from '../media/job_scope.ts';

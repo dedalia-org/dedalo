@@ -464,9 +464,13 @@ function skip(
 	run.report.skipped.push(entry);
 }
 
+/**
+ * A link to `record`, its `type` LEFT to the save door, which derives it from the
+ * component's own config_relation (RCZ-056): the ontology decides what kind of
+ * link a mapped field holds, not the importer.
+ */
 function locatorTo(record: BoundRecord, componentTipo: string): RdfPlanItem {
 	return {
-		type: 'dd151',
 		section_tipo: record.section_tipo,
 		section_id: record.section_id,
 		from_component_tipo: componentTipo,

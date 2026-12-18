@@ -39,6 +39,7 @@ import {
 	type ToolResponse,
 	type ToolServerModule,
 	toolRequestId,
+	whileCallerWaits,
 } from '../../../src/core/tools/module.ts';
 import {
 	type AbstractLangs,
@@ -64,7 +65,6 @@ import type { RawSource } from './lib/sources/types.ts';
 const ARTICLE_TYPOLOGY_SECTION_ID = 8;
 const ISSN_TYPE_SECTION_ID = 2;
 
-const RELATION_TYPE_LINK = 'dd151';
 const IMPORT_KEY_DIR = 'bibliography_acquisition';
 
 const ADAPTERS = [ojsOaiAdapter];
@@ -150,13 +150,15 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
 	const adapter = findAdapterOrThrow(url);
 
-	const acquisition = await adapter.acquire(url, (current, total) => {
-		context.publishProgress?.({
-			msg: `Fetching article ${current} of ${total}`,
-			counter: current,
-			total,
-		});
-	});
+	const acquisition = await whileCallerWaits(context, () =>
+		adapter.acquire(url, (current, total) => {
+			context.publishProgress?.({
+				msg: `Fetching article ${current} of ${total}`,
+				counter: current,
+				total,
+			});
+		}),
+	);
 	const firstPage = acquisition.pages[0];
 	if (firstPage === undefined) {
 		throw new DedaloError('tool.action_failed', {
@@ -539,7 +541,6 @@ async function linkSeries(
 				value: [
 					{
 						id: 1,
-						type: RELATION_TYPE_LINK,
 						section_id: seriesSectionId,
 						section_tipo: T().seriesSection,
 						from_component_tipo: T().seriesRelation,
@@ -579,7 +580,6 @@ async function linkFixedTerm(
 				value: [
 					{
 						id: 1,
-						type: RELATION_TYPE_LINK,
 						section_id: targetSectionId,
 						section_tipo: targetSectionTipo,
 						from_component_tipo: componentTipo,
@@ -741,7 +741,6 @@ async function linkAuthors(
 				action: 'set_data',
 				value: personSectionIds.map((personSectionId, index) => ({
 					id: index + 1,
-					type: RELATION_TYPE_LINK,
 					section_id: personSectionId,
 					section_tipo: T().peopleSection,
 					from_component_tipo: T().authorship,

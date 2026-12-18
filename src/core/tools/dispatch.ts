@@ -200,6 +200,7 @@ export async function dispatchToolRequest(
 	source: { model?: unknown; action?: unknown },
 	options: unknown,
 	clientIp?: string,
+	clientSignal?: AbortSignal,
 ): Promise<ToolResponse> {
 	// Gate 1: options must be an object (PHP rejects non-object overrides).
 	if (options !== undefined && (typeof options !== 'object' || options === null)) {
@@ -281,6 +282,7 @@ export async function dispatchToolRequest(
 		options: optionRecord,
 		background: false,
 		clientIp,
+		clientSignal,
 	});
 }
 

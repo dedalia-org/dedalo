@@ -47,6 +47,7 @@ import {
 	type ToolResponse,
 	type ToolServerModule,
 	toolRequestId,
+	whileCallerWaits,
 } from '../../../src/core/tools/module.ts';
 import { acquireDedupLock } from './lib/acquisition/lock.ts';
 import { acquisitionHarvestDeps, acquisitionTargets as T } from './lib/domain/targets.ts';
@@ -57,10 +58,6 @@ import { jesusvicoAdapter } from './lib/sources/jesusvico/adapter.ts';
 import { numisbidsAdapter } from './lib/sources/numisbids/adapter.ts';
 import { sixbidAdapter } from './lib/sources/sixbid/adapter.ts';
 import type { RawSource, SourceAdapter } from './lib/sources/types.ts';
-
-// The generic non-reciprocal link relation type used everywhere else in this
-// codebase; numisdata147 declares no config_relation.relation_type override.
-const RELATION_TYPE_LINK = 'dd151';
 
 const IMPORT_KEY_DIR = 'numisdata_acquisition';
 
@@ -149,13 +146,15 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
 	const adapter = findAdapterOrThrow(url);
 
-	const acquisition = await adapter.acquire(url, (currentPage, totalPages, message) => {
-		context.publishProgress?.({
-			msg: message ?? `Fetching page ${currentPage} of ${totalPages}`,
-			counter: currentPage,
-			total: totalPages,
-		});
-	});
+	const acquisition = await whileCallerWaits(context, () =>
+		adapter.acquire(url, (currentPage, totalPages, message) => {
+			context.publishProgress?.({
+				msg: message ?? `Fetching page ${currentPage} of ${totalPages}`,
+				counter: currentPage,
+				total: totalPages,
+			});
+		}),
+	);
 	const firstPage = acquisition.pages[0];
 	if (firstPage === undefined) {
 		throw new DedaloError('tool.action_failed', {
@@ -782,7 +781,6 @@ async function linkCompany(
 				value: [
 					{
 						id: 1,
-						type: RELATION_TYPE_LINK,
 						section_id: entitySectionId,
 						section_tipo: T().entitySection,
 						from_component_tipo: T().auctionCompany,
@@ -999,7 +997,6 @@ async function linkAuction(
 				value: [
 					{
 						id: 1,
-						type: RELATION_TYPE_LINK,
 						section_id: auctionSectionId,
 						section_tipo: T().auctionSection,
 						from_component_tipo: T().auctionRelation,
@@ -1150,7 +1147,6 @@ async function linkType(
 				value: [
 					{
 						id: 1,
-						type: RELATION_TYPE_LINK,
 						section_id: typeSectionId,
 						section_tipo: T().typeSection,
 						from_component_tipo: T().typeRelation,

@@ -45,6 +45,7 @@ export const toolsApiActions: Record<string, ActionHandler> = {
 			(rqo.source ?? {}) as { model?: unknown; action?: unknown },
 			rqo.options,
 			context.clientIp,
+			context.clientSignal,
 		);
 		// Streaming tool responses (tool_export ndjson_stream, S2-34): the tool
 		// returns a ReadableStream through the existing outcome.stream seam so

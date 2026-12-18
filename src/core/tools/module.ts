@@ -16,6 +16,7 @@
  */
 
 import type { ApiEnvelope } from '../errors/schema.ts';
+import { currentJobSignal, runWithJobSignal } from '../media/job_scope.ts';
 import type { JobLane } from '../media/jobs.ts';
 import type { Principal } from '../security/permissions.ts';
 import type { ReadDoorPosture } from '../security/read_door.ts';
@@ -58,6 +59,14 @@ export interface ToolActionContext {
 	 */
 	signal?: AbortSignal;
 	/**
+	 * FOREGROUND twin of `signal`: fires when the HTTP client goes away
+	 * (ApiRequestContext.clientSignal, the same law — a write never reads it: a
+	 * handler that began writing finishes). Absent in the background and for an
+	 * in-process call. A handler that only READS a remote site hands it to its
+	 * waits through `whileCallerWaits`.
+	 */
+	clientSignal?: AbortSignal | undefined;
+	/**
 	 * The proxy-validated client address, for tool actions that append an
 	 * activity row (dd544 IP). Optional: a handler that logs nothing ignores it,
 	 * and the background executor carries the value captured at SUBMIT time —
@@ -80,6 +89,22 @@ export interface ToolActionContext {
 	 * the product to the job that is writing it without guessing.
 	 */
 	backgroundJobId?: string;
+}
+
+/**
+ * Run the READ-ONLY outbound phase of a handler for as long as somebody waits for
+ * it: every wait of the harvesting door inside `work` (the per-origin queue, its
+ * pace, robots.txt) and every request in flight ends when the client goes away, so
+ * an abandoned preview neither holds a place in a site's queue nor fires its
+ * request later (RCZ-166). In the background it is a no-op: the job's own scope
+ * already carries the stop. NEVER around a write — see `clientSignal`.
+ */
+export function whileCallerWaits<T>(
+	context: Pick<ToolActionContext, 'clientSignal'>,
+	work: () => T,
+): T {
+	if (context.clientSignal === undefined || currentJobSignal() !== undefined) return work();
+	return runWithJobSignal(context.clientSignal, work);
 }
 
 /**
