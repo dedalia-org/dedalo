@@ -7,11 +7,13 @@
  * went out, minutes later, for nobody.
  *
  *   A  the two acquisition tools' real `preview_url`, through the real `tool_request` door,
- *      queued behind a held turn: the client goes away → the call ends at once, and
- *      the place it leaves admits nobody before the holder is done.
+ *      queued behind a held turn: the client goes away → the call ends at once, in the
+ *      queue (`stage: 'queue'`).
  *   B  the two handlers alone, so a tool whose handler stops passing the signal is red
  *      on its own.
  *   C  a background call keeps the JOB's signal: a client signal never replaces it.
+ *   D  census: who runs under `whileCallerWaits` or reads `clientSignal` outside the
+ *      request layer. Each is REVIEWED as read-only: a write never stops half-way.
  *
  * Nothing here reaches a site: robots.txt is answered by a scripted hop before the call,
  * and the request never gets its turn (the holder's turn outlives the assertion).
@@ -20,15 +22,18 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { toolsApiActions } from '../../src/core/api/handlers/dd_tools_api.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
-import { acquireTurn, clearPacingForTests } from '../../src/core/harvest/pacing.ts';
+import { acquireTurn, clearPacingForTests, originLoad } from '../../src/core/harvest/pacing.ts';
 import { clearRobotsCache, robotsPolicyFor } from '../../src/core/harvest/robots.ts';
 import { withHarvestTransportArmedForTests } from '../../src/core/harvest/transport_arming.ts';
 import { currentJobSignal, runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { whileCallerWaits } from '../../src/core/tools/module.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const toolRequest = toolsApiActions.tool_request as NonNullable<
@@ -71,6 +76,7 @@ const settled = async (call: Promise<unknown>): Promise<unknown> =>
 describe('RCZ-166 — a foreground preview waits only as long as its caller', () => {
 	for (const { tool, url } of PREVIEWS) {
 		test(`A: ${tool} preview_url through the door ends when the client goes`, async () => {
+			await getLoadedTool(tool); // the cold registry load is not the wait under test
 			const release = await holdTheSite(url);
 			const client = new AbortController();
 			const call = toolRequest(
@@ -84,9 +90,9 @@ describe('RCZ-166 — a foreground preview waits only as long as its caller', ()
 				} as never,
 			);
 			const answer = settled(call);
-			await Bun.sleep(50);
+			while (originLoad(new URL(url).origin) < 2) await Bun.sleep(5); // the holder and this call
 			client.abort();
-			expect(await answer).toMatchObject({ coordinates: { reason: 'aborted' } });
+			expect(await answer).toMatchObject({ coordinates: { reason: 'aborted', stage: 'queue' } });
 			release();
 		}, 20_000);
 
@@ -122,4 +128,37 @@ describe('RCZ-166 — a foreground preview waits only as long as its caller', ()
 		).toBe(job);
 		expect(whileCallerWaits({}, currentJobSignal)).toBeUndefined();
 	});
+});
+
+/** Every tool-layer site that ends with its caller, and why it can: it only reads. */
+const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
+	'src/core/tools/dispatch.ts': { count: 2, reason: 'hands the signal to the handler context' },
+	'src/core/tools/module.ts': { count: 5, reason: 'the definition itself' },
+	'tools/tool_bibliography_acquisition/server/index.ts': {
+		count: 1,
+		reason: 'preview_url: fetches and parses a page; commit_publications is another action',
+	},
+	'tools/tool_numisdata_acquisition/server/index.ts': {
+		count: 1,
+		reason: 'preview_url: fetches and parses a page; commit_lots is another action',
+	},
+};
+
+test('D: only reviewed, read-only work ends with its caller', () => {
+	const repo = join(import.meta.dir, '..', '..');
+	const SITE = /\bwhileCallerWaits\s*[(<]|\bclientSignal\b/g;
+	const found: Record<string, number> = {};
+	let scanned = 0;
+	for (const root of ['src/core/tools', 'src/ai', 'src/external', 'tools']) {
+		for (const path of new Bun.Glob(`${root}/**/*.ts`).scanSync({ cwd: repo })) {
+			if (path.endsWith('.test.ts')) continue;
+			scanned++;
+			const hits = stripComments(readFileSync(join(repo, path), 'utf8')).match(SITE);
+			if (hits !== null) found[path] = hits.length;
+		}
+	}
+	expect(scanned).toBeGreaterThan(200);
+	expect(found).toEqual(
+		Object.fromEntries(Object.entries(REVIEWED_READS).map(([file, entry]) => [file, entry.count])),
+	);
 });

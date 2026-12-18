@@ -59,3 +59,15 @@
   The scratch persist stays after the commit (it swallows its own failure).
 - **Gate reconciliation:** `test/unit/temporal_add_new_element_tx_native.test.ts` legs 1–3. No
   parity fixture records a temporal save on a self-targeting portal → no fixture change.
+
+## Addendum 2026-12-18 — links made by an import tool carry the component's type (RCZ-056)
+
+- `tool_import_rdf` (every link and intermediate), `tool_numisdata_acquisition` (an auction's
+  company, a lot's auction, a lot's type) and `tool_bibliography_acquisition` (series, fixed
+  terms, authors) stored every link as `type: 'dd151'`. Now they send the address and the save
+  door stamps the type the component declares (`config_relation.relation_type`, else `dd151`).
+- A stored `dd151` on a field that declares another type is not rewritten.
+- The MCP tools' half is WC-2026-12-18-mcp-tool-door item 4.
+- **Gates:** `test/unit/mcp_link_type_native.test.ts`,
+  `tool_numisdata_acquisition_commit_native.test.ts`,
+  `tool_bibliography_acquisition_commit_native.test.ts`. No parity fixture records these writes.

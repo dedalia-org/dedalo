@@ -118,6 +118,8 @@ const component = (tipo: string, parent: string, model: string, translatable = f
 });
 
 const T = TARGETS;
+/** Relations whose links are of another type than the general dd151 (RCZ-056). */
+const INDEX_LINK = { properties: { config_relation: { relation_type: 'dd96' } } };
 const SITUATION = situation({
 	tld: 'zzbqa',
 	name: 'bibliography acquisition commit',
@@ -125,18 +127,18 @@ const SITUATION = situation({
 		section(T.publication),
 		component(T.code, T.publication, 'component_input_text'),
 		component(T.title, T.publication, 'component_input_text', true),
-		component(T.authorship, T.publication, 'component_autocomplete'),
+		{ ...component(T.authorship, T.publication, 'component_autocomplete'), ...INDEX_LINK },
 		component(T.personalName, T.publication, 'component_input_text'),
 		component(T.pages, T.publication, 'component_input_text'),
 		component(T.abstract, T.publication, 'component_text_area', true),
 		component(T.publisher, T.publication, 'component_input_text'),
-		component(T.seriesRelation, T.publication, 'component_portal'),
+		{ ...component(T.seriesRelation, T.publication, 'component_portal'), ...INDEX_LINK },
 		component(T.seriesNumber, T.publication, 'component_input_text'),
 		component(T.publicationDate, T.publication, 'component_date'),
 		component(T.url, T.publication, 'component_iri'),
 		component(T.pdfUri, T.publication, 'component_iri'),
 		component(T.document, T.publication, 'component_pdf'),
-		component(T.typologyRelation, T.publication, 'component_select'),
+		{ ...component(T.typologyRelation, T.publication, 'component_select'), ...INDEX_LINK },
 		component(T.standardNumber, T.publication, 'component_input_text'),
 		component(T.standardNumberTypeRelation, T.publication, 'component_select'),
 		section(T.peopleSection),
@@ -315,6 +317,13 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 				T.authorship,
 			]),
 		);
+		const [links] = (await sql.unsafe(
+			'SELECT relation AS bag FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[T.publication, result?.section_id],
+		)) as { bag: Record<string, { type: string }[]> }[];
+		for (const tipo of [T.authorship, T.seriesRelation, T.typologyRelation]) {
+			expect([tipo, links?.bag[tipo]?.map((link) => link.type)]).toEqual([tipo, ['dd96']]);
+		}
 		expect(run).toBeGreaterThan(0);
 		const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 		const minted = (await sql.unsafe(

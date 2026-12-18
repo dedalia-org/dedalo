@@ -11,14 +11,16 @@
  *   A  rules naming one (field, language) are ONE save: every value stored, in
  *      order, ONE Time Machine row — for N rules and for 4N.
  *   B  fills past the budget are refused `request.budget_exceeded` with NO record
- *      created; CONTROL: the same call under the default budget creates it.
+ *      created and no work begun: the refusal comes while another call holds the
+ *      section's creation lock; CONTROL: the default budget creates it.
  *   C  the weight law: N equal fills of distinct saves cost what they write
- *      together (each save rewrites the row the earlier ones filled).
+ *      together (each save rewrites the row the earlier ones filled), as a law and as
+ *      what dedalo_find_or_create really spends on K languages.
  *   D  a field named by its label is charged per scan: 4N rules spend 4x what N do.
  *   E  set_field / save_component charge their value too.
  *
- * Mutants (red here): one save per rule → A; chargeSaves after the creation → B;
- * each save charged its own bytes alone → C; chargeLabelScan a no-op → D;
+ * Mutants (red here): one save per rule → A; chargeSaves after the lock, inside the transaction → B;
+ * each save charged its own bytes alone (in chargeSaves, or by findOrCreate's loop) → C; chargeLabelScan a no-op → D;
  * chargeSaves removed from setField / saveComponentValue → E.
  */
 
@@ -27,13 +29,14 @@ import { chargeSaves } from '../../src/ai/mcp/save_weight.ts';
 import { findOrCreate, setField } from '../../src/ai/mcp/tools/fields_write.ts';
 import { saveComponentValue } from '../../src/ai/mcp/tools/records_write.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { acquireNodeLock, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { labelByTipo } from '../../src/core/ontology/labels.ts';
 import { emissionBytesPerUnit } from '../../src/core/resolve/emission_budget.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { sweepActivityRows } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
@@ -52,6 +55,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
+	await sweepActivityRows(SECTION, created);
 });
 
 async function fill(match: string, values: string[], field = FIELD): Promise<number> {
@@ -120,7 +124,22 @@ describe('RCZ-058 — find_or_create', () => {
 		const heavy = ['x'.repeat(200 * emissionBytesPerUnit())];
 		const call = () => fill(match, heavy);
 		const tight = new RequestBudget(150);
-		expect(await codeOf(() => runWithRequestBudget(tight, call))).toBe('request.budget_exceeded');
+		const held = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const holder = withTransaction(async () => {
+			await acquireNodeLock(SECTION, 'mcp_find_or_create');
+			held.resolve();
+			await release.promise;
+		});
+		await held.promise;
+		const refused = codeOf(() => runWithRequestBudget(tight, call));
+		const first = await Promise.race([
+			refused,
+			Bun.sleep(3_000).then(() => 'it waited for the lock'),
+		]);
+		release.resolve();
+		await Promise.all([holder, refused]);
+		expect(first).toBe('request.budget_exceeded');
 		expect(await holding(match)).toBe(0);
 		expect(await codeOf(() => runWithRequestBudget(new RequestBudget(), call))).toBe('ok');
 		expect(await holding(match)).toBe(1);
@@ -134,6 +153,23 @@ describe('RCZ-058 — find_or_create', () => {
 		expect(ten).toBeGreaterThan(50 * one); // 1+2+…+10 = 55 rows' worth, not 10
 		const batch = await spentBy(async () => chargeSaves([Array.from({ length: 10 }, () => value)]));
 		expect(batch).toBeLessThan(12 * one); // the same values in ONE save: written once
+	});
+
+	test('C: find_or_create spends the row each language rewrites, not each value alone', async () => {
+		const value = 'x'.repeat(100 * emissionBytesPerUnit());
+		const spend = (langs: string[]) =>
+			spentBy(async () => {
+				const result = await findOrCreate(ROOT, {
+					section_tipo: SECTION,
+					match: [{ field: FIELD, value: unique(), lang: 'lg-nolan' }],
+					set: langs.map((lang) => ({ field: FIELD, value, lang })),
+				});
+				created.push(result.section_id);
+			});
+		const one = await spend(['lg-spa']);
+		const four = await spend(['lg-spa', 'lg-eng', 'lg-cat', 'lg-fra']);
+		expect(one).toBeGreaterThanOrEqual(100);
+		expect(four).toBeGreaterThan(7 * one); // 1+2+3+4 = 10 rows' worth, not 4
 	});
 
 	test('D: a field named by its label is charged per scan of the section', async () => {

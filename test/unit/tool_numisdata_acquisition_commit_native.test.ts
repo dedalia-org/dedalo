@@ -120,6 +120,9 @@ const section = (tipo: string) => ({
 	term: { 'lg-eng': `zz ${tipo}`, 'lg-spa': `zz ${tipo}` },
 });
 
+/** A relation whose links are of another type than the general dd151 (RCZ-056). */
+const INDEX_LINK = { properties: { config_relation: { relation_type: 'dd96' } } };
+
 /** A face portal's explicit request_config: its one target is the image section. */
 const imagePortalConfig = {
 	source: {
@@ -138,7 +141,10 @@ const SITUATION = situation({
 		component(TARGETS.diameter, TARGETS.object, 'component_number'),
 		component(TARGETS.inventoryNumber, TARGETS.object, 'component_input_text'),
 		component(TARGETS.dateText, TARGETS.object, 'component_input_text', true),
-		component(TARGETS.auctionRelation, TARGETS.object, 'component_autocomplete'),
+		{
+			...component(TARGETS.auctionRelation, TARGETS.object, 'component_autocomplete'),
+			...INDEX_LINK,
+		},
 		component(TARGETS.obverseDesign, TARGETS.object, 'component_text_area', true),
 		component(TARGETS.reverseDesign, TARGETS.object, 'component_text_area', true),
 		component(TARGETS.publicRemark, TARGETS.object, 'component_text_area', true),
@@ -156,7 +162,10 @@ const SITUATION = situation({
 			properties: imagePortalConfig,
 		},
 		section(TARGETS.auctionSection),
-		component(TARGETS.auctionCompany, TARGETS.auctionSection, 'component_autocomplete'),
+		{
+			...component(TARGETS.auctionCompany, TARGETS.auctionSection, 'component_autocomplete'),
+			...INDEX_LINK,
+		},
 		component(TARGETS.auctionNumberTitle, TARGETS.auctionSection, 'component_input_text'),
 		component(TARGETS.auctionCode, TARGETS.auctionSection, 'component_input_text', true),
 		section(TARGETS.entitySection),
@@ -425,11 +434,11 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		// The lot is linked to THAT Auction, and the Auction to its Entity.
 		const auctionLink = await relationOf(TARGETS.object, objectId, TARGETS.auctionRelation);
 		expect(auctionLink).toMatchObject([
-			{ section_tipo: TARGETS.auctionSection, section_id: auctionIds[0] },
+			{ type: 'dd96', section_tipo: TARGETS.auctionSection, section_id: auctionIds[0] },
 		]);
 		expect(
 			await relationOf(TARGETS.auctionSection, auctionIds[0] as number, TARGETS.auctionCompany),
-		).toHaveLength(1);
+		).toMatchObject([{ type: 'dd96', section_tipo: TARGETS.entitySection }]);
 		// Both faces: two image records, one per portal.
 		expect(result?.images_created).toHaveLength(2);
 		const images = await idsOf(TARGETS.imageSection);

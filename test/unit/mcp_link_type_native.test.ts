@@ -12,8 +12,11 @@
  *      the inverse reader (findInverseReferences, type dd96) names the host;
  *      CONTROL: a plain portal stores dd151.
  *   B  portal_unlink removes that link.
- *   C  census: no code outside src/core that builds a locator names a relation type.
- *      The two that do are READS (an inverse-search filter, a computed diffusion
+ *   D  the RDF importer's link onto the same portal is dd96 too (the two acquisition
+ *      tools' links: their own commit gates, on portals that declare dd96).
+ *   C  census: no code outside src/core names a relation type, as a tipo literal in any
+ *      position or as a *RELATION_TYPE* constant.
+ *      The ones that do are READS (an inverse-search filter, a computed diffusion
  *      value), each named with its reason and count.
  *
  * Mutants (red here): `type: 'dd151'` back in conformLocatorValue → A + C; back in
@@ -32,10 +35,13 @@ import {
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { findInverseReferences } from '../../src/core/search/search_related.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { sweepActivityRows } from '../helpers/activity_rows.ts';
+import { executeRdfImport } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
+import type { RdfImportPlan } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
+import { sweepActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
@@ -52,6 +58,53 @@ const HOST_ID = 946781;
 const TARGET_ID = 946782;
 const target = { section_tipo: HOST, section_id: TARGET_ID };
 const created: number[] = [];
+const bulkRuns: number[] = [];
+const RDF_BASE = { ontology_tipo: 'zzmcplt9', rdf_predicate: 'zz:linked' };
+const RDF_TERM = `https://zz-rcz056.test/${crypto.randomUUID()}`;
+/** One linked resource, found or created on test3, and the link to it. */
+const RDF_LINK_PLAN: RdfImportPlan = {
+	subject: 'https://zz-rcz056.test/subject',
+	class_tipo: 'zzmcplt8',
+	section_tipo: HOST,
+	ops: [
+		{
+			...RDF_BASE,
+			op: 'find_or_create',
+			key: 'term',
+			class_tipo: 'zzmcplt8',
+			section_tipo: HOST,
+			match_component_tipo: 'test140',
+			match_model: 'component_iri',
+			match_lang: 'lg-nolan',
+			match_value: RDF_TERM,
+			match_item: { iri: RDF_TERM },
+			needs_fetch_iri: null,
+		},
+		{
+			...RDF_BASE,
+			op: 'link',
+			target: { kind: 'caller' },
+			section_tipo: HOST,
+			component_tipo: INDEX_PORTAL,
+			model: null,
+			to: { kind: 'found_or_created', key: 'term' },
+			to_section_tipo: HOST,
+		},
+	],
+};
+
+/** The dd800 run records the import minted, their history and their activity rows. */
+async function sweepBulkRuns(): Promise<void> {
+	const table = (await getMatrixTableFromTipo('dd800')) as string;
+	for (const id of bulkRuns) {
+		for (const from of [table, 'matrix_time_machine']) {
+			await sql.unsafe(`DELETE FROM "${from}" WHERE section_tipo = 'dd800' AND section_id = $1`, [
+				id,
+			]);
+		}
+	}
+	await sweepRecordActivityRows('dd800', bulkRuns);
+}
 
 async function buildPortal(tipo: string, properties: Record<string, unknown>): Promise<void> {
 	await sql.unsafe(
@@ -97,7 +150,10 @@ beforeAll(async () => {
 	await clearOntologyDerivedCaches();
 	await createScratchRecord(HOST, TARGET_ID, {});
 });
-afterAll(purge);
+afterAll(async () => {
+	await purge();
+	await sweepBulkRuns();
+});
 
 async function freshHost(): Promise<void> {
 	await cleanScratchRecord(HOST, HOST_ID);
@@ -136,6 +192,20 @@ describe('RCZ-056 — the stored type is the component’s', () => {
 		expect(await typesOf(INDEX_PORTAL, result.section_id)).toEqual(['dd96']);
 	});
 
+	test('D: an RDF import onto a dd96 portal stores dd96', async () => {
+		await freshHost();
+		const report = await executeRdfImport({
+			caller: address,
+			plans: [RDF_LINK_PLAN],
+			principal: ROOT,
+			bulkLabel: 'mcp_link_type_native',
+		});
+		if (report.bulk_process_id !== null) bulkRuns.push(report.bulk_process_id);
+		created.push(...report.created.map((made) => made.section_id));
+		expect(report.iris[0]?.error).toBeNull();
+		expect(await typesOf(INDEX_PORTAL)).toEqual(['dd96']);
+	});
+
 	test('B: portal_unlink removes the dd96 link it made', async () => {
 		await freshHost();
 		await portalLink(ROOT, { ...address, field: INDEX_PORTAL, target });
@@ -158,8 +228,8 @@ const REVIEWED: Record<string, { count: number; reason: string }> = {
 };
 
 test('C: no writer outside src/core names a relation type', () => {
-	// A literal dd_relation type under a `type` key or in a RELATION_TYPE_* constant.
-	const NAMED = /\btype\s*:\s*['"`]dd\d+['"`]|\bRELATION_TYPE_[A-Z_]+\b/g;
+	// A relation-type tipo as a whole literal, wherever it stands, or a constant that holds one.
+	const NAMED = /['"`]dd(?:47|48|96|151|490|675)['"`]|\b(?:[A-Z]+_)?RELATION_TYPE(?:_[A-Z]+)*\b/g;
 	const found: Record<string, number> = {};
 	let scanned = 0;
 	const paths = ['src/ai', 'src/external', 'src/diffusion', 'tools'].flatMap((root) => [
@@ -172,7 +242,16 @@ test('C: no writer outside src/core names a relation type', () => {
 		if (hits !== null) found[path] = hits.length;
 	}
 	expect(scanned).toBeGreaterThan(200);
-	expect('	type: "dd151",'.match(NAMED)).not.toBeNull(); // the probe sees a planted one
+	for (const planted of [
+		'	type: "dd151",',
+		"const LINK = 'dd151';",
+		"locator.type = 'dd96'",
+		"{ 'type': 'dd151' }",
+		'{ type: PARENT_RELATION_TYPE }',
+		'{ type: RELATION_TYPE_LINK }',
+	]) {
+		expect([planted, planted.match(NAMED)?.length]).toEqual([planted, 1]);
+	}
 	expect(found).toEqual(
 		Object.fromEntries(Object.entries(REVIEWED).map(([file, entry]) => [file, entry.count])),
 	);

@@ -27,6 +27,7 @@ import { mcpSessionIdFor } from '../../src/core/api/handlers/dd_mcp_api.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
+import { sweepActivityRows } from '../helpers/activity_rows.ts';
 import {
 	installAuthzDoorFixture,
 	removeAuthzDoorFixture,
@@ -96,6 +97,7 @@ describe('RCZ-282 — both doors refuse every write under an empty allowlist', (
 			else process.env[key] = value;
 		}
 		for (const id of created) await cleanScratchRecord('test3', id);
+		await sweepActivityRows('test3', created);
 		await removeAuthzDoorFixture();
 	});
 

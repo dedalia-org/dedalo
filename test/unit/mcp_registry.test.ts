@@ -24,6 +24,21 @@ import {
 } from '../../src/ai/mcp/registry.ts';
 import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
 
+/** Every `lang` a tool takes; `~` marks one reached through a recursive schema. */
+const LANG_INPUTS = [
+	'dedalo_count_records.filter~.lang',
+	'dedalo_describe_section.lang',
+	'dedalo_find_or_create.match.lang',
+	'dedalo_find_or_create.set.lang',
+	'dedalo_list_sections.lang',
+	'dedalo_read_record.lang',
+	'dedalo_save_component.lang',
+	'dedalo_search_records.filter~.lang',
+	'dedalo_search_section.filter.lang',
+	'dedalo_set_field.lang',
+	'dedalo_upload_media.lang',
+];
+
 /** Write tools that only ever ADD (a record, a link). */
 const ADDITIVE_WRITE_TOOLS = [
 	'dedalo_create_record',
@@ -86,7 +101,8 @@ describe('MCP tool registry (shared-catalog gate)', () => {
 			}
 		};
 		for (const spec of TOOL_REGISTRY) walk(z.object(spec.inputShape), spec.name);
-		expect(langs.length).toBeGreaterThanOrEqual(8);
+		// Exact, so a schema kind the walk stops descending into is loud; `~` = a recursive filter.
+		expect(langs.sort()).toEqual(LANG_INPUTS);
 	});
 
 	// RCZ-177 / DATA-06: the hint is what a host reads before asking a human to confirm.

@@ -264,6 +264,11 @@ export function trackedOrigins(): number {
 	return originPaces.size;
 }
 
+/** Callers queued, waiting or holding the turn on one origin — observability for the gates. */
+export function originLoad(origin: string): number {
+	return originPaces.get(origin)?.waiting ?? 0;
+}
+
 /**
  * Forget every origin's pace — TEST ISOLATION ONLY (a gate must not inherit the
  * previous gate's `nextAt`). A waiter already queued keeps its own place.

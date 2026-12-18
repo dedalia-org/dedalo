@@ -10,7 +10,9 @@
    HTTP dispatcher asked). Now any write tool is refused with `auth.maintenance` for every
    account but root, at every door, judged per call. Read tools over stdio are unchanged.
 2. **`lang`.** Any string of any length → the language-tag grammar of the request side
-   (`tool_spec.ts toolLang`); anything else is the tool's ordinary invalid-input answer.
+   (`tool_spec.ts toolLang`); anything else is the tool's ordinary invalid-input answer. A
+   search CLAUSE's `lang` is the one exception: it takes the search grammar
+   (`toolSearchLang`), which also admits the `all` sentinel.
 3. **Saves are weighed.** A tool call could save any number of fields, each rewriting the whole
    row, for a constant charge. Now the values are charged against the request budget before the
    first write; past it: `request.budget_exceeded`, nothing written. `dedalo_find_or_create`
