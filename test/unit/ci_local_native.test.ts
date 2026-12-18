@@ -117,6 +117,7 @@ import {
 	unitBinsFault,
 	workingTreeLists,
 } from '../../scripts/ci_local.ts';
+import { formatDrift } from '../../scripts/lib/red_baseline.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
@@ -528,6 +529,32 @@ describe('parseStages — fixture outputs of the tier protocol', () => {
 		expect(stage?.drift).toEqual(['REGRESSIONS: test/unit/y.test.ts › newly red']);
 		expect(stage?.fix_hint).toContain('REGRESSION');
 		expect(stage?.fix_hint).not.toContain('improvement-only drift');
+	});
+
+	test('a RUNNER fault is captured, and no stage tells the operator to record it', () => {
+		// The block as red_baseline.ts formatDrift prints it, first line and continuation.
+		const block = formatDrift({
+			regressions: [],
+			stale: [],
+			summary: [],
+			vacuity: [],
+			runner: ['1 error(s) OUTSIDE a named test (exit 1)\nzz late failure'],
+			floors: [],
+			floorsStale: [],
+			floorsSilent: [],
+		});
+		for (const label of [
+			'unit tier (test/unit + test/integration) vs its frozen red baseline',
+			'parity tier vs its frozen red baseline',
+			'recording engineering/unit_baseline.json',
+		]) {
+			const [stage] = parseStages('db_tier', `== db_tier: ${label}\n${block}\n== db_tier: RED`, 1);
+			expect(stage?.drift.join('\n'), label).toContain(
+				'RUNNER: 1 error(s) OUTSIDE a named test (exit 1)',
+			);
+			expect(stage?.fix_hint, label).toContain('fix that error');
+			expect(stage?.fix_hint, label).not.toMatch(/--allow-regression|bank |--record/);
+		}
 	});
 
 	test('a non-zero exit with no RED stage: the running stage is where it died; none at all is "tier start"', () => {

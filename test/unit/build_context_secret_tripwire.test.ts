@@ -113,7 +113,7 @@ import { BuildContext, compilePattern } from '../helpers/dockerignore_matcher.ts
 import { engineSourceFiles } from '../helpers/engine_source_corpus.ts';
 import { stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
-import { scratchDir } from '../helpers/scratch_dir.ts';
+import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 
 // The installer's release identity is the checkout's: a dev checkout names no image,
 // so these cases are written for a STABLE installer (test/helpers/installer_identity.ts).
@@ -530,46 +530,50 @@ describe('C. every path a tracked .gitignore treats as ignorable is out of the b
 
 	test('a NEW negation in any tracked .gitignore is covered the day it is written', () => {
 		const scratch = scratchDir('dedalo-reinclude-');
-		const git = (...args: string[]) =>
-			Bun.spawnSync(['git', '-C', scratch, ...args], { stdout: 'pipe', stderr: 'pipe' }).exitCode;
-		const write = (path: string, text: string) => {
-			mkdirSync(dirname(join(scratch, path)), { recursive: true });
-			writeFileSync(join(scratch, path), text);
-		};
-		// The inner negation is written BEFORE the outer one: the order must not decide.
-		write(
-			'.gitignore',
-			'*.log\n/pkg/data/*\n!/pkg/data/kept/inner/open/\n!/pkg/data/kept/\n/pkg/data/*/private/\n',
-		);
-		write('pkg/api/.gitignore', 'out/*\n!out/shipped/\ncoverage/\n');
-		write('pkg/data/kept/a.json', '{}');
-		write('pkg/data/kept/.env.example', 'A=\n');
-		write('pkg/api/out/shipped/b.json', '{}');
-		expect(git('init', '-q')).toBe(0);
-		expect(git('add', '-A')).toBe(0);
-		const context = new BuildContext(renderDockerignore(scratch));
-		const verdict = (paths: string[]) => paths.map((path) => [path, context.excludes(path)]);
-		const out = [
-			'pkg/data/kept/server.KEY',
-			'pkg/data/kept/deep/.env',
-			'pkg/data/kept/deep/run.log',
-			'pkg/data/kept/private/x.json',
-			'pkg/data/kept/inner/open/site.crt',
-			'pkg/data/kept/inner/open/run.log',
-			'pkg/data/other/x.json',
-			'pkg/api/out/shipped/tls.pem',
-			'pkg/api/out/shipped/coverage/index.html',
-			'pkg/api/out/shipped/deep/coverage/index.html',
-			'pkg/api/out/other.json',
-		];
-		const kept = [
-			'pkg/data/kept/a.json',
-			'pkg/data/kept/.env.example', // tracked sample: named, after the shapes
-			'pkg/data/kept/coverage/x.json', // the nested rule stays in its own directory
-			'pkg/api/out/shipped/b.json',
-		];
-		expect(verdict(out)).toEqual(out.map((path) => [path, true]));
-		expect(verdict(kept)).toEqual(kept.map((path) => [path, false]));
+		try {
+			const git = (...args: string[]) =>
+				Bun.spawnSync(['git', '-C', scratch, ...args], { stdout: 'pipe', stderr: 'pipe' }).exitCode;
+			const write = (path: string, text: string) => {
+				mkdirSync(dirname(join(scratch, path)), { recursive: true });
+				writeFileSync(join(scratch, path), text);
+			};
+			// The inner negation is written BEFORE the outer one: the order must not decide.
+			write(
+				'.gitignore',
+				'*.log\n/pkg/data/*\n!/pkg/data/kept/inner/open/\n!/pkg/data/kept/\n/pkg/data/*/private/\n',
+			);
+			write('pkg/api/.gitignore', 'out/*\n!out/shipped/\ncoverage/\n');
+			write('pkg/data/kept/a.json', '{}');
+			write('pkg/data/kept/.env.example', 'A=\n');
+			write('pkg/api/out/shipped/b.json', '{}');
+			expect(git('init', '-q')).toBe(0);
+			expect(git('add', '-A')).toBe(0);
+			const context = new BuildContext(renderDockerignore(scratch));
+			const verdict = (paths: string[]) => paths.map((path) => [path, context.excludes(path)]);
+			const out = [
+				'pkg/data/kept/server.KEY',
+				'pkg/data/kept/deep/.env',
+				'pkg/data/kept/deep/run.log',
+				'pkg/data/kept/private/x.json',
+				'pkg/data/kept/inner/open/site.crt',
+				'pkg/data/kept/inner/open/run.log',
+				'pkg/data/other/x.json',
+				'pkg/api/out/shipped/tls.pem',
+				'pkg/api/out/shipped/coverage/index.html',
+				'pkg/api/out/shipped/deep/coverage/index.html',
+				'pkg/api/out/other.json',
+			];
+			const kept = [
+				'pkg/data/kept/a.json',
+				'pkg/data/kept/.env.example', // tracked sample: named, after the shapes
+				'pkg/data/kept/coverage/x.json', // the nested rule stays in its own directory
+				'pkg/api/out/shipped/b.json',
+			];
+			expect(verdict(out)).toEqual(out.map((path) => [path, true]));
+			expect(verdict(kept)).toEqual(kept.map((path) => [path, false]));
+		} finally {
+			removeScratchDir(scratch);
+		}
 	});
 
 	test('a NESTED rule never reaches outside the directory that declared it', () => {

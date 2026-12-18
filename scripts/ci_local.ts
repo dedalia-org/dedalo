@@ -907,6 +907,9 @@ function newStage(name: string): Stage {
  * drift that the repo refuses until it is re-recorded is the red this repo hits most.
  */
 function fixHint(stage: Stage): string {
+	// No baseline can hold it and every writer refuses it, so no stage's own hint applies.
+	if (stage.drift.some((entry) => entry.startsWith('RUNNER:')))
+		return 'the runner reported an error NO test name carries (see drift, RUNNER): fix that error — it can be neither banked nor re-recorded';
 	const name = stage.name.toLowerCase();
 	const text = stage.lines.join('\n');
 	const ratchet =
