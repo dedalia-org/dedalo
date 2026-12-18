@@ -194,8 +194,9 @@ export const word_count: InfoWidgetDescriptor = {
 `widgets/registry.ts`.
 
 **4. Add a gate** naming the widget in a `test()` title
-(`test/parity/info_widget_differential.test.ts` for a real instance, or
-`test/unit/info_widget_ports.test.ts` for a synthetic one — see [R7](#r7-test-a-widget-without-an-ontology-instance)).
+(`test/unit/calculation_widget_native.test.ts` shows one that builds its own
+`component_info` node and records, `test/unit/info_widget_ports.test.ts` one
+with no node at all — see [R7](#r7-test-a-widget-without-an-ontology-instance)).
 The registry tripwire **requires** it.
 
 **5. Host it** on a `component_info` node ([R1](#r1-declare-a-widget-on-a-component_info-node)).
@@ -539,13 +540,13 @@ Key hygiene (from the test): **track every created row and delete it in
 `afterAll`** — a 0-row delete throws (the scratch-write law); also clear
 `matrix_time_machine`. Run with `bun test test/unit/info_widget_ports.test.ts`.
 
-!!! tip "Prefer a differential when an instance exists"
-    If the widget IS declared by a real ontology node, add a
-    `*_differential.test.ts` case that byte-compares `computeInfoWidgets` (or the
-    `get_widget_data` envelope) against the frozen fixture store
-    (`test/parity/info_widget_differential.test.ts`). Read the **Oracle Trap**
-    note in `AGENTS.md` first — a green differential with no fixture coverage
-    proves nothing.
+!!! tip "Prefer a built node to a synthetic call"
+    To cover the read path as well as the compute, build the situation: declare a
+    `component_info` node carrying the widget with `ensureSituation()`
+    (`src/core/test_data/`), create the records it reads, call
+    `computeInfoWidgets` and compare the emitted items with values you worked out
+    by hand. `test/unit/calculation_widget_native.test.ts` is the model to follow.
+    Never read a real installation's node: such a gate passes on one machine only.
 
 ---
 

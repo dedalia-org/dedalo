@@ -464,6 +464,38 @@ function legacyEnvelopeHits(file: string): string[] {
 	return out;
 }
 
+/** A repo file in code font: `src/…/x.ts`, with or without a `:line` after it. */
+const NAMED_FILE =
+	/`((?:test|src|scripts|client|tools|deploy|engineering|install|ci)\/[A-Za-z0-9_/.-]+\.(?:ts|js|json|md|sh|less|css|yml|service|gz))\b/g;
+function namedRepoFiles(text: string): string[] {
+	return [...text.matchAll(NAMED_FILE)].map((match) => match[1] as string);
+}
+/** Where a page's path may start: the repo, or the package or module the page is about. */
+const NAMED_FILE_ROOTS = [
+	'',
+	'client/dedalo',
+	'src/core/media',
+	'publication/site_builder',
+	'publication/site_builder/templates/basic',
+	'publication/host_agent',
+	'publication/server_api/v2',
+];
+const TUTORIAL = 'a file the reader creates by following the page';
+const PATTERN = 'a name pattern, not a file';
+/** Named, and rightly absent. EXACT: a row no page needs is red. */
+const NAMED_FILES_ABSENT: Readonly<Record<string, string>> = {
+	'src/core/components/component_info/widgets/oh/word_count.ts': TUTORIAL,
+	'src/core/components/component_phone/descriptor.ts': TUTORIAL,
+	'client/dedalo/core/component_phone/css/component_phone.less': TUTORIAL,
+	'src/core/components/component_qid/descriptor.ts': TUTORIAL,
+	'client/dedalo/core/area_numisdata/js/area_numisdata.js': TUTORIAL,
+	'src/core/components/component_X/descriptor.ts': PATTERN,
+	'src/core/components/component_xxx/descriptor.ts': PATTERN,
+	'src/core/section/section_list.ts': 'the page says there is no such module',
+	'install/db/dd_ontology_recovery.sql.gz': 'a legacy location of an installation’s own file',
+	'client/dedalo/core/common/js/utils/lzstring.js': 'history: where the copy lived before vendor/',
+};
+
 describe('docs current-engine tripwire', () => {
 	test('the corpus is the SHIPPED manual — exclude_docs is subtracted, and cannot swallow it', () => {
 		// Anti-vacuity for the subtraction itself: a pattern that matched the manual would
@@ -564,6 +596,32 @@ describe('docs current-engine tripwire', () => {
 		// MD_LINK / stripCode / the scheme filter that stops extracting them goes red here,
 		// not silently green once KNOWN_DEAD_ANCHORS is empty.
 		expect(resolvedFragments).toBeGreaterThanOrEqual(RESOLVED_FRAGMENT_FLOOR);
+	});
+
+	test('every repo file a page names in code font exists (RCZ-237)', () => {
+		// Three pages sent a widget author to a gate that was never in the repo, and one
+		// named a module by the directory it had moved out of. Links are checked above; a
+		// path outside docs/ is written in code font, which nothing read.
+		const offenders: string[] = [];
+		const seen = new Set<string>();
+		let resolvedPaths = 0;
+		for (const file of docsTextFiles()) {
+			if (!file.endsWith('.md') || file === 'change_log.md') continue;
+			for (const path of namedRepoFiles(readFileSync(join(DOCS_DIR, file), 'utf8'))) {
+				if (NAMED_FILE_ROOTS.some((root) => existsSync(join(REPO_ROOT, root, path)))) {
+					resolvedPaths++;
+				} else if (NAMED_FILES_ABSENT[path] !== undefined) seen.add(path);
+				else offenders.push(`docs/${file} → ${path}`);
+			}
+		}
+		expect(offenders, 'a page names a repo file that does not exist').toEqual([]);
+		const stale = Object.keys(NAMED_FILES_ABSENT).filter((path) => !seen.has(path));
+		expect(stale, 'no page names it any more, or it exists now — delete the row').toEqual([]);
+		expect(resolvedPaths).toBeGreaterThan(1_500);
+		// controls: what is read, and that a file which is nowhere is not resolved
+		expect(
+			namedRepoFiles('see `test/unit/x.test.ts` and `src/a/b.ts:12`, not `x.ts` or src/c.ts'),
+		).toEqual(['test/unit/x.test.ts', 'src/a/b.ts']);
 	});
 
 	test('the anchor slugger is mkdocs-faithful (controls)', () => {

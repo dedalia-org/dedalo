@@ -101,7 +101,7 @@ Two planes, one codebase:
 | **E Transform** | The surviving runtime parsers run as **pure functions** over typed atoms — an exact port of the old parser-chain state machine, fed the same per-lang grouping. Unknown parser fn = loud compile error, never a silent skip. | `src/diffusion/resolve/transform.ts`, `src/diffusion/parsers/` |
 | **F Projection** | The 5-rung language ladder (exact → nolan → main lang → any → null) collapses each field per output language; `empty_to_string` / `default_value` policies apply here, in exactly one place. Output: `ProjectedRow` per lang. | `src/diffusion/project/lang_ladder.ts` |
 | **G Write** | The format writer for `properties->diffusion->type` consumes rows/records behind a fixed session contract: `ensureSchema()` once per run (serialized, outside row transactions), idempotent `writeRows`/`removeRecords` per batch, `close()` finalizes (merge/zip/counts). | `src/diffusion/writers/`, `src/diffusion/targets/mariadb/` |
-| **H Ledger** | dd1758 activity rows (`published` per primary record), media markers, run report. | `src/core/resolve/diffusion_delete.ts` (`logDiffusionActivity`) |
+| **H Ledger** | dd1758 activity rows (`published` per primary record), media markers, run report. | `src/core/diffusion_bridge/diffusion_delete.ts` (`logDiffusionActivity`) |
 
 ## From the user's click to a published row
 

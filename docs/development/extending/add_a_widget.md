@@ -276,7 +276,7 @@ After editing the ontology, regenerate and reload the record carrying that `comp
 
 ### 6. (Optional) Add a test
 
-Server compute is the natural test surface. Add a `bun:test` that calls `computeInfoWidgets` for a `component_info` tipo whose node carries your widget, and asserts the emitted `{widget, key, widget_id, id, value}` shape. The existing info-widget gates live in `test/parity/info_widget_differential.test.ts` — extend that pattern. Run with `bun test`.
+Server compute is the natural test surface. Add a `bun:test` that calls `computeInfoWidgets` for a `component_info` tipo whose node carries your widget, and asserts the emitted `{widget, key, widget_id, id, value}` shape. Build what it reads: declare the `component_info` node with `ensureSituation()` on the generic `test` TLD and create the records at run time, as `test/unit/calculation_widget_native.test.ts` does. Run with `bun test`.
 
 ## Worked example: a `word_count` widget
 
