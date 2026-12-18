@@ -127,7 +127,11 @@ function liveLines(text: string): string[] {
 function frontHopProblems(host: string, backend: string): string[] {
 	const out: string[] = [];
 	const rules = liveLines(host).filter((line) => /^ProxyPass(Match)?\s/.test(line));
-	const port = /^ProxyPass \/ http:\/\/127\.0\.0\.1:(\d+)\/$/.exec(rules[0] ?? '')?.[1];
+	// Worker parameters (`key=value`, e.g. the RCZ-155 `connectiontimeout=5 timeout=300`) may
+	// follow the URL; the port is still read from the URL alone.
+	const port = /^ProxyPass \/ http:\/\/127\.0\.0\.1:(\d+)\/(?:\s+[a-z]+=[^\s=]+)*$/.exec(
+		rules[0] ?? '',
+	)?.[1];
 	if (rules.length !== 1 || port === undefined)
 		out.push(`the host does not forward every path to a loopback backend: ${rules.join(' | ')}`);
 	const lines = liveLines(backend);
@@ -1627,5 +1631,32 @@ describe('restart supervisor contract', () => {
 		seen.push({ unit: 'hand-install', bounded: boundedStart(hand) });
 		expect(seen.length).toBeGreaterThan(1);
 		expect(seen).toEqual(seen.map((item) => ({ unit: item.unit, bounded: true })));
+	});
+});
+
+// The hop-1 judge reads the port through worker parameters, and a port that disagrees still
+// goes red (RCZ-155 added `connectiontimeout=5 timeout=300` to the shipped ProxyPass).
+describe('frontHopProblems: positive controls', () => {
+	const backend = (port: number) =>
+		`Listen 127.0.0.1:${port}\n<VirtualHost 127.0.0.1:${port}>\n</VirtualHost>\n`;
+	const host = (rest: string) => `<VirtualHost *:443>\n\tProxyPass / ${rest}\n</VirtualHost>\n`;
+	test('bare and parameterised rules on the backend port pass', () => {
+		expect(frontHopProblems(host('http://127.0.0.1:648/'), backend(648))).toEqual([]);
+		expect(
+			frontHopProblems(host('http://127.0.0.1:648/ connectiontimeout=5 timeout=300'), backend(648)),
+		).toEqual([]);
+	});
+	test('a wrong port, a non-loopback target, an exclusion or a stray token is caught', () => {
+		const wrong = frontHopProblems(
+			host('http://127.0.0.1:649/ connectiontimeout=5 timeout=300'),
+			backend(648),
+		);
+		expect(wrong.length).toBe(2);
+		expect(wrong[0]).toContain("the backend does not listen on the host's port 649");
+		expect(frontHopProblems(host('http://10.0.0.1:648/'), backend(648)).length).toBeGreaterThan(0);
+		expect(frontHopProblems(host('!'), backend(648)).length).toBeGreaterThan(0);
+		expect(
+			frontHopProblems(host('http://127.0.0.1:648/ connectiontimeout=5 junk'), backend(648)).length,
+		).toBeGreaterThan(0);
 	});
 });
