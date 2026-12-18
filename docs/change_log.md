@@ -323,6 +323,12 @@ Merged since the last release; these ship with the next one.
     - The panel keeps updating when a publication takes more than 15 minutes. The publication itself was never interrupted, only its progress display.
     - If the progress cannot be shown, for example because you already have four progress views open, the panel says so and its buttons work again.
 
+- **Importing RDF no longer creates an empty term when the website was only busy.**
+
+    Some websites serve a term's data only at its `.rdf` address. If that second request was not answered in time, the import created the linked term with its web address and nothing else, and later imports never completed it. The term is now left out and reported as "not fetched — run again", and the next import creates it complete.
+
+    Wire contract: `WC-2026-12-18-harvest-foreground-wait-limit`.
+
 - **The transcription tool no longer says a result was saved when it was not**
 
     - When the server refuses to save a transcription, the tool says so and keeps the result so you can try again. Before, it said "Transcription completed".

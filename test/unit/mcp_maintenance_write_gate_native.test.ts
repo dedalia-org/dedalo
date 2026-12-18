@@ -25,7 +25,7 @@
  *
  * Mutants (red here): the runTool gate deleted → A + B + C + E + F; asked of write tools
  * only → E + F; asked after the input is parsed → E; the
- * loop not asking before a tool, or before a proposal → G; the state read once at server
+ * loop not asking before a tool, or before a proposal, or asking once per run → G; the state read once at server
  * construction → C + F.
  */
 
@@ -56,7 +56,11 @@ const SECTION = 'test3';
 const TABLE = 'matrix_test';
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const REPO = join(import.meta.dir, '..', '..');
-const ENV_KEYS = ['DEDALO_MCP_USER_ID', 'DEDALO_MCP_ALLOW_WRITE'] as const;
+const ENV_KEYS = [
+	'DEDALO_MCP_USER_ID',
+	'DEDALO_MCP_ALLOW_WRITE',
+	'DEDALO_RAG_EMBEDDING_PROVIDER', // leg G searches: never this machine's embedder
+] as const;
 const PRIOR = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 const created: number[] = [];
@@ -125,6 +129,7 @@ beforeAll(async () => {
 	writer = await resolvePrincipal(DOOR_CONTROL_USER_ID);
 	process.env.DEDALO_MCP_USER_ID = String(DOOR_CONTROL_USER_ID);
 	process.env.DEDALO_MCP_ALLOW_WRITE = 'true';
+	process.env.DEDALO_RAG_EMBEDDING_PROVIDER = 'deterministic';
 });
 
 afterEach(() => {
@@ -207,40 +212,36 @@ describe('RCZ-072 — the MCP tool door under maintenance', () => {
 	});
 });
 
-test('G: a run of the assistant under way is refused its own tools too; off, they run', async () => {
-	const uses = ['dedalo_semantic_search', 'dedalo_retrieve_passages', 'propose_change_plan'];
-	const codesOf = async (principal: Principal): Promise<string[]> => {
-		const seen: string[] = [];
-		for (const name of uses) {
-			const turns: AgentAssistantTurn[] = [
-				{
-					text: '',
-					tool_uses: [
-						{ id: 'toolu_gate', name, input: { query: 'a search', section_tipo: SECTION } },
-					],
-					stop_reason: 'tool_use',
-				},
-				{ text: 'done', tool_uses: [], stop_reason: 'end_turn' },
-			];
-			const provider = {
-				name: 'scripted',
-				model: 'scripted',
-				createTurn: async () => turns.shift() as AgentAssistantTurn,
-			} as AgentLlmProvider;
-			const run = await runAgent(principal, 'q', provider, { meter: TEST_METER, mode: 'write' });
-			const entry = run.transcript.find((line) => line.role === 'tool_results') as {
-				results: { content: string; is_error: boolean }[];
-			};
-			const { content, is_error } = entry.results[0] as { content: string; is_error: boolean };
-			seen.push(is_error ? JSON.parse(content).error.code : 'ok');
-		}
-		return seen;
+test('G: maintenance switched on DURING a run of the assistant refuses its next tool', async () => {
+	const uses = [
+		{ name: 'dedalo_semantic_search', open: 'ok' },
+		{ name: 'dedalo_retrieve_passages', open: 'ok' },
+		{ name: 'propose_change_plan', open: 'request.invalid' }, // it was judged, as a plan
+	];
+	/** One run using `name` twice, maintenance switched on between the two; what each answered. */
+	const codesOf = async (principal: Principal, name: string): Promise<string[]> => {
+		setServerState({ maintenance_mode: false });
+		let turn = 0;
+		const provider: AgentLlmProvider = {
+			name: 'scripted',
+			createTurn: async (): Promise<AgentAssistantTurn> => {
+				turn++;
+				if (turn === 2) setServerState({ maintenance_mode: true });
+				if (turn > 2) return { text: 'done', tool_uses: [], stop_reason: 'end_turn' };
+				const input = { query: 'a search', section_tipo: SECTION };
+				const tool_uses = [{ id: `toolu_${turn}`, name, input }];
+				return { text: '', tool_uses, stop_reason: 'tool_use' };
+			},
+		};
+		const run = await runAgent(principal, 'q', provider, { meter: TEST_METER, mode: 'write' });
+		return run.transcript
+			.flatMap((line) => (line.role === 'tool_results' ? line.results : []))
+			.map((result) => (result.is_error ? JSON.parse(result.content).error.code : 'ok'));
 	};
-	setServerState({ maintenance_mode: true });
-	expect(await codesOf(writer)).toEqual(uses.map(() => 'auth.maintenance'));
-	expect(await codesOf(ROOT)).not.toContain('auth.maintenance');
-	setServerState({ maintenance_mode: false });
-	expect(await codesOf(writer)).not.toContain('auth.maintenance');
+	for (const { name, open } of uses) {
+		expect(await codesOf(writer, name), name).toEqual([open, 'auth.maintenance']);
+		expect(await codesOf(ROOT, name), name).toEqual([open, open]);
+	}
 });
 
 /** Every process entry point under src/, and how it stands to a record read or write under maintenance. */

@@ -622,6 +622,34 @@ describe('tool_import_rdf: dereferencing an IRI through the harvesting door', ()
 		expect(documentsAsked(site)).toEqual(['https://ld.test/id/rome']);
 	});
 
+	for (const status of [408, 429, 503]) {
+		test(`the \`.rdf\` form answers ${status}: the site is unwell, never "not RDF here"`, async () => {
+			for (const own of [HTML_OK, { status: 404 }]) {
+				clearRobotsCache();
+				clearPacingForTests();
+				const site = linkedDataSite({
+					'https://ld.test/id/rome': own,
+					'https://ld.test/id/rome.rdf': { status },
+				});
+				const outcome = await loadRdf('https://ld.test/id/rome', [], site.deps);
+				expect(codeOf(outcome)).toBe('tool.source_unavailable');
+				expect(documentsAsked(site)).toHaveLength(2);
+			}
+		});
+	}
+
+	test('the `.rdf` form’s wait ended by the IRI’s deadline: the source, never "not RDF here"', async () => {
+		const site = linkedDataSite({
+			'https://ld.test/id/rome': HTML_OK,
+			'https://ld.test/id/rome.rdf': RDF_OK,
+		});
+		// the real sleep: the 3 s pause outlasts a 50 ms deadline
+		const { sleep: _fake, ...deps } = site.deps;
+		const outcome = await loadRdf('https://ld.test/id/rome', [], deps, 50);
+		expect(codeOf(outcome)).toBe('tool.source_unavailable');
+		expect(documentsAsked(site)).toEqual(['https://ld.test/id/rome']);
+	});
+
 	test('one bad URI never fails the batch', async () => {
 		const site = linkedDataSite({ 'https://ld.test/id/rome': RDF_OK });
 		const batch = await loadRdfBatch(['not a url', 'https://ld.test/id/rome'], [], site.deps);

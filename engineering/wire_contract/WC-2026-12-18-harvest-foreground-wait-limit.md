@@ -24,8 +24,14 @@ error body instead of failing the call.
 as `tool.source_unavailable`. Now an IRI whose site asks for a pause that ends past the 30 s answers
 `rate.limited` at once, as its entry in `errors`. A LINKED term so refused keeps its outcome: it is
 not created and reads `not fetched — run again` in the report (`rdf_import_run.ts`
-`MAY_ANSWER_NEXT_TIME`). When the IRI answered something that is not RDF and only its `.rdf` form
-was refused, the refusal is what is reported, so "not here" is never concluded from half an answer.
+`MAY_ANSWER_NEXT_TIME`). When the IRI answered something that is not RDF and its `.rdf` form
+gave no answer about the document (refused for the wait, cut by the 15 s, 408 / 429 / 5xx, a dropped
+connection), THAT failure is reported: `rate.limited` or `tool.source_unavailable`. Before, the IRI's
+own `harvest.unexpected_type` or 4xx was, and a linked term was created from its IRI alone for good.
+
+Limit, stated: a term that needs both forms on a site whose `Crawl-delay` leaves no room for them in
+15 s is not linked on any run, like any term that does not fit the IRI's deadline
+(WC-2026-10-01-rdf-ontology-import).
 
 ## Client
 

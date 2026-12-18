@@ -253,11 +253,11 @@ async function fetchRdfXml(iri: string): Promise<string> {
  * also over any refusal of the guessed address (its own robots.txt rule, say) —
  * with two exceptions: when the IRI only answered an error status and the guess
  * answered a file of the wrong type, that type says more about the site; and when the
- * guess was never asked (`rate.limited`: its turn is further off than a person may
- * wait), whether the document exists is not known yet, and "not here" would be read as final.
+ * guess got no answer about the document (`notNow`), whether it exists is not known yet,
+ * and the IRI's "not here" would be read as final.
  */
 function tellingFailure(negotiated: DedaloError, retried: DedaloError): DedaloError {
-	if (retried.code === 'rate.limited') return retried;
+	if (notNow(retried)) return retried;
 	const statusOnly = negotiated.code === 'security.outbound_failed';
 	return statusOnly && retried.code === 'harvest.unexpected_type' ? retried : negotiated;
 }
@@ -317,6 +317,11 @@ function withDeadline<T>(ms: number, work: () => Promise<T>): Promise<T> {
 	const deadline = AbortSignal.timeout(ms);
 	const job = currentJobSignal();
 	return runWithJobSignal(job === undefined ? deadline : AbortSignal.any([job, deadline]), work);
+}
+
+/** No answer about the document: the site is not answering, or its turn was too far off to ask. */
+function notNow(error: DedaloError): boolean {
+	return error.code === 'rate.limited' || siteIsDown(error);
 }
 
 /**
