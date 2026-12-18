@@ -9,8 +9,8 @@ Maintenance state closes login to all users, including general administrators; o
 The `set_maintenance_mode` and `set_notification` actions (`check_config`
 widget, `src/core/area_maintenance/widgets/check_config.ts`) persist to the
 server's own `../private/ts_state.json` (`setServerState()` in
-`src/core/resolve/server_state.ts`). Enforcement is in **two** places, and both
-matter:
+`src/core/resolve/server_state.ts`). Enforcement is in several places, and all of
+them matter:
 
 - **New logins** — `login()` (`src/core/security/auth.ts`) refuses every
   non-superuser with "Server under maintenance. Please try again later."
@@ -27,7 +27,13 @@ matter:
   video or documents while it lasts. Switching it off puts the markers back,
   and editors get their media again without logging in.
 
-Only `section_id = -1` (root) passes either check. Only root can switch
+- **Writes over the Model Context Protocol** — an MCP server an administrator
+  runs on the command line has no web session, so its write tools ask for the
+  maintenance state themselves, on every call (`runTool()` in
+  `src/ai/mcp/registry.ts`), and are refused with `auth.maintenance`. The
+  server does not need a restart when maintenance is switched on or off.
+
+Only `section_id = -1` (root) passes any of these checks. Only root can switch
 maintenance mode or the notification banner on or off: an administrator who
 can open the maintenance area is refused (`perm.superuser_required`).
 

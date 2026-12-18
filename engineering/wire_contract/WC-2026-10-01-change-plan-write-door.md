@@ -40,3 +40,15 @@
   link target in another section, a bare ref, a ref under another key → refused; the
   same-section ref → the plan validates).
 - **Fixture interaction (DEC-14b):** none.
+
+## Addendum 2026-12-18 — a `{ref}` inside an array is judged too (RCZ-222)
+
+- **Shape before:** the rule above was asked of object properties only. A ref that was an
+  ELEMENT of an array (`value: [{ref}]`, `section_id: [{ref}]`) passed the preview and
+  reached apply as a bare id.
+- **Shape after:** a `{ref}` met anywhere but as the `section_id` property beside its own
+  `section_tipo` refuses the whole plan (`request.invalid`, the op as `op_id`), array
+  elements and nested lists included.
+- **Gate:** `test/unit/agent_change_plan.test.ts` (four array / bare spellings refused, the
+  same-section control accepted).
+- **Fixture interaction (DEC-14b):** none.

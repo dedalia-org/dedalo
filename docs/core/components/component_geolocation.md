@@ -301,7 +301,7 @@ The component is non‑translatable, so the import value is the bare data array 
 
 All four shapes are converted by the model's own conform step (`importConform: 'geolocation'` on the descriptor → `src/core/tools/import_conform.ts`).
 
-Validation: `lat` and `lon` are needed **together** — one without the other is a malformed pair — and each must parse to a number in range (`lat ∈ [-90,90]`, `lon ∈ [-180,180]`); comma decimals are normalized in the JSON shapes, and `0` is a legal coordinate. `zoom` defaults to `16` and `alt` to `0`; `lib_data` (when present) must be an array of layers each defining `layer_id` and a `FeatureCollection`. A legacy lang-keyed export object (`{"lg-nolan":[...]}`) is accepted by extracting the first lang value.
+Validation: `lat` and `lon` are needed **together** — one without the other is a malformed pair — and each must parse to a number in range (`lat ∈ [-90,90]`, `lon ∈ [-180,180]`); comma decimals are normalized in the JSON shapes, and `0` is a legal coordinate. `zoom` defaults to `16` and `alt` to `0`; `lib_data` (when present) must be an array of layers each defining `layer_id` and a `FeatureCollection`. A `layer_id` is a non-negative whole number, or a string of digits; any other value (`"roads"`, `1.5`) is refused with `request.invalid_data`, which names the layer, and the record keeps its stored value. The one exception is a layer the record already stores: it is accepted when it comes back unchanged. A legacy lang-keyed export object (`{"lg-nolan":[...]}`) is accepted by extracting the first lang value.
 
 An item with **no coordinate but with drawn `lib_data` features** is a value in its own right and imports as geometry-only.
 

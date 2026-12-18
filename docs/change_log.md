@@ -265,9 +265,17 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Closing an auction or bibliography preview stops its requests to the website.**
+
+    A preview that was closed before it finished kept its place in the queue for that website and still sent its request later, which delayed everybody else's previews of the same site.
+
 - **Changing the language of a text in a tool can no longer write one language's text over another's.**
 
     In the transcription, translation, time code and transcription print tools, if the new language failed to load, or a second language was chosen before the first had loaded, the selector named one language while the editor showed the text of another; the next correction then replaced the wrong language's text. Now the text being written is saved first, in its own language, the editor takes no input while the new language loads, and if it cannot load the tool stays in the previous language and says why.
+
+- **Links made by an MCP assistant or an acquisition tool now carry the relation type of their field.**
+
+    Every such link was stored with the general type. On a field that declares another one, such as an indexation, the link was saved but did not appear among the references of the linked record, and the assistant could not remove it. Links are now stored exactly as if they were made by hand.
 
 - **Reordering a term in the thesaurus tree no longer moves other terms.**
 
@@ -704,6 +712,12 @@ Merged since the last release; these ship with the next one.
     behind a misconfigured proxy) share one such limit.
 
     Wire contract: `WC-2026-12-18-login-held-source-bucket`.
+
+- **In maintenance mode, the write tools of an MCP server are refused too.**
+
+    An MCP server started on the command line has no web session, so maintenance mode did not reach it: an assistant connected to it could keep writing while the database was being updated. Its write tools are now refused while maintenance is on, for every account except root, and work again when it is lifted, without restarting the server. The same tools now also refuse a call that would save more data than one request may, accept only valid language codes, keep their log lines out of the protocol's output, and leave no uploaded file behind in the staging area. A host that asks before a destructive action now asks for `dedalo_set_field` and `dedalo_upload_media`, which can replace stored data.
+
+    Wire contract: `WC-2026-12-18-mcp-tool-door`.
 
 - **A user manager who is not an administrator can no longer change an administrator's password, username, recovery email or other account settings.**
 
@@ -1742,6 +1756,10 @@ Merged since the last release; these ship with the next one.
     host's record from what the hosts hold.
 
     Wire contract: `WC-2026-10-03-publication-hosts-widget`.
+
+- **The semantic index no longer drops a record it could not read.**
+
+    When the database or the media disk failed for a moment during indexing, the record was taken as empty and its entries were deleted from the semantic index. They are now kept, and the record is indexed again later.
 
 - **The media and private backups no longer lose their good copies after the host's clock ran ahead.**
 
@@ -2999,7 +3017,7 @@ Merged since the last release; these ship with the next one.
 
 - **An AI assistant's change plan may point at a record it creates only as that record's id.**
 
-    A change plan proposed by the assistant can create a record and then refer to it before it exists, with `{ref: "<step id>"}`. The reference was accepted anywhere in the plan, so it could stand for a record of another section, or for a value that is not a record id. It is now accepted only as the `section_id` of a target whose `section_tipo` is the section the referenced step creates. Any other use refuses the whole plan before anything is written.
+    A change plan proposed by the assistant can create a record and then refer to it before it exists, with `{ref: "<step id>"}`. The reference was accepted anywhere in the plan, so it could stand for a record of another section, or for a value that is not a record id. It is now accepted only as the `section_id` of a target whose `section_tipo` is the section the referenced step creates. Any other use refuses the whole plan before anything is written. The rule now also covers a reference inside a list.
 
     Wire contract: `WC-2026-10-01-change-plan-write-door`.
 
@@ -3014,6 +3032,12 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-06-tree-node-record-scope`.
 
 #### Fixed
+
+- **“Similar records” searches the sections configured for comparison.**
+
+    The `similar_to` and `similar_objects` actions always searched the seed record's own section, and the `compare_scope` configured for the section had no effect. They now use it, and a request can name its own sections with the new `compare_scope` option. See the [API reference](./api/classes/dd_rag_api.md).
+
+    Wire contract: `WC-2026-12-18-rag-compare-scope-option`.
 
 - **The API, security and data-model pages now describe what the engine actually does.**
 
@@ -3148,7 +3172,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 107 entries"
+??? note "Wire contract — 109 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3257,6 +3281,8 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-diffusion-map-custom-weight`
     - `WC-2026-12-18-login-held-source-bucket`
     - `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`
+    - `WC-2026-12-18-mcp-tool-door`
+    - `WC-2026-12-18-rag-compare-scope-option`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

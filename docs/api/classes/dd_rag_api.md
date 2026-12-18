@@ -132,6 +132,7 @@ Records similar to a seed record.
 - `options`: object (required)
   - `section_tipo`: string (required) — the seed's section
   - `section_id`: int (required) — the seed record
+  - `compare_scope`: string | array (optional) — the sections to look for neighbours in. Default: the seed section's configured `properties.rag.context.compare_scope`, or the seed's own section when it configures none
   - `limit`: int (optional, `[1, 50]`, default 10)
   - `group`: string (optional)
 
@@ -191,7 +192,7 @@ Visual object similarity from a seed record's stored image vectors.
   - `view`: string (optional)
   - `near_duplicate`: boolean (optional) — apply the near-duplicate similarity floor
   - `limit`: int (optional, `[1, 50]`, default 10)
-  - `section_tipo` scope (optional) — defaults to the seed section's configured compare scope
+  - `compare_scope`: string | array (optional) — the sections to look for neighbours in. Default: the seed section's configured `properties.rag.context.compare_scope`, or the seed's own section when it configures none
 
 ### Returns
 

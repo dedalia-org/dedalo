@@ -83,7 +83,11 @@ The item fields:
 ### The `lib_data` layers
 
 `lib_data` is an array of **layers**. Each layer is `{layer_id, layer_data}`
-where `layer_data` is a GeoJSON [`FeatureCollection`](https://datatracker.ietf.org/doc/html/rfc7946).
+where `layer_data` is a GeoJSON [`FeatureCollection`](https://datatracker.ietf.org/doc/html/rfc7946)
+and `layer_id` is a non-negative whole number, or a string of digits. A save
+that names any other `layer_id` is refused (`request.invalid_data`) and nothing
+is stored; a layer the record already stores with such an id is accepted only
+unchanged.
 Every feature stamps its own `layer_id` into `properties`. Non-point shapes
 carry extra `properties`:
 
