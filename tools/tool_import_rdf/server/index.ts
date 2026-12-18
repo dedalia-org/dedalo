@@ -324,15 +324,22 @@ function notNow(error: DedaloError): boolean {
 	return error.code === 'rate.limited' || siteIsDown(error);
 }
 
+/** A status that is about the SITE, not the document: a 5xx, a timeout (408), a rate limit (429). */
+function saysUnwell(status: number): boolean {
+	return status >= 500 || status === 408 || status === 429;
+}
+
 /**
  * Whether a failure means the site is not answering: no answer in time, a dropped
- * connection, a 5xx / 408 / 429, or a robots.txt it could not deliver.
+ * connection, a 5xx / 408 / 429, or a robots.txt it could not deliver. NOT a name that
+ * did not resolve: that stays `security.ssrf_blocked`, worded like a private address,
+ * or an editor could tell which internal names exist (ssrf_guard.ts isUnresolvedRefusal).
  */
 function siteIsDown(error: DedaloError): boolean {
 	if (error.code === 'harvest.robots_unavailable') return true;
 	if (error.code !== 'security.outbound_failed') return false;
 	const { reason, status } = error.coordinates ?? {};
-	if (typeof status === 'number') return !meansNotHere(status);
+	if (typeof status === 'number') return saysUnwell(status);
 	return SITE_DOWN_REASONS.includes(String(reason));
 }
 

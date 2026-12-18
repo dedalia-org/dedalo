@@ -638,6 +638,22 @@ describe('tool_import_rdf: dereferencing an IRI through the harvesting door', ()
 		});
 	}
 
+	test('a 3xx that leads nowhere is an answer, not a site out of service: from either form', async () => {
+		const own = linkedDataSite({ 'https://ld.test/id/rome': { status: 300 } });
+		expect(codeOf(await loadRdf('https://ld.test/id/rome', [], own.deps))).toBe(
+			'security.outbound_failed',
+		);
+		clearRobotsCache();
+		clearPacingForTests();
+		const guess = linkedDataSite({
+			'https://ld.test/id/rome': HTML_OK,
+			'https://ld.test/id/rome.rdf': { status: 300 },
+		});
+		expect(codeOf(await loadRdf('https://ld.test/id/rome', [], guess.deps))).toBe(
+			'harvest.unexpected_type',
+		);
+	});
+
 	test('the `.rdf` form’s wait ended by the IRI’s deadline: the source, never "not RDF here"', async () => {
 		const site = linkedDataSite({
 			'https://ld.test/id/rome': HTML_OK,

@@ -29,9 +29,14 @@ gave no answer about the document (refused for the wait, cut by the 15 s, 408 / 
 connection), THAT failure is reported: `rate.limited` or `tool.source_unavailable`. Before, the IRI's
 own `harvest.unexpected_type` or 4xx was, and a linked term was created from its IRI alone for good.
 
-Limit, stated: a term that needs both forms on a site whose `Crawl-delay` leaves no room for them in
-15 s is not linked on any run, like any term that does not fit the IRI's deadline
-(WC-2026-10-01-rdf-ontology-import).
+Limits, stated:
+
+- A term that needs both forms on a site whose `Crawl-delay` leaves no room for them in 15 s, or
+  whose `.rdf` address answers 5xx every time, is not linked on any run, like any term that does not
+  fit the IRI's deadline or whose site is out of service (WC-2026-10-01-rdf-ontology-import).
+- A name that does not resolve, on either form, is NOT covered: it is `security.ssrf_blocked`, the
+  same answer as a private address, because telling the two apart would let an editor probe internal
+  names. A linked term met by a resolver failure is still created from its IRI alone, as before.
 
 ## Client
 
