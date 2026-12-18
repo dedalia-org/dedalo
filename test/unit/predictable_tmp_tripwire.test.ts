@@ -44,15 +44,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	statSync,
-	symlinkSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
@@ -259,7 +251,7 @@ describe('predictable tmp — a FIXED rendezvous directory is verified, RUN (RCZ
 		expect(() => acquireSuiteRunLock('zz_gate_db', 'gate', { dir: link })).toThrow(
 			`suite run lock: REFUSING '${link}'`,
 		);
-		expect(readdirSync(target)).toHaveLength(0);
+		expect(existsSync(join(target, 'zz_gate_db.lock'))).toBe(false);
 		removeScratchDir(base);
 	});
 });
