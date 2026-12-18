@@ -14,7 +14,8 @@
  * casts are now proven, is red.
  *
  * Mutants (each red): int4RowIds dropped at a site; a new raw `ANY($2::int[])`; the census
- * blind to string_to_array; an entry's count off by one.
+ * blind to string_to_array; an entry's count off by one; a value only partly the law's; a
+ * guard that asked about another value.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -38,6 +39,11 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 	'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts': {
 		binds: 1,
 		reason: 'readSectionTermLabels: its one caller (loadTermLabels) filters through int4RowIds.',
+	},
+	'src/core/concepts/section_id.ts': {
+		binds: 1,
+		reason:
+			'sectionIdAddressSqlValue: the hole is a SQL expression, cast inside the CASE arm its own int4 predicate admitted.',
 	},
 	'src/core/db/matrix.ts': {
 		binds: 4,
@@ -170,6 +176,12 @@ describe('every id bound as int4 went through the int4 row-id law', () => {
 			'`WHERE section_id = ANY(ARRAY[${ids}]::int[])`',
 			'`WHERE section_id = ${id}::int`',
 			"'WHERE section_id = $1::INT'",
+			'`WHERE section_id = ANY(($1)::int[])`',
+			'`WHERE section_id = $1::text::int`',
+			'`WHERE section_id = CAST($1 AS int)`',
+			'`WHERE section_id = ANY(CAST( ($1)::text AS int4[] ))`',
+			"'WHERE section_id = ANY($' + n + '::int[])'",
+			"'WHERE section_id = ' + id + '::int'",
 		]) {
 			expect(verdicts(`await sql.unsafe(${sql}, [ids]);`), sql).toEqual([false]);
 		}
@@ -179,6 +191,34 @@ describe('every id bound as int4 went through the int4 row-id law', () => {
 		expect(verdicts('return fitsInt4Id(id) ? "FALSE" : `section_id = ${id}::int`;')).toEqual([
 			false,
 		]);
+		// … and only about the value it was asked about, through a call that binds it
+		expect(verdicts('return fitsInt4Id(other) ? `section_id = ${id}::int` : "FALSE";')).toEqual([
+			false,
+		]);
+		expect(
+			verdicts('return fitsInt4Id(Number(id)) ? `section_id = ${push(id)}::int` : "FALSE";'),
+		).toEqual([true]);
+	});
+
+	test('positive controls: a value is checked only when ALL of it is the law’s result', () => {
+		const bound = (value: string, before = 'const kept = int4RowIds(ids);') =>
+			int4BindsOf(
+				`async function read(ids, id, row) {\n${before}\nawait sql.unsafe('WHERE section_id = ANY($1::int[])', [${value}]);\n}`,
+			).map((bind) => bind.checked);
+		for (const lawful of ['kept', '[...kept]', "`{${kept.slice(0, 9).join(',')}}`"])
+			expect(bound(lawful), lawful).toEqual([true]);
+		for (const raw of [
+			'row.kept',
+			'row[kept]',
+			'[...kept, id]',
+			'`{${kept},${id}}`',
+			'kept.concat(ids)',
+			'kept.map((one) => row[one])',
+			'kept ?? ids',
+			'[]',
+		])
+			expect(bound(raw), raw).toEqual([false]);
+		expect(bound('kept', 'let kept = int4RowIds(ids);\nkept = ids;')).toEqual([false]);
 	});
 
 	test('negative controls: a stored value, a count, a bigint and a lock class are not sites', () => {
