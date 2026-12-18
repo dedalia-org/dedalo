@@ -30,7 +30,8 @@ longer looked empty to the readers that ask whether it is mounted.
   the run (before: the server log only). A marker store that was only busy (`diffusion.target_busy`)
   is not: `dbs/` was written and the next reconcile opens the media.
 - A cancelled or failed run's result carries `errors` too, `[]` when nothing was reported: its
-  committed batches are published. Cancelled while queued, it carries what its earlier attempts left.
+  committed batches are published. Cancelled while queued, or failed because
+  its runner could not be started, it carries what its earlier attempts left.
   A run whose runner was lost carries what its last committed batch had reported, and no `errors` key
   when that was nothing (the batch it died in told nobody). The report panel's "errors were not kept"
   note follows the missing key, so it now shows only there.

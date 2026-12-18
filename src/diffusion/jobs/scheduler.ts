@@ -22,6 +22,7 @@ import { DedaloError, logError, toErrorBody } from '../../core/errors/index.ts';
 import {
 	claimNextQueuedJob,
 	countRunningJobs,
+	type DiffusionJobRow,
 	failedJobResult,
 	finishJob,
 	type JobLease,
@@ -29,6 +30,7 @@ import {
 	recordRunnerPid,
 	sweepStaleJobs,
 } from './queue.ts';
+import { checkpointErrorLines } from './run_report.ts';
 
 const MAX_RUNNERS = Math.max(1, Number(readString('DEDALO_DIFFUSION_MAX_RUNNERS')) || 2);
 
@@ -203,7 +205,8 @@ export function coalescingKick(pass: () => Promise<void>): () => Promise<void> {
  * correct semantic: the runner is this codebase, not whatever bun is first on
  * an operator's PATH.
  */
-function spawnRunner(lease: JobLease): void {
+function spawnRunner(claimed: DiffusionJobRow): void {
+	const lease: JobLease = { job_id: claimed.job_id, attempt: claimed.attempt };
 	const jobId = lease.job_id;
 	let child: Bun.Subprocess;
 	try {
@@ -227,9 +230,12 @@ function spawnRunner(lease: JobLease): void {
 			coordinates: { job: jobId },
 		});
 		logError(typed, { subsystem: 'diffusion scheduler' });
-		finishJob(lease, 'failed', failedJobResult(typed, toErrorBody(typed).message)).catch(
-			(failError) =>
-				console.error('[diffusion scheduler] releasing the unspawned job failed:', failError),
+		// a re-queued run published batches before: what they reported is still owed
+		const result = failedJobResult(typed, toErrorBody(typed).message, {
+			errors: checkpointErrorLines(claimed.checkpoint),
+		});
+		finishJob(lease, 'failed', result).catch((failError) =>
+			console.error('[diffusion scheduler] releasing the unspawned job failed:', failError),
 		);
 		return;
 	}
@@ -267,7 +273,7 @@ const claimPass = coalescingKick(async () => {
 		while (true) {
 			const claimed = await claimNextQueuedJob(hostname(), MAX_RUNNERS);
 			if (claimed === null) break;
-			spawnRunner({ job_id: claimed.job_id, attempt: claimed.attempt });
+			spawnRunner(claimed);
 		}
 	} catch (error) {
 		console.error('[diffusion scheduler] tick failed:', error);

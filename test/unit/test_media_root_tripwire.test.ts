@@ -1313,14 +1313,20 @@ function topLevelFunctions(source: string): { name: string; signature: string; b
 /**
  * The functions that answer a path under the media root, DERIVED: a body that reads
  * `media.rootPath`, or calls one already derived, closed transitively. Only those that
- * answer a string (a path) count.
+ * answer a path count: a string, a `…Location`, an inline `{ absolutePath }`. A function
+ * that is HANDED the root (`root: string` first) answers a path under it too.
  */
+const ANSWERS_A_PATH = /\):\s*(?:Promise<)?(?:string\b|\w*Location\b|\{[^}]*\babsolutePath\b)/;
 function rootPathFunctions(sources: Iterable<readonly [string, string]>): string[] {
 	const functions = [...sources]
 		.filter(([file]) => PATH_MODULES.some((module) => file.startsWith(module)))
 		.flatMap(([, text]) => topLevelFunctions(stripComments(text)))
-		.filter(({ signature }) => /\):\s*(?:Promise<)?string\b/.test(signature));
-	const derived = new Set<string>();
+		.filter(({ signature }) => ANSWERS_A_PATH.test(signature));
+	const derived = new Set(
+		functions
+			.filter(({ signature }) => /^\(\s*root: string\b/.test(signature))
+			.map(({ name }) => name),
+	);
 	for (let before = -1; before !== derived.size; ) {
 		before = derived.size;
 		const reaches = new RegExp(
@@ -1432,6 +1438,13 @@ describe('test media root — RULE 9: under the media root, a directory is creat
 			'diffusionFilesRoot',
 			'formatTargetDir',
 			'subtitlesPath',
+			'absoluteFromRelative',
+			'buildMediaLocation',
+			'posterframeLocation',
+			'stagingBaseOf',
+			'uploadArtifactDir',
+			'authMarkerDir',
+			'publishedTargetDir',
 		]) {
 			expect(ROOT_PATH_FUNCTIONS, known).toContain(known);
 		}
@@ -1468,6 +1481,15 @@ describe('test media root — RULE 9: under the media root, a directory is creat
 				resolver,
 			).toEqual({ 'src/core/api/x.ts': 1 });
 		}
+		// hand-written, not from the derived list: the location builder is how most files get a path
+		expect(
+			rawMkdirSites([
+				[
+					'tools/t/server/x.ts',
+					'const l = buildMediaLocation(s, i, q, e, o); mkdirSync(dirname(l.absolutePath))',
+				],
+			]),
+		).toEqual({ 'tools/t/server/x.ts': 1 });
 		expect(rawMkdirSites([['src/core/update/x.ts', 'mkdirSync(d)']])).toEqual({});
 	});
 });

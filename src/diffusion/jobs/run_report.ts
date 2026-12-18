@@ -3,9 +3,10 @@
  *
  * A run's committed batches are published, so what they reported (a field that did not
  * publish, an unpublish still owed, media markers not written) is owed however the run ends:
- * completed, cancelled or failed by its runner (runner.ts), cancelled while queued, or failed
- * by the sweeper after its runner was lost (queue.ts). The last two have no session to ask:
- * they read the lines the last committed batch left in the job's checkpoint.
+ * completed, cancelled or failed by its runner (runner.ts), cancelled while queued, failed
+ * by the sweeper after its runner was lost (queue.ts), or failed because its runner could not
+ * be started (scheduler.ts). The last three have no session to ask: they read the lines the
+ * last committed batch left in the job's checkpoint.
  *
  * Gates: diffusion_runner_native ("run report"), diffusion_jobs (the two queue endings).
  */

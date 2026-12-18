@@ -36,6 +36,7 @@
 // code — the chunks are fabricated, so the tipos are generic test-TLD names.
 
 import { describe, expect, test } from 'bun:test';
+import { MAX_PERSISTED_ERRORS } from '../../src/diffusion/jobs/run_report.ts';
 import {
 	build_report_model,
 	classify_outcome,
@@ -362,6 +363,24 @@ describe('the two structural defects of the old renderer stay dead', () => {
 		expect(model.zone_open.causes).toBe(true);
 		expect(model.zone_open.diagnostics).toBe(true);
 		expect(model.zone_open.raw).toBe(true);
+	});
+
+	test('a list of exactly the server cap is shown as cut short, one line fewer is complete', () => {
+		const capped = (count: number) =>
+			build_report_model(
+				chunk({
+					state: 'failed',
+					data: { msg: 'zz failed' },
+					result: {
+						ok: false,
+						error: { code: 'media.not_configured', message: 'zz failed' },
+						errors: Array.from({ length: count }, (_, n) => `zz error ${n}`),
+					},
+				}),
+				{},
+			).issues.capped;
+		expect(capped(MAX_PERSISTED_ERRORS)).toBe(true);
+		expect(capped(MAX_PERSISTED_ERRORS - 1)).toBe(false);
 	});
 
 	test('"the errors were not kept" follows a MISSING key only: an empty list says there were none', () => {

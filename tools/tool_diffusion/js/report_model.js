@@ -119,7 +119,7 @@ const UNREPORTED_FILE_FORMATS = Object.freeze(['markdown', 'csv', 'json'])
 /** Formats whose target is a database table. */
 const TABLE_FORMATS = Object.freeze(['sql', 'socrata'])
 
-/** MAX_PERSISTED_ERRORS in src/diffusion/runner.ts — the server's error cap. */
+/** MAX_PERSISTED_ERRORS in src/diffusion/jobs/run_report.ts — the server's error cap (pinned: diffusion_report_model.test.ts). */
 const ERROR_CAP = 50
 
 /** Registry codes a diffusion job's FAILURE record can carry (src/core/errors/registry.ts). */

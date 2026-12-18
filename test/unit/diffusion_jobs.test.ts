@@ -37,6 +37,7 @@ import {
 	updateJobProgress,
 } from '../../src/diffusion/jobs/queue.ts';
 import { appendRunLedger, clearRunLedger } from '../../src/diffusion/jobs/run_ledger.ts';
+import { checkpointErrorLines } from '../../src/diffusion/jobs/run_report.ts';
 import {
 	DIFFUSION_JOB_LEDGER_TABLE,
 	DIFFUSION_JOBS_TABLE,
@@ -250,6 +251,7 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		const row = await getJobById(queued.job.job_id);
 		expect(row?.state).toBe('cancelled');
 		expect(row?.errors).toContain('Process cancelled by user');
+		expect(row?.result?.errors).toEqual([]); // present: there were none
 
 		// A RUNNING job only gets the flag — the runner honors it between batches.
 		const running = createdJobIds[1] ?? '';
@@ -299,6 +301,15 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect((failedRow?.result?.error as { code?: string })?.code).toBe('diffusion.runner_lost');
 		// What its committed batches reported is still owed (jobs/run_report.ts).
 		expect(failedRow?.result?.errors).toEqual(['zz run line', 'zz writer line']);
+	});
+
+	test('checkpointErrorLines: the run and writer lines of a v2 checkpoint, nothing from any other', () => {
+		expect(checkpointErrorLines(REPORTED)).toEqual(['zz run line', 'zz writer line']);
+		expect(checkpointErrorLines({ v: 2, batch_seq: 0 })).toEqual([]);
+		// a pre-ledger checkpoint restarts from zero: its batches are published again
+		expect(checkpointErrorLines({ ...REPORTED, v: undefined })).toEqual([]);
+		expect(checkpointErrorLines({})).toEqual([]);
+		expect(checkpointErrorLines(null)).toEqual([]);
 	});
 
 	test('a lost run that had reported nothing keeps no `errors` key: the batch it died in told nobody', async () => {

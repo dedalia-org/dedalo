@@ -517,11 +517,12 @@ export async function removeOrLedgerDebt(
 		pending: [...(removal.unconfirmed?.sectionIds ?? [])],
 	};
 	context.survivors?.push(ledger);
+	// reported before the ledger is written: a write that fails must not silence the debt
+	if (removal.unconfirmed !== undefined)
+		context.errorLines.push(
+			`${section.sectionTipo} ${removal.unconfirmed.sectionIds.length} record(s) not fully unpublished: ${removal.unconfirmed.reason} — ledgered pending for the retry queue`,
+		);
 	await writeTargetLedger(ledger);
-	if (removal.unconfirmed === undefined) return;
-	context.errorLines.push(
-		`${section.sectionTipo} ${removal.unconfirmed.sectionIds.length} record(s) not fully unpublished: ${removal.unconfirmed.reason} — ledgered pending for the retry queue`,
-	);
 }
 
 /** The real publication pipeline. */
@@ -893,6 +894,7 @@ async function runPublicationJob(
 					return null;
 				}
 			}).catch(async (error: unknown) => {
+				trackErrors(batchErrorLines); // the runner is alive to tell them: `[]` means none
 				// No shouldStop: a cancel must not drop the ledger of what the target already holds.
 				await replayTargetLedgers(
 					survivors,

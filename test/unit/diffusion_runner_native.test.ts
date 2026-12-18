@@ -112,7 +112,11 @@ import {
 } from '../../src/diffusion/jobs/queue.ts';
 import { readRunLedger } from '../../src/diffusion/jobs/run_ledger.ts';
 import { persistedErrorLines } from '../../src/diffusion/jobs/run_report.ts';
-import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
+import {
+	pauseScheduler,
+	resumeScheduler,
+	schedulerTick,
+} from '../../src/diffusion/jobs/scheduler.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import { replayTargetLedgers, runJob } from '../../src/diffusion/runner.ts';
 import * as targetDb from '../../src/diffusion/targets/mariadb/db.ts';
@@ -120,6 +124,7 @@ import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 import * as mediaIndex from '../../src/diffusion/targets/mediastore/media_index.ts';
 import * as writerFiles from '../../src/diffusion/writers/files.ts';
+import * as writerRegistry from '../../src/diffusion/writers/registry.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { databasesOf, requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
@@ -479,7 +484,8 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		const published = await tableIds(); // what the line says: the records ARE published
 		if (ending === 'completed') expect(published).toEqual(PUBLISHABLE_IDS);
 		else expect(published.length).toBeGreaterThan(0);
-		return (run.result?.errors ?? []) as string[];
+		expect(run.result?.errors).toBeArray();
+		return run.result?.errors as string[];
 	}
 	const markersOf = (errors: string[]): string[] =>
 		errors.filter((line) => line.includes('media markers could not be written'));
@@ -542,6 +548,85 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			);
 			expect(run.result?.errors).toEqual(REPORTED);
 		}
+	}, 120_000);
+
+	test('run report: a FIRST run whose writer does not open tells the debt the retry reported', async () => {
+		const job = await enqueueAndClaim(ZZDIF_ELEMENT, {}, 'sql');
+		const spies = [
+			spyOn(pendingRetry, 'retryPendingUnpublishOpportunistically').mockImplementation(
+				async () => ({ log: [], errors: ['zz still owed'] }) as never,
+			),
+			spyOn(targetDb, 'probeTargetDatabase').mockImplementation(async () => {
+				throw new Error('injected: target unreachable');
+			}),
+		];
+		try {
+			await runJob(job.job_id, job.attempt);
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+		const run = (await getJobById(job.job_id)) as DiffusionJobRow;
+		expect(run.state).toBe('failed');
+		expect(run.result?.errors).toContain('zz still owed');
+	}, 120_000);
+
+	test('run report: a RESTARTED run that cannot reopen its writer tells nothing of the batches it was to repeat', async () => {
+		const job = await enqueueAndClaim(ZZDIF_ELEMENT, {}, 'sql');
+		await checkpointJob(
+			{ job_id: job.job_id, attempt: job.attempt },
+			{ v: 2, cursor: 0, run_started_at: 1, batch_seq: 1, errors: ['zz stale line'] },
+		);
+		let opens = 0;
+		const writer = spyOn(writerRegistry, 'getDiffusionWriter').mockImplementation(
+			() =>
+				({
+					open: async () => {
+						opens++;
+						if (opens > 1) throw new Error('injected: the reopen fails');
+						return { continuity: 'restart_required', abort: async () => undefined };
+					},
+				}) as never,
+		);
+		try {
+			await runJob(job.job_id, job.attempt);
+		} finally {
+			writer.mockRestore();
+		}
+		const run = (await getJobById(job.job_id)) as DiffusionJobRow;
+		expect(opens).toBe(2); // FLOOR: the restart was taken
+		expect(run.state).toBe('failed');
+		expect(run.result?.errors).toBeArray();
+		expect(run.result?.errors).not.toContain('zz stale line');
+	}, 120_000);
+
+	test('run report: a re-queued run whose runner cannot be STARTED tells what its committed batches reported', async () => {
+		const job = await enqueueAndClaim(ZZDIF_ELEMENT, {}, 'sql');
+		const lease = { job_id: job.job_id, attempt: job.attempt };
+		await checkpointJob(lease, { v: 2, batch_seq: 1, errors: ['zz run line'] });
+		await queue.finishJob(
+			lease,
+			'failed',
+			queue.failedJobResult(new Error('injected'), 'injected'),
+		);
+		expect(await requeueTerminalJob(job.job_id)).not.toBeNull();
+		const spawn = spyOn(Bun, 'spawn').mockImplementation((() => {
+			throw new Error('injected: no interpreter');
+		}) as never);
+		let run = (await getJobById(job.job_id)) as DiffusionJobRow;
+		resumeScheduler();
+		try {
+			await schedulerTick();
+			for (let n = 0; n < 200 && run.state !== 'failed'; n++) {
+				await Bun.sleep(25); // the failure is recorded un-awaited by the tick
+				run = (await getJobById(job.job_id)) as DiffusionJobRow;
+			}
+		} finally {
+			pauseScheduler();
+			spawn.mockRestore();
+		}
+		expect(run.state).toBe('failed');
+		expect((run.result?.error as { code: string }).code).toBe('diffusion.runner_spawn_failed');
+		expect(run.result?.errors).toEqual(['zz run line']);
 	}, 120_000);
 
 	test('run report: the run and its writer share the cap, neither can crowd the other out', () => {
@@ -677,9 +762,8 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 				ledger.mockRestore();
 			}
 			expect(run.state).toBe('failed');
-			// the debt of a batch the target took is reported though its tail failed
-			if (leg.refuseMarkers && leg.at === 'tail')
-				expect(String(run.result?.errors)).toContain('ledgered pending');
+			// the debt of a batch the target took is reported though its unit failed
+			if (leg.refuseMarkers) expect(String(run.result?.errors)).toContain('ledgered pending');
 			// tail: the unit itself committed the rows (no replay); ledger: the replay wrote them.
 			expect(ledgerWrites).toBe(leg.at === 'tail' ? 1 : 2);
 			// The removal stood (the DELETE committed on the target) …
@@ -1229,6 +1313,7 @@ describe('runJob — cancellation and idempotent restarts', () => {
 		expect(finished?.result?.ok).toBe(false);
 		expect((finished?.result?.error as { code: string }).code).toBe('diffusion.cancelled');
 		expect(finished?.result?.msg).toBe(CANCELLED_MSG);
+		expect(finished?.result?.errors).toEqual([]); // present: there were none
 	}, 120_000);
 
 	test('a LEGACY checkpoint (no `v:2`) RESTARTS the run from zero: every publishable id, run_started_at kept (DIFF-1)', async () => {
