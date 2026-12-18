@@ -44,6 +44,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { bunRunnerFaults, bunRunnerOutcome } from '../../scripts/lib/bun_test_verdict.ts';
 import { childEnv, type ParityRun, parseJunit } from '../../scripts/lib/parity_census.ts';
 import { TEST_TIMEOUT_FLAG, TEST_TIMEOUT_MS } from '../../scripts/lib/test_flags.ts';
 
@@ -124,7 +125,12 @@ export function isIsolatedGateChild(file: string): boolean {
 }
 
 /** Run `file` alone in a child `bun test` and return what its JUnit report said. */
-function runIsolated(file: string): { run: ParityRun | null; exitCode: number; stderr: string } {
+function runIsolated(file: string): {
+	run: ParityRun | null;
+	exitCode: number;
+	stderr: string;
+	faults: string[];
+} {
 	const target = repoRelative(file);
 	const dir = mkdtempSync(join(tmpdir(), 'dedalo-isolated-gate-'));
 	const outfile = join(dir, 'gate.junit.xml');
@@ -169,7 +175,14 @@ function runIsolated(file: string): { run: ParityRun | null; exitCode: number; s
 		} catch {
 			run = null;
 		}
-		return { run, exitCode: proc.exitCode ?? -1, stderr: proc.stderr.toString() };
+		const stderr = proc.stderr.toString();
+		const outcome = bunRunnerOutcome(proc.exitCode, `${proc.stdout.toString()}\n${stderr}`);
+		return {
+			run,
+			exitCode: proc.exitCode ?? -1,
+			stderr,
+			faults: bunRunnerFaults(outcome, run?.totals.fail ?? 0),
+		};
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -181,7 +194,7 @@ function runIsolated(file: string): { run: ParityRun | null; exitCode: number; s
  */
 export function mirrorIsolatedGate(file: string): void {
 	const target = repoRelative(file);
-	const { run, exitCode, stderr } = runIsolated(file);
+	const { run, exitCode, stderr, faults } = runIsolated(file);
 	const tail = stderr.split('\n').slice(-30).join('\n');
 	if (run === null || run.cases.length === 0) {
 		test(`isolated gate ${target} ran`, () => {
@@ -206,13 +219,11 @@ export function mirrorIsolatedGate(file: string): void {
 			}
 		});
 	}
-	// Every case passed but the child still failed: an error between tests
-	// (an unhandled rejection, a failing hook) that no case carries.
-	if (exitCode !== 0 && run.cases.every((c) => c.status !== 'fail')) {
-		test(`isolated gate ${target} exited cleanly`, () => {
-			expect(exitCode, `the isolated child exited ${exitCode} with no failing case:\n${tail}`).toBe(
-				0,
-			);
+	// A fault no case carries — an error between tests — even beside a failing (possibly
+	// frozen) case: the one judge every tier run answers to (scripts/lib/bun_test_verdict.ts).
+	if (faults.length > 0) {
+		test(`isolated gate ${target} left no runner fault`, () => {
+			expect(faults, `the isolated child's runner faults:\n${tail}`).toEqual([]);
 		});
 	}
 }

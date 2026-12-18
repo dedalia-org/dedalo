@@ -51,7 +51,8 @@
  *      followed; and a developer run with the lane server DOWN still falls back to the
  *      installation's TCP server — PUB-05b closes that for every caller.
  *   2. per file, from bun's own JUnit counts: it REPORTED, ran >0 cases, SKIPPED NONE,
- *      failed none, and executed >0 `expect` calls. `skipped === 0` per file is what
+ *      failed none, executed >0 `expect` calls, and left no RUNNER FAULT (an error outside
+ *      a named test, scripts/lib/bun_test_verdict.ts). `skipped === 0` per file is what
  *      closes the partial skip — one `test.if(false)` leg in an otherwise green file.
  *   3. per helper-importing file, an ACQUISITION row in the ledger the helper appends
  *      only after the marker read named THIS lane: the file really reached the suite
@@ -1065,7 +1066,7 @@ const contactsOf =
 	(helper: SuiteMariadbHelper): Reader<'contacts'> =>
 	async () => ({ contacts: await helper.suiteUserContacts() });
 
-/** Did a one-file run run cleanly (≥1 case, none skipped, none failed)? */
+/** Did a one-file run run cleanly (≥1 case, none skipped, none failed, no runner fault)? */
 function ranCleanly(run: ParityRun | null): boolean {
 	const counts = run === null ? undefined : Object.values(run.perFile)[0];
 	return (
@@ -1073,6 +1074,7 @@ function ranCleanly(run: ParityRun | null): boolean {
 		counts !== undefined &&
 		counts.tests > 0 &&
 		counts.skipped === 0 &&
+		(run.runnerFaults ?? []).length === 0 &&
 		run.cases.every((c) => c.status !== 'fail')
 	);
 }
@@ -1232,6 +1234,7 @@ export async function runMariadbTier(options: MariadbTierOptions = {}): Promise<
 	for (const file of set.files) {
 		const one = await measured(writes, runner, [file], file);
 		runFaults.push(...one.faults);
+		runFaults.push(...(one.run?.runnerFaults ?? []).map((fault) => `${file}: ${fault}`));
 		if (one.run !== null) {
 			runs.push(one.run);
 			const counts = one.run.perFile[file];
@@ -1239,6 +1242,7 @@ export async function runMariadbTier(options: MariadbTierOptions = {}): Promise<
 				one.run.stderrTail &&
 				(counts === undefined ||
 					counts.skipped > 0 ||
+					(one.run.runnerFaults ?? []).length > 0 ||
 					one.run.cases.some((c) => c.status === 'fail'))
 			)
 				log.err(`--- ${file}: bun stderr tail ---\n${one.run.stderrTail}`);

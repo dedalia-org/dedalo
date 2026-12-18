@@ -331,6 +331,12 @@ export interface TierDrift {
 	/** The tier did not really run. */
 	vacuity: string[];
 	/**
+	 * The runner's own faults ({@link ParityRun.runnerFaults}): an error outside a named test,
+	 * an unnamed failure, an unexplained exit code. No test NAME carries them, so they can be
+	 * neither frozen nor forgiven — a write is refused even under `--allow-regression`.
+	 */
+	runner: string[];
+	/**
 	 * Per-file floor REGRESSIONS: assertions fell, cases fell, or skips rose,
 	 * relative to `per_file`. Refused by the generator like a new red.
 	 */
@@ -461,6 +467,7 @@ export function computeDrift(spec: TierSpec, run: ParityRun, baseline: RedBaseli
 		stale: [],
 		summary: [],
 		vacuity: [],
+		runner: [...(run.runnerFaults ?? [])],
 		floors: [],
 		floorsStale: [],
 		floorsSilent: [],
@@ -603,6 +610,8 @@ function onDiskTestFiles(spec: TierSpec): string[] {
 
 export function formatDrift(d: TierDrift): string {
 	const lines: string[] = [];
+	if (d.runner.length)
+		lines.push('RUNNER:', ...d.runner.map((l) => `  ${l.replaceAll('\n', '\n      ')}`));
 	if (d.regressions.length) lines.push('REGRESSIONS:', ...d.regressions.map((l) => `  ${l}`));
 	if (d.regressions.length && d.firstFailures?.length)
 		lines.push(
@@ -654,6 +663,7 @@ export function driftCount(d: TierDrift): number {
 		d.stale.length +
 		d.summary.length +
 		d.vacuity.length +
+		d.runner.length +
 		d.floors.length +
 		d.floorsStale.length
 	);
@@ -666,6 +676,7 @@ export function emptyDrift(): TierDrift {
 		stale: [],
 		summary: [],
 		vacuity: [],
+		runner: [],
 		floors: [],
 		floorsStale: [],
 		floorsSilent: [],
@@ -685,10 +696,12 @@ export function emptyDrift(): TierDrift {
  * ONE decision with the bank's classification: the refused set IS
  * {@link classifyTierDrift}'s `regressions` — so a flagless re-run (what
  * `baselines:bank --with-db` invokes, with no second measurement after it) can
- * never write what the bank would have called red. That adds two refusals:
+ * never write what the bank would have called red. That adds three refusals:
  *  - VACUITY — a tier that did not really run is not a measurement. Refused even
  *    under `--allow-regression`: that flag accepts a new red, it cannot turn a
  *    crashed runner into a baseline. Fix the runner, never the floor.
+ *  - RUNNER FAULTS — an error outside a named test has no name to freeze, so the next
+ *    `--check` would be red again whatever was written. Refused under the flag as well.
  *  - a recorded file that reported NOTHING yet is still ON DISK (crashed before
  *    its first case) — writing would erase its per-file floor.
  * `onDisk` is the same injectable presence probe classifyTierDrift takes.
@@ -701,6 +714,9 @@ export function writeRefusal(
 ): string | null {
 	if (drift.vacuity.length > 0) {
 		return `${spec.id}_baseline: REFUSING to write — the ${spec.id} tier did not really run, so this is not a measurement (--allow-regression does not apply).\n${formatDrift({ ...emptyDrift(), vacuity: drift.vacuity })}\nFix the runner, never the floor.`;
+	}
+	if (drift.runner.length > 0) {
+		return `${spec.id}_baseline: REFUSING to write — bun reported a fault that no test name carries, so it cannot be frozen (--allow-regression does not apply).\n${formatDrift({ ...emptyDrift(), runner: drift.runner })}\nFix the error; a baseline holds named failures only.`;
 	}
 	if (allowRegression) return null;
 	const refused = classifyTierDrift(spec, drift, onDisk).regressions;
@@ -723,6 +739,7 @@ export function writeRefusal(
  * disagree: new reds and lowered per-file floors are regressions, and so are:
  *  - vacuity: a tier that did not run is not a measurement, and banking it would
  *    replace the frozen debt with an empty list;
+ *  - a runner fault: an error no test name carries;
  *  - a recorded file that reported NOTHING yet is still ON DISK: it crashed
  *    before its first case (a load error, a top-level throw). Banking that would
  *    erase its per-file floor and call the lost gate a win. Only a file that is
@@ -749,6 +766,7 @@ export function classifyTierDrift(
 			...drift.regressions.map((line) => `new red: ${line}`),
 			...drift.floors.map((line) => `per-file floor: ${line}`),
 			...drift.vacuity.map((line) => `vacuity: ${line}`),
+			...drift.runner.map((line) => `runner: ${line}`),
 			...crashed.map(
 				(file) =>
 					`per-file floor: ${file}: on disk but reported NOTHING this run — it crashed before its first case; fix the file, never drop its record`,
@@ -833,8 +851,8 @@ export function baselineFile(spec: TierSpec): string {
  *     only through the full census (a floor re-measured in isolation must not replace one
  *     measured in suite order);
  *   - it REFUSES a file with a failing case (a new file that adds a red is a regression —
- *     the full writer with --allow-regression is where that decision is taken), a file
- *     that reported nothing (it crashed), and a file that asserted nothing (the vacuity
+ *     the full writer with --allow-regression is where that decision is taken), a run with a
+ *     runner fault (an error outside a test), a file that reported nothing (it crashed), and a file that asserted nothing (the vacuity
  *     this floor exists to catch);
  *   - it REFUSES on an `exactCounts` tier (parity): its size is asserted exactly, so a new
  *     file there changes `measured` and only the full census may say so;
@@ -871,7 +889,7 @@ export function recordNewDecision(
 		]);
 	}
 	if (targets.length === 0) return refuse(['no unrecorded file to record']);
-	const problems: string[] = [];
+	const problems: string[] = [...(run.runnerFaults ?? [])];
 	const failing = buildBaseline(spec, run).files;
 	for (const file of targets) {
 		if (!spec.paths.some((path) => file.startsWith(`${path}/`))) {
@@ -1051,6 +1069,7 @@ export function runBaselineCli(spec: TierSpec, io: BaselineCliIo = realBaselineC
 			io.log(`${file} (${names.length})`);
 			for (const n of names) io.log(`    ${n}`);
 		}
+		for (const fault of run.runnerFaults ?? []) io.log(`RUNNER: ${fault}`);
 		io.exit(0);
 	}
 

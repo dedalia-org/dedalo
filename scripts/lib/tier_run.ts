@@ -11,8 +11,14 @@
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
+import {
+	type BunRunnerOutcome,
+	bunRunnerFaults,
+	bunRunnerOutcome,
+	shardOutcomeFile,
+} from './bun_test_verdict.ts';
 import { junitReportsIn } from './junit_reports.ts';
 import { childEnv, type ParityRun, parseJunit, REPO_ROOT, TIER_PATH } from './parity_census.ts';
 import { TEST_TIMEOUT_FLAG } from './test_flags.ts';
@@ -96,7 +102,12 @@ export function runTier(paths: string[]): ParityRun {
 			);
 		}
 		const run = parseJunit(xml);
-		run.stderrTail = proc.stderr.toString().split('\n').slice(-40).join('\n');
+		const stderr = proc.stderr.toString();
+		run.stderrTail = stderr.split('\n').slice(-40).join('\n');
+		run.runnerFaults = bunRunnerFaults(
+			bunRunnerOutcome(proc.exitCode, `${proc.stdout.toString()}\n${stderr}`),
+			run.totals.fail,
+		);
 		if (run.totals.tests === 0) {
 			throw new Error(
 				`tier_census: \`bun test ${paths.join(' ')} ${TEST_TIMEOUT_FLAG}\` reported ZERO test cases (exit ${proc.exitCode}) — the tier is not being measured. Fix the runner, never the floor.`,
@@ -140,6 +151,9 @@ export function mergeRuns(runs: readonly ParityRun[]): ParityRun {
 		Object.assign(merged.perFile, run.perFile);
 		if (run.stderrTail !== undefined) {
 			merged.stderrTail = `${merged.stderrTail ?? ''}${run.stderrTail}\n`;
+		}
+		if (run.runnerFaults !== undefined) {
+			merged.runnerFaults = [...(merged.runnerFaults ?? []), ...run.runnerFaults];
 		}
 	}
 	return merged;
@@ -198,6 +212,28 @@ export function shardedRunReports(dir: string, context: string): string[] {
 }
 
 /**
+ * One planned bin, parsed and judged: its JUnit report plus the runner outcome the shard
+ * runner left beside it. No outcome file = the runner's verdict on that bin is unknown,
+ * which is refused like a missing report, never read as "no fault".
+ */
+function shardedBin(reportPath: string): ParityRun {
+	const run = parseJunit(readFileSync(reportPath, 'utf8'));
+	const bin = Number(/bin(\d+)\.xml$/.exec(reportPath)?.[1]);
+	let outcome: BunRunnerOutcome;
+	try {
+		outcome = JSON.parse(
+			readFileSync(join(dirname(reportPath), shardOutcomeFile(bin)), 'utf8'),
+		) as BunRunnerOutcome;
+	} catch {
+		throw new Error(
+			`tier_census: bin ${bin} left no ${shardOutcomeFile(bin)} — its exit code and error tally are unknown, so its report is not a measurement.`,
+		);
+	}
+	run.runnerFaults = bunRunnerFaults(outcome, run.totals.fail).map((f) => `bin ${bin}: ${f}`);
+	return run;
+}
+
+/**
  * Read one finished sharded run out of its `--junit-dir`. Refuses — never merges
  * the survivors — unless the runner's PLAN exists, every planned bin reported, the
  * runner's VERDICT says the run is valid (no template contact, not interrupted:
@@ -206,7 +242,7 @@ export function shardedRunReports(dir: string, context: string): string[] {
  */
 export function collectShardedRun(dir: string, exitCode: number | null, bins: number): ParityRun {
 	const reports = shardedRunReports(dir, `(--bins=${bins}, exit ${exitCode})`);
-	const run = mergeRuns(reports.map((path) => parseJunit(readFileSync(path, 'utf8'))));
+	const run = mergeRuns(reports.map(shardedBin));
 	if (run.totals.tests === 0) {
 		throw new Error(
 			`tier_census: the sharded run (--bins=${bins}, exit ${exitCode}) reported ZERO test cases — the tier is not being measured. Fix the runner, never the floor.`,

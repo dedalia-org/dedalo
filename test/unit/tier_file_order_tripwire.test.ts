@@ -31,6 +31,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { shardOutcomeFile } from '../../scripts/lib/bun_test_verdict.ts';
 import { childEnv, REPO_ROOT, TIER_PATH } from '../../scripts/lib/parity_census.ts';
 import { emptyDrift, rerunCommand } from '../../scripts/lib/red_baseline.ts';
 import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
@@ -262,8 +263,15 @@ describe('6. the SHARDED measure — same list, disjoint merge, check-only', () 
 					join(dir, SHARD_PLAN_FILE),
 					JSON.stringify({ bins: opts.plan.map((index) => ({ index, files: 1 })) }),
 				);
-			for (const [index, xml] of Object.entries(opts.reports ?? {}))
+			for (const [index, xml] of Object.entries(opts.reports ?? {})) {
 				writeFileSync(join(dir, `bin${index}.xml`), xml);
+				// The runner's own outcome beside each report (RCZ-257; tier_runner_outcome_native).
+				const pass = xml.match(/<testcase /g)?.length ?? 0;
+				writeFileSync(
+					join(dir, shardOutcomeFile(Number(index))),
+					JSON.stringify({ exitCode: 0, summary: { pass, fail: 0, errors: 0 }, unhandled: [] }),
+				);
+			}
 			const verdict = opts.verdict ?? { code: 0, contact: false };
 			if (verdict !== 'none') writeShardVerdict(dir, verdict.code, verdict.contact);
 			return dir;

@@ -87,6 +87,7 @@ import { connectionsPerProcess } from '../src/core/db/connection_budget.ts';
 import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
 import { testDatabaseName } from '../test/helpers/test_database.ts';
 import { bandOf, classifyTestFile, type TestFootprint } from '../test/helpers/test_footprint.ts';
+import { bunRunnerOutcome, shardOutcomeFile } from './lib/bun_test_verdict.ts';
 import { childEnv } from './lib/parity_census.ts';
 import { buildTestComponentCensus } from './lib/test_components.ts';
 import { TEST_TIMEOUT_FLAG } from './lib/test_flags.ts';
@@ -574,16 +575,21 @@ export function printManifest(
 
 // ── run ──────────────────────────────────────────────────────────────────────
 
-async function pump(stream: ReadableStream<Uint8Array>, prefix: string): Promise<void> {
+/** Echo a child stream line by line under its prefix; answers the whole text (the runner outcome is read from it). */
+async function pump(stream: ReadableStream<Uint8Array>, prefix: string): Promise<string> {
 	const decoder = new TextDecoder();
 	let buffered = '';
+	const said: string[] = [];
 	for await (const chunk of stream) {
 		buffered += decoder.decode(chunk, { stream: true });
 		const lines = buffered.split('\n');
 		buffered = lines.pop() ?? '';
 		for (const line of lines) console.log(`${prefix} ${line}`);
+		said.push(...lines);
 	}
 	if (buffered !== '') console.log(`${prefix} ${buffered}`);
+	said.push(buffered);
+	return said.join('\n');
 }
 
 interface ChildResult {
@@ -645,11 +651,19 @@ async function runBins(
 				);
 				running.push(proc);
 				const prefix = `[bin ${bin.index}]`;
-				await Promise.all([
+				const said = await Promise.all([
 					pump(proc.stdout as ReadableStream<Uint8Array>, prefix),
 					pump(proc.stderr as ReadableStream<Uint8Array>, prefix),
 				]);
-				results.push({ bin, exitCode: await proc.exited });
+				const exitCode = await proc.exited;
+				// What the runner said beside its JUnit report — an error between tests is in
+				// neither the cases nor the floors (scripts/lib/bun_test_verdict.ts, RCZ-257).
+				if (junitDir !== null)
+					writeFileSync(
+						join(junitDir, shardOutcomeFile(bin.index)),
+						`${JSON.stringify(bunRunnerOutcome(exitCode, said.join('\n')))}\n`,
+					);
+				results.push({ bin, exitCode });
 			}),
 		);
 	} finally {

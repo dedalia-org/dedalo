@@ -144,6 +144,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { FAIL_RECAP } from './lib/bun_test_verdict.ts';
 import { ciImageFingerprint, lockedImageRef, readCiImageLock } from './lib/ci_image.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..');
@@ -748,10 +749,8 @@ const MAX_FAILURES = 25;
 const MAX_DRIFT = 40;
 /** formatDrift's block headers (scripts/lib/red_baseline.ts); entries follow, indented two spaces. */
 const DRIFT_BLOCK =
-	/^(REGRESSIONS|STALE|SUMMARY|VACUITY|PER-FILE FLOORS \((?:regressions|stale, re-freeze)\)):$/;
-const REGRESSION_BLOCKS = new Set(['REGRESSIONS', 'PER-FILE FLOORS (regressions)']);
-/** bun's end-of-run recap ("3 tests failed:") — the (fail) lines after it belong to no header. */
-const FAIL_RECAP = /^\s*\d+ tests? failed:?\s*$/;
+	/^(RUNNER|REGRESSIONS|STALE|SUMMARY|VACUITY|PER-FILE FLOORS \((?:regressions|stale, re-freeze)\)):$/;
+const REGRESSION_BLOCKS = new Set(['RUNNER', 'REGRESSIONS', 'PER-FILE FLOORS (regressions)']);
 /** The marker this script's own container driver prints to open a workflow `run:` step. */
 const WORKFLOW_STEP = 'workflow_step';
 /** `== <tier>: TOOK <n>s` — a stage's wall time, as the tier itself measured it. */

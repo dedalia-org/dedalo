@@ -26,11 +26,13 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { $ } from 'bun';
 import {
+	bunTestFailedNames,
 	bunTestSummary,
 	judgeBunTestRun,
 	judgeBunTestRunWithFrozen,
 } from '../../scripts/lib/bun_test_verdict.ts';
 import { daemonStageEnv, runDaemonStage } from '../../scripts/lib/daemon_stage.ts';
+import { withoutAgentEnv } from '../helpers/bun_agent_env.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 import { SUITE_RUN_ROOT_VAR } from '../helpers/suite_run_root.ts';
 
@@ -53,7 +55,10 @@ async function runScratchSuite(
 	writeFileSync(join(dir, 'case.test.ts'), body);
 	for (const [name, text] of Object.entries(extraFiles)) writeFileSync(join(dir, name), text);
 	// The stage's own shape: one bash line, stderr folded in, `&&` before the suite.
-	const r = await $`bash -c ${`cd ${dir} && ${prelude} && bun test 2>&1`}`.quiet().nothrow();
+	const r = await $`bash -c ${`cd ${dir} && ${prelude} && bun test 2>&1`}`
+		.env(withoutAgentEnv())
+		.quiet()
+		.nothrow();
 	return { exitCode: r.exitCode, text: r.stdout.toString() + r.stderr.toString() };
 }
 
@@ -232,6 +237,73 @@ describe('verify.ts neighbour stage — a frozen red forgives only itself (RCY-3
 		const solo = await runScratchSuite('frozen_no_baseline', ONE_FROZEN_RED);
 		expect(judgeBunTestRunWithFrozen(solo.exitCode, solo.text, undefined).ok).toBe(false);
 	}, 60_000);
+
+	/**
+	 * RCZ-224 — THE SHAPE VERIFY ACTUALLY RUNS. Past 20 cases bun repeats every failure under
+	 * a `N tests failed:` recap. Counted, the repeats broke the fail-count equality and the
+	 * amnesty was dead for every real neighbour list. The scratch runs above are too small to
+	 * have a recap, so these legs first PROVE it is printed.
+	 */
+	const MANY_PASSING = `
+import { expect, test } from 'bun:test';
+for (let i = 0; i < 25; i++) test('passes ' + i, () => { expect(i).toBe(i); });
+`;
+	const failLines = (text: string) =>
+		Bun.stripANSI(text)
+			.split('\n')
+			.filter((l) => l.startsWith('(fail)'));
+
+	test('two files, one frozen red, a recap: GREEN; the recap lines are not failures', async () => {
+		const { exitCode, text } = await runScratchSuite('frozen_recap', ONE_FROZEN_RED, 'true', {
+			'many.test.ts': MANY_PASSING,
+		});
+		expect(exitCode).not.toBe(0);
+		expect(text).toMatch(/^\s*1 tests? failed:/m);
+		expect(failLines(text).length).toBe(2); // the failure and its repeat
+		expect(bunTestFailedNames(text)).toEqual(['frozen parity red']);
+		const verdict = judgeBunTestRunWithFrozen(exitCode, text, FROZEN);
+		expect(verdict.ok, verdict.detail).toBe(true);
+		expect(verdict.frozenSeen).toBe(1);
+		// The same run with no baseline, and with the recap's count no longer matching, is red.
+		expect(judgeBunTestRunWithFrozen(exitCode, text, undefined).ok).toBe(false);
+	}, 60_000);
+
+	test('the same failing name in two files is two failures, recap or not', async () => {
+		const { exitCode, text } = await runScratchSuite('frozen_twins', ONE_FROZEN_RED, 'true', {
+			'twin.test.ts': ONE_FROZEN_RED,
+			'many.test.ts': MANY_PASSING,
+		});
+		expect(failLines(text).length).toBe(4);
+		expect(bunTestFailedNames(text)).toEqual(['frozen parity red', 'frozen parity red']);
+		expect(judgeBunTestRunWithFrozen(exitCode, text, FROZEN).ok).toBe(true);
+	}, 60_000);
+
+	test('an unfrozen red and a load crash stay RED under a recap', async () => {
+		const red = await runScratchSuite('recap_red', ONE_FROZEN_RED, 'true', {
+			'many.test.ts': `${MANY_PASSING}\ntest('new red', () => { expect(3).toBe(4); });\n`,
+		});
+		expect(red.text).toMatch(/^\s*2 tests? failed:/m);
+		const verdict = judgeBunTestRunWithFrozen(red.exitCode, red.text, FROZEN);
+		expect(verdict.ok).toBe(false);
+		expect(verdict.unfrozen).toEqual(['new red']);
+		const crash = await runScratchSuite('recap_crash', ONE_FROZEN_RED, 'true', {
+			'many.test.ts': MANY_PASSING,
+			'crash.test.ts': LOAD_CRASH,
+		});
+		expect(judgeBunTestRunWithFrozen(crash.exitCode, crash.text, FROZEN).ok).toBe(false);
+	}, 60_000);
+
+	test('a header-shaped line a test printed cuts nothing', () => {
+		const text = [
+			'3 tests failed:',
+			'(fail) real one [1.00ms]',
+			'',
+			' 1 pass',
+			' 1 fail',
+			'Ran 2 tests across 1 file. [1.00ms]',
+		].join('\n');
+		expect(bunTestFailedNames(text)).toEqual(['real one']);
+	});
 
 	test('wiring: runTestFiles judges through judgeBunTestRunWithFrozen, never an exit-code override', () => {
 		const src = readFileSync(join(import.meta.dir, '../../scripts/verify.ts'), 'utf8');

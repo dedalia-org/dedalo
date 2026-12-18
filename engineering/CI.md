@@ -181,6 +181,16 @@ compose themselves (`scripts/ci/hosted_env.sh`), which is the property under tes
   `{mode, tiers:[{tier, verdict, exit_code, duration_s, stages}]}`. Exit: 0 green,
   1 red, 2 could not run (no docker/image/Postgres, bad arguments).
 
+### What a tier's verdict reads
+
+Every door that runs a tier reads two witnesses: bun's JUnit report (cases, skips,
+assertions) and what the runner itself said (`scripts/lib/bun_test_verdict.ts`
+`bunRunnerFaults`: the summary block, its `N error` tally, the exit code). JUnit has no
+record for an error outside a named test — a promise that rejects after its test finished —
+so a run can exit 1 with every case green. `--check` prints such a fault under `RUNNER:` and
+exits 1. It has no test name, so no baseline can hold it and every writer refuses it,
+`--allow-regression` included: fix the error. Gate: `tier_runner_outcome_native`.
+
 ### Recording the unit baseline — in the image, never on a desk (2026-10-02)
 
 `engineering/unit_baseline.json` freezes per-file floors (cases, skips, executed

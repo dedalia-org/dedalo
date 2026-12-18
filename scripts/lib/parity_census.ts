@@ -108,6 +108,14 @@ export interface ParityRun {
 	 * Undefined when the census was handed a report rather than running one.
 	 */
 	stderrTail?: string;
+	/**
+	 * What went wrong in the RUNNER that no case above carries (RCZ-257): an error outside a
+	 * named test, a failure bun counted and did not name, an exit code its tally does not
+	 * explain — scripts/lib/bun_test_verdict.ts `bunRunnerFaults`. `[]` = nothing. Set by
+	 * every door that RUNS a tier (tier_run.ts); undefined only when the census was handed a
+	 * report rather than running one.
+	 */
+	runnerFaults?: string[];
 }
 
 // ── JUnit parsing ────────────────────────────────────────────────────────────
@@ -266,9 +274,9 @@ export function parseJunit(xml: string): ParityRun {
  * Run the parity tier and return its result set.
  *
  * The tier exits non-zero while it has reds — that is the whole premise here —
- * so the exit code is NOT the signal. A missing/empty report IS: it means the
- * runner never got to write one (a crash, a bad path), and the census throws
- * rather than reporting "nothing failed".
+ * so the exit code ALONE is not the signal; it is judged against bun's own tally
+ * (`runnerFaults`). A missing/empty report throws: it means the runner never got
+ * to write one (a crash, a bad path), never "nothing failed".
  */
 /**
  * THE CHILD MUST MEASURE THE SAME TIER THE GENERATOR DOES.
