@@ -99,6 +99,7 @@ import {
 	IMAGE_EXCLUSIONS,
 	isSecretShapedPath,
 	NAMED_SECRET_PATHS,
+	reincludedPaths,
 	renderCopyBlock,
 	renderDockerignore,
 	SECRET_LIKE_NAME,
@@ -497,6 +498,79 @@ describe('C. every path a tracked .gitignore treats as ignorable is out of the b
 			}
 		});
 	}
+
+	/** A census `!` pattern with its wildcards filled: a real path under the re-included tree. */
+	const REINCLUDED = reincludedPaths(ROOT).map((path) => path.replace(/\*+/g, 'x'));
+	const SECRET_NAMES = [
+		...SECRET_KEY_EXTENSIONS.map((extension) => `planted.${extension.toUpperCase()}`),
+		'.env',
+		'.env.local',
+		'certs/inside.txt',
+	];
+
+	test('beneath every path a `!` puts back, the secret shapes and the ignored names stay out', () => {
+		// git re-includes the DIRECTORY and still judges each path under it; Docker
+		// re-includes the whole subtree (RCZ-256). Every name either section refuses is
+		// planted at two depths under every re-included path of the real artifact.
+		const floating = rules.filter(
+			(one) => one.directory === '' && !one.rule.replace(/\/$/, '').includes('/'),
+		);
+		const names = [...SECRET_NAMES, ...floating.flatMap((one) => pathsIgnoredBy(one.rule, ''))];
+		const planted = REINCLUDED.flatMap((path) =>
+			names.flatMap((name) => [`${path}/${name}`, `${path}/nested/deep/${name}`]),
+		);
+		expect(REINCLUDED.length).toBeGreaterThanOrEqual(1);
+		expect(floating.length).toBeGreaterThanOrEqual(20);
+		expect(planted.length).toBeGreaterThanOrEqual(100);
+		expect(planted.filter((path) => !CONTEXT.excludes(path))).toEqual([]);
+		// What the negation is FOR still travels.
+		const kept = REINCLUDED.map((path) => `${path}/release.json`);
+		expect(kept.filter((path) => CONTEXT.excludes(path))).toEqual([]);
+	});
+
+	test('a NEW negation in any tracked .gitignore is covered the day it is written', () => {
+		const scratch = scratchDir('dedalo-reinclude-');
+		const git = (...args: string[]) =>
+			Bun.spawnSync(['git', '-C', scratch, ...args], { stdout: 'pipe', stderr: 'pipe' }).exitCode;
+		const write = (path: string, text: string) => {
+			mkdirSync(dirname(join(scratch, path)), { recursive: true });
+			writeFileSync(join(scratch, path), text);
+		};
+		// The inner negation is written BEFORE the outer one: the order must not decide.
+		write(
+			'.gitignore',
+			'*.log\n/pkg/data/*\n!/pkg/data/kept/inner/open/\n!/pkg/data/kept/\n/pkg/data/*/private/\n',
+		);
+		write('pkg/api/.gitignore', 'out/*\n!out/shipped/\ncoverage/\n');
+		write('pkg/data/kept/a.json', '{}');
+		write('pkg/data/kept/.env.example', 'A=\n');
+		write('pkg/api/out/shipped/b.json', '{}');
+		expect(git('init', '-q')).toBe(0);
+		expect(git('add', '-A')).toBe(0);
+		const context = new BuildContext(renderDockerignore(scratch));
+		const verdict = (paths: string[]) => paths.map((path) => [path, context.excludes(path)]);
+		const out = [
+			'pkg/data/kept/server.KEY',
+			'pkg/data/kept/deep/.env',
+			'pkg/data/kept/deep/run.log',
+			'pkg/data/kept/private/x.json',
+			'pkg/data/kept/inner/open/site.crt',
+			'pkg/data/kept/inner/open/run.log',
+			'pkg/data/other/x.json',
+			'pkg/api/out/shipped/tls.pem',
+			'pkg/api/out/shipped/coverage/index.html',
+			'pkg/api/out/shipped/deep/coverage/index.html',
+			'pkg/api/out/other.json',
+		];
+		const kept = [
+			'pkg/data/kept/a.json',
+			'pkg/data/kept/.env.example', // tracked sample: named, after the shapes
+			'pkg/data/kept/coverage/x.json', // the nested rule stays in its own directory
+			'pkg/api/out/shipped/b.json',
+		];
+		expect(verdict(out)).toEqual(out.map((path) => [path, true]));
+		expect(verdict(kept)).toEqual(kept.map((path) => [path, false]));
+	});
 
 	test('a NESTED rule never reaches outside the directory that declared it', () => {
 		// The v2 API ignores `dist/` and `coverage/`; the site builder ignores

@@ -417,11 +417,67 @@ export function censusPatterns(root: string = buildContextRoot): string[] {
 }
 
 /**
+ * The paths a `.gitignore` negation puts back, in the .dockerignore spelling without the `!`.
+ * Shallow first: an outer path's block restates the inner negation, so the inner path's own
+ * denies must come after it.
+ */
+export function reincludedPaths(root: string = buildContextRoot): string[] {
+	const depth = (path: string): number => path.split('/').length;
+	return censusPatterns(root)
+		.filter((pattern) => pattern.startsWith('!'))
+		.map((pattern) => pattern.slice(1))
+		.sort((left, right) => depth(left) - depth(right));
+}
+
+/** One path segment of a pattern against one of another: equal, or a glob on either side that matches. */
+const segmentMeets = (left: string, right: string): boolean =>
+	left === right || new Bun.Glob(left).match(right) || new Bun.Glob(right).match(left);
+
+/**
+ * One census rule as it applies BENEATH a re-included path (RCZ-256), or [] when it reaches
+ * nothing there. A rule without a slash matches at any depth below its own directory, so it
+ * is confined to the re-included subtree; any other rule is a path already, and counts only
+ * when it goes deeper than the re-included path along the same segments.
+ */
+function ruleBeneath({ directory, rule }: CensusRule, reincluded: string): string[] {
+	const translated = translateGitignoreRule(rule, directory);
+	const floating = translated.length === 2;
+	const declaredAbove = directory === '' || `${reincluded}/`.startsWith(`${directory}/`);
+	if (floating && declaredAbove) return translateGitignoreRule(rule, reincluded);
+	const base = reincluded.split('/');
+	return translated.filter((pattern) => {
+		const segments = pattern.replace(/^!/, '').split('/');
+		return (
+			segments.length > base.length &&
+			base.every((segment, index) => segmentMeets(segment, segments[index] as string))
+		);
+	});
+}
+
+/**
+ * WHAT A NEGATION MUST NOT PUT BACK (RCZ-256). In a `.gitignore`, `!dir/` un-ignores the
+ * directory itself and every path beneath is still judged by every other rule. In Docker the
+ * same line matches the directory as a PARENT and re-includes its whole subtree — keys,
+ * `.env` files, logs, node_modules — because it is the last match. So the secret shapes and
+ * the census are stated again beneath each re-included path, after every negation, and the
+ * tracked secret-shaped samples after them.
+ */
+export function reincludedSubtreePatterns(root: string = buildContextRoot): string[] {
+	const rules = censusRules(root);
+	const samples = trackedSecretShapedFiles(root);
+	return reincludedPaths(root).flatMap((path) => [
+		...SECRET_SHAPE_PATTERNS.map((pattern) => `${path}/${pattern}`),
+		...samples.filter((sample) => sample.startsWith(`${path}/`)).map((sample) => `!${sample}`),
+		...rules.flatMap((rule) => ruleBeneath(rule, path)),
+	]);
+}
+
+/**
  * Filenames that smell like credentials wherever they sit: the shared definition
- * (`src/core/update/secret_shape.ts`). The tree-swap lane (`code_update.ts`)
- * still refuses on its OWN copy of the same rule until it imports this module;
- * the two are held equal by outcome (test/unit/secret_shape_parity_native.test.ts)
- * — the lanes agree on the shape or one of them is a hole. Re-exported for the gate. A key/certificate extension matches in ANY letter
+ * (`src/core/update/secret_shape.ts`), which the tree-swap lane (`code_update.ts`)
+ * imports too; the two lanes are held equal by outcome
+ * (test/unit/secret_shape_parity_native.test.ts) — they agree on the shape or one of
+ * them is a hole. Re-exported for the gate. A key/certificate extension matches in ANY letter
  * case (RCY-198: `server.KEY`, `BACKUP.PFX`).
  */
 export { SECRET_LIKE_NAME };
@@ -578,7 +634,7 @@ export function renderDockerignore(root: string = buildContextRoot): string {
 		'# Re-applied AFTER the allowlist so a gitignored path INSIDE an allowlisted tree',
 		'# (.agents/settings.local.json, src/core/update/install_stamp.json, the nested',
 		'# node_modules trees — ~320 MB of foreign-platform binaries) is denied too, and',
-		'# after section 3 so a gitignored path can never be resurrected by a re-include.',
+		'# after section 3 so a re-included sample can never resurrect a gitignored path.',
 		'# Nested .gitignore files are translated RELATIVE TO THEIR OWN DIRECTORY: the',
 		'# v2 API ignores `dist/`, and applied globally that would also drop',
 		'# client/…/service_ckeditor/css/dist/, which the image needs.',
@@ -586,6 +642,16 @@ export function renderDockerignore(root: string = buildContextRoot): string {
 	);
 	for (const file of gitignoreFiles(root)) lines.push(`#   ${file}`);
 	for (const pattern of censusPatterns(root)) lines.push(pattern);
+	const beneath = reincludedSubtreePatterns(root);
+	if (beneath.length > 0) {
+		lines.push(
+			'',
+			'# --- 4b. Beneath every path a `!` above puts back. ----------------------------',
+			'# git re-includes the DIRECTORY and still judges each path under it; Docker',
+			'# re-includes the whole subtree. So sections 3 and 4 are stated again there.',
+		);
+		for (const pattern of beneath) lines.push(pattern);
+	}
 	lines.push(
 		'',
 		'# --- 5. Named explicitly (the OPS-01 assets). --------------------------------',

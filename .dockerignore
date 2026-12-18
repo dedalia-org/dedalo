@@ -118,7 +118,7 @@ certs
 # Re-applied AFTER the allowlist so a gitignored path INSIDE an allowlisted tree
 # (.agents/settings.local.json, src/core/update/install_stamp.json, the nested
 # node_modules trees — ~320 MB of foreign-platform binaries) is denied too, and
-# after section 3 so a gitignored path can never be resurrected by a re-include.
+# after section 3 so a re-included sample can never resurrect a gitignored path.
 # Nested .gitignore files are translated RELATIVE TO THEIR OWN DIRECTORY: the
 # v2 API ignores `dist/`, and applied globally that would also drop
 # client/…/service_ckeditor/css/dist/, which the image needs.
@@ -237,6 +237,77 @@ publication/site_builder/.test-tmp
 publication/site_builder/**/*/.test-tmp
 publication/site_builder/.env.pre-instance
 publication/site_builder/**/*/.env.pre-instance
+
+# --- 4b. Beneath every path a `!` above puts back. ----------------------------
+# git re-includes the DIRECTORY and still judges each path under it; Docker
+# re-includes the whole subtree. So sections 3 and 4 are stated again there.
+install/import/ontology/7.0/**/*.[pP][eE][mM]
+install/import/ontology/7.0/**/*.[kK][eE][yY]
+install/import/ontology/7.0/**/*.[cC][rR][tT]
+install/import/ontology/7.0/**/*.[cC][eE][rR]
+install/import/ontology/7.0/**/*.[pP]12
+install/import/ontology/7.0/**/*.[pP][fF][xX]
+install/import/ontology/7.0/.env*
+install/import/ontology/7.0/**/*/.env*
+install/import/ontology/7.0/certs
+install/import/ontology/7.0/**/*/certs
+install/import/ontology/7.0/node_modules
+install/import/ontology/7.0/**/*/node_modules
+install/import/ontology/7.0/.DS_Store
+install/import/ontology/7.0/**/*/.DS_Store
+install/import/ontology/7.0/acc
+install/import/ontology/7.0/**/*/acc
+install/import/ontology/7.0/docs_site
+install/import/ontology/7.0/**/*/docs_site
+install/import/ontology/7.0/.cache
+install/import/ontology/7.0/**/*/.cache
+install/import/ontology/7.0/probe_*.ts
+install/import/ontology/7.0/**/*/probe_*.ts
+install/import/ontology/7.0/.env
+install/import/ontology/7.0/**/*/.env
+install/import/ontology/7.0/.dedalo.env
+install/import/ontology/7.0/**/*/.dedalo.env
+install/import/ontology/7.0/.dedalo-image-update.pin
+install/import/ontology/7.0/**/*/.dedalo-image-update.pin
+install/import/ontology/7.0/.dedalo-image-update.checkout
+install/import/ontology/7.0/**/*/.dedalo-image-update.checkout
+install/import/ontology/7.0/.dedalo-image-update.lock
+install/import/ontology/7.0/**/*/.dedalo-image-update.lock
+install/import/ontology/7.0/.dedalo-image-update.flock
+install/import/ontology/7.0/**/*/.dedalo-image-update.flock
+install/import/ontology/7.0/.dedalo-image-updater.lock
+install/import/ontology/7.0/**/*/.dedalo-image-updater.lock
+install/import/ontology/7.0/.dedalo-image-updater.flock
+install/import/ontology/7.0/**/*/.dedalo-image-updater.flock
+install/import/ontology/7.0/.clinerules
+install/import/ontology/7.0/**/*/.clinerules
+install/import/ontology/7.0/audits
+install/import/ontology/7.0/**/*/audits
+install/import/ontology/7.0/.claude_migration_component_alias_preimage.json
+install/import/ontology/7.0/**/*/.claude_migration_component_alias_preimage.json
+install/import/ontology/7.0/rewrite
+install/import/ontology/7.0/**/*/rewrite
+install/import/ontology/7.0/server_config_api.php
+install/import/ontology/7.0/**/*/server_config_api.php
+install/import/ontology/7.0/*.tsbuildinfo
+install/import/ontology/7.0/**/*/*.tsbuildinfo
+install/import/ontology/7.0/*.css.map
+install/import/ontology/7.0/**/*/*.css.map
+install/import/ontology/7.0/*.log
+install/import/ontology/7.0/**/*/*.log
+install/import/ontology/7.0/CHANGELOG.md
+install/import/ontology/7.0/**/*/CHANGELOG.md
+install/import/ontology/7.0/.scratch_*
+install/import/ontology/7.0/**/*/.scratch_*
+install/import/ontology/7.0/.vscode
+install/import/ontology/7.0/**/*/.vscode
+install/import/ontology/7.0/dev
+install/import/ontology/7.0/**/*/dev
+install/import/ontology/7.0/dev_tools
+install/import/ontology/7.0/**/*/dev_tools
+install/import/ontology/*/recovery
+install/import/ontology/7.0/.tmp_*
+install/import/ontology/7.0/**/*/.tmp_*
 
 # --- 5. Named explicitly (the OPS-01 assets). --------------------------------
 # Already covered by 1, 3 and 4. Stated anyway: these are the paths install.sh
