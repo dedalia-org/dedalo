@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "Leheneratu datu-basearen babeskopia berririk gabe",
 	"update_code_restore_waive_backup_now_required": "Datu-basearen babeskopia zaharkitu egin da elkarrizketa-koadro hau irekita zegoen bitartean. Egin babeskopia bat, edo onartu beheko salbuespena, eta sakatu Leheneratu berriro.",
 	"update_code_restored": "Kodea %s bertsiora leheneratu da.",
+	"update_code_rollback_not_done": "Eguneratzeak huts egin du eta aurreko bertsioa ez da automatikoki berrezarri. Zerbitzariak bertsio berria exekutatzen jarraitzen du: berrezarri aurreko kodea eta begiratu zerbitzariaren erregistroa eta eguneratzearen egunkaria.",
+	"update_code_rollback_ordered": "Eguneratzeak huts egin du. Zerbitzariak erantzuten du eta aurreko bertsioa automatikoki berrezarriko da; 20 minutu ere beharko ditu agian. Ez hasi beste eguneratzerik.",
 	"update_code_rolled_back": "Eguneratzea atzera bota da — zerbitzaria aurreko bertsioa exekutatzen ari da.",
 	"update_code_run_failed": "Eguneraketa ez da osatu — begiratu zerbitzariaren erregistroa eta eguneraketaren exekuzio-egunkaria.",
 	"update_code_run_stalled": "Zerbitzaria %s bertsioarekin itzuli da, baina eguneratze-prozesua ez da amaitu eta 10 minutuz ez du aurrerapenik jakinarazi. Oraindik exekutatzen egon daiteke: ez hasi beste eguneratze bat — ireki panel hau berriro geroago, edo begiratu zerbitzariaren erregistroa eta eguneratze-prozesuaren egunkaria.",

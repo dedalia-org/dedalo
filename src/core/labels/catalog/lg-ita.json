@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "Ripristina senza una copia di sicurezza recente della base di dati",
 	"update_code_restore_waive_backup_now_required": "La copia di sicurezza della base di dati è scaduta mentre questa finestra era aperta. Fai una copia di sicurezza, o accetta la rinuncia qui sotto, e premi di nuovo Ripristina.",
 	"update_code_restored": "Codice ripristinato alla versione %s.",
+	"update_code_rollback_not_done": "L'aggiornamento non è riuscito e la versione precedente non è stata ripristinata automaticamente. Il server esegue ancora la nuova versione: ripristina il codice precedente e controlla il registro del server e quello dell'aggiornamento.",
+	"update_code_rollback_ordered": "L'aggiornamento non è riuscito. Il server risponde e la versione precedente verrà ripristinata automaticamente; possono volerci fino a 20 minuti. Non avviare un altro aggiornamento.",
 	"update_code_rolled_back": "L'aggiornamento è stato annullato — il server sta eseguendo la versione precedente.",
 	"update_code_run_failed": "L’aggiornamento non è stato completato — controlla il log del server e il diario dell’esecuzione dell’aggiornamento.",
 	"update_code_run_stalled": "Il server è tornato con la versione %s, ma il suo processo di aggiornamento non è terminato e non segnala progressi da 10 minuti. Potrebbe essere ancora in esecuzione: non avviare un altro aggiornamento — riapri questo pannello più tardi, oppure controlla il log del server e il giornale del processo di aggiornamento.",

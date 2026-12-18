@@ -1751,6 +1751,10 @@ Merged since the last release; these ship with the next one.
 
     The manual and `sample.env` asked for a directory, while the engine took the value as a file. With a directory set, every line of the update log was lost and only the server log said so. The setting is the path of a file; if it names an existing directory, the log is now written to `update.log` inside it.
 
+- **When an update fails and the previous version is being put back, the Update panel says so and waits for it.**
+
+    If a step failed after the restart, the server kept answering while it waited for the previous version to be put back, about 15 minutes. After two minutes the panel reported that the server did not come back and stopped watching. It now says that the previous version is being put back, keeps watching, and reports the rollback when it happens, or that it did not happen.
+
 - **The user activity panel now shows each user's whole history on new installations too; the daily activity statistics are saved every night.**
 
     The activity panel of a user record shows the user's whole history from saved daily statistics,

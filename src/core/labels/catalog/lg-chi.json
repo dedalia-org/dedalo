@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "在没有近期数据库备份的情况下恢复",
 	"update_code_restore_waive_backup_now_required": "此对话框打开期间，数据库备份已过期。请先做备份，或勾选下方的放弃选项，然后再次点击「还原」。",
 	"update_code_restored": "代码已还原至版本 %s。",
+	"update_code_rollback_not_done": "更新失败，之前的版本未能自动恢复。服务器仍在运行新版本：请恢复之前的代码，并检查服务器日志和更新运行日志。",
+	"update_code_rollback_ordered": "更新失败。服务器有响应，之前的版本将自动恢复，最多可能需要 20 分钟。请勿启动其他更新。",
 	"update_code_rolled_back": "更新已回滚 — 服务器正在运行先前的版本。",
 	"update_code_run_failed": "更新未完成——请检查服务器日志和更新运行日志。",
 	"update_code_run_stalled": "服务器已恢复，运行版本 %s，但其更新过程尚未完成，且已有 10 分钟未报告进度。它可能仍在运行：请勿开始另一次更新——稍后重新打开此面板，或查看服务器日志和更新过程日志。",

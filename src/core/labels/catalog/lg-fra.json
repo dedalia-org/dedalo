@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "Restaurer sans sauvegarde récente de la base de données",
 	"update_code_restore_waive_backup_now_required": "La sauvegarde de la base de données est devenue obsolète pendant que ce dialogue était ouvert. Faites une sauvegarde, ou acceptez la dérogation ci-dessous, puis appuyez de nouveau sur Restaurer.",
 	"update_code_restored": "Code restauré vers la version %s.",
+	"update_code_rollback_not_done": "La mise à jour a échoué et la version précédente n'a pas été rétablie automatiquement. Le serveur exécute toujours la nouvelle version : restaurez le code précédent et consultez le journal du serveur et celui de la mise à jour.",
+	"update_code_rollback_ordered": "La mise à jour a échoué. Le serveur répond et la version précédente sera rétablie automatiquement, ce qui peut prendre jusqu'à 20 minutes. Ne lancez pas d'autre mise à jour.",
 	"update_code_rolled_back": "La mise à jour a été annulée — le serveur exécute la version précédente.",
 	"update_code_run_failed": "La mise à jour ne s’est pas terminée — consultez le journal du serveur et le journal d’exécution de la mise à jour.",
 	"update_code_run_stalled": "Le serveur est revenu en version %s, mais son processus de mise à jour n'est pas terminé et n'a signalé aucune progression depuis 10 minutes. Il est peut-être encore en cours : ne lancez pas une autre mise à jour — rouvrez ce panneau plus tard, ou consultez le journal du serveur et le journal du processus de mise à jour.",

@@ -319,10 +319,14 @@ export const resolve_health_outcome = function(state, health_version, health_dig
 * 200 would end as "the server did not come back", which is false —
 * WC-2026-11-19-data-version-unreachable). Any other answer (`version` null)
 * keeps the poll going.
+* A fourth 503 is an order, not a version verdict: `update_run.state`
+* 'ROLLED_BACK_CODE' (`rollback_ordered`) — a phase of the run failed, the server
+* answers, and it stays red until the supervisor puts the previous tree back
+* (RCZ-243). Read as "no answer" it ended as "the server did not come back".
 *
 * @param {number} status - the HTTP status
 * @param {Object|null} body - the parsed body (null when there is none)
-* @returns {{version:(string|null), digest:(string|null), boot_schema:(string|null), boot_schema_moved:(boolean|null), data_ahead:boolean, data_unreachable:boolean, run:(Object|null)}}
+* @returns {{version:(string|null), digest:(string|null), boot_schema:(string|null), boot_schema_moved:(boolean|null), data_ahead:boolean, data_unreachable:boolean, rollback_ordered:boolean, run:(Object|null)}}
 */
 export const read_health_body = function(status, body) {
 	const boot_schema		= body?.boot_schema ?? null
@@ -339,6 +343,7 @@ export const read_health_body = function(status, body) {
 		boot_schema_moved	: body?.boot_schema_moved ?? null,
 		data_ahead			: data_ahead,
 		data_unreachable	: data_unreachable,
+		rollback_ordered	: status===503 && run_progress(body?.update_run ?? null)==='rolling_back',
 		// the update run this boot belongs to (core/update/run/), or null
 		run					: body?.update_run ?? null
 	}
@@ -409,8 +414,8 @@ export const RUN_STATE_DEADLINE_MS	= 600000
 export const SERVER_GONE_MS			= 120000
 /**
 * SCHEMA_ROLLBACK_WAIT_MS
-* How long a 'schema_failed' answer is waited on, from its FIRST sighting: the
-* rollback comes only from the watchdog (deploy/dedalo-ts-watchdog.sh), which
+* How long a rollback is waited on, from the FIRST answer that announced it (a
+* 'schema_failed' boot, or a run that ordered its code back — RCZ-243): it comes only from the watchdog (deploy/dedalo-ts-watchdog.sh), which
 * skips a red /health while the service is younger than its boot grace
 * (dedalo-ts-watchdog.service `--grace 900`) and probes every 30 s
 * (dedalo-ts-watchdog.timer `OnUnitActiveSec=30`). So: the grace, two probe
@@ -468,6 +473,11 @@ export const run_phase_since = function(phase, template) {
 
 
 
+/** The ending of a run that ordered its code back and was not obeyed (RCZ-243). */
+const ROLLBACK_NOT_CARRIED_OUT = Object.freeze({ outcome: 'rollback_ordered', message: null })
+
+
+
 /**
 * HEALTH_TICK_VERDICT
 * The WHOLE decision of one post-restart /health poll (render_update_code.js
@@ -479,6 +489,10 @@ export const run_phase_since = function(phase, template) {
 * A 'schema_failed' answer is a WAIT (the watchdog rolls the code back), for
 * SCHEMA_ROLLBACK_WAIT_MS from its first sighting (`schema_failed_since`, the
 * caller's): past it it is 'deadline' with the schema_failed ending.
+* A run that ordered its code back (`rollback_ordered`) is the same wait, counted
+* from `rollback_ordered_since`; past it it is 'deadline' with the ending
+* 'rollback_ordered'. A GREEN answer of a run that ended rolled back is the
+* previous tree (the server is red while the ordered-out one runs).
 * @param {object} options
 * @param {string|null} options.version - the answering version (null: no answer)
 * @param {string|null} options.progress - run_progress(run)
@@ -492,13 +506,16 @@ export const run_phase_since = function(phase, template) {
 * @param {boolean|null} [options.boot_schema_moved]
 * @param {number|null} [options.schema_failed_since] - when 'schema_failed' was first
 *   answered (ms); null: never yet (this answer is the first)
+* @param {boolean} [options.rollback_ordered] - this answer is a red one whose run
+*   ordered the code back (read_health_body)
+* @param {number|null} [options.rollback_ordered_since] - its first sighting (ms)
 * @returns {{action:string, step:object|null, ending:object|null, deadline:number}}
 *   action: 'poll' | 'stalled' | 'needs_restore' | 'run_failed' | 'updated' |
-*   'schema_failed' | 'unconfirmed' | 'rolled_back' | 'deadline';
+*   'schema_failed' | 'rollback_ordered' | 'unconfirmed' | 'rolled_back' | 'deadline';
 *   step: running_run_step's answer when the run is running (its last_state /
 *   phase feed the poller), deadline: the deadline to keep
 */
-export const health_tick_verdict = function({ version, progress, run, run_state, deadline, now, state, digest=null, boot_schema=null, boot_schema_moved=null, schema_failed_since=null }) {
+export const health_tick_verdict = function({ version, progress, run, run_state, deadline, now, state, digest=null, boot_schema=null, boot_schema_moved=null, schema_failed_since=null, rollback_ordered=false, rollback_ordered_since=null }) {
 
 	let step = null
 	let current_deadline = deadline
@@ -512,13 +529,18 @@ export const health_tick_verdict = function({ version, progress, run, run_state,
 		// verdict below reads it
 	}
 	const verdict = (action, ending=null) => ({ action, step, ending, deadline: current_deadline })
+	if (rollback_ordered) {
+		return now >= (rollback_ordered_since ?? now) + SCHEMA_ROLLBACK_WAIT_MS
+			? verdict('deadline', ROLLBACK_NOT_CARRIED_OUT)
+			: verdict('rollback_ordered')
+	}
 	if (version!==null && progress==='needs_restore') {
 		return verdict('needs_restore')
 	}
 	if (version!==null && progress==='failed') {
 		return verdict('run_failed')
 	}
-	if (version!==null && progress!=='rolling_back') {
+	if (version!==null) {
 		const ending = resolve_health_outcome(state, version, digest, boot_schema, boot_schema_moved)
 		// 'schema_failed' waits for the watchdog's rollback — but only for its
 		// boot grace and cadence (SCHEMA_ROLLBACK_WAIT_MS from the first sighting):
@@ -535,19 +557,21 @@ export const health_tick_verdict = function({ version, progress, run, run_state,
 		}
 		// nothing to compare against (panel resumed with no tokens): a rollback
 		// the panel cannot see is as false as a success
-		if (!state.expected_version && !state.expected_digest) {
+		// (a green server whose run ended rolled back says it itself)
+		if (!state.expected_version && !state.expected_digest && progress!=='rolling_back') {
 			return verdict('unconfirmed', ending)
 		}
 		return verdict('rolled_back', ending)
 	}
-	// a 'schema_failed' already seen: the wait is the watchdog's, and an
+	// a rollback already announced: the wait is the watchdog's, and an
 	// unreachable /health inside it is the rollback RESTARTING the service —
 	// the server-gone deadline must not end it (RCY-300 review)
-	const gone_deadline = (schema_failed_since!==null && schema_failed_since!==undefined)
-		? Math.max(current_deadline, schema_failed_since + SCHEMA_ROLLBACK_WAIT_MS)
+	const announced = rollback_ordered_since ?? schema_failed_since ?? null
+	const gone_deadline = announced!==null
+		? Math.max(current_deadline, announced + SCHEMA_ROLLBACK_WAIT_MS)
 		: current_deadline
 	if (now >= gone_deadline) {
-		return verdict('deadline')
+		return verdict('deadline', rollback_ordered_since!==null ? ROLLBACK_NOT_CARRIED_OUT : null)
 	}
 	return verdict('poll')
 }//end health_tick_verdict
@@ -557,12 +581,12 @@ export const health_tick_verdict = function({ version, progress, run, run_state,
 /**
 * INITIAL_HEALTH_POLL
 * The /health poller's state when it starts (render_update_code poll_health):
-* the server-gone deadline from `now`, no run state seen, no schema_failed seen.
+* the server-gone deadline from `now`, no run state seen, no rollback announced.
 * @param {number} now
-* @returns {{deadline:number, run_state:(string|null), schema_failed_since:(number|null)}}
+* @returns {{deadline:number, run_state:(string|null), schema_failed_since:(number|null), rollback_ordered_since:(number|null)}}
 */
 export const initial_health_poll = function(now) {
-	return { deadline: now + SERVER_GONE_MS, run_state: null, schema_failed_since: null }
+	return { deadline: now + SERVER_GONE_MS, run_state: null, schema_failed_since: null, rollback_ordered_since: null }
 }//end initial_health_poll
 
 
@@ -577,12 +601,12 @@ export const initial_health_poll = function(now) {
 * forgot to pass, which left the panel re-arming forever (C8 → C11 review).
 *  - deadline: the verdict's (a new run state moves it);
 *  - run_state: the running run's last state, when the verdict stepped it;
-*  - schema_failed_since: the FIRST 'schema_failed' answer's time, kept.
+*  - schema_failed_since / rollback_ordered_since: the FIRST such answer's time, kept.
 * @param {Object} poll - initial_health_poll() or the previous step's `poll`
-* @param {Object} observed - {version, digest, boot_schema, boot_schema_moved, run}
+* @param {Object|null} observed - {version, digest, boot_schema, boot_schema_moved, rollback_ordered, run}
 * @param {number} now
 * @param {Object} state - the phase state (expected version/digest)
-* @returns {{verdict:{action:string, step:(Object|null), ending:(Object|null), deadline:number}, poll:{deadline:number, run_state:(string|null), schema_failed_since:(number|null)}}}
+* @returns {{verdict:{action:string, step:(Object|null), ending:(Object|null), deadline:number}, poll:{deadline:number, run_state:(string|null), schema_failed_since:(number|null), rollback_ordered_since:(number|null)}}}
 */
 export const health_poll_step = function(poll, observed, now, state) {
 
@@ -598,17 +622,19 @@ export const health_poll_step = function(poll, observed, now, state) {
 		digest				: observed?.digest ?? null,
 		boot_schema			: observed?.boot_schema ?? null,
 		boot_schema_moved	: observed?.boot_schema_moved ?? null,
-		schema_failed_since	: poll.schema_failed_since
+		schema_failed_since	: poll.schema_failed_since,
+		rollback_ordered	: observed?.rollback_ordered ?? false,
+		rollback_ordered_since : poll.rollback_ordered_since ?? null
 	})
+	const first_sighting = (action, since) => verdict.action===action ? (since ?? now) : since
 
 	return {
 		verdict,
 		poll : {
 			deadline			: verdict.deadline,
 			run_state			: verdict.step!==null ? verdict.step.last_state : poll.run_state,
-			schema_failed_since	: verdict.action==='schema_failed'
-				? (poll.schema_failed_since ?? now)
-				: poll.schema_failed_since
+			schema_failed_since	: first_sighting('schema_failed', poll.schema_failed_since),
+			rollback_ordered_since : first_sighting('rollback_ordered', poll.rollback_ordered_since ?? null)
 		}
 	}
 }//end health_poll_step

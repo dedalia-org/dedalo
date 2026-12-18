@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "Restaura sense una còpia de seguretat recent de la base de dades",
 	"update_code_restore_waive_backup_now_required": "La còpia de seguretat de la base de dades ha caducat mentre aquest diàleg era obert. Fes una còpia de seguretat, o accepta l'exempció de sota, i prem Restaura de nou.",
 	"update_code_restored": "Codi restaurat a la versió %s.",
+	"update_code_rollback_not_done": "L'actualització ha fallat i la versió anterior no s'ha restaurat automàticament. El servidor continua executant la versió nova: restaura el codi anterior i revisa el registre del servidor i el diari de l'actualització.",
+	"update_code_rollback_ordered": "L'actualització ha fallat. El servidor respon i la versió anterior es restaurarà automàticament, cosa que pot trigar fins a 20 minuts. No iniciïs cap altra actualització.",
 	"update_code_rolled_back": "L'actualització s'ha revertit — el servidor està executant la versió anterior.",
 	"update_code_run_failed": "L’actualització no s’ha completat — reviseu el registre del servidor i el diari de l’execució de l’actualització.",
 	"update_code_run_stalled": "El servidor ha tornat amb la versió %s, però el procés d'actualització no ha acabat i fa 10 minuts que no informa de cap progrés. Potser encara s'està executant: no inicieu una altra actualització — torneu a obrir aquest panell més tard, o consulteu el registre del servidor i el diari del procés d'actualització.",

@@ -79,6 +79,7 @@ import {
 	SERVER_GONE_MS,
 	UPDATE_PHASES,
 } from '../../client/dedalo/core/area_maintenance/widgets/update_code/js/update_code_phases.js';
+import { anonymousHealthView, buildHealthPayload } from '../../src/core/api/health_payload.ts';
 import {
 	IMAGE_REQUEST_REFUSALS,
 	imageRequestRefusal,
@@ -87,6 +88,7 @@ import {
 import { toDedaloError, toErrorBody } from '../../src/core/errors/convert.ts';
 import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
+import type { UpdateRunFacts } from '../../src/core/update/boot_state.ts';
 
 describe('update_code source shape', () => {
 	test('no blocking dialogs: every confirm is ui.confirm, no alert at all', () => {
@@ -460,14 +462,6 @@ describe('read_health_body — which /health answers are a server that came back
 	test('the data-ahead and data-unreachable sentences ship in the label master', () => {
 		expect(master_labels.update_code_data_ahead).toBeString();
 		expect(master_labels.update_code_data_unreachable).toBeString();
-	});
-
-	test('the poller hands BOTH verdicts to the ending it renders', () => {
-		// the poll tick reads the verdict and passes it to finish_success, which
-		// renders its own note for each
-		expect(render_src).toContain('data_unreachable	= read.data_unreachable');
-		expect(render_src).toContain('finish_success(version, data_ahead, data_unreachable)');
-		expect(render_src).toContain('get_label.update_code_data_unreachable');
 	});
 });
 
@@ -1124,8 +1118,8 @@ describe('update_code developer-builds switch', () => {
 			).verdict.action;
 		expect(stepped(NEW)).toBe('updated');
 		expect(stepped(OLD)).toBe('rolled_back');
-		// … and the poller hands its step what /health answered
-		expect(/health_poll_step\([^)]*\{[^}]*\bdigest\b/.test(render_src)).toBe(true);
+		// … and the poller hands its step read_health_body's answer whole (the browser
+		// legs of test_update_code.js drive it against /health bodies)
 	});
 
 	test('the installed archive digest is what the tracker expects (from the manifest item)', () => {
@@ -1816,6 +1810,92 @@ describe('running update run: no verdict while the server says it is not termina
 		});
 	});
 
+	// A RUN THAT ORDERED ITS CODE BACK (RCZ-243): the failed update's own path — a run
+	// owns its boot, so boot_schema never says 'failed' there. The answers are the
+	// SERVER's bodies (health_payload.ts), read through the poller's own reader.
+	describe('health_poll_step: the run ordered the previous code back (RCZ-243)', () => {
+		const state = { ...init_phase_state('7.0.1', 'b'.repeat(64)), mode: 'polling' };
+		const health = (version: string, digest: string, run: Partial<UpdateRunFacts> | null) => {
+			const payload = buildHealthPayload({
+				dbOk: true,
+				entity: 'x',
+				version,
+				installDigest: digest.repeat(64),
+				requestId: 'r',
+				bootSchema: 'skipped',
+				updateRun: run && {
+					run_id: 'r1',
+					state: 'ROLLED_BACK_CODE',
+					target: '7.0.1',
+					owns_boot: true,
+					on_target: true,
+					terminal: true,
+					phase: null,
+					...run,
+				},
+			});
+			return read_health_body(
+				payload.result === 'ok' ? 200 : 503,
+				JSON.parse(JSON.stringify(anonymousHealthView(payload))),
+			);
+		};
+		const running = () => health('7.0.1', 'b', { state: 'SCHEMA_APPLIED', terminal: false });
+		const ordered = () => health('7.0.1', 'b', {});
+		const previous = () => health('7.0.0', 'a', { on_target: false });
+		const drive = (answer: (t: number) => ReturnType<typeof health> | null, limitMs: number) => {
+			let poll = initial_health_poll(0);
+			for (let t = 0; t <= limitMs; t += 2000) {
+				const step = health_poll_step(poll, answer(t), t, state);
+				poll = step.poll;
+				if (!['poll', 'rollback_ordered'].includes(step.verdict.action))
+					return { t, verdict: step.verdict };
+			}
+			return { t: limitMs, verdict: null };
+		};
+
+		test('the red answer is an order, not a version verdict and not a silent server', () => {
+			expect(ordered()).toMatchObject({ version: null, rollback_ordered: true });
+			expect(running()).toMatchObject({ version: '7.0.1', rollback_ordered: false });
+			expect(previous()).toMatchObject({ version: '7.0.0', rollback_ordered: false });
+			const first = health_poll_step(initial_health_poll(0), ordered(), 0, state);
+			expect(first.verdict.action).toBe('rollback_ordered');
+		});
+
+		test('the panel waits through the watchdog grace and its restart, then says rolled back', () => {
+			const first = 10_000;
+			const restart = first + 860_000; // the 900 s grace counts from the boot, before the order
+			const back = restart + SERVER_GONE_MS + 10_000; // a restart longer than the server-gone bound
+			const end = drive(
+				(t) => (t < first ? running() : t < restart ? ordered() : t < back ? null : previous()),
+				back + 60_000,
+			);
+			expect(end.verdict?.action).toBe('rolled_back');
+			expect(end.t).toBe(back);
+		});
+
+		test('nobody carries it out: a deadline that says so, counted from the order', () => {
+			const first = 10_000;
+			const end = drive((t) => (t < first ? running() : ordered()), first + 3_600_000);
+			expect(end).toMatchObject({
+				t: first + SCHEMA_ROLLBACK_WAIT_MS,
+				verdict: { action: 'deadline', ending: { outcome: 'rollback_ordered' } },
+			});
+			// a server that went silent inside the wait ends the same way
+			const silent = drive((t) => (t === first ? ordered() : null), first + 3_600_000);
+			expect(silent).toMatchObject({
+				t: first + SCHEMA_ROLLBACK_WAIT_MS,
+				verdict: { action: 'deadline', ending: { outcome: 'rollback_ordered' } },
+			});
+		});
+
+		test('the sentence that announces the wait promises no less than the wait', () => {
+			const minutes = Number(
+				/(\d+) minutes/.exec(master_labels.update_code_rollback_ordered ?? '')?.[1],
+			);
+			expect(minutes * 60_000).toBeGreaterThanOrEqual(SCHEMA_ROLLBACK_WAIT_MS);
+		});
+	});
+
 	// the rollback RESTARTS the service: /health is unreachable for a while
 	// INSIDE the wait — that is no server-gone verdict (RCY-300 review)
 	test("health_tick_verdict: an unreachable /health after 'schema_failed' polls through the rollback wait (RCY-300)", () => {
@@ -2003,12 +2083,22 @@ describe('running update run: no verdict while the server says it is not termina
 			);
 		});
 
-		test('a rolling-back run is never given a version verdict: poll, then the deadline', () => {
+		test('a GREEN answer of a run that ended rolled back is the previous tree; on the expected version, a confirm', () => {
 			const run = { state: 'ROLLED_BACK_CODE', terminal: true };
-			for (const version of ['6.4.1', '6.4.0']) {
-				expect(tick(run, version, 10, 1).action, version).toBe('poll');
-				expect(tick(run, version, 10, 11).action, version).toBe('deadline');
-			}
+			expect(tick(run, '6.4.0').action).toBe('rolled_back');
+			expect(tick(run, '6.4.1').action).toBe('updated');
+			// resumed with no tokens: the run itself says what happened
+			expect(
+				health_tick_verdict({
+					...base,
+					state: { ...init_phase_state(), mode: 'polling' },
+					version: '6.4.0',
+					run,
+					progress: run_progress(run),
+					deadline: 10,
+					now: 1,
+				}).action,
+			).toBe('rolled_back');
 		});
 
 		test('settle: a terminal state this client does not know falls to the version verdict', () => {
@@ -2047,7 +2137,12 @@ describe('running update run: no verdict while the server says it is not termina
 						[10, 11, null],
 						[10, 11, 'APPLYING'],
 					] as const)
-						for (const boot_schema_moved of [null, true, false])
+						for (const [boot_schema_moved, rollback_ordered] of [
+							[null, false],
+							[true, false],
+							[false, false],
+							[null, true],
+						] as const)
 							actions.add(
 								health_tick_verdict({
 									...base,
@@ -2060,6 +2155,7 @@ describe('running update run: no verdict while the server says it is not termina
 									run_state,
 									boot_schema: boot_schema_moved === null ? null : 'failed',
 									boot_schema_moved,
+									rollback_ordered,
 								}).action,
 							);
 		// the corpus reaches every documented action (a vacuous set proves nothing)
@@ -2068,6 +2164,7 @@ describe('running update run: no verdict while the server says it is not termina
 				'deadline',
 				'needs_restore',
 				'poll',
+				'rollback_ordered',
 				'rolled_back',
 				'run_failed',
 				'schema_failed',

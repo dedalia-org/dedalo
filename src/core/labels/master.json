@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "Restore without a recent database backup",
 	"update_code_restore_waive_backup_now_required": "The database backup went stale while this dialog was open. Make a backup, or accept the waiver below, then press Restore again.",
 	"update_code_restored": "Code restored to version %s.",
+	"update_code_rollback_not_done": "The update failed and the previous version was not put back automatically. The server is still running the new version: restore the previous code, and check the server log and the update run journal.",
+	"update_code_rollback_ordered": "The update failed. The server is answering and the previous version will be put back automatically, which can take up to 20 minutes. Do not start another update.",
 	"update_code_rolled_back": "The update was rolled back — the server is running the previous version.",
 	"update_code_run_failed": "The update did not complete — check the server log and the update run journal.",
 	"update_code_run_stalled": "The server is back on version %s, but its update run has not finished and has not reported progress for 10 minutes. It may still be running: do not start another update — reopen this panel later, or check the server log and the update run journal.",

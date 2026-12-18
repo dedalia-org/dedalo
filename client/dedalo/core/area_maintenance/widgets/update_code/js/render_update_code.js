@@ -884,7 +884,7 @@ const run_wording = function(operation) {
 *   the wording travels with the run instead of the tracker guessing (run_wording).
 * @returns {void}
 */
-const track_process = function(pid, pfile, body_response, expected_version, expected_digest=null, scroll_into_view=true, local_db_id=LOCAL_DB_ID, operation='update') {
+export const track_process = function(pid, pfile, body_response, expected_version, expected_digest=null, scroll_into_view=true, local_db_id=LOCAL_DB_ID, operation='update') {
 
 	// per-run wording: ONE tracker, two vocabularies (see @param operation).
 	// Read at run time, never at import time — get_label is a page global the
@@ -1099,31 +1099,29 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 			let poll = initial_health_poll(Date.now())
 			// the live "still applying <phase> since <time>" line (RCX-040)
 			let phase_note = null
+			const show_phase = (text) => {
+				if (phase_note===null) {
+					phase_note = reveal(ui.create_dom_element({
+						element_type	: 'div',
+						class_name		: 'dd_note update_run_phase',
+						parent			: body_response
+					}))
+				}
+				phase_note.textContent = text
+			}
 			const tick = async () => {
-				let version = null
-				let digest = null
-				let boot_schema = null
-				let boot_schema_moved = null
-				let data_ahead = false
-				let data_unreachable = false
-				let run = null
+				// what /health said (read_health_body), whole: the step reads it itself
+				let observed = null
 				try {
 					const health_response = await fetch('/health')
 					// A 503 still carries the body (read_health_body: a failed boot
 					// migration, a database ahead of the code, or one this code cannot
 					// update, is a verdict).
 					if (health_response.ok || health_response.status===503) {
-						const read = read_health_body(
+						observed = read_health_body(
 							health_response.ok ? 200 : 503,
 							await health_response.json()
 						)
-						version				= read.version
-						digest				= read.digest
-						boot_schema			= read.boot_schema
-						boot_schema_moved	= read.boot_schema_moved
-						data_ahead			= read.data_ahead
-						data_unreachable	= read.data_unreachable
-						run					= read.run
 					}
 				} catch (_error) {
 					// server still restarting: keep polling until the deadline
@@ -1131,27 +1129,19 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 				// THE decision, in its order (health_tick_verdict, RCX-040): a
 				// non-terminal run is decided first and never gets a verdict. The
 				// step threads the poller state into the next tick (RCY-300).
-				const step = health_poll_step(
-					poll,
-					{ version, digest, boot_schema, boot_schema_moved, run },
-					Date.now(),
-					state
-				)
+				const step = health_poll_step(poll, observed, Date.now(), state)
 				const verdict = step.verdict
 				poll = step.poll
 				if (verdict.step!==null) {
 					// the new tree answers, its update run is still applying phases
 					const since = run_phase_since(verdict.step.phase, get_label.update_code_still_applying || 'Still applying %s since %s.')
 					if (since!==null) {
-						if (phase_note===null) {
-							phase_note = reveal(ui.create_dom_element({
-								element_type	: 'div',
-								class_name		: 'dd_note update_run_phase',
-								parent			: body_response
-							}))
-						}
-						phase_note.textContent = since
+						show_phase(since)
 					}
+				}
+				// a verdict ends the live line: it said what was still to come
+				if (phase_note!==null && !['poll', 'stalled', 'schema_failed', 'rollback_ordered'].includes(verdict.action)) {
+					phase_note.remove()
 				}
 				switch (verdict.action) {
 					case 'stalled':
@@ -1162,7 +1152,7 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 							element_type	: 'div',
 							class_name		: 'dd_note state_warning update_run_stalled',
 							text_content	: (get_label.update_code_run_stalled || 'The server is back on version %s, but its update run has not finished and has not reported progress for 10 minutes. It may still be running: do not start another update — reopen this panel later, or check the server log and the update run journal.')
-								.replace('%s', String(version)),
+								.replace('%s', String(observed?.version)),
 							parent			: body_response
 						}))
 						return
@@ -1178,7 +1168,7 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 						finish_failed(get_label.update_code_run_failed || 'The update did not complete — check the server log and the update run journal.')
 						return
 					case 'updated':
-						finish_success(version, data_ahead, data_unreachable)
+						finish_success(observed?.version, observed?.data_ahead, observed?.data_unreachable)
 						return
 					case 'schema_failed':
 						// ITS MIGRATION FAILED WITHOUT TOUCHING THE SCHEMA. The update
@@ -1186,6 +1176,10 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 						// boot grace. Keep watching; health_tick_verdict says when it did
 						// not come (SCHEMA_ROLLBACK_WAIT_MS from this first sighting).
 						// (the first sighting is kept by health_poll_step)
+					case 'rollback_ordered':
+						// a phase of the run failed after the restart and the run ordered
+						// the previous code back: the same wait, said on the panel (RCZ-243)
+						show_phase(get_label.update_code_rollback_ordered || 'The update failed. The server is answering and the previous version will be put back automatically, which can take up to 20 minutes. Do not start another update.')
 						setTimeout(tick, 2000)
 						return
 					case 'unconfirmed':
@@ -1198,7 +1192,7 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 							element_type	: 'div',
 							class_name		: 'dd_note state_warning update_unconfirmed',
 							text_content	: (get_label.update_code_unconfirmed || 'The server is back and running version %s. This panel was reopened after the run started, so it cannot confirm by itself whether the operation completed — compare that version with the one you expected.')
-								.replace('%s', String(version)),
+								.replace('%s', String(observed?.version)),
 							parent			: body_response
 						}))
 						return
@@ -1219,8 +1213,12 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 					}
 					case 'deadline':
 						state = { ...state, mode:'failed' }
-						// a schema_failed answer AT the deadline is that failure, even
-						// when it is the first one this poll saw (RCY-300)
+						// a rollback announced AT or before the deadline is that failure,
+						// never "the server did not come back" (RCY-300, RCZ-243)
+						if (verdict.ending?.outcome==='rollback_ordered') {
+							finish_failed(get_label.update_code_rollback_not_done || 'The update failed and the previous version was not put back automatically. The server is still running the new version: restore the previous code, and check the server log and the update run journal.')
+							return
+						}
 						finish_failed((poll.schema_failed_since!==null || verdict.ending?.outcome==='schema_failed')
 							? (get_label.update_code_schema_failed_unmoved || 'The new version started but its database migration failed without changing the database, and the automatic rollback did not happen. Restoring the previous code is enough — check the server log.')
 							: (get_label.update_code_server_gone || 'The server did not come back — check the logs.'))

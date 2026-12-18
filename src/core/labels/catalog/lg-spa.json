@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "Restaurar sin una copia de seguridad reciente de la base de datos",
 	"update_code_restore_waive_backup_now_required": "La copia de seguridad de la base de datos ha caducado mientras este diálogo estaba abierto. Haz una copia de seguridad, o acepta la exención de abajo, y pulsa Restaurar de nuevo.",
 	"update_code_restored": "Código restaurado a la versión %s.",
+	"update_code_rollback_not_done": "La actualización ha fallado y la versión anterior no se ha restaurado automáticamente. El servidor sigue ejecutando la versión nueva: restaura el código anterior y revisa el registro del servidor y el diario de la actualización.",
+	"update_code_rollback_ordered": "La actualización ha fallado. El servidor responde y la versión anterior se restaurará automáticamente, lo que puede tardar hasta 20 minutos. No inicies otra actualización.",
 	"update_code_rolled_back": "La actualización se ha revertido — el servidor está ejecutando la versión anterior.",
 	"update_code_run_failed": "La actualización no se completó — revise el registro del servidor y el diario de la ejecución de la actualización.",
 	"update_code_run_stalled": "El servidor ha vuelto con la versión %s, pero su proceso de actualización no ha terminado y no informa de progreso desde hace 10 minutos. Puede que siga en marcha: no inicie otra actualización — vuelva a abrir este panel más tarde, o consulte el registro del servidor y el diario del proceso de actualización.",

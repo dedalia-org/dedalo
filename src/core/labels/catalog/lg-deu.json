@@ -1384,6 +1384,8 @@
 	"update_code_restore_waive_backup": "Ohne aktuelle Datenbanksicherung wiederherstellen",
 	"update_code_restore_waive_backup_now_required": "Die Datenbanksicherung ist veraltet, während dieser Dialog offen war. Erstellen Sie eine Sicherung oder akzeptieren Sie den Verzicht unten, und drücken Sie erneut auf Wiederherstellen.",
 	"update_code_restored": "Code auf Version %s wiederhergestellt.",
+	"update_code_rollback_not_done": "Die Aktualisierung ist fehlgeschlagen und die vorherige Version wurde nicht automatisch wiederhergestellt. Auf dem Server läuft weiterhin die neue Version: Stellen Sie den vorherigen Code wieder her und prüfen Sie das Serverprotokoll und das Aktualisierungsjournal.",
+	"update_code_rollback_ordered": "Die Aktualisierung ist fehlgeschlagen. Der Server antwortet, und die vorherige Version wird automatisch wiederhergestellt; das kann bis zu 20 Minuten dauern. Starten Sie keine weitere Aktualisierung.",
 	"update_code_rolled_back": "Die Aktualisierung wurde zurückgenommen — der Server führt die vorherige Version aus.",
 	"update_code_run_failed": "Die Aktualisierung wurde nicht abgeschlossen — prüfen Sie das Serverprotokoll und das Journal des Aktualisierungslaufs.",
 	"update_code_run_stalled": "Der Server läuft wieder mit Version %s, aber sein Update-Lauf ist nicht abgeschlossen und hat seit 10 Minuten keinen Fortschritt gemeldet. Er läuft möglicherweise noch: Starten Sie kein weiteres Update — öffnen Sie dieses Panel später erneut oder prüfen Sie das Serverprotokoll und das Journal des Update-Laufs.",

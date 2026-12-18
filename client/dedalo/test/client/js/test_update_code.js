@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, before, after, assert, page_globals, get_label */
+/*global it, describe, before, after, beforeEach, afterEach, assert, page_globals, get_label */
 /*eslint no-undef: "error"*/
 
 /**
@@ -25,6 +25,7 @@ import { serve_code } from '../../../core/area_maintenance/widgets/serve_code/js
 import {
 	render_info_modal,
 	render_restore_modal,
+	track_process,
 } from '../../../core/area_maintenance/widgets/update_code/js/render_update_code.js';
 import {
 	backup_waiver_check,
@@ -2304,6 +2305,135 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 		} finally {
 			window.fetch = original_fetch;
 			for (const token of self.events_tokens) event_manager.unsubscribe(token);
+		}
+	});
+});
+
+/**
+ * THE FAILED UPDATE, AS THE PANEL TELLS IT (RCZ-243). The run ordered its code back:
+ * /health answers 503 for the ~15 minutes the supervisor waits, then the previous
+ * version answers. The panel used to end two minutes in with "the server did not come
+ * back" and stop watching. The bodies are the ones the server serves
+ * (health_payload.ts; client_update_code_render builds them with it).
+ */
+describe('UPDATE_CODE the poll of /health after the restart', () => {
+	const real = {};
+	let now = 0;
+	let health = null;
+
+	beforeEach(() => {
+		real.fetch = window.fetch;
+		real.request_stream = data_manager.request_stream;
+		real.setTimeout = window.setTimeout;
+		real.now = Date.now;
+		real.confirm = ui.confirm;
+		ui.confirm = async () => false; // the reload prompt of a finished update: later
+		now = real.now();
+		Date.now = () => now;
+		// the poller's two-second beat, at once
+		window.setTimeout = (fn, ms, ...args) =>
+			real.setTimeout.call(window, fn, ms === 2000 ? 5 : ms, ...args);
+		window.fetch = (url, ...args) =>
+			String(url) === '/health'
+				? Promise.resolve(new Response(JSON.stringify(health.body), { status: health.status }))
+				: real.fetch.call(window, url, ...args);
+		data_manager.request_stream = async () =>
+			new Response(
+				'data:\n' +
+					JSON.stringify({
+						is_running: false,
+						data: { ok: true, data: { version: '7.0.1' } },
+						errors: [],
+					}) +
+					'\n\n',
+			).body;
+	});
+	afterEach(() => {
+		window.fetch = real.fetch;
+		data_manager.request_stream = real.request_stream;
+		window.setTimeout = real.setTimeout;
+		Date.now = real.now;
+		ui.confirm = real.confirm;
+	});
+
+	const answer = (status, version, run_state) => ({
+		status,
+		body: {
+			result: status === 200 ? 'ok' : 'error',
+			version,
+			install_digest: null,
+			boot_schema: 'skipped',
+			update_run: { state: run_state, terminal: true },
+		},
+	});
+	const until = async (read) => {
+		for (let i = 0; i < 200; i++) {
+			const found = read();
+			if (found) return found;
+			await new Promise((resolve) => real.setTimeout.call(window, resolve, 10));
+		}
+		return null;
+	};
+	const start = () => {
+		const body_response = document.createElement('div');
+		container.appendChild(body_response);
+		track_process(1, 'zz.json', body_response, '7.0.1', null, false, 'zz_update_code_rollback');
+		return body_response;
+	};
+
+	it('says the previous version is being put back, keeps watching, and reports it when it answers', async () => {
+		health = answer(503, '7.0.1', 'ROLLED_BACK_CODE');
+		const body = start();
+		try {
+			const note = await until(() => body.querySelector('.update_run_phase'));
+			assert.ok(note, 'the wait is announced');
+			now += 600000; // ten minutes on: the supervisor is still in its grace
+			await new Promise((resolve) => real.setTimeout.call(window, resolve, 100));
+			assert.equal(body.querySelector('.state_danger'), null, 'no verdict inside the wait');
+			assert.ok(note.isConnected, 'the announcement stays');
+
+			health = answer(200, '7.0.0', 'ROLLED_BACK_CODE');
+			const ended = await until(() => body.querySelector('.dd_note.state_warning'));
+			assert.ok(ended, 'the rollback is reported');
+			assert.equal(body.querySelector('.state_danger'), null);
+			assert.notOk(note.isConnected, 'the announcement went with the verdict');
+		} finally {
+			body.remove();
+		}
+	});
+
+	for (const [data_state, note] of [
+		['ahead', '.update_data_ahead'],
+		['unreachable', '.update_data_unreachable'],
+	]) {
+		it(`the installed version answering with its database '${data_state}' is done, and says so`, async () => {
+			health = answer(503, '7.0.1', 'CONFIRMED');
+			health.body.data_version = { state: data_state };
+			const body = start();
+			try {
+				assert.ok(await until(() => body.querySelector('.update_done')), 'the update is done');
+				assert.equal(
+					body.querySelectorAll('.update_data_ahead, .update_data_unreachable').length,
+					1,
+				);
+				assert.ok(body.querySelector(note));
+			} finally {
+				body.remove();
+			}
+		});
+	}
+
+	it('nobody puts it back: the panel says THAT, never that the server is gone', async () => {
+		health = answer(503, '7.0.1', 'ROLLED_BACK_CODE');
+		const body = start();
+		try {
+			assert.ok(await until(() => body.querySelector('.update_run_phase')));
+			now += 3600000;
+			const failed = await until(() => body.querySelector('.state_danger'));
+			assert.ok(failed, 'the wait ends');
+			assert.equal(failed.textContent, get_label.update_code_rollback_not_done);
+		} finally {
+			body.remove();
 		}
 	});
 });
