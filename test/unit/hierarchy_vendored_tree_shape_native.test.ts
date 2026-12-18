@@ -164,15 +164,11 @@ describe('every vendored thesaurus file is a tree (RCY-179)', () => {
 		expect(shape).toEqual({ file: 'control', rows: 4, parentless: ['1', '4'], multiParent: ['3'] });
 	});
 
-	test('the bank only shrinks: its total and its file count stay under the frozen ceilings', () => {
+	test('the bank only shrinks: its total and its file count ARE the frozen numbers', () => {
 		const counts = Object.values(MULTI_PARENT_BANK);
 		const total = counts.reduce((sum, count) => sum + count, 0);
-		expect(total, 'banked multi-parent rows > MULTI_PARENT_CEILING').toBeLessThanOrEqual(
-			MULTI_PARENT_CEILING,
-		);
-		expect(counts.length, 'banked files > BANK_FILES_CEILING').toBeLessThanOrEqual(
-			BANK_FILES_CEILING,
-		);
+		expect(total, 'banked multi-parent rows ≠ MULTI_PARENT_CEILING').toBe(MULTI_PARENT_CEILING);
+		expect(counts.length, 'banked files ≠ BANK_FILES_CEILING').toBe(BANK_FILES_CEILING);
 		expect(
 			counts.filter((count) => !Number.isInteger(count) || count < 1),
 			'a bank entry is a positive count (a cleared file leaves the bank)',

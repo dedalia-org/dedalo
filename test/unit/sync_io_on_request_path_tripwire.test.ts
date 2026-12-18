@@ -248,32 +248,74 @@ function kernelDoorRe(bindings: ReadonlyMap<string, string>): RegExp {
  * The kernel doors a file BINDS: the local names its imports take from
  * core/files/durable.ts, mapped to the door they name (`X as Y` → Y ↦ X). A door
  * name the file declares itself (a local async helper that happens to share it) is
- * not a call through the kernel. A namespace import binds every door. Sound only
- * while nothing re-exports the kernel — pinned by the test below.
+ * not a call through the kernel. A namespace import binds every door, and so does a
+ * dynamic `import('…/durable.ts')` whose result is not destructured on the spot
+ * (RCZ-270). Sound only while nothing re-exports a door — pinned by the test below.
  */
 function kernelBindingsIn(source: string): Map<string, string> {
 	const bindings = new Map<string, string>();
+	const bindAll = (): void => {
+		for (const door of [...KERNEL_DOORS.functions, ...KERNEL_DOORS.classes])
+			bindings.set(door, door);
+	};
+	for (const match of source.matchAll(DYNAMIC_KERNEL_IMPORT)) {
+		const pattern = match[1] ?? match[2];
+		if (pattern === undefined) bindAll();
+		else bindNamed(bindings, pattern, /\s*:\s*/);
+	}
 	for (const match of source.matchAll(
 		/import\s+(?:type\s+)?([^'";]*?)\s+from\s+['"]([^'"]+)['"]/g,
 	)) {
 		if (!/(^|\/)durable\.ts$/.test(match[2] as string)) continue;
 		const clause = match[1] as string;
-		if (/\*\s+as\s+/.test(clause)) {
-			for (const door of [...KERNEL_DOORS.functions, ...KERNEL_DOORS.classes])
-				bindings.set(door, door);
-		}
-		const named = /\{([^}]*)\}/.exec(clause)?.[1] ?? '';
-		for (const raw of named.split(',')) {
-			const parts = raw
-				.replace(/^\s*type\s+/, '')
-				.trim()
-				.split(/\s+as\s+/);
-			const imported = parts[0]?.trim();
-			if (!imported) continue;
-			bindings.set((parts[1] ?? imported).trim(), imported);
-		}
+		if (/\*\s+as\s+/.test(clause)) bindAll();
+		bindNamed(bindings, /\{([^}]*)\}/.exec(clause)?.[1] ?? '', /\s+as\s+/);
 	}
 	return bindings;
+}
+
+/**
+ * `import('…/durable.ts')`, with the names it is destructured into when that happens on
+ * the spot: `const { a, b: c } = await import(…)` (1) or `import(…).then(({ a }) => …` (2).
+ */
+const DYNAMIC_KERNEL_IMPORT =
+	/(?:\{([^{}]*)\}\s*=\s*await\s+)?\bimport\(\s*['"][^'"]*\bdurable\.ts['"]\s*\)(?:\s*\.then\(\s*(?:async\s*)?\(\s*\{([^{}]*)\})?/g;
+
+/** `a, b <rename> c` → a ↦ a, c ↦ b. */
+function bindNamed(bindings: Map<string, string>, names: string, rename: RegExp): void {
+	for (const raw of names.split(',')) {
+		const parts = raw
+			.replace(/^\s*type\s+/, '')
+			.trim()
+			.split(rename);
+		const imported = parts[0]?.trim();
+		if (!imported) continue;
+		bindings.set((parts[1] ?? imported).trim(), imported);
+	}
+}
+
+/**
+ * Does the file hand a kernel door on under its own specifier? `export … from`, the
+ * export of a bound name (`export { x }`, `export { x as y }`, `export default x`), or a
+ * binding that IS the door (`export const y = x`). Its importers would then call the
+ * door through a specifier that is not durable.ts, which the count cannot see.
+ */
+function reExportsKernel(source: string): boolean {
+	if (
+		/export\s+(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s+from\s+['"][^'"]*\bdurable\.ts['"]/.test(source)
+	) {
+		return true;
+	}
+	const doors = [...kernelBindingsIn(source)]
+		.filter(([, door]) => [...KERNEL_DOORS.functions, ...KERNEL_DOORS.classes].includes(door))
+		.map(([local]) => local);
+	if (doors.length === 0) return false;
+	const door = `(?:\\w+\\.)?(?:${doors.join('|')})\\b`;
+	return [
+		`\\bexport\\s*\\{[^}]*\\b${door}[^}]*\\}(?!\\s*from)`,
+		`\\bexport\\s+default\\s+${door}(?!\\s*\\()`,
+		`\\bexport\\s+(?:const|let|var)\\s+\\w+(?:\\s*:[^=]+)?\\s*=\\s*${door}(?!\\s*\\()`,
+	].some((shape) => new RegExp(shape).test(source));
 }
 
 /** Floor on the derived doors: a parser that stopped finding them would silently re-open the hole. */
@@ -750,7 +792,8 @@ function forbiddenCallsIn(source: string, file = ''): { name: string; line: numb
 	const lines = stripComments(source).split('\n');
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] as string;
-		if (/^\s*(import|export)\b/.test(line)) continue;
+		// a static import / an export list names a door without calling it
+		if (/^\s*(?:import\b(?!\s*\()|export\s*[{*])/.test(line)) continue;
 		for (const match of line.matchAll(FORBIDDEN_RE)) {
 			hits.push({ name: match[1] as string, line: i + 1 });
 		}
@@ -927,11 +970,60 @@ describe('sync I/O on the request path: the detector', () => {
 		const files = writePathSourceFiles();
 		expect(files.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
 		const reexports = files.filter((file) =>
-			/export\s+(?:\*|\{[^}]*\})\s+from\s+['"][^'"]*durable\.ts['"]/.test(
-				readFileSync(resolve(REPO_ROOT, file), 'utf8'),
-			),
+			reExportsKernel(stripComments(readFileSync(resolve(REPO_ROOT, file), 'utf8'))),
 		);
 		expect(reexports).toEqual([]);
+	});
+
+	test('a door bound by a dynamic import counts, whatever it is called (RCZ-270)', () => {
+		const door = KERNEL_DOORS.functions[0] as string;
+		const from = `import('../files/durable.ts')`;
+		const called = (source: string) =>
+			forbiddenCallsIn(source, 'src/core/some/caller.ts').map((hit) => hit.name);
+		for (const source of [
+			`const { ${door} } = await ${from};\n${door}(path);`,
+			`const { ${door}: flush } = await ${from};\nflush(path);`,
+			`const durable = await ${from};\ndurable.${door}(path);`,
+			`(await ${from}).${door}(path);`,
+			`${from}.then(({ ${door} }) => ${door}(path));`,
+			`const [durable, other] = await Promise.all([${from}, import('./x.ts')]);\ndurable.${door}(path);`,
+		]) {
+			expect(called(source), source).toEqual([`durable.${door}`]);
+		}
+		// a one-line exported caller is a caller
+		expect(
+			called(
+				`import { ${door} } from '../files/durable.ts';\nexport const f = () => ${door}(path);`,
+			),
+		).toEqual([`durable.${door}`]);
+		// another module's function of the same name is not the kernel's
+		expect(called(`const { ${door} } = await import('./mine.ts');\n${door}(path);`)).toEqual([]);
+	});
+
+	test('a re-export of a door is seen in every shape, a wrapper is not one (RCZ-270)', () => {
+		const door = KERNEL_DOORS.functions[0] as string;
+		const bound = `import { ${door} } from './durable.ts';\n`;
+		for (const source of [
+			`export * from './durable.ts';`,
+			`export * as durable from './durable.ts';`,
+			`export { ${door} } from './durable.ts';`,
+			`${bound}export { ${door} };`,
+			`${bound}export { other, ${door} as flush };`,
+			`${bound}export default ${door};`,
+			`${bound}export const flush = ${door};`,
+			`import { ${door} as sync } from './durable.ts';\nexport const flush: Flush = sync;`,
+			`import * as durable from './durable.ts';\nexport const flush = durable.${door};`,
+			`const { ${door} } = await import('./durable.ts');\nexport { ${door} };`,
+		]) {
+			expect(reExportsKernel(source), source).toBe(true);
+		}
+		for (const source of [
+			`${bound}export function save(path: string): void {\n\t${door}(path);\n}`,
+			`${bound}export const saved = ${door}(path);`,
+			`import { ${door} } from './mine.ts';\nexport { ${door} };`,
+		]) {
+			expect(reExportsKernel(source), source).toBe(false);
+		}
 	});
 
 	test('a reported hit carries the FILE line (block comments keep their newlines)', () => {
