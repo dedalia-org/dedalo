@@ -467,7 +467,7 @@ export function computeDrift(spec: TierSpec, run: ParityRun, baseline: RedBaseli
 		stale: [],
 		summary: [],
 		vacuity: [],
-		runner: [...(run.runnerFaults ?? [])],
+		runner: [...run.runnerFaults],
 		floors: [],
 		floorsStale: [],
 		floorsSilent: [],
@@ -889,7 +889,7 @@ export function recordNewDecision(
 		]);
 	}
 	if (targets.length === 0) return refuse(['no unrecorded file to record']);
-	const problems: string[] = [...(run.runnerFaults ?? [])];
+	const problems: string[] = [...run.runnerFaults];
 	const failing = buildBaseline(spec, run).files;
 	for (const file of targets) {
 		if (!spec.paths.some((path) => file.startsWith(`${path}/`))) {
@@ -940,7 +940,13 @@ export function recordNewDecision(
 
 /** A run that measured nothing — what `--record-new` compares against when there is nothing to record. */
 function emptyRun(): ParityRun {
-	return { cases: [], files: [], totals: { tests: 0, pass: 0, fail: 0, skip: 0 }, perFile: {} };
+	return {
+		cases: [],
+		files: [],
+		totals: { tests: 0, pass: 0, fail: 0, skip: 0 },
+		perFile: {},
+		runnerFaults: [],
+	};
 }
 
 /** The tier's on-disk files that have no `per_file` record — `--record-new`'s default. */
@@ -1069,7 +1075,7 @@ export function runBaselineCli(spec: TierSpec, io: BaselineCliIo = realBaselineC
 			io.log(`${file} (${names.length})`);
 			for (const n of names) io.log(`    ${n}`);
 		}
-		for (const fault of run.runnerFaults ?? []) io.log(`RUNNER: ${fault}`);
+		for (const fault of run.runnerFaults) io.log(`RUNNER: ${fault}`);
 		io.exit(0);
 	}
 

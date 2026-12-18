@@ -111,12 +111,15 @@ export interface ParityRun {
 	/**
 	 * What went wrong in the RUNNER that no case above carries (RCZ-257): an error outside a
 	 * named test, a failure bun counted and did not name, an exit code its tally does not
-	 * explain — scripts/lib/bun_test_verdict.ts `bunRunnerFaults`. `[]` = nothing. Set by
-	 * every door that RUNS a tier (tier_run.ts); undefined only when the census was handed a
-	 * report rather than running one.
+	 * explain — scripts/lib/bun_test_verdict.ts `bunRunnerFaults`. `[]` = nothing. REQUIRED:
+	 * a JUnit report alone ({@link JunitReport}) is not a run, so a door that parses one and
+	 * never asks the runner does not compile.
 	 */
-	runnerFaults?: string[];
+	runnerFaults: string[];
 }
+
+/** What a JUnit file says, and no more: not yet a run (see {@link ParityRun.runnerFaults}). */
+export type JunitReport = Omit<ParityRun, 'runnerFaults'>;
 
 // ── JUnit parsing ────────────────────────────────────────────────────────────
 // bun emits nested <testsuite> elements (file → describe → describe …) with
@@ -174,7 +177,7 @@ function clip(text: string): string {
  * Parse a bun JUnit report into cases. Exported so the gate can prove the
  * measure SEES a failure (anti-vacuity), without running the tier twice.
  */
-export function parseJunit(xml: string): ParityRun {
+export function parseJunit(xml: string): JunitReport {
 	const cases: ParityCase[] = [];
 	// Stack of open <testsuite> names. The OUTERMOST one is the file; the rest
 	// are the describe chain.

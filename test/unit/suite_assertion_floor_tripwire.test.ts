@@ -369,6 +369,7 @@ describe('suite assertion floor — the drift rules bite in the right direction 
 			names.map((name) => ({ file, name, status: 'fail' as const })),
 		),
 		perFile: { ...baseline.per_file },
+		runnerFaults: [],
 	});
 	const [firstFile, firstCounts] = Object.entries(baseline.per_file)[0] as [string, FileCounts];
 	const withCounts = (patch: Partial<FileCounts>) => {
@@ -516,6 +517,7 @@ describe('suite assertion floor — the GENERATOR ITSELF, over a planted floor d
 			{ file: FILE, name: 'b', status: 'pass' },
 		],
 		perFile: { [FILE]: { tests: 2, skipped: 0, assertions } },
+		runnerFaults: [],
 		...extra,
 	});
 	/** Freeze the record at 5 assertions on disk, exactly as the generator writes it. */
@@ -688,6 +690,7 @@ describe('the unit writer records IN THE CI IMAGE only — a desk recording free
 		totals: { tests: 1, pass: 1, fail: 0, skip: 0 },
 		cases: [{ file: FILE, name: 'a', status: 'pass' }],
 		perFile: { [FILE]: { tests: 1, skipped: 0, assertions } },
+		runnerFaults: [],
 	});
 	class Exit extends Error {
 		constructor(public readonly code: number) {
@@ -759,6 +762,7 @@ describe('the unit writer records IN THE CI IMAGE only — a desk recording free
 			totals: { tests: 1, pass: 1, fail: 0, skip: 0 },
 			cases: [{ file: NEW, name: 'b', status: 'pass' }],
 			perFile: { [NEW]: { tests: 1, skipped: 0, assertions: 3 } },
+			runnerFaults: [],
 		};
 		const off = drive(tier, ['--record-new', NEW], false, measured);
 		expect(off.exitCode).toBe(1);
@@ -878,6 +882,7 @@ describe('the unit baseline carries the CI image it was recorded in — --check 
 		files: Object.keys(files),
 		totals: { tests: Object.keys(files).length, pass: Object.keys(files).length, fail: 0, skip: 0 },
 		cases: Object.keys(files).map((file) => ({ file, name: 'a', status: 'pass' as const })),
+		runnerFaults: [],
 		perFile: Object.fromEntries(
 			Object.entries(files).map(([file, assertions]) => [
 				file,

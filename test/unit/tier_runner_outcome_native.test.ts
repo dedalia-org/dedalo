@@ -9,8 +9,11 @@
  * `bunRunnerFaults`) into `ParityRun.runnerFaults`, and every verdict over a run reads them.
  *
  * THE MEASURE IS AN OUTCOME: REAL runs of the three doors (`runTier`, the sharded
- * collection over a real bin's files, the isolated-gate predicate's own source) over a
+ * collection over a real bin's files, `mirrorIsolatedGate` in a gate of its own) over a
  * planted file with one green case and one late throw; then the CLI over that measurement.
+ * The MariaDB stage's own verdict is held by suite_mariadb_target_native (its `stage`
+ * plants). A door that forgets to ask the runner does not compile: `runnerFaults` is
+ * required on `ParityRun`, and a parsed JUnit report alone is not one.
  * ANTI-VACUITY: the planted run is first proved to be the shape in question — its JUnit
  * holds only green cases — and a control file without the throw yields no fault.
  *
@@ -127,7 +130,7 @@ describe('every door that runs a tier carries the faults', () => {
 			`import { runTier } from ${JSON.stringify(join(ROOT, 'scripts/lib/tier_run.ts'))};
 const out = ${JSON.stringify([planted, control])}.map((file) => {
 	const run = runTier([file]);
-	return { totals: run.totals, faults: run.runnerFaults ?? null };
+	return { totals: run.totals, faults: run.runnerFaults };
 });
 console.log('ZZ_PROBE ' + JSON.stringify(out));
 `,
@@ -170,12 +173,60 @@ console.log('ZZ_PROBE ' + JSON.stringify(out));
 			outcome(2, late);
 			const run = collectShardedRun(junitDir, 1, 2);
 			expect(run.totals).toEqual({ tests: 2, pass: 2, fail: 0, skip: 0 });
-			expect(run.runnerFaults?.length).toBeGreaterThan(0);
-			for (const fault of run.runnerFaults ?? []) expect(fault).toStartWith('bin 2: ');
+			expect(run.runnerFaults.length).toBeGreaterThan(0);
+			for (const fault of run.runnerFaults) expect(fault).toStartWith('bin 2: ');
 		} finally {
 			removeScratchDir(junitDir);
 		}
 	});
+});
+
+describe('an isolated gate mirrors the fault beside its cases', () => {
+	/** A gate that runs alone: `body` in the child, its mirror in this run. */
+	const mirrored = (name: string, body: string): { exitCode: number; said: string } => {
+		const gate = join(dir, `${name}.test.ts`);
+		writeFileSync(
+			gate,
+			`import { afterAll, expect, test } from 'bun:test';
+import { isIsolatedGateChild, mirrorIsolatedGate } from ${JSON.stringify(join(ROOT, 'test/helpers/isolated_gate.ts'))};
+if (!isIsolatedGateChild(import.meta.path)) mirrorIsolatedGate(import.meta.path);
+else {
+${body.replace(/^import .*$/m, '')}
+	afterAll(() => {});
+}
+`,
+		);
+		const proc = Bun.spawnSync(['bun', 'test', '--timeout=60000', gate], {
+			cwd: dir,
+			stdout: 'pipe',
+			stderr: 'pipe',
+			env: withoutAgentEnv(),
+		});
+		return { exitCode: proc.exitCode, said: `${proc.stdout}\n${proc.stderr}` };
+	};
+	const FAULT_CASE = 'left no runner fault';
+
+	test('a green child with a late throw is red here, quoting it; a clean child is not', () => {
+		const clean = mirrored('iso_clean', CLEAN);
+		expect(clean.said).toContain('1 pass');
+		expect({ exit: clean.exitCode, named: clean.said.includes(FAULT_CASE) }).toEqual({
+			exit: 0,
+			named: false,
+		});
+		const late = mirrored('iso_late', LATE_THROW);
+		expect(late.exitCode).not.toBe(0);
+		expect(late.said).toMatch(/\(fail\) isolated gate .*iso_late\.test\.ts left no runner fault/);
+		expect(late.said).toContain('zz late background failure');
+	}, 120_000);
+
+	test('beside a FAILING case the fault still has a case of its own', () => {
+		const both = mirrored(
+			'iso_both',
+			`${LATE_THROW}\ntest('zz known red', () => { expect(1).toBe(2); });`,
+		);
+		expect(both.said).toContain('(fail) zz known red');
+		expect(both.said).toMatch(/\(fail\) isolated gate .*iso_both\.test\.ts left no runner fault/);
+	}, 120_000);
 });
 
 describe('every verdict over a run reads the faults', () => {
@@ -191,12 +242,14 @@ describe('every verdict over a run reads the faults', () => {
 		exactCounts: false,
 	};
 	const measured = (source: RealRun): ParityRun => {
-		const run = parseJunit(source.xml.replaceAll('planted.test.ts', FILE));
-		run.runnerFaults = bunRunnerFaults(
-			bunRunnerOutcome(source.exitCode, source.output),
-			run.totals.fail,
-		);
-		return run;
+		const report = parseJunit(source.xml.replaceAll('planted.test.ts', FILE));
+		return {
+			...report,
+			runnerFaults: bunRunnerFaults(
+				bunRunnerOutcome(source.exitCode, source.output),
+				report.totals.fail,
+			),
+		};
 	};
 	class Exit extends Error {
 		constructor(readonly code: number) {

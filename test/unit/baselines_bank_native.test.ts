@@ -367,6 +367,7 @@ function run(cases: ParityRun['cases'], perFile: ParityRun['perFile']): ParityRu
 		files: [...new Set(cases.map((c) => c.file))].sort(),
 		totals: { tests: cases.length, pass: count('pass'), fail: count('fail'), skip: count('skip') },
 		perFile,
+		runnerFaults: [],
 	};
 }
 

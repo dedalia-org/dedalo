@@ -229,6 +229,7 @@ describe('6. the SHARDED measure — same list, disjoint merge, check-only', () 
 		files: [file],
 		totals: { tests: pass + fail, pass, fail, skip: 0 },
 		perFile: { [file]: { tests: pass + fail, skipped: 0, assertions: pass + fail } },
+		runnerFaults: [],
 	});
 
 	test("runTierSharded hands test_shard the sorted tier list; the control-file literals equal the runner's", () => {

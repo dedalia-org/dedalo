@@ -316,6 +316,7 @@ describe('parity baseline ratchet — anti-vacuity', () => {
 			// direction here; its OWN planted legs live in
 			// suite_assertion_floor_tripwire, the one owner of that rule.
 			perFile: BASELINE.per_file,
+			runnerFaults: [],
 		};
 		// The synthetic base reproduces the frozen debt exactly, so it drifts in
 		// neither direction — the control every plant below is measured against.

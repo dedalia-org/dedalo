@@ -45,7 +45,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { bunRunnerFaults, bunRunnerOutcome } from '../../scripts/lib/bun_test_verdict.ts';
-import { childEnv, type ParityRun, parseJunit } from '../../scripts/lib/parity_census.ts';
+import { childEnv, type JunitReport, parseJunit } from '../../scripts/lib/parity_census.ts';
 import { TEST_TIMEOUT_FLAG, TEST_TIMEOUT_MS } from '../../scripts/lib/test_flags.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -126,7 +126,7 @@ export function isIsolatedGateChild(file: string): boolean {
 
 /** Run `file` alone in a child `bun test` and return what its JUnit report said. */
 function runIsolated(file: string): {
-	run: ParityRun | null;
+	run: JunitReport | null;
 	exitCode: number;
 	stderr: string;
 	faults: string[];
@@ -169,7 +169,7 @@ function runIsolated(file: string): {
 			// it (the per-test timeout does not cover a hang at import or in a hook).
 			{ cwd: REPO_ROOT, env, stdout: 'pipe', stderr: 'pipe', timeout: CHILD_TIMEOUT_MS },
 		);
-		let run: ParityRun | null = null;
+		let run: JunitReport | null = null;
 		try {
 			run = parseJunit(readFileSync(outfile, 'utf8'));
 		} catch {

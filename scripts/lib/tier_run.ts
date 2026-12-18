@@ -101,13 +101,16 @@ export function runTier(paths: string[]): ParityRun {
 				`tier_census: \`bun test ${paths.join(' ')} ${TEST_TIMEOUT_FLAG}\` wrote no JUnit report (exit ${proc.exitCode}). The tier did not run; the census refuses to report an empty result set.\n--- stderr tail ---\n${proc.stderr.toString().split('\n').slice(-25).join('\n')}`,
 			);
 		}
-		const run = parseJunit(xml);
+		const report = parseJunit(xml);
 		const stderr = proc.stderr.toString();
-		run.stderrTail = stderr.split('\n').slice(-40).join('\n');
-		run.runnerFaults = bunRunnerFaults(
-			bunRunnerOutcome(proc.exitCode, `${proc.stdout.toString()}\n${stderr}`),
-			run.totals.fail,
-		);
+		const run: ParityRun = {
+			...report,
+			stderrTail: stderr.split('\n').slice(-40).join('\n'),
+			runnerFaults: bunRunnerFaults(
+				bunRunnerOutcome(proc.exitCode, `${proc.stdout.toString()}\n${stderr}`),
+				report.totals.fail,
+			),
+		};
 		if (run.totals.tests === 0) {
 			throw new Error(
 				`tier_census: \`bun test ${paths.join(' ')} ${TEST_TIMEOUT_FLAG}\` reported ZERO test cases (exit ${proc.exitCode}) — the tier is not being measured. Fix the runner, never the floor.`,
@@ -131,6 +134,7 @@ export function mergeRuns(runs: readonly ParityRun[]): ParityRun {
 		files: [],
 		totals: { tests: 0, pass: 0, fail: 0, skip: 0 },
 		perFile: {},
+		runnerFaults: [],
 	};
 	const seen = new Set<string>();
 	for (const run of runs) {
@@ -152,9 +156,7 @@ export function mergeRuns(runs: readonly ParityRun[]): ParityRun {
 		if (run.stderrTail !== undefined) {
 			merged.stderrTail = `${merged.stderrTail ?? ''}${run.stderrTail}\n`;
 		}
-		if (run.runnerFaults !== undefined) {
-			merged.runnerFaults = [...(merged.runnerFaults ?? []), ...run.runnerFaults];
-		}
+		merged.runnerFaults.push(...run.runnerFaults);
 	}
 	return merged;
 }
@@ -217,7 +219,7 @@ export function shardedRunReports(dir: string, context: string): string[] {
  * which is refused like a missing report, never read as "no fault".
  */
 function shardedBin(reportPath: string): ParityRun {
-	const run = parseJunit(readFileSync(reportPath, 'utf8'));
+	const report = parseJunit(readFileSync(reportPath, 'utf8'));
 	const bin = Number(/bin(\d+)\.xml$/.exec(reportPath)?.[1]);
 	let outcome: BunRunnerOutcome;
 	try {
@@ -229,8 +231,10 @@ function shardedBin(reportPath: string): ParityRun {
 			`tier_census: bin ${bin} left no ${shardOutcomeFile(bin)} — its exit code and error tally are unknown, so its report is not a measurement.`,
 		);
 	}
-	run.runnerFaults = bunRunnerFaults(outcome, run.totals.fail).map((f) => `bin ${bin}: ${f}`);
-	return run;
+	return {
+		...report,
+		runnerFaults: bunRunnerFaults(outcome, report.totals.fail).map((f) => `bin ${bin}: ${f}`),
+	};
 }
 
 /**

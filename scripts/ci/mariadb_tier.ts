@@ -1074,7 +1074,7 @@ function ranCleanly(run: ParityRun | null): boolean {
 		counts !== undefined &&
 		counts.tests > 0 &&
 		counts.skipped === 0 &&
-		(run.runnerFaults ?? []).length === 0 &&
+		run.runnerFaults.length === 0 &&
 		run.cases.every((c) => c.status !== 'fail')
 	);
 }
@@ -1122,6 +1122,7 @@ function mergeRuns(runs: readonly ParityRun[]): ParityRun {
 		files: [],
 		totals: { tests: 0, pass: 0, fail: 0, skip: 0 },
 		perFile: {},
+		runnerFaults: runs.flatMap((run) => run.runnerFaults),
 	};
 	for (const run of runs) {
 		merged.cases.push(...run.cases);
@@ -1234,15 +1235,15 @@ export async function runMariadbTier(options: MariadbTierOptions = {}): Promise<
 	for (const file of set.files) {
 		const one = await measured(writes, runner, [file], file);
 		runFaults.push(...one.faults);
-		runFaults.push(...(one.run?.runnerFaults ?? []).map((fault) => `${file}: ${fault}`));
 		if (one.run !== null) {
+			runFaults.push(...one.run.runnerFaults.map((fault) => `${file}: ${fault}`));
 			runs.push(one.run);
 			const counts = one.run.perFile[file];
 			if (
 				one.run.stderrTail &&
 				(counts === undefined ||
 					counts.skipped > 0 ||
-					(one.run.runnerFaults ?? []).length > 0 ||
+					one.run.runnerFaults.length > 0 ||
 					one.run.cases.some((c) => c.status === 'fail'))
 			)
 				log.err(`--- ${file}: bun stderr tail ---\n${one.run.stderrTail}`);
@@ -1277,6 +1278,11 @@ export async function runMariadbTier(options: MariadbTierOptions = {}): Promise<
 	log.out(
 		`== mariadb_tier: no-contact population — ${set.noContact.length} files · ${population.run?.totals.tests ?? 0} cases · suite user contacts Δ ${batchContacts ?? Number.NaN}`,
 	);
+	// REPORTED, not judged: the batch's own runner faults. This leg judges CONTACT, and a
+	// failed case of these files is not its red either: both are the unit / parity tier's,
+	// which runs the same files and judges both. A file that never ran is judged below.
+	for (const fault of population.run?.runnerFaults ?? [])
+		log.out(`== mariadb_tier: no-contact population (the unit / parity tier judges it): ${fault}`);
 	// REPORTED, not judged: a PARTIAL skip in the population (a skipped leg could be the
 	// one that reaches the pool). Its skip count is the unit / parity tier's floor to hold.
 	const partial = set.noContact.filter((file) => {

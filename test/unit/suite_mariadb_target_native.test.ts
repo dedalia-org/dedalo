@@ -1810,6 +1810,7 @@ process.exit(0);`;
 		// and so does leg 1b's: a population file that opens a pool without acquiring, a
 		// blind contact measure, a population file that acquires through a wrapper.
 		const root = mkdtempSync(join(tmpdir(), 'dedalo_mtier_stage_'));
+		const LATE = '1 error(s) OUTSIDE a named test (exit 1): zz late';
 		const { set } = mariadbTierSet(realListing());
 		type Plant = {
 			idleMoves?: Partial<WriteDeltas>;
@@ -1821,6 +1822,8 @@ process.exit(0);`;
 			acquiresInBatch?: readonly string[];
 			/** Population files whose `beforeAll` throws: one failed '(unnamed)' case, 0 assertions. */
 			hookFails?: readonly string[];
+			/** Files whose run leaves every case green and one RUNNER fault (RCZ-257). */
+			runnerFaults?: readonly string[];
 		};
 		const stage = async (plant: Plant) => {
 			const counters: WriteDeltas = { rows_inserted: 0, rows_deleted: 0, rows_updated: 0 };
@@ -1882,6 +1885,9 @@ process.exit(0);`;
 					files,
 					totals: { tests: files.length, pass: files.length, fail: 0, skip: 0 },
 					perFile: Object.fromEntries(files.map((file) => [file, countsOf(file)])),
+					runnerFaults: files
+						.filter((file) => plant.runnerFaults?.some((name) => file.includes(name)))
+						.map(() => LATE),
 				};
 			};
 			const lines: string[] = [];
@@ -1940,6 +1946,20 @@ process.exit(0);`;
 				expect(blind.faults).toContainEqual(
 					`${file}: the write measure could not be read BEFORE the run, so nothing was run (Error: the server is not counting per-user rows (@@global.userstat = 0))`,
 				);
+
+			// RCZ-257 — every case green, but the runner's own outcome is not: a set file's
+			// fault is named by file, a calibration's discards the calibration…
+			const late = set.files[0] as string;
+			expect(await stage({ runnerFaults: [late] })).toEqual({
+				code: 1,
+				faults: [`${late}: ${LATE}`],
+			});
+			const lateControl = await stage({ runnerFaults: ['tier_acquire_only'] });
+			expect(lateControl.code).toBe(1);
+			expect(lateControl.faults.join('\n')).toContain('did not run cleanly');
+			// …and a population file's is its own tier's red, never this contact leg's.
+			const lateIdle = set.noContact.find((file) => !NO_CONTACT_IDLE.has(file)) as string;
+			expect(await stage({ runnerFaults: [lateIdle] })).toEqual({ code: 0, faults: [] });
 
 			// LEG 1b — a population file (one the old one-hop derivation held by a NO_CONTACT
 			// row, and one it never saw) opens a pool without acquiring: the batch moves the
