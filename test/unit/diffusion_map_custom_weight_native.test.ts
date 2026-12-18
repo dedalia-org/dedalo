@@ -14,7 +14,9 @@
  * whose map field is a VARCHAR(10) column — a 40-byte ceiling the resolver must pass to the
  * parser.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
 	dropSituation,
@@ -35,7 +37,10 @@ import {
 	type VirtualDiffusionTree,
 } from '../../src/diffusion/plan/virtual_tree.ts';
 import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
-import { columnStorageBytes } from '../../src/diffusion/targets/mariadb/sql_generator.ts';
+import {
+	columnStorageBytes,
+	fieldSqlType,
+} from '../../src/diffusion/targets/mariadb/sql_generator.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -84,19 +89,60 @@ describe('mapCustom charges its output as it builds it', () => {
 		expect(refusal.publicMessage).toContain('would pass 18 bytes');
 	});
 
-	test('the amplification is stopped early: 2 000 copies of a 100 KB surname never get built', async () => {
+	test('the amplification is stopped early: of 2 000 copies of a 100 KB surname, each part is charged AS IT IS BUILT and only those up to the ceiling are built', async () => {
 		const surname = 's'.repeat(100_000);
-		const started = performance.now();
-		// no ceiling in ctx: the default (MEDIUMTEXT_STORAGE_BYTES) applies
-		const refusal = await refusalOf(
-			Promise.resolve().then(() =>
-				mapCustom(broadcast(surname, 2_000), { map: AUTHOR }, { langs: [], mainLang: null }),
-			),
-		);
+		const part = Buffer.byteLength(`${surname}, n0000`);
+		// every part is charged through Buffer.byteLength: record each charge and how much the
+		// process had grown when it came — the outcome, never a clock
+		const byteLength = Buffer.byteLength.bind(Buffer);
+		const rssAtStart = process.memoryUsage.rss();
+		const charges: { bytes: number; grownBy: number }[] = [];
+		const spy = spyOn(Buffer, 'byteLength').mockImplementation(((
+			value: string,
+			encoding?: BufferEncoding,
+		) => {
+			const bytes = byteLength(value, encoding);
+			if (bytes >= surname.length) {
+				charges.push({ bytes, grownBy: process.memoryUsage.rss() - rssAtStart });
+			}
+			return bytes;
+		}) as typeof Buffer.byteLength);
+		let refusal: Awaited<ReturnType<typeof refusalOf>>;
+		try {
+			// no ceiling in ctx: the default (MEDIUMTEXT_STORAGE_BYTES) applies
+			refusal = await refusalOf(
+				Promise.resolve().then(() =>
+					mapCustom(broadcast(surname, 2_000), { map: AUTHOR }, { langs: [], mainLang: null }),
+				),
+			);
+		} finally {
+			spy.mockRestore();
+		}
 		expect(refusal.code).toBe('diffusion.value_rejected');
 		expect(refusal.publicMessage).toContain(`would pass ${MEDIUMTEXT_STORAGE_BYTES} bytes`);
-		// ~168 parts built of 2 000 (200 MB unbounded)
-		expect(performance.now() - started).toBeLessThan(2_000);
+		expect(charges.length).toBeGreaterThan(0);
+		// one part per charge, never the joined value
+		expect(Math.max(...charges.map((charge) => charge.bytes))).toBeLessThanOrEqual(part);
+		// the part that crosses the ceiling is the last one built (~168 of 2 000)
+		expect(charges.length).toBeLessThanOrEqual(Math.ceil(MEDIUMTEXT_STORAGE_BYTES / part) + 1);
+		// charged as built: at the first charge the 2 000 parts (200 MB) do not exist yet
+		expect(charges[0]?.grownBy ?? Number.POSITIVE_INFINITY).toBeLessThan(64 * 1024 * 1024);
+	});
+
+	test("the ceiling is an AMPLIFICATION bound in bytes, not the column's own fit check: 20 ASCII characters pass a VARCHAR(10) ceiling (40 bytes)", () => {
+		// the column's own strict-mode check refuses it at write (WC-2026-12-18-diffusion-map-custom-weight)
+		const out = mapCustom(
+			[value('a', 'x'.repeat(20))],
+			{ map: [{ name: '${a}' }] },
+			{
+				langs: [],
+				mainLang: null,
+				fieldOutputMaxBytes: 40,
+			},
+		);
+		expect(((out[0] as { value: unknown }).value as Record<string, string>[])[0]?.name).toBe(
+			'x'.repeat(20),
+		);
 	});
 
 	test('multi-byte text is charged in UTF-8 bytes, not characters', async () => {
@@ -138,6 +184,33 @@ describe("a field's ceiling is its MariaDB column's storage limit", () => {
 		expect(columnStorageBytes(fieldOf('field_varchar'))).toBe(1_020);
 		expect(columnStorageBytes(fieldOf('field_int'))).toBeNull();
 		expect(columnStorageBytes(fieldOf('field_date'))).toBeNull();
+	});
+
+	test('every text type the SQL writer can declare has a storage limit, none wider than MEDIUMTEXT', () => {
+		// the models sqlTypeFor switches on, read from its source, plus its default branch
+		const source = readFileSync(
+			join(import.meta.dir, '../../src/diffusion/targets/mariadb/sql_generator.ts'),
+			'utf8',
+		);
+		const body = source.slice(
+			source.indexOf('function sqlTypeFor('),
+			source.indexOf('const TEXT_STORAGE_BYTES'),
+		);
+		const models = [...body.matchAll(/case '(field_\w+)':/g)].map((match) => match[1] as string);
+		expect(models.length).toBeGreaterThan(8);
+		const fields = [
+			...models.map((model) => fieldOf(model)),
+			...models.map((model) => fieldOf(model, 12)),
+			{ column: { fieldModel: 'field_not_a_model' } } as unknown as FieldPlan,
+			{ column: { fieldModel: 'field_not_a_model' }, outputFormat: 'int' } as unknown as FieldPlan,
+		];
+		const textual = fields.filter((field) => /TEXT|CHAR/.test(fieldSqlType(field)));
+		expect(textual.length).toBeGreaterThan(3);
+		for (const field of textual) {
+			const limit = columnStorageBytes(field);
+			expect(limit, fieldSqlType(field)).not.toBeNull();
+			expect(limit as number, fieldSqlType(field)).toBeLessThanOrEqual(MEDIUMTEXT_STORAGE_BYTES);
+		}
 	});
 });
 

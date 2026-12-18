@@ -21,6 +21,7 @@ gigabytes. The child was OOM-killed, and every resume repeated the same batch.
 |---|---|---|
 | broadcast semantics | v6 | unchanged (parity) |
 | a field whose mapped value fits its column | published | unchanged |
+| a field whose mapped value is under the ceiling but past the column's REAL limit (a VARCHAR(n) value of more than n characters but at most 4n bytes; a value whose JSON encoding, which the charge does not count, passes a TEXT column) | MariaDB strict refused the row: `diffusion.value_rejected`, which failed the batch's write | unchanged: the ceiling is an AMPLIFICATION bound in UTF-8 bytes (an upper bound on what the column could store), not the column's own check |
 | a field whose mapped value is past the ceiling | built whole. Then MariaDB strict refused the row, a `diffusion.value_rejected` that failed the batch's write; or, past memory, the runner was killed | refused while it is being built, with `diffusion.value_rejected` (public): "parser_map::custom: the mapped value would pass <N> bytes, its target column's storage limit …". It is a FIELD failure, so the record is HELD BACK (RCY-091): no row written, previous publication kept, the failure line in the job's errors, retried by the next run. The rest of the batch publishes. |
 
 **The ceiling, from one source** (sql_generator.ts `TEXT_STORAGE_BYTES` / `columnStorageBytes`):
@@ -30,7 +31,10 @@ gigabytes. The child was OOM-killed, and every resume repeated the same batch.
   (16 777 215 bytes), the widest text column the SQL writer declares.
 
 What is charged: each interpolated part (UTF-8 bytes) and each `', '` join, as it is built. The
-template literals (`table: "publications"`) and the object/JSON wrapping are not charged.
+template literals (`table: "publications"`) and the object/JSON wrapping are not charged. So the
+ceiling stops the multiplication: it is not an exact fit check. A value between the column's real
+limit and the ceiling is refused by MariaDB at write time, as before. Gate row: a 20-character ASCII
+value under a VARCHAR(10) ceiling (40 bytes) is NOT refused by the parser.
 
 ## Gates
 

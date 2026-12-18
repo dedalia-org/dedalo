@@ -29,6 +29,7 @@ import {
 	openFollowStreams,
 } from '../../src/diffusion/api/follow_stream_slots.ts';
 import { type DiffusionJobRow, getJobByClientProcessId } from '../../src/diffusion/jobs/queue.ts';
+import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { DIFFUSION_JOBS_TABLE } from '../../src/diffusion/jobs/schema.ts';
 import {
 	ACL_ADMIN_USER_ID,
@@ -209,6 +210,76 @@ describe.if(DB_READY)('the cap at the three doors', () => {
 		expect(refusal.code).toBe('diffusion.too_many_streams');
 		expect(await getJobByClientProcessId(label(), null)).toBeNull();
 		expect(openFollowStreams(reader.userId)).toBe(0);
+	});
+
+	test('a diffuse under the cap holds ONE slot for its stream and gives it back when the stream ends', async () => {
+		pauseScheduler(); // no runner ever starts: the job stays queued
+		try {
+			const result = await diffuseAction(
+				{
+					action: 'diffuse',
+					dd_api: 'dd_diffusion_api',
+					source: { section_tipo: ACL_GRANTED_SECTION },
+					sqo: { section_tipo: [ACL_GRANTED_SECTION], limit: 1 },
+					options: {
+						type: 'sql',
+						diffusion_element_tipo: ELEMENT,
+						total: 1,
+						process_id: label(),
+						stub_run: true,
+					},
+				} as never,
+				reader,
+			);
+			expect(openFollowStreams(reader.userId)).toBe(1);
+			await (result.stream as ReadableStream<Uint8Array>).cancel();
+			expect(openFollowStreams(reader.userId)).toBe(0);
+		} finally {
+			await sql.unsafe(`DELETE FROM "${DIFFUSION_JOBS_TABLE}" WHERE client_process_id = $1`, [
+				label(),
+			]);
+			resumeScheduler();
+		}
+	});
+
+	test('diffuse whose enqueue FAILS gives its slot back (another owner holds the target: diffusion.target_busy)', async () => {
+		// another owner's live run of the same target — the enqueue refuses after the slot was taken
+		await sql.unsafe(
+			`INSERT INTO "${DIFFUSION_JOBS_TABLE}" (client_process_id, owner_user_id, spec, totals, state)
+			 VALUES ($1, $2, $3::jsonb, $4::jsonb, 'running')`,
+			[
+				`busy_${ELEMENT}`,
+				admin.userId,
+				{ diffusion_element_tipo: ELEMENT, section_tipo: ACL_GRANTED_SECTION, type: 'sql' },
+				{ counter: 0, total: 1, msg: 'held by another owner' },
+			],
+		);
+		try {
+			const refusal = await refusalOf(
+				diffuseAction(
+					{
+						action: 'diffuse',
+						dd_api: 'dd_diffusion_api',
+						source: { section_tipo: ACL_GRANTED_SECTION },
+						sqo: { section_tipo: [ACL_GRANTED_SECTION], limit: 1 },
+						options: {
+							type: 'sql',
+							diffusion_element_tipo: ELEMENT,
+							total: 1,
+							process_id: label(),
+							stub_run: true,
+						},
+					} as never,
+					reader,
+				),
+			);
+			expect(refusal.code).toBe('diffusion.target_busy');
+			expect(openFollowStreams(reader.userId)).toBe(0);
+		} finally {
+			await sql.unsafe(`DELETE FROM "${DIFFUSION_JOBS_TABLE}" WHERE client_process_id = $1`, [
+				`busy_${ELEMENT}`,
+			]);
+		}
 	});
 
 	test('get_process_status past the cap is refused; under it the stream holds a slot until it ends', async () => {
