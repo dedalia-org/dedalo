@@ -1288,12 +1288,12 @@ describe('test media root — RULE 8: the job registry never lands in the instal
 // calls; every RAW site in a file that reaches the media root is listed here with its count
 // and why it may stand. EXACT: a new site in a listed file is red too.
 
-/** Every raw creating call: the fs ones, the durable ones, a recursive copy. */
-const RAW_MKDIR = /\b(?:mkdir|mkdirSync|mkdirDurably|mkdirDurablyAsync|cpSync)\s*\(/g;
+/** Every raw creating call: the fs ones, the durable ones, the copies, Bun.write (it makes parents). */
+const RAW_MKDIR = /\b(?:mkdir|mkdirSync|mkdirDurably|mkdirDurablyAsync|cpSync|cp|Bun\.write)\s*\(/g;
 
 /** A file reaches the media root when it resolves it, by any of the resolvers… */
 const REACHES_MEDIA_ROOT =
-	/\bmedia\.rootPath\b|\b(?:requireMediaRoot|absoluteFromRelative|diffusionFilesRoot|formatTargetDir|markerStoreBase|buildMediaLocation|stagingDir)\s*\(/;
+	/\bmedia\.rootPath\b|\b(?:requireMediaRoot|absoluteFromRelative|diffusionFilesRoot|formatTargetDir|markerStoreBase|buildMediaLocation|stagingDir|stagingBase|stagingBaseOf|uploadArtifactDir|mediaRoot|authMarkerDir|publishedTargetDir)\s*\(/;
 /** …or lives in a directory whose files are handed paths under it. */
 const MEDIA_DIRS = [
 	'src/core/media/',
@@ -1384,6 +1384,8 @@ describe('test media root — RULE 9: under the media root, a directory is creat
 			'mkdirDurably(d)',
 			'await mkdirDurablyAsync(d)',
 			'cpSync(a, d)',
+			'await fs.cp(a, d)',
+			'await Bun.write(f, b)',
 		]) {
 			expect(rawMkdirSites([['src/core/media/zz.ts', call]])).toEqual({
 				'src/core/media/zz.ts': 1,
@@ -1391,6 +1393,17 @@ describe('test media root — RULE 9: under the media root, a directory is creat
 			expect(rawMkdirSites([['tools/t/server/x.ts', `${call}; requireMediaRoot();`]])).toEqual({
 				'tools/t/server/x.ts': 1,
 			});
+		}
+		for (const resolver of [
+			'stagingBase',
+			'mediaRoot',
+			'uploadArtifactDir',
+			'publishedTargetDir',
+		]) {
+			expect(
+				rawMkdirSites([['src/core/api/x.ts', `mkdirSync(join(${resolver}(), 'a'))`]]),
+				resolver,
+			).toEqual({ 'src/core/api/x.ts': 1 });
 		}
 		expect(rawMkdirSites([['src/core/update/x.ts', 'mkdirSync(d)']])).toEqual({});
 	});

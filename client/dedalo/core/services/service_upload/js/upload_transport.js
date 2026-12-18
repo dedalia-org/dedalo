@@ -859,7 +859,10 @@ export const create_transfer = function(options) {
 						// just repeats the same rejection. Terminal, with the server's
 						// own diagnosis attached. Except 502/503/504: a proxy or a
 						// restarting server, where one blip must not kill a long
-						// transfer; a resent part lands in the same staging slot.
+						// transfer; a resent part lands in the same staging slot. Our
+						// own envelope outranks the status: `retryable:false` (the
+						// media volume is not mounted) is final, and re-sending a
+						// whole file cannot change it.
 						if (status < 200 || status >= 300) {
 							// api_response is forwarded so settle_failure can pass the
 							// server's errors[] through. handleMediaUpload returns
@@ -869,7 +872,8 @@ export const create_transfer = function(options) {
 								ok			: false,
 								error		: api_error_from(api_response, status, raw_text),
 								api_response: api_response,
-								retryable	: status===502 || status===503 || status===504
+								retryable	: (status===502 || status===503 || status===504)
+									&& api_response?.error?.retryable !== false
 							})
 							return
 						}

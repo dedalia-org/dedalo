@@ -53,6 +53,7 @@ import {
 import { DedaloError } from '../../core/errors/index.ts';
 import { fsyncDirectory, writeAllSync } from '../../core/files/durable.ts';
 import { tempPathFor } from '../../core/files/temp_path.ts';
+import { assertMediaMounted } from '../../core/media/mounted_tree.ts';
 import { firstHtmlTag } from '../../core/resolve/html_text.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
@@ -114,6 +115,10 @@ export const CONSOLIDATED_ZIP_PREFIX = 'consolidated_zip:';
  * rdf / xml / markdown closes share it (closure review cross-diffusion:r7).
  */
 export function withdrawConsolidated(targetDir: string, names: readonly string[]): void {
+	// A volume that went after the last batch: every record file reads as missing and lands
+	// here, where ENOENT would settle the withdrawal and the run end 'completed' with its
+	// ledger cleared. Refused, the run fails, keeps its ledger and resumes.
+	assertMediaMounted(targetDir);
 	let withdrawn = false;
 	for (const name of names) {
 		try {

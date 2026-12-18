@@ -21,11 +21,18 @@ longer looked empty to the readers that ask whether it is mounted.
   If the volume goes while the rows are written, the copy refuses and the same restore resumes.
 - The upload endpoint no longer answers `media.upload_rejected` (400) for a server fault: an
   `unavailable` error keeps its own code and status, and every refusal is logged with its request id.
+  The upload client re-sends a part on 502/503/504 unless our envelope says `retryable: false`, so
+  this refusal is shown after one attempt; a proxy's 503 is re-sent as before.
 - The question is asked at each write and withdrawal, not only when a run opens.
 - An unpublish keeps its pending entry and is retried: "no file there" on a bare mount point is not
   a withdrawn file. In a run it is reported as not fully unpublished.
 - A SQL publication still publishes its rows. Markers it could not write are now an error line of
-  the run (before: the server log only), for any cause.
+  the run (before: the server log only). A marker store that was only busy (`diffusion.target_busy`)
+  is not: `dbs/` was written and the next reconcile opens the media.
+- A cancelled or failed run's result carries `errors` too, when the run reported any: its committed
+  batches are published. The writer's lines keep up to half of the 50 a job row holds.
+- A file run whose volume goes before its close ends `failed` with its checkpoint and run ledger
+  kept, never `completed` with "nothing to consolidate".
 - The public-tier scan does not compare the stores of an unmounted volume: `detail.unreachable`
   lists `media marker store` / `published files`. The MariaDB tables are compared as before.
 - The media-index rebuild and reconcile answer `media.not_configured` instead of
@@ -44,5 +51,7 @@ missing markers, and the media-index reconcile and rebuild fail.
 
 None. Gates: `media_tree_provision_native` "media write doors" (unpublish, open run, reconcile,
 rebuild and scan included), `media_upload_endpoint` (the wire), `diffusion_runner_native` (the SQL
-run's error line), `raw_roundtrip_native` (restore), `rag_image_source`,
+run's error lines), `client_upload_transport`,
+`diffusion_consolidated_withdrawn_native` (the close), `diffusion_unpublish_identity_native` (the scan still
+compares MariaDB), `raw_roundtrip_native` (restore), `rag_image_source`,
 `test_media_root_tripwire` RULE 9.

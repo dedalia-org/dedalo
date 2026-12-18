@@ -252,6 +252,32 @@ function mergeErrorLines(lines: readonly string[], extra: readonly string[]): st
 }
 
 /**
+ * The error lines a job row keeps. The writer's own lines hold up to half of the cap:
+ * they name debts of the whole run (media markers not written), and appended after
+ * per-record field errors they were the first to be cut.
+ */
+function persistedErrorLines(run: readonly string[], writer: readonly string[]): string[] {
+	const reserved = MAX_PERSISTED_ERRORS - Math.min(run.length, MAX_PERSISTED_ERRORS / 2);
+	const kept = writer.slice(0, reserved);
+	return [...run.slice(0, MAX_PERSISTED_ERRORS - kept.length), ...kept];
+}
+
+/**
+ * What an UNFINISHED run (cancelled, failed) still has to tell: the committed batches
+ * are published, so what they reported is owed whatever ended the run. Set once the
+ * writer session is open.
+ */
+interface RunReport {
+	errors: () => string[];
+}
+
+/** The failure record's `errors` extension — absent when the run reported nothing. */
+function reportedErrors(report: RunReport): { errors?: string[] } {
+	const errors = report.errors();
+	return errors.length === 0 ? {} : { errors };
+}
+
+/**
  * The records of a batch this run PUBLISHES — the dd1758 'published' ledger
  * rows and the vanished-record check are theirs: gate 'publish', MINUS the
  * records the resolver held back on an external OUTAGE (owner C49,
@@ -518,7 +544,11 @@ export async function removeOrLedgerDebt(
 }
 
 /** The real publication pipeline. */
-async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise<void> {
+async function runPublicationJob(
+	job: DiffusionJobRow,
+	lease: JobLease,
+	report: RunReport,
+): Promise<void> {
 	const jobId = job.job_id;
 	const startedAt = Date.now();
 
@@ -617,6 +647,8 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 		errors = mergeErrorLines(errors, stored.errors.map(String));
 	}
 
+	report.errors = () => persistedErrorLines(errors, session.runSummary().errors);
+
 	/** Every durable effect is ONE fenced unit on the target (jobs/target_fence.ts). */
 	const reportTargetBusy = () =>
 		updateJobProgress(lease, {
@@ -638,6 +670,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 			'cancelled',
 			failedJobResult(new DedaloError('diffusion.cancelled'), CANCELLED_MSG, {
 				tables: session.runSummary().tables,
+				...reportedErrors(report),
 			}),
 		);
 	};
@@ -941,7 +974,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 						? 'OK. Request done'
 						: `Partial success: ${allErrors.length} error(s) — see errors`,
 				tables,
-				errors: allErrors.slice(0, MAX_PERSISTED_ERRORS),
+				errors: persistedErrorLines(errors, summary.errors),
 				...fileResultFields,
 			});
 		});
@@ -1018,6 +1051,7 @@ async function runJob(
 	);
 	// Set when the publication guard (not the run) threw — its msg says "Not run".
 	let refusedBeforeRun = false;
+	const report: RunReport = { errors: () => [] };
 	try {
 		// DIFF-Q6 (owner ruling 2026-11-27): the publication guard is re-checked on
 		// EVERY execution — first claim, resumed/requeued attempt, stub and real,
@@ -1036,7 +1070,7 @@ async function runJob(
 			assertRunnableStub(testProcess);
 			await runStubJob(job, lease);
 		} else {
-			await runPublicationJob(job, lease);
+			await runPublicationJob(job, lease, report);
 		}
 	} catch (error) {
 		// The persisted job `result` is a FAILURE RECORD (`{ok:false, error:{code,
@@ -1060,7 +1094,7 @@ async function runJob(
 		await finishJob(
 			lease,
 			'failed',
-			failedJobResult(typed, runFailureMsg(typed, refusedBeforeRun)),
+			failedJobResult(typed, runFailureMsg(typed, refusedBeforeRun), reportedErrors(report)),
 		).catch((finishError) => {
 			// The lease can be revoked between the failure and its record — the
 			// same law applies, and the abort must not become an unhandled throw.

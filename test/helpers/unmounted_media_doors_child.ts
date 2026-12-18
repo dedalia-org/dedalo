@@ -68,6 +68,12 @@ function csvAction(action: 'validate_import' | 'import_files'): unknown {
 	return csvTool.apiActions?.[action]?.handler({ userId: 1, options: { files } } as never);
 }
 
+/** What the scan says it could not compare. */
+async function scanOutcome(): Promise<{ outcome: string }> {
+	const { unreachable } = await scanPublicTier(['doors_no_section']);
+	return { outcome: unreachable.join(', ') || 'compared' };
+}
+
 /** Every door once. Refuses, before any of them is called, a root that is not a marked test root. */
 async function driveDoors(): Promise<Record<string, string>> {
 	requireTestMediaRoot(root, 'unmounted_media_doors_child');
@@ -135,11 +141,12 @@ async function driveDoors(): Promise<Record<string, string>> {
 		unpublish: async () => ({
 			outcome: (await unlinkPublishedFiles('test3', 'rdf', 'test3', 1)).kind,
 		}),
+		// the default layout: the published files live on the media volume too
+		public_tier_scan_default: () => scanOutcome(),
 		// LAST: the files published on a volume of their own, so the marker store is what it judges
 		public_tier_scan: async () => {
 			process.env.DEDALO_DIFFUSION_FILES_ROOT = process.env.DOORS_FILES_VOLUME;
-			const { unreachable } = await scanPublicTier(['doors_no_section']);
-			return { outcome: unreachable.join(', ') || 'compared' };
+			return scanOutcome();
 		},
 	};
 

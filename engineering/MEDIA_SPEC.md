@@ -254,12 +254,13 @@ All identifier segments run through the existing `identifier_gate.ts` tipo valid
   restore's plan) calls `assertMediaMounted` itself.
 - Asked at the point of use, not only when a run opens: the volume can go in between. A file
   withdrawal asks before it lists (`recordFilesToWithdraw`), so "no file there" on a bare mount
-  point stays pending and is never settled as withdrawn.
+  point stays pending and is never settled as withdrawn. A run's close
+  with nothing to consolidate asks too (`withdrawConsolidated`): refused, it keeps its ledger.
 - Readers that take absence as evidence ask too: the RAG image source, the media-index diff, the
   public-tier scan (which lists the stores it could not compare in `unreachable`).
 - A SQL publication is NOT refused: its rows live in MariaDB and a text-only install may have no
-  media. Markers it could not write are an error line of the run; a republication or the media
-  index rebuild writes them.
+  media. Markers it could not write are an error line of the run, however the run ends; a
+  republication or the media index rebuild writes them.
 - Not asked by protection.ts (MEDIA_PROTECTION.md §2).
 - Not seen: a mount point that already holds an installed-looking tree on the system disk; a type
   folder's own volume that was missing during a boot (boot completes an installed root).

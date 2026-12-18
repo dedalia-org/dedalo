@@ -1348,11 +1348,13 @@ describe('media write doors: an unmounted root is refused before anything is wri
 		unpublish: 'pending',
 		open_run_withdraws: 'unconfirmed',
 		public_tier_scan: 'media marker store',
+		public_tier_scan_default: 'media marker store, published files',
 	};
 	const INSTALLED_OUTCOMES = {
 		unpublish: 'terminal', // resolved past the root: the element publishes no file
 		open_run_withdraws: 'confirmed',
 		public_tier_scan: 'compared',
+		public_tier_scan_default: 'compared',
 	};
 	const allOf = (doors: readonly string[], answer: string) =>
 		Object.fromEntries(doors.map((door) => [door, answer]));

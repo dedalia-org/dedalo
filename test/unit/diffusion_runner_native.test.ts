@@ -93,7 +93,9 @@ import {
 	settlePendingRowForTests,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { getSectionDiffusionTargets } from '../../src/core/diffusion_bridge/diffusion_map.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { EXCLUSION_KEY, EXCLUSION_TOOL } from '../../src/diffusion/api/excluded_elements.ts';
+import * as pendingRetry from '../../src/diffusion/jobs/pending_retry.ts';
 import * as queue from '../../src/diffusion/jobs/queue.ts';
 import {
 	checkpointJob,
@@ -426,25 +428,68 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		expect(await publishedActivityIds()).toEqual([...PUBLISHABLE_IDS, ...PUBLISHABLE_IDS].sort());
 	}, 120_000);
 
-	test('a publication whose media markers were NOT written says so in its result (no reconcile brings them back)', async () => {
+	/** One sql run to its end with every marker write refused; `errors` of the job row. */
+	async function runWithRefusedMarkers(
+		refusal: Error,
+		ending: 'completed' | 'cancelled' | 'failed',
+		crowd: string[] = [],
+	): Promise<string[]> {
 		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
-		const refuse = spyOn(mediaIndex, 'applyTableState').mockImplementation(async () => {
-			throw new Error('injected: marker store refused');
-		});
-		let run: DiffusionJobRow;
+		const job = await enqueueAndClaim(ZZDIF_ELEMENT, {}, 'sql');
+		let refused = 0;
+		const originalCheckpoint = queue.checkpointJob;
+		const spies = [
+			spyOn(mediaIndex, 'applyTableState').mockImplementation(async () => {
+				refused++;
+				if (ending === 'cancelled') await requestCancel(job.client_process_id, OWNER);
+				throw refusal;
+			}),
+			// 'failed': the FIRST batch commits, the second one's unit dies
+			spyOn(queue, 'checkpointJob').mockImplementation(async (...args) => {
+				if (ending === 'failed' && refused >= 2) throw new Error('injected: the unit dies');
+				return originalCheckpoint(...args);
+			}),
+			// lines the run reports before any batch: enough of them to fill the job row
+			spyOn(pendingRetry, 'retryPendingUnpublishOpportunistically').mockImplementation(
+				async () => ({ log: [], errors: crowd }) as never,
+			),
+		];
 		try {
-			run = await runSql();
+			await runJob(job.job_id, job.attempt);
 		} finally {
-			refuse.mockRestore();
+			for (const spy of spies) spy.mockRestore();
 		}
-		expect(run.state).toBe('completed');
-		expect(await tableIds()).toEqual(PUBLISHABLE_IDS); // the rows are published
-		// one line per table whose markers are missing: the element's own and the linked one
-		const told = ((run.result?.errors ?? []) as string[]).filter((line) =>
-			line.includes('media markers could not be written'),
-		);
-		expect(told.length).toBe(2);
-		expect(told.some((line) => line.startsWith(`${SQL_PRIMARY_TABLE}:`))).toBe(true);
+		const run = (await getJobById(job.job_id)) as DiffusionJobRow;
+		expect(run.state).toBe(ending);
+		expect(refused).toBeGreaterThan(0); // FLOOR: a committed batch met the refusal
+		return (run.result?.errors ?? []) as string[];
+	}
+	const markersOf = (errors: string[]): string[] =>
+		errors.filter((line) => line.includes('media markers could not be written'));
+
+	for (const ending of ['completed', 'cancelled', 'failed'] as const) {
+		test(`a publication whose media markers were NOT written says so when the run ends ${ending}, however many other errors it has`, async () => {
+			const crowd = Array.from({ length: 60 }, (_, n) => `injected run error ${n}`);
+			const errors = await runWithRefusedMarkers(
+				new Error('injected: marker store refused'),
+				ending,
+				crowd,
+			);
+			expect(errors).toHaveLength(50); // the cap of a job row …
+			expect(markersOf(errors).length).toBeGreaterThan(0); // … and the debt is inside it
+			expect(markersOf(errors)[0]).toContain('Rebuild media index');
+		}, 120_000);
+	}
+
+	test('a marker store that was only BUSY is no run error: dbs/ was written, the next reconcile opens the media', async () => {
+		expect(
+			markersOf(await runWithRefusedMarkers(new DedaloError('diffusion.target_busy'), 'completed'))
+				.length,
+		).toBe(0);
+		// control: the same run with a refusal nothing heals does report
+		expect(
+			markersOf(await runWithRefusedMarkers(new Error('injected: EIO'), 'completed')).length,
+		).toBe(2); // one line per table: the element's own and the linked one
 	}, 120_000);
 
 	test('RCX-065: an unpublish whose media markers are NOT withdrawn → the RUN reports it AND ledgers durable pending debt', async () => {

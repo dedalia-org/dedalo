@@ -612,6 +612,34 @@ describe.if(DB_READY)(
 			}
 		});
 
+		test('an ordinary refusal is logged once under the request id its answer carries, at both upload doors', async () => {
+			const notAnImage = new Blob(['plain text'], { type: 'image/jpeg' });
+			const session = writer();
+			const requests = {
+				upload: multipartRequest(notAnImage, {
+					cookie: `dedalo_ts_session=${session.token}`,
+					csrf: session.csrf,
+				}),
+				web_image: ckeditorRequest(notAnImage, 'doc.pdf', session, coordinates()),
+			};
+			for (const [door, request] of Object.entries(requests)) {
+				const lines: string[] = [];
+				const logged = spyOn(console, 'warn').mockImplementation((...parts) => {
+					lines.push(String(parts[0]));
+				});
+				let body: ErrBody & { request_id: string };
+				try {
+					body = (await (await handleRequest(request, context)).json()) as typeof body;
+				} finally {
+					logged.mockRestore();
+				}
+				expect(body.error.code, door).toBe('media.upload_rejected');
+				const named = lines.filter((line) => line.includes(`[req ${body.request_id}]`));
+				expect(named, door).toHaveLength(1);
+				expect(named[0], door).toContain('media.upload_rejected');
+			}
+		});
+
 		const webStaging = (user = AUTHZ_CONTROL_USER_ID): string => stagingDir(user, 'web');
 		const GRAMMAR = new RegExp(`^${MEDIA_FILENAME_GRAMMAR}`);
 

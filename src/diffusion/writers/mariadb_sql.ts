@@ -42,7 +42,7 @@
 import { readString } from '../../config/readers.ts';
 import { globalRowKey } from '../../core/diffusion_bridge/global_tables.ts';
 import { boundSqlTargetStatement } from '../../core/diffusion_bridge/target_lock.ts';
-import { DedaloError } from '../../core/errors/index.ts';
+import { DedaloError, isDedaloError } from '../../core/errors/index.ts';
 import { globalKeyType } from '../plan/global_tables.ts';
 import type { GlobalTablePlan, PublicationPlan, SectionPlan } from '../plan/types.ts';
 import { deriveGlobalRows } from '../project/global_table.ts';
@@ -362,10 +362,7 @@ class MariadbWriterSession implements WriterSession {
 
 		// S2-31: mirror the committed publish into the media marker store
 		// (oracle index.ts:213 — after the write, per table; marker failures
-		// are reported but never fail the diffusion, index.ts:212-224). Reported
-		// means a run error line: dbs/ is the truth pub/ is derived from, so no
-		// reconcile brings a marker back that never reached it (an unmounted
-		// media volume, an I/O error) — only a republication or the rebuild does.
+		// are reported but never fail the diffusion, index.ts:212-224).
 		try {
 			const publishedIds = [...new Set(rows.map((row) => row.sectionId))];
 			await applyTableState(
@@ -376,13 +373,7 @@ class MariadbWriterSession implements WriterSession {
 				[],
 			);
 		} catch (error) {
-			console.error(
-				`[media_index] marker publish failed for ${this.database}.${section.tableName} (rows committed; their media stay closed to the public until a republication or the media index rebuild):`,
-				error,
-			);
-			this.log.errors.add(
-				`${section.tableName}: records published, but their media markers could not be written, so their media stay closed to the public. Check the media volume, then use "Rebuild media index" in Maintenance (cause in the server log)`,
-			);
+			this.reportUnwrittenMarkers(section.tableName, error);
 		}
 		return { written: rows.length, deleted: 0 };
 	}
@@ -496,6 +487,25 @@ class MariadbWriterSession implements WriterSession {
 		} finally {
 			this.countersFor(tableName).records_affected += progress.rows - before;
 		}
+	}
+
+	/**
+	 * A publication whose media markers failed. `diffusion.target_busy` is the union
+	 * lock's timeout: dbs/ was written, so the next media_index reconcile opens the
+	 * media and nobody has to act. Any other cause (an unmounted volume, an I/O error)
+	 * may have left dbs/ without the marker, and dbs/ is the truth every reconcile
+	 * derives from: only a republication or the rebuild brings it back, so the run says so.
+	 */
+	private reportUnwrittenMarkers(tableName: string, error: unknown): void {
+		const heals = isDedaloError(error) && error.code === 'diffusion.target_busy';
+		console.error(
+			`[media_index] marker publish failed for ${this.database}.${tableName} (rows committed; ${heals ? 'the next media_index reconcile opens their media' : 'a republication or the media index rebuild opens their media'}):`,
+			error,
+		);
+		if (heals) return;
+		this.log.errors.add(
+			`${tableName}: records published, but their media markers could not be written: media that were not already public stay closed. Check the media volume, then use "Rebuild media index" in Maintenance (cause in the server log)`,
+		);
 	}
 
 	/** Withdraw the ids' media markers (S2-31) — false when the store refused (cause logged). */

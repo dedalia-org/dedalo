@@ -20,9 +20,11 @@
  * (DEDALO_DIFFUSION_FILES_ROOT) — the real media tree is never touched.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { CONSOLIDATED_ARTIFACT_NAMES } from '../../src/core/diffusion_bridge/published_files.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
+import * as mountedTree from '../../src/core/media/mounted_tree.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import type { ProjectedRow } from '../../src/diffusion/project/lang_ladder.ts';
 import { FILE_NOT_WITHDRAWN_REASON, localCloseContext } from '../../src/diffusion/writers/files.ts';
@@ -314,6 +316,44 @@ async function publishTwoAndClose(c: Case, dir: string): Promise<void> {
 	expect((await closeRun(first, first.takeArtifacts())).errors).toEqual([]);
 	for (const name of c.consolidated) expect(existsSync(`${dir}/${name}`)).toBe(true);
 }
+
+/**
+ * Sibling of RCZ-175: the media volume goes after the run's last batch. On the bare mount
+ * point every file of the manifest reads as missing, which is also what "nothing to
+ * consolidate" looks like, and the previous archive reads as already withdrawn.
+ */
+describe('a run that loses the media volume before its close never ends as "nothing to consolidate"', () => {
+	for (const c of CASES) {
+		test(`${c.format}: the close refuses, the previous archive is still on the volume, the same close then succeeds`, async () => {
+			const dir = `${ROOT}/${c.dir}`;
+			await publishTwoAndClose(c, dir);
+			const session = await openRun(c);
+			const events = [1, 2].map((sectionId) => ({
+				op: 'wrote' as const,
+				sectionTipo: c.section.sectionTipo,
+				sectionId,
+			}));
+			renameSync(dir, `${dir}.volume`); // unmounted: the bare directory is what is left
+			mkdirSync(dir);
+			const gone = spyOn(mountedTree, 'assertMediaMounted').mockImplementation(() => {
+				throw new DedaloError('media.not_configured');
+			});
+			try {
+				await expect(closeRun(session, events)).rejects.toMatchObject({
+					code: 'media.not_configured',
+				});
+			} finally {
+				gone.mockRestore();
+				rmSync(dir, { recursive: true, force: true });
+				renameSync(`${dir}.volume`, dir);
+			}
+			for (const name of c.consolidated) expect(existsSync(`${dir}/${name}`)).toBe(true);
+			const resumed = await openRun(c);
+			expect((await closeRun(resumed, events)).errors).toEqual([]);
+			for (const name of c.consolidated) expect(existsSync(`${dir}/${name}`)).toBe(true);
+		});
+	}
+});
 
 /** The record files of the directory (everything but the consolidated set and temps). */
 const recordFilesIn = (c: Case, dir: string): string[] =>

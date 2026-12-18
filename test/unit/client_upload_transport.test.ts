@@ -447,6 +447,41 @@ else {
 			}
 		});
 
+		test('a 503 is re-sent when a proxy answers it, never when our envelope says retryable:false', async () => {
+			const refusal = (retryable: boolean): string =>
+				JSON.stringify({
+					ok: false,
+					request_id: 'r1',
+					error: { code: 'media.not_configured', category: 'unavailable', message: 'x', retryable },
+				});
+			const real_set_timeout = globalThis.setTimeout;
+			globalThis.setTimeout = ((fn: () => void, delay?: number) =>
+				real_set_timeout(fn, Math.min(delay ?? 0, 1))) as typeof globalThis.setTimeout;
+			try {
+				for (const [body, sends] of [
+					[refusal(false), 1],
+					[refusal(true), 3],
+					['<html>503</html>', 3],
+					['', 3],
+				] as const) {
+					reset(() => ({ status: 503, body }));
+					const response = await transport
+						.create_transfer({
+							file: make_file(10),
+							key_dir: 'image',
+							chunk_size_mb: 0,
+							max_retry: 2,
+						})
+						.start();
+					expect(sent.length, body).toBe(sends);
+					expect(response.ok).toBe(false);
+					if (sends === 1) expect(response.error.code).toBe('media.not_configured');
+				}
+			} finally {
+				globalThis.setTimeout = real_set_timeout;
+			}
+		});
+
 		test('a zero-byte upload sends no malformed Content-Range', async () => {
 			reset(ok_chunk);
 			const handle = transport.create_transfer({

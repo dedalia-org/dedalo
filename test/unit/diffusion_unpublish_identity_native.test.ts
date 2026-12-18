@@ -88,6 +88,8 @@ import {
 	DIFFUSION_TARGET_LOCK_CLASS,
 	fileTargetLockKey,
 } from '../../src/core/diffusion_bridge/target_lock.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
+import * as mountedTree from '../../src/core/media/mounted_tree.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { sectionPublishableOverride } from '../../src/diffusion/api/publication_override.ts';
 import { getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
@@ -667,6 +669,28 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 			rmSync(markerBase, { recursive: true, force: true });
 			rmSync(aliasDir, { recursive: true, force: true });
 		}
+	}, 120_000);
+
+	test('an unmounted media volume: its stores are listed unreachable and the MariaDB ghosts are still reported', async () => {
+		const gone = await absentRecord();
+		const poolOf = (() => ({
+			unsafe: async () => [{ section_id: gone }],
+		})) as unknown as TargetPoolOf;
+		silence();
+		const volume = spyOn(mountedTree, 'assertMediaMounted').mockImplementation(() => {
+			throw new DedaloError('media.not_configured');
+		});
+		let scan: Awaited<ReturnType<typeof scanPublicTier>>;
+		try {
+			scan = await scanPublicTier([SQL_SECTION], { poolOf });
+		} finally {
+			volume.mockRestore();
+		}
+		expect(scan.unreachable).toEqual(['media marker store', 'published files']);
+		expect(scan.examined.mariadb_rows).toBeGreaterThan(0);
+		expect(
+			scan.ghosts.filter((ghost) => ghost.store === 'mariadb' && ghost.section_id === gone).length,
+		).toBeGreaterThan(0);
 	}, 120_000);
 
 	test('RCY-093: the reconcile combines the overrides of every element writing a store target', () => {
