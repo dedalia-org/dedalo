@@ -394,31 +394,32 @@ export interface AutomaticSubmitSeams {
 	readonly transcriberConfig?: (engine: string) => Promise<{ uri: string; key: string } | null>;
 	/** The submit itself (production: routed from the engine). */
 	readonly provider?: TranscriberProvider;
-	/** Enqueue the completion poll (production: scheduleCompletionPoll). */
+	/** Enqueue the completion poll, answering its job id (production: scheduleCompletionPoll). */
 	readonly schedule?: (
 		pollOptions: Record<string, unknown>,
 		ctx: ToolActionContext,
-	) => Promise<void>;
+	) => Promise<string | null>;
 }
 
 /**
  * Detach the completion poll (PHP exec_background_check_transcription).
  * EVERYTHING the poll needs — principal, user, lang, target ddo, the exact
  * submitted av_url — is in `pollOptions`, captured at enqueue time; the
- * detached handler never reads ALS (isolation Rule 6).
+ * detached handler never reads ALS (isolation Rule 6). Answers the job's id — the
+ * only place the OUTCOME of the save can be read (RCZ-230) — or null when not scheduled.
  */
 async function scheduleCompletionPoll(
 	pollOptions: Record<string, unknown>,
 	ctx: ToolActionContext,
-): Promise<void> {
+): Promise<string | null> {
 	const loaded = await getLoadedTool('tool_transcription');
 	if (loaded === undefined) {
 		console.error(
 			'[tool_transcription] could not schedule the background completion poll (module not loaded); the client can still poll check_server_transcriber_status',
 		);
-		return;
+		return null;
 	}
-	scheduleBackground(
+	const scheduled = scheduleBackground(
 		loaded,
 		BACKGROUND_POLL_ACTION,
 		{
@@ -431,6 +432,7 @@ async function scheduleCompletionPoll(
 		ctx.principal,
 		ctx.userId,
 	);
+	return String(scheduled.background_job_id);
 }
 
 /**
@@ -550,7 +552,7 @@ export async function automaticTranscription(
 	// EVERYTHING the poll needs — principal, user, lang, target ddo, the
 	// exact submitted av_url — is captured HERE at enqueue time; the
 	// detached handler never reads ALS (isolation Rule 6).
-	await (seams.schedule ?? scheduleCompletionPoll)(
+	const backgroundJobId = await (seams.schedule ?? scheduleCompletionPoll)(
 		{
 			key: cfg.key,
 			url: cfg.uri,
@@ -580,7 +582,14 @@ export async function automaticTranscription(
 		componentTipo: mediaGrant.componentTipo,
 		sectionId: mediaGrant.sectionId,
 	});
-	return ok({ pid: pollHandle }, { requestId: toolRequestId(ctx) });
+	// `background_job_id`: the job that SAVES, for get_background_job_status (owner-gated).
+	return ok(
+		{ pid: pollHandle },
+		{
+			requestId: toolRequestId(ctx),
+			...(backgroundJobId === null ? {} : { extend: { background_job_id: backgroundJobId } }),
+		},
+	);
 }
 
 /**

@@ -589,7 +589,11 @@ async function loadClientPoller(): Promise<(options: unknown) => void> {
 }
 
 /** Drive one poll cycle against a stubbed browser world. */
-async function drivePoll(response: unknown, storedPid: number | null = 4321) {
+async function drivePoll(
+	response: unknown,
+	storedPid: number | null = 4321,
+	job?: { status: string; error?: string },
+) {
 	const deleted: string[] = [];
 	const scheduled: number[] = [];
 	const refreshes: number[] = [];
@@ -612,7 +616,10 @@ async function drivePoll(response: unknown, storedPid: number | null = 4321) {
 		},
 	};
 	g.data_manager = {
-		get_local_db_data: async (id: string) => (storedPid === null ? null : { id, pid: storedPid }),
+		get_local_db_data: async (id: string) =>
+			storedPid === null
+				? null
+				: { id, pid: storedPid, ...(job === undefined ? {} : { background_job_id: 'zz_job' }) },
 		delete_local_db_data: (id: string) => {
 			deleted.push(id);
 		},
@@ -630,6 +637,7 @@ async function drivePoll(response: unknown, storedPid: number | null = 4321) {
 			},
 		},
 		get_tool_label: () => null, // unlabelled instance → the literal fallbacks
+		get_background_job_status: async () => ({ ok: true, data: job }),
 		check_server_transcriber_status: async (options: unknown) => {
 			requests.push(options);
 			return response;
@@ -724,6 +732,31 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 		expect(run.scheduled).toEqual([4000]);
 		expect(run.busy).toEqual([false]);
 	});
+
+	// RCZ-230: the transcriber's "finished" is not the save's outcome. The save job
+	// deletes the result it reads, so the client may meet status 1 as well as 3.
+	for (const status of [1, 3]) {
+		test(`status ${status} with a save job: what is reported is whether the text was SAVED`, async () => {
+			const done = await drivePoll({ ok: true, data: { status } }, 4321, { status: 'done' });
+			expect(panelText(done.status_panel)).toBe('Process done');
+			expect(done.refreshes).toHaveLength(1);
+			expect(done.deleted).toEqual(['transcriber_process_test3_1']);
+
+			const skipped = await drivePoll({ ok: true, data: { status } }, 4321, {
+				status: 'error',
+				error: 'already has data',
+			});
+			expect(panelIsError(skipped.status_panel)).toBe(true);
+			expect(panelText(skipped.status_panel)).toContain('not saved');
+			expect(skipped.deleted).toEqual(['transcriber_process_test3_1']);
+			expect(skipped.busy).toEqual([false]);
+
+			const saving = await drivePoll({ ok: true, data: { status } }, 4321, { status: 'running' });
+			expect(panelText(saving.status_panel)).toBe('Processing');
+			expect(saving.deleted).toEqual([]);
+			expect(saving.scheduled).toEqual([4000]);
+		});
+	}
 
 	test('status 1 still clears the stale pid, reads Inactive and stops the spinner', async () => {
 		const run = await drivePoll({ ok: true, data: { status: 1 } });

@@ -1128,6 +1128,11 @@ const render_activity_info = async function(self) {
 * Gate: test/unit/tool_transcription.test.ts ('client poll honesty'), which loads THIS
 * source and drives the poll against a stubbed browser world.
 *
+* FINISHED IS NOT SAVED (RCZ-230): the codes above are the transcriber's. The text is
+* written by the server's own background job, which may refuse (the language is no
+* longer empty, the grant was revoked), so once the transcriber has ended, that job's
+* outcome is what is reported (saved_by_server_job).
+*
 * The poll is initiated once at call time via `check_current_server_status()`. If the
 * local DB holds no entry for this process (no job was ever started or it was already
 * cleaned up), the function returns immediately without touching the UI.
@@ -1204,6 +1209,36 @@ const get_server_status = function (options) {
 			? status_result.status
 			: null
 
+		// the transcriber has ended: what matters now is whether the text was saved
+		if (status!==2 && server_process.background_job_id) {
+			const outcome = await saved_by_server_job(self, server_process.background_job_id)
+			if (outcome.running) {
+				setTimeout(check_current_server_status, 4000)
+				nodes.status_panel.progress( self.get_tool_label('processing') || 'Processing' )
+				return
+			}
+			data_manager.delete_local_db_data(
+				server_process_id,
+				'status'
+			)
+			nodes.button_automatic_transcription.classList.remove('disable');
+			ui.set_button_busy( nodes.button_automatic_transcription, false )
+			nodes.status_panel.report(outcome.saved
+				? {
+					phase		: 'done',
+					severity	: 'success',
+					message		: self.get_tool_label('finished') || 'Process done'
+				}
+				: {
+					phase		: 'done',
+					severity	: 'error',
+					message		: self.get_tool_label('server_result_not_saved')
+						|| 'The transcriber finished, but its result was not saved. This engine only writes into an empty transcription.',
+					cause		: outcome.cause
+				})
+			return
+		}
+
 		switch (status) {
 			case 1:
 				// any process is active, transcriber pid is obsolete, delete it
@@ -1265,6 +1300,37 @@ const get_server_status = function (options) {
 	check_current_server_status()
 
 }//end get_server_status
+
+
+
+/**
+* SAVED_BY_SERVER_JOB
+* Did the server's background job write the transcription? Its own verdict; when the
+* server no longer knows the job (it was restarted: the job died with it), what the
+* language holds after a fresh read. The editor shows the stored text either way.
+* A result kept from an earlier declined browser run is retired only here, once the
+* newer text IS written: before, the submit alone discarded it (RCZ-230).
+* @param {object} self - tool_transcription instance
+* @param {string} job_id - background_job_id of the submit
+* @returns {Promise<{running:boolean, saved:boolean, cause:string}>}
+*/
+export const saved_by_server_job = async function(self, job_id) {
+
+	const response	= await self.get_background_job_status(job_id)
+	const job		= (response && !request_failed(response)) ? response_data(response) : null
+	if (job?.status==='running') {
+		return { running : true, saved : false, cause : '' }
+	}
+	await self.transcription_component.refresh()
+	const saved = job
+		? job.status==='done'
+		: self.holds_transcription()
+	if (saved) {
+		retire_declined_run(self)
+	}
+
+	return { running : false, saved, cause : saved ? '' : (job?.error || '') }
+}//end saved_by_server_job
 
 
 
@@ -1457,9 +1523,8 @@ export const render_automatic_transcription = function (options) {
 			// type = browser -> (Default) the engine will be use the default transformer process in client browser
 			// type = server -> the engine will call to any API server to process the av.
 			// EVERY run retires a result kept from an earlier declined one (RCY-112
-			// review) — once it is ACCEPTED: the browser run in
-			// run_browser_transcription, the server run when its job is submitted
-			// (a refused submit writes nothing: the kept result stays offered)
+			// review): the browser run in run_browser_transcription, the server run
+			// once its job has SAVED (saved_by_server_job)
 			switch (engine.type) {
 				case 'server':
 					// return a Promise to be resolved by the API response of the server
@@ -1483,10 +1548,6 @@ export const render_automatic_transcription = function (options) {
 
 						if(!submit_failed){
 
-							// the job runs and writes its own result: the older run's
-							// offer, still on screen, must never write over it
-							retire_declined_run(self)
-
 							const pid = response_data(response)?.pid
 
 							// derive the same stable status key used by get_server_status()
@@ -1494,8 +1555,9 @@ export const render_automatic_transcription = function (options) {
 
 							// set the server pid to the local database
 							data_manager.set_local_db_data({
-								id	: server_process_id,
-								pid	: pid
+								id					: server_process_id,
+								pid					: pid,
+								background_job_id	: response.background_job_id
 							}, 'status')
 
 							// fire the status poll (get_server_status owns check_current_server_status)
@@ -2978,7 +3040,8 @@ export const confirm_replace_transcription = async function(self) {
 * engine (RCX-037). Nothing starts when the button is inactive or the engine is
 * unknown, and — because a run REPLACES the shown language's transcription —
 * nothing starts when that language holds text and the user does not confirm.
-* Asked before anything is locked, disabled or sent, for EVERY engine type.
+* Asked before anything is locked, disabled or sent. A server engine never replaces:
+* over text it is refused, not asked.
 * @param {object} self - tool_transcription instance
 * @param {object} options - {active, engines, engine_name}
 * @returns {Promise<object|null>} the engine entry, or null (no run)
@@ -2991,6 +3054,18 @@ export const begin_transcription_run = async function(self, options) {
 	}
 	const engine = (Array.isArray(engines) ? engines : []).find(el => el.name===engine_name) || null
 	if (!engine) {
+		return null
+	}
+	// the server's job writes only into an EMPTY language: over text, the run would
+	// be wasted, so it is refused before it starts, with the rule (RCZ-230)
+	if (engine.type==='server' && self.holds_transcription()) {
+		self.status_panel?.report({
+			phase		: 'transcribe',
+			severity	: 'warning',
+			message		: self.get_tool_label('server_engine_needs_empty')
+				|| 'This engine only fills an empty transcription. Delete the text of this language first, or choose a browser engine.',
+			detail		: get_lang_label(self.transcription_component.lang)
+		})
 		return null
 	}
 	if (await confirm_replace_transcription(self)!==true) {
@@ -3072,8 +3147,8 @@ export const run_browser_transcription = async function(self, run_options, lang,
 
 /**
 * RETIRE_DECLINED_RUN
-* A new run (either engine) retires the result kept from an earlier declined
-* browser run: from now on the newest run's result is the one on record, and
+* A new browser run, or a server run whose text was saved, retires the result kept
+* from an earlier declined browser run: from now on the newest run's result is the one on record, and
 * the old offer must never write over it (RCY-112 review).
 * @param {object} self - tool_transcription instance
 * @returns {void}

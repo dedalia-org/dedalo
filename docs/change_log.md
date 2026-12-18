@@ -295,6 +295,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-add-new-element-link-law`.
 
+- **The transcription tool no longer says a result was saved when it was not**
+
+    - When the server refuses to save a transcription, the tool says so and keeps the result so you can try again. Before, it said "Transcription completed".
+    - An on-premise engine only fills an empty transcription. The tool now tells you this before it starts, and at the end it tells you whether the text was saved.
+    - A browser result you chose to keep is no longer lost when you start an on-premise run.
+
+    Wire contract: `WC-2026-12-18-transcription-save-job-handle`.
+
 - **Reordering a term in the thesaurus tree no longer moves other terms.**
 
     After a search that shows only part of a long level, "Show more" placed the missing terms in the wrong positions, and changing the order number of any term then saved that wrong order for the whole level. Terms now always take their stored position. The order number also counts only the terms that show one: with a non-descriptor in the level, a typed number could leave the term one place off. A term with no order yet stays at the end of its level instead of jumping to the beginning, and "Show more" no longer skips a term after another one was deleted.
@@ -3190,7 +3198,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 109 entries"
+??? note "Wire contract — 110 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3301,6 +3309,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`
     - `WC-2026-12-18-mcp-tool-door`
     - `WC-2026-12-18-rag-compare-scope-option`
+    - `WC-2026-12-18-transcription-save-job-handle`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

@@ -1597,9 +1597,12 @@ tool_transcription.prototype.get_background_job_status = async function( job_id 
 *
 * @param {string} html - the TC-tagged paragraph HTML for component_text_area
 * @param {string} lang - the language the text belongs to (REQUIRED)
-* @returns {Promise} the component's change_value promise (normal save + refresh)
+* @returns {Promise} the component's change_value promise (normal save + refresh).
+*   Resolved, the text IS written: change_value RESOLVES with a server refusal, so a
+*   refused (or not attempted) save is turned into a rejection here, for every caller
+*   (RCZ-244: a refused save was reported 'Transcription completed').
 */
-tool_transcription.prototype.save_transcription = function( html, lang ) {
+tool_transcription.prototype.save_transcription = async function( html, lang ) {
 
 	const self		= this
 	const component	= self.transcription_component
@@ -1607,18 +1610,18 @@ tool_transcription.prototype.save_transcription = function( html, lang ) {
 	// REQUIRED (RCX-037): a caller that does not say which language its text
 	// belongs to cannot be checked, so it is refused rather than trusted
 	if (typeof lang!=='string' || lang==='') {
-		return Promise.reject(new Error(
+		throw new Error(
 			'save_transcription: the language the text belongs to is required; nothing was saved.'
-		))
+		)
 	}
 	if (component.lang!==lang) {
-		return Promise.reject(new Error(
+		throw new Error(
 			`The transcription was made in ${lang}, but the editor now shows ${component.lang}: it was not saved. ` +
 			`Switch back to ${lang} and run it again.`
-		))
+		)
 	}
 
-	return component.change_value({
+	const response = await component.change_value({
 		changed_data : [Object.freeze({
 			action	: 'update',
 			id		: 1,
@@ -1631,6 +1634,11 @@ tool_transcription.prototype.save_transcription = function( html, lang ) {
 		})],
 		refresh : true
 	})
+	if (!response || request_failed(response)) {
+		throw new Error( error_text(response?.error) || 'The transcription was not saved.' )
+	}
+
+	return response
 }//end save_transcription
 
 
@@ -1702,6 +1710,22 @@ tool_transcription.prototype.has_transcription_text = function() {
 
 	return text.trim().length > 0
 }//end has_transcription_text
+
+
+
+/**
+* HOLDS_TRANSCRIPTION
+* Is there ANYTHING in the shown language's item, tags alone included? The rule of
+* the server engine's save, which only fills an EMPTY language (hasExistingTranscription,
+* src/core/tools/transcription_asr.ts). An unsettled read counts, as above.
+* @returns {boolean}
+*/
+tool_transcription.prototype.holds_transcription = function() {
+
+	const shown = this.shown_transcription()
+
+	return !shown.settled || shown.value!==''
+}//end holds_transcription
 
 
 
@@ -2262,6 +2286,7 @@ tool_transcription.prototype.abort_transcription = function() {
 * @returns {Promise<Object>} API response shape:
 *   {
 *     result : { pid: string }  — on success; pid used for status polling
+*     background_job_id : string — the job that SAVES the result (get_background_job_status)
 *     result : false            — on error
 *     msg    : {string}         — human-readable status or error description
 *   }

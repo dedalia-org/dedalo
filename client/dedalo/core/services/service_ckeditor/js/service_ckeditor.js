@@ -5,6 +5,7 @@
 
 
 // imports
+	import {request_failed} from '../../../common/js/api_error.js'
 	import {event_manager} from '../../../common/js/event_manager.js'
 	import {dd_request_idle_callback} from '../../../common/js/events.js'
 	import {common} from '../../../common/js/common.js'
@@ -751,7 +752,10 @@ export const service_ckeditor = function() {
 
 		const value = editor.getData();
 
-		await self.caller.save_value(key, value)
+		const response = await self.caller.save_value(key, value)
+		if (request_failed(response)) {
+			return false // refused: the text is still unsaved, the next save sends it again
+		}
 
 		// set_set_dirty after save is finish
 		self.is_dirty = false;

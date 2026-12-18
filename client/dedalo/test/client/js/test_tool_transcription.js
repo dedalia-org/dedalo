@@ -25,9 +25,10 @@
  * on benign seeded texts the scan equals the old regex VERBATIM (the oracle).
  */
 
+import {ApiError} from '../../../core/common/js/api_error.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {apply_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, retire_declined_run, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import {apply_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, saved_by_server_job, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
 import {create_status_panel} from '../../../tools/tool_transcription/js/render_transcription_status.js'
 import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
 
@@ -240,6 +241,18 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			assert.equal(calls.length, 1)
 			assert.equal(calls[0].changed_data[0].value.lang, 'lg-spa')
 			assert.equal(calls[0].changed_data[0].id, 1)
+		})
+
+		// RCZ-244: change_value RESOLVES with a refusal
+		it('save_transcription rejects when the server refuses, or nothing was attempted', async function() {
+			for (const answer of [{ok: false, error: new ApiError({code: 'perm.denied', source: 'server', message: 'no write'})}, false]) {
+				const { instance } = make('lg-spa', [])
+				instance.transcription_component.change_value = async () => answer
+				let error = null
+				try { await instance.save_transcription('<p>x</p>', 'lg-spa') } catch (e) { error = e }
+				assert.ok(error instanceof Error, 'never counted as written')
+				assert.isAbove(error.message.length, 0, 'with a reason')
+			}
 		})
 
 		it('has_transcription_text: tags/markup/whitespace alone are not text', function() {
@@ -463,7 +476,7 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			}
 		})
 
-		it('begin: the click starts a run only past the replace question, for every engine type', async function() {
+		it('begin: over text a browser engine asks, a server engine is refused (it only fills an empty language, RCZ-230)', async function() {
 			const original_confirm = ui.confirm
 			const asked = []
 			let answer = false
@@ -472,13 +485,21 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			try {
 				const full = make('lg-spa', [{id:1, lang:'lg-spa', value:'<p>hola</p>'}]).instance
 				full.get_tool_label = () => null
-				for (const engine_name of ['whisper', 'remote']) {
-					answer = false
-					assert.isNull(await begin_transcription_run(full, {active:true, engines, engine_name}), `${engine_name}: cancelled, no run`)
-					answer = true
-					assert.equal((await begin_transcription_run(full, {active:true, engines, engine_name}))?.name, engine_name, `${engine_name}: accepted, runs`)
-				}
-				assert.equal(asked.length, 4, 'asked on every click over text')
+				const reports = []
+				full.status_panel = { report: (r) => reports.push(r) }
+				assert.isNull(await begin_transcription_run(full, {active:true, engines, engine_name:'whisper'}), 'cancelled, no run')
+				answer = true
+				assert.equal((await begin_transcription_run(full, {active:true, engines, engine_name:'whisper'}))?.name, 'whisper', 'accepted, runs')
+				assert.equal(asked.length, 2, 'asked on every click over text')
+				assert.equal(reports.length, 0)
+
+				assert.isNull(await begin_transcription_run(full, {active:true, engines, engine_name:'remote'}), 'server engine over text: no run')
+				assert.equal(asked.length, 2, 'not asked: it cannot replace')
+				assert.equal(reports.length, 1, 'told why')
+				// the server's rule is ANY content, a timecode alone included
+				const tags = make('lg-spa', [{id:1, lang:'lg-spa', value:'<p>[TC_00:00:01.000_TC]</p>'}]).instance
+				tags.get_tool_label = () => null
+				assert.isNull(await begin_transcription_run(tags, {active:true, engines, engine_name:'remote'}))
 
 				asked.length = 0
 				assert.isNull(await begin_transcription_run(full, {active:false, engines, engine_name:'whisper'}), 'inactive: nothing')
@@ -487,7 +508,9 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 
 				const empty = make('lg-spa', []).instance
 				empty.get_tool_label = () => null
-				assert.equal((await begin_transcription_run(empty, {active:true, engines, engine_name:'whisper'}))?.name, 'whisper', 'no text: runs unasked')
+				for (const engine_name of ['whisper', 'remote']) {
+					assert.equal((await begin_transcription_run(empty, {active:true, engines, engine_name}))?.name, engine_name, 'no text: runs unasked')
+				}
 				assert.equal(asked.length, 0)
 			} finally {
 				ui.confirm = original_confirm
@@ -590,15 +613,15 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				assert.equal(reports.at(-1)?.action_key, 'action_apply_run_result',
 					'still kept: OFFERED again (the pressed button disabled itself)')
 
-				// a refused write keeps it AND offers it again
-				const original_save = instance.save_transcription
-				instance.save_transcription = async () => { throw new Error('language no longer shown') }
+				// a write the server refused keeps it AND offers it again (RCZ-244)
+				const original_change = instance.transcription_component.change_value
+				instance.transcription_component.change_value = async () => ({ok: false, error: new ApiError({code: 'perm.denied', source: 'server', message: 'no write'})})
 				answer = true
 				reports.length = 0
 				assert.isFalse(await apply_declined_run(instance), 'refused write: false')
 				assert.deepEqual(instance.declined_run, error.run_result, 'refused write: still kept')
 				assert.equal(reports.at(-1)?.action_key, 'action_apply_run_result', 'refused write: offered again')
-				instance.save_transcription = original_save
+				instance.transcription_component.change_value = original_change
 
 				assert.isTrue(await apply_declined_run(instance), 'accepted: written')
 				assert.equal(calls.length, 1)
@@ -615,19 +638,28 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				await (await run_browser_transcription(instance, {}, 'lg-spa')).saved
 				assert.isNull(instance.declined_run, 'retired by the new run')
 
-				// …and by a SERVER run once its job is accepted (it writes its own
-				// result); a refused submit writes nothing and keeps the offer
-				instance.declined_run = { html: '<p>viejo</p>', lang: 'lg-spa' }
-				retire_declined_run(instance)
-				assert.isNull(instance.declined_run)
-				const source = await (await fetch(new URL('../../../tools/tool_transcription/js/render_tool_transcription.js', import.meta.url))).text()
-				const server_branch = source.slice(source.indexOf("case 'server':"), source.indexOf("case 'browser':"))
-				const accepted = server_branch.indexOf('if(!submit_failed){')
-				assert.isAbove(accepted, -1)
-				assert.include(server_branch.slice(accepted, accepted + 400), 'retire_declined_run(self)',
-					'retired when the server job is accepted')
-				assert.notInclude(server_branch.slice(0, accepted), 'retire_declined_run(',
-					'never before the submit is accepted')
+				// …and by a SERVER run once its text IS saved, never before (RCZ-230)
+				const kept = { html: '<p>viejo</p>', lang: 'lg-spa' }
+				const read = []
+				instance.transcription_component.refresh = async () => { read.push(1) }
+				const verdict = async (answer, entries=[]) => {
+					instance.declined_run = kept
+					instance.transcription_component.data.entries = entries
+					instance.get_background_job_status = async () => answer
+					return saved_by_server_job(instance, 'zz_job')
+				}
+				assert.deepEqual(await verdict({ok: true, data: {status: 'running'}}), {running: true, saved: false, cause: ''})
+				assert.equal(read.length, 0)
+				assert.strictEqual(instance.declined_run, kept, 'still saving: kept')
+				assert.deepEqual(await verdict({ok: true, data: {status: 'error', error: 'already has data'}}), {running: false, saved: false, cause: 'already has data'})
+				assert.strictEqual(instance.declined_run, kept, 'the server kept the text: so is the result')
+				assert.isTrue((await verdict({ok: true, data: {status: 'done'}})).saved)
+				assert.isNull(instance.declined_run, 'saved: retired')
+				// the server restarted and no longer knows the job: what the language holds
+				const unknown = {ok: false, error: new ApiError({code: 'tool.job_not_found', source: 'server'})}
+				assert.isFalse((await verdict(unknown)).saved)
+				assert.isTrue((await verdict(unknown, [{id: 1, lang: 'lg-spa', value: '<p>texto</p>'}])).saved)
+				assert.equal(read.length, 4, 'the editor is read again after every ending')
 			} finally {
 				ui.confirm = original_confirm
 			}

@@ -655,12 +655,13 @@ component_text_area.prototype.save_value = async function(key, string_value) {
 		changed_data	: changed_data,
 		refresh			: false
 	})
-	.then(()=>{
-		// event to update the DOM elements of the instance
-		// event_manager.publish('update_value_'+self.id, changed_data)
-
-		// reset is_data_changed state
-		self.is_data_changed = false
+	.then((response)=>{
+		// reset is_data_changed state, only for what IS saved: change_value resolves
+		// with a refusal too (RCZ-244 class)
+		if (response && !request_failed(response)) {
+			self.is_data_changed = false
+		}
+		return response
 	})
 
 

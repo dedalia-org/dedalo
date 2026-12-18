@@ -110,6 +110,7 @@ function seamsWith(provider: (req: TranscribeRequest) => Promise<TranscribeResul
 		},
 		schedule: async (options) => {
 			seen.scheduled.push({ options, fileAtSchedule: existsSync(wavPath) });
+			return 'zz_job';
 		},
 	};
 	return { seams, seen };
@@ -217,6 +218,8 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 		const { seams, seen } = seamsWith(async () => ({ ok: true, pid: 'zz-job-1', msg: 'ok' }));
 		const response = await automaticTranscription(contextFor(), seams);
 		expect(typeof (response.data as { pid?: unknown }).pid).toBe('string');
+		// the handle of the job that SAVES: only it knows whether the text was written (RCZ-230)
+		expect(response.background_job_id).toBe('zz_job');
 		expect(seen.fileAtSubmit).toBe(true);
 		expect(seen.scheduled).toHaveLength(1);
 		expect(seen.scheduled[0]?.fileAtSchedule).toBe(false);

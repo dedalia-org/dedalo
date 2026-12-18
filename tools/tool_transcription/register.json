@@ -5580,6 +5580,116 @@
                     },
                     {
                         "lang": "lg-ara",
+                        "name": "server_engine_needs_empty",
+                        "value": "هذا المحرك يملأ النسخ الفارغ فقط. احذف نص هذه اللغة أولاً، أو اختر محرك المتصفح."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "server_engine_needs_empty",
+                        "value": "Aquest motor només omple una transcripció buida. Esborreu primer el text d'aquesta llengua o trieu un motor del navegador."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "server_engine_needs_empty",
+                        "value": "Diese Engine füllt nur eine leere Transkription. Löschen Sie zuerst den Text dieser Sprache oder wählen Sie eine Browser-Engine."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "server_engine_needs_empty",
+                        "value": "Αυτή η μηχανή συμπληρώνει μόνο κενή μεταγραφή. Διαγράψτε πρώτα το κείμενο αυτής της γλώσσας ή επιλέξτε μηχανή του προγράμματος περιήγησης."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "server_engine_needs_empty",
+                        "value": "This engine only fills an empty transcription. Delete the text of this language first, or choose a browser engine."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "server_engine_needs_empty",
+                        "value": "Motor honek transkripzio hutsa baino ez du betetzen. Ezabatu lehenik hizkuntza honen testua, edo aukeratu nabigatzaileko motor bat."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "server_engine_needs_empty",
+                        "value": "Ce moteur ne remplit qu'une transcription vide. Supprimez d'abord le texte de cette langue, ou choisissez un moteur du navigateur."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "server_engine_needs_empty",
+                        "value": "Questo motore riempie solo una trascrizione vuota. Eliminare prima il testo di questa lingua o scegliere un motore del browser."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "server_engine_needs_empty",
+                        "value": "यो इन्जिनले खाली ट्रान्सक्रिप्सन मात्र भर्छ। पहिले यस भाषाको पाठ मेटाउनुहोस्, वा ब्राउजर इन्जिन छान्नुहोस्।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "server_engine_needs_empty",
+                        "value": "Este motor só preenche uma transcrição vazia. Elimine primeiro o texto desta língua ou escolha um motor do navegador."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "server_engine_needs_empty",
+                        "value": "Este motor solo rellena una transcripción vacía. Borre primero el texto de este idioma o elija un motor del navegador."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "server_result_not_saved",
+                        "value": "انتهى الناسخ، لكن نتيجته لم تُحفظ. هذا المحرك يكتب فقط في نسخ فارغ."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "server_result_not_saved",
+                        "value": "El transcriptor ha acabat, però el resultat no s'ha desat. Aquest motor només escriu en una transcripció buida."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "server_result_not_saved",
+                        "value": "Die Transkription ist fertig, aber ihr Ergebnis wurde nicht gespeichert. Diese Engine schreibt nur in eine leere Transkription."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "server_result_not_saved",
+                        "value": "Η μεταγραφή ολοκληρώθηκε, αλλά το αποτέλεσμα δεν αποθηκεύτηκε. Αυτή η μηχανή γράφει μόνο σε κενή μεταγραφή."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "server_result_not_saved",
+                        "value": "The transcriber finished, but its result was not saved. This engine only writes into an empty transcription."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "server_result_not_saved",
+                        "value": "Transkribatzaileak amaitu du, baina emaitza ez da gorde. Motor honek transkripzio huts batean baino ez du idazten."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "server_result_not_saved",
+                        "value": "Le transcripteur a terminé, mais son résultat n'a pas été enregistré. Ce moteur n'écrit que dans une transcription vide."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "server_result_not_saved",
+                        "value": "Il trascrittore ha finito, ma il risultato non è stato salvato. Questo motore scrive solo in una trascrizione vuota."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "server_result_not_saved",
+                        "value": "ट्रान्सक्राइबर सकियो, तर यसको नतिजा सुरक्षित भएन। यो इन्जिनले खाली ट्रान्सक्रिप्सनमा मात्र लेख्छ।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "server_result_not_saved",
+                        "value": "O transcritor terminou, mas o resultado não foi guardado. Este motor só escreve numa transcrição vazia."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "server_result_not_saved",
+                        "value": "El transcriptor ha terminado, pero su resultado no se ha guardado. Este motor solo escribe en una transcripción vacía."
+                    },
+                    {
+                        "lang": "lg-ara",
                         "name": "setting_up",
                         "value": "جاري إعداد الشبكة العصبية"
                     },
