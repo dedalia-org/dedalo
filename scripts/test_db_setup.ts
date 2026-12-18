@@ -141,6 +141,7 @@ import {
 } from '../test/helpers/test_media_root.ts';
 import { ensureSuiteRagDatabase, suiteRagDatabaseName } from '../test/helpers/test_rag_database.ts';
 import { deriveHierarchyAllowlist } from './lib/hierarchy_allowlist.ts';
+import { liftSuiteSeal, stampSuiteComment, UNPROVEN_SEAL } from './lib/suite_seal.ts';
 
 const REPO = join(import.meta.dir, '..');
 const SEED = join(REPO, 'install', 'db', 'dedalo_install.pgsql.gz');
@@ -357,25 +358,14 @@ async function inspectDropTarget(): Promise<TargetProvenance> {
 	// template a dead test:shard run left sealed (this process holds the suite run
 	// lock, so no live run owns that seal): lift it, said out loud. Any other sealed
 	// database is refused untouched — unless the operator said --force, by name.
-	const sealed = (
-		await psql(
-			'postgres',
-			['-t', '-A', '-F', '\t', '-v', `db=${testDb}`, '-f', '-'],
-			"SELECT (NOT datallowconn)::text, coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = :'db'\n",
-		)
-	).trim();
-	const sealTab = sealed.indexOf('\t');
-	const isSealed = (sealTab === -1 ? sealed : sealed.slice(0, sealTab)) === 'true';
-	const sealComment = sealTab === -1 ? '' : sealed.slice(sealTab + 1);
-	if (isSealed) {
-		if (sealComment !== TEST_MARKER_PURPOSE && !force) return { state: 'sealed_unproven' };
-		await psql('postgres', ['-c', `ALTER DATABASE "${testDb}" WITH ALLOW_CONNECTIONS true`]);
+	const lift = await liftSuiteSeal(psql, testDb, force);
+	if (lift === 'unproven') return { state: 'sealed_unproven' };
+	if (lift === 'lifted')
 		console.log(
-			sealComment === TEST_MARKER_PURPOSE
-				? `lifted a leftover test:shard seal on '${testDb}' (its comment names it a suite database; no live run holds the suite lock)`
-				: `--force: lifted the seal on '${testDb}', which carries no suite-database comment`,
+			`lifted a leftover test:shard seal on '${testDb}' (its comment names it a suite database; no live run holds the suite lock)`,
 		);
-	}
+	if (lift === 'forced')
+		console.log(`--force: lifted the seal on '${testDb}', which carries no suite-database comment`);
 
 	// It exists: ask the DATABASE ITSELF whether it is the disposable one.
 	const tablePresent = (
@@ -427,7 +417,7 @@ switch (provenance.state) {
 		}
 		const why =
 			provenance.state === 'sealed_unproven'
-				? `it is SEALED (ALLOW_CONNECTIONS false) and its database comment does not name it a suite database this script built — a template (template0) or an archived install; it was left sealed and unconnected. (A suite database built before the comment existed and left sealed by a dead test:shard run lands here too: if it is yours, --force)`
+				? `${UNPROVEN_SEAL}. (A suite database built before the comment existed and left sealed by a dead test:shard run lands here too: if it is yours, --force)`
 				: provenance.state === 'unmarked'
 					? `it EXISTS but carries no '${TEST_MARKER_TABLE}' row, so this script did not build it — it may be a real install: a second checkout's, a colleague's, a production restore`
 					: provenance.state === 'wrong_purpose'
@@ -582,12 +572,8 @@ console.log(
 );
 // The marker's twin OUTSIDE the database (RCY-367): the same purpose sentence as the
 // database COMMENT, readable from `postgres` while test:shard holds this database
-// sealed — the one witness inspectDropTarget may read before it lifts a seal.
-await psql(
-	'postgres',
-	['-v', `db=${testDb}`, '-v', `purpose=${TEST_MARKER_PURPOSE}`, '-f', '-'],
-	'COMMENT ON DATABASE :"db" IS :\'purpose\';\n',
-);
+// sealed — the one witness liftSuiteSeal may read before it lifts a seal.
+await stampSuiteComment(psql, testDb);
 
 // 3. The DEFAULT domain ontologies, through the INSTALLER'S ontology door —
 // stage (copy + gunzip + COPY-sanity of the vendored file into a private

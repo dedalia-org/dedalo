@@ -109,6 +109,7 @@ import {
 	listRagDatabases,
 	suiteRagDatabaseName,
 } from '../../test/helpers/test_rag_database.ts';
+import { liftSuiteSeal, sealSuiteDatabase, UNPROVEN_SEAL } from './suite_seal.ts';
 
 /** The reserved suffix grammar: `<template>__shard<N>` (double underscore). */
 export const SHARD_SUFFIX_RE = /__shard\d+$/;
@@ -349,23 +350,30 @@ export async function provisionShardDatabase(template: string, shard: number): P
  */
 export async function sealTemplate(template: string): Promise<string[]> {
 	assertShardableTemplate(template);
-	await psql('postgres', ['-c', `ALTER DATABASE "${template}" WITH ALLOW_CONNECTIONS false`]);
+	const provenance = await probeProvenance(template);
+	if (provenance.state !== 'marked') {
+		throw new Error(
+			`[shard-db] REFUSING to seal '${template}': it probes '${provenance.state}', not 'marked' — it is not a suite database built by 'bun run test:db:setup'. Nothing was changed.`,
+		);
+	}
+	await sealSuiteDatabase(psql, template);
 	return terminateTemplateBackends(template);
 }
 
-/** Lift the seal. Answers whether the template WAS sealed (a dead run's leftover is said out loud). */
+/**
+ * Lift the seal through the ONE door (scripts/lib/suite_seal.ts): only a database whose
+ * comment names it a suite database. Answers whether it WAS sealed (a dead run's leftover
+ * is said out loud); a sealed database that proves nothing is refused by name, untouched.
+ */
 export async function unsealTemplate(template: string): Promise<boolean> {
 	assertShardableTemplate(template);
-	const was = (
-		await psql(
-			'postgres',
-			['-t', '-A', '-v', `db=${template}`, '-f', '-'],
-			"SELECT (NOT datallowconn)::text FROM pg_database WHERE datname = :'db'\n",
-		)
-	).trim();
-	if (was !== 'true') return false;
-	await psql('postgres', ['-c', `ALTER DATABASE "${template}" WITH ALLOW_CONNECTIONS true`]);
-	return true;
+	const lift = await liftSuiteSeal(psql, template);
+	if (lift === 'unproven') {
+		throw new Error(
+			`[shard-db] REFUSING '${template}': ${UNPROVEN_SEAL}. Point DEDALO_TEST_DATABASE at a suite database.`,
+		);
+	}
+	return lift === 'lifted';
 }
 
 /**

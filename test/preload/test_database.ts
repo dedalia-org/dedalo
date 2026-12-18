@@ -27,7 +27,9 @@
  * an explicit, typed-out choice to point the suite at your own data, never a default.
  */
 
+import { sealedDatabaseAdvice } from '../../scripts/lib/suite_seal.ts';
 import { processEnvValue, readEnv } from '../../src/config/env.ts';
+import { TEST_MARKER_PURPOSE } from '../../src/core/test_data/test_database_marker_constants.ts';
 import { type EnvRead, suiteBunSqlTarget, suitePgEndpoint } from '../helpers/suite_pg.ts';
 import {
 	SUITE_FIXTURE_CONFIG,
@@ -114,14 +116,14 @@ if (process.env.DEDALO_TEST_DB_DISABLE !== 'true') {
 	} else {
 		const probe = await probeDatabase(testDb);
 		const exists = probe !== 'absent';
-		if (probe === 'sealed') {
-			// ALLOW_CONNECTIONS false = a multi-bin `test:shard` run sealed it as its
-			// template. A LIVE run holds the suite run lock, so this process is refused
-			// by name a few preloads later (canonical_test3); with no live run the seal
-			// is a SIGKILLed run's leftover.
-			console.warn(
-				`[test-preload] the test database '${testDb}' is SEALED (ALLOW_CONNECTIONS false) by a test:shard run. If that run is still going, wait for it; if it died, lift the seal with:\n    bun run test:shard:sweep`,
-			);
+		if (probe === 'sealed' || probe === 'sealed_unproven') {
+			// ALLOW_CONNECTIONS false on a database whose comment names it a suite
+			// database = a multi-bin `test:shard` run sealed it as its template. A LIVE
+			// run holds the suite run lock, so this process is refused by name a few
+			// preloads later (canonical_test3); with no live run the seal is a SIGKILLed
+			// run's leftover. Any OTHER sealed database is not the suite's, and the sweep
+			// would refuse it (RCZ-239).
+			console.warn(`[test-preload] ${sealedDatabaseAdvice(testDb, probe === 'sealed')}`);
 		}
 		if (exists) {
 			// DB_NAME is the key config reads (its alias is DEDALO_DATABASE_CONN); set BOTH so
@@ -167,9 +169,14 @@ export function connectionTarget(read: EnvRead = readEnv): ReturnType<typeof sui
 	return suiteBunSqlTarget(suitePgEndpoint(read));
 }
 
-/** Cheap existence probe. Any failure (no Postgres at all — the hermetic tier) ⇒ false. */
-/** 'sealed' = present but ALLOW_CONNECTIONS false (a dead sealed test:shard run). */
-async function probeDatabase(name: string): Promise<'absent' | 'present' | 'sealed'> {
+/**
+ * Cheap existence probe. Any failure (no Postgres at all — the hermetic tier) ⇒ 'absent'.
+ * 'sealed' = ALLOW_CONNECTIONS false on a database whose comment is the suite purpose (a
+ * dead sealed test:shard run); 'sealed_unproven' = sealed, and nothing says it is ours.
+ */
+async function probeDatabase(
+	name: string,
+): Promise<'absent' | 'present' | 'sealed' | 'sealed_unproven'> {
 	try {
 		const { SQL } = await import('bun');
 		const admin = new SQL({
@@ -186,10 +193,12 @@ async function probeDatabase(name: string): Promise<'absent' | 'present' | 'seal
 			database: 'postgres',
 			max: 1,
 		});
-		const rows = await admin`SELECT datallowconn FROM pg_database WHERE datname = ${name}`;
+		const rows =
+			await admin`SELECT datallowconn, coalesce(shobj_description(oid, 'pg_database'), '') AS comment FROM pg_database WHERE datname = ${name}`;
 		await admin.end();
 		if (rows.length === 0) return 'absent';
-		return rows[0].datallowconn === false ? 'sealed' : 'present';
+		if (rows[0].datallowconn !== false) return 'present';
+		return rows[0].comment === TEST_MARKER_PURPOSE ? 'sealed' : 'sealed_unproven';
 	} catch {
 		return 'absent';
 	}
