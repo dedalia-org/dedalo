@@ -76,26 +76,49 @@ function stringLeaves(value: unknown): string[] {
 	return isYamlMap(value) ? Object.values(value).flatMap(stringLeaves) : [];
 }
 
-/** The values a job's matrix gives one key: its own list, plus every `include` row's. */
-function matrixValues(job: YamlMap, key: string): string[] {
+/** A `${{ … }}` body; a `}}` inside one of its quoted strings does not end it. */
+const EXPRESSION = /\$\{\{((?:'[^']*'|[^'])*?)\}\}/g;
+
+/**
+ * Every `${{ … }}` expression body under `node`, in values and in mapping keys, read from the
+ * decoded strings: GitHub evaluates an expression across line ends, and serialized text
+ * (`JSON.stringify`) turns that line end into a `\\n` that glues to the next word.
+ */
+export function expressions(node: unknown): string[] {
+	if (typeof node === 'string')
+		return [...node.matchAll(EXPRESSION)].map((match) => match[1] as string);
+	if (Array.isArray(node)) return node.flatMap(expressions);
+	return isYamlMap(node) ? Object.entries(node).flatMap((entry) => entry.flatMap(expressions)) : [];
+}
+
+/**
+ * The values a job's matrix gives one key: its own list, plus every `include` row's (a label,
+ * a list, or a `{group, labels}` mapping). `null` when part of the matrix is an expression:
+ * the values that CAN be read are then not all of them.
+ */
+function matrixValues(job: YamlMap, key: string): string[] | null {
 	const matrix = isYamlMap(job.strategy) ? job.strategy.matrix : undefined;
-	return [
-		...stringLeaves(isYamlMap(matrix) ? matrix[key] : undefined),
-		...valuesOfKey(matrix, key),
-	];
+	if (!isYamlMap(matrix)) return null;
+	const include = matrix.include ?? [];
+	if (!Array.isArray(include) || !include.every(isYamlMap)) return null;
+	const values = [matrix, ...include].flatMap((row) => stringLeaves(row[key]));
+	return values.length > 0 ? values : null;
 }
 
 /**
  * Every runner label a workflow's jobs ask for (`runs-on:` scalar, list, or `{group, labels}`),
- * a `${{ matrix.<key> }}` replaced by the values that matrix gives it. Any other expression is
- * returned as written: the caller cannot know what it resolves to.
+ * a `${{ matrix.<key> }}` replaced by the values that matrix gives it. Any other expression, and
+ * a matrix that is not fully readable, is returned as written: the caller cannot know what it
+ * resolves to.
  */
 export function runnerLabels(src: string): string[] {
-	return [...workflowJobs(src).values()].flatMap((job) =>
-		stringLeaves(job['runs-on']).flatMap((label) => {
-			const key = /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/.exec(label)?.[1];
-			const values = key === undefined ? [] : matrixValues(job, key);
-			return values.length > 0 ? values : [label];
-		}),
-	);
+	return [...workflowJobs(src).values()].flatMap(jobRunnerLabels);
+}
+
+/** One job's labels (see {@link runnerLabels}); `[]` = it names no runner a reader can see. */
+export function jobRunnerLabels(job: YamlMap): string[] {
+	return stringLeaves(job['runs-on']).flatMap((label) => {
+		const key = /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/.exec(label)?.[1];
+		return (key === undefined ? null : matrixValues(job, key)) ?? [label];
+	});
 }

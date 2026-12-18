@@ -52,6 +52,7 @@ import {
 	validateImageRegistries,
 } from '../../src/core/update/image_registries.ts';
 import {
+	expressions,
 	jobEnvironment,
 	valuesOfKey,
 	workflowJobs,
@@ -476,7 +477,7 @@ describe('C. image-release.yml maps exactly the declared secrets, in the environ
 
 	test('the publish job binds each declared secret to an env key of its own name — no more, no less', () => {
 		const publish = workflowJobs(workflow).get('publish') ?? {};
-		const references = [...JSON.stringify(publish).matchAll(/\$\{\{[^}]*\bsecrets\b[^}]*\}\}/g)];
+		const references = expressions(publish).filter((body) => /\bsecrets\b/i.test(body));
 		expect(references.length, 'image-release.yml publish job binds no secret').toBeGreaterThan(1);
 		const bound = declared.filter((name) =>
 			valuesOfKey(publish, name).includes(`\${{ secrets.${name} }}`),
@@ -492,9 +493,9 @@ describe('C. image-release.yml maps exactly the declared secrets, in the environ
 		expect(others.length).toBeGreaterThanOrEqual(2);
 		for (const [id, job] of others)
 			expect(
-				/\$\{\{[^}]*\bsecrets\b/.test(JSON.stringify(job)),
+				expressions(job).filter((body) => /\bsecrets\b/i.test(body)),
 				`job '${id}' references a secret`,
-			).toBe(false);
+			).toEqual([]);
 	});
 
 	test('no trigger hands the publish job to fork or unattended code', () => {

@@ -174,7 +174,9 @@ import {
 	loadImageRegistries,
 } from '../../src/core/update/image_registries.ts';
 import {
+	expressions,
 	jobEnvironment,
+	jobRunnerLabels,
 	parseWorkflow,
 	runnerLabels,
 	valuesOfKey,
@@ -247,11 +249,21 @@ const targetsSelfHosted = (src: string) =>
 
 /**
  * Rule 5's judge: the labels of an EXECUTING workflow that are not a GitHub-hosted image.
- * An allow-list, because a self-hosted runner answers to any of its own labels
- * (`dedalo-mac`) and an expression can resolve to one.
+ * An allow-list of GitHub's image NAMES, because a self-hosted runner answers to any of its
+ * own labels (`dedalo-mac`, `macos-dedalo`) and an expression can resolve to one.
  */
+const HOSTED_IMAGE =
+	/^(?:ubuntu|macos|windows)-(?:latest|slim|\d+(?:\.\d+)?)(?:-(?:arm|intel|large|xlarge))?$/;
 const foreignRunners = (src: string) =>
-	runnerLabels(src).filter((label) => !/^(?:ubuntu|macos|windows)-[\w.-]+$/.test(label));
+	[...workflowJobs(src)].flatMap(([id, job]) => {
+		const labels = jobRunnerLabels(job);
+		// No runner of its own: legal only for a call to a workflow this gate also reads.
+		if (labels.length === 0)
+			return typeof job.uses === 'string' && job.uses.startsWith('./.github/workflows/')
+				? []
+				: [`job '${id}' names no readable runner`];
+		return labels.filter((label) => !HOSTED_IMAGE.test(label));
+	});
 
 /** EXECUTED by GitHub — the public tier. Hermetic only (rule 5). */
 const workflowDir = join(repoRoot, '.github', 'workflows');
@@ -958,19 +970,18 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * Rule 7d's matcher: every line of every `run:` SCRIPT (read from the parsed workflow, so a
- * quoted key or a flow-form step is a script too) holding an expression that names an input,
- * `github.event`, a secret, or a job/step output — anywhere in the expression.
+ * Rule 7d's matcher: every expression of every `run:` SCRIPT (read from the parsed workflow,
+ * so a quoted key, a flow-form step and an expression over several lines are seen too) that
+ * names an input, `github.event`, a secret, or a job/step output — anywhere in it, in any
+ * case, by dot or by bracket. A job/step's own result word is GitHub's, not an output.
  */
 function runInterpolations(src: string): string[] {
-	const untrusted =
-		/\b(?:inputs|secrets|github\.event|github\.head_ref)\b|\b(?:needs|steps)\.[\w-]+\.outputs\b/;
+	const result = /\b(?:needs|steps)\.[\w-]+\.(?:result|outcome|conclusion)\b/gi;
+	const untrusted = /\b(?:inputs|secrets|needs|steps)\b|\bgithub\b(?!\.(?!event\b|head_ref\b)\w)/i;
 	return valuesOfKey(parseWorkflow(src), 'run')
-		.flatMap((script) => script.split('\n'))
-		.filter((line) =>
-			[...line.matchAll(/\$\{\{(.*?)\}\}/g)].some((m) => untrusted.test(m[1] as string)),
-		)
-		.map((line) => line.trim().slice(0, 90));
+		.flatMap(expressions)
+		.filter((expression) => untrusted.test(expression.replace(result, '')))
+		.map((expression) => expression.trim().slice(0, 90));
 }
 
 /** A workflow's `jobs:` section split into `id → block` (2-space job keys). */
@@ -1161,11 +1172,19 @@ function secretCarveOuts(releaseDeclared: readonly string[]): SecretCarveOut[] {
 	];
 }
 
-/** Every secret EXPRESSION in a text: its name, or `?` when the expression is not a plain name. */
-function secretReferences(src: string): string[] {
-	return [...src.matchAll(/\$\{\{([\s\S]*?)\}\}/g)]
-		.filter((m) => /\bsecrets\b/.test(m[1] as string))
-		.map((m) => (m[1] as string).match(/^\s*secrets\.([A-Za-z0-9_]+)\s*$/)?.[1] ?? '?');
+/**
+ * Every secret reference under a parsed node: its name, or `?` when the expression is not a
+ * plain name — and for `secrets: inherit`, which hands a called workflow all of them.
+ */
+function secretReferences(node: unknown): string[] {
+	return [
+		...expressions(node)
+			.filter((expression) => /\bsecrets\b/i.test(expression))
+			.map((expression) => /^\s*secrets\.(\w+)\s*$/i.exec(expression)?.[1] ?? '?'),
+		...valuesOfKey(node, 'secrets')
+			.filter((value) => value.trim().toLowerCase() === 'inherit')
+			.map(() => '?'),
+	];
 }
 
 /**
@@ -1182,7 +1201,9 @@ function secretReferenceFaults(
 ): string[] {
 	const carve = carveOuts.find((row) => row.workflow === file);
 	if (carve === undefined)
-		return secretReferences(src).map((name) => `${file}: references secret '${name}'`);
+		return secretReferences(parseWorkflow(src)).map(
+			(name) => `${file}: references secret '${name}'`,
+		);
 	const triggers = workflowTriggers(src);
 	const faults = carve.forbiddenTriggers
 		.filter((trigger) => triggers.includes(trigger))
@@ -1195,10 +1216,10 @@ function secretReferenceFaults(
 				`${file}: holds secrets AND is triggered by \`${trigger}\` (only ${carve.onlyTriggers.join(', ')})`,
 			);
 	const { jobs: _jobs, ...header } = parseWorkflow(src);
-	for (const name of secretReferences(JSON.stringify(header)))
+	for (const name of secretReferences(header))
 		faults.push(`${file}: secret '${name}' outside any job`);
 	for (const [id, job] of workflowJobs(src)) {
-		const names = secretReferences(JSON.stringify(job));
+		const names = secretReferences(job);
 		if (names.length === 0) continue;
 		if (carve.job !== null && id !== carve.job)
 			faults.push(
@@ -1650,6 +1671,11 @@ describe('CI workflow tripwire', () => {
 			'      - "run": echo ${{ inputs.x }}',
 			'      - {name: n, run: "echo ${{ inputs.x }}"}',
 			"      - run: echo ${{ format('{0}', github.event.inputs.x) }}",
+			'      - run: |\n          echo ${{\n          inputs.x }}',
+			'      - run: echo ${{ INPUTS.x }}',
+			"      - run: echo ${{ needs['a'].outputs.x }}",
+			"      - run: echo ${{ github['event'].issue.title }}",
+			'      - run: echo ${{ toJSON(steps) }}',
 		];
 		for (const control of controls) {
 			expect(
@@ -2032,6 +2058,13 @@ describe('CI workflow tripwire', () => {
 			'runs-on: {group: museum, labels: [dedalo-mac]}',
 			'runs-on: ${{ matrix.host }}\n    strategy: {matrix: {include: [{host: dedalo-mac}]}}',
 			'runs-on: ${{ vars.RUNNER }}',
+			'runs-on: macos-dedalo',
+			'runs-on: ubuntu-museum',
+			'runs-on: ${{ matrix.h }}\n    strategy: {matrix: {include: [{h: ubuntu-latest}, {h: [self-hosted]}]}}',
+			'runs-on: ${{ matrix.h }}\n    strategy: {matrix: {include: [{h: ubuntu-latest}, {h: {group: museum}}]}}',
+			'runs-on: ${{ matrix.h }}\n    strategy: {matrix: {h: [ubuntu-latest], include: "${{ fromJSON(vars.X) }}"}}',
+			'uses: someone/else/.github/workflows/x.yml@v1',
+			'steps: []',
 		])
 			expect(
 				foreignRunners(`on: push\njobs:\n  a:\n    ${runsOn}\n`).length,
@@ -2112,9 +2145,11 @@ describe('CI workflow tripwire', () => {
 		// Anti-vacuity: the allowlist is read from the list, and each carve-out is in use.
 		expect(declared.length).toBeGreaterThanOrEqual(2);
 		const release = read(join('.github', 'workflows', SECRET_WORKFLOW));
-		expect(secretReferences(release).length).toBeGreaterThanOrEqual(2);
+		expect(secretReferences(parseWorkflow(release)).length).toBeGreaterThanOrEqual(2);
 		const nightly = read(join('.github', 'workflows', NIGHTLY_SECRET_WORKFLOW));
-		expect([...new Set(secretReferences(nightly))].sort()).toEqual([...NIGHTLY_SECRETS].sort());
+		expect([...new Set(secretReferences(parseWorkflow(nightly)))].sort()).toEqual(
+			[...NIGHTLY_SECRETS].sort(),
+		);
 		const offenders = workflowFiles.flatMap((file) =>
 			secretReferenceFaults(file, read(join('.github', 'workflows', file)), carveOuts),
 		);
@@ -2159,7 +2194,25 @@ describe('CI workflow tripwire', () => {
 		// (e) the environment removed from the publish job
 		expect(planted(/^ {4}environment: image-release\n/m, '').join()).toContain("job 'publish'");
 		// (f) a non-plain secret expression is still a reference
-		expect(secretReferences("a: ${{ secrets[format('{0}', x)] }}")).toEqual(['?']);
+		expect(secretReferences({ a: "${{ secrets[format('{0}', x)] }}" })).toEqual(['?']);
+		// (f2) an expression over several lines, after a tab, or in capitals is still one, in
+		// the header and in any job; and `secrets: inherit` hands over every secret.
+		for (const value of [
+			`|-\n            \${{\n            secrets.${name}\n            }}`,
+			`"\${{\\tsecrets.${name} }}"`,
+			`\${{ SECRETS.${name} }}`,
+		]) {
+			expect(
+				planted(/^( {10}INPUT_CHANNEL: .*)$/m, `$1\n          LEAK: ${value}`).join(),
+				value,
+			).toContain("job 'plan'");
+			expect(planted(/^jobs:$/m, `env:\n          LEAK: ${value}\njobs:`).join(), value).toContain(
+				`secret '${name}' outside any job`,
+			);
+		}
+		expect(
+			planted(/^jobs:$/m, 'jobs:\n  call:\n    uses: ./x.yml\n    secrets: inherit').join(),
+		).toContain("job 'call'");
 
 		// Controls on the nightly carve-out.
 		const plantedNightly = (from: string | RegExp, to: string): string[] => {

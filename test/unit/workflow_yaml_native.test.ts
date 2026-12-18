@@ -9,6 +9,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
+	expressions,
 	jobEnvironment,
 	parseWorkflow,
 	runnerLabels,
@@ -65,11 +66,40 @@ describe('workflow_yaml — one reading for every spelling', () => {
 			),
 		).toEqual(['x', 'y']);
 		expect(runnerLabels(job('runs-on: ${{ vars.R }}'))).toEqual(['${{ vars.R }}']);
+		const matrixed = (matrix: string) =>
+			runnerLabels(job(`runs-on: \${{ matrix.r }}\n    strategy: {matrix: ${matrix}}`));
+		expect(matrixed('{include: [{r: x}, {r: [self-hosted, mac]}]}')).toEqual([
+			'x',
+			'self-hosted',
+			'mac',
+		]);
+		expect(matrixed('{include: [{r: x}, {r: {group: museum}}]}')).toEqual(['x', 'museum']);
+		// part of the matrix is an expression: the label stays as written, never "just x"
+		for (const unreadable of [
+			'{r: [x], include: "${{ fromJSON(vars.X) }}"}',
+			'{r: [x], include: ["${{ vars.X }}"]}',
+			'"${{ fromJSON(vars.X) }}"',
+			'{other: [x]}',
+		])
+			expect(matrixed(unreadable), unreadable).toEqual(['${{ matrix.r }}']);
 		expect(
 			valuesOfKey(
 				parseWorkflow(job('steps: [{uses: a@b}, {"uses": c@d, with: {uses: e}}]')),
 				'uses',
 			),
 		).toEqual(['a@b', 'c@d', 'e']);
+	});
+
+	test('expressions: across line ends and tabs, in keys, past a quoted `}}`', () => {
+		expect(
+			expressions(
+				parseWorkflow(
+					job(
+						'env:\n      A: |-\n        ${{\n        secrets.K\n        }}\n      ${{ vars.N }}: "${{\\tx }}"\n      B: ${{ format(\'}}\', y) }} ${{ z }}',
+					),
+				),
+			).map((body) => body.trim()),
+		).toEqual(['secrets.K', 'vars.N', 'x', "format('}}', y)", 'z']);
+		expect(expressions('no expression, $ {{ x }}')).toEqual([]);
 	});
 });
