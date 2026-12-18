@@ -23,7 +23,12 @@ from it stayed refused for `LOGIN_LOCKOUT_SECONDS`.
 - **Its own bucket:** `login_held|<source>`, ceiling `LOGIN_HELD_SOURCE_MAX_ATTEMPTS` (default: the
   resolved value of `LOGIN_SOURCE_MAX_ATTEMPTS`), inside `LOGIN_ATTEMPT_WINDOW`. Below the ceiling every
   held refusal pays one decoy verify, account or not (no existence tell); at it, none (RCY-042 volume
-  bound kept). A login with no address (RCY-161) has no held bucket, as it has no source bucket.
+  bound kept).
+- **No address (owner ruling 2026-12-18, second part):** callers with no address (RCY-161: `local`,
+  `proxy-malformed`, a non-address hop) share ONE held bucket, `login_held|no-address`, same ceiling.
+  RCY-161 keeps them out of the real source buckets (one shared real bucket locked every account); a
+  held bucket refuses nothing — it only gates the decoy of a login maintenance already refuses — so
+  sharing it locks no real login out, and a no-address held flood's decoy verifies are bounded.
 - **One read decides:** under maintenance the username is read ONCE (auth.ts `maintenanceGate`); a name
   that is not root's is held, and root's row is handed to the login as its account. The decision and the
   account the login verifies are the same read, so no window exists in which root's name moves to another
@@ -46,3 +51,5 @@ from it stayed refused for `LOGIN_LOCKOUT_SECONDS`.
 logins from A, then root's correct login from A opens a session, then after the lift staff's correct login
 from A succeeds; no held refusal touches a real-attempt bucket; a held flood locks `login_held` and spends
 no verify past it; root's wrong password and a root name with no Argon2 hash keep their real-bucket slots, the latter answering `LOGIN_FAILED_MESSAGE`; the default is computed from `LOGIN_SOURCE_MAX_ATTEMPTS` (mutation-checked).
+`test/unit/source_bucket_no_address_native.test.ts` — a held flood from token callers is bounded on the one
+shared bucket; with it full, a token caller's correct login after the lift still opens (mutation-checked).

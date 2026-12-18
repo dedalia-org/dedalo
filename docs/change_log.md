@@ -684,7 +684,8 @@ Merged since the last release; these ship with the next one.
     address (a museum network, a reading room) could lock out root's own login, the one that
     ends maintenance, and everybody's logins after it. They are now counted on their own
     limit, `LOGIN_HELD_SOURCE_MAX_ATTEMPTS`, which by default takes the value of
-    `LOGIN_SOURCE_MAX_ATTEMPTS`.
+    `LOGIN_SOURCE_MAX_ATTEMPTS`. Callers the server sees with no address (on the local socket,
+    behind a misconfigured proxy) share one such limit.
 
     Wire contract: `WC-2026-12-18-login-held-source-bucket`.
 

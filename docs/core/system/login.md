@@ -272,6 +272,9 @@ own, `login_held|<source>`, with the ceiling `LOGIN_HELD_SOURCE_MAX_ATTEMPTS`
 (by default the value of `LOGIN_SOURCE_MAX_ATTEMPTS`). Below that ceiling each
 refusal costs one decoy Argon2id verify, whether or not the account exists; at
 it, none, so one address cannot queue unlimited verifies on the shared pool.
+Callers with no address (see [Brute-force throttle](#brute-force-throttle-sec-019))
+share one such bucket, `login_held|no-address`: it refuses no login by itself, so
+sharing it locks nobody out, and it bounds their decoy verifies too.
 Because the held refusals never fill the real source bucket, staff retrying
 behind a shared address cannot lock out root's own login, the one that lifts
 maintenance, nor anybody's login after the lift.

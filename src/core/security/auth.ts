@@ -54,6 +54,7 @@ import {
 	createSessionAtEpoch,
 	currentRevocationEpoch,
 	LOGIN_ACCOUNT_MAX_ATTEMPTS,
+	LOGIN_HELD_NO_ADDRESS_KEY,
 	LOGIN_HELD_SOURCE_MAX_ATTEMPTS,
 	LOGIN_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
@@ -801,14 +802,17 @@ async function maintenanceGate(
  * bucket, `login_held|<source>` (LOGIN_HELD_SOURCE_MAX_ATTEMPTS): below that
  * ceiling every refusal pays one decoy verify, existing account or not (no
  * existence tell); at it, none, so one address cannot queue unbounded 64 MiB
- * verifies on the shared pool ahead of root's own login (RCY-042).
+ * verifies on the shared pool ahead of root's own login (RCY-042). A caller with no
+ * address (RCY-161) counts on the ONE shared LOGIN_HELD_NO_ADDRESS_KEY (owner ruling
+ * 2026-12-18): a held bucket refuses nothing, so sharing it locks no real login out.
  */
 async function refuseHeldLogin(attempt: {
 	username: string;
 	password: string;
 	clientIp: string;
 }): Promise<LoginResult> {
-	const heldKey = sourceThrottleKey('login_held', attempt.clientIp);
+	// no address → the ONE shared held bucket (it refuses nothing, so sharing it locks no one)
+	const heldKey = sourceThrottleKey('login_held', attempt.clientIp) ?? LOGIN_HELD_NO_ADDRESS_KEY;
 	if (reserveAttempts([{ key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS }]))
 		await normalizeTiming(attempt.password);
 	await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);

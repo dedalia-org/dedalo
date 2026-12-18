@@ -340,7 +340,9 @@ LOGIN_SOURCE_MAX_ATTEMPTS=100
 before its password is checked. Those refusals are counted per **address** in their own
 bucket, with this ceiling, inside \`LOGIN_ATTEMPT_WINDOW\`; once an address reaches it, its
 further refused logins are answered at once, without the decoy password check that
-otherwise makes every refusal cost the same.
+otherwise makes every refusal cost the same. Callers the server sees with no address
+(the local socket, a misconfigured proxy) share one such bucket: it refuses no login by
+itself, so sharing it locks nobody out.
 
 They are NOT counted against \`LOGIN_SOURCE_MAX_ATTEMPTS\`: staff retrying during a
 maintenance window must never fill the bucket that root's own login — the one that lifts

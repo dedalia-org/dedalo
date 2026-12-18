@@ -96,6 +96,17 @@ export const LOGIN_SOURCE_MAX_ATTEMPTS = readNumber('LOGIN_SOURCE_MAX_ATTEMPTS')
  */
 export const LOGIN_HELD_SOURCE_MAX_ATTEMPTS = readNumber('LOGIN_HELD_SOURCE_MAX_ATTEMPTS');
 
+/**
+ * The ONE `login_held` bucket every caller with NO address shares (owner ruling
+ * 2026-12-18, RCZ-102). RCY-161 keeps a no-address caller out of the real source
+ * buckets — one shared real bucket locked every account install-wide. A held bucket
+ * refuses nothing (it only gates the decoy verify of a login maintenance already
+ * refuses), so sharing it locks no real login out and bounds the decoys of a
+ * no-address flood. Not of the `<namespace>|src|<identity>` shape, so no address
+ * can ever produce it.
+ */
+export const LOGIN_HELD_NO_ADDRESS_KEY = 'login_held|no-address';
+
 /** One authenticated session as the dispatch layer consumes it. */
 export interface Session {
 	userId: number;

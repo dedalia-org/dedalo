@@ -18,9 +18,10 @@
  * BOOT (assertChoiceConfigValues) — a typo used to serve, attributing every socket
  * caller to `local`.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
+import { setServerState } from '../../src/core/resolve/server_state.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { login } from '../../src/core/security/auth.ts';
 import {
@@ -35,6 +36,8 @@ import {
 	deletePasswordReset,
 	destroyUserSessions,
 	isThrottled,
+	LOGIN_HELD_NO_ADDRESS_KEY,
+	LOGIN_HELD_SOURCE_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
 	recordFailedAttempt,
 	sourceThrottleKey,
@@ -187,6 +190,47 @@ describe('password recovery: the request and the verify doors', () => {
 		fill(buildSourceThrottleKey('pwreset_verify', REAL));
 		expect(await verifyCode(REAL)).toBe('password_reset.too_many_attempts');
 	});
+});
+
+describe('maintenance: callers with no address share ONE login_held bucket (owner ruling 2026-12-18, RCZ-102)', () => {
+	test('a held flood from token callers is bounded — past the ceiling, no decoy verify', async () => {
+		touched.add(LOGIN_HELD_NO_ADDRESS_KEY);
+		for (let i = 0; i < LOGIN_HELD_SOURCE_MAX_ATTEMPTS - 2; i++)
+			recordFailedAttempt(LOGIN_HELD_NO_ADDRESS_KEY);
+		setServerState({ maintenance_mode: true });
+		const verify = spyOn(Bun.password, 'verify');
+		try {
+			const answers = await quietly(async () => {
+				const out = [];
+				for (let i = 0; i < 6; i++)
+					out.push(
+						await login(
+							`zz-held-${i}-${crypto.randomUUID()}`,
+							'x',
+							TOKENS[i % TOKENS.length] ?? 'local',
+						),
+					);
+				return out;
+			});
+			for (const answer of answers) expect(answer.ok).toBe(false);
+			// two slots were left, shared by every token: two decoys, then none
+			expect(verify.mock.calls.length).toBe(2);
+			expect(isThrottled(LOGIN_HELD_NO_ADDRESS_KEY, LOGIN_HELD_SOURCE_MAX_ATTEMPTS)).toBe(true);
+		} finally {
+			verify.mockRestore();
+			setServerState({ maintenance_mode: false });
+		}
+	}, 30_000);
+
+	for (const token of TOKENS) {
+		test(`${token}: the shared held bucket full → after the lift a correct login still opens`, async () => {
+			fill(LOGIN_HELD_NO_ADDRESS_KEY);
+			touched.add(buildThrottleKey('login', USERNAME, token));
+			touched.add(buildAccountThrottleKey('login', USERNAME));
+			const result = await quietly(() => login(USERNAME, PASSWORD, token));
+			expect(result.ok).toBe(true);
+		}, 20_000);
+	}
 });
 
 describe('TRUSTED_PROXY_TRANSPORT is a closed set, refused at BOOT', () => {
