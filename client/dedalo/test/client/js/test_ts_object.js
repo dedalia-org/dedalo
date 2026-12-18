@@ -1222,6 +1222,7 @@ describe('TS_OBJECT : ', function() {
 					assert.deepEqual(seen[0].locator, JSON.parse(linked_row).locator, 'the guard sees the locator')
 					const sent = await drop_on_term(linked_row)
 					assert.equal(sent.includes('add_child'), false, 'no empty term is born for a link that cannot be made')
+					assert.equal(seen.at(-1).target.section_tipo, term_node.dataset.section_tipo, 'and where the term would be created (RCZ-228)')
 					can_link = true
 					assert.equal(term_drop_kind(JSON.parse(linked_row)), 'link')
 				} finally {

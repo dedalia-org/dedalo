@@ -963,7 +963,7 @@ const render_wrapper = function(self) {
 				// decide on a PEEK (touch_pick.js): a foreign pick (a portal row,
 				// a coin) is left picked for its own receiver, never consumed here
 				// and never turned into a new term (RCX-169)
-				if (term_drop_kind(parse_term_drop(touch_pick.peek()))===null) {
+				if (term_drop_kind(parse_term_drop(touch_pick.peek()), {section_tipo : self.node?.dataset?.section_tipo})===null) {
 					return
 				}
 				e.preventDefault()

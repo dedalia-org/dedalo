@@ -269,6 +269,11 @@ Merged since the last release; these ship with the next one.
 
     A preview that was closed before it finished kept its place in the queue for that website and still sent its request later, which delayed everybody else's previews of the same site.
 
+- **The cataloging tool only accepts a drop where the record can be linked**
+
+    - Dropping a record on a term whose section cannot hold the link is refused, and no empty term is created.
+    - If the server does not save the link, the tool offers to delete the new, empty term.
+
 - **One click creates one record, even when the answer is slow or lost**
 
     - Two quick clicks on a *+* button, on *New* or on *Duplicate* create one record. Before, they could create two.

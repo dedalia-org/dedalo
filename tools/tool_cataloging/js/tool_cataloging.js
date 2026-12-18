@@ -6,13 +6,16 @@
 
 // import
 	import {attach_picker} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
+	import {request_failed} from '../../../core/common/js/api_error.js'
 	import {common} from '../../../core/common/js/common.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
+	import {ui} from '../../../core/common/js/ui.js'
 	import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 	import {register_term_link_guard} from '../../../core/ts_object/js/drag_and_drop.js'
 	import {render_tool_cataloging} from './render_tool_cataloging.js'
 	import {
+		get_catalog_target_tipos,
 		refresh_used_state,
 		subscribe_used_triggers,
 		unsubscribe_used_triggers
@@ -97,6 +100,8 @@ export const tool_cataloging = function () {
 	this.caller					= null
 
 	this.section_to_cataloging	= null // main section to be cataloging
+	this.link_sections			= new Set() // sections whose terms can hold a dropped record (get_link_sections)
+	this.components_list		= [] // common.get_section_elements_context
 	this.area_thesaurus			= null
 	this.indexing_component		= null // component that receives a term picked in the thesaurus panel
 	this.used_focus_handler		= null // window listener re-reading the cards' used marker
@@ -112,6 +117,7 @@ export const tool_cataloging = function () {
 // prototypes assign
 	tool_cataloging.prototype.render	= tool_common.prototype.render
 	tool_cataloging.prototype.refresh	= common.prototype.refresh
+	tool_cataloging.prototype.get_section_elements_context	= common.prototype.get_section_elements_context
 	tool_cataloging.prototype.edit		= render_tool_cataloging.prototype.edit
 
 
@@ -195,7 +201,7 @@ tool_cataloging.prototype.init = async function(options) {
 		*                                                  receive the save response for node refresh.
 		* @returns {Promise<void>}
 		*/
-		const ts_add_child_tool_cataloging_handler = async function(options) {
+		const link_dropped_record = async function(options) {
 
 			// options
 				// new_ts_section. The new section created by the thesaurus
@@ -204,6 +210,8 @@ tool_cataloging.prototype.init = async function(options) {
 				const locator = options.locator
 				// callback. Dispatch the callback to the thesaurus to update the node in the thesaurus tree
 				const callback = options.callback
+				// discard. Removes the term the drop created (see ts_object on_drop)
+				const discard = options.discard
 
 			// set_new_thesaurus_value. Get the thesaurus value defined in properties
 				const set_new_thesaurus_value = self.tool_config.set_new_thesaurus_value
@@ -235,22 +243,31 @@ tool_cataloging.prototype.init = async function(options) {
 					}
 				})]
 				// change_value (implies saves too)
-				component.change_value({
+				const response = await component.change_value({
 					changed_data	: changed_data,
 					refresh			: false
 				})
-				.then((response)=>{
-					// the user has selected cancel from delete dialog
-						if (response===false) {
-							return
-						}
-					// used marker of the dragged card, from the server (dd1596)
-						self.refresh_used_state([locator])
-					// dispatch the callback to the thesaurus to update the node in the thesaurus tree
-						if (callback) {
-							callback(response)
-						}
-				})
+				// not linked: the save said why; the term it was for is empty (RCZ-228)
+				if (!response || request_failed(response)) {
+					throw new Error('the dropped record was not linked to the new term')
+				}
+			// used marker of the dragged card, from the server (dd1596)
+				self.refresh_used_state([locator])
+			// dispatch the callback to the thesaurus to update the node in the thesaurus tree
+				if (callback) {
+					callback(response)
+				}
+		}
+		const ts_add_child_tool_cataloging_handler = async function(options) {
+			try {
+				await link_dropped_record(options)
+			} catch (error) {
+				console.error('[tool_cataloging] the drop was not linked:', error)
+				// whatever stopped it (refused, not built), the new term holds nothing
+				if (await confirm_discard_term(options.new_ts_section)===true) {
+					await options.discard?.()
+				}
+			}
 		}
 		self.events_tokens.push(
 			event_manager.subscribe('ts_add_child_tool_cataloging', ts_add_child_tool_cataloging_handler)
@@ -258,10 +275,12 @@ tool_cataloging.prototype.init = async function(options) {
 		// the link guard (RCX-169 class): the tree refuses a drop BEFORE it
 		// creates the term when this handler would bail out (no
 		// set_new_thesaurus_value: nowhere to put the locator) — an empty term
-		// nobody asked for is never born. Released in destroy.
-		self.release_link_guard = register_term_link_guard('tool_cataloging', function() {
-			const target = self.tool_config && self.tool_config.set_new_thesaurus_value
-			return !!target && typeof target.tipo==='string' && target.tipo.length>0
+		// nobody asked for is never born. The term is created in the section of the
+		// node dropped on, which must hold the link component (RCZ-228). Released in destroy.
+		self.release_link_guard = register_term_link_guard('tool_cataloging', function({target}) {
+			const link = self.tool_config && self.tool_config.set_new_thesaurus_value
+			return !!link && typeof link.tipo==='string' && link.tipo.length>0
+				&& (target?.section_tipo===link.section_tipo || self.link_sections.has(target?.section_tipo))
 		})
 
 
@@ -345,6 +364,9 @@ tool_cataloging.prototype.build = async function(autoload=false) {
 				})
 			}
 
+		// where a dropped record can be linked (the link guard, init)
+			self.link_sections = await get_link_sections(self)
+
 	} catch (error) {
 		self.error = error
 		console.error(error)
@@ -353,6 +375,50 @@ tool_cataloging.prototype.build = async function(autoload=false) {
 
 	return common_build
 }//end build
+
+
+
+/**
+* GET_LINK_SECTIONS
+* The sections of the thesaurus panel that hold the link component
+* (set_new_thesaurus_value.tipo), as the server lists their elements: the panel shows
+* every hierarchy of a typology, and only some may store the link (RCZ-228).
+* @param {Object} self - tool_cataloging instance
+* @returns {Promise<Set<string>>}
+*/
+export const get_link_sections = async function(self) {
+
+	const link = self.tool_config?.set_new_thesaurus_value
+	const found = await Promise.all(get_catalog_target_tipos(self.area_thesaurus).map(async (section_tipo) => {
+		const elements = await self.get_section_elements_context({
+			section_tipo			: section_tipo,
+			ar_components_exclude	: []
+		})
+		return Array.isArray(elements) && elements.some(el => el.tipo===link?.tipo)
+			? section_tipo
+			: null
+	}))
+
+	return new Set(found.filter(el => el!==null))
+}//end get_link_sections
+
+
+
+/**
+* CONFIRM_DISCARD_TERM
+* Asks whether to delete the empty term a drop that could not be linked left behind.
+* @param {{section_tipo:string, section_id:(string|number)}} term
+* @returns {Promise<boolean>}
+*/
+const confirm_discard_term = function(term) {
+
+	return ui.confirm({
+		header			: get_label.delete || 'Delete',
+		note			: `${term.section_tipo} - ${term.section_id}`,
+		body			: get_label.are_you_sure_to_delete_this_record || 'Sure?',
+		accept_class	: 'warning'
+	})
+}//end confirm_discard_term
 
 
 

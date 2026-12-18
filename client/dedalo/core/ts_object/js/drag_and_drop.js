@@ -142,14 +142,16 @@ export const on_dragend = function(self, event) {
 * caller that links states what it can link, and a drop it cannot link is
 * refused BEFORE add_child, like a foreign payload. A caller with no guard
 * cannot link at all.
-* caller_name → (link) => boolean, link: {locator}
+* caller_name → (link) => boolean, link: {locator, target}
 */
 const term_link_guards = new Map()
 
 /**
 * REGISTER_TERM_LINK_GUARD
 * @param {string} caller_name - the `ts_add_child_<caller_name>` handler's name
-* @param {function} guard - ({locator}) => true when the handler can link it
+* @param {function} guard - ({locator, target}) => true when the handler can link it.
+*   target: {section_tipo} the section the term would be created in (RCZ-228: without
+*   it the guard could not see a section that does not store the link)
 * @returns {function} release: removes THIS guard (a later registration stays)
 */
 export const register_term_link_guard = function(caller_name, guard) {
@@ -177,9 +179,11 @@ export const register_term_link_guard = function(caller_name, guard) {
 *            the caller's link guard (register_term_link_guard) says it can
 *            link that record.
 * @param {*} payload - the parsed text/plain data
+* @param {{section_tipo:string}|null} [target=null] - the term dropped on: a new term is
+*   created in ITS section (the guard judges it)
 * @returns {'move'|'link'|null} null: foreign, refuse
 */
-export const term_drop_kind = function(payload) {
+export const term_drop_kind = function(payload, target=null) {
 	if (!payload || typeof payload!=='object' || Array.isArray(payload)) {
 		return null
 	}
@@ -203,7 +207,7 @@ export const term_drop_kind = function(payload) {
 		return null // nobody would link the record: the new term would stay empty
 	}
 	const guard = term_link_guards.get(caller)
-	if (typeof guard!=='function' || guard({ locator : locator })!==true) {
+	if (typeof guard!=='function' || guard({ locator, target })!==true) {
 		return null // the handler could not link it: the new term would stay empty
 	}
 	return 'link'
@@ -287,7 +291,7 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 		const data_transfer_json	= parse_term_drop(data_transfer_string);
 
 		// only the two known shapes (RCX-169): a foreign payload never births a term
-		const drop_kind = term_drop_kind(data_transfer_json)
+		const drop_kind = term_drop_kind(data_transfer_json, {section_tipo : self.node?.dataset?.section_tipo})
 		if (drop_kind===null) {
 			console.warn('[ts_object.on_drop] Refused a foreign drop payload (not a tree move nor a linked tool row).', data_transfer_json);
 			return false
@@ -418,6 +422,21 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 								})
 							}
 						)
+					},
+					// the handler could not link: the term this drop created is empty.
+					// Removes it and shows the node again (RCZ-228)
+					discard : async () => {
+						const deleted = await self.delete_term_record({
+							section_tipo	: section_tipo,
+							section_id		: new_section_id
+						})
+						await parent_instance.update_children_state({
+							fetch_data: true,
+							render: true,
+							refresh_content: true,
+							show_children: true
+						})
+						return deleted
 					}
 				});
 			}

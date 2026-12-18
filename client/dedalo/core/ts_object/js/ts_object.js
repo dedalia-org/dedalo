@@ -1714,6 +1714,43 @@ ts_object.prototype.delete_term = async function(options) {
 
 	const self = this
 
+	const delete_section_result = await self.delete_term_record(options)
+
+	// refresh parent children data and reclaim the deleted node
+		if (delete_section_result && self.caller) {
+			self.caller?.remove_children_item(self.data)
+
+			// remove the persisted expand state of the deleted node
+			data_manager.delete_local_db_data(self.open_state_id, 'status')
+
+			// destroy self: instance map entry, events, dependencies and DOM
+			await self.destroy(
+				true, // delete_self
+				true, // delete_dependencies
+				true // remove_dom
+			)
+		}
+
+		if(SHOW_DEBUG) {
+			console.log('[ts_object.delete_term] deleted self:', self);
+		}
+
+	return delete_section_result
+}//end delete_term
+
+
+
+/**
+* DELETE_TERM_RECORD
+* The delete itself: the term's record, through its section's delete_section. Touches no
+* tree state — the term need not be a node of the tree yet.
+* @param {Object} options - {section_tipo, section_id}
+* @returns {Promise<boolean>} Result of section.delete_section(); false on failure.
+*/
+ts_object.prototype.delete_term_record = async function(options) {
+
+	const self = this
+
 	// options
 		const section_id		= options.section_id
 		const section_tipo		= options.section_tipo
@@ -1760,27 +1797,8 @@ ts_object.prototype.delete_term = async function(options) {
 	// destroy section after use it
 		section.destroy()
 
-	// refresh parent children data and reclaim the deleted node
-		if (delete_section_result && self.caller) {
-			self.caller?.remove_children_item(self.data)
-
-			// remove the persisted expand state of the deleted node
-			data_manager.delete_local_db_data(self.open_state_id, 'status')
-
-			// destroy self: instance map entry, events, dependencies and DOM
-			await self.destroy(
-				true, // delete_self
-				true, // delete_dependencies
-				true // remove_dom
-			)
-		}
-
-		if(SHOW_DEBUG) {
-			console.log('[ts_object.delete_term] deleted self:', self);
-		}
-
 	return delete_section_result
-}//end delete_term
+}//end delete_term_record
 
 
 

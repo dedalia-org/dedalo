@@ -33,10 +33,11 @@
 import {ApiError} from '../../../core/common/js/api_error.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
+import {ui} from '../../../core/common/js/ui.js'
 import {section} from '../../../core/section/js/section.js'
 import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 import {term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
-import {tool_cataloging} from '../../../tools/tool_cataloging/js/tool_cataloging.js'
+import {get_link_sections, tool_cataloging} from '../../../tools/tool_cataloging/js/tool_cataloging.js'
 import {
 	compute_used_keys,
 	get_catalog_target_tipos,
@@ -135,20 +136,85 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 		const instance = await with_init(
 			{ set_new_thesaurus_value : { tipo : 'test80', section_tipo : 'test3' } },
 			(instance) => {
-				assert.strictEqual(term_drop_kind(link_payload), 'link', 'the configured tool links the dropped record')
+				assert.strictEqual(term_drop_kind(link_payload, {section_tipo : 'test3'}), 'link', 'the configured tool links the dropped record')
 				assert.isFunction(instance.release_link_guard, 'init keeps the release')
 			}
 		)
 		assert.strictEqual(instance.release_link_guard, null, 'destroy released the guard')
-		assert.isNull(term_drop_kind(link_payload), 'no live tool: nobody links, the drop is refused')
+		assert.isNull(term_drop_kind(link_payload, {section_tipo : 'test3'}), 'no live tool: nobody links, the drop is refused')
+	})
+
+	// RCZ-228: the term is born in the section of the node dropped on
+	it('a drop on a section that cannot hold the link is refused; the server says which can', async function() {
+		const link = { tipo : 'test80', section_tipo : 'test3' }
+		await with_init({ set_new_thesaurus_value : link }, async (instance) => {
+			assert.isNull(term_drop_kind(link_payload, {section_tipo : 'dd128'}), 'a section without the link component')
+			assert.isNull(term_drop_kind(link_payload), 'an unknown target')
+
+			// the REAL question, of the suite server: test3 holds test80, dd128 does not
+			const section = (target_section_tipo) => ({type : 'hierarchy', target_section_tipo})
+			const found = await get_link_sections(Object.assign(instance, {
+				model			: 'tool_cataloging', tipo : 'test3', section_tipo : 'test3', mode : 'edit',
+				tool_config		: { set_new_thesaurus_value : link },
+				area_thesaurus	: { data : [{tipo : 'dd100', value : [section('test3'), section('dd128')]}] }
+			}))
+			assert.deepEqual([...found], ['test3'])
+			instance.link_sections = new Set(['zz_other1'])
+			assert.strictEqual(term_drop_kind(link_payload, {section_tipo : 'zz_other1'}), 'link', 'another hierarchy that holds it')
+		})
+	})
+
+	// RCZ-228: whatever stops the link after the term was created, the empty term is
+	// offered for deletion and the card is not marked as used
+	it('a link the server refuses offers to delete the term it was for', async function() {
+		const original_confirm = ui.confirm
+		const original_request = data_manager.request
+		const asked = []
+		let answer = true
+		let refuse = true
+		ui.confirm = async (options) => { asked.push(options); return answer }
+		// the save door only: every read is the suite server's
+		data_manager.request = async function(options) {
+			if (options?.body?.action==='save') {
+				return refuse
+					? {ok : false, error : new ApiError({code : 'perm.denied', source : 'server', message : 'no write'})}
+					: {ok : true, data : {context : [], data : []}}
+			}
+			return original_request.call(data_manager, options)
+		}
+		const drop = async (instance) => {
+			const done = {discarded : 0, linked : 0, marked : 0}
+			instance.refresh_used_state = async () => { done.marked++ }
+			await Promise.all(event_manager.publish('ts_add_child_tool_cataloging', {
+				locator			: {section_tipo : 'test3', section_id : '2'},
+				new_ts_section	: {section_tipo : 'test3', section_id : 1},
+				callback		: () => { done.linked++ },
+				discard			: async () => { done.discarded++ }
+			}))
+			return done
+		}
+		try {
+			await with_init({ set_new_thesaurus_value : { tipo : 'test80', section_tipo : 'test3' } }, async (instance) => {
+				assert.deepEqual(await drop(instance), {discarded : 1, linked : 0, marked : 0})
+				assert.equal(asked.length, 1, 'asked, never deleted unasked')
+				answer = false
+				assert.deepEqual(await drop(instance), {discarded : 0, linked : 0, marked : 0})
+				refuse = false
+				assert.deepEqual(await drop(instance), {discarded : 0, linked : 1, marked : 1})
+				assert.equal(asked.length, 2)
+			})
+		} finally {
+			ui.confirm = original_confirm
+			data_manager.request = original_request
+		}
 	})
 
 	it('a tool WITHOUT set_new_thesaurus_value refuses the drop before a term is born', async function() {
 		await with_init({}, () => {
-			assert.isNull(term_drop_kind(link_payload), 'nowhere to put the locator: refused')
+			assert.isNull(term_drop_kind(link_payload, {section_tipo : 'test3'}), 'nowhere to put the locator: refused')
 		})
 		await with_init({ set_new_thesaurus_value : { section_tipo : 'test3' } }, () => {
-			assert.isNull(term_drop_kind(link_payload), 'no target component tipo: refused')
+			assert.isNull(term_drop_kind(link_payload, {section_tipo : 'test3'}), 'no target component tipo: refused')
 		})
 	})
 })
