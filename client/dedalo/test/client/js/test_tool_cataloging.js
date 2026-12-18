@@ -33,7 +33,9 @@
 import {ApiError} from '../../../core/common/js/api_error.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
+import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
+import {has_pending_edit} from '../../../core/component_common/js/component_common.js'
 import {section} from '../../../core/section/js/section.js'
 import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 import {term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
@@ -208,7 +210,7 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 				locator			: {section_tipo : 'test3', section_id : '2'},
 				new_ts_section	: {section_tipo : 'test3', section_id : 1},
 				callback		: () => { done.linked++ },
-				discard			: async () => { done.discarded++ }
+				discard			: async () => { done.discarded++; return true }
 			}))
 			return done
 		}
@@ -243,6 +245,20 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 				lose(failure('idempotency.abandoned'), [])
 				assert.deepEqual(await drop(instance), {...nothing, discarded : 1})
 				assert.equal(asked.length, 3)
+				const portal = await get_instance({
+					model : 'component_portal', mode : 'edit', tipo : 'test80', section_tipo : 'test3',
+					section_id : 1, lang : page_globals.dedalo_data_nolan, type : 'component'
+				})
+				assert.isFalse(has_pending_edit(portal), 'the link went with its term')
+
+				// kept instead: the link can still be saved, as a new operation
+				answer = false
+				assert.deepEqual(await drop(instance), nothing)
+				assert.isNull(portal.unknown_outcome_save, 'a closed key holds nothing')
+				assert.isTrue(has_pending_edit(portal), 'its link is still to be saved')
+				lost = null
+				assert.deepEqual(await drop(instance), linked)
+				assert.isFalse(has_pending_edit(portal))
 			})
 		} finally {
 			ui.confirm = original_confirm

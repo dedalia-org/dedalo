@@ -440,12 +440,17 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				instance.automatic_transcription_server = async () => ({ok: true, data: {pid: 'zz_pid'}, background_job_id: 'zz_job'})
 				instance.check_server_transcriber_status = async () => ({ok: true, data: {status: 3}})
 				const node = render_panel(instance, 'server')
+				// the run's own report; the panel's readiness lines carry severities too
+				const report = () => node.querySelector('.status_report')
 				instance.get_background_job_status = async () => ({ok: false, error: new ApiError({code: 'tool.job_not_found', source: 'server', message: 'zz job gone'})})
 				try {
 					const button = node.querySelector('.button_automatic_transcription')
 					button.click()
-					await until(() => node.querySelector('.severity_' + severity))
-					assert.ok(node.querySelector('.severity_' + severity), `${shown}: ${node.textContent}`)
+					await until(() => report())
+					assert.ok(report()?.classList.contains('severity_' + severity), `${shown}: ${node.textContent}`)
+					if (severity==='warning') {
+						assert.include(report().textContent, 'zz job gone', 'the reason the server gave')
+					}
 					assert.notInclude(node.textContent, 'not saved')
 					assert.isFalse(button.classList.contains('disable'))
 				} finally {

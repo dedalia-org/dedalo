@@ -79,7 +79,7 @@
 	import {request_failed, is_api_error, normalize_transport_error, response_data} from '../../common/js/api_error.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
 	import { CURRENT_PASSWORD_REQUIRED } from '../../common/js/error_policy.js'
-	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable } from '../../common/js/unknown_outcome.js'
+	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable, never_stored } from '../../common/js/unknown_outcome.js'
 	import { adopt_dedalo_notification } from '../../common/js/utils/notifications.js'
 
 
@@ -1341,7 +1341,8 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 *    failure is itself a replay that came back unknown — the ORIGINAL handle;
 *  - a KNOWN answer to a replay of the held save releases it only when it comes
 *    from the server's ledger (`idempotent_replay`): the original's own definite
-*    failure — it did not run, so its items may later be sent anew. A replay
+*    failure, or its key closed by a probe (`idempotency.abandoned`) — it did not
+*    run, so its items may later be sent anew. A replay
 *    refused BEFORE the ledger (auth, csrf…) says nothing about the original:
 *    the hold stays.
 * @param {Object} self
@@ -1366,10 +1367,59 @@ const keep_unknown_outcome = function(self, changed_data, api_response) {
 		return
 	}
 
-	if (is_replay_of_held && api_response.idempotent_replay===true) {
+	if (is_replay_of_held && never_stored(api_response)) {
 		self.unknown_outcome_save = null
 	}
 }//end keep_unknown_outcome
+
+
+
+/**
+* SETTLE_UNKNOWN_SAVE
+* What became of the instance's unknown-outcome save, asked of the server's ledger
+* without running it (data_manager.probe). The hold is settled with the answer: stored,
+* it is applied like any save's; never stored, the hold goes and its edit stays pending,
+* to be sent as a NEW operation (a probe closes the key, so the held one can never run).
+* @param {Object} self - The component instance
+* @returns {Promise<boolean|null>} stored or not; null when nothing is held or the
+*   ledger cannot tell now (still running, unreachable): the hold stays
+*/
+export const settle_unknown_save = async function(self) {
+
+	const held = self.unknown_outcome_save
+	if (!held) {
+		return null
+	}
+	const api_response = await data_manager.probe(held.replay)
+	if (self.unknown_outcome_save!==held) {
+		return null // another save settled it meanwhile
+	}
+	if (api_response && !request_failed(api_response)) {
+		await settle_save_response(self, held.items, api_response, null)
+		return true
+	}
+	if (never_stored(api_response)) {
+		self.unknown_outcome_save = null
+		return false
+	}
+
+	return null
+}//end settle_unknown_save
+
+
+
+/**
+* DROP_UNSAVED_EDIT
+* Forgets what the instance still holds to send and its unsaved registration: its record
+* is gone, so the edit has nowhere to go.
+* @param {Object} self - The component instance
+* @returns {void}
+*/
+export const drop_unsaved_edit = function(self) {
+
+	drop_pending_items(self, pending_items(self))
+	deregister_unsaved_instance(self)
+}//end drop_unsaved_edit
 
 
 

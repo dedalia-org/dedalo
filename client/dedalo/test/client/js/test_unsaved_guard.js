@@ -564,6 +564,19 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 		})
 	})
 
+	it('a replay answered "abandoned" (a probe closed the key) releases the hold: the edit goes out as a new operation', async function() {
+		await with_saves((n, body, instance) => n === 1 ? envelope(409, refusal('idempotency.in_progress')) : n === 2 ? envelope(409, refusal('idempotency.abandoned')) : ok_echo(instance), async (instance, saves) => {
+			await instance.save([insert_item('A')])
+			await instance.save()
+			assert.isNull(instance.unknown_outcome_save, 'nothing can settle a closed key')
+			await instance.save()
+			assert.strictEqual(saves.length, 3)
+			assert.deepEqual(changed_of(saves[2]), ['A'])
+			assert.notStrictEqual(saves[2].body.idempotency_key, saves[0].body.idempotency_key)
+			assert.isNull(instance.failed_changed_data, 'saved')
+		})
+	})
+
 	it('control: a KNOWN refusal is not held (the next save may send it again)', async function() {
 		await with_saves((n, body, instance) => n === 1 ? envelope(400, refusal('validation.value')) : ok_echo(instance), async (instance, saves) => {
 			await instance.save([insert_item('A')])

@@ -388,6 +388,17 @@ const settle_hold = function (door_key, held, api_response, door) {
 const ABANDONED_CODE = 'idempotency.abandoned';
 
 /**
+ * NEVER_STORED
+ * The ledger's definite word that the held operation wrote nothing: its own refusal,
+ * repeated (`idempotent_replay`), or its key closed before it ran.
+ * @param {Object|null} api_response - the answer of a probe or a replay
+ * @returns {boolean}
+ */
+export const never_stored = (api_response) =>
+	request_failed(api_response) &&
+	(api_response.idempotent_replay === true || api_response.error?.code === ABANDONED_CODE);
+
+/**
  * TAKE_HOLD
  * The operator acts on a held door: the automatic settle sends nothing more for
  * this hold, and says nothing (the gesture's own answer does).

@@ -8,11 +8,11 @@
 	import {attach_picker} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
 	import {request_failed} from '../../../core/common/js/api_error.js'
 	import {common} from '../../../core/common/js/common.js'
-	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {outcome_unknown} from '../../../core/common/js/error_dispatch.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {ui} from '../../../core/common/js/ui.js'
+	import {drop_unsaved_edit, settle_unknown_save} from '../../../core/component_common/js/component_common.js'
 	import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 	import {register_term_link_guard} from '../../../core/ts_object/js/drag_and_drop.js'
 	import {render_tool_cataloging} from './render_tool_cataloging.js'
@@ -258,6 +258,7 @@ tool_cataloging.prototype.init = async function(options) {
 					if (linked!==true) {
 						const error = new Error('the dropped record was not linked to the new term')
 						error.term_is_empty = linked===false
+						error.component = component
 						throw error
 					}
 				}
@@ -276,7 +277,11 @@ tool_cataloging.prototype.init = async function(options) {
 				// whatever stopped it (refused, not built), the new term holds nothing;
 				// one whose link may still be stored (a lost answer) is never offered for deletion
 				if (error.term_is_empty!==false && await confirm_discard_term(options.new_ts_section)===true) {
-					await options.discard?.()
+					const discarded = await options.discard?.()
+					// the term went with the link it was waiting for
+					if (discarded && error.component) {
+						drop_unsaved_edit(error.component)
+					}
 				}
 			}
 		}
@@ -418,7 +423,7 @@ export const get_link_sections = async function(self) {
 /**
 * HOLDS_LINK
 * Was the link of a save whose answer was lost stored? The server's ledger knows
-* (data_manager.probe, which never runs the save): answered, refused, or closed without
+* (settle_unknown_save, which never runs the save): answered, refused, or closed without
 * having run. While it cannot tell (still running, unreachable), a term that HOLDS the
 * record settles it; one that does not says nothing, the save may land a moment later.
 * @param {Object} component - the term's link component, holding the unknown save
@@ -427,15 +432,9 @@ export const get_link_sections = async function(self) {
 */
 const holds_link = async function(component, locator) {
 
-	const replay = component.unknown_outcome_save?.replay
-	if (replay) {
-		const answer = await data_manager.probe(replay)
-		if (answer && !request_failed(answer)) {
-			return true
-		}
-		if (answer?.idempotent_replay===true || answer?.error?.code==='idempotency.abandoned') {
-			return false
-		}
+	const settled = await settle_unknown_save(component)
+	if (settled!==null) {
+		return settled
 	}
 
 	const built = await component.build(true)

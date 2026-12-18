@@ -147,3 +147,8 @@ Exempt, each with its reason in the gate: the acquisition commits (an unknown ou
 the panel until the operator decides), and the actions that create only their own run record
 or converge (find, else create). Gate: `client_unknown_outcome_save` (the creating tools are
 derived from the calls of their server code).
+
+A held component SAVE can be asked about without running it too (`settle_unknown_save`, the
+cataloging drop). `idempotency.abandoned`, to the probe or to a later replay, releases the hold:
+the key can never run, so its edit stays pending and goes out as a new operation. Gates:
+`test_unsaved_guard`, `test_tool_cataloging`.

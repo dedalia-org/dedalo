@@ -244,65 +244,76 @@ function creatorNames(calls: ReadonlyMap<string, ReadonlySet<string>>): Set<stri
 	return creators;
 }
 
-const namesCalled = (source: string): string[] =>
-	[...source.matchAll(/(\w+)\(/g)].map((call) => call[1] as string);
+/** creating name → call sites in `source` (comments and declarations apart). */
+function creatingCalls(source: string, creators: ReadonlySet<string>): Record<string, number> {
+	const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
+	const counts: Record<string, number> = {};
+	for (const call of code.matchAll(/(\bfunction\*? )?\b(\w+)\(/g)) {
+		const name = call[2] as string;
+		if (call[1] === undefined && creators.has(name)) counts[name] = (counts[name] ?? 0) + 1;
+	}
+	return counts;
+}
 
-const TOOL_DOORS: Readonly<
-	Record<string, { once: string } | { exempt: Readonly<Record<string, string>> }>
-> = {
-	tool_import_dedalo_csv: { once: 'import_files' },
-	tool_import_files: { once: 'import_files' },
-	tool_import_marc21: { once: 'import_files' },
-	tool_import_rdf: { once: 'get_rdf_data' },
-	tool_import_zotero: { once: 'import_files' },
-	tool_posterframe: { once: 'create_identifying_image' },
+/**
+ * `creates`: the creating calls of the tool's server, name → call sites. A new one — even
+ * through a name already there — is red until it is judged here: sent once by the action
+ * named, or exempt for the reason written.
+ */
+type ToolDoor = { creates: Readonly<Record<string, number>> } & (
+	| { once: string }
+	| { exempt: string }
+);
+const TOOL_DOORS: Readonly<Record<string, ToolDoor>> = {
+	tool_import_dedalo_csv: {
+		creates: { createBulkProcessRecord: 1, createSectionRecord: 1, executeCsvImport: 1 },
+		once: 'import_files',
+	},
+	tool_import_files: {
+		creates: { createBulkProcessRecord: 1, createSectionRecord: 3, toolAddNewElementAccess: 1 },
+		once: 'import_files',
+	},
+	tool_import_marc21: { creates: { importMappedRecords: 1 }, once: 'import_files' },
+	tool_import_rdf: {
+		creates: { createBulkProcessRecord: 1, createSectionRecord: 1, findOrCreate: 3 },
+		once: 'get_rdf_data',
+	},
+	tool_import_zotero: { creates: { importMappedRecords: 1 }, once: 'import_files' },
+	tool_posterframe: { creates: { toolAddNewElementAccess: 1 }, once: 'create_identifying_image' },
 	tool_bibliography_acquisition: {
-		exempt: {
-			createBulkProcessRecord: 'the commit’s own run record (dd800)',
-			createSectionRecord:
-				'commit_publications: stamped (tool_request default), and an unknown outcome LOCKS the panel — only the operator’s explicit decision re-arms it (test_acquisition_commit_honesty)',
-		},
+		creates: { createBulkProcessRecord: 1, createSectionRecord: 3 },
+		exempt:
+			'commit_publications: stamped, and an unknown outcome LOCKS the panel — only the operator’s explicit decision re-arms it (test_acquisition_commit_honesty); the bulk record is its own run’s (dd800)',
 	},
 	tool_numisdata_acquisition: {
-		exempt: {
-			createBulkProcessRecord: 'the commit’s own run record (dd800)',
-			createSectionRecord:
-				'commit_lots: stamped, and an unknown outcome LOCKS the panel — only the operator’s explicit decision re-arms it (test_acquisition_commit_honesty)',
-			toolAddNewElementAccess: 'commit_lots too, under the same lock',
-		},
+		creates: { createBulkProcessRecord: 1, createSectionRecord: 3, toolAddNewElementAccess: 1 },
+		exempt:
+			'commit_lots: stamped, and an unknown outcome LOCKS the panel — only the operator’s explicit decision re-arms it (test_acquisition_commit_honesty); the bulk record is its own run’s (dd800)',
 	},
 	tool_propagate_component_data: {
-		exempt: {
-			createSectionRecord: 'its own run record (dd800); the same values written twice are the same',
-		},
+		creates: { createSectionRecord: 1 },
+		exempt: 'its own run record (dd800); the same values written twice are the same',
 	},
 	tool_time_machine: {
-		exempt: {
-			createSectionRecord: 'its own run record (dd800); a restore repeated restores the same state',
-		},
-	},
-	tool_hierarchy: {
-		exempt: {
-			ensureHierarchy:
-				'converges: the virtual sections and the root term are found before they are created, so a second run creates nothing',
-			rebuildHierarchy:
-				'the forced rebuild deletes the hierarchy’s ontology before it provisions it again: a second run replaces what the first created, it never adds to it',
-		},
-	},
-	tool_ontology: {
-		exempt: {
-			syncOntologyActivation: 'settles the main node of a TLD: found, or created once',
-		},
-	},
-	tool_ontology_parser: {
-		exempt: {
-			rebuildOntologies: 'settles the same main nodes: found, or created once',
-		},
+		creates: { createSectionRecord: 1 },
+		exempt: 'its own run record (dd800); a restore repeated restores the same state',
 	},
 	tool_update_cache: {
-		exempt: {
-			createSectionRecord: 'its own run record (dd800); a cache rebuilt twice is the same cache',
-		},
+		creates: { createSectionRecord: 1 },
+		exempt: 'its own run record (dd800); a cache rebuilt twice is the same cache',
+	},
+	tool_hierarchy: {
+		creates: { ensureHierarchy: 1, rebuildHierarchy: 1 },
+		exempt:
+			'ensureHierarchy converges: the virtual sections and the root term are found before they are created. rebuildHierarchy (the forced rebuild) deletes the hierarchy’s ontology before it provisions it again: a second run replaces, it never adds',
+	},
+	tool_ontology: {
+		creates: { syncOntologyActivation: 2 },
+		exempt: 'settles the main node of a TLD: found, or created once',
+	},
+	tool_ontology_parser: {
+		creates: { rebuildOntologies: 1 },
+		exempt: 'settles the same main nodes: found, or created once',
 	},
 };
 
@@ -334,19 +345,15 @@ describe('a tool that creates records from a click sends it once (RCZ-288)', () 
 		}
 		for (const name of Object.keys(NOT_A_CREATION)) expect(calls.has(name)).toBe(true);
 		const creators = creatorNames(calls);
-		const found: Record<string, string[]> = {};
+		const found: Record<string, Record<string, number>> = {};
 		for (const tool of readdirSync(toolsRoot)) {
-			const called = sourcesUnder(join(toolsRoot, tool, 'server'), '.ts').flatMap(namesCalled);
-			const creating = [...new Set(called)].filter((name) => creators.has(name)).sort();
-			if (creating.length > 0) found[tool] = creating;
+			const source = sourcesUnder(join(toolsRoot, tool, 'server'), '.ts').join('\n');
+			const creating = creatingCalls(source, creators);
+			if (Object.keys(creating).length > 0) found[tool] = creating;
 		}
-		expect(Object.keys(found).sort()).toEqual(Object.keys(TOOL_DOORS).sort());
-		// an exemption covers the creating calls it names, not the tool
-		for (const [tool, door] of Object.entries(TOOL_DOORS)) {
-			if ('exempt' in door) {
-				expect([tool, found[tool]]).toEqual([tool, Object.keys(door.exempt).sort()]);
-			}
-		}
+		expect(found).toEqual(
+			Object.fromEntries(Object.entries(TOOL_DOORS).map(([tool, door]) => [tool, door.creates])),
+		);
 	});
 
 	test('planted control: a creation behind two wrappers is reached, an exempt door is not', () => {
@@ -390,6 +397,15 @@ describe('a tool that creates records from a click sends it once (RCZ-288)', () 
 			expect(sends).toEqual(['request_once']);
 		});
 	}
+
+	test('planted control: a second creation through a name already there is counted', () => {
+		const creators = new Set(['createSectionRecord']);
+		const own = "await createSectionRecord('dd800', user);\n// createSectionRecord(";
+		expect(creatingCalls(own, creators)).toEqual({ createSectionRecord: 1 });
+		expect(creatingCalls(`${own}\nawait createSectionRecord(section, user);`, creators)).toEqual({
+			createSectionRecord: 2,
+		});
+	});
 
 	test('planted control: an unkeyed import is caught', () => {
 		const old =
