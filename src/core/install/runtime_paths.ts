@@ -52,7 +52,7 @@ import { privateDir, processEnvValue, projectRoot, readEnv } from '../../config/
 import { readString } from '../../config/readers.ts';
 import { deriveProcessesDir } from '../media/processes_dir.ts';
 import { registryPath } from '../publication_host/registry.ts';
-import { runtimePath } from '../publication_host/runtime.ts';
+import { runtimeDir } from '../publication_host/runtime.ts';
 import { secretsRoot } from '../publication_host/secrets.ts';
 import { updateLogPath } from '../update/update_log_path.ts';
 
@@ -384,10 +384,11 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 		id: 'publication_hosts_runtime',
 		bootCheck: 'path',
 		envKey: null,
-		consumer: 'src/core/publication_host/runtime.ts:runtimePath',
+		consumer: 'src/core/publication_host/runtime.ts:runtimeDir',
 		// THE SAME FUNCTION the store uses: beside the registry,
-		// <private>/publication_hosts_runtime.json, the observed per-host results (phases 4-6).
-		resolve: () => runtimePath(),
+		// <private>/publication_hosts_runtime/<host>.json, the observed per-host results
+		// (phases 4-6), one file per host (RCZ-164).
+		resolve: () => runtimeDir(),
 	},
 	{
 		id: 'publication_hosts_secrets',

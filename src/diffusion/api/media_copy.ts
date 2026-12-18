@@ -7,7 +7,7 @@
 
 import { hostStatus } from '../../core/publication_host/agent_client.ts';
 import { loadRegistry } from '../../core/publication_host/registry.ts';
-import { loadRuntime } from '../../core/publication_host/runtime.ts';
+import { loadHostRuntime } from '../../core/publication_host/runtime.ts';
 import {
 	type CopyPlan,
 	planCopy,
@@ -83,7 +83,7 @@ export type MediaCopyHostPlan = { takesCopy: false } | { takesCopy: true; plan: 
  */
 const DRY_TAKES_COPY_IO: TakesCopyIo = {
 	status: (name) => hostStatus(name),
-	lastState: async (name) => explicitCopyState((await loadRuntime())[name]?.media_copy),
+	lastState: async (name) => explicitCopyState((await loadHostRuntime(name))?.media_copy),
 	markNotCopy: async () => {},
 };
 

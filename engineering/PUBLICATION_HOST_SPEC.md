@@ -770,7 +770,7 @@ release, state outside the code:
     (3) a scheduled DRY-RUN reconcile that reports drift; its apply is refused, so a
     timer never pushes code.
   - **Per host: v2, then v1, independently.** Each API's outcome is recorded per host in
-    `<private>/publication_hosts_runtime.json` (`apis.<api> = {state, release, error, at}`,
+    `<private>/publication_hosts_runtime/<host>.json` (`apis.<api> = {state, release, error, at}`,
     `src/core/publication_host/runtime.ts`) and shown red on failure. A partial success is
     visible, never hidden. The panel shows the engine release beside each host's two API
     releases and flags a mismatch.
@@ -1186,14 +1186,19 @@ truth, the `media_index` law.
   3. Their absence is confirmed against the manifest.
 
   Until it is confirmed, the deletion is pending in
-  `<private>/publication_hosts_runtime.json` (`media_copy.pending_deletions[]`,
-  `last_verified_at`). One older than a reconcile period is `blocked` (red) in the panel
+  `<private>/publication_hosts_runtime/<host>.json` (`media_copy.pending_deletions[]`,
+  `last_verified_at`). Each host has its OWN runtime file, lock and size bound (RCZ-164):
+  what one host cannot delete never refuses another host's writes. A round records its
+  deletions a window at a time (an eighth of the file) and records no new window once the
+  host's pending deletions would pass its own bound (its file less one window). That
+  window is not sent and waits for a later round (`pending`); the round still verifies,
+  grants and puts. One older than a reconcile period is `blocked` (red) in the panel
   (`src/core/publication_host/media_copy_status.ts`). A failed delete never re-exposes the
   record, because its marker is already gone, and it is never reported as done. A path
   the agent answers it could not delete (`media.delete` `failed: {path, error}[]`) is
   data, not a stop: it stays pending, every later batch, grant and put still runs, and the
   round settles `failed` / `delete_failed` (the per-path errno in the log).
-- No DB table: the copy state is the agent's manifest plus the runtime file.
+- No DB table: the copy state is the agent's manifest plus the host's runtime file.
 - **Database pool cost** (built, phase 5): the cross-process `media:<host>` target lock
   is one main-pool transaction per unit, and a unit spans only agent CONTROL calls — a
   put's unit is the `pub/<key>` re-check plus at most two `media.mark` calls (60 s agent
@@ -1365,7 +1370,7 @@ one (must answer 404): `src/core/publication_host/probe.ts` (`validateProbePaths
 - **When it runs:** after every successful `apply_rules`, after every copy-mode
   publish/unpublish batch, on demand (the root-only `probe_public` action), and on a
   schedule (`PUBLICATION_PROBE_RECONCILE`, report-only: it records the observation and
-  changes nothing on the host). Results go to `<private>/publication_hosts_runtime.json`
+  changes nothing on the host). Results go to `<private>/publication_hosts_runtime/<host>.json`
   as `probe = {state, at, published_status, unpublished_status, detail}`; a proof older
   than two periods reads `warn` in the panel.
 - **Drill:** `bun run test:pubhost:probe` (`scripts/publication_host_probe_drill.ts`) drives

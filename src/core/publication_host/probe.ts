@@ -105,7 +105,7 @@ import {
 } from './bounded_dir.ts';
 import { PROBE_NOT_SET_UP } from './host_status.ts';
 import { getHost, loadRegistry, type PublicationHostRecord } from './registry.ts';
-import { type HostRuntime, loadRuntime, updateHostRuntime } from './runtime.ts';
+import { type HostRuntime, loadHostRuntime, updateHostRuntime } from './runtime.ts';
 
 export { PROBE_NOT_SET_UP };
 
@@ -663,7 +663,7 @@ async function takesCopy(name: string): Promise<boolean | { unknown: string }> {
 	try {
 		return (await hostStatus(name)).media.mode === 'copy';
 	} catch {
-		const row = ((await loadRuntime().catch(() => ({}))) as Record<string, HostRuntime>)[name];
+		const row = await loadHostRuntime(name).catch(() => null);
 		const provenNotCopy =
 			row?.media_copy.state === 'n/a' && row.media_copy.last_verified_at !== null;
 		return provenNotCopy

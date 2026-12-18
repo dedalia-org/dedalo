@@ -17,8 +17,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { statSync } from 'node:fs';
 import {
+	hostRuntimePath,
 	RUNTIME_MAX_BYTES,
-	runtimePath,
+	runtimeDir,
 	updateHostRuntime,
 } from '../../src/core/publication_host/runtime.ts';
 import {
@@ -27,6 +28,7 @@ import {
 	type CopyDeps,
 	deletionWindows,
 	MEDIA_COPY_PENDING_WINDOW_BYTES,
+	PENDING_DELETIONS_MAX_WEIGHT,
 	pendingWeight,
 	withdrawNowWith,
 } from '../../src/diffusion/targets/mediastore/media_copy_apply.ts';
@@ -80,7 +82,7 @@ describe('deletionWindows — charged before anything is recorded', () => {
 		expect(deletionWindows([], [])).toEqual([]);
 	});
 
-	test('the window is a fraction of the ONE shared runtime file', () => {
+	test("the window is a fraction of a host's own runtime file", () => {
 		expect(MEDIA_COPY_PENDING_WINDOW_BYTES).toBeLessThanOrEqual(RUNTIME_MAX_BYTES / 4);
 		expect(MEDIA_COPY_PENDING_WINDOW_BYTES).toBeGreaterThan(0);
 	});
@@ -106,7 +108,7 @@ describe('a deletion set heavier than the runtime file converges in ONE round', 
 					...cur,
 					media_copy: fn(cur.media_copy),
 				}));
-				largestFile = Math.max(largestFile, statSync(runtimePath()).size);
+				largestFile = Math.max(largestFile, statSync(hostRuntimePath(runtimeDir(), host)).size);
 				return next.media_copy;
 			},
 		};
@@ -156,7 +158,7 @@ function realRuntimeDeps(world: ReturnType<typeof newWorld>): {
 				...cur,
 				media_copy: fn(cur.media_copy),
 			}));
-			largestFile = Math.max(largestFile, statSync(runtimePath()).size);
+			largestFile = Math.max(largestFile, statSync(hostRuntimePath(runtimeDir(), host)).size);
 			return next.media_copy;
 		},
 	};
@@ -232,5 +234,129 @@ describe('RCZ-164: what a round LEAVES pending is bounded too', () => {
 		expect(third.error).toBeNull();
 		expect(third.deleted).toBeGreaterThanOrEqual(first.delete_failed);
 		expect(largest()).toBeLessThanOrEqual(bound);
+	}, 120_000);
+});
+
+// ── RCZ-164 (owner ruling 2026-12-18): one pending-deletions store PER HOST ──
+
+/** A stale pending path of a fixed length (so every entry encodes to the same bytes). */
+function stalePending(id: number): string {
+	return `${imageQuality()}/0/${'s'.repeat(200)}/test99_test3_${10_000_000 + id}.jpg`;
+}
+
+function pendingOf(count: number): { path: string; since: string }[] {
+	return Array.from({ length: count }, (_, i) => ({
+		path: stalePending(i),
+		since: '2026-12-01T00:00:00.000Z',
+	}));
+}
+
+async function writePending(host: string, count: number): Promise<number> {
+	await updateHostRuntime(host, (cur) => ({
+		...cur,
+		media_copy: { ...cur.media_copy, pending_deletions: pendingOf(count) },
+	}));
+	return statSync(hostRuntimePath(runtimeDir(), host)).size;
+}
+
+/** `host`'s runtime file filled with stale pending deletions to within `slack` bytes of its bound. */
+async function fillToTheBrim(host: string, slack: number): Promise<void> {
+	const one = await writePending(host, 1);
+	const per = (await writePending(host, 2)) - one;
+	const count = Math.floor((RUNTIME_MAX_BYTES - slack - (one - per)) / per);
+	const size = await writePending(host, count);
+	expect(size).toBeLessThanOrEqual(RUNTIME_MAX_BYTES - slack);
+	expect(size).toBeGreaterThan(RUNTIME_MAX_BYTES - slack - per);
+}
+
+/** A host's pending record weighing just past its own bound, its file far under RUNTIME_MAX_BYTES. */
+async function fillPastOwnBound(host: string): Promise<void> {
+	const per = pendingWeight(stalePending(0));
+	await writePending(host, Math.ceil(PENDING_DELETIONS_MAX_WEIGHT / per) + 1);
+	expect(statSync(hostRuntimePath(runtimeDir(), host)).size).toBeLessThan(
+		RUNTIME_MAX_BYTES - 64 * 1024,
+	);
+}
+
+/** A world with one unpublished marker on the agent (a withdrawal) and one published file to put. */
+function withdrawAndPutWorld(): { world: ReturnType<typeof newWorld>; fresh: string } {
+	const world = newWorld();
+	world.agentMarkers.add('test3_9'); // unpublished: the plan withdraws it
+	const fresh = mediaPath('test3_7');
+	world.local.set(fresh, { bytes: 'jpeg', mtimeMs: 1 });
+	world.published.add('test3_7');
+	return { world, fresh };
+}
+
+describe('RCZ-164: a host past its OWN bound waits alone — its withdrawals deferred, its grants and puts still run, other hosts untouched', () => {
+	test('the bound is a host file less one window', () => {
+		expect(PENDING_DELETIONS_MAX_WEIGHT).toBe(RUNTIME_MAX_BYTES - MEDIA_COPY_PENDING_WINDOW_BYTES);
+	});
+
+	for (const [label, fill] of [
+		['its runtime file at the brim', (host: string) => fillToTheBrim(host, 200)],
+		['its pending record past its own weight bound', fillPastOwnBound],
+	] as const) {
+		test(`planned round, ${label}: the new withdrawal is not sent (deferred), the put lands, the round settles pending`, async () => {
+			await fill('pub1');
+			const { world, fresh } = withdrawAndPutWorld();
+			const { deps } = realRuntimeDeps(world);
+			const report = await applyCopyWith(deps, 'pub1', planFrom(world));
+			expect(report.error).toBeNull();
+			expect(report.state).toBe('pending');
+			expect(report.deferred).toBeGreaterThan(0);
+			expect(world.agentFiles.has(fresh)).toBe(true); // the put still ran
+			expect(world.agentMarkers.has('test3_7')).toBe(true); // the grant still ran
+			expect(world.agentMarkers.has('test3_9')).toBe(true); // never sent unrecorded
+			expect(world.calls.filter((call) => call.includes('test3_9'))).toEqual([]);
+		}, 120_000);
+	}
+
+	test('pre-empt at the brim: the drained withdrawal waits for the queued run, the round still puts', async () => {
+		await fillToTheBrim('pub1', 200);
+		const { world, fresh } = withdrawAndPutWorld();
+		// the debt is real: undeletable files the agent still holds, so the round's verify keeps it
+		const debt = (await updateHostRuntime('pub1', (cur) => cur)).media_copy.pending_deletions;
+		for (const { path } of debt) {
+			world.agentFiles.set(path, 'x');
+			world.undeletable.add(path);
+		}
+		world.agentMarkers.delete('test3_9');
+		const plan = planFrom(world);
+		world.agentMarkers.add('test3_9');
+		const { deps } = realRuntimeDeps(world);
+		let drained = false;
+		const report = await applyCopyWith(deps, 'pub1', plan, {
+			takeWithdrawn: () => {
+				if (drained) return [];
+				drained = true;
+				return ['test3_9'];
+			},
+		});
+		expect(drained).toBe(true);
+		expect(report.error).toBe('delete_failed'); // the debt, re-sent and still refused
+		expect(report.deferred).toBeGreaterThan(0);
+		expect(world.agentFiles.has(fresh)).toBe(true);
+		expect(world.agentMarkers.has('test3_9')).toBe(true);
+	}, 120_000);
+
+	test('withdraw-now at the brim: nothing unrecorded is sent and nothing throws (the queued run withdraws it)', async () => {
+		await fillToTheBrim('pub1', 200);
+		const { world } = withdrawAndPutWorld();
+		const { deps } = realRuntimeDeps(world);
+		await withdrawNowWith({ ...deps, takesCopy: async () => true }, 'pub1', ['test3_9']);
+		expect(world.agentMarkers.has('test3_9')).toBe(true);
+		expect(world.calls.filter((call) => call.includes('test3_9'))).toEqual([]);
+	}, 120_000);
+
+	test('another host converges while pub1 is at its brim: its own file, its own bound', async () => {
+		await fillToTheBrim('pub1', 200);
+		const { world, fresh } = withdrawAndPutWorld();
+		const { deps } = realRuntimeDeps(world);
+		const report = await applyCopyWith(deps, 'pub2', planFrom(world));
+		expect(report).toMatchObject({ state: 'ok', error: null, deferred: 0, pending_deletions: 0 });
+		expect(world.agentFiles.has(fresh)).toBe(true);
+		expect(world.agentMarkers.has('test3_9')).toBe(false); // withdrawn
+		await updateHostRuntime('pub2', (cur) => cur); // and a plain write of pub2 is never refused
 	}, 120_000);
 });

@@ -13,16 +13,19 @@
  *     pre-empt, a compensation — renews it). The deletions are cut into WINDOWS of at
  *     most MEDIA_COPY_PENDING_WINDOW_BYTES of runtime-file weight (pendingWeight),
  *     markers first: a window is recorded, withdrawn/deleted, then VERIFIED (step 3)
- *     before the next one is recorded — so the round's record in the ONE shared runtime
- *     file (RUNTIME_MAX_BYTES, every host) is bounded by a window, never by the plan: a
+ *     before the next one is recorded — so the round's record in the host's runtime file
+ *     (one per host, RUNTIME_MAX_BYTES each) is bounded by a window, never by the plan: a
  *     mass unpublish of hundreds of thousands of paths converges in one round instead of
- *     being refused `too_large` every period forever. A runtime file that refuses a
- *     window's record stops the round before that window is sent. The bound holds what a
- *     round LEAVES too (RCZ-164): paths the agent could not delete stay pending after their
- *     window's verify, so a window of FILE paths is recorded only while the host's
- *     pending weight is under one window — past it the paths wait for a later round
- *     (`deferred`), the marker windows still go out, and the grants and puts still run.
- *     One host's undeletable copies never grow the shared file past two windows' worth.
+ *     being refused `too_large` every period forever. The bound holds what a round LEAVES
+ *     too (RCZ-164): paths the agent could not delete stay pending after their window's
+ *     verify, so a window of FILE paths is recorded only while the host's pending weight
+ *     is under one window — past it the paths wait for a later round (`deferred`), the
+ *     marker windows still go out, and the grants and puts still run. And a host past its
+ *     OWN bound (PENDING_DELETIONS_MAX_WEIGHT — its file less one window, for its other
+ *     fields) records no new window at all: nothing of that window is sent (recorded
+ *     first, always), it waits (`deferred`, the state `pending`), and the round still
+ *     verifies, grants and puts. Each host has its own runtime file, so one host's
+ *     undeletable debt never refuses another host's writes.
  *  2. WITHDRAW, per window, in bounded target-lock units (MEDIA_COPY_UNIT_KEYS keys, then
  *     one MEDIA_DELETE_BATCH per unit): `media.mark false` for every key — the gate 404s
  *     from that instant — then `media.delete`. Every marker window precedes every file
@@ -112,7 +115,7 @@ import {
 import { nonCopyRuntime } from '../../../core/publication_host/media_copy_status.ts';
 import {
 	type HostRuntime,
-	loadRuntime,
+	loadHostRuntime,
 	RUNTIME_MAX_BYTES,
 	updateHostRuntime,
 } from '../../../core/publication_host/runtime.ts';
@@ -154,10 +157,17 @@ export const MEDIA_COPY_UNIT_KEYS = 50;
 /**
  * THE WINDOW BOUND (header step 1): the most runtime-file weight one window of a round's
  * deletions may add to `pending_deletions` before it is verified and cleared. An eighth of
- * the ONE runtime file every host shares, so concurrent rounds on several hosts — plus
- * what earlier rounds left pending — still fit under RUNTIME_MAX_BYTES.
+ * the host's own runtime file, so a round's window plus what earlier rounds left pending
+ * still fit under RUNTIME_MAX_BYTES.
  */
 export const MEDIA_COPY_PENDING_WINDOW_BYTES = Math.floor(RUNTIME_MAX_BYTES / 8);
+
+/**
+ * A HOST'S OWN BOUND (RCZ-164): the most weight its `pending_deletions` may reach by a
+ * windowed record — its runtime file less one window, the room its other fields (and a
+ * compensation's single key) always keep. Past it a window is not recorded, so not sent.
+ */
+export const PENDING_DELETIONS_MAX_WEIGHT = RUNTIME_MAX_BYTES - MEDIA_COPY_PENDING_WINDOW_BYTES;
 
 /**
  * Upper bound of the bytes one pending entry adds to the runtime file, as the kernel
@@ -390,14 +400,60 @@ async function recordPending(
 	if (paths.length === 0) return;
 	const since = deps.now().toISOString();
 	const wanted = new Set(paths);
+	await deps.updateRuntime(host, (cur) => withPending(cur, wanted, since, renew));
+}
+
+/** `cur` with `wanted` pending (see recordPending). */
+function withPending(
+	cur: MediaCopyRuntime,
+	wanted: ReadonlySet<string>,
+	since: string,
+	renew: boolean,
+): MediaCopyRuntime {
+	const known = new Set(cur.pending_deletions.map((entry) => entry.path));
+	const kept = renew
+		? cur.pending_deletions.map((entry) => (wanted.has(entry.path) ? { ...entry, since } : entry))
+		: cur.pending_deletions;
+	const added = [...wanted].filter((path) => !known.has(path)).map((path) => ({ path, since }));
+	return { ...cur, pending_deletions: [...kept, ...added] };
+}
+
+/**
+ * recordPending for a WINDOW (planned, pre-empted or withdrawn now), within the host's own
+ * bound (RCZ-164): false — NOTHING recorded, so nothing of the window may be sent — when the
+ * record would grow past PENDING_DELETIONS_MAX_WEIGHT. pendingWeight bounds each entry from
+ * above and the bound keeps a window free, so the file itself never reaches `too_large`.
+ * Re-sending what is already pending never grows it.
+ */
+async function recordWindowPending(
+	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
+	host: string,
+	paths: readonly string[],
+	renew = false,
+): Promise<boolean> {
+	if (paths.length === 0) return true;
+	const since = deps.now().toISOString();
+	const wanted = new Set(paths);
+	let full = false;
 	await deps.updateRuntime(host, (cur) => {
-		const known = new Set(cur.pending_deletions.map((entry) => entry.path));
-		const kept = renew
-			? cur.pending_deletions.map((entry) => (wanted.has(entry.path) ? { ...entry, since } : entry))
-			: cur.pending_deletions;
-		const added = [...wanted].filter((path) => !known.has(path)).map((path) => ({ path, since }));
-		return { ...cur, pending_deletions: [...kept, ...added] };
+		const next = withPending(cur, wanted, since, renew);
+		full = isPastOwnBound(cur, next);
+		return full ? cur : next;
 	});
+	if (full) {
+		console.error(
+			`[media_copy] ${host}: pending deletions at the host's own bound — ${wanted.size} path(s) wait for a later round`,
+		);
+	}
+	return !full;
+}
+
+/** The record grew (new paths) past the host's own bound. */
+function isPastOwnBound(cur: MediaCopyRuntime, next: MediaCopyRuntime): boolean {
+	return (
+		next.pending_deletions.length > cur.pending_deletions.length &&
+		pendingDeletionsWeight(next.pending_deletions) > PENDING_DELETIONS_MAX_WEIGHT
+	);
 }
 
 function isTransient(error: unknown): boolean {
@@ -518,19 +574,19 @@ async function recordWindow(
 	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
 	host: string,
 	window: DeletionWindow,
-): Promise<{ paths: string[]; deferred: boolean }> {
+): Promise<{ recorded: boolean; paths: string[]; deferred: boolean }> {
 	const markers = window.keys.map(agentMarkerPath);
-	if (window.paths.length > 0) {
+	let paths = window.paths;
+	if (paths.length > 0) {
 		const pending = (await deps.updateRuntime(host, (cur) => cur)).pending_deletions;
 		if (pendingDeletionsWeight(pending) >= MEDIA_COPY_PENDING_WINDOW_BYTES) {
 			const known = new Set(pending.map((entry) => entry.path));
-			const paths = window.paths.filter((path) => known.has(path));
-			await recordPending(deps, host, [...markers, ...paths]);
-			return { paths, deferred: paths.length < window.paths.length };
+			paths = window.paths.filter((path) => known.has(path));
 		}
 	}
-	await recordPending(deps, host, [...markers, ...window.paths]);
-	return { paths: window.paths, deferred: false };
+	const recorded = await recordWindowPending(deps, host, [...markers, ...paths]);
+	if (!recorded) return { recorded, paths: [], deferred: true };
+	return { recorded, paths, deferred: paths.length < window.paths.length };
 }
 
 /**
@@ -546,6 +602,10 @@ async function withdrawWindow(
 	report: CopyApplyReport,
 ): Promise<{ goOn: boolean; failure: unknown }> {
 	const recorded = await recordWindow(deps, host, window);
+	if (!recorded.recorded) {
+		report.deferred += 1; // past the host's own bound: this window and the rest wait
+		return { goOn: false, failure: null };
+	}
 	const unmarked = await unmarkUnits(deps, host, window.keys, report);
 	if (!unmarked.acquired) return { goOn: false, failure: unmarked.failure };
 	const deleted = await deleteUnits(deps, host, recorded.paths, report);
@@ -591,18 +651,29 @@ async function withdrawAndVerify(
 async function preempt(round: Round): Promise<void> {
 	const keys = [...new Set(round.takeWithdrawn())];
 	if (keys.length === 0) return;
-	const { deps, host, report } = round;
 	const windows = deletionWindows(keys, []);
 	for (const [index, window] of windows.entries()) {
-		await recordPending(deps, host, window.keys.map(agentMarkerPath), true);
-		const { acquired, failure } = await unmarkUnits(deps, host, window.keys, report, (done) => {
-			for (const key of done) round.known.delete(key);
-			if (done.length > 0) round.reverify = true;
-		});
-		if (failure !== null) throw failure;
-		if (!acquired) return;
-		if (index < windows.length - 1) await verifyDeletions(deps, host, round.deleting);
+		if (!(await preemptWindow(round, window.keys))) return;
+		if (index < windows.length - 1) await verifyDeletions(round.deps, round.host, round.deleting);
 	}
+}
+
+/**
+ * One pre-empted window: recorded, then unmarked. False = stop: the host is past its own
+ * bound (nothing sent; the worker's queued run withdraws them) or a unit was deferred.
+ */
+async function preemptWindow(round: Round, keys: readonly string[]): Promise<boolean> {
+	const { deps, host, report } = round;
+	if (!(await recordWindowPending(deps, host, keys.map(agentMarkerPath), true))) {
+		report.deferred += 1;
+		return false;
+	}
+	const { acquired, failure } = await unmarkUnits(deps, host, keys, report, (done) => {
+		for (const key of done) round.known.delete(key);
+		if (done.length > 0) round.reverify = true;
+	});
+	if (failure !== null) throw failure;
+	return acquired;
 }
 
 const MARKER_PREFIX = agentMarkerPath('');
@@ -1138,7 +1209,7 @@ export function explicitCopyState(
 
 const realTakesCopyIo: TakesCopyIo = {
 	status: (name) => hostStatus(name),
-	lastState: async (name) => explicitCopyState((await loadRuntime())[name]?.media_copy),
+	lastState: async (name) => explicitCopyState((await loadHostRuntime(name))?.media_copy),
 	// The agent's non-copy answer (media_copy_status.ts nonCopyRuntime): `n/a`, stamped, only
 	// when the host holds nothing — its media routes are refused now, so nothing it holds can
 	// be withdrawn or verified. A host withdrawn from copy mode while it still holds bytes or
@@ -1229,13 +1300,29 @@ export async function withdrawNowWith(
 	const windows = deletionWindows(unique, []);
 	let failure: unknown = null;
 	for (const [index, window] of windows.entries()) {
-		await recordPending(deps, host, window.keys.map(agentMarkerPath), true);
-		const unmarked = await unmarkEach(deps, host, window.keys);
-		failure ??= unmarked.failure;
-		if (unmarked.failure !== null && isTransient(unmarked.failure)) break;
-		if (index < windows.length - 1) await clearWithdrawnMarkers(deps, host, unmarked.done);
+		const sent = await withdrawNowWindow(deps, host, window.keys);
+		failure ??= sent.failure;
+		if (!sent.goOn) break;
+		if (index < windows.length - 1) await clearWithdrawnMarkers(deps, host, sent.done);
 	}
 	if (failure !== null) throw failure;
+}
+
+/**
+ * One withdraw-now window: recorded, then unmarked key by key. goOn false = stop: the host
+ * is past its own bound (nothing sent; the rest waits for the worker's queued run) or a
+ * transient failure.
+ */
+async function withdrawNowWindow(
+	deps: Pick<CopyDeps, 'updateRuntime' | 'now' | 'mark'>,
+	host: string,
+	keys: readonly string[],
+): Promise<{ goOn: boolean; done: string[]; failure: unknown }> {
+	if (!(await recordWindowPending(deps, host, keys.map(agentMarkerPath), true))) {
+		return { goOn: false, done: [], failure: null };
+	}
+	const { done, failure } = await unmarkEach(deps, host, keys);
+	return { goOn: failure === null || !isTransient(failure), done, failure };
 }
 
 export interface SyncDeps {

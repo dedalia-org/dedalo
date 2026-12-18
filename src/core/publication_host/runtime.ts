@@ -1,8 +1,13 @@
 /**
  * PUBLICATION-HOST RUNTIME STATE — the last OBSERVED result per paired host for phases 4–6:
  * the API releases pushed (v1/v2), the media-copy progress and its verified deletions, and
- * the public-URL probe verdict. File: `<dir of the registry>/publication_hosts_runtime.json`,
- * mode 0600, envelope `{"version":1,"hosts":{"<name>":HostRuntime}}`.
+ * the public-URL probe verdict. ONE FILE PER HOST (RCZ-164, owner ruling 2026-12-18):
+ * `<dir of the registry>/publication_hosts_runtime/<name>.json` (directory 0700, file 0600,
+ * envelope `{"version":1,"host":HostRuntime}`), each with its OWN lock and its OWN
+ * RUNTIME_MAX_BYTES. A host's pending deletions grow with what its agent cannot delete; in
+ * one shared file that debt refused EVERY host's writes (`too_large`) — one stuck host
+ * stopped the others' probes, API records and copy rounds. Now a host past its bound is
+ * refused alone, and only its own growth is refused.
  *
  * SEPARATE FROM THE REGISTRY (registry.ts) ON PURPOSE: the registry is what the operator
  * DECLARED (paired by the root CLI, rarely written); this file is what the engine OBSERVED
@@ -21,12 +26,15 @@
  * CORRUPT IS LOUD, NEVER A RESET. A file that cannot be read, does not parse or does not
  * have the exact shape (strict keys, like the registry) rejects with RuntimeStateError from
  * load, and update/remove REFUSE to overwrite it. Silently resetting would erase pending
- * deletions the panel must show red (Review Focus 3). Deleting the file by hand is always
- * SAFE: every field is re-derived by the next reconcile/probe from ground truth.
+ * deletions the panel must show red (Review Focus 3). Deleting a host's file (or the whole
+ * directory) by hand is always SAFE: every field is re-derived by the next reconcile/probe
+ * from ground truth.
  *
- * Request-independent: no module state; every call reads the file.
+ * Request-independent: no module state; every call reads the files.
  */
 
+import type { Stats } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
 	JsonFileError,
@@ -34,13 +42,15 @@ import {
 	withJsonFileLockAsync,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
+import { syncPathAsync } from '../files/durable_async.ts';
 import { HOST_NAME, registryPath } from './registry.ts';
 
-export const RUNTIME_FILE_NAME = 'publication_hosts_runtime.json';
+export const RUNTIME_DIR_NAME = 'publication_hosts_runtime';
 /**
- * The most bytes a runtime read accepts and a write produces. Sized for a large unpublish
- * (~100 bytes per pending deletion → ~160k paths); past it the update is refused loudly
- * (`too_large`) and the file stays readable — never a file every later read refuses.
+ * The most bytes ONE HOST's runtime read accepts and write produces. Sized for a large
+ * unpublish (~100 bytes per pending deletion → ~160k paths); past it that host's update is
+ * refused loudly (`too_large`), its file stays readable — never a file every later read
+ * refuses — and no other host is touched (each has its own file).
  */
 export const RUNTIME_MAX_BYTES = 16 * 1024 * 1024;
 
@@ -99,7 +109,10 @@ export class RuntimeStateError extends Error {
 
 const FILE_OPTIONS = { maxBytes: RUNTIME_MAX_BYTES } as const;
 
-const ENVELOPE_KEYS = ['hosts', 'version'] as const;
+const ENVELOPE_KEYS = ['host', 'version'] as const;
+const DIR_MODE = 0o700;
+/** A host's runtime file name: `<name>.json` (its lock and the kernel's temps never match). */
+const HOST_FILE = /^([a-z][a-z0-9_]{1,31})\.json$/;
 const HOST_KEYS = ['apis', 'media_copy', 'probe'] as const;
 const APIS_KEYS = ['v1', 'v2'] as const;
 const API_KEYS = ['at', 'error', 'release', 'state'] as const;
@@ -119,9 +132,14 @@ const API_STATES: ReadonlySet<unknown> = new Set(['ok', 'failed', 'pending', 'un
 const MEDIA_COPY_STATES: ReadonlySet<unknown> = new Set(['ok', 'pending', 'failed', 'n/a']);
 const PROBE_STATES: ReadonlySet<unknown> = new Set(['ok', 'failed', 'unknown']);
 
-/** Beside the registry, so any registry relocation (and the test seam) carries the runtime file with it. */
-export function runtimePath(): string {
-	return join(dirname(registryPath()), RUNTIME_FILE_NAME);
+/** Beside the registry, so any registry relocation (and the test seam) carries the runtime with it. */
+export function runtimeDir(): string {
+	return join(dirname(registryPath()), RUNTIME_DIR_NAME);
+}
+
+/** The runtime file of one host in `dir`. */
+export function hostRuntimePath(dir: string, name: string): string {
+	return join(dir, `${name}.json`);
 }
 
 /** A host nothing has been observed for yet. A fresh object every call. */
@@ -152,48 +170,74 @@ function unknownApi(): ApiRuntime {
 }
 
 export function loadRuntime(): Promise<Record<string, HostRuntime>> {
-	return loadRuntimeAt(runtimePath());
+	return loadRuntimeAt(runtimeDir());
+}
+
+/** One host's runtime, reading ONLY its own file: another host's bad file never hides it. */
+export function loadHostRuntime(name: string): Promise<HostRuntime | null> {
+	return loadHostRuntimeAt(runtimeDir(), name);
 }
 
 export function updateHostRuntime(
 	name: string,
 	fn: (cur: HostRuntime) => HostRuntime,
 ): Promise<HostRuntime> {
-	return updateHostRuntimeAt(runtimePath(), name, fn);
+	return updateHostRuntimeAt(runtimeDir(), name, fn);
 }
 
 export function removeHostRuntime(name: string): Promise<void> {
-	return removeHostRuntimeAt(runtimePath(), name);
+	return removeHostRuntimeAt(runtimeDir(), name);
 }
 
-/** Absent → {}; anything not exactly the shape → RuntimeStateError (never a partial map). */
-export async function loadRuntimeAt(path: string): Promise<Record<string, HostRuntime>> {
-	const text = await kernelCall(path, () => readPrivateJsonText(path, FILE_OPTIONS));
-	if (text === null) return {};
-	return parseRuntimeHosts(text, path);
+/**
+ * Every host's runtime: absent directory → {}; any host file not exactly the shape →
+ * RuntimeStateError (never a partial map — the panel shows the store invalid).
+ */
+export async function loadRuntimeAt(dir: string): Promise<Record<string, HostRuntime>> {
+	if (!(await runtimeDirPresent(dir))) return {};
+	const hosts: Record<string, HostRuntime> = {};
+	for (const entry of (await readdir(dir)).sort()) {
+		const name = HOST_FILE.exec(entry)?.[1];
+		if (name === undefined) continue;
+		const runtime = await readHostFile(hostRuntimePath(dir, name));
+		if (runtime !== null) hosts[name] = runtime;
+	}
+	return hosts;
 }
 
-/** Load → fn(copy) → validate → atomic write, under the async lock. Resolves to a copy of what was written. */
+export async function loadHostRuntimeAt(dir: string, name: string): Promise<HostRuntime | null> {
+	assertHostName(dir, name);
+	if (!(await runtimeDirPresent(dir))) return null;
+	return readHostFile(hostRuntimePath(dir, name));
+}
+
+/**
+ * Load → fn(copy) → validate → atomic write of THIS host's file, under ITS lock. Resolves to
+ * a copy of what was written.
+ */
 export async function updateHostRuntimeAt(
-	path: string,
+	dir: string,
 	name: string,
 	fn: (cur: HostRuntime) => HostRuntime,
 ): Promise<HostRuntime> {
-	if (!HOST_NAME.test(name)) {
-		throw new RuntimeStateError('invalid_name', path, `'${name}' is not a publication host name`);
-	}
+	assertHostName(dir, name);
+	await ensureRuntimeDir(dir);
+	const path = hostRuntimePath(dir, name);
 	return kernelCall(path, () => withJsonFileLockAsync(path, () => applyHostUpdate(path, name, fn)));
 }
 
-export async function removeHostRuntimeAt(path: string, name: string): Promise<void> {
-	await kernelCall(path, () => withJsonFileLockAsync(path, () => applyHostRemoval(path, name)));
+export async function removeHostRuntimeAt(dir: string, name: string): Promise<void> {
+	assertHostName(dir, name);
+	if (!(await runtimeDirPresent(dir))) return;
+	const path = hostRuntimePath(dir, name);
+	// the lock file stays: deleting it would let two writers lock two inodes
+	await kernelCall(path, () => withJsonFileLockAsync(path, () => applyHostRemoval(path)));
 }
 
-async function applyHostRemoval(path: string, name: string): Promise<void> {
-	const hosts = await loadRuntimeAt(path);
-	if (!Object.hasOwn(hosts, name)) return;
-	delete hosts[name];
-	writeJsonFileAtomic(path, { version: 1, hosts }, FILE_OPTIONS);
+async function applyHostRemoval(path: string): Promise<void> {
+	if ((await readHostFile(path)) === null) return;
+	await rm(path);
+	await syncPathAsync(dirname(path), true);
 }
 
 async function applyHostUpdate(
@@ -201,8 +245,7 @@ async function applyHostUpdate(
 	name: string,
 	fn: (cur: HostRuntime) => HostRuntime,
 ): Promise<HostRuntime> {
-	const hosts = await loadRuntimeAt(path);
-	const next = fn(structuredClone(hosts[name] ?? defaultHostRuntime()));
+	const next = fn(structuredClone((await readHostFile(path)) ?? defaultHostRuntime()));
 	if (!isHostRuntime(next)) {
 		throw new RuntimeStateError(
 			'invalid_shape',
@@ -210,8 +253,62 @@ async function applyHostUpdate(
 			`the update for '${name}' produced an invalid runtime record — nothing written`,
 		);
 	}
-	writeJsonFileAtomic(path, { version: 1, hosts: { ...hosts, [name]: next } }, FILE_OPTIONS);
+	writeJsonFileAtomic(path, { version: 1, host: next }, FILE_OPTIONS);
 	return structuredClone(next);
+}
+
+/** One host file: absent → null; anything not exactly the shape → RuntimeStateError. */
+async function readHostFile(path: string): Promise<HostRuntime | null> {
+	const text = await kernelCall(path, () => readPrivateJsonText(path, FILE_OPTIONS));
+	return text === null ? null : parseHostFile(text, path);
+}
+
+function assertHostName(dir: string, name: string): void {
+	if (!HOST_NAME.test(name)) {
+		throw new RuntimeStateError('invalid_name', dir, `'${name}' is not a publication host name`);
+	}
+}
+
+/**
+ * The runtime directory, judged WITHOUT following a link: absent → false; a real 0700
+ * directory → true; a symlink, a file or a widened directory → RuntimeStateError
+ * (`unreadable`) — never written through, never repaired.
+ */
+async function runtimeDirPresent(dir: string): Promise<boolean> {
+	let stat: Stats;
+	try {
+		stat = await lstat(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw new RuntimeStateError('unreadable', dir, String(error));
+	}
+	if (!stat.isDirectory() || (stat.mode & 0o777) !== DIR_MODE) {
+		throw new RuntimeStateError('unreadable', dir, 'must be a real 0700 directory (not a link)');
+	}
+	return true;
+}
+
+/**
+ * Create the runtime directory on the first write: non-recursive (its parent is the
+ * registry's own directory), exactly 0700 whatever the umask, the creation made durable.
+ * One a concurrent writer created is judged, never repaired.
+ */
+async function ensureRuntimeDir(dir: string): Promise<void> {
+	if (await runtimeDirPresent(dir)) return;
+	try {
+		await mkdir(dir, { mode: DIR_MODE });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+			throw new RuntimeStateError('unreadable', dir, String(error));
+		}
+		if (await runtimeDirPresent(dir)) return;
+	}
+	// refuse a link BEFORE chmod (chmod follows one): a planted link is never written through
+	if (!(await lstat(dir)).isDirectory()) {
+		throw new RuntimeStateError('unreadable', dir, 'must be a real directory (not a link)');
+	}
+	await chmod(dir, DIR_MODE);
+	await syncPathAsync(dirname(dir), true);
 }
 
 /** Runs a kernel call, translating its refusals into this store's vocabulary. */
@@ -226,16 +323,19 @@ async function kernelCall<T>(path: string, run: () => Promise<T>): Promise<T> {
 	}
 }
 
-function parseRuntimeHosts(text: string, path: string): Record<string, HostRuntime> {
+function parseHostFile(text: string, path: string): HostRuntime {
 	const raw = parseJson(text, path);
-	if (!hasExactKeys(raw, ENVELOPE_KEYS) || raw.version !== 1 || !isRecord(raw.hosts)) {
+	if (!hasExactKeys(raw, ENVELOPE_KEYS) || raw.version !== 1) {
+		throw new RuntimeStateError('invalid_shape', path, 'expected exactly {"version":1,"host":{…}}');
+	}
+	if (!isHostRuntime(raw.host)) {
 		throw new RuntimeStateError(
 			'invalid_shape',
 			path,
-			'expected exactly {"version":1,"hosts":{…}}',
+			'the host entry is not a valid runtime record',
 		);
 	}
-	return assertHosts(raw.hosts, path);
+	return raw.host;
 }
 
 function parseJson(text: string, path: string): unknown {
@@ -244,19 +344,6 @@ function parseJson(text: string, path: string): unknown {
 	} catch {
 		throw new RuntimeStateError('invalid_json', path, 'the file is not valid JSON');
 	}
-}
-
-function assertHosts(hosts: Record<string, unknown>, path: string): Record<string, HostRuntime> {
-	for (const [name, entry] of Object.entries(hosts)) {
-		if (!HOST_NAME.test(name) || !isHostRuntime(entry)) {
-			throw new RuntimeStateError(
-				'invalid_shape',
-				path,
-				`host entry '${name}' is not a valid runtime record`,
-			);
-		}
-	}
-	return hosts as Record<string, HostRuntime>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

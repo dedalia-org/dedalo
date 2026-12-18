@@ -33,7 +33,11 @@
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { scheduleProbeAfterCopyBatch } from '../../core/publication_host/probe.ts';
 import { loadRegistry, type PublicationHostRecord } from '../../core/publication_host/registry.ts';
-import { loadRuntime, updateHostRuntime } from '../../core/publication_host/runtime.ts';
+import {
+	type HostRuntime,
+	loadHostRuntime,
+	updateHostRuntime,
+} from '../../core/publication_host/runtime.ts';
 import type {
 	ReconcileReport,
 	ReconcileRunOptions,
@@ -66,7 +70,7 @@ export interface MediaCopyHostOutcome {
 }
 
 type Counts = NonNullable<MediaCopyHostOutcome['planned']>;
-type MediaCopyRow = Awaited<ReturnType<typeof loadRuntime>>[string]['media_copy'];
+type MediaCopyRow = HostRuntime['media_copy'];
 
 function emptyOutcome(): MediaCopyHostOutcome {
 	return {
@@ -94,7 +98,7 @@ function loggedCode(name: string, phase: string, error: unknown): string {
 }
 
 async function runtimeRow(name: string): Promise<MediaCopyRow | undefined> {
-	return (await loadRuntime())[name]?.media_copy;
+	return (await loadHostRuntime(name))?.media_copy;
 }
 
 async function pendingDeletions(name: string): Promise<number> {
