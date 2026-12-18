@@ -344,7 +344,7 @@ render_search.prototype.render_base = function() {
 					on_close	: async () => {
 
 						// force to recalculate total records
-						self.user_presets_section.total = null
+						self.user_presets_section.invalidate_total()
 						// force refresh the section
 						await self.user_presets_section.refresh()
 

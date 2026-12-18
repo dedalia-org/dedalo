@@ -250,7 +250,13 @@ paginator.prototype._total_promise = null; // Initialize this property once, lik
 * Fetches the total count of records asynchronously from an API.
 * Ensures only one API call is active at a time to prevent redundant requests.
 * Once the total is fetched, it updates all pagination-related properties on the instance.
-* @return {Promise<number>} A Promise that resolves with the total count of records.
+*
+* A count the caller could not get is UNKNOWN (null), never 0: 'Records 0 to 0 of 0'
+* beside visible rows, with Next disabled, left every later page out of reach (RCZ-227).
+* Nothing is kept: the next render asks again.
+*
+* @return {Promise<number|null>} A Promise that resolves with the total count of records,
+*   or null when it is unknown.
 */
 paginator.prototype.get_total = async function() {
 	// If a promise to fetch the total is already pending, return that existing promise.
@@ -261,11 +267,18 @@ paginator.prototype.get_total = async function() {
 
 	// Create and store a new promise for the current API call.
 	// This promise will be resolved or rejected based on the API call's outcome.
+	const ticket = {}
+	this._total_ticket = ticket
 	this._total_promise = (async () => {
 		try {
 			// Execute the actual API call to get the total.
 			// This is where your external data source is queried.
-			const total = await this.caller.get_total();
+			const total = await this.caller.get_total() ?? null;
+
+			// invalidated meanwhile: the answer describes what was there before
+			if (this._total_ticket!==ticket) {
+				return this.get_total()
+			}
 
 			// After successfully getting the total, calculate and update
 			// all derived pagination properties on the instance.
@@ -283,10 +296,12 @@ paginator.prototype.get_total = async function() {
 
 			// In case of an error, clear the promise so that the next call to get_total
 			// will attempt to re-fetch the total, rather than endlessly returning a rejected promise.
-			this._total_promise = null;
+			if (this._total_ticket===ticket) {
+				this._total_promise = null;
+				this._update_pagination_props(null);
+			}
 
-			// Re-throw the error so that the original caller of get_total can handle it.
-			throw error;
+			return null;
 		}
 	})(); // Immediately invoke this async IIFE to create and assign the promise.
 
@@ -297,11 +312,75 @@ paginator.prototype.get_total = async function() {
 
 
 /**
+* INVALIDATE_TOTAL
+* The caller's records or query changed: a count in course is dropped (see
+* section.invalidate_total).
+* @returns {void}
+*/
+paginator.prototype.invalidate_total = function() {
+
+	this._total_promise	= null
+	this._total_ticket	= null
+}//end invalidate_total
+
+
+
+/**
+* HAS_NEXT_PAGE
+* Whether there are records after this page. With an unknown total, a full page may have
+* a next one.
+* @returns {boolean}
+*/
+paginator.prototype.has_next_page = function() {
+
+	if (this.total!==null) {
+		return this.next_page_offset < this.total
+	}
+
+	const entries = this.caller.data?.entries
+	return this.limit > 0 && (!Array.isArray(entries) || entries.length >= this.limit)
+}//end has_next_page
+
+
+
+/**
+* IS_SINGLE_PAGE
+* Whether there is nothing to page through (the compact strips hide then).
+* @returns {boolean}
+*/
+paginator.prototype.is_single_page = function() {
+
+	return this.total===null
+		? this.page_number===1 && !this.has_next_page()
+		: !this.total_pages || this.total_pages<2
+}//end is_single_page
+
+
+
+/**
+* COUNT_PAGES
+* With no limit, every item is one "page" (and nothing is none).
+* @param {number} total
+* @param {number} limit
+* @returns {number}
+*/
+const count_pages = function(total, limit) {
+
+	if (limit > 0) {
+		return Math.ceil(total / limit)
+	}
+
+	return total > 0 ? 1 : 0
+}//end count_pages
+
+
+
+/**
 * _UPDATE_PAGINATION_PROPS
 * @private
 * Calculates and updates all derived pagination properties on the paginator instance.
 * This method is called internally after the total count has been successfully fetched.
-* @param {number} total The total count of records (should be a non-negative number).
+* @param {number|null} total The total count of records (a non-negative number), null = unknown.
 */
 paginator.prototype._update_pagination_props = function(total) {
 
@@ -314,7 +393,8 @@ paginator.prototype._update_pagination_props = function(total) {
 	// pages fix vars
 
 	// Normalize to numbers and ensure values are non-negative to prevent unexpected calculations (e.g., NaN).
-	self.total	= Math.max(0, Number(total) || 0)
+	const unknown	= total===null
+	self.total		= unknown ? null : Math.max(0, Number(total) || 0)
 
 	limit		= Number(limit)
 	offset		= Number(offset)
@@ -331,7 +411,7 @@ paginator.prototype._update_pagination_props = function(total) {
 
 	// Calculate total pages. Handle 'limit' being zero to avoid division by zero.
 	// If total > 0 but limit is 0, it implies one "page" of all items.
-	self.total_pages = self.limit > 0 ? Math.ceil(self.total / self.limit) : (self.total > 0 ? 1 : 0);
+	self.total_pages = unknown ? null : count_pages(self.total, self.limit)
 
 	// Calculate current page number.
 	// Assuming get_page_number handles cases where offset/limit lead to invalid page numbers.
@@ -350,7 +430,7 @@ paginator.prototype._update_pagination_props = function(total) {
 	self.offset_first	= 0;
 	self.offset_prev	= (self.offset > self.limit) ? self.offset - self.limit : 0
 	self.offset_next	= self.offset + self.limit
-	self.offset_last	= self.limit * (self.total_pages -1)
+	self.offset_last	= unknown ? null : self.limit * (self.total_pages -1)
 }//end _update_pagination_props
 
 
@@ -590,7 +670,7 @@ paginator.prototype.get_page_row_end = function(page_row_begin, item_per_page, t
 		return 0
 	}
 	const page_row_end = page_row_begin + item_per_page -1;
-	if (page_row_end > total_records) {
+	if (total_records!==null && page_row_end > total_records) {
 		return total_records
 	}
 
@@ -621,7 +701,7 @@ paginator.prototype.go_to_page_json = function(page) {
 		const current_page	= self.page_number
 
 	// check valid page
-		if (page==current_page || page<1 || page>total_pages) {
+		if (page==current_page || page<1 || (total_pages!==null && page>total_pages)) {
 			console.log("[go_to_page_json] Invalid page:", page);
 			return false
 		}

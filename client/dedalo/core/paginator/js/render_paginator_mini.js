@@ -187,7 +187,6 @@ const get_content_data = async function(self) {
 		const total_pages		= self.total_pages
 		const page_number		= self.page_number
 		const prev_page_offset	= self.prev_page_offset
-		const next_page_offset	= self.next_page_offset
 		const page_row_begin	= self.page_row_begin
 		const page_row_end		= self.page_row_end
 		const offset_first		= self.offset_first
@@ -196,7 +195,7 @@ const get_content_data = async function(self) {
 		const offset_last		= self.offset_last
 
 	// display none with empty case, or when pages are <2
-		if (!total_pages || total_pages<2) {
+		if (self.is_single_page()) {
 			const wrap_rows_paginator = ui.create_dom_element({
 				element_type	: 'div',
 				// total_pages appended as extra class for easier debugging via DevTools
@@ -257,7 +256,7 @@ const get_content_data = async function(self) {
 				title			: (get_label.next_page || 'Next page'),
 				parent			: paginator_div_links
 			})
-			if(next_page_offset<total) {
+			if(self.has_next_page()) {
 				// active: next page exists only when its start offset is still within the total count
 				const mousedown_handler = (e) => {
 					e.stopPropagation()
@@ -303,7 +302,7 @@ const get_content_data = async function(self) {
 		// 	parent			: paginator_info
 		// })
 		// displayed_records
-		const total_label = new Intl.NumberFormat(locale, {}).format(total);
+		const total_label = total===null ? '?' : new Intl.NumberFormat(locale, {}).format(total);
 		ui.create_dom_element({
 			element_type	: 'span',
 			class_name		: 'page_info',

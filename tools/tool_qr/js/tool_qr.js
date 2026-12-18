@@ -275,8 +275,8 @@ tool_qr.prototype.load_section = async function() {
 		if (typeof section.get_total==='function') {
 			// the FILTERED count: the same sqo the rows were read with
 			const server_total = await section.get_total(section.rqo?.sqo || request_config_dedalo.sqo)
-			if (Number.isFinite(Number(server_total))) {
-				total = Number(server_total)
+			if (Number.isFinite(server_total)) {
+				total = server_total
 			}
 		}
 		section.total		= total

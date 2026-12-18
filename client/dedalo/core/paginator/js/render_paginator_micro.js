@@ -188,7 +188,6 @@ const get_content_data = async function(self) {
 		const total_pages		= self.total_pages
 		const page_number		= self.page_number
 		const prev_page_offset	= self.prev_page_offset
-		const next_page_offset	= self.next_page_offset
 		// const page_row_begin	= self.page_row_begin
 		// const page_row_end		= self.page_row_end
 		const offset_first		= self.offset_first
@@ -197,7 +196,7 @@ const get_content_data = async function(self) {
 		const offset_last		= self.offset_last
 
 	// display none with empty case, or when pages are <2 and show_all_status is not set
-		if((!total_pages || total_pages<2) && !self.show_all_status) {
+		if(self.is_single_page() && !self.show_all_status) {
 			const wrap_rows_paginator = ui.create_dom_element({
 				element_type	: 'div',
 				class_name		: 'content_data paginator display_none ' + total_pages
@@ -209,11 +208,11 @@ const get_content_data = async function(self) {
 		const fragment = new DocumentFragment()
 
 	// show_all_button. Don't show in mosaics of 1 item (limit 1)
-		if ( total_pages>1 ) {
+		if ( !self.is_single_page() ) {
 
 			// show all
 				if (self.limit>1 && self.show_interface.show_all ) {
-					if (!self.show_all_status && total_pages>1) {
+					if (!self.show_all_status) {
 
 						const show_all_button = ui.create_dom_element({
 							element_type	: 'div',
@@ -238,7 +237,7 @@ const get_content_data = async function(self) {
 				ui.create_dom_element({
 					element_type	: 'span',
 					class_name		: 'displayed_total_records',
-					text_content	: `${total} `,
+					text_content	: `${total ?? '?'} `,
 					parent			: fragment
 				})
 
@@ -290,7 +289,7 @@ const get_content_data = async function(self) {
 						title			: (get_label.next_page || 'Next page'),
 						parent			: paginator_div_links
 					})
-					if(next_page_offset<total) {
+					if(self.has_next_page()) {
 						const mousedown_handler = (e) => {
 							e.stopPropagation()
 							self.paginate(offset_next)
@@ -327,7 +326,7 @@ const get_content_data = async function(self) {
 					ui.create_dom_element({
 						element_type	: 'span',
 						class_name		: 'page_info',
-						text_content	: `${page_number}-${total_pages}`,
+						text_content	: `${page_number}-${total_pages ?? '?'}`,
 						parent			: paginator_info
 					})
 
@@ -365,7 +364,7 @@ const get_content_data = async function(self) {
 			ui.create_dom_element({
 				element_type	: 'span',
 				class_name		: 'displayed_total_records',
-				text_content	: `: ${total}`,
+				text_content	: `: ${total ?? '?'}`,
 				parent			: paginator_info
 			})
 		}

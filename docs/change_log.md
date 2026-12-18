@@ -279,6 +279,11 @@ Merged since the last release; these ship with the next one.
 
     In the transcription, translation, time code and transcription print tools, if the new language failed to load, or a second language was chosen before the first had loaded, the selector named one language while the editor showed the text of another; the next correction then replaced the wrong language's text. Now the text being written is saved first, in its own language, the editor takes no input while the new language loads, and if it cannot load the tool stays in the previous language and says why.
 
+- **A list keeps paging when its record count fails, and counts again after a delete**
+
+    - When the server cannot count a list's records, the paginator shows *?* as the total and the next page stays reachable. Before, it said *0 to 0 of 0* beside the visible rows and paging was disabled.
+    - Deleting a record while the list was still being counted no longer leaves the old total on screen.
+
 - **Links made by an MCP assistant or an acquisition tool now carry the relation type of their field.**
 
     Every such link was stored with the general type. On a field that declares another one, such as an indexation, the link was saved but did not appear among the references of the linked record, and the assistant could not remove it. Links are now stored exactly as if they were made by hand.

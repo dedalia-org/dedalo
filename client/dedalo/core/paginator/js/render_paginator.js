@@ -234,7 +234,7 @@ const get_content_data = async function(self) {
 			// active_value
 			// next_page_offset >= total means we are on the last page; disable the button.
 			const update_offset_next = (value) => {
-				if(self.next_page_offset<self.total) {
+				if(self.has_next_page()) {
 					paginator_next.classList.remove('inactive')
 					const mousedown_handler = (e) => {
 						e.stopPropagation()
@@ -368,6 +368,8 @@ const get_content_data = async function(self) {
 			// page_globals.locale was disabled intentionally; do not re-enable without
 			// verifying locale availability at render time across all caller contexts.
 			const locale = 'es-ES' // (page_globals.locale ?? 'es-CL').replace('_', '-')
+			// null = the count could not be known (paginator.get_total)
+			const format_count = (value) => value===null ? '?' : new Intl.NumberFormat(locale, {}).format(value)
 			const total_pages_node	= ui.create_dom_element({
 				element_type	: 'span',
 				class_name		: 'page_info inactive',
@@ -377,7 +379,7 @@ const get_content_data = async function(self) {
 			// active_value
 			// Replaces "Loading data ..." with "of <total_pages>" once the DB responds.
 			const update_total_pages = (value) => {
-				const total_pages_label	= new Intl.NumberFormat(locale, {}).format(value);
+				const total_pages_label	= format_count(value)
 				total_pages_node.textContent = (get_label.of || 'of') + ' ' + total_pages_label
 				total_pages_node.classList.remove('inactive')
 			}
@@ -398,7 +400,7 @@ const get_content_data = async function(self) {
 			// X / Y / Z placeholders that are replaced with locale-formatted numbers.
 			// Falls back to a plain English string when the label is not available.
 			const update_total = (value) => {
-				const total_label = new Intl.NumberFormat(locale, {}).format(value);
+				const total_label = format_count(value)
 				// displayed_records_label . Using legacy format label from v5 in PHP
 				const displayed_records_label = get_label.records_displayed
 					? (() => {

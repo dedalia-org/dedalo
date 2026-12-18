@@ -318,8 +318,8 @@ const get_content_data = async function(self) {
 		// When no filter is active, prefix the count with "All" to make clear the
 		// operation will touch every record in the section, not just the visible subset.
 		const total_label		= (filter_empty === false)
-			? String(total)
-			: all_records_label+' - '+total
+			? String(total ?? '?')
+			: all_records_label+' - '+(total ?? '?')
 		// The sentence is built as NODES: the label template keeps its two
 		// placeholders ({0} the field, {1} the count) and each is emitted as a
 		// <strong> TEXT node — the field label is ontology text, never markup
@@ -365,7 +365,7 @@ const get_content_data = async function(self) {
 
 			// propagate_component_data
 				const confirm_msg = 'Action to do: ' + action
-				+ '\n ' + (get_label.total || 'Total') + ': '  + total
+				+ '\n ' + (get_label.total || 'Total') + ': '  + (total ?? '?')
 				+ '\n' + (get_label.sure || 'Sure?')
 				if (!confirm(confirm_msg)) {
 					return

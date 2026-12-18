@@ -1086,6 +1086,7 @@ section.prototype.build = async function(autoload=false) {
 					self.rqo.sqo.limit	= 1
 					self.rqo.sqo.offset	= 0
 					// total 1 lets the paginator render its single-record state
+					self.invalidate_total()
 					self.total = 1
 				}else{
 					// fill values that are not defined previously with safe fallback to defaults (check null and undefined cases)
@@ -1118,6 +1119,7 @@ section.prototype.build = async function(autoload=false) {
 							// fix offset to 0 but do not store the value
 							self.rqo.sqo.offset = 0
 							// reset total to 1 to allow paginator render properly
+							self.invalidate_total()
 							self.total = 1
 						}
 					}
@@ -2397,12 +2399,12 @@ section.prototype.navigate_to_new_section = async function(section_id) {
 			sqo.filter = null
 
 			// reset total and force to re-calculate it
-			self.total = null;
+			self.invalidate_total()
 			const total = await self.get_total(sqo);
 
 			// offset
 			// Set the new offset based on the real unfiltered records count.
-			sqo.offset = total - 1;
+			sqo.offset = Math.max(0, (total || 1) - 1);
 
 		}else{
 
@@ -2609,7 +2611,8 @@ section.prototype._total_promise = null; // Initialize this property once, likel
 *
 * @param {Object} [sqo] - Optional custom Search Query Object for a filtered count.
 *   When omitted, the instance's own `self.rqo.sqo` is used and the result is cached.
-* @returns {Promise<number>} Resolves to the total record count as an integer
+* @returns {Promise<number|null>} Resolves to the total record count as an integer, or
+*   null when the server refused the count: UNKNOWN, never 0 (RCZ-227)
 * @throws {Error} Re-throws any API or network error after clearing the pending promise
 */
 section.prototype.get_total = async function(sqo) {
@@ -2643,6 +2646,13 @@ section.prototype.get_total = async function(sqo) {
 	// If a promise to fetch the (default) total is already pending, reuse it for debouncing/queueing.
 		if (use_cache && self._total_promise && self._total_key===total_key) {
 			return self._total_promise;
+		}
+
+	// ticket. The default count in course: a new query or an invalidation
+	// (invalidate_total) replaces it, and a count without the current ticket is dropped
+		const ticket = {}
+		if (use_cache) {
+			self._total_ticket = ticket
 		}
 
 	// Create a new promise for the current API call.
@@ -2684,14 +2694,14 @@ section.prototype.get_total = async function(sqo) {
 				// API error case
 					// (!) a refused count settles like a thrown one: release the pending
 					// promise, or every later get_total for this query reuses the
-					// resolved-undefined answer and the section never shows a total again
+					// resolved answer and the section never shows a total again
 					// (RCY-299)
 					if ( request_failed(api_count_response) ) {
 						console.error('Error on count total : api_count_response:', api_count_response.error);
-						if (use_cache && self._total_key===total_key) {
+						if (self._total_ticket===ticket) {
 							self._total_promise = null;
 						}
-						return
+						return null
 					}
 
 				// set result
@@ -2699,7 +2709,7 @@ section.prototype.get_total = async function(sqo) {
 
 				// only cache the default/unfiltered count on the instance, and only while it
 				// is still the current query (a superseded count must not overwrite it)
-				if (use_cache && self._total_key===total_key) {
+				if (self._total_ticket===ticket) {
 					self.total = total
 					// Once the operation completes (successfully), clear the promise
 					// so that future calls to get_total will trigger a new API request.
@@ -2714,7 +2724,7 @@ section.prototype.get_total = async function(sqo) {
 
 				// In case of an error, clear the promise so that the next call to get_total
 				// will attempt to re-fetch the total, rather than endlessly returning a rejected promise.
-				if (use_cache && self._total_key===total_key) {
+				if (self._total_ticket===ticket) {
 					self._total_promise = null;
 				}
 
@@ -2731,6 +2741,28 @@ section.prototype.get_total = async function(sqo) {
 
 	return total_promise; // Return the promise that was just created
 }//end get_total
+
+
+
+/**
+* INVALIDATE_TOTAL
+* The records or the query changed: the known total and any count in course (the
+* section's and its paginator's) describe what was there before. A count sent before a
+* delete has the same query, so it was shared and cached as the total after it (RCZ-242).
+* The ONE way to forget a section's total: no caller nulls it by hand
+* (client_section_total_census).
+* @returns {void}
+*/
+section.prototype.invalidate_total = function() {
+
+	const self = this
+
+	self.total			= null
+	self._total_promise	= null
+	self._total_key		= null
+	self._total_ticket	= null
+	self.paginator?.invalidate_total()
+}//end invalidate_total
 
 
 

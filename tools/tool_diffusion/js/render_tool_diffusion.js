@@ -377,7 +377,7 @@ const get_content_data = async function(self) {
 			? 1
 			: await self.caller.get_total()
 		const locale		= 'es-ES' // (page_globals.locale ?? 'es-CL').replace('_', '-')
-		const total_label	= new Intl.NumberFormat(locale, {}).format(total);
+		const total_label	= total===null ? '?' : new Intl.NumberFormat(locale, {}).format(total); // null = the count was refused
 		ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'info_text',

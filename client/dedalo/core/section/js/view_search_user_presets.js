@@ -690,7 +690,7 @@ export const render_column_remove = function(options) {
 					section.rqo.sqo.offset = 0
 
 					// force to recalculate total records
-					section.total = null
+					section.invalidate_total()
 					// refresh section section
 					await section.refresh()
 

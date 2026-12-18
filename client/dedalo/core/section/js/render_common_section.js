@@ -158,7 +158,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 		// with the current total so the user knows how many records are affected.
 		const id_label 		= section_id
 			? section_id
-			: get_label.all_records_found || 'All records found' + ' ('+total+')'
+			: get_label.all_records_found || 'All records found' + ' ('+(total ?? '?')+')'
 
 	// header
 		const header = ui.create_dom_element({
@@ -266,7 +266,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 				})
 				.then(async () => {
 					// force recalculation of total records
-					section.total = null
+					section.invalidate_total()
 					// refresh section
 					await section.refresh()
 					// fire modal event on_close
@@ -308,7 +308,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 				})
 				.then(async () => {
 					// force recalculation of total records
-					section.total = null
+					section.invalidate_total()
 					// refresh section
 					await section.refresh()
 					// fire modal on_close
@@ -708,6 +708,9 @@ export const render_list_pager = function(self, size) {
 	if (typeof self.get_total==='function') {
 		self.get_total()
 		.then(total => {
+			if (total===null) {
+				throw new Error('count refused')
+			}
 			const pages = Math.ceil(total / limit)
 			page_info.textContent += ' ' + (get_label.of || 'of') + ' '
 				+ new Intl.NumberFormat('es-ES').format(pages)

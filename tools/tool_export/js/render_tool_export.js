@@ -2905,7 +2905,7 @@ const render_presets_ui = function(self, parent) {
 
 					// force refresh the presets list
 					if (self.user_presets_section) {
-						self.user_presets_section.total = null
+						self.user_presets_section.invalidate_total()
 						await self.user_presets_section.refresh()
 					}
 

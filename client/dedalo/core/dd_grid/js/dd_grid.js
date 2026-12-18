@@ -173,8 +173,8 @@ dd_grid.prototype.build	= async function(autoload=false) {
 * `prevent_lock` is set on the count rqo so the server skips the advisory record
 * lock that would normally be acquired for a 'read' action.
 *
-* @returns {Promise<number|undefined>} The total record count stored in
-*   `self.rqo.sqo.total`, or undefined if the API call fails.
+* @returns {Promise<number|null>} The total record count stored in
+*   `self.rqo.sqo.total`, or null (unknown) if the API call fails.
 */
 dd_grid.prototype.get_total = async function() {
 
@@ -185,13 +185,15 @@ dd_grid.prototype.get_total = async function() {
 			return self.rqo.sqo.total
 		}
 
+	// the query counted: the sqo without its page and its known total
+	const count_sqo = ({limit, offset, total, ...sqo}) => sqo
+
 	const rqo_count = clone(self.rqo)
 
 	rqo_count.action = 'count'
 	rqo_count.prevent_lock = true
-	delete rqo_count.sqo.limit
-	delete rqo_count.sqo.offset
-	delete rqo_count.sqo.total
+	rqo_count.sqo = count_sqo(rqo_count.sqo)
+	const counted = JSON.stringify(rqo_count.sqo)
 
 	const api_count_response = await data_manager.request({
 		body		: rqo_count,
@@ -201,14 +203,18 @@ dd_grid.prototype.get_total = async function() {
 	// API error case
 		if ( request_failed(api_count_response) ) {
 			console.error('Error on count total : api_count_response:', api_count_response.error);
-			return
+			return null
 		}
 
-	// set result
-		self.rqo.sqo.total = response_data(api_count_response).total
+	// set result, unless the query changed meanwhile (a section unchecked): the count
+	// is then the old query's (RCZ-242)
+		const total = response_data(api_count_response).total
+		if (JSON.stringify(count_sqo(self.rqo.sqo))===counted) {
+			self.rqo.sqo.total = total
+		}
 
 
-	return self.rqo.sqo.total
+	return total
 }//end get_total
 
 

@@ -1020,6 +1020,7 @@ const get_filter_section = async function (self, filter_section_container) {
 				// Null total forces a fresh count call in dd_grid.get_total().
 				self.rqo.sqo.offset = 0
 				self.rqo.sqo.total = null
+				self.paginator?.invalidate_total()
 
 				self.refresh()
 			})

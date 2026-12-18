@@ -1861,7 +1861,12 @@ search.prototype.update_state = async function(options) {
 			const read_state = snapshot_read_state(caller_instance)
 
 		// rqo.sqo update
-			caller_instance.total						= null
+			// a section drops its total and any count in course; an area has no counted total
+			if (typeof caller_instance.invalidate_total==='function') {
+				caller_instance.invalidate_total()
+			}else{
+				caller_instance.total = null
+			}
 			caller_instance.rqo.sqo.limit				= limit
 			caller_instance.rqo.sqo.offset				= offset
 			caller_instance.rqo.sqo.filter				= filter
