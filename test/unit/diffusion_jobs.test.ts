@@ -14,11 +14,12 @@
  * fake element/section tipos can never collide with real diffusion targets.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import type { DiffusionJobSpec, JobLease } from '../../src/diffusion/jobs/queue.ts';
 import {
+	checkpointJob,
 	claimNextQueuedJob,
 	countQueuedJobs,
 	deleteJobsForTests,
@@ -36,6 +37,7 @@ import {
 	sweepStaleJobs,
 	updateJobProgress,
 } from '../../src/diffusion/jobs/queue.ts';
+import * as runLedger from '../../src/diffusion/jobs/run_ledger.ts';
 import { appendRunLedger, clearRunLedger } from '../../src/diffusion/jobs/run_ledger.ts';
 import { checkpointErrorLines } from '../../src/diffusion/jobs/run_report.ts';
 import {
@@ -301,6 +303,48 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect((failedRow?.result?.error as { code?: string })?.code).toBe('diffusion.runner_lost');
 		// What its committed batches reported is still owed (jobs/run_report.ts).
 		expect(failedRow?.result?.errors).toEqual(['zz run line', 'zz writer line']);
+	});
+
+	test("a run that checkpoints BETWEEN the sweep's read and its UPDATE is alive: never requeued, never failed", async () => {
+		const slow = await enqueueDiffusionJob({
+			ownerUserId: OWNER_A,
+			clientProcessId: `process_diffusion_${OWNER_A}_jobtest9_jobsec1`,
+			spec: spec('jobtest9', 'jobsec1'),
+		});
+		const jobId = slow.job.job_id;
+		createdJobIds.push(jobId);
+		await sql.unsafe(
+			`UPDATE "${DIFFUSION_JOBS_TABLE}"
+			 SET state = 'running', attempt = 3, max_attempts = 3, checkpoint = $2::text::jsonb,
+			     heartbeat_at = now() - interval '1 hour'
+			 WHERE job_id = $1`,
+			[jobId, JSON.stringify(REPORTED)],
+		);
+		const original = runLedger.staleRunReports;
+		let readStale = false; // FLOOR: the sweep's read did find the run stale
+		const between = spyOn(runLedger, 'staleRunReports').mockImplementation(async (seconds) => {
+			const reports = await original(seconds);
+			readStale = jobId in reports;
+			await checkpointJob({ job_id: jobId, attempt: 3 }, { ...REPORTED, batch_seq: 2 });
+			return reports;
+		});
+		let swept: Awaited<ReturnType<typeof sweepStaleJobs>>;
+		try {
+			swept = await sweepStaleJobs(20);
+		} finally {
+			between.mockRestore();
+		}
+		expect(readStale).toBe(true);
+		expect([...swept.requeued, ...swept.failed, ...swept.refused]).not.toContain(jobId);
+		const row = await getJobById(jobId);
+		expect(row?.state).toBe('running');
+		expect(row?.attempt).toBe(3);
+		// control: stale again and silent, the same sweep does fail it
+		await sql.unsafe(
+			`UPDATE "${DIFFUSION_JOBS_TABLE}" SET heartbeat_at = now() - interval '1 hour' WHERE job_id = $1`,
+			[jobId],
+		);
+		expect((await sweepStaleJobs(20)).failed).toContain(jobId);
 	});
 
 	test('checkpointErrorLines: the run and writer lines of a v2 checkpoint, nothing from any other', () => {

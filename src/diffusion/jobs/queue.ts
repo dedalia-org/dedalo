@@ -77,6 +77,7 @@ import {
 	EXCLUSION_TOOL,
 	excludedElementTipos,
 } from '../api/excluded_elements.ts';
+import { staleRunReports } from './run_ledger.ts';
 import { checkpointErrorLines } from './run_report.ts';
 import type { DiffusionJobState } from './schema.ts';
 import { DIFFUSION_JOBS_TABLE, ensureDiffusionJobTables } from './schema.ts';
@@ -975,31 +976,6 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 		await notifyProgress(job.job_id);
 	}
 	return { requeued, failed, refused, refusedCode: block.error.code };
-}
-
-/**
- * What the failure record of each stale run keeps of the lines its committed batches
- * reported (jobs/run_report.ts). A plain read, no lock: the sweep's own statement
- * re-asks whether the run is stale and locks it, and a checkpoint stamps the heartbeat,
- * so a run it still finds stale holds the checkpoint read here. Nothing reported keeps
- * no key — the batch the runner died in reported to nobody, so an empty list would
- * claim more than is known.
- */
-async function staleRunReports(
-	staleAfterSeconds: number,
-): Promise<Record<string, { errors?: string[] }>> {
-	const rows = (await sql.unsafe(
-		`SELECT job_id, checkpoint FROM "${DIFFUSION_JOBS_TABLE}"
-		  WHERE state = 'running'
-		    AND (heartbeat_at IS NULL OR heartbeat_at < now() - make_interval(secs => $1))`,
-		[staleAfterSeconds],
-	)) as { job_id: string; checkpoint: unknown }[];
-	return Object.fromEntries(
-		rows.map(({ job_id, checkpoint }) => {
-			const errors = checkpointErrorLines(checkpoint);
-			return [job_id, errors.length === 0 ? {} : { errors }];
-		}),
-	);
 }
 
 /**

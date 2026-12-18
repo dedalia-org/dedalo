@@ -25,6 +25,7 @@ import { DedaloError } from '../../core/errors/index.ts';
 import type { RunLedgerEvent } from '../resolve/frontier_ledger.ts';
 import type { ArtifactEvent, ManifestEntry } from '../writers/types.ts';
 import type { JobLease } from './queue.ts';
+import { checkpointErrorLines } from './run_report.ts';
 import { DIFFUSION_JOB_LEDGER_TABLE, DIFFUSION_JOBS_TABLE } from './schema.ts';
 
 /** Rows per page / FETCH of the ledger readers (bounded memory whatever the run's size). */
@@ -258,4 +259,29 @@ export function removedIdsFor(
 		);
 		for await (const row of rows) yield row.section_id;
 	})();
+}
+
+/**
+ * What the failure record of each stale run keeps of the lines its committed batches
+ * reported (jobs/run_report.ts). A plain read, no lock: the sweep's own statement
+ * re-asks whether the run is stale and locks it, and a checkpoint stamps the heartbeat,
+ * so a run it still finds stale holds the checkpoint read here. Nothing reported keeps
+ * no key — the batch the runner died in reported to nobody, so an empty list would
+ * claim more than is known. Gate: diffusion_jobs (a checkpoint BETWEEN the two).
+ */
+export async function staleRunReports(
+	staleAfterSeconds: number,
+): Promise<Record<string, { errors?: string[] }>> {
+	const rows = (await sql.unsafe(
+		`SELECT job_id, checkpoint FROM "${DIFFUSION_JOBS_TABLE}"
+		  WHERE state = 'running'
+		    AND (heartbeat_at IS NULL OR heartbeat_at < now() - make_interval(secs => $1))`,
+		[staleAfterSeconds],
+	)) as { job_id: string; checkpoint: unknown }[];
+	return Object.fromEntries(
+		rows.map(({ job_id, checkpoint }) => {
+			const errors = checkpointErrorLines(checkpoint);
+			return [job_id, errors.length === 0 ? {} : { errors }];
+		}),
+	);
 }
