@@ -4,6 +4,7 @@
 
 import { elements } from './elements.js'
 import {get_instance} from '../../../core/common/js/instances.js'
+import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty, component_common} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
@@ -2708,6 +2709,37 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		dialog.restore()
 		spy.restore()
 		await teardown(instance)
+	});
+
+
+
+	// PICK is what the legs below hand over: here it is what change_value PUBLISHES
+	it(`map_update_coordinates: the event a real portal publishes tells a pick from a removal`, async function() {
+
+		const portal = await get_instance({
+			model : 'component_portal', tipo : 'test80', section_tipo : 'test3', section_id : 1,
+			mode : 'edit', lang : 'lg-nolan', id_variant : 'geo_pick_' + Date.now()
+		})
+		await portal.build(true)
+		const received = []
+		const token = event_manager.subscribe('update_value_' + portal.id_base, (payload) => { received.push(payload) })
+		const original_request = data_manager.request
+		data_manager.request = async (options) => options.body?.action==='save'
+			? { ok : true, data : { context : [], data : [] } }
+			: original_request.call(data_manager, options)
+		try {
+			const insert = { action : 'insert', id : null, value : { section_tipo : 'test3', section_id : '2' } }
+			const remove = { action : 'remove', id : 1, value : null }
+			await portal.change_value({ changed_data : [Object.freeze(insert)], refresh : false })
+			await portal.change_value({ changed_data : [Object.freeze(remove)], refresh : false, remove_dialog : () => true })
+			assert.deepEqual(received.map(el => el.changed_data?.map(change => change.action)), [['insert'], ['remove']])
+			assert.equal(received[0].caller, portal)
+			assert.equal(received[0].changed_data[0].action, PICK[0].action)
+		} finally {
+			data_manager.request = original_request
+			event_manager.unsubscribe(token)
+			await portal.destroy(true, true, true)
+		}
 	});
 
 

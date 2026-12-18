@@ -132,3 +132,18 @@ released, so it does). A door that rendered the answer's payload as the current 
 replay that EXECUTES (the original never landed) is the gesture's own creation: unmarked.
 Gate: `test_unsaved_guard` (UNKNOWN-OUTCOME CREATION: the replayed answer is marked and said
 once; an executed replay and a fresh creation are not; the real portal door re-reads).
+
+## Addendum 2026-12-18 — a TOOL that creates records goes through the same door (RCZ-240/288)
+
+No wire change. The tool actions that create records from one click now go out through
+`request_once` (keyed, one hold per door and content), never `retries: 1`:
+`tool_import_dedalo_csv`, `tool_import_files`, `tool_import_marc21` and `tool_import_zotero`
+(`import_files`), `tool_import_rdf` (`get_rdf_data`) and `tool_posterframe`
+(`create_identifying_image`). After a lost answer, repeating the action is answered from the
+first call instead of importing again. A hold whose original is still executing is reported as
+such (`earlier_creation.in_flight`) and nothing is sent.
+
+Exempt, each with its reason in the gate: the acquisition commits (an unknown outcome locks
+the panel until the operator decides), and the actions that create only their own run record
+or converge (find, else create). Gate: `client_unknown_outcome_save` (the creating tools are
+derived from the calls of their server code).

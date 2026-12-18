@@ -112,6 +112,41 @@ describe('TOOL_IDENTIFY clusters: a run keeps the place it reports into (RCZ-259
 		}
 	});
 
+	it('the block being written takes no input; the other group does', async () => {
+		const s = await situation(2);
+		const locked = () => {
+			const controls = [...s.block(0).querySelectorAll('button, input')];
+			assert.isAbove(controls.length, 4);
+			assert.deepEqual(
+				controls.filter((el) => !el.disabled).map((el) => el.className),
+				[],
+			);
+			s.block(0).querySelector('.identify_promote_button').click();
+			s.block(0).querySelector('.identify_promote_review').click();
+		};
+		try {
+			await s.promote(0);
+			locked();
+			assert.equal(s.runs.length, 1);
+			assert.isFalse(s.block(1).querySelector('.identify_promote_button').disabled);
+			s.runs[0]('failed');
+			const retry = await wait_for(
+				() => s.block(0).querySelector('.identify_promote_retry'),
+				'the report, where it was written',
+			);
+			retry.click();
+			await wait_for(() => s.runs.length === 2, 'the retry run');
+			locked();
+			s.runs[1]('attached');
+			await wait_for(
+				() => s.block(0).querySelector('.identify_promote_result.attached'),
+				'its report',
+			);
+		} finally {
+			s.container.remove();
+		}
+	});
+
 	it('with two groups being written it comes back only after the last', async () => {
 		const s = await situation(2);
 		try {

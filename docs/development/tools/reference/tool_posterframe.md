@@ -41,7 +41,7 @@ The per-section portal resolution is an internal helper, not a separately expose
 Two distinct dispatch paths matter here:
 
 - **Posterframe create/delete** buttons call `self.create_posterframe()` / `self.delete_posterframe()`, which delegate to the **AV component's own** methods (`component_av.prototype.create_posterframe` / `delete_posterframe`). Those hit the **`dd_component_av_api`**, *not* this tool — the tool is only the UI host for them, and they read the frame from the player's `video.currentTime`.
-- **Create identifying image** button calls `self.create_identifying_image(item_value, current_time)`, which *does* go to `tool_posterframe` via `dd_tools_api` / `tool_request` (source built by `create_source(self, 'create_identifying_image')`), with `retries:1` and a 120 s timeout. The selector that supplies `item_value` is filled by `self.get_ar_identifying_image()` → the `get_ar_identifying_image` server action.
+- **Create identifying image** button calls `self.create_identifying_image(item_value, current_time)`, which *does* go to `tool_posterframe` via `dd_tools_api` / `tool_request` (source built by `create_source(self, 'create_identifying_image')`), through `request_once` (after a lost answer, pressing the button again does not create a second record) and with a 120 s timeout. The selector that supplies `item_value` is filled by `self.get_ar_identifying_image()` → the `get_ar_identifying_image` server action.
 
 Both tool actions confirm with the user before running. The posterframe image preview falls back to `page_globals.fallback_image` on load error.
 
@@ -92,7 +92,7 @@ const rqo = {
         current_time : self.main_element.video.currentTime // e.g. 872.4 (seconds)
     }
 }
-// data_manager.request({ body: rqo, retries: 1, timeout: 120000 })
+// request_once('posterframe.create_identifying_image|' + what, { body: rqo, timeout: 120 * 1000 })
 ```
 
 Server reply on success:

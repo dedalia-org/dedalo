@@ -1260,6 +1260,35 @@ describe('TS_OBJECT : ', function() {
 				while (!refreshed() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25))
 				const after_add = sent.slice(sent.indexOf('add_child') + 1)
 				assert.equal(after_add.includes('get_children_data'), true, 'the node was not refreshed (callback never called)')
+
+				// RCZ-228: the handler could not link — the term this drop created goes, and only it
+				const deletes = []
+				const passing = data_manager.request
+				let refuse = false
+				data_manager.request = async (options) => {
+					if (options.body?.action!=='delete') return passing(options)
+					deletes.push(options.body)
+					return refuse
+						? { ok : false, error : new ApiError({code : 'perm.denied', source : 'server', message : 'no delete'}) }
+						: { ok : true, data : [900169] }
+				}
+				try {
+					requests = []
+					assert.ok(await published[0].discard())
+					assert.equal(deletes.length, 1)
+					assert.equal(deletes[0].source.section_tipo, published[0].new_ts_section.section_tipo)
+					assert.equal(deletes[0].source.delete_mode, 'delete_record')
+					assert.equal(deletes[0].sqo.limit, 1)
+					assert.deepEqual(deletes[0].sqo.filter_by_locators, [{
+						section_tipo	: published[0].new_ts_section.section_tipo,
+						section_id		: 900169
+					}])
+					assert.include(requests, 'get_children_data', 'the node is shown again')
+					refuse = true
+					assert.notOk(await published[0].discard(), 'a refused delete is not a done one')
+				} finally {
+					data_manager.request = passing
+				}
 			} finally {
 				release()
 				event_manager.unsubscribe(token)

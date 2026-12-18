@@ -136,7 +136,7 @@ Node definition (shape):
     "parent"       : "rsc197",
     "section_tipo" : "rsc197",
     "lg-eng"       : "Birth town",
-    "lg-spa"       : "Localidad de nacimiento",
+    "lg-spa"       : "Municipio de nacimiento",
     "translatable" : false,
     "properties"   : { }
 }

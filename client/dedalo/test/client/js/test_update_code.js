@@ -2374,10 +2374,18 @@ describe('UPDATE_CODE the poll of /health after the restart', () => {
 		}
 		return null;
 	};
-	const start = () => {
+	const start = (expected_digest = null) => {
 		const body_response = document.createElement('div');
 		container.appendChild(body_response);
-		track_process(1, 'zz.json', body_response, '7.0.1', null, false, 'zz_update_code_rollback');
+		track_process(
+			1,
+			'zz.json',
+			body_response,
+			'7.0.1',
+			expected_digest,
+			false,
+			'zz_update_code_rollback',
+		);
 		return body_response;
 	};
 
@@ -2417,6 +2425,27 @@ describe('UPDATE_CODE the poll of /health after the restart', () => {
 					1,
 				);
 				assert.ok(body.querySelector(note));
+			} finally {
+				body.remove();
+			}
+		});
+	}
+
+	// a developer build keeps its version: only the archive's digest tells the two apart
+	for (const [served, done] of [
+		['new', true],
+		['old', false],
+	]) {
+		it(`the same version with the ${served} archive ${done ? 'is done' : 'is a rollback'}`, async () => {
+			health = answer(200, '7.0.1', done ? 'CONFIRMED' : 'ROLLED_BACK_CODE');
+			health.body.install_digest = served.repeat(8);
+			const body = start('new'.repeat(8));
+			try {
+				const ended = await until(() =>
+					body.querySelector('.update_done, .dd_note.state_warning, .state_danger'),
+				);
+				assert.ok(ended, 'it ends');
+				assert.equal(body.querySelector('.update_done') !== null, done);
 			} finally {
 				body.remove();
 			}

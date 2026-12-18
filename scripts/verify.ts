@@ -118,6 +118,8 @@ const TRIPWIRES = [
 	'test/unit/wire_field_agreement_tripwire.test.ts',
 	'test/unit/ratchet_integrity_tripwire.test.ts',
 	'test/unit/client_store_principal_key_tripwire.test.ts',
+	'test/unit/client_section_total_census.test.ts',
+	'test/unit/client_component_lang_census.test.ts',
 	'test/unit/component_teardown_tripwire.test.ts',
 	'test/unit/outbound_fetch_tripwire.test.ts',
 	'test/unit/guarded_text_pin_native.test.ts',

@@ -90,3 +90,11 @@ owner question, reported in the C2 hand-over.
 was exempt. The rule is now stated and enforced: a writer of another account's dd134 proves nothing, and
 an account that OUTRANKS the writer (global admin > developer > other) is refused outright
 (`perm.denied`) — WC-2026-12-17-account-rank-guard.
+
+## Addendum 2026-12-18 — the refusal is silent at ONE door (RCZ-225)
+
+No wire change; it corrects **Client** above. `auth.current_password_required` takes the
+DEFAULT toast in `CORE_POLICY`, like any refusal. Only the component save door, which answers
+it by asking for the password, declares it its own (`silent_error`, `component_common`): with
+the code silent everywhere, a write refused at any other door (a tool, a bulk write) said
+nothing at all. Gate: `test_current_password` (d).

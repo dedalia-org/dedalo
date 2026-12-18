@@ -172,6 +172,8 @@ HERMETIC_TRIPWIRES=(
 	test/unit/wire_field_agreement_tripwire.test.ts
 	test/unit/ratchet_integrity_tripwire.test.ts
 	test/unit/client_store_principal_key_tripwire.test.ts
+	test/unit/client_section_total_census.test.ts
+	test/unit/client_component_lang_census.test.ts
 	test/unit/component_teardown_tripwire.test.ts
 	test/unit/outbound_fetch_tripwire.test.ts
 	# SURF-2 (2026-09-30): the pinned single-call door, hermetic by seams (injected

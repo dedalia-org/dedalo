@@ -19,9 +19,13 @@ import { data_manager } from '../../../core/common/js/data_manager.js';
 import { get_instance } from '../../../core/common/js/instances.js';
 import {
 	component_common,
+	has_pending_edit,
 	switch_component_lang,
 } from '../../../core/component_common/js/component_common.js';
 import { change_component_lang } from '../../../tools/tool_lang/js/render_tool_lang.js';
+import { change_component_lang as tc_change_component_lang } from '../../../tools/tool_tc/js/render_tool_tc.js';
+import { render_text_process_options } from '../../../tools/tool_tr_print/js/render_tool_tr_print.js';
+import { tool_tr_print } from '../../../tools/tool_tr_print/js/tool_tr_print.js';
 import { render_transcription_options } from '../../../tools/tool_transcription/js/render_tool_transcription.js';
 
 const section_tipo = 'test3';
@@ -319,6 +323,76 @@ describe('COMPONENT LANGUAGE SWITCH (test17)', function () {
 		assert.isFalse(switched);
 		assert.equal(component.lang, LANG_A);
 		assert.isFalse(component.show_interface.read_only, 'the language shown is editable');
+	});
+
+	it('tool_tc: the preview says the language it shows, loaded or not', async () => {
+		on_read = (lang) => (lang === LANG_B ? refused() : null);
+		const pick = () => tc_change_component_lang({ self: {}, component: component, lang: LANG_B });
+		assert.isFalse(await pick());
+		assert.equal(component.lang, LANG_A);
+		assert.isFalse(component.node.classList.contains('loading'));
+		assert.include(component.data.entries[0].value, 'texto original');
+		on_read = null;
+		assert.isTrue(await pick());
+		assert.equal(component.lang, LANG_B);
+		assert.include(component.data.entries[0].value, 'english text');
+	});
+
+	it('tool_tr_print: the selector, the tool and the printed text name one language, loaded or not', async () => {
+		const tool = Object.assign(new tool_tr_print(), {
+			lang: LANG_A,
+			transcription_component: component,
+			get_tool_label: () => null,
+		});
+		tool.sync_raw_data();
+		const content_data = document.createElement('div');
+		content_data.right_container_text = document.createElement('div');
+		content_data.right_container_text.innerHTML = 'printed before';
+		host.append(content_data, render_text_process_options(tool, content_data));
+		const select = host.querySelector('.lang_container select');
+		if (![...select.options].some((option) => option.value === LANG_B)) {
+			select.add(new Option(LANG_B, LANG_B));
+		}
+		const pick = async () => {
+			select.value = LANG_B;
+			select.dispatchEvent(new Event('change'));
+			await wait_for(
+				() => content_data.right_container_text.classList.contains('loading'),
+				'the switch to start',
+			);
+			await wait_for(
+				() => !content_data.right_container_text.classList.contains('loading'),
+				'the switch to end',
+			);
+		};
+
+		on_read = (lang) => (lang === LANG_B ? refused() : null);
+		await pick();
+		assert.deepEqual([select.value, tool.lang, component.lang], [LANG_A, LANG_A, LANG_A]);
+		assert.include(content_data.right_container_text.textContent, 'printed before');
+
+		on_read = null;
+		await pick();
+		assert.deepEqual([select.value, tool.lang, component.lang], [LANG_B, LANG_B, LANG_B]);
+		assert.include(content_data.right_container_text.textContent, 'english text');
+	});
+
+	// RCZ-244 class: "saved" is the server's word, for the text editor too
+	it("the editor's own save: refused, the text stays unsaved and the next save sends it", async () => {
+		await type_text(' PENDIENTE');
+		const editor = component.text_editor[0];
+		await wait_for(() => editor.is_dirty === true, 'the typing to be taken');
+		const passing = data_manager.request;
+		data_manager.request = async (options) =>
+			options.body?.action === 'save' ? { ok: false, error: refused() } : passing(options);
+		assert.isFalse(await editor.save());
+		assert.isTrue(editor.is_dirty);
+		assert.isTrue(has_pending_edit(component), 'still counted as unsaved');
+		data_manager.request = passing;
+		assert.isTrue(await editor.save());
+		assert.isFalse(editor.is_dirty);
+		assert.isFalse(has_pending_edit(component));
+		assert.include(await stored(LANG_A), 'PENDIENTE');
 	});
 
 	it('the observed "original language" (change_lang) goes through the same door', async () => {

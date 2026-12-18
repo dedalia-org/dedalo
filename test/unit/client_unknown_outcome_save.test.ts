@@ -194,9 +194,59 @@ describe('record-creating doors never re-execute an unknown outcome (RCY-288)', 
 // RCZ-288: a TOOL creates records from one click too, and its action names no creation
 // rqo, so the census above never saw it: the imports went out unkeyed (`retries: 1`)
 // and their buttons re-armed on a lost answer — a second click ran the import again.
-// Derived: every tool whose SERVER names a create primitive, or the mapped importer.
-const TOOL_CREATES =
-	/\b(createSectionRecord|duplicateSectionRecord|toolCreateAccess|importMappedRecords|import_execute\.ts)\b/;
+// Derived from the CALLS: a tool creates when its server calls a create primitive, or any
+// engine function that reaches one — by name, through every `src/` function declaration,
+// to a fixpoint (a hand-written list of primitives missed the hierarchy provisioner).
+const CREATE_PRIMITIVES = [
+	'createSectionRecord',
+	'duplicateSectionRecord',
+	'insertMatrixRecordWithCounter',
+	'toolAddNewElementAccess', // what a tool must mint for a save's `add_new_element`
+	'importMappedRecords',
+];
+/** Functions that reach a primitive without making their callers creators. */
+const NOT_A_CREATION: Readonly<Record<string, string>> = {
+	applyAddNewElement:
+		"the save's `add_new_element` action: refused to a tool without the minted access (a primitive above), so a tool that only saves a value never creates",
+	saveUserActivity: 'the daily statistics row, one per user and day whoever asks',
+};
+
+/** function name → the names it calls, over the top-level functions of `source`. */
+function callsByFunction(source: string, into: Map<string, Set<string>>): void {
+	const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
+	let current: Set<string> | null = null;
+	for (const line of code.split('\n')) {
+		const declared = /^(?:export )?(?:async )?function\*? (\w+)/.exec(line);
+		if (declared !== null) {
+			current = into.get(declared[1] as string) ?? new Set();
+			into.set(declared[1] as string, current);
+		}
+		for (const call of line.slice(declared?.[0].length ?? 0).matchAll(/(\w+)\(/g)) {
+			current?.add(call[1] as string);
+		}
+		if (line === '}') current = null;
+	}
+}
+
+/** Every function name that reaches a create primitive. */
+function creatorNames(calls: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
+	const creators = new Set(CREATE_PRIMITIVES);
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const [name, called] of calls) {
+			if (creators.has(name) || name in NOT_A_CREATION) continue;
+			if ([...called].some((callee) => creators.has(callee))) {
+				creators.add(name);
+				grew = true;
+			}
+		}
+	}
+	return creators;
+}
+
+const namesCalled = (source: string): string[] =>
+	[...source.matchAll(/(\w+)\(/g)].map((call) => call[1] as string);
+
 const TOOL_DOORS: Readonly<Record<string, { once: string } | { exempt: string }>> = {
 	tool_import_dedalo_csv: { once: 'import_files' },
 	tool_import_files: { once: 'import_files' },
@@ -217,6 +267,16 @@ const TOOL_DOORS: Readonly<Record<string, { once: string } | { exempt: string }>
 	},
 	tool_time_machine: {
 		exempt: 'creates only its own run record (dd800); a restore repeated restores the same state',
+	},
+	tool_hierarchy: {
+		exempt:
+			'ensureHierarchy converges: the virtual sections and the root term are found before they are created, so a second run creates nothing',
+	},
+	tool_ontology: {
+		exempt: 'syncOntologyActivation settles the main node of a TLD: found, or created once',
+	},
+	tool_ontology_parser: {
+		exempt: 'a rebuild settles the same main nodes: found, or created once',
 	},
 	tool_update_cache: {
 		exempt: 'creates only its own run record (dd800); a cache rebuilt twice is the same cache',
@@ -245,12 +305,50 @@ describe('a tool that creates records from a click sends it once (RCZ-288)', () 
 			: [];
 
 	test('every tool whose server creates records has a row', () => {
+		const calls = new Map<string, Set<string>>();
+		for (const source of sourcesUnder(join(REPO_ROOT, 'src'), '.ts')) {
+			callsByFunction(source, calls);
+		}
+		for (const name of Object.keys(NOT_A_CREATION)) expect(calls.has(name)).toBe(true);
+		const creators = creatorNames(calls);
 		const creating = readdirSync(toolsRoot).filter((tool) =>
-			sourcesUnder(join(toolsRoot, tool, 'server'), '.ts').some((source) =>
-				TOOL_CREATES.test(source),
-			),
+			sourcesUnder(join(toolsRoot, tool, 'server'), '.ts')
+				.flatMap(namesCalled)
+				.some((name) => creators.has(name)),
 		);
 		expect(creating.sort()).toEqual(Object.keys(TOOL_DOORS).sort());
+	});
+
+	test('planted control: a creation behind two wrappers is reached, an exempt door is not', () => {
+		const calls = new Map<string, Set<string>>();
+		callsByFunction(
+			[
+				'export async function zzOuter(',
+				'	input: { id: number },',
+				'): Promise<void> {',
+				'	await zzInner(input);',
+				'}',
+				'function zzInner(input) {',
+				'	return createSectionRecord(input);',
+				'}',
+				'function zzReader() {',
+				'	// createSectionRecord(',
+				'	return readRecord();',
+				'}',
+				'function applyAddNewElement() {',
+				'	return createSectionRecord();',
+				'}',
+				'function zzSaver() {',
+				'	return applyAddNewElement();',
+				'}',
+			].join('\n'),
+			calls,
+		);
+		const creators = creatorNames(calls);
+		expect(['zzOuter', 'zzInner', 'zzReader', 'zzSaver'].filter((n) => creators.has(n))).toEqual([
+			'zzOuter',
+			'zzInner',
+		]);
 	});
 
 	for (const [tool, door] of Object.entries(TOOL_DOORS)) {

@@ -97,7 +97,8 @@ const rqo = {
         key_dir              : self.key_dir
     }
 }
-data_manager.request({ body: rqo, retries: 1, timeout: 3600 * 1000 })
+// keyed: after a lost answer, repeating the import is answered from the first run, never run again
+request_once('import_marc21.import_files|' + what, { body: rqo, timeout: 3600 * 1000, run: true, on_settled: show_answer })
 ```
 
 A single `map` rule (from the reference config) that ingests the title statement, MARC field 245, into the title component `rsc140`:

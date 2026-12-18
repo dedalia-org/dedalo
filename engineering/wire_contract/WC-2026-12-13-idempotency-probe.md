@@ -89,3 +89,6 @@ overflow leaves this one's probe definite), `client_unknown_outcome_save`
 on a pinned probe, stored failure, on_settled, busy cue, double-click, silent probe failures),
 `test_component_portal` (field re-reads by itself), `test_ts_object` (children re-read;
 `reload_children_after_add` itself: page by value, cut level, no answer).
+
+**2026-12-18.** The record-creating tool actions use this probe too: the list is the addendum
+of that date in `WC-2026-12-06-client-unknown-outcome-replay`.

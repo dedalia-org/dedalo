@@ -331,6 +331,58 @@ describe('TS_OBJECT sibling order', function () {
 		);
 	});
 
+	it('a term dropped onto a half-loaded level: "Show more" skips none, and a reorder moves only its term', async () => {
+		page_size = 3;
+		stored = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => row(id, { order: id }));
+		const parent = await open_parent();
+		await child_of(parent, 3);
+
+		// the dragged term, from another parent of the tree
+		const make = async (id, ts_parent) => {
+			const instance = await ts_object.get_instance({
+				section_tipo,
+				section_id: id,
+				children_tipo: 'test71',
+				thesaurus_mode: 'default',
+				ts_parent,
+				caller: area_caller(),
+				is_root_node: false,
+				area_model: 'area_thesaurus',
+				is_ontology: false,
+				ts_id: `${section_tipo}_${id}`,
+				data: row(id, { ts_parent, order: 1 }), // its place in the OLD parent
+			});
+			opened.push(instance);
+			await instance.build(false);
+			await instance.render({ render_level: 'full' });
+			return instance;
+		};
+		const old_parent = await make(7100, `${parent_ts_id}_host`);
+		const moving = await make(50, `${section_tipo}_7100`);
+		moving.caller = old_parent;
+		old_parent.children_data = { ar_children_data: [moving.data], pagination: null };
+
+		assert.ok(
+			await parent.swap_parent({ moving_instance: moving, old_parent_instance: old_parent }),
+		);
+		stored.push(row(50, { order: 9 })); // the server appends it
+
+		const held = () => parent.children_data.ar_children_data.map((el) => Number(el.section_id));
+		await wait_for(() => held().includes(50), 'the level to take it');
+
+		await show_more(parent);
+		assert.deepEqual(
+			held(),
+			[1, 2, 3, 4, 5, 6, 50],
+			'its own place is past the pages still to come',
+		);
+		await show_more(parent);
+		assert.deepEqual(held(), [1, 2, 3, 4, 5, 6, 7, 8, 50], 'every term once');
+
+		assert.isTrue(await type_order(await child_of(parent, 2), 1), 'the order was sent');
+		assert.deepEqual(stored_ids(), [2, 1, 3, 4, 5, 6, 7, 8, 50], 'only the reordered term moved');
+	});
+
 	it('a level longer than the row window: the rows built later follow the saved order', async () => {
 		const total = ROW_WINDOW_MAX_ROWS + 60;
 		page_size = total;
