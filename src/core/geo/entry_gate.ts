@@ -149,11 +149,13 @@ interface StoredSiblings {
 	sources: Map<number, StoredSource>;
 	legends: Set<string>;
 	/**
-	 * Every stored lib_data layer (step 5's trusted set). Raw: canonicalized only
-	 * when an incoming layer is refusable — a layer's GeoJSON may be large, and a
-	 * well-formed save must not pay for it under the row lock.
+	 * The canonical text of every stored lib_data layer (step 5's trusted set),
+	 * built at most ONCE per run, when the first refusable layer asks: a layer's
+	 * GeoJSON may be large, and a well-formed save must not pay for it under the
+	 * row lock. A set, never a scan per incoming layer (RCZ-050: N refusable
+	 * layers against N stored ones was N² canonicalizations, under that lock).
 	 */
-	layers: unknown[];
+	layerTexts: () => ReadonlySet<string>;
 }
 
 /** Log-only identifiers of the save (never serialized to the client). */
@@ -198,18 +200,30 @@ function rememberSources(known: StoredSiblings, entry: Entry): void {
 	}
 }
 
-function rememberLayers(known: StoredSiblings, entry: Entry): void {
-	if (!Array.isArray(entry.lib_data)) return;
-	known.layers.push(...entry.lib_data);
+/** The canonical text of every layer the entries store. */
+function storedLayerTexts(stored: readonly unknown[]): ReadonlySet<string> {
+	const texts = new Set<string>();
+	for (const entry of stored) {
+		if (!isRecord(entry) || !Array.isArray(entry.lib_data)) continue;
+		for (const layer of entry.lib_data) texts.add(canonicalJson(layer));
+	}
+	return texts;
 }
 
 function storedSiblings(stored: readonly unknown[]): StoredSiblings {
-	const known: StoredSiblings = { sources: new Map(), legends: new Set(), layers: [] };
+	let layerTexts: ReadonlySet<string> | undefined;
+	const known: StoredSiblings = {
+		sources: new Map(),
+		legends: new Set(),
+		layerTexts: () => {
+			layerTexts ??= storedLayerTexts(stored);
+			return layerTexts;
+		},
+	};
 	for (const entry of stored) {
 		if (!isRecord(entry)) continue;
 		rememberSources(known, entry);
 		if (isRecord(entry.legend)) known.legends.add(canonicalJson(entry.legend));
-		rememberLayers(known, entry);
 	}
 	return known;
 }
@@ -350,8 +364,7 @@ function isLayerId(id: unknown): boolean {
 /** A layer step 5 refuses: not an object, or an odd id — unless stored byte-identical. */
 function isRefusedLayer(layer: unknown, known: StoredSiblings): boolean {
 	if (isRecord(layer) && isLayerId(layer.layer_id)) return false;
-	const text = canonicalJson(layer);
-	return !known.layers.some((stored) => canonicalJson(stored) === text);
+	return !known.layerTexts().has(canonicalJson(layer));
 }
 
 /**

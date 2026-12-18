@@ -18,6 +18,9 @@
  *      and '2' accepted; the reason does not echo the value; a layer stored
  *      byte-identical is trusted (a legacy odd id does not lock the component),
  *      an edited one is judged.
+ *   L. THE TRUSTED SET is canonicalized at most once per run: N vs 4N refusable
+ *      layers read the stored ones 4x, not 16x (RCZ-050; mutant: a scan of the
+ *      stored layers per incoming one); a well-formed save reads none.
  *   (NOT the history doors — TM restore / revert / archive / duplicate copy
  *   stored bytes by design; WC entry.)
  *   S. THE SAVE DOOR (test3 / test100, a fresh record): a markup layer id is
@@ -118,6 +121,52 @@ beforeAll(async () => {
 afterAll(async () => {
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
 	await sweepActivityRows(SECTION, created);
+});
+
+describe('L. the trusted set is built once (RCZ-050)', () => {
+	/** N odd-id layers, stored and sent back unchanged; how often a stored layer was read. */
+	async function storedReads(count: number): Promise<number> {
+		let reads = 0;
+		const odd = (i: number) => layer(`road-${i}`);
+		const counted = Array.from({ length: count }, (_, i) =>
+			Object.defineProperty({ ...odd(i) }, 'layer_id', {
+				enumerable: true,
+				get: () => {
+					reads++;
+					return `road-${i}`;
+				},
+			}),
+		);
+		expect(
+			await gate(
+				Array.from({ length: count }, (_, i) => odd(i)),
+				counted,
+			),
+		).toBeNull();
+		return reads;
+	}
+
+	test('N vs 4N refusable layers against as many stored: the stored reads grow 4x, never 16x', async () => {
+		const few = await storedReads(50);
+		const many = await storedReads(200);
+		expect(few).toBeGreaterThanOrEqual(50); // the trusted set was really consulted
+		expect(many).toBe(4 * few);
+	});
+
+	test('a well-formed save reads no stored layer at all (its GeoJSON may be large, under the row lock)', async () => {
+		let reads = 0;
+		const stored = Object.defineProperty({ ...layer(1) }, 'layer_data', {
+			enumerable: true,
+			get: () => ++reads,
+		});
+		expect(await gate([layer(1), layer(2)], [stored])).toBeNull();
+		expect(reads).toBe(0);
+	});
+
+	test('a component storing more layers than a call may take arguments is still gated', async () => {
+		const stored = Array.from({ length: 300_000 }, () => layer(1));
+		expect(await gate([layer('odd')], stored)).toContain('lib_data[0].layer_id');
+	}, 60_000);
 });
 
 describe('P. the layer id law (pure)', () => {
