@@ -442,13 +442,20 @@ function writesIdentity(candidate: RdfImportOp, op: RdfFindOrCreateOp): boolean 
 	);
 }
 
+/** Failures that say "not now", never "not there". */
+const MAY_ANSWER_NEXT_TIME: ReadonlySet<string> = new Set([
+	'tool.source_unavailable',
+	// the site was never asked: its turn was further off than a person may wait (RCZ-166)
+	'rate.limited',
+]);
+
 /**
- * A site out of service (the deadline included) may answer next time: the term
- * is left for the next run. Any other failure would repeat every run: the term
- * is created and linked by its IRI alone.
+ * A site out of service (the deadline included), or too busy to be asked, may
+ * answer next time: the term is left for the next run. Any other failure would
+ * repeat every run: the term is created and linked by its IRI alone.
  */
 function failedFetch(error: DedaloError): LinkedOutcome {
-	if (error.code === 'tool.source_unavailable') return { kind: 'drop', reason: RDF_NOT_FETCHED };
+	if (MAY_ANSWER_NEXT_TIME.has(error.code)) return { kind: 'drop', reason: RDF_NOT_FETCHED };
 	const note = `not fetched (${error.code}) — linked by its IRI only`;
 	return { kind: 'keep', ops: [], note, pruned: [] };
 }

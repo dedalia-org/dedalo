@@ -9,7 +9,8 @@
 1. **Maintenance.** A write tool ran over stdio while the server was in maintenance (only the
    HTTP dispatcher asked). Now EVERY tool, read or write, is refused with `auth.maintenance`
    for every account but root, at every door, judged per call before its input is looked at
-   (reads: owner ruling 2026-12-18 — stdio follows the HTTP rule).
+   (reads: owner ruling 2026-12-18 — stdio follows the HTTP rule). A run of the assistant
+   already under way is refused its own two searches and its plan proposal the same way.
 2. **`lang`.** Any string of any length → the language-tag grammar of the request side
    (`tool_spec.ts toolLang`); anything else is the tool's ordinary invalid-input answer. A
    search CLAUSE's `lang` is the one exception: it takes the search grammar

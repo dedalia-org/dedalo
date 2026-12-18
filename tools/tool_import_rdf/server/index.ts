@@ -251,10 +251,13 @@ async function fetchRdfXml(iri: string): Promise<string> {
  * Which failure the cataloguer is told when both forms failed. The IRI is what
  * they picked; the `.rdf` form was our guess. So the IRI's own answer wins —
  * also over any refusal of the guessed address (its own robots.txt rule, say) —
- * with ONE exception: when the IRI only answered an error status and the guess
- * answered a file of the wrong type, that type says more about the site.
+ * with two exceptions: when the IRI only answered an error status and the guess
+ * answered a file of the wrong type, that type says more about the site; and when the
+ * guess was never asked (`rate.limited`: its turn is further off than a person may
+ * wait), whether the document exists is not known yet, and "not here" would be read as final.
  */
 function tellingFailure(negotiated: DedaloError, retried: DedaloError): DedaloError {
+	if (retried.code === 'rate.limited') return retried;
 	const statusOnly = negotiated.code === 'security.outbound_failed';
 	return statusOnly && retried.code === 'harvest.unexpected_type' ? retried : negotiated;
 }

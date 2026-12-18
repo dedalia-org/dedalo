@@ -17,8 +17,15 @@ The 30 s is one wait, queue and pause together, per request to the site. The req
 in it. A refused call sends nothing, and its place is given back in order. It is a constant
 (`MAX_FOREGROUND_WAIT_MS`), not a config key.
 
-Where a tool reports a failed fetch per item (a lot's image, an RDF IRI), the same error appears in
-that item's error body instead of failing the call.
+Where a tool reports a failed fetch per item (a lot's image), the same error appears in that item's
+error body instead of failing the call.
+
+`tool_import_rdf` gives each IRI 15 s, so it never slept such a pause: the wait ended at the deadline
+as `tool.source_unavailable`. Now an IRI whose site asks for a pause that ends past the 30 s answers
+`rate.limited` at once, as its entry in `errors`. A LINKED term so refused keeps its outcome: it is
+not created and reads `not fetched — run again` in the report (`rdf_import_run.ts`
+`MAY_ANSWER_NEXT_TIME`). When the IRI answered something that is not RDF and only its `.rdf` form
+was refused, the refusal is what is reported, so "not here" is never concluded from half an answer.
 
 ## Client
 
@@ -28,4 +35,5 @@ No client change: the acquisition tools' client runs previews and commits in the
 ## Fixture interaction (DEC-14b)
 
 None: no parity fixture reaches the harvesting door. Gates:
-`test/unit/harvest_foreground_abort_native.test.ts` (E), `harvest_door_native.test.ts`.
+`test/unit/harvest_foreground_abort_native.test.ts` (E), `harvest_door_native.test.ts`,
+`tool_import_rdf.test.ts`.

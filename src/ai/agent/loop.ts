@@ -44,6 +44,7 @@
 import { toDedaloError, toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { logError } from '../../core/errors/log.ts';
+import { refusedUnderMaintenance } from '../../core/security/maintenance_gate.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import {
 	AGENT_TOOL_RESULT_MAX_CHARS,
@@ -53,6 +54,7 @@ import {
 	mapBounded,
 } from '../bounds.ts';
 import {
+	assertOpenToCaller,
 	getToolSpec,
 	type RegistryGates,
 	registeredTools,
@@ -581,10 +583,9 @@ export async function runAgent(
 			name: use.name,
 			summary: summarizeToolArgs(use.input),
 		});
-		const result = toolResult(
-			egress,
-			await executeTool(principal, use.name, use.input, use.id, egress),
-		);
+		const result = refusedUnderMaintenance(principal.userId)
+			? refusedResult(use.id, new DedaloError('auth.maintenance'))
+			: toolResult(egress, await executeTool(principal, use.name, use.input, use.id, egress));
 		options.onEvent?.({
 			type: 'tool_result',
 			id: use.id,
@@ -628,6 +629,7 @@ export async function runAgent(
 			: undefined;
 		if (proposal !== undefined) {
 			try {
+				assertOpenToCaller(principal);
 				const validated = await validateChangePlan(principal, proposal.input, gates);
 				const answer = turn.text !== '' ? turn.text : validated.summary;
 				return {

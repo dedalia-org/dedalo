@@ -16,6 +16,8 @@
  *      REVIEWED; that a COMMIT finishes for a caller who left is measured by the two
  *      tools' own commit gates (every commit there runs with the client gone).
  *
+ *   F  census: only the job manager calls its work a background job's, so no other door
+ *      can lift a person's limit by saying so.
  *   E  A PERSON WAITS AT MOST 30 s FOR A SITE'S TURN (owner ruling 2026-12-18): then
  *      `rate.limited`, with no request sent and the place given back in order. The queue
  *      and the site's pause are ONE wait; the request itself is not in it. A BACKGROUND
@@ -185,6 +187,8 @@ function fakeClock() {
 
 describe('RCZ-166 — a person waits at most 30 s for a turn; a background job has no limit', () => {
 	const SITE = 'https://zz-wait.test';
+	/** No other timer on the path is in (this, 30 s]. */
+	const LIMIT_FLOOR_MS = MAX_FOREGROUND_WAIT_MS - 1_000;
 
 	test('E: 30 s in the queue, then rate.limited; the next caller still waits for the one ahead', async () => {
 		expect(MAX_FOREGROUND_WAIT_MS).toBe(30_000);
@@ -277,7 +281,10 @@ describe('RCZ-166 — a person waits at most 30 s for a turn; a background job h
 			const armed: number[] = [];
 			// the real 30 s timer, fired early: the one thing here a test cannot wait for
 			globalThis.setTimeout = ((callback: () => void, ms?: number) => {
-				if (ms !== MAX_FOREGROUND_WAIT_MS) return real(callback, ms);
+				// a RANGE: the engine arms what is left of the 30 s, on a later clock read
+				if (ms === undefined || ms <= LIMIT_FLOOR_MS || ms > MAX_FOREGROUND_WAIT_MS) {
+					return real(callback, ms);
+				}
 				armed.push(ms);
 				return real(callback, 5);
 			}) as unknown as typeof setTimeout;
@@ -293,7 +300,7 @@ describe('RCZ-166 — a person waits at most 30 s for a turn; a background job h
 					} as never,
 				).catch((error) => error);
 				expect(await answer).toMatchObject({ code: 'rate.limited' });
-				expect(armed).toEqual([MAX_FOREGROUND_WAIT_MS]);
+				expect(armed).toHaveLength(1);
 			} finally {
 				globalThis.setTimeout = real;
 				client.abort(); // whatever went wrong, the freed turn must not reach the site
@@ -324,21 +331,32 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 	},
 };
 
-test('D: only reviewed, read-only work ends with its caller', () => {
+/** How many times each production file names `pattern`, comments aside. */
+function namedIn(pattern: RegExp): Record<string, number> {
 	const repo = join(import.meta.dir, '..', '..');
-	const SITE = /\bwhileCallerWaits\b|\bclientSignal\b/g;
 	const found: Record<string, number> = {};
 	let scanned = 0;
 	for (const root of ['src', 'tools']) {
 		for (const path of new Bun.Glob(`${root}/**/*.ts`).scanSync({ cwd: repo })) {
 			if (path.endsWith('.test.ts')) continue;
 			scanned++;
-			const hits = stripComments(readFileSync(join(repo, path), 'utf8')).match(SITE);
+			const hits = stripComments(readFileSync(join(repo, path), 'utf8')).match(pattern);
 			if (hits !== null) found[path] = hits.length;
 		}
 	}
 	expect(scanned).toBeGreaterThan(200);
-	expect(found).toEqual(
+	return found;
+}
+
+test('F: only the job manager marks its work as a background job', () => {
+	expect(namedIn(/\brunAsBackgroundJob\b/g)).toEqual({
+		'src/core/media/job_scope.ts': 1, // the definition
+		'src/core/media/jobs.ts': 2, // import + runWorker
+	});
+});
+
+test('D: only reviewed, read-only work ends with its caller', () => {
+	expect(namedIn(/\bwhileCallerWaits\b|\bclientSignal\b/g)).toEqual(
 		Object.fromEntries(Object.entries(REVIEWED_READS).map(([file, entry]) => [file, entry.count])),
 	);
 });

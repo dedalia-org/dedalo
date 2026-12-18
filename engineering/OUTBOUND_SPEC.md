@@ -175,8 +175,9 @@ the call is NOT refused without a signal — it runs to its bounds (the limiter'
 the service's deadline) and its re-send shares it. The two acquisition previews wrap
 their harvest: a preview whose operator left gives up its place in the site's queue.
 `tool_import_rdf` does NOT: its one action reads and then writes, so an import whose answer is
-lost still finishes, and its waits are bounded by the per-IRI deadline (15 s, inside the 30 s a
-person may wait for a turn, §4). The User-Agent
+lost still finishes, and its waits are bounded by the per-IRI deadline (15 s). It is a
+person's call too (§4): a pause known to end past 30 s is refused at once, and a linked term so
+refused is left for the next run, never created from its IRI alone. The User-Agent
 identifies the installation (release identity, the project site, and its public origin only when
 a provider could reach it: never a loopback, private or reserved address, a single-label name
 or a `.local`/`.internal`/`.lan`/`.home.arpa`/`.test`-style name, since that header goes to five

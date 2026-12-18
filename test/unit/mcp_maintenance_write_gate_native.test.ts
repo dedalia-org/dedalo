@@ -18,11 +18,14 @@
  *   E  EVERY registered tool, read and write, judged on the call alone (before its input
  *      is looked at); root is refused by none of them.
  *   F  a READ over the stdio server: refused while it is on, answered when it is lifted.
+ *   G  the assistant's run, under way when maintenance is switched on: its two loop-local
+ *      search tools and its change-plan proposal are refused as the registry's tools are.
  *   D  census: the process entry points under src/ are exactly the reviewed ones, so
  *      a new long-lived process cannot arrive with an unjudged write door.
  *
  * Mutants (red here): the runTool gate deleted → A + B + C + E + F; asked of write tools
- * only → E + F; asked after the input is parsed → E; the state read once at server
+ * only → E + F; asked after the input is parsed → E; the
+ * loop not asking before a tool, or before a proposal → G; the state read once at server
  * construction → C + F.
  */
 
@@ -31,6 +34,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { AgentAssistantTurn, AgentLlmProvider } from '../../src/ai/agent/llm_provider.ts';
+import { runAgent } from '../../src/ai/agent/loop.ts';
 import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { prepareStdioMcp } from '../../src/ai/mcp/server.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -38,6 +43,7 @@ import { setServerState } from '../../src/core/resolve/server_state.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { sweepActivityRows } from '../helpers/activity_rows.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 import {
 	DOOR_CONTROL_USER_ID,
 	installReadDoorIdentityFixture,
@@ -169,7 +175,12 @@ describe('RCZ-072 — the MCP tool door under maintenance', () => {
 		const codes = async (principal: Principal): Promise<string[]> => {
 			const seen: string[] = [];
 			for (const spec of TOOL_REGISTRY) {
-				const answer = await runTool(spec, principal, { zz: 'unjudged' }, { allowWrite: true });
+				const answer = await runTool(
+					spec,
+					principal,
+					{ unknown_key: 'unjudged' },
+					{ allowWrite: true },
+				);
 				seen.push(`${spec.name}: ${answer.ok ? 'ok' : answer.error.code}`);
 			}
 			return seen;
@@ -194,6 +205,42 @@ describe('RCZ-072 — the MCP tool door under maintenance', () => {
 			await session.close();
 		}
 	});
+});
+
+test('G: a run of the assistant under way is refused its own tools too; off, they run', async () => {
+	const uses = ['dedalo_semantic_search', 'dedalo_retrieve_passages', 'propose_change_plan'];
+	const codesOf = async (principal: Principal): Promise<string[]> => {
+		const seen: string[] = [];
+		for (const name of uses) {
+			const turns: AgentAssistantTurn[] = [
+				{
+					text: '',
+					tool_uses: [
+						{ id: 'toolu_gate', name, input: { query: 'a search', section_tipo: SECTION } },
+					],
+					stop_reason: 'tool_use',
+				},
+				{ text: 'done', tool_uses: [], stop_reason: 'end_turn' },
+			];
+			const provider = {
+				name: 'scripted',
+				model: 'scripted',
+				createTurn: async () => turns.shift() as AgentAssistantTurn,
+			} as AgentLlmProvider;
+			const run = await runAgent(principal, 'q', provider, { meter: TEST_METER, mode: 'write' });
+			const entry = run.transcript.find((line) => line.role === 'tool_results') as {
+				results: { content: string; is_error: boolean }[];
+			};
+			const { content, is_error } = entry.results[0] as { content: string; is_error: boolean };
+			seen.push(is_error ? JSON.parse(content).error.code : 'ok');
+		}
+		return seen;
+	};
+	setServerState({ maintenance_mode: true });
+	expect(await codesOf(writer)).toEqual(uses.map(() => 'auth.maintenance'));
+	expect(await codesOf(ROOT)).not.toContain('auth.maintenance');
+	setServerState({ maintenance_mode: false });
+	expect(await codesOf(writer)).not.toContain('auth.maintenance');
 });
 
 /** Every process entry point under src/, and how it stands to a record read or write under maintenance. */

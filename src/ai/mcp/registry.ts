@@ -130,8 +130,9 @@ export async function runTool(
  * to exclude, and a reader of half-migrated records. Asked HERE, first, of the
  * acting principal, uncached, per call: it also stops the rest of a change plan (and
  * any other run that outlives its request's own gate) the moment root closes the server.
+ * The agent loop asks it too, for the tools it runs itself (its searches, a plan proposal).
  */
-function assertOpenToCaller(principal: RegistryPrincipal): void {
+export function assertOpenToCaller(principal: RegistryPrincipal): void {
 	if (refusedUnderMaintenance(principal.userId)) throw new DedaloError('auth.maintenance');
 }
 

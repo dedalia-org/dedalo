@@ -43,6 +43,7 @@ import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { parseRdfGraph, RDF_GRAPH_MAX_TRIPLES } from '../../src/core/tools/rdf_graph.ts';
 import { type RdfMapEntry, XML_MAX_NODES } from '../../src/core/tools/rdf_xml.ts';
 import {
+	fetchRdfDocument,
 	importRdfBatch as importRdfBatchUnseamed,
 	loadRdfBatch as loadRdfBatchUnseamed,
 	loadRdf as loadRdfUnseamed,
@@ -587,6 +588,38 @@ describe('tool_import_rdf: dereferencing an IRI through the harvesting door', ()
 		expect(batch.errors.map((entry) => [entry.uri, entry.error.code])).toEqual([
 			['https://down.test/id/2', 'tool.source_unavailable'],
 		]);
+	});
+
+	/** A site that asks for more time between two requests than a person waits for a turn. */
+	const SLOW_ROBOTS: Scripted = {
+		status: 200,
+		contentType: 'text/plain',
+		body: 'User-agent: *\nCrawl-delay: 40',
+	};
+
+	test('a site whose pause is longer than a person waits: the next IRI is rate.limited, not asked', async () => {
+		const site = linkedDataSite({
+			'https://ld.test/robots.txt': SLOW_ROBOTS,
+			'https://ld.test/id/rome': RDF_OK,
+			'https://ld.test/id/paris': RDF_OK,
+		});
+		const uris = ['https://ld.test/id/rome', 'https://ld.test/id/paris'];
+		const batch = await loadRdfBatch(uris, [], site.deps);
+		expect(batch.rdf.map((entry) => entry.uri)).toEqual(['https://ld.test/id/rome']);
+		expect(batch.errors.map((entry) => [entry.uri, entry.error.code])).toEqual([
+			['https://ld.test/id/paris', 'rate.limited'],
+		]);
+		expect(documentsAsked(site)).toEqual(['https://ld.test/id/rome']);
+	});
+
+	test('the `.rdf` form refused for the wait: the answer is "not now", never the IRI’s "not RDF here"', async () => {
+		const site = linkedDataSite({
+			'https://ld.test/robots.txt': SLOW_ROBOTS,
+			'https://ld.test/id/rome': HTML_OK,
+			'https://ld.test/id/rome.rdf': RDF_OK,
+		});
+		expect(codeOf(await loadRdf('https://ld.test/id/rome', [], site.deps))).toBe('rate.limited');
+		expect(documentsAsked(site)).toEqual(['https://ld.test/id/rome']);
 	});
 
 	test('one bad URI never fails the batch', async () => {
@@ -1439,6 +1472,40 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		expect(await linkedIds(caller)).toEqual([mint]);
 		expect((await wItems(mint, 'iri', IRI)).map((i) => i.iri)).toEqual([wIri('mint3b')]);
 		expect(await wItems(mint, 'string', TITLE)).toEqual([]);
+	});
+
+	test('a linked term refused for the site’s pause is left for the next run, which completes it', async () => {
+		const caller = await wRecord();
+		const rdf = (body: string): Scripted => ({ ...RDF_OK, body });
+		const docs = {
+			[wIri('coin3w')]: rdf(coinDoc('coin3w', ['mint3w'])),
+			[wIri('mint3w')]: rdf(mintDoc('mint3w')),
+		};
+		/** One run through the real door, against a site whose robots.txt is `robots`. */
+		const runAgainst = async (robots: Scripted) => {
+			clearRobotsCache();
+			clearPacingForTests();
+			const site = linkedDataSite({ ...docs, 'https://ld.test/robots.txt': robots });
+			const base = runBase(caller, { [wIri('coin3w')]: '' });
+			const readDocument = (iri: string, budget: number) =>
+				withImportRdfSeamForTests({ harvest: site.deps }, () => fetchRdfDocument(iri, budget));
+			return run({ ...base, readDocument });
+		};
+		const [refused] = (
+			await runAgainst({
+				status: 200,
+				contentType: 'text/plain',
+				body: 'User-agent: *\nCrawl-delay: 40',
+			})
+		).report;
+		expect(refused?.created).toHaveLength(0);
+		expect(refused?.skipped.map((s) => [s.component_tipo, s.reason, s.iri])).toEqual([
+			[PORTAL, RDF_NOT_FETCHED, wIri('mint3w')],
+		]);
+		const [completed] = (await runAgainst({ status: 404 })).report;
+		const mint = completed?.created[0]?.section_id as number;
+		expect(await linkedIds(caller)).toEqual([mint]);
+		expect(await wItems(mint, 'string', TITLE)).not.toHaveLength(0);
 	});
 
 	test('the linked-fetch cap: past RDF_MAX_LINKED_FETCHES a term waits for the next run', async () => {
