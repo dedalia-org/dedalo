@@ -23,7 +23,9 @@
  * RCY-200 — MAIL. Every alarm unit, installer's and hand-install's, names the ONE
  * host-wide mail file (`--mail-conf`): planted once, each alarm mails it (a stub
  * sendmail on PATH records the message). A drop-in on dedalo-backup-alert@ never
- * reached the site-builder alarm. A file the service user could write is ignored.
+ * reached the site-builder alarm. A file the service user could write is ignored,
+ * and so is one another account OWNS (RCZ-275): the root alarm reads this file, and
+ * an owner can rewrite a 0644 file whatever its mode says.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -341,6 +343,7 @@ describe('RCY-200: every backup alarm unit honours the ONE mail setting', () => 
 		conf: string | null,
 		mode = 0o644,
 		extraEnv: Record<string, string> = {},
+		alarmUid?: number,
 	): { mail: string; stderr: string; code: number } {
 		const root = join(
 			base,
@@ -355,6 +358,11 @@ describe('RCY-200: every backup alarm unit honours the ONE mail setting', () => 
 			mkdirSync(join(file, '..'), { recursive: true });
 			writeFileSync(file, conf);
 			chmodSync(file, mode);
+		}
+		if (alarmUid !== undefined) {
+			// the alarm as it runs for ANOTHER account: `id` is how it asks who it is
+			rmSync(join(path, 'id'));
+			writeFileSync(join(path, 'id'), `#!/bin/sh\necho ${alarmUid}\n`, { mode: 0o755 });
 		}
 		const state = unitEnvironment(alert).get('DEDALO_BACKUP_STATE_DIR') as string;
 		const run = runScriptFull(argv[0] as string, scratchArgv(argv, root).slice(1), {
@@ -397,6 +405,23 @@ describe('RCY-200: every backup alarm unit honours the ONE mail setting', () => 
 		expect(writable.stderr).toContain('IGNORED');
 		const none = alarmWithConf(`${label} none`, alarm(), null);
 		expect({ mail: none.mail, stderr: none.stderr }).toEqual({ mail: '', stderr: '' });
+	});
+
+	test('a mail file ANOTHER account owns is ignored by the root alarm, whatever its mode (RCZ-275)', () => {
+		// The gate's files belong to the runner, which is the alarm's own account in every
+		// other leg: there the mode alone decides. Here the alarm is root and the runner is
+		// the service user. (Run as root itself, the runner owns nothing foreign.)
+		const runner = process.getuid?.() as number;
+		expect(runner, 'run the suite as an ordinary account').toBeGreaterThan(0);
+		const conf = 'DEDALO_BACKUP_MAILTO=evil@example.test\n';
+		for (const [label, alarm] of ALARMS) {
+			const foreign = alarmWithConf(`${label} foreign`, alarm(), conf, 0o644, {}, 0);
+			expect(foreign.mail, label).toBe('');
+			expect(foreign.stderr, label).toContain('IGNORED');
+			// control: the same stub, answering the owner's uid, trusts the same file
+			const own = alarmWithConf(`${label} own`, alarm(), conf, 0o644, {}, runner);
+			expect(own.mail, label).toContain('To: evil@example.test\n');
+		}
 	});
 
 	test('the older per-unit setting (the alarm’s own DEDALO_BACKUP_MAILTO) still wins where it is set', () => {
