@@ -48,7 +48,11 @@
  *     refusals: under 8 MB at 60,000, and 4x the refusals may add only a small
  *     fraction of the extra archive bytes to the sampled peak (a writer that
  *     keeps the list adds about all of them). Measured in-process, against the
- *     gate's own allocations, the same leg went red in the full unit tier.
+ *     gate's own allocations, the same leg went red in the full unit tier; and
+ *     sampled INSIDE the write call, conservative stack scanning under CPU load
+ *     kept a dead spool chunk alive in ~1 run of 3 (full verify, 2026-12-18) —
+ *     the child collects from a shallow stack, the lower of two reads a
+ *     macrotask apart (test/helpers/live_heap.ts).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';

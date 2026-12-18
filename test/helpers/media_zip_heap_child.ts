@@ -13,7 +13,11 @@
  * the last stdout line.
  *
  * WHAT IS SAMPLED. At every sink write AFTER THE FIRST a full GC runs and the
- * LIVE heap (`heapUsed`) above the post-GC baseline is sampled. The last writes
+ * LIVE heap (`heapUsed`) above the post-GC baseline is sampled — both read from
+ * a SHALLOW stack, the lower of two collections a macrotask apart
+ * (live_heap.ts): a GC run inside the deep write call scanned its stale stack
+ * slots conservatively, and under CPU load one run in ~3 counted +5..15 MB of
+ * a spool chunk nothing referenced (2026-12-18). The last writes
  * are info.txt's, when a failure list held in memory would be whole. The FIRST
  * write (info.txt's local header, right after the rows walk) is not sampled:
  * the walk's last spool chunk can still be conservatively reachable at that
@@ -34,6 +38,7 @@ import type { ExportManifest } from '../../tools/tool_export/server/artifact_sto
 import { openSpoolReader } from '../../tools/tool_export/server/spool_reader.ts';
 import { mediaZipWriter } from '../../tools/tool_export/server/writers/media_zip.ts';
 import type { FileSink } from '../../tools/tool_export/server/writers/types.ts';
+import { liveHeapFromShallowStack } from './live_heap.ts';
 
 /** What the parent parses (the last stdout line). */
 export interface MediaZipHeapReport {
@@ -65,9 +70,9 @@ const sink: FileSink = {
 	async write(chunk) {
 		bytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength;
 		if (writes++ === 0) return;
-		// LIVE heap only: collect first, so parse garbage is not counted
-		Bun.gc(true);
-		peakGrowth = Math.max(peakGrowth, process.memoryUsage().heapUsed - baseline);
+		// LIVE heap only, collected from a shallow stack: parse garbage and stale
+		// stack slots are not counted; what the writer holds is
+		peakGrowth = Math.max(peakGrowth, (await liveHeapFromShallowStack()) - baseline);
 		samples++;
 	},
 	get bytes() {
@@ -76,8 +81,7 @@ const sink: FileSink = {
 };
 
 const spool = openSpoolReader(jobDir, { indexEvery: manifest.index_every });
-Bun.gc(true);
-baseline = process.memoryUsage().heapUsed;
+baseline = await liveHeapFromShallowStack();
 const result = await mediaZipWriter(
 	{ spool, manifest, options: { origin: '', showTipoInLabel: false } },
 	sink,
