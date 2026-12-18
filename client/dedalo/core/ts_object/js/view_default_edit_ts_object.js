@@ -1024,7 +1024,7 @@ export const render_link_children = function (self) {
 
 	// local_db_id. If thesaurus_mode is defined use a different status track
 	// to prevent overwrite the main status of the ts_object element
-		const local_db_id = self.id
+		const local_db_id = self.open_state_id
 
 	// link_children_element. Open children arrow icon.
 		const link_children_element = ui.create_dom_element({

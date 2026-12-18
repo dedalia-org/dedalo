@@ -118,6 +118,10 @@ export const ts_object = function() {
 	// 'root' when the node is a top-level child of the area. Part of the cache key (see key_order).
 	this.ts_parent
 
+	// string|null tree_scope. The tree this node belongs to when the page can hold several at
+	// once (the picker area of one portal). Inherited from the caller. Part of the cache key.
+	this.tree_scope = null
+
 	// bool is_descriptor. False for non-descriptor (ND) nodes. Determines arrow/expand availability.
 	this.is_descriptor
 	// bool is_ontology. True when the owning area is area_ontology; false for area_thesaurus.
@@ -216,8 +220,10 @@ export const ts_object = function() {
 * compose the unique instance cache key. Only non-empty values are included.
 * ts_parent is last: it differentiates the same term rendered under two
 * different parents (e.g. tree vs. relation-list view).
+* tree_scope closes it: two portals' pickers on one hierarchy are two trees, each
+* wired to its own portal (RCZ-066). Absent in a page's own tree.
 */
-const key_order = ['section_tipo','section_id','children_tipo','target_section_tipo','thesaurus_mode','ts_parent']
+const key_order = ['section_tipo','section_id','children_tipo','target_section_tipo','thesaurus_mode','ts_parent','tree_scope']
 
 
 
@@ -234,7 +240,8 @@ const key_order = ['section_tipo','section_id','children_tipo','target_section_t
 */
 ts_object.get_instance = async function (options) {
 
-	const key = key_instances_builder(options)
+	const tree_scope	= options.caller?.tree_scope ?? null
+	const key			= key_instances_builder({...options, tree_scope})
 
 	// search. Check if the instance is already in the cache
 	const found_instance = get_instance_by_id(key)
@@ -247,6 +254,7 @@ ts_object.get_instance = async function (options) {
 
 	// id
 	instance_element.id = key
+	instance_element.tree_scope = tree_scope
 
 	// Init the new instance
 	await instance_element.init(options)
@@ -277,6 +285,7 @@ ts_object.get_instance = async function (options) {
 * @param {string} [options.target_section_tipo] - Target section tipo (rarely set).
 * @param {string} [options.thesaurus_mode] - e.g. 'default', 'relation'
 * @param {string} [options.ts_parent] - e.g. 'hierarchy1_1' or 'root'
+* @param {string} [options.tree_scope] - the picker area the tree belongs to
 * @returns {string} Prefixed key, e.g. 'ts_object_hierarchy1_66_hierarchy49_root'
 *
 * @example
@@ -314,6 +323,18 @@ export const key_instances_builder = function(options) {
 
 
 /**
+* OPEN_STATE_ID
+* The id of a node's persisted expand state (local db 'status'): its key WITHOUT the
+* tree scope. What the operator opened is remembered per term and tree mode, not per
+* portal and record.
+* @param {Object} self - ts_object instance (or the key-part properties of one)
+* @returns {string}
+*/
+export const open_state_id = (self) => key_instances_builder({...self, target_section_tipo : null, tree_scope : null})
+
+
+
+/**
 * REKEY
 * Re-registers the instance in the global instances map after key-part
 * changes (e.g. ts_parent updated by swap_parent). Without this, the
@@ -329,7 +350,8 @@ ts_object.prototype.rekey = function() {
 
 	const self = this
 
-	const old_id = self.id
+	const old_id		= self.id
+	const old_state_id	= self.open_state_id
 
 	// new key from current key-part properties
 	const new_key = key_instances_builder({
@@ -338,7 +360,8 @@ ts_object.prototype.rekey = function() {
 		children_tipo		: self.children_tipo,
 		target_section_tipo	: null,
 		thesaurus_mode		: self.thesaurus_mode,
-		ts_parent			: self.ts_parent
+		ts_parent			: self.ts_parent,
+		tree_scope			: self.tree_scope
 	})
 	if (new_key===old_id) {
 		return true // nothing to do
@@ -355,12 +378,14 @@ ts_object.prototype.rekey = function() {
 	}
 
 	// migrate the persisted expand state to the new id
-	data_manager.get_local_db_data(old_id, 'status')
+	const new_state_id	= open_state_id(self)
+	self.open_state_id	= new_state_id
+	data_manager.get_local_db_data(old_state_id, 'status')
 	.then((status) => {
 		if (status?.value) {
-			data_manager.delete_local_db_data(old_id, 'status')
+			data_manager.delete_local_db_data(old_state_id, 'status')
 			data_manager.set_local_db_data(
-				{ id: new_key, value: status.value },
+				{ id: new_state_id, value: status.value },
 				'status'
 			)
 		}
@@ -431,6 +456,8 @@ ts_object.prototype.init = async function(options) {
 	self.is_ontology = options.is_ontology
 	// string thesaurus_mode. Special thesaurus mode from properties. Default is 'default'
 	self.thesaurus_mode = options.thesaurus_mode
+	// string open_state_id. Its persisted expand state (local db 'status')
+	self.open_state_id = open_state_id(self)
 	// string thesaurus_view_mode. Values: model|default
 	self.thesaurus_view_mode = options.thesaurus_view_mode
 	// int permissions_button_delete. Values from 0,1,2,3
@@ -961,13 +988,13 @@ ts_object.prototype.set_open = async function(is_open, options={}) {
 			if (is_open===true) {
 				data_manager.set_local_db_data(
 					{
-						id		: self.id,
+						id		: self.open_state_id,
 						value	: 1
 					}, // mixed data
 					'status' // string table
 				)
 			}else{
-				data_manager.delete_local_db_data(self.id, 'status')
+				data_manager.delete_local_db_data(self.open_state_id, 'status')
 			}
 		}
 
@@ -1535,7 +1562,7 @@ ts_object.prototype.open_record = function(section_id, section_tipo) {
 			on_blur : () => {
 				// refresh the instance of the record the window shows now
 				const target = EDIT_WINDOW_STATE.target
-				const instance = get_all_instances().find(el => parseInt(el.section_id)===parseInt(target.section_id) && el.section_tipo===target.section_tipo && el.model==='ts_object') || self
+				const instance = get_all_instances().find(el => parseInt(el.section_id)===parseInt(target.section_id) && el.section_tipo===target.section_tipo && el.model==='ts_object' && el.tree_scope===self.tree_scope) || self
 				if (instance) {
 					return instance.refresh_element()
 				}else{
@@ -1738,7 +1765,7 @@ ts_object.prototype.delete_term = async function(options) {
 			self.caller?.remove_children_item(self.data)
 
 			// remove the persisted expand state of the deleted node
-			data_manager.delete_local_db_data(self.id, 'status')
+			data_manager.delete_local_db_data(self.open_state_id, 'status')
 
 			// destroy self: instance map entry, events, dependencies and DOM
 			await self.destroy(
@@ -2576,7 +2603,7 @@ const build_search_instances = async function(self, data) {
 		// Values: default|relation
 		data_item.thesaurus_mode = self.thesaurus_mode
 
-		const key = key_instances_builder(data_item); // normalized id of the instance
+		const key = key_instances_builder({...data_item, tree_scope : root_caller?.tree_scope}); // normalized id of the instance
 
 		node_info.set(data_item.ts_id, {
 			key			: key,

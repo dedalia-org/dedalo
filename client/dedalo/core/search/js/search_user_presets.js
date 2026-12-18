@@ -339,7 +339,9 @@ export const load_user_search_presets = async function(self) {
 
 	// section
 		// id_variant disambiguates this list instance from other section instances
-		// for the same section_tipo that might exist on the same page.
+		// for the same section_tipo that might exist on the same page — and from the
+		// list of ANOTHER panel over the same section (two thesaurus pickers): picking
+		// a preset applies it to the list's caller.
 		const instance_options = {
 			model			: 'section',
 			tipo			: presets_section_tipo, // 'dd623'
@@ -349,7 +351,7 @@ export const load_user_search_presets = async function(self) {
 			lang			: page_globals.dedalo_data_lang,
 			request_config	: request_config,
 			add_show		: true,
-			id_variant		: self.section_tipo + '_search_user_presets',
+			id_variant		: self.id + '_search_user_presets',
 			inspector		: false, // (!) disable elements
 			filter			: false, // (!) disable elements
 			session_save	: true, // Set as true to save the session and preserve counter coherence

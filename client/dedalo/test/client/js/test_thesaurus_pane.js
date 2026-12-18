@@ -43,6 +43,8 @@
 	import {component_portal} from '../../../core/component_portal/js/component_portal.js'
 	import {buttons} from '../../../core/component_portal/js/buttons.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
+	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {PICKER_LINK_CHANNEL_PREFIX} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
 
 
 
@@ -487,6 +489,97 @@ describe('THESAURUS PANE (the inline picker surface)', function() {
 			assert.strictEqual(String(second_area.picker_caller?.section_id), '2',
 				'and its read carries the second caller\'s declaration')
 			await second.toggle_thesaurus_pane()
+		})
+
+		it('two pickers on ONE hierarchy: a pick and a search in the second never reach the first (RCZ-066)', async function() {
+			// The first picker is closed but ALIVE when the second opens: its tree nodes
+			// and its search filter are still cached. One handed to the second pane
+			// linked the picked term into the FIRST portal's field.
+			const first		= make_portal({ id:'pane_scope_a' })
+			const second	= make_portal({ id:'pane_scope_b', section_id: 2 })
+			const picks		= []
+			const tokens	= [first, second].map(portal => event_manager.subscribe(PICKER_LINK_CHANNEL_PREFIX + portal.id, (terms) => {
+				picks.push({portal: portal.id, terms})
+				return true
+			}))
+			const rows_of = async (portal) => {
+				const until = Date.now() + 8000
+				while (Date.now() < until) {
+					const rows = [...pane_of(portal).querySelectorAll('.wrap_ts_object')]
+					if (rows.length>0) return rows
+					await new Promise(resolve => setTimeout(resolve, 50))
+				}
+				throw new Error(`no tree row in the pane of ${portal.id}`)
+			}
+
+			// test3 declares no portal with a tree view, so the server answers this caller
+			// the 'default' mode; the mode it answers a tree portal is set on the same
+			// answer, and everything else is the server's own
+			const original_request = data_manager.request
+			data_manager.request = async (options) => {
+				const response = await original_request.call(data_manager, options)
+				if (!options.body?.source?.caller || !response?.data?.context) {
+					return response
+				}
+				return {...response, data: {...response.data, context: response.data.context.map(el =>
+					el.model==='area_thesaurus' ? {...el, thesaurus_mode: 'relation'} : el
+				)}}
+			}
+
+			try {
+				await first.toggle_thesaurus_pane()
+				const first_ids = (await rows_of(first)).map(row => row.dataset.id)
+				await first.toggle_thesaurus_pane() // closed, the area is kept
+
+				await second.toggle_thesaurus_pane()
+				const rows = await rows_of(second)
+				assert.deepEqual(
+					rows.map(row => `${row.dataset.section_tipo}_${row.dataset.section_id}`),
+					[...pane_of(first).querySelectorAll('.wrap_ts_object')].map(row => `${row.dataset.section_tipo}_${row.dataset.section_id}`),
+					'both panes show the same hierarchy: the first one keeps its rows'
+				)
+				for (const row of rows) {
+					assert.notInclude(first_ids, row.dataset.id, 'each pane has nodes of its own')
+				}
+
+				// the pick, through the row's own control
+				const seen = rows.map(row => `${row.dataset.section_tipo}_${row.dataset.section_id}: ${row.textContent.trim().slice(0,60)}`)
+				let control = pane_of(second).querySelector('.ts_object_related')
+				if (!control) {
+					// the roots are grouping levels: open them, as the operator does
+					for (const root of second.thesaurus_area.ar_instances.filter(el => el.model==='ts_object')) {
+						await root.set_open(true, {persist: false})
+					}
+					const until_children = Date.now() + 5000
+					while (!control && Date.now() < until_children) {
+						await new Promise(resolve => setTimeout(resolve, 50))
+						control = pane_of(second).querySelector('.ts_object_related')
+					}
+				}
+				assert.ok(control, 'the second tree offers the pick: ' + JSON.stringify(seen))
+				control.click()
+				const until = Date.now() + 3000
+				while (picks.length===0 && Date.now() < until) {
+					await new Promise(resolve => setTimeout(resolve, 25))
+				}
+				assert.deepEqual(picks.map(el => el.portal), ['pane_scope_b'], 'the portal whose pane is open takes the term')
+
+				// the search
+				const navigated = []
+				for (const portal of [first, second]) {
+					portal.thesaurus_area.navigate = async () => {
+						navigated.push(portal.id)
+						return true
+					}
+				}
+				await second.thesaurus_area.filter.exec_search()
+				assert.deepEqual(navigated, ['pane_scope_b'], 'a search in the second pane navigates the second area')
+			} finally {
+				data_manager.request = original_request
+				for (const token of tokens) {
+					event_manager.unsubscribe(token)
+				}
+			}
 		})
 
 		it('the area SURVIVES the component refresh a pick triggers', async function() {

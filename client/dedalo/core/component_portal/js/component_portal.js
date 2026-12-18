@@ -3884,6 +3884,8 @@ const build_thesaurus_pane = async function(self, pane) {
 		const area_model	= is_ontology
 			? 'area_ontology'
 			: 'area_thesaurus'
+		// one picker area per caller; what it builds carries the same scope
+		const area_key		= `${area_model}_${area_tipo}_picker_${self.id}`
 
 	try {
 
@@ -3909,7 +3911,7 @@ const build_thesaurus_pane = async function(self, pane) {
 				// key and ignores the new options, so one fixed key handed the FIRST
 				// tree portal's area — its narrowing, its cap — to every other tree
 				// portal of the page, wired to link into the second.
-				key				: `${area_model}_${area_tipo}_picker_${self.id}`,
+				key				: area_key,
 				// (!) NO id_variant. It is tempting — it would key the area per
 				// component — but `id_variant` CASCADES: section.js:1191 forwards
 				// `options.id_variant || self.id_variant` to every section_record it
@@ -3920,7 +3922,10 @@ const build_thesaurus_pane = async function(self, pane) {
 				// filter's components are created badly" defect. One picker at a time
 				// per page is enforced instead (see toggle_thesaurus_pane).
 				config			: {
-					picker_caller : caller_declaration
+					picker_caller	: caller_declaration,
+					// its tree nodes and its search, too: a node cached by the first
+					// portal's picker linked the picked term into THAT portal (RCZ-066)
+					tree_scope		: area_key
 				}
 			})
 			await area.build(true)

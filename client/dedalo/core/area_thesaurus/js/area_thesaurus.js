@@ -157,6 +157,8 @@ export const area_thesaurus = function() {
 	* FIRST read. Null on an ordinary browse.
 	*/
 	this.picker_caller = null
+	// tree_scope: names this area's tree when the page holds several (see init)
+	this.tree_scope = null
 
 	/**
 	* @var {Object|null} picker
@@ -491,6 +493,12 @@ area_thesaurus.prototype.init = async function(options) {
 		self.picker_caller = options.config?.picker_caller // init options case
 			|| parse_picker_caller(url_vars.picker_caller) // page reload case
 			|| null
+
+	// tree_scope: string|null
+		// Set by the in-page picker host: the page can hold several picker areas over the
+		// same hierarchy, one per portal. EVERYTHING this area builds under a shared key is
+		// kept apart by it — its tree nodes (ts_object key_order) and its search filter.
+		self.tree_scope = options.config?.tree_scope || null
 
 	// search tipos
 	// Used by area_ontology to search and hilite terms in the tree
@@ -827,8 +835,9 @@ area_thesaurus.prototype.build = async function(autoload=true) {
 				mode			: self.mode,
 				lang			: self.lang,
 				// a picker area gets its own filter: one embedded in the area page
-				// would otherwise share (and steal the node of) the page's filter
-				id_variant		: self.picker_caller ? self.model + '_picker' : self.model,
+				// would otherwise share (and steal the node of) the page's filter, and
+				// two pickers' would navigate the first one's area (tree_scope)
+				id_variant		: [self.model, self.picker_caller ? 'picker' : null, self.tree_scope].filter(Boolean).join('_'),
 				caller			: self
 			})
 		}

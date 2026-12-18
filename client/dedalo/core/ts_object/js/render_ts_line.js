@@ -307,7 +307,7 @@ export const render_ts_line = function(self) {
 							if (result) {
 								dd_request_idle_callback(()=>{
 									// hilite the new term
-									const target_instance = get_all_instances().find(el => parseInt(el.section_id)===parseInt(new_section_id) && el.section_tipo===section_tipo && el.model==='ts_object')
+									const target_instance = get_all_instances().find(el => parseInt(el.section_id)===parseInt(new_section_id) && el.section_tipo===section_tipo && el.model==='ts_object' && el.tree_scope===self.tree_scope)
 									if (target_instance) {
 										self.hilite_element( target_instance.term_node )
 									}else{
