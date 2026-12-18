@@ -55,6 +55,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 
 const SECTION = 'zzthv1';
 const TEXT = 'zzthv2';
@@ -230,7 +231,7 @@ afterAll(async () => {
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [section]);
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [section]);
 	}
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [SECTION]);
+	await sweepScratchSectionActivityRows(SECTION);
 	await fireSaveEvent(SECTION);
 	expect(await dropSituation(SITUATION)).toBe(0);
 });

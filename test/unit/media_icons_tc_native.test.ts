@@ -62,6 +62,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const USER_ID = -1;
@@ -288,10 +289,7 @@ afterAll(async () => {
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
 			[sectionTipo, sectionId],
 		);
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			[sectionTipo, String(sectionId)],
-		);
+		await sweepRecordActivityRows(sectionTipo, [sectionId]);
 	}
 	const bulkTable = mustGet(await getMatrixTableFromTipo('dd800'), 'dd800 table');
 	for (const id of bulkIds) {

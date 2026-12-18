@@ -54,6 +54,7 @@ import {
 	automaticTranscription,
 	tool,
 } from '../../tools/tool_transcription/server/index.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -137,10 +138,7 @@ afterAll(async () => {
 		SECTION,
 		recordId,
 	]);
-	await sql.unsafe(
-		`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-		[SECTION, String(recordId)],
-	);
+	await sweepRecordActivityRows(SECTION, [recordId]);
 });
 
 describe('automatic_transcription drops the on-premise WAV when the submit settles', () => {

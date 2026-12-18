@@ -118,6 +118,7 @@ import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { demoteToLegacyRun } from '../helpers/legacy_bulk_run.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { superuserTranslationGrant } from '../helpers/translation_grant.ts';
@@ -685,7 +686,7 @@ describe('B — the bulk revert writes its images gated like a save', () => {
 				[id],
 			);
 		}
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [GSECTION]);
+		await sweepScratchSectionActivityRows(GSECTION);
 		expect(await dropSituation(GATES_SITUATION)).toBe(0);
 	});
 

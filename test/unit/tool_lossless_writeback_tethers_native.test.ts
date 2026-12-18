@@ -40,6 +40,10 @@ import {
 	translationFailure,
 } from '../../src/core/tools/translation.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import {
+	countScratchSectionActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 import { WRITEBACK_TETHER_TITLES, WRITEBACK_TETHERS } from '../helpers/tool_writeback_tethers.ts';
 import { superuserTranslationGrant } from '../helpers/translation_grant.ts';
 
@@ -129,7 +133,7 @@ describe('tool_lossless_writeback — the server cells, EXECUTED (behaviour, not
 				[id],
 			);
 		}
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [SECTION]);
+		await sweepScratchSectionActivityRows(SECTION);
 		// ZERO RESIDUE, measured — not assumed from the DELETEs above
 		const residue = async (query: string, params: unknown[]) =>
 			Number(((await sql.unsafe(query, params)) as { n: number | string }[])[0]?.n ?? -1);
@@ -141,10 +145,7 @@ describe('tool_lossless_writeback — the server cells, EXECUTED (behaviour, not
 				'SELECT count(*) AS n FROM matrix_time_machine WHERE section_tipo = $1',
 				[SECTION],
 			),
-			activity: await residue(
-				`SELECT count(*) AS n FROM matrix_activity WHERE data->>'section_tipo' = $1`,
-				[SECTION],
-			),
+			activity: await countScratchSectionActivityRows(SECTION),
 			runs: await residue(
 				`SELECT count(*) AS n FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = ANY($1::text::int[])`,
 				[`{${runs.join(',')}}`],

@@ -42,6 +42,7 @@ import {
 	type RagRecordEvent,
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord, cleanScratchTipo, createScratchRecord } from '../helpers/test_data.ts';
 
 const TEST_TABLE = 'matrix_test';
@@ -72,10 +73,7 @@ const dfHosts: number[] = [];
 afterAll(async () => {
 	for (const hostId of dfHosts) {
 		await cleanScratchRecord('test6813', hostId);
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			['test6813', String(hostId)],
-		);
+		await sweepRecordActivityRows('test6813', [hostId]);
 	}
 	await cleanScratchRecord(TEST_SECTION_TIPO, LOST_UPDATE_ID);
 	await cleanScratchRecord(TEST_SECTION_TIPO, RAG_SAVE_ID);

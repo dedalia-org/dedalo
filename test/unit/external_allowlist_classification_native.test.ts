@@ -41,6 +41,7 @@ import { isExternalReferenceSection } from '../../src/external/api/index.ts';
 import { externalSettings, overrideExternalSettingsForTests } from '../../src/external/settings.ts';
 import { isAllowedExternalHost } from '../../src/external/transport.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 
 const EXTERNAL = 'zzxal1';
 const EXTERNAL_ID = 'zzxal2';
@@ -85,7 +86,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	overrideExternalSettingsForTests(null);
 	// The dd542 rows apply_value appends are outside the situation's own sweep.
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [LOCAL]);
+	await sweepScratchSectionActivityRows(LOCAL);
 	expect(await dropSituation(S)).toBe(0);
 });
 

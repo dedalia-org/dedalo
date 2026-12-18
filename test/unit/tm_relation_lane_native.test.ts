@@ -54,6 +54,7 @@ import {
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const TLD = 'zzrln';
@@ -147,7 +148,7 @@ afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [SECTION]);
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [SECTION]);
+	await sweepScratchSectionActivityRows(SECTION);
 	expect(await dropSituation(SITUATION)).toBe(0);
 }, 60_000);
 

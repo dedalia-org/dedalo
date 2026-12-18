@@ -48,6 +48,7 @@ import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { exportFrontierIdentity } from '../helpers/export_frontier_identity.ts';
 
 const identity = exportFrontierIdentity('tm_restore_added_locators', 939100);
@@ -167,10 +168,7 @@ afterAll(async () => {
 		'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
 		[HOST, created],
 	);
-	await sql.unsafe(
-		`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND (data->>'section_id') = ANY($2::text[])`,
-		[HOST, created.map(String)],
-	);
+	await sweepRecordActivityRows(HOST, created);
 	await identity.remove(true);
 });
 

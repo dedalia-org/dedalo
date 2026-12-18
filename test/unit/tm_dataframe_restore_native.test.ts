@@ -58,6 +58,7 @@ import {
 	planDataframeRestore,
 } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { assertLinearAsync } from '../helpers/linear_timing.ts';
 import {
 	dropObserverTerm,
@@ -230,10 +231,7 @@ afterAll(async () => {
 			recordId,
 		]);
 		await sql`DELETE FROM matrix_time_machine WHERE section_tipo = ${SECTION} AND section_id = ${recordId}`;
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			[SECTION, String(recordId)],
-		);
+		expect(await sweepRecordActivityRows(SECTION, [recordId])).toBeGreaterThan(0);
 	}
 });
 
@@ -322,10 +320,7 @@ describe('apply_value restores a frame whose target was deleted since (history, 
 			deletedId,
 		]);
 		await sql`DELETE FROM matrix_time_machine WHERE section_tipo = ${FRAME_SECTION} AND section_id = ${deletedId}`;
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			[FRAME_SECTION, String(deletedId)],
-		);
+		expect(await sweepRecordActivityRows(FRAME_SECTION, [deletedId])).toBeGreaterThan(0);
 	});
 
 	test('the target IS deleted with history (anti-vacuity: the law would refuse it as new input)', async () => {

@@ -88,6 +88,7 @@ import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { translateAndWrite } from '../../src/core/tools/translation.ts';
 import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
 import { applyDdoLangPin } from '../../src/diffusion/resolve/resolver.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 import { superuserTranslationGrant } from '../helpers/translation_grant.ts';
@@ -306,8 +307,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	for (const id of minted) {
 		await cleanScratchRecord(SECTION, id, TABLE);
-		await sql`DELETE FROM matrix_activity
-			WHERE data->>'section_tipo' = ${SECTION} AND data->>'section_id' = ${String(id)}`;
+		await sweepRecordActivityRows(SECTION, [id]);
 	}
 	const bulkTable = await getMatrixTableFromTipo('dd800');
 	for (const id of bulkIds) {

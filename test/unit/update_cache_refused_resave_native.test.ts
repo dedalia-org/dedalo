@@ -36,6 +36,7 @@ import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const SECTION = 'test3';
@@ -124,10 +125,7 @@ afterAll(async () => {
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
 			[SECTION, id],
 		);
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			[SECTION, String(id)],
-		);
+		await sweepRecordActivityRows(SECTION, [id]);
 	}
 	for (const id of bulkIds) {
 		await sql.unsafe(

@@ -37,6 +37,7 @@ import { regeneratePdf, resolveMasterSource } from '../../src/core/media/process
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
@@ -129,10 +130,7 @@ afterAll(async () => {
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
 			[SECTION, id],
 		);
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			[SECTION, String(id)],
-		);
+		await sweepRecordActivityRows(SECTION, [id]);
 	}
 	rmSync(ROOT, { recursive: true, force: true });
 }, 60_000);

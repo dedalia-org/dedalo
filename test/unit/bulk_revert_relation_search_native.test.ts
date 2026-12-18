@@ -35,6 +35,7 @@ import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
@@ -124,10 +125,7 @@ afterAll(async () => {
 			SECTION,
 			id,
 		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			[SECTION, String(id)],
-		);
+		await sweepRecordActivityRows(SECTION, [id]);
 	}
 	for (const id of runs) {
 		await sql.unsafe(

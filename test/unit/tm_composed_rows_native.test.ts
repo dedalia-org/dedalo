@@ -78,6 +78,10 @@ import {
 	toolTimeMachineBulkRevert,
 } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import {
+	sweepRecordActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { demoteToLegacyRun, insertLegacyBulkRow } from '../helpers/legacy_bulk_run.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
@@ -426,9 +430,8 @@ afterAll(async () => {
 			[id],
 		);
 	}
-	for (const sectionTipo of [SECTION, T3]) {
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [sectionTipo]);
-	}
+	await sweepScratchSectionActivityRows(SECTION);
+	await sweepRecordActivityRows(T3, t3Records);
 	rmSync(csvDir, { recursive: true, force: true });
 	const residue = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,

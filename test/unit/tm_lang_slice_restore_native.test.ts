@@ -86,6 +86,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 
 const SECTION = 'zztmlang1';
 /** input_text, ontology-TRANSLATABLE → one item per language in the `string` column. */
@@ -261,7 +262,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	// The dd542 rows apply_value appends are outside the situation's own sweep.
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [SECTION]);
+	await sweepScratchSectionActivityRows(SECTION);
 	expect(await dropSituation(SITUATION)).toBe(0);
 });
 

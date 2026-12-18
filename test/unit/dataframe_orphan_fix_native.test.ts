@@ -43,6 +43,7 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { fixDataframeOrphanEntries } from '../../src/core/relations/dataframe.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
@@ -168,10 +169,7 @@ describe.if(DB_READY)(
 					recordId,
 				]);
 				await sql`DELETE FROM matrix_time_machine WHERE section_tipo = ${SECTION} AND section_id = ${recordId}`;
-				await sql.unsafe(
-					`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-					[SECTION, String(recordId)],
-				);
+				await sweepRecordActivityRows(SECTION, [recordId]);
 			}
 		});
 

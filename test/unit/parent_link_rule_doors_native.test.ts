@@ -97,6 +97,7 @@ import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const TLD = 'zzplr';
@@ -422,9 +423,7 @@ afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = ANY($1::text[])', [
 		[OWN, FOREIGN, NO_TREE],
 	]);
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = ANY($1::text[])`, [
-		[OWN, FOREIGN, NO_TREE],
-	]);
+	for (const section of [OWN, FOREIGN, NO_TREE]) await sweepScratchSectionActivityRows(section);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = ANY($1::text[])', [
 		[OWN, FOREIGN, NO_TREE],
 	]);

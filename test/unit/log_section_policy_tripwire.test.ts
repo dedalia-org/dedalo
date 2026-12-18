@@ -11,7 +11,7 @@
  * this gate exists to prevent recurring.
  *
  * The registry is `LOG_SECTION_POLICY` in `concepts/section.ts`. This gate holds
- * two things:
+ * three things:
  *
  *   1. NO NEW COPIES — a log-section tipo may not appear in a CONDITIONAL in the
  *      resolver layer, which is how a per-section rule gets re-derived by hand.
@@ -20,6 +20,11 @@
  *   2. THE POLICY STILL BINDS — the registry is not merely present but consumed:
  *      the sortability and section-info answers must come FROM it, asserted
  *      through the public helpers rather than by reading the map back.
+ *   3. A TEST ADDRESSES AN ACTIVITY ROW BY THE COLUMNS IT HAS (RCZ-269) — the
+ *      facts of an event live in `misc.dd551`, its WHERE in `string.dd546`;
+ *      nothing writes `data`. 30 gates swept their rows by `data->>…`: a
+ *      predicate that matches nothing, errors on nothing and left ~900 rows on
+ *      the suite database per run. The doors are test/helpers/activity_rows.ts.
  *
  * POLICY, NOT MECHANISM. The two sections deliberately do NOT share a read path:
  * `matrix_activity` is in MATRIX_TABLE_ALLOWLIST and dd542 reads through the
@@ -31,7 +36,7 @@
 // Migrated to the generic `test` TLD 2026-08-20 (AGENTS.md hard rules): the ordinary-section control is the phase-2 `test` clone (src/core/test_data/test_tld_tipo_map.json); the log registry it must not leak into is seed-shipped dd.
 
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	ACTIVITY_SECTION_TIPO,
@@ -42,6 +47,9 @@ import {
 	TIME_MACHINE_SECTION_TIPO,
 	TIME_MACHINE_SORTABLE_TIPOS,
 } from '../../src/core/concepts/section.ts';
+import { engineSourceFilesRelative } from '../helpers/engine_source_corpus.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
+import { testTreeSourceFiles } from '../helpers/test_tree_corpus.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 /** Where a hand-rolled per-section rule would most plausibly reappear. */
@@ -70,35 +78,23 @@ const DECLARED: readonly { file: string; reason: string }[] = [
 	},
 ];
 
-function* walk(dir: string): Generator<string> {
-	for (const entry of readdirSync(dir)) {
-		const full = join(dir, entry);
-		if (statSync(full).isDirectory()) yield* walk(full);
-		else if (entry.endsWith('.ts')) yield full;
-	}
-}
-
-/** Comments are documentation, not a second implementation. */
-function stripComments(source: string): string {
-	return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-}
-
 describe('log-section policy has ONE home', () => {
 	test('no resolver re-derives a per-log-section rule by hand', () => {
 		const offenders: string[] = [];
 		const declaredFiles = new Set(DECLARED.map((entry) => entry.file));
-		for (const root of SCANNED) {
-			for (const file of walk(join(REPO, root))) {
-				const relative = file.slice(REPO.length + 1);
-				if (declaredFiles.has(relative)) continue;
-				const body = stripComments(readFileSync(file, 'utf8'));
-				for (const [index, line] of body.split('\n').entries()) {
-					// A tipo inside a CONDITIONAL is the shape that re-derives policy;
-					// naming one as data (a map key, an import) is not.
-					if (!LOG_TIPOS.some((tipo) => line.includes(`'${tipo}'`))) continue;
-					if (!/\b(if|\?|&&|\|\||===|!==)\b|[?&|=!]==/.test(line)) continue;
-					offenders.push(`${relative}:${index + 1}: ${line.trim()}`);
-				}
+		const scanned = engineSourceFilesRelative().filter((file) =>
+			SCANNED.some((root) => file.startsWith(`${root}/`)),
+		);
+		expect(scanned.length).toBeGreaterThan(60);
+		for (const file of scanned) {
+			if (declaredFiles.has(file)) continue;
+			const body = stripComments(readFileSync(join(REPO, file), 'utf8'));
+			for (const [index, line] of body.split('\n').entries()) {
+				// A tipo inside a CONDITIONAL is the shape that re-derives policy;
+				// naming one as data (a map key, an import) is not.
+				if (!LOG_TIPOS.some((tipo) => line.includes(`'${tipo}'`))) continue;
+				if (!/\b(if|\?|&&|\|\||===|!==)\b|[?&|=!]==/.test(line)) continue;
+				offenders.push(`${file}:${index + 1}: ${line.trim()}`);
 			}
 		}
 		expect(
@@ -162,5 +158,45 @@ describe('the registry actually BINDS', () => {
 		expect(TIME_MACHINE_SORTABLE_TIPOS).toBe(
 			LOG_SECTION_POLICY.get(TIME_MACHINE_SECTION_TIPO)?.sortableColumns as ReadonlySet<string>,
 		);
+	});
+});
+
+describe('a test addresses an activity row by the columns it has (RCZ-269)', () => {
+	/** One statement that names the activity table and reads a `data` key of it. */
+	const DEAD_PREDICATE = /\bmatrix_activity\b[^;]{0,200}?\bdata\s*(?:->|@>|\?)/;
+
+	test('no SQL in test/ filters matrix_activity by `data`', () => {
+		const files = testTreeSourceFiles();
+		expect(files.length).toBeGreaterThan(1_500);
+		const sources = files.map((file) => ({
+			file,
+			source: stripComments(readFileSync(join(REPO, file), 'utf8')),
+		}));
+		// anti-vacuity: the table IS named in the corpus as stripped
+		expect(
+			sources.filter(({ source }) => /\bmatrix_activity\b/.test(source)).length,
+		).toBeGreaterThan(40);
+		expect(
+			sources.filter(({ source }) => DEAD_PREDICATE.test(source)).map(({ file }) => file),
+			'no activity row carries a `data` key: sweep with test/helpers/activity_rows.ts',
+		).toEqual([]);
+	});
+
+	test('the pattern sees each spelling, and not the real columns (controls)', () => {
+		const table = 'matrix_activity';
+		for (const dead of [
+			`DELETE FROM ${table} WHERE data->>'section_tipo' = $1`,
+			`DELETE FROM ${table}\n\t\tWHERE data ->> 'section_tipo' = $1`,
+			`SELECT count(*) FROM ${table} WHERE section_tipo = 'dd542' AND data @> $1`,
+		]) {
+			expect(DEAD_PREDICATE.test(dead), dead).toBe(true);
+		}
+		for (const live of [
+			`DELETE FROM ${table} WHERE misc->'dd551'->0->'value'->>'section_tipo' = $1`,
+			`SELECT misc->'dd551'->0->'value' AS data FROM ${table} WHERE id = 1`,
+			`DELETE FROM matrix_activity_diffusion WHERE data->>'x' = $1`,
+		]) {
+			expect(DEAD_PREDICATE.test(live), live).toBe(false);
+		}
 	});
 });

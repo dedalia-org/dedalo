@@ -50,6 +50,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 
 const TLD = 'zzsdm';
 const SECTION = `${TLD}1`;
@@ -187,7 +188,7 @@ afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [SECTION]);
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [SECTION]);
+	await sweepScratchSectionActivityRows(SECTION);
 	expect(await dropSituation(SITUATION)).toBe(0);
 });
 

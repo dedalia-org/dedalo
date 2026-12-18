@@ -74,6 +74,7 @@ import { exportStillReadable } from '../../tools/tool_export/server/access.ts';
 import { openArtifactStore } from '../../tools/tool_export/server/artifact_store.ts';
 import { runExportArtifact } from '../../tools/tool_export/server/export_job.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { exportFrontierIdentity } from '../helpers/export_frontier_identity.ts';
 import { markExportArtifactsRoot } from '../helpers/media_scratch_root.ts';
 import golden from './fixtures/has_dataframe_native/list_items.golden.json';
@@ -657,7 +658,7 @@ describe('T2-SL-6: a literal reads the ONE declared slot set (+ a caller-injecte
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [ZSECTION]);
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [ZSECTION]);
 		await sql.unsafe(`DELETE FROM "${ZTABLE}" WHERE section_tipo = $1`, [ZSECTION]);
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [ZSECTION]);
+		await sweepScratchSectionActivityRows(ZSECTION);
 		expect(await dropSituation(SLOT_SITUATION)).toBe(0);
 	}, 60_000);
 

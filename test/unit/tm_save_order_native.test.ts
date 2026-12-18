@@ -74,6 +74,7 @@ import { readLaneValueAt } from '../../src/core/tm_record/lane_state.ts';
 import { translateAndWrite } from '../../src/core/tools/translation.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { insertLegacyBulkRow } from '../helpers/legacy_bulk_run.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
@@ -896,7 +897,7 @@ afterAll(async () => {
 		);
 	}
 	for (const tipo of [SECTION, REF]) {
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [tipo]);
+		await sweepScratchSectionActivityRows(tipo);
 	}
 	expect(await dropSituation(SITUATION)).toBe(0);
 }, 60_000);

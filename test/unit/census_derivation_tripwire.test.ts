@@ -270,7 +270,10 @@ const ENUMERATED_CLOSED_SET_CENSUSES: readonly ClosedSetExemption[] = [
 	},
 ];
 
-/** Hard cap on the closed-set list — the class is meant to stay this small. */
+/**
+ * The closed-set list's exact size. EXACT, like every count in this file: a
+ * ceiling above the list is room to grow back in silence (RCZ-273).
+ */
 const CLOSED_SET_EXEMPTION_CAP = 5;
 
 /**
@@ -314,8 +317,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 		'DEBT: the two widget-directory walks are never floored (the 11 floor is on the registry).',
 	'test/unit/local_db_stores_tripwire.test.ts':
 		'DEBT: the `readdirSync` store walk is never floored.',
-	'test/unit/log_section_policy_tripwire.test.ts':
-		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/media_job_target_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/ontology_single_writer_tripwire.test.ts':
@@ -327,6 +328,9 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 	'test/unit/tm_mode_retired_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored (floors are on exemptions).',
 };
+
+/** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273). */
+const FLOORLESS_WALK_COUNT = 18;
 
 /**
  * GATES THAT CHOOSE A WALK ROOT — by a derivation call of their own, or by the
@@ -438,7 +442,6 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/labels_tripwire.test.ts':
 		'ROOTS: `client/dedalo` `src` `tools`; `src/core/labels/catalog`; `tools` — the catalog directory, the three browser/engine trees, and tools/ again for every register.json label set.',
 	'test/unit/local_db_stores_tripwire.test.ts': 'ROOTS: `client` `tools`.',
-	'test/unit/log_section_policy_tripwire.test.ts': 'ROOTS: `src/core/resolve` `src/core/section`.',
 	'test/unit/maintenance_widget_get_value_tripwire.test.ts':
 		'ROOTS: `client/dedalo/core/area_maintenance/widgets` [opaque: 1].',
 	'test/unit/marc_identity_native.test.ts': 'ROOTS: `tools`.',
@@ -503,11 +506,11 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/write_lang_provenance_native.test.ts': 'ROOTS: `src` `tools` ×2.',
 };
 
-/** Hard cap on the private-walker baseline — it only shrinks. */
-const PRIVATE_ROOT_WALKER_CAP = 100;
+/** The private-walker baseline's exact size — it only shrinks. */
+const PRIVATE_ROOT_WALKER_CAP = 99;
 
 /**
- * Hard cap on the walk sites this rule cannot evaluate across the baseline — each written as `[opaque: n]`.
+ * The exact number of walk sites this rule cannot evaluate across the baseline — each written as `[opaque: n]`.
  * 3 → 8 on 2026-10-21: operator_commands_tripwire's five scratch-tree walks moved from
  * fixed `test/.tmp-*` dirs (in-tree, racing the parallel hermetic workers) to
  * mkdtemp(tmpdir()) — a runtime root this rule cannot read, over a scratch tree, never a
@@ -3331,7 +3334,7 @@ describe('the census is the index — every registered gate is classified from i
 	);
 
 	test('the closed-set exemptions are capped, current, and every entry still describes its file', () => {
-		expect(ENUMERATED_CLOSED_SET_CENSUSES.length).toBeLessThanOrEqual(CLOSED_SET_EXEMPTION_CAP);
+		expect(ENUMERATED_CLOSED_SET_CENSUSES.length).toBe(CLOSED_SET_EXEMPTION_CAP);
 		const claiming = new Set(
 			liveIndexRows()
 				.filter((row) => claimsTotality(row.invariant))
@@ -3380,7 +3383,7 @@ describe('the census is the index — every registered gate is classified from i
 		}
 		expect(stale, 'stale enumerated entries (shrink-only, self-tested):').toEqual([]);
 		// The debt is real and bounded: the count is the ratchet.
-		expect(Object.keys(FLOORLESS_WALK_BASELINE).length).toBeLessThanOrEqual(28);
+		expect(Object.keys(FLOORLESS_WALK_BASELINE).length).toBe(FLOORLESS_WALK_COUNT);
 	});
 });
 
@@ -3516,7 +3519,7 @@ describe('roots are declared — private walkers are a shrinking baseline, share
 			),
 			'baseline entries that are gone or no longer choose a root — delete them (shrink-only):',
 		).toEqual([]);
-		expect(listed.size).toBeLessThanOrEqual(PRIVATE_ROOT_WALKER_CAP);
+		expect(listed.size).toBe(PRIVATE_ROOT_WALKER_CAP);
 	});
 
 	test('every private walker writes its roots, and the written roots ARE the roots its walks are fed', () => {
@@ -3534,7 +3537,7 @@ describe('roots are declared — private walkers are a shrinking baseline, share
 		expect(rootsChecked).toBeGreaterThan(150);
 		expect(problems, 'private walkers vs the roots their walks are fed:').toEqual([]);
 		// The blind spots are few and each is written down; the count is the ratchet.
-		expect(opaqueTotal).toBeLessThanOrEqual(OPAQUE_SITE_CAP);
+		expect(opaqueTotal).toBe(OPAQUE_SITE_CAP);
 	});
 
 	/**

@@ -85,6 +85,7 @@ import {
 	readProcessOptions,
 	startOcrReporting,
 } from '../../tools/tool_upload/server/index.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -309,10 +310,7 @@ afterAll(async () => {
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
 			[SECTION, id],
 		);
-		await sql.unsafe(
-			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
-			[SECTION, String(id)],
-		);
+		await sweepRecordActivityRows(SECTION, [id]);
 		sweepConfiguredMedia(id);
 	}
 	const bulkTable = await getMatrixTableFromTipo('dd800');

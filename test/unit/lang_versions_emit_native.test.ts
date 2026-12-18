@@ -29,7 +29,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { updateMatrixRecord } from '../../src/core/db/matrix_write.ts';
-import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo, hasLangVersions } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
@@ -37,6 +36,7 @@ import { readComponentData } from '../../src/core/section/read.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getElementTools } from '../../src/core/tools/registry.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -115,8 +115,7 @@ async function readItem(
 async function sweep(sectionId: number): Promise<void> {
 	if (sectionId === 0) return;
 	await cleanScratchRecord(SECTION, sectionId, TABLE);
-	await sql`DELETE FROM matrix_activity
-		WHERE data->>'section_tipo' = ${SECTION} AND data->>'section_id' = ${String(sectionId)}`;
+	await sweepRecordActivityRows(SECTION, [sectionId]);
 }
 
 beforeAll(async () => {

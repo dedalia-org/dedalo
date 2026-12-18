@@ -43,6 +43,10 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import {
+	sweepRecordActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -326,8 +330,7 @@ describe('doors: a cleared translation shows the fallback', () => {
 	afterAll(async () => {
 		if (recordId === 0) return;
 		await cleanScratchRecord(SECTION, recordId, TABLE);
-		await sql`DELETE FROM matrix_activity
-			WHERE data->>'section_tipo' = ${SECTION} AND data->>'section_id' = ${String(recordId)}`;
+		await sweepRecordActivityRows(SECTION, [recordId]);
 	}, 60_000);
 
 	test('R8 component EDIT read: entries = the cleared slice (ids kept), fallback_value = the default slice', async () => {
@@ -363,8 +366,7 @@ describe('doors: a cleared translation shows the fallback', () => {
 			expect(ddinfoOf(controlItems, INPUT_TEXT, controlId)).toHaveLength(0);
 		} finally {
 			await cleanScratchRecord(SECTION, controlId, TABLE);
-			await sql`DELETE FROM matrix_activity
-				WHERE data->>'section_tipo' = ${SECTION} AND data->>'section_id' = ${String(controlId)}`;
+			await sweepRecordActivityRows(SECTION, [controlId]);
 		}
 	}, 60_000);
 
@@ -416,8 +418,7 @@ describe('doors: a cleared translation shows the fallback', () => {
 			]);
 		} finally {
 			await cleanScratchRecord(SECTION, id, TABLE);
-			await sql`DELETE FROM matrix_activity
-				WHERE data->>'section_tipo' = ${SECTION} AND data->>'section_id' = ${String(id)}`;
+			await sweepRecordActivityRows(SECTION, [id]);
 		}
 	}, 30_000);
 
@@ -585,7 +586,7 @@ describe('T2-SL-4: an all-empty literal value is stored as absent', () => {
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [ZSECTION]);
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [ZSECTION]);
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [ZSECTION]);
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [ZSECTION]);
+		await sweepScratchSectionActivityRows(ZSECTION);
 		expect(await dropSituation(COLLAPSE_SITUATION)).toBe(0);
 	}, 60_000);
 
@@ -706,7 +707,7 @@ describe('T2-SL-4 review M2 (owner ruling 2026-11-21): a value the model holds i
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [ZSECTION]);
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [ZSECTION]);
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [ZSECTION]);
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [ZSECTION]);
+		await sweepScratchSectionActivityRows(ZSECTION);
 		expect(await dropSituation(COLLAPSE_SITUATION)).toBe(0);
 	}, 60_000);
 

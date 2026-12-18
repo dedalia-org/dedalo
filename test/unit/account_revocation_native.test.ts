@@ -315,7 +315,10 @@ afterAll(async () => {
 			[USERS, id],
 		);
 	}
-	await sql.unsafe("DELETE FROM matrix_activity WHERE data->>'username' LIKE $1", [`${RUN_TAG}%`]);
+	await sql.unsafe(
+		"DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND misc->'dd551'->0->'value'->>'username' LIKE $1",
+		[`${RUN_TAG}%`],
+	);
 });
 
 // ---------------------------------------------------------------------------

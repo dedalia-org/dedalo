@@ -58,6 +58,10 @@ import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { resolveDataframeSlotTipos } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
+import {
+	sweepRecordActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const SECTION = 'zzbuc1';
@@ -339,9 +343,8 @@ afterAll(async () => {
 			[id],
 		);
 	}
-	for (const sectionTipo of [SECTION, T3]) {
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [sectionTipo]);
-	}
+	await sweepScratchSectionActivityRows(SECTION);
+	await sweepRecordActivityRows(T3, t3Records);
 	rmSync(csvDir, { recursive: true, force: true });
 	expect(await dropSituation(SITUATION)).toBe(0);
 });

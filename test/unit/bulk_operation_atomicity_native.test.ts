@@ -93,6 +93,7 @@ import {
 } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { resolveDataframeSlotTipos } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { demoteToLegacyRun } from '../helpers/legacy_bulk_run.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -421,7 +422,7 @@ afterAll(async () => {
 		}
 	}
 	await sql.unsafe(`DROP FUNCTION IF EXISTS ${DD800_TRIGGER}()`);
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [SECTION]);
+	await sweepScratchSectionActivityRows(SECTION);
 	expect(await dropSituation(SITUATION)).toBe(0);
 });
 
