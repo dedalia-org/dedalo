@@ -203,6 +203,14 @@ tool_numisdata_epigraphy.prototype.build = async function(autoload=false) {
 
 
 /**
+* MIRROR_COUNTER
+* Numbers the mirror instances (get_component).
+*/
+let mirror_counter = 0
+
+
+
+/**
 * GET_COMPONENT
 * Loads (or reloads) the text-area component for a specific numismatic facet and coin
 * record, resolving its configuration from the tool's `ddo_map` by `role`.
@@ -215,15 +223,16 @@ tool_numisdata_epigraphy.prototype.build = async function(autoload=false) {
 *   - If the ddo entry has `translatable: false`, the non-language slot `lg-nolan` is used.
 *   - Otherwise `page_globals.dedalo_data_lang` (current UI language) is used.
 *
-* The previous instance stored at `self[name]` is passed as `to_delete_instances` so that
-* `load_component` can tear it down before building the replacement.
+* The instance is this call's OWN (a fresh key each time) and nothing is destroyed here:
+* a container shows one per locator, and calls overlap, so the instance to retire is known
+* only to the call that swaps the container's nodes (mirror_portal_text_nodes, RCZ-209).
 *
 * @param {Object} options - Options bag.
 * @param {Object} options.data - Coin-record locator: `{ section_tipo, section_id }`.
 * @param {string} options.role - The ddo_map role key (e.g. `'obverse_legend'`, `'obverse_mark'`).
-* @param {string} options.name - Property name on `self` where the instance is stored
-*   (e.g. `'obverse_legend_text'`).  May differ from `role` for text sub-components.
-* @returns {Promise<Object>} The newly built component instance, already stored at `self[name]`.
+* @param {string} options.name - the mirror's name (e.g. `'obverse_legend_text'`), part of
+*   the instance key. May differ from `role` for text sub-components.
+* @returns {Promise<Object>} The newly built component instance, in `self.ar_instances`.
 */
 tool_numisdata_epigraphy.prototype.get_component = async function(options) {
 
@@ -246,7 +255,7 @@ tool_numisdata_epigraphy.prototype.get_component = async function(options) {
 		lang 			: (typeof ddo.translatable!=='undefined' && ddo.translatable===false)
 			? page_globals.dedalo_data_nolan // lg-nolan
 			: page_globals.dedalo_data_lang,
-		to_delete_instances	: self.ar_instances.filter(el => el===self[name])
+		id_variant		: [self.model, name, ++mirror_counter].join('_')
 	}
 
 	// call generic common tool build
@@ -256,9 +265,6 @@ tool_numisdata_epigraphy.prototype.get_component = async function(options) {
 		if(ddo.auto_init_editor){
 			component_instance.auto_init_editor = ddo.auto_init_editor
 		}
-
-	// fix instance (overwrite)
-		self[name] = component_instance
 
 
 	return component_instance

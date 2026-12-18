@@ -141,6 +141,46 @@ describe('CLIENT_ACTION_OUTCOME', function () {
 				parent.remove();
 			}
 		});
+
+		// RCZ-229: the later load owns the container, whatever the earlier ends with
+		it('a load superseded by a later one shows neither its node nor its failure', async () => {
+			const container = document.createElement('div');
+			document.body.appendChild(container);
+			const real_console_error = console.error;
+			console.error = () => {};
+			try {
+				let fail = null;
+				const first = ui.load_item_with_spinner({
+					container,
+					callback: () =>
+						new Promise((_resolve, reject) => {
+							fail = reject;
+						}),
+				});
+				await ui.load_item_with_spinner({
+					container,
+					callback: async () => Object.assign(document.createElement('p'), { textContent: 'last' }),
+				});
+				fail(new Error('read of a destroyed instance'));
+				await first;
+				await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+				assert.equal(container.querySelector('.api_error_panel'), null);
+				assert.equal(container.textContent, 'last');
+
+				// not superseded: a callback that emptied the container itself, then threw
+				await ui.load_item_with_spinner({
+					container,
+					callback: async () => {
+						container.replaceChildren();
+						throw new Error('x');
+					},
+				});
+				assert.notEqual(container.querySelector('.api_error_panel'), null, 'never a blank pane');
+			} finally {
+				console.error = real_console_error;
+				container.remove();
+			}
+		});
 	}); //end describe CLI-17
 
 	describe("the big modal's scroll restore is keyed to ITS OWN close (CLI-18)", () => {

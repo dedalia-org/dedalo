@@ -20,7 +20,7 @@
  */
 
 import {delete_instances, get_instance } from '../../../core/common/js/instances.js'
-import {portal_locators} from '../../../tools/tool_numisdata_epigraphy/js/render_tool_numisdata_epigraphy.js'
+import {mirror_portal_text_nodes, portal_locators} from '../../../tools/tool_numisdata_epigraphy/js/render_tool_numisdata_epigraphy.js'
 import {tool_numisdata_epigraphy} from '../../../tools/tool_numisdata_epigraphy/js/tool_numisdata_epigraphy.js'
 
 
@@ -93,6 +93,50 @@ describe('TOOL_NUMISDATA_EPIGRAPHY CLIENT TEST', function() {
 		})
 	})
 
+
+	// RCZ-209: every locator and every overlapping call shared ONE instance slot, so
+	// loading the next text destroyed the instance behind a text already on screen.
+	describe('mirror instances live as long as their nodes (RCZ-209)', function() {
+
+		const make_tool = () => Object.assign(new tool_numisdata_epigraphy(), {
+			model		: 'tool_numisdata_epigraphy',
+			ar_instances	: [],
+			tool_config	: {ddo_map: [{role: 'legend_text', model: 'component_input_text', tipo: 'test52', mode: 'edit'}]},
+			get_tool_label	: () => 'Used in'
+		})
+		const portal = (...ids) => ({data: {entries: ids.map((id) => ({section_tipo: 'test3', section_id: String(id)}))}})
+		const run = (tool, node, caller) => mirror_portal_text_nodes(tool, {caller, node, role: 'legend_text', name: 'obverse_legend_text'})
+		const check = (tool, node, count) => {
+			assert.equal(node.children.length, count)
+			assert.equal(tool.ar_instances.length, count, 'one live instance per text shown, none left over')
+			for (const child of node.children) {
+				const instance = tool.ar_instances.find((el) => el.node===child)
+				assert.ok(instance, 'the text on screen has its instance')
+				assert.notEqual(instance.status, 'destroyed')
+				assert.isNotNull(instance.data, 'which can record an edit')
+			}
+		}
+
+		it('two legends, then overlapping saves, then a removal', async function() {
+			const tool = make_tool()
+			const node = document.createElement('div')
+			try {
+				assert.isTrue(await run(tool, node, portal(1, 2)))
+				check(tool, node, 2)
+				const old = [...tool.ar_instances]
+
+				const applied = await Promise.all([run(tool, node, portal(1, 2)), run(tool, node, portal(1, 2)), run(tool, node, portal(2, 1))])
+				assert.deepEqual(applied, [false, false, true])
+				check(tool, node, 2)
+				assert.isTrue(old.every((el) => el.status==='destroyed'), 'the replaced ones are retired')
+
+				await run(tool, node, portal(2))
+				check(tool, node, 1)
+			} finally {
+				await Promise.all(tool.ar_instances.map((el) => el.destroy(true, true, true)))
+			}
+		})
+	})
 })
 
 // @license-end

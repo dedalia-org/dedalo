@@ -157,11 +157,22 @@ else {
 		const wait = async (id: string) => {
 			if (held.includes(id)) await gate;
 		};
+		type Fake = { id: string; destroyed: boolean };
 		const self = {
+			ar_instances: [] as Fake[],
 			get_tool_label: (key: string) => (key === 'used_in' ? 'Used in' : key),
 			get_component: async (request: { data: Locator }) => {
 				await wait(request.data.section_id);
-				return { render: async () => new FakeEl('text', request.data.section_id) };
+				const instance = {
+					id: request.data.section_id,
+					destroyed: false,
+					render: async () => new FakeEl('text', request.data.section_id),
+					destroy: async () => {
+						instance.destroyed = true;
+					},
+				};
+				self.ar_instances.push(instance);
+				return instance;
 			},
 			get_relations: async (request: { data: Locator; count: boolean }) => {
 				await wait(request.data.section_id);
@@ -201,6 +212,12 @@ else {
 			await settle();
 			expect(shown(node)).toEqual(['103', '104', '105']);
 			expect(badges(node)).toEqual(['Used in: 7', 'Used in: 7', 'Used in: 7']);
+			// the superseded call retired its own instance, never a shown one (RCZ-209)
+			expect(self.ar_instances.map((el) => [el.id, el.destroyed])).toEqual([
+				['103', false],
+				['104', false],
+				['105', false],
+			]);
 		});
 
 		test('2. a slower SECOND call: the first call’s nodes are replaced, never added to', async () => {

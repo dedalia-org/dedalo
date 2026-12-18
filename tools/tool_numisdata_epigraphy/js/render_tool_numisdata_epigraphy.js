@@ -633,6 +633,9 @@ const render_activity_info = function(self) {
 *     (`replaceChildren`), never appended into the live container as they arrive;
 *   - a per-container generation counter: a call superseded by a later one
 *     (the container's generation moved on while it awaited) appends NOTHING.
+* And one for the INSTANCES behind them (RCZ-209: a shown text whose instance was
+* destroyed is an editor that records nothing): a call destroys its own when it is
+* superseded, and the ones it replaces only once its nodes are in their place.
 *
 * @param {Object} self - the tool_numisdata_epigraphy instance (get_component,
 *   get_relations, get_tool_label)
@@ -640,7 +643,7 @@ const render_activity_info = function(self) {
 *   @param {Object}      options.caller - the portal sub-component being mirrored
 *   @param {HTMLElement} options.node   - the container to repopulate
 *   @param {string}      options.role   - ddo_map role of the text component (e.g. 'legend_text')
-*   @param {string}      options.name   - property name on self holding the loaded instance
+*   @param {string}      options.name   - name of the mirror, part of its instances' key
 * @returns {Promise<boolean>} true when this call's nodes were applied; false when
 *   a later call superseded it (nothing appended)
 */
@@ -650,20 +653,49 @@ export const mirror_portal_text_nodes = async function(self, options) {
 	const generation	= next_mirror_generation(node)
 	const fragment		= new DocumentFragment()
 
-	for (const locator of portal_locators(options.caller)) {
-		const text_node = await render_mirror_text_node(self, locator, options)
-		if (node.text_mirror_generation !== generation) {
-			return false // superseded: the newer call owns the container
+	const instances		= []
+	const is_current	= () => node.text_mirror_generation === generation
+
+	try {
+		for (const locator of portal_locators(options.caller)) {
+			const text_node = await render_mirror_text_node(self, locator, options, instances)
+			if (!is_current()) {
+				break // superseded: the newer call owns the container
+			}
+			fragment.appendChild(text_node)
 		}
-		fragment.appendChild(text_node)
+	} catch (error) {
+		await retire_mirror_instances(self, instances)
+		throw error
 	}
-	if (node.text_mirror_generation !== generation) {
+	if (!is_current()) {
+		await retire_mirror_instances(self, instances)
 		return false
 	}
+	const replaced = node.text_mirror_instances ?? []
+	node.text_mirror_instances = instances
 	node.replaceChildren(fragment)
+	await retire_mirror_instances(self, replaced)
 
 	return true
 }//end mirror_portal_text_nodes
+
+
+
+/**
+* RETIRE_MIRROR_INSTANCES
+* Destroys mirror instances no node shows any more.
+* @param {Object} self - the tool instance
+* @param {Array<Object>} instances
+* @returns {Promise<void>}
+*/
+const retire_mirror_instances = async function(self, instances) {
+
+	self.ar_instances = self.ar_instances.filter(el => !instances.includes(el))
+	for (const instance of instances) {
+		await instance.destroy(true, false, false)
+	}
+}//end retire_mirror_instances
 
 
 
@@ -690,9 +722,10 @@ const next_mirror_generation = function(node) {
 * @param {Object} self - the tool instance
 * @param {Object} locator - {section_tipo, section_id}
 * @param {Object} options - {role, name} (see mirror_portal_text_nodes)
+* @param {Array<Object>} instances - receives the loaded instance
 * @returns {Promise<HTMLElement>} the rendered text node (not yet attached)
 */
-const render_mirror_text_node = async function(self, locator, options) {
+const render_mirror_text_node = async function(self, locator, options, instances) {
 
 	const request = {
 		data : locator,
@@ -700,6 +733,7 @@ const render_mirror_text_node = async function(self, locator, options) {
 		name : options.name
 	}
 	const new_component	= await self.get_component(request)
+	instances.push(new_component)
 	const text_node		= await new_component.render()
 
 	const result_relations	= await self.get_relations({...request, count : true})

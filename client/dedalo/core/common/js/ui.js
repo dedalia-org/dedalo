@@ -121,6 +121,13 @@ const CREATE_DOM_ELEMENT_OPTIONS = new Set([
 */
 const card_label_text = new Map()
 
+/**
+* CONTAINER_LOADS
+* container → the last load that emptied it (load_item_with_spinner): an earlier one
+* that finds another here was superseded.
+*/
+const container_loads = new WeakMap()
+
 export const ui = {
 
 
@@ -4666,6 +4673,10 @@ export const ui = {
 	* @returns {Promise<HTMLElement|DocumentFragment|null>} result_node — the
 	*   callback's node, the error panel when it threw, null on invalid options
 	*   or a callback that returned no node.
+	*
+	* SUPERSEDED: a later load that emptied the container owns it. What this one ends
+	* with, its node or its failure, is not shown there (RCZ-229: a history row clicked
+	* before the last one left its error panel beside the last row's snapshot).
 	*/
 	load_item_with_spinner : async function(options) {
 
@@ -4695,7 +4706,9 @@ export const ui = {
 		// Clean container if content should not be preserved
 		if (!preserve_content) {
 			container.replaceChildren()
+			container_loads.set(container, {})
 		}
+		const load = container_loads.get(container)
 
 		// Prepare placeholder classes
 	    const placeholder_class_names = ['container', 'container_placeholder'];
@@ -4772,7 +4785,7 @@ export const ui = {
 						container.replaceWith(error_node)
 					} else if (container_placeholder.parentNode) {
 						container_placeholder.replaceWith(error_node)
-					} else {
+					} else if (container_loads.get(container)===load) {
 						container.appendChild(error_node)
 					}
 

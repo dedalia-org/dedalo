@@ -19,7 +19,7 @@
  */
 
 import {data_manager} from '../../../core/common/js/data_manager.js'
-import {add_instance, delete_instance, get_instance_by_id, key_instances_builder} from '../../../core/common/js/instances.js'
+import {add_instance, delete_instance, get_instance, get_instance_by_id, key_instances_builder} from '../../../core/common/js/instances.js'
 import {printf} from '../../../core/common/js/utils/util.js'
 import {load_component} from '../../../core/tools_common/js/tool_common.js'
 import {add_component, bulk_revert_name, bulk_revert_summary_message} from '../../../tools/tool_time_machine/js/render_tool_time_machine.js'
@@ -487,6 +487,43 @@ describe('TOOL_TIME_MACHINE CLIENT TEST', function() {
 				assert.ok(container.querySelector('.snapshot_2'), 'the current snapshot is shown')
 			} finally {
 				container.remove()
+			}
+		})
+
+		// RCZ-229: with REAL instances, the second row's load destroys the first row's
+		// while it is being read — its build throws, and its error panel was shown
+		it('two rows clicked with REAL snapshots: the first one\'s broken read shows nothing', async function() {
+			const main_element = await get_instance({model: 'component_input_text', tipo: 'test52', section_tipo: 'test3', section_id: 1, mode: 'edit', lang: page_globals.dedalo_data_lang, id_variant: 'rcz229_' + Date.now()})
+			await main_element.build(true)
+			const tool = new tool_time_machine()
+			Object.assign(tool, {model: 'tool_time_machine', main_element, ar_instances: []})
+			const container = document.createElement('div')
+			document.body.appendChild(container)
+			const original_request = data_manager.request
+			let release = null
+			const held = new Promise((resolve) => { release = resolve })
+			data_manager.request = async function(options) {
+				const matrix_id = options?.body?.source?.matrix_id
+				const api_response = await original_request.call(data_manager, options)
+				if (String(matrix_id)==='1') await held
+				return api_response
+			}
+			try {
+				const first = add_component(tool, container, main_element.lang, 'first', 'edit', 1)
+				for (let i = 0; i < 100 && tool.ar_instances.length<1; i++) await new Promise((resolve) => setTimeout(resolve, 20))
+				const superseded = tool.ar_instances[0]
+				await add_component(tool, container, main_element.lang, 'second', 'edit', 2)
+				assert.strictEqual(superseded.status, 'destroyed', 'the situation: destroyed while being read')
+				release()
+				await first
+				await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+				assert.isNull(container.querySelector('.api_error_panel'))
+				assert.deepEqual([...container.querySelectorAll('.time_label')].map(el => el.textContent), ['second'])
+			} finally {
+				data_manager.request = original_request
+				release()
+				container.remove()
+				await Promise.all([main_element, ...tool.ar_instances].map((el) => el.destroy(true, true, true)))
 			}
 		})
 	})
