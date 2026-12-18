@@ -1996,7 +1996,7 @@ describe('rule 6 — the client run cannot drive a server on the app database', 
  * THE SHAPE IS INTERPOLATED, NEVER THE LITERAL, and that is not a style
  * preference — it is what keeps this rule and RULE 5 simultaneously
  * satisfiable. Rule 5 allows the string `dedalo_test_marker` in exactly ONE
- * file under `src/`, `tools/` and `scripts/` (the DB-free constants module). A
+ * file under `src/`, `tools/`, `scripts/` and `install/` (the DB-free constants module). A
  * rule 7 that demanded the literal in the provisioner would demand precisely
  * what rule 5 forbids, and the two gates could never both be green. So the
  * provisioner IMPORTS `TEST_MARKER_TABLE` and interpolates it, and this rule

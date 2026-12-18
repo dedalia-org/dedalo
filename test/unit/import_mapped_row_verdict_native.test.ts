@@ -31,7 +31,6 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
-import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -49,7 +48,7 @@ import {
 	addressOutcome,
 	refusalLedger,
 } from '../../tools/tool_import_zotero/server/call_number_address.ts';
-import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
+import { removeBulkRunsOfThisFile, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { scopeBindingSlot } from '../helpers/scope_binding_fixture.ts';
 
@@ -135,9 +134,7 @@ describe.if(DB_READY)('RCY-176 — a found record with no field written is not "
 					[SECTION, id],
 				);
 			}
-			for (const id of runIds) {
-				await deleteSectionRecord(BULK_PROCESS_TIPOS.section, id, -1).catch(() => undefined);
-			}
+			await sweepBulkRuns(runIds);
 		} finally {
 			await sb.release();
 		}

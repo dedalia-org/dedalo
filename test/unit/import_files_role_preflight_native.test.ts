@@ -95,7 +95,6 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { requestStructureLimits } from '../../src/core/api/request_budget.ts';
-import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
 import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import * as matrixModule from '../../src/core/db/matrix.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
@@ -114,7 +113,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { registerFileProcessor } from '../../src/core/tools/import_files_match.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
-import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
+import { removeBulkRunsOfThisFile, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -289,9 +288,7 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 				failures.push(`${SECTION}/${id}: ${(error as Error).message}`);
 			}
 		}
-		for (const id of runIds) {
-			await deleteSectionRecord(BULK_PROCESS_TIPOS.section, id, USER_ID).catch(() => undefined);
-		}
+		await sweepBulkRuns(runIds);
 		// AFTER the deletes (which move a record's media to `deleted/`): this file's
 		// media out of the marked SUITE root, live and deleted copies alike.
 		for (const id of scratchIds) {

@@ -846,9 +846,6 @@ function propagateProbe(handler: ToolActionSpec['handler']): Probe {
 					};
 				};
 				const data = response.data ?? {};
-				if (typeof data.bulk_process_id === 'number') {
-					disposable.push({ sectionTipo: 'dd800', sectionId: data.bulk_process_id });
-				}
 				const errors = data.errors ?? [];
 				// ONLY the own-record rule is a per-ROW verdict (the declared pair is
 				// writable, the manager's own row is not). Every other cell must be
@@ -984,9 +981,6 @@ function updateCacheRowProbe(handler: ToolActionSpec['handler']): Probe {
 					data?: { refused?: number; regenerated?: number; bulk_process_id?: number };
 				};
 				const data = response.data ?? {};
-				if (typeof data.bulk_process_id === 'number') {
-					disposable.push({ sectionTipo: 'dd800', sectionId: data.bulk_process_id });
-				}
 				if ((data.refused ?? 0) > 0 && (data.regenerated ?? 0) === 0) {
 					return {
 						verdict: 'refused',
@@ -1099,9 +1093,6 @@ function importExecuteProbe(): Probe {
 					principal,
 					{ bulkLabel: 'authz matrix import probe' },
 				);
-				if (report.bulkProcessId !== null) {
-					disposable.push({ sectionTipo: 'dd800', sectionId: report.bulkProcessId });
-				}
 				for (const failure of report.failed) {
 					const refused = /not writable by the importer \(([a-z_.]+)\)/.exec(String(failure.msg));
 					if (refused !== null) {
@@ -1157,9 +1148,6 @@ function rdfImportProbe(): Probe {
 					principal,
 					bulkLabel: 'authz matrix rdf import probe',
 				});
-				if (report.bulk_process_id !== null) {
-					disposable.push({ sectionTipo: 'dd800', sectionId: report.bulk_process_id });
-				}
 				for (const skipped of report.skipped) {
 					const refused = /not writable by the importer \(([a-z_.]+)\)/.exec(skipped.reason);
 					if (refused !== null) {
@@ -1217,7 +1205,6 @@ function csvImportProbe(): Probe {
 					target.section_tipo,
 				);
 				const bulkProcessId = await createSectionRecord('dd800', -1);
-				disposable.push({ sectionTipo: 'dd800', sectionId: bulkProcessId });
 				const report = await executeCsvImport({
 					plan: plannedCsvSource(plan),
 					sectionTipo: target.section_tipo,
@@ -1317,7 +1304,6 @@ function bulkRevertProbe(): Probe {
 				? { section_tipo: USERS, tipo: 'dd132', section_id: AUTHZ_USER_MANAGER_USER_ID }
 				: { section_tipo: AUTHZ_SECTION, tipo: AUTHZ_TEXT_2, section_id: recordId };
 			const runId = await createSectionRecord('dd800', -1);
-			disposable.push({ sectionTipo: 'dd800', sectionId: runId });
 			const saved = await saveComponentData({
 				componentTipo: target.tipo,
 				sectionTipo: target.section_tipo,
@@ -1344,9 +1330,6 @@ function bulkRevertProbe(): Probe {
 					data?: { counter?: number; bulk_process_id?: number; skipped?: { reason?: string }[] };
 				};
 				const data = response.data ?? {};
-				if (typeof data.bulk_process_id === 'number') {
-					disposable.push({ sectionTipo: 'dd800', sectionId: data.bulk_process_id });
-				}
 				const refused = (data.skipped ?? []).some((skip) => skip.reason === 'out_of_scope');
 				if (refused && (data.counter ?? 0) === 0) {
 					return {
@@ -1386,7 +1369,6 @@ function bulkRevertDoorProbe(spec: ToolActionSpec): Probe {
 		run: async (identity) => {
 			const principal = principalOf(identity === 'CONTROL' ? 'ADMIN_ID0' : identity);
 			const runId = await createSectionRecord('dd800', -1);
-			disposable.push({ sectionTipo: 'dd800', sectionId: runId });
 			const saved = await saveComponentData({
 				componentTipo: AUTHZ_TEXT_2,
 				sectionTipo: AUTHZ_SECTION,
@@ -1416,7 +1398,6 @@ function bulkRevertDoorProbe(spec: ToolActionSpec): Probe {
 					} as unknown as ToolActionContext)) as { data?: { bulk_process_id?: number } };
 					const revertId = response.data?.bulk_process_id;
 					if (typeof revertId === 'number') {
-						disposable.push({ sectionTipo: 'dd800', sectionId: revertId });
 					}
 				} catch (error) {
 					if ((await countDd800()) !== before) {
@@ -3178,9 +3159,6 @@ async function propagateRelationLocator(
 		data?: { records?: number; counter?: number; errors?: string[]; bulk_process_id?: number };
 	};
 	const data = response.data ?? {};
-	if (typeof data.bulk_process_id === 'number') {
-		disposable.push({ sectionTipo: 'dd800', sectionId: data.bulk_process_id });
-	}
 	return data;
 }
 

@@ -33,6 +33,7 @@ import { Glob } from 'bun';
 import { config } from '../../src/config/config.ts';
 import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
@@ -40,8 +41,16 @@ import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import * as create_record from '../../src/core/section/record/create_record.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import * as save_component from '../../src/core/section/record/save_component.ts';
-import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
-import { sweepBulkRuns } from '../helpers/activity_rows.ts';
+import {
+	createBulkProcessRecord,
+	importMappedRecords,
+} from '../../src/core/tools/import_execute.ts';
+import {
+	bulkRunMark,
+	bulkRunsSince,
+	countRecordActivityRows,
+	sweepBulkRuns,
+} from '../helpers/activity_rows.ts';
 import { buildWriterClosure, toolServerHome } from '../helpers/matrix_writer_closure.ts';
 
 /**
@@ -772,5 +781,31 @@ describe('a dd800 whose label save FAILS leaves no orphan', () => {
 			['dd800', mintedId],
 		)) as { section_id: number }[];
 		expect(rows).toEqual([]);
+	});
+});
+
+describe('a test removes its bulk run with sweepBulkRuns', () => {
+	test('the door removes the three, whether or not the record is still there', async () => {
+		const mark = await bulkRunMark();
+		const whole = await createBulkProcessRecord('test3', -1, {});
+		const bare = await createBulkProcessRecord('test3', -1, {});
+		const runs = [whole, bare];
+		const history = async (): Promise<number> => {
+			const rows = (await sql.unsafe(
+				`SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id > $1`,
+				[mark],
+			)) as { n: number }[];
+			return rows[0]?.n ?? 0;
+		};
+		expect(await history()).toBeGreaterThan(0);
+		expect(await countRecordActivityRows('dd800', runs)).toBeGreaterThanOrEqual(2);
+		// one record alone deleted, as 60 teardowns did: its run still shows
+		expect(await deleteMatrixRecord('matrix_notes', 'dd800', bare)).toBe(1);
+		expect(await bulkRunsSince(mark)).toEqual(runs);
+		expect(await sweepBulkRuns(runs)).toBeGreaterThanOrEqual(2);
+		expect(await countRecordActivityRows('dd800', runs)).toBe(0);
+		expect(await history()).toBe(0);
+		// no record, no history, no activity row
+		expect(await bulkRunsSince(mark)).toEqual([]);
 	});
 });

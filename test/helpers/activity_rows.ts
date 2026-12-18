@@ -163,7 +163,9 @@ export async function sweepBulkRuns(runs: Iterable<number>): Promise<number> {
 export function removeBulkRunsOfThisFile(): void {
 	let mark = Number.POSITIVE_INFINITY;
 	beforeAll(async () => {
-		mark = await bulkRunMark();
+		// Without a database nothing is minted, and the file's pure tests still run.
+		const { DB_READY } = await import('./db_ready.ts');
+		if (DB_READY) mark = await bulkRunMark();
 	});
 	afterAll(async () => {
 		if (!Number.isFinite(mark)) return;

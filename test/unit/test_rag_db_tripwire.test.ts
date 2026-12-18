@@ -47,7 +47,7 @@
  *     backstop that turns an unparsed syntax into a RED instead of a silent
  *     pass — the hole an arrow-shaped door walked through on 2026-08-30), and
  *     the pool does not escape from the ENGINE, since no source under `src/`,
- *     `tools/` or `scripts/` outside `vector_store.ts` imports `ragSql`. (Tests
+ *     `tools/`, `scripts/` or `install/` outside `vector_store.ts` imports `ragSql`. (Tests
  *     and preloads DO import it — this gate itself does — which is why the
  *     escape check is scoped to engine sources and not to the whole tree.)
  *  2. THE REFUSAL IS PROVED ON REAL DATABASES, IN BOTH DIRECTIONS. Pointed at a

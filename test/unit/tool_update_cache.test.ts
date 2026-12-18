@@ -28,7 +28,7 @@ import { saveComponentData } from '../../src/core/section/record/save_component.
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
+import { removeBulkRunsOfThisFile, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
@@ -57,23 +57,19 @@ const bulkIds: number[] = [];
 afterAll(async () => {
 	// Best-effort, but NEVER silent: a swallowed cleanup failure is how scratch
 	// rows accumulate in a shared playground. Report what did not go away.
-	for (const [sectionTipo, ids] of [
-		[SCRATCH_SECTION, scratchIds],
-		['dd800', bulkIds],
-	] as [string, number[]][]) {
-		for (const id of ids) {
-			try {
-				const outcome = await deleteSectionRecord(sectionTipo, id, -1);
-				if (outcome.removed !== true) {
-					console.warn(
-						`[tool_update_cache.test] scratch cleanup did NOT remove ${sectionTipo}/${id}: ${JSON.stringify(outcome)}`,
-					);
-				}
-			} catch (error) {
+	await sweepBulkRuns(bulkIds);
+	for (const id of scratchIds) {
+		try {
+			const outcome = await deleteSectionRecord(SCRATCH_SECTION, id, -1);
+			if (outcome.removed !== true) {
 				console.warn(
-					`[tool_update_cache.test] scratch cleanup threw for ${sectionTipo}/${id}: ${(error as Error).message}`,
+					`[tool_update_cache.test] scratch cleanup did NOT remove ${SCRATCH_SECTION}/${id}: ${JSON.stringify(outcome)}`,
 				);
 			}
+		} catch (error) {
+			console.warn(
+				`[tool_update_cache.test] scratch cleanup threw for ${SCRATCH_SECTION}/${id}: ${(error as Error).message}`,
+			);
 		}
 	}
 });

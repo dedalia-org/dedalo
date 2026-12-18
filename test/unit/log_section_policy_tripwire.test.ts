@@ -29,8 +29,10 @@
  *      and minting logs an activity row. 60 gates deleted the record and its
  *      history by hand and left the row (9 to 27 per file and run): one door,
  *      `sweepBulkRuns`, removes the three. HONEST LIMIT: the rule sees a delete
- *      that names dd800 (or a constant holding it) in its own statement; a gate
- *      that never removes its run is not seen here.
+ *      that names dd800 (or a constant holding it) in its own statement; a delete
+ *      whose section is a loop variable, and a gate that never removes its run,
+ *      are not seen here. The door itself is run in bulk_process_id_tripwire (this
+ *      file is in the tier without a database).
  *
  * POLICY, NOT MECHANISM. The two sections deliberately do NOT share a read path:
  * `matrix_activity` is in MATRIX_TABLE_ALLOWLIST and dd542 reads through the
@@ -53,15 +55,6 @@ import {
 	TIME_MACHINE_SECTION_TIPO,
 	TIME_MACHINE_SORTABLE_TIPOS,
 } from '../../src/core/concepts/section.ts';
-import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
-import { sql } from '../../src/core/db/postgres.ts';
-import { createBulkProcessRecord } from '../../src/core/tools/import_execute.ts';
-import {
-	bulkRunMark,
-	bulkRunsSince,
-	countRecordActivityRows,
-	sweepBulkRuns,
-} from '../helpers/activity_rows.ts';
 import { engineSourceFilesRelative } from '../helpers/engine_source_corpus.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { testTreeSourceFiles } from '../helpers/test_tree_corpus.ts';
@@ -230,6 +223,8 @@ describe('a test addresses an activity row by the columns it has (RCZ-269)', () 
 
 describe('a test removes a bulk run whole: record, history and activity rows', () => {
 	const HELPER = 'test/helpers/activity_rows.ts';
+	/** Deletes ONE run's record by hand, on purpose: the half-done teardown the door must repair. */
+	const DOOR_GATE = 'test/unit/bulk_process_id_tripwire.test.ts';
 	/** A statement that deletes by hand from the bulk-run section. */
 	const BY_HAND =
 		/(?:\bDELETE\s+FROM\b|\b(?:deleteMatrixRecord|deleteSectionRecord|cleanScratchRecord)\s*\()[^;]{0,300}?BULK_RUN_TIPO/;
@@ -240,7 +235,7 @@ describe('a test removes a bulk run whole: record, history and activity rows', (
 				(text, match) => text.replaceAll(new RegExp(`\\b${match[1]}\\b`, 'g'), 'BULK_RUN_TIPO'),
 				source,
 			)
-			.replace(/['"`]dd800['"`]/g, 'BULK_RUN_TIPO');
+			.replace(/['"`]dd800['"`]|\bBULK_PROCESS_TIPOS\s*\.\s*section\b/g, 'BULK_RUN_TIPO');
 
 	test('no test deletes a dd800 record by hand', () => {
 		const files = testTreeSourceFiles().filter(
@@ -257,9 +252,11 @@ describe('a test removes a bulk run whole: record, history and activity rows', (
 			60,
 		);
 		expect(
-			sources.filter(({ source }) => BY_HAND.test(source)).map(({ file }) => file),
+			sources.flatMap(({ file, source }) =>
+				[...source.matchAll(new RegExp(BY_HAND, 'g'))].map(() => file),
+			),
 			`remove a bulk run with sweepBulkRuns (${HELPER}): a delete by hand leaves its activity row`,
-		).toEqual([]);
+		).toEqual([DOOR_GATE]);
 	});
 
 	test('the pattern sees each spelling, and not a read or another section (controls)', () => {
@@ -269,6 +266,7 @@ describe('a test removes a bulk run whole: record, history and activity rows', (
 			"const BULK = 'dd800';\nawait sql.unsafe('DELETE FROM matrix_notes WHERE section_tipo = $1', [BULK]);",
 			"await deleteMatrixRecord('matrix_notes', 'dd800', id);",
 			"await deleteSectionRecord('dd800', id, USER_ID);",
+			'await deleteSectionRecord(BULK_PROCESS_TIPOS.section, id, -1).catch(() => undefined);',
 			"await cleanScratchRecord('dd800', id, bulkTable);",
 		])
 			expect(BY_HAND.test(named(hand)), hand).toBe(true);
@@ -277,29 +275,5 @@ describe('a test removes a bulk run whole: record, history and activity rows', (
 			"await sql`DELETE FROM matrix_notes WHERE section_tipo = 'test3'`; const runs = 'dd800';",
 		])
 			expect(BY_HAND.test(named(other)), other).toBe(false);
-	});
-
-	test('the door removes the three, whether or not the record is still there', async () => {
-		const mark = await bulkRunMark();
-		const whole = await createBulkProcessRecord('test3', -1, {});
-		const bare = await createBulkProcessRecord('test3', -1, {});
-		const runs = [whole, bare];
-		const history = async (): Promise<number> => {
-			const rows = (await sql.unsafe(
-				`SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id > $1`,
-				[mark],
-			)) as { n: number }[];
-			return rows[0]?.n ?? 0;
-		};
-		expect(await history()).toBeGreaterThan(0);
-		expect(await countRecordActivityRows('dd800', runs)).toBeGreaterThanOrEqual(2);
-		// one record alone deleted, as 60 teardowns did: its run still shows
-		expect(await deleteMatrixRecord('matrix_notes', 'dd800', bare)).toBe(1);
-		expect(await bulkRunsSince(mark)).toEqual(runs);
-		expect(await sweepBulkRuns(runs)).toBeGreaterThanOrEqual(2);
-		expect(await countRecordActivityRows('dd800', runs)).toBe(0);
-		expect(await history()).toBe(0);
-		expect(await deleteMatrixRecord('matrix_notes', 'dd800', whole)).toBe(0);
-		expect(await bulkRunsSince(mark)).toEqual([]);
 	});
 });
