@@ -337,6 +337,12 @@ describe('the container watchdog acts on a red /health', () => {
 		});
 	}
 
+	/** Each `bounded …` statement about the boot marker, to the end of its sentence. */
+	const boundClauses = (prose: string): string[] =>
+		[...prose.matchAll(/booting.{0,500}?\bbounded:? ([^.]{0,160})/gi)].map(
+			(match) => match[1] as string,
+		);
+
 	test('RCZ-223: every operator document says the hold-off is bounded by THAT BOOT, never a process age', () => {
 		const statements = [
 			'docker-compose.yml',
@@ -346,9 +352,15 @@ describe('the container watchdog acts on a red /health', () => {
 		].map((file) => {
 			// prose joined across comment leaders and line ends, then every `bounded …` clause
 			const prose = readFileSync(join(REPO_ROOT, file), 'utf8').replace(/\s*\n[\s#]*/g, ' ');
-			const clauses = [...prose.matchAll(/booting.{0,500}?\bbounded:? ([^).(]{0,160})/gi)];
-			return { file, clauses: clauses.map((match) => match[1] as string) };
+			return { file, clauses: boundClauses(prose) };
 		});
+		const PROCESS_AGE = /PID 1|that pid|process(?:'s|’s)? age/i;
+		// control: a process age in parentheses, inside the clause, is still read
+		expect(
+			boundClauses(
+				"booting names a live pid (bounded: that boot (PID 1's age) under an hour)",
+			).filter((clause) => PROCESS_AGE.test(clause)),
+		).toHaveLength(1);
 		for (const { file, clauses } of statements) {
 			expect(clauses.length, file).toBeGreaterThan(0);
 			expect(
@@ -356,7 +368,7 @@ describe('the container watchdog acts on a red /health', () => {
 				`${file} no longer says what bounds the hold-off`,
 			).toBeGreaterThan(0);
 			expect(
-				clauses.filter((clause) => /PID 1|that pid|process(?:'s|’s)? age/i.test(clause)),
+				clauses.filter((clause) => PROCESS_AGE.test(clause)),
 				file,
 			).toEqual([]);
 		}

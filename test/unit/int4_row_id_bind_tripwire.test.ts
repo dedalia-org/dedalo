@@ -198,6 +198,11 @@ describe('every id bound as int4 went through the int4 row-id law', () => {
 		expect(
 			verdicts('return fitsInt4Id(Number(id)) ? `section_id = ${push(id)}::int` : "FALSE";'),
 		).toEqual([true]);
+		for (const other of ['id * 4', 'id + 1', 'push(id * 4)', 'double(id)', 'row.id'])
+			expect(
+				verdicts(`return fitsInt4Id(id) ? \`section_id = \${${other}}::int\` : "FALSE";`),
+				other,
+			).toEqual([false]);
 	});
 
 	test('positive controls: a value is checked only when ALL of it is the law’s result', () => {
@@ -219,6 +224,38 @@ describe('every id bound as int4 went through the int4 row-id law', () => {
 		])
 			expect(bound(raw), raw).toEqual([false]);
 		expect(bound('kept', 'let kept = int4RowIds(ids);\nkept = ids;')).toEqual([false]);
+		for (const change of ['kept.push(id)', 'kept[0] = id', 'kept.splice(0, 0, id)'])
+			expect(bound('kept', `const kept = int4RowIds(ids);\n${change};`), change).toEqual([false]);
+		// every operand of one cast, not its first
+		const several = (sql: string, params: string) =>
+			int4BindsOf(
+				`async function read(ids, id) {\nconst kept = int4RowIds(ids);\nawait sql.unsafe(${sql}, [${params}]);\n}`,
+			).map((bind) => bind.checked);
+		expect(several('`x = ANY(ARRAY[${kept}, ${id}]::int[])`', '')).toEqual([false]);
+		expect(several('`x = ANY(array_cat($1, $2)::int[])`', 'kept, id')).toEqual([false]);
+		expect(several('`x = ANY(array_cat($1, $2)::int[])`', 'kept, kept')).toEqual([true]);
+	});
+
+	test('positive controls: a nearer name hides the law’s, and each name is read where it was declared', () => {
+		const site = "await sql.unsafe('WHERE section_id = ANY($1::int[])', [kept]);";
+		const outer = 'const kept = int4RowIds(ids);';
+		const within = (body: string) =>
+			int4BindsOf(`async function read(ids, raw, row) {\n${body}\n}`).map((bind) => bind.checked);
+		for (const hidden of [
+			`${outer} if (row) { const { kept } = row; ${site} }`,
+			`${outer} if (row) { let kept = raw; ${site} }`,
+			`${outer} for (const kept of raw) { ${site} }`,
+			`${outer} raw.map(async (kept) => { ${site} });`,
+			`${outer} try { row(); } catch (kept) { ${site} }`,
+			// shadows a name of its own derivation: must end, and is raw
+			`const kept = raw.ids; const sorted = kept.toSorted(); { const kept = sorted.slice(0, 5); ${site} }`,
+		])
+			expect(within(hidden), hidden).toEqual([false]);
+		expect(
+			within(
+				`${outer} const sorted = kept.toSorted(); { const kept = sorted.slice(0, 5); ${site} }`,
+			),
+		).toEqual([true]);
 	});
 
 	test('negative controls: a stored value, a count, a bigint and a lock class are not sites', () => {

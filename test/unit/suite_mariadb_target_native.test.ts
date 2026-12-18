@@ -1825,6 +1825,8 @@ process.exit(0);`;
 			/** Files whose run leaves every case green and one RUNNER fault (RCZ-257). */
 			runnerFaults?: readonly string[];
 		};
+		/** What the last stage logged. */
+		const said: string[] = [];
 		const stage = async (plant: Plant) => {
 			const counters: WriteDeltas = { rows_inserted: 0, rows_deleted: 0, rows_updated: 0 };
 			let contactCount = 0;
@@ -1890,10 +1892,10 @@ process.exit(0);`;
 						.map(() => LATE),
 				};
 			};
-			const lines: string[] = [];
+			said.length = 0;
 			const log = {
-				out: (line: string) => lines.push(line),
-				err: (line: string) => lines.push(line),
+				out: (line: string) => said.push(line),
+				err: (line: string) => said.push(line),
 			};
 			return runMariadbTier({ runner, helper: fakeHelper, log });
 		};
@@ -1959,7 +1961,10 @@ process.exit(0);`;
 			expect(lateControl.faults.join('\n')).toContain('did not run cleanly');
 			// …and a population file's is its own tier's red, never this contact leg's.
 			const lateIdle = set.noContact.find((file) => !NO_CONTACT_IDLE.has(file)) as string;
+			const reported = `no-contact population (the unit / parity tier judges it): ${LATE}`;
+			expect(said.join('\n')).not.toContain(reported);
 			expect(await stage({ runnerFaults: [lateIdle] })).toEqual({ code: 0, faults: [] });
+			expect(said.join('\n')).toContain(reported);
 
 			// LEG 1b — a population file (one the old one-hop derivation held by a NO_CONTACT
 			// row, and one it never saw) opens a pool without acquiring: the batch moves the

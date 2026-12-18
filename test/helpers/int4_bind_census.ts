@@ -17,11 +17,11 @@
  * HONEST LIMIT. A bind with NO cast (`section_id = $2`) is not a site: the driver infers int4
  * from the column and raises the same 22003. Those are single-record addresses, judged at
  * their door (parseSectionIdParam and the RQO grammar). SQL assembled across statements is
- * read piece by piece, and a parameter shadowing an outer `const` of its name is not told apart.
+ * read piece by piece, and a list changed through a second name for it is not told apart.
  */
 
 import { parse } from '@babel/parser';
-import { type AstNode, isNameOnly, walkAst } from './ast_walk.ts';
+import { type AstNode, nameOf, patternNames, walkAst } from './ast_walk.ts';
 
 export interface Int4Bind {
 	line: number;
@@ -90,7 +90,7 @@ const KEEPS_ITEMS = /^(?:join|slice|filter|sort|toSorted|reverse|toReversed|toSt
  * that make it)? A value that mixes it with another operand, or only names a property spelled
  * like it, is not.
  */
-function isLawful(node: AstNode | undefined, scope: ReadonlyMap<string, AstNode>): boolean {
+function isLawful(node: AstNode | undefined, scope: Scope): boolean {
 	const lawful = (inner: unknown) => isLawful(inner as AstNode | undefined, scope);
 	const all = (nodes: unknown) =>
 		(nodes as AstNode[]).length > 0 && (nodes as AstNode[]).every(lawful);
@@ -99,8 +99,8 @@ function isLawful(node: AstNode | undefined, scope: ReadonlyMap<string, AstNode>
 			return isLawfulCall(node, lawful);
 		case 'Identifier': {
 			const made = scope.get(node.name as string);
-			// A `const` is made of what was declared before it: following it ends.
-			return made !== undefined && isLawful(made, scope);
+			// Read in the scope it was declared in, which is smaller: following it ends.
+			return made !== undefined && isLawful(made.init, made.scope);
 		}
 		case 'TemplateLiteral':
 			return all(node.expressions);
@@ -124,16 +124,13 @@ function isLawfulCall(node: AstNode, lawful: (inner: unknown) => boolean): boole
 	);
 }
 
-/** The values `node` reads: its identifiers, less property names and the functions it calls. */
-function valueNames(node: unknown): string[] {
-	const names: string[] = [];
-	walkAst(node, [], (inner, ancestors) => {
-		const parent = ancestors.at(-1);
-		if (inner.type !== 'Identifier' || isNameOnly(inner, parent)) return;
-		if (parent?.type === 'CallExpression' && parent.callee === inner) return;
-		names.push(inner.name as string);
-	});
-	return names;
+/** The one name a value is: itself, or itself through a call that only converts or binds it. */
+function soleName(node: AstNode | undefined): string | undefined {
+	if (node?.type === 'Identifier') return node.name as string;
+	const call = node?.type === 'CallExpression' ? node : undefined;
+	const args = (call?.arguments ?? []) as AstNode[];
+	const converts = /^(?:Number|String|push)$/.test(nameOf(call?.callee));
+	return converts && args.length === 1 ? soleName(args[0]) : undefined;
 }
 
 /**
@@ -141,54 +138,98 @@ function valueNames(node: unknown): string[] {
  * (`fitsInt4Id(x) ? <a site that binds x> : …`)?
  */
 function guardedByTheLaw(literal: Literal, value: AstNode | undefined): boolean {
-	const bound = valueNames(value);
-	if (bound.length === 0) return false;
+	const bound = soleName(value);
+	if (bound === undefined) return false;
 	const path = [...literal.ancestors, literal.node];
 	return path.some((node, i) => {
 		if (node.type !== 'ConditionalExpression' || path[i + 1] !== node.consequent) return false;
 		const asked = node.test as AstNode;
-		if ((asked.callee as AstNode | undefined)?.name !== 'fitsInt4Id') return false;
-		const judged = valueNames(asked.arguments);
-		return bound.every((name) => judged.includes(name));
+		return (
+			nameOf(asked.callee) === 'fitsInt4Id' && soleName((asked.arguments as AstNode[])[0]) === bound
+		);
 	});
 }
 
-/** The `const name = <init>` declarations of the innermost function that holds a site, outwards. */
-function constsInScope(ancestors: readonly AstNode[]): Map<string, AstNode> {
-	const scope = new Map<string, AstNode>();
-	for (const holder of ancestors.filter((a) => a.type === 'BlockStatement')) {
+/** A `const`'s initialiser, with the names visible where it was declared. */
+interface Made {
+	init: AstNode;
+	scope: Scope;
+}
+type Scope = ReadonlyMap<string, Made>;
+
+const MUTATES = /^(?:push|unshift|splice|fill|copyWithin)$/;
+
+/** The names whose content `root` changes in place (`x.push(…)`, `x[0] = …`). */
+function mutatedNames(root: AstNode | undefined): Set<string> {
+	const names = new Set<string>();
+	walkAst(root, [], (node) => {
+		const target = (node.type === 'AssignmentExpression' ? node.left : node.callee) as
+			| AstNode
+			| undefined;
+		if (target?.type !== 'MemberExpression') return;
+		if (node.type === 'AssignmentExpression' || MUTATES.test(nameOf(target.property)))
+			names.add(nameOf(target.object));
+	});
+	return names;
+}
+
+/** The binding patterns `holder` introduces by itself: parameters, a loop's or a catch's variable. */
+function headPatterns(holder: AstNode): unknown[] {
+	const loop = (holder.left ?? holder.init) as AstNode | undefined;
+	const declared =
+		loop?.type === 'VariableDeclaration' ? (loop.declarations as AstNode[]).map((d) => d.id) : [];
+	const params = Array.isArray(holder.params) ? (holder.params as unknown[]) : [];
+	return [...params, ...declared, ...(holder.type === 'CatchClause' ? [holder.param] : [])];
+}
+
+/** The `const name = <init>` visible at a site, outermost holder first; a nearer name hides one. */
+function constsInScope(ancestors: readonly AstNode[]): Scope {
+	const mutated = mutatedNames(ancestors[0]);
+	const scope = new Map<string, Made>();
+	const hide = (pattern: unknown) => {
+		for (const name of patternNames(pattern)) scope.delete(name);
+	};
+	for (const holder of ancestors) {
+		headPatterns(holder).forEach(hide);
+		if (holder.type !== 'BlockStatement') continue;
 		for (const statement of holder.body as AstNode[]) {
-			if (statement.type !== 'VariableDeclaration' || statement.kind !== 'const') continue;
+			if (statement.type !== 'VariableDeclaration') continue;
 			for (const declared of statement.declarations as AstNode[]) {
-				const id = declared.id as AstNode;
-				if (id.type === 'Identifier') scope.set(id.name as string, declared.init as AstNode);
+				const visible = new Map(scope);
+				hide(declared.id);
+				const name = nameOf(declared.id);
+				if (statement.kind === 'const' && name !== '' && !mutated.has(name))
+					scope.set(name, { init: declared.init as AstNode, scope: visible });
 			}
 		}
 	}
 	return scope;
 }
 
-/** What the cast's operand is bound to: the hole, the n-th argument, or the fragment's `_Qn_`. */
-function boundValue(cast: string, literal: Literal): AstNode | undefined {
-	const hole = /⟦(\d+)⟧/.exec(cast);
-	if (hole !== null) return literal.holes[Number(hole[1])];
+/** What EVERY operand of the cast is bound to: a hole, the n-th argument, the fragment's `_Qn_`. */
+function boundValues(cast: string, literal: Literal): Array<AstNode | undefined> {
+	return [...cast.matchAll(/⟦(\d+)⟧|\$(\d+)|_Q\d+_/g)].map(([token, hole, position]) =>
+		hole === undefined ? argumentAt(token, position, literal) : literal.holes[Number(hole)],
+	);
+}
+
+function argumentAt(
+	token: string,
+	position: string | undefined,
+	literal: Literal,
+): AstNode | undefined {
 	const host = [...literal.ancestors].reverse().find((a) => 'arguments' in a || 'properties' in a);
 	if (host === undefined) return undefined;
 	const siblings = ((host.arguments ?? host.properties) as AstNode[]).map((argument) =>
 		argument.type === 'ObjectProperty' ? (argument.value as AstNode) : argument,
 	);
-	const token = /_Q\d+_/.exec(cast)?.[0];
 	for (const sibling of siblings) {
-		if (token !== undefined && sibling.type === 'ObjectExpression') {
-			const property = (sibling.properties as AstNode[]).find(
-				(p) => (p.key as AstNode | undefined)?.name === token,
-			);
+		if (position === undefined && sibling.type === 'ObjectExpression') {
+			const property = (sibling.properties as AstNode[]).find((p) => nameOf(p.key) === token);
 			if (property !== undefined) return property.value as AstNode;
 		}
-		const position = /\$(\d+)/.exec(cast)?.[1];
-		if (position !== undefined && sibling.type === 'ArrayExpression') {
+		if (position !== undefined && sibling.type === 'ArrayExpression')
 			return (sibling.elements as AstNode[])[Number(position) - 1];
-		}
 	}
 	return undefined;
 }
@@ -203,11 +244,13 @@ export function int4BindsOf(source: string): Int4Bind[] {
 		if (literal === null) return;
 		for (const match of literal.text.matchAll(CAST)) {
 			if (ADVISORY.test(literal.text.slice(0, match.index))) continue;
-			const value = boundValue(match[0], literal);
+			const scope = constsInScope(ancestors);
 			found.push({
 				line: literal.line + literal.text.slice(0, match.index).split('\n').length - 1,
 				cast: match[0].replace(/⟦\d+⟧/g, '${…}').replace(/\s+/g, ' '),
-				checked: guardedByTheLaw(literal, value) || isLawful(value, constsInScope(ancestors)),
+				checked: boundValues(match[0], literal).every(
+					(value) => guardedByTheLaw(literal, value) || isLawful(value, scope),
+				),
 			});
 		}
 	});
