@@ -29,8 +29,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
 	MIGRATIONS_DIR,
-	MIGRATIONS_VERSION_TABLE,
 	pendingMigrations,
+	readRecordedMigrationHashes,
 } from '../../../../install/db/migrate.ts';
 import {
 	type MigrationLedger,
@@ -39,7 +39,6 @@ import {
 import { isOnlineMigration } from '../../../../install/db/online_migration.ts';
 import { unitsRefreshClause, unitsRefreshClauseOf } from '../../../config/units_refresh_command.ts';
 import { readInstalledDataVersionStrict } from '../../area_maintenance/backup.ts';
-import { sql } from '../../db/postgres.ts';
 import { formatVersion } from '../version.ts';
 import { dataModelOf } from '../version_contract.ts';
 import {
@@ -89,11 +88,7 @@ async function pendingBootMigrations(): Promise<string[]> {
 
 export const PRODUCTION_VERIFY_READS: VerifyReads = {
 	pendingBootMigrations,
-	recordedHashes: async () =>
-		(await sql.unsafe(`SELECT version, sha256 FROM "${MIGRATIONS_VERSION_TABLE}"`, [])) as {
-			version: string;
-			sha256: string | null;
-		}[],
+	recordedHashes: readRecordedMigrationHashes,
 	ledger: () => readMigrationLedger(),
 	installedDataVersion: readInstalledDataVersionStrict,
 	hostUnits: () => readHostUnitsState(),

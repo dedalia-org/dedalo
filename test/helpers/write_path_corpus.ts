@@ -15,8 +15,10 @@
  * `census_derivation_tripwire` asserts that the four gates import THIS module
  * and that `scripts/` is in the corpus.
  *
- * WHAT IS IN. Every non-test `.ts` file under `src/`, `tools/` and `scripts/`
- * (`scripts/ci/`, `scripts/lib/` included). `test/` is not the engine and is
+ * WHAT IS IN. Every non-test `.ts` file under `src/`, `tools/`, `scripts/`
+ * (`scripts/ci/`, `scripts/lib/` included) and `install/` (2026-12-18): the boot
+ * migration runner and its online steps UPDATE and TRUNCATE matrix tables in the
+ * served process, and no gate here read them. `test/` is not the engine and is
  * not in; a `.test.ts` anywhere is a gate, not a writer.
  */
 
@@ -26,7 +28,7 @@ import { Glob } from 'bun';
 export const REPO_ROOT = join(import.meta.dir, '..', '..');
 
 /** The roots of the write-path census. Widening is a change to THIS line. */
-export const WRITE_PATH_ROOTS = ['src', 'tools', 'scripts'] as const;
+export const WRITE_PATH_ROOTS = ['src', 'tools', 'scripts', 'install'] as const;
 
 /**
  * Anti-vacuity floor for the corpus (780 files on 2026-09-02). A walk that

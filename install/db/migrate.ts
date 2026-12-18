@@ -250,6 +250,16 @@ export async function pendingMigrations(
 	};
 }
 
+/** What the version table records, per migration. READ-ONLY; throws where the table is absent. */
+export async function readRecordedMigrationHashes(): Promise<
+	{ version: string; sha256: string | null }[]
+> {
+	return (await sql.unsafe(`SELECT version, sha256 FROM "${MIGRATIONS_VERSION_TABLE}"`, [])) as {
+		version: string;
+		sha256: string | null;
+	}[];
+}
+
 /**
  * Create the version table if needed (with the U-23 `sha256` + `release`
  * columns, added in place on an older table); return the recorded filenames

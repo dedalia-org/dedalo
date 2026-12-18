@@ -115,7 +115,7 @@
  * is held to exist, list and remove, and their number is capped.
  * The write-path class (`sql_confinement`, `ws_a`, `matrix_counter_monotonic`,
  * the `section_record` chokepoint grep) shares `write_path_corpus.ts`, rooted
- * at `src/`+`tools/`+`scripts/` (positive control: a script that mass-rewrites
+ * at `src/`+`tools/`+`scripts/`+`install/` (positive control: a script that mass-rewrites
  * matrix jsonb), and owns no private walk.
  *
  * HONEST LIMIT. Binding (for floors) and evaluation (for roots) are lexical
@@ -551,7 +551,7 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 			"the MariaDB tier's test corpus — every test file under test/integration, test/unit and test/parity (the preload arms all three), from which it walks the RUNTIME import graph (Bun's transpiler) to derive the set that acquires the suite MariaDB and the no-contact population that reaches the pool module; its SEAM_EDGES rows add each computed-import seam's glob (tools/*/server/**, src/core/**). Read by the stage itself, by suite_mariadb_target_native and by tier_wiring leg J (the starter classification).",
 	},
 	'test/helpers/write_path_corpus.ts': {
-		roots: [['scripts', 'src', 'tools']],
+		roots: [['install', 'scripts', 'src', 'tools']],
 		scope: 'the code that runs in the engine process — the write-path class corpus',
 	},
 	'test/helpers/marker_law_census.ts': {
@@ -4746,10 +4746,10 @@ test('y', () => {
 // The write-path class shares ONE corpus, rooted at src/ + tools/ + scripts/.
 // ---------------------------------------------------------------------------
 
-describe('write-path census — one corpus, scripts/ included', () => {
-	test('the shared corpus is rooted at src/, tools/ and scripts/ and is populated', () => {
-		expect([...WRITE_PATH_ROOTS]).toEqual(['src', 'tools', 'scripts']);
-		// ONE walk site over the three roots — the registry says so, per site.
+describe('write-path census — one corpus, scripts/ and install/ included', () => {
+	test('the shared corpus is rooted at src/, tools/, scripts/ and install/ and is populated', () => {
+		expect([...WRITE_PATH_ROOTS]).toEqual(['src', 'tools', 'scripts', 'install']);
+		// ONE walk site over the four roots — the registry says so, per site.
 		expect(canonicalGroups(SHARED_LISTERS['test/helpers/write_path_corpus.ts']?.roots ?? [])).toBe(
 			canonicalGroups([[...WRITE_PATH_ROOTS]]),
 		);
@@ -4757,6 +4757,7 @@ describe('write-path census — one corpus, scripts/ included', () => {
 		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
 		expect(WRITE_PATH_CORPUS_FLOOR).toBeGreaterThan(500);
 		expect(files).toContain(SCRIPTS_POSITIVE_CONTROL);
+		expect(files).toContain('install/db/migrate.ts');
 		expect(files.some((file) => file.startsWith('src/core/db/'))).toBe(true);
 		expect(files.some((file) => file.startsWith('tools/'))).toBe(true);
 		expect(files.some((file) => file.endsWith('.test.ts'))).toBe(false);

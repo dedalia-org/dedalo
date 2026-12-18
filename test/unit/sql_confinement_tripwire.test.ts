@@ -79,7 +79,7 @@ import {
 } from '../helpers/write_path_corpus.ts';
 
 /**
- * THE census corpus: src/ + tools/ + scripts/, shared with the other write-path
+ * THE census corpus: src/ + tools/ + scripts/ + install/, shared with the other write-path
  * gates (test/helpers/write_path_corpus.ts) so the roots cannot drift per gate.
  * scripts/ joined 2026-09-02 (P2-20/S-3): a one-off migration script queries
  * dd_ontology and rewrites matrix jsonb exactly like engine code does.
@@ -94,6 +94,7 @@ describe('census corpus', () => {
 		const files = sourceFiles();
 		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
 		expect(files).toContain('scripts/migrate_section_id_locators.ts');
+		expect(files).toContain('install/db/id_widening.ts');
 	});
 });
 
@@ -404,6 +405,17 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 		reason:
 			"move_tld tipo rename, ON THE SERVING ENGINE (a maintenance job; RCZ-128): the section_tipo rename and the embedded-tipo rewrite of the record tables run as keyset-paged UPDATEs, each page locked in its own SELECT, and every written row then goes through afterRecordWrite (a death + birth per renamed row, a keys write per rewritten row — locators.ts dischargeAddressMove/dischargeRebase); the matrix_time_machine section_tipo/tipo rename and payload rewrite are history rows, no record hook; the counter pair is the counter gate's.",
 	},
+	// --- migrations (install/db, run by the boot / online migration runner) --
+	'install/db/id_widening.ts': {
+		writes: 1,
+		reason:
+			"the int4 → bigint widening of a log table's PRIMARY KEY `id` (0019): the backfill copies `id` into its wide twin column by key range — no data column is read or written, so there is no record hook, TM row or counter to owe.",
+	},
+	'install/db/empty_attach_unique.ts': {
+		writes: 1,
+		reason:
+			'the TRUNCATE before a declared UNIQUE is attached (0021, owner ruling 2026-12-17), closed to EMPTY_ATTACH_UNIQUE_TARGETS: matrix_activity_diffusion alone, the diffusion ledger, which no record door writes.',
+	},
 	// --- operator one-offs (scripts/, never run by the engine) -------------
 	'scripts/migrate_section_id_locators.ts': {
 		writes: 1,
@@ -460,6 +472,11 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
  * is its own family, which the T4 test already keeps everyone else off.
  */
 const T2_UNRESOLVED_OWNER_TARGETS: Readonly<Record<string, { targets: number; reason: string }>> = {
+	'install/db/migrate.ts': {
+		targets: 3,
+		reason:
+			'`${versionTable}` = options.versionTable (a gate seam, TABLE_NAME_PATTERN-checked) ?? MIGRATIONS_VERSION_TABLE (dedalo_ts_schema_migrations).',
+	},
 	'src/core/error_report/store.ts': {
 		targets: 3,
 		reason:
@@ -1227,6 +1244,15 @@ const SUBSYSTEM_OWNED_TABLES: readonly {
 		family: 'component locks',
 		tablePattern: /dedalo_ts_component_locks/,
 		owners: ['src/core/section/locks.ts'],
+	},
+	{
+		// The constant's name is in the pattern too: a module that imports it to write
+		// its own SQL is a second author of the table, whatever the literal says.
+		family: 'schema migrations (2026-12-18)',
+		tablePattern: /dedalo_ts_schema_migrations|MIGRATIONS_VERSION_TABLE/,
+		owners: ['install/db/migrate.ts'],
+		// NAME-ONLY: the docblock says where the runner records what it applied.
+		exempt: ['scripts/ops/boot_status.ts'],
 	},
 	{
 		family: 'diffusion jobs',

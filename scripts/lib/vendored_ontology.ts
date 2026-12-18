@@ -17,7 +17,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { projectRoot } from '../../src/config/env.ts';
+import { compareLocators } from '../../src/core/concepts/locator.ts';
 import { ONTOLOGY_RELEASE_DIR } from '../../src/core/install/seed_sources.ts';
+
+/** Record 1 of dd64, the yes/no list. */
+const YES = { section_tipo: 'dd64', section_id: 1 };
 
 export interface VendoredNode {
 	tipo: string;
@@ -102,8 +106,10 @@ export function loadVendoredOntology(repoRoot: string): Map<string, VendoredNode
 			parent: parent === undefined ? null : tipoOf(parent),
 			relations: ((row.relation.ontology10 as Locator[] | undefined) ?? []).map(tipoOf),
 			terms: row.terms,
-			// dd64, the yes/no list: 1 = yes
-			translatable: translatable === undefined ? null : Number(translatable.section_id) === 1,
+			translatable:
+				translatable === undefined
+					? null
+					: compareLocators({ ...translatable }, YES, ['section_tipo', 'section_id']),
 		});
 	}
 	return nodes;

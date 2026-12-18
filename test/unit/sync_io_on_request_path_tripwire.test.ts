@@ -91,7 +91,7 @@ const ROOT_MODULES = REQUEST_PATH_ROOTS;
 
 /**
  * The engine corpus the closure is MEASURED AGAINST — the shared write-path
- * lister (src/ + tools/ + scripts/, non-test), whose roots live in one place.
+ * lister (src/ + tools/ + scripts/ + install/, non-test), whose roots live in one place.
  * Without it the closure would only ever be compared with itself: a walk that
  * collapsed to a handful of modules, or one that stopped discriminating and
  * swallowed the whole tree, would both read as "the census is total".
@@ -99,23 +99,10 @@ const ROOT_MODULES = REQUEST_PATH_ROOTS;
 const ENGINE_CORPUS = writePathSourceFiles();
 
 /**
- * The reachable modules outside the engine corpus: the boot migration
- * entrypoint the server imports out of `install/`, and the ONLINE-migration
- * grammar it parses post-listen files with (online_migration.ts, pure — no
- * I/O). Written as an exact expected set, so a closure that wandered anywhere
- * else is a failure and not a wider census.
+ * The reachable modules outside the engine corpus, as an exact expected set: a
+ * closure that wandered anywhere else is a failure, not a wider census.
  */
 const REACHABLE_OUTSIDE_CORPUS = [
-	// The empty + attach the runner calls for an `empty_attach_unique` directive (RCZ-080): SQL
-	// over the reserved connection only, no filesystem.
-	'install/db/empty_attach_unique.ts',
-	// The online id widening the runner calls for a `widen_id` directive (E9): SQL over the
-	// reserved connection only, no filesystem.
-	'install/db/id_widening.ts',
-	'install/db/migrate.ts',
-	// The frozen migration ledger the runner verifies against (U-23): async readFile only.
-	'install/db/migration_ledger.ts',
-	'install/db/online_migration.ts',
 	// The publication agent's zero-dependency provisioning modules the engine judges a
 	// publication-host draft with (owner decision D1: one rule set) and opens a sealed pairing
 	// package with — reached from the publication_hosts widget's setup actions. Pure (derive,
@@ -839,6 +826,7 @@ describe('sync I/O on the request path: the census is real', () => {
 		expect(ENGINE_CORPUS.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
 		const corpus = new Set(ENGINE_CORPUS);
 		const relative = REACHABLE.map((file) => file.slice(REPO_ROOT.length + 1));
+		expect(relative).toContain('install/db/migrate.ts');
 		expect(relative.filter((file) => !corpus.has(file)).sort()).toEqual(REACHABLE_OUTSIDE_CORPUS);
 		// A STRICT subset: the engine holds modules no served request reaches (the
 		// CLI entrypoints, the installer, the scripts). A closure equal to the
