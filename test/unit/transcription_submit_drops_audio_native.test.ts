@@ -238,7 +238,7 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 			await scheduleCompletionPoll(
 				{
 					url: 'http://zzasr.invalid/',
-					key: 'zz',
+					key: 'zz-key',
 					pid: 'zz-job-2',
 					lang: 'lg-spa',
 					engine: LOCAL_ASR_ENGINE,

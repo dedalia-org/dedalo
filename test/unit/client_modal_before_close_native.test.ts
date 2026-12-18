@@ -60,6 +60,8 @@ else {
 		attach_item_dataframe: unreached('attach_item_dataframe'),
 		UNKNOWN_SAVE_REPLAY_WINDOW_MS: 10 * 60 * 1000,
 		is_replayable: unreached('is_replayable'),
+		settle_unknown_save: unreached('settle_unknown_save'),
+		drop_unsaved_edit: unreached('drop_unsaved_edit'),
 		check_unsaved_data: async () => {
 			log.push(`check_unsaved_data(dirty=${registry.dirty})`);
 			if (registry.dirty) {

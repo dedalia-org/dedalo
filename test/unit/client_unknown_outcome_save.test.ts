@@ -281,50 +281,115 @@ const namesCalled = (source: string): string[] =>
 	[...source.matchAll(/(\w+)\(/g)].map((call) => call[1] as string);
 
 /**
- * action → how a lost answer is kept from creating twice: `'once'` (the client sends it
- * through request_once) or the reason it needs no key. A new creating action is red until
- * it is judged here.
+ * engine creator → times the tool's source names it, imports and types apart. Whatever the
+ * shape (a reference, a method, a wrapper's closure the action view cannot follow), a
+ * creation added to a tool moves this count.
  */
-type ToolDoor = Readonly<Record<string, 'once' | { exempt: string }>>;
+function creatorUses(
+	sources: readonly string[],
+	engine: ReadonlyMap<string, ReadonlySet<string>>,
+): Record<string, number> {
+	const creators = creatorNames(engine);
+	const own = callsOfTool(sources, new Map());
+	const uses: Record<string, number> = {};
+	for (const source of sources) {
+		const code = source
+			.replace(/\/\*[\s\S]*?\*\//g, '')
+			.replace(/(^|\s)\/\/[^\n]*/g, '$1')
+			.replace(/^import [^;]*;$|const \{[^}]*\} = await import\(/gm, '');
+		for (const [, isType, name] of code.matchAll(/(\btypeof )?\b(\w+)\b/g)) {
+			if (isType !== undefined || !creators.has(name as string) || own.has(name as string))
+				continue;
+			uses[name as string] = (uses[name as string] ?? 0) + 1;
+		}
+	}
+	return uses;
+}
+
+/**
+ * `uses`: creatorUses of the tool. `actions`: action → how a lost answer is kept from creating twice: `'once'` (the client sends it
+ * through request_once) or the reason it needs no key. A new creating action, or
+ * another creation in one already here, is red until it is judged.
+ */
+interface ToolDoor {
+	readonly uses: Readonly<Record<string, number>>;
+	readonly actions: Readonly<Record<string, 'once' | { exempt: string }>>;
+}
 const RUN_RECORD = 'creates its own run record (dd800) only; ';
 const LOCKS =
 	'stamped, and an unknown outcome LOCKS the panel: only the operator’s explicit decision re-arms it (test_acquisition_commit_honesty)';
 const TOOL_DOORS: Readonly<Record<string, ToolDoor>> = {
-	tool_import_dedalo_csv: { import_files: 'once' },
-	tool_import_files: { import_files: 'once' },
-	tool_import_marc21: { import_files: 'once' },
-	tool_import_rdf: { get_rdf_data: 'once' },
-	tool_import_zotero: { import_files: 'once' },
-	tool_posterframe: { create_identifying_image: 'once' },
-	tool_bibliography_acquisition: { commit_publications: { exempt: LOCKS } },
-	tool_numisdata_acquisition: { commit_lots: { exempt: LOCKS } },
+	tool_import_dedalo_csv: {
+		uses: { createSectionRecord: 1, executeCsvImport: 1 },
+		actions: { import_files: 'once' },
+	},
+	tool_import_files: {
+		uses: { createBulkProcessRecord: 1, createSectionRecord: 3, toolAddNewElementAccess: 1 },
+		actions: { import_files: 'once' },
+	},
+	tool_import_marc21: { uses: { importMappedRecords: 1 }, actions: { import_files: 'once' } },
+	tool_import_rdf: {
+		uses: { createBulkProcessRecord: 1, createSectionRecord: 1 },
+		actions: { get_rdf_data: 'once' },
+	},
+	tool_import_zotero: { uses: { importMappedRecords: 1 }, actions: { import_files: 'once' } },
+	tool_posterframe: {
+		uses: { toolAddNewElementAccess: 1 },
+		actions: { create_identifying_image: 'once' },
+	},
+	tool_bibliography_acquisition: {
+		uses: { createBulkProcessRecord: 1, createSectionRecord: 3 },
+		actions: { commit_publications: { exempt: LOCKS } },
+	},
+	tool_numisdata_acquisition: {
+		uses: { createBulkProcessRecord: 1, createSectionRecord: 3, toolAddNewElementAccess: 1 },
+		actions: { commit_lots: { exempt: LOCKS } },
+	},
 	tool_propagate_component_data: {
-		propagate_component_data: {
-			exempt: `${RUN_RECORD}the same values written twice are the same`,
+		uses: { createSectionRecord: 1 },
+		actions: {
+			propagate_component_data: {
+				exempt: `${RUN_RECORD}the same values written twice are the same`,
+			},
 		},
 	},
 	tool_time_machine: {
-		bulk_revert_process: {
-			exempt: `${RUN_RECORD}a restore repeated restores the same state`,
+		uses: { createSectionRecord: 1 },
+		actions: {
+			bulk_revert_process: {
+				exempt: `${RUN_RECORD}a restore repeated restores the same state`,
+			},
 		},
 	},
 	tool_update_cache: {
-		update_cache: { exempt: `${RUN_RECORD}a cache rebuilt twice is the same cache` },
+		uses: { createSectionRecord: 1 },
+		actions: {
+			update_cache: { exempt: `${RUN_RECORD}a cache rebuilt twice is the same cache` },
+		},
 	},
 	tool_hierarchy: {
-		generate_virtual_section: {
-			exempt:
-				'converges: the virtual sections and the root term are found before they are created; the forced rebuild deletes the hierarchy’s ontology before it provisions it again, so a second run replaces, it never adds',
+		uses: { ensureHierarchy: 1, rebuildHierarchy: 1 },
+		actions: {
+			generate_virtual_section: {
+				exempt:
+					'converges: the virtual sections and the root term are found before they are created; the forced rebuild deletes the hierarchy’s ontology before it provisions it again, so a second run replaces, it never adds',
+			},
 		},
 	},
 	tool_ontology: {
-		set_records_in_dd_ontology: {
-			exempt: 'settles the main node of a TLD: found, or created once',
+		uses: { syncOntologyActivation: 2 },
+		actions: {
+			set_records_in_dd_ontology: {
+				exempt: 'settles the main node of a TLD: found, or created once',
+			},
 		},
 	},
 	tool_ontology_parser: {
-		regenerate_ontologies: {
-			exempt: 'settles the same main nodes: found, or created once',
+		uses: { rebuildOntologies: 1 },
+		actions: {
+			regenerate_ontologies: {
+				exempt: 'settles the same main nodes: found, or created once',
+			},
 		},
 	},
 };
@@ -356,7 +421,7 @@ describe('a tool that creates records from a click sends it once (RCZ-288)', () 
 			callsByFunction(source, calls);
 		}
 		for (const name of Object.keys(NOT_A_CREATION)) expect(calls.has(name)).toBe(true);
-		const found: Record<string, string[]> = {};
+		const found: Record<string, { uses: Record<string, number>; actions: string[] }> = {};
 		let judged = 0;
 		for (const name of readdirSync(toolsRoot)) {
 			const entry = join(toolsRoot, name, 'server', 'index.ts');
@@ -364,13 +429,17 @@ describe('a tool that creates records from a click sends it once (RCZ-288)', () 
 			const { tool } = (await import(entry)) as { tool: ToolServerModule };
 			const sources = sourcesUnder(join(toolsRoot, name, 'server'), '.ts');
 			judged += Object.keys(tool.apiActions).length;
-			const creating = creatingActions(tool.apiActions, callsOfTool(sources, calls));
-			if (creating.length > 0) found[name] = creating;
+			const actions = creatingActions(tool.apiActions, callsOfTool(sources, calls));
+			const uses = creatorUses(sources, calls);
+			if (actions.length > 0 || Object.keys(uses).length > 0) found[name] = { uses, actions };
 		}
 		expect(judged).toBeGreaterThan(50);
 		expect(found).toEqual(
 			Object.fromEntries(
-				Object.entries(TOOL_DOORS).map(([name, door]) => [name, Object.keys(door).sort()]),
+				Object.entries(TOOL_DOORS).map(([name, door]) => [
+					name,
+					{ uses: door.uses, actions: Object.keys(door.actions).sort() },
+				]),
 			),
 		);
 	});
@@ -408,7 +477,7 @@ describe('a tool that creates records from a click sends it once (RCZ-288)', () 
 	});
 
 	for (const [tool, door] of Object.entries(TOOL_DOORS)) {
-		for (const [action, how] of Object.entries(door)) {
+		for (const [action, how] of Object.entries(door.actions)) {
 			if (how !== 'once') continue;
 			test(`${tool}: ${action} goes out through request_once`, () => {
 				const sends = sourcesUnder(join(toolsRoot, tool, 'js'), '.js').flatMap((source) =>
@@ -446,6 +515,24 @@ const heldByConst = async (request) => {
 		const calls = callsOfTool([own], engine);
 		expect(creatingActions(actions, calls)).toEqual(['held', 'inline', 'quick_add']);
 		expect(() => creatingActions({ wrapped: action({ name: '' }) }, calls)).toThrow('unreadable');
+	});
+
+	test('planted control: a creation is counted whatever its shape; a namesake, a type or a comment is not', () => {
+		const engine = new Map([['findOrCreate', new Set(['createSectionRecord'])]]);
+		const source = `import { createSectionRecord } from './create_record.ts';
+// createSectionRecord(
+const { createSectionRecord } = await import('./create_record.ts');
+interface Seams { create: typeof createSectionRecord }
+function findOrCreate(plan) {
+	return plan;
+}
+await Promise.all(items.map(createSectionRecord));
+class Run {
+	commit(item) { return createSectionRecord(item); }
+}
+const steps = { commit: (item) => createSectionRecord(item) };
+findOrCreate(steps);`;
+		expect(creatorUses([source], engine)).toEqual({ createSectionRecord: 3 });
 	});
 
 	test('planted control: an unkeyed import is caught', () => {
