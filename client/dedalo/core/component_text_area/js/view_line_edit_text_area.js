@@ -248,7 +248,13 @@ const get_content_value = (i, current_value, self) => {
 			: null
 
 	// init_current_service_text_editor
+		const is_current_render = self.next_editor_turn(i)
 		const init_current_service_text_editor = async function() {
+
+			// replaced by a later render before it started
+				if (!is_current_render()) {
+					return
+				}
 
 			// permissions check
 				if (!self.permissions || parseInt(self.permissions)<2) {
@@ -294,6 +300,12 @@ const get_content_value = (i, current_value, self) => {
 					editor_config		: editor_config,
 					editor_class		: 'ddEditor' // ddEditor | InlineEditor
 				})
+
+			// replaced while it was starting
+				if (!is_current_render()) {
+					await current_service_text_editor.destroy()
+					return current_service_text_editor
+				}
 
 			// fix current_service_text_editor when is ready
 				self.text_editor[i] = current_service_text_editor

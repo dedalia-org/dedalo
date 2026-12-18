@@ -261,6 +261,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Changing the language of a text in a tool can no longer write one language's text over another's.**
+
+    In the transcription, translation, time code and transcription print tools, if the new language failed to load, or a second language was chosen before the first had loaded, the selector named one language while the editor showed the text of another; the next correction then replaced the wrong language's text. Now the text being written is saved first, in its own language, the editor takes no input while the new language loads, and if it cannot load the tool stays in the previous language and says why.
+
 - **Reordering a term in the thesaurus tree no longer moves other terms.**
 
     After a search that shows only part of a long level, "Show more" placed the missing terms in the wrong positions, and changing the order number of any term then saved that wrong order for the whole level. Terms now always take their stored position. The order number also counts only the terms that show one: with a non-descriptor in the level, a typed number could leave the term one place off. A term with no order yet stays at the end of its level instead of jumping to the beginning, and "Show more" no longer skips a term after another one was deleted.

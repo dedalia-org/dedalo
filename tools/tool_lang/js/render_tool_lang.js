@@ -56,6 +56,7 @@
 	import {when_in_viewport} from '../../../core/common/js/events.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {clone, get_json_langs} from '../../../core/common/js/utils/index.js'
+	import {switch_component_lang} from '../../../core/component_common/js/component_common.js'
 	import Split from '../../../lib/split/dist/split.es.js'
 	import {append_engine_selector, selected_browser_options} from './translator_engine_select.js'
 
@@ -218,13 +219,15 @@ const get_content_data_edit = async function(self) {
 					selected	: self.source_lang,
 					class_name	: 'source_lang'
 				})
-				source_select_lang.addEventListener("change", function(e){
-					const lang = e.target.value
-					change_component_lang({
+				source_select_lang.addEventListener("change", async function(){
+					const switched = await change_component_lang({
 						self		: self,
 						component	: self.main_element,
-						lang		: lang
+						lang		: source_select_lang.value
 					})
+					if (!switched) {
+						source_select_lang.value = self.main_element.lang
+					}
 				})
 				top_left.appendChild(source_select_lang)
 
@@ -279,13 +282,17 @@ const get_content_data_edit = async function(self) {
 					selected	: self.target_lang,
 					class_name	: 'target_lang'
 				})
-				target_select_lang.addEventListener("change", async function(e){
-					const lang = e.target.value
-					change_component_lang({
+				target_select_lang.addEventListener("change", async function(){
+					const lang		= target_select_lang.value
+					const switched	= await change_component_lang({
 						self		: self,
 						component	: self.target_component,
 						lang		: lang
 					})
+					if (!switched) {
+						target_select_lang.value = self.target_component.lang
+						return
+					}
 
 					const data = {
 						id		: 'tool_lang_target_lang',
@@ -742,8 +749,8 @@ const build_automatic_translation = (self, translator_engine, source_select_lang
 * CHANGE_COMPONENT_LANG
 * Switch the display language of a source or target component and re-render it in place.
 *
-* The component's lang property is updated and then component.refresh() is awaited,
-* which triggers a full server round-trip to fetch data in the new language.
+* Through component_common switch_component_lang: an unsaved edit goes first, in its own
+* language, and a language that does not load leaves the component as it was.
 *
 * Read-only logic:
 * - The source component (id_variant === 'tool_lang') is always read-only regardless
@@ -758,7 +765,7 @@ const build_automatic_translation = (self, translator_engine, source_select_lang
 * @param {Object} options.self      - tool_lang instance (provides source_lang for comparison)
 * @param {Object} options.component - component instance to update; may be source or target
 * @param {string} options.lang      - new language code to switch to (e.g. 'lg-spa')
-* @returns {Promise<boolean>} resolves true when the component has finished refreshing
+* @returns {Promise<boolean>} true when the component shows `lang`
 */
 export const change_component_lang = async (options) => {
 
@@ -775,17 +782,15 @@ export const change_component_lang = async (options) => {
 	// read_only
 	// source is always read-only; target is read-only only when its language would match
 	// the source language (to avoid dual-editor conflicts)
-		component.show_interface.read_only = is_main || (lang===self.source_lang)
+		const configure = (value) => {
+			component.show_interface.read_only = is_main || (value===self.source_lang)
+		}
 
-	// render component
-		component.lang = lang
-		// set auto_init_editor for convenience
+	// set auto_init_editor for convenience
 		component.auto_init_editor = true
 
-		await component.refresh()
 
-
-	return true
+	return switch_component_lang(component, lang, {configure})
 }//end change_component_lang
 
 

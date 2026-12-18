@@ -66,6 +66,7 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
+	import {switch_component_lang} from '../../../core/component_common/js/component_common.js'
 
 
 
@@ -197,12 +198,15 @@ const content_data_edit = async function(self) {
 		tc_management_container.appendChild(source_select_lang)
 		// When the user changes the language, re-render the preview component
 		// in the new language so the displayed timecodes match the selection.
-		source_select_lang.addEventListener('change', async function(e) {
-			change_component_lang({
+		source_select_lang.addEventListener('change', async function() {
+			const switched = await change_component_lang({
 				self		: self,
 				component	: self.main_element,
-				lang		: e.target.value
+				lang		: source_select_lang.value
 			})
+			if (!switched) {
+				source_select_lang.value = self.main_element.lang
+			}
 		})
 
 	// offset_input in seconds
@@ -283,10 +287,10 @@ const content_data_edit = async function(self) {
 *
 * Workflow:
 *   1. Add the 'loading' CSS class to component.node for visual feedback.
-*   2. Override component.show_interface.read_only and component.lang.
+*   2. Override component.show_interface.read_only.
 *   3. Disable auto_init_editor so no inline editor attaches in preview mode.
-*   4. Call component.refresh() (which re-fetches data for the new lang and
-*      re-renders the node in place).
+*   4. Call switch_component_lang (component_common: it re-fetches the data for the
+*      new lang and re-renders in place, or leaves the component as it was).
 *   5. Remove the 'loading' class.
 *
 * (!) component.node must already be mounted in the DOM before this is called;
@@ -299,12 +303,11 @@ const content_data_edit = async function(self) {
 *   being switched. Must expose .node, .show_interface, .lang, .auto_init_editor,
 *   and .refresh().
 * @param {string} options.lang - Target language code (e.g. 'lg-eng').
-* @returns {Promise<boolean>} Always resolves to true.
+* @returns {Promise<boolean>} true when the component shows `lang`.
 */
 export const change_component_lang = async (options) => {
 
 	// options
-		const self		= options.self
 		const component	= options.component
 		const lang		= options.lang
 
@@ -313,17 +316,16 @@ export const change_component_lang = async (options) => {
 
 	// configure always
 		component.show_interface.read_only	= true
-		component.lang						= lang
 		component.auto_init_editor			= false
 
 	// render
-		await component.refresh()
+		const switched = await switch_component_lang(component, lang)
 
 	// loading remove
 		component.node.classList.remove('loading')
 
 
-	return true
+	return switched
 }//end change_component_lang
 
 

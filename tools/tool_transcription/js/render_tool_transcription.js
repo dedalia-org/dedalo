@@ -37,6 +37,7 @@
 	import { ua } from '../../../core/common/js/ua.js'
 	import { keyboard_codes } from '../../../core/common/js/utils/keyboard.js'
 	import { render_node_info, prepend_bubble } from '../../../core/common/js/utils/notifications.js'
+	import { switch_component_lang } from '../../../core/component_common/js/component_common.js'
 	import { open_tool } from '../../../core/tools_common/js/tool_common.js'
 	import {
 		get_current_lang_info,
@@ -897,7 +898,7 @@ export const render_related_list = function(self) {
 * @returns {Promise<DocumentFragment>} Resolved fragment with the selector, lang
 *   switcher, and any accessible tool buttons.
 */
-const render_transcription_options = async function(self) {
+export const render_transcription_options = async function(self) {
 
 	const fragment = new DocumentFragment()
 
@@ -925,11 +926,14 @@ const render_transcription_options = async function(self) {
 			selected	: self.source_lang,
 			class_name	: 'dd_input selector',
 			action		: async function(e){
-				const lang = e.target.value
-				self.transcription_component.lang = lang
-				await self.transcription_component.refresh({
+				const select	= e.target
+				const switched	= await switch_component_lang(self.transcription_component, select.value, {
 					render_level : 'full' // use full here to force update label lang as [lg-spa]
 				})
+				if (!switched) {
+					// the editor still holds the previous language
+					select.value = self.transcription_component.lang
+				}
 				// the readiness line names the language and its interrupted run (RCY-303)
 				if (typeof self.refresh_readiness==='function') {
 					self.refresh_readiness()

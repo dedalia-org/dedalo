@@ -6,6 +6,7 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
+	import {switch_component_lang} from '../../../core/component_common/js/component_common.js'
 	import {tr} from '../../../core/common/js/tr.js'
 	import {error_text, error_debug_suffix} from '../../../core/common/js/render_api_error.js'
 	import {render_join, render_value} from '../../../core/common/js/utils/render_escape.js'
@@ -373,23 +374,24 @@ const render_text_process_options = function(self, content_data) {
 				class_name	: 'dd_input selector',
 				action		: async function(e){
 
-					// user selected lang
-						self.lang = e.target.value
-
 					// loading
 						content_data.right_container_text.classList.add('loading')
 
 					// change lang and refresh the component
-						self.transcription_component.lang = self.lang
 						// The transcription_component is not rendered inside this tool panel,
 						// so it has no live DOM node whose content could simply be refreshed.
-						// We must call render() first (which sets up internal state) and
-						// then refresh() with build_autoload:true to trigger a server round-trip
-						// that fetches the data for the newly selected language.
+						// We must call render() first (which sets up internal state).
 						await self.transcription_component.render()
-						await self.transcription_component.refresh({
-							build_autoload : true
-						})
+						const switched = await switch_component_lang(self.transcription_component, e.target.value)
+						if (!switched) {
+							// the panel keeps printing the previous language
+							lang_selector.value = self.lang
+							content_data.right_container_text.classList.remove('loading')
+							return
+						}
+
+					// user selected lang
+						self.lang = self.transcription_component.lang
 
 					// fix vars — sync self.ar_raw_data after the refresh populates new lang data
 						self.sync_raw_data()

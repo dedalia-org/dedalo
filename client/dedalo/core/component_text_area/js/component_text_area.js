@@ -55,7 +55,7 @@
 	import {safe_tag_label} from './tag_label.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
-	import {component_common} from '../../component_common/js/component_common.js'
+	import {component_common, switch_component_lang} from '../../component_common/js/component_common.js'
 	import {service_ckeditor} from '../../services/service_ckeditor/js/service_ckeditor.js'
 	import {
 			render_edit_component_text_area,
@@ -100,6 +100,8 @@ export const component_text_area = function(){
 	this.service_text_editor			= null
 	// service_text_editor_instance. array of created service instances based on input key (one is expected)
 	this.service_text_editor_instance	= []
+	// editor_turn. The render that owns each editor slot (see next_editor_turn)
+	this.editor_turn					= []
 	// auto_init_editor. default is false. To activate, set Ontology property 'auto_init_editor' as true, or configure this component in run-time from tool (like tool_indexation do)
 	this.auto_init_editor				= undefined
 
@@ -485,6 +487,9 @@ component_text_area.prototype.destroy = async function(delete_self=true, delete_
 
 	const self = this
 
+	// an editor still starting up belongs to the render that goes away
+		self.editor_turn = []
+
 	// destroy the editors instances too
 		if (self.text_editor && self.text_editor.length>0) {
 			for (let i = 0; i < self.text_editor.length; i++) {
@@ -661,6 +666,42 @@ component_text_area.prototype.save_value = async function(key, string_value) {
 
 	return js_promise
 }//end save_value
+
+
+
+/**
+* NEXT_EDITOR_TURN
+* Taken by each render of slot `i` (the edit views). The editor starts later (idle
+* callback) and takes time: one of a render that was replaced meanwhile must not land
+* in text_editor[i] over the live one's.
+*
+* @param {number} i - slot
+* @returns {Function} () => boolean, true while that render is the current one
+*/
+component_text_area.prototype.next_editor_turn = function(i) {
+
+	const turn = {}
+	this.editor_turn[i] = turn
+
+	return () => this.editor_turn[i]===turn
+}//end next_editor_turn
+
+
+
+/**
+* COMMIT_TYPING
+* Every live editor hands over what it has not yet (service_ckeditor commit_typing).
+* Called by component_common settle: the text typed in the last half second is part
+* of what is being written.
+*
+* @returns {Promise<void>}
+*/
+component_text_area.prototype.commit_typing = async function() {
+
+	for (const editor of this.text_editor || []) {
+		await editor?.commit_typing?.()
+	}
+}//end commit_typing
 
 
 
@@ -912,7 +953,7 @@ component_text_area.prototype.preprocess_text_to_save = async function(html_valu
 * @param {Object} options
 * @param {Object} options.text_editor - The service_ckeditor instance that changed
 * @param {number} options.key - Entry index (language slot) that was edited
-* @returns {void}
+* @returns {Promise<void>} Resolves once the pending change is held
 */
 component_text_area.prototype.update_changed_data = function (options) {
 
@@ -930,7 +971,7 @@ component_text_area.prototype.update_changed_data = function (options) {
 	const string_value = text_editor.editor.getData();
 
 	// change the HTML string value to text value used as Dédalo data
-	self.preprocess_text_to_save(string_value)
+	return self.preprocess_text_to_save(string_value)
 	.then(function(parsed_value) {
 		// create a new item in data object to be sent as Dédalo API request body
 		item_value.value = (parsed_value.length>0) ? parsed_value : null;
@@ -1933,20 +1974,21 @@ component_text_area.prototype.build_tag = function(options) {
  }
 *
 * Switches the component's active language and triggers a refresh to re-render the
-* content for the new language. If the component is not yet in 'rendered' state,
+* content for the new language (component_common switch_component_lang: an unsaved edit
+* goes first, in its own language). If the component is not yet in 'rendered' state,
 * retries with an exponential-delay strategy (up to 4 attempts, 300ms apart).
 * Silently returns false if the requested lang matches the current one.
 *
 * @param {string|null} lang - BCP-47 language code to switch to, e.g. 'lang_es'
 * @param {number} [n_try=1] - Internal retry counter; callers should never set this
-* @returns {Promise<boolean>} true after successful refresh, false when skipped or exceeded retries
+* @returns {Promise<boolean>} true when the component shows `lang`; false when skipped, not loaded or retried later
 */
 component_text_area.prototype.change_lang = async function(lang, n_try=1) {
 
 	const self = this
 
 	// lang check
-		if (!lang || lang===self.lang) {
+		if (!lang || (lang===self.lang && !self.lang_switch)) {
 			return false
 		}
 
@@ -1956,22 +1998,18 @@ component_text_area.prototype.change_lang = async function(lang, n_try=1) {
 			return false
 		}
 
-	if (self.status==='rendered') {
+	if (self.status==='rendered' || self.lang_switch) {
 
-		self.lang = lang
-		await self.refresh()
-
-	}else{
-
-		// try new attempt after some ms
-		setTimeout(async function(){
-			self.change_lang(lang, n_try + 1)
-		}, 300)
-		return false
+		return switch_component_lang(self, lang)
 	}
 
+	// try new attempt after some ms
+	setTimeout(function(){
+		self.change_lang(lang, n_try + 1)
+	}, 300)
 
-	return true
+
+	return false
 }//end change_lang
 
 

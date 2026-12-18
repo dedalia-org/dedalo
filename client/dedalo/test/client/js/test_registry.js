@@ -56,6 +56,7 @@ export const generic_suites_green = [
 	'test_page',
 	'test_ts_object',
 	'test_ts_object_extended',
+	'test_component_lang_switch',     // ONE LANGUAGE'S TEXT NEVER OVER ANOTHER'S (RCZ-063): the tools' language selectors over a real text editor and the real server, a record of its own. A second pick while the first loads, a read that fails, a text typed just before, an edit the server refuses: the stored text per language is what is asserted.
 	'test_ts_sibling_order',          // THE ORDER THE TREE SAVES (RCZ-060 / RCZ-258): a level against a stored list that answers pages and takes save_order like the server (whole list or refused). A search-cut level completed by "Show more" saves every untouched term where it was; a typed number is the rank among descriptors with a non-descriptor in the way; a child with no stored order stays last; a deleted child never makes the next page skip one; a level past the row window keeps the saved order and its open rows on screen. Backend-free.
 	'test_ts_object_config_marker',   // staged machine-name config, tree half: a node whose get_node_data carries config_state gets a marker on its term line; an inline term save refreshes the node so the marker follows the save. Backend-free (mocked data_manager.request).
 	'test_ontology_config_tools',     // staged machine-name config, tools half: inspector config row + tool_ontology_parser held list / record links + tool_ontology linked lines. Backend-free.

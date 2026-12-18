@@ -76,7 +76,7 @@
 	import { set_context_vars, create_source, declared_properties_of, same_occurrence_on_merge, root_caller_chains } from '../../common/js/common.js'
 	import { events_subscription } from './events_subscription.js'
 	import { ui } from '../../common/js/ui.js'
-	import {request_failed, normalize_transport_error, response_data} from '../../common/js/api_error.js'
+	import {request_failed, is_api_error, normalize_transport_error, response_data} from '../../common/js/api_error.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
 	import { CURRENT_PASSWORD_REQUIRED } from '../../common/js/error_policy.js'
 	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable } from '../../common/js/unknown_outcome.js'
@@ -3403,6 +3403,12 @@ component_common.prototype.settle = async function() {
 	// a row release forever
 	const max_rounds = 200
 
+	// what was typed and not handed over yet (component_text_area: the editor
+	// debounces its change event) is part of "finish writing"
+	if (typeof self.commit_typing==='function') {
+		await self.commit_typing()
+	}
+
 	let save_attempted	= false
 	let quiet			= false
 	for (let round = 0; round < max_rounds; round++) {
@@ -3459,6 +3465,129 @@ component_common.prototype.settle = async function() {
 
 	return !get_unsaved_instances().includes(self)
 }//end settle
+
+
+
+/**
+* SWITCH_COMPONENT_LANG
+* THE door that moves a RENDERED, possibly editable component to another data
+* language (RCZ-063). `component.lang = x; await component.refresh()` is not one:
+* refresh() answers false when the component is loading or its rows are locked, and
+* throws when the read fails. The text of language A then stayed on screen under
+* component.lang B, and the next autosave wrote A's text over B's.
+*
+* All or nothing:
+*  - one switch at a time per component; a second one waits for the first;
+*  - what is being written goes first, in its OWN language (settle). An edit that
+*    cannot be saved refuses the switch: the refresh would drop it, or it would be
+*    retried later under the new language;
+*  - the node takes no input while the new language loads (`inert`);
+*  - when the new language did not load, the component is back in the previous one,
+*    rendered and alive. The failure is shown here.
+* The caller puts its selector back on false (`select.value = component.lang`).
+* A component that is built but not rendered goes through rebuild_component_in_lang.
+*
+* @param {Object} component - a component instance in status 'rendered'
+* @param {string} lang - e.g. 'lg-eng'
+* @param {Object} [options]
+* @param {string} [options.render_level='content'] - 'content'|'full' ('full' also renews the label's [lang])
+* @param {Function} [options.configure] - (lang) => void. Sets what depends on the language
+*   shown (read_only…) before each render; called again with the previous language on a failure
+* @returns {Promise<boolean>} true when the component shows `lang`
+*/
+export const switch_component_lang = function(component, lang, options={}) {
+
+	const run = (component.lang_switch || Promise.resolve())
+		.then(() => do_switch_component_lang(component, lang, options))
+		.finally(() => {
+			if (component.lang_switch===run) {
+				component.lang_switch = null
+			}
+		})
+	component.lang_switch = run
+
+
+	return run
+}//end switch_component_lang
+
+
+
+/**
+* DO_SWITCH_COMPONENT_LANG
+* The body of switch_component_lang, once the previous switch has ended.
+* @param {Object} component
+* @param {string} lang
+* @param {Object} options - see switch_component_lang
+* @returns {Promise<boolean>}
+*/
+const do_switch_component_lang = async function(component, lang, options) {
+
+	if (component.lang===lang) {
+		return true
+	}
+	if (!lang || component.status!=='rendered') {
+		return false
+	}
+
+	const node = component.node
+	if (node) {
+		node.inert = true
+	}
+	try {
+		if (await component_common.prototype.settle.call(component)!==true) {
+			return false
+		}
+		return await load_lang_or_restore(component, lang, options)
+	} finally {
+		if (node) {
+			node.inert = false
+		}
+	}
+}//end do_switch_component_lang
+
+
+
+/**
+* LOAD_LANG_OR_RESTORE
+* Loads and renders `lang`; when it did not load, the previous language again.
+* @param {Object} component
+* @param {string} lang
+* @param {Object} options - see switch_component_lang
+* @returns {Promise<boolean>}
+*/
+const load_lang_or_restore = async function(component, lang, options) {
+
+	const render_level	= options.render_level || 'content'
+	const previous		= {lang : component.lang, data : component.data}
+	const set_lang		= (value) => {
+		// (!) not context.lang: rows of one section share the context object
+		component.lang = value
+		options.configure?.(value)
+	}
+
+	set_lang(lang)
+	try {
+		// the data must be ANOTHER object: do_build keeps the one it had when the
+		// answer carries no context or no item for this component
+		if (await component.refresh({render_level})===true && component.data!==previous.data) {
+			return true
+		}
+	} catch (error) {
+		console.error('[component_common] switch_component_lang: the language did not load', lang, error)
+		handle_api_error(is_api_error(error) ? error : normalize_transport_error(error))
+	}
+
+	set_lang(previous.lang)
+	component.data = previous.data
+	if (component.status!=='destroyed') {
+		// refresh took the editors down before it read
+		component.status = 'built'
+		await component.render({render_level})
+	}
+
+
+	return false
+}//end load_lang_or_restore
 
 
 

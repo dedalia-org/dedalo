@@ -421,7 +421,13 @@ const get_content_value = (i, current_value, self) => {
 	// init_current_service_text_editor
 		// Closure that creates and wires up one CKEditor instance for this slot.
 		// Called either immediately (auto_init) or on first user click.
+		const is_current_render = self.next_editor_turn(i)
 		const init_current_service_text_editor = async function() {
+
+			// replaced by a later render before it started
+				if (!is_current_render()) {
+					return
+				}
 
 			// permissions check
 				if (!self.permissions || parseInt(self.permissions)<2) {
@@ -480,6 +486,12 @@ const get_content_value = (i, current_value, self) => {
 						? 'InlineEditor'
 						: 'ddEditor' // ddEditor | InlineEditor
 				})
+
+			// replaced while it was starting
+				if (!is_current_render()) {
+					await current_service_text_editor.destroy()
+					return current_service_text_editor
+				}
 
 			// fix current_service_text_editor when is ready
 				// Exposed on self.text_editor[i] for use by component methods (save_value,

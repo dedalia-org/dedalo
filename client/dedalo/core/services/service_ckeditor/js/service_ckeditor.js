@@ -781,21 +781,48 @@ export const service_ckeditor = function() {
 
 		// set a timer to wait until user is writing
 		// when user stop set the dirty and change data
-		let timer;              // Timer identifier
 		const waitTime = 500;   // Wait time in milliseconds
 		// the editor send a event when the data is changed and change the is_dirty state
 		editor.model.document.on( 'change:data', () => {
 
 			// Clear timer every time than keyup
-				clearTimeout(timer);
+				clearTimeout(self.change_timer);
 
 			// Wait for X ms and then process data and setup dirty
-				timer = setTimeout(() => {
-					self.set_dirty(true);
+				self.change_timer = setTimeout(() => {
+					self.commit_typing();
 				}, waitTime);
 
 		});
 	}//end init_status_changes
+
+
+
+	/**
+	* COMMIT_TYPING
+	* Hands the typed text over to the component NOW, when the debounce above has not
+	* yet done it. Resolves once the component holds it as its pending change.
+	*
+	* @returns {Promise<boolean>} false when nothing was waiting
+	*/
+	this.commit_typing = async function() {
+
+		const self = this
+
+		if (!self.change_timer) {
+			return false
+		}
+		clearTimeout(self.change_timer);
+		self.change_timer = null;
+
+		self.is_dirty = true
+		await self.caller.update_changed_data({
+			text_editor	: self,
+			key			: self.key
+		})
+
+		return true
+	}//end commit_typing
 
 
 
@@ -2535,6 +2562,9 @@ export const service_ckeditor = function() {
 	* 	A Promise that resolves when the editor is destroyed (or immediately if no editor exists).
 	*/
 	this.destroy = async function() {
+		// a late debounce would read the editor of a render that is gone
+		clearTimeout(this.change_timer);
+		this.change_timer = null;
 		// Check if an editor instance exists
 		if (this.editor) {
 			try {
