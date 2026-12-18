@@ -43,19 +43,32 @@ const ALLOWED: Readonly<Record<string, readonly [number, string]>> = {
 	],
 };
 
+/** The doors that forget a total, with their calls: one that stops calling is red here. */
+const CALLERS: Readonly<Record<string, number>> = {
+	'client/dedalo/core/dd_grid/js/view_indexation_dd_grid.js': 1, // a section unchecked
+	'client/dedalo/core/search/js/render_search.js': 1, // a preset saved
+	'client/dedalo/core/search/js/search.js': 1, // a search, "Show all"
+	'client/dedalo/core/section/js/render_common_section.js': 2, // the delete dialog
+	'client/dedalo/core/section/js/section.js': 4, // pinned record ×2, new record, the paginator's
+	'client/dedalo/core/section/js/view_export_user_presets.js': 1,
+	'client/dedalo/core/section/js/view_search_user_presets.js': 1,
+	'tools/tool_export/js/render_tool_export.js': 1,
+};
+
 describe('a section total is forgotten through invalidate_total (RCZ-242)', () => {
 	test('every reset by hand is one of the named ones', async () => {
 		const found: Record<string, number> = {};
-		let callers = 0;
+		const callers: Record<string, number> = {};
 		const files = firstPartyClientFiles();
 		expect(files.length).toBeGreaterThan(300);
 		for (const file of files) {
 			const source = await Bun.file(join(REPO_ROOT, file)).text();
 			const resets = resetsIn(source);
 			if (resets > 0) found[file] = resets;
-			callers += source.match(/\.invalidate_total\(\)/g)?.length ?? 0;
+			const calls = codeOf(source).match(/\.invalidate_total\(\)/g)?.length ?? 0;
+			if (calls > 0) callers[file] = calls;
 		}
-		expect(callers).toBeGreaterThanOrEqual(8); // deletes, presets, search, pinned record
+		expect(callers).toEqual(CALLERS);
 		expect(found).toEqual(
 			Object.fromEntries(Object.entries(ALLOWED).map(([file, [resets]]) => [file, resets])),
 		);

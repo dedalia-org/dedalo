@@ -6,8 +6,9 @@
  * language's name — and the next save stores it there. The outcome is the browser
  * suite's (test_component_lang_switch); this census keeps a new site off the side road.
  *
- * Judged: every write to `.lang` whose owner is not the writer itself (`self`, `this`)
- * nor a plain request/data object, which are named below.
+ * Judged: every write to `.lang` whose owner is not the writer itself (`self`, `this`). The
+ * ones that write a request, an options object or a data item are named by file, never by
+ * variable name: an instance may be called `item` too.
  *
  * DB-less → hermetic tier.
  */
@@ -19,9 +20,8 @@ const REPO_ROOT = join(import.meta.dir, '..', '..');
 
 const WRITE = /([\w.$\])]+)\.lang\s*=(?!=)/g;
 
-/** The writer's own language, or an object that is not an instance (request, data, options). */
-const NOT_ANOTHER_INSTANCE =
-	/^(?:self|this|this\._context|rqo|options|search_options|instance_options|item)$/;
+/** The writer's own language. Any other owner is judged, whatever it is called. */
+const OWN = /^(?:self|this|this\._context)$/;
 
 const codeOf = (source: string): string =>
 	source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
@@ -29,13 +29,27 @@ const codeOf = (source: string): string =>
 const writersIn = (source: string): string[] =>
 	[...codeOf(source).matchAll(WRITE)]
 		.map((match) => match[1] as string)
-		.filter((owner) => !NOT_ANOTHER_INSTANCE.test(owner));
+		.filter((owner) => !OWN.test(owner));
 
 /** file → [owners written, why] */
 const ALLOWED: Readonly<Record<string, readonly [readonly string[], string]>> = {
 	'client/dedalo/core/common/js/common.js': [
 		['component', 'component.context'],
 		'the rebuild in a language: the read goes out with it, and its caller restores on refusal',
+	],
+	'client/dedalo/core/section/js/build_graph_data.js': [['rqo'], 'a request about to be sent'],
+	'client/dedalo/core/search/js/search.js': [['search_options'], 'the options of a search'],
+	'client/dedalo/core/common/js/instances.js': [
+		['options', 'options'],
+		'the options an instance is about to be created with',
+	],
+	'client/dedalo/core/component_common/js/dataframe.js': [
+		['instance_options'],
+		'the options an instance is about to be created with',
+	],
+	'tools/tool_time_machine/js/tool_time_machine.js': [
+		['item'],
+		'a data item: its language, not an instance',
 	],
 	'client/dedalo/core/component_common/js/component_common.js': [
 		['component'],
@@ -67,6 +81,9 @@ describe("another component's language is changed through one door (RCZ-243)", (
 			'self.transcription_component',
 		]);
 		expect(writersIn('self.ar_instances[0].lang\t= lang')).toHaveLength(1);
+		expect(writersIn('for (const item of self.ar_instances) { item.lang = lang }')).toEqual([
+			'item',
+		]);
 		expect(writersIn('self.lang = lang')).toEqual([]);
 		expect(writersIn('if (component.lang===lang) {}')).toEqual([]);
 		expect(writersIn('// component.lang = lang')).toEqual([]);

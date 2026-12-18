@@ -230,7 +230,10 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 	});
 
 	// the production scheduler, not the seam: the id it answers is the one the client can ask
-	test('W4 the id scheduleCompletionPoll answers is a job its owner can read', async () => {
+	test('W4 the id scheduleCompletionPoll answers is a job its owner, and no other user, can read', async () => {
+		// not an admin: an admin reads any job, so ownership would prove nothing
+		const owner: Principal = { userId: 990_017, isGlobalAdmin: false, isDeveloper: false };
+		const stranger: Principal = { ...owner, userId: 990_018 };
 		const jobId = mustGet(
 			await scheduleCompletionPoll(
 				{
@@ -241,13 +244,20 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 					engine: LOCAL_ASR_ENGINE,
 					user_id: USER_ID,
 				},
-				contextFor(),
+				contextFor(owner),
 			),
 			'the job id',
 		);
-		const answer = backgroundJobStatusResponse('tool_transcription', superuser, USER_ID, {
+		const answer = backgroundJobStatusResponse('tool_transcription', owner, owner.userId, {
 			background_job_id: jobId,
 		});
+		const refused = await refusalOf(
+			(async () =>
+				backgroundJobStatusResponse('tool_transcription', stranger, stranger.userId, {
+					background_job_id: jobId,
+				}))(),
+		);
+		expect(refused.code).toBe('tool.job_not_found');
 		expect(answer.ok).toBe(true);
 		expect((answer.data as { status?: string }).status).toBeString();
 	});

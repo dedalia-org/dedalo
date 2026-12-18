@@ -426,6 +426,34 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			}
 		})
 
+		// the server was restarted: the job is gone, what the run's language holds is the answer
+		it('click: a server run whose job is gone is judged by the language it ran in, or said unknown', async function() {
+			for (const [shown, severity] of [['lg-spa', 'success'], ['lg-eng', 'warning']]) {
+				const { instance } = make('lg-spa', [])
+				instance.lang_selector_node = document.createElement('select')
+				const component = instance.transcription_component
+				component.refresh = async () => {
+					component.lang = shown
+					component.data = {entries : [{id: 1, lang: shown, value: '<p>texto</p>'}]}
+					return true
+				}
+				instance.automatic_transcription_server = async () => ({ok: true, data: {pid: 'zz_pid'}, background_job_id: 'zz_job'})
+				instance.check_server_transcriber_status = async () => ({ok: true, data: {status: 3}})
+				const node = render_panel(instance, 'server')
+				instance.get_background_job_status = async () => ({ok: false, error: new ApiError({code: 'tool.job_not_found', source: 'server', message: 'zz job gone'})})
+				try {
+					const button = node.querySelector('.button_automatic_transcription')
+					button.click()
+					await until(() => node.querySelector('.severity_' + severity))
+					assert.ok(node.querySelector('.severity_' + severity), `${shown}: ${node.textContent}`)
+					assert.notInclude(node.textContent, 'not saved')
+					assert.isFalse(button.classList.contains('disable'))
+				} finally {
+					node.remove()
+				}
+			}
+		})
+
 		it('click: a declined replace question means the engine is never called', async function() {
 			const original_confirm = ui.confirm
 			let asked = 0

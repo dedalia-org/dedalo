@@ -8,6 +8,7 @@
 	import {attach_picker} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
 	import {request_failed} from '../../../core/common/js/api_error.js'
 	import {common} from '../../../core/common/js/common.js'
+	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {outcome_unknown} from '../../../core/common/js/error_dispatch.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
@@ -249,7 +250,7 @@ tool_cataloging.prototype.init = async function(options) {
 					refresh			: false
 				})
 				// not linked: the save said why; the term it was for is empty (RCZ-228).
-				// A lost answer says neither: the term itself is asked
+				// A lost answer says neither: the server is asked what became of it
 				if (!response || request_failed(response)) {
 					const linked = outcome_unknown(response?.error)
 						? await holds_link(component, locator)
@@ -273,7 +274,7 @@ tool_cataloging.prototype.init = async function(options) {
 			} catch (error) {
 				console.error('[tool_cataloging] the drop was not linked:', error)
 				// whatever stopped it (refused, not built), the new term holds nothing;
-				// one that could not be read after a lost answer is never offered for deletion
+				// one whose link may still be stored (a lost answer) is never offered for deletion
 				if (error.term_is_empty!==false && await confirm_discard_term(options.new_ts_section)===true) {
 					await options.discard?.()
 				}
@@ -416,21 +417,33 @@ export const get_link_sections = async function(self) {
 
 /**
 * HOLDS_LINK
-* Does the term hold the dropped record now, as the server stores it?
-* @param {Object} component - the term's link component
+* Was the link of a save whose answer was lost stored? The server's ledger knows
+* (data_manager.probe, which never runs the save): answered, refused, or closed without
+* having run. While it cannot tell (still running, unreachable), a term that HOLDS the
+* record settles it; one that does not says nothing, the save may land a moment later.
+* @param {Object} component - the term's link component, holding the unknown save
 * @param {{section_tipo:string, section_id:(string|number)}} locator - the dropped record
-* @returns {Promise<boolean|null>} null when it could not be read
+* @returns {Promise<boolean|null>} null when it cannot be known now
 */
 const holds_link = async function(component, locator) {
 
-	const built = await component.build(true)
-	if (!built || component.error) {
-		return null
+	const replay = component.unknown_outcome_save?.replay
+	if (replay) {
+		const answer = await data_manager.probe(replay)
+		if (answer && !request_failed(answer)) {
+			return true
+		}
+		if (answer?.idempotent_replay===true || answer?.error?.code==='idempotency.abandoned') {
+			return false
+		}
 	}
 
-	return (component.data?.entries || []).some(el =>
+	const built = await component.build(true)
+	const stored = built && !component.error && (component.data?.entries || []).some(el =>
 		el.section_tipo===locator.section_tipo && Number(el.section_id)===Number(locator.section_id)
 	)
+
+	return stored ? true : null
 }//end holds_link
 
 

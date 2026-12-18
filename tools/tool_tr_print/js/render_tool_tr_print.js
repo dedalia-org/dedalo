@@ -886,7 +886,7 @@ export const render_text_process_options = function(self, content_data) {
 *      LANG replacement
 *        Pattern: 'lang' — $6 in the replacement string = language label
 *        Output: <span class="lang">LANG: </span>
-*        Applied via a plain string template replacement (no callback needed).
+*        The label is optional in the grammar: a mark without one prints an empty label.
 *
 *   3. After all tag replacements the processed HTML string is appended to
 *      right_block via insertAdjacentHTML("beforeend", …).
@@ -1099,7 +1099,7 @@ export const render_default = function(self) {
 			// LANG
 				// $6: the label as the text holds it, its stray '<' written as a reference
 				function get_lang(match, p1,p2,p3,p4,p5,p6){
-					return '<span class="lang">'+ text_run(p6) +': </span>'
+					return '<span class="lang">'+ text_run(p6 ?? '') +': </span>'
 				}
 				const pattern_lang = tr.get_mark_pattern('lang');
 

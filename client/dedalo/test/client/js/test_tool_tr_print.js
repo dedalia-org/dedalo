@@ -219,6 +219,10 @@ describe('TOOL_TR_PRINT CLIENT TEST', function() {
 		it('CONTROL: the lang mark in the text is rendered', function() {
 			const host = show_default('<p>[lang-a-1-spa-data::data] hola</p>')
 			assert.equal(host.querySelector('.lang')?.textContent, 'spa: ')
+			// the label is optional in the grammar
+			const bare = show_default("<p>hola [lang-a-1-data:['lg-spa']:data] adiós</p>")
+			assert.equal(bare.querySelector('.lang')?.textContent, ': ')
+			assert.match(bare.textContent, /hola .*adiós/)
 		})
 
 		it('a mark with an unreadable locator does not take the view down', function() {
