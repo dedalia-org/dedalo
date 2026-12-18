@@ -357,8 +357,8 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 
 		// THE RUN SITE (review #1): the REAL panel, the REAL button. Only the
 		// engine, the save and the server probes are stubbed.
-		const render_panel = (instance) => {
-			instance.context = {config: {transcriber_engine: {value: [{name: 'whisper', type: 'browser'}]}, transcriber_quality: false}}
+		const render_panel = (instance, type='browser') => {
+			instance.context = {config: {transcriber_engine: {value: [{name: 'whisper', type}]}, transcriber_quality: false}}
 			instance.get_tool_label = () => null
 			instance.media_component = {section_tipo: 'test3', section_id: 1, id: 'w12_media', model: 'component_av'}
 			instance.get_model_sources = async () => ({ok: true, data: {}})
@@ -399,6 +399,29 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				assert.deepEqual(saves.map(s => s.lang), ['lg-spa'], 'the save names the run language')
 			} finally {
 				ui.confirm = original_confirm
+				node.remove()
+			}
+		})
+
+		// RCZ-230, from the press to the report: the submit's job id is what is asked about
+		it('click: a server run whose save job failed reports "not saved", and asked about ITS job', async function() {
+			const { instance } = make('lg-spa', [])
+			instance.lang_selector_node = document.createElement('select')
+			instance.transcription_component.refresh = async () => true
+			instance.automatic_transcription_server = async () => ({ok: true, data: {pid: 'zz_pid'}, background_job_id: 'zz_job'})
+			instance.check_server_transcriber_status = async () => ({ok: true, data: {status: 3}})
+			const node = render_panel(instance, 'server')
+			const asked = []
+			instance.get_background_job_status = async (id) => { asked.push(id); return {ok: true, data: {status: 'error', error: 'zz refused'}} }
+			try {
+				const button = node.querySelector('.button_automatic_transcription')
+				button.click()
+				await until(() => /not saved/.test(node.textContent))
+				assert.include(node.textContent, 'not saved')
+				assert.include(node.textContent, 'zz refused')
+				assert.include(asked, 'zz_job')
+				assert.isFalse(button.classList.contains('disable'), 'the button is back')
+			} finally {
 				node.remove()
 			}
 		})
@@ -642,11 +665,11 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				const kept = { html: '<p>viejo</p>', lang: 'lg-spa' }
 				const read = []
 				instance.transcription_component.refresh = async () => { read.push(1) }
-				const verdict = async (answer, entries=[]) => {
+				const verdict = async (answer, entries=[], lang='lg-spa') => {
 					instance.declined_run = kept
 					instance.transcription_component.data.entries = entries
 					instance.get_background_job_status = async () => answer
-					return saved_by_server_job(instance, 'zz_job')
+					return saved_by_server_job(instance, {background_job_id: 'zz_job', lang})
 				}
 				assert.deepEqual(await verdict({ok: true, data: {status: 'running'}}), {running: true, saved: false, cause: ''})
 				assert.equal(read.length, 0)
@@ -660,6 +683,19 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				assert.isFalse((await verdict(unknown)).saved)
 				assert.isTrue((await verdict(unknown, [{id: 1, lang: 'lg-spa', value: '<p>texto</p>'}])).saved)
 				assert.equal(read.length, 4, 'the editor is read again after every ending')
+				// …of the RUN's language: another one shown says nothing about it
+				const other = await verdict(unknown, [{id: 1, lang: 'lg-spa', value: '<p>texto</p>'}], 'lg-eng')
+				assert.isNull(other.saved)
+				assert.isAbove(other.cause.length, 0, 'the server\'s reason is what is said')
+				assert.strictEqual(instance.declined_run, kept, 'unknown: kept')
+				// any other failed answer says nothing about the job: asked again, nothing judged
+				read.length = 0
+				for (const failed of [false, {ok: false, error: new ApiError({code: 'client.timeout', source: 'transport'})}]) {
+					const asked_again = await verdict(failed, [{id: 1, lang: 'lg-spa', value: '<p>texto</p>'}])
+					assert.deepEqual(asked_again, {running: true, saved: false, cause: ''})
+				}
+				assert.equal(read.length, 0)
+				assert.strictEqual(instance.declined_run, kept)
 			} finally {
 				ui.confirm = original_confirm
 			}

@@ -408,7 +408,7 @@ export interface AutomaticSubmitSeams {
  * detached handler never reads ALS (isolation Rule 6). Answers the job's id — the
  * only place the OUTCOME of the save can be read (RCZ-230) — or null when not scheduled.
  */
-async function scheduleCompletionPoll(
+export async function scheduleCompletionPoll(
 	pollOptions: Record<string, unknown>,
 	ctx: ToolActionContext,
 ): Promise<string | null> {

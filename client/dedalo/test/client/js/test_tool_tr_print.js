@@ -195,6 +195,32 @@ describe('TOOL_TR_PRINT CLIENT TEST', function() {
 			assert.equal(host.querySelector('a').getAttribute('title'), '<p><b>no</b>')
 		})
 
+		// the save sanitizer keeps `<[` (it is text): what the mark renders to must not
+		// turn that '<' into a tag
+		it('a mark that renders to nothing does not join a "<" to the text after it', function() {
+			const unknown_person	= `[person-a-1-x-data:${payload({...person, section_id: 99})}:data]`
+			const unknown_note		= `[note-a-1-1-data:${payload({...note, section_id: 99})}:data]`
+			const reference			= '[reference-n-1-x-data::data]'
+			for (const mark of [unknown_person, unknown_note, reference]) {
+				const host = show_default(`<p>a <${mark}img src="x" data-zz="1"> b</p>`)
+				assert.equal(host.querySelector('img'), null, mark)
+				assert.include(host.textContent, '<img src="x" data-zz="1"> b', 'it reads as the text it was')
+			}
+		})
+
+		it('a mark inside the inserted note body is not read again', function() {
+			for (const mark of ['[lang-a-1-x-data::data]', '[TC_00:00:01.000_TC]', PERSON]) {
+				const host = show_default(`<p>hello ${NOTE}</p>`, {body: `<em title="${mark}<img src=x>">x</em>`})
+				assert.equal(host.querySelector('img'), null, mark)
+				assert.equal(host.querySelector('.note em').getAttribute('title'), `${mark}<img src=x>`)
+			}
+		})
+
+		it('CONTROL: the lang mark in the text is rendered', function() {
+			const host = show_default('<p>[lang-a-1-spa-data::data] hola</p>')
+			assert.equal(host.querySelector('.lang')?.textContent, 'spa: ')
+		})
+
 		it('a mark with an unreadable locator does not take the view down', function() {
 			const host = show_default('<p>before [person-a-1-Ana-data:{not a locator:data] after</p>')
 			assert.include(host.textContent, 'before')

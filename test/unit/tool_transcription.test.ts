@@ -603,7 +603,13 @@ async function drivePoll(
 
 	// biome-ignore lint/suspicious/noExplicitAny: browser globals the client module reads free.
 	const g = globalThis as any;
-	const prior = { data_manager: g.data_manager, setTimeout: g.setTimeout, ui: g.ui };
+	const prior = {
+		data_manager: g.data_manager,
+		setTimeout: g.setTimeout,
+		ui: g.ui,
+		page_globals: g.page_globals,
+	};
+	g.page_globals = { user_id: 7 }; // the stored run is keyed by its user
 	// `ui` is one of the module-scope imports the harness strips, so the poller
 	// reads it free like data_manager. Recording the busy toggles here is what
 	// keeps the trigger's spinner honest: every path that gives the button back
@@ -658,6 +664,7 @@ async function drivePoll(
 		g.data_manager = prior.data_manager;
 		g.setTimeout = prior.setTimeout;
 		g.ui = prior.ui;
+		g.page_globals = prior.page_globals;
 	}
 
 	return { deleted, scheduled, refreshes, requests, status_panel, button, busy };
@@ -728,7 +735,7 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 		// severity, and an outcome sharing the neutral grey of "the model is
 		// unverified" is an end the archivist has to infer.
 		expect(run.status_panel.reports.at(-1)?.severity).toBe('success');
-		expect(run.deleted).toEqual(['transcriber_process_test3_1']);
+		expect(run.deleted).toEqual(['transcriber_process_7_test3_1']);
 		expect(run.scheduled).toEqual([4000]);
 		expect(run.busy).toEqual([false]);
 	});
@@ -740,7 +747,7 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 			const done = await drivePoll({ ok: true, data: { status } }, 4321, { status: 'done' });
 			expect(panelText(done.status_panel)).toBe('Process done');
 			expect(done.refreshes).toHaveLength(1);
-			expect(done.deleted).toEqual(['transcriber_process_test3_1']);
+			expect(done.deleted).toEqual(['transcriber_process_7_test3_1']);
 
 			const skipped = await drivePoll({ ok: true, data: { status } }, 4321, {
 				status: 'error',
@@ -748,7 +755,7 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 			});
 			expect(panelIsError(skipped.status_panel)).toBe(true);
 			expect(panelText(skipped.status_panel)).toContain('not saved');
-			expect(skipped.deleted).toEqual(['transcriber_process_test3_1']);
+			expect(skipped.deleted).toEqual(['transcriber_process_7_test3_1']);
 			expect(skipped.busy).toEqual([false]);
 
 			const saving = await drivePoll({ ok: true, data: { status } }, 4321, { status: 'running' });
@@ -761,7 +768,7 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 	test('status 1 still clears the stale pid, reads Inactive and stops the spinner', async () => {
 		const run = await drivePoll({ ok: true, data: { status: 1 } });
 		expect(panelText(run.status_panel)).toBe('Inactive');
-		expect(run.deleted).toEqual(['transcriber_process_test3_1']);
+		expect(run.deleted).toEqual(['transcriber_process_7_test3_1']);
 		expect(run.scheduled).toEqual([]);
 		expect(run.busy).toEqual([false]);
 	});

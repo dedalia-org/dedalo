@@ -1151,7 +1151,7 @@ const get_server_status = function (options) {
 		const self	= options.self
 		const nodes	= options.nodes
 
-	const server_process_id = 'transcriber_process_'+self.media_component.section_tipo+'_'+self.media_component.section_id
+	const server_process_id = get_server_process_id(self)
 
 	// Status server cases:
 	// 1 - the pid and the file do not exist and nothing can do
@@ -1211,7 +1211,7 @@ const get_server_status = function (options) {
 
 		// the transcriber has ended: what matters now is whether the text was saved
 		if (status!==2 && server_process.background_job_id) {
-			const outcome = await saved_by_server_job(self, server_process.background_job_id)
+			const outcome = await saved_by_server_job(self, server_process)
 			if (outcome.running) {
 				setTimeout(check_current_server_status, 4000)
 				nodes.status_panel.progress( self.get_tool_label('processing') || 'Processing' )
@@ -1223,19 +1223,7 @@ const get_server_status = function (options) {
 			)
 			nodes.button_automatic_transcription.classList.remove('disable');
 			ui.set_button_busy( nodes.button_automatic_transcription, false )
-			nodes.status_panel.report(outcome.saved
-				? {
-					phase		: 'done',
-					severity	: 'success',
-					message		: self.get_tool_label('finished') || 'Process done'
-				}
-				: {
-					phase		: 'done',
-					severity	: 'error',
-					message		: self.get_tool_label('server_result_not_saved')
-						|| 'The transcriber finished, but its result was not saved. This engine only writes into an empty transcription.',
-					cause		: outcome.cause
-				})
+			nodes.status_panel.report(server_outcome_report(self, outcome))
 			return
 		}
 
@@ -1304,32 +1292,93 @@ const get_server_status = function (options) {
 
 
 /**
+* GET_SERVER_PROCESS_ID
+* The local db key of a server run on this media record. Per user: the job it names is
+* answered to its owner only, and the browser may be shared.
+* @param {object} self - tool_transcription instance
+* @returns {string}
+*/
+const get_server_process_id = (self) =>
+	`transcriber_process_${page_globals.user_id}_${self.media_component.section_tipo}_${self.media_component.section_id}`
+
+
+
+/**
+* SERVER_OUTCOME_REPORT
+* The ended server run, as the status panel says it. An unknown outcome is said as
+* such, with the server's reason: neither done nor "not saved".
+* @param {object} self - tool_transcription instance
+* @param {{saved:(boolean|null), cause:string}} outcome - saved_by_server_job's
+* @returns {object} status_panel.report options
+*/
+const server_outcome_report = function(self, outcome) {
+
+	if (outcome.saved===true) {
+		return {
+			phase		: 'done',
+			severity	: 'success',
+			message		: self.get_tool_label('finished') || 'Process done'
+		}
+	}
+	if (outcome.saved===null) {
+		return {
+			phase		: 'done',
+			severity	: 'warning',
+			message		: outcome.cause
+		}
+	}
+
+	return {
+		phase		: 'done',
+		severity	: 'error',
+		message		: self.get_tool_label('server_result_not_saved')
+			|| 'The transcriber finished, but its result was not saved. This engine only writes into an empty transcription.',
+		cause		: outcome.cause
+	}
+}//end server_outcome_report
+
+
+
+/**
 * SAVED_BY_SERVER_JOB
-* Did the server's background job write the transcription? Its own verdict; when the
-* server no longer knows the job (it was restarted: the job died with it), what the
-* language holds after a fresh read. The editor shows the stored text either way.
+* Did the server's background job write the transcription? Its own verdict. When the
+* server no longer knows the job (`tool.job_not_found`: it was restarted, the job died
+* with it), what the run's language holds after a fresh read — and no verdict (null)
+* when the editor does not show that language. Any OTHER failed answer says nothing
+* about the job: it is asked again.
 * A result kept from an earlier declined browser run is retired only here, once the
 * newer text IS written: before, the submit alone discarded it (RCZ-230).
 * @param {object} self - tool_transcription instance
-* @param {string} job_id - background_job_id of the submit
-* @returns {Promise<{running:boolean, saved:boolean, cause:string}>}
+* @param {{background_job_id:string, lang:string}} server_process - the stored submit
+* @returns {Promise<{running:boolean, saved:(boolean|null), cause:string}>}
 */
-export const saved_by_server_job = async function(self, job_id) {
+export const saved_by_server_job = async function(self, server_process) {
 
-	const response	= await self.get_background_job_status(job_id)
-	const job		= (response && !request_failed(response)) ? response_data(response) : null
-	if (job?.status==='running') {
+	const response	= await self.get_background_job_status(server_process.background_job_id)
+	const failure	= request_failed(response) ? response.error : null
+	const job		= failure ? null : (response_data(response) ?? null)
+	const unknown	= failure?.code==='tool.job_not_found'
+	if (job?.status==='running' || (!job && !unknown)) {
 		return { running : true, saved : false, cause : '' }
 	}
-	await self.transcription_component.refresh()
-	const saved = job
-		? job.status==='done'
-		: self.holds_transcription()
+	const refreshed = await self.transcription_component.refresh()
+
+	let saved = job?.status==='done'
+	if (unknown) {
+		const shown = self.shown_transcription()
+		saved = (refreshed!==false && shown.settled && shown.lang===server_process.lang)
+			? shown.value!==''
+			: null
+	}
 	if (saved) {
 		retire_declined_run(self)
 	}
 
-	return { running : false, saved, cause : saved ? '' : (job?.error || '') }
+	return {
+		running	: false,
+		saved	: saved,
+		cause	: saved ? '' : (failure ? error_text(failure) : (job?.error || ''))
+	}
 }//end saved_by_server_job
 
 
@@ -1551,13 +1600,14 @@ export const render_automatic_transcription = function (options) {
 							const pid = response_data(response)?.pid
 
 							// derive the same stable status key used by get_server_status()
-							const server_process_id = 'transcriber_process_'+self.media_component.section_tipo+'_'+self.media_component.section_id
+							const server_process_id = get_server_process_id(self)
 
 							// set the server pid to the local database
 							data_manager.set_local_db_data({
 								id					: server_process_id,
 								pid					: pid,
-								background_job_id	: response.background_job_id
+								background_job_id	: response.background_job_id,
+								lang				: lang
 							}, 'status')
 
 							// fire the status poll (get_server_status owns check_current_server_status)

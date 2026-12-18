@@ -97,6 +97,39 @@ describe('RENDER BUDGET — sqo_limit', () => {
 });
 
 describe('RENDER BUDGET — row_window (pure)', () => {
+	it('set_items whose new row cannot be built leaves the window as it was, and the next one works', async () => {
+		const host = ui.create_dom_element({ element_type: 'div', parent: test_container });
+		let broken = true;
+		const row_window = create_row_window({
+			owner: {},
+			container: host,
+			items: [{ i: 1 }, { i: 2 }, { i: 3 }],
+			materialize: async (item) => {
+				if (item.i === 9 && broken) throw new Error('row 9 cannot be built');
+				const node = document.createElement('div');
+				node.className = 'budget_row';
+				node.dataset.i = item.i;
+				return node;
+			},
+			release: () => {},
+		});
+		await row_window.fill();
+		const shown = () => [...host.querySelectorAll('.budget_row')].map((el) => Number(el.dataset.i));
+		const second = host.querySelector('[data-i="2"]');
+		const next = [{ i: 2 }, { i: 9 }, { i: 1 }];
+
+		await row_window.set_items(next, (item) => item.i);
+		assert.deepEqual(shown(), [1, 2, 3], 'still the rows on screen');
+		assert.equal(row_window.range().total, 3);
+		assert.equal(await row_window.reveal(1), second, 'and still tracked');
+
+		broken = false;
+		await row_window.set_items(next, (item) => item.i);
+		assert.deepEqual(shown(), [2, 9, 1], 'each row once, in the new order');
+		assert.equal(host.querySelector('[data-i="2"]'), second, 'a kept row is the same node');
+		row_window.destroy();
+	});
+
 	it(`materializes at most ROW_WINDOW_MAX_ROWS of ${RENDER_BUDGET_ENTRIES} items, and reveal keeps the bound`, async () => {
 		const host = ui.create_dom_element({
 			element_type: 'div',

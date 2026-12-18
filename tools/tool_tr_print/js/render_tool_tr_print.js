@@ -351,7 +351,7 @@ const render_head_options = async function(self, content_data) {
 *   .left_container, .right_container, .right_container_text)
 * @returns {DocumentFragment} Fragment containing all control nodes
 */
-const render_text_process_options = function(self, content_data) {
+export const render_text_process_options = function(self, content_data) {
 
 	// DocumentFragment
 		const fragment = new DocumentFragment()
@@ -1063,7 +1063,7 @@ export const render_default = function(self) {
 						el.data.component_tipo			=== locator.component_tipo
 					)
 					const tag_node	= person
-						? '<div class="person">'+ plain_text(person.full_name) +': </div>'
+						? '<div class="person">'+ escape_html(person.full_name) +': </div>'
 						: ''
 					return tag_node
 				}
@@ -1089,7 +1089,7 @@ export const render_default = function(self) {
 					}
 
 					// the title is a plain text field; the body is rich text, sanitized on save
-					const note_title	= plain_text([note.title ?? ''].flat().join(' | '))
+					const note_title	= escape_html([note.title ?? ''].flat().join(' | '))
 					const note_body		= render_value([note.body ?? ''].flat().join(' '), 'html')
 
 					return '<span class="note"> ['+ [note_title, note_body].filter(Boolean).join('. ') +'] </span>'
@@ -1097,19 +1097,23 @@ export const render_default = function(self) {
 				const pattern_note = tr.get_mark_pattern('note');
 
 			// LANG
+				// $6: the label as the text holds it, its stray '<' written as a reference
+				function get_lang(match, p1,p2,p3,p4,p5,p6){
+					return '<span class="lang">'+ text_run(p6) +': </span>'
+				}
 				const pattern_lang = tr.get_mark_pattern('lang');
 
 			// the marks, rendered only where the fragment holds TEXT (a mark inside an
 			// attribute value would close it: tr.add_tag_img_on_the_fly, RCY-024)
-				current_fragment = map_data_text(current_fragment, (run) => run
-					.replace(pattern_tc, get_tc)
-					.replace(pattern_index_in, get_index_in)
-					.replace(pattern_indexOut, get_index_out)
-					.replace(pattern_reference, get_reference)
-					.replace(pattern_person, get_person)
-					.replace(pattern_note, get_note)
-					.replace(pattern_lang, `<span class="lang">$6: </span>`)
-				)
+				current_fragment = map_data_text(current_fragment, (run) => render_marks(run, [
+					[pattern_tc, get_tc],
+					[pattern_index_in, get_index_in],
+					[pattern_indexOut, get_index_out],
+					[pattern_reference, get_reference],
+					[pattern_person, get_person],
+					[pattern_note, get_note],
+					[pattern_lang, get_lang]
+				]))
 
 				// the record text by the SERVER's class (text_area: 'html', sanitized on save); the tag
 				// markup added above rides the same class — the ONE escaper, render_escape_tripwire
@@ -1125,13 +1129,48 @@ export const render_default = function(self) {
 
 
 /**
-* PLAIN_TEXT
-* A plain-text value (a person's name, a note's title) as HTML text. Its '[' is written
-* as a reference, too: the name goes back into a text whose marks are still being read.
-* @param {*} value
+* TEXT_RUN
+* A piece of a data-state run as HTML text. A '<' in it is a character (the tokenizer
+* said so next to what followed it); written back next to anything else, or next to
+* nothing where a mark was removed, it could open a tag.
+* @param {string} text - a piece of a data-state run (its references kept)
 * @returns {string}
 */
-const plain_text = (value) => escape_html(value).replace(/\[/g, '&#91;')
+const text_run = (text) => text.replace(/</g, '&lt;')
+
+
+
+/**
+* RENDER_MARKS
+* A data-state run with its marks rendered. What a mark renders to is never read again:
+* a note's body may hold a mark in an attribute value, and rendering it there would
+* close the attribute.
+* @param {string} run
+* @param {Array<[RegExp, function]>} renderers - [mark pattern, replacer], in order
+* @returns {string}
+*/
+const render_marks = (run, renderers) => {
+
+	// text (still to be read) and html (done) alternate: text, html, text, …
+	let pieces = [run]
+	for (const [pattern, render] of renderers) {
+		pieces = pieces.flatMap((piece, i) => {
+			if (i % 2===1) {
+				return [piece]
+			}
+			const split = []
+			let from = 0
+			for (const match of piece.matchAll(pattern)) {
+				split.push(piece.slice(from, match.index), render(...match))
+				from = match.index + match[0].length
+			}
+			split.push(piece.slice(from))
+			return split
+		})
+	}
+
+	return pieces.map((piece, i) => i % 2===1 ? piece : text_run(piece)).join('')
+}//end render_marks
 
 
 

@@ -298,30 +298,34 @@ export const create_row_window = (options) => {
 				}
 				const was_full = end >= items.length;
 				const size = end - start;
-				nodes.clear();
-				items.splice(0, items.length, ...new_items);
 
 				// the window keeps its place; one that showed the whole list grows with
 				// it, up to the bound
-				const total = items.length;
+				const total = new_items.length;
 				const wanted = was_full ? max_rows : Math.max(size, Math.min(total, margin));
-				start = Math.max(0, Math.min(start, total - wanted));
-				end = Math.min(total, start + wanted);
+				const new_start = Math.max(0, Math.min(start, total - wanted));
+				const new_end = Math.min(total, new_start + wanted);
 
+				// built first: a row that cannot be built rejects here, with the window
+				// still the one on screen
 				const built = await Promise.all(
-					items.slice(start, end).map((item, offset) => {
+					new_items.slice(new_start, new_end).map((item, offset) => {
 						const key = key_of(item);
 						const row = held.get(key);
 						if (row) {
 							held.delete(key);
 							return row.node;
 						}
-						return Promise.resolve(materialize(item, start + offset));
+						return Promise.resolve(materialize(item, new_start + offset));
 					}),
 				);
 				if (destroyed) {
 					return;
 				}
+				nodes.clear();
+				items.splice(0, items.length, ...new_items);
+				start = new_start;
+				end = new_end;
 				for (const { item, index, node } of held.values()) {
 					// only OUR row: a node moved to another container is not ours to remove
 					if (node.parentNode === container) {

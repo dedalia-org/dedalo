@@ -172,10 +172,25 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 		const asked = []
 		let answer = true
 		let refuse = true
+		let lost = null // the answer of a save whose outcome nobody knows, and of the read after it
 		ui.confirm = async (options) => { asked.push(options); return answer }
 		// the save door only: every read is the suite server's
 		data_manager.request = async function(options) {
+			if (lost && options?.body?.action==='read') {
+				lost.reads++
+				if (lost.unreadable) {
+					return {ok : false, error : new ApiError({code : 'internal.unexpected', source : 'server', message : 'x'})}
+				}
+				const answer = await original_request.call(data_manager, options)
+				for (const el of answer?.data?.data ?? []) {
+					if (el.tipo==='test80') el.entries = structuredClone(lost.stored)
+				}
+				return answer
+			}
 			if (options?.body?.action==='save') {
+				if (lost) {
+					return {ok : false, error : new ApiError({code : 'client.timeout', source : 'transport', transport : true, message : 'lost'})}
+				}
 				return refuse
 					? {ok : false, error : new ApiError({code : 'perm.denied', source : 'server', message : 'no write'})}
 					: {ok : true, data : {context : [], data : []}}
@@ -202,6 +217,19 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 				refuse = false
 				assert.deepEqual(await drop(instance), {discarded : 0, linked : 1, marked : 1})
 				assert.equal(asked.length, 2)
+
+				// the answer was lost: the term itself says whether it holds the record
+				answer = true
+				lost = {reads : 0, stored : [{id : 1, section_tipo : 'test3', section_id : '2', type : 'dd151'}]}
+				assert.deepEqual(await drop(instance), {discarded : 0, linked : 1, marked : 1}, 'it was stored')
+				assert.equal(asked.length, 2, 'a term that holds the record is never offered for deletion')
+				lost.stored = []
+				assert.deepEqual(await drop(instance), {discarded : 1, linked : 0, marked : 0}, 'it was not')
+				assert.equal(asked.length, 3)
+				lost.unreadable = true
+				assert.deepEqual(await drop(instance), {discarded : 0, linked : 0, marked : 0}, 'unreadable: nothing is deleted')
+				assert.equal(asked.length, 3)
+				assert.isAbove(lost.reads, 2)
 			})
 		} finally {
 			ui.confirm = original_confirm

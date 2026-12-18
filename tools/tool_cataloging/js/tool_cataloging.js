@@ -8,6 +8,7 @@
 	import {attach_picker} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
 	import {request_failed} from '../../../core/common/js/api_error.js'
 	import {common} from '../../../core/common/js/common.js'
+	import {outcome_unknown} from '../../../core/common/js/error_dispatch.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {ui} from '../../../core/common/js/ui.js'
@@ -247,9 +248,17 @@ tool_cataloging.prototype.init = async function(options) {
 					changed_data	: changed_data,
 					refresh			: false
 				})
-				// not linked: the save said why; the term it was for is empty (RCZ-228)
+				// not linked: the save said why; the term it was for is empty (RCZ-228).
+				// A lost answer says neither: the term itself is asked
 				if (!response || request_failed(response)) {
-					throw new Error('the dropped record was not linked to the new term')
+					const linked = outcome_unknown(response?.error)
+						? await holds_link(component, locator)
+						: false
+					if (linked!==true) {
+						const error = new Error('the dropped record was not linked to the new term')
+						error.term_is_empty = linked===false
+						throw error
+					}
 				}
 			// used marker of the dragged card, from the server (dd1596)
 				self.refresh_used_state([locator])
@@ -263,8 +272,9 @@ tool_cataloging.prototype.init = async function(options) {
 				await link_dropped_record(options)
 			} catch (error) {
 				console.error('[tool_cataloging] the drop was not linked:', error)
-				// whatever stopped it (refused, not built), the new term holds nothing
-				if (await confirm_discard_term(options.new_ts_section)===true) {
+				// whatever stopped it (refused, not built), the new term holds nothing;
+				// one that could not be read after a lost answer is never offered for deletion
+				if (error.term_is_empty!==false && await confirm_discard_term(options.new_ts_section)===true) {
 					await options.discard?.()
 				}
 			}
@@ -401,6 +411,27 @@ export const get_link_sections = async function(self) {
 
 	return new Set(found.filter(el => el!==null))
 }//end get_link_sections
+
+
+
+/**
+* HOLDS_LINK
+* Does the term hold the dropped record now, as the server stores it?
+* @param {Object} component - the term's link component
+* @param {{section_tipo:string, section_id:(string|number)}} locator - the dropped record
+* @returns {Promise<boolean|null>} null when it could not be read
+*/
+const holds_link = async function(component, locator) {
+
+	const built = await component.build(true)
+	if (!built || component.error) {
+		return null
+	}
+
+	return (component.data?.entries || []).some(el =>
+		el.section_tipo===locator.section_tipo && Number(el.section_id)===Number(locator.section_id)
+	)
+}//end holds_link
 
 
 

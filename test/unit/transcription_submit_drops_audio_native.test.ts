@@ -43,6 +43,7 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { backgroundJobStatusResponse } from '../../src/core/tools/job_status.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import type {
 	TranscribeRequest,
@@ -52,6 +53,7 @@ import { LOCAL_ASR_ENGINE } from '../../src/core/tools/transcription_asr.ts';
 import {
 	type AutomaticSubmitSeams,
 	automaticTranscription,
+	scheduleCompletionPoll,
 	tool,
 } from '../../tools/tool_transcription/server/index.ts';
 import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
@@ -225,5 +227,28 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 		expect(seen.scheduled[0]?.fileAtSchedule).toBe(false);
 		expect(Object.values(seen.scheduled[0]?.options ?? {})).not.toContain(wavPath);
 		expect(existsSync(wavPath)).toBe(false);
+	});
+
+	// the production scheduler, not the seam: the id it answers is the one the client can ask
+	test('W4 the id scheduleCompletionPoll answers is a job its owner can read', async () => {
+		const jobId = mustGet(
+			await scheduleCompletionPoll(
+				{
+					url: 'http://zzasr.invalid/',
+					key: 'zz',
+					pid: 'zz-job-2',
+					lang: 'lg-spa',
+					engine: LOCAL_ASR_ENGINE,
+					user_id: USER_ID,
+				},
+				contextFor(),
+			),
+			'the job id',
+		);
+		const answer = backgroundJobStatusResponse('tool_transcription', superuser, USER_ID, {
+			background_job_id: jobId,
+		});
+		expect(answer.ok).toBe(true);
+		expect((answer.data as { status?: string }).status).toBeString();
 	});
 });

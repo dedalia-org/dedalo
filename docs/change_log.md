@@ -41,6 +41,7 @@ Merged since the last release; these ship with the next one.
 - **The Default view of the transcription print tool shows people's names and note titles as text, whatever characters they contain.**
 
     A name or a note title that contained HTML code was inserted into the printed page as code: a name could add links, forms or redirections to the page of every user who opened the view. Names and note titles are now always shown as they were typed. A mark stored inside an HTML attribute stays there, and a person or note mark that cannot be read no longer leaves the view empty.
+    A `<` typed next to a mark in a transcription stays a `<`: it can no longer turn the text after it into code.
 
 - **A dataframe read through another section no longer shows the frames of a record the reader may not see.**
 
@@ -273,6 +274,7 @@ Merged since the last release; these ship with the next one.
 
     - Dropping a record on a term whose section cannot hold the link is refused, and no empty term is created.
     - If the server does not save the link, the tool offers to delete the new, empty term.
+    - If the server's answer to the link is lost, the tool first checks whether the record was linked. It never offers to delete a term that holds it.
 
 - **The coin ordering tool shows the new status when a coin is changed between original and copy**
 
@@ -326,6 +328,7 @@ Merged since the last release; these ship with the next one.
     - When the server refuses to save a transcription, the tool says so and keeps the result so you can try again. Before, it said "Transcription completed".
     - An on-premise engine only fills an empty transcription. The tool now tells you this before it starts, and at the end it tells you whether the text was saved.
     - A browser result you chose to keep is no longer lost when you start an on-premise run.
+    - If the server was restarted during an on-premise run and the result cannot be known, the tool says so. Before, it could report another language's text as the saved result.
 
     Wire contract: `WC-2026-12-18-transcription-save-job-handle`.
 
