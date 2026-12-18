@@ -154,7 +154,9 @@ export function resolveExistingSource(
  * "Not there" means "no picture" only in a tree that IS there. The judge is the
  * picture's own tier directory, which the media-tree provisioner creates for every
  * configured quality: the root alone, or a sibling type folder, can stand on an
- * unmounted mount point (one upload during the outage makes one).
+ * unmounted mount point (an upload of another type during the outage makes one).
+ * NOT COVERED: an IMAGE uploaded during the outage creates this very tier on the bare
+ * mount point; only the ingest door can refuse that.
  */
 function assertTierIsThere(root: string, spec: MediaTypeSpec, quality: string): void {
 	const tier = join(root, spec.folder, quality);

@@ -212,25 +212,34 @@ async function effectiveEmbedMap(
 			continue;
 		}
 		const relation = await askEntry(group, ddo, input, () => deps.isRelation(ddo.tipo));
-		if (relation === REFUSED) refused.add(rootTipo(ddo, group.ddoMap));
+		if (relation === REFUSED) refused.add(ddo.tipo);
 		else out.push({ ...ddo, mode: relation ? 'list' : 'edit' });
 	}
-	// A refused CHILD takes its whole top-level entry: a portal left without its declared
-	// children embeds its OWN configured columns, which this map never named.
-	return out.filter((ddo) => !refused.has(rootTipo(ddo, group.ddoMap)));
+	// A refused CHILD takes every top-level entry that declares it: a portal left without
+	// its declared children embeds its OWN configured columns, which this map never named.
+	return out.filter((ddo) => {
+		if (!isTopLevel(ddo)) return true;
+		const lost = [...declaredUnder(ddo.tipo, group.ddoMap)].filter((tipo) => refused.has(tipo));
+		if (lost.length === 0) return true;
+		console.error(
+			`rag: embed group '${group.id}' entry '${ddo.tipo}' is left out whole for ${input.sectionTipo}-${input.sectionId}: it declares ${lost.join(', ')}, refused above`,
+		);
+		return false;
+	});
 }
 
-/** The tipo of the top-level entry a ddo hangs from (its own, for a top-level one). */
-function rootTipo(ddo: Ddo, ddoMap: Ddo[]): string {
-	const seen = new Set<string>();
-	let at = ddo;
-	while (at.parent !== undefined && at.parent !== SELF_SENTINEL && !seen.has(at.tipo)) {
-		seen.add(at.tipo);
-		const parent = ddoMap.find((candidate) => candidate.tipo === at.parent);
-		if (parent === undefined) break;
-		at = parent;
+/** Whether a ddo is an entry of its own, not the child of another. */
+function isTopLevel(ddo: Ddo): boolean {
+	return ddo.parent === undefined || ddo.parent === SELF_SENTINEL;
+}
+
+/** Every tipo declared under `tipo`, at any depth, itself included (a child names its parent by tipo). */
+function declaredUnder(tipo: string, ddoMap: Ddo[]): Set<string> {
+	const reached = new Set([tipo]);
+	for (const at of reached) {
+		for (const ddo of ddoMap) if (ddo.parent === at) reached.add(ddo.tipo);
 	}
-	return at.tipo;
+	return reached;
 }
 
 /** The answer of an entry whose question is settled as refused: the entry is dropped. */
@@ -239,7 +248,7 @@ const REFUSED = Symbol('refused');
 /**
  * Ask one question about one entry of a group. A SETTLED refusal (a misauthored
  * entry: the same on every re-index, so the doc and its hash stay stable) drops that
- * entry alone. COULD NOT READ is not NO CONTENT (RCZ-175): a dropped connection or a
+ * entry (a refused child: the whole top-level entry). COULD NOT READ is not NO CONTENT (RCZ-175): a dropped connection or a
  * statement timeout throws, because a doc without this text would make the indexer
  * prune the stored vectors as content gone. The throw names the entry and carries the
  * error as its cause; the indexer, which keeps the vectors, logs it once.
@@ -324,7 +333,7 @@ export async function resolveEmbedDocs(
 		// old extract() rule, lifted from component to group granularity).
 		const { topLevel, usesLangs } = await langSensitivity(
 			group,
-			embedMap.filter((d) => d.parent === undefined || d.parent === SELF_SENTINEL),
+			embedMap.filter(isTopLevel),
 			input,
 			deps,
 		);

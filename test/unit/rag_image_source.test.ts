@@ -14,7 +14,7 @@
 // here are OPAQUE IDENTIFIERS — this gate builds and inspects a descriptor, it never
 // reads a record — so the migration is a rename.
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -301,10 +301,13 @@ describe('buildImageContextSummary: a role that could not be read is not a role 
 
 	test('a failed read throws; a settled refusal costs only that role', async () => {
 		const failure = new Error('Connection closed');
+		const logged = spyOn(console, 'error').mockImplementation(() => {});
 		await expect(summary(failure)).rejects.toMatchObject({
 			message: "context role 'period' (test162) could not be read",
 			cause: failure,
 		});
+		expect(logged).toHaveBeenCalledTimes(0); // the indexer logs it, once
+		logged.mockRestore();
 		expect(await summary(new DedaloError('engine.uncovered_scope'))).toEqual({
 			text: 'typology: amphora',
 			contributors: ['test52'],

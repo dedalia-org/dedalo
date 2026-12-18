@@ -2,7 +2,7 @@
 // this gate feeds a section_map descriptor in and reads the resolved config out, so
 // every tipo is an opaque identifier and the migration is a rename.
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import type { RagEmbedGroup } from '../../src/ai/rag/config.ts';
 import {
 	declaredNestedPairs,
@@ -239,10 +239,13 @@ describe('resolveEmbedDocs', () => {
 				if (ddo.tipo === 'test138') throw failure;
 				return fakeEmit(ddo, m, r, row, mode, lang, c, e);
 			};
+			const logged = spyOn(console, 'error').mockImplementation(() => {});
 			await expect(resolveEmbedDocs(INPUT, fakeDeps({ emitDdo: failing }))).rejects.toMatchObject({
 				message: "embed group 'card' entry 'test138' could not be read",
 				cause: failure,
 			});
+			expect(logged).toHaveBeenCalledTimes(0); // the indexer logs it, once
+			logged.mockRestore();
 		}
 		// the three lookups beside the emission answer the same way
 		const down = async () => {
@@ -296,6 +299,42 @@ describe('resolveEmbedDocs', () => {
 		);
 		expect(emitted).toEqual(['test140', 'test140']); // one per language, the portal never asked
 		expect(docs[0]?.text).toBe('## Título\nMoneda de plata');
+	});
+
+	test('a broken GRANDCHILD takes every entry that declares it, and the log names each', async () => {
+		const [title, portal] = GROUP.ddoMap.filter((ddo) => ddo.parent !== 'test138');
+		const ddoMap = [
+			title,
+			{ ...portal, mode: undefined }, // test138 > dd812 > test90
+			{ tipo: 'dd812', section_tipo: 'dd810', parent: 'test138' },
+			{ tipo: 'dd812', section_tipo: 'dd810', parent: 'self' }, // the same relation, placed twice
+			{ tipo: 'test90', section_tipo: 'dd810', parent: 'dd812' },
+			{ tipo: 'dd812', section_tipo: 'dd810', parent: 'test90' }, // a cycle ends the walk
+		];
+		const emitted = new Set<string>();
+		const logged = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await resolveEmbedDocs(
+				{ ...INPUT, groups: [{ ...GROUP, ddoMap }] } as never,
+				fakeDeps({
+					isRelation: async (tipo) => {
+						if (tipo === 'test90') throw new DedaloError('ontology.invalid_node');
+						return tipo !== 'test140';
+					},
+					emitDdo: async (ddo) => {
+						emitted.add(ddo.tipo);
+					},
+				}),
+			);
+			expect([...emitted]).toEqual(['test140']);
+			const lines = logged.mock.calls.map(([line]) => String(line));
+			expect(lines).toHaveLength(3); // the refusal, then each entry it costs
+			expect(lines[0]).toContain("entry 'test90' failed to resolve");
+			expect(lines[1]).toContain("entry 'test138' is left out whole");
+			expect(lines[2]).toContain("entry 'dd812' is left out whole");
+		} finally {
+			logged.mockRestore();
+		}
 	});
 
 	test('MODE RULE: explicit mode honored verbatim; absent mode defaults literal→edit, relation→list', async () => {

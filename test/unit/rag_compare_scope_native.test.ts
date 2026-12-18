@@ -9,7 +9,7 @@
  *   A  no option: the configured compare_scope (another section) is searched;
  *   B  `compare_scope` names the scope itself, over the configured one;
  *   C  a seed whose section configures none meets its own section, and only that;
- *   D  a `compare_scope` that names no section is refused, never replaced by another.
+ *   D  a `compare_scope` that is no well-formed tipo is refused, never replaced by another.
  *
  * THE SITUATION: a scratch VIRTUAL section of test2 (`zzragsc1`) whose rag context says
  * `compare_scope: ['test3']`; one seed on it, one record on test3, two on test2. Vectors
@@ -148,6 +148,7 @@ describe('RCZ-162 — the neighbour scope of a seeded search', () => {
 	for (const action of ['similar_to', 'similar_objects'] as const) {
 		test(`A: ${action} with no option searches the section's configured compare_scope`, async () => {
 			expect(await neighbours(action, SEED)).toEqual(['test3/946792']);
+			expect(await neighbours(action, { ...SEED, compare_scope: null })).toEqual(['test3/946792']);
 		});
 
 		test(`B: ${action} searches the compare_scope the request names (string or list)`, async () => {
