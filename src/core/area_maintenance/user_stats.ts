@@ -640,24 +640,26 @@ export interface UserStatsCatchUpReport {
  * ONE CATCH-UP PASS (RCZ-143): the incremental fill (updateUserActivityStats) for every
  * user with activity since their last saved day. Authored by the system, named
  * (saveDayUnlessPresent: SUPERUSER_ID, RCY-071). A user whose fill fails is reported
- * and the pass goes on; the signal stops it BETWEEN users (every saved day stands).
+ * and the pass goes on; the signal stops it BETWEEN users (every saved day stands), and
+ * a pass stopped before it began reads nothing, not even its population, and answers
+ * `stopped` whether or not there was work waiting.
  */
 export async function runUserStatsCatchUp(
 	options: {
 		signal?: AbortSignal;
-		/** The pass's population (default: usersWithActivityToAggregate) — a gate's scratch subset. */
-		users?: readonly number[];
+		/** The pass's population (default: usersWithActivityToAggregate) — a TEST SEAM: a gate's scratch subset. */
+		population?: () => Promise<readonly number[]>;
 		/** The per-user fill — a TEST SEAM only (a gate plants a failing user); production: updateUserActivityStats. */
 		fill?: (userId: number) => Promise<UpdateStatsResponse>;
 	} = {},
 ): Promise<UserStatsCatchUpReport> {
 	const report: UserStatsCatchUpReport = { users: 0, days: 0, errors: [], stopped: false };
 	const fill = options.fill ?? ((userId: number) => updateUserActivityStats(userId));
-	for (const userId of options.users ?? (await usersWithActivityToAggregate())) {
-		if (options.signal?.aborted === true) {
-			report.stopped = true;
-			break;
-		}
+	const population = options.population ?? (() => usersWithActivityToAggregate());
+	const aborted = (): boolean => options.signal?.aborted === true;
+	if (aborted()) return { ...report, stopped: true };
+	for (const userId of await population()) {
+		if (aborted()) return { ...report, stopped: true };
 		await catchUpOneUser(userId, report, fill);
 	}
 	return report;

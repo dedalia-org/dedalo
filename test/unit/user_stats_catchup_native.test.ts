@@ -191,6 +191,11 @@ afterAll(async () => {
 	await sweep();
 });
 
+/** A pass's population restricted to these scratch users — never the ambient database's. */
+function only(...users: number[]): () => Promise<readonly number[]> {
+	return async () => users;
+}
+
 function scratchUsersSorted(): number[] {
 	return [...SCRATCH_USERS].sort((a, b) => a - b);
 }
@@ -227,7 +232,7 @@ describe('1. the population: users with activity after their last saved day, bef
 
 describe('2. the pass saves the missing days, authored by the system; a second pass saves none', () => {
 	test('BEHIND gains 2019-03-05, NEVER gains 2019-03-02; nothing for the rest', async () => {
-		const report = await runUserStatsCatchUp({ users: [BEHIND, NEVER] });
+		const report = await runUserStatsCatchUp({ population: only(BEHIND, NEVER) });
 		expect(report.errors).toEqual([]);
 		expect(report).toMatchObject({ users: 2, days: 2, stopped: false });
 		expect(await savedDays(BEHIND)).toEqual(['2019-03-04', '2019-03-05']);
@@ -240,22 +245,56 @@ describe('2. the pass saves the missing days, authored by the system; a second p
 		)) as { author: string | null }[];
 		expect(authors.map((row) => row.author)).toEqual([String(SUPERUSER_ID)]);
 
-		const again = await runUserStatsCatchUp({ users: [BEHIND, NEVER] });
+		const again = await runUserStatsCatchUp({ population: only(BEHIND, NEVER) });
 		expect(again).toMatchObject({ users: 2, days: 0, stopped: false });
 		expect(again.errors).toEqual([]);
 	});
 
-	test('a stopped pass ends between users, saving nothing more', async () => {
+	test('a pass stopped before it began reads no population and says so — with work waiting or none', async () => {
 		const stop = new AbortController();
 		stop.abort();
-		const report = await runUserStatsCatchUp({ signal: stop.signal, users: [ONLY_TODAY] });
-		expect(report).toMatchObject({ users: 0, days: 0, stopped: true });
+		for (const users of [[], [ONLY_TODAY]]) {
+			let asked = 0;
+			const report = await runUserStatsCatchUp({
+				signal: stop.signal,
+				population: async () => {
+					asked += 1;
+					return users;
+				},
+			});
+			expect(report).toEqual({ users: 0, days: 0, errors: [], stopped: true });
+			expect(asked).toBe(0);
+		}
 		expect(await savedDays(ONLY_TODAY)).toEqual(['2019-03-04']);
+	});
+
+	test('a pass stopped while one user fills ends BETWEEN users: the next is never filled', async () => {
+		const stop = new AbortController();
+		const filled: number[] = [];
+		const report = await runUserStatsCatchUp({
+			signal: stop.signal,
+			population: only(SILENT, ONLY_TODAY),
+			fill: async (userId) => {
+				filled.push(userId);
+				stop.abort();
+				return { ok: true, value: [], msg: 'planted', errors: [] };
+			},
+		});
+		expect(filled).toEqual([SILENT]);
+		expect(report).toEqual({ users: 1, days: 0, errors: [], stopped: true });
+	});
+
+	test('an empty population with no stop is a finished pass, not a stopped one', async () => {
+		const report = await runUserStatsCatchUp({
+			signal: new AbortController().signal,
+			population: only(),
+		});
+		expect(report).toEqual({ users: 0, days: 0, errors: [], stopped: false });
 	});
 
 	test('a failing user is reported and the pass goes on to the next', async () => {
 		const report = await runUserStatsCatchUp({
-			users: [SILENT, CAUGHT_UP, ONLY_TODAY],
+			population: only(SILENT, CAUGHT_UP, ONLY_TODAY),
 			fill: async (userId) => {
 				if (userId === SILENT) throw new Error('planted fill failure');
 				if (userId === CAUGHT_UP) {
@@ -307,7 +346,8 @@ describe('3. the job: maintenance lane, the system actor, one at a time, the pas
 		expect(submitUserStatsCatchUp(jobs)).not.toBeNull();
 		expect(submits).toHaveLength(2);
 
-		// its worker IS the pass: a stopped signal answers the pass's own report — stopped
+		// its worker IS the pass: a stopped signal answers the pass's own report — stopped,
+		// before any population is read, so the database's ambient activity cannot matter
 		const stop = new AbortController();
 		stop.abort();
 		const result = await submits[0]?.worker({

@@ -305,6 +305,13 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 			none: 'leg (d) reads the check_config card through the widget registry; the panel AUDIT counts langs in each declared target database — read only',
 		},
 	],
+	// Acquirer since 2026-12-18 (measured on the CI domain `test`: 12 contacts, 0/0/0).
+	[
+		'test/unit/maintenance_widget_secret_state_native.test.ts',
+		{
+			none: 'RCZ-150 walks every widget eager value and get_value; check_config’s panel AUDIT counts langs in each declared target database — read only, measured 0/0/0',
+		},
+	],
 ]);
 
 /**

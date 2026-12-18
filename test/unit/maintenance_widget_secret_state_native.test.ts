@@ -34,12 +34,21 @@ import {
 	statePath,
 } from '../../src/core/resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../../src/core/security/permissions.ts';
+import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_mariadb.ts';
 
 const ROOT: Principal = { userId: SUPERUSER_ID, isGlobalAdmin: true, isDeveloper: true };
 const INFO = 'zz_rcz150_information_canary_7f3a';
 const KEY = 'zz_rcz150_info_key_canary_91bd';
 
 let before: ServerState;
+
+// The walk reads EVERY widget: check_config's panel audits the published languages,
+// opening a pool per diffusion target the ontology declares — acquire the lane's suite
+// MariaDB first (PUB-05) so those pools are proved to land there. (The contact shows only
+// where DEDALO_DIFFUSION_DOMAIN names a domain the suite ontology holds, as CI's `test`.)
+beforeAll(async () => {
+	await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
+}, 120_000); // a cold suite MariaDB lane installs and starts a server
 
 beforeAll(() => {
 	// the preload seams the state file into the suite's scratch dir — never the install's
