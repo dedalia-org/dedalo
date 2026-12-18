@@ -20,7 +20,7 @@
  */
 
 import {data_manager} from '../../../core/common/js/data_manager.js'
-import {render_skip_publication_state_check} from '../../../tools/tool_diffusion/js/render_tool_diffusion.js'
+import {render_container_bottom, render_skip_publication_state_check} from '../../../tools/tool_diffusion/js/render_tool_diffusion.js'
 import {tool_diffusion} from '../../../tools/tool_diffusion/js/tool_diffusion.js'
 
 
@@ -161,6 +161,80 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 					window.localStorage.setItem(LEGACY, original_legacy)
 				}
 			}
+		})
+	})
+
+
+
+	// WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap. The REAL panel and data_manager;
+	// only the wire (window.fetch) answers here.
+	describe('a followed run outlives its stream', function() {
+
+		const PROCESS = 'zz_run_1'
+		const frame = (extra) => ({ process_id: PROCESS, is_running: true, started_at: 1, data: { msg: 'zz step', counter: 1, total: 9 }, total_time: '1 sec', errors: [], ...extra })
+		const stream_of = (...frames) => new Response(
+			new Blob(frames.map(el => `data:\n${JSON.stringify(el)}\n\n`)).stream(),
+			{ status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+		)
+		const refusal = () => new Response(JSON.stringify({
+			ok: false, request_id: 'zz', error: { code: 'diffusion.too_many_streams', label_key: 'error_diffusion_too_many_streams', message: 'zz too many', category: 'limit', details: { limit: 4 } }
+		}), { status: 429, headers: { 'Content-Type': 'application/json' } })
+
+		/** Opens the panel of a running process; `answers` are the streams' responses, in order. */
+		const follow = async function(answers, {connected=true}={}) {
+			const instance = new tool_diffusion()
+			instance.get_tool_label = () => null
+			instance.active_processes = [{ process_id: PROCESS, started_at: 1 }]
+			const followed = []
+			const original_fetch = window.fetch
+			window.fetch = async function(url, init) {
+				const body = JSON.parse(init?.body ?? '{}')
+				if (body.action!=='get_process_status') {
+					return original_fetch.call(window, url, init)
+				}
+				followed.push(body.process_id)
+				return answers[followed.length-1]?.() ?? refusal()
+			}
+			const lock_items = []
+			const panel = render_container_bottom(instance, { tipo: 'test3', element_tipo: 'test3', section_tipo: 'test3', type: 'sql', label: 'zz' }, lock_items, PROCESS)
+			if (connected) {
+				document.body.appendChild(panel)
+			}
+			const button = panel.querySelector('.publication_button')
+			assert.isTrue(button.classList.contains('loading'), 'locked while following')
+			for (let i = 0; i < 100 && (button.classList.contains('loading') || followed.length < answers.length); i++) {
+				await new Promise(resolve => setTimeout(resolve, 10))
+			}
+			window.fetch = original_fetch
+			panel.remove()
+			return { followed, button, panel }
+		}
+
+		it('a reconnect frame reopens the stream of the same run until the run ends', async function() {
+			const { followed, button, panel } = await follow([
+				() => stream_of(frame(), frame({ reconnect: true })),
+				() => stream_of(frame({ reconnect: true })),
+				() => stream_of(frame({ is_running: false, data: { msg: 'zz finished', counter: 9, total: 9 } }))
+			])
+			assert.deepEqual(followed, [PROCESS, PROCESS, PROCESS])
+			assert.isFalse(button.classList.contains('loading'), 'unlocked at the end of the run')
+			assert.include(panel.textContent, 'zz finished')
+			assert.lengthOf(panel.querySelectorAll('.msg_node'), 1, 'one panel, not one per stream')
+		})
+
+		it('a refused stream unlocks the panel and says why', async function() {
+			const { followed, button, panel } = await follow([refusal])
+			assert.lengthOf(followed, 1, 'a refusal is not retried')
+			assert.isFalse(button.classList.contains('loading'), 'unlocked')
+			const message = panel.querySelector('.stream_not_opened')
+			assert.isNotNull(message, 'the refusal is in the panel')
+			assert.isAbove(message.textContent.length, 10)
+			assert.include(message.textContent, '4', 'the limit is named')
+		})
+
+		it('a panel that is gone is not followed any more', async function() {
+			const { followed } = await follow([() => stream_of(frame({ reconnect: true }))], { connected: false })
+			assert.lengthOf(followed, 1)
 		})
 	})
 

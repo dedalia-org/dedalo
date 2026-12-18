@@ -839,6 +839,8 @@ export const render_container_bottom = function (self, item, lock_items, process
 			const my_process = sorted_processes.find(p => p.process_id === process_id)
 
 			if (my_process) {
+				// blur button
+				document.activeElement.blur()
 				update_process_status({
 					self,
 					item		: item, // real subject line instead of a parsed process_id
@@ -992,6 +994,7 @@ const publish_content = async (self, options) => {
 		const {on_read, on_done} = build_stream_handlers({
 			self,
 			item			: item,
+			process_id		: process_id,
 			container		: response_message,
 			render_response	: render_response,
 			lock_items		: lock_items
@@ -1005,7 +1008,10 @@ const publish_content = async (self, options) => {
 
 /**
 * UPDATE_PROCESS_STATUS
-* Reconnect to an already-running diffusion SSE stream after a page reload.
+* Reconnect to an already-running diffusion SSE stream: after a page reload, or when
+* the server ended the stream at its lifetime with a `reconnect: true` frame
+* (WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap; build_stream_handlers).
+* The last report stays on screen until the new stream is open.
 *
 * Called from check_process_data (inside render_container_bottom) when
 * self.active_processes contains an entry whose process_id matches this panel.
@@ -1041,14 +1047,6 @@ const update_process_status = (options) => {
 		el.classList.add('loading')
 	})
 
-	// blur button
-	document.activeElement.blur()
-
-	// clean container
-	while (container.firstChild) {
-		container.removeChild(container.firstChild);
-	}
-
 	// get_process_status from diffusion API — polling reconnection
 	data_manager.request_stream({
 		url : typeof DEDALO_DIFFUSION_API_URL !== 'undefined'
@@ -1068,6 +1066,9 @@ const update_process_status = (options) => {
 			lock_items.forEach(el => el.classList.remove('loading'))
 			return
 		}
+
+		// clean container
+		container.replaceChildren()
 
 		// render base nodes and set functions to manage
 		// the stream reader events
@@ -1099,6 +1100,7 @@ const update_process_status = (options) => {
 		const {on_read, on_done} = build_stream_handlers({
 			self,
 			item			: item,
+			process_id		: process_id,
 			container		: container,
 			render_response	: render_response,
 			lock_items		: lock_items
@@ -1108,12 +1110,20 @@ const update_process_status = (options) => {
 		data_manager.read_stream(stream, on_read, on_done)
 	})
 	.catch((error) => {
-		// request_stream REJECTS on a network failure or a non-2xx response
-		// (it used to leave the promise pending forever, which is why this
-		// handler did not exist). Behaviour here is unchanged — the reconnect
-		// simply does not happen — but the failure is now reported instead of
-		// surfacing as an unhandled rejection.
+		// request_stream REJECTS on a network failure or a non-2xx response (429
+		// diffusion.too_many_streams: the user follows too many runs already). The run
+		// itself goes on; this panel cannot show it, so it says why and gives its
+		// buttons back. text_content: the message may carry server text.
 		console.error('[tool_diffusion] could not follow process status:', error)
+		container.replaceChildren()
+		ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'stream_not_opened',
+			text_content	: error_text(error),
+			parent			: container
+		})
+		container.classList.add('error')
+		lock_items.forEach(el => el.classList.remove('loading'))
 	})
 }//end update_process_status
 
@@ -1238,6 +1248,7 @@ const diag_key_of = {
 * @param {Object} options
 * @param {Object}      options.self
 * @param {Object}      [options.item] - diffusion node descriptor (subject line)
+* @param {string}      options.process_id - the run followed, to reopen its stream
 * @param {HTMLElement} options.container
 * @param {Object}      options.render_response - the render_stream panel API
 * @param {Array}       options.lock_items
@@ -1247,6 +1258,7 @@ const build_stream_handlers = function(options) {
 
 	const self				= options.self
 	const item				= options.item
+	const process_id		= options.process_id
 	const container			= options.container
 	const render_response	= options.render_response
 	const lock_items		= options.lock_items || []
@@ -1328,6 +1340,13 @@ const build_stream_handlers = function(options) {
 
 	// on_done (once, at close or cancel)
 	const on_done = () => {
+
+		// the stream reached its lifetime, not the run: follow it on a new one. A panel
+		// that is gone has nobody to show it to.
+		if (last_sse_response?.reconnect===true && container.isConnected) {
+			update_process_status({self, item, process_id, container, lock_items})
+			return
+		}
 
 		render_response.done()
 

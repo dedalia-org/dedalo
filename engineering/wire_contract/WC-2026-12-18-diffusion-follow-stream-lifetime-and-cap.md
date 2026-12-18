@@ -23,12 +23,12 @@ dropped socket fires `cancel()`. One user could also open any number of streams,
 
 ## Client
 
-`request_stream` already turns a non-2xx envelope into an `ApiError` with its code. Today the
-tool_diffusion progress bar reads a closed stream whose last frame says `is_running: true` as a
-stream that simply ended. It must answer `reconnect: true` by reopening `get_process_status` for
-the same process label (wave 3, Z11, `tools/tool_diffusion`). Until then a publication longer than
-15 minutes stops updating its bar after 15 minutes. The job itself is not affected, and the
-panel's process list (`list_processes`) shows it.
+`request_stream` turns a non-2xx envelope into an `ApiError` with its code. The tool_diffusion
+panel (`build_stream_handlers`, Z11) answers a last frame with `reconnect: true` by reopening
+`get_process_status` for the same process id, while the panel is still on screen. A refused stream
+(`diffusion.too_many_streams`, or any other failure to open) unlocks the panel and shows the
+error's text in it. The job itself is not affected. Gate: `test_tool_diffusion.js`, "a followed
+run outlives its stream".
 
 ## Gates
 

@@ -316,6 +316,11 @@ Merged since the last release; these ship with the next one.
 
     - Closing a linked place's window, removing a place or reordering places no longer changes the position of the record or asks to replace it. Only picking a new place does.
 
+- **The publication progress panel follows a long publication to its end**
+
+    - The panel keeps updating when a publication takes more than 15 minutes. The publication itself was never interrupted, only its progress display.
+    - If the progress cannot be shown, for example because you already have four progress views open, the panel says so and its buttons work again.
+
 - **The transcription tool no longer says a result was saved when it was not**
 
     - When the server refuses to save a transcription, the tool says so and keeps the result so you can try again. Before, it said "Transcription completed".
