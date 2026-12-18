@@ -57,6 +57,7 @@ import { registerSectionDataListener } from '../section_record/save_event.ts';
 import {
 	boundedMemoSet,
 	MAX_MEMOIZED_ENTRIES,
+	memoKeyFits,
 	registerOntologyCacheClearer,
 	registerOntologyCacheSizer,
 } from './cache_invalidation.ts';
@@ -75,11 +76,12 @@ export function createOntologyCache<K, V>(): Map<K, V> {
 /**
  * A Map that never holds more than MAX_MEMOIZED_ENTRIES keys: a NEW key at the
  * cap drops the oldest tenth first (THE eviction rule, cache_invalidation.ts
- * boundedMemoSet — one rule, not two). A memo may always be evicted: a miss
- * only re-reads.
+ * boundedMemoSet — one rule, not two), and a key past the memo key bound is
+ * never stored (memoKeyFits). A memo may always be evicted: a miss only re-reads.
  */
 class BoundedDataCache<K, V> extends Map<K, V> {
 	override set(key: K, value: V): this {
+		if (!memoKeyFits(key)) return this;
 		if (this.size < MAX_MEMOIZED_ENTRIES || this.has(key)) return super.set(key, value);
 		// evicts the oldest tenth, then re-enters here under the cap
 		boundedMemoSet(this, key, value);

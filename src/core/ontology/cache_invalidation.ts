@@ -65,6 +65,7 @@
  * it is intentionally not represented here.)
  */
 
+import { SCALAR_BOUNDS } from '../concepts/scalar_bounds.ts';
 import { deferPostTransaction, isInTransaction } from '../db/postgres.ts';
 import { forgetCacheOrigin, recordCacheOrigin } from './cache_origins.ts';
 
@@ -152,7 +153,10 @@ export function currentOntologyGeneration(): number {
  * request named (an import header, an RQO ddo, an SQO path), so it must never
  * take a place in a process-wide memo nor push a REAL entry out of one. Every
  * named tipo must be a node. A key half that is not a tipo (a lang, a mode, a
- * model) must be engine-validated, never free request text: it is not covered.
+ * model) must be engine-validated, never free request text: this rule does not
+ * cover it. What holds for it by construction is the WEIGHT: a key past
+ * MAX_MEMO_KEY_CHARS is never stored (boundedMemoSet). Better still, leave it
+ * out of the key and apply it after the hit (labels.ts labelRowCache, RCZ-070).
  */
 export type MemoSubject = string | readonly string[] | null;
 
@@ -213,11 +217,27 @@ export async function memoizeAtGeneration<K, V>(
 export const MAX_MEMOIZED_ENTRIES = 10_000;
 
 /**
+ * The longest STRING key a memo door stores (RCZ-070): the count above bounds
+ * how MANY keys a cache holds, not what each weighs — 10 000 keys of half a
+ * megabyte were 5 GB. The engine's own keys are tipos, langs and ids; a longer one
+ * carries caller text, so its answer is served and not remembered. The number is
+ * the request side's own "any other scalar" bound.
+ */
+export const MAX_MEMO_KEY_CHARS = SCALAR_BOUNDS.freeText;
+
+/** Whether a memo may be stored under `key` (its weight; see MAX_MEMO_KEY_CHARS). */
+export function memoKeyFits(key: unknown): boolean {
+	return typeof key !== 'string' || key.length <= MAX_MEMO_KEY_CHARS;
+}
+
+/**
  * THE bounded memo write — every memo door calls it (memoizeAtGeneration here; the
  * record-data and two-channel doors in section_record/save_event.ts). Drops the
- * oldest tenth when a NEW key would take the cache past its bound.
+ * oldest tenth when a NEW key would take the cache past its bound; stores nothing
+ * under a key past MAX_MEMO_KEY_CHARS.
  */
 export function boundedMemoSet<K, V>(cache: Map<K, V>, key: K, value: V): void {
+	if (!memoKeyFits(key)) return;
 	if (cache.size >= MAX_MEMOIZED_ENTRIES && !cache.has(key)) {
 		let dropped = 0;
 		for (const oldest of cache.keys()) {

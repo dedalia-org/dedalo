@@ -21,6 +21,10 @@
  *      text): the structure-core cache holds what the real modes left, the real
  *      cores are kept, and each entry still carries the caller's own mode.
  *                                    (red before: one cached core per mode text)
+ *   F  N vs 4N INVENTED language texts on the known tipo (the lang is the client's
+ *      text: an RQO lang, a tool argument) through the three label resolvers: the
+ *      factory caches hold what the first left, and each language still gets its own
+ *      label (RCZ-070).          (red before: one cached label per language text)
  *   D  census over every door call (src + tools, code only): each names its
  *      subject, and a `null` subject goes only with a CONSTANT (string literal)
  *      key — a request-keyed memo can never opt out of the rule. The flood (A)
@@ -29,10 +33,12 @@
  * Read-only (dd_ontology SELECTs); the known section is the suite's own `test3`.
  * Mutants: the door memoizes whatever its subject → A + C red; the resolver never
  * registers its node probe (the door memoizes nothing about a tipo) → C red;
- * the structural core keyed by the raw mode text → E red.
+ * the structural core keyed by the raw mode text → E red; a label memo keyed by
+ * `lang tipo` → F red.
  */
 
 import { beforeAll, describe, expect, test } from 'bun:test';
+import { sql } from '../../src/core/db/postgres.ts';
 import {
 	getEffectivePropertiesByTipo,
 	resolveAliasTargetTipo,
@@ -55,6 +61,7 @@ import { getVirtualSectionsOf } from '../../src/core/ontology/virtual_sections.t
 import { getChildrenTipo, getParentTipo } from '../../src/core/relations/children.ts';
 import { findSectionListChild } from '../../src/core/relations/request_config/build.ts';
 import { isThesaurusTarget } from '../../src/core/resolve/dd_info.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
 	buildStructureContext,
 	structureContextCacheSize,
@@ -67,6 +74,15 @@ import { sectionRelationListTipos } from '../../src/core/section/related_list.ts
 import { stripComments } from '../helpers/strip_comments.ts';
 
 const KNOWN = 'test3';
+/** A core node whose term differs by language (leg F's answer control). */
+const LABELLED = 'dd128';
+
+async function ontologyTermOf(tipo: string): Promise<Record<string, string> | null> {
+	const rows = (await sql.unsafe('SELECT term FROM dd_ontology WHERE tipo = $1', [tipo])) as {
+		term: Record<string, string> | null;
+	}[];
+	return rows[0]?.term ?? null;
+}
 const ROOT = `${import.meta.dir}/../..`;
 
 /** The two memo doors (hub + the resolver's own), and where each takes its subject. */
@@ -240,6 +256,32 @@ describe('the hub memo door: an unknown tipo never takes (or frees) a place', ()
 		for (const mode of REAL_MODES) expect((await build(mode))?.mode).toBe(mode);
 		expect(structureContextCacheSize()).toBe(warmCores);
 	}, 600_000);
+
+	test('F: N vs 4N INVENTED languages on a known tipo → every cache unchanged; each language keeps its own label', async () => {
+		const ask = async (lang: string) => {
+			await labelByTipo(KNOWN, lang);
+			await termByTipo(KNOWN, lang);
+			await runWithRequestLangs({ applicationLang: lang, dataLang: lang }, () =>
+				getOntologyTermLabel(KNOWN),
+			);
+		};
+		await ask('lg-eng');
+		const warmLabels = heldEntries();
+		const invent = async (from: number, count: number) => {
+			for (let i = from; i < from + count; i++) await ask(`lg-${letters(i)}${'x'.repeat(64)}`);
+		};
+		await invent(0, N);
+		expect(heldEntries()).toBe(warmLabels);
+		await invent(N, 4 * N);
+		expect(heldEntries()).toBe(warmLabels);
+		// the memo is language-free, the ANSWER is not: two languages of one node, in both orders
+		const term = (await ontologyTermOf(LABELLED)) as Record<string, string>;
+		const [first, second] = Object.keys(term).filter((lang) => term[lang] !== '') as string[];
+		expect(term[first as string]).not.toBe(term[second as string]);
+		for (const lang of [first, second, first] as string[]) {
+			expect(await labelByTipo(LABELLED, lang)).toBe(term[lang] as string);
+		}
+	}, 300_000);
 
 	test('D: census — a door call names its subject; `null` only for a CONSTANT key', async () => {
 		const calls: { site: string; key: string; subject: string | undefined }[] = [];

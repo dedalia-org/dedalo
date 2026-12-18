@@ -6,6 +6,7 @@
  *      ontology memo, memoizeOntologyRead included): past MAX_MEMOIZED_ENTRIES
  *      distinct keys the cache never grows beyond the cap; the oldest tenth goes,
  *      the newest stays; re-setting a present key evicts nothing.
+ *   A1. a key longer than MAX_MEMO_KEY_CHARS is computed, never kept.
  *   A2. the same bound on the record-data / two-channel memo doors
  *      (section_record/save_event.ts) — the same class on createDataCache memos.
  *   B. THE INSTANCE (virtual_sections.ts, keyed by the client's
@@ -15,9 +16,11 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { createDataCache } from '../../src/core/ontology/cache_factory.ts';
 import {
 	clearOntologyDerivedCaches,
 	currentOntologyGeneration,
+	MAX_MEMO_KEY_CHARS,
 	MAX_MEMOIZED_ENTRIES,
 	memoizeAtGeneration,
 } from '../../src/core/ontology/cache_invalidation.ts';
@@ -55,6 +58,25 @@ describe('A. the memo door caps every cache it writes', () => {
 		await memoizeAtGeneration(cache, 'k5', -5, generation, null);
 		expect(cache.size).toBe(MAX_MEMOIZED_ENTRIES);
 		expect(cache.get('k5')).toBe(-5);
+	});
+});
+
+describe('A1. a key no identifier would be is never kept (RCZ-070, class K2: the weight, not the count)', () => {
+	const LONGEST = 'k'.repeat(MAX_MEMO_KEY_CHARS);
+
+	test('the memo door and the bounded data cache skip a longer key; the longest allowed is kept', async () => {
+		const memo = new Map<string, number>();
+		const generation = currentOntologyGeneration();
+		await memoizeAtGeneration(memo, LONGEST, 1, generation, null);
+		await memoizeAtGeneration(memo, `${LONGEST}k`, 2, generation, null);
+		expect([...memo.values()]).toEqual([1]);
+
+		const data = createDataCache<string, number>(() => {});
+		data.set(LONGEST, 1);
+		data.set(`${LONGEST}k`, 2);
+		expect(data.get(LONGEST)).toBe(1);
+		expect(data.get(`${LONGEST}k`)).toBeUndefined();
+		data.clear();
 	});
 });
 

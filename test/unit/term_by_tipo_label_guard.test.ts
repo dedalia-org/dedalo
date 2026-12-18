@@ -335,8 +335,9 @@ interface CensusEntry {
  */
 const TERM_READ_LEDGER: Readonly<Record<string, CensusEntry>> = {
 	'src/core/ontology/labels.ts': {
-		bases: { guarded: 3 },
-		reason: 'labelByTipo + termByTipo + getOntologyTermLabel (term_label.ts folded in 2026-11-04)',
+		bases: { guarded: 1 },
+		reason:
+			'labelRowOf — the ONE row read behind labelByTipo, termByTipo and getOntologyTermLabel (RCZ-070)',
 	},
 	'src/core/ontology/resolver.ts': {
 		bases: { guarded: 1, 'not-by-tipo': 3, 'model-predicate': 1, 'full-row': 1 },

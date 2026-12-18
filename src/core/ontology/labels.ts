@@ -149,46 +149,67 @@ function legacyNameReading(term: Record<string, string> | null): string | null {
 	return termValue(termMap, LEGACY_NAME_LANG) ?? firstNonEmptyValue(termMap);
 }
 
-/**
- * Cached (lang, tipo) → label (dd_ontology.term). Keyed by language too: the
- * same tipo resolves to different labels per interface language, so a shared
- * per-tipo cache would bleed one user's language into another's (spec §4).
- */
-const labelCache = createOntologyCache<string, string | null>();
+/** The two columns the label chain reads off a dd_ontology row. */
+interface LabelRow {
+	term: Record<string, string> | null;
+	machine_name: string | null;
+}
 
-/** Label lookup for one tipo (dd_ontology.term), cached per-process per-lang. */
+/**
+ * THE label memo: tipo → its raw `{term, machine_name}` row, null for no node.
+ * EVERY resolver below reads it and applies its language AFTER the hit
+ * (resolveLabel is a pure map lookup). The language is never part of a key
+ * (RCZ-070, the RCY-001 class): it is the caller's text — an RQO lang, an MCP
+ * tool argument — and a `(lang, tipo)` memo kept one entry per distinct text,
+ * at the text's own weight, for a tipo that is perfectly real. A per-language
+ * answer cannot bleed either: nothing per-language is stored.
+ * Factory-created: hub-cleared on every dd_ontology write (S2-27).
+ * Gate: test/unit/ontology_memo_unknown_tipo_bound_native.test.ts leg F.
+ */
+const labelRowCache = createOntologyCache<string, LabelRow | null>();
+
+/** What `labelRowOf` answers for a model='label' node: refused, never a row. */
+const REFUSED = Symbol('label node refused');
+
+/**
+ * The memoized label row of `tipo`, or REFUSED for a model='label' node
+ * (refuseLabelNode, ./label_node_guard.ts: dev/test throw, production log-once).
+ * A refusal is NOT cached — a dev/test throw must recur on every call.
+ */
+async function labelRowOf(tipo: string): Promise<LabelRow | null | typeof REFUSED> {
+	const cached = labelRowCache.get(tipo);
+	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration(); // RCD-45: before the read
+	const rows = (await sql.unsafe(
+		'SELECT term, model, machine_name FROM dd_ontology WHERE tipo = $1 LIMIT 1',
+		[tipo],
+	)) as (LabelRow & { model: string | null })[];
+	const found = rows[0];
+	if (refuseLabelNode(tipo, found?.model)) return REFUSED;
+	const row = found === undefined ? null : { term: found.term, machine_name: found.machine_name };
+	await memoizeAtGeneration(labelRowCache, tipo, row, generation, tipo);
+	return row;
+}
+
+/** The label chain over a row, null when it finds nothing (or there is no node). */
+function labelOfRow(row: LabelRow | null, lang: string): string | null {
+	return resolveLabel(row?.term ?? null, lang, row?.machine_name ?? null);
+}
+
+/** Label lookup for one tipo (dd_ontology.term): null when refused or unresolved. */
 export async function labelByTipo(
 	tipo: string,
 	lang: string = currentApplicationLang(),
 ): Promise<string | null> {
-	const cacheKey = `${lang} ${tipo}`;
-	const cached = labelCache.get(cacheKey);
-	if (cached !== undefined) return cached;
-	const generation = currentOntologyGeneration(); // RCD-45: before the read
-	const rows = (await sql`
-		SELECT term, model, machine_name FROM dd_ontology WHERE tipo = ${tipo} LIMIT 1
-	`) as { term: unknown; model: string | null; machine_name: string | null }[];
-	// Not cached when refused: a dev/test throw must recur on every call.
-	if (refuseLabelNode(tipo, rows[0]?.model)) return null;
-	const label = resolveLabel(rows[0]?.term ?? null, lang, rows[0]?.machine_name ?? null);
-	await memoizeAtGeneration(labelCache, cacheKey, label, generation, tipo);
-	return label;
+	const row = await labelRowOf(tipo);
+	return row === REFUSED ? null : labelOfRow(row, lang);
 }
 
 /** Clear the label cache (test isolation / cache-invalidation hooks). */
 export function clearLabelCache(): void {
-	labelCache.clear();
-	termCache.clear();
-	termRowCache.clear();
+	labelRowCache.clear();
 }
 registerOntologyCacheClearer(clearLabelCache);
-
-/**
- * Cached (lang, tipo) → display term. Factory-created (hub-cleared on every
- * dd_ontology write) — the S2-27 fix: the old canonical copy in
- * tm_record.ts was UNCACHED and called per-item in loops.
- */
-const termCache = createOntologyCache<string, string>();
 
 /**
  * The display term of one ontology node in `lang` (PHP get_term_by_tipo) —
@@ -198,24 +219,10 @@ const termCache = createOntologyCache<string, string>();
  * itself — labelByTipo answers null instead. A model='label' node throws in
  * dev/test and, in production, answers the tipo itself — this resolver's
  * existing "no term" value, so its `string` contract holds for every caller
- * (see refuseLabelNode). Never cached when refused.
+ * (see refuseLabelNode).
  */
 export async function termByTipo(tipo: string, lang: string): Promise<string> {
-	const cacheKey = `${lang} ${tipo}`;
-	const cached = termCache.get(cacheKey);
-	if (cached !== undefined) return cached;
-	const generation = currentOntologyGeneration(); // RCD-45: before the read
-	const rows = (await sql`
-		SELECT term, model, machine_name FROM dd_ontology WHERE tipo = ${tipo} LIMIT 1
-	`) as {
-		term: Record<string, string> | null;
-		model: string | null;
-		machine_name: string | null;
-	}[];
-	if (refuseLabelNode(tipo, rows[0]?.model)) return tipo;
-	const resolved = resolveLabel(rows[0]?.term ?? null, lang, rows[0]?.machine_name ?? null) ?? tipo;
-	await memoizeAtGeneration(termCache, cacheKey, resolved, generation, tipo);
-	return resolved;
+	return (await labelByTipo(tipo, lang)) ?? tipo;
 }
 
 /**
@@ -234,47 +241,12 @@ export async function ontologyTermLabel(tipo: string, lang: string): Promise<str
 }
 
 /**
- * Raw `{term, machine_name}` rows for the section_tool ddo_map label stamps
- * (moved here from the retired ontology/term_label.ts, 2026-11-04, so the menu
- * and the section_tool enrichment read the ONE label chain). The per-entry
- * SELECT was the DOMINANT surviving menu cost after the walk cache (~30
- * queries per read across the 6 section_tool nodes, measured 2026-07-09).
- * Lang-free raw rows — resolveLabel applies the per-request application lang
- * downstream. Factory-created, hub-cleared with the other label caches.
- */
-/** The two columns the label chain reads off a dd_ontology row. */
-interface LabelRow {
-	term: Record<string, string> | null;
-	machine_name: string | null;
-}
-
-const termRowCache = createOntologyCache<string, LabelRow | null>();
-
-/**
  * The app-lang display term of one ontology node (PHP get_term_by_tipo), ''
- * when the chain finds nothing. A model='label' node is refused
- * (refuseLabelNode, ./label_node_guard.ts): dev/test throw; production logs
- * once and answers '' (this resolver's empty-term value). A refusal is NOT
- * cached — only resolvable rows enter termRowCache, so a dev/test throw recurs
- * on every call.
+ * when the chain finds nothing or the node is a refused model='label' one. The
+ * section_tool ddo_map label stamps and the menu read it per entry: the per-entry
+ * SELECT was the DOMINANT surviving menu cost after the walk cache (~30 queries
+ * per read, measured 2026-07-09), hence the row memo above.
  */
 export async function getOntologyTermLabel(tipo: string): Promise<string> {
-	// has() (not get()) — an unknown tipo caches null.
-	if (termRowCache.has(tipo)) return appLangLabelOfRow(termRowCache.get(tipo) ?? null);
-	const generation = currentOntologyGeneration(); // RCD-45: before the read
-	const rows = (await sql.unsafe(
-		'SELECT term, model, machine_name FROM dd_ontology WHERE tipo = $1',
-		[tipo],
-	)) as (LabelRow & { model: string | null })[];
-	const found = rows[0];
-	if (refuseLabelNode(tipo, found?.model)) return '';
-	const row = found === undefined ? null : { term: found.term, machine_name: found.machine_name };
-	await memoizeAtGeneration(termRowCache, tipo, row, generation, tipo);
-	return appLangLabelOfRow(row);
-}
-
-/** The application-lang label of a cached row, '' when the chain finds nothing. */
-function appLangLabelOfRow(row: LabelRow | null): string {
-	if (row === null) return '';
-	return resolveLabel(row.term, currentApplicationLang(), row.machine_name) ?? '';
+	return (await labelByTipo(tipo)) ?? '';
 }
