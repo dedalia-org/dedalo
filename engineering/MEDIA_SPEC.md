@@ -393,9 +393,15 @@ own doors (code update and restore, data version update, ontology update, backup
 release build). Those doors declare `operatorSlot`. Owned by the superuser, such a
 job takes ONE slot on top of the budget (`RESERVED_OPERATOR_SLOTS`, a structural
 constant, not a key) that no other job can take, and waits ahead of every other
-waiter. A non-superuser may hold at most `DEDALO_JOB_LANE_MAINTENANCE_PER_USER`
-(default 2) live maintenance jobs; a tool request past that is refused
-(`tool.too_many_maintenance_jobs`) in `scheduleBackground`'s synchronous step.
+waiter. An operator job fills the reserve first, so while one runs the other work
+keeps its whole budget (a job that is not an operator's may start while
+`active < budget + min(reserve, running operator jobs)`). A non-superuser may hold
+at most `DEDALO_JOB_LANE_MAINTENANCE_PER_USER` (default 2) live maintenance jobs; a
+tool request past that is refused (`tool.too_many_maintenance_jobs`, NOT retryable:
+a background tool_request is ledgered, and a retryable refusal would be resent and
+answered `idempotency.outcome_unknown`) in `scheduleBackground`'s synchronous step.
+Engine jobs a user's saves start on the lane (deferred recompute, declared-order
+sweep) count toward that user's total but are not refused themselves.
 `lanes.maintenance` publishes `reserved: 1`. Gate:
 `test/unit/maintenance_lane_cap_tripwire.test.ts`. Wire:
 WC-2026-12-18-maintenance-lane-operator-slot-and-cap.

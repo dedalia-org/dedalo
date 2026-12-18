@@ -2863,7 +2863,11 @@ export const ERROR_REGISTRY = {
 	// A non-superuser past the per-user cap on LIVE (queued + running) maintenance-lane
 	// jobs (RCZ-142, owner ruling 2026-12-18; DEDALO_JOB_LANE_MAINTENANCE_PER_USER). Refused
 	// in scheduleBackground in the same synchronous step that would queue the job, so
-	// nothing is queued. Retryable: a finished job gives its place back. `limit` = the cap.
+	// nothing is queued. `limit` = the cap. NOT retryable (review 2026-12-18): a background
+	// tool_request is mutating and ledgered, so a retryable refusal is resent by the
+	// transport under the same key and answered idempotency.outcome_unknown, hiding the
+	// cap; and an automatic resend cannot free a slot an import holds for hours. The user
+	// retries by hand once a job ends (a new request, a new key).
 	'tool.too_many_maintenance_jobs': {
 		category: 'limit',
 		status: 429,
@@ -2871,7 +2875,7 @@ export const ERROR_REGISTRY = {
 		message: 'This user already has the maximum number of maintenance jobs queued or running',
 		severity: 'warn',
 		disclosure: 'public',
-		retryable: true,
+		retryable: false,
 		details_keys: ['limit'],
 	},
 	/**

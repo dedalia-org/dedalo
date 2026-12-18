@@ -22,8 +22,9 @@
  *   included, since today is never saved). Cost is the aggregate the nightly
  *   catch-up already built, plus however far behind that catch-up is. The
  *   catch-up is a maintenance-lane job the server submits every night at 03:00
- *   and once after boot (area_maintenance/user_stats_scheduler.ts, RCZ-143): it
- *   saves each user's days up to yesterday, so on a running install the tail is
+ *   DEDALO_TIMEZONE and once after boot (area_maintenance/user_stats_scheduler.ts,
+ *   RCZ-143): it saves each user's days up to yesterday on THIS widget's clock
+ *   (user_stats.ts statsToday ≡ activityWindow's dbTimestamp day), so the tail is
  *   today and at most the days since the last pass.
  *
  *   NO SAVED HISTORY — nothing to bound the read with, so the raw log is

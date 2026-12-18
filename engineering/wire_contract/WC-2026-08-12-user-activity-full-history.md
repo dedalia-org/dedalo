@@ -171,3 +171,24 @@ history" holds on a fresh install too. The live tail is today plus the days sinc
 last pass. Gate: `test/unit/user_stats_catchup_native.test.ts`, which covers the
 population, the pass and its author, one job at a time on the maintenance lane, the boot
 and nightly timers, and the server wiring.
+
+## Addendum 2026-12-18 (review fold) — the stamping clock: the D5 divergence closed
+
+The nightly catch-up (addendum above) gave a production door to a known-open divergence, the
+D5 ledger in `updateUserActivityStats`. The incremental fill and the full rebuild took
+"today" from the PROCESS-LOCAL clock, while matrix_activity is stamped, and the widget reads,
+on DEDALO_TIMEZONE's wall clock (`dbTimestamp`, `activityWindow`). On a host ahead of
+DEDALO_TIMEZONE, for example a UTC container on an `America/*` install, a 03:00 host-time pass
+ran while the wall-clock day was still in progress. It saved that day with partial totals, and
+`saveDayUnlessPresent` never revisits a saved day, so the rest of the day was lost from the
+history the widget shows.
+
+Now `statsToday(now, timeZone = config.timezone)` (user_stats.ts) is the ONE "today" of the fill,
+the rebuild and the catch-up's selection. It is the calendar day of `now` on the stamping clock,
+which is also the widget's day. Day arithmetic is civil (no DST hour). The nightly hour is
+DEDALO_TIMEZONE's 03:00 too (`msUntilNextNight(now, hour, timeZone)`). The widget's wire shape is
+unchanged. What changes: on a host whose own zone differs from DEDALO_TIMEZONE, the last saved
+day is yesterday on DEDALO_TIMEZONE's clock, never the host's. Gate:
+`user_stats_catchup_native` leg 1 ("today" is the stamping zone's day). One instant is read in
+UTC+14 and in UTC−11; no host zone is both, so a process-local "today" reds one of the two. Leg 4
+covers the nightly hour in another zone.

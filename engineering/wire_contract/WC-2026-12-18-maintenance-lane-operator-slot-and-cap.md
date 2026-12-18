@@ -45,3 +45,29 @@ No client change: a background request's refusal already reaches the tool's prog
 ## Fixture interaction
 
 None: no frozen fixture carries a maintenance-lane counters row or a capped tool request.
+
+## Addendum 2026-12-18 — review fold: not retryable; the reserve leaves the tools their budget
+
+The review-diff pass over this change (2026-12-18) found three things, now changed:
+
+- **`tool.too_many_maintenance_jobs` is NOT retryable** (the table above said retryable). A
+  background `tool_request` is mutating and ledgered, so the refusal leaves an `ambiguous`
+  idempotency reservation. The browser transport resent a retryable refusal under the same key,
+  and the resend was answered `idempotency.outcome_unknown` (409). The acquisition tools'
+  `preview_url` (default retries) showed "may already have been applied" instead of the cap. With
+  `retryable: false` the first answer is the last. The **Client** paragraph above is true again:
+  the refusal reaches the tool's progress panel as an `ApiError` with its label. The user retries
+  by hand once a job ends; that is a new request with a new key.
+- **A running operator job no longer takes a tool's budget slot.** The tools' limit was the plain
+  budget, counted against `active`, which includes the operator job. While root's update ran, a
+  freed tool slot was not refilled, and tools ran on one slot instead of two. Now a job that is not
+  an operator's may start while `active < budget + min(reserve, running operator jobs)`: an
+  operator job fills the reserve first. `/api/v1/counters` is unchanged in shape.
+- **The `operatorSlot` census counts every occurrence of the identifier**: property, shorthand,
+  assignment. `src/core/media/jobs.ts` is pinned at its own two occurrences instead of excluded.
+  A queued operator job that is stopped is now gated too: it leaves the operator queue, no dead
+  grant takes a slot, and every slot comes back.
+
+Gate legs added to `maintenance_lane_cap_tripwire`: the refusal's wire body is not retryable; a
+queued operator job stopped; the operators end and the tools keep their budget; the census in
+every spelling (planted controls).

@@ -1273,12 +1273,18 @@ export class MediaJobManager {
 	private readonly budgets: Record<JobLane, number>;
 	private readonly deadlinesMs: Record<JobLane, number>;
 	/**
-	 * Per-lane occupancy: `active` slots taken, `queue` of waiters for a free one,
-	 * `operatorQueue` of OPERATOR waiters (served first, may take a reserved slot).
+	 * Per-lane occupancy: `active` slots taken (`operatorActive` of them by OPERATOR
+	 * jobs), `queue` of waiters for a free one, `operatorQueue` of OPERATOR waiters
+	 * (served first, may take a reserved slot).
 	 */
 	private readonly lanes = {} as Record<
 		JobLane,
-		{ active: number; queue: (() => void)[]; operatorQueue: (() => void)[] }
+		{
+			active: number;
+			operatorActive: number;
+			queue: (() => void)[];
+			operatorQueue: (() => void)[];
+		}
 	>;
 	/** Live jobs admitted to a reserved operator slot (submit → settle). */
 	private readonly operatorJobs = new Set<string>();
@@ -1333,7 +1339,9 @@ export class MediaJobManager {
 	constructor(options: MediaJobManagerOptions = {}) {
 		this.budgets = resolveLaneMap(options.budgets, DEFAULT_LANE_BUDGETS, 1);
 		this.deadlinesMs = resolveLaneMap(options.deadlinesMs, DEFAULT_LANE_DEADLINES_MS, 0);
-		for (const lane of JOB_LANES) this.lanes[lane] = { active: 0, queue: [], operatorQueue: [] };
+		for (const lane of JOB_LANES) {
+			this.lanes[lane] = { active: 0, operatorActive: 0, queue: [], operatorQueue: [] };
+		}
 		this.clock = options.clock ?? (() => Math.round(globalThis.performance.now()));
 		this.instance = options.instanceId ?? crypto.randomUUID();
 		this.instanceTag = instanceTagOf(this.instance);
@@ -2030,6 +2038,7 @@ export class MediaJobManager {
 		if (signal.aborted) return Promise.resolve(false);
 		if (state.active < this.slotLimit(lane, operator)) {
 			state.active += 1;
+			if (operator) state.operatorActive += 1;
 			return Promise.resolve(true);
 		}
 		const waiters = operator ? state.operatorQueue : state.queue;
@@ -2049,9 +2058,17 @@ export class MediaJobManager {
 		});
 	}
 
-	/** How many slots a job of this class may see taken and still start: the budget, plus the reserve for an operator. */
+	/**
+	 * How many slots a job of this class may see taken and still start. An operator:
+	 * the budget plus the reserve. Any other job: the budget plus the reserve slots
+	 * running operator jobs FILL — an operator job sits in the reserve first, so while
+	 * root's update runs the tool work keeps its whole budget (review 2026-12-18: a
+	 * plain budget check counted the update against the tools' slots).
+	 */
 	private slotLimit(lane: JobLane, operator: boolean): number {
-		return this.budgets[lane] + (operator ? RESERVED_OPERATOR_SLOTS[lane] : 0);
+		const reserve = RESERVED_OPERATOR_SLOTS[lane];
+		const filled = operator ? reserve : Math.min(reserve, this.lanes[lane].operatorActive);
+		return this.budgets[lane] + filled;
 	}
 
 	/**
@@ -2059,19 +2076,25 @@ export class MediaJobManager {
 	 * OPERATOR waiter first (it may take the reserve), else the oldest other waiter
 	 * — but only into a budget slot, never into the reserve.
 	 */
-	private release(lane: JobLane): void {
+	private release(lane: JobLane, operator: boolean): void {
 		const state = this.lanes[lane];
 		state.active -= 1;
-		const next =
-			state.operatorQueue.length > 0 && state.active < this.slotLimit(lane, true)
-				? state.operatorQueue.shift()
-				: state.active < this.slotLimit(lane, false)
-					? state.queue.shift()
-					: undefined;
-		if (next) {
-			state.active += 1;
-			next();
-		}
+		if (operator) state.operatorActive -= 1;
+		const next = this.nextWaiter(lane);
+		if (next === null) return;
+		state.active += 1;
+		if (next.operator) state.operatorActive += 1;
+		next.grant();
+	}
+
+	/** The waiter a freed slot goes to: an OPERATOR first (it may take the reserve), else a tool waiter into a budget slot; null when none may start. */
+	private nextWaiter(lane: JobLane): { grant: () => void; operator: boolean } | null {
+		const state = this.lanes[lane];
+		const operatorGrant =
+			state.active < this.slotLimit(lane, true) ? state.operatorQueue.shift() : undefined;
+		if (operatorGrant !== undefined) return { grant: operatorGrant, operator: true };
+		const toolGrant = state.active < this.slotLimit(lane, false) ? state.queue.shift() : undefined;
+		return toolGrant === undefined ? null : { grant: toolGrant, operator: false };
 	}
 
 	/** The per-job side tables a submit's options fill: its terminal callback, its operator class. */
@@ -2208,14 +2231,11 @@ export class MediaJobManager {
 		controller: AbortController,
 		scope: JobRunScope,
 	): Promise<void> {
-		const acquired = await this.acquire(
-			record.lane,
-			controller.signal,
-			this.operatorJobs.has(record.id),
-		);
+		const operator = this.operatorJobs.has(record.id);
+		const acquired = await this.acquire(record.lane, controller.signal, operator);
 		if (!acquired || controller.signal.aborted) {
 			this.operatorJobs.delete(record.id);
-			this.endNeverStarted(record, acquired, controller.signal);
+			this.endNeverStarted(record, acquired, controller.signal, operator);
 			return;
 		}
 		record.status = 'running';
@@ -2256,7 +2276,7 @@ export class MediaJobManager {
 			this.activeWorkers.delete(record.id);
 			this.clearDeadline(record.id);
 			this.operatorJobs.delete(record.id);
-			this.release(record.lane);
+			this.release(record.lane, operator);
 			// THE SETTLE: a component held past a deadline is released here (L4).
 			this.unindexLive(record);
 		}
@@ -2284,7 +2304,12 @@ export class MediaJobManager {
 	 * (update_code_phases resolve_final_frame; the pre-lane wire served
 	 * `errors: []` here too). The operator log gets the line instead.
 	 */
-	private endNeverStarted(record: JobRecord, acquired: boolean, signal: AbortSignal): void {
+	private endNeverStarted(
+		record: JobRecord,
+		acquired: boolean,
+		signal: AbortSignal,
+		operator: boolean,
+	): void {
 		if (isLiveStatus(record.status)) {
 			console.log(
 				`[media jobs] job ${record.id} (${record.kind}, lane ${record.lane}) stopped before it started (was queued)`,
@@ -2292,7 +2317,7 @@ export class MediaJobManager {
 		}
 		// A hold lost while queued FAILS the job ('error'); any other abort is a stop.
 		this.finish(record, abortedStatus(signal) ?? 'stopped');
-		if (acquired) this.release(record.lane);
+		if (acquired) this.release(record.lane, operator);
 	}
 
 	/**

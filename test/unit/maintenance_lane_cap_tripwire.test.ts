@@ -28,7 +28,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sourceRootsOf } from '../../scripts/lib/production_corpus.ts';
 import { config } from '../../src/config/config.ts';
-import { ok } from '../../src/core/errors/convert.ts';
+import { ok, toDedaloError, toErrorBody } from '../../src/core/errors/convert.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import {
 	type JobLane,
@@ -161,8 +161,54 @@ describe('1. the reserved operator slot: root’s update never waits behind tool
 		await tick();
 		expect(manager.status(second.id)?.status).toBe('running');
 		expect(backlog.map((job) => manager.status(job.id)?.status)).toEqual(Array(5).fill('queued'));
+		// the operators end: the first's slot goes to the backlog (the second still fills
+		// the reserve), the second's is the reserve's own — tools keep their whole budget
+		manager.stop(first.id);
+		await tick();
+		manager.stop(second.id);
+		await tick();
+		expect(manager.laneDepths().maintenance).toEqual({ active: 2, queued: 4, max: 2, reserved: 1 });
 		for (const job of [tools[1], first, second, ...backlog]) manager.stop(job?.id ?? '');
 		await tick();
+	});
+
+	test('a QUEUED operator job stopped leaves the operator queue: no dead grant, no leaked slot', async () => {
+		const manager = new MediaJobManager({ budgets: { maintenance: 2 } });
+		const holders = [heldWorker(), heldWorker()];
+		const tools = holders.map((h, i) =>
+			manager.submit(`tool_${i}`, h.worker, { lane: 'maintenance', userId: 7 }),
+		);
+		const waiting = manager.submit('tool_waiting', heldWorker().worker, {
+			lane: 'maintenance',
+			userId: 8,
+		});
+		const update = manager.submit('update_data_version', heldWorker().worker, {
+			lane: 'maintenance',
+			userId: SUPERUSER_ID,
+			operatorSlot: true,
+		});
+		const queuedUpdate = manager.submit('update_code', heldWorker().worker, {
+			lane: 'maintenance',
+			userId: SUPERUSER_ID,
+			operatorSlot: true,
+		});
+		await tick();
+		expect(manager.status(queuedUpdate.id)?.status).toBe('queued');
+		expect(manager.laneDepths().maintenance).toEqual({ active: 3, queued: 2, max: 2, reserved: 1 });
+
+		// stopped while QUEUED: it leaves the operator queue
+		manager.stop(queuedUpdate.id);
+		await tick();
+		expect(manager.laneDepths().maintenance).toEqual({ active: 3, queued: 1, max: 2, reserved: 1 });
+
+		// a tool slot frees: the TOOL waiter takes it (no dead operator grant ahead of it)…
+		holders[0]?.release();
+		await tick();
+		expect(manager.status(waiting.id)?.status).toBe('running');
+		// …and every slot comes back: nothing counted for a job that never ran
+		for (const job of [tools[1], waiting, update]) manager.stop(job?.id ?? '');
+		await tick();
+		expect(manager.laneDepths().maintenance).toEqual({ active: 0, queued: 0, max: 2, reserved: 1 });
 	});
 });
 
@@ -243,6 +289,29 @@ describe('3. the per-user cap: refused in the submit step, nothing queued', () =
 		expect(
 			codeOf(() => admitMaintenanceLane('maintenance', CATALOGUER, coordinates, 2)),
 		).toBeNull();
+	});
+
+	/**
+	 * NOT RETRYABLE ON THE WIRE (review S2, 2026-12-18). A background tool_request is
+	 * MUTATING and ledgered (scheduling a job is a write), so the refusal leaves an
+	 * `ambiguous` idempotency reservation. A RETRYABLE code is resent by the browser
+	 * transport under the same key and answered idempotency.outcome_unknown — the user
+	 * would read "may already have been applied" instead of the cap (the masking itself:
+	 * client_idempotency_tripwire, "CONTROL: the same throw from an undeclared action").
+	 * An automatic resend cannot free a slot an import holds for hours anyway.
+	 */
+	test('the refusal reaches the client NOT retryable — the transport never resends it', () => {
+		for (let i = 0; i < 2; i++) plantLive(CATALOGUER);
+		let refusal: unknown = null;
+		try {
+			admitMaintenanceLane('maintenance', CATALOGUER, coordinates, 2);
+		} catch (error) {
+			refusal = error;
+		}
+		const body = toErrorBody(toDedaloError(refusal));
+		expect(body.code).toBe('tool.too_many_maintenance_jobs');
+		expect(body.retryable).toBe(false);
+		expect(body.details).toEqual({ limit: 2 });
 	});
 
 	test('scheduleBackground refuses BEFORE the job exists — whatever the action’s own admit says', () => {
@@ -364,10 +433,15 @@ describe('5. no tool reaches the job manager but through scheduleBackground', ()
 });
 
 /**
- * THE OPERATOR DOORS — the only sites that may declare `operatorSlot`. Closed list,
- * per file: a new operator door is an owner decision (RCZ-142) and lands here with it.
+ * THE OPERATOR DOORS — the only sites that may name `operatorSlot`. Closed list, per
+ * file: a new operator door is an owner decision (RCZ-142) and lands here with it.
+ * EVERY occurrence of the identifier counts — a property, a shorthand
+ * (`{ lane, operatorSlot }`), an assignment (`meta.operatorSlot = true`); a spread
+ * carries a declaration made in some file, which is counted there. jobs.ts is pinned
+ * at its own two (the meta type and the reserve's check), never excluded.
  */
 const OPERATOR_DOORS: Record<string, number> = {
+	'src/core/media/jobs.ts': 2, // JobSubmitMeta.operatorSlot + takesOperatorSlot
 	'src/core/area_maintenance/widgets/update_code.ts': 2, // update + restore
 	'src/core/area_maintenance/widgets/update_data_version.ts': 1,
 	'src/core/area_maintenance/widgets/update_ontology.ts': 1,
@@ -380,7 +454,7 @@ function operatorSlotSites(
 ): Record<string, number> {
 	const sites: Record<string, number> = {};
 	for (const { path, source } of files) {
-		const count = source.match(/\boperatorSlot\s*:\s*(?!boolean\b)/g)?.length ?? 0;
+		const count = source.match(/\boperatorSlot\b/g)?.length ?? 0;
 		if (count > 0) sites[path] = count;
 	}
 	return sites;
@@ -388,24 +462,31 @@ function operatorSlotSites(
 
 describe('6. operatorSlot is declared by the operator doors only', () => {
 	test('the census over src/ + tools/ + scripts/ equals the closed list', () => {
-		const files = writePathSourceFiles()
-			.filter((relative) => relative !== 'src/core/media/jobs.ts')
-			.map((relative) => ({
-				path: relative,
-				source: stripComments(readFileSync(join(REPO_ROOT, relative), 'utf8')),
-			}));
+		const files = writePathSourceFiles().map((relative) => ({
+			path: relative,
+			source: stripComments(readFileSync(join(REPO_ROOT, relative), 'utf8')),
+		}));
 		expect(operatorSlotSites(files)).toEqual(OPERATOR_DOORS);
 	});
 
-	test('POSITIVE CONTROL: a planted tool declaration is caught', () => {
+	test('POSITIVE CONTROL: a planted declaration is caught in every spelling', () => {
 		expect(
 			operatorSlotSites([
 				{
 					path: 'tools/tool_x/server/index.ts',
 					source: "{ lane: 'maintenance', operatorSlot: true }",
 				},
-				{ path: 'src/core/media/jobs.ts', source: 'operatorSlot?: boolean;' },
+				{
+					path: 'src/core/zz/shorthand.ts',
+					source: "const operatorSlot = true; submit(k, w, { lane: 'maintenance', operatorSlot });",
+				},
+				{ path: 'src/core/zz/assigned.ts', source: 'meta.operatorSlot = true;' },
+				{ path: 'src/core/zz/other.ts', source: 'const operatorSlots = 1;' },
 			]),
-		).toEqual({ 'tools/tool_x/server/index.ts': 1 });
+		).toEqual({
+			'tools/tool_x/server/index.ts': 1,
+			'src/core/zz/shorthand.ts': 2,
+			'src/core/zz/assigned.ts': 1,
+		});
 	});
 });

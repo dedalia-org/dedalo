@@ -9,8 +9,9 @@
  * for ever (the last year only), and on a migrated one the raw tail grew from the
  * migration date onward, each widget open re-aggregating it.
  *
- * WHAT IT DOES. Every night at NIGHTLY_HOUR (process-local wall clock — the same clock
- * the fill itself uses, the D5 ledger in user_stats.ts updateUserActivityStats), and
+ * WHAT IT DOES. Every night at NIGHTLY_HOUR on DEDALO_TIMEZONE's wall clock — the clock
+ * that stamps matrix_activity and that the fill calls "today" by (user_stats.ts
+ * statsToday), so the pass runs when yesterday is over on the clock that matters — and
  * once shortly after boot (a night missed while the server was down is caught up at
  * the next start), it submits ONE background job on the MAINTENANCE lane: for every
  * user with activity since their last saved day, updateUserActivityStats saves the
@@ -32,6 +33,7 @@
  * Fire-and-forget and NON-FATAL, like every boot chore.
  */
 
+import { config } from '../../config/config.ts';
 import { type JobRecord, mediaJobs } from '../media/jobs.ts';
 import { SUPERUSER_ID } from '../security/superuser.ts';
 import { runUserStatsCatchUp } from './user_stats.ts';
@@ -39,7 +41,7 @@ import { runUserStatsCatchUp } from './user_stats.ts';
 /** The job kind (the pfile's name prefix and the process list's label). */
 export const USER_STATS_CATCHUP_JOB_KIND = 'user_stats_catchup';
 
-/** The local hour the nightly pass runs at — after midnight, so "yesterday" is over. */
+/** The DEDALO_TIMEZONE hour the nightly pass runs at — after midnight, so "yesterday" is over. */
 export const NIGHTLY_HOUR = 3;
 const DAILY_MS = 24 * 60 * 60 * 1000;
 /** Let the server finish booting before the first pass touches the database. */
@@ -48,11 +50,30 @@ const FIRST_PASS_DELAY_MS = 120_000;
 /** The subset of the job manager this module uses — a gate passes a private one. */
 export type CatchUpJobs = Pick<typeof mediaJobs, 'submit' | 'status'>;
 
-/** Milliseconds from `now` to the next NIGHTLY_HOUR:00 on the local clock (tomorrow's when today's has passed). */
-export function msUntilNextNight(now: Date, hour: number = NIGHTLY_HOUR): number {
-	const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, 0, 0, 0);
-	if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
-	return next.getTime() - now.getTime();
+/**
+ * Milliseconds from `now` to the next `hour`:00 on `timeZone`'s wall clock (tomorrow's
+ * when today's has passed). Wall-clock arithmetic: across a DST change the pass runs up
+ * to an hour early or late that one night, which only shifts when yesterday is saved.
+ */
+export function msUntilNextNight(
+	now: Date,
+	hour: number = NIGHTLY_HOUR,
+	timeZone: string = config.timezone,
+): number {
+	const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+	const wall = new Intl.DateTimeFormat('en-GB', {
+		timeZone,
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit',
+		hourCycle: 'h23',
+	});
+	for (const part of wall.formatToParts(now)) parts[part.type] = part.value;
+	const wallMs =
+		((Number(parts.hour) * 60 + Number(parts.minute)) * 60 + Number(parts.second)) * 1000 +
+		now.getMilliseconds();
+	const ahead = hour * 3600 * 1000 - wallMs;
+	return ahead > 0 ? ahead : ahead + DAILY_MS;
 }
 
 // Process-lifetime handle (module_state_tripwire allowlisted): the id of the pass this
@@ -111,6 +132,8 @@ export interface UserStatsSchedulerOptions {
 	firstPassDelayMs?: number;
 	/** The clock the nightly hour is computed from (default the wall clock). */
 	now?: () => Date;
+	/** The zone of the nightly hour (default DEDALO_TIMEZONE). */
+	timeZone?: string;
 	jobs?: CatchUpJobs;
 }
 
@@ -118,15 +141,28 @@ export interface UserStatsSchedulerOptions {
 export function startUserStatsScheduler(options: UserStatsSchedulerOptions = {}): void {
 	if (firstTimer !== null || nightTimer !== null) return;
 	const jobs = options.jobs ?? mediaJobs;
-	const now = options.now ?? (() => new Date());
-	firstTimer = setTimeout(() => pass(jobs), options.firstPassDelayMs ?? FIRST_PASS_DELAY_MS);
-	firstTimer.unref?.();
-	nightTimer = setTimeout(() => {
-		pass(jobs);
-		nightly = setInterval(() => pass(jobs), DAILY_MS);
-		nightly.unref?.();
-	}, msUntilNextNight(now()));
-	nightTimer.unref?.();
+	firstTimer = unrefTimer(
+		setTimeout(() => pass(jobs), options.firstPassDelayMs ?? FIRST_PASS_DELAY_MS),
+	);
+	nightTimer = unrefTimer(setTimeout(() => armNightly(jobs), firstNightDelay(options)));
+}
+
+/** Milliseconds to the first night, on the options' clock and zone (default: now, DEDALO_TIMEZONE). */
+function firstNightDelay(options: UserStatsSchedulerOptions): number {
+	const now = options.now?.() ?? new Date();
+	return msUntilNextNight(now, NIGHTLY_HOUR, options.timeZone ?? config.timezone);
+}
+
+/** The first night: run the pass, then every DAILY_MS after it. */
+function armNightly(jobs: CatchUpJobs): void {
+	pass(jobs);
+	nightly = unrefTimer(setInterval(() => pass(jobs), DAILY_MS));
+}
+
+/** A timer that never keeps the process alive by itself. */
+function unrefTimer<Timer extends { unref?: () => unknown }>(timer: Timer): Timer {
+	timer.unref?.();
+	return timer;
 }
 
 /** Disarm every timer (SIGTERM). A pass already running is the job manager's: its shutdown interrupt stops it. */

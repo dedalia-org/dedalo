@@ -27,6 +27,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	runUserStatsCatchUp,
+	statsToday,
+	updateUserActivityStats,
 	usersWithActivityToAggregate,
 } from '../../src/core/area_maintenance/user_stats.ts';
 import {
@@ -55,8 +57,14 @@ const NEVER = 930_523; // no saved rows, activity on 2019-03-02
 const ONLY_TODAY = 930_524; // saved up to 2019-03-04, activity on 2019-03-04 and on NOW's day only
 const SILENT = 930_525; // no rows at all
 const SCRATCH_USERS = [BEHIND, CAUGHT_UP, NEVER, ONLY_TODAY, SILENT];
-/** The pass's clock for the population: noon of 2019-03-10, local. */
-const NOW = new Date(2019, 2, 10, 12, 0, 0);
+/** The pass's clock for the population: noon of 2019-03-10 UTC, read in UTC. */
+const NOW = new Date(Date.UTC(2019, 2, 10, 12, 0, 0));
+/**
+ * ONE instant, two stamping zones (the D5 clock, review 2026-12-18): 2019-03-10 10:30 UTC
+ * is 2019-03-11 00:30 in Kiritimati (UTC+14) and 2019-03-09 23:30 in Pago Pago (UTC−11).
+ * No host zone is both, so a process-local "today" reds one of the two legs.
+ */
+const SPLIT_INSTANT = new Date(Date.UTC(2019, 2, 10, 10, 30, 0));
 
 const statsIds: number[] = [];
 
@@ -189,18 +197,31 @@ function scratchUsersSorted(): number[] {
 
 describe('1. the population: users with activity after their last saved day, before today', () => {
 	test('behind and never-aggregated are picked; caught-up, today-only and silent are not', async () => {
-		const picked = (await usersWithActivityToAggregate(NOW)).filter((id) =>
+		const picked = (await usersWithActivityToAggregate(NOW, 'UTC')).filter((id) =>
 			SCRATCH_USERS.includes(id),
 		);
 		expect(picked).toEqual([BEHIND, NEVER]);
 	});
 
 	test('the same users a day later: today-only’s day is over and it is picked too', async () => {
-		const nextDay = new Date(2019, 2, 11, 12, 0, 0);
-		const picked = (await usersWithActivityToAggregate(nextDay)).filter((id) =>
+		const nextDay = new Date(Date.UTC(2019, 2, 11, 12, 0, 0));
+		const picked = (await usersWithActivityToAggregate(nextDay, 'UTC')).filter((id) =>
 			SCRATCH_USERS.includes(id),
 		);
 		expect(picked).toEqual([BEHIND, NEVER, ONLY_TODAY]);
+	});
+
+	test('"today" is the STAMPING zone’s day, never the host’s: a day still in progress there is never picked', async () => {
+		expect(statsToday(SPLIT_INSTANT, 'Pacific/Kiritimati')).toBe('2019-03-11');
+		expect(statsToday(SPLIT_INSTANT, 'Pacific/Pago_Pago')).toBe('2019-03-09');
+		const pickedIn = async (zone: string) =>
+			(await usersWithActivityToAggregate(SPLIT_INSTANT, zone)).filter((id) =>
+				SCRATCH_USERS.includes(id),
+			);
+		// Kiritimati: 2019-03-10 is over — today-only's day is picked
+		expect(await pickedIn('Pacific/Kiritimati')).toEqual([BEHIND, NEVER, ONLY_TODAY]);
+		// Pago Pago: it is still 2019-03-09 — caught-up's 03-09 is today, never picked
+		expect(await pickedIn('Pacific/Pago_Pago')).toEqual([BEHIND, NEVER]);
 	});
 });
 
@@ -230,6 +251,26 @@ describe('2. the pass saves the missing days, authored by the system; a second p
 		const report = await runUserStatsCatchUp({ signal: stop.signal, users: [ONLY_TODAY] });
 		expect(report).toMatchObject({ users: 0, days: 0, stopped: true });
 		expect(await savedDays(ONLY_TODAY)).toEqual(['2019-03-04']);
+	});
+
+	test('a failing user is reported and the pass goes on to the next', async () => {
+		const report = await runUserStatsCatchUp({
+			users: [SILENT, CAUGHT_UP, ONLY_TODAY],
+			fill: async (userId) => {
+				if (userId === SILENT) throw new Error('planted fill failure');
+				if (userId === CAUGHT_UP) {
+					return { ok: false, value: false, msg: 'planted refusal', errors: [] };
+				}
+				return updateUserActivityStats(userId);
+			},
+		});
+		expect(report.errors).toEqual([
+			`user ${SILENT}: the fill failed (see the server log)`, // the exception text is the log's
+			`user ${CAUGHT_UP}: planted refusal`,
+		]);
+		expect(report).toMatchObject({ users: 3, days: 1, stopped: false });
+		// the user AFTER the failures still gained its day
+		expect(await savedDays(ONLY_TODAY)).toEqual(['2019-03-04', '2019-03-10']);
 	});
 });
 
@@ -266,33 +307,37 @@ describe('3. the job: maintenance lane, the system actor, one at a time, the pas
 		expect(submitUserStatsCatchUp(jobs)).not.toBeNull();
 		expect(submits).toHaveLength(2);
 
-		// its worker IS the pass: a stopped signal answers the pass report, saving nothing
+		// its worker IS the pass: a stopped signal answers the pass's own report — stopped
 		const stop = new AbortController();
 		stop.abort();
-		const result = (await submits[0]?.worker({
+		const result = await submits[0]?.worker({
 			onProgress: () => undefined,
 			onData: () => undefined,
 			signal: stop.signal,
 			jobId: 'fake_1',
-		})) as { users: number; days: number };
-		expect(result).toMatchObject({ users: 0, days: 0 });
+		});
+		expect(result).toEqual({ users: 0, days: 0, errors: [], stopped: true });
 	});
 });
 
 describe('4. the schedule: the boot pass and the nightly pass submit; the server arms it', () => {
-	test('msUntilNextNight: before, at and after the hour', () => {
-		const at = (h: number, m = 0) => new Date(2019, 2, 10, h, m, 0, 0);
-		expect(msUntilNextNight(at(NIGHTLY_HOUR - 1))).toBe(60 * 60 * 1000);
-		expect(msUntilNextNight(at(NIGHTLY_HOUR))).toBe(24 * 60 * 60 * 1000);
-		expect(msUntilNextNight(at(NIGHTLY_HOUR + 1))).toBe(23 * 60 * 60 * 1000);
+	test('msUntilNextNight: before, at and after the hour — on the STAMPING zone’s wall clock', () => {
+		const HOUR = 60 * 60 * 1000;
+		const at = (h: number, m = 0) => new Date(Date.UTC(2019, 0, 15, h, m, 0, 0));
+		expect(msUntilNextNight(at(NIGHTLY_HOUR - 1), NIGHTLY_HOUR, 'UTC')).toBe(HOUR);
+		expect(msUntilNextNight(at(NIGHTLY_HOUR), NIGHTLY_HOUR, 'UTC')).toBe(24 * HOUR);
+		expect(msUntilNextNight(at(NIGHTLY_HOUR + 1), NIGHTLY_HOUR, 'UTC')).toBe(23 * HOUR);
+		// the same instant, 14 h ahead: 03:00 UTC is 17:00 in Kiritimati — its 03:00 is 10 h away
+		expect(msUntilNextNight(at(NIGHTLY_HOUR), NIGHTLY_HOUR, 'Pacific/Kiritimati')).toBe(10 * HOUR);
 	});
 
 	test('boot pass after its delay, the nightly pass at the hour', async () => {
 		const { jobs, submits, setStatus } = fakeJobs();
 		setStatus('done');
 		stopUserStatsScheduler();
-		const justBeforeNight = new Date(2019, 2, 10, NIGHTLY_HOUR - 1, 59, 59, 960);
-		startUserStatsScheduler({ firstPassDelayMs: 0, now: () => justBeforeNight, jobs });
+		const justBeforeNight = new Date(Date.UTC(2019, 0, 15, NIGHTLY_HOUR - 1, 59, 59, 960));
+		const options = { now: () => justBeforeNight, timeZone: 'UTC', jobs };
+		startUserStatsScheduler({ ...options, firstPassDelayMs: 0 });
 		try {
 			await new Promise((resolve) => setTimeout(resolve, 120));
 			expect(submits.map((s) => s.kind)).toEqual([
@@ -302,9 +347,19 @@ describe('4. the schedule: the boot pass and the nightly pass submit; the server
 		} finally {
 			stopUserStatsScheduler();
 		}
-		// disarmed: nothing more fires
-		await new Promise((resolve) => setTimeout(resolve, 60));
-		expect(submits).toHaveLength(2);
+		// DISARMED, proved by outcome: arming again works (an armed handle left behind
+		// would make start a no-op) — its boot pass arrives, and nothing else
+		startUserStatsScheduler({
+			...options,
+			firstPassDelayMs: 0,
+			now: () => new Date(Date.UTC(2019, 0, 15, 12)),
+		});
+		try {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			expect(submits).toHaveLength(3);
+		} finally {
+			stopUserStatsScheduler();
+		}
 	});
 
 	test('src/server.ts arms it under the key and disarms it at shutdown', () => {

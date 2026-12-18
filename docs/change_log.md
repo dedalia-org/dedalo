@@ -1720,8 +1720,11 @@ Merged since the last release; these ship with the next one.
     the panel showed only the last year, and on an upgraded one it got slower to open every day as the
     unsaved days piled up.
 
-    Now every night at 03:00 (the server's local time), and once shortly after the server starts, a
-    background job saves each user's activity days up to yesterday. The job runs on the maintenance
+    Now every night at 03:00 in the installation's time zone (`DEDALO_TIMEZONE`), and once shortly
+    after the server starts, a background job saves each user's activity days up to yesterday. A day
+    is saved only once it is over in that time zone, the one activity is recorded in, even on a server
+    whose own clock runs in another zone. The rebuild of one user's statistics (Maintenance) uses the
+    same clock. The job runs on the maintenance
     lane, one at a time, and can be stopped like any other job; the next one continues where it
     stopped. Set `DEDALO_USER_STATS_SCHEDULER_ENABLED=false` on a copy of an installation that shares
     its database, so the copy does not write the live installation's statistics.
