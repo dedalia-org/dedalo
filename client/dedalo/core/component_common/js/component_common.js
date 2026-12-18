@@ -1382,12 +1382,13 @@ const keep_unknown_outcome = function(self, changed_data, api_response) {
 * to be sent as a NEW operation (a probe closes the key, so the held one can never run).
 * @param {Object} self - The component instance
 * @returns {Promise<boolean|null>} stored or not; null when nothing is held or the
-*   ledger cannot tell now (still running, unreachable): the hold stays
+*   ledger cannot tell (still running, unreachable, or past the replay window: it has
+*   forgotten the key, and would call a save it ran abandoned): the hold stays
 */
 export const settle_unknown_save = async function(self) {
 
 	const held = self.unknown_outcome_save
-	if (!held) {
+	if (!held || !is_replayable(held)) {
 		return null
 	}
 	const api_response = await data_manager.probe(held.replay)

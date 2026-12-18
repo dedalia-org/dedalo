@@ -35,7 +35,7 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {has_pending_edit} from '../../../core/component_common/js/component_common.js'
+import {drop_unsaved_edit, has_pending_edit, UNKNOWN_SAVE_REPLAY_WINDOW_MS} from '../../../core/component_common/js/component_common.js'
 import {section} from '../../../core/section/js/section.js'
 import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 import {term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
@@ -174,6 +174,7 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 		const asked = []
 		let answer = true
 		let refuse = true
+		let deleted = true // what the term's own delete answers
 		let lost = null // a save whose answer never came: what the ledger and the term say of it
 		ui.confirm = async (options) => { asked.push(options); return answer }
 		// the save door only: every read is the suite server's
@@ -194,7 +195,7 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 					return {
 						ok		: false,
 						error	: new ApiError({code : 'client.timeout', source : 'transport', transport : true, message : 'lost'}),
-						replay	: {idempotency_key : 'zz_key', generation : 'zz_generation', created : Date.now(), options : {}, body : JSON.stringify(options.body)}
+						replay	: {idempotency_key : 'zz_key', generation : 'zz_generation', created : Date.now() - lost.age, options : {}, body : JSON.stringify(options.body)}
 					}
 				}
 				return refuse
@@ -210,7 +211,7 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 				locator			: {section_tipo : 'test3', section_id : '2'},
 				new_ts_section	: {section_tipo : 'test3', section_id : 1},
 				callback		: () => { done.linked++ },
-				discard			: async () => { done.discarded++; return true }
+				discard			: async () => { done.discarded++; return deleted }
 			}))
 			return done
 		}
@@ -230,11 +231,18 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 				const nothing = {discarded : 0, linked : 0, marked : 0}
 				const linked = {discarded : 0, linked : 1, marked : 1}
 				const record = {id : 1, section_tipo : 'test3', section_id : '2', type : 'dd151'}
-				const lose = (ledger, stored) => { lost = {probes : 0, ledger, stored} }
+				const lose = (ledger, stored, age=0) => { lost = {probes : 0, ledger, stored, age} }
+				const portal = await get_instance({
+					model : 'component_portal', mode : 'edit', tipo : 'test80', section_tipo : 'test3',
+					section_id : 1, lang : page_globals.dedalo_data_nolan, type : 'component'
+				})
 
-				lose({ok : true, idempotent_replay : true, data : {context : [], data : []}}, [])
+				const stored = {tipo : 'test80', section_tipo : 'test3', section_id : '1', entries : [record]}
+				lose({ok : true, idempotent_replay : true, data : {context : [], data : [stored]}}, [])
 				assert.deepEqual(await drop(instance), linked, 'it ran')
 				assert.equal(lost.probes, 1)
+				assert.isNull(portal.unknown_outcome_save, 'nothing is held any more')
+				assert.isFalse(has_pending_edit(portal), 'nor unsaved')
 				// still running: an empty term says nothing, one that holds the record does
 				lose(failure('idempotency.in_progress'), [])
 				assert.deepEqual(await drop(instance), nothing, 'the save may land a moment later')
@@ -245,13 +253,24 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 				lose(failure('idempotency.abandoned'), [])
 				assert.deepEqual(await drop(instance), {...nothing, discarded : 1})
 				assert.equal(asked.length, 3)
-				const portal = await get_instance({
-					model : 'component_portal', mode : 'edit', tipo : 'test80', section_tipo : 'test3',
-					section_id : 1, lang : page_globals.dedalo_data_nolan, type : 'component'
-				})
 				assert.isFalse(has_pending_edit(portal), 'the link went with its term')
 
+				// the server refuses to delete the term: its link is still to be saved
+				deleted = false
+				assert.deepEqual(await drop(instance), {...nothing, discarded : 1})
+				assert.isTrue(has_pending_edit(portal))
+				drop_unsaved_edit(portal)
+
+				// older than the server remembers: its "abandoned" means nothing, it is not asked
+				lose(failure('idempotency.abandoned'), [], UNKNOWN_SAVE_REPLAY_WINDOW_MS + 1000)
+				assert.deepEqual(await drop(instance), nothing)
+				assert.equal(lost.probes, 0)
+				assert.ok(portal.unknown_outcome_save, 'the hold stays: never sent again as a new link')
+				assert.equal(asked.length, 4)
+				drop_unsaved_edit(portal)
+
 				// kept instead: the link can still be saved, as a new operation
+				lose(failure('idempotency.abandoned'), [])
 				answer = false
 				assert.deepEqual(await drop(instance), nothing)
 				assert.isNull(portal.unknown_outcome_save, 'a closed key holds nothing')
