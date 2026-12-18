@@ -1748,6 +1748,12 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 	'src/core/ontology/hierarchy_state.ts#writeProvisionedRootName': {
 		no_parent_link: 'writes a root term record’s TERM (string) key',
 	},
+	'install/db/empty_attach_unique.ts': {
+		no_parent_link: 'TRUNCATEs the diffusion ledger (matrix_activity_diffusion) — a delete',
+	},
+	'install/db/id_widening.ts': {
+		no_parent_link: 'copies a row’s own integer id into its bigint twin column',
+	},
 	'src/core/retention/prune.ts#registerRetentionCatalog': {
 		no_parent_link: 'prunes event rows by age — a delete',
 	},

@@ -479,10 +479,13 @@ describe('C. image-release.yml maps exactly the declared secrets, in the environ
 		const publish = workflowJobs(workflow).get('publish') ?? {};
 		const references = expressions(publish).filter((body) => /\bsecrets\b/i.test(body));
 		expect(references.length, 'image-release.yml publish job binds no secret').toBeGreaterThan(1);
-		const bound = declared.filter((name) =>
-			valuesOfKey(publish, name).includes(`\${{ secrets.${name} }}`),
-		);
-		expect(bound, 'an env key must carry the secret of its own name').toEqual([...declared]);
+		for (const name of declared) {
+			const values = valuesOfKey(publish, name);
+			expect(values.length, `the publish job has no env key ${name}`).toBeGreaterThan(0);
+			expect(values, 'an env key must carry the secret of its own name').toEqual(
+				values.map(() => `\${{ secrets.${name} }}`),
+			);
+		}
 		// ...and no other expression of the job touches `secrets`.
 		expect(references.length).toBe(declared.length);
 		expect(jobEnvironment(publish)).toBe('image-release');
