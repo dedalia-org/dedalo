@@ -208,7 +208,7 @@ services:
       # It escalates only AFTER a first green probe OF THE SAME ENGINE (the arming
       # is keyed on PID 1's identity, so a restart, a reboot or its own recycle
       # starts unarmed — RCX-224), never while the engine's boot marker
-      # (/run/dedalo/booting) names a live pid (bounded: PID 1 under an hour old),
+      # (/run/dedalo/booting) names a live pid (bounded: that boot under an hour old),
       # and never on a red /health marked needs_human (failed boot migration, data
       # version ahead): those need a human, not a recycle. So it is inert during a
       # slow boot and on an engine that refused to start (exit 78: not installed).

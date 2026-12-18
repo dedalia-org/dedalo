@@ -22,7 +22,16 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
@@ -56,15 +65,6 @@ function plantProc(
 	writeFileSync(join(proc, '1', 'stat'), `1 (bun main) ${fields.join(' ')}\n`);
 	writeFileSync(join(proc, 'uptime'), `${pid1Start / CLK_TCK + pid1Age}.00 1.00\n`);
 	return proc;
-}
-
-/** Plant `<proc>/<pid>/stat` with a start time `age` seconds before the fake uptime. */
-function plantPidStat(proc: string, pid: number, age: number): void {
-	const uptime = Number.parseFloat(readFileSync(join(proc, 'uptime'), 'utf8')); // the script reads it with awk %d
-	const startTicks = Math.max(0, Math.round((uptime - age) * CLK_TCK));
-	const fields = ['S', ...Array.from({ length: 18 }, () => '0'), String(startTicks), '0'];
-	mkdirSync(join(proc, String(pid)), { recursive: true });
-	writeFileSync(join(proc, String(pid), 'stat'), `${pid} (bun) ${fields.join(' ')}\n`);
 }
 
 /**
@@ -217,7 +217,7 @@ describe('the container watchdog acts on a red /health', () => {
 	 * a migration mid-transaction) was killed at ~90 s, forever. The arming is now
 	 * keyed on PID 1's identity (kernel boot id + start time), and a live boot marker
 	 * (`<socket dir>/booting`, as the systemd watchdog honours) holds escalation off,
-	 * bounded by the age of the pid the marker names — the engine, not PID 1 (RCY-364).
+	 * bounded by the age of the boot that wrote it (RCY-364, RCZ-238).
 	 */
 	test('RCX-224: an arming earned by a previous PID 1 does not survive the restart', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo-watchdog-'));
@@ -262,50 +262,50 @@ describe('the container watchdog acts on a red /health', () => {
 	});
 
 	// The systemd twin: install_restart_supervisor_tripwire GRACE_CASES ('booting marker, live pid').
-	// RCY-364: the bound is the age of the pid the MARKER names (the engine), not PID 1's.
-	// `engineAge` null = that pid's stat is unreadable (never "young").
+	// RCY-364 / RCZ-238: the bound is the age of the BOOT — when the marker was written —
+	// never a process's. `markerAge` in seconds; negative = stamped in the future.
 	const MARKER_CASES: {
 		name: string;
 		live: boolean;
 		pid1Age: number;
-		engineAge: number | null;
+		markerAge: number;
 		recycled: boolean;
 	}[] = [
 		{
-			name: 'armed + a live boot marker, engine young',
+			name: 'armed + a live boot marker',
 			live: true,
 			pid1Age: 600,
-			engineAge: 600,
+			markerAge: 500,
 			recycled: false,
 		},
 		{
 			name: 'armed + a DEAD boot marker',
 			live: false,
 			pid1Age: 600,
-			engineAge: 600,
+			markerAge: 500,
 			recycled: true,
 		},
 		{
-			name: 'armed + a live marker past the bound (engine too old)',
+			name: 'armed + a live marker past the bound',
 			live: true,
 			pid1Age: 99999,
-			engineAge: 99999,
+			markerAge: 3700,
 			recycled: true,
 		},
 		{
-			// the QNAP dev overlay: PID 1 is the exit-75 wrapper, as old as the container;
-			// a code update reboots the engine IN PLACE and its boot outlasts three probes
-			name: 'RCY-364: PID 1 an hour-old wrapper, the engine it restarted in place young',
+			// the QNAP dev overlay: PID 1 is the wrapper, as old as the container, and
+			// `bun --watch` boots the engine again in place, under the pid it already had
+			name: 'RCZ-238: every process hours old, this boot young',
 			live: true,
 			pid1Age: 99999,
-			engineAge: 120,
+			markerAge: 120,
 			recycled: false,
 		},
 		{
-			name: "RCY-364: the engine's start time unreadable",
+			name: 'a marker stamped in the future (the clock was set back) bounds nothing',
 			live: true,
 			pid1Age: 600,
-			engineAge: null,
+			markerAge: -7200,
 			recycled: true,
 		},
 	];
@@ -315,12 +315,15 @@ describe('the container watchdog acts on a red /health', () => {
 			const sleeper = Bun.spawn(['sleep', '30']);
 			try {
 				const proc = plantProc(dir, { pid1Age: item.pid1Age });
-				if (item.engineAge !== null && sleeper.pid !== undefined) {
-					plantPidStat(proc, sleeper.pid, item.engineAge);
-				}
+				// the engine is as old as PID 1 in every case: its age decides nothing
+				mkdirSync(join(proc, String(sleeper.pid)), { recursive: true });
+				cpSync(join(proc, '1', 'stat'), join(proc, String(sleeper.pid), 'stat'));
 				expect(probe(dir, true).code).toBe(0); // armed by THIS PID 1
 				mkdirSync(join(dir, 'run'), { recursive: true });
-				writeFileSync(join(dir, 'run', 'booting'), `${item.live ? sleeper.pid : 99999999}\n`);
+				const marker = join(dir, 'run', 'booting');
+				writeFileSync(marker, `${item.live ? sleeper.pid : 99999999}\n`);
+				const written = Date.now() / 1000 - item.markerAge;
+				utimesSync(marker, written, written);
 				let last = { code: 0, escalations: 0 };
 				for (let red = 1; red <= THRESHOLD * 2; red++) {
 					last = probe(dir, false);
@@ -333,6 +336,24 @@ describe('the container watchdog acts on a red /health', () => {
 			}
 		});
 	}
+
+	test('RCZ-223: no operator document says the hold-off is bounded by a process age', () => {
+		const statements = [
+			'docker-compose.yml',
+			'docker-compose.simple.yml',
+			'engineering/PRODUCTION.md',
+			'scripts/ops/container_watchdog.sh',
+		].flatMap((file) => {
+			// prose joined across comment leaders and line ends, then every `bounded …` clause
+			const prose = readFileSync(join(REPO_ROOT, file), 'utf8').replace(/\s*\n[\s#]*/g, ' ');
+			return [...prose.matchAll(/booting[^.]{0,120}?bounded:? ([^).]{0,160})/g)].map((match) => ({
+				file,
+				clause: match[1] as string,
+			}));
+		});
+		expect(new Set(statements.map((one) => one.file)).size).toBeGreaterThanOrEqual(3);
+		expect(statements.filter((one) => /PID 1|that pid/i.test(one.clause))).toEqual([]);
+	});
 
 	test('RCX-224: every boot fact the server marks needs_human (failed migration, data ahead) stays unescalated', () => {
 		for (const facts of [

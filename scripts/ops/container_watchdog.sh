@@ -53,14 +53,14 @@
 # writes `<socket dir>/booting` holding its pid through module warm-up, the boot
 # migrations and the search-store backfill (src/core/update/boot_marker.ts —
 # supervised: DEDALO_SUPERVISED). While it names a live pid, a red is a BOOT,
-# never a recycle — bounded by the age of THAT pid, the engine's own
-# (BOOT_MARKER_MAX_SECONDS, the systemd watchdog's 4 x 900 s). Not PID 1's
-# (RCY-364): on the shipped stacks the engine IS PID 1, but on a stack whose PID 1
-# is a wrapper that restarts the engine in place (the QNAP dev overlay's
-# `bun run dev:server` exit-75 loop) PID 1 is as old as the container, so a
-# PID-1 bound expired after an hour and a code update's slow boot was killed
-# mid-migration. The engine's age is read from <proc>/<pid>/stat like PID 1's; an
-# unreadable one is never "young".
+# never a recycle — bounded by the age of THAT BOOT: the marker's modification time,
+# since every boot writes its own (BOOT_MARKER_MAX_SECONDS, the systemd watchdog's
+# 4 x 900 s). Not by a process's age (RCY-364, RCZ-238): on a stack whose PID 1 is a
+# wrapper (the QNAP dev overlay's `bun run dev:server`) PID 1 is as old as the
+# container, and a `bun --watch` reload boots again IN PLACE, under the same pid and
+# start time. Either bound expired after an hour and the next slow boot was killed
+# mid-migration. A modification time that cannot be read, or lies in the future, is
+# never "young".
 #
 # A red on a BOOT FACT (failed boot migration, a data version ahead or
 # unreachable) is never escalated: /health says `needs_human` (RCX-069).
@@ -82,8 +82,8 @@ STATE_FILE="/tmp/dedalo_container_watchdog.state"
 PROBE_CMD=""
 ESCALATE_CMD=""
 PROC_ROOT="/proc"
-# The boot marker is honoured while PID 1 is younger than this (the systemd
-# watchdog's bound: --grace 900, times four).
+# The boot marker is honoured while it was written less than this long ago (the
+# systemd watchdog's bound: --grace 900, times four).
 BOOT_MARKER_MAX_SECONDS=3600
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -107,16 +107,11 @@ if [ -z "$ESCALATE_CMD" ]; then
 	ESCALATE_CMD="kill -TERM 1"
 fi
 
-# A process's start time in ticks since boot: field 22 of <proc>/<pid>/stat,
-# counted after the parenthesised comm (which may hold spaces); empty when
-# unreadable. PID 1's identity is "<kernel boot id>:<PID 1 start time>".
-start_ticks() {
-	local stat
-	stat="$(cat "$PROC_ROOT/$1/stat" 2>/dev/null)" || return 0
-	stat="${stat##*) }"
-	printf '%s' "$stat" | awk '{print $20}'
-}
-PID1_START="$(start_ticks 1)"
+# PID 1's identity is "<kernel boot id>:<PID 1 start time>". The start time, in ticks
+# since boot, is field 22 of <proc>/1/stat, counted after the parenthesised comm
+# (which may hold spaces); empty when unreadable.
+PID1_STAT="$(cat "$PROC_ROOT/1/stat" 2>/dev/null || true)"
+PID1_START="$(printf '%s' "${PID1_STAT##*) }" | awk '{print $20}')"
 case "$PID1_START" in ''|*[!0-9]*) PID1_START="" ;; esac
 BOOT_ID="$(head -n1 "$PROC_ROOT/sys/kernel/random/boot_id" 2>/dev/null | tr -cd '0-9a-zA-Z-')"
 IDENTITY=""
@@ -145,22 +140,18 @@ write_state() {
 	printf '%s %s %s\n' "$arm" "$2" "${IDENTITY:-unknown}" > "$STATE_FILE" 2>/dev/null || true
 }
 
-# Is the engine still BOOTING? `<socket dir>/booting` names a live pid, and THAT
-# pid is younger than the bound (an unreadable clock is never "young").
+# Is the engine still BOOTING? `<socket dir>/booting` names a live pid, and this
+# boot wrote it less than the bound ago. `date -r <file>`: GNU, BSD and busybox.
 still_booting() {
-	local marker pid uptime ticks age engine_start
+	local marker pid written age
 	marker="$(dirname "$SOCKET")/booting"
 	[ -f "$marker" ] || return 1
 	pid="$(head -n1 "$marker" 2>/dev/null || true)"
 	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
 	kill -0 "$pid" 2>/dev/null || return 1
-	engine_start="$(start_ticks "$pid")"
-	case "$engine_start" in ''|*[!0-9]*) return 1 ;; esac
-	uptime="$(awk '{printf "%d", $1}' "$PROC_ROOT/uptime" 2>/dev/null || true)"
-	ticks="$(getconf CLK_TCK 2>/dev/null || echo 100)"
-	case "$uptime" in ''|*[!0-9]*) return 1 ;; esac
-	case "$ticks" in ''|0|*[!0-9]*) return 1 ;; esac
-	age=$(( uptime - engine_start / ticks ))
+	written="$(date -r "$marker" +%s 2>/dev/null || true)"
+	case "$written" in ''|*[!0-9]*) return 1 ;; esac
+	age=$(( $(date +%s) - written ))
 	[ "$age" -ge 0 ] && [ "$age" -lt "$BOOT_MARKER_MAX_SECONDS" ]
 }
 

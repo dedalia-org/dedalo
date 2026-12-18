@@ -28,6 +28,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -73,6 +74,20 @@ describe('B1 the boot marker module', () => {
 		expect(readFileSync(bootMarkerPath(socket), 'utf8')).toBe(`${process.pid}\n`);
 		if (write.outcome === 'written') write.clear();
 		expect(existsSync(bootMarkerPath(socket))).toBe(false);
+	});
+
+	test('a second boot under the SAME pid (a bun --watch reload) writes a fresh marker', async () => {
+		// The container watchdog bounds its hold-off by the marker's modification time
+		// (RCZ-238): a marker an hour-old boot left must not age the next boot.
+		const socket = join(socketDir(0o750), 'dedalo_ts.sock');
+		const marker = bootMarkerPath(socket);
+		expect((await writeBootMarker(socket, { supervised: true })).outcome).toBe('written');
+		const old = Date.now() / 1000 - 7200;
+		utimesSync(marker, old, old);
+		const again = await writeBootMarker(socket, { supervised: true });
+		expect(again.outcome).toBe('written');
+		expect(Date.now() - statSync(marker).mtimeMs).toBeLessThan(60_000);
+		if (again.outcome === 'written') again.clear();
 	});
 
 	test('unsupervised, world-writable dir, missing dir: nothing written', async () => {
