@@ -1127,9 +1127,10 @@ function dirModeCensus(sources: ReadonlyMap<string, string>): Record<string, str
 	// Single-line match: `mode:` inside one mkdir call, never across statements. The async
 	// durable door (files/durable_async.ts mkdirDurablyAsync) takes the same `mode:` and is
 	// counted too; a multi-line options object is then read up to its closing brace.
-	// So is ensureMediaDir (core/media/mounted_tree.ts), the creating call under the media root.
+	// So are ensureMediaDir and createMediaDir (core/media/mounted_tree.ts), the creating calls
+	// under the media root.
 	const pattern =
-		/\b(?:mkdir(?:Sync|DurablyAsync)?|ensureMediaDir)\s*\([^;]*?\bmode:\s*(0o[0-7]+|[0-9]+)/g;
+		/\b(?:mkdir(?:Sync|DurablyAsync)?|ensureMediaDir|createMediaDir)\s*\([^;]*?\bmode:\s*(0o[0-7]+|[0-9]+)/g;
 	for (const [file, text] of sources) {
 		const modes = [...text.matchAll(pattern)].map((match) => match[1] as string).sort();
 		if (modes.length > 0) found[file] = modes;
@@ -1294,11 +1295,15 @@ describe('media write doors: an unmounted root is refused before anything is wri
 		'upload',
 		'upload_standing',
 		'csv_import',
+		'csv_validate',
+		'csv_import_files',
 		'publish_marker',
+		'marker_reconcile_dry',
 		'marker_reconcile',
 		'marker_rebuild',
-		'public_tier_scan',
 		'published_files',
+		'open_run_writes',
+		'ghost_withdraw',
 	];
 	const REFUSED = 'media.not_configured';
 
@@ -1338,13 +1343,27 @@ describe('media write doors: an unmounted root is refused before anything is wri
 			rmSync(`${root}.processes`, { recursive: true, force: true });
 		}
 	}
+	/** The doors that answer an outcome of their own: over the bare root, and over an installed one. */
+	const BARE_OUTCOMES = {
+		unpublish: 'pending',
+		open_run_withdraws: 'unconfirmed',
+		public_tier_scan: 'media marker store',
+	};
+	const INSTALLED_OUTCOMES = {
+		unpublish: 'terminal', // resolved past the root: the element publishes no file
+		open_run_withdraws: 'confirmed',
+		public_tier_scan: 'compared',
+	};
 	const allOf = (doors: readonly string[], answer: string) =>
 		Object.fromEntries(doors.map((door) => [door, answer]));
 
 	test('the bare mount point: every door refuses, and the tree gains nothing', () => {
 		withScratchRoot((root) => {
 			const { answers, added } = driveDoors(root);
-			expect(answers).toEqual(allOf([...IMAGE_DOORS, ...ROOT_DOORS], REFUSED));
+			expect(answers).toEqual({
+				...allOf([...IMAGE_DOORS, ...ROOT_DOORS], REFUSED),
+				...BARE_OUTCOMES,
+			});
 			expect(added).toEqual([]);
 		});
 	}, 60_000);
@@ -1353,7 +1372,10 @@ describe('media write doors: an unmounted root is refused before anything is wri
 		withScratchRoot((root) => {
 			provisionMediaTreeOrRefuse({ root }, 'unmounted_media_doors');
 			const { answers, added } = driveDoors(root);
-			expect(answers).toEqual(allOf([...IMAGE_DOORS, ...ROOT_DOORS], 'wrote'));
+			expect(answers).toEqual({
+				...allOf([...IMAGE_DOORS, ...ROOT_DOORS], 'wrote'),
+				...INSTALLED_OUTCOMES,
+			});
 			expect(added.some((path) => path.startsWith('image/original/'))).toBe(true);
 			expect(added.some((path) => path.startsWith('image/svg/'))).toBe(true);
 			expect(added).toContain('.publication/store_id.json');
@@ -1366,46 +1388,12 @@ describe('media write doors: an unmounted root is refused before anything is wri
 			rmSync(join(root, 'image'), { recursive: true });
 			mkdirSync(join(root, 'image')); // the bare mount point the unmount leaves
 			const { answers } = driveDoors(root);
-			expect(answers).toEqual({ ...allOf(IMAGE_DOORS, REFUSED), ...allOf(ROOT_DOORS, 'wrote') });
+			expect(answers).toEqual({
+				...allOf(IMAGE_DOORS, REFUSED),
+				...allOf(ROOT_DOORS, 'wrote'),
+				...INSTALLED_OUTCOMES,
+			});
 			expect(readdirSync(join(root, 'image'))).toEqual([]);
 		});
 	}, 60_000);
-
-	/**
-	 * Raw directory creation in the code that writes under the media root. Everything else
-	 * goes through ensureMediaDir, the one creating call that asks the judge.
-	 */
-	const RAW_MKDIR_ALLOWED: Readonly<Record<string, string>> = {
-		'src/core/media/mounted_tree.ts': 'ensureMediaDir itself, after the judge',
-		'src/core/media/protection.ts':
-			'the auth marker store: media availability never decides a LOGIN (mediaTreeUnreachableReason); a live session is re-laid by the reconcile once the volume is back',
-		'src/core/media/component_lock.ts': 'the job-registry directory, outside the media root',
-		'src/core/media/engine/binaries.ts': 'an OS scratch directory for a media binary',
-		'src/diffusion/targets/mediastore/media_index.ts':
-			'async marker writes: each exported writer asks assertMediaMounted first (doors above)',
-		'src/diffusion/targets/mediastore/media_copy.ts':
-			'the copy agent state under ../private, outside the served tree',
-	};
-	/** The files that call mkdir/mkdirSync themselves, comments and strings stripped. */
-	const rawMkdirFiles = (sources: ReadonlyMap<string, string>): string[] =>
-		[...sources]
-			.filter(([, text]) => /\bmkdir(?:Sync)?\s*\(/.test(stripLiteralsAndComments(text)))
-			.map(([file]) => file)
-			.sort();
-
-	test('census: under the media root, directories are created by ensureMediaDir only', () => {
-		const sources = new Map<string, string>();
-		for (const pattern of [
-			'src/core/media/**/*.ts',
-			'src/diffusion/targets/mediastore/*.ts',
-			'tools/tool_import_dedalo_csv/server/*.ts',
-		]) {
-			for (const file of new Glob(pattern).scanSync({ cwd: REPO_ROOT })) {
-				sources.set(file, readFileSync(join(REPO_ROOT, file), 'utf8'));
-			}
-		}
-		expect(sources.size).toBeGreaterThan(60);
-		expect(rawMkdirFiles(sources)).toEqual(Object.keys(RAW_MKDIR_ALLOWED).sort());
-		expect(rawMkdirFiles(new Map([['planted.ts', 'mkdirSync(dir);']]))).toEqual(['planted.ts']);
-	});
 });

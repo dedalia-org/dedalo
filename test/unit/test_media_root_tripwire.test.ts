@@ -16,7 +16,7 @@
  * root, nor repointed with the guard asleep (src/core/media/test_media_root.ts;
  * src/config/config.ts `buildMediaConfig`).
  *
- * SEVEN RULES, each with an anti-vacuity probe:
+ * NINE RULES, each with an anti-vacuity probe (7–9 are described at their section):
  *
  *  1. INVENTORY — DERIVED, not enumerated. Every file under `src/` and `tools/`
  *     that RESOLVES a media root (reads `config.media.rootPath`, comments
@@ -1275,5 +1275,123 @@ describe('test media root — RULE 8: the job registry never lands in the instal
 			readers.filter((file) => owners[file] === undefined),
 			'A new file names DEDALO_MEDIA_PROCESSES_DIR. Resolve the job-registry directory through src/core/media/jobs.ts (jobFilePath), whose resolver follows the test seam.',
 		).toEqual([]);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// RULE 9 — a directory under the media root is created by the door that asks
+// whether the volume is mounted (2026-12-18, sibling of RCZ-175).
+// ---------------------------------------------------------------------------
+//
+// A recursive mkdir on the bare mount point of an unmounted volume puts the file on the
+// system disk. core/media/mounted_tree.ts ensureMediaDir / createMediaDir are the creating
+// calls; every RAW site in a file that reaches the media root is listed here with its count
+// and why it may stand. EXACT: a new site in a listed file is red too.
+
+/** Every raw creating call: the fs ones, the durable ones, a recursive copy. */
+const RAW_MKDIR = /\b(?:mkdir|mkdirSync|mkdirDurably|mkdirDurablyAsync|cpSync)\s*\(/g;
+
+/** A file reaches the media root when it resolves it, by any of the resolvers… */
+const REACHES_MEDIA_ROOT =
+	/\bmedia\.rootPath\b|\b(?:requireMediaRoot|absoluteFromRelative|diffusionFilesRoot|formatTargetDir|markerStoreBase|buildMediaLocation|stagingDir)\s*\(/;
+/** …or lives in a directory whose files are handed paths under it. */
+const MEDIA_DIRS = [
+	'src/core/media/',
+	'src/diffusion/targets/mediastore/',
+	'src/diffusion/writers/',
+];
+
+const RAW_MKDIR_SITES: Readonly<Record<string, { sites: number; reason: string }>> = {
+	'src/core/archive/extract.ts': {
+		sites: 5,
+		reason: 'the archive folder the operator names, outside the media root; media is only read',
+	},
+	'src/core/install/directories.ts': {
+		sites: 1,
+		reason: 'the installer: the one place a media root is legitimately created from nothing',
+	},
+	'src/core/install/media_tree.ts': {
+		sites: 1,
+		reason: 'the tree provisioner: the installer, and a boot that refuses a bare root itself',
+	},
+	'src/core/test_data/test_corpus/ensure.ts': {
+		sites: 2,
+		reason: "the suite's fixture writer: only into a marked test media root",
+	},
+	'tools/tool_export/server/artifact_store.ts': {
+		sites: 4,
+		reason: 'the export-artifacts root, which the placement rule keeps outside the media root',
+	},
+	'src/core/media/mounted_tree.ts': {
+		sites: 1,
+		reason: 'createMediaDir itself, after the judge',
+	},
+	'src/core/media/protection.ts': {
+		sites: 2,
+		reason:
+			'the auth marker store: media availability never decides a LOGIN; the store is re-laid once the volume is back',
+	},
+	'src/core/media/component_lock.ts': {
+		sites: 1,
+		reason: 'the job-registry directory, outside the media root',
+	},
+	'src/core/media/engine/binaries.ts': {
+		sites: 1,
+		reason: 'an OS scratch directory for a media binary',
+	},
+	'src/diffusion/targets/mediastore/media_index.ts': {
+		sites: 1,
+		reason: 'makeStoreDir, the async creating call of the marker store, after the judge',
+	},
+	'src/diffusion/targets/mediastore/media_copy.ts': {
+		sites: 1,
+		reason: 'the copy agent state under ../private, outside the media root',
+	},
+	'src/diffusion/writers/files.ts': {
+		sites: 1,
+		reason: 'ensurePublishedDir, the creating call of the file writers, after the judge',
+	},
+};
+
+/** file → raw creating sites, over the files that reach the media root. */
+function rawMkdirSites(sources: Iterable<readonly [string, string]>): Record<string, number> {
+	const found: Record<string, number> = {};
+	for (const [file, text] of sources) {
+		const source = stripComments(text);
+		if (!MEDIA_DIRS.some((dir) => file.startsWith(dir)) && !REACHES_MEDIA_ROOT.test(source))
+			continue;
+		const sites = [...source.matchAll(RAW_MKDIR)].length;
+		if (sites > 0) found[file] = sites;
+	}
+	return found;
+}
+
+describe('test media root — RULE 9: under the media root, a directory is created by the door that asks', () => {
+	test('every raw creating site is listed, with its exact count', () => {
+		const sites = rawMkdirSites(scannedFiles().map((file) => [file, read(file)] as const));
+		expect(
+			sites,
+			'Create a directory under the media root with ensureMediaDir / createMediaDir (core/media/mounted_tree.ts; the file writers: ensurePublishedDir): they refuse an unmounted volume. A site that is not under the media root gets a row saying so.',
+		).toEqual(
+			Object.fromEntries(Object.entries(RAW_MKDIR_SITES).map(([file, row]) => [file, row.sites])),
+		);
+	});
+
+	test('controls: each spelling is seen, in a media directory and in any file that resolves the root', () => {
+		for (const call of [
+			'mkdirSync(d)',
+			'await fs.mkdir(d)',
+			'mkdirDurably(d)',
+			'await mkdirDurablyAsync(d)',
+			'cpSync(a, d)',
+		]) {
+			expect(rawMkdirSites([['src/core/media/zz.ts', call]])).toEqual({
+				'src/core/media/zz.ts': 1,
+			});
+			expect(rawMkdirSites([['tools/t/server/x.ts', `${call}; requireMediaRoot();`]])).toEqual({
+				'tools/t/server/x.ts': 1,
+			});
+		}
+		expect(rawMkdirSites([['src/core/update/x.ts', 'mkdirSync(d)']])).toEqual({});
 	});
 });

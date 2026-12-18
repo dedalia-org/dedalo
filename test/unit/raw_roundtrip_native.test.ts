@@ -73,8 +73,9 @@ import {
 	readMatrixRecordBatch,
 } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { DedaloError, isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { tempSibling } from '../../src/core/media/atomic.ts';
+import * as mountedTree from '../../src/core/media/mounted_tree.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
 	type RagRecordEvent,
@@ -533,6 +534,34 @@ describe.if(DB_READY)(
 			expect(await tmRows()).toBe(before);
 			expect(scratchRunEntries(bare)).toEqual(entries);
 		}, 60_000);
+
+		test('a volume that goes AFTER the rows: nothing is copied onto the mount point, and the same restore resumes', async () => {
+			resetMediaRoot(MEDIA_ROOT); // the rows stay; every media file goes
+			const options = {
+				archiveDir: ARCHIVE,
+				userId: 1,
+				mediaRoot: MEDIA_ROOT,
+				allowExternal: true,
+				onExistingRecord: 'overwrite' as const,
+			};
+			const entries = scratchRunEntries(MEDIA_ROOT);
+			// The creating call of the copy is the one that meets the bare mount point.
+			const gone = spyOn(mountedTree, 'createMediaDir').mockImplementation(() => {
+				throw new DedaloError('media.not_configured');
+			});
+			try {
+				await expect(restoreArchive(options)).rejects.toMatchObject({
+					code: 'media.not_configured',
+				});
+				expect(gone).toHaveBeenCalledTimes(1);
+			} finally {
+				gone.mockRestore();
+			}
+			expect(scratchRunEntries(MEDIA_ROOT)).toEqual(entries);
+			const resumed = await restoreArchive(options);
+			expect(resumed.resumed).not.toBeNull(); // the marker waited for the media
+			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
+		});
 
 		test('RCZ-212 a media copy that stops part-way leaves no torn file at the live path; the SAME restore re-run completes without media overwrite consent', async () => {
 			resetMediaRoot(MEDIA_ROOT); // the rows stay; every media file goes

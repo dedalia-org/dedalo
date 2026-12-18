@@ -51,7 +51,7 @@ import {
 	sanitizePublishedFileName,
 } from '../../core/diffusion_bridge/published_files.ts';
 import { DedaloError } from '../../core/errors/index.ts';
-import { fsyncDirectory, mkdirDurably, writeAllSync } from '../../core/files/durable.ts';
+import { fsyncDirectory, writeAllSync } from '../../core/files/durable.ts';
 import { tempPathFor } from '../../core/files/temp_path.ts';
 import { firstHtmlTag } from '../../core/resolve/html_text.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
@@ -60,6 +60,7 @@ import { RdfNamespaceTable, type RdfRecordDocument } from '../resolve/rdf_graph_
 import {
 	atomicWriteFile,
 	createZip,
+	ensurePublishedDir,
 	formatTargetDir,
 	manifestPaths,
 	readManifestPart,
@@ -206,7 +207,7 @@ export class StreamedMergeOutput {
 	async writeBytes(bytes: Uint8Array): Promise<void> {
 		if (bytes.byteLength === 0) return;
 		if (this.fd === null) {
-			mkdirDurably(dirname(this.outPath));
+			ensurePublishedDir(dirname(this.outPath));
 			this.tempPath = tempPathFor(this.outPath);
 			this.fd = openSync(this.tempPath, 'w');
 		}
@@ -363,7 +364,7 @@ export async function writeMergedRdf(
 	const spoolBlock = (block: string): void => {
 		if (block.length === 0) return;
 		if (spool === null) {
-			mkdirDurably(dirname(outPath));
+			ensurePublishedDir(dirname(outPath));
 			spool = openSync(spoolPath, 'w+');
 		}
 		writeAllSync(spool, Buffer.from(blocks > 0 ? `\n\n${block}` : block, 'utf-8'));
@@ -458,7 +459,7 @@ class RdfWriterSession implements WriterSession {
 
 	/** File-target "schema" = the run directory exists (no DDL). */
 	async ensureSchema(): Promise<void> {
-		mkdirDurably(this.targetDir);
+		ensurePublishedDir(this.targetDir);
 		this.schemaEnsured = true;
 	}
 

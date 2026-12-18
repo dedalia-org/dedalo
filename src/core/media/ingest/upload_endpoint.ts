@@ -21,7 +21,7 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { DedaloError, ok, toErrorEnvelope, wireMessage } from '../../errors/index.ts';
+import { DedaloError, logError, ok, toErrorEnvelope, wireMessage } from '../../errors/index.ts';
 import { getModelByTipo } from '../../ontology/resolver.ts';
 import { resolvePrincipal } from '../../security/permissions.ts';
 import type { Session } from '../../security/session_store.ts';
@@ -79,7 +79,7 @@ export async function handleMediaUpload(
 	try {
 		parsed = await parseUploadRequest(request);
 	} catch (error) {
-		return refusal(rejectedUpload(error), requestId);
+		return rejected(error, requestId);
 	}
 	if (!verifyCsrf(session, csrfCandidate) && !verifyCsrf(session, parsed.csrfToken)) {
 		return refusal(new DedaloError('auth.csrf_failed'), requestId);
@@ -132,7 +132,7 @@ export async function handleMediaUpload(
 			}),
 		);
 	} catch (error) {
-		return refusal(rejectedUpload(error), requestId);
+		return rejected(error, requestId);
 	}
 }
 
@@ -192,7 +192,7 @@ async function webImageUpload(
 	try {
 		assertWebImageFormat(parsed.fileName);
 	} catch (error) {
-		return refusal(rejectedUpload(error), requestId);
+		return rejected(error, requestId);
 	}
 	let grant: RecordGrant;
 	try {
@@ -211,8 +211,23 @@ async function webImageUpload(
 		// (media/web_base_src.ts, TODO-067).
 		return json({ url: `${config.media.webBase}/${path}` });
 	} catch (error) {
-		return refusal(rejectedUpload(error), requestId);
+		return rejected(error, requestId);
 	}
+}
+
+/**
+ * The answer of an upload that was not stored, LOGGED under the request id the generic
+ * sentence sends the reader to. A fault of the SERVER (`unavailable`: the media volume is
+ * not mounted, a media binary is missing) keeps its own code and status: told as "upload
+ * rejected" it reads as a bad file, and the curator tries another one.
+ */
+function rejected(error: unknown, requestId: string): Response {
+	const answer =
+		error instanceof DedaloError && error.spec.category === 'unavailable'
+			? error
+			: rejectedUpload(error);
+	logError(answer, { subsystem: 'upload', requestId });
+	return refusal(answer, requestId);
 }
 
 /**

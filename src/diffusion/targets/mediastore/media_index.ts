@@ -156,6 +156,12 @@ export function markerStoreBase(): string | null {
 	return path.join(mediaPath, '.publication');
 }
 
+/** The store's one creating call: a directory of `.publication`, never on an unmounted volume. */
+async function makeStoreDir(dir: string): Promise<string | undefined> {
+	assertMediaMounted(dir);
+	return fs.mkdir(dir, { recursive: true });
+}
+
 /**
  * makeMarkerKey (oracle make_key): builds and validates the marker key for a
  * record. Returns null on invalid input (logged by callers as a skip, never
@@ -224,7 +230,7 @@ const UNION_LOCK_POLL_MAX_MS = 50;
  * AND reject. Creates `.publication/` when absent (touchMarker would, a moment later).
  */
 async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T> {
-	await fs.mkdir(base, { recursive: true });
+	await makeStoreDir(base);
 	await ensureMarkerStoreIdentity(base);
 	const lockPath = path.join(base, UNION_LOCK_FILE);
 	const boundMs = unionLockBoundOverrideForTests ?? MEDIA_INDEX_UNION_LOCK_BOUND_MS;
@@ -334,7 +340,7 @@ async function sweepStaleIdentityTemps(base: string): Promise<void> {
 
 /** A COMPLETE rebuild re-stamps the store: a new id of origin `rebuild` (header). */
 async function stampRebuiltStoreIdentity(base: string): Promise<void> {
-	await fs.mkdir(base, { recursive: true });
+	await makeStoreDir(base);
 	await sweepStaleIdentityTemps(base);
 	const tmp = await stagedIdentity(base, { id: crypto.randomUUID(), origin: 'rebuild' });
 	try {
@@ -365,7 +371,7 @@ async function withKeyLock(key: string, fn: () => Promise<void>): Promise<void> 
  */
 async function touchMarker(filePath: string, barrier: DirectoryBarrier): Promise<void> {
 	const dir = path.dirname(filePath);
-	syncCreatedLevels(dir, await fs.mkdir(dir, { recursive: true }), barrier);
+	syncCreatedLevels(dir, await makeStoreDir(dir), barrier);
 	await fs.writeFile(filePath, '');
 	barrier.add(dir);
 }
@@ -615,6 +621,8 @@ export async function diffMediaIndex(): Promise<{ toAdd: string[]; toRemove: str
 	if (base === null) {
 		return null;
 	}
+	// the read half every door reports from: a bare mount point is not an empty, in-sync store
+	assertMediaMounted(base);
 
 	// collect every key present under dbs/<db>/<table>/
 	// (an unreadable dir THROWS — nothing is diffed, so nothing is applied: the header)
@@ -722,7 +730,6 @@ export async function reconcileMediaIndex(
 ): Promise<MediaIndexReconcileOutcome | null> {
 	const base = markerStoreBase();
 	if (base === null) return null;
-	assertMediaMounted(base);
 	const deadline =
 		Date.now() + (options.boundMs ?? fenceBoundOverrideForTests ?? MEDIA_INDEX_FENCE_BOUND_MS);
 	const held = new Set(await listMarkerDatabases(base));

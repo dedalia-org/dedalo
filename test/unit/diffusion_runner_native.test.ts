@@ -426,6 +426,27 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		expect(await publishedActivityIds()).toEqual([...PUBLISHABLE_IDS, ...PUBLISHABLE_IDS].sort());
 	}, 120_000);
 
+	test('a publication whose media markers were NOT written says so in its result (no reconcile brings them back)', async () => {
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		const refuse = spyOn(mediaIndex, 'applyTableState').mockImplementation(async () => {
+			throw new Error('injected: marker store refused');
+		});
+		let run: DiffusionJobRow;
+		try {
+			run = await runSql();
+		} finally {
+			refuse.mockRestore();
+		}
+		expect(run.state).toBe('completed');
+		expect(await tableIds()).toEqual(PUBLISHABLE_IDS); // the rows are published
+		// one line per table whose markers are missing: the element's own and the linked one
+		const told = ((run.result?.errors ?? []) as string[]).filter((line) =>
+			line.includes('media markers could not be written'),
+		);
+		expect(told.length).toBe(2);
+		expect(told.some((line) => line.startsWith(`${SQL_PRIMARY_TABLE}:`))).toBe(true);
+	}, 120_000);
+
 	test('RCX-065: an unpublish whose media markers are NOT withdrawn → the RUN reports it AND ledgers durable pending debt', async () => {
 		const pool = getTargetPool(SQL_DATABASE);
 		sqlTablesCreated.add(SQL_PRIMARY_TABLE);

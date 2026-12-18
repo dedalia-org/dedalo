@@ -24,13 +24,13 @@
  * filter is exact); otherwise no-op + a warning in the summary.
  */
 
-import { mkdirDurably } from '../../core/files/durable.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
 import {
 	ArtifactEventLog,
 	atomicWriteFile,
 	createZip,
+	ensurePublishedDir,
 	type FullExportCheckpoint,
 	FullExportFile,
 	fileTargetDirLabel,
@@ -163,7 +163,7 @@ class JsonWriterSession implements WriterSession {
 
 	/** File-target "schema" = the run directory exists. */
 	async ensureSchema(): Promise<void> {
-		mkdirDurably(this.targetDir);
+		ensurePublishedDir(this.targetDir);
 		this.schemaEnsured = true;
 	}
 

@@ -37,8 +37,8 @@
  * APPLY unpublishes GHOSTS only: the marker is dropped through the store's own
  * writer, the MariaDB row through the same executor a record delete uses,
  * the file by unlinking the exact path the producer named. MISSING stays a
- * report. A MariaDB target that does not answer is REPORTED in
- * `detail.unreachable` and its markers/files are still compared — never
+ * report. A store that does not answer (a MariaDB target, an unmounted volume) is REPORTED in
+ * `detail.unreachable` and the others are still compared — never
  * silent, never a throw that hides the rest. A store target whose writing
  * element's plan does not COMPILE is not judged at all (RCZ-178): the plan's
  * table-level override decides before the flag (RCY-093), so without it a
@@ -88,7 +88,7 @@ import {
 	sqlTargetLockKey,
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
-import { DedaloError } from '../../../core/errors/index.ts';
+import { DedaloError, isDedaloError } from '../../../core/errors/index.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
@@ -132,7 +132,10 @@ export interface PublicTierMissing {
 export interface PublicTierScan {
 	ghosts: PublicTierGhost[];
 	missing: PublicTierMissing[];
-	/** MariaDB databases that did not answer (their rows could not be compared). */
+	/**
+	 * Stores that did not answer and were not compared: MariaDB databases by name, and the
+	 * `media marker store` / `published files` of a media volume that is not mounted.
+	 */
 	unreachable: string[];
 	/**
 	 * RCX-056: source tables more than one section claims (`db|table: A, B`) —
@@ -431,6 +434,27 @@ function publishableMemo(sectionTipo: string): (override?: boolean) => Promise<n
 export type TargetPoolOf = typeof getTargetPool;
 
 /**
+ * The root of a store that lives on the media volume, or null when it cannot be compared:
+ * no root configured, or the volume is not mounted — LISTED then, because a bare mount
+ * point read as a store says "nothing is published" of everything that is.
+ */
+function volumeStore(
+	scan: PublicTierScan,
+	label: string,
+	resolve: () => string | null,
+): string | null {
+	try {
+		return resolve();
+	} catch (error) {
+		if (error instanceof MissingDiffusionFilesRootError) return null;
+		if (!isDedaloError(error) || error.code !== 'media.not_configured') throw error;
+		console.error(`[public_tier] ${label} not compared:`, error);
+		scan.unreachable.push(label);
+		return null;
+	}
+}
+
+/**
  * THE DRY RUN: compare every tier store against the matrix. Writes nothing.
  */
 export async function scanPublicTier(
@@ -456,10 +480,12 @@ export async function scanPublicTier(
 	const overrideOf = overrideLookup(targetsBySection, planOf);
 
 	// (a) the marker store — every dbs/<db>/<table>/<key>, whatever the ontology says now.
-	const base = markerStoreBase();
+	const base = volumeStore(scan, 'media marker store', () => {
+		const store = markerStoreBase();
+		if (store !== null) assertMediaMounted(store);
+		return store;
+	});
 	if (base !== null) {
-		// an unmounted volume is no evidence: its bare mount point reads as "every marker missing"
-		assertMediaMounted(base);
 		const dbsDir = path.join(base, 'dbs');
 		for (const dbName of await readdirQuiet(dbsDir)) {
 			for (const tableName of await readdirQuiet(path.join(dbsDir, dbName))) {
@@ -498,13 +524,7 @@ export async function scanPublicTier(
 	}
 
 	// (b) + (c) + MISSING: per section, per target the ontology declares.
-	let filesRoot: string | null = null;
-	try {
-		filesRoot = diffusionFilesRoot();
-	} catch (error) {
-		if (!(error instanceof MissingDiffusionFilesRootError)) throw error; // unmounted: refused above too
-		filesRoot = null; // no root configured: file targets cannot be compared
-	}
+	const filesRoot = volumeStore(scan, 'published files', diffusionFilesRoot);
 	const probedDatabases = new Map<string, boolean>();
 	const scannedFileDirs = new Set<string>();
 	for (const [sectionTipo, targets] of targetsBySection) {

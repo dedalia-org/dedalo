@@ -96,14 +96,7 @@
  * write steps, each capped at complexity 6 by crap_complexity_ratchet.
  */
 
-import {
-	existsSync,
-	constants as fsConstants,
-	mkdirSync,
-	readdirSync,
-	rmSync,
-	statSync,
-} from 'node:fs';
+import { existsSync, constants as fsConstants, readdirSync, rmSync, statSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { dbTimestamp } from '../db/db_timestamp.ts';
@@ -143,7 +136,7 @@ import { DirectoryBarrier, fsyncFile, syncCreatedLevels } from '../files/durable
 import { MEDIA_DIR_MODE } from '../install/media_tree.ts';
 import { writeAtomically } from '../media/atomic.ts';
 import { deriveSectionMediaPaths } from '../media/file_ops.ts';
-import { assertMediaMounted } from '../media/mounted_tree.ts';
+import { assertMediaMounted, createMediaDir } from '../media/mounted_tree.ts';
 import { absoluteFromRelative } from '../media/path.ts';
 import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
 import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
@@ -1830,8 +1823,8 @@ async function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): Promise<
 	const barrier = new DirectoryBarrier();
 	for (const { source, target, overwrite } of copies) {
 		const dir = dirname(target);
-		assertMediaMounted(dir); // the volume may have gone while the rows were written
-		syncCreatedLevels(dir, mkdirSync(dir, { recursive: true, mode: MEDIA_DIR_MODE }), barrier);
+		// asks again: the volume may have gone while the rows were written
+		syncCreatedLevels(dir, createMediaDir(dir, { mode: MEDIA_DIR_MODE }), barrier);
 		sweepDeadWriterTemps(target);
 		await writeAtomically(target, async (temp) => {
 			await copyFile(source, temp, fsConstants.COPYFILE_EXCL);

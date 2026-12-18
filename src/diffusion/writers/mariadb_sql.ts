@@ -362,7 +362,10 @@ class MariadbWriterSession implements WriterSession {
 
 		// S2-31: mirror the committed publish into the media marker store
 		// (oracle index.ts:213 — after the write, per table; marker failures
-		// are reported but never fail the diffusion, index.ts:212-224).
+		// are reported but never fail the diffusion, index.ts:212-224). Reported
+		// means a run error line: dbs/ is the truth pub/ is derived from, so no
+		// reconcile brings a marker back that never reached it (an unmounted
+		// media volume, an I/O error) — only a republication or the rebuild does.
 		try {
 			const publishedIds = [...new Set(rows.map((row) => row.sectionId))];
 			await applyTableState(
@@ -374,8 +377,11 @@ class MariadbWriterSession implements WriterSession {
 			);
 		} catch (error) {
 			console.error(
-				`[media_index] marker publish failed for ${this.database}.${section.tableName} (rows committed; markers heal on next reconcile/rebuild):`,
+				`[media_index] marker publish failed for ${this.database}.${section.tableName} (rows committed; their media stay closed to the public until a republication or the media index rebuild):`,
 				error,
+			);
+			this.log.errors.add(
+				`${section.tableName}: records published, but their media markers could not be written, so their media stay closed to the public. Check the media volume, then use "Rebuild media index" in Maintenance (cause in the server log)`,
 			);
 		}
 		return { written: rows.length, deleted: 0 };

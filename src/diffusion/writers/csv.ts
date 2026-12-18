@@ -34,13 +34,13 @@
  */
 
 import { trimEndChars } from '../../core/concepts/linear_text.ts';
-import { mkdirDurably } from '../../core/files/durable.ts';
 import { neutralizeSpreadsheetFormula } from '../../core/files/spreadsheet_formula.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
 import {
 	ArtifactEventLog,
 	createZip,
+	ensurePublishedDir,
 	type FullExportCheckpoint,
 	FullExportFile,
 	fileTargetDirLabel,
@@ -201,7 +201,7 @@ class CsvWriterSession implements WriterSession {
 
 	/** File-target "schema" = the run directory exists. */
 	async ensureSchema(): Promise<void> {
-		mkdirDurably(this.targetDir);
+		ensurePublishedDir(this.targetDir);
 		this.schemaEnsured = true;
 	}
 

@@ -247,16 +247,24 @@ All identifier segments run through the existing `identifier_gate.ts` tipo valid
 - ONE judge: `unmountedMediaReason(root, folder)`. A root with none of the media type folders, or
   a type folder with none of its quality folders, is unmounted or never installed. A fresh install
   is neither: the installer provisions the whole tree, and boot never creates it from nothing.
-- Directories under the media root are created by `ensureMediaDir` ONLY; it asks the judge and
+- Directories under the media root are created by `ensureMediaDir` / `createMediaDir`, by the file
+  writers' `ensurePublishedDir` and by the marker store's `makeStoreDir`: each asks the judge and
   refuses with `media.not_configured`. A door whose directory may already stand on the mount point
   (staging, the CSV import folder, the marker store, the published-files root, the archive
-  restore's plan) calls `assertMediaMounted` itself. Readers that take absence as evidence (the RAG
-  image source, the public-tier scan) ask the same judge.
-- Not asked by the login hook (MEDIA_PROTECTION.md §2).
+  restore's plan) calls `assertMediaMounted` itself.
+- Asked at the point of use, not only when a run opens: the volume can go in between. A file
+  withdrawal asks before it lists (`recordFilesToWithdraw`), so "no file there" on a bare mount
+  point stays pending and is never settled as withdrawn.
+- Readers that take absence as evidence ask too: the RAG image source, the media-index diff, the
+  public-tier scan (which lists the stores it could not compare in `unreachable`).
+- A SQL publication is NOT refused: its rows live in MariaDB and a text-only install may have no
+  media. Markers it could not write are an error line of the run; a republication or the media
+  index rebuild writes them.
+- Not asked by protection.ts (MEDIA_PROTECTION.md §2).
 - Not seen: a mount point that already holds an installed-looking tree on the system disk; a type
   folder's own volume that was missing during a boot (boot completes an installed root).
-- Gate: `media_tree_provision_native` "media write doors" (doors driven on a bare root, and a
-  census of raw mkdir calls).
+- Gates: `media_tree_provision_native` "media write doors" (doors driven on a bare root),
+  `test_media_root_tripwire` RULE 9 (every raw creating call in a file that reaches the media root).
 
 ### 5.3 Spawn discipline (`media/engine/spawn.ts`)
 - **Argv arrays only, never a shell.** No `sh -c`, no string interpolation, no `.sh` files. Categorically stronger than PHP's `escapeshellarg` — arguments never traverse a shell parser, so there is nothing to escape. PHP's self-deleting `.sh` launcher (`exec_::exec_sh_file`) is NOT ported.

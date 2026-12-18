@@ -54,7 +54,7 @@ import {
 import { sessionWallClockCutoff } from '../db/db_timestamp.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { recordEpoch } from '../db/record_generation.ts';
-import { DedaloError } from '../errors/index.ts';
+import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { fsyncDirectory } from '../files/durable.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
 import { nameOrLabelOf } from '../ontology/labels.ts';
@@ -2083,6 +2083,25 @@ export interface RebuildMediaIndexReport {
 	targets: number;
 }
 
+type MediaIndexTarget = { database_name: string; table_name: string; section_tipo: string };
+
+/** The store's rebuild; a throw is `media.operation_failed`, its cause in the log only. */
+async function runNativeRebuild(
+	ops: NativeMediaIndexOps,
+	targets: MediaIndexTarget[],
+): ReturnType<NativeMediaIndexOps['rebuild']> {
+	try {
+		return await ops.rebuild(targets);
+	} catch (error) {
+		// the store's own typed refusal (the media volume is not there) names the cause: keep it
+		if (isDedaloError(error) && error.spec.category === 'unavailable') throw error;
+		throw new DedaloError('media.operation_failed', {
+			cause: error,
+			coordinates: { operation: 'rebuild_media_index', targets: targets.length },
+		});
+	}
+}
+
 /**
  * PHP dd_diffusion_api::rebuild_media_index — resolve EVERY sql/socrata
  * publication target of the diffusion map and regenerate the
@@ -2097,7 +2116,7 @@ export interface RebuildMediaIndexReport {
  */
 export async function rebuildMediaIndex(): Promise<RebuildMediaIndexReport> {
 	const { getAllMediaIndexTargets } = await import('./diffusion_map.ts');
-	let targets: { database_name: string; table_name: string; section_tipo: string }[];
+	let targets: MediaIndexTarget[];
 	try {
 		targets = await getAllMediaIndexTargets();
 	} catch (error) {
@@ -2123,15 +2142,7 @@ export async function rebuildMediaIndex(): Promise<RebuildMediaIndexReport> {
 		});
 	}
 
-	let native: Awaited<ReturnType<NativeMediaIndexOps['rebuild']>>;
-	try {
-		native = await nativeMediaIndexOps.rebuild(targets);
-	} catch (error) {
-		throw new DedaloError('media.operation_failed', {
-			cause: error,
-			coordinates: { operation: 'rebuild_media_index', targets: targets.length },
-		});
-	}
+	const native = await runNativeRebuild(nativeMediaIndexOps, targets);
 	const errors = native.errors ?? [];
 	if (native.ok !== true) {
 		// The store's own sentence is engine-authored (never caller data), so it

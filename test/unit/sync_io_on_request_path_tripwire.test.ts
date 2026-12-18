@@ -346,7 +346,10 @@ const SCANNED_CALL_FLOOR = 60;
 // 49 → 50 (2026-11-23, retired-key rename): src/config/env_retired_rename.ts
 // reads/appends ../private/.env ONCE at boot (config.ts) or in the updater's
 // spawned rename entry, before any listener — env.ts's class; never per request.
-const CEILING_FILES = 50;
+// 50 → 46 (2026-12-18, sibling of RCZ-175): the csv/json/markdown/xml writers create their
+// directories through files.ts ensurePublishedDir (already ledgered), which asks whether the
+// media volume is mounted first.
+const CEILING_FILES = 46;
 // 93 → 88 (2026-09-30, OPS-2 review): the backup's hand-written process-record
 // writes left backup.ts when the dump became a registered maintenance job.
 // 88 → 86 (2026-10-01, DIFF-1/PERF-2): files.ts stages through a numeric fd
@@ -386,7 +389,9 @@ const CEILING_FILES = 50;
 // 143 → 146 (2026-11-23, retired-key rename): env_retired_rename.ts — the .env
 // read, the read-back after the append, the smoke child's read of the live file;
 // boot/updater-entry only (see the files ceiling). MEASURED: 146.
-const CEILING_CALLS = 146;
+// 146 → 137 (2026-12-18): ten directory-creating call sites became the one in files.ts.
+// MEASURED: 137.
+const CEILING_CALLS = 137;
 
 const EXEMPTIONS: { file: string; reason: string }[] = [
 	{
@@ -588,34 +593,14 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 			'the media publication marker store: its markers are ZERO-BYTE files written async, and what it does sync is one DirectoryBarrier flush per batch (durable.ts) over the marker directories it changed, plus the parents of levels mkdir created — directory-entry flushes bounded by the directories touched, never by media bytes; reached from a publication run and from the unpublish of a record delete',
 	},
 	{
-		file: 'src/diffusion/writers/csv.ts',
-		reason:
-			'creates the diffusion run target directory once per run (durable.ts mkdirDurably: a parent-directory fsync per created level); a background operator-driven publication, not a served request',
-	},
-	{
 		file: 'src/diffusion/writers/files.ts',
 		reason:
-			'reads one manifest part file while a diffusion close merges/zips the run; the diffusion run is a background operator-driven publication, not a served request',
-	},
-	{
-		file: 'src/diffusion/writers/json.ts',
-		reason:
-			'creates the diffusion run target directory once per run (durable.ts mkdirDurably: a parent-directory fsync per created level); a background operator-driven publication, not a served request',
-	},
-	{
-		file: 'src/diffusion/writers/markdown.ts',
-		reason:
-			'creates the diffusion run target directory once per run (durable.ts mkdirDurably: a parent-directory fsync per created level); a background operator-driven publication, not a served request',
+			'reads one manifest part file while a diffusion close merges/zips the run, and creates the run directories for every writer (ensurePublishedDir: a parent-directory fsync per created level); the diffusion run is a background operator-driven publication, not a served request',
 	},
 	{
 		file: 'src/diffusion/writers/rdf.ts',
 		reason:
 			'the RDF writer fsyncs the merged document before its rename at commit; the diffusion run is a background operator-driven publication, not a served request',
-	},
-	{
-		file: 'src/diffusion/writers/xml.ts',
-		reason:
-			'creates the diffusion run target directory once per run (durable.ts mkdirDurably: a parent-directory fsync per created level); a background operator-driven publication, not a served request',
 	},
 	{
 		file: 'src/server.ts',

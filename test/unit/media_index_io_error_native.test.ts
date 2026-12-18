@@ -14,10 +14,12 @@
  * and releases publication-target advisory locks on the lane database.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DedaloError } from '../../src/core/errors/index.ts';
+import * as mountedTree from '../../src/core/media/mounted_tree.ts';
 import {
 	applyTableState,
 	diffMediaIndex,
@@ -102,6 +104,24 @@ describe('media_index: an unreadable store directory aborts, never reads as "not
 			code: 'EACCES',
 		});
 		expect(await exists(`pub/${K}`)).toBe(true);
+	});
+
+	test('a volume that goes after the publication opened: the creating call refuses, no store directory appears', async () => {
+		const gone = spyOn(mountedTree, 'assertMediaMounted')
+			.mockImplementation(() => {
+				throw new DedaloError('media.not_configured');
+			})
+			.mockImplementationOnce(() => {}); // mounted when the door asked
+		try {
+			await expect(applyTableState('db1', 't1', 'test3', [7], [])).rejects.toMatchObject({
+				code: 'media.not_configured',
+			});
+		} finally {
+			gone.mockRestore();
+		}
+		expect(await exists('dbs')).toBe(false);
+		await applyTableState('db1', 't1', 'test3', [7], []); // control: the volume is back
+		expect(await exists(`dbs/db1/t1/${K}`)).toBe(true);
 	});
 
 	test('hasPubMarker throws on an unreadable pub/ (a copy round never withdraws on it)', async () => {

@@ -12,12 +12,14 @@
  * around as `shot-1.jpg` and the assertions would drift.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import * as mountedTree from '../../src/core/media/mounted_tree.ts';
 import { requireMediaRoot } from '../../src/core/media/path.ts';
 import { MEDIA_FILENAME_GRAMMAR } from '../../src/core/media/protection.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
@@ -571,6 +573,43 @@ describe.if(DB_READY)(
 			section_tipo: AUTHZ_SECTION,
 			section_id: String(recordId),
 			component_tipo: AUTHZ_TEXT_AREA,
+		});
+
+		test('an unmounted media volume answers 503 media.not_configured at both upload doors, never "upload rejected", logged under the request id', async () => {
+			const jpeg = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46])], {
+				type: 'image/jpeg',
+			});
+			const session = writer();
+			const requests = {
+				upload: multipartRequest(jpeg, {
+					cookie: `dedalo_ts_session=${session.token}`,
+					csrf: session.csrf,
+				}),
+				web_image: ckeditorRequest(jpeg, 'pic.jpg', session, coordinates()),
+			};
+			for (const [door, request] of Object.entries(requests)) {
+				const gone = spyOn(mountedTree, 'assertMediaMounted').mockImplementation(() => {
+					throw new DedaloError('media.not_configured', { message: 'zz volume is not there' });
+				});
+				const lines: string[] = [];
+				const logged = spyOn(console, 'error').mockImplementation((...parts) => {
+					lines.push(String(parts[0]));
+				});
+				let res: Response;
+				try {
+					res = await handleRequest(request, context);
+				} finally {
+					gone.mockRestore();
+					logged.mockRestore();
+				}
+				const body = (await res.json()) as ErrBody & { request_id: string };
+				expect(res.status, door).toBe(503);
+				expect(body.error.code, door).toBe('media.not_configured');
+				expect(body.error.message, door).not.toContain('zz volume'); // the reason is for the log
+				const named = lines.filter((line) => line.includes(`[req ${body.request_id}]`));
+				expect(named, door).toHaveLength(1);
+				expect(named[0], door).toContain('media.not_configured');
+			}
 		});
 
 		const webStaging = (user = AUTHZ_CONTROL_USER_ID): string => stagingDir(user, 'web');

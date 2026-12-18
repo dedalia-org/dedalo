@@ -79,6 +79,7 @@ import {
 } from '../../core/files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../core/files/temp_path.ts';
 import { openZipStream, type ZipStreamWriter } from '../../core/files/zip.ts';
+import { assertMediaMounted } from '../../core/media/mounted_tree.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import {
 	type ArtifactEvent,
@@ -146,6 +147,16 @@ export function planColumnNames(section: SectionPlan): string[] {
 }
 
 /**
+ * THE creating call of every file writer: durable (mkdirDurably), and refused on an unmounted
+ * media volume at each call — a run can outlive the mount its open() saw
+ * (core/media/mounted_tree.ts). A files root outside the media root is not judged.
+ */
+export function ensurePublishedDir(dir: string, barrier?: DirectoryBarrier): void {
+	assertMediaMounted(dir);
+	mkdirDurably(dir, barrier);
+}
+
+/**
  * Atomic AND durable write (core/files/durable.ts): mkdir -p parents, write
  * `<final>.tmp-<random>`, fsync it, rename it over the final path, then make
  * the directory entry durable — at once, or at `barrier`'s flush (a writer
@@ -160,7 +171,7 @@ export function atomicWriteFile(
 	barrier?: DirectoryBarrier,
 ): void {
 	const dir = dirname(finalPath);
-	mkdirDurably(dir, barrier);
+	ensurePublishedDir(dir, barrier);
 	const tempPath = tempPathFor(finalPath);
 	try {
 		const fd = openSync(tempPath, 'w');
@@ -372,7 +383,7 @@ export async function createZip(
 	zipPath: string,
 	options: CreateZipOptions = {},
 ): Promise<{ entries: number }> {
-	mkdirDurably(dirname(zipPath));
+	ensurePublishedDir(dirname(zipPath));
 	const tempPath = tempPathFor(zipPath);
 	// A numeric descriptor (core/files/durable.ts): synchronous writes, fsynced
 	// before the rename, the directory fsynced after it — the archive a close
@@ -738,7 +749,7 @@ export class FullExportFile {
 	async append(text: string): Promise<void> {
 		if (this.fd === null) {
 			await this.settleResume();
-			mkdirDurably(dirname(this.partialPath));
+			ensurePublishedDir(dirname(this.partialPath));
 			const created = !existsSync(this.partialPath);
 			this.fd = openSync(this.partialPath, this.started ? 'a' : 'w');
 			this.entryPending ||= created;

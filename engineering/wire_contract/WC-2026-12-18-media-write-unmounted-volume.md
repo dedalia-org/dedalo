@@ -18,9 +18,18 @@ longer looked empty to the readers that ask whether it is mounted.
   folders, or the file's own type folder holds none of its quality folders.
 - The CSV tool's file LISTING is refused too: it creates the user's import folder.
 - An archive restore with media to copy refuses before the ontology and the rows.
+  If the volume goes while the rows are written, the copy refuses and the same restore resumes.
+- The upload endpoint no longer answers `media.upload_rejected` (400) for a server fault: an
+  `unavailable` error keeps its own code and status, and every refusal is logged with its request id.
+- The question is asked at each write and withdrawal, not only when a run opens.
 - An unpublish keeps its pending entry and is retried: "no file there" on a bare mount point is not
-  a withdrawn file.
-- The public-tier scan refuses instead of reporting every marker as missing.
+  a withdrawn file. In a run it is reported as not fully unpublished.
+- A SQL publication still publishes its rows. Markers it could not write are now an error line of
+  the run (before: the server log only), for any cause.
+- The public-tier scan does not compare the stores of an unmounted volume: `detail.unreachable`
+  lists `media marker store` / `published files`. The MariaDB tables are compared as before.
+- The media-index rebuild and reconcile answer `media.not_configured` instead of
+  `media.operation_failed` or an "in sync" report.
 - Unchanged: login and its `.publication/auth` markers, the boot pass
   (WC-2026-11-30-media-tree-boot-never-from-nothing), every read of a file, and the
   `DEDALO_DIFFUSION_FILES_ROOT` override outside the media root, which is not judged.
@@ -28,9 +37,12 @@ longer looked empty to the readers that ask whether it is mounted.
 ## Compatibility
 
 A media root no installer ever provisioned is refused until it is: run the installer, or create
-one type folder and restart.
+one type folder and restart. Until then its file unpublishes stay pending, its SQL runs report the
+missing markers, and the media-index reconcile and rebuild fail.
 
 ## Fixture interaction (DEC-14b)
 
-None. Gates: `media_tree_provision_native` "media write doors", `raw_roundtrip_native` (restore),
-`rag_image_source`.
+None. Gates: `media_tree_provision_native` "media write doors" (unpublish, open run, reconcile,
+rebuild and scan included), `media_upload_endpoint` (the wire), `diffusion_runner_native` (the SQL
+run's error line), `raw_roundtrip_native` (restore), `rag_image_source`,
+`test_media_root_tripwire` RULE 9.

@@ -112,10 +112,14 @@ export const CONSOLIDATED_ARTIFACT_NAMES: Readonly<Record<string, readonly strin
  * per-record file plus, for rdf, the legacy `{base}_*.rdf` variants (PHP
  * delete_record_file legacy glob). Shared by the delete door, the reconcile
  * file-ghost apply and the writers' own removeRecords — one listing.
+ * THROWS on an unmounted media volume, asked HERE and not only when the root was resolved:
+ * a run or a lock wait can outlive the mount, and "no file" on the bare mount point would
+ * settle a withdrawal that never happened.
  */
 export function recordFilesToWithdraw(filePath: string, type: string): string[] {
 	const slash = filePath.lastIndexOf('/');
 	const dir = filePath.slice(0, slash);
+	assertMediaMounted(dir);
 	const files = existsSync(filePath) ? [filePath] : [];
 	if (type !== 'rdf' || !existsSync(dir)) return files;
 	return [...files, ...rdfLegacyVariants(dir, filePath.slice(slash + 1).replace(/\.rdf$/, ''))];
@@ -150,6 +154,7 @@ export function withdrawRecordFiles(
 	recordFiles: readonly string[],
 ): number {
 	if (recordFiles.length === 0) return 0;
+	assertMediaMounted(dir); // ENOENT below means "already gone" only on the volume itself
 	for (const name of CONSOLIDATED_ARTIFACT_NAMES[type] ?? []) unlinkIfPresent(`${dir}/${name}`);
 	let unlinked = 0;
 	for (const path of recordFiles) {

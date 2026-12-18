@@ -9,8 +9,10 @@
  * So directories under the media root are created by ONE call, {@link ensureMediaDir}, which
  * asks the one judge (type_folders.ts unmountedMediaReason) first; a door whose directory may
  * already stand on the mount point (staging, the CSV import folder, the marker store) asks
- * {@link assertMediaMounted} itself. Gate: media_tree_provision_native "media write doors"
- * (every door driven over an unmounted root, plus a census of raw mkdir calls).
+ * {@link assertMediaMounted} itself. So does a door that takes "no file there" as "withdrawn",
+ * and a long run asks at each write: the volume can go after the run opened. Gates:
+ * media_tree_provision_native "media write doors" (the doors driven over an unmounted root) and
+ * test_media_root_tripwire RULE 9 (every raw mkdir site under the media root, counted).
  *
  * THE ROOT JUDGED IS THE CONFIGURED ONE, found by the path: a path outside it (the job
  * registry, a session sidecar) is not media and passes. An explicit `mediaRoot` override is
@@ -54,7 +56,14 @@ export function assertMediaMounted(path: string): void {
  * directory under the media root. A directory that already stands is left as it is.
  */
 export function ensureMediaDir(dir: string, options: { mode: number }): void {
-	if (existsSync(dir)) return;
+	if (!existsSync(dir)) createMediaDir(dir, options);
+}
+
+/**
+ * The same for a caller that asks on EVERY write and needs the first level created (or
+ * undefined), as mkdirSync answers it, for its own durability step.
+ */
+export function createMediaDir(dir: string, options: { mode: number }): string | undefined {
 	assertMediaMounted(dir);
-	mkdirSync(dir, { recursive: true, mode: options.mode });
+	return mkdirSync(dir, { recursive: true, mode: options.mode });
 }

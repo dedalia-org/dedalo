@@ -38,12 +38,12 @@
 import { existsSync, statSync } from 'node:fs';
 import { isRegexWhitespace } from '../../core/concepts/linear_text.ts';
 import { MD_ZIP_NAME } from '../../core/diffusion_bridge/published_files.ts';
-import { mkdirDurably } from '../../core/files/durable.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
 import {
 	atomicWriteFile,
 	createZip,
+	ensurePublishedDir,
 	fileTargetDirLabel,
 	formatTargetDir,
 	manifestPaths,
@@ -176,7 +176,7 @@ class MarkdownWriterSession implements WriterSession {
 
 	/** File-target "schema" = the run directory exists. */
 	async ensureSchema(): Promise<void> {
-		mkdirDurably(this.targetDir);
+		ensurePublishedDir(this.targetDir);
 		this.schemaEnsured = true;
 	}
 

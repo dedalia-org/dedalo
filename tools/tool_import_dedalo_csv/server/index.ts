@@ -991,6 +991,7 @@ const VALIDATE_SAMPLE_ROWS = 20;
 async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 	const files = Array.isArray(ctx.options.files) ? (ctx.options.files as CsvImportFile[]) : [];
 	if (files.length === 0) throw invalidRequest('Missing files');
+	importDir(ctx.userId); // no import folder (an unmounted volume) refuses the request, not each file
 
 	const result: Record<string, unknown>[] = [];
 	for (const distinct of distinctImportFiles(files)) {
@@ -1129,6 +1130,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const files = Array.isArray(ctx.options.files) ? (ctx.options.files as CsvImportFile[]) : [];
 	if (files.length === 0) throw invalidRequest('Missing files');
+	importDir(ctx.userId); // no import folder (an unmounted volume) refuses the request, not each file
 	// NO TIME-MACHINE OPT-OUT (decision D1, WC bulk-revert-undo-log). PHP's
 	// `time_machine_save` flag is retired: every save of a run records its
 	// BEFORE/AFTER undo pair and a visible after-row, because a run that left no
