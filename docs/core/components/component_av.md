@@ -168,14 +168,14 @@ computed by `buildMediaLocation()` (same module) and confined inside the media r
 
 A `component_av` is created as an ontology node whose `model` is `component_av`. Its `parent` is the section (or grouper) it belongs to, and its `section_tipo` wires it into that section. Being a media component it is normally declared non-translatable.
 
-Node definition (shape):
+Node definition (shape; `rsc35` is the audiovisual file of the Audiovisual section `rsc167`, inside its `section_group` `rsc7`):
 
 ```json
 {
-    "tipo"         : "rsc167",
+    "tipo"         : "rsc35",
     "model"        : "component_av",
-    "parent"       : "rsc197",
-    "section_tipo" : "rsc197",
+    "parent"       : "rsc7",
+    "section_tipo" : "rsc167",
     "lg-eng"       : "Audiovisual",
     "lg-spa"       : "Audiovisual",
     "translatable" : false,
@@ -183,24 +183,24 @@ Node definition (shape):
 }
 ```
 
-Realistic `properties` block for an oral-history recording wired to a timecoded transcription, that also names a sibling text field for the uploaded filename and buckets files by 1000:
+Realistic `properties` block for a recording wired to its timecoded transcription (`rsc36`, a `component_text_area`), that also names the sibling text field for the uploaded filename (`rsc398`) and buckets files by 1000:
 
 ```json
 {
     "max_items_folder" : 1000,
-    "target_filename"  : "rsc53",
+    "target_filename"  : "rsc398",
     "observe": [
         {
             "client": { "event": "click_tag_tc", "perform": { "function": "go_to_time" } },
-            "component_tipo": "rsc171"
+            "component_tipo": "rsc36"
         },
         {
             "client": { "event": "key_up_esc", "perform": { "function": "play_pause" } },
-            "component_tipo": "rsc171"
+            "component_tipo": "rsc36"
         },
         {
             "client": { "event": "key_up_f2", "perform": { "function": "get_data_tag" } },
-            "component_tipo": "rsc171"
+            "component_tipo": "rsc36"
         }
     ]
 }
@@ -224,7 +224,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 
 ### initial_media_path
 
-- **Values:** object keyed by component tipo -> path string (e.g. `{"rsc167": "/my_custom_name"}`), declared on the **section** node.
+- **Values:** object keyed by component tipo -> path string (e.g. `{"rsc35": "/my_custom_name"}`), declared on the **section** node.
 - **Effect:** inserts a fixed path segment between `folder` and `quality`, letting an instance store its files in a custom sub-tree. Read by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`) and applied by `buildMediaLocation()` (`src/core/media/path.ts`) — one implementation shared by all five media models.
 
 ### max_items_folder

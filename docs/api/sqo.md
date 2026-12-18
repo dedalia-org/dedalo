@@ -1425,7 +1425,7 @@ Example: give me the first 10 records of Numismatic objects [numisdata4](https:/
                 {
                     "component_tipo": "rsc85",
                     "model": "component_input_text",
-                    "section_tipo": "rsc194"
+                    "section_tipo": "rsc197"
                 }
             ]
         }
@@ -1441,19 +1441,19 @@ FROM (
     SELECT DISTINCT ON (nu4.section_id) nu4.section_id,
     nu4.section_tipo,
     nu4.relation,
-    (jsonb_path_query_first(j_numisdata159_rsc194.string, '$.rsc85[*] ? (@.lang == "lg-nolan")')->>'value') as rsc85_order
+    (jsonb_path_query_first(j_numisdata159_rsc197.string, '$.rsc85[*] ? (@.lang == "lg-nolan")')->>'value') as rsc85_order
     FROM matrix AS nu4
     -- Collections (numisdata159) locators live in nu4's OWN 'relation' column;
     -- unnest them and join the target Person record (no separate 'relations' table in v7)
     LEFT JOIN LATERAL jsonb_array_elements(nu4.relation->'numisdata159') AS rel_j1 ON true
-    LEFT JOIN matrix AS j_numisdata159_rsc194
+    LEFT JOIN matrix AS j_numisdata159_rsc197
       -- the locator id joins only when it IS a record address (no leading zero,
       -- int4): a padded external id or an opaque one ('Q42') joins nothing
-      ON j_numisdata159_rsc194.section_id = (CASE WHEN (CASE WHEN rel_j1->>'section_id' ~ '^(-?[1-9][0-9]*|0)$'
+      ON j_numisdata159_rsc197.section_id = (CASE WHEN (CASE WHEN rel_j1->>'section_id' ~ '^(-?[1-9][0-9]*|0)$'
             AND length(rel_j1->>'section_id') <= 11
             THEN (rel_j1->>'section_id')::bigint BETWEEN -2147483648 AND 2147483647 ELSE false END)
           THEN (rel_j1->>'section_id')::int END)
-     AND j_numisdata159_rsc194.section_tipo = (rel_j1->>'section_tipo')::text
+     AND j_numisdata159_rsc197.section_tipo = (rel_j1->>'section_tipo')::text
     WHERE (nu4.section_tipo='numisdata4') AND nu4.section_id>0
     ORDER BY nu4.section_id ASC
 ) main_select
@@ -1486,7 +1486,7 @@ Example: give me the first 10 records of Numismatic objects [numisdata4](https:/
                 {
                     "component_tipo": "rsc85",
                     "model": "component_input_text",
-                    "section_tipo": "rsc194"
+                    "section_tipo": "rsc197"
                 }
             ]
         }
@@ -1502,19 +1502,19 @@ FROM (
     SELECT DISTINCT ON (nu4.section_id) nu4.section_id,
     nu4.section_tipo,
     nu4.relation,
-    (jsonb_path_query_first(j_numisdata159_rsc194.string, '$.rsc85[*] ? (@.lang == "lg-nolan")')->>'value') as rsc85_order
+    (jsonb_path_query_first(j_numisdata159_rsc197.string, '$.rsc85[*] ? (@.lang == "lg-nolan")')->>'value') as rsc85_order
     FROM matrix AS nu4
     -- Collections (numisdata159) locators live in nu4's OWN 'relation' column;
     -- unnest them and join the target Person record (no separate 'relations' table in v7)
     LEFT JOIN LATERAL jsonb_array_elements(nu4.relation->'numisdata159') AS rel_j1 ON true
-    LEFT JOIN matrix AS j_numisdata159_rsc194
+    LEFT JOIN matrix AS j_numisdata159_rsc197
       -- the locator id joins only when it IS a record address (no leading zero,
       -- int4): a padded external id or an opaque one ('Q42') joins nothing
-      ON j_numisdata159_rsc194.section_id = (CASE WHEN (CASE WHEN rel_j1->>'section_id' ~ '^(-?[1-9][0-9]*|0)$'
+      ON j_numisdata159_rsc197.section_id = (CASE WHEN (CASE WHEN rel_j1->>'section_id' ~ '^(-?[1-9][0-9]*|0)$'
             AND length(rel_j1->>'section_id') <= 11
             THEN (rel_j1->>'section_id')::bigint BETWEEN -2147483648 AND 2147483647 ELSE false END)
           THEN (rel_j1->>'section_id')::int END)
-     AND j_numisdata159_rsc194.section_tipo = (rel_j1->>'section_tipo')::text
+     AND j_numisdata159_rsc197.section_tipo = (rel_j1->>'section_tipo')::text
     WHERE (nu4.section_tipo='numisdata4') AND nu4.section_id>0
     ORDER BY nu4.section_id ASC
 ) main_select
@@ -1526,7 +1526,7 @@ LIMIT 10;
 
 Defines the path to follow to reach the component used in the order.
 
-Sections are connected by locators, and the path must be followed to locate the component in the target section. For example, the Numismatic object section [numisdata4](https://dedalo.dev/ontology/numisdata4) has a component named Collection [numisdata159](https://dedalo.dev/ontology/numisdata159) that points to the People section [rsc194](https://dedalo.dev/ontology/rsc194). To order by the name of the collection person, the component Name [rsc85](https://dedalo.dev/ontology/rsc85) in the Person section must be located. To do that, the path defines the components to follow up to the target.
+Sections are connected by locators, and the path must be followed to locate the component in the target section. For example, the Numismatic object section [numisdata4](https://dedalo.dev/ontology/numisdata4) has a component named Collection [numisdata159](https://dedalo.dev/ontology/numisdata159) that points to the People section [rsc197](https://dedalo.dev/ontology/rsc197). To order by the name of the collection person, the component Name [rsc85](https://dedalo.dev/ontology/rsc85) in the Person section must be located. To do that, the path defines the components to follow up to the target.
 
 ```mermaid
     graph LR
@@ -1547,7 +1547,7 @@ The component is defined using the [ddo](dd_object.md) definition. The graph abo
   {
     "component_tipo": "rsc85",
     "model": "component_input_text",
-    "section_tipo": "rsc194"
+    "section_tipo": "rsc197"
   }
 ]
 ```
@@ -1575,7 +1575,7 @@ Example: give me the first 10 records of Numismatic objects [numisdata4](https:/
                 {
                     "component_tipo": "rsc85",
                     "model": "component_input_text",
-                    "section_tipo": "rsc194"
+                    "section_tipo": "rsc197"
                 }
             ]
         }
@@ -1591,19 +1591,19 @@ FROM (
     SELECT DISTINCT ON (nu4.section_id) nu4.section_id,
     nu4.section_tipo,
     nu4.relation,
-    (jsonb_path_query_first(j_numisdata159_rsc194.string, '$.rsc85[*] ? (@.lang == "lg-nolan")')->>'value') as rsc85_order
+    (jsonb_path_query_first(j_numisdata159_rsc197.string, '$.rsc85[*] ? (@.lang == "lg-nolan")')->>'value') as rsc85_order
     FROM matrix AS nu4
     -- Collections (numisdata159) locators live in nu4's OWN 'relation' column;
     -- unnest them and join the target Person record (no separate 'relations' table in v7)
     LEFT JOIN LATERAL jsonb_array_elements(nu4.relation->'numisdata159') AS rel_j1 ON true
-    LEFT JOIN matrix AS j_numisdata159_rsc194
+    LEFT JOIN matrix AS j_numisdata159_rsc197
       -- the locator id joins only when it IS a record address (no leading zero,
       -- int4): a padded external id or an opaque one ('Q42') joins nothing
-      ON j_numisdata159_rsc194.section_id = (CASE WHEN (CASE WHEN rel_j1->>'section_id' ~ '^(-?[1-9][0-9]*|0)$'
+      ON j_numisdata159_rsc197.section_id = (CASE WHEN (CASE WHEN rel_j1->>'section_id' ~ '^(-?[1-9][0-9]*|0)$'
             AND length(rel_j1->>'section_id') <= 11
             THEN (rel_j1->>'section_id')::bigint BETWEEN -2147483648 AND 2147483647 ELSE false END)
           THEN (rel_j1->>'section_id')::int END)
-     AND j_numisdata159_rsc194.section_tipo = (rel_j1->>'section_tipo')::text
+     AND j_numisdata159_rsc197.section_tipo = (rel_j1->>'section_tipo')::text
     WHERE (nu4.section_tipo='numisdata4') AND nu4.section_id>0
     ORDER BY nu4.section_id ASC
 ) main_select

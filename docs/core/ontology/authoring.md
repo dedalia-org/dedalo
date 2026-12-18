@@ -95,17 +95,17 @@ authoritative field list is the `DdOntologyRow` / `DdOntologyNode` interface in
 ```jsonc
 {
     "tipo":            "oh1",                 // string  — node id (TLD + number)
-    "parent":          "dd324",              // string|null — immediate container tipo
-    "term":            { "lg-eng": "Oral History Interview",
-                         "lg-spa": "Entrevista" }, // object|null — labels per language
+    "parent":          "dd323",              // string|null — immediate container tipo
+    "term":            { "lg-eng": "Oral History",
+                         "lg-spa": "Historia Oral" }, // object|null — labels per language
     "model":           "section",            // string|null — functional role
     "model_tipo":      "dd6",                // string|null — tipo of the model node (dd6 = section)
-    "order_number":    5,                    // int|null — position among siblings
+    "order_number":    1,                    // int|null — position among siblings
     "tld":             "oh",                 // string — namespace (Oral History)
-    "relations":       [ { "tipo": "tch7" }, { "tipo": "rsc167" } ], // array|null — linked nodes
-    "properties":      { "color": "#2d8894" }, // object|null — config descriptor (see below)
+    "relations":       null,                 // array|null — linked nodes, e.g. [ { "tipo": "rsc75" } ]
+    "properties":      { "color": "#86458c" }, // object|null — config descriptor (see below)
     "is_model":        false,                // bool — true only for model nodes (dd2 subtree)
-    "is_translatable": false,                // bool — true ⇒ data stored per language
+    "is_translatable": true,                 // bool — true ⇒ data stored per language
     "is_main":         false,                // bool — true only for <tld>0 root nodes
     "propiedades":     "{}"                  // string — DEPRECATED v5 JSON, compatibility only
 }
@@ -554,18 +554,18 @@ import { readDdOntologyRow } from 'src/core/db/dd_ontology.ts';
 
 const node = await getNode('oh1');
 node.model;        // 'section'
-node.parent;        // 'dd324'
-node.relations;     // [{tipo:'tch7'}, {tipo:'rsc167'}]
+node.parent;        // 'dd323'
+node.relations;     // null (this node links to nothing)
 node.properties;    // object | null (plain read, treat as read-only)
-node.translatable;  // false
+node.translatable;  // true
 
-const label = await getTermByTipo('oh1', 'lg-eng'); // 'Oral History Interview'
-const modelName = await getModelByTipo('oh25');      // 'component_input_text'
+const label = await getTermByTipo('oh1', 'lg-eng'); // 'Oral History'
+const modelName = await getModelByTipo('oh25');      // 'component_portal'
 
 // full raw row (tld, model_tipo, is_model, is_main, order_number, propiedades)
 const row = await readDdOntologyRow('oh1');
 row.tld;          // 'oh'
-row.order_number; // 5
+row.order_number; // 1
 ```
 
 ### Compile one edited node into the runtime table

@@ -112,9 +112,9 @@ Node definition (shape):
 
 ```json
 {
-    "tipo"         : "oh14",
+    "tipo"         : "oh16",
     "model"        : "component_input_text",
-    "parent"       : "oh1",
+    "parent"       : "oh2",
     "section_tipo" : "oh1",
     "lg-eng"       : "Title",
     "lg-spa"       : "Título",

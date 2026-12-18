@@ -141,7 +141,7 @@ Node definition (shape):
     "parent"       : "rsc302",
     "section_tipo" : "rsc302",
     "lg-eng"       : "Original language",
-    "lg-spa"       : "Lengua original",
+    "lg-spa"       : "Idioma original",
     "translatable" : false,
     "properties"   : { }
 }

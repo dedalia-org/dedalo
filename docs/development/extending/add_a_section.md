@@ -57,7 +57,7 @@ suffix is exactly the `section_tipo` that ends up in the `matrix` table.
 ```json
 {
   "tipo": "rsc197",
-  "parent": "tch188",
+  "parent": "rsc203",
   "model": "section",
   "model_tipo": "dd6",
   "tld": "rsc",
@@ -86,24 +86,23 @@ in its own physical table.
 A section's columns are its **component children**. Create each field as a node
 whose:
 
-- `parent` = the section tipo (logical ownership), and
-- `parent_grouper` = the layout container it renders under (the section itself,
-  or a `section_group` / `section_tab` from step 4).
+- `parent` = the node that contains it: the section itself, or a
+  `section_group` / `section_tab` of it from step 4.
 
 Pick each component's `model` for what it stores — see
 [Add a component](add_a_component.md) for the base-class decision and the full
 component checklist. Literal components (e.g. `component_input_text`) store their
 value in the record's typed JSONB columns; relation-bearing components
 (e.g. `component_portal`) write [locators](../../core/locator.md) into the
-record's shared `relations` array, which the **section** owns (see
+record's `relation` column, keyed by the component's tipo, which the **section** owns (see
 [Relations are section-owned](../../core/sections/index.md#relations-are-section-owned)).
 
 ```json
 [
   { "tipo": "rsc85", "model": "component_input_text",
-    "parent": "rsc197", "parent_grouper": "rsc197", "lg-eng": "Name" },
+    "parent": "rsc197", "lg-eng": "Name" },
   { "tipo": "rsc86", "model": "component_input_text",
-    "parent": "rsc197", "parent_grouper": "rsc197", "lg-eng": "Surname" }
+    "parent": "rsc197", "lg-eng": "Surname" }
 ]
 ```
 
@@ -129,18 +128,19 @@ section_group · section_group_div · section_tab · tab
 ```
 
 To add a panel, create a `section_group` (or `section_tab`) node under the
-section, then point your component children's `parent_grouper` at that grouper
-instead of at the section. The component's `parent` stays the section — only the
-*layout* placement moves. See [section_group](../../core/sections/section_group.md)
+section, then make it the `parent` of your component children in place of the
+section. They still belong to the section, which owns every node beneath it.
+`parent_grouper` is not a field you author: the built context derives it from
+`parent`. See [section_group](../../core/sections/section_group.md)
 and [section_tab](../../core/sections/section_tab.md) for the grouper reference.
 
 ```json
 [
-  { "tipo": "rsc197a", "model": "section_group",
-    "parent": "rsc197", "parent_grouper": "rsc197", "lg-eng": "Identity" },
+  { "tipo": "rsc76", "model": "section_group",
+    "parent": "rsc197", "lg-eng": "Identification" },
 
   { "tipo": "rsc85", "model": "component_input_text",
-    "parent": "rsc197", "parent_grouper": "rsc197a", "lg-eng": "Name" }
+    "parent": "rsc76", "lg-eng": "Name" }
 ]
 ```
 
@@ -180,35 +180,37 @@ the response from your nodes — no code deploy and no schema migration.
 ## Worked example — a "People" section
 
 A minimal People section with two literal fields and one relation to
-interviews, stored in the shared `matrix` table (no `matrix_table` relation
+family units, stored in the shared `matrix` table (no `matrix_table` relation
 authored). This mirrors the full
 [worked example in the sections concept doc](../../core/sections/index.md#worked-example-a-people-section).
 
 ```json
 [
-  { "tipo": "rsc197", "model": "section", "parent": "tch188",
+  { "tipo": "rsc197", "model": "section", "parent": "rsc203",
     "model_tipo": "dd6", "tld": "rsc",
     "lg-eng": "People", "lg-spa": "Personas" },
 
-  { "tipo": "rsc197a", "model": "section_group",
-    "parent": "rsc197", "parent_grouper": "rsc197", "lg-eng": "Identity" },
+  { "tipo": "rsc76", "model": "section_group",
+    "parent": "rsc197", "lg-eng": "Identification" },
 
   { "tipo": "rsc85", "model": "component_input_text",
-    "parent": "rsc197", "parent_grouper": "rsc197a", "lg-eng": "Name" },
+    "parent": "rsc76", "lg-eng": "Name" },
 
   { "tipo": "rsc86", "model": "component_input_text",
-    "parent": "rsc197", "parent_grouper": "rsc197a", "lg-eng": "Surname" },
+    "parent": "rsc76", "lg-eng": "Surname" },
 
-  { "tipo": "rsc198", "model": "component_portal",
-    "parent": "rsc197", "parent_grouper": "rsc197", "lg-eng": "Interviews",
-    "relations": [ /* target section/components: the interview section */ ] }
+  { "tipo": "rsc1435", "model": "component_portal",
+    "parent": "rsc197", "lg-eng": "Family unit",
+    "properties": {
+      "source": { "mode": "external", "section_to_search": ["rsc424"] }
+    } }
 ]
 ```
 
 A saved record then lives in `matrix` as `(section_tipo = "rsc197", section_id = N)`
-with `data` holding `rsc85`/`rsc86` values plus the shared `relations` array for
-the portal — no other wiring. Regenerate, add it to a menu, and the section is
-fully usable: list, edit, search and the relations bag all come from the generic
+with the `rsc85`/`rsc86` values in its `string` column and the portal's locators
+in `relation`, under `rsc1435` — no other wiring. Regenerate, add it to a menu, and the section is
+fully usable: list, edit, search and the relations all come from the generic
 section-read engine.
 
 ## When engine code is warranted
@@ -230,10 +232,10 @@ component (its `descriptor.ts` `column`), not in the section engine — see
 
 - **Forgetting to regenerate.** The editable layer is not the runtime layer. An
   un-compiled section will not load. Always regenerate the TLD after editing.
-- **`parent` vs `parent_grouper` confusion.** `parent` is logical ownership
-  (always the section); `parent_grouper` is layout placement (the section, a
-  `section_group`, or a `section_tab`). Mixing them up drops fields from the form
-  or detaches them from the section.
+- **Looking for `parent_grouper` in the node.** You author only `parent` (the
+  section, or a `section_group` / `section_tab` of it). `parent_grouper` appears
+  in the built context and follows from `parent`; see
+  [Ontology authoring](../../core/ontology/authoring.md#the-ontology-node-json-shape).
 - **Expecting a grouper to store data.** `section_group` / `section_group_div` /
   `section_tab` / `tab` are layout only — they hold no value and emit no tools.
 - **Authoring a `matrix_table` relation you did not mean to.** Without it the

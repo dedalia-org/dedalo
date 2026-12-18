@@ -101,7 +101,7 @@ In `edit` mode the datum also ships a `datalist`: the complete ontology hierarch
     "tipo"        : "rsc85",
     "section_tipo": "rsc197",
     "model"       : "component_input_text",
-    "label"       : "Title",
+    "label"       : "Name",
     "parent"      : "rsc76",
     "ar_parent"   : ["rsc197", "rsc76"]
 }

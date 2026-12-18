@@ -25,8 +25,7 @@ construction.
 ## Role
 
 In the ontology, a section's components are not children of the section
-directly; they hang under one or more `section_group` nodes via
-`parent_grouper`, which is what lets the editor render named, collapsible
+directly; they hang under one or more `section_group` nodes, which is what lets the editor render named, collapsible
 groups of fields (see the
 [Architecture overview tree](../architecture_overview.md#the-areas-sections-components-data-hierarchy),
 where the People section holds a `section_group` that in turn holds the Name
@@ -71,9 +70,9 @@ data-bearing components.
 for. Its context is built by the same generic path every ontology node goes
 through:
 
-- In the **ontology**, a component declares the group as its `parent_grouper`
-  (the *layout* parent; the component's `parent` may still be the section
-  itself, per the containment rule the structure walk enforces).
+- In the **ontology**, a component is placed in the group by its `parent`: the
+  group node itself. `parent_grouper` is not a node field; the built context
+  derives it from that `parent`.
 - On the **server**, `isGrouperModel(model)` is what the structure-context
   build (and the children-traversal law) checks to recognise a grouper node;
   the same `buildCore()` / entry-stamping path that resolves a component
@@ -87,8 +86,8 @@ through:
 ```text
 section (rsc197)
 └── section_group  (layout, no data)   ← this model
-        ├── component_input_text  Name     (parent_grouper = section_group)
-        └── component_input_text  Surname   (parent_grouper = section_group)
+        ├── component_input_text  Name     (parent = section_group)
+        └── component_input_text  Surname   (parent = section_group)
 ```
 
 ## The emitted context
@@ -107,7 +106,7 @@ resolves to `'section_group'` (or the legacy `section_group_div`, remapped by
             "tipo": "rsc76",
             "section_tipo": "rsc197",
             "model": "section_group",
-            "label": "Identity",
+            "label": "Identification",
             "permissions": 2,
             "tools": [],
             "buttons": [],

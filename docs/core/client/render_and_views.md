@@ -284,7 +284,7 @@ Given a ddo for a single-line text field:
 {
     "context" : {
         "model"        : "component_input_text",
-        "tipo"         : "oh14",
+        "tipo"         : "oh16",
         "section_tipo" : "oh1",
         "label"        : "Title",
         "mode"         : "edit",
@@ -314,7 +314,7 @@ The render path:
 Resulting DOM:
 
 ```text
-<div class="wrapper_component component_input_text oh14 oh1_oh14 edit view_default">
+<div class="wrapper_component component_input_text oh16 oh1_oh16 edit view_default">
   <div class="label">Title</div>
   <div class="buttons_container">
     <div class="buttons_fold"><span class="button add"></span> … tools …</div>
@@ -328,7 +328,7 @@ Resulting DOM:
 ```
 
 The ontology CSS (`context.css`) is registered as a rule for
-`oh1_oh14.oh14.edit` via `set_element_css` — never inlined. A later
+`oh1_oh16.oh16.edit` via `set_element_css` — never inlined. A later
 data edit triggers `render({render_level:'content'})`, which rebuilds only the
 `content_data` node and splices it via `wrapper.content_data.replaceWith(...)`,
 leaving the wrapper, label and buttons untouched.
@@ -337,7 +337,7 @@ The same ddo in **list** mode (`self.list()` →
 `view_default_list_input_text.render`) collapses to:
 
 ```text
-<div class="wrapper_component component_input_text oh14 oh1_oh14 list view_default">
+<div class="wrapper_component component_input_text oh16 oh1_oh16 list view_default">
   <span>Hello world</span>
 </div>
 ```

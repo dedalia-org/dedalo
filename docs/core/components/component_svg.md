@@ -132,7 +132,7 @@ Node definition (shape, taken from a real instance — `rsc855` *Vectorial* in s
     "model"        : "component_svg",
     "parent"       : "rsc302",
     "section_tipo" : "rsc302",
-    "lg-eng"       : "Vector drawing",
+    "lg-eng"       : "Vector",
     "lg-spa"       : "Vectorial",
     "translatable" : false,
     "properties"   : { }

@@ -105,10 +105,10 @@ Node definition (shape):
 {
     "tipo"         : "tch191",
     "model"        : "component_check_box",
-    "parent"       : "tch2",
-    "section_tipo" : "tch2",
-    "lg-eng"       : "Acquisition type",
-    "lg-spa"       : "Tipo de adquisición",
+    "parent"       : "tch103",
+    "section_tipo" : "tch10",
+    "lg-eng"       : "Form of entry",
+    "lg-spa"       : "Forma de ingreso",
     "translatable" : false,
     "properties"   : { }
 }

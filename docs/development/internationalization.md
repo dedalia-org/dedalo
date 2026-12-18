@@ -146,9 +146,9 @@ The label of a **field or a section** is the `lg-*` term carried on that ontolog
 
 ```json
 {
-    "tipo"         : "oh14",
+    "tipo"         : "oh16",
     "model"        : "component_input_text",
-    "parent"       : "oh1",
+    "parent"       : "oh2",
     "section_tipo" : "oh1",
     "lg-eng"       : "Title",
     "lg-spa"       : "Título",

@@ -12,8 +12,8 @@
  * and the docs-authoring law that forbids it had no mechanical gate: an earlier
  * review fixed three instances and the rest stayed.
  *
- * THE LAW (`scripts/lib/doc_tipo_census.ts`): in every published page, each
- * innermost object of a fenced block is judged against
+ * THE LAW (`scripts/lib/doc_tipo_census.ts`): in every published page, EVERY
+ * object of a fenced block, at every depth, is judged by its own keys against
  * `install/import/ontology/<release>/*.copy.gz` read offline — `unknown` (a
  * vendored-TLD tipo that is no node), `wrong_model` (a `model` beside the
  * `tipo` that is neither its stored model nor its runtime alias), and
@@ -21,23 +21,32 @@
  * path-step `component_tipo` beside a `section_tipo` that neither owns it nor
  * is a virtual of the section that does), and `wrong_grouper` (RCY-332: a ddo's
  * `parent_grouper` that is not a grouper — section_group/tab/the section — or
- * groups another section's form than the ddo's `tipo`). A locator's `component_tipo` (its from-component) is not judged; a
+ * groups another section's form than the ddo's `tipo`). A ddo's
+ * `section_tipo: "self"` is read from the request config's literal
+ * `sqo.section_tipo` (RCZ-232). A node definition is also held to the node's own
+ * terms, translatability and parent (RCZ-216: a nested `"properties": { }` hid
+ * every definition from an innermost-only census, and five pages taught a wrong
+ * one). A locator's `component_tipo` (its from-component) is not judged; a
  * TLD the release does not vendor (an install's own, the repo's `test`/`zz*`
  * fixtures) cannot be verified offline and is skipped.
  *
- * THE BANK is shrink-only: findings measured when the gate landed, in pages
- * another lane held uncommitted edits to (so this lane could not correct them
- * in the same commit). A banked entry that stops firing is red too — delete it.
+ * THE BANK is empty and shrink-only: a finding is corrected, not banked.
  *
  * HONEST LIMIT: prose and inline code are not read (`set_element_css('oh1_rsc75')`
- * in page.md is not an object), and a `parent` key is not judged. Those are
- * reviewed by the docs-authoring checklist, not this gate.
+ * in page.md is not an object), a ddo's `parent` is not judged, and a `label`
+ * beside no `model` is taken as an authored override. Those are reviewed by the
+ * docs-authoring checklist, not this gate.
  */
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { docTipoCensus, judgeObject } from '../../scripts/lib/doc_tipo_census.ts';
+import {
+	docTipoCensus,
+	type FencedObject,
+	fencedObjects,
+	judgeObject,
+} from '../../scripts/lib/doc_tipo_census.ts';
 import {
 	loadVendoredOntology,
 	owningSection,
@@ -61,14 +70,20 @@ const BANK = JSON.parse(readFileSync(BANK_PATH, 'utf8')) as {
 };
 const BANKED: ReadonlyMap<string, string> = new Map(Object.entries(BANK.entries));
 /** Shrink-only: today's size; the file's `max` may only fall. */
-const BANKED_MAX = 2;
+const BANKED_MAX = 0;
 
 const census = docTipoCensus(REPO);
 const nodes = loadVendoredOntology(REPO);
 const vendored = vendoredTlds(nodes);
 const modelNames = new Set([...nodes.values()].flatMap((node) => node.model ?? []));
 const judge = (text: string) =>
-	judgeObject(nodes, vendored, modelNames, text).map((finding) => finding.problem);
+	// the last object to close is the outermost: the one written
+	judgeObject(
+		nodes,
+		vendored,
+		modelNames,
+		fencedObjects(`\`\`\`json\n${text}\n\`\`\``).at(-1) as FencedObject,
+	).map((finding) => finding.problem);
 
 describe('doc example tipos resolve against the vendored ontology (RCY-340)', () => {
 	test('the corpus is real: the release, the published pages, their fenced objects', () => {
@@ -213,5 +228,72 @@ describe('doc example tipos resolve against the vendored ontology (RCY-340)', ()
 		expect(
 			judge(`{ "tipo": "${portalChild.tipo}", "parent_grouper": "${portalChild.parent}" }`),
 		).toEqual([]);
+	});
+
+	test('planted controls: an object is judged at every depth, and "self" is the request config’s section (RCZ-216/232)', () => {
+		const all = [...nodes.values()];
+		const field = all.find(
+			(node) =>
+				node.model === 'component_input_text' &&
+				node.translatable === true &&
+				node.terms['lg-eng'] !== undefined &&
+				owningSection(nodes, node.tipo) !== null &&
+				node.parent !== owningSection(nodes, node.tipo),
+		) as VendoredNode;
+		const owner = owningSection(nodes, field.tipo) as string;
+		const stranger = all.find(
+			(node) =>
+				node.model === 'section' && realSection(nodes, node.tipo) !== realSection(nodes, owner),
+		) as VendoredNode;
+		const definition = (over: Record<string, unknown>) =>
+			judge(
+				JSON.stringify({
+					tipo: field.tipo,
+					model: field.model,
+					parent: field.parent,
+					'lg-eng': field.terms['lg-eng'],
+					translatable: true,
+					properties: {},
+					...over,
+				}),
+			);
+		expect(definition({})).toEqual([]);
+		expect(definition({ parent: owner })).toEqual([]);
+		expect(definition({ model: 'component_image' })).toEqual(['wrong_model']);
+		expect(definition({ 'lg-eng': 'No such term' })).toEqual(['wrong_label']);
+		expect(definition({ 'lg-eng': undefined, term: { 'lg-eng': 'No such term' } })).toEqual([
+			'wrong_label',
+		]);
+		expect(definition({ translatable: false })).toEqual(['wrong_translatable']);
+		expect(definition({ parent: stranger.tipo })).toEqual(['wrong_parent']);
+		// a child object's keys are the child's: they never complete nor contradict its holder
+		expect(definition({ properties: { model: 'component_image', label: 'x' } })).toEqual([]);
+
+		/** What the census says of a whole block, every depth included. */
+		const block = (value: unknown) =>
+			fencedObjects(`\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``).flatMap((object) =>
+				judgeObject(nodes, vendored, modelNames, object).map((finding) => finding.problem),
+			);
+		const config = (sqo: unknown, section = 'self') => ({
+			request_config: [
+				{ sqo, show: { ddo_map: [{ tipo: field.tipo, section_tipo: section, parent: 'self' }] } },
+			],
+		});
+		const literal = (...value: string[]) => ({ section_tipo: [{ value, source: 'section' }] });
+		expect(block(config(literal(owner)))).toEqual([]);
+		expect(block(config(literal(stranger.tipo)))).toEqual(['wrong_section']);
+		expect(block(config({ section_tipo: [stranger.tipo] }))).toEqual(['wrong_section']);
+		expect(block(config({ section_tipo: stranger.tipo }))).toEqual(['wrong_section']);
+		// any of the targets may hold it; an explicit section ignores the sqo
+		expect(block(config(literal(stranger.tipo, owner)))).toEqual([]);
+		expect(block(config(literal(stranger.tipo), owner))).toEqual([]);
+		// resolved at run time: nothing literal to judge against
+		expect(
+			block(config({ section_tipo: [{ value: [stranger.tipo], source: 'hierarchy_types' }] })),
+		).toEqual([]);
+		// the line a finding names is the object's own
+		expect(
+			fencedObjects('intro\n```json\n[\n  { "a": 1 },\n  { "b": { } }\n]\n```').map((o) => o.line),
+		).toEqual([4, 5, 5]);
 	});
 });

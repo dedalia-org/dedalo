@@ -84,8 +84,8 @@ The tool is configured, not called: the element's `properties->tool_config` supp
       {
         "mode": "list",
         "role": "section_to_cataloging",
-        "tipo": "numisdata27",
-        "section_tipo": "numisdata27",
+        "tipo": "numisdata3",
+        "section_tipo": "numisdata3",
         "properties": { "css": { } }
       },
       {

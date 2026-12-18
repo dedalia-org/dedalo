@@ -166,9 +166,9 @@ The minimal node JSON:
 {
     "tipo"         : "dd133",
     "model"        : "component_password",
-    "parent"       : "dd119",
-    "lg-eng"       : ["Password"],
-    "lg-spa"       : ["Contraseña"]
+    "parent"       : "dd129",
+    "lg-eng"       : "Password",
+    "lg-spa"       : "Contraseña"
 }
 ```
 

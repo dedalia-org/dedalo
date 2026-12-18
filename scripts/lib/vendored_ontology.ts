@@ -9,7 +9,8 @@
  * TLD's ontology section (`numisdata0`), 4 relation JSON, 5 string JSON. A
  * node's tipo is its TLD (`ontology7`) + section_id; its model is the
  * `ontology43` name of the node `ontology6` points at; its parent is
- * `ontology15`; its relations (a virtual section's real section) `ontology10`.
+ * `ontology15`; its relations (a virtual section's real section) `ontology10`;
+ * its terms `ontology5`; whether its data is translatable `ontology8`.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -24,6 +25,10 @@ export interface VendoredNode {
 	model: string | null;
 	parent: string | null;
 	relations: string[];
+	/** The node's term in every language it has one (`ontology5`). */
+	terms: Readonly<Record<string, string>>;
+	/** `ontology8`: does its data vary by language? Null when the node does not say. */
+	translatable: boolean | null;
 }
 
 interface Locator {
@@ -50,7 +55,12 @@ export function vendoredReleaseDir(repoRoot: string): string {
 /** Every node of the vendored release, by tipo. */
 export function loadVendoredOntology(repoRoot: string): Map<string, VendoredNode> {
 	const dir = vendoredReleaseDir(repoRoot);
-	const rows: { sectionId: string; sectionTipo: string; relation: Record<string, unknown> }[] = [];
+	const rows: {
+		sectionId: string;
+		sectionTipo: string;
+		relation: Record<string, unknown>;
+		terms: Record<string, string>;
+	}[] = [];
 	const tldOf = new Map<string, string>();
 	const modelName = new Map<string, string>();
 	for (const file of readdirSync(dir).filter((name) => name.endsWith('.copy.gz'))) {
@@ -60,14 +70,20 @@ export function loadVendoredOntology(repoRoot: string): Map<string, VendoredNode
 			const columns = line.split('\t');
 			const sectionId = columns[0] ?? '';
 			const sectionTipo = columns[1] ?? '';
-			const strings = copyJson(columns[4]) as Record<string, { value?: string }[] | undefined>;
+			const strings = copyJson(columns[4]) as Record<
+				string,
+				{ lang?: string; value?: string }[] | undefined
+			>;
 			const tld = strings.ontology7?.[0]?.value;
 			if (typeof tld === 'string') tldOf.set(sectionTipo, tld);
 			const name = strings.ontology43?.[0]?.value;
 			if (typeof name === 'string' && typeof tld === 'string') {
 				modelName.set(`${tld}${sectionId}`, name);
 			}
-			rows.push({ sectionId, sectionTipo, relation: copyJson(columns[3]) });
+			const terms = Object.fromEntries(
+				(strings.ontology5 ?? []).map((item) => [item.lang ?? '', item.value ?? '']),
+			);
+			rows.push({ sectionId, sectionTipo, relation: copyJson(columns[3]), terms });
 		}
 	}
 	const tipoOf = (locator: Locator): string =>
@@ -79,11 +95,15 @@ export function loadVendoredOntology(repoRoot: string): Map<string, VendoredNode
 		const tipo = `${tldOf.get(row.sectionTipo) ?? row.sectionTipo.replace(/0$/, '')}${row.sectionId}`;
 		const modelRef = first(row.relation, 'ontology6');
 		const parent = first(row.relation, 'ontology15');
+		const translatable = first(row.relation, 'ontology8');
 		nodes.set(tipo, {
 			tipo,
 			model: modelRef === undefined ? null : (modelName.get(tipoOf(modelRef)) ?? null),
 			parent: parent === undefined ? null : tipoOf(parent),
 			relations: ((row.relation.ontology10 as Locator[] | undefined) ?? []).map(tipoOf),
+			terms: row.terms,
+			// dd64, the yes/no list: 1 = yes
+			translatable: translatable === undefined ? null : Number(translatable.section_id) === 1,
 		});
 	}
 	return nodes;

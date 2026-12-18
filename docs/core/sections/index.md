@@ -422,12 +422,13 @@ flowchart TB
     S --> G(("rsc76<br/>section_group<br/>Identification"))
     G --> C1(("rsc85<br/>component_input_text<br/>Name"))
     G --> C2(("rsc86<br/>component_input_text<br/>Surname"))
-    G --> C3(("rsc1435<br/>component_portal<br/>Family unit"))
+    S --> F(("rsc1559<br/>section_group<br/>Family"))
+    F --> C3(("rsc1435<br/>component_portal<br/>Family unit"))
 ```
 
 **Diagram — section → components composition.** The section node (`rsc75`) is
-a child of an area. Its components hang off the layout grouper `rsc76`
-(a `section_group`), which is what `parent_grouper` resolves to in the emitted
+a child of an area. Its components hang off the layout groupers `rsc76` and
+`rsc1559` (each a `section_group`), which is what `parent_grouper` resolves to in the emitted
 context. Literal components such as `rsc85`/`rsc86` store their values in the
 section record's typed columns; relation-bearing components such as the portal
 `rsc1435` write locators into the record's `relation` column, under their own
@@ -477,7 +478,7 @@ real tipo through the ontology resolver's "VIRTUAL SECTION fallback"
 ## Worked example — a "People" section
 
 Putting it all together: a minimal People section with two literal text fields
-and one relation to interviews.
+and one relation to family units.
 
 ### 1. Ontology nodes (the definition / the "schema")
 
@@ -496,7 +497,7 @@ against; another install numbers its own nodes differently.
   { "tipo": "rsc86", "model": "component_input_text", "parent": "rsc76",
     "lg-eng": "Surname", "lg-spa": "Apellidos", "lg-cat": "Cognoms" },
 
-  { "tipo": "rsc1435", "model": "component_portal", "parent": "rsc76",
+  { "tipo": "rsc1435", "model": "component_portal", "parent": "rsc1559",
     "lg-eng": "Family unit", "lg-spa": "Unidad familiar",
     "properties": {
       "view": "default",
@@ -508,8 +509,8 @@ against; another install numbers its own nodes differently.
 
 `rsc197` is a **virtual** section: its `relations` column carries
 `[{"tipo":"rsc75"}]`, so it borrows the children of the real section `rsc75`
-(`rsc76` is that section's `section_group` grouper, which is why the components
-hang off `rsc76` rather than off `rsc197`). That `relations` key is the ontology
+(`rsc76` and `rsc1559` are that section's `section_group` groupers, which is why
+the components hang off them rather than off `rsc197`). That `relations` key is the ontology
 node's, not a record's.
 
 ### 2. The stored record (the "row" in `matrix`)

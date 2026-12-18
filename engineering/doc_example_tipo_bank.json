@@ -1,8 +1,5 @@
 {
-	"_doc": "doc_example_tipo_tripwire bank (RCY-340): findings measured 2026-12-11 in pages another lane held uncommitted edits to. SHRINK-ONLY: correcting a page means deleting its row; a row that no longer fires is red. Key = '<file>|<detail>' as scripts/lib/doc_tipo_census.ts words it.",
-	"max": 2,
-	"entries": {
-		"docs/api/sqo.md|rsc85 belongs to rsc75, the example puts it in rsc194": "page dirty in another lane on 2026-12-11; rsc194 is a field_varchar, the step needs numisdata159’s target section (4 examples)",
-		"docs/development/extending/add_a_section.md|rsc198 is exclude_elements, the example says component_portal": "page dirty in another lane on 2026-12-11"
-	}
+	"_doc": "doc_example_tipo_tripwire bank (RCY-340): empty since 2026-12-18 (the two rows of 2026-12-11 were corrected). SHRINK-ONLY: correcting a page means deleting its row; a row that no longer fires is red. Key = '<file>|<detail>' as scripts/lib/doc_tipo_census.ts words it.",
+	"max": 0,
+	"entries": {}
 }

@@ -243,7 +243,7 @@ This document does **not** re-explain the architecture or the wire format — se
         "sqo": {
           "section_tipo": [
             {
-              "value": ["numisdata4"],
+              "value": ["numisdata3"],
               "source": "section"
             }
           ]
@@ -690,7 +690,7 @@ This document does **not** re-explain the architecture or the wire format — se
         "show": {
           "ddo_map": [
             {
-              "tipo": "numisdata27",
+              "tipo": "numisdata151",
               "section_tipo": "self",
               "parent": "self"
             }
@@ -735,7 +735,7 @@ The full list of `interface` keys, their defaults, and what each controls is the
         "show": {
           "ddo_map": [
             {
-              "tipo": "numisdata27",
+              "tipo": "numisdata151",
               "section_tipo": "self",
               "parent": "self"
             }

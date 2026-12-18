@@ -177,14 +177,13 @@ Create `client/dedalo/core/component_phone/css/component_phone.less` (plus per-v
 
 ## 8. Create the ontology node(s)
 
-The model now exists; instantiate it. Create an ontology node with `model: "component_phone"` whose `parent`/`section_tipo` wire it into a section (or a section grouper). The `lg-*` terms are the field label; translatability and `properties` come from the node.
+The model now exists; instantiate it. Create an ontology node with `model: "component_phone"` whose `parent` is a section, or a grouper of it — here `rsc77`, the *Contact* group of the People section. `component_phone` is this guide's own example, so no shipped node has it: the new node's `tipo` is its TLD plus the id of the record you create. The `lg-*` terms are the field label; translatability and `properties` come from the node.
 
 ``` json
 {
-    "tipo"         : "tch443",
     "model"        : "component_phone",
-    "parent"       : "tch1",
-    "section_tipo" : "tch1",
+    "parent"       : "rsc77",
+    "section_tipo" : "rsc197",
     "lg-eng"       : "Contact phone",
     "lg-spa"       : "Teléfono de contacto",
     "properties"   : { "mandatory": false }

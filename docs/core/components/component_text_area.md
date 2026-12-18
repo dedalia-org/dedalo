@@ -190,7 +190,7 @@ Minimal node JSON:
     "parent"        : "rsc167",
     "section_tipo"  : "rsc167",
     "translatable"  : true,
-    "lg-eng"        : "Description / AV transcription",
+    "lg-eng"        : "Description / transcription",
     "lg-spa"        : "Descripción / transcripción av"
 }
 ```

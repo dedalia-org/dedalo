@@ -213,20 +213,26 @@ method; the resolver above is two plain functions.
 
 ### Declaring a button (ontology node)
 
-A `button_import` attached to a section, configured to dispatch a tool and to
+A `button_import` attached to a section (`tch136` of the tangible-heritage
+section `tch7`, its `ddo_map` shortened), configured to dispatch a tool and to
 get a custom CSS class on the client:
 
 ```json
 {
-    "tipo"   : "rsc500",
-    "parent" : "rsc197",
+    "tipo"   : "tch136",
+    "parent" : "tch7",
     "model"  : "button_import",
-    "lg-eng" : "Import",
+    "lg-eng" : "Add images",
     "properties" : {
         "css"         : { "style": "import_files" },
         "tool_config" : {
-            "tool_import" : {
-                "ddo_map": [ { "tipo": "rsc85", "section_tipo": "rsc197" } ]
+            "tool_import_files" : {
+                "import_mode": "section",
+                "ddo_map": [
+                    { "role": "component_option", "tipo": "tch141", "default": true, "map_name": "B",
+                      "section_id": "self", "section_tipo": "self", "target_section_tipo": "rsc170" },
+                    { "role": "target_component", "tipo": "rsc29", "section_tipo": "rsc170" }
+                ]
             }
         }
     }
@@ -241,12 +247,12 @@ The `tool_config` above is meant to resolve into a `properties` object and a
 ```json
 {
     "context": {
-        "tipo"    : "rsc197",
+        "tipo"    : "tch7",
         "model"   : "section",
         "buttons" : [
-            { "type":"button", "tipo":"rsc500", "model":"button_import",
-              "label":"Import", "properties":{ "css":{"style":"import_files"} },
-              "tools":[ { "type":"tool", "model":"tool_import", "name":"tool_import" } ] },
+            { "type":"button", "tipo":"tch136", "model":"button_import",
+              "label":"Add images", "properties":{ "css":{"style":"import_files"} },
+              "tools":[ { "type":"tool", "model":"tool_import_files", "name":"tool_import_files" } ] },
             { "type":"button", "tipo":"...", "model":"button_new",
               "label":"New", "properties":{}, "tools":null }
         ]
@@ -264,7 +270,7 @@ dropped entirely (excluded model), and the surviving buttons carry no
 ```json
 {
     "context": {
-        "tipo"    : "rsc197",
+        "tipo"    : "tch7",
         "model"   : "section",
         "buttons" : [
             { "typo":"ddo", "type":"button", "tipo":"...", "model":"button_new",

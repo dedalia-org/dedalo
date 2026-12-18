@@ -233,7 +233,7 @@ Node definition (the canonical placement is the Users section `dd128`, tipo `dd4
     "model"         : "component_filter_records",
     "parent"        : "dd128",
     "section_tipo"  : "dd128",
-    "lg-eng"        : "Filter records by id",
+    "lg-eng"        : "Records filter",
     "translatable"  : false
 }
 ```
