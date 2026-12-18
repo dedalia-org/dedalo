@@ -2097,9 +2097,8 @@ export class MediaJobManager {
 		return toolGrant === undefined ? null : { grant: toolGrant, operator: false };
 	}
 
-	/** The per-job side tables a submit's options fill: its terminal callback, its operator class. */
-	private registerSubmitOptions(id: string, meta: JobSubmitMeta): void {
-		if (meta.onTerminal !== undefined) this.terminalCallbacks.set(id, meta.onTerminal);
+	/** Mark a submit as an OPERATOR job when it may take the lane's reserved slot. */
+	private registerOperatorClass(id: string, meta: JobSubmitMeta): void {
 		if (this.takesOperatorSlot(meta)) this.operatorJobs.add(id);
 	}
 
@@ -2195,7 +2194,10 @@ export class MediaJobManager {
 		this.registry.set(id, record);
 		this.armPfileBeat();
 		this.indexLive(record);
-		this.registerSubmitOptions(id, meta);
+		// The terminal callback is stored HERE, in submit's own body: the RCY-239 census
+		// (mcp_stdio_write_hooks_native) derives submit's slot from this store.
+		if (meta.onTerminal !== undefined) this.terminalCallbacks.set(id, meta.onTerminal);
+		this.registerOperatorClass(id, meta);
 		const controller = new AbortController();
 		this.controllers.set(id, controller);
 		try {

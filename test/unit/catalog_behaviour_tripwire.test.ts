@@ -202,6 +202,13 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 		definedIn: 'tools/tool_export/server/artifact_store.ts',
 	},
 	{
+		key: 'DEDALO_USER_STATS_SCHEDULER_ENABLED',
+		claim:
+			"the server aggregates every user's finished activity days once shortly after boot and nightly thereafter (RCZ-143)",
+		performedBy: 'startUserStatsScheduler',
+		definedIn: 'src/core/area_maintenance/user_stats_scheduler.ts',
+	},
+	{
 		key: 'DEDALO_UPLOAD_SERVICE_CHUNK_FILES',
 		claim: 'a file larger than this is segmented into chunks for upload',
 		performedBy: 'create_transfer',
@@ -216,9 +223,10 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
  * better). It may only shrink when a key genuinely leaves the catalog or stops
  * claiming a behaviour — which means lowering this number in the same change,
  * with the reason in the diff. Measured 2026-08-30: 14 rows; 15 with the
- * reconcile scheduler (S-10); 16 with the export artifacts sweeper (2026-09-23).
+ * reconcile scheduler (S-10); 16 with the export artifacts sweeper (2026-09-23);
+ * 17 with the user-stats nightly catch-up (RCZ-143, 2026-12-18).
  */
-const COVERAGE_FLOOR = 16;
+const COVERAGE_FLOOR = 17;
 
 /**
  * LEG B trigger: prose that promises an action the engine takes BY ITSELF —

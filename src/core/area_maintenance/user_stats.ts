@@ -532,16 +532,23 @@ async function lastSavedStatsDay(userId: number): Promise<string | null> {
 	return civilDay(lastStart.year, lastStart.month, lastStart.day);
 }
 
-/** A civil date as `YYYY-MM-DD`. */
+/**
+ * A civil date as `YYYY-MM-DD` — the stats' machine DAY KEY (sortable, compared with
+ * statsToday, bound as a SQL date), never a displayed value. Out-of-range parts roll
+ * over (day 0 = the previous month's last day), which is what addDays relies on.
+ * Serialized by the platform (toISOString of UTC midnight), not assembled by hand;
+ * setUTCFullYear, not Date.UTC, which maps years 0–99 onto 1900–1999.
+ */
 function civilDay(year: number, month: number, day: number): string {
-	return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+	const midnight = new Date(0);
+	midnight.setUTCFullYear(year, month - 1, day);
+	return midnight.toISOString().slice(0, 10);
 }
 
 /** `YYYY-MM-DD` shifted by whole days — calendar arithmetic, no clock (no DST hour). */
 function addDays(day: string, days: number): string {
 	const [year, month, dayNum] = day.split('-').map(Number) as [number, number, number];
-	const shifted = new Date(Date.UTC(year, month - 1, dayNum + days));
-	return civilDay(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, shifted.getUTCDate());
+	return civilDay(year, month, dayNum + days);
 }
 
 /**
@@ -610,10 +617,9 @@ export async function usersWithActivityToAggregate(
 	const users = (await sql.unsafe(
 		'SELECT section_id FROM matrix_users WHERE section_tipo = $1 ORDER BY section_id',
 		[USERS_SECTION],
-	)) as { section_id: number | string }[];
+	)) as { section_id: number }[];
 	const pending: number[] = [];
-	for (const { section_id } of users) {
-		const userId = Number(section_id);
+	for (const { section_id: userId } of users) {
 		const window = catchUpWindow(await lastSavedStatsDay(userId), today);
 		if (window !== null && (await hasActivityIn(userId, window.from, window.until))) {
 			pending.push(userId);

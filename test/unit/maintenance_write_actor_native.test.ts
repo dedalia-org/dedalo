@@ -292,8 +292,43 @@ describe('C. an operator-only writing reconcile refuses an apply with no actor',
 /** A literal superuser used as a write ACTOR (not compared against). */
 const ACTOR_PATTERNS: readonly RegExp[] = [
 	/\b(?:userId|actorUserId|actor)\s*:\s*(?:-1|SUPERUSER_ID)\b/,
-	/,\s*(?:-1|SUPERUSER_ID)\s*\)/,
 ];
+
+/** A literal superuser as a call's LAST argument — `-1` or SUPERUSER_ID before `)`. */
+const SUPERUSER_ARGUMENT = /,\s*(-1|SUPERUSER_ID)\s*\)/g;
+
+/**
+ * Callees whose `-1` argument is an OFFSET, never an actor: pure arithmetic that
+ * returns a value and writes nothing. The census asks whether the superuser reaches a
+ * write, so `addDays(today, -1)` is no hit — counting it reads the spelling, not the
+ * outcome. Named, a reason each; SUPERUSER_ID is an actor whatever the callee.
+ */
+const OFFSET_CALLEES: Readonly<Record<string, string>> = {
+	addDays:
+		'user_stats.ts calendar arithmetic: a `YYYY-MM-DD` day key shifted by whole days — returns a string, writes nothing',
+};
+
+/** The name called by the call whose closing `)` is at `close` in `line`, or null. */
+function calleeAt(line: string, close: number): string | null {
+	let depth = 0;
+	for (let index = close; index >= 0; index--) {
+		if (line[index] === ')') depth += 1;
+		else if (line[index] === '(' && --depth === 0) {
+			return /([A-Za-z_$][\w$]*)\s*$/.exec(line.slice(0, index))?.[1] ?? null;
+		}
+	}
+	return null;
+}
+
+/** Whether a line hands a literal superuser to a call as an ACTOR (an offset callee's `-1` is not one). */
+function passesSuperuserArgument(line: string): boolean {
+	for (const match of line.matchAll(SUPERUSER_ARGUMENT)) {
+		if (match[1] === 'SUPERUSER_ID') return true;
+		const callee = calleeAt(line, match.index + match[0].length - 1);
+		if (callee === null || OFFSET_CALLEES[callee] === undefined) return true;
+	}
+	return false;
+}
 
 /**
  * Exact exemptions: `file` + the trimmed line. Each must still match (shrink-only).
@@ -355,7 +390,9 @@ function actorLines(file: string, text: string): { file: string; line: string }[
 		.filter((line) => !line.startsWith('//') && !line.startsWith('*'))
 		.filter(
 			(line) =>
-				ACTOR_PATTERNS.some((pattern) => pattern.test(line)) || ACTORLESS_REBUILD.test(line),
+				ACTOR_PATTERNS.some((pattern) => pattern.test(line)) ||
+				passesSuperuserArgument(line) ||
+				ACTORLESS_REBUILD.test(line),
 		)
 		.map((line) => ({ file, line }));
 }
@@ -433,6 +470,20 @@ describe('D. census — no human-pressed maintenance door names the superuser as
 
 	test('no unexempted superuser actor', () => {
 		expect(hits.filter((hit) => !isExempt(hit))).toEqual([]);
+	});
+
+	test("the argument matcher: an offset callee's -1 is no actor; every other literal superuser argument is", () => {
+		// planted controls — the matcher decides by the CALL, not by the spelling `, -1)`
+		expect(passesSuperuserArgument('if (lastDay >= addDays(today, -1)) return null;')).toBe(false);
+		expect(passesSuperuserArgument('await saveDay(totals, userId, -1);')).toBe(true);
+		expect(passesSuperuserArgument('await saveDay(addDays(day, -1), -1);')).toBe(true);
+		expect(passesSuperuserArgument('await saveDay(addDays(day, -1), SUPERUSER_ID);')).toBe(true);
+		expect(passesSuperuserArgument('const day = addDays(today, SUPERUSER_ID);')).toBe(true);
+		// every offset callee is a real function of src/ — a stale name waives nothing
+		const sources = walk(join(REPO, 'src')).map((path) => readFileSync(path, 'utf8'));
+		for (const callee of Object.keys(OFFSET_CALLEES)) {
+			expect(sources.some((text) => new RegExp(`function ${callee}\\(`).test(text))).toBe(true);
+		}
 	});
 
 	test('every exemption still matches (shrink-only)', () => {
