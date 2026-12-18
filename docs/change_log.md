@@ -1799,14 +1799,6 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`.
 
-- **Nothing is written while the media volume is not mounted.**
-
-    When the media volume was not mounted, an upload created the media directories again on the empty mount point and stored the file on the system disk. Once the volume came back, that file was hidden behind it. Uploads, imports, processing, archive restores and publication are now refused and nothing is written: the user reads that media storage is not configured on this server, and the server log says which directory is missing and what to do. Logging in and editing text keep working. Withdrawals from publication wait and are retried once the volume is back.
-
-    An installation whose media root never held the media directories (a root prepared by hand, or an upgraded archive without any media) now has its uploads refused until they exist: run the installer, or create one of them, for example `image`, and restart the server. See [the media root parameter](./administration/configuration/config.md).
-
-    Wire contract: `WC-2026-12-18-media-write-unmounted-volume`.
-
 - **Each publication host keeps its own runtime record, so one host's undeletable files no longer block the others.**
 
     The engine records what it observes about each publication host: its API releases, its media
@@ -3247,7 +3239,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 112 entries"
+??? note "Wire contract — 111 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3358,7 +3350,6 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-login-held-source-bucket`
     - `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`
     - `WC-2026-12-18-mcp-tool-door`
-    - `WC-2026-12-18-media-write-unmounted-volume`
     - `WC-2026-12-18-rag-compare-scope-option`
     - `WC-2026-12-18-transcription-save-job-handle`
 
