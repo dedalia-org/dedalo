@@ -11,7 +11,7 @@
  *
  * `runTool` is the single execution chokepoint: input re-validation (the SDK
  * validates on the stdio path, but the HTTP bridge and the apply path enter
- * here directly), the write gates (opt-in, maintenance, section allowlist), and the error→envelope
+ * here directly), the maintenance gate, the write gates (opt-in, section allowlist), and the error→envelope
  * translation all live HERE — a tool module only ever contains pure handlers.
  */
 
@@ -93,6 +93,7 @@ export async function runTool(
 	// Every refusal below is a THROW inside the one try: the converter is the
 	// single place a failure becomes the structured error (registry code + hint).
 	try {
+		assertOpenToCaller(principal);
 		// THE STRUCTURAL WALK at the tool door both transports share (RCZ-024, K3:
 		// stdio and the HTTP bridge): a tool's arguments arrive inside the RQO's
 		// `options` bag — which the parse door's walk checks for depth only — or
@@ -106,7 +107,7 @@ export async function runTool(
 				publicMessage: `Invalid input for ${spec.name}: ${parsed.error.message}`,
 			});
 		}
-		if (spec.write) assertWriteAdmitted(spec, principal, gates, parsed.data);
+		if (spec.write) assertWriteAdmitted(spec, gates, parsed.data);
 		// Handlers return raw payloads and THROW on refusal; the envelope is
 		// applied here, once (a save outcome's own ok/message stays inside data).
 		// A Page result carries its pagination up to the envelope top level.
@@ -121,16 +122,22 @@ export async function runTool(
 }
 
 /**
- * What every WRITE tool call must pass before its handler, whichever transport
- * brought it: the surface's write opt-in, GATE 2b, the section allowlist.
- *
- * GATE 2b AT THE WRITE DOOR (RCZ-072): while maintenance is on, only root
- * writes. The dispatcher refuses an HTTP session at the request's first step;
- * the stdio server has no dispatcher, so its service account kept writing
- * through a data-version update or a move_locator run — the exact concurrent
- * writer those doors demand maintenance to exclude. Asked HERE, of the acting
- * principal, uncached, per call: it also stops the rest of a change plan (and any
- * other run that outlives its request's own gate) the moment root closes the server.
+ * GATE 2b AT THE TOOL DOOR (RCZ-072; owner ruling 2026-12-18 for reads): while
+ * maintenance is on, only root runs a tool, READ or write — the HTTP rule. The
+ * dispatcher refuses an HTTP session at the request's first step; the stdio server
+ * has no dispatcher, so its service account kept working through a data-version
+ * update or a move_locator run — a concurrent writer those doors demand maintenance
+ * to exclude, and a reader of half-migrated records. Asked HERE, first, of the
+ * acting principal, uncached, per call: it also stops the rest of a change plan (and
+ * any other run that outlives its request's own gate) the moment root closes the server.
+ */
+function assertOpenToCaller(principal: RegistryPrincipal): void {
+	if (refusedUnderMaintenance(principal.userId)) throw new DedaloError('auth.maintenance');
+}
+
+/**
+ * What every WRITE tool call must also pass before its handler, whichever transport
+ * brought it: the surface's write opt-in and the section allowlist.
  *
  * The ONE allowlist predicate (sectionOutsideAllowlist) has NO `size > 0`. An
  * allowlist that is PRESENT but EMPTY means "narrow to nothing", not "narrow to
@@ -143,14 +150,12 @@ export async function runTool(
  */
 function assertWriteAdmitted(
 	spec: ToolSpec,
-	principal: RegistryPrincipal,
 	gates: RegistryGates,
 	data: Record<string, unknown>,
 ): void {
 	if (gates.allowWrite !== true) {
 		throw new DedaloError('mcp.write_disabled', { coordinates: { tool: spec.name } });
 	}
-	if (refusedUnderMaintenance(principal.userId)) throw new DedaloError('auth.maintenance');
 	const sectionTipo = data.section_tipo;
 	if (typeof sectionTipo === 'string' && sectionOutsideAllowlist(gates, sectionTipo)) {
 		throw new DedaloError('perm.section_not_writable', {

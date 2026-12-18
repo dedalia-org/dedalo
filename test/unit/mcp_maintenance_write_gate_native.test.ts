@@ -1,5 +1,6 @@
 /**
- * MAINTENANCE HOLDS THE MCP WRITE DOOR TOO (RCZ-072, gate 2b's one rule).
+ * MAINTENANCE CLOSES THE MCP TOOL DOOR TOO (RCZ-072, gate 2b's one rule): writes, and
+ * READS as well (owner ruling 2026-12-18 — stdio follows the HTTP door).
  *
  * While `maintenance_mode` is on every session but root's is refused at the
  * dispatcher. The stdio MCP server has no dispatcher: its write-mode service
@@ -14,11 +15,15 @@
  *      client): the write tool answers auth.maintenance; CONTROL off: it creates.
  *   C  maintenance lifted between two calls of ONE server: the next call passes the
  *      gate (asked per call, never captured at startup).
+ *   E  EVERY registered tool, read and write, judged on the call alone (before its input
+ *      is looked at); root is refused by none of them.
+ *   F  a READ over the stdio server: refused while it is on, answered when it is lifted.
  *   D  census: the process entry points under src/ are exactly the reviewed ones, so
  *      a new long-lived process cannot arrive with an unjudged write door.
  *
- * Mutants (red here): the runTool gate deleted → A + B + C; the state read once at
- * server construction → C.
+ * Mutants (red here): the runTool gate deleted → A + B + C + E + F; asked of write tools
+ * only → E + F; asked after the input is parsed → E; the state read once at server
+ * construction → C + F.
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
@@ -26,7 +31,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { getToolSpec, runTool } from '../../src/ai/mcp/registry.ts';
+import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { prepareStdioMcp } from '../../src/ai/mcp/server.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
@@ -74,6 +79,7 @@ async function rowCounts(): Promise<{ records: number; history: number }> {
 /** One tool call through the server the stdio entry point builds; its error code. */
 async function stdioSession(): Promise<{
 	code: () => Promise<string>;
+	readCode: () => Promise<string>;
 	close: () => Promise<void>;
 }> {
 	const server = await prepareStdioMcp();
@@ -94,6 +100,14 @@ async function stdioSession(): Promise<{
 			if (!body.ok) return String(body.error?.code);
 			created.push((body.data as { section_id: number }).section_id);
 			return 'ok';
+		},
+		readCode: async () => {
+			const answer = await client.callTool({
+				name: 'dedalo_count_records',
+				arguments: { section_tipo: SECTION },
+			});
+			const body = answer.structuredContent as { ok: boolean; error?: { code: string } };
+			return body.ok ? 'ok' : String(body.error?.code);
 		},
 		close: () => client.close(),
 	};
@@ -121,7 +135,7 @@ afterAll(async () => {
 	}
 });
 
-describe('RCZ-072 — the MCP write door under maintenance', () => {
+describe('RCZ-072 — the MCP tool door under maintenance', () => {
 	test('A: a non-root account that may create is refused and nothing is written; off, the same call creates', async () => {
 		const before = await rowCounts();
 		setServerState({ maintenance_mode: true });
@@ -150,9 +164,39 @@ describe('RCZ-072 — the MCP write door under maintenance', () => {
 			await session.close();
 		}
 	});
+
+	test('E: every registered tool is refused, reads included, before its input is judged; root by none', async () => {
+		const codes = async (principal: Principal): Promise<string[]> => {
+			const seen: string[] = [];
+			for (const spec of TOOL_REGISTRY) {
+				const answer = await runTool(spec, principal, { zz: 'unjudged' }, { allowWrite: true });
+				seen.push(`${spec.name}: ${answer.ok ? 'ok' : answer.error.code}`);
+			}
+			return seen;
+		};
+		const allRefused = TOOL_REGISTRY.map((spec) => `${spec.name}: auth.maintenance`);
+		expect(TOOL_REGISTRY.filter((spec) => !spec.write).length).toBeGreaterThan(5);
+		setServerState({ maintenance_mode: true });
+		expect(await codes(writer)).toEqual(allRefused);
+		const asRoot = await codes(ROOT);
+		expect(asRoot).toHaveLength(allRefused.length);
+		expect(asRoot.filter((line) => line.endsWith('auth.maintenance'))).toHaveLength(0);
+	});
+
+	test('F: a read over stdio is refused while it is on and answered when it is lifted', async () => {
+		const session = await stdioSession();
+		try {
+			setServerState({ maintenance_mode: true });
+			expect(await session.readCode()).toBe('auth.maintenance');
+			setServerState({ maintenance_mode: false });
+			expect(await session.readCode()).toBe('ok');
+		} finally {
+			await session.close();
+		}
+	});
 });
 
-/** Every process entry point under src/, and how it stands to a record write under maintenance. */
+/** Every process entry point under src/, and how it stands to a record read or write under maintenance. */
 const ENTRY_POINTS: Record<string, string> = {
 	'src/server.ts': 'the HTTP server: gate 2b at the dispatcher',
 	'src/ai/mcp/server.ts': 'the stdio MCP server: gate 2b in runTool (this file)',

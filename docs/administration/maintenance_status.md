@@ -27,11 +27,12 @@ them matter:
   video or documents while it lasts. Switching it off puts the markers back,
   and editors get their media again without logging in.
 
-- **Writes over the Model Context Protocol** — an MCP server an administrator
-  runs on the command line has no web session, so its write tools ask for the
+- **Tools over the Model Context Protocol** — an MCP server an administrator
+  runs on the command line has no web session, so its tools ask for the
   maintenance state themselves, on every call (`runTool()` in
-  `src/ai/mcp/registry.ts`), and are refused with `auth.maintenance`. The
-  server does not need a restart when maintenance is switched on or off.
+  `src/ai/mcp/registry.ts`). Every tool is refused with `auth.maintenance`, the
+  ones that only read included, as they are over HTTP. The server does not need
+  a restart when maintenance is switched on or off.
 
 Only `section_id = -1` (root) passes any of these checks. Only root can switch
 maintenance mode or the notification banner on or off: an administrator who

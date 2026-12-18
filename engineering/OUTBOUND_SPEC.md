@@ -175,7 +175,8 @@ the call is NOT refused without a signal — it runs to its bounds (the limiter'
 the service's deadline) and its re-send shares it. The two acquisition previews wrap
 their harvest: a preview whose operator left gives up its place in the site's queue.
 `tool_import_rdf` does NOT: its one action reads and then writes, so an import whose answer is
-lost still finishes, and its waits are bounded by the per-IRI deadline. The User-Agent
+lost still finishes, and its waits are bounded by the per-IRI deadline (15 s, inside the 30 s a
+person may wait for a turn, §4). The User-Agent
 identifies the installation (release identity, the project site, and its public origin only when
 a provider could reach it: never a loopback, private or reserved address, a single-label name
 or a `.local`/`.internal`/`.lan`/`.home.arpa`/`.test`-style name, since that header goes to five
@@ -385,6 +386,14 @@ and 4 and tightens the rest: §3.1):
    `siteKey`: the origin with a trailing root dot dropped, so `example.org.` is
    not a second server), our own floor between them, the site's `Crawl-delay` and
    `Retry-After` honoured but clamped. The robots cache keys the same way.
+   A PERSON waits at most 30 s for a turn (`MAX_FOREGROUND_WAIT_MS`, a constant;
+   owner ruling 2026-12-18), queue and pause together, then `rate.limited`
+   (`wait_exceeded`) with no request sent and the place given back in order; a
+   pause known to end later is refused at once. A background job — work run by the
+   job manager, `inBackgroundJob()` in `media/job_scope.ts` — has no limit, and
+   everything else counts as a person. Each hop's wait is judged on its own, so a
+   site whose `Crawl-delay` is over 30 s answers a person one request at a time:
+   its multi-page previews belong in the background, where the client runs them.
 5. **`fetchPinnedHop`** — every address public, the socket pinned, a total
    deadline (from the DNS resolution of the address check through the last body
    byte) and an idle one, the job's stop signal (which also ends a resolver that

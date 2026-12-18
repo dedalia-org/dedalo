@@ -16,10 +16,17 @@
  *      REVIEWED; that a COMMIT finishes for a caller who left is measured by the two
  *      tools' own commit gates (every commit there runs with the client gone).
  *
+ *   E  A PERSON WAITS AT MOST 30 s FOR A SITE'S TURN (owner ruling 2026-12-18): then
+ *      `rate.limited`, with no request sent and the place given back in order. The queue
+ *      and the site's pause are ONE wait; the request itself is not in it. A BACKGROUND
+ *      JOB, run by the real job manager, waits as long as it takes.
+ *
  * Nothing here reaches a site: robots.txt is answered by a scripted hop before the call,
  * and the request never gets its turn (the holder's turn outlives the assertion).
  * Mutants (red here): `whileCallerWaits` removed from either handler → A + B;
- * `clientSignal` not passed by dd_tools_api or by dispatchToolRequest → A.
+ * `clientSignal` not passed by dd_tools_api or by dispatchToolRequest → A; no limit → E;
+ * the limit on a job too, or the job manager not marking its scope → E (job); the pause
+ * left out of the wait → E (pause); the place released at once on the refusal → E (order).
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -27,10 +34,17 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toolsApiActions } from '../../src/core/api/handlers/dd_tools_api.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
-import { acquireTurn, clearPacingForTests, originLoad } from '../../src/core/harvest/pacing.ts';
+import {
+	acquireTurn,
+	clearPacingForTests,
+	MAX_FOREGROUND_WAIT_MS,
+	originLoad,
+	type PacingDeps,
+} from '../../src/core/harvest/pacing.ts';
 import { clearRobotsCache, robotsPolicyFor } from '../../src/core/harvest/robots.ts';
 import { withHarvestTransportArmedForTests } from '../../src/core/harvest/transport_arming.ts';
 import { currentJobSignal, runWithJobSignal } from '../../src/core/media/job_scope.ts';
+import { MediaJobManager } from '../../src/core/media/jobs.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { whileCallerWaits } from '../../src/core/tools/module.ts';
@@ -141,6 +155,152 @@ describe('RCZ-166 — a foreground preview waits only as long as its caller', ()
 		).toBe(job);
 		expect(whileCallerWaits({}, currentJobSignal)).toBeUndefined();
 	});
+});
+
+/** A clock the test moves: a timer fires when the clock passes it, unless it was cancelled. */
+function fakeClock() {
+	const clock = { now: 1_000_000 };
+	const timers = new Set<{ at: number; callback: () => void }>();
+	const deps: PacingDeps = {
+		now: () => clock.now,
+		sleep: async (ms) => {
+			clock.now += ms;
+		},
+		setTimer: () => {},
+		startTimer: (callback, ms) => {
+			const timer = { at: clock.now + ms, callback };
+			timers.add(timer);
+			return () => {
+				timers.delete(timer);
+			};
+		},
+	};
+	const advance = async (ms: number) => {
+		clock.now += ms;
+		for (const timer of [...timers]) if (timer.at <= clock.now) timer.callback();
+		await Bun.sleep(0);
+	};
+	return { deps, advance, timers };
+}
+
+describe('RCZ-166 — a person waits at most 30 s for a turn; a background job has no limit', () => {
+	const SITE = 'https://zz-wait.test';
+
+	test('E: 30 s in the queue, then rate.limited; the next caller still waits for the one ahead', async () => {
+		expect(MAX_FOREGROUND_WAIT_MS).toBe(30_000);
+		const { deps, advance, timers } = fakeClock();
+		const holder = await acquireTurn(SITE, 3_000, deps);
+		const person = settled(acquireTurn(SITE, 3_000, deps));
+		await advance(29_999);
+		expect(originLoad(SITE)).toBe(2); // still in the queue
+		const behind = acquireTurn(SITE, 3_000, deps);
+		let behindStarted = false;
+		behind.then(() => (behindStarted = true));
+		await advance(1);
+		expect(await person).toMatchObject({
+			code: 'rate.limited',
+			coordinates: { reason: 'wait_exceeded', stage: 'queue' },
+		});
+		await Bun.sleep(5);
+		expect(behindStarted).toBe(false); // the refused place let nobody past the holder
+		holder();
+		(await behind)();
+		expect(originLoad(SITE)).toBe(0); // every place was given back
+		expect(timers.size).toBe(0); // and no timer outlives its wait
+	});
+
+	test('E: the pause counts: a start past the 30 s is refused at once, and takes no turn', async () => {
+		const { deps, advance } = fakeClock();
+		(await acquireTurn(SITE, 3_000, deps))(40_000); // a Retry-After of 40 s
+		expect(await settled(acquireTurn(SITE, 3_000, deps))).toMatchObject({
+			code: 'rate.limited',
+			retryAfterMs: 40_000,
+			coordinates: { reason: 'wait_exceeded', stage: 'pace' },
+		});
+		expect(originLoad(SITE)).toBe(0);
+		await advance(10_000); // now 30 s away: exactly the limit, allowed
+		(await acquireTurn(SITE, 3_000, deps))();
+	});
+
+	test('E: the queue and the pause are one wait', async () => {
+		const { deps, advance } = fakeClock();
+		const holder = await acquireTurn(SITE, 3_000, deps);
+		const person = settled(acquireTurn(SITE, 3_000, deps));
+		await advance(28_000);
+		holder(); // its turn, but the site's 3 s pause would end at 31 s
+		expect(await person).toMatchObject({ code: 'rate.limited', retryAfterMs: 3_000 });
+	});
+
+	test('E: the limit is on the wait, not on the request the turn is held for', async () => {
+		const { deps, advance, timers } = fakeClock();
+		const done = await acquireTurn(SITE, 3_000, deps);
+		expect(timers.size).toBe(0);
+		await advance(120_000);
+		expect(originLoad(SITE)).toBe(1); // still held, however long the request takes
+		done();
+	});
+
+	test('E: a background job waits past it, its own narrower signal included', async () => {
+		const { deps, advance, timers } = fakeClock();
+		const manager = new MediaJobManager();
+		for (const scoped of [false, true]) {
+			const holder = await acquireTurn(SITE, 3_000, deps);
+			const turn = () => acquireTurn(SITE, 3_000, deps);
+			const job = manager.submit(
+				'zz_harvest_wait',
+				async () => {
+					// a tool that adds a deadline of its own (the RDF import) is still a job
+					const done = await (scoped
+						? runWithJobSignal(new AbortController().signal, turn)
+						: turn());
+					done();
+					return 'had its turn';
+				},
+				{ lane: 'media' },
+			);
+			while (originLoad(SITE) < 2) await Bun.sleep(1);
+			expect(timers.size).toBe(0); // nothing is counting
+			await advance(600_000);
+			holder(60_000); // and then the longest pause there is
+			while (manager.status(job.id)?.status === 'running') await Bun.sleep(1);
+			expect(manager.status(job.id)).toMatchObject({ status: 'done', data: 'had its turn' });
+			await advance(60_000);
+		}
+	});
+
+	for (const { tool, url } of PREVIEWS) {
+		test(`E: ${tool} preview_url through the door answers rate.limited at the limit`, async () => {
+			await getLoadedTool(tool);
+			const client = new AbortController();
+			const release = await holdTheSite(url);
+			const real = globalThis.setTimeout;
+			const armed: number[] = [];
+			// the real 30 s timer, fired early: the one thing here a test cannot wait for
+			globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+				if (ms !== MAX_FOREGROUND_WAIT_MS) return real(callback, ms);
+				armed.push(ms);
+				return real(callback, 5);
+			}) as unknown as typeof setTimeout;
+			try {
+				const answer = toolRequest(
+					{ source: { model: tool, action: 'preview_url' }, options: { url } } as never as Rqo,
+					{
+						requestId: 'rcz166',
+						clientIp: '127.0.0.1',
+						session: { userId: ROOT.userId },
+						principal: ROOT,
+						clientSignal: client.signal,
+					} as never,
+				).catch((error) => error);
+				expect(await answer).toMatchObject({ code: 'rate.limited' });
+				expect(armed).toEqual([MAX_FOREGROUND_WAIT_MS]);
+			} finally {
+				globalThis.setTimeout = real;
+				client.abort(); // whatever went wrong, the freed turn must not reach the site
+				release();
+			}
+		}, 20_000);
+	}
 });
 
 /** Every site that knows the caller's signal, and why a write never ends with it. */

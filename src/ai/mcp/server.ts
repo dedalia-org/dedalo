@@ -26,8 +26,8 @@
  * READ-ONLY unless DEDALO_MCP_ALLOW_WRITE=true explicitly registers the write
  * tools (which enforce the same level>=2 permission gate as the human API and
  * audit every change in the Time Machine), and while the installation is in
- * maintenance mode every write is refused here too (registry.ts, gate 2b: write
- * mode never runs as root). A misconfigured or missing
+ * maintenance mode every tool call, read or write, is refused here too, unless the
+ * service account is root (registry.ts, gate 2b: the HTTP rule). A misconfigured or missing
  * DEDALO_MCP_USER_ID is a hard startup error — the server never silently
  * falls back to a privileged identity.
  *

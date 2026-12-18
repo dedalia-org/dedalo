@@ -25,16 +25,39 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-const jobSignalStore = new AsyncLocalStorage<AbortSignal>();
+interface JobSignalScope {
+	readonly signal: AbortSignal;
+	/** The work belongs to a background job (media/jobs.ts); false: somebody waits for it. */
+	readonly background: boolean;
+}
 
-/** Run `fn` with `signal` as the ambient job cancellation signal. */
+const jobSignalStore = new AsyncLocalStorage<JobSignalScope>();
+
+/**
+ * Run `fn` with `signal` as the ambient cancellation signal. It changes what ENDS the
+ * work, never whose it is: inside a background job it is still that job's work.
+ */
 export function runWithJobSignal<T>(signal: AbortSignal, fn: () => T): T {
-	return jobSignalStore.run(signal, fn);
+	return jobSignalStore.run({ signal, background: inBackgroundJob() }, fn);
+}
+
+/** Run `fn` as the body of a background job stopped by `signal`. The job manager's only. */
+export function runAsBackgroundJob<T>(signal: AbortSignal, fn: () => T): T {
+	return jobSignalStore.run({ signal, background: true }, fn);
+}
+
+/**
+ * Is this work a background job's? False for a plain request and for one that lent its
+ * caller's signal (tools/module.ts whileCallerWaits): there a PERSON is waiting, which is
+ * what decides how long a shared queue may keep it (harvest/pacing.ts).
+ */
+export function inBackgroundJob(): boolean {
+	return jobSignalStore.getStore()?.background === true;
 }
 
 /** The running job's signal, or undefined outside a job (a plain request). */
 export function currentJobSignal(): AbortSignal | undefined {
-	return jobSignalStore.getStore();
+	return jobSignalStore.getStore()?.signal;
 }
 
 /**

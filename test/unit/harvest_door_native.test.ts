@@ -109,7 +109,11 @@ import {
 	robotsText,
 } from '../../src/core/harvest/robots.ts';
 import { withHarvestTransportArmedForTests } from '../../src/core/harvest/transport_arming.ts';
-import { currentJobSignal, runWithJobSignal } from '../../src/core/media/job_scope.ts';
+import {
+	currentJobSignal,
+	runAsBackgroundJob,
+	runWithJobSignal,
+} from '../../src/core/media/job_scope.ts';
 import {
 	fetchPinnedHop,
 	type PinnedHopRequest,
@@ -1962,7 +1966,10 @@ describe('pacing — strictly serial per origin', () => {
 			'https://slow.test/a': { status: 301, location: '/b' },
 			'https://slow.test/b': { status: 200 },
 		});
-		await harvest(slow, { url: 'https://slow.test/a' });
+		// a background job's harvest: a person is refused a wait this long
+		await runAsBackgroundJob(new AbortController().signal, () =>
+			harvest(slow, { url: 'https://slow.test/a' }),
+		);
 		expect(slow.slept).toEqual([MAX_INTERVAL_MS]);
 	});
 
@@ -2054,7 +2061,7 @@ describe('pacing — strictly serial per origin', () => {
 		}) as typeof clearTimeout;
 		let stopped: Promise<unknown>;
 		try {
-			stopped = runWithJobSignal(job.signal, () =>
+			stopped = runAsBackgroundJob(job.signal, () =>
 				acquireTurn('https://p2.test', 3_000, deps, () => pausing.resolve()),
 			);
 			await pausing.promise;
@@ -2075,9 +2082,11 @@ describe('pacing — strictly serial per origin', () => {
 
 	test('done() clamps what it is handed: past the ceiling waits the ceiling, NaN waits the interval', async () => {
 		const { slept, deps } = pacingSeams();
-		(await acquireTurn('https://clamp.test', 3_000, deps))(10 * MAX_INTERVAL_MS);
-		(await acquireTurn('https://clamp.test', 3_000, deps))(Number.NaN);
-		(await acquireTurn('https://clamp.test', 3_000, deps))();
+		await runAsBackgroundJob(new AbortController().signal, async () => {
+			(await acquireTurn('https://clamp.test', 3_000, deps))(10 * MAX_INTERVAL_MS);
+			(await acquireTurn('https://clamp.test', 3_000, deps))(Number.NaN);
+			(await acquireTurn('https://clamp.test', 3_000, deps))();
+		});
 		expect(slept).toEqual([MAX_INTERVAL_MS, 3_000]);
 	});
 

@@ -768,9 +768,9 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-18-login-held-source-bucket`.
 
-- **In maintenance mode, the write tools of an MCP server are refused too.**
+- **In maintenance mode, the tools of an MCP server are refused too.**
 
-    An MCP server started on the command line has no web session, so maintenance mode did not reach it: an assistant connected to it could keep writing while the database was being updated. Its write tools are now refused while maintenance is on, for every account except root, and work again when it is lifted, without restarting the server. The same tools now also refuse a call that would save more data than one request may, accept only valid language codes, keep their log lines out of the protocol's output, and leave no uploaded file behind in the staging area. A host that asks before a destructive action now asks for `dedalo_set_field` and `dedalo_upload_media`, which can replace stored data.
+    An MCP server started on the command line has no web session, so maintenance mode did not reach it: an assistant connected to it could keep reading and writing while the database was being updated. All its tools are now refused while maintenance is on, for every account except root, and work again when it is lifted, without restarting the server. The write tools now also refuse a call that would save more data than one request may, accept only valid language codes, keep their log lines out of the protocol's output, and leave no uploaded file behind in the staging area. A host that asks before a destructive action now asks for `dedalo_set_field` and `dedalo_upload_media`, which can replace stored data.
 
     Wire contract: `WC-2026-12-18-mcp-tool-door`.
 
@@ -3064,6 +3064,12 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **A request that waits for a busy website gives up after 30 seconds.**
+
+    Dédalo asks one website one thing at a time, so a tool request could wait in line for minutes behind somebody else's. A request whose caller is waiting for the answer is now refused with `rate.limited` after 30 seconds in line, or at once when the website itself asked for a longer pause, and nothing is sent to the website. Work that runs in the background, as the auction and bibliography previews do in the application, still waits for its turn without a limit.
+
+    Wire contract: `WC-2026-12-18-harvest-foreground-wait-limit`.
+
 - **Large photographs for object identification and the assistant go through the upload, not inside the request.** *(action needed)*
 
     A request to the API is capped at 8 MiB, and its text at 4 MiB, yet object identification by photograph (`identify_by_image`) and the assistant accepted pictures inside the request well past that: a photograph of a few megabytes failed with a generic "request too large" that did not say what to do. Pictures sent inside the request are now limited to 3,000,000 base64 characters (about 2.2 MB); a larger one is refused with `request.inline_file_too_large`, which names the way to send it. Upload the picture first through the multipart upload (a `multipart/form-data` POST to the API path, as the client's file uploads do), then send the `{key_dir, tmp_name}` it answers: `options.image_ref` for `identify_by_image` (up to 8 MB), or an entry of `options.images` for the assistant (up to 5 MiB each, 15 MiB per message). Upload into the `identify` or `assistant` staging folder: the uploaded picture is a query — usable for an hour, then refused and deleted at the next clean-up, so it never counts against your upload space. The assistant's own attach button already does this. The "request too large" error now also names the upload.
@@ -3227,7 +3233,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 110 entries"
+??? note "Wire contract — 111 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3334,6 +3340,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-section-terms-id-identity`
     - `WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap`
     - `WC-2026-12-18-diffusion-map-custom-weight`
+    - `WC-2026-12-18-harvest-foreground-wait-limit`
     - `WC-2026-12-18-login-held-source-bucket`
     - `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`
     - `WC-2026-12-18-mcp-tool-door`

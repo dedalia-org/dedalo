@@ -100,7 +100,7 @@ import {
 	relabelComponentLock,
 	releaseComponentLock,
 } from './component_lock.ts';
-import { runWithJobHold, runWithJobSignal } from './job_scope.ts';
+import { runAsBackgroundJob, runWithJobHold } from './job_scope.ts';
 import {
 	assertProcessesMountCoherent,
 	MOUNT_REVERIFY_MS,
@@ -2348,7 +2348,7 @@ export class MediaJobManager {
 	): Promise<unknown> {
 		return runWithRequestContext(scope.context, () =>
 			runWithRequestLangs(scope.langs, () =>
-				runWithJobSignal(controller.signal, () =>
+				runAsBackgroundJob(controller.signal, () =>
 					runWithJobHold(
 						() => this.assertHolds(record),
 						() => worker(ctx),

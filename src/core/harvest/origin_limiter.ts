@@ -193,7 +193,8 @@ function unrefTimer(callback: () => void, ms: number): void {
 	setTimeout(callback, ms).unref?.();
 }
 
-function realTimer(callback: () => void, ms: number): () => void {
+/** The default `startTimer`: a real, unref'd timer, and its cancel. */
+export function realTimer(callback: () => void, ms: number): () => void {
 	const timer = setTimeout(callback, ms);
 	timer.unref?.();
 	return () => clearTimeout(timer);

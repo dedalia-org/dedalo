@@ -462,18 +462,21 @@ describe('tool_import_rdf: dereferencing an IRI through the harvesting door', ()
 		const negotiated = ['application/rdf+xml', 'application/xml; charset=utf-8', 'text/xml'];
 		for (const contentType of negotiated) {
 			clearRobotsCache();
+			clearPacingForTests(); // each site brings its own clock
 			const site = linkedDataSite({ 'https://ld.test/id/rome': { ...RDF_OK, contentType } });
 			subjectsOf(await loadRdf('https://ld.test/id/rome', [], site.deps));
 			expect(documentsAsked(site), contentType).toEqual(['https://ld.test/id/rome']);
 		}
 		for (const contentType of [...negotiated, 'application/octet-stream', 'text/plain']) {
 			clearRobotsCache();
+			clearPacingForTests(); // each site brings its own clock
 			const site = linkedDataSite({ 'https://ld.test/id/rome.rdf': { ...RDF_OK, contentType } });
 			subjectsOf(await loadRdf('https://ld.test/id/rome', [], site.deps));
 		}
 		// Bytes or text are the FILE form's allowance only: the IRI itself must negotiate.
 		for (const contentType of ['application/octet-stream', 'text/plain']) {
 			clearRobotsCache();
+			clearPacingForTests(); // each site brings its own clock
 			const site = linkedDataSite({
 				'https://ld.test/id/rome': { ...RDF_OK, contentType },
 				'https://ld.test/id/rome.rdf': RDF_OK,

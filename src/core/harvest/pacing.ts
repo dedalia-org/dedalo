@@ -29,17 +29,27 @@
  * caller — never before the caller ahead of it has finished. A FOREGROUND tool
  * preview runs its waits under its HTTP client's signal the same way
  * (tools/module.ts whileCallerWaits, RCZ-166): a caller who went away leaves the
- * queue and its request never fires. The queue's LENGTH and a waiting person's
- * longest wait are not capped here (an open owner decision, RCZ-166).
+ * queue and its request never fires.
+ *
+ * A PERSON WAITS AT MOST `MAX_FOREGROUND_WAIT_MS` for a turn (RCZ-166, owner ruling
+ * 2026-12-18): the queue and the pause are one wait, past it the call is refused
+ * `rate.limited`, and its place is given back in order with no request sent. Everything
+ * that is not a background job's work is a person's; a background job has no limit. Each
+ * hop's wait is judged on its own, and the request itself is never in it.
  */
 
-import { currentJobSignal } from '../media/job_scope.ts';
+import { DedaloError } from '../errors/index.ts';
+import { currentJobSignal, inBackgroundJob } from '../media/job_scope.ts';
+import { untilAborted } from '../security/ssrf_guard.ts';
 import { jobStoppedError, untilJobStopped } from './abort.ts';
+import { realTimer } from './origin_limiter.ts';
 
 /** Our own floor between two requests to one origin. */
 export const MIN_INTERVAL_MS = 3_000;
 /** The ceiling a site's Crawl-delay or Retry-After is clamped to. */
 export const MAX_INTERVAL_MS = 60_000;
+/** The longest a person waits for a site's turn, queue and pause together. A background job: no limit. */
+export const MAX_FOREGROUND_WAIT_MS = 30_000;
 
 /**
  * The interval for a site that asked for `crawlDelayMs` (null: it did not ask).
@@ -77,6 +87,8 @@ export interface PacingDeps {
 	readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
 	/** Schedules the idle-origin drain (a real, unref'd timer by default). */
 	readonly setTimer?: (callback: () => void, ms: number) => void;
+	/** Starts a person's wait limit and returns its cancel (a real, unref'd timer by default). */
+	readonly startTimer?: (callback: () => void, ms: number) => () => void;
 }
 
 /** Told how long a request will wait before it may start. See `acquireTurn`. */
@@ -98,6 +110,8 @@ interface QueuePlace {
 	readonly release: () => void;
 	/** Was somebody already queued or holding the turn when this place was taken? */
 	readonly queued: boolean;
+	/** The latest this caller may start, on the `now` clock; Infinity for a background job. */
+	readonly latestStart: number;
 }
 
 /**
@@ -143,7 +157,7 @@ export async function acquireTurn(
 ): Promise<TurnDone> {
 	const now = deps.now ?? Date.now;
 	const signal = currentJobSignal();
-	const place = joinQueue(origin);
+	const place = joinQueue(origin, inBackgroundJob() ? Infinity : now() + MAX_FOREGROUND_WAIT_MS);
 	if (place.queued) notifyWait(onWait, intervalMs, origin);
 	await waitInQueue(place, signal, deps);
 	await waitForInterval(place, signal, deps, onWait);
@@ -165,7 +179,7 @@ function notifyWait(onWait: WaitObserver | undefined, ms: number, origin: string
 }
 
 /** Take the next place in `origin`'s queue (creating the queue if idle). */
-function joinQueue(origin: string): QueuePlace {
+function joinQueue(origin: string, latestStart: number): QueuePlace {
 	const pace = originPaces.get(origin) ?? { tail: Promise.resolve(), nextAt: 0, waiting: 0 };
 	originPaces.set(origin, pace);
 	const queued = pace.waiting > 0;
@@ -176,19 +190,43 @@ function joinQueue(origin: string): QueuePlace {
 	const previous = pace.tail;
 	pace.tail = mine;
 	pace.waiting++;
-	return { origin, pace, previous, release, queued };
+	return { origin, pace, previous, release, queued, latestStart };
 }
 
-/** Wait for the caller ahead. A stopped job leaves at once, but its place releases late. */
+/** The refusal of a person's wait past the limit; `retryAfterMs` when the start is known. */
+function waitExceeded(place: QueuePlace, stage: 'queue' | 'pace', retryAfterMs?: number) {
+	return new DedaloError('rate.limited', {
+		message: `harvest: ${place.origin} is busy; its turn is further off than a person may wait (${stage})`,
+		coordinates: { reason: 'wait_exceeded', stage },
+		retryAfterMs,
+	});
+}
+
+/** `previous`, or the refusal once the place's limit passes. No timer outlives the wait. */
+async function untilTooLate(place: QueuePlace, work: Promise<void>, deps: PacingDeps) {
+	if (!place.queued || place.latestStart === Infinity) return work;
+	const tooLate = new AbortController();
+	const cancel = (deps.startTimer ?? realTimer)(
+		() => tooLate.abort(),
+		place.latestStart - (deps.now ?? Date.now)(),
+	);
+	try {
+		await untilAborted(work, tooLate.signal, () => waitExceeded(place, 'queue'));
+	} finally {
+		cancel();
+	}
+}
+
+/** Wait for the caller ahead. One who leaves early leaves at once, but their place releases late. */
 async function waitInQueue(
 	place: QueuePlace,
 	signal: AbortSignal | undefined,
 	deps: PacingDeps,
 ): Promise<void> {
 	try {
-		await untilJobStopped(place.previous, signal, 'queue');
+		await untilTooLate(place, untilJobStopped(place.previous, signal, 'queue'), deps);
 	} catch (error) {
-		// Left the queue EARLY (the job was stopped): the place must not let the
+		// Left the queue EARLY (stopped, or past a person's limit): the place must not let the
 		// next caller past the one still ahead of it, so it releases only once that
 		// caller has finished.
 		void place.previous.then(() => finishTurn(place, deps));
@@ -205,6 +243,10 @@ async function waitForInterval(
 ): Promise<void> {
 	const wait = place.pace.nextAt - (deps.now ?? Date.now)();
 	if (!(wait > 0)) return;
+	if (place.pace.nextAt > place.latestStart) {
+		finishTurn(place, deps);
+		throw waitExceeded(place, 'pace', wait);
+	}
 	notifyWait(onWait, wait, place.origin);
 	try {
 		await (deps.sleep ?? abortableSleep)(wait, signal);
