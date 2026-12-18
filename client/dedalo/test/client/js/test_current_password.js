@@ -27,6 +27,7 @@ import { ApiError } from '../../../core/common/js/api_error.js';
 import { CURRENT_PASSWORD_REQUIRED } from '../../../core/common/js/current_password.js';
 import { data_manager, debug_redacted } from '../../../core/common/js/data_manager.js';
 import { resolve_error_policy } from '../../../core/common/js/error_policy.js';
+import { event_manager } from '../../../core/common/js/event_manager.js';
 import { reset_unsaved_data } from '../../../core/common/js/events.js';
 import { get_instance } from '../../../core/common/js/instances.js';
 import { lang, section_id, section_tipo } from './elements.js';
@@ -192,9 +193,55 @@ describe('CURRENT_PASSWORD — a refused credential save asks and resends once',
 		}
 	});
 
-	it('(d) the page does not toast beside the dialog; a throttled refusal is shown', function () {
-		assert.strictEqual(resolve_error_policy(CURRENT_PASSWORD_REQUIRED).action, 'silent');
-		assert.strictEqual(resolve_error_policy('auth.current_password_throttled').action, 'toast');
+	// RCZ-225: silent was page-wide, so any OTHER door refused for it said nothing
+	it('(d) the save door keeps the page quiet beside its dialog; any other door shows the refusal', async function () {
+		const instance = await get_instance({
+			model: 'component_input_text',
+			tipo: 'test52',
+			section_tipo: section_tipo,
+			section_id: section_id,
+			mode: 'edit',
+			lang: lang,
+			id_variant: 'current_password_d_' + Date.now(),
+		});
+		await instance.build(true);
+		container.appendChild(await instance.render());
+		const announced = [];
+		const token = event_manager.subscribe('api_error', (error) => {
+			announced.push(error.code);
+		});
+		// the REAL data_manager: only the wire is answered here
+		const original_fetch = window.fetch;
+		const refusal = () =>
+			new Response(
+				JSON.stringify({
+					ok: false,
+					request_id: 'zz',
+					error: { code: CURRENT_PASSWORD_REQUIRED, message: 'x', category: 'auth' },
+				}),
+				{ status: 403, headers: { 'Content-Type': 'application/json' } },
+			);
+		window.fetch = async (url, init) =>
+			/"action":"(save|tool_request)"/.test(String(init?.body))
+				? refusal()
+				: original_fetch.call(window, url, init);
+		try {
+			const pending = save_of(instance);
+			await answer_dialog(null);
+			await pending;
+			assert.deepEqual(announced, [], 'the dialog is the message');
+			await data_manager.request({
+				body: { dd_api: 'dd_tools_api', action: 'tool_request', source: {}, options: {} },
+				use_worker: false,
+			});
+			assert.deepEqual(announced, [CURRENT_PASSWORD_REQUIRED], 'a tool door is announced');
+			assert.notStrictEqual(resolve_error_policy(CURRENT_PASSWORD_REQUIRED).action, 'silent');
+			assert.strictEqual(resolve_error_policy('auth.current_password_throttled').action, 'toast');
+		} finally {
+			window.fetch = original_fetch;
+			event_manager.unsubscribe(token);
+			await teardown({ restore: [], instance });
+		}
 	});
 
 	it('(e) the proof travels once: the next save carries none', async function () {

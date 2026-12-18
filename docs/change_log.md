@@ -304,6 +304,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-add-new-element-link-law`.
 
+- **An action refused because it needs your current password now says so**
+
+    - When you save a field, Dédalo still asks for the password in its own dialog. Any other action that is refused for this reason now shows a message. Before, it failed without one.
+
+- **A map position is only copied from a place when you pick that place**
+
+    - Closing a linked place's window, removing a place or reordering places no longer changes the position of the record or asks to replace it. Only picking a new place does.
+
 - **The transcription tool no longer says a result was saved when it was not**
 
     - When the server refuses to save a transcription, the tool says so and keeps the result so you can try again. Before, it said "Transcription completed".

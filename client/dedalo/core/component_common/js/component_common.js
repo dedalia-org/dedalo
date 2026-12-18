@@ -1034,8 +1034,12 @@ const run_save = async function(self, new_changed_data, own) {
 
 				// data_manager API request
 					const api_response = await data_manager.request({
-						use_worker	: false,
-						body		: rqo
+						use_worker		: false,
+						body			: rqo,
+						// this door asks for the password itself (recover_save_error): a page
+						// toast beside that dialog would say it twice. ONLY here: any other
+						// door that meets the refusal shows it (RCZ-225)
+						silent_error : (error) => error?.code===CURRENT_PASSWORD_REQUIRED
 					})
 
 					// debug
@@ -2767,7 +2771,8 @@ component_common.prototype.change_value = function(options) {
 				// ]
 				const id_base = self.id_base
 				event_manager.publish('update_value_'+id_base, {
-					caller			: self
+					caller			: self,
+					changed_data	: changed_data
 				})
 
 			return api_response

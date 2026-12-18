@@ -8,6 +8,9 @@ import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty, component_common} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
 
+// what change_value publishes for a pick: the caller's last entry was just added
+const PICK = [{ action : 'insert', id : null }]
+
 // (!) a stubbed ui.confirm left behind by a FAILED test (its restore() never ran) would
 // answer every later dialog of the page: put the real one back after every test
 const original_ui_confirm = ui.confirm
@@ -781,7 +784,7 @@ describe(`COMPONENT_GEOLOCATION EMPTY RECORD (no stored value)`, function() {
 			request_config_object	: {}
 		}
 
-		await instance.map_update_coordinates({ caller: caller })
+		await instance.map_update_coordinates({ changed_data : PICK, caller : caller })
 	});
 
 
@@ -1337,7 +1340,7 @@ describe(`COMPONENT_GEOLOCATION EMPTY RECORD FIRST-VALUE CREATION`, function() {
 			request_config_object	: {}
 		}
 
-		await instance.map_update_coordinates({ caller: caller })
+		await instance.map_update_coordinates({ changed_data : PICK, caller : caller })
 
 		assert.isOk(instance.current_value[0], 'current_value[0] expected created by the observer update')
 		assert.equal(instance.current_value[0].lat, 41.6523, 'lat expected copied from the caller')
@@ -1969,7 +1972,7 @@ describe(`COMPONENT_GEOLOCATION GEOMETRY FRAMES ITSELF`, function() {
 			request_config_object	: {}
 		}
 
-		await instance.map_update_coordinates({ caller: caller })
+		await instance.map_update_coordinates({ changed_data : PICK, caller : caller })
 
 		assert.equal(spy.calls.length, 1, 'expected one change_value call')
 		const sent = spy.calls[0].changed_data[0]
@@ -2433,7 +2436,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		}
 		const caller_before = JSON.stringify(caller.datum)
 
-		await instance.map_update_coordinates({ caller : caller })
+		await instance.map_update_coordinates({ changed_data : PICK, caller : caller })
 
 		const buffer = instance.current_value[0]
 		assert.strictEqual(buffer.lat, 40.1, 'the borrowed coordinate expected written')
@@ -2468,7 +2471,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const spy = stub_change_value(instance)
 		const dialog = stub_confirm(true) // an own position: the user answers Replace
 
-		await instance.map_update_coordinates({ caller : {
+		await instance.map_update_coordinates({ changed_data : PICK, caller : {
 			data					: { entries : [ { section_tipo: 'test3', section_id: 2 } ] },
 			datum					: { data : [ { tipo : 'hierarchy31', section_id : 2, entries : [ foreign_entry() ] } ] },
 			request_config_object	: {}
@@ -2510,7 +2513,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const spy = stub_change_value(instance)
 		const dialog = stub_confirm(false) // the user answers Keep
 
-		await instance.map_update_coordinates({ caller : place_caller([
+		await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([
 			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
 		]) })
 
@@ -2537,7 +2540,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const spy = stub_change_value(instance)
 		const dialog = stub_confirm(null)
 
-		await instance.map_update_coordinates({ caller : place_caller([
+		await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([
 			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
 		]) })
 
@@ -2563,7 +2566,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const spy = stub_change_value(instance)
 		const dialog = stub_confirm(null)
 
-		await instance.map_update_coordinates({ caller : place_caller([
+		await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([
 			{ section_tipo : 'es1', section_id : 1, entry : first },
 			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
 		]) })
@@ -2585,11 +2588,11 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const spy = stub_change_value(instance)
 		const dialog = stub_confirm(true)
 
-		await instance.map_update_coordinates({ caller : place_caller([
+		await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([
 			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
 		]) })
 		// the first place is gone from the caller (a single-value autocomplete replaced it)
-		await instance.map_update_coordinates({ caller : place_caller([
+		await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([
 			{ section_tipo : 'es1', section_id : 3, entry : { id : 4, lat : 43.36, lon : -8.41, zoom : 13, alt : 0 } }
 		]) })
 
@@ -2622,7 +2625,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 			}]}
 		}]
 
-		await instance.map_update_coordinates({ caller : place_caller([
+		await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([
 			{ section_tipo : 'es1', section_id : 2, entry : place_entry }
 		]) })
 
@@ -2653,7 +2656,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 			{ section_tipo : 'fr1', section_id : 7, entry : { id : 1, lat : 48.85, lon : 2.35, zoom : 12, alt : 0 } }
 		])
 
-		await instance.map_update_coordinates({ caller : caller })
+		await instance.map_update_coordinates({ changed_data : PICK, caller : caller })
 
 		assert.strictEqual(spy.calls[0].changed_data[0].value.lat, 48.85, 'the fr1 place\'s lat expected, not the es1 one')
 
@@ -2672,7 +2675,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const dialog = stub_confirm(false) // Keep
 
 		const caller = place_caller([ { section_tipo : 'es1', section_id : 2, entry : foreign_entry() } ])
-		await instance.map_update_coordinates({ caller : caller })
+		await instance.map_update_coordinates({ changed_data : PICK, caller : caller })
 		// the caller's window-blur refresh publishes update_value again, same place
 		await instance.map_update_coordinates({ caller : caller })
 
@@ -2695,9 +2698,9 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 
 		const earlier	= { section_tipo : 'es1', section_id : 1, entry : { id : 1, lat : 37.38, lon : -5.98, zoom : 12, alt : 0 } }
 		const added		= { section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
-		await instance.map_update_coordinates({ caller : place_caller([earlier, added]) })
+		await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([earlier, added]) })
 		// the added place is removed: the earlier one is last, but nobody picked it
-		await instance.map_update_coordinates({ caller : place_caller([earlier]) })
+		await instance.map_update_coordinates({ changed_data : [{ action : 'remove', id : 2, value : null }], caller : place_caller([earlier]) })
 
 		assert.equal(dialog.calls.length, 1, 'only the added place expected asked about')
 		assert.equal(spy.calls.length, 0, 'nothing expected saved')
@@ -2705,6 +2708,46 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		dialog.restore()
 		spy.restore()
 		await teardown(instance)
+	});
+
+
+
+	// RCZ-226: what was there at load is not a pick, whatever the first event is
+	it(`map_update_coordinates: a refresh, a removal or a reorder as the FIRST event moves nothing; the next pick does`, async function() {
+
+		const a = { section_tipo : 'es1', section_id : 1, entry : foreign_entry() }
+		const b = { section_tipo : 'es1', section_id : 2, entry : { id : 1, lat : 37.38, lon : -5.98, zoom : 12, alt : 0 } }
+		const first_events = {
+			refresh	: { caller : place_caller([a]) },
+			remove	: { caller : place_caller([a]), changed_data : [{ action : 'remove', id : 2, value : null }] },
+			reorder	: { caller : place_caller([b, a]), changed_data : [{ action : 'sort_data', source_key : 0, target_key : 1 }] }
+		}
+		// an own position (it would ask), and nothing stored (it would save unasked)
+		for (const stored of [stored_entry(), null]) {
+			for (const [name, event] of Object.entries(first_events)) {
+				const { instance } = await build_mapped_stored_instance('map_def_first_' + name + (stored ? '' : '_empty'), stored ?? stored_entry())
+				if (!stored) {
+					instance.current_value = []
+					instance.data.entries = []
+				}
+				const spy = stub_change_value(instance)
+				const dialog = stub_confirm(false)
+				try {
+					await instance.map_update_coordinates(event)
+					assert.equal(dialog.calls.length, 0, `${name}: nothing asked`)
+					assert.equal(spy.calls.length, 0, `${name}: nothing saved`)
+
+					// CONTROL: a pick after it is one
+					const c = { section_tipo : 'es1', section_id : 3, entry : { id : 1, lat : 1.5, lon : 2.5, zoom : 9, alt : 0 } }
+					await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([a, c]) })
+					assert.equal(dialog.calls.length + spy.calls.length, 1, `${name}: the next pick counts`)
+				} finally {
+					dialog.restore()
+					spy.restore()
+					await teardown(instance)
+				}
+			}
+		}
 	});
 
 
@@ -2724,8 +2767,8 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 
 		try {
 			const caller = place_caller([ { section_tipo : 'es1', section_id : 2, entry : foreign_entry() } ])
-			const first		= instance.map_update_coordinates({ caller : caller })
-			const second	= instance.map_update_coordinates({ caller : caller })
+			const first		= instance.map_update_coordinates({ changed_data : PICK, caller : caller })
+			const second	= instance.map_update_coordinates({ changed_data : PICK, caller : caller })
 			await tick()
 			answer(true)
 			await Promise.all([first, second])
@@ -2753,7 +2796,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		}
 
 		try {
-			await instance.map_update_coordinates({ caller : place_caller([
+			await instance.map_update_coordinates({ changed_data : PICK, caller : place_caller([
 				{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
 			]) })
 			assert.equal(spy.calls.length, 0, 'nothing expected saved by a destroyed instance')
@@ -2775,7 +2818,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const spy = stub_change_value(instance)
 		const dialog = stub_confirm(true) // an own position: the user answers Replace
 
-		await instance.map_update_coordinates({ caller : {
+		await instance.map_update_coordinates({ changed_data : PICK, caller : {
 			data					: { entries : [ { section_tipo: 'test3', section_id: 2 } ] },
 			datum					: { data : [ { tipo : 'hierarchy31', section_id : 2, entries : [ foreign_entry() ] } ] },
 			request_config_object	: {}

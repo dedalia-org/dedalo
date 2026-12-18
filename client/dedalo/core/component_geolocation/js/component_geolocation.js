@@ -212,6 +212,15 @@ const GEOGRAPHIC_CRS = ['EPSG:4326', 'EPSG:4258']
 const BASE_LAYER_Z_INDEX = 0
 
 /**
+* ADD_ACTIONS
+* The changed_data actions that ADD a record to a portal (a pick, or a new record):
+* what makes the last entry a newly picked place (map_update_coordinates).
+*/
+const ADD_ACTIONS = ['insert', 'add_new_element']
+
+
+
+/**
 * DEFAULT_VIEW_FALLBACK
 * The hard camera fallback: the whole world. Used when the server emits no
 * `context.features.default_view`. It is a VIEW, never a value, so it carries no
@@ -2967,6 +2976,8 @@ component_geolocation.prototype.update_draw_data = function(layer_id) {
 *
 * @param {Object} options - Event payload dispatched by the observed component.
 * @param {Object} options.caller - The portal/autocomplete instance whose value changed.
+* @param {Array<Object>} [options.changed_data] - what the change did (change_value's);
+*   absent when the caller only refreshed.
 * @returns {Promise<void>}
 */
 component_geolocation.prototype.map_update_coordinates = async function(options) {
@@ -2997,12 +3008,15 @@ component_geolocation.prototype.map_update_coordinates = async function(options)
 	// kept, or found already there) is not asked about again: a Keep stays kept, a
 	// refresh or a removal moves nothing, and a second event while the dialog is open
 	// finds the place already claimed. The places the caller held before the first event
-	// count as seen; a place that leaves the caller is forgotten, so picking it again
-	// later is a new pick.
+	// count as seen: ALL of them unless that event says it ADDED the last one (RCZ-226:
+	// a removal or a window-blur refresh as the first event read as a pick). A place that
+	// leaves the caller is forgotten, so picking it again later is a new pick.
 		const place_key = (locator) => `${locator?.section_tipo}_${locator?.section_id}`
 		const held_keys = new Set(original_value.map(place_key))
 		if (!self.seen_places) {
-			self.seen_places = new Set(original_value.slice(0, -1).map(place_key))
+			const added = (options.changed_data || []).some(el => ADD_ACTIONS.includes(el?.action))
+			const held_before = added ? original_value.slice(0, -1) : original_value
+			self.seen_places = new Set(held_before.map(place_key))
 		}
 		for (const seen_key of [...self.seen_places]) {
 			if (!held_keys.has(seen_key)) {
