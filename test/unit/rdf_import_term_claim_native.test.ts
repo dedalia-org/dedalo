@@ -32,7 +32,6 @@ import {
 	sql,
 	withTransaction,
 } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -52,7 +51,7 @@ import type {
 	RdfLinkOp,
 	RdfSetOp,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -258,8 +257,7 @@ describe.if(DB_READY)('RCD-22 sibling: tool_import_rdf find_or_create claims und
 			for (const id of await holdersOf(iri)) records.add(id);
 		}
 		for (const id of records) await cleanScratchRecord(SECTION, id, TABLE);
-		const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_notes';
-		for (const id of bulkIds) await cleanScratchRecord('dd800', id, bulkTable);
+		await sweepBulkRuns(bulkIds);
 		const ours = [...records];
 		await sweepActivityRows(SECTION, ours);
 		await sweepActivityRows('dd800', [...bulkIds]);

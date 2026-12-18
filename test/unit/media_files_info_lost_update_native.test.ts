@@ -83,7 +83,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { sweepSeededMediaEntries } from '../helpers/media_seed_sweep.ts';
 
 const SECTION = 'zzmu1';
@@ -118,7 +118,6 @@ const bulkRuns: number[] = [];
 /** The image/original tier this gate built for the sweep's root guard (removed if still empty). */
 let originalTier = '';
 let createdOriginalTier = false;
-let bulkTable = '';
 
 const identityOf = (sectionId: number): MediaIdentity => ({
 	componentTipo: IMAGE,
@@ -291,7 +290,6 @@ beforeAll(async () => {
 	expect(config.media.rootPath, 'no suite media root — the preload did not arm it').not.toBeNull();
 	expect(PLAIN_QUALITY).toBeDefined();
 	expect(CLAIMED_QUALITIES).toHaveLength(2);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	// BUILD the tree the sweep's root guard demands of a real install (guardedMediaRoot:
 	// `image/original` must exist, or it refuses as "the wrong tree" BEFORE any lock). A
 	// fresh lane root has none — measured 2026-10-01 on the hosted runner, where every
@@ -313,16 +311,7 @@ afterAll(async () => {
 			if (code !== 'ENOTEMPTY' && code !== 'ENOENT') throw error;
 		}
 	}
-	for (const id of bulkRuns) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkRuns);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [SECTION]);
 	// The 'NEW' activity rows of every record this file created (the zzmu1
 	// records and the dd800 runs): dropSituation's residue count never sees

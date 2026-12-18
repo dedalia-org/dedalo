@@ -73,7 +73,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 
 /** A spread COPY taken at import: what the one mocking case re-installs (mock_isolation rule 3). */
 const REAL_RECORD_SCOPE = { ...realRecordScope };
@@ -156,7 +156,6 @@ const SITUATION = situation({
 });
 
 const minted: number[] = [];
-let bulkTable = '';
 
 interface RevertData {
 	counter: number;
@@ -340,7 +339,6 @@ beforeAll(async () => {
 	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getMatrixTableFromTipo(FSECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(HMAIN)).toEqual([HSLOT]);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	await installAclIdentityFixture();
 	// Level 2 on everything the unit and the undelete touch — the SCOPE is the
 	// only thing the two cases differ in.
@@ -381,16 +379,7 @@ afterAll(async () => {
 		await sweepActivityRows(section);
 		expect(await countActivityRows(section)).toBe(0);
 	}
-	for (const id of minted) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(minted);
 	// The bulk-run (dd800) records are SHARED: only the ids this gate minted.
 	await sweepActivityRows('dd800', minted);
 	expect(await countActivityRows('dd800', minted)).toBe(0);

@@ -49,8 +49,11 @@ import {
 	addressOutcome,
 	refusalLedger,
 } from '../../tools/tool_import_zotero/server/call_number_address.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { scopeBindingSlot } from '../helpers/scope_binding_fixture.ts';
+
+removeBulkRunsOfThisFile();
 
 const SECTION = 'test3';
 /** test3's component_input_text — A writes it (the control's written field). */

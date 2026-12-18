@@ -218,7 +218,12 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { materializeTestTldOntology } from '../../src/core/test_data/test_tld_materialize.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { runExportOntologies } from '../../tools/tool_ontology_parser/server/tool_ontology_parser.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import {
+	countActivityRows,
+	removeBulkRunsOfThisFile,
+	sweepActivityRows,
+	sweepBulkRuns,
+} from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	deleteMachineNameScratch,
@@ -230,6 +235,8 @@ import {
 } from '../helpers/machine_name_scratch.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+
+removeBulkRunsOfThisFile();
 
 registerSessionCleanup();
 
@@ -651,15 +658,7 @@ async function sweep(): Promise<void> {
 		'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
 		[LOCAL, `{${LOCAL_IDS.join(',')}}`],
 	);
-	for (const run of bulkProcessIds) {
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
-			run,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[run],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 	await sweepActivityRows(SECTION);
 	await sweepActivityRows(LOCAL, LOCAL_IDS);
 	await sweepLoadRows();

@@ -55,6 +55,7 @@ import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/
 import {
 	countRecordActivityRows,
 	sweepActivityRows,
+	sweepBulkRuns,
 	sweepRecordActivityRows,
 } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -176,18 +177,7 @@ afterAll(async () => {
 	await clearOntologyDerivedCaches();
 	await removeCrawlPersonaFixture();
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
-	const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
-	await sweepRecordActivityRows('dd800', runs);
+	await sweepBulkRuns(runs);
 	expect(await countRecordActivityRows('dd800', runs)).toBe(0);
 	await sweepActivityRows(SECTION);
 	await sweepRecordActivityRows(SECTION, created);

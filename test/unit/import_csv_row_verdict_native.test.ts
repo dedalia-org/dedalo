@@ -35,6 +35,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { foreignComponentTipos } from '../../src/core/tools/import_section_members.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	CRAWL_ADMIN_USER_ID,
@@ -178,16 +179,7 @@ afterAll(async () => {
 	try {
 		for (const file of writtenFiles) rmSync(file, { force: true });
 		for (const id of minted) await cleanScratchRecord(SECTION, id, TABLE);
-		for (const id of bulkProcessIds) {
-			await sql.unsafe(
-				`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-		}
+		await sweepBulkRuns(bulkProcessIds);
 	} finally {
 		await removeCrawlPersonaFixture();
 	}

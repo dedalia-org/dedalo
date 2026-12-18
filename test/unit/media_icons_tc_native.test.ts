@@ -62,7 +62,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const USER_ID = -1;
@@ -291,17 +291,7 @@ afterAll(async () => {
 		);
 		await sweepRecordActivityRows(sectionTipo, [sectionId]);
 	}
-	const bulkTable = mustGet(await getMatrixTableFromTipo('dd800'), 'dd800 table');
-	for (const id of bulkIds) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkIds);
 	for (const file of mediaFiles) rmSync(file, { force: true });
 	expect(await dropSituation(ONTOLOGY)).toBe(0);
 	expect(failures).toEqual([]);

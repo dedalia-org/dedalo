@@ -45,6 +45,7 @@ import {
 	type MappedRecord,
 } from '../../src/core/tools/import_execute.ts';
 import { loadToolModules } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
@@ -213,15 +214,7 @@ afterAll(async () => {
 			[SECTION, id],
 		);
 	}
-	for (const id of runIds) {
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
-			id,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runIds);
 });
 
 describe('RCD-22: a planned CREATE claims its identifier and looks again under the lock', () => {

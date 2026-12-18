@@ -132,6 +132,7 @@ import { setComponentsData } from '../../tools/tool_import_files/server/index.ts
 import { executeRdfImport } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
 import { tool as propagateTool } from '../../tools/tool_propagate_component_data/server/index.ts';
 import { revertBatch } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
 import {
 	AUTHZ_3D,
 	AUTHZ_AV,
@@ -180,6 +181,8 @@ import {
 import { DB_READY } from '../helpers/db_ready.ts';
 import { READ_DOOR_PROBED } from '../helpers/read_door_probes.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+
+removeBulkRunsOfThisFile();
 
 registerSessionCleanup();
 

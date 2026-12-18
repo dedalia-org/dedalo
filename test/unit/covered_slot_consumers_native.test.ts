@@ -36,7 +36,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
 import { isCoveredObserverTipo } from '../../src/core/section/record/observers.ts';
@@ -52,7 +51,7 @@ import {
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { isRestatedEdgeSlot } from '../../tools/tool_time_machine/server/bulk_revert_records.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const TABLE = 'matrix_test';
@@ -190,8 +189,7 @@ afterAll(async () => {
 	for (const { sectionTipo, sectionId } of created.reverse()) {
 		await cleanScratchRecord(sectionTipo, sectionId, TABLE);
 	}
-	const runTable = await getMatrixTableFromTipo('dd800');
-	for (const id of runs) await cleanScratchRecord('dd800', id, runTable ?? 'matrix');
+	await sweepBulkRuns(runs);
 	// The activity rows the doors logged for this file's records (dropSituation
 	// does not count them — test/helpers/activity_rows.ts), swept and asserted 0.
 	const activityIds = new Map<string, number[]>([['dd800', [...runs]]]);

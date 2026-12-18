@@ -38,7 +38,6 @@ import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontol
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -73,11 +72,13 @@ import {
 	type RdfReaderNode,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
 import { runRdfImport } from '../../tools/tool_import_rdf/server/rdf_import_run.ts';
-import { sweepActivityRows } from '../helpers/activity_rows.ts';
+import { removeBulkRunsOfThisFile, sweepActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
+
+removeBulkRunsOfThisFile();
 
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
@@ -99,7 +100,6 @@ const sentence = (tipo: string): string => `'${tipo}' is not a component of sect
 const RUN = `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const iriOf = (name: string): string => `http://zz.test/rdf-membership/${RUN}/${name}`;
 const records = new Set<number>();
-const bulkIds = new Set<number>();
 
 // ---------------------------------------------------------------- op builders
 
@@ -187,7 +187,6 @@ async function rdf(callerId: number, plans: RdfImportPlan[]): Promise<RdfImportR
 		principal: ROOT,
 		bulkLabel: 'import_rdf_files_membership_native',
 	});
-	if (report.bulk_process_id !== null) bulkIds.add(report.bulk_process_id);
 	for (const created of report.created) records.add(created.section_id);
 	return report;
 }
@@ -338,10 +337,7 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 		await clearOntologyDerivedCaches();
 		for (const id of await filesUserRecords()) records.add(id);
 		for (const id of records) await cleanScratchRecord(SECTION, id, TABLE);
-		const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_notes';
-		for (const id of bulkIds) await cleanScratchRecord('dd800', id, bulkTable);
 		await sweepActivityRows(SECTION, [...records]);
-		await sweepActivityRows('dd800', [...bulkIds]);
 		const left = (await sql.unsafe(
 			`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,
 			[SECTION, [...records].join(',') || '0'],
@@ -467,7 +463,6 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 					return doc;
 				},
 			});
-			if (result.bulk_process_id !== null) bulkIds.add(result.bulk_process_id);
 			for (const entry of result.report) {
 				for (const created of entry.created) records.add(created.section_id);
 			}

@@ -125,7 +125,7 @@ import {
 import {
 	countRecordActivityRows,
 	countScratchSectionActivityRows,
-	sweepRecordActivityRows,
+	sweepBulkRuns,
 	sweepScratchSectionActivityRows,
 } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -259,7 +259,6 @@ const SITUATION = situation({
 const minted: number[] = [];
 /** Live media files a case planted; each is swept with its deleted/ versions. */
 const plantedMedia: string[] = [];
-let bulkTable = '';
 
 /** A creation instant a minute ahead — a record born AFTER the ones a case made before it. */
 const laterBirth = (): Date => new Date(Date.now() + 60_000);
@@ -510,7 +509,6 @@ beforeAll(async () => {
 	expect(await resolveDataframeSlotTipos(SMAIN)).toEqual([SSLOT]);
 	expect(await resolveDataframeSlotTipos(LMAIN)).toEqual([LSLOT]);
 	expect(await resolveDataframeSlotTipos(HMAIN2)).toEqual([HSLOT]);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 }, 60_000);
 
 afterAll(async () => {
@@ -519,16 +517,7 @@ afterAll(async () => {
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [section]);
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [section]);
 	}
-	for (const id of minted) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	const runRows = await sweepBulkRuns(minted);
 	// every Activity row the gate's records left (NEW, SAVE, the D2 DELETE): the
 	// old sweep matched `data->>'section_tipo'`, a key no activity row carries,
 	// so it deleted nothing (W5 review #14)
@@ -539,7 +528,7 @@ afterAll(async () => {
 		expect(await sweepScratchSectionActivityRows(section)).toBeGreaterThan(0);
 		expect(await countScratchSectionActivityRows(section)).toBe(0);
 	}
-	expect(await sweepRecordActivityRows('dd800', minted)).toBeGreaterThanOrEqual(minted.length);
+	expect(runRows).toBeGreaterThanOrEqual(minted.length);
 	expect(await countRecordActivityRows('dd800', minted)).toBe(0);
 	for (const live of plantedMedia) {
 		for (const path of plantedVersions(live)) rmSync(path, { force: true });

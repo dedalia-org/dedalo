@@ -16,7 +16,9 @@
  * (the dd800 bulk-run records other gates mint too).
  */
 
+import { afterAll, beforeAll, expect } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { getTldFromTipo } from '../../src/core/ontology/tld.ts';
 import { RESERVED_TLD } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -99,6 +101,75 @@ export async function sweepRecordActivityRows(
 		ids.map(String).join(','),
 	])) as unknown[];
 	return deleted.length;
+}
+
+/** The section of the bulk-run records: every batch door mints one. */
+const BULK_RUN = 'dd800';
+
+/** The table the ontology keeps the bulk-run records in. */
+async function bulkRunTable(): Promise<string> {
+	const table = await getMatrixTableFromTipo(BULK_RUN);
+	if (table === null) throw new Error(`no matrix table holds the bulk runs (${BULK_RUN})`);
+	return table;
+}
+
+/**
+ * Every id above `mark` that a bulk run left a trace of: its record, its history or an
+ * activity row. A teardown that deleted the record alone still shows its run here.
+ */
+export async function bulkRunsSince(mark: number): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT DISTINCT id FROM (
+			SELECT section_id::int AS id FROM "${await bulkRunTable()}" WHERE section_tipo = $1
+			UNION ALL
+			SELECT section_id::int FROM matrix_time_machine WHERE section_tipo = $1
+			UNION ALL
+			SELECT (misc->'dd551'->0->'value'->>'section_id')::int FROM matrix_activity
+			WHERE section_tipo = 'dd542' AND misc->'dd551'->0->'value'->>'section_tipo' = $1
+		) AS traces WHERE id > $2 ORDER BY id`,
+		[BULK_RUN, mark],
+	)) as { id: number }[];
+	return rows.map((row) => row.id);
+}
+
+/** The highest bulk-run id now. */
+export async function bulkRunMark(): Promise<number> {
+	return Math.max(0, ...(await bulkRunsSince(0)));
+}
+
+/**
+ * Remove bulk runs WHOLE on the SUITE database: the dd800 record, its history and
+ * its activity rows. The one way a test removes a run (log_section_policy_tripwire):
+ * 60 gates deleted the first two by hand and left the third on every run. Returns
+ * how many activity rows it deleted, so a gate can floor it.
+ */
+export async function sweepBulkRuns(runs: Iterable<number>): Promise<number> {
+	const ids = [...runs];
+	if (ids.length === 0) return 0;
+	await assertTestDatabase('sweepBulkRuns');
+	for (const table of [await bulkRunTable(), 'matrix_time_machine']) {
+		await sql.unsafe(
+			`DELETE FROM "${table}" WHERE section_tipo = $1 AND section_id::text = ANY(string_to_array($2, ','))`,
+			[BULK_RUN, ids.map(String).join(',')],
+		);
+	}
+	return sweepRecordActivityRows(BULK_RUN, ids);
+}
+
+/**
+ * Called once at the top of a file: after its last test, every bulk run minted since
+ * its first is removed whole. For a gate whose door does not answer its run's id.
+ */
+export function removeBulkRunsOfThisFile(): void {
+	let mark = Number.POSITIVE_INFINITY;
+	beforeAll(async () => {
+		mark = await bulkRunMark();
+	});
+	afterAll(async () => {
+		if (!Number.isFinite(mark)) return;
+		await sweepBulkRuns(await bulkRunsSince(mark));
+		expect(await bulkRunsSince(mark), 'bulk runs this file left').toEqual([]);
+	});
 }
 
 /**

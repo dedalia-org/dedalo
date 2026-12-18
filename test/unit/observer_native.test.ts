@@ -69,6 +69,7 @@ import {
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -568,18 +569,7 @@ describe('bypass doors fire the observer cascade', () => {
 			expect(await mirrorsOf(twin), 'the mirror names the propagated referencer').toBe(1);
 		} finally {
 			await dropReferencer(twin);
-			if (typeof bulkId === 'number') {
-				await sql.unsafe(
-					`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-					[bulkId],
-				);
-				const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-				const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
-				await sql.unsafe(
-					`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-					[bulkId],
-				);
-			}
+			if (typeof bulkId === 'number') await sweepBulkRuns([bulkId]);
 		}
 		expect(await termBag()).toEqual(base);
 	}, 30000);

@@ -55,7 +55,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 
 const TLD = 'zzdfw';
 const SECTION = `${TLD}1`; // FILTERED: the wiped records live here
@@ -110,7 +110,6 @@ const SITUATION = situation({
 });
 
 const minted: number[] = [];
-let bulkTable = '';
 
 interface RevertData {
 	counter: number;
@@ -220,7 +219,6 @@ beforeAll(async () => {
 	await ensureSituation(SITUATION);
 	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getMatrixTableFromTipo(HOST)).toBe(TABLE);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	await installAclIdentityFixture();
 	// The distinction every case rests on: the non-admin's project is not the default one.
 	expect(ACL_PROJECT_ID).not.toBe(config.features.defaultProject);
@@ -253,16 +251,7 @@ afterAll(async () => {
 		await sweepActivityRows(section);
 		expect(await countActivityRows(section)).toBe(0);
 	}
-	for (const id of minted) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(minted);
 	await sweepActivityRows('dd800', minted);
 	expect(await countActivityRows('dd800', minted)).toBe(0);
 	expect(await dropSituation(SITUATION)).toBe(0);

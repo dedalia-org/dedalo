@@ -36,7 +36,7 @@ import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const SECTION = 'test3';
@@ -46,7 +46,6 @@ const USER_ID = -1;
 const records: number[] = [];
 const bulkIds: number[] = [];
 let table = '';
-let bulkTable = '';
 
 async function newRecord(): Promise<number> {
 	const id = await createSectionRecord(SECTION, USER_ID);
@@ -112,7 +111,6 @@ async function runSweep(ids: readonly number[]): Promise<SweepResult> {
 beforeAll(async () => {
 	await assertTestDatabase('update_cache_refused_resave_native');
 	table = mustGet(await getMatrixTableFromTipo(SECTION), 'test3 table');
-	bulkTable = mustGet(await getMatrixTableFromTipo('dd800'), 'dd800 table');
 }, 60_000);
 
 afterAll(async () => {
@@ -127,16 +125,7 @@ afterAll(async () => {
 		);
 		await sweepRecordActivityRows(SECTION, [id]);
 	}
-	for (const id of bulkIds) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkIds);
 });
 
 describe('update_cache: a refused re-save writes nothing and does not end the run', () => {

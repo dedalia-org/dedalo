@@ -27,13 +27,12 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { getLockStatus, updateLockComponentsState } from '../../src/core/section/locks.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { createBulkProcessRecord } from '../../src/core/tools/import_execute.ts';
-import { cleanScratchRecord } from '../helpers/test_data.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 
 const OWNER_ID = 424942;
 const OTHER = { user_id: 424943, full_username: 'Other tab probe' };
@@ -42,7 +41,6 @@ const TRIPLE = { section_id: '999942', section_tipo: 'test2', component_tipo: 't
 const LABEL = 'RCD-42 scratch bulk label';
 
 let bulkId = 0;
-let bulkTable = 'matrix';
 
 async function holdLock(): Promise<void> {
 	await sql`DELETE FROM dedalo_ts_component_locks WHERE section_tipo = ${TRIPLE.section_tipo} AND section_id = ${TRIPLE.section_id}`;
@@ -91,13 +89,12 @@ function extractLabel(body: unknown): string | null {
 
 beforeAll(async () => {
 	await assertTestDatabase('tm_bulk_label_read_native');
-	bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix';
 	bulkId = await createBulkProcessRecord('test2', OWNER_ID, { bulkLabel: LABEL });
 });
 
 afterAll(async () => {
 	await sql`DELETE FROM dedalo_ts_component_locks WHERE section_tipo = ${TRIPLE.section_tipo} AND section_id = ${TRIPLE.section_id}`;
-	if (bulkId > 0) await cleanScratchRecord('dd800', bulkId, bulkTable);
+	if (bulkId > 0) await sweepBulkRuns([bulkId]);
 });
 
 describe('RCD-42 TM bulk label read + read-door lock release', () => {

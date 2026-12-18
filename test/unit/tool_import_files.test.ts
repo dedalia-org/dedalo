@@ -44,9 +44,12 @@ import {
 	filenameValueFor,
 	setComponentsData,
 } from '../../tools/tool_import_files/server/index.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+
+removeBulkRunsOfThisFile();
 
 // ── scratch twins (collection-time probe → visible SKIP when DB absent) ──
 // The twins live in the test3 PLAYGROUND, which every suite DB carries. They

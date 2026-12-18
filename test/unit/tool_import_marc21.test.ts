@@ -46,9 +46,16 @@ import {
 	parseMarcConfig,
 	resolveStagedFile,
 } from '../../tools/tool_import_marc21/server/index.ts';
+import {
+	bulkRunsSince,
+	removeBulkRunsOfThisFile,
+	sweepBulkRuns,
+} from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { refusalOf, refusalOfSync } from '../helpers/refusal.ts';
 import { installScratchToolConfig } from '../helpers/tool_config_fixture.ts';
+
+removeBulkRunsOfThisFile();
 
 const FT = '\x1e'; // field terminator
 const SD = '\x1f'; // subfield delimiter
@@ -726,13 +733,7 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 				[SECTION, id],
 			);
 		}
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id > $1`, [
-			bulkHighWater,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id > $1`,
-			[bulkHighWater],
-		);
+		await sweepBulkRuns(await bulkRunsSince(bulkHighWater));
 	});
 
 	const title = (text: string): FieldSpec => ({

@@ -63,6 +63,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { planCsvImport, plannedCsvSource } from '../../src/core/tools/import_csv.ts';
 import { executeCsvImport } from '../../src/core/tools/import_csv_execute.ts';
 import { importMappedRecords, type RecordAddress } from '../../src/core/tools/import_execute.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import {
 	AUTHZ_FILTER,
 	AUTHZ_PORTAL,
@@ -346,13 +347,7 @@ describe.if(DB_READY)(
 					[AUTHZ_SECTION, id],
 				);
 			}
-			for (const id of runIds) {
-				await deleteMatrixRecord('matrix_notes', 'dd800', id);
-				await sql.unsafe(
-					`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-					[id],
-				);
-			}
+			await sweepBulkRuns(runIds);
 			await removeAuthzDoorFixture();
 		});
 

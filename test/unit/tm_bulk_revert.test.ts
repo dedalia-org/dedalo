@@ -44,6 +44,7 @@ import {
 	type BulkRevertSkipped,
 	toolTimeMachineBulkRevert,
 } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
@@ -145,9 +146,7 @@ describe('bulk_revert_process — DB drive', () => {
 		mock.module('../../src/core/security/record_scope.ts', () => REAL_RECORD_SCOPE);
 		mock.module('../../src/core/ontology/resolver.ts', () => REAL_RESOLVER);
 		for (const id of [...IDS, NO_PRE_ID]) await cleanScratchRecord(SECTION_TIPO, id);
-		for (const bulkId of mintedBulkIds) {
-			await sql`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = ${bulkId}`;
-		}
+		await sweepBulkRuns(mintedBulkIds);
 	});
 
 	test('an unknown bulk_process_id is a loud not_found, never a silent success', async () => {

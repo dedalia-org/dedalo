@@ -38,7 +38,6 @@ import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_
 import * as matrix from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -67,7 +66,7 @@ import {
 	rdfPlanMaxIntermediates,
 	rdfPlanMaxWeight,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
-import { sweepActivityRows } from '../helpers/activity_rows.ts';
+import { sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -394,8 +393,7 @@ async function recordReads(run: () => Promise<unknown>): Promise<number> {
 async function sweepRunRecords(): Promise<void> {
 	await assertTestDatabase('rdf_import_bounds_native');
 	for (const id of records) await cleanScratchRecord(SECTION, id, TABLE);
-	const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_notes';
-	for (const id of bulkIds) await cleanScratchRecord('dd800', id, bulkTable);
+	await sweepBulkRuns(bulkIds);
 	await sweepActivityRows(SECTION, [...records]);
 	await sweepActivityRows('dd800', [...bulkIds]);
 	const left = (await sql.unsafe(

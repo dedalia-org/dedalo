@@ -25,6 +25,9 @@ import {
 	parseMarcRecord,
 	transformMarcValue,
 } from '../../src/core/tools/marc21.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
+
+removeBulkRunsOfThisFile();
 
 const SECTION = 'test2966';
 const INPUT_TEXT = 'test2968';

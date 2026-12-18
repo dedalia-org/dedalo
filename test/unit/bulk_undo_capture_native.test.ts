@@ -59,6 +59,7 @@ import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { resolveDataframeSlotTipos } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import {
+	sweepBulkRuns,
 	sweepRecordActivityRows,
 	sweepScratchSectionActivityRows,
 } from '../helpers/activity_rows.ts';
@@ -333,16 +334,7 @@ afterAll(async () => {
 			[T3, id],
 		);
 	}
-	for (const id of bulkIds) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkIds);
 	await sweepScratchSectionActivityRows(SECTION);
 	await sweepRecordActivityRows(T3, t3Records);
 	rmSync(csvDir, { recursive: true, force: true });

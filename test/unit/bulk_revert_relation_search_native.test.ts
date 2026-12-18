@@ -23,7 +23,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
+import { getNode } from '../../src/core/ontology/resolver.ts';
 import { getParentChainLocators } from '../../src/core/resolve/dd_info.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -35,7 +35,7 @@ import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
@@ -48,7 +48,6 @@ const TERM_B = 10;
 
 const records: number[] = [];
 const runs: number[] = [];
-let bulkTable = '';
 
 const term = (sectionId: number) => ({
 	section_tipo: THESAURUS,
@@ -108,7 +107,6 @@ beforeAll(async () => {
 	expect(chainA.length).toBeGreaterThan(0);
 	expect(chainB.length).toBeGreaterThan(0);
 	expect(chainA).not.toEqual(chainB);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 }, 60_000);
 
 afterAll(async () => {
@@ -127,16 +125,7 @@ afterAll(async () => {
 		]);
 		await sweepRecordActivityRows(SECTION, [id]);
 	}
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 });
 
 describe('restoring a relation key re-derives relation_search by the SAVE law', () => {

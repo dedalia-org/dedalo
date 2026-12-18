@@ -24,6 +24,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import type { ImportFileReport, ImportProgressFrame } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	inSplitLane,
@@ -195,16 +196,7 @@ describe('import_files writes the mapped columns (scratch record, cleaned up)', 
 			`DELETE FROM matrix_time_machine WHERE section_tipo = 'test3' AND section_id = $1`,
 			[SCRATCH_ID],
 		);
-		for (const id of bulkProcessIds) {
-			await sql.unsafe(
-				`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-		}
+		await sweepBulkRuns(bulkProcessIds);
 	});
 
 	test('creates the record at the CSV section_id and saves the mapped component', async () => {
@@ -936,16 +928,7 @@ describe('T2-OX7-1b: labels follow the request application lang', () => {
 			`DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2`,
 			[SECTION, SCRATCH_ID],
 		);
-		for (const id of bulkProcessIds) {
-			await sql.unsafe(
-				`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-		}
+		await sweepBulkRuns(bulkProcessIds);
 		const residue = (await sql.unsafe(
 			`SELECT count(*)::int AS n FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
 			[SECTION, SCRATCH_ID],

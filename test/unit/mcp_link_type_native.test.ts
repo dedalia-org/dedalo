@@ -36,13 +36,12 @@ import { allComponentModels } from '../../src/core/components/registry.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { findInverseReferences } from '../../src/core/search/search_related.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { executeRdfImport } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
 import type { RdfImportPlan } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
-import { sweepActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
@@ -94,19 +93,6 @@ const RDF_LINK_PLAN: RdfImportPlan = {
 	],
 };
 
-/** The dd800 run records the import minted, their history and their activity rows. */
-async function sweepBulkRuns(): Promise<void> {
-	const table = (await getMatrixTableFromTipo('dd800')) as string;
-	for (const id of bulkRuns) {
-		for (const from of [table, 'matrix_time_machine']) {
-			await sql.unsafe(`DELETE FROM "${from}" WHERE section_tipo = 'dd800' AND section_id = $1`, [
-				id,
-			]);
-		}
-	}
-	await sweepRecordActivityRows('dd800', bulkRuns);
-}
-
 async function buildPortal(tipo: string, properties: Record<string, unknown>): Promise<void> {
 	await sql.unsafe(
 		`INSERT INTO dd_ontology (tipo, parent, model, tld, term, is_model, is_translatable, is_main, properties)
@@ -153,7 +139,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await purge();
-	await sweepBulkRuns();
+	await sweepBulkRuns(bulkRuns);
 });
 
 async function freshHost(): Promise<void> {

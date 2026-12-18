@@ -93,7 +93,7 @@ import {
 } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { resolveDataframeSlotTipos } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { demoteToLegacyRun } from '../helpers/legacy_bulk_run.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -410,16 +410,7 @@ afterAll(async () => {
 	await sql.unsafe(`DROP FUNCTION IF EXISTS ${TM_TRIGGER}()`);
 	if (bulkTable !== '') {
 		await sql.unsafe(`DROP TRIGGER IF EXISTS ${DD800_TRIGGER} ON "${bulkTable}"`);
-		for (const id of mintedBulkIds) {
-			await sql.unsafe(`DELETE FROM "${bulkTable}" WHERE section_tipo = $1 AND section_id = $2`, [
-				BULK_SECTION,
-				id,
-			]);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2`,
-				[BULK_SECTION, id],
-			);
-		}
+		await sweepBulkRuns(mintedBulkIds);
 	}
 	await sql.unsafe(`DROP FUNCTION IF EXISTS ${DD800_TRIGGER}()`);
 	await sweepScratchSectionActivityRows(SECTION);

@@ -50,6 +50,7 @@ import {
 } from '../../src/core/tools/import_csv_execute.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import type { CsvPlanHeapReport } from '../helpers/import_csv_plan_heap_child.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
@@ -86,15 +87,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	rmSync(userDir, { recursive: true, force: true });
 	for (const id of minted) await cleanScratchRecord(SECTION, id, TABLE);
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
-			id,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 });
 
 /** Run the tool's real import_files over `csv` (one file, test3, the given map). */

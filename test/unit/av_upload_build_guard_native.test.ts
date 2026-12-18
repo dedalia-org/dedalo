@@ -73,10 +73,13 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { markMediaRoot, markProcessesDir } from '../helpers/media_scratch_root.ts';
 import { refusalOf, refusalOfSync } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+
+removeBulkRunsOfThisFile();
 
 // Snapshot the REAL module BEFORE any mock.module swap (process-global; a
 // spread copy, never the live namespace — mock_isolation_tripwire rule 3).

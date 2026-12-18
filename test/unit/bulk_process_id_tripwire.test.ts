@@ -41,6 +41,7 @@ import * as create_record from '../../src/core/section/record/create_record.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import * as save_component from '../../src/core/section/record/save_component.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { buildWriterClosure, toolServerHome } from '../helpers/matrix_writer_closure.ts';
 
 /**
@@ -124,17 +125,7 @@ afterAll(async () => {
 			[SECTION, id],
 		);
 	}
-	const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_dd';
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(`DELETE FROM ${bulkTable} WHERE section_tipo = $1 AND section_id = $2`, [
-			'dd800',
-			id,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2`,
-			['dd800', id],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 });
 
 /* ══════════════════════════ THE CENSUS ══════════════════════════ */

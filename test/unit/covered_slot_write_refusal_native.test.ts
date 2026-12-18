@@ -49,7 +49,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { sweepActivityRows } from '../helpers/activity_rows.ts';
+import { sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -338,16 +338,7 @@ describe.if(DB_READY)('a covered observer slot refuses a hand write that changes
 		}
 		await sweepActivityRows(HOST_SECTION, hosts);
 		await sweepActivityRows(COIN_SECTION, coins);
-		for (const run of bulkProcessIds) {
-			await sql.unsafe(
-				`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[run],
-			);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[run],
-			);
-		}
+		await sweepBulkRuns(bulkProcessIds);
 		rmSync(importDir, { recursive: true, force: true });
 		expect(await dropSituation(aliasSituation)).toBe(0);
 	}, 60_000);

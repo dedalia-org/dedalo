@@ -59,6 +59,7 @@ import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
 import { applyMarcMap, type MarcRecord } from '../../src/core/tools/marc21.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
 import { mapCslItem, readZoteroConfig, recordNumberOf } from '../../src/core/tools/zotero_map.ts';
+import { bulkRunsSince, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { installScratchToolConfig } from '../helpers/tool_config_fixture.ts';
@@ -433,13 +434,7 @@ afterAll(async () => {
 	}
 	// The dd800 bulk-process rows this file's runs minted (import_execute.ts
 	// creates one per run and the tool response does not carry the id).
-	await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id > $1`, [
-		bulkProcessHighWater,
-	]);
-	await sql.unsafe(
-		`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id > $1`,
-		[bulkProcessHighWater],
-	);
+	await sweepBulkRuns(await bulkRunsSince(bulkProcessHighWater));
 });
 
 // ---------------------------------------------------------------------------

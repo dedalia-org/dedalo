@@ -62,6 +62,7 @@ import {
 	countActivityRows,
 	countRecordActivityRows,
 	sweepActivityRows,
+	sweepBulkRuns,
 	sweepRecordActivityRows,
 } from '../helpers/activity_rows.ts';
 import { insertLegacyBulkRow } from '../helpers/legacy_bulk_run.ts';
@@ -314,13 +315,7 @@ function item(id: number, lang: string, name: string): MediaItem & Record<string
 
 afterAll(async () => {
 	for (const path of planted) rmSync(path, { force: true });
-	for (const id of runs) {
-		await deleteSectionRecord('dd800', id, USER_ID);
-		await sql.unsafe(
-			"DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1",
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	for (const { sectionTipo, id } of scratch) {
 		await deleteSectionRecord(sectionTipo, id, USER_ID);
 		await sql.unsafe(

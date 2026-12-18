@@ -30,6 +30,7 @@ import * as searchStatement from '../../src/core/search/search_statement.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
@@ -118,9 +119,7 @@ beforeAll(seed);
 
 afterAll(async () => {
 	for (const id of IDS) await cleanScratchRecord(SECTION_TIPO, id);
-	for (const bulkId of mintedBulkIds) {
-		await sql`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = ${bulkId}`;
-	}
+	await sweepBulkRuns(mintedBulkIds);
 });
 
 describe('propagate_component_data — gates', () => {

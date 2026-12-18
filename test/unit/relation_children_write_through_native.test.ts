@@ -57,7 +57,7 @@ import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
-import { sweepActivityRows } from '../helpers/activity_rows.ts';
+import { sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	AUTHZ_PROJECT_P,
@@ -206,16 +206,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
 	await sweepActivityRows(SECTION, created);
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	await sweepActivityRows('dd800', runs);
 	await removeAuthzDoorFixture();
 	rmSync(csvDir(), { recursive: true, force: true });

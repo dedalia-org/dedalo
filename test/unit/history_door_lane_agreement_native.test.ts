@@ -70,6 +70,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 
 const TLD = 'zzdla';
 const SECTION = `${TLD}1`;
@@ -151,7 +152,6 @@ const COLUMN: Record<string, string> = {
 };
 
 const minted: number[] = [];
-let bulkTable = '';
 /** A target record the portal value points at. */
 let portalTarget = 0;
 
@@ -258,21 +258,11 @@ beforeAll(async () => {
 	await ensureSituation(SITUATION);
 	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(SMAIN)).toEqual([SSLOT]);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	portalTarget = await rec();
 }, 60_000);
 
 afterAll(async () => {
-	for (const id of minted) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(minted);
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [SECTION]);

@@ -34,7 +34,7 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const SECTION = 'test3';
@@ -178,16 +178,7 @@ afterAll(async () => {
 		);
 		await sweepRecordActivityRows(SECTION, [id]);
 	}
-	for (const id of bulkIds) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkIds);
 });
 
 describe('update_cache re-saves the value stored under the row lock, never its snapshot', () => {

@@ -57,7 +57,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { sweepSeededMediaEntries } from '../helpers/media_seed_sweep.ts';
 
 const SECTION = 'zzpv1';
@@ -113,7 +113,6 @@ const PLAIN_QUALITY = image.qualities.find(
 const RAW_EXTENSION = 'zzraw';
 
 const bulkRuns: number[] = [];
-let bulkTable = '';
 
 type Item = Record<string, unknown>;
 
@@ -248,20 +247,10 @@ beforeAll(async () => {
 	expect(PLAIN_QUALITY).toBeDefined();
 	expect(image.managedExtensions).not.toContain(RAW_EXTENSION);
 	expect(image.qualities).toContain(image.originalQuality);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 }, 60_000);
 
 afterAll(async () => {
-	for (const id of bulkRuns) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkRuns);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [SECTION]);
 	await sweepActivityRows(SECTION);
 	await sweepActivityRows('dd800', bulkRuns);

@@ -34,6 +34,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { importMappedRecords, type MappedRecord } from '../../src/core/tools/import_execute.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	CRAWL_EDITOR_USER_ID,
@@ -128,15 +129,7 @@ afterAll(async () => {
 	rmSync(resolve(dirOf(CRAWL_EDITOR_USER_ID), 'headroom_gate.csv'), { force: true });
 	await removeCrawlPersonaFixture();
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
-			id,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 	const residue = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
 		[SECTION, `{${created.join(',')}}`],

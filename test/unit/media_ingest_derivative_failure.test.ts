@@ -42,10 +42,13 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+
+removeBulkRunsOfThisFile();
 
 const ROOT = scratchDir('media_derivative_failure');
 const image = mustGet(mediaTypeOf('component_image'), 'component_image spec');

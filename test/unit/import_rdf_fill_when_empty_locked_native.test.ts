@@ -44,7 +44,7 @@ import type {
 	RdfPlanItem,
 	RdfSetOp,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -192,8 +192,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	await assertTestDatabase('import_rdf_fill_when_empty_locked_native');
 	for (const id of records) await cleanScratchRecord(SECTION, id, TABLE);
-	const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_notes';
-	for (const id of bulkIds) await cleanScratchRecord('dd800', id, bulkTable);
+	await sweepBulkRuns(bulkIds);
 	const ours = [...records];
 	await sweepActivityRows(SECTION, ours);
 	expect(await countActivityRows(SECTION, ours), 'test3 activity residue').toBe(0);

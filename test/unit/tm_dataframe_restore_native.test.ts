@@ -58,7 +58,7 @@ import {
 	planDataframeRestore,
 } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { assertLinearAsync } from '../helpers/linear_timing.ts';
 import {
 	dropObserverTerm,
@@ -694,9 +694,7 @@ describe('bulk_revert_process restores the paired frames too', () => {
 	});
 
 	afterAll(async () => {
-		for (const bulkId of mintedBulkIds) {
-			await sql`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = ${bulkId}`;
-		}
+		await sweepBulkRuns(mintedBulkIds);
 	});
 
 	test('the batch revert restores main AND frames — no orphans left behind', async () => {
@@ -742,9 +740,7 @@ describe('bulk_revert_process of a PHP-era run restores a FRAMELESS pre-batch st
 	});
 
 	afterAll(async () => {
-		for (const bulkId of mintedBulkIds) {
-			await sql`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = ${bulkId}`;
-		}
+		await sweepBulkRuns(mintedBulkIds);
 	});
 
 	test('the key reverts: main back to the pre-batch value, the main’s frames emptied', async () => {

@@ -63,7 +63,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -319,7 +319,7 @@ afterAll(async () => {
 	for (const { sectionTipo, sectionId } of [...created].reverse()) {
 		await cleanScratchRecord(sectionTipo, sectionId, await tableOf(sectionTipo));
 	}
-	for (const id of runs) await cleanScratchRecord('dd800', id, await tableOf('dd800'));
+	await sweepBulkRuns(runs);
 	const activityIds = new Map<string, number[]>([['dd800', [...runs]]]);
 	for (const { sectionTipo, sectionId } of created) {
 		activityIds.set(sectionTipo, [...(activityIds.get(sectionTipo) ?? []), sectionId]);

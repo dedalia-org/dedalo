@@ -74,7 +74,7 @@ import { readLaneValueAt } from '../../src/core/tm_record/lane_state.ts';
 import { translateAndWrite } from '../../src/core/tools/translation.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { insertLegacyBulkRow } from '../helpers/legacy_bulk_run.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
@@ -387,7 +387,6 @@ const frameTargetId = (kind: Kind, n: number): number =>
 	kind.frameTarget === LABEL_SECTION ? label(n) : target(n);
 
 const runs: number[] = [];
-let bulkTable = '';
 
 // ---------------------------------------------------------------- doors
 
@@ -875,7 +874,6 @@ beforeAll(async () => {
 	}
 	for (let n = 0; n < 6; n++) targets.push(await rec());
 	for (let n = 0; n < 6; n++) labels.push(await createSectionRecord(LABEL_SECTION, USER_ID));
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 }, 60_000);
 
 afterAll(async () => {
@@ -886,16 +884,7 @@ afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [REF]);
 	const labelTable = (await getMatrixTableFromTipo(LABEL_SECTION)) as string;
 	for (const labelId of labels) await cleanScratchRecord(LABEL_SECTION, labelId, labelTable);
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	for (const tipo of [SECTION, REF]) {
 		await sweepScratchSectionActivityRows(tipo);
 	}

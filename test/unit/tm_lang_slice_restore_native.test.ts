@@ -86,7 +86,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 
 const SECTION = 'zztmlang1';
 /** input_text, ontology-TRANSLATABLE → one item per language in the `string` column. */
@@ -716,9 +716,7 @@ describe('the BULK door obeys the same law (P0-4 covers BOTH restore doors)', ()
 	});
 
 	afterAll(async () => {
-		for (const bulkId of mintedBulkIds) {
-			await sql`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = ${bulkId}`;
-		}
+		await sweepBulkRuns(mintedBulkIds);
 	});
 
 	test('reverting the Spanish batch write leaves the English value standing', async () => {

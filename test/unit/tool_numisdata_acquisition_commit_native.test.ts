@@ -67,7 +67,7 @@ import {
 	countRecordActivityRows,
 	countScratchSectionActivityRows,
 	sweepActivityRows,
-	sweepRecordActivityRows,
+	sweepBulkRuns,
 	sweepScratchSectionActivityRows,
 } from '../helpers/activity_rows.ts';
 
@@ -403,24 +403,13 @@ afterAll(async () => {
 	sweepMedia(config.media.rootPath);
 	// The tool's own staging directory under the suite root (its `.names` map included).
 	rmSync(stagingDir(USER_ID, 'numisdata_acquisition'), { recursive: true, force: true });
-	const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	const bulkSwept = await sweepBulkRuns(bulkProcessIds);
 	// CLEAN UP FIRST, assert after (W5 review 5 #5): a failed floor must not leak
 	// the zz situation or its activity rows.
 	await sweepActivityRows(TARGETS.imageSection);
 	const imageResidue = await countActivityRows(TARGETS.imageSection);
 	// every run's / revert's dd800 NEW row, and the lots', auctions' and entities'
 	// NEW/SAVE/DELETE rows (W5 review 3 #8)
-	const bulkSwept = await sweepRecordActivityRows('dd800', bulkProcessIds);
 	const bulkResidue = await countRecordActivityRows('dd800', bulkProcessIds);
 	const scratchSections = [TARGETS.object, TARGETS.auctionSection, TARGETS.entitySection];
 	const sectionSweeps: { section: string; swept: number; residue: number }[] = [];

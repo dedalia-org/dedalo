@@ -26,6 +26,9 @@ import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
+
+removeBulkRunsOfThisFile();
 
 const SECTION = 'test3';
 const GEO = 'test100'; // component_geolocation under test45 → test3

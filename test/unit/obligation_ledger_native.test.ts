@@ -187,7 +187,7 @@ import {
 	restoreSection,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import {
 	B1,
 	dropObserverHi,
@@ -380,7 +380,6 @@ const RUNTIME_SECTIONS = [
 
 /** dd800 run records this file mints (case 3), swept in afterAll. */
 const runs: number[] = [];
-let bulkTable = '';
 
 /** A covered set_dato_external observe entry on `observed` (the fixture's one shape). */
 function externalObserve(observed: string) {
@@ -1133,7 +1132,6 @@ beforeAll(async () => {
 	for (const runtime of RUNTIME_SECTIONS) {
 		expect(await getMatrixTableFromTipo(runtime)).toBe(TABLE);
 	}
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	// STRUCTURE FLOOR: the save door propagates on this edge and indexes the
 	// chain — else every "restore propagates" assertion below is vacuous.
 	const probe = await newRef();
@@ -1163,16 +1161,7 @@ afterAll(async () => {
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [source]);
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [source]);
 	}
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	for (const tipo of [REF_SECTION, TERM_SECTION, TERM_A, HOST_B]) {
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [tipo]);
 	}

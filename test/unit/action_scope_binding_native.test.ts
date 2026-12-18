@@ -44,6 +44,7 @@ import { isRecordInScope } from '../../src/core/security/record_scope.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { assertActionPermission } from '../../src/core/tools/security.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -56,6 +57,8 @@ import {
 	SB_MEDIA_COMPONENT,
 	scopeBindingSlot,
 } from '../helpers/scope_binding_fixture.ts';
+
+removeBulkRunsOfThisFile();
 
 /** THIS file's slot for the scope-binding fixture (ids allocated at install). */
 /**

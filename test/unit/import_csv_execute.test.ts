@@ -36,6 +36,7 @@ import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { planCsvImport } from '../../src/core/tools/import_csv.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const SECTION = 'test3';
@@ -107,15 +108,7 @@ afterAll(async () => {
 			[SECTION, id],
 		);
 	}
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
-			id,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 });
 
 /** Run the tool's real import_files over a CSV written for this test. */

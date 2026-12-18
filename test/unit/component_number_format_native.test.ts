@@ -58,6 +58,7 @@ import {
 import { conformImportData } from '../../src/core/tools/import_data.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { fetchNodeInfo } from '../../src/core/ts_object/node_repository.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
@@ -286,9 +287,7 @@ describe('B–D. the server stores what the node declares', () => {
 		await cleanScratchRecord(SECTION_TIPO, REPAIR_ID, TABLE);
 		await cleanScratchRecord(SECTION_TIPO, TREE_EMPTY_ID, TABLE);
 		await cleanScratchRecord(SECTION_TIPO, TREE_VALUED_ID, TABLE);
-		for (const bulkId of bulkIds) {
-			await sql`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = ${bulkId}`;
-		}
+		await sweepBulkRuns(bulkIds);
 		expect(await dropSituation(SITUATION)).toBe(0);
 	});
 

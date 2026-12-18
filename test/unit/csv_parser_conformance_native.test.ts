@@ -71,6 +71,7 @@ import { applyMarcMap, type MarcRecord } from '../../src/core/tools/marc21.ts';
 // planner itself (a core -> diffusion edge that boundary_seam_tripwire refuses),
 // so the two copies are held equal HERE — see "one law, two implementations".
 import { phpTrim as phpTrimDiffusion } from '../../src/diffusion/parsers/php_string.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 /** One measured position: the bytes in, and what the frozen fgetcsv answered. */
@@ -698,15 +699,7 @@ afterAll(async () => {
 		SECTION,
 		DUP_ID,
 	]);
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
-			id,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 });
 
 async function importCsv(csv: string): Promise<ImportFileReport> {

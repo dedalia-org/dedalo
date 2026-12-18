@@ -88,7 +88,7 @@ import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { translateAndWrite } from '../../src/core/tools/translation.ts';
 import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
 import { applyDdoLangPin } from '../../src/diffusion/resolve/resolver.ts';
-import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 import { superuserTranslationGrant } from '../helpers/translation_grant.ts';
@@ -309,17 +309,7 @@ afterAll(async () => {
 		await cleanScratchRecord(SECTION, id, TABLE);
 		await sweepRecordActivityRows(SECTION, [id]);
 	}
-	const bulkTable = await getMatrixTableFromTipo('dd800');
-	for (const id of bulkIds) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkIds);
 	rmSync(csvDir, { recursive: true, force: true });
 }, 60_000);
 

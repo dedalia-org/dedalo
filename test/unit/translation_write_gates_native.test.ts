@@ -118,7 +118,7 @@ import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { demoteToLegacyRun } from '../helpers/legacy_bulk_run.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { superuserTranslationGrant } from '../helpers/translation_grant.ts';
@@ -653,7 +653,6 @@ interface RevertReport {
 
 describe('B — the bulk revert writes its images gated like a save', () => {
 	const runs: number[] = [];
-	let bulkTable = '';
 	const CIPHERTEXT = encryptLegacyPasswordForTest('another-v6-password', {
 		information: DEFAULT_INFORMATION,
 		infoKey: 'test_entity',
@@ -668,7 +667,6 @@ describe('B — the bulk revert writes its images gated like a save', () => {
 		expect(await getMatrixTableFromTipo(GSECTION)).toBe(GTABLE);
 		expect(await resolveDataframeSlotTipos(GMAIN)).toEqual([GSLOT]);
 		expect(await resolveDataframeSlotTipos(GNUM)).toEqual([]);
-		bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	}, 60_000);
 
 	afterAll(async () => {
@@ -676,16 +674,7 @@ describe('B — the bulk revert writes its images gated like a save', () => {
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [GSECTION]);
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [GSECTION]);
 		await sql.unsafe(`DELETE FROM "${GTABLE}" WHERE section_tipo = $1`, [GSECTION]);
-		for (const id of runs) {
-			await sql.unsafe(
-				`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-		}
+		await sweepBulkRuns(runs);
 		await sweepScratchSectionActivityRows(GSECTION);
 		expect(await dropSituation(GATES_SITUATION)).toBe(0);
 	});

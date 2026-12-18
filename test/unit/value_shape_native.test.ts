@@ -59,6 +59,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { conformImportData } from '../../src/core/tools/import_data.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
@@ -233,9 +234,7 @@ describe('the save door refuses a value shape its model does not store', () => {
 		await cleanScratchRecord(SECTION_TIPO, RECORD_ID, TABLE);
 		await cleanScratchRecord(SECTION_TIPO, ABSENT_ID, TABLE);
 		await cleanScratchRecord(SECTION_TIPO, LEGACY_ID, TABLE);
-		for (const bulkId of bulkIds) {
-			await sql`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = ${bulkId}`;
-		}
+		await sweepBulkRuns(bulkIds);
 		expect(await dropSituation(SITUATION)).toBe(0);
 	});
 

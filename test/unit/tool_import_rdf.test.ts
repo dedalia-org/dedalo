@@ -81,7 +81,7 @@ import {
 } from '../../tools/tool_import_rdf/server/rdf_import_run.ts';
 import { withImportRdfSeamForTests } from '../../tools/tool_import_rdf/server/rdf_seam.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	type AuthzIdentities,
@@ -1178,8 +1178,7 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		await cleanScratchTipo(W_VIRTUAL, virtualTable);
 		await sweepActivityRows(W_VIRTUAL);
 		expect(await countActivityRows(W_VIRTUAL)).toBe(0);
-		const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_notes';
-		for (const id of wBulk) await cleanScratchRecord('dd800', id, bulkTable);
+		await sweepBulkRuns(wBulk);
 		await removeAuthzDoorFixture();
 		expect(await dropSituation(WIRE_SITUATION)).toBe(0);
 		await sweepActivityRows(SECTION, [...wRecords]);

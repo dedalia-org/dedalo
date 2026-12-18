@@ -24,7 +24,6 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -33,7 +32,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { countRecordActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
@@ -135,19 +134,8 @@ describe.if(DB_READY)('tool_update_cache — a foreign row is skipped and report
 	}, 60000);
 
 	afterAll(async () => {
-		const bulkTable = mustGet(await getMatrixTableFromTipo('dd800'), 'dd800 table');
-		for (const id of bulkIds) {
-			await sql.unsafe(
-				`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-		}
 		// each run's dd800 logged a NEW activity row (W5 review 3 #8); floored
-		expect(await sweepRecordActivityRows('dd800', bulkIds)).toBeGreaterThanOrEqual(bulkIds.length);
+		expect(await sweepBulkRuns(bulkIds)).toBeGreaterThanOrEqual(bulkIds.length);
 		expect(await countRecordActivityRows('dd800', bulkIds)).toBe(0);
 		expect(await dropSituation(s)).toBe(0);
 		expect(await residueOf(s)).toBe(0);

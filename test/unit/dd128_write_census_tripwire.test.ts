@@ -64,6 +64,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { DD128_PROBED } from '../helpers/authz_door_probes.ts';
 import {
 	AFTER_RECORD_WRITE,
@@ -1548,10 +1549,11 @@ afterAll(async () => {
 		const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
 		const table = await getMatrixTableFromTipo(BULK_PROCESS_SECTION);
 		if (table !== null) {
-			await sql.unsafe(
-				`DELETE FROM "${table}" WHERE section_tipo = $1 AND string->'dd796' @> $2::text::jsonb`,
+			const runs = (await sql.unsafe(
+				`SELECT section_id::int AS id FROM "${table}" WHERE section_tipo = $1 AND string->'dd796' @> $2::text::jsonb`,
 				[BULK_PROCESS_SECTION, JSON.stringify([{ value: CENSUS_TAG }])],
-			);
+			)) as { id: number }[];
+			await sweepBulkRuns(runs.map((run) => run.id));
 		}
 	}
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2', [

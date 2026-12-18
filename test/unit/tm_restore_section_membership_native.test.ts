@@ -72,6 +72,7 @@ import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/
 import { writeComposedUnit } from '../../tools/tool_time_machine/server/bulk_revert_undo.ts';
 import { applyDataframeRestore } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -87,14 +88,12 @@ const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: tru
 const item = (value: string) => [{ id: 1, lang: 'lg-eng', value }];
 
 let table = 'matrix_test';
-let bulkTable = '';
 const minted: number[] = [];
 const runs: number[] = [];
 
 beforeAll(async () => {
 	await assertTestDatabase('tm_restore_section_membership_native');
 	table = (await getMatrixTableFromTipo(SECTION)) ?? 'matrix_test';
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	await deleteTldNodes(TLD);
 	await upsertDdOntologyNode({
 		tipo: FOREIGN_SECTION,
@@ -146,13 +145,7 @@ afterAll(async () => {
 			  AND misc->'dd551'->0->'value'->>'section_id' = ${String(id)}
 		`;
 	}
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = ${id}`;
-	}
+	await sweepBulkRuns(runs);
 });
 
 /** A test3 record whose string column holds `keys` (a legacy foreign key when foreign). */

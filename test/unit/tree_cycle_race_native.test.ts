@@ -89,6 +89,7 @@ import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts'
 import { tool as csvTool } from '../../tools/tool_import_dedalo_csv/server/index.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import {
 	boundedRun,
 	currentBackendPid,
@@ -133,7 +134,6 @@ const CYCLE_MESSAGE = ERROR_REGISTRY['tree.cycle'].message;
 
 /** dd800 runs minted by the doors below (swept by id). */
 const runs: number[] = [];
-let bulkTable = '';
 let csvPath: string | null = null;
 let archiveDir: string | null = null;
 
@@ -144,22 +144,12 @@ beforeAll(async () => {
 		expect(await getMatrixTableFromTipo(s.section)).toBe(s.table);
 		expect(await getParentTipo(s.section)).toBe(s.parent);
 	}
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 }, 60_000);
 
 afterAll(async () => {
 	if (csvPath !== null) rmSync(csvPath, { force: true });
 	if (archiveDir !== null) rmSync(archiveDir, { recursive: true, force: true });
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	expect(await dropTreeSituation(ARCHIVE_TREE)).toBe(0);
 	expect(await dropTreeSituation(TREE)).toBe(0);
 }, 60_000);

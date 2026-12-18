@@ -68,6 +68,7 @@ import {
 	countActivityRows,
 	countRecordActivityRows,
 	sweepActivityRows,
+	sweepBulkRuns,
 	sweepRecordActivityRows,
 } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -253,18 +254,7 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 	}, 60000);
 
 	afterAll(async () => {
-		const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
-		for (const id of bulkProcessIds) {
-			await sql.unsafe(
-				`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-			await sql.unsafe(
-				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-				[id],
-			);
-		}
-		await sweepRecordActivityRows('dd800', bulkProcessIds);
+		await sweepBulkRuns(bulkProcessIds);
 		expect(await countRecordActivityRows('dd800', bulkProcessIds)).toBe(0);
 		for (const [sectionTipo, ids] of Object.entries(made)) {
 			await sweepActivityRows(sectionTipo);

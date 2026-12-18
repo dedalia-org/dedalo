@@ -37,6 +37,7 @@ import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { readIngestTextFile } from '../../src/core/tools/ingest_encoding.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
 const SCRATCH_USER = 987661;
@@ -60,20 +61,8 @@ async function scratchBulkIds(): Promise<number[]> {
 	return rows.map((row) => row.id);
 }
 
-/** Sweep the scratch user's dd800 rows (+ their TM rows) — marked suite DB only. */
-async function sweepScratchBulk(): Promise<void> {
-	const ids = await scratchBulkIds();
-	if (ids.length === 0) return;
-	await assertTestDatabase('csv_ingest_ceiling_native sweep');
-	await sql.unsafe(
-		`DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-		[BULK_SECTION, ids],
-	);
-	await sql.unsafe(
-		`DELETE FROM "${bulkTable}" WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-		[BULK_SECTION, ids],
-	);
-}
+/** Remove the scratch user's dd800 runs. */
+const sweepScratchBulk = async () => sweepBulkRuns(await scratchBulkIds());
 
 /** A sparse file of `size` bytes (all NUL) — no disk cost. */
 function sparse(path: string, size: number): void {

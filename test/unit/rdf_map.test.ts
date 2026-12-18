@@ -16,6 +16,9 @@ import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import { applyRdfMap, parseRdfXml, type RdfMapEntry } from '../../src/core/tools/rdf_xml.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
+
+removeBulkRunsOfThisFile();
 
 const SECTION = 'test2966';
 const INPUT_TEXT = 'test2968';

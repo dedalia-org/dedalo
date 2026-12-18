@@ -97,7 +97,7 @@ import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
-import { sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const TLD = 'zzplr';
@@ -302,7 +302,6 @@ async function installIdentities(): Promise<void> {
 type ParentItem = { section_tipo: string; section_id: number | string };
 
 let childTable = '';
-let bulkTable = '';
 const runs: number[] = [];
 
 /** The (section_tipo, section_id) pairs a record's parent key names. */
@@ -405,21 +404,11 @@ beforeAll(async () => {
 	editor = await resolvePrincipal(EDITOR_USER);
 	both = await resolvePrincipal(BOTH_USER);
 	childTable = (await getMatrixTableFromTipo(OWN)) as string;
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 }, 60_000);
 
 afterAll(async () => {
 	await purgeIdentities();
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = ANY($1::text[])', [
 		[OWN, FOREIGN, NO_TREE],
 	]);

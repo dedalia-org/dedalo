@@ -59,6 +59,7 @@ import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { parseMarc } from '../../src/core/tools/marc21.ts';
 import { type ExportFormat, FORMAT_SPECS } from '../../tools/tool_export/server/artifact_store.ts';
 import { EXPORT_WRITERS } from '../../tools/tool_export/server/writers/index.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	buildExportBytes,
@@ -229,15 +230,7 @@ afterAll(async () => {
 		SECTION,
 		RECORD_ID,
 	]);
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
-			id,
-		]);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 });
 
 /** Stage a CP1252 CSV: `section_id;test52` + one row whose value carries 0xE8. */

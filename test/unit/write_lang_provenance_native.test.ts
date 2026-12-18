@@ -86,6 +86,7 @@ import * as permissions from '../../src/core/security/permissions.ts';
 import { groupItemsByLang } from '../../src/core/tools/import_data.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import { tool as csvTool } from '../../tools/tool_import_dedalo_csv/server/index.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 
 const SECTION = 'test3';
 /** test3's own component_input_text — TRANSLATABLE, so the lang slice is real. */
@@ -226,17 +227,7 @@ afterAll(async () => {
 			[SECTION, id],
 		);
 	}
-	const bulkTable = await getMatrixTableFromTipo('dd800');
-	for (const id of bulkProcessIds) {
-		await sql.unsafe(
-			`DELETE FROM ${bulkTable ?? 'matrix_dd'} WHERE section_tipo = $1 AND section_id = $2`,
-			['dd800', id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2`,
-			['dd800', id],
-		);
-	}
+	await sweepBulkRuns(bulkProcessIds);
 });
 
 /* ══════════════════════════ 1 · THE CENSUS ══════════════════════════ */

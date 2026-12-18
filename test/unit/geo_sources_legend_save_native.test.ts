@@ -31,7 +31,6 @@ import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -41,6 +40,7 @@ import { conformImportData, unwrapDedaloData } from '../../src/core/tools/import
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { toolExportGetExportGrid } from '../../tools/tool_export/server/tool_export.ts';
 import { applyPropagation } from '../../tools/tool_propagate_component_data/server/propagate.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -182,8 +182,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
-	const bulkTable = await getMatrixTableFromTipo('dd800');
-	for (const id of bulkRuns) await cleanScratchRecord('dd800', id, bulkTable ?? undefined);
+	await sweepBulkRuns(bulkRuns);
 });
 
 describe('ids are issued by the save and survive the next one', () => {

@@ -1410,6 +1410,10 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 		run: async () => (await import('../helpers/activity_rows.ts')).sweepAccountActivityRows([-1]),
 	},
 	{
+		name: 'sweepBulkRuns',
+		run: async () => (await import('../helpers/activity_rows.ts')).sweepBulkRuns([-1]),
+	},
+	{
 		// a zz scratch section: the argument check runs (and refuses others) before the guard
 		name: 'sweepScratchSectionActivityRows',
 		run: async () =>

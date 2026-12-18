@@ -54,7 +54,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { planCsvImport, plannedCsvSource } from '../../src/core/tools/import_csv.ts';
 import { executeCsvImport } from '../../src/core/tools/import_csv_execute.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
-import { sweepActivityRows } from '../helpers/activity_rows.ts';
+import { sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import {
 	AUTHZ_IRI,
 	AUTHZ_IRI_LABEL_FIELD,
@@ -602,18 +602,7 @@ describe('fix 2 — CSV import of an IRI column carrying dd560 label frames', ()
 	const bulkIds: number[] = [];
 	afterAll(async () => {
 		await assertTestDatabase('subdatum_own_level_iri: dd800 sweep');
-		const table = await getMatrixTableFromTipo('dd800');
-		if (table === null) throw new Error('no matrix table for dd800');
-		for (const id of bulkIds) {
-			if ((await deleteMatrixRecord(table, 'dd800', id)) === 0) {
-				throw new Error(`dd800/${id} sweep removed 0 rows`);
-			}
-			await sql.unsafe(
-				'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
-				['dd800', id],
-			);
-		}
-		await sweepActivityRows('dd800', bulkIds);
+		expect(await sweepBulkRuns(bulkIds)).toBeGreaterThanOrEqual(bulkIds.length);
 	});
 
 	/** One CSV row: section_id + the IRI cell as a LEGACY {data, dataframe} envelope (dedalo_data-wrapped). */

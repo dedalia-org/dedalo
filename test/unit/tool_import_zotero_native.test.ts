@@ -60,7 +60,7 @@ import { getLabels } from '../../src/core/labels/catalog.ts';
 import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../src/core/ontology/resolver.ts';
+import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -83,6 +83,7 @@ import {
 	screenAddresses,
 } from '../../tools/tool_import_zotero/server/call_number_address.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	AUTHZ_CONTROL_USER_ID,
@@ -381,12 +382,8 @@ afterAll(async () => {
 			[ids],
 		);
 	}
-	const bulkTable = await getMatrixTableFromTipo('dd800');
-	if (bulkTable !== null && runs.length > 0) {
-		await sql.unsafe(
-			`DELETE FROM ${bulkTable} WHERE section_tipo = 'dd800' AND section_id = ANY($1::int[])`,
-			[runs],
-		);
+	await sweepBulkRuns(runs);
+	if (runs.length > 0) {
 		await sql.unsafe(`DELETE FROM matrix_time_machine WHERE bulk_process_id = ANY($1::int[])`, [
 			runs,
 		]);

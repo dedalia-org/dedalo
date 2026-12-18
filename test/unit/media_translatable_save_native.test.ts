@@ -47,6 +47,7 @@ import {
 	countActivityRows,
 	countRecordActivityRows,
 	sweepActivityRows,
+	sweepBulkRuns,
 	sweepRecordActivityRows,
 } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -240,13 +241,7 @@ afterAll(async () => {
 			[TRANSLATABLE_SECTION, id],
 		);
 	}
-	for (const id of runs) {
-		await deleteSectionRecord('dd800', id, USER_ID);
-		await sql.unsafe(
-			"DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1",
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	for (const [sectionTipo, ids] of [
 		[TRANSLATABLE_SECTION, scratch],
 		['dd800', runs],

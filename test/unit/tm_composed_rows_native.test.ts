@@ -79,6 +79,7 @@ import {
 } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import {
+	sweepBulkRuns,
 	sweepRecordActivityRows,
 	sweepScratchSectionActivityRows,
 } from '../helpers/activity_rows.ts';
@@ -172,7 +173,6 @@ interface RevertData {
 
 const runs: number[] = [];
 const t3Records: number[] = [];
-let bulkTable = '';
 const csvDir = resolve(config.media.rootPath ?? '', 'import/files', String(CSV_USER));
 
 // ---------------------------------------------------------------- helpers
@@ -405,7 +405,6 @@ beforeAll(async () => {
 	expect(await resolveDataframeSlotTipos(PLAIN)).toEqual([]);
 	expect(await resolveDataframeSlotTipos(LMAIN)).toEqual([LSLOT]);
 	expect(await resolveDataframeSlotTipos(IRI)).toEqual([IRI_SLOT]);
-	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	mkdirSync(csvDir, { recursive: true });
 }, 60_000);
 
@@ -420,16 +419,7 @@ afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [SECTION]);
-	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-	}
+	await sweepBulkRuns(runs);
 	await sweepScratchSectionActivityRows(SECTION);
 	await sweepRecordActivityRows(T3, t3Records);
 	rmSync(csvDir, { recursive: true, force: true });

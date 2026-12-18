@@ -114,9 +114,12 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { registerFileProcessor } from '../../src/core/tools/import_files_match.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
+import { removeBulkRunsOfThisFile } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+
+removeBulkRunsOfThisFile();
 
 const SECTION = 'test3';
 /** test3's component_image — the media target. */

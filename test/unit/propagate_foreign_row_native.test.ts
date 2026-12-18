@@ -26,7 +26,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as matrixWrite from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -36,7 +35,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { authorizeRow } from '../../tools/tool_propagate_component_data/server/index.ts';
-import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { countRecordActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
@@ -156,20 +155,7 @@ describe.if(DB_READY)(
 			await sql.unsafe(`DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = 0`, [
 				OWNER,
 			]);
-			const bulkTable = mustGet(await getMatrixTableFromTipo('dd800'), 'dd800 table');
-			for (const id of bulkIds) {
-				await sql.unsafe(
-					`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-					[id],
-				);
-				await sql.unsafe(
-					`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-					[id],
-				);
-			}
-			expect(await sweepRecordActivityRows('dd800', bulkIds)).toBeGreaterThanOrEqual(
-				bulkIds.length,
-			);
+			expect(await sweepBulkRuns(bulkIds)).toBeGreaterThanOrEqual(bulkIds.length);
 			expect(await countRecordActivityRows('dd800', bulkIds)).toBe(0);
 			expect(await dropSituation(s)).toBe(0);
 			expect(await residueOf(s)).toBe(0);

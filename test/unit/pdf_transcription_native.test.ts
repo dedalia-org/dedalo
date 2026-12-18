@@ -85,7 +85,7 @@ import {
 	readProcessOptions,
 	startOcrReporting,
 } from '../../tools/tool_upload/server/index.ts';
-import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -313,18 +313,10 @@ afterAll(async () => {
 		await sweepRecordActivityRows(SECTION, [id]);
 		sweepConfiguredMedia(id);
 	}
-	const bulkTable = await getMatrixTableFromTipo('dd800');
 	for (const id of runs) {
-		await sql.unsafe(
-			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
-		await sql.unsafe(
-			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
-			[id],
-		);
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE bulk_process_id = $1', [id]);
 	}
+	await sweepBulkRuns(runs);
 	rmSync(stagingDir(USER_ID, KEY_DIR), { recursive: true, force: true });
 	rmSync(ROOT, { recursive: true, force: true });
 }, 120_000);
