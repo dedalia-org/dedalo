@@ -724,8 +724,8 @@ describe('TS_OBJECT : ', function() {
 				const ids = root.children_data.ar_children_data.map(c => c.ts_id)
 				assert.deepEqual(
 					ids,
-					['ts1_951', 'ts1_952', 'ts1_953', 'ts1_954'],
-					'the rest of the level is added, the hit only once'
+					['ts1_951', 'ts1_952', 'ts1_954', 'ts1_953'],
+					'the rest of the level is added in STORED order, the hit once and at its own position (RCZ-060)'
 				)
 				assert.deepEqual(
 					asked_pages,
@@ -806,8 +806,8 @@ describe('TS_OBJECT : ', function() {
 				assert.deepEqual(asked_pages, [{ total : 4, offset : 0 }], 'from position 0, the door\'s page')
 				assert.deepEqual(
 					root.children_data.ar_children_data.map(c => c.ts_id),
-					['ts1_973', 'ts1_971', 'ts1_972', 'ts1_974'],
-					'the rest of the level is added, the hit only once'
+					['ts1_971', 'ts1_972', 'ts1_973', 'ts1_974'],
+					'the rest of the level is added in STORED order, the hit once and at its own position (RCZ-060)'
 				)
 			} finally {
 				data_manager.request = mocked_request

@@ -13,8 +13,7 @@
 		add_instance,
 		delete_instance,
 		get_instance_by_id,
-		get_all_instances,
-		get_instances_custom_map
+		get_all_instances
 	} from '../../common/js/instances.js'
 	import {object_to_url_vars, open_window, same_section_id} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
@@ -22,7 +21,8 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {render_edit_ts_object} from './render_edit_ts_object.js'
-	import {render_children, reveal_child} from './view_default_edit_ts_object.js'
+	import {render_children, reveal_child, has_more_children, shift_children_page, sync_children_order, sync_children_window} from './view_default_edit_ts_object.js'
+	import {move_to_rank, out_of_place_keys, sibling_key} from './sibling_order.js'
 	import {ApiError, CLIENT_ERROR, request_failed, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {error_text, render_build_failure} from '../../common/js/render_api_error.js'
@@ -638,8 +638,7 @@ export const get_picker_caller = function(self) {
 * Two short-circuit paths exist before hitting the server:
 *   1. Cache hit: if cache=true and self.children_data is populated, returns it.
 *   2. In-flight dedup: identical concurrent calls share the running Promise.
-* The returned ar_children_data array is sorted by the 'order' field (ascending)
-* before resolving. Callers are responsible for storing the result on self.children_data
+* The returned ar_children_data array is in the server's sibling order. Callers are responsible for storing the result on self.children_data
 * when they want it cached for subsequent opens.
 * @param {Object} options
 * @param {Object|null} [options.pagination=null] - Pagination params forwarded to the API.
@@ -725,8 +724,10 @@ ts_object.prototype.get_children_data = async function(options) {
 
 				// success case
 
-				// Sort by order (ascending)
-				children_data.ar_children_data.sort((a, b) => a.order - b.order);
+				// (!) NO re-sort here: the page comes in the server's sibling order
+				// (relations/children.ts orderSiblings), where a child with no stored
+				// order is LAST. Sorting by `order` put it first (null counts as 0),
+				// and the next reorder saved that list.
 
 				return children_data
 
@@ -794,6 +795,16 @@ ts_object.prototype.add_children_item = function ( children_data ) {
 		}
 	}
 	this.children_data.ar_children_data.push( children_data )
+	// a level not loaded to its end: the new child's place is after positions this
+	// client does not hold (sibling_order.js)
+	const pagination	= this.children_data.pagination
+	const half_loaded	= has_more_children(pagination)
+	shift_children_page(pagination, 1, !half_loaded)
+	if (half_loaded) {
+		children_data.order = pagination.total
+		this.children_data.out_of_place = [...(this.children_data.out_of_place || []), sibling_key(children_data)]
+	}
+	sync_children_window(this)
 
 	// Update the has_descriptor_children property
 	if (this.children_data.ar_children_data.length===1) {
@@ -816,15 +827,13 @@ ts_object.prototype.add_children_item = function ( children_data ) {
 *   - Sets has_descriptor_children and self.data.has_descriptor_children to false.
 *   - Collapses the node (is_open=false) and calls sync_open_dom().
 *   - Clears link_children_element.
-* After removal, re-indexes virtual_order (1-based) for remaining descriptor
-* siblings using a pre-built Map for O(1) instance lookups.
+* After removal, the row window and the numbers of the remaining siblings follow
+* the list (sync_children_window).
 * @param {Object} children_data - The child row to remove; must have ts_id.
 *   Shape matches the add_children_item parameter.
 * @returns {boolean} false when children_data/ts_id is missing or not found; true on success.
 */
 ts_object.prototype.remove_children_item = function ( children_data ) {
-
-	const self = this
 
 	if (!children_data || !children_data.ts_id) {
 		console.error('Invalid children_data provided - missing ts_id');
@@ -854,42 +863,15 @@ ts_object.prototype.remove_children_item = function ( children_data ) {
 		this.link_children_element = null
 	}
 
-	// Update pagination
-	if (this.children_data.pagination) {
-		this.children_data.pagination.total = this.children_data.ar_children_data.length
-	}
+	// Update pagination: one child less — in the total, and in the covered page
+	// (the next page starts one position earlier, or it would skip a term)
+	const removed_key	= sibling_key(children_data)
+	const out_of_place	= this.children_data.out_of_place || []
+	shift_children_page(this.children_data.pagination, -1, !out_of_place.includes(removed_key))
+	this.children_data.out_of_place = out_of_place.filter(key => key!==removed_key)
 
-	// Update order (descriptors only)
-	// After removal, re-calculate sequential order for remaining descriptor children.
-	// This ensures consistent ordering (1-based) for all descriptors and syncs
-	// the new order values to their corresponding instance objects.
-	const children_data_descriptors = (this.children_data.ar_children_data || []).filter(el => el.is_descriptor===true)
-
-	// Build a lookup Map of child instances for O(1) access
-	// Key: section_tipo + section_id + children_tipo (unique per child)
-	const children_map = get_instances_custom_map(instance => {
-		if (instance.model !== 'ts_object' ||
-			instance.ts_parent !== self.ts_id ||
-			instance.thesaurus_mode !== self.thesaurus_mode) {
-			return null // exclude non-relevant instances
-		}
-		return `${instance.section_tipo}_${instance.section_id}_${instance.children_tipo}`
-	})
-
-	children_data_descriptors.forEach((child, index) => {
-
-		// Create a new sequential order (1-based index)
-		const virtual_order = index + 1
-
-		// O(1) lookup using the pre-built Map
-		const map_key = `${child.section_tipo}_${child.section_id}_${child.children_tipo}`
-		const instance = children_map.get(map_key)
-
-		// Sync the new order to the instance (if found)
-		if (instance) {
-			instance.virtual_order = virtual_order
-		}
-	})
+	// the window and the numbers of the remaining children follow the list
+	sync_children_window(this)
 
 	return true
 }//end remove_children_item
@@ -2778,7 +2760,11 @@ const open_search_branches = async function(node_info, to_open, level_pagination
 			ar_children_data	: [...info.children],
 			pagination			: (level_page && typeof level_page==='object')
 				? { ...level_page, cut : true }
-				: null
+				: null,
+			// the hits' path nodes held past the cut, not at their own position
+			out_of_place		: (level_page && typeof level_page==='object')
+				? out_of_place_keys(info.children, Number(level_page.limit) || 0)
+				: []
 		}
 
 		// Render and attach children nodes (synchronous attach: when this
@@ -3162,13 +3148,14 @@ const scroll_to_node = (node_to_scroll) => {
 * Operates in five steps:
 *   1. Validates the new position (no-op when unchanged or NaN).
 *   2. Finds the current node in the parent's ar_children_data array.
-*   3. Moves it in-place using splice to derive the new ordered locator list.
-*   4. Updates virtual_order on all matching live instances immediately
-*      (optimistic sync — no server confirmation required for the visual).
+*   3. Moves it in-place (move_to_rank: the number is a rank among the DESCRIPTORS,
+*      the one the order control shows) to derive the new ordered locator list.
+*   4. Updates the live siblings' numbers immediately (sync_children_order;
+*      optimistic — undone when the server refuses).
 *   5. Sends the full ordered locator array to the server.
 * (!) The @param annotation listed 'mixed new_value' which is a leftover from
 * an earlier signature; only value is accepted. Flagged; not changed.
-* @param {number|string} value - Target 1-based position for this node.
+* @param {number|string} value - Target 1-based rank among the descriptor siblings.
 * @returns {Promise<boolean>} true when persisted; false on validation failure or
 *   when the server call fails (error notified, local order restored).
 */
@@ -3207,37 +3194,28 @@ ts_object.prototype.save_order = async function( value ) {
 		return false
 	}
 
-	// 3. Reordering Logic: Perform the move directly on the authoritative data array
-	const total_siblings = ar_children_data.length
-	const target_index   = Math.max(0, Math.min(new_value - 1, total_siblings - 1))
+	// 3. Reordering Logic. The typed number is a rank among the DESCRIPTORS; the
+	// list also holds the non-descriptors (sibling_order.js move_to_rank)
+	const previous_list	= [...ar_children_data]
+	const moved_item	= ar_children_data[current_data_index]
+	const new_list		= move_to_rank(ar_children_data, moved_item, new_value)
 
-	if (current_data_index === target_index) {
-		if (SHOW_DEBUG) console.log("[ts_object.save_order] Target index matches current index. Ignoring action.");
+	if (new_list.every((item, index) => item===previous_list[index])) {
+		if (SHOW_DEBUG) console.log("[ts_object.save_order] The position does not change. Ignoring action.");
 		return false
 	}
 
-	// Move the item in ar_children_data
-	const [moved_item] = ar_children_data.splice(current_data_index, 1)
-	ar_children_data.splice(target_index, 0, moved_item)
+	// in place: the array is the parent's own list
+	ar_children_data.splice(0, ar_children_data.length, ...new_list)
 
 	// Build locators for the API based on the final data order
-	const ar_locators = ar_children_data.map(item => ({
+	const ar_locators = new_list.map(item => ({
 		section_tipo : item.section_tipo,
 		section_id	 : item.section_id
 	}))
 
-	// 4. Runtime Synchronization: Update live instances virtual_order
-	// Identify all cached ts_object instances to update their order
-	const instances_pool = get_all_instances().filter(inst => inst.model === 'ts_object')
-
-	ar_locators.forEach((loc, i) => {
-		const found = instances_pool.find(inst =>
-			inst.section_tipo === loc.section_tipo && same_section_id(inst.section_id, loc.section_id)
-		)
-		if (found) {
-			found.virtual_order = i + 1
-		}
-	})
+	// 4. Runtime Synchronization: the live siblings take their new numbers
+	sync_children_order(parent_instance)
 
 	// 5. Persistence: API Request
 	const rqo = {
@@ -3283,20 +3261,15 @@ ts_object.prototype.save_order = async function( value ) {
 		// nothing was persisted (e.g. the server refused an out-of-date sibling
 		// list): put the local order back so the tree keeps showing the truth
 		// by identity, not by the pre-await index: another reorder may have
-		// spliced this shared array while the request was in flight
-		const moved_index = ar_children_data.indexOf(moved_item)
+		// changed this shared array while the request was in flight
+		const follower		= previous_list[current_data_index + 1]
+		const moved_index	= ar_children_data.indexOf(moved_item)
 		if (moved_index !== -1) {
 			ar_children_data.splice(moved_index, 1)
-			ar_children_data.splice(Math.min(current_data_index, ar_children_data.length), 0, moved_item)
+			const follower_index = follower ? ar_children_data.indexOf(follower) : -1
+			ar_children_data.splice(follower_index!==-1 ? follower_index : ar_children_data.length, 0, moved_item)
 		}
-		ar_children_data.forEach((item, i) => {
-			const found = instances_pool.find(inst =>
-				inst.section_tipo === item.section_tipo && same_section_id(inst.section_id, item.section_id)
-			)
-			if (found) {
-				found.virtual_order = i + 1
-			}
-		})
+		sync_children_order(parent_instance)
 		return false
 	}
 

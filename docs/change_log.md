@@ -261,6 +261,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Reordering a term in the thesaurus tree no longer moves other terms.**
+
+    After a search that shows only part of a long level, "Show more" placed the missing terms in the wrong positions, and changing the order number of any term then saved that wrong order for the whole level. Terms now always take their stored position. The order number also counts only the terms that show one: with a non-descriptor in the level, a typed number could leave the term one place off. A term with no order yet stays at the end of its level instead of jumping to the beginning, and "Show more" no longer skips a term after another one was deleted.
+
 - **The coins-by-period summary of a period thesaurus with shared parents no longer stalls the server.**
 
     The coins-by-period summary lists a period once for every path that leads to it from the top of the thesaurus. A thesaurus where terms share parents level after level has a number of paths that doubles at each level, and opening a record with the summary could stall the whole server. The summary now gives the same result as before, reads each period's label once, and is refused with a clear error when the thesaurus has more than 200 000 paths. A record id too large to exist in a coin list or a sibling order no longer makes the read fail.

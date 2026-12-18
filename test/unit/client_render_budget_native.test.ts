@@ -335,7 +335,7 @@ describe('client_render_budget', () => {
 		const tree = code(TREE_VIEW);
 		const renderChildren = functionBody(tree, 'export const render_children = async function');
 		expect(renderChildren).toMatch(/create_row_window\(/);
-		expect(renderChildren).toMatch(/row_window\.append\(/);
+		expect(renderChildren).toMatch(/row_window\.set_items\(/);
 		expect(renderChildren, 'children_number must be index-based, never a DOM count').not.toMatch(
 			/childNodes\]\.filter/,
 		);

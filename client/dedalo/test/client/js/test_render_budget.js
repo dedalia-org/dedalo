@@ -147,8 +147,8 @@ describe('RENDER BUDGET — row_window (pure)', () => {
 		assert.equal(host.querySelector('.row_window_spacer.bottom').hidden, true);
 		assert.equal(host.querySelector('.row_window_spacer.top').hidden, false);
 
-		// append extends the total without exceeding the bound
-		await row_window.append([{ i: RENDER_BUDGET_ENTRIES }]);
+		// a longer list extends the total without exceeding the bound
+		await row_window.set_items([...items, { i: RENDER_BUDGET_ENTRIES }], (item) => item.i);
 		assert.equal(row_window.range().total, RENDER_BUDGET_ENTRIES + 1);
 		assert.equal(host.querySelectorAll('.budget_row').length <= ROW_WINDOW_MAX_ROWS, true);
 

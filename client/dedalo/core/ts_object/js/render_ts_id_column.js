@@ -31,9 +31,8 @@
 // imports
 	import {ui} from '../../common/js/ui.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
-	import {get_all_instances} from '../../common/js/instances.js'
+	import {sync_children_window} from './view_default_edit_ts_object.js'
 	import {render_delete_record_dialog} from './render_ts_dialogs.js'
-	import {same_section_id} from '../../common/js/utils/index.js'
 	import {response_data} from '../../common/js/api_error.js'
 	import {
 		get_picker,
@@ -391,12 +390,10 @@ export const render_id_column = function(self) {
 *
 * When the user changes the value and presses Enter (change event fires), the function:
 *   1. Calls `self.save_order(newValue)` to persist the new position via the API.
-*   2. Re-sorts the sibling wrapper nodes in `self.caller.children_container` to match
-*      the server-side `ar_children_data` order — without a full `render_children` call,
-*      so that already-open child subtrees remain expanded in the DOM.
-*   3. Calls `instance.refresh({ render_level:'content' })` on each sibling ts_object so
-*      that individual order-number links reflect the updated positions.
-*   4. Hilites the current term via `dd_request_idle_callback` to provide visual feedback.
+*   2. Puts the sibling rows and their numbers in the saved order
+*      (sync_children_window: the row window takes the new list and every row keeps its
+*      node, so already-open child subtrees stay expanded).
+*   3. Hilites the current term via `dd_request_idle_callback` to provide visual feedback.
 *
 * On blur (Escape or loss of focus) the input is removed and the original link is
 * unhidden, regardless of whether the user confirmed a value change.
@@ -465,51 +462,9 @@ const render_order_form = function(options) {
 			return
 		}
 
-		// Re-order the children_container nodes
-		// The nodes are ordered manually (avoiding use 'render_children') to
-		// preserve the already open children ODM nodes.
-		// Strategy: iterate the server-authoritative ar_children_data array in order
-		// and move each matching DOM wrapper to the END of the container. After the
-		// loop the DOM sequence matches the server order because each appendChild()
-		// bumps the node past all others that have not yet been moved.
-		const order_children	= self.caller.children_data.ar_children_data
-		// Snapshot the live NodeList into an array once so subsequent appendChild()
-		// calls do not affect iteration (live NodeLists update in place).
-		const children_list		= [...self.caller.children_container.childNodes]
-
-		for (const item of order_children) {
-
-			// Find wrapper into the parent children_container
-			// (!) Note: section_id comparison uses == (loose equality) because
-			// dataset values are always strings while item.section_id may be a number.
-			const found_wrapper = children_list.find(el => {
-				return  el.dataset.section_tipo===item.section_tipo &&
-						el.dataset.section_id==item.section_id;
-			});
-
-			if (!found_wrapper) continue;
-
-			// Move wrapper node to the end of the container in each
-			// iteration to ends matching the order of the children data (order_children).
-			self.caller.children_container.appendChild(found_wrapper)
-
-			// Instance refresh. Force instance to update order value link
-			// without render their children nodes.
-			// render_level:'content' re-renders only the row content (including the
-			// order number display) while leaving child subtrees untouched.
-			const instance = get_all_instances().find(el =>
-				same_section_id(el.section_id, item.section_id) &&
-				el.section_tipo===item.section_tipo &&
-				el.model==='ts_object'
-			);
-			if (instance) {
-				await instance.refresh({
-					render_level	: 'content',
-					destroy			: false,
-					build_autoload	: false
-				})
-			}
-		}
+		// the rows take their new places (each keeps its node: an open branch stays
+		// open) and their new numbers
+		await sync_children_window(self.caller)
 
 		// hilite current term
 		// Defer the hilite until after the browser has processed the DOM mutations

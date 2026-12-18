@@ -59,6 +59,7 @@
 	} from './drag_and_drop.js'
 	import {render_id_column} from './render_ts_id_column.js'
 	import {render_ts_line} from './render_ts_line.js'
+	import {merge_children_page, sibling_key, sibling_ranks} from './sibling_order.js'
 
 
 
@@ -282,7 +283,8 @@ const get_content_data = function(self) {
 * @param {Object} options
 * @param {boolean} [options.clean_children_container=false] - When true, destroys stale
 *   child instances and empties the containers before rendering. Use true when
-*   replacing content (reload); false when appending (pagination page).
+*   replacing content (reload); false when the level GREW (pagination page):
+*   children_data is the whole merged level either way.
 * @param {Object} options.children_data - Children data object (see above). Required.
 * @returns {Promise<boolean>} Resolves true on success, false on any recoverable error.
 */
@@ -326,7 +328,6 @@ export const render_children = async function(options) {
 			if (self.row_window) {
 				self.row_window.destroy()
 			}
-			self.children_window_descriptors = 0
 
 			// destroy stale child instances first (recursive: delete_dependencies
 			// reclaims the whole open subtree from the instances map and events).
@@ -358,25 +359,12 @@ export const render_children = async function(options) {
 		// Is paginated resolution (a search-cut level included: see has_more_children)
 		const is_paginated = has_more_children(pagination)
 
-	// children_number
-	// It is used as base to set the correct order when pagination is present:
-	// the 'virtual_order' sums children_number + array key + 1 to create a
-	// continuous sequence across the pages appended by "Show more".
-	// INDEX-based (audit P2-31 / CLI-30): the count of descriptor children the
-	// row window already holds — never a DOM count, because a windowed container
-	// holds only the rows in reach and a DOM count is wrong from the second
-	// window on. A fresh render (clean container, or no window yet) starts at 0.
-	const appending = clean_children_container!==true && Boolean(self.row_window)
-	const children_number = appending
-		? (self.children_window_descriptors || 0)
-		: 0
-
 	// --------------------------------------------------------------------------------
 	// CHILDREN DATA ITERATION
 	// --------------------------------------------------------------------------------
 
-	// Partition the children by container, with their virtual_order. The
-	// descriptor children (and, on the root node, every child) go through a ROW
+	// Partition the children by container, with their virtual_order (children_entries).
+	// The descriptor children (and, on the root node, every child) go through a ROW
 	// WINDOW over children_container (common/js/row_window.js): at most
 	// ROW_WINDOW_MAX_ROWS nodes exist at once, grown as the viewport approaches
 	// an edge and released past the other (audit P2-31 / CLI-30 — a node
@@ -387,46 +375,13 @@ export const render_children = async function(options) {
 	// tree. A consumer that needs a specific child in the DOM — search
 	// hierarchization, scroll-to-term — goes through `self.reveal_child(ts_id)`.
 	// Non-descriptor children (nd_container) are few and rendered eagerly.
+	const {windowed, eager} = children_entries(self, children_data)
 
-	const windowed	= []
-	const eager		= []
-
-	let counter = 0
-	const ar_children_data_len = children_data.ar_children_data.length
-	for (let i = 0; i < ar_children_data_len; i++) {
-
-		const child_data = children_data.ar_children_data[i]
-
-		// Ignore recursions. A child with the same properties of the parent can destroy the parent instance.
-		if (child_data.section_tipo===self.section_tipo && parseInt(child_data.section_id)===parseInt(self.section_id)) {
-			console.error('Ignored recursion in children data. ar_children_data:', children_data.ar_children_data);
-			continue;
-		}
-
-		// Generate a virtual order based on the position in the array.
-		const virtual_order = child_data.is_descriptor
-			? children_number + counter + 1
-			: counter + 1
-
-		const entry = {
-			child_data		: child_data,
-			virtual_order	: virtual_order
-		}
-		if (child_data.is_descriptor || self.is_root_node) {
-			windowed.push(entry)
-		}else{
-			eager.push(entry)
-		}
-
-		// update virtual_order counter
-		if (child_data.is_descriptor) {
-			counter++;
-		}
-	}
-
-	// row window over children_container
-	if (appending) {
-		await self.row_window.append(windowed)
+	// row window over children_container. The level changed under a live window
+	// (a "Show more" page): the window takes the new list and keeps its nodes
+	if (clean_children_container!==true && self.row_window) {
+		await self.row_window.set_items(windowed, entry_key)
+		sync_children_order(self)
 	}else{
 		const row_window = create_row_window({
 			owner		: self,
@@ -435,6 +390,12 @@ export const render_children = async function(options) {
 			spacer		: 'block',
 			row_height	: 28,
 			materialize	: async (entry) => {
+				// a child already in the tree (dropped here: swap_parent moved its
+				// node) keeps its node, with its open branch
+				const live = live_child(self, entry.child_data)
+				if (live?.node?.parentNode===children_container) {
+					return live.node
+				}
 				const node_wrapper = await render_child(self, entry.child_data, entry.virtual_order)
 				if (!node_wrapper) {
 					console.warn('Error. Ignored invalid node wrapper. child_data:', entry.child_data);
@@ -445,9 +406,8 @@ export const render_children = async function(options) {
 			release		: async (entry) => {
 				// the released child leaves with its whole subtree; revealed again,
 				// it is rebuilt from its data (closed)
-				const ts_id = entry.child_data.section_tipo + '_' + entry.child_data.section_id
-				const instance = self.ar_instances.find(el => el.model==='ts_object' && el.ts_id===ts_id)
-				if (instance && instance.status!=='destroyed') {
+				const instance = live_child(self, entry.child_data)
+				if (instance) {
 					await instance.destroy(
 						true, // delete_self
 						true, // delete_dependencies
@@ -458,11 +418,13 @@ export const render_children = async function(options) {
 		})
 		await row_window.fill()
 	}
-	self.children_window_descriptors = children_number + counter
 
-	// non-descriptors: eager, into nd_container
+	// non-descriptors: eager, into nd_container (those not there yet)
 	const nd_fragment = new DocumentFragment()
 	for (const entry of eager) {
+		if (clean_children_container!==true && self.nd_container && live_child(self, entry.child_data)?.node?.parentNode===self.nd_container) {
+			continue
+		}
 		const node_wrapper = await render_child(self, entry.child_data, entry.virtual_order);
 		if (node_wrapper) {
 			nd_fragment.appendChild( node_wrapper )
@@ -507,6 +469,104 @@ export const render_children = async function(options) {
 
 
 /**
+* CHILDREN_ENTRIES
+* A level's children, partitioned by the container they render into, in list order:
+* the row window's items and the eager non-descriptors. THE one partition
+* (render_children, reveal_child, sync_children_window), and virtual_order comes from
+* the one numbering (sibling_order.js sibling_ranks).
+* @param {Object} self - the parent ts_object
+* @param {Object} children_data - {ar_children_data, out_of_place?}
+* @returns {{windowed: Array<Object>, eager: Array<Object>}} {child_data, virtual_order}
+*/
+const children_entries = function(self, children_data) {
+
+	const ranks		= sibling_ranks(children_data)
+	const windowed	= []
+	const eager		= []
+	for (const child_data of children_data.ar_children_data) {
+
+		// Ignore recursions. A child with the same properties of the parent can destroy the parent instance.
+		if (child_data.section_tipo===self.section_tipo && parseInt(child_data.section_id)===parseInt(self.section_id)) {
+			console.error('Ignored recursion in children data. ar_children_data:', children_data.ar_children_data);
+			continue;
+		}
+
+		const list = (child_data.is_descriptor || self.is_root_node) ? windowed : eager
+		list.push({
+			child_data		: child_data,
+			virtual_order	: ranks.get(sibling_key(child_data)) ?? null
+		})
+	}
+
+
+	return {windowed, eager}
+}//end children_entries
+
+
+
+const entry_key = (entry) => sibling_key(entry.child_data)
+
+// the live instance of one child of `self`, if any
+const live_child = (self, child_data) => self.ar_instances.find(el =>
+	el.model==='ts_object' && el.status!=='destroyed' && sibling_key(el)===sibling_key(child_data)
+)
+
+
+
+/**
+* SYNC_CHILDREN_ORDER
+* Projects the held list's order onto the live children: each one's virtual_order
+* (what the next order change starts from) and the number it shows.
+* @param {Object} self - the parent ts_object
+* @returns {boolean}
+*/
+export const sync_children_order = function(self) {
+
+	const ranks = sibling_ranks(self.children_data)
+	for (const child of self.ar_instances || []) {
+		if (child.model!=='ts_object' || child.status==='destroyed') {
+			continue
+		}
+		const rank = ranks.get(sibling_key(child))
+		if (rank===undefined) {
+			continue
+		}
+		child.virtual_order = rank
+		if (child.order_number_link) {
+			child.order_number_link.textContent = String(rank)
+		}
+	}
+
+
+	return true
+}//end sync_children_order
+
+
+
+/**
+* SYNC_CHILDREN_WINDOW
+* After the held list changed (a reorder, a child added or gone): the row window
+* takes the list as it is now — the rows on screen keep their nodes and open
+* branches, in their new places — and every live child its number. Without it the
+* window kept materializing from the list it was created with: a reordered level
+* scrolled back into its old order, and a deleted term came back.
+* @param {Object} self - the parent ts_object
+* @returns {Promise<boolean>}
+*/
+export const sync_children_window = async function(self) {
+
+	if (self.row_window && self.children_data?.ar_children_data) {
+		const {windowed} = children_entries(self, self.children_data)
+		await self.row_window.set_items(windowed, entry_key)
+	}
+
+
+	return sync_children_order(self)
+}//end sync_children_window
+
+
+
+/**
 * REVEAL_CHILD
 * Makes the child `ts_id` of this node MATERIALIZED — the row window
 * re-centres on it when it is out of reach — and resolves its wrapper node, or
@@ -527,10 +587,9 @@ export const reveal_child = async function(ts_id) {
 		return null
 	}
 
-	// the window's item list is the descriptor (or, on the root, every) child
-	// in data order — the same partition render_children made
-	const windowed = self.children_data.ar_children_data.filter(el => el.is_descriptor || self.is_root_node)
-	const index = windowed.findIndex(el => (el.section_tipo + '_' + el.section_id)===ts_id)
+	// the window's item list — the same partition render_children made
+	const {windowed} = children_entries(self, self.children_data)
+	const index = windowed.findIndex(entry => entry_key(entry)===ts_id)
 	if (index===-1) {
 		return null
 	}
@@ -640,7 +699,7 @@ export const has_more_children = function(pagination) {
 	if (pagination?.cut===true) {
 		return total > offset + limit
 	}
-	return limit > 0 && total > limit && (offset + limit) < total
+	return limit > 0 && (offset + limit) < total
 }//end has_more_children
 
 
@@ -668,6 +727,36 @@ export const next_children_page = function(pagination) {
 
 
 /**
+* SHIFT_CHILDREN_PAGE
+* The held page after the level gained (+1) or lost (-1) ONE child client-side, in
+* place (the page object is the live one the "Show more" button reads).
+* `covered`: whether that child stood in the positions already loaded — then the next
+* page starts one position further on or back, or it would repeat or SKIP a term and
+* the level could never be complete (a reorder is refused on an incomplete list).
+* An offset of -1 is legitimate: only offset + limit is ever sent.
+* @param {Object|null} pagination
+* @param {number} change - 1 | -1
+* @param {boolean} covered
+* @returns {void}
+*/
+export const shift_children_page = function(pagination, change, covered) {
+	if (!pagination) {
+		return
+	}
+	pagination.total = Math.max(0, (Number(pagination.total) || 0) + change)
+	if (covered!==true) {
+		return
+	}
+	if (pagination.cut===true) {
+		pagination.limit = Math.max(0, (Number(pagination.limit) || 0) + change)
+		return
+	}
+	pagination.offset = (Number(pagination.offset) || 0) + change
+}//end shift_children_page
+
+
+
+/**
 * RENDER_TS_PAGINATION
 * Appends a "Show more" button to the children_container when the server has
 * more children than the current page covers.
@@ -688,12 +777,11 @@ export const next_children_page = function(pagination) {
 *      The original object is NOT mutated (built-by-value) because it is the
 *      cached children_data.pagination.
 *   2. get_children_data fetches the next page (cache: false).
-*   3. The new ar_children_data is appended to self.children_data.ar_children_data
-*      so subsequent full re-renders include all loaded pages — minus any child
-*      already held (by ts_id): a search-opened level carries the hit past its
-*      cut, and the next page brings it again (RCY-224).
-*   4. render_children is called with clean_children_container=false to append
-*      only the new nodes without destroying the already rendered ones.
+*   3. The page is merged into self.children_data IN STORED ORDER
+*      (sibling_order.js merge_children_page): a search-opened level carries the
+*      hit past its cut, and the page that holds its position moves it there.
+*   4. render_children is called with clean_children_container=false: the row
+*      window takes the merged level and keeps the nodes already rendered.
 *   5. On success the button removes itself.
 *
 * @param {Object} options
@@ -744,30 +832,16 @@ const render_ts_pagination = function(options) {
 					return false
 				}
 
-				// Fix children_data
-				self.children_data = self.children_data || {
-					ar_children_data : [],
-					pagination : null
-				}
-				// a child already held is never added twice: a SEARCH-opened level
-				// carries the hit's path node past its cut (RCY-224), and the next
-				// page brings that node again at its own position
-				const held_ts_ids = new Set(
-					self.children_data.ar_children_data.map(item => item?.ts_id)
-				)
-				const new_children = children_data.ar_children_data.filter(
-					item => !held_ts_ids.has(item?.ts_id)
-				)
-				self.children_data.pagination = children_data.pagination
-				self.children_data.ar_children_data.push(...new_children)
+				// Fix children_data: the page joins the held list IN STORED ORDER, and
+				// a child held out of its place (a search hit past the cut) moves to
+				// the one the page gives it — the next reorder of any sibling saves
+				// this list whole (sibling_order.js)
+				self.children_data = merge_children_page(self.children_data, children_data)
 
-				// render children
+				// render children: the live window takes the merged level
 				self.render_children({
 					clean_children_container	: false,
-					children_data				: { // Only new data will be rendered and added
-						...children_data,
-						ar_children_data : new_children
-					}
+					children_data				: self.children_data
 				})
 				.then(function(){
 					button_show_more.remove()

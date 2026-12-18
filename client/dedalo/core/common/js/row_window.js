@@ -22,7 +22,7 @@
  *                   stored here and disconnected there, nowhere else
  *                   (component_teardown_tripwire).
  *     container,    the element rows are appended into
- *     items,        the entries to window (array; `append` extends it)
+ *     items,        the entries to window (array; `set_items` replaces its content)
  *     materialize,  async (item, index) → HTMLElement|null. Builds the row's
  *                   instance AND renders it. Never called twice for a live index.
  *     release,      (item, index, node) → void|Promise. Tears the row's
@@ -43,7 +43,13 @@
  *                     it when it is outside) and resolve its node. The door for
  *                     "find the instance of row N" consumers (tree search
  *                     hierarchization, scroll-to-record).
- *     append(items)   extend the item list (the tree's "show more" page).
+ *     set_items(items, key_of)  replace the item list with one that holds (mostly)
+ *                     the same rows in another order, or with rows added or gone:
+ *                     a materialized row whose key is still in the window KEEPS its
+ *                     node (an open branch stays open) and is put in its new place;
+ *                     one that left it is released. The door for a list that
+ *                     changed after it was rendered (the tree's "show more" page,
+ *                     a reorder, a deleted child).
  *     node_of(index)  the live node of a materialized row, or null.
  *     range()         {start, end, total} — the materialized half-open range.
  *     destroy()       disconnect the observer, forget the rows. Does NOT call
@@ -131,7 +137,7 @@ export const create_row_window = (options) => {
 		bottom_spacer.hidden = end >= total;
 	};
 
-	// serialize every mutation of the range: grows, reveals and appends never
+	// serialize every mutation of the range: grows, reveals and set_items never
 	// interleave (materialize is async and the observer fires at will)
 	const run = (fn) => {
 		queue = queue.then(fn).catch((error) => {
@@ -280,17 +286,60 @@ export const create_row_window = (options) => {
 				}
 				return nodes.get(index) || null;
 			}),
-		append: (new_items) =>
+		set_items: (new_items, key_of) =>
 			run(async () => {
-				if (destroyed || !Array.isArray(new_items) || new_items.length === 0) {
+				if (destroyed || !Array.isArray(new_items) || typeof key_of !== 'function') {
 					return;
 				}
-				items.push(...new_items);
-				update_spacers();
-				// the window was at the end and has room: fill it now
-				if (end - start < max_rows) {
-					await grow_down();
+				// the rows on screen, by key
+				const held = new Map();
+				for (const [index, node] of nodes) {
+					held.set(key_of(items[index]), { item: items[index], index, node });
 				}
+				const was_full = end >= items.length;
+				const size = end - start;
+				nodes.clear();
+				items.splice(0, items.length, ...new_items);
+
+				// the window keeps its place; one that showed the whole list grows with
+				// it, up to the bound
+				const total = items.length;
+				const wanted = was_full ? max_rows : Math.max(size, Math.min(total, margin));
+				start = Math.max(0, Math.min(start, total - wanted));
+				end = Math.min(total, start + wanted);
+
+				const built = await Promise.all(
+					items.slice(start, end).map((item, offset) => {
+						const key = key_of(item);
+						const row = held.get(key);
+						if (row) {
+							held.delete(key);
+							return row.node;
+						}
+						return Promise.resolve(materialize(item, start + offset));
+					}),
+				);
+				if (destroyed) {
+					return;
+				}
+				for (const { item, index, node } of held.values()) {
+					// only OUR row: a node moved to another container is not ours to remove
+					if (node.parentNode === container) {
+						node.remove();
+					}
+					if (release) {
+						await release(item, index, node);
+					}
+				}
+				const fragment = new DocumentFragment();
+				for (const [offset, node] of built.entries()) {
+					if (node) {
+						nodes.set(start + offset, node);
+						fragment.appendChild(node);
+					}
+				}
+				container.insertBefore(fragment, bottom_spacer);
+				update_spacers();
 			}),
 		node_of: (index) => nodes.get(index) || null,
 		range: () => ({ start: start, end: end, total: items.length }),
