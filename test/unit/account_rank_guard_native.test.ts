@@ -36,8 +36,8 @@ import {
 	getRecordComponentPermission,
 	RANK_GUARDED_COMPONENTS,
 	resolvePrincipal,
-	targetOutranksWriter,
 } from '../../src/core/security/permissions.ts';
+import { judgeAccountCredentialWrite } from '../../src/core/security/recovery_email_change.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { ACCOUNT_TRANSITION_COMPONENTS } from '../../src/core/security/revocation.ts';
 import {
@@ -283,16 +283,29 @@ describe('E — per component: every credential and authority component of an ou
 			expect(RANK_GUARDED_COMPONENTS.has(tipo)).toBe(true);
 		}
 	});
-	test('manager: each guarded component outranks it on the admin and the developer, never on the plain account', async () => {
+	test('the CHOKEPOINT, per component: the manager is refused on the admin and the developer, admitted on the plain account', async () => {
+		// the door itself (recovery_email_change.ts judgeAccountCredentialWrite — what every
+		// record_write asks before writing), measured one component at a time; it is asked
+		// BEFORE the write, so nothing is written here
 		clearAuthzDoorCaches();
-		const manager = await resolvePrincipal(AUTHZ_USER_MANAGER_USER_ID);
 		const legs = [...new Set([...OWNER_NAMED, ...RANK_GUARDED_COMPONENTS])].sort();
 		expect(legs.length).toBeGreaterThanOrEqual(OWNER_NAMED.length);
+		const judge = (tipo: string, id: number) => () =>
+			judgeAccountCredentialWrite(
+				{ table: USERS_TABLE, sectionTipo: USERS, sectionId: id },
+				[tipo],
+				'rcz023_gate',
+			);
 		for (const tipo of legs) {
-			const outranks = (target: number) => targetOutranksWriter(manager, USERS, tipo, target);
-			expect([tipo, await outranks(AUTHZ_DD128_ADMIN_USER_ID)]).toEqual([tipo, true]);
-			expect([tipo, await outranks(AUTHZ_DEVELOPER_USER_ID)]).toEqual([tipo, true]);
-			expect([tipo, await outranks(AUTHZ_CONTROL_USER_ID)]).toEqual([tipo, false]);
+			expect([tipo, await asManager(judge(tipo, AUTHZ_DD128_ADMIN_USER_ID))]).toEqual([
+				tipo,
+				'perm.denied',
+			]);
+			expect([tipo, await asManager(judge(tipo, AUTHZ_DEVELOPER_USER_ID))]).toEqual([
+				tipo,
+				'perm.denied',
+			]);
+			expect([tipo, await asManager(judge(tipo, AUTHZ_CONTROL_USER_ID))]).toEqual([tipo, null]);
 		}
 	});
 });

@@ -512,8 +512,8 @@ function releaseLoginAttempt(
  * Give back ONLY the slot this attempt reserved on the two ACCOUNT buckets (RCX-286
  * review): never `clearAttempts` — clearing on a request that delivered nothing let
  * any anonymous caller reset any account's lockout. The SOURCE slot is the caller's
- * to decide (a proven current password returns it; a held login, RCZ-102, never
- * reserved one — refuseHeldLogin counts it on `login_held|<source>`).
+ * to decide (a proven current password returns it). A held login (RCZ-102) never
+ * reserves on any of them — refuseHeldLogin counts it on `login_held|<source>`.
  */
 function returnAccountSlots(throttleKey: string, accountKey: string): void {
 	releaseAttempt(throttleKey);
@@ -538,6 +538,8 @@ async function resolveLoginCandidate(request: {
 	throttleKey: string;
 	accountKey: string;
 	sourceKey: string | null;
+	/** Root's row, already read by the maintenance gate (absent: read here). */
+	rootLookup?: UsernameLookup;
 }): Promise<
 	| { user: null; refusal: LoginResult; reserved: boolean }
 	| {
@@ -565,7 +567,7 @@ async function resolveLoginCandidate(request: {
 		return { ...refusal, reserved: false };
 	}
 
-	const found = await findUserByUsername(username);
+	const found = await loginLookup(username, request.rootLookup);
 	if (found !== null && 'ambiguous' in found) {
 		return {
 			...(await refuseAmbiguousUsername(found.ambiguous, { username, password, clientIp })),
@@ -720,9 +722,8 @@ export async function login(
 	// (refuseHeldLogin), never on `login|<source>`: staff retrying through the hold
 	// filled that bucket and locked root's own login — the one that lifts it — out
 	// of a shared address, and everybody's logins after the lift.
-	const maintenance = await maintenanceModeOn();
-	const held = await heldBeforeAnyBucket(maintenance, { username, password, clientIp });
-	if (held !== null) return held;
+	const gate = await maintenanceGate(await maintenanceModeOn(), { username, password, clientIp });
+	if ('held' in gate) return gate.held;
 	const candidate = await resolveLoginCandidate({
 		username,
 		password,
@@ -730,14 +731,8 @@ export async function login(
 		throttleKey,
 		accountKey,
 		sourceKey,
+		rootLookup: gate.rootLookup,
 	});
-	const heldLate = await heldAfterResolve(maintenance, candidate, {
-		username,
-		password,
-		clientIp,
-		keys: [throttleKey, accountKey, sourceKey],
-	});
-	if (heldLate !== null) return heldLate;
 	if (candidate.user === null) return candidate.refusal;
 	const user = candidate.user;
 
@@ -760,11 +755,6 @@ export async function login(
 	return await openLoginSession({ user, username, password, clientIp, epoch });
 }
 
-/** Root's own record (dd128/-1) — the one login maintenance and dd131 never refuse. */
-function isRootCandidate(candidate: { user: { section_id: number } | null }): boolean {
-	return candidate.user !== null && candidate.user.section_id === -1;
-}
-
 /** A non-root account whose dd131 says it may not log in. */
 function isDeactivatedNonRoot(user: {
 	section_id: number;
@@ -773,51 +763,35 @@ function isDeactivatedNonRoot(user: {
 	return user.section_id !== -1 && isRefusedForInactivity(user.activeAccount);
 }
 
-/**
- * Does `username` name ROOT's record (dd128/-1)? The one account a maintenance hold
- * lets through. Root's name is never ambiguous (announceRootUsernameCollision): when
- * another record holds it too, root answers.
- */
-async function namesRootAccount(username: string): Promise<boolean> {
-	const found = await findUserByUsername(username);
-	return found !== null && !('ambiguous' in found) && found.section_id === ROOT_USER_SECTION_ID;
+/** What the username lookup answers (findUserByUsername). */
+type UsernameLookup = Awaited<ReturnType<typeof findUserByUsername>>;
+
+/** The candidate's account: root's row the maintenance gate already read, else read now. */
+async function loginLookup(
+	username: string,
+	rootLookup: UsernameLookup | undefined,
+): Promise<UsernameLookup> {
+	return rootLookup ?? (await findUserByUsername(username));
 }
 
-/** Under maintenance, the held refusal of any username but root's — before any bucket. */
-async function heldBeforeAnyBucket(
+/**
+ * THE MAINTENANCE GATE (RCZ-102), before any bucket. Off → nothing decided. On → the
+ * username is read ONCE: a name that is not root's record (dd128/-1) is held
+ * (refuseHeldLogin); root's row is handed to the candidate as its lookup, so the
+ * decision and the account the login verifies are ONE read — no window in which
+ * root's name could move to another account between a "root" answer and the login
+ * (a non-root login past maintenance), and no late release of real slots to gate.
+ * Root's name is never ambiguous (announceRootUsernameCollision): root answers.
+ */
+async function maintenanceGate(
 	maintenance: boolean,
 	attempt: { username: string; password: string; clientIp: string },
-): Promise<LoginResult | null> {
-	if (!maintenance || (await namesRootAccount(attempt.username))) return null;
-	return await refuseHeldLogin(attempt);
-}
-
-/**
- * Root's name moved between the two reads (namesRootAccount, then the candidate) and
- * now resolves to ANOTHER loginable account: held after all, and every slot the
- * candidate reserved is given back — a held login touches no real-attempt bucket.
- *
- * ONLY that race. A refusal the candidate already answered (`user === null`: root's
- * name with no Argon2 hash, a throttled root name) is NOT held: it paid its decoy
- * against the real buckets and keeps those slots — releasing them let one address
- * queue unbounded verifies under maintenance by naming a root that cannot log in
- * (RCZ-102 review; the RCY-042 bound). It falls through to its own refusal.
- */
-async function heldAfterResolve(
-	maintenance: boolean,
-	candidate: { user: { section_id: number } | null; reserved: boolean },
-	attempt: {
-		username: string;
-		password: string;
-		clientIp: string;
-		keys: [string, string, string | null];
-	},
-): Promise<LoginResult | null> {
-	if (!maintenance || candidate.user === null || isRootCandidate(candidate)) return null;
-	// a candidate with a user always reserved (resolveLoginCandidate)
-	returnAccountSlots(attempt.keys[0], attempt.keys[1]);
-	releaseAttempt(attempt.keys[2]);
-	return await refuseHeldLogin(attempt);
+): Promise<{ held: LoginResult } | { rootLookup: UsernameLookup | undefined }> {
+	if (!maintenance) return { rootLookup: undefined };
+	const found = await findUserByUsername(attempt.username);
+	if (found === null || 'ambiguous' in found || found.section_id !== ROOT_USER_SECTION_ID)
+		return { held: await refuseHeldLogin(attempt) };
+	return { rootLookup: found };
 }
 
 /**
@@ -826,7 +800,7 @@ async function heldAfterResolve(
  * erased (RCX-286 review) and none is added. It is counted on its own source
  * bucket, `login_held|<source>` (LOGIN_HELD_SOURCE_MAX_ATTEMPTS): below that
  * ceiling every refusal pays one decoy verify, existing account or not (no
- * existence tell); at it, none — one address cannot queue unbounded 64 MiB
+ * existence tell); at it, none, so one address cannot queue unbounded 64 MiB
  * verifies on the shared pool ahead of root's own login (RCY-042).
  */
 async function refuseHeldLogin(attempt: {

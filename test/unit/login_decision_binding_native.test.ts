@@ -491,7 +491,9 @@ describe('RCZ-102: a root-named login under maintenance is a REAL attempt, count
 				for (let i = 0; i < ATTEMPTS; i++) out.push(await login(name, 'x', B));
 				return out;
 			});
-			for (const answer of answers) expect(answer.ok).toBe(false);
+			// a refusal of root's NAME is a real attempt, answered as one (not the held sentence)
+			for (const answer of answers)
+				expect(answer).toEqual({ ok: false, message: LOGIN_FAILED_MESSAGE });
 			for (const key of keys) expect(isThrottled(key, ATTEMPTS)).toBe(true);
 		} finally {
 			setServerState({ maintenance_mode: false });

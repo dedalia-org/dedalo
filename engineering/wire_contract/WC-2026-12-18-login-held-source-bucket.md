@@ -24,13 +24,20 @@ from it stayed refused for `LOGIN_LOCKOUT_SECONDS`.
   resolved value of `LOGIN_SOURCE_MAX_ATTEMPTS`), inside `LOGIN_ATTEMPT_WINDOW`. Below the ceiling every
   held refusal pays one decoy verify, account or not (no existence tell); at it, none (RCY-042 volume
   bound kept). A login with no address (RCY-161) has no held bucket, as it has no source bucket.
+- **One read decides:** under maintenance the username is read ONCE (auth.ts `maintenanceGate`); a name
+  that is not root's is held, and root's row is handed to the login as its account. The decision and the
+  account the login verifies are the same read, so no window exists in which root's name moves to another
+  account between a "root" answer and the login.
 - **Root:** a username naming root's record reserves on the real-attempt buckets as before — a wrong
   password, a throttled name, or a root record with no Argon2 hash keeps its slots (a refusal of root's
   name is a real attempt, and keeping the slot is what bounds its decoy verify). A held flood from its
-  address never blocks it. Only a root name that moved to another account between the two reads is held
-  late, with every reserved slot given back.
-- **Wire:** the answer is unchanged (`Server under maintenance. Please try again later.`, the same
-  sentence for every non-root login); the activity row is unchanged. New key, no new code.
+  address never blocks it.
+- **Wire:** a non-root login under maintenance answers as before (`Server under maintenance. Please try
+  again later.`, one sentence whatever the password or account); the activity row is unchanged. CHANGED:
+  a refusal of ROOT's name under maintenance (wrong password — already so —, a throttled name, a root
+  record with no Argon2 hash) answers the ordinary ambiguous login failure (`LOGIN_FAILED_MESSAGE`), not
+  the maintenance sentence: it is a real attempt at root's account, answered as one. No new oracle: root's
+  name was already told apart under maintenance by its wrong-password answer. New key, no new code.
 - **Fixtures:** no frozen gate logs in under maintenance; no re-harvest.
 
 ## Gates
@@ -38,4 +45,4 @@ from it stayed refused for `LOGIN_LOCKOUT_SECONDS`.
 `test/unit/login_decision_binding_native.test.ts` — RCZ-102: `LOGIN_SOURCE_MAX_ATTEMPTS` held correct
 logins from A, then root's correct login from A opens a session, then after the lift staff's correct login
 from A succeeds; no held refusal touches a real-attempt bucket; a held flood locks `login_held` and spends
-no verify past it; root's wrong password and a root name with no Argon2 hash keep their real-bucket slots; the default is computed from `LOGIN_SOURCE_MAX_ATTEMPTS` (mutation-checked).
+no verify past it; root's wrong password and a root name with no Argon2 hash keep their real-bucket slots, the latter answering `LOGIN_FAILED_MESSAGE`; the default is computed from `LOGIN_SOURCE_MAX_ATTEMPTS` (mutation-checked).
