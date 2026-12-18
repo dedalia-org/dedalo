@@ -71,6 +71,7 @@ import {
 	SVG_QUARANTINE_DISPOSITION,
 	svgQuarantinePcre,
 } from '../../src/core/media/svg_safety.ts';
+import { type ApacheRead, apacheReads } from '../helpers/apache_readers.ts';
 
 const ROOT = '/srv/dedalo_publication_media';
 const SERVERS: readonly RulesServer[] = ['apache', 'nginx'];
@@ -182,107 +183,13 @@ describe('nginx: a root door inside a token the two readers cut differently is r
  * `RewriteRule ^(.*)$<FF>http://…/$1<FF>[P] -` passed as substitution `-` while Apache loaded a
  * proxy rule; and Header/If/RewriteCond values Apache INTERPRETS were unchecked (`expr=%{file:…}`).
  *
- * THE APACHE DIFFERENTIAL: a port of those readers (below) reads every include the allowlist
+ * THE APACHE DIFFERENTIAL: a port of those readers (test/helpers/apache_readers.ts) reads every include the allowlist
  * ACCEPTS — a real render plus generated statements mixing the separators the two readers could
  * cut differently with real doors — and must find only listed directives, a `-` substitution with
  * listed flags, no interpreted value, every path under MEDIA_ROOT. A reader that drifts from
  * Apache again is red here whatever spelling the drift takes.
  */
 describe('apache: what the allowlist accepts, Apache reads as listed directives only (RCY-103)', () => {
-	const APR_SPACE = /[ \t\n\v\f\r]/;
-	const isSpace = (ch: string | undefined): boolean => ch !== undefined && APR_SPACE.test(ch);
-
-	/** core's ap_getword_conf: [word, rest]. */
-	function getwordConf(text: string): [string, string] {
-		let i = 0;
-		while (isSpace(text[i])) i++;
-		const quote = text[i];
-		let word = '';
-		if (quote === '"' || quote === "'") {
-			i++;
-			while (i < text.length && text[i] !== quote) {
-				const next = text[i + 1];
-				if (text[i] === '\\' && (next === quote || next === '\\')) i++;
-				word += text[i++];
-			}
-			if (text[i] === quote) i++;
-		} else {
-			while (i < text.length && !isSpace(text[i])) {
-				if (text[i] === '\\' && text[i + 1] === '\\') i++;
-				word += text[i++];
-			}
-		}
-		while (isSpace(text[i])) i++;
-		return [word, text.slice(i)];
-	}
-
-	function getwordsConf(text: string): string[] {
-		const words: string[] = [];
-		let rest = text.replace(/^[ \t\n\v\f\r]+/, '');
-		while (rest !== '') {
-			const [word, next] = getwordConf(rest);
-			words.push(word);
-			rest = next;
-		}
-		return words;
-	}
-
-	/** mod_rewrite's parseargline: up to three words, the rest dropped. */
-	function parseargline(text: string): string[] {
-		const words: string[] = [];
-		let i = 0;
-		while (words.length < 3) {
-			while (isSpace(text[i])) i++;
-			if (i >= text.length) break;
-			const quote = text[i] === '"' || text[i] === "'" ? text[i++] : null;
-			const start = i;
-			while (i < text.length && !((isSpace(text[i]) && quote === null) || text[i] === quote)) {
-				i += text[i] === '\\' && isSpace(text[i + 1]) ? 2 : 1;
-			}
-			words.push(text.slice(start, i));
-			i++;
-		}
-		return words;
-	}
-
-	/** ap_cfg_getline: the logical lines (continuations joined), apr_isspace-trimmed, comments dropped. */
-	function logicalLines(text: string): string[] {
-		const out: string[] = [];
-		let pending = '';
-		for (const physical of text.split('\n')) {
-			const line = (pending + physical).replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, '');
-			if (line.endsWith('\\')) {
-				pending = line.slice(0, -1);
-				continue;
-			}
-			pending = '';
-			if (line !== '' && !line.startsWith('#')) out.push(line);
-		}
-		return out;
-	}
-
-	type ApacheRead = { name: string; args: readonly string[] };
-
-	/** What Apache reads: directive names (lowercased) and the arguments its handler sees. */
-	function apacheReads(text: string): ApacheRead[] {
-		return logicalLines(text).map((line) => {
-			const [rawName, rest] = getwordConf(line);
-			const name = rawName.toLowerCase();
-			if (name.startsWith('</')) return { name, args: [] };
-			if (name.startsWith('<')) {
-				const inside = rest.slice(0, Math.max(0, rest.lastIndexOf('>')));
-				return { name: name.replace(/>$/, ''), args: getwordsConf(inside) };
-			}
-			return {
-				name,
-				args:
-					name === 'rewriterule' || name === 'rewritecond'
-						? parseargline(rest)
-						: getwordsConf(rest),
-			};
-		});
-	}
-
 	const under = (path: string | undefined): boolean =>
 		path === ROOT || (path ?? '').startsWith(`${ROOT}/`);
 	const LISTED = new Set([

@@ -12,8 +12,8 @@
  *     blank, a quoted word ends at the first matching quote, every word after the
  *     third DROPPED.
  *
- * Origin: the RCY-103 port in publication_host_rules_allowlist_tripwire (that
- * gate keeps a private copy; this module is the shared one — RCZ-064).
+ * Origin: the RCY-103 port, shared since RCZ-064. The one copy: a second port
+ * would be a second opinion of what Apache reads.
  */
 
 const APR_SPACE = /[ \t\n\v\f\r]/;

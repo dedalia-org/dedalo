@@ -525,8 +525,9 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   `ip_unprivileged_port_start` ≤ the port; the run holds no port the SELinux targeted policy defines. Only the backend reads the client/media/rules; the host's
   Apache account is in NO instance group. A per-instance secret header
   (`X-Dedalo-Backend`, `frontend_secret.conf` 0600 root / `backend_secret.conf` 0640
-  root:<group>) keeps other local accounts off the port (403), and is unset before the
-  engine. The secret is judged only after the read, so the read is bounded (RCZ-155, owner
+  root:<group>) keeps other local accounts from being SERVED (403), and is unset before the
+  engine. It does not keep them from connecting, and the instance's own service user can
+  read it through its group. The secret is judged only after the read, so the read is bounded (RCZ-155, owner
   ruling 2026-12-18 — rendered, gated by `install_host_render_tripwire`): the backend
   writes `RequestReadTimeout header=20-40,MinRate=500 body=20,MinRate=500` (mod_reqtimeout's
   defaults, made explicit), keeps `Timeout 300` (long uploads/exports) and leaves
@@ -3155,8 +3156,9 @@ holds DB load on the `export_file` lane the whole time. Size
 
 **Proxy: stream the download route unbuffered.** Downloads can be many GB.
 
-- nginx: give `/dedalo/export/artifact/` its own location with
-  `proxy_buffering off`, as all the shipped nginx configs do. With buffering
+- nginx: give `/dedalo/export/artifact/` its own `^~` location with
+  `proxy_buffering off`, as all the shipped nginx configs do. Without `^~` a
+  `.html` export is taken by the site's HTML-page rule, which buffers. With buffering
   on, nginx writes up to `proxy_max_temp_file_size` (1 GB by default) of every
   download into its own temp directory. That is disk I/O the stream does not
   need, and one more on-disk copy of the records, outside the engine's TTL and
@@ -3168,7 +3170,7 @@ holds DB load on the `export_file` lane the whole time. Size
 - Every refusal is a 404 `resource.not_found`, never a 403 (see the WC entry).
 
 ```nginx
-location /dedalo/export/artifact/ {
+location ^~ /dedalo/export/artifact/ {
     proxy_pass http://dedalo_ts;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
