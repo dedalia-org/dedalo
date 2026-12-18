@@ -36,6 +36,7 @@ import {
 	buildMediaLocation,
 	mediaThumbLocation,
 	mediaThumbUrl,
+	requireMediaRoot,
 } from '../../src/core/media/path.ts';
 import { filterPublicQualities, masterQualities } from '../../src/core/media/protection.ts';
 import { mediaTypeFolders } from '../../src/core/media/type_folders.ts';
@@ -232,6 +233,11 @@ describe('extractImageForEmbedding: no picture is null; a picture that could not
 	const PICTURE = { componentTipo: 'test99', sectionTipo: 'test3', sectionId: 946799, maxPx: 512 };
 
 	test('no derivative on disk: null — the caller may prune', async () => {
+		// the tier stands, as provisioned: a fresh suite root may not hold it yet
+		const { defaultQuality, folder } = mediaTypeOf('component_image') as NonNullable<
+			ReturnType<typeof mediaTypeOf>
+		>;
+		mkdirSync(join(requireMediaRoot(), folder, defaultQuality), { recursive: true });
 		expect(await extractImageForEmbedding(PICTURE)).toBeNull();
 	});
 
