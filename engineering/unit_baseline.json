@@ -729,6 +729,11 @@
 			"skipped": 0,
 			"assertions": 9
 		},
+		"test/unit/client_component_lang_census.test.ts": {
+			"tests": 2,
+			"skipped": 0,
+			"assertions": 9
+		},
 		"test/unit/client_component_update_datum.test.ts": {
 			"tests": 1,
 			"skipped": 0,
@@ -973,6 +978,11 @@
 			"tests": 1,
 			"skipped": 0,
 			"assertions": 14
+		},
+		"test/unit/client_section_total_census.test.ts": {
+			"tests": 2,
+			"skipped": 0,
+			"assertions": 12
 		},
 		"test/unit/client_serve_code_render.test.ts": {
 			"tests": 20,
@@ -2869,6 +2879,11 @@
 			"skipped": 0,
 			"assertions": 1191
 		},
+		"test/unit/harvest_foreground_abort_native.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 44
+		},
 		"test/unit/harvest_html_bounds_native.test.ts": {
 			"tests": 33,
 			"skipped": 0,
@@ -3854,6 +3869,11 @@
 			"skipped": 0,
 			"assertions": 5
 		},
+		"test/unit/int4_row_id_bind_tripwire.test.ts": {
+			"tests": 7,
+			"skipped": 0,
+			"assertions": 111
+		},
 		"test/unit/int4_row_ids_native.test.ts": {
 			"tests": 6,
 			"skipped": 0,
@@ -4309,10 +4329,25 @@
 			"skipped": 0,
 			"assertions": 83
 		},
+		"test/unit/mcp_fill_budget_native.test.ts": {
+			"tests": 6,
+			"skipped": 0,
+			"assertions": 25
+		},
 		"test/unit/mcp_find_or_create_race_native.test.ts": {
 			"tests": 1,
 			"skipped": 0,
 			"assertions": 7
+		},
+		"test/unit/mcp_link_type_native.test.ts": {
+			"tests": 7,
+			"skipped": 0,
+			"assertions": 31
+		},
+		"test/unit/mcp_maintenance_write_gate_native.test.ts": {
+			"tests": 7,
+			"skipped": 0,
+			"assertions": 22
 		},
 		"test/unit/mcp_media_url_grammar.test.ts": {
 			"tests": 2,
@@ -4338,6 +4373,11 @@
 			"tests": 4,
 			"skipped": 0,
 			"assertions": 10
+		},
+		"test/unit/mcp_stdio_stdout_native.test.ts": {
+			"tests": 2,
+			"skipped": 0,
+			"assertions": 8
 		},
 		"test/unit/mcp_stdio_surface_tripwire.test.ts": {
 			"tests": 2,
@@ -6298,6 +6338,11 @@
 			"tests": 14,
 			"skipped": 0,
 			"assertions": 32
+		},
+		"test/unit/rag_compare_scope_native.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 34
 		},
 		"test/unit/rag_config.test.ts": {
 			"tests": 13,
@@ -8329,6 +8374,11 @@
 			"skipped": 0,
 			"assertions": 78
 		},
+		"test/unit/tier_runner_outcome_native.test.ts": {
+			"tests": 10,
+			"skipped": 0,
+			"assertions": 43
+		},
 		"test/unit/tier_wiring_tripwire.test.ts": {
 			"tests": 17,
 			"skipped": 0,
@@ -9149,6 +9199,11 @@
 			"skipped": 0,
 			"assertions": 108
 		},
+		"test/unit/tree_backup_retention_native.test.ts": {
+			"tests": 4,
+			"skipped": 0,
+			"assertions": 25
+		},
 		"test/unit/tree_cycle_race_native.test.ts": {
 			"tests": 50,
 			"skipped": 0,
@@ -9688,6 +9743,11 @@
 			"tests": 9,
 			"skipped": 0,
 			"assertions": 19
+		},
+		"test/unit/workflow_yaml_native.test.ts": {
+			"tests": 4,
+			"skipped": 0,
+			"assertions": 33
 		},
 		"test/unit/write_door_frozen_input_native.test.ts": {
 			"tests": 16,
