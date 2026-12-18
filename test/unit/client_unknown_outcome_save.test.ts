@@ -31,7 +31,7 @@
  * DB-less → hermetic tier.
  */
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -191,6 +191,85 @@ describe('record-creating doors never re-execute an unknown outcome (RCY-288)', 
 	});
 });
 
+// RCZ-288: a TOOL creates records from one click too, and its action names no creation
+// rqo, so the census above never saw it: the imports went out unkeyed (`retries: 1`)
+// and their buttons re-armed on a lost answer — a second click ran the import again.
+// Derived: every tool whose SERVER names a create primitive, or the mapped importer.
+const TOOL_CREATES =
+	/\b(createSectionRecord|duplicateSectionRecord|toolCreateAccess|importMappedRecords|import_execute\.ts)\b/;
+const TOOL_DOORS: Readonly<Record<string, { once: string } | { exempt: string }>> = {
+	tool_import_dedalo_csv: { once: 'import_files' },
+	tool_import_files: { once: 'import_files' },
+	tool_import_marc21: { once: 'import_files' },
+	tool_import_rdf: { once: 'get_rdf_data' },
+	tool_import_zotero: { once: 'import_files' },
+	tool_posterframe: { once: 'create_identifying_image' },
+	tool_bibliography_acquisition: {
+		exempt:
+			'commit_publications: stamped (tool_request default), and an unknown outcome LOCKS the panel — only the operator’s explicit decision re-arms it (test_acquisition_commit_honesty)',
+	},
+	tool_numisdata_acquisition: {
+		exempt:
+			'commit_lots: stamped, and an unknown outcome LOCKS the panel — only the operator’s explicit decision re-arms it (test_acquisition_commit_honesty)',
+	},
+	tool_propagate_component_data: {
+		exempt: 'creates only its own run record (dd800); the same values written twice are the same',
+	},
+	tool_time_machine: {
+		exempt: 'creates only its own run record (dd800); a restore repeated restores the same state',
+	},
+	tool_update_cache: {
+		exempt: 'creates only its own run record (dd800); a cache rebuilt twice is the same cache',
+	},
+};
+
+/** The transport that sends each `create_source(x, '<action>')` of a source text. */
+function toolSends(source: string, action: string): Array<string | null> {
+	const sites = source.matchAll(
+		new RegExp(`create_source\\(\\s*\\w+\\s*,\\s*'${action}'\\s*\\)`, 'g'),
+	);
+	return [...sites].map((site) => {
+		TRANSPORT.lastIndex = site.index ?? 0;
+		return TRANSPORT.exec(source)?.[1] ?? null;
+	});
+}
+
+describe('a tool that creates records from a click sends it once (RCZ-288)', () => {
+	const toolsRoot = join(REPO_ROOT, 'tools');
+	const sourcesUnder = (dir: string, ext: string): string[] =>
+		existsSync(dir)
+			? readdirSync(dir, { recursive: true })
+					.map(String)
+					.filter((name) => name.endsWith(ext) && !name.includes('node_modules'))
+					.map((name) => readFileSync(join(dir, name), 'utf8'))
+			: [];
+
+	test('every tool whose server creates records has a row', () => {
+		const creating = readdirSync(toolsRoot).filter((tool) =>
+			sourcesUnder(join(toolsRoot, tool, 'server'), '.ts').some((source) =>
+				TOOL_CREATES.test(source),
+			),
+		);
+		expect(creating.sort()).toEqual(Object.keys(TOOL_DOORS).sort());
+	});
+
+	for (const [tool, door] of Object.entries(TOOL_DOORS)) {
+		if (!('once' in door)) continue;
+		test(`${tool}: ${door.once} goes out through request_once`, () => {
+			const sends = sourcesUnder(join(toolsRoot, tool, 'js'), '.js').flatMap((source) =>
+				toolSends(source, door.once),
+			);
+			expect(sends).toEqual(['request_once']);
+		});
+	}
+
+	test('planted control: an unkeyed import is caught', () => {
+		const old =
+			"const source = create_source(self, 'import_files')\ndata_manager.request({retries: 1})";
+		expect(toolSends(old, 'import_files')).toEqual(['data_manager.request']);
+	});
+});
+
 // RCY-288 residual: a replayed creation may answer an EARLIER record (the
 // ledger's idempotent_replay), marked `earlier_creation` by request_once. A door
 // that renders its creation answer as the component's CURRENT state
@@ -235,11 +314,14 @@ describe('a creation answer rendered as state re-reads when it is the earlier re
 // function's end, or is a SHOW door named here with its reason: it only opens or
 // shows the record, which the notice names as the earlier attempt's.
 const SHOW_ONLY_DOORS: Readonly<Record<string, string>> = {
-	'section.create':
-		'opens the record; the notice says it is the earlier attempt’s and nothing new was created',
-	'section.duplicate': 'opens the duplicate; same notice',
 	'ts.add_child':
 		'shows the term under its parent; its one writing caller (drag_and_drop on_drop → cataloguing) reads the mark itself (leg below)',
+	'import_csv.import_files': 'follows the job the answer names; writes nothing itself',
+	'import_files.import_files': 'follows the process the answer names; writes nothing itself',
+	'import_marc21.import_files': 'shows the outcome of the run; writes nothing itself',
+	'import_zotero.import_files': 'shows the report of the run; writes nothing itself',
+	'import_rdf.get_rdf_data': 'shows the report of the run; writes nothing itself',
+	'posterframe.create_identifying_image': 'the image is in its portal; writes nothing itself',
 };
 
 describe('no door writes into an earlier creation', () => {
@@ -255,10 +337,13 @@ describe('no door writes into an earlier creation', () => {
 				if (at < 0) break;
 				from = at + 1;
 				doors++;
-				const key = source.slice(at).match(/^await request_once\(\s*'([a-z_.]+)\|/)?.[1] ?? '?';
+				const key = source.slice(at).match(/^await request_once\(\s*'([a-z0-9_.]+)\|/)?.[1] ?? '?';
 				const end = source.indexOf('//end ', at);
 				const door = source.slice(at, end < 0 ? undefined : end);
-				if (/\bis_earlier_creation\(|\bearlier_creation\b/.test(door)) continue;
+				if (
+					/\bis_earlier_creation\(|\bearlier_creation\b|\bbelongs_to_another_attempt\(/.test(door)
+				)
+					continue;
 				if (key in SHOW_ONLY_DOORS) {
 					seenShow.add(key);
 					continue;
@@ -274,6 +359,19 @@ describe('no door writes into an earlier creation', () => {
 		// the exemptions are exact: a show door that starts reading the mark (or
 		// disappears) leaves the list
 		expect([...seenShow].sort()).toEqual(Object.keys(SHOW_ONLY_DOORS).sort());
+	});
+
+	// section.create_section / duplicate_section hand their caller an id. By default it
+	// is a record THIS call created (test_unsaved_guard.js drives them); a caller that
+	// asks for the earlier one only opens it (RCZ-206: tool_identify wrote into it).
+	test('only doors that open the record ask a section for an earlier one', () => {
+		const askers = browserJsFiles()
+			.filter((file) => /\bshow_earlier\s*:\s*true\b/.test(readFileSync(file, 'utf8')))
+			.map((file) => relative(REPO_ROOT, file));
+		expect(askers.sort()).toEqual([
+			'client/dedalo/core/section/js/section.js', // New, Duplicate: navigate to it
+			'client/dedalo/core/ts_object/js/render_ts_line.js', // shows the copy in its branch
+		]);
 	});
 
 	test('the thesaurus drop reads the mark BEFORE it hands the term to the cataloguing write', () => {

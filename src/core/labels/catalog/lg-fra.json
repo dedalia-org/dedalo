@@ -135,6 +135,7 @@
 	"earlier_creation_replayed": "Votre tentative précédente (à ${time}) avait déjà créé un enregistrement : sa réponse avait été perdue. Cette action n'a rien créé de nouveau — répétez-la pour en créer un autre.",
 	"earlier_creation_settled": "Votre tentative précédente (à ${time}) a bien créé un enregistrement : sa réponse avait été perdue et vient d'être confirmée. Une nouvelle action crée un nouvel enregistrement.",
 	"earlier_creation_unknown": "Votre tentative précédente (à ${time}) n'a pas pu être confirmée : elle a peut-être créé un enregistrement. Rechargez et vérifiez avant de le créer à nouveau.",
+	"earlier_run_confirmed": "La réponse à votre demande précédente (à ${time}) avait été perdue : le serveur l'a bien exécutée, et en voici le résultat. Rien n'a été relancé.",
 	"edit": "Modifier",
 	"email": "E-mail",
 	"email_limit_explanation": "Les mails sélectionnés pour l'envoi dépassent la limite maximale de votre système d'exploitation, nous avons donc procédé à la création de dossiers qui ne dépassent pas ce maximum. Cliquez sur les boutons suivants pour créer les courriers.",

@@ -269,6 +269,12 @@ Merged since the last release; these ship with the next one.
 
     A preview that was closed before it finished kept its place in the queue for that website and still sent its request later, which delayed everybody else's previews of the same site.
 
+- **One click creates one record, even when the answer is slow or lost**
+
+    - Two quick clicks on a *+* button, on *New* or on *Duplicate* create one record. Before, they could create two.
+    - An import tool (CSV, files, MARC 21, RDF, Zotero) whose answer is lost no longer imports everything again on the next click: Dédalo asks the server what happened and shows that import's own result. The same holds for *Create identifying image* in the posterframe tool.
+    - When a new record's answer is lost, the search panel keeps saving its filter, and the identification tool no longer writes into a record that an earlier attempt created.
+
 - **Changing the language of a text in a tool can no longer write one language's text over another's.**
 
     In the transcription, translation, time code and transcription print tools, if the new language failed to load, or a second language was chosen before the first had loaded, the selector named one language while the editor showed the text of another; the next correction then replaced the wrong language's text. Now the text being written is saved first, in its own language, the editor takes no input while the new language loads, and if it cannot load the tool stays in the previous language and says why.

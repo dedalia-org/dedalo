@@ -135,6 +135,7 @@
 	"earlier_creation_replayed": "A sua tentativa anterior (às ${time}) já tinha criado um registo: a sua resposta tinha-se perdido. Esta ação não criou nada de novo — repita-a para criar outro.",
 	"earlier_creation_settled": "A sua tentativa anterior (às ${time}) criou de facto um registo: a sua resposta tinha-se perdido e foi agora confirmada. Uma nova ação cria um novo registo.",
 	"earlier_creation_unknown": "Não foi possível confirmar a sua tentativa anterior (às ${time}): pode ter criado um registo. Recarregue e verifique antes de o criar novamente.",
+	"earlier_run_confirmed": "A resposta ao seu pedido anterior (às ${time}) tinha-se perdido: o servidor executou-o de facto, e este é o resultado. Nada foi iniciado de novo.",
 	"edit": "Editar",
 	"email": "e-mail",
 	"email_limit_explanation": "Os e-mails selecionados para envio excedem o limite máximo do seu sistema operacional, por isso foram criados pacotes que não excedem esse máximo. Clique nos botões abaixo para criar e-mails.",

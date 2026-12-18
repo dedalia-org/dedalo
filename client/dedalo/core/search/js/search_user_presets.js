@@ -30,7 +30,7 @@
 
 // import
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
+	import {is_earlier_creation, is_in_flight_creation, request_once} from '../../common/js/unknown_outcome.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {create_source} from '../../common/js/common.js'
 	import {preset_scope_tipo} from './preset_scope.js'
@@ -212,14 +212,6 @@ export const get_editing_preset_json_filter = async function(self) {
 		}
 
 	// default_json_filter. no section exist case. Create a new one and get new the section_id
-		const section_id = await create_new_search_preset({
-			self			: self,
-			section_tipo	: temp_presets_section_tipo,
-			// the temp copy is scratch: an earlier attempt's is adopted (see the option)
-			adopt_earlier	: true
-		})
-
-		// default_json_filter create
 		const json_filter = {"$and":[]}
 
 		// fix fake value
@@ -228,12 +220,42 @@ export const get_editing_preset_json_filter = async function(self) {
 		self.component_json_data = {
 			tipo			: presets_component_json_tipo,
 			section_tipo	: temp_presets_section_tipo,
-			section_id		: section_id,
+			section_id		: false,
 			entries			: [json_filter]
 		}
+		await provision_temp_preset(self)
 
 	return json_filter
 }//end get_editing_preset_json_filter
+
+
+
+/**
+* PROVISION_TEMP_PRESET
+* Gives the panel's editing preset (dd655) its record: the one this call creates, or the
+* one an earlier attempt of this user and section did — it is the same scratch copy,
+* rewritten by every autosave, nothing catalogued to protect. When the answer is lost,
+* the record is taken when the automatic settle finds it (RCZ-241); until the stub has a
+* section_id every autosave comes back here, instead of being dropped.
+* @param {Object} self - The search instance, its component_json_data set.
+* @returns {Promise<string|number|false>} the record's section_id, or false
+*/
+const provision_temp_preset = async function(self) {
+
+	const held = self.component_json_data
+
+	const section_id = await create_new_search_preset({
+		self			: self,
+		section_tipo	: temp_presets_section_tipo,
+		adopt_earlier	: true,
+		on_adopt		: (settled_section_id) => {
+			held.section_id = held.section_id || settled_section_id
+		}
+	})
+	held.section_id = held.section_id || section_id
+
+	return held.section_id
+}//end provision_temp_preset
 
 
 
@@ -696,9 +718,9 @@ export const load_default_preset = async function(self) {
 * @param {Object} options.self - The search instance. Must expose section_tipo and parse_dom_to_json_filter().
 * @param {string} options.section_tipo - The section tipo for the new record ('dd623' or 'dd655').
 * @param {boolean} [options.adopt_earlier=false] - The TEMP editing preset (dd655) only:
-*   an earlier attempt's record is adopted (it is the same per-user scratch copy,
-*   rewritten by every autosave — nothing catalogued to protect); stopped, the
-*   page would hold section_id false and refuse every autosave silently.
+*   an earlier attempt's record is adopted (see provision_temp_preset).
+* @param {Function} [options.on_adopt] - with adopt_earlier: called with the section_id of
+*   the record the automatic settle found after this call's answer was lost.
 * @returns {Promise<string|boolean>} The new section_id string, or false on creation failure.
 */
 export const create_new_search_preset = async function(options) {
@@ -708,13 +730,6 @@ export const create_new_search_preset = async function(options) {
 	const section_tipo	= options.section_tipo // temp or user preset section
 	const adopt_earlier	= options.adopt_earlier===true
 
-	// short vars
-	// dd128 is the users section; user_id identifies the record for the authenticated user.
-	const locator_user	= {
-		section_id		: '' + page_globals.user_id,
-		section_tipo	: 'dd128'
-	}
-
 	// data_manager. create — ONCE (RCY-288): an unknown-outcome creation is
 	// replayed, never re-run
 	const rqo = {
@@ -723,8 +738,14 @@ export const create_new_search_preset = async function(options) {
 			section_tipo : section_tipo
 		}
 	}
-	const api_response = await request_once('preset.create|' + section_tipo, {
-		body : rqo
+	// the scope is part of the door: two panels may be open, one per section
+	const api_response = await request_once('preset.create|' + section_tipo + '|' + preset_scope_tipo(self), {
+		body		: rqo,
+		on_settled	: !adopt_earlier ? null : async (settled) => {
+			const settled_section_id = response_data(settled)
+			await save_preset_fields(self, section_tipo, settled_section_id)
+			options.on_adopt?.(settled_section_id)
+		}
 	})
 
 	// the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
@@ -735,6 +756,33 @@ export const create_new_search_preset = async function(options) {
 	if (!new_section_id || new_section_id <= 0) {
 		console.error('Error on create new preset section. api_response:', api_response);
 		return false
+	}
+
+	// a call sharing the one in flight: that one is filling the record
+	if (!is_in_flight_creation(api_response)) {
+		await save_preset_fields(self, section_tipo, new_section_id)
+	}
+
+	return new_section_id
+}//end create_new_search_preset
+
+
+
+/**
+* SAVE_PRESET_FIELDS
+* Fills a just-created preset record: its scope (dd642), its owner (dd654) and the
+* panel's current filter (dd625).
+* @param {Object} self - The search instance.
+* @param {string} section_tipo - 'dd623' or 'dd655'
+* @param {string|number} new_section_id
+* @returns {Promise<void>}
+*/
+const save_preset_fields = async function(self, section_tipo, new_section_id) {
+
+	// dd128 is the users section; user_id identifies the record for the authenticated user.
+	const locator_user	= {
+		section_id		: '' + page_globals.user_id,
+		section_tipo	: 'dd128'
 	}
 
 	const save_promises = []
@@ -813,9 +861,7 @@ export const create_new_search_preset = async function(options) {
 	)
 
 	await Promise.all(save_promises)
-
-	return new_section_id
-}//end create_new_search_preset
+}//end save_preset_fields
 
 
 
@@ -958,6 +1004,11 @@ export const save_temp_preset = async function(self) {
 		if (!self.component_json_data) {
 			console.error('Invalid component_json_data:', self.component_json_data );
 			return
+		}
+
+	// no record yet (its creation was refused, or its answer lost): provided now
+		if (!self.component_json_data.section_id && !await provision_temp_preset(self)) {
+			return false
 		}
 
 	return save_preset({

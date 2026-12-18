@@ -33,7 +33,7 @@
 	import {common, create_source} from '../../common/js/common.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once, refresh_after_settle} from '../../common/js/unknown_outcome.js'
+	import {is_in_flight_creation, request_once, refresh_after_settle} from '../../common/js/unknown_outcome.js'
 	import {clone} from '../../common/js/utils/index.js'
 	import {render_edit_component_select} from './render_edit_component_select.js'
 	import {render_list_component_select} from './render_list_component_select.js'
@@ -151,11 +151,32 @@ export const component_select = function(){
 * @param {string} target_section_tipo - Structure tipo of the section in which
 *   to create the new record, e.g. 'rsc197'.
 * @returns {Promise<boolean>} true on success; false when either the clear save
-*   or the creation save fails.
+*   or the creation save fails, and for a call made while another is running: two
+*   saves each, the second one's clear could wipe the first one's new link (RCZ-240).
 */
 component_select.prototype.add_new_element = async function(target_section_tipo) {
 
-	const self = this
+	if (this.adding_element===true) {
+		return false
+	}
+	this.adding_element = true
+	try {
+		return await replace_with_new_element(this, target_section_tipo)
+	} finally {
+		this.adding_element = false
+	}
+}//end add_new_element
+
+
+
+/**
+* REPLACE_WITH_NEW_ELEMENT
+* The body of `add_new_element`: clears the value, then creates and links the record.
+* @param {Object} self - component_select instance
+* @param {string} target_section_tipo
+* @returns {Promise<boolean>}
+*/
+const replace_with_new_element = async function(self, target_section_tipo) {
 
 	// check current value. LImit to one
 	// (component_select is single-value: remove any pre-existing entry before adding)
@@ -245,6 +266,10 @@ component_select.prototype.add_new_element = async function(target_section_tipo)
 		if(SHOW_DEBUG===true) {
 			console.log('add_new_element api_response:', api_response);
 		}
+		// a double click: the first one is showing and opening this record
+		if (is_in_flight_creation(api_response)) {
+			return false
+		}
 		// add value to current data
 		// (same envelope-v2 contract: a failure carries `error` and no payload;
 		// response_data is the accessor for a SUCCESS payload, and the refresh
@@ -279,7 +304,7 @@ component_select.prototype.add_new_element = async function(target_section_tipo)
 
 
 	return true
-}//end add_new_element
+}//end replace_with_new_element
 
 
 

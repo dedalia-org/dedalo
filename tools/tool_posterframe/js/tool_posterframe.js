@@ -7,6 +7,8 @@
 // import needed modules
 	import {clone, dd_console} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {request_once} from '../../../core/common/js/unknown_outcome.js'
+	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 	import {render_tool_posterframe} from './render_tool_posterframe.js' // self tool rendered (called from render common)
@@ -411,23 +413,21 @@ tool_posterframe.prototype.create_identifying_image = async function(item_value,
 		}
 
 	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo,
-				retries : 1, // one try only
-				timeout : 120 * 1000 // 120 secs waiting response
-			})
-			.then(function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> create_identifying_image API response:",'DEBUG',response);
-				}
-
-				const result = response_data(response) // array of objects
-
-				resolve(result)
-			})
+		// ONCE (RCZ-288): each run adds an image record to the portal, so a lost answer
+		// is asked about (unknown_outcome.js), never sent again by a second click
+		const what = [item_value.section_tipo, item_value.section_id, item_value.component_portal, current_time].join('|')
+		const response = await request_once('posterframe.create_identifying_image|' + what, {
+			body	: rqo,
+			timeout	: 120 * 1000 // 120 secs waiting response
 		})
+		if(SHOW_DEVELOPER===true) {
+			dd_console("-> create_identifying_image API response:",'DEBUG',response);
+		}
+		if (request_failed(response)) {
+			handle_api_error(response.error, {wrapper: self.node})
+		}
+
+	return response_data(response)
 }//end create_identifying_image
 
 

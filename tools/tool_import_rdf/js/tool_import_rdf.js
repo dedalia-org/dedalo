@@ -34,7 +34,7 @@
 
 // import
 	import {dd_console} from '../../../core/common/js/utils/index.js'
-	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 	import {render_tool_import_rdf} from './render_tool_import_rdf.js'
@@ -183,8 +183,9 @@ tool_import_rdf.prototype.build = async function(autoload=false) {
 *   2. Assembles an rqo (request-query object) targeting `dd_tools_api /
 *      tool_request`, passing the external ontology tipo, the IRI list, and
 *      the caller's section locator so the server knows which record to populate.
-*   3. Issues the request via `data_manager.request` with a 60-second timeout
-*      to accommodate slow external RDF endpoints.
+*   3. Issues the request with a 60-second timeout to accommodate slow external RDF
+*      endpoints, ONCE (RCZ-288): an import whose answer is lost is asked about
+*      (unknown_outcome.js), never run again by a second click.
 *   4. Resolves the outer Promise with the raw API response; the caller is
 *      responsible for inspecting `response.result` and surfacing errors.
 *
@@ -198,11 +199,12 @@ tool_import_rdf.prototype.build = async function(autoload=false) {
 * @param {Array<string>} ar_values - Array of IRI strings selected by the user
 *   (e.g. ["http://numismatics.org/ocre/id/ric.1(2).aug.1A"]). The server
 *   will fetch and parse the RDF graph rooted at each IRI.
+* @param {Function} [on_settled] - receives the answer of an import whose own answer had been lost
 * @returns {Promise<Object>} Resolves with the server response object.
 *   On success: { result: true,  ... }
 *   On failure: { result: false, msg: string, ... }
 */
-tool_import_rdf.prototype.get_rdf_data = async function(ontology_tipo, ar_values) {
+tool_import_rdf.prototype.get_rdf_data = async function(ontology_tipo, ar_values, on_settled=null) {
 
 	const self = this
 
@@ -231,34 +233,23 @@ tool_import_rdf.prototype.get_rdf_data = async function(ontology_tipo, ar_values
 		}
 
 	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo,
-				retries : 5, // one try only
-				// (!) FLAG: `retries: 5` contradicts the inline comment "one try only".
-				//     The intent is likely retries:1 (no automatic retry) given that
-				//     RDF fetches are long-running and idempotent retries could duplicate
-				//     writes. Do not change the value here — verify intent with the author.
-				timeout : 60 * 1000 // 60 secs waiting response
-				// 60-second timeout accommodates slow external RDF graph endpoints
-				// (e.g. numismatics.org) that may require fetching multiple sub-graphs.
-			})
-			.then(function(response){
-				// (!) FLAG: SHOW_DEVELOPER is referenced here but not declared in the
-				//     /*global*/ directive at the top of the file. ESLint (no-undef) will
-				//     report this as an error. Add SHOW_DEVELOPER to the global pragma
-				//     or import it explicitly; do not silently ignore the warning.
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> get_rdf_data API response:",'DEBUG',response);
-				}
-
-				// The envelope is resolved verbatim: the render layer decides what to
-				// show from `request_failed(response)` / `response_data(response)`
-				// (tools/tool_import_rdf/js/render_tool_import_rdf.js).
-				resolve(response)
-			})
+		const what = [self.caller.section_tipo, self.caller.section_id, ...ar_values].join('|')
+		const response = await request_once('import_rdf.get_rdf_data|' + what, {
+			body		: rqo,
+			run			: true,
+			on_settled	: on_settled,
+			// 60 secs: slow external RDF graph endpoints (e.g. numismatics.org) that
+			// may require fetching multiple sub-graphs
+			timeout		: 60 * 1000
 		})
+		if(SHOW_DEVELOPER===true) {
+			dd_console("-> get_rdf_data API response:",'DEBUG',response);
+		}
+
+	// The envelope is resolved verbatim: the render layer decides what to
+	// show from `request_failed(response)` / `response_data(response)`
+	// (tools/tool_import_rdf/js/render_tool_import_rdf.js).
+	return response
 }//end get_rdf_data
 
 

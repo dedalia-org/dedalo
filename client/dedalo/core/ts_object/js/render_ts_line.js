@@ -252,7 +252,7 @@ export const render_ts_line = function(self) {
 							section_tipo	: section_tipo,
 							section_id		: section_id
 						})
-						const new_section_id = await section.duplicate_section( section_id )
+						const new_section_id = await section.duplicate_section(section_id, {show_earlier : true})
 						if (!new_section_id) {
 							return false
 						}

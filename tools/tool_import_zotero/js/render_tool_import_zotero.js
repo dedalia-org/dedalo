@@ -6,10 +6,10 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
-	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {is_in_flight_creation, request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {create_source} from '../../../core/common/js/common.js'
 	import {request_failed} from '../../../core/common/js/api_error.js'
-	import {handle_api_error, api_error_from_notice} from '../../../core/common/js/error_dispatch.js'
+	import {handle_api_error, api_error_from_notice, outcome_unknown} from '../../../core/common/js/error_dispatch.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 
 
@@ -202,7 +202,7 @@ const get_content_data_edit = async function(self) {
 			inner_html		: get_label.import || 'IMPORT',
 			parent			: buttons_bottom_container
 		})
-		button_process_import.addEventListener('click', function(){
+		button_process_import.addEventListener('click', async function(){
 			if(self.files_data.length < 1){
 				return
 			}
@@ -254,54 +254,69 @@ const get_content_data_edit = async function(self) {
 				}
 
 			// call to the API, fetch data and get response
-				return new Promise(function(resolve){
+				const show_answer = function(response) {
 
-					data_manager.request({
-						body : rqo,
-						retries : 1, // one try only
-						timeout : 3600 * 1000, // 3600 secs waiting response
-						// the run's warnings are rendered HERE, above its report, where
-						// they stay readable (a page toast would be gone before the report is read)
-						notices : 'caller'
+					if(SHOW_DEBUG===true) {
+						console.warn("-> API response:",response);
+					}
+					// a double click: the first one shows the outcome
+					if (is_in_flight_creation(response)) {
+						return
+					}
+					// the answer that had been lost replaces the failure shown for it
+					self.node.querySelector(':scope > .msg_container')?.remove()
+					// change the loading to content_data to show message
+					self.node.classList.remove('loading')
+					// answer lost: the form stays usable (the click asks again, see request_once)
+					// and the page is not offered for reload: it would forget the question
+					const settled = !request_failed(response) || !outcome_unknown(response.error)
+					self.node.content_data.classList.toggle('loading', settled)
+					// get message
+					const failed	= request_failed(response)
+					const msg		= failed
+						? self.get_tool_label('upload_error') || 'Files no imported!'
+						: self.get_tool_label('upload_done')  || 'Files imported successfully'
+					// add the message to wrapper (outside content_data that has loading class)
+					// TEXT only: the node may end up next to server text (DS-1)
+					const msg_container = ui.create_dom_element({
+						element_type	: 'div',
+						class_name		: 'msg_container',
+						text_content	: msg,
+						parent			: self.node
 					})
-					.then(function(response){
+					// the ONE error surface: shows the real cause under the generic label
+					if (failed) {
+						handle_api_error(response.error, {wrapper: msg_container})
+					}else{
+						// what the user must act on: a call-number above the limit, a
+						// record they may not change (envelope notices, labelled)
+						render_import_warnings(response.notices, msg_container)
+						// the run's report: what was written, refused, dropped (T1-7)
+						render_import_report(response.data, msg_container)
+					}
+					if (!settled) {
+						return
+					}
+					// when user click reload the tool
+					self.node.addEventListener('click',function(){
+						window.location.reload();
+					})
+				}//end show_answer
 
-						if(SHOW_DEBUG===true) {
-							console.warn("-> API response:",response);
-						}
-						// change the loading to content_data to show message
-						self.node.classList.remove('loading')
-						self.node.content_data.classList.add('loading')
-						// get message
-						const failed	= request_failed(response)
-						const msg		= failed
-							? self.get_tool_label('upload_error') || 'Files no imported!'
-							: self.get_tool_label('upload_done')  || 'Files imported successfully'
-						// add the message to wrapper (outside content_data that has loading class)
-						// TEXT only: the node may end up next to server text (DS-1)
-						const msg_container = ui.create_dom_element({
-							element_type	: 'div',
-							class_name		: 'msg_container',
-							text_content	: msg,
-							parent			: self.node
-						})
-						// the ONE error surface: shows the real cause under the generic label
-						if (failed) {
-							handle_api_error(response.error, {wrapper: msg_container})
-						}else{
-							// what the user must act on: a call-number above the limit, a
-							// record they may not change (envelope notices, labelled)
-							render_import_warnings(response.notices, msg_container)
-							// the run's report: what was written, refused, dropped (T1-7)
-							render_import_report(response.data, msg_container)
-						}
-						// when user click reload the tool
-						self.node.addEventListener('click',function(){
-							window.location.reload();
-						})
-						resolve(response)
-					})
+			// ONCE (RCZ-288): an import whose answer is lost is asked about, never run again
+				const what = [self.caller.section_tipo, ...safe_files_data.map(el => el.tmp_name || el.name)].join('|')
+				const response = await request_once('import_zotero.import_files|' + what, {
+					body		: rqo,
+					timeout		: 3600 * 1000, // 3600 secs waiting response
+					// the run's warnings are rendered HERE, above its report, where
+					// they stay readable (a page toast would be gone before the report is read)
+					notices		: 'caller',
+					run			: true,
+					on_settled	: show_answer
 				})
+				show_answer(response)
+
+				return response
 		})
 
 	// content_data

@@ -50,7 +50,7 @@
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once, refresh_after_settle} from '../../common/js/unknown_outcome.js'
+	import {is_in_flight_creation, request_once, refresh_after_settle} from '../../common/js/unknown_outcome.js'
 	import {
 		common,
 		set_context_vars,
@@ -1943,6 +1943,10 @@ const add_new_element_locked = async function(self, target_section_tipo) {
 				on_settled	: () => refresh_after_settle(self)
 			}
 		)
+		// a double click: the first one is showing and opening this record
+		if (is_in_flight_creation(api_response)) {
+			return false
+		}
 		// add value to current data
 		const created_datum = response_data(api_response)
 		if (created_datum) {

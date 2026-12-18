@@ -51,7 +51,7 @@
 	import {clone, url_vars_to_object, object_to_url_vars, dd_console, load_style, tool_css_url} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {is_earlier_creation, is_in_flight_creation, request_once} from '../../common/js/unknown_outcome.js'
 	import {adopt_dedalo_notification} from '../../common/js/utils/notifications.js'
 	import {get_instance, get_all_instances} from '../../common/js/instances.js'
 	import {
@@ -486,7 +486,7 @@ section.prototype.init = async function(options) {
 						return false
 					}
 
-					const new_section_id = await self.create_section()
+					const new_section_id = await self.create_section({show_earlier : true})
 
 					// navigate to the new record
 					if (new_section_id) {
@@ -547,7 +547,7 @@ section.prototype.init = async function(options) {
 						return false
 					}
 
-					const new_section_id = await self.duplicate_section(section_id)
+					const new_section_id = await self.duplicate_section(section_id, {show_earlier : true})
 
 					// navigate to the new record
 					if (new_section_id) {
@@ -1790,6 +1790,20 @@ section.prototype.load_section_tool_files = function() {
 
 
 /**
+* BELONGS_TO_ANOTHER_ATTEMPT
+* Whether a creation answer is not this call's own record: an earlier attempt's, unless
+* the caller shows it (the notice names it), or a double click's, always — the first
+* click is opening it.
+* @param {Object} api_response - a request_once answer
+* @param {Object} options - {show_earlier}
+* @returns {boolean}
+*/
+const belongs_to_another_attempt = (api_response, options) =>
+	is_in_flight_creation(api_response) || (is_earlier_creation(api_response) && options.show_earlier!==true)
+
+
+
+/**
 * CREATE_SECTION
 * Issues an API 'create' request to insert a new blank record in this section and
 * returns the new record's section_id on success.
@@ -1801,10 +1815,16 @@ section.prototype.load_section_tool_files = function() {
 * A refused request is handed to `handle_api_error`, which renders it through the
 * one policy/renderer pair (see error_policy.js).
 *
+* THE ID IS A RECORD THIS CALL CREATED, unless the caller asks to show the earlier one
+* (RCZ-206): when the answer is an earlier attempt's record (unknown_outcome.js), a
+* caller that writes into what it gets would write this gesture's data there.
+*
+* @param {Object} [options]
+* @param {boolean} [options.show_earlier=false] - the caller only OPENS the record
 * @returns {Promise<number|string|null>} The new record's section_id (positive
 *   integer) on success; null if the API returned a falsy or non-positive result
 */
-section.prototype.create_section = async function () {
+section.prototype.create_section = async function (options={}) {
 
 	const self = this
 
@@ -1828,6 +1848,10 @@ section.prototype.create_section = async function () {
 		if (request_failed(api_response)) {
 			console.error('create_section api_response error:', api_response.error);
 			await handle_api_error(api_response.error, {wrapper: self.node});
+		}
+
+		if (belongs_to_another_attempt(api_response, options)) {
+			return null
 		}
 
 		const new_section_id = response_data(api_response)
@@ -1857,10 +1881,11 @@ section.prototype.create_section = async function () {
 * method; the action here is 'duplicate', not 'delete'.
 *
 * @param {number|string} section_id - The section_id of the record to copy
+* @param {Object} [options] - {show_earlier}: see create_section
 * @returns {Promise<number|string|null>} The new record's section_id on success;
 *   null on API failure
 */
-section.prototype.duplicate_section = async function (section_id) {
+section.prototype.duplicate_section = async function (section_id, options={}) {
 
 	const self = this
 
@@ -1885,6 +1910,10 @@ section.prototype.duplicate_section = async function (section_id) {
 		if (request_failed(api_response)) {
 			console.error('duplicate_section api_response error:', api_response.error);
 			await handle_api_error(api_response.error, {wrapper: self.node});
+		}
+
+		if (belongs_to_another_attempt(api_response, options)) {
+			return null
 		}
 
 		const new_section_id = response_data(api_response)

@@ -8,6 +8,7 @@
 	import {dd_console} from '../../../core/common/js/utils/index.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
@@ -536,8 +537,10 @@ tool_import_dedalo_csv.prototype.save_section_tipo_correction = async function(f
 *
 * background_running:true instructs the server (process_runner.php) to fork the import
 * as a background process and return the PID immediately. The actual import can take
-* many minutes for large datasets; the 3600-second timeout and retries:1 prevent the
-* worker from giving up while still sending exactly one request.
+* many minutes for large datasets, hence the 3600-second timeout.
+*
+* ONCE (RCZ-288): an import whose answer is lost is never started again by a second
+* click — request_once asks the server what became of it (unknown_outcome.js).
 *
 * Each element of 'files' is a plain object assembled by the render module:
 * {
@@ -551,6 +554,7 @@ tool_import_dedalo_csv.prototype.save_section_tipo_correction = async function(f
 * }
 *
 * @param {Array}   files             - Array of file-descriptor objects (see above)
+* @param {Function} [on_settled]      - receives the answer of an import whose own answer had been lost
 * No time-machine switch is sent: the import runs under a bulk id, and every
 * save carrying one writes its undo pair (hidden BEFORE row + visible after-row),
 * so the whole run can be reverted exactly from the Time Machine tool
@@ -558,7 +562,7 @@ tool_import_dedalo_csv.prototype.save_section_tipo_correction = async function(f
 * @returns {Promise<Object>} Resolves with the full API response object; on success
 *   response.result===true and response.pid/response.pfile identify the background process
 */
-tool_import_dedalo_csv.prototype.import_files = function(files) {
+tool_import_dedalo_csv.prototype.import_files = async function(files, on_settled=null) {
 
 	const self = this
 
@@ -578,22 +582,19 @@ tool_import_dedalo_csv.prototype.import_files = function(files) {
 		}
 
 	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				use_worker	: true,
-				body		: rqo,
-				retries : 1, // one try only
-				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
-			.then(function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> import_files API response:",'DEBUG',response);
-				}
-
-				resolve(response)
-			})
+		const what = files.map(el => el.section_tipo + '/' + el.file).join('|')
+		const response = await request_once('import_csv.import_files|' + what, {
+			use_worker	: true,
+			body		: rqo,
+			timeout		: 3600 * 1000, // 3600 secs waiting response
+			run			: true,
+			on_settled	: on_settled
 		})
+		if(SHOW_DEVELOPER===true) {
+			dd_console("-> import_files API response:",'DEBUG',response);
+		}
+
+	return response
 }//end import_files
 
 

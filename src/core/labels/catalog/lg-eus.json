@@ -135,6 +135,7 @@
 	"earlier_creation_replayed": "Zure aurreko saiakerak (${time}etan) erregistro bat sortua zuen jada: haren erantzuna galdu egin zen. Ekintza honek ez du ezer berririk sortu; errepikatu beste bat sortzeko.",
 	"earlier_creation_settled": "Zure aurreko saiakerak (${time}etan) erregistro bat sortu zuen: haren erantzuna galdu egin zen eta orain baieztatu da. Ekintza berri batek erregistro berri bat sortzen du.",
 	"earlier_creation_unknown": "Ezin izan da zure aurreko saiakera (${time}etan) baieztatu: baliteke erregistro bat sortu izana. Kargatu berriro eta egiaztatu berriro sortu aurretik.",
+	"earlier_run_confirmed": "Zure aurreko eskaeraren erantzuna (${time}etan) galdu egin zen: zerbitzariak exekutatu zuen, eta hau da emaitza. Ez da ezer berriro abiarazi.",
 	"edit": "Editatu",
 	"email": "e-maila",
 	"email_limit_explanation": "Bidaltzeko hautatutako mezuek zure sistema eragilearen gehieneko muga gainditzen dute; beraz, maximo hori gainditzen ez duten paketeak sortu dira. Egin klik botoi hauetan mezuak sortzeko.",

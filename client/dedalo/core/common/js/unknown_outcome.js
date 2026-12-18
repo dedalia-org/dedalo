@@ -93,6 +93,14 @@ export const is_replayable = function (held, now = Date.now()) {
 const create_holds = new Map();
 
 /**
+ * RUNNING_CREATIONS
+ * door_key → {promise, started}: the request_once call on the wire at each door. A
+ * hold exists only AFTER a failure, so a second click on a busy '+' went out under a
+ * key of its own and created a second record (RCZ-240).
+ */
+const running_creations = new Map();
+
+/**
  * SETTLE_DELAYS_MS
  * When the automatic settle asks the ledger again after an answer that does not
  * settle the hold (the original still running — `in_progress` —, the probe
@@ -105,6 +113,11 @@ export const SETTLE_DELAYS_MS = Object.freeze([2000, 5000, 15000, 30000, 60000])
 /**
  * REQUEST_ONCE
  * data_manager.request for a door that must never run twice (RCY-288).
+ *  - A call for `door_key` already RUNNING (a double click): nothing is sent. The
+ *    second gesture gets the first one's answer; a success is marked
+ *    `earlier_creation` with `in_flight: true` and not said — the first gesture is
+ *    showing that record. One call per door also means one hold per door: no answer
+ *    can replace another's hold.
  *  - No hold for `door_key`: the request goes out STAMPED (`retries` is forced
  *    above 1, so it carries an idempotency key and gets a replay handle; a
  *    transport resend is the same operation, answered by the ledger). An
@@ -156,21 +169,55 @@ export const SETTLE_DELAYS_MS = Object.freeze([2000, 5000, 15000, 30000, 60000])
  *
  * The hold is released by a success, or by a failure the LEDGER itself answered
  * (`idempotent_replay`: the original's own definite outcome — it did not run).
- * A replay refused BEFORE the ledger (auth, csrf, size) keeps it.
+ * A replay refused BEFORE the ledger (auth, csrf, size) keeps it: the next gesture
+ * replays again under the same key (the operator has logged in meanwhile), and until
+ * then the automatic settle goes on asking (RCZ-205).
  *
  * door_key names ONE operation: the door AND what it creates (e.g.
  * 'portal.add_new_element|<id_base>|<target>'). Two different operations never
  * share a key; the same gesture repeated always does.
  *
+ * A RUN is a creation of many records (a tool's import, RCZ-288): its door shows the
+ * answer itself — the job to follow, the report — so it passes `run: true` and gets
+ * the settled answer through `on_settled` like a first one; the operator is told the
+ * answer is the earlier request's.
+ *
  * @param {string} door_key
- * @param {Object} options - data_manager.request options (body, timeout, …)
+ * @param {Object} options - data_manager.request options (body, timeout, …), plus
+ *   {Function} [on_settled] and {boolean} [run]
  * @returns {Promise<Object>} the envelope, like data_manager.request
  */
 export const request_once = async function (door_key, request_options) {
+	const running = running_creations.get(door_key);
+	if (running) {
+		const api_response = await running.promise;
+		return request_failed(api_response) || is_earlier_creation(api_response)
+			? api_response
+			: { ...api_response, earlier_creation: { created: running.started, in_flight: true } };
+	}
+
+	const promise = run_creation(door_key, request_options);
+	running_creations.set(door_key, { promise, started: Date.now() });
+	try {
+		return await promise;
+	} finally {
+		running_creations.delete(door_key);
+	}
+}; //end request_once
+
+/**
+ * RUN_CREATION
+ * The one call a door has running (see request_once).
+ * @param {string} door_key
+ * @param {Object} request_options
+ * @returns {Promise<Object>} the envelope
+ */
+const run_creation = async function (door_key, request_options) {
 	// on_settled: the door's own refresh when the AUTOMATIC settle finds that the
 	// earlier attempt created a record (the field or tree shows it) — not a
 	// data_manager option
-	const { on_settled = null, ...options } = request_options ?? {};
+	const { on_settled = null, run = false, ...options } = request_options ?? {};
+	const door = { on_settled, run };
 	const held = create_holds.get(door_key);
 	if (held) {
 		// the operator acts: the automatic settle stops here (a probe in flight
@@ -187,11 +234,8 @@ export const request_once = async function (door_key, request_options) {
 			}
 		}
 		if (held.outcome?.state === 'created') {
-			// the settle found the earlier record while the operator acted: said
-			// once (a double-click gets the same record, unsaid)
-			const tell = held.outcome.told !== true;
-			held.outcome.told = true;
-			return mark_earlier_creation(held, held.outcome.api_response, tell);
+			// the settle found the earlier record while the operator acted
+			return mark_earlier_creation(held, held.outcome.api_response);
 		}
 	}
 	if (held && held.outcome?.state !== 'none') {
@@ -205,14 +249,10 @@ export const request_once = async function (door_key, request_options) {
 			);
 			return { ok: false, error: held.error, held_unknown_outcome: true };
 		}
-		// ONE replay per hold: a double-click while it is in flight shares its
-		// answer — settled and said by the first gesture only
-		const first = !held.replaying;
-		if (first) held.replaying = data_manager.replay(held.replay);
-		const api_response = await held.replaying;
+		const api_response = await data_manager.replay(held.replay);
 		if (api_response?.error?.code !== ABANDONED_CODE) {
-			if (first) settle_hold(door_key, held, api_response, on_settled);
-			return mark_earlier_creation(held, api_response, first);
+			settle_hold(door_key, held, api_response, door);
+			return mark_earlier_creation(held, api_response);
 		}
 		// a probe closed the key before: the earlier attempt created nothing,
 		// so this gesture creates (below, under a NEW key)
@@ -227,10 +267,10 @@ export const request_once = async function (door_key, request_options) {
 		...options,
 		retries: asked === undefined || asked === null ? asked : Math.max(2, Number(asked) || 2),
 	});
-	settle_hold(door_key, null, api_response, on_settled);
+	settle_hold(door_key, null, api_response, door);
 
 	return api_response;
-}; //end request_once
+}; //end run_creation
 
 /**
  * IS_EARLIER_CREATION
@@ -259,16 +299,16 @@ const EARLIER_CREATION_REMOVE_MS = 20000;
  * request_once). Anything else is returned untouched.
  * @param {Object} held - the hold that was replayed ({replay, error})
  * @param {Object} api_response
- * @param {boolean} [tell=true] - say it (false: already said for this hold)
  * @returns {Object} the envelope (a marked copy for an earlier creation)
  */
-export const mark_earlier_creation = function (held, api_response, tell = true) {
+export const mark_earlier_creation = function (held, api_response) {
 	if (request_failed(api_response) || api_response?.idempotent_replay !== true) {
 		return api_response;
 	}
 	const created = typeof held?.replay?.created === 'number' ? held.replay.created : null;
 	const marked = { ...api_response, earlier_creation: { created } };
-	if (tell) tell_earlier_creation(created);
+	if (held.run) tell_settled('earlier_run_confirmed', held);
+	else tell_earlier_creation(created);
 	return marked;
 }; //end mark_earlier_creation
 
@@ -302,10 +342,10 @@ const tell_earlier_creation = function (created) {
  * @param {string} door_key
  * @param {Object|null} held - the hold this answer replayed, or null
  * @param {Object} api_response
- * @param {Function|null} [on_settled] - the door's refresh (see start_settle)
+ * @param {Object} door - {on_settled: the door's refresh (see start_settle), run}
  * @returns {void}
  */
-const settle_hold = function (door_key, held, api_response, on_settled = null) {
+const settle_hold = function (door_key, held, api_response, door) {
 	if (!request_failed(api_response)) {
 		create_holds.delete(door_key);
 		return;
@@ -316,7 +356,8 @@ const settle_hold = function (door_key, held, api_response, on_settled = null) {
 			const hold = {
 				replay,
 				error: api_response.error,
-				on_settled: typeof on_settled === 'function' ? on_settled : null,
+				on_settled: typeof door.on_settled === 'function' ? door.on_settled : null,
+				run: door.run,
 				settling: null,
 				timer: null,
 				taken: false,
@@ -330,6 +371,12 @@ const settle_hold = function (door_key, held, api_response, on_settled = null) {
 	}
 	if (held && api_response.idempotent_replay === true) {
 		create_holds.delete(door_key);
+		return;
+	}
+	if (held) {
+		// refused before the ledger: the gesture is over and nothing is known yet
+		held.taken = false;
+		start_settle(door_key, held, 1);
 	}
 }; //end settle_hold
 
@@ -420,12 +467,15 @@ const settle_once = async function (door_key, hold, attempt) {
 		api_response = null;
 	}
 	if (create_holds.get(door_key) !== hold) return;
-	if (api_response && !request_failed(api_response)) {
+	// a RUN's own failure is its result too: its door shows it (some of its records
+	// may be written)
+	const run_answered = hold.run && api_response?.idempotent_replay === true;
+	if (run_answered || (api_response && !request_failed(api_response))) {
 		// the ledger's own answer: the earlier attempt created this record
 		create_holds.delete(door_key);
 		hold.outcome = { state: 'created', api_response };
 		if (!hold.taken) {
-			tell_settled('earlier_creation_settled', hold);
+			tell_settled(hold.run ? 'earlier_run_confirmed' : 'earlier_creation_settled', hold);
 			refresh_door(door_key, hold);
 		}
 		return;
@@ -492,7 +542,7 @@ const refresh_door = function (door_key, hold) {
  * What the automatic settle found, said once: the earlier attempt DID create a
  * record (its answer had been lost), or it created nothing. Either way a new
  * action now creates a new record.
- * @param {string} label_key - earlier_creation_settled | _none | _unknown
+ * @param {string} label_key - earlier_creation_settled | _none | _unknown | earlier_run_confirmed
  * @param {Object} hold
  * @returns {Object} the published payload
  */
@@ -509,6 +559,8 @@ const tell_settled = function (label_key, hold) {
 			'Your earlier attempt (at ${time}) created nothing: it never reached the server. Repeat the action to create the record.',
 		earlier_creation_unknown:
 			'Your earlier attempt (at ${time}) could not be confirmed: it may have created a record. Reload and check before creating it again.',
+		earlier_run_confirmed:
+			'The answer to your earlier request (at ${time}) had been lost: the server did run it, and this is its result. Nothing was started again.',
 	}[label_key];
 	const template = (typeof get_label !== 'undefined' && get_label?.[label_key]) || fallback;
 	const payload = {
@@ -547,6 +599,17 @@ export const settle_pending = function (door_key) {
 }; //end settle_pending
 
 /**
+ * IS_IN_FLIGHT_CREATION
+ * Whether a request_once answer belongs to another gesture still showing it (a double
+ * click): a door that OPENS the record leaves it to that gesture.
+ * @param {Object} api_response
+ * @returns {boolean}
+ */
+export const is_in_flight_creation = function (api_response) {
+	return api_response?.earlier_creation?.in_flight === true;
+}; //end is_in_flight_creation
+
+/**
  * HAS_CREATE_HOLD
  * Whether `door_key` holds an unknown-outcome creation (for a door that wants
  * to say so on its control). Read-only.
@@ -566,6 +629,7 @@ export const has_create_hold = function (door_key) {
 export const clear_create_holds = function () {
 	for (const hold of create_holds.values()) take_hold(hold);
 	create_holds.clear();
+	running_creations.clear();
 }; //end clear_create_holds
 
 // @license-end

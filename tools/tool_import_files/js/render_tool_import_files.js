@@ -8,6 +8,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {time_unit_auto, append_text_lines} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
@@ -246,6 +247,35 @@ const get_content_data_edit = async function(self) {
 			inner_html		: get_label.import || 'IMPORT',
 			parent			: buttons_bottom_container
 		})
+		// show_answer
+		const show_answer = async (api_response) => {
+
+			// a double click: the first one shows the process
+			if (is_in_flight_creation(api_response)) {
+				return
+			}
+
+			// error case
+			// ONE error model: the failure is an ApiError on the envelope, the
+			// dispatcher chooses the surface and the renderer emits TEXT. Never
+			// alert() a server string — it is untrusted and unlocalised.
+			if (request_failed(api_response)) {
+				console.error('import_files failed:', api_response.error)
+				await handle_api_error(api_response.error, {wrapper: response_message})
+				return
+			}
+
+			// The API returns a pid + pfile for the background CLI process.
+			// We immediately start streaming its status.
+			update_process_status({
+				pid			: api_response.pid,
+				pfile		: api_response.pfile,
+				local_db_id	: local_db_id,
+				container	: response_message,
+				lock_items	: lock_items,
+				self		: self
+			})
+		}//end show_answer
 		// click event
 		// On click: validate files, collect per-file options and component values,
 		// resolve the final import_file_name_mode, then dispatch the API request.
@@ -298,31 +328,12 @@ const get_content_data_edit = async function(self) {
 
 			// API request
 				const api_response = await self.import_files({
-					components_temp_data : components_temp_data
+					components_temp_data	: components_temp_data,
+					// the import whose answer was lost did start: follow it
+					on_settled				: show_answer
 				})
 				self.node.classList.remove('loading')
-
-				// error case
-				// ONE error model: the failure is an ApiError on the envelope, the
-				// dispatcher chooses the surface and the renderer emits TEXT. Never
-				// alert() a server string — it is untrusted and unlocalised.
-				if (request_failed(api_response)) {
-					console.error('import_files failed:', api_response.error)
-					await handle_api_error(api_response.error, {wrapper: response_message})
-					return
-				}
-
-			// update_process_status
-			// The API returns a pid + pfile for the background CLI process.
-			// We immediately start streaming its status.
-				update_process_status({
-					pid			: api_response.pid,
-					pfile		: api_response.pfile,
-					local_db_id	: local_db_id,
-					container	: response_message,
-					lock_items	: lock_items,
-					self		: self
-				})
+				await show_answer(api_response)
 		}
 		button_process_import.addEventListener('click', button_process_import_click_handler)
 

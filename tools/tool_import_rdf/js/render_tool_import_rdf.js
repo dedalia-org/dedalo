@@ -30,6 +30,7 @@
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {render_error_inline, error_text} from '../../../core/common/js/render_api_error.js'
 	import {when_in_dom} from '../../../core/common/js/events.js'
@@ -230,14 +231,18 @@ const get_content_data_edit = async function(self) {
 			// main component's own configuration, and refuses when there is none.
 				const ontology_tipo = self.main_element.context?.properties?.ar_tools_name?.tool_import_rdf?.external_ontology || null
 
-				self.get_rdf_data(ontology_tipo, ar_values)
-				.then(function(response){
+				const show_answer = function(response){
 					if(SHOW_DEBUG===true) {
 						console.log("debug response:", response);
 					}
 
+					spinner.remove()
+					// a double click: the first one shows the report
+						if (is_in_flight_creation(response)) {
+							return
+						}
+
 					// loading styles
-						spinner.remove()
 						components_container.classList.remove('loading')
 
 					// check results. Envelope v2: the payload is `{report, errors, rdf,
@@ -263,7 +268,8 @@ const get_content_data_edit = async function(self) {
 						if (section) {
 							section.refresh()
 						}
-				})
+				}//end show_answer
+				self.get_rdf_data(ontology_tipo, ar_values, show_answer).then(show_answer)
 		})//end btn_validate.addEventListener('click')
 		// Auto-focus the OK button once it enters the DOM so keyboard users can
 		// trigger the import without a mouse click. The 150 ms delay gives the

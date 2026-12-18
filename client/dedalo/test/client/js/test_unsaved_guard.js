@@ -786,6 +786,8 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 	// creates and PROBES (the automatic settle, idempotency_probe) are answered
 	// and recorded apart: `answers(n)` for the n-th create, `probe_answers(n)`
 	// for the n-th probe (default: the original is still running)
+	// the tool actions that create records from one click (RCZ-288)
+	const TOOL_RUNS = ['import_files', 'get_rdf_data', 'create_identifying_image']
 	const with_creates = async function(answers, fn, probe_answers = () => in_progress()) {
 		const original_fetch = window.fetch
 		const sent = []
@@ -793,7 +795,7 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 		window.fetch = async (url, init) => {
 			let body = null
 			try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
-			if (body?.action === 'create' || body?.action === 'rcy288_create') {
+			if (body?.action === 'create' || body?.action === 'rcy288_create' || (body?.action === 'tool_request' && TOOL_RUNS.includes(body.source?.action))) {
 				if (body.idempotency_probe === true) {
 					probes.push(body)
 					return probe_answers(probes.length, body)
@@ -1061,11 +1063,296 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 			assert.isNull(first)
 			const door_key = 'section.create|test3'
 			if (settle_pending(door_key)) await settle_pending(door_key)
-			const second = await section.create_section()
+			const second = await section.create_section({show_earlier: true}) // as its New button does
 			assert.strictEqual(second, 4242)
 			assert.lengthOf(sent, 2)
 			assert.strictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'the second New replays the first')
 		}).finally(() => section.destroy(true, true, true).catch(() => {}))
+	})
+
+	// RCZ-205: a replay refused BEFORE the ledger (the session expired, the body too
+	// large) settles nothing; its answer was kept as the hold's, and given back to every
+	// later click with nothing sent.
+	it('a gesture replay refused before the ledger is asked again by the next gesture, under the same key', async function() {
+		const answers = [in_progress, refusal('request.too_large'), refusal('request.too_large'), () => earlier(77)]
+		await with_creates((n) => answers[n - 1](), async (sent) => {
+			await request_once('rcz205|again', {body})
+			await settle_pending('rcz205|again')
+			for (const turn of [2, 3]) {
+				const refused = await request_once('rcz205|again', {body})
+				assert.strictEqual(refused.error.code, 'request.too_large')
+				assert.lengthOf(sent, turn, 'each gesture sends its replay')
+				assert.isTrue(has_create_hold('rcz205|again'), 'the outcome is still unknown')
+			}
+			const settled = await request_once('rcz205|again', {body})
+			assert.lengthOf(sent, 4)
+			assert.lengthOf([...new Set(sent.map((call) => call.idempotency_key))], 1, 'always the one operation')
+			assert.strictEqual(settled.data, 77)
+			assert.isDefined(settled.earlier_creation)
+			assert.isFalse(has_create_hold('rcz205|again'))
+		})
+	})
+
+	it('after a replay refused before the ledger the automatic settle goes on, with no further click', async function() {
+		assert.isBelow(SETTLE_DELAYS_MS[0], 6000, 'the wait below covers the re-ask')
+		await with_creates((n) => n === 1 ? in_progress() : refusal('request.too_large')(), async (sent, probes) => {
+			await request_once('rcz205|settle', {body})
+			await settle_pending('rcz205|settle')
+			await request_once('rcz205|settle', {body})
+			const asked = probes.length
+			const deadline = Date.now() + 8000
+			while (has_create_hold('rcz205|settle') && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			assert.strictEqual(probes.length, asked + 1, 'asked again by itself')
+			assert.lengthOf(said_settled(), 1, 'and the operator is told what it found')
+			assert.lengthOf(sent, 2)
+		}, (n) => n === 1 ? in_progress() : earlier(78))
+	})
+
+	// RCZ-240: a hold exists only AFTER a failure; a second click on a door still waiting
+	// for its answer was a second creation under a key of its own.
+	it('a second gesture while the first is on the wire creates nothing: one call, one hold', async function() {
+		let answer = null
+		const gate = new Promise((resolve) => { answer = resolve })
+		await with_creates((n) => n === 1 ? gate : created(500 + n), async (sent) => {
+			const both = [request_once('rcz240|twice', {body}), request_once('rcz240|twice', {body})]
+			const other = request_once('rcz240|other', {body})
+			answer(created(501))
+			const [first, second] = await Promise.all(both)
+			await other
+			assert.lengthOf(sent, 2, 'one creation per door')
+			assert.strictEqual(first.data, 501)
+			assert.isUndefined(first.earlier_creation, 'the first gesture created it')
+			assert.strictEqual(second.data, 501)
+			assert.isTrue(second.earlier_creation.in_flight, 'the second is given the first one\'s record, and told so')
+			assert.lengthOf(said_earlier(), 0, 'a double click is no lost answer: nothing said')
+
+			const next = await request_once('rcz240|twice', {body})
+			assert.strictEqual(next.data, 503, 'answered: the next gesture is a new creation')
+		})
+	})
+
+	for (const model of ['component_portal', 'component_select']) {
+		it(`a REAL door: a double click on the ${model} '+' creates and opens ONE record`, async function() {
+			const element = elements.find((el) => el.model===model)
+			const instance = await get_instance({...element, id_variant: 'rcz240_' + Date.now(), mode: 'edit'})
+			await instance.build(true)
+			instance.data.entries = model==='component_select' ? [{section_tipo: 'dd64', section_id: '1'}] : []
+			const original_fetch = window.fetch
+			const sent = []
+			const refreshes = []
+			window.fetch = async (url, init) => {
+				let request = null
+				try { request = JSON.parse(init?.body ?? 'null') } catch (_e) { request = null }
+				if (request?.action!=='save') return original_fetch(url, init)
+				sent.push(request)
+				await new Promise((resolve) => setTimeout(resolve, 100))
+				return created({created_section_id: 600 + sent.length, context: [], data: []})
+			}
+			instance.refresh = async (options) => { refreshes.push(options); return true }
+			try {
+				const opened = await Promise.all([instance.add_new_element('test3'), instance.add_new_element('test3')])
+				const actions = sent.map((request) => request.data.changed_data[0].action)
+				assert.deepEqual(actions, model==='component_select' ? ['clear', 'add_new_element'] : ['add_new_element'], 'one creation')
+				assert.deepEqual(opened, [true, false], 'the first click opens the record, the second leaves it to it')
+				assert.lengthOf(refreshes, 1)
+			} finally {
+				window.fetch = original_fetch
+				clear_create_holds()
+				await instance.destroy(true, true, true)
+			}
+		})
+	}
+
+	// RCZ-288: a tool's import went out unkeyed and its button re-armed on a lost answer:
+	// the second click ran the import again, every record twice.
+	const tool_at = async (name, props) => {
+		const module = await import(`../../../tools/${name}/js/${name}.js`)
+		const tool = new module[name]()
+		return Object.assign(tool, {model: name, tipo: 'test3', section_tipo: 'test3', section_id: 1, mode: 'edit', lang: page_globals.dedalo_data_lang}, props)
+	}
+	const run_caller = {tipo: 'test3', section_tipo: 'test3', section_id: 1}
+	const run_files = [{name: 'a b.mrc', tmp_name: 'a_b.mrc', key_dir: 'zz', extension: 'mrc'}]
+	const run_doors = {
+		tool_import_dedalo_csv	: {run: (tool, on_settled) => tool.import_files([{file: 'a-test3.csv', section_tipo: 'test3', ar_columns_map: []}], on_settled)},
+		tool_import_files		: {props: {caller: run_caller, files_data: run_files, tool_config: {}}, run: (tool, on_settled) => tool.import_files({components_temp_data: [], on_settled})},
+		tool_import_rdf			: {props: {caller: run_caller}, run: (tool, on_settled) => tool.get_rdf_data('test3', ['https://example.org/zz'], on_settled)}
+	}
+	const said_run = () => said('earlier_run_confirmed', /Nothing was started again/)
+	const lost_run = (extra) => () => envelope(200, {ok: true, request_id: 'rq-run', ledger_generation: GENERATION, idempotent_replay: true, data: true, ...extra})
+
+	for (const [name, door] of Object.entries(run_doors)) {
+		it(`a REAL run: ${name} — two clicks, a lost answer: ONE import, its answer handed to the panel`, async function() {
+			const tool = await tool_at(name, door.props)
+			const shown = []
+			await with_creates(() => in_progress(), async (sent) => {
+				const both = await Promise.all([door.run(tool, (r) => shown.push(r)), door.run(tool, (r) => shown.push(r))])
+				assert.isTrue(both.every((r) => r.ok===false), 'the answer is lost')
+				assert.isNotEmpty(sent[0].idempotency_key, 'the import can be asked about')
+				for (let i = 0; i < 100 && shown.length<1; i++) await new Promise((resolve) => setTimeout(resolve, 20))
+				assert.lengthOf([...new Set(sent.map((call) => call.idempotency_key))], 1, 'one import')
+				assert.lengthOf(shown, 1, 'handed over once')
+				assert.strictEqual(shown[0].job_id, 'job-288')
+				assert.lengthOf(said_run(), 1)
+				assert.lengthOf(said_settled(), 0, 'a run is not "a record"')
+			}, lost_run({job_id: 'job-288'}))
+		})
+	}
+
+	it('a run the server REFUSED, its answer lost: the panel is given the refusal, not "nothing reached the server"', async function() {
+		const tool = await tool_at('tool_import_rdf', run_doors.tool_import_rdf.props)
+		const shown = []
+		await with_creates(() => in_progress(), async () => {
+			await run_doors.tool_import_rdf.run(tool, (r) => shown.push(r))
+			for (let i = 0; i < 100 && shown.length<1; i++) await new Promise((resolve) => setTimeout(resolve, 20))
+			assert.strictEqual(shown[0]?.error?.code, 'request.invalid')
+			assert.lengthOf(said_none(), 0)
+		}, () => envelope(400, {ok: false, request_id: 'rq-run-f', ledger_generation: GENERATION, idempotent_replay: true, error: {code: 'request.invalid', message: 'invalid', retryable: false}}))
+	})
+
+	for (const name of ['tool_import_marc21', 'tool_import_zotero']) {
+		it(`a REAL panel: ${name} — a lost answer leaves the form usable, then shows the run's own outcome`, async function() {
+			const tool = await tool_at(name, {
+				caller				: run_caller,
+				files_data			: run_files,
+				tool_config			: {import_mode: 'section'},
+				get_tool_label		: () => null, // no registered labels: the panel's own words
+				service_upload		: {render: async () => document.createElement('div')},
+				service_tmp_section	: {render: async () => document.createElement('div'), get_components_data: () => []}
+			})
+			const content_data = await tool.edit({render_level: 'content'})
+			tool.node = document.createElement('div')
+			tool.node.appendChild(content_data)
+			tool.node.content_data = content_data
+			const message = () => [...tool.node.querySelectorAll(':scope > .msg_container')]
+			let confirm_run = null
+			const gate = new Promise((resolve) => { confirm_run = resolve })
+			await with_creates(() => in_progress(), async (sent) => {
+				content_data.querySelector('.processing_import').click()
+				for (let i = 0; i < 100 && message().length<1; i++) await new Promise((resolve) => setTimeout(resolve, 20))
+				assert.lengthOf(message(), 1, 'the failure is shown')
+				const failed_text = message()[0].firstChild.textContent
+				assert.isFalse(content_data.classList.contains('loading'), 'not locked: the outcome is open')
+				confirm_run()
+				for (let i = 0; i < 100 && !content_data.classList.contains('loading'); i++) await new Promise((resolve) => setTimeout(resolve, 20))
+				assert.isTrue(content_data.classList.contains('loading'), 'done: the form is closed')
+				assert.lengthOf(message(), 1, 'one outcome')
+				assert.notStrictEqual(message()[0].firstChild.textContent, failed_text, 'the run\'s own')
+				assert.lengthOf([...new Set(sent.map((call) => call.idempotency_key))], 1)
+			}, () => gate.then(() => lost_run({data: {summary: 'zz'}})()))
+		})
+	}
+
+	it('a REAL run: the posterframe tool\'s identifying image is created once', async function() {
+		const tool = await tool_at('tool_posterframe', {main_element: run_caller, node: document.createElement('div')})
+		const original_confirm = window.confirm
+		window.confirm = () => true
+		try {
+			const item = {section_tipo: 'test3', section_id: 1, component_portal: 'test80', component_image: 'test99'}
+			await with_creates((n) => n===1 ? in_progress() : created(1), async (sent) => {
+				await Promise.all([tool.create_identifying_image(item, 2.5), tool.create_identifying_image(item, 2.5)])
+				await tool.create_identifying_image(item, 2.5)
+				assert.lengthOf([...new Set(sent.map((call) => call.idempotency_key))], 1, 'three clicks, one image')
+				await tool.create_identifying_image(item, 4)
+				assert.strictEqual(new Set(sent.map((call) => call.idempotency_key)).size, 2, 'another frame is another image')
+			})
+		} finally {
+			window.confirm = original_confirm
+		}
+	})
+
+	// RCZ-206: the id a section hands its caller is a record THIS call created. A tool that
+	// writes into it wrote its own data into the earlier attempt's record.
+	it('create_section / duplicate_section never hand an earlier attempt\'s record to a caller that did not ask to show it', async function() {
+		const section = await get_instance({model: 'section', tipo: 'test3', section_tipo: 'test3', mode: 'list', lang: page_globals.dedalo_data_lang, id_variant: 'rcz206_' + Date.now()})
+		const {tool_identify} = await import('../../../tools/tool_identify/js/tool_identify.js')
+		const tool = new tool_identify()
+		Object.assign(tool, {lang: page_globals.dedalo_data_lang, ar_instances: []})
+		const doors = {
+			create_section		: (options) => section.create_section(options),
+			duplicate_section	: (options) => section.duplicate_section(5, options),
+			create_type_record	: () => tool.create_type_record('test3')
+		}
+		const original_fetch = window.fetch
+		try {
+			for (const [name, door] of Object.entries(doors)) {
+				for (const show_earlier of name==='create_type_record' ? [false] : [false, true]) {
+					let sends = 0
+					window.fetch = async (url, init) => {
+						let request = null
+						try { request = JSON.parse(init?.body ?? 'null') } catch (_e) { request = null }
+						if (!['create', 'duplicate'].includes(request?.action)) return original_fetch(url, init)
+						if (request.idempotency_probe===true) return in_progress()
+						sends++
+						return sends===1 ? in_progress() : sends===2 ? earlier(4242) : created(4243)
+					}
+					assert.isNull(await door({show_earlier}), name)
+					assert.strictEqual(await door({show_earlier}), show_earlier ? 4242 : null, `${name}: the earlier attempt's record`)
+					assert.strictEqual(await door({show_earlier}), 4243, `${name}: the repeat creates`)
+					clear_create_holds()
+				}
+			}
+		} finally {
+			window.fetch = original_fetch
+			clear_create_holds()
+			await Promise.all(tool.ar_instances.map((el) => el.destroy(true, true, true)))
+			await section.destroy(true, true, true)
+		}
+	})
+
+	// RCZ-241: the search panel's own scratch preset. The server runs the creation and its
+	// answer is lost; the server's own ledger then says what became of it.
+	it('a REAL door: the search panel keeps saving after the answer of its preset\'s creation was lost', async function() {
+		const {get_editing_preset_json_filter, save_temp_preset} = await import('../../../core/search/js/search_user_presets.js')
+		const scope = 'zzrcz241_' + Date.now()
+		const panel = (filter) => ({
+			model						: 'search',
+			tipo						: 'test3',
+			section_tipo				: scope,
+			target_section_tipo			: [scope],
+			lang						: page_globals.dedalo_data_lang,
+			parse_dom_to_json_filter	: () => ({filter})
+		})
+		const original_fetch = window.fetch
+		const creates = []
+		const typed = {'$and': [{q: 'typed later', path: []}]}
+		window.fetch = async (url, init) => {
+			let request = null
+			try { request = JSON.parse(init?.body ?? 'null') } catch (_e) { request = null }
+			const response = await original_fetch(url, init)
+			if (request?.action!=='create' || request.idempotency_probe===true) return response
+			creates.push(request)
+			const answer = await response.json()
+			assert.isTrue(answer.ok, 'the server did create it')
+			return envelope(504, {ok: false, request_id: 'lost', ledger_generation: answer.ledger_generation, error: {code: 'idempotency.in_progress', message: 'lost', retryable: false}})
+		}
+		let record = null
+		try {
+			const first = panel({'$and': []})
+			await get_editing_preset_json_filter(first)
+			const deadline = Date.now() + 8000
+			while (!first.component_json_data.section_id && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 50))
+			}
+			record = first.component_json_data.section_id
+			assert.isOk(record, 'the panel holds the record the settle found')
+
+			first.parse_dom_to_json_filter = () => ({filter: typed})
+			assert.isTrue((await save_temp_preset(first)).ok, 'the next change is saved')
+			assert.lengthOf(creates, 1, 'one record')
+
+			const reopened = panel(null)
+			const restored = await get_editing_preset_json_filter(reopened)
+			assert.strictEqual(String(reopened.component_json_data.section_id), String(record), 'the next page load finds the same record')
+			assert.strictEqual((restored.value ?? restored)['$and'][0].q, 'typed later')
+		} finally {
+			window.fetch = original_fetch
+			clear_create_holds()
+			if (record) {
+				await data_manager.request({body: {action: 'delete', source: {action: 'delete', section_tipo: 'dd655', section_id: record, delete_mode: 'delete_record'}}})
+			}
+		}
 	})
 })
 

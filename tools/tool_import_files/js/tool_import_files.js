@@ -60,6 +60,7 @@
 
 // import
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {response_data} from '../../../core/common/js/api_error.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
@@ -351,19 +352,22 @@ tool_import_files.prototype.build = async function(autoload=false) {
 * these values into every section record it creates during the import.
 *
 * Timeout is set to 3,600,000 ms (1 hour) because large batch imports can run for
-* a long time on the server.  The request uses `retries: 1` (no retry) because
-* submitting the import twice would create duplicate records.
+* a long time on the server.  The request goes out through `request_once` (RCZ-288):
+* submitting the import twice would create duplicate records, so an import whose
+* answer is lost is asked about, never sent again (unknown_outcome.js).
 *
 * @param {Object} options - Import options
 * @param {Array} options.components_temp_data - Serialised component value objects
 *   from `service_tmp_section.get_components_data()`; propagated verbatim into every
 *   section created by the import.  Shape: array of component datum objects.
+* @param {Function} [options.on_settled] - receives the answer of an import whose own
+*   answer had been lost
 * @returns {Promise<Object>} Resolves with the `dd_tools_api` response object:
 *   `{ result: boolean, pid: string, pfile: string, msg: string, errors: Array }`.
 *   On success, `result` is truthy and `pid`/`pfile` identify the running background
 *   process for polling via `get_process_status`.
 */
-tool_import_files.prototype.import_files = function(options) {
+tool_import_files.prototype.import_files = async function(options) {
 
 	const self = this
 
@@ -425,22 +429,19 @@ tool_import_files.prototype.import_files = function(options) {
 		}
 
 	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-			// request
-			// (!) retries:1 — never retry an import request; a second dispatch would create
-			// duplicate section records.  timeout:3600*1000 — large batches can run for hours.
-			data_manager.request({
-				body : rqo,
-				retries : 1, // one try only
-				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
-			.then(function(api_response){
-				if(SHOW_DEBUG===true) {
-					console.log('import_files api_response:', api_response);;
-				}
-				resolve(api_response)
-			})
+		// timeout:3600*1000 — large batches can run for hours.
+		const what = [self.caller.section_tipo, ...safe_files_data.map(el => el.tmp_name || el.name)].join('|')
+		const api_response = await request_once('import_files.import_files|' + what, {
+			body		: rqo,
+			timeout		: 3600 * 1000, // 3600 secs waiting response
+			run			: true,
+			on_settled	: options.on_settled
 		})
+		if(SHOW_DEBUG===true) {
+			console.log('import_files api_response:', api_response);
+		}
+
+	return api_response
 }//end import_files
 
 

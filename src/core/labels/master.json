@@ -135,6 +135,7 @@
 	"earlier_creation_replayed": "Your earlier attempt (at ${time}) had already created a record: its answer had been lost. This action created nothing new — repeat it to create another.",
 	"earlier_creation_settled": "Your earlier attempt (at ${time}) did create a record: its answer had been lost and has now been confirmed. A new action creates a new record.",
 	"earlier_creation_unknown": "Your earlier attempt (at ${time}) could not be confirmed: it may have created a record. Reload and check before creating it again.",
+	"earlier_run_confirmed": "The answer to your earlier request (at ${time}) had been lost: the server did run it, and this is its result. Nothing was started again.",
 	"edit": "Edit",
 	"email": "E-mail",
 	"email_limit_explanation": "The emails selected to send exceed the maximum limit of your operating system, so we have proceeded to create packages that do not exceed this maximum. Click on the following buttons to create the emails.",

@@ -10,6 +10,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {a11y} from '../../../core/common/js/a11y.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
@@ -287,10 +288,13 @@ const get_content_data = async function(self) {
 				// save carrying a bulk id ALWAYS writes its undo pair (a hidden BEFORE
 				// row + the normal visible after-row), so the run is revertible exactly
 				// (WC-2026-09-27-bulk-revert-undo-log, decision D1).
-				self.import_files(files)
-				.then(async function(api_response){
+				const show_answer = async function(api_response){
 					if(SHOW_DEBUG===true) {
 						console.log(')) import_files api_response:', api_response)
+					}
+					// a double click: the first one shows the job
+					if (is_in_flight_creation(api_response)) {
+						return
 					}
 					// failure. ONE error model: before this a refused import was
 					// completely silent — the button simply did nothing.
@@ -309,7 +313,8 @@ const get_content_data = async function(self) {
 							process_info_container	: process_info_container
 						})
 					}
-				})//end .then(function(api_response)
+				}//end show_answer
+				self.import_files(files, show_answer).then(show_answer)
 		}//end fn_import
 
 	// import_button
