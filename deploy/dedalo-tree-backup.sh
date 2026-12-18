@@ -242,6 +242,21 @@ generations_after_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") > 
 # against.
 previous=$(generations_until_now | tail -n 1)
 
+# Stamped later than this run: named BEFORE the copy, so a copy that runs out of
+# space still says which generations hold it.
+future=$(generations_after_now)
+if [ -n "$future" ]; then
+	{
+		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: WARNING — generations in '$DEST' are stamped LATER than this run's clock ($STAMP):"
+		printf '%s\n' "$future" | sed 's/^/  /'
+		echo "  They were written while this host's clock ran ahead (or were put here by hand). They are NOT counted toward --keep and NOT removed: counted, they would push out every genuine generation. Check the clock (timedatectl), then move or remove them once checked; when the real time passes their stamps they rejoin the series by themselves."
+	} >&2
+	# No genuine generation: link against the newest of these rather than copy the
+	# whole tree again. A link source takes no retention slot, and rsync compares
+	# every file with the source either way.
+	[ -n "$previous" ] || previous=$(printf '%s\n' "$future" | tail -n 1)
+fi
+
 TARGET="$DEST/$STAMP"
 # A generation is built under a name that is NOT a generation name and moved into
 # place when it is complete, so an interrupted run can never be mistaken for a
@@ -292,14 +307,6 @@ ln -sfn "$STAMP" "$DEST/latest" 2>/dev/null || true
 # generation name pattern exactly — never `latest`, never an .incomplete_ tree,
 # never anything an operator left in this directory, never a generation stamped
 # later than this run, and never the one this run just made.
-future=$(generations_after_now)
-if [ -n "$future" ]; then
-	{
-		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: WARNING — generations in '$DEST' are stamped LATER than this run's clock ($STAMP):"
-		printf '%s\n' "$future" | sed 's/^/  /'
-		echo "  They were written while this host's clock ran ahead (or were put here by hand). They are NOT counted toward --keep and NOT removed: counted, they would push out every genuine generation. Check the clock (timedatectl), then move or remove them once checked; when the real time passes their stamps they rejoin the series by themselves."
-	} >&2
-fi
 count=$(generations_until_now | wc -l)
 if [ "$count" -gt "$KEEP" ]; then
 	drop=$((count - KEEP))

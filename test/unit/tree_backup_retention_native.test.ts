@@ -56,11 +56,14 @@ function plant(name: string, stamps: string[]): string {
 	return dest;
 }
 
-function run(dest: string, keep: number) {
+function run(dest: string, keep: number, first = bin) {
 	const done = spawnSync(
 		'sh',
 		[SCRIPT, '--source', source, '--dest', dest, '--label', 'media', '--keep', String(keep)],
-		{ encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` } },
+		{
+			encoding: 'utf8',
+			env: { ...process.env, PATH: `${first}:${bin}:${process.env.PATH ?? ''}` },
+		},
 	);
 	const generations = readdirSync(dest)
 		.filter((name) => /^\d{4}-\d{2}-\d{2}_\d{6}$/.test(name))
@@ -85,12 +88,31 @@ describe('a generation stamped later than the run takes no slot (RCZ-268)', () =
 		);
 	});
 
-	test('only future generations present: the run keeps its own and links against none', () => {
+	test('only future generations present: the run keeps its own and links against the newest, never a second full copy', () => {
 		const dest = plant('only_future', FUTURE);
 		const result = run(dest, 1);
 		expect(result.status).toBe(0);
 		expect(result.generations).toEqual([NOW, ...FUTURE]);
-		expect(result.stdout).not.toContain('linked against');
+		expect(result.stdout).toContain(`linked against ${FUTURE.at(-1)}`);
+		expect(statSync(join(dest, NOW, 'a.txt')).ino).toBe(
+			statSync(join(dest, FUTURE.at(-1) as string, 'a.txt')).ino,
+		);
+	});
+
+	test('a copy that fails still names the future generations holding the space', () => {
+		const dest = plant('enospc', FUTURE);
+		const failing = join(ROOT, 'bin_enospc');
+		mkdirSync(failing);
+		writeFileSync(
+			join(failing, 'rsync'),
+			'#!/bin/sh\necho "No space left on device" >&2\nexit 11\n',
+		);
+		chmodSync(join(failing, 'rsync'), 0o755);
+		const result = run(dest, 1, failing);
+		expect(result.status).not.toBe(0);
+		expect(result.generations).toEqual(FUTURE);
+		expect(result.stderr).toContain('rsync exited 11');
+		for (const stamp of FUTURE) expect(result.stderr).toContain(stamp);
 	});
 
 	test('no future stamp: the N newest stay, nothing is said on stderr', () => {
