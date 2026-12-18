@@ -628,9 +628,11 @@ describe('production entrypoint coverage tripwire (GATE-41)', () => {
 		// collector must SEE that spawn, or the runner would count as unreached.
 		expect(SPAWNED.has(join(ROOT, 'src/diffusion/runner.ts'))).toBe(true);
 		// The negative half stays: an import.meta.main entrypoint that the suite
-		// only IMPORTS (mcp/server.ts — buildMcpServer in mcp_write_tools.test.ts)
-		// is not collected, so spawnedByTests does not over-collect from imports.
-		expect(SPAWNED.has(join(ROOT, 'src/ai/mcp/server.ts'))).toBe(false);
+		// only IMPORTS (rag_drain.ts — drainQueue's gates) is not collected, so
+		// spawnedByTests does not over-collect from imports. (mcp/server.ts stood
+		// here until mcp_stdio_stdout_native spawned it, RCZ-161.)
+		expect(SPAWNED.has(join(ROOT, 'src/ai/rag/cli/rag_drain.ts'))).toBe(false);
+		expect(SPAWNED.has(join(ROOT, 'src/ai/mcp/server.ts'))).toBe(true);
 
 		// the unguarded CLI shape (rag_drain before GATE-41) is a top-level side effect
 		expect(

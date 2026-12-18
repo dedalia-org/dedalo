@@ -21,7 +21,8 @@ import { getModelByTipo } from '../../../core/ontology/resolver.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
-import { defineTool, type ToolSpec } from '../tool_spec.ts';
+import { chargeSaves } from '../save_weight.ts';
+import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 
 /**
  * THE WRITE DOOR (closure Step 3; WC-2026-09-30-write-door) — the ONE
@@ -168,6 +169,7 @@ export async function saveComponentValue(
 		ambient: currentDataLang(),
 	});
 
+	chargeSaves([[input.value]]);
 	const { saveComponentData } = await import('../../../core/section/record/save_component.ts');
 	const outcome = await saveComponentData({
 		componentTipo: grant.componentTipo,
@@ -266,8 +268,7 @@ export const RECORDS_WRITE_SPECS: ToolSpec[] = [
 			section_tipo: z.string().describe('The record section tipo, e.g. "oh1".'),
 			tipo: z.string().describe('The component tipo to modify, e.g. "oh23".'),
 			section_id: z.number().describe('The record id.'),
-			lang: z
-				.string()
+			lang: toolLang()
 				.optional()
 				.describe(
 					'Language of the value, e.g. "lg-eng". Default: the session\'s data language for a ' +

@@ -44,7 +44,7 @@ import {
 	pickUnambiguous,
 	resolveFieldCandidates,
 } from '../label_resolution.ts';
-import { defineTool, type ToolSpec } from '../tool_spec.ts';
+import { defineTool, type ToolSpec, toolSearchLang } from '../tool_spec.ts';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -80,7 +80,7 @@ const filterSchema: z.ZodType<McpFilter> = z.lazy(() =>
 			field: z.string().optional(),
 			op: z.enum(['contains', 'eq', 'not_empty', 'empty']).optional(),
 			value: z.string().optional(),
-			lang: z.string().optional(),
+			lang: toolSearchLang().optional(),
 			path: z.array(pathStepSchema).max(SCALAR_BOUNDS.pathSteps).optional(),
 		}),
 	]),

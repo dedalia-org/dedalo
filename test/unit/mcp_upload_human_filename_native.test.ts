@@ -12,12 +12,14 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { uploadMedia } from '../../src/ai/mcp/tools/media.ts';
 import { config } from '../../src/config/config.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { stagingBase } from '../../src/core/media/ingest/staging_gc.ts';
+import { stagedBytesOfUser } from '../../src/core/media/ingest/staging_quota.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -61,6 +63,7 @@ function filesUnder(root: string): Set<string> {
 const scratch: number[] = [];
 const MEDIA_ROOT = config.media.rootPath ?? '';
 const mediaBefore = filesUnder(MEDIA_ROOT);
+const stagedBefore = await stagedBytesOfUser(USER_ID);
 
 afterAll(async () => {
 	for (const sectionId of scratch) {
@@ -134,5 +137,49 @@ describe('dedalo_upload_media: the ontology decides the media language; notices 
 		);
 		expect(minted.length).toBeGreaterThan(0);
 		expect(minted.filter((path) => path.includes('_lg-zzz'))).toEqual([]);
+	}, 60_000);
+});
+
+describe('dedalo_upload_media leaves nothing in the staging area (RCZ-176)', () => {
+	const stagingRoot = () => join(stagingBase(), String(USER_ID));
+	const mcpKeyDirs = () =>
+		existsSync(stagingRoot())
+			? readdirSync(stagingRoot()).filter((name) => name.startsWith('mcp_'))
+			: [];
+	const upload = async (field: string, filename: string, data = jpegBase64()) => {
+		const sectionId = await createSectionRecord(SECTION, USER_ID);
+		scratch.push(sectionId);
+		return uploadMedia(await resolvePrincipal(USER_ID), {
+			section_tipo: SECTION,
+			section_id: sectionId,
+			field,
+			source: { kind: 'base64', data, filename },
+		});
+	};
+
+	test('a field that is no media component is refused before anything is staged', async () => {
+		const before = mcpKeyDirs();
+		await expect(upload('test52', 'a.jpg')).rejects.toMatchObject({
+			code: 'request.invalid_model',
+		});
+		expect(mcpKeyDirs()).toEqual(before);
+		expect(await stagedBytesOfUser(USER_ID)).toBe(stagedBefore);
+	}, 60_000);
+
+	test('a refusal of the ingest (a format the component does not take) leaves no bytes', async () => {
+		const before = mcpKeyDirs();
+		const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n').toString(
+			'base64',
+		);
+		await expect(upload(IMAGE, 'a.pdf', pdf)).rejects.toThrow();
+		expect(mcpKeyDirs()).toEqual(before);
+		expect(await stagedBytesOfUser(USER_ID)).toBe(stagedBefore);
+	}, 60_000);
+
+	test('a success leaves not even its empty directory', async () => {
+		const before = mcpKeyDirs();
+		const result = await upload(IMAGE, 'a.jpg');
+		expect(Array.isArray(result.files_info)).toBe(true);
+		expect(mcpKeyDirs()).toEqual(before);
 	}, 60_000);
 });

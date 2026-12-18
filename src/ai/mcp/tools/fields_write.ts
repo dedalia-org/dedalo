@@ -34,7 +34,8 @@ import { deletePortalLocator } from '../../../core/relations/save.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
-import { defineTool, type ToolSpec } from '../tool_spec.ts';
+import { chargeSaves } from '../save_weight.ts';
+import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
 import { searchRecords } from './search.ts';
 
@@ -129,11 +130,22 @@ async function currentItems(
 	return Array.isArray(items) ? items : [];
 }
 
-/** Conform a set_field link value into the canonical relation locator. */
-function conformLocatorValue(
-	value: unknown,
-	fieldTipo: string,
-): { section_tipo: string; section_id: number; type: string; from_component_tipo: string } {
+/** A link value as the caller may name it: the address, nothing else. */
+interface LinkTarget {
+	section_tipo: string;
+	section_id: number;
+}
+
+/**
+ * A set_field link value as the locator the save door takes: the ADDRESS only.
+ * `type` and `from_component_tipo` are the door's (relations/save.ts
+ * stampRelationLinkFields derives the type from the component's own
+ * config_relation) — a builder that names a type keeps it, and a 'dd151' written
+ * on a dd96 indexation portal is invisible to every type-keyed reader and
+ * refused by the type-guarded unlink (RCZ-056, the RCY-045 class). Ratchet:
+ * test/unit/mcp_link_type_native.test.ts.
+ */
+function conformLocatorValue(value: unknown): LinkTarget {
 	const raw = (value ?? {}) as Record<string, unknown>;
 	const sectionTipo = raw.section_tipo;
 	const sectionId = Number(raw.section_id);
@@ -145,9 +157,149 @@ function conformLocatorValue(
 	return {
 		section_tipo: assertValidTipo(sectionTipo, 'mcp.set_field.locator.section_tipo'),
 		section_id: sectionId,
-		type: 'dd151',
-		from_component_tipo: fieldTipo,
 	};
+}
+
+/** One field as a write addresses it: its tipo, its model and the language slice written. */
+interface FieldSlice {
+	fieldTipo: string;
+	model: string;
+	lang: string;
+}
+
+/**
+ * The slice a write of `fieldTipo` lands in.
+ *
+ * THE SESSION's data language, not a hardcoded 'lg-eng' (audit DATA-23): an
+ * agent write that omits `lang` on a Spanish-working install used to attach
+ * text to lg-eng — and the agent's own read-back defaulted lg-eng too, so the
+ * wrong-language attach was self-consistent and invisible. currentDataLang()
+ * is the request's (the assistant tool runs inside the API dispatch's
+ * language scope) and the installation default outside a request.
+ * A TRANSLITERABLE field (with_lang_versions / component_iri) keeps an
+ * EXPLICIT lang (its per-language version) and defaults to its
+ * lg-nolan base — the one instance-lang rule (resolver.ts elementLang).
+ */
+async function fieldSlice(fieldTipo: string, requested: string | undefined): Promise<FieldSlice> {
+	const model = (await getModelByTipo(fieldTipo)) ?? '';
+	const lang = (await getTranslatableByTipo(fieldTipo))
+		? (requested ?? currentDataLang())
+		: await elementLang(fieldTipo, model, {
+				requested: requested ?? null,
+				ambient: currentDataLang(),
+			});
+	return { fieldTipo, model, lang };
+}
+
+const isLinkField = (slice: FieldSlice): boolean =>
+	getColumnNameByModel(slice.model) === LINK_COLUMN;
+
+/** One entry of a save's changed_data. */
+interface FieldChange {
+	action: 'insert' | 'update' | 'set_data';
+	id: number | string | null;
+	value: unknown;
+}
+
+/** A literal value as an item: an object is the item itself, a scalar its `value`. */
+function literalItem(value: unknown): Record<string, unknown> {
+	if (value === null || value === undefined) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: 'set_field needs a value (use remove to clear).',
+		});
+	}
+	return typeof value === 'object' ? { ...(value as object) } : { value };
+}
+
+/**
+ * A link value, its target proven reachable: linking demands scope on the TARGET
+ * too — a user may only wire records they can reach (the search would never have
+ * shown them the target).
+ */
+async function linkValue(principal: Principal, value: unknown): Promise<LinkTarget> {
+	const locator = conformLocatorValue(value);
+	await assertTargetReachable(principal, locator.section_tipo, locator.section_id);
+	return locator;
+}
+
+/** The change that ADDS `value` to the slice. */
+async function appendChange(
+	principal: Principal,
+	slice: FieldSlice,
+	value: unknown,
+): Promise<FieldChange> {
+	const added = isLinkField(slice) ? await linkValue(principal, value) : literalItem(value);
+	return { action: 'insert', id: null, value: added };
+}
+
+/**
+ * The change that REPLACES what the slice holds with `value`: the whole locator
+ * list of a link field; ONLY the requested language's item of a literal
+ * (translations survive), an insert when that language holds none.
+ */
+async function replaceChange(
+	principal: Principal,
+	record: { sectionTipo: string; sectionId: number },
+	slice: FieldSlice,
+	value: unknown,
+): Promise<FieldChange> {
+	if (isLinkField(slice)) {
+		return { action: 'set_data', id: null, value: [await linkValue(principal, value)] };
+	}
+	const item = literalItem(value);
+	const existing = await sliceItem(record, slice);
+	return existing?.id === undefined
+		? { action: 'insert', id: null, value: item }
+		: {
+				action: 'update',
+				id: existing.id,
+				value: { ...item, id: existing.id, lang: slice.lang },
+			};
+}
+
+/**
+ * The item a replace overwrites. It lives in the SLICE the save writes: a field
+ * whose value is lang-sliced (translatable, or a transliterable — every
+ * component_iri, any with_lang_versions component; resolver.ts
+ * savesInRequestLang) matches ONLY an item of the requested lang. A
+ * transliterable's lg-nolan base is never the item to replace in its lg-ell
+ * version: the update would carry the base's id into the lg-ell slice, find no
+ * such id there and append — a second version instead of a replaced one. A plain
+ * non-translatable has one slice (lg-nolan): any stored item is it.
+ */
+async function sliceItem(
+	record: { sectionTipo: string; sectionId: number },
+	slice: FieldSlice,
+): Promise<{ id?: number | string } | undefined> {
+	const { fieldTipo, model, lang } = slice;
+	const items = await currentItems(record.sectionTipo, record.sectionId, fieldTipo, model);
+	const sliced = await savesInRequestLang(fieldTipo, model);
+	return items.find((entry) =>
+		sliced ? (entry as { lang?: string } | null)?.lang === lang : entry !== null,
+	) as { id?: number | string } | undefined;
+}
+
+/** Run one field's changes through the human save engine, as ONE save. */
+async function saveField(
+	principal: Principal,
+	record: { sectionTipo: string; sectionId: number },
+	slice: FieldSlice,
+	changedData: FieldChange[],
+): Promise<unknown> {
+	const { saveComponentData } = await import('../../../core/section/record/save_component.ts');
+	const outcome = await saveComponentData({
+		componentTipo: slice.fieldTipo,
+		sectionTipo: record.sectionTipo,
+		sectionId: record.sectionId,
+		lang: slice.lang,
+		changedData,
+		userId: principal.userId,
+		principal,
+	});
+	if (!outcome.ok) {
+		throw new DedaloError('request.invalid', { publicMessage: outcome.message ?? 'save failed' });
+	}
+	return outcome.data;
 }
 
 /**
@@ -175,88 +327,15 @@ export async function setField(
 		{ section_tipo: sectionTipo, component_tipo: fieldTipo, section_id: input.section_id },
 		'mcp.set_field',
 	);
-
-	const model = (await getModelByTipo(fieldTipo)) ?? '';
-	const column = getColumnNameByModel(model);
-	const translatable = await getTranslatableByTipo(fieldTipo);
-	// THE SESSION's data language, not a hardcoded 'lg-eng' (audit DATA-23): an
-	// agent write that omits `lang` on a Spanish-working install used to attach
-	// text to lg-eng — and the agent's own read-back defaulted lg-eng too, so the
-	// wrong-language attach was self-consistent and invisible. currentDataLang()
-	// is the request's (the assistant tool runs inside the API dispatch's
-	// language scope) and the installation default outside a request.
-	// A TRANSLITERABLE field (with_lang_versions / component_iri) keeps an
-	// EXPLICIT input.lang (its per-language version) and defaults to its
-	// lg-nolan base — the one instance-lang rule (resolver.ts elementLang).
-	const lang = translatable
-		? (input.lang ?? currentDataLang())
-		: await elementLang(fieldTipo, model, {
-				requested: input.lang ?? null,
-				ambient: currentDataLang(),
-			});
-	const mode = input.mode ?? 'append';
-
-	let changedData: { action: string; id?: number | string | null; value: unknown }[];
-	if (column === LINK_COLUMN) {
-		const locator = conformLocatorValue(input.value, fieldTipo);
-		// Linking demands scope on the TARGET too: a user may only wire records
-		// they can reach (the search would never have shown them the target).
-		await assertTargetReachable(principal, locator.section_tipo, locator.section_id);
-		changedData =
-			mode === 'replace'
-				? [{ action: 'set_data', id: null, value: [locator] }]
-				: [{ action: 'insert', id: null, value: locator }];
-	} else {
-		if (input.value === null || input.value === undefined) {
-			throw new DedaloError('request.invalid', {
-				publicMessage: 'set_field needs a value (use remove to clear).',
-			});
-		}
-		const item: Record<string, unknown> =
-			typeof input.value === 'object' ? { ...(input.value as object) } : { value: input.value };
-		if (mode === 'replace') {
-			// Replace ONLY the requested language's item (translations survive);
-			// no existing item in that lang falls through to an insert.
-			// The item to replace lives in the SLICE the save writes: a field whose
-			// value is lang-sliced (translatable, or a transliterable — every
-			// component_iri, any with_lang_versions component; resolver.ts
-			// savesInRequestLang) matches ONLY an item of the requested lang. A
-			// transliterable's lg-nolan base is never the item to replace in its
-			// lg-ell version: the update would carry the base's id into the lg-ell
-			// slice, find no such id there and append — a second version instead of
-			// a replaced one. A plain non-translatable has one slice (lg-nolan):
-			// any stored item is it.
-			const items = await currentItems(sectionTipo, sectionId, fieldTipo, model);
-			const sliced = await savesInRequestLang(fieldTipo, model);
-			const existing = items.find((entry) =>
-				sliced ? (entry as { lang?: string } | null)?.lang === lang : entry !== null,
-			) as { id?: number | string } | undefined;
-			if (existing?.id !== undefined) {
-				changedData = [
-					{ action: 'update', id: existing.id, value: { ...item, id: existing.id, lang } },
-				];
-			} else {
-				changedData = [{ action: 'insert', id: null, value: item }];
-			}
-		} else {
-			changedData = [{ action: 'insert', id: null, value: item }];
-		}
-	}
-
-	const { saveComponentData } = await import('../../../core/section/record/save_component.ts');
-	const outcome = await saveComponentData({
-		componentTipo: fieldTipo,
-		sectionTipo,
-		sectionId,
-		lang,
-		changedData,
-		userId: principal.userId,
-		principal,
-	});
-	if (!outcome.ok) {
-		throw new DedaloError('request.invalid', { publicMessage: outcome.message ?? 'save failed' });
-	}
-	return { section_tipo: sectionTipo, section_id: sectionId, tipo: fieldTipo, data: outcome.data };
+	const slice = await fieldSlice(fieldTipo, input.lang);
+	const record = { sectionTipo, sectionId };
+	const change =
+		input.mode === 'replace'
+			? await replaceChange(principal, record, slice, input.value)
+			: await appendChange(principal, slice, input.value);
+	chargeSaves([[input.value]]);
+	const data = await saveField(principal, record, slice, [change]);
+	return { section_tipo: sectionTipo, section_id: sectionId, tipo: fieldTipo, data };
 }
 
 /** Link an existing record through a link field (append semantics). */
@@ -370,19 +449,12 @@ export async function findOrCreate(
 	//   2. the create and every fill run in ONE transaction, so a fill the full
 	//      write door still refuses (the scope of the new record, a link target
 	//      out of reach, a value the engine rejects) rolls the create back.
-	const rules = [...input.match, ...(input.set ?? [])];
 	{
 		const { authorizeRecordCreate } = await import('../../../core/security/write_door.ts');
 		await authorizeRecordCreate(principal, sectionTipo, { door: 'mcp.find_or_create' });
 	}
-	for (const rule of rules) {
-		const fieldTipo = await resolveFieldReference(sectionTipo, rule.field);
-		await authorizeSectionWrite(
-			principal,
-			{ section_tipo: sectionTipo, tipo: fieldTipo },
-			'mcp.find_or_create.field',
-		);
-	}
+	const fills = await planFills(principal, sectionTipo, [...input.match, ...(input.set ?? [])]);
+	chargeSaves(fills.map((fill) => fill.values));
 	const { acquireNodeLock, withTransaction } = await import('../../../core/db/postgres.ts');
 	const { createSectionRecord } = await import('../../../core/section/record/create_record.ts');
 	const outcome = await withTransaction(async () => {
@@ -398,19 +470,73 @@ export async function findOrCreate(
 		const raced = await findExactMatch(principal, sectionTipo, input.match);
 		if (raced !== null) return { ...raced, created: false };
 		const createdId = await createSectionRecord(sectionTipo, principal.userId);
-		for (const rule of rules) {
-			await setField(principal, {
-				section_tipo: sectionTipo,
-				section_id: createdId,
-				field: rule.field,
-				value: rule.value,
-				lang: rule.lang,
-				mode: 'append',
-			});
-		}
+		for (const fill of fills) await appendFill(principal, sectionTipo, createdId, fill);
 		return { section_tipo: sectionTipo, section_id: createdId, created: true };
 	});
 	return outcome;
+}
+
+/** One field slice of a record to create, with every value the rules give it. */
+interface FieldFill extends FieldSlice {
+	values: unknown[];
+}
+
+/** One `match` / `set` rule of find_or_create. */
+interface FillRule {
+	field: string;
+	value?: unknown;
+	lang?: string;
+}
+
+/**
+ * The rules as the saves they become: ONE per (field, language), in first-named
+ * order (match fields first), each field's (section, component) pair authorized
+ * at write level. Rules that name the same slice are one batch of one save, so
+ * k of them cost one row write and one Time Machine row (and the save's own
+ * change-weight charge), not k of each with a growing value (RCZ-058).
+ */
+async function planFills(
+	principal: Principal,
+	sectionTipo: string,
+	rules: readonly FillRule[],
+): Promise<FieldFill[]> {
+	const tipos = new Map<string, string>(); // a reference is resolved and authorized once
+	const fills = new Map<string, FieldFill>();
+	for (const rule of rules) {
+		let fieldTipo = tipos.get(rule.field);
+		if (fieldTipo === undefined) {
+			fieldTipo = await resolveFieldReference(sectionTipo, rule.field);
+			await authorizeSectionWrite(
+				principal,
+				{ section_tipo: sectionTipo, tipo: fieldTipo },
+				'mcp.find_or_create.field',
+			);
+			tipos.set(rule.field, fieldTipo);
+		}
+		const slice = await fieldSlice(fieldTipo, rule.lang);
+		const key = `${fieldTipo} ${slice.lang}`;
+		const fill = fills.get(key) ?? { ...slice, values: [] };
+		fill.values.push(rule.value);
+		fills.set(key, fill);
+	}
+	return [...fills.values()];
+}
+
+/** Append one fill's values to the record just created, through the full write door. */
+async function appendFill(
+	principal: Principal,
+	sectionTipo: string,
+	createdId: number,
+	fill: FieldFill,
+): Promise<void> {
+	const { sectionId } = await authorizeWrite(
+		principal,
+		{ section_tipo: sectionTipo, component_tipo: fill.fieldTipo, section_id: createdId },
+		'mcp.set_field',
+	);
+	const changes: FieldChange[] = [];
+	for (const value of fill.values) changes.push(await appendChange(principal, fill, value));
+	await saveField(principal, { sectionTipo, sectionId }, fill, changes);
 }
 
 /**
@@ -497,7 +623,10 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		activity: { what: 'SAVE' },
 		annotations: {
 			readOnlyHint: false,
-			destructiveHint: false,
+			// mode 'replace' overwrites a literal's item and a link field's WHOLE
+			// locator list (RCZ-177, the DATA-06 rule: the hint is what a host
+			// consults before asking a human to confirm).
+			destructiveHint: true,
 			idempotentHint: false,
 			openWorldHint: false,
 		},
@@ -508,8 +637,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 			value: z
 				.unknown()
 				.describe('Scalar for literal fields; {section_tipo, section_id} for link fields.'),
-			lang: z
-				.string()
+			lang: toolLang()
 				.optional()
 				.describe("Language for translatable literals (default: the session's data language)."),
 			mode: z.enum(['append', 'replace']).optional().describe('Default "append".'),
@@ -594,7 +722,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 					z.object({
 						field: z.string().describe('Field tipo or label.'),
 						value: z.string().describe('Exact value to match.'),
-						lang: z.string().optional(),
+						lang: toolLang().optional(),
 					}),
 				)
 				.min(1)
@@ -606,7 +734,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 					z.object({
 						field: z.string(),
 						value: z.unknown(),
-						lang: z.string().optional(),
+						lang: toolLang().optional(),
 					}),
 				)
 				.max(SCALAR_BOUNDS.sqoClauses)

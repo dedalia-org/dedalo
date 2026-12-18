@@ -598,6 +598,9 @@ describe('request weight budget — E2', () => {
 			// Phase C2 Z3 (RCZ-006): the ModeJudge's own-config build
 			'src/core/relations/request_config/from_rqo.ts request_config.declared_modes',
 			'src/ai/mcp/tools/search.ts mcp.search.field_reference',
+			// Phase C2 Z9 (RCZ-058): a label reference's scan; the saves of one tool call
+			'src/ai/mcp/label_resolution.ts mcp.label_scan',
+			'src/ai/mcp/save_weight.ts mcp.save_weight',
 			'src/core/search/hop_scope.ts search.hop_scope',
 			'src/core/search/hop_scope.ts search.hop_targets',
 			// RCZ-001/005 remainder (owner ruling 2026-12-17): the emission weight + the inverse scan

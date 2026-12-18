@@ -19,13 +19,14 @@
  * payload dies in staging.
  */
 
-import { realpathSync, statSync } from 'node:fs';
+import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { config } from '../../../config/config.ts';
 import { readEnv } from '../../../config/env.ts';
 import { readMatrixRecord } from '../../../core/db/matrix.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
+import { stagingDir } from '../../../core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../core/media/ingest/ingest_and_persist.ts';
 import { receiveUpload } from '../../../core/media/ingest/upload.ts';
 import { resolveMediaToolContext } from '../../../core/media/tool_support.ts';
@@ -37,7 +38,7 @@ import {
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
 import { currentRequestContext } from '../../../core/security/request_context.ts';
-import { defineTool, type ToolSpec } from '../tool_spec.ts';
+import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
@@ -239,12 +240,49 @@ export async function uploadMedia(
 		{ mode: 'write', level: 2, sectionFloor: 1, door: 'mcp.upload_media' },
 	);
 
+	// THE FIELD IS JUDGED BEFORE ANY BYTE IS READ OR STAGED (RCZ-176): a field that
+	// is not a media component of this section is refused here, with nothing written.
+	const media = await resolveMediaToolContext({
+		tipo: fieldTipo,
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		lang: input.lang,
+	});
 	const { bytes, fileName } = await loadMediaSource(input.source);
 
+	// A SINGLE-USE STAGING AREA: this call names it, no client can list it and no
+	// sweep collects a completed file, so whatever happens the call leaves nothing
+	// behind (a success leaves the dir empty, a refused ingest its bytes).
+	const keyDir = `mcp_${crypto.randomUUID()}`;
+	try {
+		const result = await stageAndIngest(principal, media, { keyDir, bytes, fileName });
+		return {
+			section_tipo: sectionTipo,
+			section_id: sectionId,
+			tipo: fieldTipo,
+			files_info: result.filesInfo,
+			derivative_errors: result.derivativeErrors.map(
+				(message) =>
+					`${result.originalFileName}: imported, but a derivative could not be built — ${message}`,
+			),
+			notices: result.notices,
+			job_id: result.transcodeJobId,
+		};
+	} finally {
+		rmSync(stagingDir(principal.userId, keyDir), { recursive: true, force: true });
+	}
+}
+
+/** Stage the bytes in `keyDir` and run them through THE ingest door. */
+async function stageAndIngest(
+	principal: Principal,
+	media: Awaited<ReturnType<typeof resolveMediaToolContext>>,
+	upload: { keyDir: string; bytes: Uint8Array; fileName: string },
+): Promise<Awaited<ReturnType<typeof ingestAndPersist>>> {
+	const { keyDir, bytes, fileName } = upload;
 	// Stage exactly like the HTTP endpoint's single-shot branch: the receiver
 	// sniffs the magic bytes against the extension and confines the write to
 	// the per-user staging dir.
-	const keyDir = `mcp_${crypto.randomUUID()}`;
 	const staged = await receiveUpload(
 		// csrfToken is the HTTP endpoint's form-field CSRF twin; this in-process
 		// caller never crosses a browser boundary, so there is nothing to echo.
@@ -272,12 +310,7 @@ export async function uploadMedia(
 	}
 
 	// Ingest + persist — the same path tool_upload's process_uploaded_file runs.
-	const { spec, identity, pathOpts } = await resolveMediaToolContext({
-		tipo: fieldTipo,
-		section_tipo: sectionTipo,
-		section_id: sectionId,
-		lang: input.lang,
-	});
+	const { spec, identity, pathOpts } = media;
 	// THE CURATOR'S NAME (RCY-085): the caller's own file name — the base64
 	// `filename` or the drop-box file's — stated to the ingest (its rank-1 human
 	// name) AND to the record half (`original_file_name`), which otherwise falls
@@ -286,7 +319,7 @@ export async function uploadMedia(
 	const humanFileName = humanNameOf(fileName);
 	// Ingest + persist + the av transcode through THE ingest door, which releases
 	// the av build claim whatever throws (ingest_and_persist.ts).
-	const result = await ingestAndPersist(
+	return ingestAndPersist(
 		{
 			spec,
 			identity,
@@ -303,19 +336,6 @@ export async function uploadMedia(
 			...(humanFileName === '' ? {} : { originalFileName: humanFileName }),
 		},
 	);
-	const jobId = result.transcodeJobId;
-	return {
-		section_tipo: sectionTipo,
-		section_id: sectionId,
-		tipo: fieldTipo,
-		files_info: result.filesInfo,
-		derivative_errors: result.derivativeErrors.map(
-			(message) =>
-				`${result.originalFileName}: imported, but a derivative could not be built — ${message}`,
-		),
-		notices: result.notices,
-		job_id: jobId,
-	};
 }
 
 /**
@@ -433,7 +453,9 @@ export const MEDIA_SPECS: ToolSpec[] = [
 		activity: { what: 'UPLOAD COMPLETE' },
 		annotations: {
 			readOnlyHint: false,
-			destructiveHint: false,
+			// The file REPLACES the one the field holds (the old master goes to deleted/),
+			// and a PDF's transcription replaces the stored text (RCZ-177).
+			destructiveHint: true,
 			idempotentHint: false,
 			openWorldHint: false,
 		},
@@ -442,8 +464,7 @@ export const MEDIA_SPECS: ToolSpec[] = [
 			section_id: z.number().describe('The record id.'),
 			field: z.string().describe('The media field (tipo or label), e.g. "Image".'),
 			source: sourceShape,
-			lang: z
-				.string()
+			lang: toolLang()
 				.optional()
 				.describe(
 					"A project language (e.g. lg-spa) for translatable media; ignored for media with no language. Default: the request's data language.",

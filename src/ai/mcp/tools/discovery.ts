@@ -40,7 +40,7 @@ import {
 	resolveFieldCandidates,
 	resolveSectionCandidates,
 } from '../label_resolution.ts';
-import { defineTool, type ToolSpec } from '../tool_spec.ts';
+import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 
 /**
  * Simplified field types for the agent view (adopted from the PHP
@@ -411,8 +411,7 @@ export const DISCOVERY_SPECS: ToolSpec[] = [
 		write: false,
 		annotations: { ...READ_ANNOTATIONS },
 		inputShape: {
-			lang: z
-				.string()
+			lang: toolLang()
 				.optional()
 				.describe('Label language, e.g. "lg-eng" or "lg-spa" (default: the data language).'),
 		},
@@ -433,7 +432,7 @@ export const DISCOVERY_SPECS: ToolSpec[] = [
 			section: z
 				.string()
 				.describe('Section tipo (e.g. "rsc197") or human name (e.g. "People", "Personas").'),
-			lang: z.string().optional().describe('Label language (default: the data language).'),
+			lang: toolLang().optional().describe('Label language (default: the data language).'),
 		},
 		handler: describeSection,
 	}),

@@ -23,7 +23,7 @@ import { buildSearchSql } from '../../../core/search/sql_assembler.ts';
 import { readSection } from '../../../core/section/read.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
 import { authorizeComponentRead } from '../../../core/security/read_door.ts';
-import { defineTool, type ToolSpec } from '../tool_spec.ts';
+import { defineTool, type ToolSpec, toolLang, toolSearchLang } from '../tool_spec.ts';
 
 /** The default page size an MCP search returns when the caller omits `limit`. */
 const DEFAULT_SEARCH_LIMIT = 20;
@@ -263,8 +263,7 @@ export const RECORDS_READ_SPECS: ToolSpec[] = [
 							'Value to match. Grammar: "==exact" for equality, "*" not-empty, ' +
 								'"!*" empty, otherwise a case-insensitive substring match.',
 						),
-					lang: z
-						.string()
+					lang: toolSearchLang()
 						.optional()
 						.describe('Language tag for the value (default: the data language).'),
 				})
@@ -286,8 +285,7 @@ export const RECORDS_READ_SPECS: ToolSpec[] = [
 		inputShape: {
 			section_tipo: z.string().describe('The record section ontology tipo, e.g. "oh1".'),
 			section_id: z.number().describe('The record id within that section.'),
-			lang: z
-				.string()
+			lang: toolLang()
 				.optional()
 				.describe('Language tag, e.g. "lg-eng" or "lg-spa" (default: the data language).'),
 			mode: z

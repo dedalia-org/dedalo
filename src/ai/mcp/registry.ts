@@ -11,7 +11,7 @@
  *
  * `runTool` is the single execution chokepoint: input re-validation (the SDK
  * validates on the stdio path, but the HTTP bridge and the apply path enter
- * here directly), the write-section allowlist, and the error→envelope
+ * here directly), the write gates (opt-in, maintenance, section allowlist), and the error→envelope
  * translation all live HERE — a tool module only ever contains pure handlers.
  */
 
@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { assertRequestStructure } from '../../core/api/request_budget.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
+import { refusedUnderMaintenance } from '../../core/security/maintenance_gate.ts';
 import { runWithWritableSections } from '../../core/security/write_section_scope.ts';
 import type { AgentToolDefinition } from '../agent/llm_provider.ts';
 import { logToolActivity } from './activity.ts';
@@ -105,25 +106,7 @@ export async function runTool(
 				publicMessage: `Invalid input for ${spec.name}: ${parsed.error.message}`,
 			});
 		}
-		if (spec.write) {
-			if (gates.allowWrite !== true) {
-				throw new DedaloError('mcp.write_disabled', { coordinates: { tool: spec.name } });
-			}
-			const sectionTipo = (parsed.data as { section_tipo?: unknown }).section_tipo;
-			// The ONE allowlist predicate (sectionOutsideAllowlist): NO `size > 0`.
-			// An allowlist that is PRESENT but EMPTY means "narrow to
-			// nothing", not "narrow to nothing in particular" — `=[]` reads as "allow
-			// none" in every allowlist idiom, and "no narrowing" is already expressible
-			// by leaving the key UNSET (undefined), so treating empty as open buys
-			// nothing and fails in the dangerous direction over irreplaceable records.
-			// (Before the list keys moved to a typed reader, `=[]` produced the nonsense
-			// token '[]' and narrowed to nothing BY ACCIDENT; this makes that deliberate.)
-			if (typeof sectionTipo === 'string' && sectionOutsideAllowlist(gates, sectionTipo)) {
-				throw new DedaloError('perm.section_not_writable', {
-					coordinates: { section_tipo: sectionTipo },
-				});
-			}
-		}
+		if (spec.write) assertWriteAdmitted(spec, principal, gates, parsed.data);
 		// Handlers return raw payloads and THROW on refusal; the envelope is
 		// applied here, once (a save outcome's own ok/message stays inside data).
 		// A Page result carries its pagination up to the envelope top level.
@@ -134,6 +117,45 @@ export async function runTool(
 		return result instanceof Page ? ok(result.data, result.pagination) : ok(result);
 	} catch (error) {
 		return toStructuredErr(error);
+	}
+}
+
+/**
+ * What every WRITE tool call must pass before its handler, whichever transport
+ * brought it: the surface's write opt-in, GATE 2b, the section allowlist.
+ *
+ * GATE 2b AT THE WRITE DOOR (RCZ-072): while maintenance is on, only root
+ * writes. The dispatcher refuses an HTTP session at the request's first step;
+ * the stdio server has no dispatcher, so its service account kept writing
+ * through a data-version update or a move_locator run — the exact concurrent
+ * writer those doors demand maintenance to exclude. Asked HERE, of the acting
+ * principal, uncached, per call: it also stops the rest of a change plan (and any
+ * other run that outlives its request's own gate) the moment root closes the server.
+ *
+ * The ONE allowlist predicate (sectionOutsideAllowlist) has NO `size > 0`. An
+ * allowlist that is PRESENT but EMPTY means "narrow to nothing", not "narrow to
+ * nothing in particular" — `=[]` reads as "allow none" in every allowlist idiom,
+ * and "no narrowing" is already expressible by leaving the key UNSET (undefined),
+ * so treating empty as open buys nothing and fails in the dangerous direction over
+ * irreplaceable records. (Before the list keys moved to a typed reader, `=[]`
+ * produced the nonsense token '[]' and narrowed to nothing BY ACCIDENT; this makes
+ * that deliberate.)
+ */
+function assertWriteAdmitted(
+	spec: ToolSpec,
+	principal: RegistryPrincipal,
+	gates: RegistryGates,
+	data: Record<string, unknown>,
+): void {
+	if (gates.allowWrite !== true) {
+		throw new DedaloError('mcp.write_disabled', { coordinates: { tool: spec.name } });
+	}
+	if (refusedUnderMaintenance(principal.userId)) throw new DedaloError('auth.maintenance');
+	const sectionTipo = data.section_tipo;
+	if (typeof sectionTipo === 'string' && sectionOutsideAllowlist(gates, sectionTipo)) {
+		throw new DedaloError('perm.section_not_writable', {
+			coordinates: { section_tipo: sectionTipo },
+		});
 	}
 }
 

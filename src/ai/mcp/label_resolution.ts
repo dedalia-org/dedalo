@@ -10,6 +10,7 @@
  * only — no direct SQL here.
  */
 
+import { chargeRequestBudget } from '../../core/api/request_budget.ts';
 import { isValidTipo } from '../../core/concepts/ontology.ts';
 import { listSectionNodes } from '../../core/ontology/resolver.ts';
 
@@ -72,6 +73,25 @@ export function compareCandidates(a: LabelCandidate, b: LabelCandidate): number 
 }
 
 /**
+ * The weight of matching ONE label reference: every label of the list is
+ * normalized and compared. Charged BEFORE the scan (K1, RCZ-058): a tool input
+ * lists references — a path's hops, a find_or_create's rules — and each one
+ * costs the whole list. A caller that prepared the list once charges its own
+ * comparisons (tools/search.ts FieldResolver).
+ */
+function chargeLabelScan(labels: number): void {
+	chargeRequestBudget(Math.max(1, labels), 'mcp.label_scan');
+}
+
+/** The list normalized for this one reference, its scan charged first. */
+function prepareCharged(
+	fields: readonly { tipo: string; term: Record<string, string> | null }[],
+): PreparedFieldLabels {
+	chargeLabelScan(fields.length);
+	return new PreparedFieldLabels(fields);
+}
+
+/**
  * Resolve a section reference: a valid tipo passes through unchanged; anything
  * else is matched against the section census labels. Returns ALL candidates in
  * rank order — the caller decides what one/none/many means for its tool.
@@ -82,8 +102,10 @@ export async function resolveSectionCandidates(reference: string): Promise<Label
 	}
 	const normalized = normalizeLabel(reference);
 	if (normalized === '') return [];
+	const nodes = await listSectionNodes();
+	chargeLabelScan(nodes.length);
 	const candidates: LabelCandidate[] = [];
-	for (const node of await listSectionNodes()) {
+	for (const node of nodes) {
 		const match = matchTerm(node.term, normalized);
 		if (match !== null) candidates.push({ tipo: node.tipo, ...match });
 	}
@@ -104,7 +126,7 @@ export function resolveFieldCandidates(
 	}
 	const normalized = normalizeLabel(reference);
 	if (normalized === '') return [];
-	const prepared = fields instanceof PreparedFieldLabels ? fields : new PreparedFieldLabels(fields);
+	const prepared = fields instanceof PreparedFieldLabels ? fields : prepareCharged(fields);
 	const candidates: LabelCandidate[] = [];
 	for (const field of prepared.fields) {
 		const match = matchPrepared(field.labels, normalized);

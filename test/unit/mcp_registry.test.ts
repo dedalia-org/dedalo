@@ -14,6 +14,7 @@
 // opaque tipos, so they now name generic `test` nodes.
 
 import { describe, expect, test } from 'bun:test';
+import { z } from 'zod';
 import {
 	getToolSpec,
 	registeredTools,
@@ -22,6 +23,14 @@ import {
 	toAgentToolDefinition,
 } from '../../src/ai/mcp/registry.ts';
 import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
+
+/** Write tools that only ever ADD (a record, a link). */
+const ADDITIVE_WRITE_TOOLS = [
+	'dedalo_create_record',
+	'dedalo_duplicate_record',
+	'dedalo_find_or_create',
+	'dedalo_portal_link',
+];
 
 const SCOPED_USER = { userId: 16, isGlobalAdmin: false, isDeveloper: false };
 
@@ -49,6 +58,54 @@ describe('MCP tool registry (shared-catalog gate)', () => {
 			expect(spec.annotations.readOnlyHint).toBe(!spec.write);
 			expect(Object.keys(spec.inputShape).length).toBeGreaterThan(0);
 		}
+	});
+
+	// RCZ-070: a `lang` reaches cache keys, SQL slices and the save's language lane; every
+	// tool takes it through the one bounded grammar (tool_spec.ts toolLang).
+	test('every `lang` a tool input names refuses oversize and off-grammar text', () => {
+		const accepts = (schema: z.ZodType, value: unknown) => schema.safeParse(value).success;
+		const langs: string[] = [];
+		const walk = (schema: unknown, path: string): void => {
+			const def = (schema as { _zod?: { def?: Record<string, unknown> } })?._zod?.def;
+			if (def?.type === 'object') {
+				for (const [key, child] of Object.entries(def.shape as Record<string, z.ZodType>)) {
+					const at = `${path}.${key}`;
+					if (key === 'lang' || key.endsWith('_lang')) {
+						langs.push(at);
+						expect([at, accepts(child, 'lg-eng')]).toEqual([at, true]);
+						expect([at, accepts(child, `lg-${'x'.repeat(5000)}`)]).toEqual([at, false]);
+						expect([at, accepts(child, "lg-eng' OR 1=1")]).toEqual([at, false]);
+					} else walk(child, at);
+				}
+			} else if (def !== undefined) {
+				for (const inner of [def.innerType, def.element, def.valueType]) walk(inner, path);
+				for (const option of (def.options as unknown[] | undefined) ?? []) walk(option, path);
+			}
+			if (def?.type === 'lazy' && !path.includes('~')) {
+				walk((def.getter as () => unknown)(), `${path}~`);
+			}
+		};
+		for (const spec of TOOL_REGISTRY) walk(z.object(spec.inputShape), spec.name);
+		expect(langs.length).toBeGreaterThanOrEqual(8);
+	});
+
+	// RCZ-177 / DATA-06: the hint is what a host reads before asking a human to confirm.
+	test('a write tool that can overwrite or remove stored data says so (destructiveHint)', () => {
+		const additive = TOOL_REGISTRY.filter(
+			(spec) => spec.write && !spec.annotations.destructiveHint,
+		).map((spec) => spec.name);
+		// REVIEWED: none of these replaces or removes a stored value.
+		expect(additive.sort()).toEqual(ADDITIVE_WRITE_TOOLS);
+		for (const spec of TOOL_REGISTRY) {
+			const { mode, action } = spec.inputShape as Record<string, z.ZodType | undefined>;
+			const replaces =
+				mode?.safeParse('replace').success === true ||
+				['remove', 'update', 'clear'].some((name) => action?.safeParse(name).success === true);
+			if (spec.write && replaces) {
+				expect([spec.name, spec.annotations.destructiveHint]).toEqual([spec.name, true]);
+			}
+		}
+		expect(getToolSpec('dedalo_set_field')?.annotations.destructiveHint).toBe(true);
 	});
 
 	test('write specs are hidden unless the surface opts in (fail-closed)', () => {

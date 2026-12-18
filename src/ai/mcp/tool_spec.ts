@@ -14,6 +14,9 @@
  */
 
 import { z } from 'zod';
+import { isValidLang } from '../../core/concepts/ontology.ts';
+import { LANG_CODE_GRAMMAR } from '../../core/concepts/rqo.ts';
+import { boundedLang } from '../../core/concepts/scalar_bounds.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 
 export interface ToolAnnotations {
@@ -55,6 +58,19 @@ export interface ToolActivity {
 	/** Did this result write anything? Default: yes. (A no-op answer writes no row.) */
 	wrote?: (result: unknown) => boolean;
 }
+
+/**
+ * A `lang` argument: the RQO door's own grammar (core/concepts/rqo.ts `lang`),
+ * because a tool argument never meets that door — over HTTP it rides inside the
+ * `options` bag, over stdio there is no RQO. Free text here reached cache keys,
+ * reads and stored items (RCZ-070). Census: test/unit/mcp_registry.test.ts — every
+ * `lang` of every tool input refuses oversize and off-grammar text.
+ */
+export const toolLang = () => boundedLang().regex(LANG_CODE_GRAMMAR);
+
+/** A search clause's `lang`: the same, or the search's own `all` sentinel. */
+export const toolSearchLang = () =>
+	boundedLang().refine(isValidLang, { message: "a language code (lg-…) or 'all'" });
 
 /**
  * Declare a tool with a typed handler: the handler's input type is inferred

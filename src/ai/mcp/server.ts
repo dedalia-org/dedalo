@@ -25,7 +25,9 @@
  * process lifetime; there is no tool to change identity. The server is
  * READ-ONLY unless DEDALO_MCP_ALLOW_WRITE=true explicitly registers the write
  * tools (which enforce the same level>=2 permission gate as the human API and
- * audit every change in the Time Machine). A misconfigured or missing
+ * audit every change in the Time Machine), and while the installation is in
+ * maintenance mode every write is refused here too (registry.ts, gate 2b: write
+ * mode never runs as root). A misconfigured or missing
  * DEDALO_MCP_USER_ID is a hard startup error — the server never silently
  * falls back to a privileged identity.
  *
@@ -69,9 +71,10 @@ export interface McpServerOptions {
 	 */
 	allowWrite?: boolean;
 	/**
-	 * When non-empty, write tools may ONLY target these section tipos (an
-	 * allowlist checked before the per-record permission gate). Sourced from
-	 * DEDALO_MCP_WRITE_SECTIONS; empty/undefined ⇒ no extra section restriction.
+	 * The section tipos write tools may target (an allowlist checked before the
+	 * per-record permission gate). Sourced from DEDALO_MCP_WRITE_SECTIONS.
+	 * undefined (the key unset) = no narrowing; an EMPTY set (the key present and
+	 * empty) = NOTHING is writable — registry.ts sectionOutsideAllowlist.
 	 */
 	writableSections?: Set<string>;
 }
@@ -304,9 +307,39 @@ export async function prepareStdioMcp(): Promise<McpServer> {
 	return buildMcpServer(principal, { allowWrite, writableSections });
 }
 
+/** The console methods that write to stdout (error / warn / trace already use stderr). */
+const STDOUT_CONSOLE_METHODS = [
+	'log',
+	'info',
+	'debug',
+	'table',
+	'dir',
+	'dirxml',
+	'group',
+	'groupCollapsed',
+	'count',
+	'timeLog',
+	'timeEnd',
+] as const;
+
+/**
+ * STDOUT IS THE PROTOCOL (RCZ-161): over stdio a client parses every stdout line
+ * as one JSON-RPC message, so an operator line there (`[rag] disabled …`, printed
+ * by the write-process hooks on every start) is a broken frame. The engine's
+ * modules log with console.log, and any of them may run in this process — so the
+ * PROCESS sends its console to stderr, not one caller at a time. Entry point only:
+ * an importing test keeps its console.
+ * Gate: test/unit/mcp_stdio_stdout_native.test.ts (spawns this entry).
+ */
+function reserveStdoutForProtocol(): void {
+	const toStderr = console.error.bind(console);
+	for (const method of STDOUT_CONSOLE_METHODS) console[method] = toStderr;
+}
+
 // Entry point: only run the stdio transport when invoked directly (not on import
 // from a test). Bun sets import.meta.main for the entry module.
 if (import.meta.main) {
+	reserveStdoutForProtocol();
 	const server = await prepareStdioMcp();
 	await server.connect(new StdioServerTransport());
 }
