@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { chunk } from '../../src/ai/rag/chunker.ts';
 import { type OntologyPort, RagConfig } from '../../src/ai/rag/config.ts';
 import type { EmbedDoc } from '../../src/ai/rag/embed_source.ts';
@@ -148,7 +148,15 @@ describe('RagIndexer group hash-diff', () => {
 			},
 			recordTitle: async () => TITLE,
 		});
-		expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(false);
+		const logged = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(false);
+			expect(logged.mock.calls).toHaveLength(1); // once, with the record and the cause
+			expect(String(logged.mock.calls[0]?.[0])).toContain(`${SECTION}/10`);
+			expect(logged.mock.calls[0]?.[1]).toMatchObject({ message: 'Connection closed' });
+		} finally {
+			logged.mockRestore();
+		}
 		expect(store.staleCalls.length + store.modalityDeletes.length + store.upserts.length).toBe(0);
 		expect(store.recordDeleted).toBe(false);
 	});

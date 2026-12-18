@@ -6,8 +6,8 @@
  * ingest test covers it; what lives here is the pure logic that guards the archival
  * masters and the cache key, and the two answers it gives when it returns no picture.
  *
- * RCZ-175 mutants (red here): the bare-root throw removed from resolveExistingSource →
- * the unmounted-volume leg; the rethrow removed from buildImageContextSummary → the
+ * RCZ-175 mutants (red here): assertTierIsThere removed, or asking the root alone → the
+ * unmounted-volume leg; the rethrow removed from buildImageContextSummary → the
  * unread-role leg; a code or the `cause` rule dropped from isSettledRefusal → the table.
  */
 // Migrated to the generic `test` TLD 2026-08-20 (AGENTS.md hard rule). The tipos
@@ -16,7 +16,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
 	buildImageContextSummary,
 	embeddingMediaIdentity,
@@ -254,7 +254,7 @@ describe('extractImageForEmbedding: no picture is null; a picture that could not
 		}
 	});
 
-	test('an unmounted media volume (an EMPTY root) throws; a tree without the file is null', async () => {
+	test('a tree without the picture’s own tier (an unmounted volume) throws; a tier without the file is null', async () => {
 		const spec = mediaTypeOf('component_image') as NonNullable<ReturnType<typeof mediaTypeOf>>;
 		const mediaRoot = scratchMediaRoot('rcz175_bare');
 		const find = () =>
@@ -265,7 +265,12 @@ describe('extractImageForEmbedding: no picture is null; a picture that could not
 			});
 		try {
 			expect(find).toThrow('holds none of the media type folders');
-			mkdirSync(mediaTypeFolders(mediaRoot)[0] as string, { recursive: true });
+			// an upload of another type, then a bare image mount point: still no evidence
+			for (const folder of mediaTypeFolders(mediaRoot)) {
+				mkdirSync(folder, { recursive: true });
+				expect(find).toThrow('does not exist: is it mounted?');
+			}
+			mkdirSync(join(mediaRoot, spec.folder, spec.defaultQuality), { recursive: true });
 			expect(find()).toBeNull();
 		} finally {
 			rmSync(mediaRoot, { recursive: true, force: true });
@@ -290,7 +295,10 @@ describe('buildImageContextSummary: a role that could not be read is not a role 
 
 	test('a failed read throws; a settled refusal costs only that role', async () => {
 		const failure = new Error('Connection closed');
-		await expect(summary(failure)).rejects.toBe(failure);
+		await expect(summary(failure)).rejects.toMatchObject({
+			message: "context role 'period' (test162) could not be read",
+			cause: failure,
+		});
 		expect(await summary(new DedaloError('engine.uncovered_scope'))).toEqual({
 			text: 'typology: amphora',
 			contributors: ['test52'],

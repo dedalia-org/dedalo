@@ -239,7 +239,10 @@ describe('resolveEmbedDocs', () => {
 				if (ddo.tipo === 'test138') throw failure;
 				return fakeEmit(ddo, m, r, row, mode, lang, c, e);
 			};
-			await expect(resolveEmbedDocs(INPUT, fakeDeps({ emitDdo: failing }))).rejects.toBe(failure);
+			await expect(resolveEmbedDocs(INPUT, fakeDeps({ emitDdo: failing }))).rejects.toMatchObject({
+				message: "embed group 'card' entry 'test138' could not be read",
+				cause: failure,
+			});
 		}
 		// the three lookups beside the emission answer the same way
 		const down = async () => {
@@ -249,7 +252,7 @@ describe('resolveEmbedDocs', () => {
 			const groups = [{ id: 'g', ddoMap: [{ ...TITLE_DDO, mode: undefined }] }] as never;
 			await expect(
 				resolveEmbedDocs({ ...INPUT, groups }, fakeDeps({ [dep]: down })),
-			).rejects.toThrow('Connection closed');
+			).rejects.toMatchObject({ cause: { message: 'Connection closed' } });
 		}
 	});
 
@@ -271,6 +274,28 @@ describe('resolveEmbedDocs', () => {
 				['## Título\nMoneda de plata', expect.stringMatching(/^## Title\n[^#]+$/)],
 			]);
 		}
+	});
+
+	test('a broken CHILD takes its whole entry: the portal never falls back to its own columns', async () => {
+		const child = { tipo: 'dd812', section_tipo: 'dd810', parent: 'test138' };
+		const [title, portal] = GROUP.ddoMap.filter((ddo) => ddo.parent !== 'test138');
+		const groups = [{ ...GROUP, ddoMap: [title, { ...portal, mode: undefined }, child] }];
+		const emitted: string[] = [];
+		const docs = await resolveEmbedDocs(
+			{ ...INPUT, groups } as never,
+			fakeDeps({
+				isRelation: async (tipo) => {
+					if (tipo === 'dd812') throw new DedaloError('ontology.invalid_node');
+					return tipo === 'test138';
+				},
+				emitDdo: async (ddo, ...rest) => {
+					emitted.push(ddo.tipo);
+					return fakeEmit(ddo, ...rest);
+				},
+			}),
+		);
+		expect(emitted).toEqual(['test140', 'test140']); // one per language, the portal never asked
+		expect(docs[0]?.text).toBe('## Título\nMoneda de plata');
 	});
 
 	test('MODE RULE: explicit mode honored verbatim; absent mode defaults literal→edit, relation→list', async () => {

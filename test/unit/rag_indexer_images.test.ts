@@ -12,7 +12,7 @@
  *  - an embed failure writes nothing, prunes nothing, and stays retryable.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { type RagImageDeps, RagIndexer, type RagStore } from '../../src/ai/rag/indexer.ts';
 import type { EmbeddingRow, RecordLocator } from '../../src/ai/rag/types.ts';
 
@@ -247,7 +247,17 @@ describe('indexRecordImages', () => {
 		image.contextSummary = async () => {
 			throw new Error('Connection closed');
 		};
-		expect(await buildIndexer({ store, image }).indexRecordImages(LOCATOR)).toBe(false);
+		const logged = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			expect(await buildIndexer({ store, image }).indexRecordImages(LOCATOR)).toBe(false);
+			expect(logged.mock.calls).toHaveLength(1); // once, with the record and the cause
+			expect(String(logged.mock.calls[0]?.[0])).toContain(
+				`${LOCATOR.sectionTipo}/${LOCATOR.sectionId}`,
+			);
+			expect(logged.mock.calls[0]?.[1]).toMatchObject({ message: 'Connection closed' });
+		} finally {
+			logged.mockRestore();
+		}
 		expect(calls.upserts).toEqual([]);
 		expect(calls.stale).toEqual([]);
 	});

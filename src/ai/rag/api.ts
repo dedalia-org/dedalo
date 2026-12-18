@@ -228,7 +228,7 @@ async function neighbourScope(
 	}
 	// A scope the caller named and got wrong is refused, never replaced by another one.
 	const tipos = Array.isArray(named) ? named : [named];
-	if (tipos.length === 0 || !tipos.every((tipo) => typeof tipo === 'string' && tipo !== '')) {
+	if (tipos.length === 0 || !tipos.every((tipo) => typeof tipo === 'string' && isValidTipo(tipo))) {
 		return badRequest('Invalid compare_scope: a section tipo, or a non-empty list of them');
 	}
 	return tipos;

@@ -28,8 +28,8 @@
  * NULL MEANS "NO PICTURE", never "could not read it" (RCZ-175). No derivative on
  * disk, an empty file, a component that cannot be embedded: null, and the caller
  * PRUNES the stored vector. A read that failed — the database, the disk, a media
- * root that holds no media tree (an unmounted volume leaves an EMPTY directory on
- * Linux; type_folders.ts bareMediaRootReason is the one judge) — THROWS: the picture may well
+ * tree without the picture's tier (an unmounted volume leaves an EMPTY directory on
+ * Linux; see assertTierIsThere) — THROWS: the picture may well
  * exist, so the caller keeps the vector and retries. A dead ImageMagick is neither:
  * the dimensions stay unknown and the full-size derivative is embedded.
  *
@@ -146,10 +146,22 @@ export function resolveExistingSource(
 		const location = buildMediaLocation(spec, identity, quality, extension, options);
 		if (fileIsThere(location.absolutePath)) return location.absolutePath;
 	}
-	// "Not there" under a root that holds no media tree says nothing about the picture.
-	const bare = bareMediaRootReason(requireMediaRoot(options.mediaRoot));
-	if (bare !== null) throw new DedaloError('media.not_configured', { message: bare });
+	assertTierIsThere(requireMediaRoot(options.mediaRoot), spec, quality);
 	return null;
+}
+
+/**
+ * "Not there" means "no picture" only in a tree that IS there. The judge is the
+ * picture's own tier directory, which the media-tree provisioner creates for every
+ * configured quality: the root alone, or a sibling type folder, can stand on an
+ * unmounted mount point (one upload during the outage makes one).
+ */
+function assertTierIsThere(root: string, spec: MediaTypeSpec, quality: string): void {
+	const tier = join(root, spec.folder, quality);
+	if (statSync(tier, { throwIfNoEntry: false })?.isDirectory() === true) return;
+	throw new DedaloError('media.not_configured', {
+		message: bareMediaRootReason(root) ?? `the media tier '${tier}' does not exist: is it mounted?`,
+	});
 }
 
 /** Whether the file exists; an error that is not "no such file" is the disk's, and throws. */
@@ -457,11 +469,16 @@ export async function buildImageContextSummary(
 						} catch (error) {
 							// A misauthored role must not cost the record its summary; one
 							// that could not be READ must not cost it that role (RCZ-175).
-							const settled = isSettledRefusal(error);
+							const named = `context role '${role}' (${componentTipo})`;
+							if (!isSettledRefusal(error)) {
+								throw new DedaloError('internal.unexpected', {
+									message: `${named} could not be read`,
+									cause: error,
+								});
+							}
 							console.error(
-								`[rag_image] context role '${role}' (${componentTipo}) ${settled ? 'refused' : 'could not be read (retried)'} for ${input.sectionTipo}/${input.sectionId}: ${String(error)}`,
+								`[rag_image] ${named} refused for ${input.sectionTipo}/${input.sectionId}: ${String(error)}`,
 							);
-							if (!settled) throw error;
 						}
 					}
 					return { text: parts.join(SUMMARY_SEPARATOR), contributors };

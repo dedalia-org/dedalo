@@ -160,7 +160,15 @@ describe('RCZ-162 — the neighbour scope of a seeded search', () => {
 		});
 
 		test(`D: ${action} refuses a malformed compare_scope`, async () => {
-			for (const compare_scope of ['', [], [5], ['test2', 5], { section_tipo: 'test2' }]) {
+			for (const compare_scope of [
+				'',
+				[],
+				[5],
+				['test2', 5],
+				'People',
+				' test2 ',
+				{ section_tipo: 'test2' },
+			]) {
 				const call = ragApiActions[action](
 					{ options: { ...SEED, group: GROUP, compare_scope } } as never as Rqo,
 					{ requestId: 'rcz162', session: null, principal: ROOT } as never,

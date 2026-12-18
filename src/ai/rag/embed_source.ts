@@ -40,6 +40,7 @@ import { config } from '../../config/config.ts';
 import { type Ddo, SELF_SENTINEL } from '../../core/concepts/ddo.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { readMatrixRecord } from '../../core/db/matrix.ts';
+import { DedaloError } from '../../core/errors/index.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -204,15 +205,32 @@ async function effectiveEmbedMap(
 	deps: EmbedSourceDeps,
 ): Promise<Ddo[]> {
 	const out: Ddo[] = [];
+	const refused = new Set<string>();
 	for (const ddo of group.ddoMap) {
 		if (ddo.mode !== undefined) {
 			out.push(ddo); // explicit author intent wins
 			continue;
 		}
 		const relation = await askEntry(group, ddo, input, () => deps.isRelation(ddo.tipo));
-		if (relation !== REFUSED) out.push({ ...ddo, mode: relation ? 'list' : 'edit' });
+		if (relation === REFUSED) refused.add(rootTipo(ddo, group.ddoMap));
+		else out.push({ ...ddo, mode: relation ? 'list' : 'edit' });
 	}
-	return out;
+	// A refused CHILD takes its whole top-level entry: a portal left without its declared
+	// children embeds its OWN configured columns, which this map never named.
+	return out.filter((ddo) => !refused.has(rootTipo(ddo, group.ddoMap)));
+}
+
+/** The tipo of the top-level entry a ddo hangs from (its own, for a top-level one). */
+function rootTipo(ddo: Ddo, ddoMap: Ddo[]): string {
+	const seen = new Set<string>();
+	let at = ddo;
+	while (at.parent !== undefined && at.parent !== SELF_SENTINEL && !seen.has(at.tipo)) {
+		seen.add(at.tipo);
+		const parent = ddoMap.find((candidate) => candidate.tipo === at.parent);
+		if (parent === undefined) break;
+		at = parent;
+	}
+	return at.tipo;
 }
 
 /** The answer of an entry whose question is settled as refused: the entry is dropped. */
@@ -223,8 +241,8 @@ const REFUSED = Symbol('refused');
  * entry: the same on every re-index, so the doc and its hash stay stable) drops that
  * entry alone. COULD NOT READ is not NO CONTENT (RCZ-175): a dropped connection or a
  * statement timeout throws, because a doc without this text would make the indexer
- * prune the stored vectors as content gone. Both are logged with the entry's name:
- * the queue keeps no cause of its own.
+ * prune the stored vectors as content gone. The throw names the entry and carries the
+ * error as its cause; the indexer, which keeps the vectors, logs it once.
  */
 async function askEntry<T>(
 	group: RagEmbedGroup,
@@ -235,11 +253,15 @@ async function askEntry<T>(
 	try {
 		return await ask();
 	} catch (error) {
-		const settled = isSettledRefusal(error);
+		const named = `embed group '${group.id}' entry '${entry.tipo}'`;
+		if (!isSettledRefusal(error))
+			throw new DedaloError('internal.unexpected', {
+				message: `${named} could not be read`,
+				cause: error,
+			});
 		console.error(
-			`rag: embed group '${group.id}' entry '${entry.tipo}' ${settled ? 'failed to resolve' : 'could not be read (stored vectors kept, retried)'} for ${input.sectionTipo}-${input.sectionId}: ${String(error)}`,
+			`rag: ${named} failed to resolve for ${input.sectionTipo}-${input.sectionId}: ${String(error)}`,
 		);
-		if (!settled) throw error;
 		return REFUSED;
 	}
 }
