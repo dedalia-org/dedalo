@@ -173,6 +173,15 @@ import {
 	declaredSecretNames,
 	loadImageRegistries,
 } from '../../src/core/update/image_registries.ts';
+import {
+	jobEnvironment,
+	parseWorkflow,
+	runnerLabels,
+	valuesOfKey,
+	workflowJobs,
+	workflowTriggers,
+	type YamlMap,
+} from '../helpers/workflow_yaml.ts';
 
 const repoRoot = join(import.meta.dir, '..', '..');
 const read = (rel: string) => readFileSync(join(repoRoot, rel), 'utf8');
@@ -228,11 +237,21 @@ const yaml = (f: string) => f.endsWith('.yml') || f.endsWith('.yaml');
 
 /**
  * A job actually TARGETS the self-hosted runner — i.e. a `runs-on:` directive names
- * it. Deliberately NOT a substring scan: these files must be free to *discuss*
- * self-hosted in their headers (the whole public-repo posture is documented there),
- * and a naive includes('self-hosted') would flag the warning that prevents the bug.
+ * it (read from the parsed jobs). Deliberately NOT a substring scan: these files must
+ * be free to *discuss* self-hosted in their headers (the whole public-repo posture is
+ * documented there), and a naive includes('self-hosted') would flag the warning that
+ * prevents the bug.
  */
-const targetsSelfHosted = (src: string) => /^\s*runs-on:.*self-hosted/m.test(src);
+const targetsSelfHosted = (src: string) =>
+	runnerLabels(src).some((label) => label.toLowerCase() === 'self-hosted');
+
+/**
+ * Rule 5's judge: the labels of an EXECUTING workflow that are not a GitHub-hosted image.
+ * An allow-list, because a self-hosted runner answers to any of its own labels
+ * (`dedalo-mac`) and an expression can resolve to one.
+ */
+const foreignRunners = (src: string) =>
+	runnerLabels(src).filter((label) => !/^(?:ubuntu|macos|windows)-[\w.-]+$/.test(label));
 
 /** EXECUTED by GitHub — the public tier. Hermetic only (rule 5). */
 const workflowDir = join(repoRoot, '.github', 'workflows');
@@ -939,37 +958,19 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * Rule 7d's matcher: the `line  text` of every run: script line that interpolates an
- * input, `github.event.*`, a secret, or a job/step output. A run: script is the
- * `run:` line (bare or list-item `- run:`) and its block, until the next step key.
+ * Rule 7d's matcher: every line of every `run:` SCRIPT (read from the parsed workflow, so a
+ * quoted key or a flow-form step is a script too) holding an expression that names an input,
+ * `github.event`, a secret, or a job/step output — anywhere in the expression.
  */
 function runInterpolations(src: string): string[] {
-	const hits: string[] = [];
-	let inRun = false;
-	// The column of the `run` key: its script is every following line indented DEEPER. A
-	// line at or left of it (a sibling key, the next `- name:`, the next JOB) ends it —
-	// the key-name list alone let a run block run on into the next job's `outputs:`.
-	let runColumn = -1;
-	for (const [index, raw] of src.split('\n').entries()) {
-		const indent = raw.length - raw.trimStart().length;
-		if (/^\s*(?:-\s+)?run:\s*[|>]?[-+]?\s*$/.test(raw) || /^\s*(?:-\s+)?run:\s+\S/.test(raw)) {
-			inRun = true;
-			runColumn = raw.indexOf('run:');
-		} else if (
-			/^\s*-?\s*(?:name|uses|with|env|if|id|shell|working-directory):/.test(raw) ||
-			(inRun && raw.trim() !== '' && indent <= runColumn)
-		) {
-			inRun = false;
-		}
-		if (!inRun) continue;
-		if (
-			/\$\{\{\s*(?:inputs|github\.event|secrets)\./.test(raw) ||
-			/\$\{\{\s*(?:needs\.[\w-]+|steps\.[\w-]+)\.outputs\b/.test(raw)
-		) {
-			hits.push(`${index + 1}  ${raw.trim().slice(0, 90)}`);
-		}
-	}
-	return hits;
+	const untrusted =
+		/\b(?:inputs|secrets|github\.event|github\.head_ref)\b|\b(?:needs|steps)\.[\w-]+\.outputs\b/;
+	return valuesOfKey(parseWorkflow(src), 'run')
+		.flatMap((script) => script.split('\n'))
+		.filter((line) =>
+			[...line.matchAll(/\$\{\{(.*?)\}\}/g)].some((m) => untrusted.test(m[1] as string)),
+		)
+		.map((line) => line.trim().slice(0, 90));
 }
 
 /** A workflow's `jobs:` section split into `id → block` (2-space job keys). */
@@ -1102,22 +1103,6 @@ function blanketWriteFaults(
 	return { faults, writes };
 }
 
-/** The trigger names of a workflow's `on:` block (block form: 2-space keys). */
-function triggerNames(src: string): string[] {
-	const lines = src.split('\n');
-	const at = lines.findIndex((l) => /^on:/.test(l));
-	if (at === -1) return [];
-	const names: string[] = [];
-	for (let i = at + 1; i < lines.length; i++) {
-		const line = lines[i] as string;
-		if (line.trim() === '' || line.trim().startsWith('#')) continue;
-		if (/^\S/.test(line)) break;
-		const m = line.match(/^ {2}([A-Za-z_]+):/);
-		if (m) names.push(m[1] as string);
-	}
-	return names;
-}
-
 /**
  * The workflows that may reference a secret (rule 11), each with the environment that must
  * guard it, the job it is confined to (null = any job declaring that environment), the
@@ -1183,19 +1168,12 @@ function secretReferences(src: string): string[] {
 		.map((m) => (m[1] as string).match(/^\s*secrets\.([A-Za-z0-9_]+)\s*$/)?.[1] ?? '?');
 }
 
-/** Does a job block declare the protected environment (scalar or `name:` mapping form)? */
-function declaresSecretEnvironment(block: string, environment: string): boolean {
-	return (
-		new RegExp(`^ {4}environment:\\s*${environment}\\s*$`, 'm').test(block) ||
-		new RegExp(`^ {4}environment:\\s*\\n {6}name:\\s*${environment}\\s*$`, 'm').test(block)
-	);
-}
-
 /**
  * Rule 11's judge, PURE: the faults of one workflow file's secret references. Outside the
  * carve-out workflows every reference is a fault; inside one, a reference outside its
  * environment-bound job (or outside its named job), a name it does not declare, and a
- * forbidden (or not-allowed) trigger on the file are faults.
+ * forbidden (or not-allowed) trigger on the file are faults. Read from the PARSED workflow
+ * (RCZ-297): GitHub honours every YAML spelling of a trigger, a job key or an environment.
  */
 function secretReferenceFaults(
 	file: string,
@@ -1205,7 +1183,7 @@ function secretReferenceFaults(
 	const carve = carveOuts.find((row) => row.workflow === file);
 	if (carve === undefined)
 		return secretReferences(src).map((name) => `${file}: references secret '${name}'`);
-	const triggers = triggerNames(src);
+	const triggers = workflowTriggers(src);
 	const faults = carve.forbiddenTriggers
 		.filter((trigger) => triggers.includes(trigger))
 		.map((trigger) => `${file}: holds secrets AND is triggered by \`${trigger}\``);
@@ -1216,17 +1194,17 @@ function secretReferenceFaults(
 			faults.push(
 				`${file}: holds secrets AND is triggered by \`${trigger}\` (only ${carve.onlyTriggers.join(', ')})`,
 			);
-	const header = src.slice(0, Math.max(0, src.search(/^jobs:/m)));
-	for (const name of secretReferences(header))
+	const { jobs: _jobs, ...header } = parseWorkflow(src);
+	for (const name of secretReferences(JSON.stringify(header)))
 		faults.push(`${file}: secret '${name}' outside any job`);
-	for (const [id, block] of jobBlocks(src)) {
-		const names = secretReferences(block);
+	for (const [id, job] of workflowJobs(src)) {
+		const names = secretReferences(JSON.stringify(job));
 		if (names.length === 0) continue;
 		if (carve.job !== null && id !== carve.job)
 			faults.push(
 				`${file} job '${id}': references ${names.join(', ')} — only job '${carve.job}' may`,
 			);
-		if (!declaresSecretEnvironment(block, carve.environment))
+		if (jobEnvironment(job) !== carve.environment)
 			faults.push(
 				`${file} job '${id}': references ${names.join(', ')} without \`environment: ${carve.environment}\``,
 			);
@@ -1271,7 +1249,7 @@ function nightlyFaults(nightly: string | null, hermetic: string): string[] {
 	}
 
 	// (a) triggers: a schedule and a manual dispatch; never a push or PR event.
-	const triggers = triggerNames(nightly);
+	const triggers = workflowTriggers(nightly);
 	if (
 		!triggers.includes('schedule') ||
 		!/^\s*-\s*cron:\s*["']?[^"'\s][^"']*["']?\s*$/m.test(nightly)
@@ -1389,6 +1367,11 @@ function nightlyFaults(nightly: string | null, hermetic: string): string[] {
 	return faults;
 }
 
+/** Rule 7e: an `environment:` that IS an input expression, whatever its YAML form. */
+function namesEnvironmentFromInput(job: YamlMap): boolean {
+	return /^\$\{\{\s*(?:github\.event\.)?inputs\.[\w-]+\s*\}\}$/.test(jobEnvironment(job) ?? '');
+}
+
 /** The `run: |` payload of the step with `id: <stepId>` inside a job block, dedented. */
 function stepRunBlock(jobBlock: string, stepId: string): string | null {
 	const step = jobBlock
@@ -1486,8 +1469,8 @@ describe('CI workflow tripwire', () => {
 
 	// Rule 5 — the public-repo security posture, mechanically.
 	test('NO self-hosted job lives in .github/workflows/ (public repo — fork PRs would get RCE on the data host)', () => {
-		const offenders = workflowFiles.filter((f) =>
-			targetsSelfHosted(read(join('.github', 'workflows', f))),
+		const offenders = workflowFiles.flatMap((f) =>
+			foreignRunners(read(join('.github', 'workflows', f))).map((label) => `${f}: ${label}`),
 		);
 		expect(
 			offenders,
@@ -1633,11 +1616,9 @@ describe('CI workflow tripwire', () => {
 	test('no workflow uses pull_request_target or workflow_run', () => {
 		const offenders: string[] = [];
 		for (const { rel, src } of allWorkflows) {
-			for (const trigger of ['pull_request_target', 'workflow_run'] as const) {
-				if (new RegExp(`^\\s{2,}${trigger}:`, 'm').test(src)) {
-					offenders.push(`${rel}: ${trigger}`);
-				}
-			}
+			const triggers = workflowTriggers(src);
+			for (const trigger of ['pull_request_target', 'workflow_run'])
+				if (triggers.includes(trigger)) offenders.push(`${rel}: ${trigger}`);
 		}
 		expect(
 			offenders,
@@ -1660,22 +1641,28 @@ describe('CI workflow tripwire', () => {
 	//   - the LIST-ITEM spelling `- run: …` was invisible: the matcher anchored `run:`
 	//     at line start, so `      - run: echo ${{ inputs.x }}` passed. Controls below.
 	test('no run: line interpolates an input, a secret or a job/step output', () => {
+		const steps = (text: string) => `on: push\njobs:\n  a:\n    steps:\n${text}\n`;
 		const controls = [
 			'      - run: echo ${{ inputs.x }}',
 			'      - name: n\n        run: |\n          echo ${{ needs.check.outputs.summary }}',
-			'        run: echo "${{ steps.audit.outputs.rc }}"',
-			'        run: echo ${{ secrets.T }}',
+			'      - name: n\n        run: echo "${{ steps.audit.outputs.rc }}"',
+			'      - name: n\n        run: echo ${{ secrets.T }}',
+			'      - "run": echo ${{ inputs.x }}',
+			'      - {name: n, run: "echo ${{ inputs.x }}"}',
+			"      - run: echo ${{ format('{0}', github.event.inputs.x) }}",
 		];
 		for (const control of controls) {
 			expect(
-				runInterpolations(control),
+				runInterpolations(steps(control)),
 				`matcher control: \`${control}\` must be flagged, or this rule is vacuous`,
 			).toHaveLength(1);
 		}
 		// ...and the sanctioned shape — through env:, read as a shell variable — is not.
 		expect(
 			runInterpolations(
-				'      - name: n\n        env:\n          RC: ${{ steps.audit.outputs.rc }}\n        run: exit "$RC"',
+				steps(
+					'      - name: n\n        env:\n          RC: ${{ steps.audit.outputs.rc }}\n        run: exit "$RC"',
+				),
 			),
 		).toEqual([]);
 		const offenders: string[] = [];
@@ -1695,13 +1682,15 @@ describe('CI workflow tripwire', () => {
 	// step (P2-24 / GATE-46).
 	test('no job names its environment straight from an input', () => {
 		const offenders: string[] = [];
-		for (const { rel, src } of allWorkflows) {
-			for (const [index, raw] of src.split('\n').entries()) {
-				if (/^\s*environment:\s*\$\{\{\s*inputs\.\w+\s*\}\}\s*$/.test(raw)) {
-					offenders.push(`${rel}:${index + 1}`);
-				}
-			}
-		}
+		for (const { rel, src } of allWorkflows)
+			for (const [id, job] of workflowJobs(src))
+				if (namesEnvironmentFromInput(job)) offenders.push(`${rel} job '${id}'`);
+		const controls = ['"${{ inputs.target }}"', '{name: "${{ github.event.inputs.target }}"}'];
+		for (const control of controls)
+			for (const job of workflowJobs(
+				`on: push\njobs:\n    a: {"environment": ${control}}\n`,
+			).values())
+				expect(namesEnvironmentFromInput(job), control).toBe(true);
 		expect(
 			offenders,
 			'`environment: ${{ inputs.x }}` AUTO-CREATES the named environment with NO protection ' +
@@ -1998,19 +1987,66 @@ describe('CI workflow tripwire', () => {
 		expect(realWrites.filter((k) => !k.includes(TOP_LEVEL)).length).toBeGreaterThan(0);
 		expect(allWorkflows.flatMap(({ rel, src }) => blanketWriteFaults(rel, src).faults)).toEqual([]);
 
-		expect(/^\s{2,}pull_request_target:/m.test('on:\n  pull_request_target:\n')).toBe(true);
-		expect(/^\s{2,}workflow_run:/m.test('on:\n  workflow_run:\n')).toBe(true);
-		// ...and the ordinary trigger is not mistaken for the dangerous one.
-		expect(/^\s{2,}pull_request_target:/m.test('on:\n  pull_request:\n')).toBe(false);
+		// RULE 7c / 11 / 17 / 5 read the PARSED workflow (RCZ-297): every spelling GitHub
+		// honours must be seen on BOTH secret-bearing workflows. The line readers these
+		// replaced answered "no such trigger" to all but the first.
+		for (const file of [SECRET_WORKFLOW, NIGHTLY_SECRET_WORKFLOW]) {
+			const real = read(join('.github', 'workflows', file));
+			const body = (on: string): string => {
+				const mutated = real.replace(/^on:\n(?:(?: .*)?\n)+/m, `${on}\n\n`);
+				expect(mutated === real, `${file}: the on: block was not replaced`).toBe(false);
+				return mutated;
+			};
+			for (const trigger of ['pull_request_target', 'workflow_run'])
+				for (const on of [
+					`on:\n  ${trigger}:\n  workflow_dispatch:`,
+					`on:\n  "${trigger}":\n  workflow_dispatch:`,
+					`on:\n  '${trigger}':\n  workflow_dispatch:`,
+					`on:\n  ${trigger} :\n  workflow_dispatch:`,
+					`on:\n    ${trigger}:\n    workflow_dispatch:`,
+					`on: [workflow_dispatch, ${trigger}]`,
+					`on: {workflow_dispatch: , ${trigger}: }`,
+					`on: ${trigger}`,
+					`"on":\n  - workflow_dispatch\n  - ${trigger}`,
+				]) {
+					const planted = body(on);
+					expect(workflowTriggers(planted), `${file} ${on}`).toContain(trigger);
+					const carved = secretReferenceFaults(
+						file,
+						planted,
+						secretCarveOuts(declaredSecretNames(loadImageRegistries())),
+					);
+					expect(carved.join('\n'), `${file} ${on}`).toContain(`triggered by \`${trigger}\``);
+					if (file === NIGHTLY_SECRET_WORKFLOW)
+						expect(nightlyFaults(planted, read('scripts/ci/hermetic.sh')).join('\n'), on).toContain(
+							`triggered by \`${trigger}\``,
+						);
+				}
+			// ...and an `on:` nobody can read is never "no forbidden trigger".
+			expect(() => workflowTriggers(body('on:'))).toThrow('unreadable');
+		}
+		// Rule 5: a runner named by a list, a block list, a custom label, a matrix value.
+		for (const runsOn of [
+			'"runs-on": self-hosted',
+			'runs-on:\n      - self-hosted',
+			'runs-on: {group: museum, labels: [dedalo-mac]}',
+			'runs-on: ${{ matrix.host }}\n    strategy: {matrix: {include: [{host: dedalo-mac}]}}',
+			'runs-on: ${{ vars.RUNNER }}',
+		])
+			expect(
+				foreignRunners(`on: push\njobs:\n  a:\n    ${runsOn}\n`).length,
+				runsOn,
+			).toBeGreaterThan(0);
+		expect(foreignRunners('on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n')).toEqual([]);
 	});
 
 	// Rule 8 — supply chain. A tag is mutable; a SHA is the thing we reviewed.
 	test('every action is pinned to a commit SHA, never a moving tag', () => {
-		const USES = /^\s*(?:-\s*)?uses:\s*(\S+)/gm;
 		const offenders: string[] = [];
+		let seen = 0;
 		for (const { rel, src } of allWorkflows) {
-			for (const [, ref] of src.matchAll(USES)) {
-				const value = ref as string;
+			for (const value of valuesOfKey(parseWorkflow(src), 'uses')) {
+				seen++;
 				// Local (`./…`) and container (`docker://…`) references are not fetched from
 				// a third-party repo at run time; everything else is `owner/repo@ref`.
 				if (value.startsWith('./') || value.startsWith('docker://')) continue;
@@ -2019,6 +2055,7 @@ describe('CI workflow tripwire', () => {
 				if (!/^[0-9a-f]{40}$/.test(pin)) offenders.push(`${rel}: uses: ${value}`);
 			}
 		}
+		expect(seen).toBeGreaterThanOrEqual(30);
 		expect(
 			offenders,
 			'A GitHub action referenced by tag (`@v5`) runs whatever commit that tag points at TODAY — the action owner, or anyone who compromises that account, can repoint it. Pin the 40-hex SHA and keep the version in a trailing comment (`uses: actions/checkout@fbc6f39… # v5`); Dependabot updates both. .github/workflows-selfhosted/deploy.yml hands one of these an SSH deploy key:',

@@ -51,6 +51,12 @@ import {
 	provisionedRegistries,
 	validateImageRegistries,
 } from '../../src/core/update/image_registries.ts';
+import {
+	jobEnvironment,
+	valuesOfKey,
+	workflowJobs,
+	workflowTriggers,
+} from '../helpers/workflow_yaml.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8');
@@ -463,56 +469,38 @@ describe('B. the host copy (deploy/image_registries.sh) is the render, and bash 
 	});
 });
 
-/** A workflow's `jobs:` section split into `id → block` (2-space job keys). */
-function jobBlocks(src: string): Map<string, string> {
-	const blocks = new Map<string, string>();
-	const at = src.search(/^jobs:/m);
-	for (const block of src
-		.slice(at)
-		.split(/\n(?= {2}[A-Za-z0-9_-]+:\s*$)/m)
-		.slice(1)) {
-		const id = block.match(/^\s*([A-Za-z0-9_-]+):/)?.[1];
-		if (id !== undefined) blocks.set(id, block);
-	}
-	return blocks;
-}
-
-/** The 2-space keys of the `on:` block. */
-function triggerNames(src: string): string[] {
-	const block = src.match(/^on:\n((?:(?: {2,}.*)?\n)*)/m)?.[1] ?? '';
-	return [...block.matchAll(/^ {2}([A-Za-z_]+):/gm)].map((m) => m[1] as string);
-}
-
 describe('C. image-release.yml maps exactly the declared secrets, in the environment job only', () => {
 	const workflow = read('.github/workflows/image-release.yml');
 	const list = loadImageRegistries();
 	const declared = declaredSecretNames(list);
 
 	test('the publish job binds each declared secret to an env key of its own name — no more, no less', () => {
-		const publish = jobBlocks(workflow).get('publish') ?? '';
-		expect(publish.length, 'image-release.yml has no publish job').toBeGreaterThan(100);
-		const bound = [
-			...publish.matchAll(/^\s+([A-Z0-9_]+):\s*\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}\s*$/gm),
-		];
-		expect(bound.length).toBeGreaterThanOrEqual(2);
-		for (const m of bound)
-			expect(m[1], 'an env key must carry the secret of its own name').toBe(m[2]);
-		expect(bound.map((m) => m[2]).sort()).toEqual([...declared].sort());
-		expect(/^ {4}environment:\s*image-release\s*$/m.test(publish)).toBe(true);
+		const publish = workflowJobs(workflow).get('publish') ?? {};
+		const references = [...JSON.stringify(publish).matchAll(/\$\{\{[^}]*\bsecrets\b[^}]*\}\}/g)];
+		expect(references.length, 'image-release.yml publish job binds no secret').toBeGreaterThan(1);
+		const bound = declared.filter((name) =>
+			valuesOfKey(publish, name).includes(`\${{ secrets.${name} }}`),
+		);
+		expect(bound, 'an env key must carry the secret of its own name').toEqual([...declared]);
+		// ...and no other expression of the job touches `secrets`.
+		expect(references.length).toBe(declared.length);
+		expect(jobEnvironment(publish)).toBe('image-release');
 	});
 
 	test('no other job references a secret', () => {
-		for (const [id, block] of jobBlocks(workflow)) {
-			if (id === 'publish') continue;
-			expect(/\$\{\{[^}]*secrets\./.test(block), `job '${id}' references a secret`).toBe(false);
-		}
+		const others = [...workflowJobs(workflow)].filter(([id]) => id !== 'publish');
+		expect(others.length).toBeGreaterThanOrEqual(2);
+		for (const [id, job] of others)
+			expect(
+				/\$\{\{[^}]*\bsecrets\b/.test(JSON.stringify(job)),
+				`job '${id}' references a secret`,
+			).toBe(false);
 	});
 
 	test('no trigger hands the publish job to fork or unattended code', () => {
-		const triggers = triggerNames(workflow);
-		// Anti-vacuity: the trigger reader sees the workflow's real triggers.
-		expect(triggers).toEqual(['push', 'workflow_dispatch']);
-		expect(triggerNames('on:\n  pull_request:\n  push:\n')).toEqual(['pull_request', 'push']);
+		// Exact, over the PARSED workflow: workflow_yaml_native proves the reader on every
+		// spelling GitHub honours (RCZ-297).
+		expect(workflowTriggers(workflow)).toEqual(['push', 'workflow_dispatch']);
 	});
 
 	test('no repository of the list is typed in the YAML (targets come from the list at run time)', () => {

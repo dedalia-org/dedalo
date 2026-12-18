@@ -137,6 +137,7 @@ import {
 	stampBaseline,
 	type TierSpec,
 } from '../../scripts/lib/red_baseline.ts';
+import { workflowEvents, type YamlMap } from '../helpers/workflow_yaml.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -2491,52 +2492,22 @@ function listItems(inline: string, block: string[]): string[] {
 	return raw.map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter((s) => s !== '');
 }
 
-/**
- * The `on:` block of a GitHub workflow as event → sub-keys. Supports the block form
- * (`on:\n  push:\n    branches: […]`) and the flow/scalar forms (`on: [push]`,
- * `on: push`). Returns null when no `on:` is found — a fault, not an absence.
- */
+/** The `on:` block as event → sub-keys, from the PARSED workflow; null when it is absent or unreadable — a fault. */
 function parseTriggers(text: string): Map<string, Trigger> | null {
-	const lines = text.split('\n');
-	const at = lines.findIndex((l) => /^on:/.test(l));
-	if (at === -1) return null;
-	const events = new Map<string, Trigger>();
-	const head = (lines[at] as string)
-		.replace(/^on:\s*/, '')
-		.replace(/\s+#.*$/, '')
-		.trim();
-	if (head !== '') {
-		for (const ev of listItems(head, [head])) events.set(ev, { keys: new Map() });
-		return events;
+	let events: Map<string, YamlMap>;
+	try {
+		events = workflowEvents(text);
+	} catch {
+		return null;
 	}
-	let current: Trigger | null = null;
-	let currentKey: string[] | null = null;
-	for (let i = at + 1; i < lines.length; i++) {
-		const raw = (lines[i] as string).replace(/\s+#.*$/, '');
-		if (raw.trim() === '' || raw.trim().startsWith('#')) continue;
-		if (/^\S/.test(raw)) break; // next top-level key
-		const indent = (raw.match(/^\s*/) as RegExpMatchArray)[0].length;
-		const body = raw.trim();
-		if (indent === 2) {
-			const ev = body.replace(/:.*$/, '');
-			current = { keys: new Map() };
-			events.set(ev, current);
-			currentKey = null;
-			continue;
-		}
-		if (current === null) continue;
-		if (indent === 4) {
-			const m = body.match(/^([A-Za-z_-]+):\s*(.*)$/);
-			if (!m) continue;
-			currentKey = m[2] === '' ? [] : listItems(m[2] as string, [m[2] as string]);
-			current.keys.set(m[1] as string, currentKey);
-			continue;
-		}
-		if (indent > 4 && currentKey !== null && body.startsWith('-')) {
-			currentKey.push(...listItems('', [body]));
-		}
-	}
-	return events;
+	const items = (value: unknown): string[] =>
+		(Array.isArray(value) ? value : [value]).filter((v) => typeof v === 'string');
+	return new Map(
+		[...events].map(([name, config]) => [
+			name,
+			{ keys: new Map(Object.entries(config).map(([key, value]) => [key, items(value)])) },
+		]),
+	);
 }
 
 /**
