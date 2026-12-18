@@ -364,6 +364,25 @@ describe('the two structural defects of the old renderer stay dead', () => {
 		expect(model.zone_open.raw).toBe(true);
 	});
 
+	test('"the errors were not kept" follows a MISSING key only: an empty list says there were none', () => {
+		const dropped = (kept: { errors?: string[] }) =>
+			build_report_model(
+				chunk({
+					state: 'failed',
+					data: { msg: 'zz failed' },
+					result: {
+						ok: false,
+						error: { code: 'media.not_configured', message: 'zz failed' },
+						msg: 'zz failed',
+						...kept,
+					},
+				}),
+				{},
+			).causes.dropped;
+		expect(dropped({ errors: [] })).toBe(false);
+		expect(dropped({})).toBe(true); // control: the runner was lost
+	});
+
 	test('a multi-cause compile failure becomes a list, keeping the original', () => {
 		const raw =
 			"Error. Diffusion run failed: diffusion plan compile failed for element 'test3411':\n" +

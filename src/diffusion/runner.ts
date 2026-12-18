@@ -96,6 +96,11 @@ import {
 	readRunLedger,
 	removedIdsFor,
 } from './jobs/run_ledger.ts';
+import {
+	checkpointErrorLines,
+	MAX_PERSISTED_ERRORS,
+	persistedErrorLines,
+} from './jobs/run_report.ts';
 import { assertRunnableStub } from './jobs/runner_options.ts';
 import { RUNNER_HEARTBEAT_MS } from './jobs/scheduler.ts';
 import {
@@ -170,9 +175,6 @@ export async function consolidatedFileResults(
 
 export const PROCESSING_PREFIX = 'Processing records ';
 export const LINKED_PREFIX = 'Publishing linked records: ';
-
-/** Cap on error strings persisted to the job row (full detail goes to stderr). */
-const MAX_PERSISTED_ERRORS = 50;
 
 // readEnv (not process.env): keeps the ../private/.env half of the config
 // precedence chain working in runner processes too (audit S2-21).
@@ -251,30 +253,9 @@ function mergeErrorLines(lines: readonly string[], extra: readonly string[]): st
 	return merged;
 }
 
-/**
- * The error lines a job row keeps. The writer's own lines hold up to half of the cap:
- * they name debts of the whole run (media markers not written), and appended after
- * per-record field errors they were the first to be cut.
- */
-function persistedErrorLines(run: readonly string[], writer: readonly string[]): string[] {
-	const reserved = MAX_PERSISTED_ERRORS - Math.min(run.length, MAX_PERSISTED_ERRORS / 2);
-	const kept = writer.slice(0, reserved);
-	return [...run.slice(0, MAX_PERSISTED_ERRORS - kept.length), ...kept];
-}
-
-/**
- * What an UNFINISHED run (cancelled, failed) still has to tell: the committed batches
- * are published, so what they reported is owed whatever ended the run. Set once the
- * writer session is open.
- */
+/** What an UNFINISHED run (cancelled, failed) tells: jobs/run_report.ts, read when it ends. */
 interface RunReport {
 	errors: () => string[];
-}
-
-/** The failure record's `errors` extension — absent when the run reported nothing. */
-function reportedErrors(report: RunReport): { errors?: string[] } {
-	const errors = report.errors();
-	return errors.length === 0 ? {} : { errors };
 }
 
 /**
@@ -585,6 +566,10 @@ async function runPublicationJob(
 		errors = mergeErrorLines(errors, [message]);
 		console.error(`[diffusion runner] ${message}`);
 	};
+	const trackErrors = (messages: readonly string[]): void => messages.forEach(trackError);
+	// Before the writer session opens; a restart (batchSeq 0) republishes what it left behind.
+	report.errors = () =>
+		persistedErrorLines(errors, batchSeq > 0 ? checkpointErrorLines(stored) : []);
 
 	/** A run that cannot resume starts over (lease-fenced; the ledger and checkpoint together). */
 	const resetRun = async (): Promise<void> => {
@@ -670,7 +655,7 @@ async function runPublicationJob(
 			'cancelled',
 			failedJobResult(new DedaloError('diffusion.cancelled'), CANCELLED_MSG, {
 				tables: session.runSummary().tables,
-				...reportedErrors(report),
+				errors: report.errors(),
 			}),
 		);
 	};
@@ -921,7 +906,10 @@ async function runPublicationJob(
 				);
 				throw error;
 			});
-			if (tailFailure !== null) throw (tailFailure as { error: unknown }).error;
+			if (tailFailure !== null) {
+				trackErrors(batchErrorLines); // the target took the batch: what it reported is owed
+				throw (tailFailure as { error: unknown }).error;
+			}
 			if (!unit.acquired) {
 				await finishCancelled();
 				return;
@@ -933,7 +921,7 @@ async function runPublicationJob(
 			processed = unit.value.processed;
 			linkedProcessed = unit.value.linked;
 			batchSeq = nextSeq;
-			for (const line of batchErrorLines) trackError(line);
+			trackErrors(batchErrorLines);
 		}
 
 		// ── CLOSE ── the run's consolidated artifacts from the run's manifest,
@@ -1051,7 +1039,8 @@ async function runJob(
 	);
 	// Set when the publication guard (not the run) threw — its msg says "Not run".
 	let refusedBeforeRun = false;
-	const report: RunReport = { errors: () => [] };
+	// Until the run itself reports: what a resumed run's committed batches left behind.
+	const report: RunReport = { errors: () => checkpointErrorLines(job.checkpoint) };
 	try {
 		// DIFF-Q6 (owner ruling 2026-11-27): the publication guard is re-checked on
 		// EVERY execution — first claim, resumed/requeued attempt, stub and real,
@@ -1094,7 +1083,9 @@ async function runJob(
 		await finishJob(
 			lease,
 			'failed',
-			failedJobResult(typed, runFailureMsg(typed, refusedBeforeRun), reportedErrors(report)),
+			failedJobResult(typed, runFailureMsg(typed, refusedBeforeRun), {
+				errors: report.errors(),
+			}),
 		).catch((finishError) => {
 			// The lease can be revoked between the failure and its record — the
 			// same law applies, and the abort must not become an unhandled throw.

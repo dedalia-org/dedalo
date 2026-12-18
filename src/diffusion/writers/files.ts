@@ -882,7 +882,10 @@ export async function sweepOrphanPartials(
  * runs under the target's fence (`context.fenced`): every temp in the directory
  * is created by a fence holder, and this close IS the holder, so none of them
  * can be another session's in-flight write. Runs BEFORE the close writes its own
- * temps. abort() never sweeps (it may run unfenced). `ownPaths` are temps THIS
+ * temps. abort() never sweeps (it may run unfenced). As the FIRST step of every
+ * close it asks whether the media volume is there: on a bare mount point every record
+ * file reads as missing, and the job would name published files as gone.
+ * `ownPaths` are temps THIS
  * session is still using — a job-less csv/json session streams onto a `.tmp-*`
  * partial it has not finalized yet — and are never swept.
  */
@@ -891,6 +894,7 @@ export async function sweepStaleTemps(
 	context: WriterCloseContext,
 	ownPaths: Iterable<string> = [],
 ): Promise<void> {
+	assertMediaMounted(targetDir);
 	if (context.fenced !== true || !existsSync(targetDir)) return;
 	const own = new Set([...ownPaths].map((path) => basename(path)));
 	for (const name of readdirSync(targetDir)) {

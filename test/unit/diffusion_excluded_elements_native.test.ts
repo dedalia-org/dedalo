@@ -535,6 +535,10 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 		test('sweeper: a lost run of an excluded element is FAILED with diffusion.element_excluded, never re-queued', async () => {
 			const excludedJob = await scratchJob(EXCLUDED, 'zzdifsw1');
 			const includedJob = await scratchJob(INCLUDED, 'zzdifsw2');
+			await sql.unsafe(
+				`UPDATE "${DIFFUSION_JOBS_TABLE}" SET checkpoint = $2::text::jsonb WHERE job_id = $1`,
+				[excludedJob, JSON.stringify({ v: 2, batch_seq: 1, errors: ['zz reported line'] })],
+			);
 			await setJobState(excludedJob, 'running');
 			await setJobState(includedJob, 'running');
 			await withScratchToolConfig(EXCLUSION_TOOL, { [EXCLUSION_KEY]: [EXCLUDED] }, async () => {
@@ -545,6 +549,7 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 				expect(row?.state).toBe('failed');
 				expect(row?.finished_at).not.toBeNull();
 				expect(resultCode(row)).toBe('diffusion.element_excluded');
+				expect(row?.result?.errors).toEqual(['zz reported line']); // its batches are published
 				// FLOOR: the same sweep DID re-queue the lost run of a non-excluded element.
 				expect(swept.requeued).toContain(includedJob);
 				expect((await getJobById(includedJob))?.state).toBe('queued');

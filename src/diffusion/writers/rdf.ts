@@ -115,7 +115,7 @@ export const CONSOLIDATED_ZIP_PREFIX = 'consolidated_zip:';
  * rdf / xml / markdown closes share it (closure review cross-diffusion:r7).
  */
 export function withdrawConsolidated(targetDir: string, names: readonly string[]): void {
-	// A volume that went after the last batch: every record file reads as missing and lands
+	// A volume that goes DURING the close: every record file reads as missing and lands
 	// here, where ENOENT would settle the withdrawal and the run end 'completed' with its
 	// ledger cleared. Refused, the run fails, keeps its ledger and resumes.
 	assertMediaMounted(targetDir);

@@ -75,7 +75,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as postgres from '../../src/core/db/postgres.ts';
 import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
@@ -93,6 +93,7 @@ import {
 	settlePendingRowForTests,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { getSectionDiffusionTargets } from '../../src/core/diffusion_bridge/diffusion_map.ts';
+import { MD_ZIP_NAME } from '../../src/core/diffusion_bridge/published_files.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { EXCLUSION_KEY, EXCLUSION_TOOL } from '../../src/diffusion/api/excluded_elements.ts';
 import * as pendingRetry from '../../src/diffusion/jobs/pending_retry.ts';
@@ -106,9 +107,11 @@ import {
 	getJobById,
 	listActiveJobs,
 	requestCancel,
+	requeueTerminalJob,
 	sweepStaleJobs,
 } from '../../src/diffusion/jobs/queue.ts';
 import { readRunLedger } from '../../src/diffusion/jobs/run_ledger.ts';
+import { persistedErrorLines } from '../../src/diffusion/jobs/run_report.ts';
 import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import { replayTargetLedgers, runJob } from '../../src/diffusion/runner.ts';
@@ -116,6 +119,7 @@ import * as targetDb from '../../src/diffusion/targets/mariadb/db.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 import * as mediaIndex from '../../src/diffusion/targets/mediastore/media_index.ts';
+import * as writerFiles from '../../src/diffusion/writers/files.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { databasesOf, requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
@@ -142,6 +146,9 @@ const SQL_DATABASE = 'zzdif_publication_db';
 const SQL_PRIMARY_TABLE = 'zzdif_primary';
 /** Every table an sql run named in its result — dropped in teardown. */
 const sqlTablesCreated = new Set<string>();
+
+/** Records per batch, read at each run's start. */
+const BATCH_KEY = 'DEDALO_DIFFUSION_BATCH_RECORDS';
 
 /** The superuser: unscoped selection, and a real owner for the dd1758 actor. */
 const OWNER = -1;
@@ -428,26 +435,31 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		expect(await publishedActivityIds()).toEqual([...PUBLISHABLE_IDS, ...PUBLISHABLE_IDS].sort());
 	}, 120_000);
 
-	/** One sql run to its end with every marker write refused; `errors` of the job row. */
+	/**
+	 * One sql run, batches of ONE record, to its end with every marker write refused;
+	 * answers the `errors` of the job row. 'cancelled' and 'failed' end AFTER a committed batch.
+	 */
 	async function runWithRefusedMarkers(
 		refusal: Error,
 		ending: 'completed' | 'cancelled' | 'failed',
 		crowd: string[] = [],
 	): Promise<string[]> {
 		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		await getTargetPool(SQL_DATABASE).unsafe(`DROP TABLE IF EXISTS \`${SQL_PRIMARY_TABLE}\``, []);
 		const job = await enqueueAndClaim(ZZDIF_ELEMENT, {}, 'sql');
-		let refused = 0;
 		const originalCheckpoint = queue.checkpointJob;
+		const batchSize = process.env[BATCH_KEY];
+		process.env[BATCH_KEY] = '1';
+		let committed = 0;
 		const spies = [
 			spyOn(mediaIndex, 'applyTableState').mockImplementation(async () => {
-				refused++;
-				if (ending === 'cancelled') await requestCancel(job.client_process_id, OWNER);
 				throw refusal;
 			}),
-			// 'failed': the FIRST batch commits, the second one's unit dies
 			spyOn(queue, 'checkpointJob').mockImplementation(async (...args) => {
-				if (ending === 'failed' && refused >= 2) throw new Error('injected: the unit dies');
-				return originalCheckpoint(...args);
+				if (ending === 'failed' && committed === 1) throw new Error('injected: the unit dies');
+				await originalCheckpoint(...args);
+				committed++;
+				if (ending === 'cancelled') await requestCancel(job.client_process_id, OWNER);
 			}),
 			// lines the run reports before any batch: enough of them to fill the job row
 			spyOn(pendingRetry, 'retryPendingUnpublishOpportunistically').mockImplementation(
@@ -458,10 +470,15 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			await runJob(job.job_id, job.attempt);
 		} finally {
 			for (const spy of spies) spy.mockRestore();
+			if (batchSize === undefined) Reflect.deleteProperty(process.env, BATCH_KEY);
+			else process.env[BATCH_KEY] = batchSize;
 		}
 		const run = (await getJobById(job.job_id)) as DiffusionJobRow;
 		expect(run.state).toBe(ending);
-		expect(refused).toBeGreaterThan(0); // FLOOR: a committed batch met the refusal
+		expect(Number(run.checkpoint.batch_seq)).toBeGreaterThan(0); // FLOOR: a batch committed
+		const published = await tableIds(); // what the line says: the records ARE published
+		if (ending === 'completed') expect(published).toEqual(PUBLISHABLE_IDS);
+		else expect(published.length).toBeGreaterThan(0);
 		return (run.result?.errors ?? []) as string[];
 	}
 	const markersOf = (errors: string[]): string[] =>
@@ -491,6 +508,57 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			markersOf(await runWithRefusedMarkers(new Error('injected: EIO'), 'completed')).length,
 		).toBe(2); // one line per table: the element's own and the linked one
 	}, 120_000);
+
+	test('run report: a resumed run that never opens its writer still tells what its committed batches reported', async () => {
+		const REPORTED = ['zz run line', 'zz_table: media markers could not be written'];
+		// the target cannot be opened; the publication guard refuses the element
+		for (const excluded of [[], [ZZDIF_ELEMENT]]) {
+			const job = await enqueueAndClaim(ZZDIF_ELEMENT, {}, 'sql');
+			await checkpointJob(
+				{ job_id: job.job_id, attempt: job.attempt },
+				{
+					v: 2,
+					cursor: 0,
+					run_started_at: 1,
+					batch_seq: 1,
+					errors: REPORTED.slice(0, 1),
+					writer: { tables: [], errors: REPORTED.slice(1) },
+				},
+			);
+			const unreachable = spyOn(targetDb, 'probeTargetDatabase').mockImplementation(async () => {
+				throw new Error('injected: target unreachable');
+			});
+			try {
+				await withScratchToolConfig(EXCLUSION_TOOL, { [EXCLUSION_KEY]: excluded }, () =>
+					runJob(job.job_id, job.attempt),
+				);
+			} finally {
+				unreachable.mockRestore();
+			}
+			const run = (await getJobById(job.job_id)) as DiffusionJobRow;
+			expect(run.state).toBe('failed');
+			expect((run.result?.error as { code: string }).code === 'diffusion.element_excluded').toBe(
+				excluded.length > 0,
+			);
+			expect(run.result?.errors).toEqual(REPORTED);
+		}
+	}, 120_000);
+
+	test('run report: the run and its writer share the cap, neither can crowd the other out', () => {
+		const many = (name: string, n: number) => Array.from({ length: n }, (_, i) => `${name} ${i}`);
+		const shares = (run: number, writer: number): [number, number] => {
+			const kept = persistedErrorLines(many('run', run), many('writer', writer));
+			return [
+				kept.filter((line) => line.startsWith('run ')).length,
+				kept.filter((line) => line.startsWith('writer ')).length,
+			];
+		};
+		expect(shares(60, 60)).toEqual([25, 25]);
+		expect(shares(0, 60)).toEqual([0, 50]);
+		expect(shares(10, 60)).toEqual([10, 40]);
+		expect(shares(60, 2)).toEqual([48, 2]);
+		expect(persistedErrorLines(['a'], ['a', 'b'])).toEqual(['a', 'b']);
+	});
 
 	test('RCX-065: an unpublish whose media markers are NOT withdrawn → the RUN reports it AND ledgers durable pending debt', async () => {
 		const pool = getTargetPool(SQL_DATABASE);
@@ -609,6 +677,9 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 				ledger.mockRestore();
 			}
 			expect(run.state).toBe('failed');
+			// the debt of a batch the target took is reported though its tail failed
+			if (leg.refuseMarkers && leg.at === 'tail')
+				expect(String(run.result?.errors)).toContain('ledgered pending');
 			// tail: the unit itself committed the rows (no replay); ledger: the replay wrote them.
 			expect(ledgerWrites).toBe(leg.at === 'tail' ? 1 : 2);
 			// The removal stood (the DELETE committed on the target) …
@@ -1285,6 +1356,37 @@ describe('DIFF-Q6: a job queued before its element was excluded is refused at ex
 		await expectRefusedUntouched(job, CONFIG_FAULT);
 		const finished = await getJobById(job.job_id);
 		expect(String(finished?.result?.msg)).toContain('configuration is malformed');
+	}, 120_000);
+
+	test('a media volume gone before the close: failed, checkpoint and run ledger kept, and the requeued run consolidates', async () => {
+		await freshSite();
+		const job = await enqueueAndClaim(ZZDIF_FILE_ELEMENT);
+		// no stale record: a run that withdraws one takes the previous archive with it, rightly
+		rmSync(recordFile(ZZDIF_UNPUBLISHABLE_ID));
+		writeFileSync(join(outputDir(), MD_ZIP_NAME), 'previous');
+		// the first step of every close is where the volume is asked for
+		const gone = spyOn(writerFiles, 'sweepStaleTemps').mockImplementation(async () => {
+			throw new DedaloError('media.not_configured');
+		});
+		try {
+			await runJob(job.job_id, job.attempt);
+		} finally {
+			gone.mockRestore();
+		}
+		const failed = (await getJobById(job.job_id)) as DiffusionJobRow;
+		expect(failed.state).toBe('failed');
+		expect((failed.result?.error as { code: string }).code).toBe('media.not_configured');
+		expect(failed.result?.errors).toEqual([]); // present and empty: nothing was reported
+		expect(Number(failed.checkpoint.batch_seq)).toBeGreaterThan(0);
+		expect(await ledgerEvents(job.job_id)).toBeGreaterThan(0);
+		expect(readFileSync(join(outputDir(), MD_ZIP_NAME), 'latin1')).toBe('previous');
+		expect(await requeueTerminalJob(job.job_id)).not.toBeNull();
+		const again = (await claimNextQueuedJob('zz requeued')) as DiffusionJobRow;
+		expect(again.job_id).toBe(job.job_id);
+		await runJob(again.job_id, again.attempt);
+		const finished = (await getJobById(job.job_id)) as DiffusionJobRow;
+		expect(finished.state).toBe('completed');
+		expect(readFileSync(join(outputDir(), MD_ZIP_NAME), 'latin1')).not.toBe('previous');
 	}, 120_000);
 
 	test('a list naming ANOTHER element does not refuse — the run completes (anti-over-refusal)', async () => {

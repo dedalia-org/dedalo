@@ -21,7 +21,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { CONSOLIDATED_ARTIFACT_NAMES } from '../../src/core/diffusion_bridge/published_files.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import * as mountedTree from '../../src/core/media/mounted_tree.ts';
@@ -29,7 +37,7 @@ import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusio
 import type { ProjectedRow } from '../../src/diffusion/project/lang_ladder.ts';
 import { FILE_NOT_WITHDRAWN_REASON, localCloseContext } from '../../src/diffusion/writers/files.ts';
 import { markdownWriter } from '../../src/diffusion/writers/markdown.ts';
-import { rdfWriter } from '../../src/diffusion/writers/rdf.ts';
+import { rdfWriter, withdrawConsolidated } from '../../src/diffusion/writers/rdf.ts';
 import type { DiffusionWriter, WriterSession } from '../../src/diffusion/writers/types.ts';
 import { xmlWriter } from '../../src/diffusion/writers/xml.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
@@ -324,7 +332,7 @@ async function publishTwoAndClose(c: Case, dir: string): Promise<void> {
  */
 describe('a run that loses the media volume before its close never ends as "nothing to consolidate"', () => {
 	for (const c of CASES) {
-		test(`${c.format}: the close refuses, the previous archive is still on the volume, the same close then succeeds`, async () => {
+		test(`${c.format}: the close refuses without naming a published file as missing, and lands once it is back`, async () => {
 			const dir = `${ROOT}/${c.dir}`;
 			await publishTwoAndClose(c, dir);
 			const session = await openRun(c);
@@ -342,17 +350,37 @@ describe('a run that loses the media volume before its close never ends as "noth
 				await expect(closeRun(session, events)).rejects.toMatchObject({
 					code: 'media.not_configured',
 				});
+				// a file of an absent volume is not a missing file: the job must not say so
+				expect(session.runSummary().errors).toEqual([]);
 			} finally {
 				gone.mockRestore();
 				rmSync(dir, { recursive: true, force: true });
 				renameSync(`${dir}.volume`, dir);
 			}
-			for (const name of c.consolidated) expect(existsSync(`${dir}/${name}`)).toBe(true);
+			// the same close lands once the volume is back (the previous set is cleared to prove it)
+			for (const name of c.consolidated) rmSync(`${dir}/${name}`);
 			const resumed = await openRun(c);
 			expect((await closeRun(resumed, events)).errors).toEqual([]);
 			for (const name of c.consolidated) expect(existsSync(`${dir}/${name}`)).toBe(true);
 		});
 	}
+});
+
+test('a volume that goes DURING the close: withdrawConsolidated refuses before it unlinks', () => {
+	const dir = `${ROOT}/withdraw_unmounted`;
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(`${dir}/old.zip`, 'x');
+	const gone = spyOn(mountedTree, 'assertMediaMounted').mockImplementation(() => {
+		throw new DedaloError('media.not_configured');
+	});
+	try {
+		expect(() => withdrawConsolidated(dir, ['old.zip'])).toThrow(DedaloError);
+	} finally {
+		gone.mockRestore();
+	}
+	expect(existsSync(`${dir}/old.zip`)).toBe(true);
+	withdrawConsolidated(dir, ['old.zip']); // control: mounted, it is withdrawn
+	expect(existsSync(`${dir}/old.zip`)).toBe(false);
 });
 
 /** The record files of the directory (everything but the consolidated set and temps). */

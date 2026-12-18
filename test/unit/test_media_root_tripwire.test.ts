@@ -1291,9 +1291,53 @@ describe('test media root — RULE 8: the job registry never lands in the instal
 /** Every raw creating call: the fs ones, the durable ones, the copies, Bun.write (it makes parents). */
 const RAW_MKDIR = /\b(?:mkdir|mkdirSync|mkdirDurably|mkdirDurablyAsync|cpSync|cp|Bun\.write)\s*\(/g;
 
-/** A file reaches the media root when it resolves it, by any of the resolvers… */
-const REACHES_MEDIA_ROOT =
-	/\bmedia\.rootPath\b|\b(?:requireMediaRoot|absoluteFromRelative|diffusionFilesRoot|formatTargetDir|markerStoreBase|buildMediaLocation|stagingDir|stagingBase|stagingBaseOf|uploadArtifactDir|mediaRoot|authMarkerDir|publishedTargetDir)\s*\(/;
+/** The modules whose exported functions hand out paths under the media root. */
+const PATH_MODULES = [
+	'src/core/media/',
+	'src/core/diffusion_bridge/published_files.ts',
+	'src/diffusion/targets/mediastore/',
+	'src/diffusion/writers/files.ts',
+];
+
+/** Every top-level function of a source: its name, its signature and its body. */
+function topLevelFunctions(source: string): { name: string; signature: string; body: string }[] {
+	return [
+		...source.matchAll(/^(?:export )?(?:async )?function (\w+)([\s\S]*?) \{\n([\s\S]*?)^\}/gm),
+	].map(([, name, signature, body]) => ({
+		name: name as string,
+		signature: signature as string,
+		body: body as string,
+	}));
+}
+
+/**
+ * The functions that answer a path under the media root, DERIVED: a body that reads
+ * `media.rootPath`, or calls one already derived, closed transitively. Only those that
+ * answer a string (a path) count.
+ */
+function rootPathFunctions(sources: Iterable<readonly [string, string]>): string[] {
+	const functions = [...sources]
+		.filter(([file]) => PATH_MODULES.some((module) => file.startsWith(module)))
+		.flatMap(([, text]) => topLevelFunctions(stripComments(text)))
+		.filter(({ signature }) => /\):\s*(?:Promise<)?string\b/.test(signature));
+	const derived = new Set<string>();
+	for (let before = -1; before !== derived.size; ) {
+		before = derived.size;
+		const reaches = new RegExp(
+			['\\bmedia\\.rootPath\\b', ...[...derived].map((name) => `\\b${name}\\s*\\(`)].join('|'),
+		);
+		for (const { name, body } of functions) if (reaches.test(body)) derived.add(name);
+	}
+	return [...derived].sort();
+}
+
+const ROOT_PATH_FUNCTIONS = rootPathFunctions(
+	scannedFiles().map((file) => [file, read(file)] as const),
+);
+/** A file reaches the media root when it reads it or calls a function that answers a path under it… */
+const REACHES_MEDIA_ROOT = new RegExp(
+	`\\bmedia\\.rootPath\\b|\\b(?:${ROOT_PATH_FUNCTIONS.join('|')})\\s*\\(`,
+);
 /** …or lives in a directory whose files are handed paths under it. */
 const MEDIA_DIRS = [
 	'src/core/media/',
@@ -1377,6 +1421,30 @@ describe('test media root — RULE 9: under the media root, a directory is creat
 		);
 	});
 
+	test('the path functions are derived, transitively, and the known ones are among them', () => {
+		// FLOOR: a derivation that broke would leave the census blind, not red.
+		for (const known of [
+			'requireMediaRoot',
+			'stagingBase',
+			'stagingDir',
+			'mediaRoot',
+			'markerStoreBase',
+			'diffusionFilesRoot',
+			'formatTargetDir',
+			'subtitlesPath',
+		]) {
+			expect(ROOT_PATH_FUNCTIONS, known).toContain(known);
+		}
+		expect(
+			rootPathFunctions([
+				[
+					'src/core/media/zz.ts',
+					'export function zzDir(a: string): string {\n\treturn join(zzRoot(), a);\n}\nfunction zzRoot(): string {\n\treturn config.media.rootPath;\n}\nexport function zzOther(): string {\n\treturn "x";\n}\n',
+				],
+			]),
+		).toEqual(['zzDir', 'zzRoot']);
+	});
+
 	test('controls: each spelling is seen, in a media directory and in any file that resolves the root', () => {
 		for (const call of [
 			'mkdirSync(d)',
@@ -1394,14 +1462,9 @@ describe('test media root — RULE 9: under the media root, a directory is creat
 				'tools/t/server/x.ts': 1,
 			});
 		}
-		for (const resolver of [
-			'stagingBase',
-			'mediaRoot',
-			'uploadArtifactDir',
-			'publishedTargetDir',
-		]) {
+		for (const resolver of ROOT_PATH_FUNCTIONS) {
 			expect(
-				rawMkdirSites([['src/core/api/x.ts', `mkdirSync(join(${resolver}(), 'a'))`]]),
+				rawMkdirSites([['src/core/api/x.ts', `mkdirSync(dirname(${resolver}(a, b)))`]]),
 				resolver,
 			).toEqual({ 'src/core/api/x.ts': 1 });
 		}

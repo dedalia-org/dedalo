@@ -77,6 +77,7 @@ import {
 	EXCLUSION_TOOL,
 	excludedElementTipos,
 } from '../api/excluded_elements.ts';
+import { checkpointErrorLines } from './run_report.ts';
 import type { DiffusionJobState } from './schema.ts';
 import { DIFFUSION_JOBS_TABLE, ensureDiffusionJobTables } from './schema.ts';
 
@@ -532,7 +533,9 @@ export async function requestCancel(
 			await finalizeQueuedJob(
 				job.job_id,
 				'cancelled',
-				failedJobResult(new DedaloError('diffusion.cancelled'), 'Process cancelled by user'),
+				failedJobResult(new DedaloError('diffusion.cancelled'), 'Process cancelled by user', {
+					errors: checkpointErrorLines(job.checkpoint),
+				}),
 			);
 		} else {
 			await notifyProgress(job.job_id);
@@ -909,23 +912,23 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 	// `msg` line is composed in SQL (the count is known only inside the UPDATE).
 	const runnerLost = JSON.stringify(toFailureRecord(new DedaloError('diffusion.runner_lost')));
 	const block = await staleRunBlock();
-	const swept = (await sql.unsafe(
-		`WITH stale AS (
-		     SELECT job_id,
-		            ($3::boolean OR COALESCE((spec->>'diffusion_element_tipo') = ANY($4::text[]), false)) AS blocked
-		       FROM "${DIFFUSION_JOBS_TABLE}"
-		      WHERE state = 'running'
-		        AND (heartbeat_at IS NULL OR heartbeat_at < now() - make_interval(secs => $1))
-		      FOR UPDATE SKIP LOCKED)
+	const swept = await withTransaction(async () => {
+		const lost = await lockStaleRuns(staleAfterSeconds);
+		return (await sql.unsafe(
+			`WITH stale AS (
+		     SELECT jobs.job_id, lost.kept,
+		            ($3::boolean OR COALESCE((jobs.spec->>'diffusion_element_tipo') = ANY($4::text[]), false)) AS blocked
+		       FROM jsonb_each($1::text::jsonb) AS lost(job_id, kept)
+		       JOIN "${DIFFUSION_JOBS_TABLE}" AS jobs ON jobs.job_id = lost.job_id::uuid)
 		 UPDATE "${DIFFUSION_JOBS_TABLE}" AS jobs
 		 SET state = CASE WHEN NOT stale.blocked AND jobs.attempt < jobs.max_attempts THEN 'queued' ELSE 'failed' END,
 		     runner = CASE WHEN NOT stale.blocked AND jobs.attempt < jobs.max_attempts THEN '{}'::jsonb ELSE jobs.runner END,
 		     heartbeat_at = NULL,
 		     finished_at = CASE WHEN NOT stale.blocked AND jobs.attempt < jobs.max_attempts THEN jobs.finished_at ELSE now() END,
 		     result = CASE
-		         WHEN stale.blocked THEN $5::text::jsonb || jsonb_build_object('msg', $6::text)
+		         WHEN stale.blocked THEN $5::text::jsonb || stale.kept || jsonb_build_object('msg', $6::text)
 		         WHEN jobs.attempt < jobs.max_attempts THEN jobs.result
-		         ELSE $2::text::jsonb || jsonb_build_object(
+		         ELSE $2::text::jsonb || stale.kept || jsonb_build_object(
 		             'msg', 'Interrupted after ' || jobs.attempt || ' attempts (runner lost)') END,
 		     totals = CASE
 		         WHEN stale.blocked THEN jobs.totals || jsonb_build_object('msg', $6::text)
@@ -937,7 +940,7 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 		 -- liveness could only ever cover the local deployment. The epoch fence is
 		 -- the structural closure: whichever process lost the row cannot write to
 		 -- it again, alive or not (PUB-13).
-		 -- FOR UPDATE SKIP LOCKED (DIFF-2): a runner INSIDE a fenced batch holds
+		 -- FOR UPDATE SKIP LOCKED (DIFF-2, lockStaleRuns): a runner INSIDE a fenced batch holds
 		 -- its row FOR KEY SHARE (jobs/target_fence.ts) — the sweeper skips it
 		 -- rather than revoke a lease whose batch is writing the target now.
 		 -- BLOCKED (R3 review MED-1): a re-queue starts a NEW run, so a lost run
@@ -949,17 +952,18 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 		 FROM stale
 		 WHERE jobs.job_id = stale.job_id AND jobs.state = 'running'
 		 RETURNING jobs.job_id, jobs.state, stale.blocked`,
-		[
-			staleAfterSeconds,
-			runnerLost,
-			block.all,
-			// A REAL array bind (re-review LOW-4): never a joined string the SQL
-			// splits again — an entry is matched exactly as the door matches it.
-			[...block.tipos],
-			JSON.stringify(toFailureRecord(block.error)),
-			block.msg,
-		],
-	)) as { job_id: string; state: string; blocked: boolean }[];
+			[
+				JSON.stringify(lost),
+				runnerLost,
+				block.all,
+				// A REAL array bind (re-review LOW-4): never a joined string the SQL
+				// splits again — an entry is matched exactly as the door matches it.
+				[...block.tipos],
+				JSON.stringify(toFailureRecord(block.error)),
+				block.msg,
+			],
+		)) as { job_id: string; state: string; blocked: boolean }[];
+	});
 	const requeued: string[] = [];
 	const failed: string[] = [];
 	const refused: string[] = [];
@@ -969,6 +973,31 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 		await notifyProgress(job.job_id);
 	}
 	return { requeued, failed, refused, refusedCode: block.error.code };
+}
+
+/**
+ * The stale rows, LOCKED for the sweep's transaction (so none can heartbeat or
+ * checkpoint before the UPDATE), each with what its failure record keeps of the
+ * lines its committed batches reported (jobs/run_report.ts). Nothing reported keeps
+ * no key — the batch the runner died in reported to nobody, so an empty list would
+ * claim more than is known.
+ */
+async function lockStaleRuns(
+	staleAfterSeconds: number,
+): Promise<Record<string, { errors?: string[] }>> {
+	const rows = (await sql.unsafe(
+		`SELECT job_id, checkpoint FROM "${DIFFUSION_JOBS_TABLE}"
+		  WHERE state = 'running'
+		    AND (heartbeat_at IS NULL OR heartbeat_at < now() - make_interval(secs => $1))
+		  FOR UPDATE SKIP LOCKED`,
+		[staleAfterSeconds],
+	)) as { job_id: string; checkpoint: unknown }[];
+	return Object.fromEntries(
+		rows.map(({ job_id, checkpoint }) => {
+			const errors = checkpointErrorLines(checkpoint);
+			return [job_id, errors.length === 0 ? {} : { errors }];
+		}),
+	);
 }
 
 /**

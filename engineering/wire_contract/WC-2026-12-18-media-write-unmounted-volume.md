@@ -29,8 +29,12 @@ longer looked empty to the readers that ask whether it is mounted.
 - A SQL publication still publishes its rows. Markers it could not write are now an error line of
   the run (before: the server log only). A marker store that was only busy (`diffusion.target_busy`)
   is not: `dbs/` was written and the next reconcile opens the media.
-- A cancelled or failed run's result carries `errors` too, when the run reported any: its committed
-  batches are published. The writer's lines keep up to half of the 50 a job row holds.
+- A cancelled or failed run's result carries `errors` too, `[]` when nothing was reported: its
+  committed batches are published. Cancelled while queued, it carries what its earlier attempts left.
+  A run whose runner was lost carries what its last committed batch had reported, and no `errors` key
+  when that was nothing (the batch it died in told nobody). The report panel's "errors were not kept"
+  note follows the missing key, so it now shows only there.
+- The run's lines and the writer's share the 50 a job row holds, half each when both overflow.
 - A file run whose volume goes before its close ends `failed` with its checkpoint and run ledger
   kept, never `completed` with "nothing to consolidate".
 - The public-tier scan does not compare the stores of an unmounted volume: `detail.unreachable`

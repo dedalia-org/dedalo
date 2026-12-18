@@ -63,6 +63,13 @@ async function claimThisJob(jobId: string): Promise<JobLease> {
 	return { job_id: jobId, attempt };
 }
 
+/** A checkpoint whose committed batches reported one line of the run and one of its writer. */
+const REPORTED = {
+	v: 2,
+	batch_seq: 1,
+	errors: ['zz run line'],
+	writer: { errors: ['zz writer line'] },
+};
 const OWNER_A = 424201;
 const OWNER_B = 424202;
 const createdJobIds: string[] = [];
@@ -277,10 +284,10 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		// Past the budget: interrupted → failed.
 		await sql.unsafe(
 			`UPDATE "${DIFFUSION_JOBS_TABLE}"
-			 SET state = 'running', attempt = 3,
+			 SET state = 'running', attempt = 3, checkpoint = $2::text::jsonb,
 			     heartbeat_at = now() - interval '1 hour'
 			 WHERE job_id = $1`,
-			[victim.job.job_id],
+			[victim.job.job_id, JSON.stringify(REPORTED)],
 		);
 		const sweep2 = await sweepStaleJobs(20);
 		expect(sweep2.failed).toContain(victim.job.job_id);
@@ -290,6 +297,45 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		// The persisted outcome is a converter-made FAILURE RECORD, not a bare msg.
 		expect(failedRow?.result?.ok).toBe(false);
 		expect((failedRow?.result?.error as { code?: string })?.code).toBe('diffusion.runner_lost');
+		// What its committed batches reported is still owed (jobs/run_report.ts).
+		expect(failedRow?.result?.errors).toEqual(['zz run line', 'zz writer line']);
+	});
+
+	test('a lost run that had reported nothing keeps no `errors` key: the batch it died in told nobody', async () => {
+		const lost = await enqueueDiffusionJob({
+			ownerUserId: OWNER_A,
+			clientProcessId: `process_diffusion_${OWNER_A}_jobtest7_jobsec1`,
+			spec: spec('jobtest7', 'jobsec1'),
+		});
+		createdJobIds.push(lost.job.job_id);
+		await sql.unsafe(
+			`UPDATE "${DIFFUSION_JOBS_TABLE}"
+			 SET state = 'running', attempt = 3, max_attempts = 3,
+			     heartbeat_at = now() - interval '1 hour'
+			 WHERE job_id = $1`,
+			[lost.job.job_id],
+		);
+		expect((await sweepStaleJobs(20)).failed).toContain(lost.job.job_id);
+		const row = await getJobById(lost.job.job_id);
+		expect(row?.state).toBe('failed');
+		expect(Object.keys(row?.result ?? {})).not.toContain('errors');
+	});
+
+	test('a re-queued run cancelled while it waits tells what its earlier attempt reported', async () => {
+		const waiting = await enqueueDiffusionJob({
+			ownerUserId: OWNER_A,
+			clientProcessId: `process_diffusion_${OWNER_A}_jobtest8_jobsec1`,
+			spec: spec('jobtest8', 'jobsec1'),
+		});
+		createdJobIds.push(waiting.job.job_id);
+		await sql.unsafe(
+			`UPDATE "${DIFFUSION_JOBS_TABLE}" SET checkpoint = $2::text::jsonb WHERE job_id = $1`,
+			[waiting.job.job_id, JSON.stringify(REPORTED)],
+		);
+		expect((await requestCancel(waiting.job.client_process_id, OWNER_A)).cancelled).toBe(true);
+		const row = await getJobById(waiting.job.job_id);
+		expect(row?.state).toBe('cancelled');
+		expect(row?.result?.errors).toEqual(['zz run line', 'zz writer line']);
 	});
 
 	test('lookups are owner-scoped (admin scope = null sees all)', async () => {
