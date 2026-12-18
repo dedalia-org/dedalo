@@ -32,6 +32,9 @@
 # a deletion older than 14 runs IS eventually propagated (this is a backup, not an
 # archive), and a restore of a partially damaged tree means picking the newest
 # generation that predates the damage, which is why the directory names are dates.
+# A generation stamped LATER than this run's own clock takes no slot (RCZ-268): it was
+# written while the host's clock ran ahead. Counted, such names would push out every
+# genuine generation, the one just made included, so they are left alone and NAMED.
 #
 # HARD LINKS ARE A LOAD-BEARING PROPERTY OF THE COPY, NOT OF THE DATA. Editing a
 # file in a generation in place would silently edit it in every generation that
@@ -224,13 +227,21 @@ fi
 trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"' EXIT
 trap 'exit 1' INT TERM HUP
 
-# The newest existing generation, by name — the names are timestamps, so the
+STAMP=$(date '+%Y-%m-%d_%H%M%S')
+
+# The generations, split at THIS run's clock (RCZ-268, the rule RCY-361 gave the
+# database dumps). Stamps compare as strings: fixed width, most significant first;
+# LC_ALL=C so a locale's collation cannot reorder them.
+generations() { ls -1 "$DEST" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$' | LC_ALL=C sort; }
+generations_until_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") <= (now "")'; }
+generations_after_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") > (now "")'; }
+
+# The newest genuine generation, by name — the names are timestamps, so the
 # lexical order IS the chronological one. It becomes --link-dest, and it is read
 # before anything is written so a failed run cannot change what the next one links
 # against.
-previous=$(ls -1 "$DEST" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$' | sort | tail -n 1)
+previous=$(generations_until_now | tail -n 1)
 
-STAMP=$(date '+%Y-%m-%d_%H%M%S')
 TARGET="$DEST/$STAMP"
 # A generation is built under a name that is NOT a generation name and moved into
 # place when it is complete, so an interrupted run can never be mistaken for a
@@ -279,13 +290,22 @@ ln -sfn "$STAMP" "$DEST/latest" 2>/dev/null || true
 
 # RETENTION, after a successful run only. It removes ONLY entries that match the
 # generation name pattern exactly — never `latest`, never an .incomplete_ tree,
-# never anything an operator left in this directory.
-generations=$(ls -1 "$DEST" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$' | sort)
-count=$(printf '%s\n' "$generations" | grep -c '^[0-9]' || true)
+# never anything an operator left in this directory, never a generation stamped
+# later than this run, and never the one this run just made.
+future=$(generations_after_now)
+if [ -n "$future" ]; then
+	{
+		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: WARNING — generations in '$DEST' are stamped LATER than this run's clock ($STAMP):"
+		printf '%s\n' "$future" | sed 's/^/  /'
+		echo "  They were written while this host's clock ran ahead (or were put here by hand). They are NOT counted toward --keep and NOT removed: counted, they would push out every genuine generation. Check the clock (timedatectl), then move or remove them once checked; when the real time passes their stamps they rejoin the series by themselves."
+	} >&2
+fi
+count=$(generations_until_now | wc -l)
 if [ "$count" -gt "$KEEP" ]; then
 	drop=$((count - KEEP))
-	printf '%s\n' "$generations" | head -n "$drop" | while read -r old; do
+	generations_until_now | head -n "$drop" | while read -r old; do
 		[ -n "$old" ] || continue
+		[ "$old" = "$STAMP" ] && continue
 		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: retention: removing generation $old (keeping $KEEP)"
 		rm -rf "$DEST/$old"
 	done

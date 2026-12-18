@@ -1731,6 +1731,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-10-03-publication-hosts-widget`.
 
+- **The media and private backups no longer lose their good copies after the host's clock ran ahead.**
+
+    If a host's clock ran ahead for some nights, the backup kept generations stamped in the future. Once the clock was corrected, retention counted them as the newest and removed the genuine ones, the copy it had just made included, and still reported success. Generations stamped later than the run are now left out of the count and named in the backup's log; the copy just made is never removed. If the log names any, check the clock, then move or remove those directories.
+
 - **The user activity panel now shows each user's whole history on new installations too; the daily activity statistics are saved every night.**
 
     The activity panel of a user record shows the user's whole history from saved daily statistics,
