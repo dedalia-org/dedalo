@@ -114,9 +114,16 @@ function queryOption(rqo: Rqo): string {
 	return query;
 }
 
-/** Read an optional section-tipo scope (accepts a string or string[]). */
-function optionScope(options: Record<string, unknown> | undefined): string[] | undefined {
-	const value = options?.section_tipo;
+/**
+ * Read an optional section-tipo scope (accepts a string or string[]) from `key`:
+ * `section_tipo` for a query; `compare_scope` for a SEEDED search, whose
+ * `section_tipo` is the seed's own address (neighbourScope).
+ */
+function optionScope(
+	options: Record<string, unknown> | undefined,
+	key: 'section_tipo' | 'compare_scope' = 'section_tipo',
+): string[] | undefined {
+	const value = options?.[key];
 	if (typeof value === 'string' && value !== '') return [value];
 	if (Array.isArray(value)) {
 		const out = value.filter((x): x is string => typeof x === 'string' && x !== '');
@@ -208,6 +215,23 @@ async function passageSearch(
 	return envelope(passages, msg, context);
 }
 
+/**
+ * Where a seed's neighbours are looked for: `options.compare_scope`, else the seed
+ * section's configured comparison scope (properties.rag.context.compare_scope;
+ * the seed's own section when it declares none) — the scope tool_identify's
+ * cluster uses. Never the seed's `section_tipo` option: that one says where the
+ * SEED is, and reading it as the scope made the configured one dead (RCZ-162).
+ */
+async function neighbourScope(
+	options: Record<string, unknown> | undefined,
+	seedSectionTipo: string,
+): Promise<string[]> {
+	return (
+		optionScope(options, 'compare_scope') ??
+		(await new RagConfig(defaultOntologyPort()).getCompareScope(seedSectionTipo))
+	);
+}
+
 /** similar_to (records similar to a seed). */
 async function similarToAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 	if (!isRagEnabled()) return disabled();
@@ -224,7 +248,7 @@ async function similarToAction(rqo: Rqo, context: RagApiContext): Promise<ApiRes
 		sectionTipo,
 		sectionId,
 		clampTopK(rqo.options?.limit),
-		optionScope(rqo.options),
+		await neighbourScope(rqo.options, sectionTipo),
 		optionGroup(rqo.options),
 	);
 	return envelope(hits, 'ok', context);
@@ -454,8 +478,7 @@ async function similarObjectsAction(rqo: Rqo, context: RagApiContext): Promise<A
 	const seed = readSeed(rqo.options);
 	if (seed === null) return badRequest('Missing or invalid seed (section_tipo, section_id)');
 
-	const ragConfig = new RagConfig(defaultOntologyPort());
-	const scope = optionScope(rqo.options) ?? (await ragConfig.getCompareScope(seed.sectionTipo));
+	const scope = await neighbourScope(rqo.options, seed.sectionTipo);
 	// The request may name a mode; when it does not, the installation's default
 	// decides (DEDALO_RAG_IMAGE_HYBRID, true ⇒ hybrid — which is what a heritage
 	// collection wants, since pure visual similarity confuses a bronze coin with a

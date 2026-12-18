@@ -59,6 +59,7 @@ import type { Principal } from '../../core/security/permissions.ts';
 import { runWithRequestContext } from '../../core/security/request_context.ts';
 import { htmlToPlainText } from './component_text.ts';
 import type { RagEmbedGroup } from './config.ts';
+import { isSettledRefusal } from './read_failure.ts';
 
 /**
  * The index-time identity: an explicit superuser, NOT `undefined`. `undefined`
@@ -204,7 +205,7 @@ async function effectiveEmbedMap(ddoMap: Ddo[], deps: EmbedSourceDeps): Promise<
 			out.push(ddo); // explicit author intent wins
 			continue;
 		}
-		const relation = await deps.isRelation(ddo.tipo).catch(() => false);
+		const relation = await deps.isRelation(ddo.tipo);
 		out.push({ ...ddo, mode: relation ? 'list' : 'edit' });
 	}
 	return out;
@@ -223,9 +224,10 @@ export interface ResolveEmbedDocsInput {
 
 /**
  * Resolve every group of a record into its per-lang composite documents.
- * One matrix read serves ALL groups. Soft failures (missing record) → []; a
- * single misauthored ddo is dropped LOUDLY but deterministically (the doc stays
- * stable across re-index, so the hash-diff still converges).
+ * One matrix read serves ALL groups. A missing record → []; a single misauthored
+ * ddo is dropped LOUDLY but deterministically (the doc stays stable across
+ * re-index, so the hash-diff still converges). A read that FAILED throws: the
+ * answer is then unknown, not empty, and the indexer keeps what it stores.
  */
 export async function resolveEmbedDocs(
 	input: ResolveEmbedDocsInput,
@@ -251,7 +253,7 @@ export async function resolveEmbedDocs(
 		// old extract() rule, lifted from component to group granularity).
 		let usesLangs = false;
 		for (const entry of topLevel) {
-			if (await deps.entryUsesLangs(entry.tipo).catch(() => false)) {
+			if (await deps.entryUsesLangs(entry.tipo)) {
 				usesLangs = true;
 				break;
 			}
@@ -323,9 +325,13 @@ async function resolveGroupDocInner(
 				/* allowOwnConfigChildren */ true,
 			);
 		} catch (error) {
-			// Loud but deterministic: a misauthored entry (unknown tipo) is dropped
-			// the same way on every re-index, so the doc/hash stays stable. Never
-			// silently — the operator must see the map is wrong.
+			// COULD NOT READ is not NO CONTENT (RCZ-175): a dropped connection or a
+			// statement timeout here would leave the doc without this text, and the
+			// indexer would prune the stored vectors as content gone.
+			if (!isSettledRefusal(error)) throw error;
+			// Loud but deterministic: a misauthored entry is dropped the same way on
+			// every re-index, so the doc/hash stays stable. Never silently — the
+			// operator must see the map is wrong.
 			console.error(
 				`rag: embed group '${group.id}' entry '${entry.tipo}' failed to resolve for ${input.sectionTipo}-${input.sectionId}: ${String(error)}`,
 			);
@@ -334,7 +340,7 @@ async function resolveGroupDocInner(
 		const harvest = harvestLeafText(emission.items);
 		if (harvest.text === '') continue;
 
-		const label = (await deps.labelOf(entry.tipo, lang).catch(() => null)) ?? entry.tipo;
+		const label = (await deps.labelOf(entry.tipo, lang)) ?? entry.tipo;
 		parts.push(`## ${label}\n${harvest.text}`);
 		contributors.push({
 			componentTipo: entry.tipo,

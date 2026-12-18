@@ -25,18 +25,21 @@
  *    saw is what determines whether the vector is stale, so changing the
  *    downscale cap must invalidate the cache.
  *
- * Every failure returns null. A missing derivative, an unreadable file, a dead
- * ImageMagick — none of them may fail the record's indexing pass; the image is
- * simply not indexed this time round.
+ * NULL MEANS "NO PICTURE", never "could not read it" (RCZ-175). No derivative on
+ * disk, an empty file, a component that cannot be embedded: null, and the caller
+ * PRUNES the stored vector. A read that failed — the database, the disk, a media
+ * root that is not there (an unmounted volume) — THROWS: the picture may well
+ * exist, so the caller keeps the vector and retries. A dead ImageMagick is neither:
+ * the dimensions stay unknown and the full-size derivative is embedded.
  *
- * But a null that is MISCONFIGURATION is logged as an error naming the component
+ * A null that is MISCONFIGURATION is logged as an error naming the component
  * first (a master-only default tier, a non-image tipo in the descriptor, a
  * translatable media component — see embeddingMediaIdentity). The caller cannot
  * tell those from bad luck, and it PRUNES the stored vector either way, so a
  * silent null would be a feature quietly switching itself off.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,6 +57,7 @@ import {
 	type MediaPathOptions,
 	mediaThumbLocation,
 	mediaUrlOf,
+	requireMediaRoot,
 } from '../../core/media/path.ts';
 import { isMasterQuality } from '../../core/media/protection.ts';
 import {
@@ -65,6 +69,7 @@ import { runWithRequestLangs } from '../../core/resolve/request_lang.ts';
 import { runWithRequestContext } from '../../core/security/request_context.ts';
 import { readComponentText } from './component_text.ts';
 import { RAG_SYSTEM_PRINCIPAL } from './embed_source.ts';
+import { isSettledRefusal } from './read_failure.ts';
 
 /**
  * The version tag mixed into every image hash — bump to force a re-embed.
@@ -136,9 +141,16 @@ function resolveExistingSource(
 		if (extension === '' || seen.has(extension)) continue;
 		seen.add(extension);
 		const location = buildMediaLocation(spec, identity, quality, extension, options);
-		if (existsSync(location.absolutePath)) return location.absolutePath;
+		if (fileIsThere(location.absolutePath)) return location.absolutePath;
 	}
+	// "Not there" under a root that is not there itself says nothing about the picture.
+	statSync(requireMediaRoot(options.mediaRoot));
 	return null;
+}
+
+/** Whether the file exists; an error that is not "no such file" is the disk's, and throws. */
+function fileIsThere(path: string): boolean {
+	return statSync(path, { throwIfNoEntry: false }) !== undefined;
 }
 
 /**
@@ -232,7 +244,7 @@ async function boundedEncoderInput(
 /**
  * Read one media component of one record as embeddable bytes. Returns null when
  * there is nothing to embed — no media model, a master-only tier, no derivative
- * on disk, or an unreadable file.
+ * on disk; throws when the answer could not be read (header).
  */
 export async function extractImageForEmbedding(input: {
 	componentTipo: string;
@@ -317,6 +329,7 @@ export async function extractImageForEmbedding(input: {
 		}
 	} catch (error) {
 		console.warn(`[rag_image] extraction failed for ${sectionTipo}/${sectionId}: ${String(error)}`);
+		if (!isSettledRefusal(error)) throw error;
 		return null;
 	}
 }
@@ -434,8 +447,13 @@ export async function buildImageContextSummary(input: {
 							if (value === '') continue;
 							parts.push(`${role}: ${value}`);
 							contributors.push(componentTipo);
-						} catch {
-							// One unreadable role must not cost the record its summary.
+						} catch (error) {
+							// A misauthored role must not cost the record its summary; one
+							// that could not be READ must not cost it that role (RCZ-175).
+							if (!isSettledRefusal(error)) throw error;
+							console.error(
+								`[rag_image] context role '${role}' (${componentTipo}) refused for ${input.sectionTipo}/${input.sectionId}: ${String(error)}`,
+							);
 						}
 					}
 					return { text: parts.join(SUMMARY_SEPARATOR), contributors };

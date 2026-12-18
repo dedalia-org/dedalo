@@ -227,6 +227,20 @@ describe('indexRecordImages', () => {
 		expect(calls.stale).toEqual([['test88', 'lg-nolan', 'test-multimodal', 0]]);
 	});
 
+	test('a picture that could not be READ keeps its vector and is retried (RCZ-175)', async () => {
+		const { store, calls } = fakeStore(new Map([['test88|lg-nolan|0', 'stored']]));
+		const { image } = fakeImageDeps({
+			extract: async () => {
+				throw new Error('EIO: i/o error, read');
+			},
+		});
+		const indexer = buildIndexer({ store, image });
+
+		expect(await indexer.indexRecordImages(LOCATOR)).toBe(false); // the marker stays
+		expect(calls.upserts).toEqual([]);
+		expect(calls.stale).toEqual([]);
+	});
+
 	test('an embed failure writes nothing, prunes nothing, and is retryable', async () => {
 		const { store, calls } = fakeStore();
 		// The provider contract is [] on ANY failure — never a partial batch.

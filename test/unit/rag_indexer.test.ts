@@ -132,6 +132,27 @@ describe('RagIndexer group hash-diff', () => {
 		expect(store.staleCalls.length).toBe(1); // stale-prune still runs (idempotent)
 	});
 
+	test('a record that could not be READ is retried, and nothing it stores is pruned (RCZ-175)', async () => {
+		const store = new FakeStore();
+		store.hashes = hashesFor('what the store holds');
+		const ontology = fakeOntology({ embed: [CARD_GROUP] });
+		const indexer = new RagIndexer({
+			ontology,
+			config: new RagConfig(ontology),
+			store,
+			provider: new SpyProvider(64),
+			langs: [],
+			nolan: 'lg-nolan',
+			resolveDocs: async () => {
+				throw new Error('Connection closed');
+			},
+			recordTitle: async () => TITLE,
+		});
+		expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(false);
+		expect(store.staleCalls.length + store.modalityDeletes.length + store.upserts.length).toBe(0);
+		expect(store.recordDeleted).toBe(false);
+	});
+
 	// RCY-087: WHO fed the text is part of what the ACL reads, so a changed
 	// contributor record must rewrite the row even when the text is the same.
 	// The stored hashes are built from OTHER contributors (or are a pre-law

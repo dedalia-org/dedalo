@@ -12,6 +12,7 @@ import {
 } from '../../src/ai/rag/embed_source.ts';
 import type { Ddo } from '../../src/core/concepts/ddo.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { buildDataItem } from '../../src/core/resolve/component_data.ts';
 import { currentDataLang } from '../../src/core/resolve/request_lang.ts';
 import { currentPrincipal } from '../../src/core/security/request_context.ts';
@@ -217,13 +218,39 @@ describe('resolveEmbedDocs', () => {
 			INPUT,
 			fakeDeps({
 				emitDdo: async (ddo, m, r, row, mode, lang, c, emission) => {
-					if (ddo.tipo === 'test138') throw new Error('unknown ddo tipo');
+					if (ddo.tipo === 'test138') throw new DedaloError('request.invalid_tipo');
 					return fakeEmit(ddo, m, r, row, mode, lang, c, emission);
 				},
 			}),
 		);
 		const spa = docs.find((d) => d.lang === 'lg-spa');
 		expect(spa!.text).toBe('## Título\nMoneda de plata');
+	});
+
+	test('a read that FAILED throws — never a document without that entry (RCZ-175)', async () => {
+		// A driver error, an I/O error, a retryable engine refusal: the answer is unknown,
+		// and a doc missing the entry would make the indexer prune what it stores.
+		for (const failure of [
+			new Error('Connection closed'),
+			Object.assign(new Error('statement timeout'), { errno: '57014' }),
+			new DedaloError('rate.limited'),
+		]) {
+			const failing: EmbedSourceDeps['emitDdo'] = async (ddo, m, r, row, mode, lang, c, e) => {
+				if (ddo.tipo === 'test138') throw failure;
+				return fakeEmit(ddo, m, r, row, mode, lang, c, e);
+			};
+			await expect(resolveEmbedDocs(INPUT, fakeDeps({ emitDdo: failing }))).rejects.toBe(failure);
+		}
+		// the three lookups beside the emission answer the same way
+		const down = async () => {
+			throw new Error('Connection closed');
+		};
+		for (const dep of ['isRelation', 'entryUsesLangs', 'labelOf'] as const) {
+			const groups = [{ id: 'g', ddoMap: [{ ...TITLE_DDO, mode: undefined }] }] as never;
+			await expect(
+				resolveEmbedDocs({ ...INPUT, groups }, fakeDeps({ [dep]: down })),
+			).rejects.toThrow('Connection closed');
+		}
 	});
 
 	test('MODE RULE: explicit mode honored verbatim; absent mode defaults literal→edit, relation→list', async () => {

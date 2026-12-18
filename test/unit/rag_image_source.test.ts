@@ -2,17 +2,20 @@
  * The RAG image source — the two decisions that must never regress silently:
  * which derivative tier may be read, and what makes a stored image vector stale.
  *
- * `extractImageForEmbedding` itself needs a real media tree, so it is covered by
- * the end-to-end ingest test rather than here; what lives here is the pure logic
- * that guards the archival masters and the cache key.
+ * `extractImageForEmbedding`'s happy path needs a real media tree, so the end-to-end
+ * ingest test covers it; what lives here is the pure logic that guards the archival
+ * masters and the cache key, and the two answers it gives when it returns no picture.
  */
 // Migrated to the generic `test` TLD 2026-08-20 (AGENTS.md hard rule). The tipos
 // here are OPAQUE IDENTIFIERS — this gate builds and inspects a descriptor, it never
 // reads a record — so the migration is a rename.
 
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
 import {
 	embeddingMediaIdentity,
+	extractImageForEmbedding,
 	IMAGE_HASH_VERSION,
 	imageSourceHash,
 	qualityIsEmbeddable,
@@ -20,7 +23,12 @@ import {
 import { endpointIsLocal } from '../../src/ai/rag/multimodal_config.ts';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
-import { mediaThumbLocation, mediaThumbUrl } from '../../src/core/media/path.ts';
+import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
+import {
+	buildMediaLocation,
+	mediaThumbLocation,
+	mediaThumbUrl,
+} from '../../src/core/media/path.ts';
 import { filterPublicQualities, masterQualities } from '../../src/core/media/protection.ts';
 
 describe('qualityIsEmbeddable', () => {
@@ -207,5 +215,32 @@ describe('mediaThumbUrl', () => {
 		expect(mediaThumbUrl(spec, identity, options)).toBe(
 			`${config.media.webBase}${location?.relativePath}`,
 		);
+	});
+});
+
+describe('extractImageForEmbedding: no picture is null; a picture that could not be read throws (RCZ-175)', () => {
+	const PICTURE = { componentTipo: 'test99', sectionTipo: 'test3', sectionId: 946799, maxPx: 512 };
+
+	test('no derivative on disk: null — the caller may prune', async () => {
+		expect(await extractImageForEmbedding(PICTURE)).toBeNull();
+	});
+
+	test('a derivative the disk cannot answer for throws — nobody prunes on it', async () => {
+		// A symlink onto itself: every stat of it fails (ELOOP), the way an I/O error does.
+		const spec = mediaTypeOf('component_image') as NonNullable<ReturnType<typeof mediaTypeOf>>;
+		const { absolutePath } = buildMediaLocation(
+			spec,
+			{ ...PICTURE, lang: null },
+			spec.defaultQuality,
+			spec.managedExtensions[0] as string,
+			await resolveMediaPathOptions(PICTURE.componentTipo, PICTURE.sectionTipo, PICTURE.sectionId),
+		);
+		mkdirSync(dirname(absolutePath), { recursive: true });
+		symlinkSync(absolutePath, absolutePath);
+		try {
+			await expect(extractImageForEmbedding(PICTURE)).rejects.toThrow('ELOOP');
+		} finally {
+			rmSync(absolutePath, { force: true });
+		}
 	});
 });

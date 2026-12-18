@@ -22,6 +22,12 @@
  *     OPEN    nested pair test52 @ test2   — readable
  *     DENIED  nested pair test162 @ test2  — CONTROL holds 0
  *     LEGACY  contributors without `gated` — a pre-law row
+ *   CROSS-SECTION pairs (RCZ-291) — the pair's own section decides, not the host's:
+ *     CROSS_DENIED   host test3, pair test54 @ test2 — 0 there, 1 on the host
+ *     CROSS_OPEN     host test2, pair test54 @ test3 — 1 there, 0 on the host
+ *
+ * Mutants (red here): the nested check off → CONTROL matches DENIED; a row without
+ * `gated` admitted → LEGACY; a pair judged at `candidate.sectionTipo` → both CROSS legs.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -61,6 +67,12 @@ const DENIED = 946752;
 const LEGACY = 946753;
 const ALL_IDS = [OPEN, DENIED, LEGACY];
 
+/** A component CONTROL reads on test3 and holds 0 on at test2. */
+const CROSS_COMPONENT = 'test54';
+const CROSS_DENIED = { host: 'test3', hostFilter: 'test101', pairSection: 'test2', id: 946754 };
+const CROSS_OPEN = { host: 'test2', hostFilter: FILTER, pairSection: 'test3', id: 946755 };
+const CROSS = [CROSS_DENIED, CROSS_OPEN];
+
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const textProvider = new DeterministicHashProvider();
 let control: Principal;
@@ -70,6 +82,24 @@ function contributorsFor(id: number): unknown[] {
 	if (id === LEGACY) return [base];
 	const nested = id === DENIED ? DENIED_NESTED : READABLE_NESTED;
 	return [{ ...base, gated: [{ sectionTipo: SECTION, componentTipo: nested }] }];
+}
+
+/** The cross-section rows: same text, the one nested pair on ANOTHER section. */
+function crossRow(cross: (typeof CROSS)[number], embedding: number[]): EmbeddingRow {
+	return {
+		...groupRow(cross.id, embedding),
+		sectionTipo: cross.host,
+		componentTipo: 'rag:zzcross',
+		chunkMeta: {
+			contributors: [
+				{
+					componentTipo: TOP_LEVEL,
+					sectionTipos: [cross.host],
+					gated: [{ sectionTipo: cross.pairSection, componentTipo: CROSS_COMPONENT }],
+				},
+			],
+		},
+	};
 }
 
 function groupRow(sectionId: number, embedding: number[]): EmbeddingRow {
@@ -99,6 +129,10 @@ async function sweep(): Promise<void> {
 		await deleteRecordChunks(SECTION, id);
 		await cleanScratchRecord(SECTION, id);
 	}
+	for (const { host, id } of CROSS) {
+		await deleteRecordChunks(host, id);
+		await cleanScratchRecord(host, id);
+	}
 }
 
 beforeAll(async () => {
@@ -110,9 +144,17 @@ beforeAll(async () => {
 			relation: { [FILTER]: [{ ...doorProjectLocator(), from_component_tipo: FILTER }] },
 		});
 	}
+	for (const { host, hostFilter, id } of CROSS) {
+		await createScratchRecord(host, id, {
+			relation: { [hostFilter]: [{ ...doorProjectLocator(), from_component_tipo: hostFilter }] },
+		});
+	}
 	const [vector] = await textProvider.embed([`Ceca nested target text ${TOKEN}`]);
 	if (!vector) throw new Error('rcy087 fixture: provider returned no vector');
-	await upsertEmbeddingRows(ALL_IDS.map((id) => groupRow(id, vector)));
+	await upsertEmbeddingRows([
+		...ALL_IDS.map((id) => groupRow(id, vector)),
+		...CROSS.map((cross) => crossRow(cross, vector)),
+	]);
 	control = await resolvePrincipal(DOOR_CONTROL_USER_ID);
 });
 
@@ -145,6 +187,18 @@ describe('RCY-087 — declared nested ddos gate a group chunk', () => {
 		const hits = await semanticSearch(control, TOKEN, 10, [SECTION], 'zznested');
 		expect(hits.map((hit) => hit.section_id)).toEqual([OPEN]);
 		expect(hits.every((hit) => hit.section_id !== DENIED)).toBe(true);
+	});
+
+	test('a nested pair is judged at ITS section: a grant on the host neither opens nor closes it', async () => {
+		// the contrast is live, both ways round
+		expect(await getPermissions(control, 'test3', CROSS_COMPONENT)).toBeGreaterThanOrEqual(1);
+		expect(await getPermissions(control, 'test2', CROSS_COMPONENT)).toBe(0);
+		const crossIds = async (principal: Principal) =>
+			(await semanticSearch(principal, TOKEN, 10, ['test2', 'test3'], 'zzcross'))
+				.map((hit) => hit.section_id)
+				.sort();
+		expect(await crossIds(SUPERUSER)).toEqual([CROSS_DENIED.id, CROSS_OPEN.id]);
+		expect(await crossIds(control)).toEqual([CROSS_OPEN.id]);
 	});
 
 	test('a group row indexed before the law (no `gated` record) is withheld from everyone', async () => {

@@ -24,7 +24,9 @@
  * components/sections fed the doc — the ask-path egress input).
  *
  * All failures are SOFT: a read/embed/store error returns false so the queue
- * retries; nothing throws into the caller. No module-global mutable state — every
+ * retries, and the stored vectors of what could not be read or embedded stay
+ * (RCY-241, RCZ-175: "could not read" is never "no content" — read_failure.ts);
+ * nothing throws into the caller. No module-global mutable state — every
  * dependency is injected; `buildRagIndexer()` wires the production defaults.
  */
 
@@ -206,14 +208,22 @@ export class RagIndexer {
 			const lang = this.deps.nolan; // an image has no language
 			liveKeys.add(`${componentTipo}|${lang}`);
 
-			const extracted = await image.extract({
-				componentTipo,
-				sectionTipo: locator.sectionTipo,
-				sectionId: locator.sectionId,
-				maxPx: image.maxPx,
-			});
+			let extracted: ExtractedImage | null;
+			try {
+				extracted = await image.extract({
+					componentTipo,
+					sectionTipo: locator.sectionTipo,
+					sectionId: locator.sectionId,
+					maxPx: image.maxPx,
+				});
+			} catch {
+				// Could not READ the picture (logged by the extractor): the keepStored
+				// rule — write nothing, prune nothing, the queue retries (RCZ-175).
+				embedFailure = true;
+				continue;
+			}
 			if (extracted === null) {
-				// No readable derivative — prune anything stored for it before. The
+				// No picture — prune anything stored for it before. The
 				// extractor logs the cases that are misconfiguration rather than
 				// bad luck (master-only tier, non-image tipo, translatable media),
 				// because this prune cannot distinguish them and must not be the
