@@ -56,18 +56,19 @@ const is_alpha = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 /** HTML whitespace (tab, LF, FF, CR, space). */
 const is_space = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
 
-/**
- * MAP_DATA_TEXT
- * @param {string} html - stored rich text
- * @param {function(string): string} render - applied to each data-state run
- * @returns {string} html with every data-state run replaced by render(run)
- */
-export const map_data_text = (html, render) => {
-	if (html.indexOf('<') === -1) {
-		return render(html);
-	}
+/** The tokenizer's lower-casing: ASCII letters only, one code unit for one. */
+const ascii_lower = (text) => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
-	let out = '';
+/**
+ * WALK_HTML
+ * The string in order, as data-state runs (possibly empty) and the markup between them.
+ * A raw-text body belongs to its start tag's markup.
+ * @param {string} html - stored rich text
+ * @param {function(string): void} on_text
+ * @param {function(string): void} on_markup
+ * @returns {void}
+ */
+const walk_html = (html, on_text, on_markup) => {
 	let run_start = 0;
 	let at = html.indexOf('<');
 	while (at !== -1) {
@@ -79,16 +80,62 @@ export const map_data_text = (html, render) => {
 		}
 		const end =
 			markup.raw_text === null ? markup.end : raw_text_end(html, markup.end, markup.raw_text);
-		out += render(html.slice(run_start, at)) + html.slice(at, end);
+		on_text(html.slice(run_start, at));
+		on_markup(html.slice(at, end));
 		if (end >= html.length) {
-			return out;
+			return;
 		}
 		run_start = end;
 		at = html.indexOf('<', end);
 	}
 
-	return out + render(html.slice(run_start));
+	on_text(html.slice(run_start));
+}; //end walk_html
+
+/**
+ * MAP_DATA_TEXT
+ * @param {string} html - stored rich text
+ * @param {function(string): string} render - applied to each data-state run
+ * @returns {string} html with every data-state run replaced by render(run)
+ */
+export const map_data_text = (html, render) => {
+	let out = '';
+	walk_html(
+		html,
+		(run) => {
+			out += render(run);
+		},
+		(markup) => {
+			out += markup;
+		},
+	);
+
+	return out;
 }; //end map_data_text
+
+/**
+ * SPLIT_PARAGRAPHS
+ * The string cut at every `<p>` and `</p>` TAG (the separators are dropped, as
+ * String.split does). The same characters inside an attribute value are not a
+ * separator: cut there, the rest of the value was read as markup of its own.
+ * @param {string} html - stored rich text
+ * @returns {Array<string>} at least one fragment
+ */
+export const split_paragraphs = (html) => {
+	const fragments = [''];
+	const keep = (part) => {
+		fragments[fragments.length - 1] += part;
+	};
+	walk_html(html, keep, (markup) => {
+		if (markup === '<p>' || markup === '</p>') {
+			fragments.push('');
+		} else {
+			keep(markup);
+		}
+	});
+
+	return fragments;
+}; //end split_paragraphs
 
 /**
  * MARKUP_AT
@@ -175,7 +222,7 @@ const tag_end = (html, start) => {
 	const len = html.length;
 	let i = start;
 	while (i < len && !is_space(html[i]) && html[i] !== '/' && html[i] !== '>') i++;
-	const name = html.slice(start, i).toLowerCase();
+	const name = ascii_lower(html.slice(start, i));
 
 	while (i < len) {
 		const c = html[i];
@@ -231,15 +278,19 @@ const raw_text_end = (html, from, name) => {
 	if (name === 'plaintext' || FOREIGN_ROOTS.has(name)) {
 		return html.length;
 	}
-	const lower = html.toLowerCase();
-	const needle = '</' + name;
-	let at = lower.indexOf(needle, from);
+	// on the string itself: an offset taken from a lower-cased COPY drifts ('İ'
+	// lower-cases to two code units) and a mark in a later attribute rendered
+	let at = html.indexOf('</', from);
 	while (at !== -1) {
-		const after = lower[at + needle.length];
-		if (after === undefined || after === '>' || after === '/' || is_space(after)) {
+		const name_end = at + 2 + name.length;
+		const after = html[name_end];
+		if (
+			ascii_lower(html.slice(at + 2, name_end)) === name &&
+			(after === undefined || after === '>' || after === '/' || is_space(after))
+		) {
 			return at;
 		}
-		at = lower.indexOf(needle, at + 1);
+		at = html.indexOf('</', at + 2);
 	}
 
 	return html.length;

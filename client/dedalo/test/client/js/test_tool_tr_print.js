@@ -22,7 +22,7 @@
 import {ApiError} from '../../../core/common/js/api_error.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {component_text_area} from '../../../core/component_text_area/js/component_text_area.js'
-import {render_build_error} from '../../../tools/tool_tr_print/js/render_tool_tr_print.js'
+import {render_build_error, render_default} from '../../../tools/tool_tr_print/js/render_tool_tr_print.js'
 import {tool_tr_print} from '../../../tools/tool_tr_print/js/tool_tr_print.js'
 
 
@@ -135,6 +135,70 @@ describe('TOOL_TR_PRINT CLIENT TEST', function() {
 			const node = await tool.edit({render_level: 'content'})
 			assert.ok(node.classList.contains('build_error'), 'expected the error content')
 			assert.equal(node.querySelector('.error_alert').textContent, 'boom')
+		})
+	})
+
+	/**
+	 * THE DEFAULT VIEW IS MARKUP BUILT FROM THREE SOURCES (RCZ-094): the transcription
+	 * (rich text, sanitized on save) and, put INTO it, a person's name and a note's title —
+	 * plain text fields nobody sanitizes. They must be read as text.
+	 */
+	describe('the Default view', function() {
+
+		const person	= {section_tipo: 'test3', section_id: 5, component_tipo: 'test52'}
+		const note		= {section_tipo: 'test3', section_id: 6, component_tipo: 'test17'}
+		const payload	= (locator) => JSON.stringify(locator).replace(/"/g, "'")
+		const PERSON	= `[person-a-1-Ana-data:${payload(person)}:data]`
+		const NOTE		= `[note-a-1-1-data:${payload(note)}:data]`
+
+		// the view in the page, as the tool shows it
+		const show_default = (raw_data, {full_name='Ana', title='A title', body='A body'}={}) => {
+			const host = document.createElement('div')
+			host.append(...render_default({
+				ar_raw_data				: [{value: raw_data}],
+				tags_info				: {tags_index: [], tags_notes: [null, {data: note, title: [title], body: [body]}]},
+				transcription_component	: {
+					context	: {render_class: 'html'},
+					data	: {tags_persons: [{data: person, full_name}]}
+				}
+			}))
+			return host
+		}
+
+		for (const hostile of ['<b>x</b>', '<meta http-equiv="refresh" content="0;url=x">', '<form action="x"><input>', '"><a style="position:fixed" href="x">']) {
+			it(`a person named ${hostile} is read as that text`, function() {
+				const host = show_default(`<p>${PERSON} hello</p>`, {full_name: hostile})
+				const node = host.querySelector('.person')
+				assert.equal(node.textContent, `${hostile}: `)
+				assert.equal(node.children.length, 0, 'no element came out of the name')
+			})
+			it(`a note titled ${hostile} is read as that text; its body keeps its formatting`, function() {
+				const host = show_default(`<p>hello ${NOTE}</p>`, {title: hostile, body: 'see <em>this</em>'})
+				const node = host.querySelector('.note')
+				assert.equal(node.textContent, ` [${hostile}. see this] `)
+				assert.deepEqual([...node.querySelectorAll('*')].map(el => el.localName), ['em'], 'only the body\'s own element')
+			})
+		}
+
+		it('a name that reads like a mark stays a name', function() {
+			const host = show_default(`<p>${PERSON} hello</p>`, {full_name: `Ana ${NOTE}`})
+			assert.equal(host.querySelector('.person').textContent, `Ana ${NOTE}: `)
+			assert.equal(host.querySelector('.note'), null)
+		})
+
+		it('a mark inside an attribute value stays there, and the value never becomes markup', function() {
+			const stored = `<p><img src="x.jpg" alt="${PERSON}"> ${PERSON} <a title="<p><b>no</b>">t</a></p>`
+			const host = show_default(stored)
+			assert.equal(host.querySelector('img').getAttribute('alt'), PERSON, 'the attribute is the stored one')
+			assert.equal(host.querySelectorAll('.person').length, 1, 'the mark in the text is rendered')
+			assert.equal(host.querySelector('b'), null, 'nothing of the title value came out')
+			assert.equal(host.querySelector('a').getAttribute('title'), '<p><b>no</b>')
+		})
+
+		it('a mark with an unreadable locator does not take the view down', function() {
+			const host = show_default('<p>before [person-a-1-Ana-data:{not a locator:data] after</p>')
+			assert.include(host.textContent, 'before')
+			assert.include(host.textContent, 'after')
 		})
 	})
 

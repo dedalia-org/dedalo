@@ -287,6 +287,16 @@ describe('RCY-024 — a tag mark renders only in the data state', () => {
 			'<br/>c<hr / >d',
 			'<style/>x</style>y',
 			'<script/>a</script>b',
+			// case folding is ASCII, one code unit for one (RCZ-255): 'İ' lower-cases to
+			// two, 'K' (Kelvin) to an ASCII 'k' — an offset or a name read from a
+			// lower-cased copy is another string's
+			...['textarea', 'TITLE', 'ScRiPt', 'xmp'].map(
+				(name) =>
+					`<p>a</p><${name}>${'\u0130'.repeat(13)}</${name}><img alt="${FAMILIES.geo?.(1, LABEL)}">b`,
+			),
+			'<script>\u0130</scr\u0130pt>a</script>b',
+			'<title>\u212a</t\u0130tle>a</TITLE>b',
+			'<scr\u0130pt>a</scr\u0130pt>b',
 			...FOREIGN.map((wrap) => `a ${wrap(FAMILIES.geo?.(1, LABEL) as string)}`),
 		];
 		const serverRuns = (html: string) => dataTextRuns(html).filter((run) => run !== '');

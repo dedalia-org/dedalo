@@ -9,7 +9,8 @@
 	import {switch_component_lang} from '../../../core/component_common/js/component_common.js'
 	import {tr} from '../../../core/common/js/tr.js'
 	import {error_text, error_debug_suffix} from '../../../core/common/js/render_api_error.js'
-	import {render_join, render_value} from '../../../core/common/js/utils/render_escape.js'
+	import {map_data_text, split_paragraphs} from '../../../core/common/js/html_data_state.js'
+	import {escape_html, render_join, render_value} from '../../../core/common/js/utils/render_escape.js'
 
 
 
@@ -870,7 +871,7 @@ const render_text_process_options = function(self, content_data) {
 *        Looks up the person in self.transcription_component.data.tags_persons
 *        (Array populated by component_text_area_json.php) by matching {section_tipo,
 *        section_id, component_tipo} triple.
-*        Output: <div class="person">FULL_NAME: </div>  (or '' if no match)
+*        Output: <div class="person">FULL_NAME: </div>  (the name escaped; '' if no match)
 *
 *      NOTE replacement (get_note)
 *        Pattern: 'note' — p7 = JSON-like data string (single-quoted keys)
@@ -880,9 +881,7 @@ const render_text_process_options = function(self, content_data) {
 *        Matches by {section_tipo, section_id, component_tipo}.
 *        Output: <span class="note"> [TITLE. BODY] </span>
 *        note_title is built by joining note.title[] with ' | '.
-*        note_text is "title. body" when both are present, or just body.
-*        (!) The final ternary `note ? … : ''` after the early `if(!note) return ''`
-*        is unreachable dead code — note is always truthy at that point.
+*        The title is plain text (escaped); the body is rich text, sanitized on save.
 *
 *      LANG replacement
 *        Pattern: 'lang' — $6 in the replacement string = language label
@@ -908,7 +907,7 @@ const render_text_process_options = function(self, content_data) {
 * @returns {Array<HTMLElement>} Array of <table class="data_block"> nodes,
 *   one per item in self.ar_raw_data
 */
-const render_default = function(self) {
+export const render_default = function(self) {
 
 	const fragment = new DocumentFragment()
 
@@ -921,8 +920,7 @@ const render_default = function(self) {
 
 		// BR
 		// break into fragments with br tag
-		const pattern_br = tr.get_mark_pattern('p');
-		const ar_fragment_data = raw_data.split(pattern_br);
+		const ar_fragment_data = split_paragraphs(raw_data)
 		const ar_fragment_data_len = ar_fragment_data.length
 
 		// create the data block for as global container
@@ -960,7 +958,6 @@ const render_default = function(self) {
 					return tag_node
 				}
 				const pattern_tc = tr.get_mark_pattern('tc');
-				current_fragment = current_fragment.replace(pattern_tc, get_tc);
 
 			// INDEX IN
 				function get_index_in(match, p1,p2,p3,p4,p5,p6,p7, offset){
@@ -1015,9 +1012,13 @@ const render_default = function(self) {
 				// callback can immediately append its label nodes to the real
 				// left_block element. Without the pre-scan the callback would fire
 				// while left_block is still '' (the empty-string sentinel).
-				const find_indexing = current_fragment.search(pattern_index_in)
+				let has_index_in = false
+				map_data_text(current_fragment, (run) => {
+					has_index_in = has_index_in || run.search(pattern_index_in)!==-1
+					return run
+				})
 
-				if(find_indexing !== -1){
+				if(has_index_in){
 						right_block = get_new_text_node()
 						row++
 
@@ -1030,7 +1031,6 @@ const render_default = function(self) {
 						// right_block counterpart in the CSS grid layout
 						left_block.style = `grid-row: ${row}`
 				}
-				current_fragment = current_fragment.replace(pattern_index_in, get_index_in);
 
 			// INDEX OUT
 				function get_index_out(match, p1,p2,p3,p4,p5,p6,p7, offset){
@@ -1040,8 +1040,6 @@ const render_default = function(self) {
 					return tag_node
 				}
 				const pattern_indexOut = tr.get_mark_pattern('indexOut');
-				current_fragment = current_fragment.replace(pattern_indexOut, get_index_out);
-				// current_fragment = current_fragment.replace(pattern_indexOut, `<a href=#index_'+tag_id+' class="index out">}$4</a>`);
 
 			// REFERENCE
 				function get_reference(match, p1,p2,p3,p4,p5,p6, offset){
@@ -1051,16 +1049,11 @@ const render_default = function(self) {
 					return tag_node
 				}
 				const pattern_reference = tr.get_mark_pattern('reference');
-				current_fragment = current_fragment.replace(pattern_reference, get_reference);
 
 			// PERSON
 				function get_person(match, p1,p2,p3,p4,p5,p6, offset){
 					// the locator is inside the p6 of the match
-					const data_string	= p6
-					// rebuild the correct locator witht the " instead '
-					const data			= data_string.replace(/\'/g, '"')
-					// parse the string to object or create new one
-					const locator		= JSON.parse(data) || {}
+					const locator		= mark_locator(p6)
 					// get the match of the locator with the tag_persons array inside the instance
 					// console.log("self.data:",self.data);
 					const tags_persons = self.transcription_component.data.tags_persons || []
@@ -1070,21 +1063,16 @@ const render_default = function(self) {
 						el.data.component_tipo			=== locator.component_tipo
 					)
 					const tag_node	= person
-						? '<div class="person">'+ person.full_name +': </div>'
+						? '<div class="person">'+ plain_text(person.full_name) +': </div>'
 						: ''
 					return tag_node
 				}
 				const pattern_person = tr.get_mark_pattern('person');
-				current_fragment = current_fragment.replace(pattern_person, get_person);
 
 			// NOTE
 				function get_note(match, p1,p2,p3,p4,p5,p6,p7, offset){
 					// the locator is inside the p7 of the match
-					const data_string	= p7
-					// rebuild the correct locator witht the " instead '
-					const data			= data_string.replace(/\'/g, '"')
-					// parse the string to object or create new one
-					const locator		= JSON.parse(data) || {}
+					const locator		= mark_locator(p7)
 					// get the match of the locator with the tag_persons array inside the instance
 					// console.log("self.data:",self.data);
 					// const tags_notes = self.transcription_component.data.tags_notes || []
@@ -1100,30 +1088,28 @@ const render_default = function(self) {
 						return ''
 					}
 
-					const note_title = (note.title)
-						? note.title.join(' | ')
-						: null
+					// the title is a plain text field; the body is rich text, sanitized on save
+					const note_title	= plain_text([note.title ?? ''].flat().join(' | '))
+					const note_body		= render_value([note.body ?? ''].flat().join(' '), 'html')
 
-					const note_text = (note.body && note_title)
-						? note_title +'. '+ note.body
-						: note.body
-
-					// (!) The ternary below is unreachable dead code: the early
-					// `if(!note) return ''` guard above already handles the falsy case,
-					// so `note` is always truthy here. The else branch ('') can never
-					// execute. Do not remove — left as-is per doc-only rule.
-					const tag_node	= note
-						? '<span class="note"> ['+note_text+'] </span>'
-						: ''
-
-					return tag_node
+					return '<span class="note"> ['+ [note_title, note_body].filter(Boolean).join('. ') +'] </span>'
 				}
 				const pattern_note = tr.get_mark_pattern('note');
-				current_fragment = current_fragment.replace(pattern_note, get_note);
 
 			// LANG
 				const pattern_lang = tr.get_mark_pattern('lang');
-				current_fragment = current_fragment.replace(pattern_lang, `<span class="lang">$6: </span>`);
+
+			// the marks, rendered only where the fragment holds TEXT (a mark inside an
+			// attribute value would close it: tr.add_tag_img_on_the_fly, RCY-024)
+				current_fragment = map_data_text(current_fragment, (run) => run
+					.replace(pattern_tc, get_tc)
+					.replace(pattern_index_in, get_index_in)
+					.replace(pattern_indexOut, get_index_out)
+					.replace(pattern_reference, get_reference)
+					.replace(pattern_person, get_person)
+					.replace(pattern_note, get_note)
+					.replace(pattern_lang, `<span class="lang">$6: </span>`)
+				)
 
 				// the record text by the SERVER's class (text_area: 'html', sanitized on save); the tag
 				// markup added above rides the same class — the ONE escaper, render_escape_tripwire
@@ -1135,6 +1121,34 @@ const render_default = function(self) {
 
 	return ar_default_render
 }//end render_default
+
+
+
+/**
+* PLAIN_TEXT
+* A plain-text value (a person's name, a note's title) as HTML text. Its '[' is written
+* as a reference, too: the name goes back into a text whose marks are still being read.
+* @param {*} value
+* @returns {string}
+*/
+const plain_text = (value) => escape_html(value).replace(/\[/g, '&#91;')
+
+
+
+/**
+* MARK_LOCATOR
+* The locator a person or note mark carries (JSON written with single quotes).
+* @param {string} payload
+* @returns {Object} {} when the payload is not a locator: the mark names nobody
+*/
+const mark_locator = (payload) => {
+	try {
+		return JSON.parse(payload.replace(/'/g, '"')) || {}
+	} catch (error) {
+		console.warn('[tool_tr_print] a mark with an unreadable locator is not shown:', payload, error)
+		return {}
+	}
+}//end mark_locator
 
 
 
