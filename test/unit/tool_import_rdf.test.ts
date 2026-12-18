@@ -764,7 +764,7 @@ describe('tool_import_rdf: which failures end the attempt, and which one is told
 		);
 	});
 
-	test('a refusal of the GUESSED address never replaces the IRI’s own answer', async () => {
+	test('a robots.txt that refuses the GUESSED address never replaces the IRI’s own answer', async () => {
 		// robots.txt disallows only the `.rdf` form; the IRI answered a web page.
 		const site = linkedDataSite({
 			'https://ld.test/robots.txt': {
@@ -1629,6 +1629,43 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		}
 		const completed = await runWith(caller, async () => PUBLIC);
 		const created = completed.created?.[0]?.section_id as number;
+		expect(await linkedIds(caller)).toEqual([created]);
+		expect(await wItems(created, 'string', TITLE)).not.toHaveLength(0);
+	});
+
+	test('a fault of OURS after a linked term was fetched is not "not there": the IRI fails whole, the next run completes it', async () => {
+		const caller = await wRecord();
+		const docs = {
+			[wIri('coin3f')]: coinDoc('coin3f', ['mint3f']),
+			[wIri('mint3f')]: mintDoc('mint3f'),
+		};
+		const base = runBase(caller, docs);
+		let armed = false;
+		let fired = 0;
+		/** The database drops once, at the first check made after the term's document was read. */
+		const principal = new Proxy(ROOT_PRINCIPAL, {
+			get(target, key, receiver) {
+				if (armed) {
+					armed = false;
+					fired += 1;
+					throw new DedaloError('db.unreachable');
+				}
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		const readDocument = async (iri: string, budget: number) => {
+			const text = await base.readDocument(iri, budget);
+			armed = iri === wIri('mint3f');
+			return text;
+		};
+		const failed = await run({ ...base, principal, readDocument });
+		expect(fired).toBe(1);
+		expect(failed.errors.map((entry) => entry.error.code)).toEqual(['db.unreachable']);
+		expect(failed.report).toHaveLength(0);
+		expect(await linkedIds(caller)).toHaveLength(0);
+
+		const [report] = (await run(runBase(caller, docs))).report;
+		const created = report?.created[0]?.section_id as number;
 		expect(await linkedIds(caller)).toEqual([created]);
 		expect(await wItems(created, 'string', TITLE)).not.toHaveLength(0);
 	});

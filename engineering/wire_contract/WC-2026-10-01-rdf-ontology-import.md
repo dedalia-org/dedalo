@@ -194,6 +194,6 @@ restore it from Time Machine`) with nothing written, created, born or logged. Ga
 ## Addendum 2026-12-18 — a linked term whose address is refused is left for the next run
 
 `not fetched — run again` (not linked) now also covers a linked term answered `rate.limited` or
-`security.ssrf_blocked`. "Permanently unreadable", created and linked by IRI, is a 404, a document
-that is not RDF or is too large, and a robots.txt that says no. See
+`security.ssrf_blocked`. "Permanently unreadable", created and linked by IRI, is every other refusal of
+the document: a 404 or another 4xx, not RDF, too large, a robots.txt or a redirect rule that says no. See
 WC-2026-12-18-harvest-foreground-wait-limit.

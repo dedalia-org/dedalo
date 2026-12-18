@@ -43,7 +43,13 @@ Limits, stated:
   whose `.rdf` address answers 5xx every time, is not linked on any run, like any term that does not
   fit the IRI's deadline or whose site is out of service (WC-2026-10-01-rdf-ontology-import).
 - A term whose site no longer exists, or whose address is private, is never linked by an import: it
-  has to be added by hand.
+  has to be added by hand. The same goes for a live site that redirects the term, or its `.rdf`
+  address, to such a host.
+
+A fault on our side after a linked term was fetched (a database error while its fields are checked)
+is no longer read as "not there" either: the IRI is refused whole in `errors[]` with that fault's own
+code, nothing of it is written, and the next run completes it. Before, the term was created from its
+IRI alone, noted `not fetched (<code>) — linked by its IRI only`.
 
 ## Client
 

@@ -319,10 +319,10 @@ function withDeadline<T>(ms: number, work: () => Promise<T>): Promise<T> {
 	return runWithJobSignal(job === undefined ? deadline : AbortSignal.any([job, deadline]), work);
 }
 
-/** The codes of a site that was never asked: its turn was too far off, or its address is refused. */
+/** The codes of a request never sent: its turn was too far off, or its address (a redirect's too) is refused. */
 const NEVER_ASKED: ReadonlySet<string> = new Set(['rate.limited', 'security.ssrf_blocked']);
 
-/** No answer about the document: the site is not answering, or was never asked. */
+/** No answer about the document: the site is not answering, or the request was never sent. */
 function notNow(error: DedaloError): boolean {
 	return NEVER_ASKED.has(error.code) || siteIsDown(error);
 }
@@ -334,8 +334,8 @@ function saysUnwell(status: number): boolean {
 
 /**
  * Whether a failure means the site is not answering: no answer in time, a dropped
- * connection, a 5xx / 408 / 429, or a robots.txt it could not deliver. NOT a name that
- * did not resolve: that stays `security.ssrf_blocked`, worded like a private address,
+ * connection, a 5xx / 408 / 429, or a robots.txt it could not deliver. NOT a name the
+ * resolver refuses: that stays `security.ssrf_blocked`, worded like a private address,
  * or an editor could tell which internal names exist (ssrf_guard.ts isUnresolvedRefusal).
  * A linked term met by either is left for the next run (rdf_import_run.ts failedFetch).
  */

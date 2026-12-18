@@ -29,7 +29,7 @@
  *        ruling 2026-12-18) is NOT linked and is reported 'not fetched — run
  *        again': the next run finds nothing, fetches it, and completes it. A site
  *        that is gone for good is so never linked by an import. A term whose
- *        document is permanently unreadable (404, not RDF, too large, robots.txt says no) is created
+ *        document is permanently unreadable (any other refusal: 404, not RDF, too large, robots.txt says no) is created
  *        and linked by its IRI alone, and reported so.
  *   then ONE executor run for every planned IRI (one dd800, minted by the first
  *   write; one transaction per IRI, one savepoint per op — the executor's contract).
@@ -360,12 +360,6 @@ async function linkedOutcome(
 	return fetchLinked(op, ops, env, budget);
 }
 
-/** The fetched term's plan: its ops on target, and its own off-target links. */
-interface FetchedTerm {
-	readonly ops: readonly RdfImportOp[];
-	readonly pruned: readonly PrunedSkip[];
-}
-
 /**
  * Dereference the term and plan it as the record its find_or_create creates —
  * unless its EQUIVALENTS name a record already (the decision of 2026-10-02):
@@ -376,6 +370,10 @@ interface FetchedTerm {
  * created by an earlier IRI or op of this run — gets the same: the executor
  * withholds the kept plan's writes into it, `writableTarget`.) One more lookup
  * per FETCHED term, so still bounded by {@link RDF_MAX_LINKED_FETCHES}.
+ *
+ * Only what the DOCUMENT did is caught. Our own checks (`pruneWritable`, the lookup)
+ * run outside: a database fault there says nothing about the term, so it fails the
+ * whole IRI (nothing written) instead of leaving a term with its IRI alone for good.
  */
 async function fetchLinked(
 	op: FetchableOp,
@@ -383,13 +381,14 @@ async function fetchLinked(
 	env: LinkedEnv,
 	budget: number,
 ): Promise<LinkedOutcome> {
-	let fetched: FetchedTerm;
+	let planned: readonly RdfImportOp[];
 	try {
-		fetched = await fetchedTerm(op, ops, env, budget);
+		planned = await fetchedPlan(op, ops, env, budget);
 	} catch (error) {
 		return failedFetch(toDedaloError(error));
 	}
-	const withEquivalents = { ...op, match_equivalents: equivalentsOf(op, fetched.ops) };
+	const onTarget = await pruneWritable(planned, env.caller.section_tipo, env.principal);
+	const withEquivalents = { ...op, match_equivalents: equivalentsOf(op, onTarget.ops) };
 	if (withEquivalents.match_equivalents.length > 0) {
 		const found = await env.lookup(withEquivalents, env.principal);
 		if (found !== null)
@@ -397,30 +396,29 @@ async function fetchLinked(
 	}
 	return {
 		kind: 'keep',
-		ops: fetched.ops,
+		ops: onTarget.ops,
 		note: null,
-		pruned: fetched.pruned,
+		pruned: onTarget.skipped,
 		op: withEquivalents,
 	};
 }
 
-async function fetchedTerm(
+/** The document, read and planned as the term's record. Throws only for the fetch or the document. */
+async function fetchedPlan(
 	op: FetchableOp,
 	ops: readonly RdfImportOp[],
 	env: LinkedEnv,
 	budget: number,
-): Promise<FetchedTerm> {
+): Promise<readonly RdfImportOp[]> {
 	const iri = op.needs_fetch_iri;
 	const graph = parseRdfGraph(await env.readDocument(iri, budget), { baseIri: iri });
-	const planned = planRdfResource(env.ontology, graph, {
+	return planRdfResource(env.ontology, graph, {
 		subject: subjectOf(graph, iri),
 		class_tipo: op.class_tipo,
 		key: op.key,
 		langs: env.langs,
 		known_keys: emittedKeys(ops),
 	});
-	const onTarget = await pruneWritable(planned, env.caller.section_tipo, env.principal);
-	return { ops: onTarget.ops, pruned: onTarget.skipped };
 }
 
 /**
@@ -460,8 +458,9 @@ const MAY_ANSWER_NEXT_TIME: ReadonlySet<string> = new Set([
 
 /**
  * A site out of service (the deadline included), too busy to be asked, or at an
- * address that is refused may answer next time: the term is left for the next run. Any other failure would
- * repeat every run: the term is created and linked by its IRI alone.
+ * address that is refused may answer next time: the term is left for the next run.
+ * Any other failure is about the document and would repeat every run: the term is
+ * created and linked by its IRI alone.
  */
 function failedFetch(error: DedaloError): LinkedOutcome {
 	if (MAY_ANSWER_NEXT_TIME.has(error.code)) return { kind: 'drop', reason: RDF_NOT_FETCHED };
