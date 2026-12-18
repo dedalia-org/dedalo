@@ -4749,7 +4749,8 @@ DEDALO_SLOW_REQUEST_MS=5000
 
 UPDATE_LOG_FILE `string`
 
-Defines the directory path to store the update log.
+The path of the update log: a file. If it names an existing directory, the log is
+`update.log` inside it.
 
 The maintenance update process uses the update log to store the status of each update task. This log is useful to know what happens in the update process. If the update fails, you can consult the last status to restore the update process at this last point.
 
