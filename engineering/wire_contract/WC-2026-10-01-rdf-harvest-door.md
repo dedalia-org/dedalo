@@ -51,7 +51,8 @@
 ## Addendum 2026-12-18 — a `.rdf` form that gave no answer is what is reported
 
 `tellingFailure` has a second exception: when the `.rdf` form gave no answer about the document (it
-was refused for the wait, cut by the deadline, answered 408 / 429 / 5xx, or lost its connection),
-that failure is reported, as `rate.limited` or `tool.source_unavailable`, not the IRI's own. A 3xx
+was refused for the wait, cut by the deadline, answered 408 / 429 / 5xx, lost its connection, or its
+address is refused), that failure is reported, as `rate.limited`, `tool.source_unavailable` or
+`security.ssrf_blocked`, not the IRI's own. A 3xx
 that leads nowhere is an answer: `security.outbound_failed`, as this entry already said of anything
 but a 5xx, 408 or 429. See WC-2026-12-18-harvest-foreground-wait-limit.

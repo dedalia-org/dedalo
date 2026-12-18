@@ -23,10 +23,13 @@
  *        MATCH FIRST — a term some record already carries is linked, never
  *        fetched; only an unknown term is dereferenced, through the same fetch,
  *        within what is left of the IRI's deadline, and its own plan is appended
- *        to the op list (the decision of 2026-10-01). A term that does not fit the budget (or whose site is out of
- *        service) is NOT linked and is reported 'not fetched — run again': the
- *        next run finds nothing, fetches it, and completes it. A term whose
- *        document is permanently unreadable (404, not RDF, too large) is created
+ *        to the op list (the decision of 2026-10-01). A term that does not fit the budget, whose site is out of service
+ *        or too busy to be asked, or whose address is refused (its name does not
+ *        resolve, or resolves to a private address: one answer for both, owner
+ *        ruling 2026-12-18) is NOT linked and is reported 'not fetched — run
+ *        again': the next run finds nothing, fetches it, and completes it. A site
+ *        that is gone for good is so never linked by an import. A term whose
+ *        document is permanently unreadable (404, not RDF, too large, robots.txt says no) is created
  *        and linked by its IRI alone, and reported so.
  *   then ONE executor run for every planned IRI (one dd800, minted by the first
  *   write; one transaction per IRI, one savepoint per op — the executor's contract).
@@ -442,16 +445,22 @@ function writesIdentity(candidate: RdfImportOp, op: RdfFindOrCreateOp): boolean 
 	);
 }
 
-/** Failures that say "not now", never "not there". */
+/**
+ * Failures that do not say "not there": nothing was learned about the document.
+ * `security.ssrf_blocked` is here WHOLE: a name that did not resolve may resolve next
+ * time, and a private address must read the same, or the report would tell an editor
+ * which internal names exist. Never split it by its log-only reason.
+ */
 const MAY_ANSWER_NEXT_TIME: ReadonlySet<string> = new Set([
 	'tool.source_unavailable',
 	// the site was never asked: its turn was further off than a person may wait (RCZ-166)
 	'rate.limited',
+	'security.ssrf_blocked',
 ]);
 
 /**
- * A site out of service (the deadline included), or too busy to be asked, may
- * answer next time: the term is left for the next run. Any other failure would
+ * A site out of service (the deadline included), too busy to be asked, or at an
+ * address that is refused may answer next time: the term is left for the next run. Any other failure would
  * repeat every run: the term is created and linked by its IRI alone.
  */
 function failedFetch(error: DedaloError): LinkedOutcome {

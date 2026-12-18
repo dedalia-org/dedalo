@@ -26,17 +26,24 @@ as `tool.source_unavailable`. Now an IRI whose site asks for a pause that ends p
 not created and reads `not fetched — run again` in the report (`rdf_import_run.ts`
 `MAY_ANSWER_NEXT_TIME`). When the IRI answered something that is not RDF and its `.rdf` form
 gave no answer about the document (refused for the wait, cut by the 15 s, 408 / 429 / 5xx, a dropped
-connection), THAT failure is reported: `rate.limited` or `tool.source_unavailable`. Before, the IRI's
+connection, a refused address), THAT failure is reported: `rate.limited`, `tool.source_unavailable`
+or `security.ssrf_blocked`. Before, the IRI's
 own `harvest.unexpected_type` or 4xx was, and a linked term was created from its IRI alone for good.
+
+A LINKED term answered `security.ssrf_blocked` (owner ruling 2026-12-18: "Leave it for the next run")
+was created from its IRI alone and never completed; now it is not created and reads
+`not fetched — run again`. The code covers a name that does not resolve and a private address, and
+the report is the same for both, text and code: telling them apart would let an editor probe internal
+names. Unchanged: a 404, a page that is not RDF, a document too large and a robots.txt that says no
+still create the term and link it by its IRI.
 
 Limits, stated:
 
 - A term that needs both forms on a site whose `Crawl-delay` leaves no room for them in 15 s, or
   whose `.rdf` address answers 5xx every time, is not linked on any run, like any term that does not
   fit the IRI's deadline or whose site is out of service (WC-2026-10-01-rdf-ontology-import).
-- A name that does not resolve, on either form, is NOT covered: it is `security.ssrf_blocked`, the
-  same answer as a private address, because telling the two apart would let an editor probe internal
-  names. A linked term met by a resolver failure is still created from its IRI alone, as before.
+- A term whose site no longer exists, or whose address is private, is never linked by an import: it
+  has to be added by hand.
 
 ## Client
 

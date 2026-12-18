@@ -319,9 +319,12 @@ function withDeadline<T>(ms: number, work: () => Promise<T>): Promise<T> {
 	return runWithJobSignal(job === undefined ? deadline : AbortSignal.any([job, deadline]), work);
 }
 
-/** No answer about the document: the site is not answering, or its turn was too far off to ask. */
+/** The codes of a site that was never asked: its turn was too far off, or its address is refused. */
+const NEVER_ASKED: ReadonlySet<string> = new Set(['rate.limited', 'security.ssrf_blocked']);
+
+/** No answer about the document: the site is not answering, or was never asked. */
 function notNow(error: DedaloError): boolean {
-	return error.code === 'rate.limited' || siteIsDown(error);
+	return NEVER_ASKED.has(error.code) || siteIsDown(error);
 }
 
 /** A status that is about the SITE, not the document: a 5xx, a timeout (408), a rate limit (429). */
@@ -334,6 +337,7 @@ function saysUnwell(status: number): boolean {
  * connection, a 5xx / 408 / 429, or a robots.txt it could not deliver. NOT a name that
  * did not resolve: that stays `security.ssrf_blocked`, worded like a private address,
  * or an editor could tell which internal names exist (ssrf_guard.ts isUnresolvedRefusal).
+ * A linked term met by either is left for the next run (rdf_import_run.ts failedFetch).
  */
 function siteIsDown(error: DedaloError): boolean {
 	if (error.code === 'harvest.robots_unavailable') return true;

@@ -261,6 +261,39 @@ describe('tool_import_rdf: a transport failure is published as the typed registr
 		expect(asked).toEqual(['https://93.184.216.34/robots.txt', 'https://93.184.216.34/term/2']);
 		expect(JSON.stringify(publicPart(failureOf(outcome)))).not.toContain('127.0.0.1');
 	});
+
+	test('the `.rdf` form whose address is refused: told, and the same for a name that does not resolve as for a private one', async () => {
+		/** The IRI answers a web page; the name then stops resolving to a public address. */
+		const told = async (later: AddressLookup): Promise<object> => {
+			clearRobotsCache();
+			clearPacingForTests();
+			let lookups = 0;
+			let now = 1_000_000;
+			const asked: string[] = [];
+			const outcome = await loadRdf('https://vocab.example.test/term/3', [], {
+				now: () => now,
+				sleep: async (ms) => {
+					now += ms;
+				},
+				pinned: {
+					lookup: (host) => (++lookups > 2 ? later : PUBLIC)(host),
+					fetch: async (url) => {
+						asked.push(url);
+						if (url.endsWith('/robots.txt')) return NO_ROBOTS();
+						return new Response('<html/>', { headers: { 'content-type': 'text/html' } });
+					},
+				},
+			});
+			expect(asked).toEqual(['https://93.184.216.34/robots.txt', 'https://93.184.216.34/term/3']);
+			return publicPart(failureOf(outcome));
+		};
+		const unresolved = await told(async () => {
+			throw new Error('ENOTFOUND');
+		});
+		expect(unresolved).toMatchObject({ code: 'security.ssrf_blocked' });
+		expect(await told(async () => [])).toEqual(unresolved);
+		expect(await told(async () => [{ address: '10.0.0.7', family: 4 }])).toEqual(unresolved);
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -1550,6 +1583,79 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		const mint = completed?.created[0]?.section_id as number;
 		expect(await linkedIds(caller)).toEqual([mint]);
 		expect(await wItems(mint, 'string', TITLE)).not.toHaveLength(0);
+	});
+
+	test('a linked term whose address is refused waits for the next run; unresolved and private read alike', async () => {
+		const far = `https://far-${W_RUN}.test/id/mint3r`;
+		const coin = coinDoc('coin3r', ['mint3r']).replaceAll(wIri('mint3r'), far);
+		const mint = mintDoc('mint3r').replaceAll(wIri('mint3r'), far);
+		const PUBLIC = [{ address: '93.184.216.34', family: 4 }];
+		/** One run through the real door and guard; `lookup` answers for the linked term's host. */
+		const runWith = async (caller: number, lookup: () => Promise<typeof PUBLIC>) => {
+			clearRobotsCache();
+			clearPacingForTests();
+			const asked: string[] = [];
+			const harvest: HarvestDeps = {
+				pinned: {
+					lookup: async (host) => (host.startsWith('far-') ? lookup() : PUBLIC),
+					fetch: async (url) => {
+						const { pathname } = new URL(url);
+						if (pathname === '/robots.txt') return new Response(null, { status: 404 });
+						asked.push(pathname);
+						return new Response(pathname.includes('coin3r') ? coin : mint, {
+							headers: { 'content-type': 'application/rdf+xml' },
+						});
+					},
+				},
+			};
+			const base = runBase(caller, { [wIri('coin3r')]: '' });
+			const readDocument = (iri: string, budget: number) =>
+				withImportRdfSeamForTests({ harvest }, () => fetchRdfDocument(iri, budget));
+			const { report, errors } = await run({ ...base, readDocument });
+			/** The skips as the editor reads them, the record each run had for its own aside. */
+			const skipped = report[0]?.skipped.map(({ section_id: _own, ...told }) => told);
+			return { created: report[0]?.created, skipped, errors, asked };
+		};
+		const caller = await wRecord();
+		const unresolved = await runWith(caller, async () => {
+			throw new Error('ENOTFOUND');
+		});
+		expect(unresolved.created).toHaveLength(0);
+		expect(unresolved.skipped?.map((s) => [s.component_tipo, s.reason, s.iri])).toEqual([
+			[PORTAL, RDF_NOT_FETCHED, far],
+		]);
+		// nothing the editor reads tells one refusal from the other
+		for (const lookup of [async () => [], async () => [{ address: '10.0.0.7', family: 4 }]]) {
+			expect(await runWith(await wRecord(), lookup)).toEqual(unresolved);
+		}
+		const completed = await runWith(caller, async () => PUBLIC);
+		const created = completed.created?.[0]?.section_id as number;
+		expect(await linkedIds(caller)).toEqual([created]);
+		expect(await wItems(created, 'string', TITLE)).not.toHaveLength(0);
+	});
+
+	test('a document that is not there for good still links its term by the IRI alone', async () => {
+		const caller = await wRecord();
+		const codes = [
+			'security.outbound_failed', // a 404 on both forms
+			'harvest.unexpected_type',
+			'harvest.too_large',
+			'harvest.robots_disallowed',
+		] as const;
+		const docs: Record<string, string | DedaloError> = {
+			[wIri('coin3p')]: coinDoc(
+				'coin3p',
+				codes.map((_, i) => `mint3p-${i}`),
+			),
+		};
+		codes.forEach((code, i) => {
+			docs[wIri(`mint3p-${i}`)] = new DedaloError(code);
+		});
+		const [report] = (await run(runBase(caller, docs))).report;
+		expect(report?.created).toHaveLength(codes.length);
+		expect(report?.skipped.map((s) => s.reason)).toEqual(
+			codes.map((code) => `not fetched (${code}) — linked by its IRI only`),
+		);
 	});
 
 	test('the linked-fetch cap: past RDF_MAX_LINKED_FETCHES a term waits for the next run', async () => {
