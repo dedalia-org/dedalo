@@ -381,6 +381,7 @@ HERMETIC_TRIPWIRES=(
 	test/unit/census_derivation_tripwire.test.ts
 	test/unit/write_obligations_tripwire.test.ts
 	test/unit/value_law_agreement_tripwire.test.ts
+	test/unit/int4_row_id_bind_tripwire.test.ts
 	test/unit/reconcile_registry_tripwire.test.ts
 	# D5 reconcile widget sentences: pure client helpers + a source pin. Verified DB-less
 	# (DB_HOST=127.0.0.1 DB_PORT=59999): 4 pass / 0 fail.

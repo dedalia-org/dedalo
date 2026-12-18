@@ -267,6 +267,7 @@ const TRIPWIRES = [
 	'test/unit/action_scope_binding_tripwire.test.ts',
 	'test/unit/write_obligations_tripwire.test.ts',
 	'test/unit/value_law_agreement_tripwire.test.ts',
+	'test/unit/int4_row_id_bind_tripwire.test.ts',
 	'test/unit/reconcile_registry_tripwire.test.ts',
 	'test/unit/write_obligations_native.test.ts',
 	'test/unit/value_law_agreement_native.test.ts',
