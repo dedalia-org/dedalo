@@ -32,6 +32,13 @@
  *      after a legal walk; the walk's own refusal is printed first.
  *      A WEDGED engine (accepts, never answers) is cut at the /health timeout
  *      (runningDataVersionState's bound, in-process with a short one): no verdict.
+ *   7. VERSION SKEW: the host programs (the checkout's) and the engine (the image's) are
+ *      of different releases during an update. A well-formed id this engine does not know
+ *      in a DESCRIPTIVE field (an outcome's detail / mode, a heartbeat's mode / verify)
+ *      reads as that field's neutral value and the rest of the file stands; in a field
+ *      something DECIDES on (an outcome's status, a request's channel) it still refuses
+ *      the file; a malformed value is refused whole and never echoed. Every field of the
+ *      three files has its disposition in a table, so a new one must be decided.
  *
  * Hermetic: no DB, no network — scratch dirs and sockets under the OS tmp dir.
  */
@@ -42,8 +49,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runningDataVersionState } from '../../scripts/ops/image_update_channel.ts';
 import {
+	ensureChannelDir,
 	type ImageUpdateRequest,
+	OUTCOME_DETAILS,
+	OUTCOME_STATUSES,
 	readChannelStatus,
+	recordOutcome,
+	UNKNOWN_OUTCOME_DETAIL,
 	writeRequest,
 } from '../../src/core/update/image_update_channel.ts';
 import { DEDALO_DATA_VERSION, DEDALO_NEXT_RELEASE } from '../../src/core/update/version.ts';
@@ -347,7 +359,6 @@ describe('heartbeat', () => {
 		'an interval below 10 s': { ...HEARTBEAT, interval_seconds: 5 },
 		'an interval above an hour': { ...HEARTBEAT, interval_seconds: 3601 },
 		'an image WITH a tag': { ...HEARTBEAT, image: 'ghcr.io/dedalia-org/dedalo:7.0.1' },
-		'an unknown mode': { ...HEARTBEAT, mode: 'sideload' },
 		'a pinned version outside the tag grammar': { ...HEARTBEAT, pinned: 'latest' },
 		'a malformed digest': { ...HEARTBEAT, running_digest: 'sha256:abc' },
 		'a wrong schema': { ...HEARTBEAT, schema: 2 },
@@ -529,7 +540,6 @@ describe('claim / orphan / outcome', () => {
 	});
 
 	const INVALID: Record<string, Record<string, unknown>> = {
-		'an unknown detail': { detail: 'exploded' },
 		'an unknown status': { status: 'maybe' },
 		'an extra key': { note: 'hello' },
 		'a request id that is not a uuid v4': { request_id: '12345' },
@@ -557,4 +567,212 @@ describe('claim / orphan / outcome', () => {
 		expect(status.request.state).toBe('requested');
 		expect(status.last_outcome).toBeNull();
 	});
+});
+
+describe('version skew: an id from a newer release never hides what IS known', () => {
+	/** A well-formed machine id no release knows — what a newer host program would write. */
+	const FUTURE = 'zz_future_id';
+	const last = (dir: string) => join(dir, 'last_outcome.json');
+	/** A channel file as another engine (or a hand) left it, past the CLI's own validation. */
+	function plant(dir: string, file: string, value: unknown): void {
+		ensureChannelDir(dir);
+		writeFileSync(join(dir, file), JSON.stringify(value));
+	}
+
+	async function claimed(): Promise<{ dir: string; id: string }> {
+		const dir = scratchDir();
+		const pending = request(`${MAJOR}.${MINOR}.${PATCH + 1}`);
+		await writeRequest(pending, dir);
+		expect(cli(['claim', '--dir', dir]).out).toContain(pending.id);
+		return { dir, id: pending.id };
+	}
+
+	test.each([...OUTCOME_STATUSES])(
+		'outcome %p with an unknown detail: the status stands and the request is answered',
+		async (status) => {
+			const { dir, id } = await claimed();
+			const run = cli(
+				['outcome', '--dir', dir],
+				JSON.stringify(outcome(id, { status, detail: FUTURE })),
+			);
+			expect(run.code).toBe(0);
+			const stored = readJson(last(dir));
+			expect(stored).toMatchObject({ request_id: id, status, detail: UNKNOWN_OUTCOME_DETAIL });
+			expect(readFileSync(last(dir), 'utf8')).not.toContain(FUTURE);
+			// answered, so the orphan sweep has nothing to settle as `interrupted`
+			expect(existsSync(join(dir, 'inflight.json'))).toBe(false);
+			expect(cli(['orphan', '--dir', dir]).out).toBe('');
+			expect((await readChannelStatus(new Date(), dir)).last_outcome).toMatchObject({
+				status,
+				detail: UNKNOWN_OUTCOME_DETAIL,
+			});
+		},
+	);
+
+	test('every KNOWN detail is recorded as itself — the neutral id is none of them', async () => {
+		expect(OUTCOME_DETAILS.length).toBeGreaterThanOrEqual(18);
+		expect(OUTCOME_DETAILS as readonly string[]).not.toContain(UNKNOWN_OUTCOME_DETAIL);
+		const dir = scratchDir();
+		for (const detail of OUTCOME_DETAILS) {
+			expect(await recordOutcome(outcome(null, { detail }), new Date(), dir), detail).toBe(true);
+			expect(readJson(last(dir)).detail).toBe(detail);
+		}
+	});
+
+	test('an unknown STATUS is refused, whatever its detail; the request stays in flight', async () => {
+		const { dir, id } = await claimed();
+		for (const detail of ['healthy', FUTURE]) {
+			const body = JSON.stringify(outcome(id, { status: FUTURE, detail }));
+			expect(cli(['outcome', '--dir', dir], body).code, detail).toBe(2);
+		}
+		expect(existsSync(last(dir))).toBe(false);
+		expect(existsSync(join(dir, 'inflight.json'))).toBe(true);
+	});
+
+	const MALFORMED_IDS: Record<string, unknown> = {
+		'a number': 918273,
+		null: null,
+		'an object': { zz_inner: 'zz_text' },
+		'an array holding a known id': ['healthy'],
+		empty: '',
+		'over-long': 'z'.repeat(65),
+		'two words': 'zz two words',
+		'upper case': 'ZZ_LOUD',
+		markup: '<b>zz</b>',
+		'a known id with a newline': 'healthy\n',
+	};
+	for (const [what, value] of Object.entries(MALFORMED_IDS)) {
+		test(`a malformed detail is refused whole and never echoed: ${what}`, async () => {
+			const dir = scratchDir();
+			const body = outcome(null, { detail: value });
+			const run = cli(['outcome', '--dir', dir], JSON.stringify(body));
+			expect(run).toMatchObject({
+				code: 2,
+				out: '',
+				err: 'outcome: invalid outcome on stdin',
+			});
+			expect(existsSync(last(dir))).toBe(false);
+			// …nor served from a file some other writer left there
+			plant(dir, 'last_outcome.json', { ...body, recorded_at: '2026-10-09T10:14:03Z' });
+			expect((await readChannelStatus(new Date(), dir)).last_outcome).toBeNull();
+		});
+	}
+
+	test('a detail missing altogether is refused; the longest legal id is accepted', async () => {
+		const dir = scratchDir();
+		const { detail: _detail, ...without } = outcome(null);
+		expect(cli(['outcome', '--dir', dir], JSON.stringify(without)).code).toBe(2);
+		expect(await recordOutcome(outcome(null, { detail: 'z'.repeat(64) }), new Date(), dir)).toBe(
+			true,
+		);
+		expect(readJson(last(dir)).detail).toBe(UNKNOWN_OUTCOME_DETAIL);
+	});
+
+	test('a file a NEWER engine stored (then rolled back) reads the same way', async () => {
+		const dir = scratchDir();
+		const at = new Date().toISOString();
+		plant(dir, 'last_outcome.json', {
+			...outcome(null, { status: 'rolled_back', detail: FUTURE, mode: FUTURE }),
+			recorded_at: at,
+		});
+		plant(dir, 'host_updater.json', { ...HEARTBEAT, mode: FUTURE, verify: FUTURE, seen_at: at });
+		const printed = cli(['status', '--dir', dir]).out;
+		expect(printed).not.toContain(FUTURE);
+		const status = JSON.parse(printed);
+		expect(status.last_outcome).toMatchObject({
+			status: 'rolled_back',
+			detail: UNKNOWN_OUTCOME_DETAIL,
+			mode: null,
+		});
+		expect(status.host_updater).toMatchObject({ state: 'alive', mode: null, verify: null });
+	});
+
+	test('a heartbeat with an unknown mode or verify is still a heartbeat: alive, the field null', async () => {
+		for (const key of ['mode', 'verify'] as const) {
+			const dir = scratchDir();
+			const body = JSON.stringify({ ...HEARTBEAT, [key]: FUTURE });
+			expect(cli(['heartbeat', '--dir', dir], body).code, key).toBe(0);
+			const { host_updater } = await readChannelStatus(new Date(), dir);
+			const { schema: _schema, ...told } = HEARTBEAT;
+			expect(host_updater).toMatchObject({ ...told, state: 'alive', [key]: null });
+		}
+	});
+
+	/** What one unknown-but-well-formed id does in each field: the value it reads as, or a refusal. */
+	const REFUSED = Symbol('refused');
+	const DISPOSITIONS: {
+		file: string;
+		valid: Record<string, unknown>;
+		read: (dir: string) => Promise<unknown>;
+		fields: Record<string, unknown>;
+	}[] = [
+		{
+			file: 'last_outcome.json',
+			valid: { ...outcome(null), recorded_at: '2026-10-09T10:14:03Z' },
+			read: async (dir) => (await readChannelStatus(new Date(), dir)).last_outcome,
+			fields: {
+				schema: REFUSED,
+				request_id: REFUSED,
+				from: REFUSED,
+				to: REFUSED,
+				mode: null,
+				image: FUTURE, // an open grammar: any repository name is a value, not an unknown id
+				status: REFUSED,
+				detail: UNKNOWN_OUTCOME_DETAIL,
+				backup: REFUSED,
+				digest: REFUSED,
+				started_at: REFUSED,
+				finished_at: REFUSED,
+				recorded_at: REFUSED,
+			},
+		},
+		{
+			file: 'host_updater.json',
+			valid: { ...HEARTBEAT, seen_at: '2026-10-09T10:14:03Z' },
+			read: async (dir) => {
+				const view = (await readChannelStatus(new Date(), dir)).host_updater;
+				return view.state === 'absent' ? null : view;
+			},
+			fields: {
+				schema: REFUSED,
+				interval_seconds: REFUSED,
+				mode: null,
+				image: FUTURE, // an open grammar: any repository name is a value, not an unknown id
+				pinned: REFUSED,
+				verify: null,
+				running_digest: REFUSED,
+				seen_at: REFUSED,
+			},
+		},
+		{
+			// the request is an INSTRUCTION: every field decides what gets installed
+			file: 'request.json',
+			valid: { ...request(`${MAJOR}.${MINOR}.${PATCH + 1}`) },
+			read: async (dir) => (await readChannelStatus(new Date(), dir)).request,
+			fields: {
+				schema: REFUSED,
+				id: REFUSED,
+				tag: REFUSED,
+				version: REFUSED,
+				channel: REFUSED,
+				from_version: REFUSED,
+				requested_at: REFUSED,
+				requested_by: REFUSED,
+			},
+		},
+	];
+	for (const { file, valid, read, fields } of DISPOSITIONS) {
+		test(`${file}: every field has its disposition for an unknown id`, async () => {
+			expect(Object.keys(fields).sort()).toEqual(Object.keys(valid).sort());
+			const dir = scratchDir();
+			plant(dir, file, valid);
+			expect(await read(dir), 'the unchanged file reads').not.toBeNull();
+			for (const [field, disposition] of Object.entries(fields)) {
+				plant(dir, file, { ...valid, [field]: FUTURE });
+				const value = (await read(dir)) as Record<string, unknown> | null;
+				if (disposition === REFUSED) expect(value, field).toBeNull();
+				else expect(value?.[field], field).toBe(disposition);
+			}
+		});
+	}
 });

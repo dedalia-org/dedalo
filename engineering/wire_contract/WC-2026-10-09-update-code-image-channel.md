@@ -191,5 +191,28 @@ recorded by the FROM engine (the host updater's
 settled as `failed / interrupted` by the orphan sweep: the panel shows *interrupted* and the real
 cause is only in the updater's journal (`dedalo-image-updater` unit). It is right from the second
 update on (the FROM engine then knows the detail). A reader that keeps `status` and maps an
-unknown `detail` instead of rejecting the outcome is the durable fix for every later addition;
-it is not in this addendum.
+unknown `detail` instead of rejecting the outcome is the durable fix for every later addition:
+addendum 2026-12-18 below.
+
+## Addendum 2026-12-18 — an id from another release no longer hides what is known (Z7a review 2 #7)
+
+- `last_outcome.detail` gains `unknown_detail` (`UNKNOWN_OUTCOME_DETAIL`, deliberately outside
+  `OUTCOME_DETAILS`: no script writes it). A well-formed machine id (`[a-z][a-z0-9_-]{0,63}`) this
+  engine does not know — a newer host script's, or one a newer engine stored before a rollback —
+  reads as it; the outcome is recorded with its own `status` and answers its request. The
+  original id is neither stored nor served; the cause is in the host updater's journal.
+- Same class, same treatment, for the channel's other DESCRIPTIVE enums: `last_outcome.mode`,
+  `host_updater.mode` and `host_updater.verify` read `null` (already in their shape) for an unknown
+  id. Before, one unknown `verify` dropped the whole heartbeat: `host_updater.state` read `absent`
+  and every request was refused. `null` with `state: 'alive'` is therefore a new combination; it
+  says "not known here", never that a signature check ran.
+- UNCHANGED, refused whole: an unknown `status`; any unknown value in a request (it is an
+  instruction); a value that is no machine id (wrong type, empty, over 64 characters, other
+  characters), which is malformed, not newer, and is never echoed.
+- **What this does NOT do.** Engines already released keep the closed reader: an update FROM one of
+  them still shows *interrupted* for `site_render_failed`, and for any later detail. The tolerance
+  starts with the first update whose FROM engine carries this addendum. A new KEY in an outcome or
+  a heartbeat is still refused whole by an older engine (closed shapes), so a host-written field
+  cannot be added without that cost.
+- Gate: `image_update_channel_native` ("version skew": every status × an unknown detail, the
+  malformed ids, a stored file, and one disposition per field of the three files).

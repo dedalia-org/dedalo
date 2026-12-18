@@ -32,6 +32,18 @@
  * a value outside its grammar, or a broken JSON reads as ABSENT (null), never
  * as a partial object and never as a throw — a panel is a diagnostic surface.
  *
+ * …WITH ONE TOLERANCE: VERSION SKEW (Z7a review 2 #7, 2026-12-18). The host programs come
+ * from the checkout and the engine from the image, so during an update the two are of
+ * DIFFERENT releases, and a file may outlive the engine that stored it (a rollback). In a
+ * DESCRIPTIVE field — one nothing decides on: an outcome's `detail` / `mode`, a
+ * heartbeat's `mode` / `verify` — a well-formed id this engine does not know reads as
+ * that field's neutral value (OUTCOME_SKEW, HEARTBEAT_SKEW), and the rest of the file
+ * stands: refusing it whole once turned a known `failed` into `interrupted`. The id
+ * itself is never stored nor served. A field something DECIDES on (an outcome's `status`,
+ * every field of a request) stays closed, and a value that is no machine id at all is
+ * malformed, not newer: refused. NOT covered: an added KEY — an older engine refuses the
+ * whole file, so a new host-written field is a deliberate contract change.
+ *
  * A LEAF: env.ts (privateDir), the version walk, the registry grammar and node
  * builtins — never config.ts, so the CLI answers on an unconfigured box too.
  * Gates: test/unit/image_update_channel_native.test.ts (every CLI verb, the
@@ -83,18 +95,22 @@ export function imageUpdateDir(dir?: string): string {
 // The shapes
 // ---------------------------------------------------------------------------
 
-export type ImageSourceModeValue = 'pull' | 'build';
-export type ImageVerify = 'cosign' | 'none';
+const IMAGE_SOURCE_MODES = ['pull', 'build'] as const;
+const IMAGE_VERIFIES = ['cosign', 'none'] as const;
+export type ImageSourceModeValue = (typeof IMAGE_SOURCE_MODES)[number];
+export type ImageVerify = (typeof IMAGE_VERIFIES)[number];
 
 /** What the host updater says about itself (stdin of `heartbeat`). */
 export interface HostHeartbeat {
 	schema: 1;
 	interval_seconds: number;
-	mode: ImageSourceModeValue;
+	/** Null: a value this engine does not know (HEARTBEAT_SKEW). */
+	mode: ImageSourceModeValue | null;
 	image: string;
 	/** The DEDALO_VERSION pinned in the host's `.dedalo.env`. */
 	pinned: string;
-	verify: ImageVerify;
+	/** Null: a value this engine does not know (HEARTBEAT_SKEW) — never shown as a check that ran. */
+	verify: ImageVerify | null;
 	running_digest: string | null;
 }
 
@@ -162,6 +178,13 @@ export const OUTCOME_DETAILS = [
 	'site_render_failed',
 ] as const;
 
+/**
+ * What a detail this engine does not know reads as (a newer host script, or a newer
+ * engine's stored file): the outcome's STATUS is known and stands; its reason is in the
+ * host updater's journal. Never a detail a script writes — hence not in OUTCOME_DETAILS.
+ */
+export const UNKNOWN_OUTCOME_DETAIL = 'unknown_detail';
+
 /** One update's result (deploy/dedalo-image-update.sh --outcome-file). */
 export interface ImageUpdateOutcome {
 	schema: 1;
@@ -171,7 +194,7 @@ export interface ImageUpdateOutcome {
 	mode: ImageSourceModeValue | null;
 	image: string;
 	status: (typeof OUTCOME_STATUSES)[number];
-	detail: (typeof OUTCOME_DETAILS)[number];
+	detail: (typeof OUTCOME_DETAILS)[number] | typeof UNKNOWN_OUTCOME_DETAIL;
 	backup: string | null;
 	digest: string | null;
 	started_at: string | null;
@@ -248,13 +271,46 @@ function matchesShape(raw: unknown, rules: Readonly<Record<string, Rule>>): bool
 	return keys.every((key) => (rules[key] as Rule)(raw[key]));
 }
 
+/** A machine id (`site_render_failed`, `cosign`): what a newer release may add to an enum. */
+const MACHINE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+
+/** A descriptive enum field: the values this engine knows, and what any other id reads as. */
+type SkewField = Readonly<{ known: readonly string[]; neutral: string | null }>;
+type Skew = Readonly<Record<string, SkewField>>;
+
+const HEARTBEAT_SKEW: Skew = Object.freeze({
+	mode: { known: IMAGE_SOURCE_MODES, neutral: null },
+	verify: { known: IMAGE_VERIFIES, neutral: null },
+});
+
+const OUTCOME_SKEW: Skew = Object.freeze({
+	mode: { known: IMAGE_SOURCE_MODES, neutral: null },
+	detail: { known: OUTCOME_DETAILS, neutral: UNKNOWN_OUTCOME_DETAIL },
+});
+
+/**
+ * `raw` with every unknown id of a descriptive field replaced by its neutral value
+ * (VERSION SKEW, header). Only a well-formed machine id is: anything else is left as it
+ * came, for the closed shape to refuse.
+ */
+function withoutSkew(raw: unknown, skew: Skew): unknown {
+	if (!isRecord(raw)) return raw;
+	const read = { ...raw };
+	for (const [key, { known, neutral }] of Object.entries(skew)) {
+		const value = read[key];
+		if (typeof value === 'string' && MACHINE_ID_RE.test(value) && !known.includes(value))
+			read[key] = neutral;
+	}
+	return read;
+}
+
 const HEARTBEAT_RULES: Readonly<Record<string, Rule>> = Object.freeze({
 	schema: oneOf([1]),
 	interval_seconds: integerIn(10, 3600),
-	mode: oneOf(['pull', 'build']),
+	mode: orNull(oneOf(IMAGE_SOURCE_MODES)),
 	image: isRepository,
 	pinned: isHostTag,
-	verify: oneOf(['cosign', 'none']),
+	verify: orNull(oneOf(IMAGE_VERIFIES)),
 	running_digest: orNull(isDigest),
 });
 
@@ -276,10 +332,10 @@ const OUTCOME_RULES: Readonly<Record<string, Rule>> = Object.freeze({
 	request_id: orNull(isUuid4),
 	from: orEmpty(isHostTag),
 	to: orEmpty(isHostTag),
-	mode: orNull(oneOf(['pull', 'build'])),
+	mode: orNull(oneOf(IMAGE_SOURCE_MODES)),
 	image: orEmpty(isRepository),
 	status: oneOf(OUTCOME_STATUSES),
-	detail: oneOf(OUTCOME_DETAILS),
+	detail: oneOf([...OUTCOME_DETAILS, UNKNOWN_OUTCOME_DETAIL]),
 	backup: orNull(matching(BACKUP_PATH_RE)),
 	digest: orNull(isDigest),
 	started_at: orNull(isIsoInstant),
@@ -377,14 +433,17 @@ export async function readChannelFile(dir: string, name: string): Promise<FileRe
 	}
 }
 
-/** The file's value when it passes `valid`, else null — the never-throw read. */
+/** The file's value, its `skew` read away, when it passes `valid`; else null — the never-throw read. */
 async function readValid<T>(
 	dir: string,
 	name: string,
 	valid: (raw: unknown) => raw is T,
+	skew: Skew = {},
 ): Promise<T | null> {
 	const read = await readChannelFile(dir, name);
-	return read.state === 'ok' && valid(read.value) ? read.value : null;
+	if (read.state !== 'ok') return null;
+	const value = withoutSkew(read.value, skew);
+	return valid(value) ? value : null;
 }
 
 /** Remove a file; true when this call removed it. */
@@ -437,7 +496,7 @@ export async function readHostUpdaterState(
 	now: Date,
 	dir: string = imageUpdateDir(),
 ): Promise<HostUpdaterView> {
-	const beat = await readValid(dir, HEARTBEAT_FILE, validStoredHeartbeat);
+	const beat = await readValid(dir, HEARTBEAT_FILE, validStoredHeartbeat, HEARTBEAT_SKEW);
 	if (beat === null) return { ...NO_HOST_UPDATER };
 	const { schema: _schema, ...fields } = beat;
 	return { ...fields, state: heartbeatIsAlive(beat, now) ? 'alive' : 'stale' };
@@ -449,8 +508,9 @@ export async function recordHeartbeat(
 	now: Date,
 	dir: string = imageUpdateDir(),
 ): Promise<boolean> {
-	if (!validHeartbeat(raw)) return false;
-	await writeChannelFile(dir, HEARTBEAT_FILE, { ...raw, seen_at: now.toISOString() });
+	const beat = withoutSkew(raw, HEARTBEAT_SKEW);
+	if (!validHeartbeat(beat)) return false;
+	await writeChannelFile(dir, HEARTBEAT_FILE, { ...beat, seen_at: now.toISOString() });
 	return true;
 }
 
@@ -613,18 +673,21 @@ export async function orphanInflight(
 }
 
 /**
- * Record an outcome (validated; recorded_at is OURS). When it answers the
- * request in flight, that request is done and its file goes.
+ * Record an outcome (validated; recorded_at is OURS) — a reason only a newer host
+ * script knows keeps its status (OUTCOME_SKEW). When it answers the request in
+ * flight, that request is done and its file goes.
  */
 export async function recordOutcome(
 	raw: unknown,
 	now: Date,
 	dir: string = imageUpdateDir(),
 ): Promise<boolean> {
-	if (!validOutcome(raw)) return false;
-	await writeChannelFile(dir, OUTCOME_FILE, { ...raw, recorded_at: now.toISOString() });
+	const outcome = withoutSkew(raw, OUTCOME_SKEW);
+	if (!validOutcome(outcome)) return false;
+	await writeChannelFile(dir, OUTCOME_FILE, { ...outcome, recorded_at: now.toISOString() });
 	const inflight = await readValid(dir, INFLIGHT_FILE, validInflight);
-	if (inflight !== null && raw.request_id === inflight.id) removeChannelFile(dir, INFLIGHT_FILE);
+	if (inflight !== null && outcome.request_id === inflight.id)
+		removeChannelFile(dir, INFLIGHT_FILE);
 	return true;
 }
 
@@ -632,7 +695,7 @@ export async function recordOutcome(
 export async function readLastOutcome(
 	dir: string = imageUpdateDir(),
 ): Promise<StoredOutcome | null> {
-	return readValid(dir, OUTCOME_FILE, validStoredOutcome);
+	return readValid(dir, OUTCOME_FILE, validStoredOutcome, OUTCOME_SKEW);
 }
 
 /** Everything the panel and `status` report about the channel. */
