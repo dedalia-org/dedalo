@@ -129,35 +129,40 @@ function isRef(value: unknown): value is { ref: string } {
  * `section_tipo` naming that same section (the op's own target, a link target,
  * a locator in a value). Anywhere else — another section's `section_tipo`
  * beside it (A's counter value addressing an existing record of B), no
- * section beside it, or a key that is not `section_id` — the plan is refused,
- * before a human is asked to confirm "the record created above".
+ * section beside it, a key that is not `section_id`, an element of an array
+ * (RCZ-222: `[{ref}]` was never asked) — the plan is refused, before a human is asked to confirm "the record created above".
  */
 function assertRefsAddressTheirRecord(
 	value: unknown,
 	createdIn: ReadonlyMap<string, string>,
 	opId: string,
 ): void {
-	if (Array.isArray(value)) {
-		for (const entry of value) assertRefsAddressTheirRecord(entry, createdIn, opId);
-		return;
-	}
-	if (value === null || typeof value !== 'object' || isRef(value)) return;
+	// Reached as anything but a `section_id` property (an array element, the whole
+	// argument): the one legal place is judged where its sibling is in hand, below.
+	if (isRef(value)) throw misplacedRef(value.ref, createdIn, opId);
+	if (value === null || typeof value !== 'object') return;
+	const section = (value as { section_tipo?: unknown }).section_tipo;
 	for (const [key, entry] of Object.entries(value)) {
-		if (!isRef(entry)) {
-			assertRefsAddressTheirRecord(entry, createdIn, opId);
-			continue;
-		}
-		const section = (value as { section_tipo?: unknown }).section_tipo;
-		const createdSection = createdIn.get(entry.ref);
-		if (key !== 'section_id' || typeof section !== 'string' || section !== createdSection) {
-			throw new DedaloError('request.invalid', {
-				publicMessage:
-					`Op '${opId}': {ref:'${entry.ref}'} is a record of section '${createdSection}' — ` +
-					"use it only as a section_id beside section_tipo '" +
-					`${createdSection}'.`,
-			});
-		}
+		const namesItsRecord =
+			isRef(entry) &&
+			key === 'section_id' &&
+			typeof section === 'string' &&
+			section === createdIn.get(entry.ref);
+		if (!namesItsRecord) assertRefsAddressTheirRecord(entry, createdIn, opId);
 	}
+}
+
+function misplacedRef(
+	ref: string,
+	createdIn: ReadonlyMap<string, string>,
+	opId: string,
+): DedaloError {
+	const createdSection = createdIn.get(ref);
+	return new DedaloError('request.invalid', {
+		publicMessage:
+			`Op '${opId}': {ref:'${ref}'} is a record of section '${createdSection}' — ` +
+			`use it only as a section_id beside section_tipo '${createdSection}'.`,
+	});
 }
 
 /** Collect every {ref} inside a value (deep). */

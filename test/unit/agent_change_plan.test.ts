@@ -466,6 +466,21 @@ describe('validate + hash + apply (live scratch writes)', () => {
 			expect(bare?.publicMessage).toMatch(REF_LAW);
 		}
 
+		// RCZ-222: a ref that is an ELEMENT of an array was never asked — the value's, the
+		// section_id's, a nested list's — and reached apply as a bare id.
+		for (const args of [
+			{ section_tipo: SCRATCH_SECTION, section_id: 1, value: [{ ref: 'op1' }] },
+			{ section_tipo: SCRATCH_SECTION, section_id: [{ ref: 'op1' }], value: 'x' },
+			{ section_tipo: SCRATCH_SECTION, section_id: 1, value: { section_id: [[{ ref: 'op1' }]] } },
+			{ section_tipo: SCRATCH_SECTION, section_id: 1, value: { ref: 'op1' } },
+		]) {
+			const inArray = await refusal(withOp2({ field: TEXT_FIELD, lang: 'lg-eng', ...args }));
+			expect([JSON.stringify(args), inArray?.publicMessage]).toEqual([
+				JSON.stringify(args),
+				expect.stringMatching(REF_LAW),
+			]);
+		}
+
 		// Control: the SAME section passes the ref law (the plan validates whole).
 		expect(await refusal(base)).toBeNull();
 		// …and a link target in the create's own section is not refused BY THE REF LAW.
