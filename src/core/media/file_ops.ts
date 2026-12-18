@@ -34,15 +34,7 @@
  * `Y-m-d_Gis`. Do NOT unify: time-machine scanners and humans read both.
  */
 
-import {
-	existsSync,
-	linkSync,
-	mkdirSync,
-	readdirSync,
-	renameSync,
-	statSync,
-	unlinkSync,
-} from 'node:fs';
+import { existsSync, linkSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { config } from '../../config/config.ts';
@@ -51,6 +43,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import { AvRecordHold } from './av_component_claim.ts';
 import { assertJobHold } from './job_scope.ts';
+import { ensureMediaDir } from './mounted_tree.ts';
 import { recordFromColumns, resolveMediaPathOptions } from './ontology_path.ts';
 import {
 	assertInsideMediaRoot,
@@ -134,7 +127,7 @@ export function moveToDeleted(
 		opts.bulkProcessId ? `${dir}/deleted/${opts.bulkProcessId}` : `${dir}/deleted`,
 		opts.mediaRoot,
 	);
-	if (!existsSync(deletedDir)) mkdirSync(deletedDir, { recursive: true, mode: 0o775 });
+	ensureMediaDir(deletedDir, { mode: 0o775 });
 	const extSuffix = extension !== '' ? `.${extension}` : '';
 	if (opts.bulkProcessId) {
 		const target = `${deletedDir}/${stem}${extSuffix}`;
@@ -315,8 +308,7 @@ export async function duplicateMediaFiles(
 				},
 			});
 		}
-		const toDir = dirname(to);
-		if (!existsSync(toDir)) mkdirSync(toDir, { recursive: true, mode: 0o775 });
+		ensureMediaDir(dirname(to), { mode: 0o775 });
 		await copyFile(from, to);
 		created.push(to);
 	}
@@ -882,8 +874,7 @@ function unattributedLine(identity: MediaIdentity, extension: string): string {
 function restoreNewest(newest: string, live: string, mediaRoot?: string): string | null {
 	const target = assertInsideMediaRoot(live, mediaRoot);
 	if (existsSync(target)) return null;
-	const liveDir = dirname(target);
-	if (!existsSync(liveDir)) mkdirSync(liveDir, { recursive: true, mode: 0o775 });
+	ensureMediaDir(dirname(target), { mode: 0o775 });
 	renameSync(assertInsideMediaRoot(newest, mediaRoot), target);
 	return target;
 }

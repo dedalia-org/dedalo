@@ -45,6 +45,7 @@ import { unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
+import { trimChars } from '../../core/concepts/linear_text.ts';
 import { assertValidQuality, type MediaTypeSpec, mediaTypeOf } from '../../core/concepts/media.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import {
@@ -62,7 +63,7 @@ import {
 	requireMediaRoot,
 } from '../../core/media/path.ts';
 import { isMasterQuality } from '../../core/media/protection.ts';
-import { bareMediaRootReason } from '../../core/media/type_folders.ts';
+import { unmountedMediaReason } from '../../core/media/type_folders.ts';
 import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
@@ -153,16 +154,17 @@ export function resolveExistingSource(
 /**
  * "Not there" means "no picture" only in a tree that IS there. The judge is the
  * picture's own tier directory, which the media-tree provisioner creates for every
- * configured quality: the root alone, or a sibling type folder, can stand on an
- * unmounted mount point (an upload of another type during the outage makes one).
- * NOT COVERED: an IMAGE uploaded during the outage creates this very tier on the bare
- * mount point; only the ingest door can refuse that.
+ * configured quality: the root alone, or a sibling type folder, can stand while the image
+ * volume does not. The judge is the one the write doors ask (type_folders.ts): nothing is
+ * written on an unmounted volume, so no upload of the outage can mint this tier.
  */
 function assertTierIsThere(root: string, spec: MediaTypeSpec, quality: string): void {
 	const tier = join(root, spec.folder, quality);
 	if (statSync(tier, { throwIfNoEntry: false })?.isDirectory() === true) return;
 	throw new DedaloError('media.not_configured', {
-		message: bareMediaRootReason(root) ?? `the media tier '${tier}' does not exist: is it mounted?`,
+		message:
+			unmountedMediaReason(root, trimChars(spec.folder, '/')) ??
+			`the media tier '${tier}' does not exist: is it mounted?`,
 	});
 }
 

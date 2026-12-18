@@ -80,10 +80,12 @@ import {
 	type RagRecordEvent,
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
+import { childDriver, repoModule } from '../helpers/child_driver.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import { scratchRunEntries } from '../helpers/scratch_run_entries.ts';
+import { markProcessesDir } from '../helpers/test_media_root.ts';
 import {
 	dropSituation,
 	ensureZzarc,
@@ -496,6 +498,41 @@ describe.if(DB_READY)(
 				before.get(`${ZZARC_MAIN}/1`)?.number as string,
 			);
 		});
+
+		test('an unmounted media volume refuses the restore before a row is written (sibling of RCZ-175)', async () => {
+			// A child: the judge reads the CONFIGURED root, frozen at the first config import.
+			const bare = resetMediaRoot(join(SCRATCH, 'unmounted_root'));
+			markProcessesDir(`${bare}.processes`);
+			const child = childDriver('restore_unmounted');
+			const tmRows = async () =>
+				Number(
+					(
+						(await sql`SELECT count(*) AS n FROM matrix_time_machine WHERE section_tipo = ${ZZARC_MAIN}`) as {
+							n: string;
+						}[]
+					)[0]?.n,
+				);
+			const before = await tmRows();
+			expect(before).toBeGreaterThan(0); // FLOOR: a restored row does stamp the Time Machine
+			const entries = scratchRunEntries(bare);
+			try {
+				const run = await child.run(
+					'restore.ts',
+					`import { restoreArchive } from ${repoModule('src/core/archive/restore.ts')};
+					const answer = await restoreArchive({ archiveDir: ${JSON.stringify(ARCHIVE)}, userId: 1, allowExternal: true, onExistingRecord: 'overwrite' })
+						.then(() => 'restored', (error) => error.code ?? String(error));
+					console.log(answer);
+					process.exit(0);`,
+					{ DEDALO_TEST_MEDIA_ROOT: bare },
+				);
+				expect(run.exitCode, run.stderr).toBe(0);
+				expect(run.stdout.trim().split('\n').at(-1)).toBe('media.not_configured');
+			} finally {
+				child.dispose();
+			}
+			expect(await tmRows()).toBe(before);
+			expect(scratchRunEntries(bare)).toEqual(entries);
+		}, 60_000);
 
 		test('RCZ-212 a media copy that stops part-way leaves no torn file at the live path; the SAME restore re-run completes without media overwrite consent', async () => {
 			resetMediaRoot(MEDIA_ROOT); // the rows stay; every media file goes

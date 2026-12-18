@@ -105,6 +105,7 @@ import { holdFileLock } from '../../../core/files/atomic_json.ts';
 import { DirectoryBarrier, syncCreatedLevels } from '../../../core/files/durable.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
+import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from '../mariadb/db.ts';
@@ -509,6 +510,7 @@ export async function applyTableState(
 	if (tableName.startsWith('dedalo_ts_')) {
 		return { applied: 0, skipped: [] };
 	}
+	assertMediaMounted(base); // a marker laid or withdrawn on the bare mount point is lost at the remount
 
 	const tableDir = path.join(base, 'dbs', databaseName, tableName);
 	const skipped: string[] = [];
@@ -720,6 +722,7 @@ export async function reconcileMediaIndex(
 ): Promise<MediaIndexReconcileOutcome | null> {
 	const base = markerStoreBase();
 	if (base === null) return null;
+	assertMediaMounted(base);
 	const deadline =
 		Date.now() + (options.boundMs ?? fenceBoundOverrideForTests ?? MEDIA_INDEX_FENCE_BOUND_MS);
 	const held = new Set(await listMarkerDatabases(base));
@@ -1011,6 +1014,7 @@ export async function rebuildMediaIndexStore(
 			markers: 0,
 		};
 	}
+	assertMediaMounted(base); // never stamp a rebuilt store identity on a bare mount point
 
 	const deadline = Date.now() + (options.boundMs ?? MEDIA_INDEX_FENCE_BOUND_MS);
 	const errors: string[] = [];

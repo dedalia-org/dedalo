@@ -1783,6 +1783,10 @@ Unset, it defaults to \`media\` inside the private directory — OUTSIDE the cod
 
 The directory can be set to any path. The server needs read/write access to this directory as its owner. Unset in dev leaves media handling disabled.
 
+The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and a publication are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action. To start on a new, empty root, run the installer, or create one media type directory in it (for example \`image\`) and restart the server, which creates the rest.
+
+Two cases cannot be told apart from a mounted volume: a mount point where media directories were already created on the system disk, and a media type volume that was missing while the server started, because the start-up pass completes its directories. To be safe, make the bare mount point unwritable for the service user.
+
 \`\`\`bash
 MEDIA_PATH="/srv/dedalo/media"
 \`\`\``,
@@ -1794,7 +1798,7 @@ MEDIA_PATH="/srv/dedalo/media"
 		clamp: { min: 100 },
 		heading: 'Provisioning the media directories at start-up',
 		typeLabel: 'int (milliseconds)',
-		doc: `Every time the server starts it walks the media directories, creates any that are missing and reports any that are wrong. This parameter is the wall-clock budget for that walk.
+		doc: `Every time the server starts it walks the media directories, creates any that are missing and reports any that are wrong. A root that holds none of them is left untouched and reported: it is a volume that is not mounted, or a root that was never installed. This parameter is the wall-clock budget for that walk.
 
 On local storage the walk costs a couple of milliseconds and the budget is never reached. On network storage it is not free: the walk is around fifty directory look-ups plus three write probes, and at 200 ms of latency each that is a start-up that appears to hang. When the budget runs out, Dédalo stops the walk, reports the directory it stopped at and how many were left unchecked, and goes on to serve the archive — a slow media volume must never mean an archive that will not open. The directories it did not reach are simply checked again on the next start.
 

@@ -10,7 +10,7 @@
  * ffmpeg binary against a scratch tree.
  */
 
-import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import { existsSync, renameSync, statSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import {
 	CLIENT_POSTERFRAME_REMEDY,
@@ -25,6 +25,7 @@ import { verifyFileContent } from '../engine/verify_content.ts';
 import { moveToDeleted, renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import { type FileInfoEntry, scanFilesInfo } from '../files_info.ts';
 import { sanitizeSegment, stagingDir } from '../ingest/add_file.ts';
+import { ensureMediaDir } from '../mounted_tree.ts';
 import {
 	buildMediaIdentifier,
 	buildMediaLocation,
@@ -126,7 +127,7 @@ export async function createIdentifyingImageCore(
 		image.spec.defaultExtension,
 		image.pathOpts,
 	).absolutePath;
-	mkdirSync(dirname(target), { recursive: true, mode: 0o775 });
+	ensureMediaDir(dirname(target), { mode: 0o775 });
 
 	const created = await createPosterframe(source.path, timecode, target, {
 		width: source.width,
@@ -597,7 +598,7 @@ export async function moveUploadedToMediaDir(input: {
 		});
 	}
 	const target = location.absolutePath;
-	mkdirSync(dirname(target), { recursive: true, mode: 0o750 });
+	ensureMediaDir(dirname(target), { mode: 0o750 });
 	// after every refusal above, so a refused upload backs up nothing
 	placeStagedSegment(source, target, ctx.pathOpts.mediaRoot);
 

@@ -72,6 +72,12 @@ so the probe sees `ENOENT`. A Linux mount point SURVIVES the unmount as an empty
 usually root-owned directory: the probe correctly reads it as reachable — the web server
 is serving that empty tree — and a login there still fails loud on the unwritable root.
 
+**The login hook is the one writer that does not ask whether the volume is mounted.** Every
+other door that writes under the media root does, the `pub/` and `dbs/` markers included
+(`core/media/mounted_tree.ts`, WC-2026-12-18-media-write-unmounted-volume). On a bare but
+writable mount point a login therefore lays `.publication/auth` there. That is harmless to the
+judge, which counts media type folders only.
+
 ## 3. The marker store, and who owns what
 
 ```

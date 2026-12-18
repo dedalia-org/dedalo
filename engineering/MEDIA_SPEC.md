@@ -242,6 +242,22 @@ export function assertInsideMediaRoot(absolutePath: string): string;
 ```
 All identifier segments run through the existing `identifier_gate.ts` tipo validator; `sectionId` a positive integer; extension through the type allowlist. Every filesystem touch in the subsystem passes through `assertInsideMediaRoot` — one chokepoint, not per-call-site checks (stronger than PHP's scattered `realpath` calls).
 
+### 5.2b Is the volume there? (`media/type_folders.ts`, `media/mounted_tree.ts`)
+
+- ONE judge: `unmountedMediaReason(root, folder)`. A root with none of the media type folders, or
+  a type folder with none of its quality folders, is unmounted or never installed. A fresh install
+  is neither: the installer provisions the whole tree, and boot never creates it from nothing.
+- Directories under the media root are created by `ensureMediaDir` ONLY; it asks the judge and
+  refuses with `media.not_configured`. A door whose directory may already stand on the mount point
+  (staging, the CSV import folder, the marker store, the published-files root, the archive
+  restore's plan) calls `assertMediaMounted` itself. Readers that take absence as evidence (the RAG
+  image source, the public-tier scan) ask the same judge.
+- Not asked by the login hook (MEDIA_PROTECTION.md §2).
+- Not seen: a mount point that already holds an installed-looking tree on the system disk; a type
+  folder's own volume that was missing during a boot (boot completes an installed root).
+- Gate: `media_tree_provision_native` "media write doors" (doors driven on a bare root, and a
+  census of raw mkdir calls).
+
 ### 5.3 Spawn discipline (`media/engine/spawn.ts`)
 - **Argv arrays only, never a shell.** No `sh -c`, no string interpolation, no `.sh` files. Categorically stronger than PHP's `escapeshellarg` — arguments never traverse a shell parser, so there is nothing to escape. PHP's self-deleting `.sh` launcher (`exec_::exec_sh_file`) is NOT ported.
 - **Binaries resolved at boot** from the config allowlist (§3), probed once (`-version`), capabilities cached (aac-encoder pick, ImageMagick v6/v7). Missing binary → the feature refuses loudly at call time; the server still boots.

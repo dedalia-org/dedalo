@@ -36,6 +36,7 @@ import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { trimChars, trimEndChars, trimStartChars } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/index.ts';
+import { assertMediaMounted } from '../media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
 
 /**
@@ -57,17 +58,17 @@ export class MissingDiffusionFilesRootError extends DedaloError {
  * The published-files root — publish and delete call THIS and nothing else.
  * `DEDALO_DIFFUSION_FILES_ROOT` overrides (ops: a volume the public web server
  * exposes); otherwise the media root the rest of the engine resolves.
+ * THROWS on an unmounted media volume (mounted_tree.ts): the writer refuses at open(),
+ * and an unpublish stays pending — "no file there" on a bare mount point is not a
+ * withdrawn file.
  */
 export function diffusionFilesRoot(): string {
 	const override = readEnv('DEDALO_DIFFUSION_FILES_ROOT');
-	if (override !== undefined && override !== '') {
-		return assertTestMediaRoot(override, 'diffusionFilesRoot');
-	}
-	const mediaRoot = config.media.rootPath;
-	if (mediaRoot !== null && mediaRoot !== '') {
-		return assertTestMediaRoot(mediaRoot, 'diffusionFilesRoot');
-	}
-	throw new MissingDiffusionFilesRootError();
+	const root = override !== undefined && override !== '' ? override : config.media.rootPath;
+	if (root === null || root === '') throw new MissingDiffusionFilesRootError();
+	assertTestMediaRoot(root, 'diffusionFilesRoot');
+	assertMediaMounted(root);
+	return root;
 }
 
 /**

@@ -9,11 +9,12 @@
  * PHP, which unlink()s the file directly.
  */
 
-import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AUDIO_TR_QUALITY, type MediaTypeSpec } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { extractAudio } from '../engine/ffmpeg.ts';
+import { ensureMediaDir } from '../mounted_tree.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -64,7 +65,7 @@ export async function ensureTranscribableAudio(
 	const source = resolveMasterSource(spec, identity, pathOpts);
 	if (source === null) throw avOriginalMissing();
 
-	mkdirSync(dirname(location.absolutePath), { recursive: true, mode: 0o775 });
+	ensureMediaDir(dirname(location.absolutePath), { mode: 0o775 });
 	await extractAudio(source, location.absolutePath, 'audio_tr');
 	if (!existsSync(location.absolutePath)) {
 		throw new Error('Audio file could not be created in audio_tr quality');
@@ -91,7 +92,7 @@ export async function ensureAudioQuality(
 	if (existsSync(location.absolutePath)) return location.relativePath;
 	const source = resolveMasterSource(spec, identity, pathOpts);
 	if (source === null) throw avOriginalMissing();
-	mkdirSync(dirname(location.absolutePath), { recursive: true, mode: 0o775 });
+	ensureMediaDir(dirname(location.absolutePath), { mode: 0o775 });
 	await extractAudio(source, location.absolutePath, 'audio');
 	if (!existsSync(location.absolutePath)) throw new Error('audio quality could not be created');
 	return location.relativePath;

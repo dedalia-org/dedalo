@@ -50,7 +50,6 @@ import {
 	existsSync,
 	linkSync,
 	lstatSync,
-	mkdirSync,
 	openSync,
 	readdirSync,
 	readFileSync,
@@ -74,6 +73,7 @@ import { writeAllSync } from '../../files/durable.ts';
 import { MEDIA_DIR_MODE } from '../../install/media_tree.ts';
 import { sniffAndValidate } from '../engine/mime.ts';
 import { verifyFileContent } from '../engine/verify_content.ts';
+import { assertMediaMounted, ensureMediaDir } from '../mounted_tree.ts';
 import { requireMediaRoot } from '../path.ts';
 import { MEDIA_FILENAME_GRAMMAR } from '../protection.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
@@ -610,6 +610,9 @@ export async function receiveUpload(
 	const uploadId = resolveUploadId(parsed);
 	const dir = stagingDir(userId, parsed.keyDir, mediaRoot);
 	const upDir = uploadArtifactDir(userId, parsed.keyDir, uploadId, mediaRoot);
+	// Asked HERE, not only where a directory is created: the staging folder may already
+	// stand on an unmounted volume's mount point (mounted_tree.ts).
+	assertMediaMounted(dir);
 	// A ZERO-LENGTH PART carries nothing and only adds an entry (RCZ-031): refused.
 	if (parsed.chunked && parsed.blob.length === 0) {
 		throw new DedaloError('media.upload_rejected', {
@@ -679,7 +682,7 @@ function receiveAdmitted(
 		// verify identically and both allocate a collision-free name.
 		sniffAndValidate(parsed.blob, extension);
 		const keyDirIsOurs = ensureKeyDir(dir);
-		mkdirSync(upDir, { recursive: true, mode: 0o700 });
+		ensureMediaDir(upDir, { mode: 0o700 });
 		// PER-REQUEST scratch name, not a fixed 'whole': without a client-supplied
 		// upload_id two concurrent single-shot POSTs of the SAME file name DERIVE the
 		// same id, so they share this directory — and a fixed name would have let one
@@ -761,7 +764,7 @@ function receiveAdmitted(
  */
 function ensureKeyDir(dir: string): boolean {
 	if (existsSync(dir)) return false;
-	mkdirSync(dir, { recursive: true, mode: 0o750 });
+	ensureMediaDir(dir, { mode: 0o750 });
 	return true;
 }
 
@@ -788,7 +791,7 @@ function stageChunkPart(
 		});
 	}
 	ensureKeyDir(dir);
-	mkdirSync(upDir, { recursive: true, mode: 0o700 });
+	ensureMediaDir(upDir, { mode: 0o700 });
 	// CUMULATIVE CEILING AT RECEIPT (MEDIA-03). The per-request cap in
 	// parseUploadRequest bounds one part; the documented ceiling is on the file,
 	// so the transfer carries a running total and a part that would push it past
@@ -1707,7 +1710,7 @@ export function claimKeyedWebImage(
 	}
 	const relDir = webImageRelDir();
 	const webDir = resolve(requireMediaRoot(mediaRoot), relDir);
-	mkdirSync(webDir, { recursive: true, mode: MEDIA_DIR_MODE });
+	ensureMediaDir(webDir, { mode: MEDIA_DIR_MODE });
 	const incoming = resolve(webDir, `.incoming_${Math.random().toString(16).slice(2, 12)}`);
 	// Both doors hand a CONFINED source (the upload: confine() in its staging dir; the
 	// legacy migration: confinedWebFolderFile); a link is still refused here, because

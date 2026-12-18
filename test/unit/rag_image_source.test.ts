@@ -271,11 +271,14 @@ describe('extractImageForEmbedding: no picture is null; a picture that could not
 			});
 		try {
 			expect(find).toThrow('holds none of the media type folders');
-			// an upload of another type, then a bare image mount point: still no evidence
+			// a tree whose image volume alone is missing, then its bare mount point: still no evidence
 			for (const folder of mediaTypeFolders(mediaRoot)) {
 				mkdirSync(folder, { recursive: true });
-				expect(find).toThrow('does not exist: is it mounted?');
+				expect(find).toThrow('holds none of its quality folders');
 			}
+			// the type folder is an installed one, the picture's own tier is not there
+			mkdirSync(join(mediaRoot, spec.folder, 'thumb'), { recursive: true });
+			expect(find).toThrow('does not exist: is it mounted?');
 			mkdirSync(join(mediaRoot, spec.folder, spec.defaultQuality), { recursive: true });
 			expect(find()).toBeNull();
 		} finally {

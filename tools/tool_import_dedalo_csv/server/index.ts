@@ -18,7 +18,7 @@
  *                                returns the per-file report batch.
  */
 
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { config } from '../../../src/config/config.ts';
 import { envSnapshot } from '../../../src/config/env.ts';
@@ -29,6 +29,7 @@ import { AUDIT_TIPOS, BULK_PROCESS_TIPOS } from '../../../src/core/concepts/sect
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { sanitizeSegment } from '../../../src/core/media/ingest/add_file.ts';
+import { assertMediaMounted, ensureMediaDir } from '../../../src/core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import { termByTipo } from '../../../src/core/ontology/labels.ts';
@@ -207,7 +208,8 @@ function importDir(userId: number): string {
 			message: 'import dir escapes the import root',
 		});
 	}
-	mkdirSync(dir, { recursive: true, mode: 0o775 });
+	assertMediaMounted(dir); // the folder may already stand on an unmounted volume's mount point
+	ensureMediaDir(dir, { mode: 0o775 });
 	return dir;
 }
 
@@ -583,7 +585,7 @@ async function deleteCsvFile(ctx: ToolActionContext): Promise<ToolResponse> {
 		});
 	}
 	const deletedDir = resolve(dir, 'deleted');
-	mkdirSync(deletedDir, { recursive: true, mode: 0o775 });
+	ensureMediaDir(deletedDir, { mode: 0o775 });
 	renameSync(target, resolve(deletedDir, `${Date.now()}_${fileName}`));
 	return ok({ deleted: fileName }, { requestId: toolRequestId(ctx) });
 }

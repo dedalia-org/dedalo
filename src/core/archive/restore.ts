@@ -143,6 +143,7 @@ import { DirectoryBarrier, fsyncFile, syncCreatedLevels } from '../files/durable
 import { MEDIA_DIR_MODE } from '../install/media_tree.ts';
 import { writeAtomically } from '../media/atomic.ts';
 import { deriveSectionMediaPaths } from '../media/file_ops.ts';
+import { assertMediaMounted } from '../media/mounted_tree.ts';
 import { absoluteFromRelative } from '../media/path.ts';
 import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
 import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
@@ -988,6 +989,8 @@ function planMedia(
 		}
 		copies.push({ source, target, overwrite: true });
 	}
+	// before the ontology and the rows: a restore on an unmounted volume writes nothing
+	for (const { target } of copies) assertMediaMounted(target);
 	return { copies, unchanged };
 }
 
@@ -1827,6 +1830,7 @@ async function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): Promise<
 	const barrier = new DirectoryBarrier();
 	for (const { source, target, overwrite } of copies) {
 		const dir = dirname(target);
+		assertMediaMounted(dir); // the volume may have gone while the rows were written
 		syncCreatedLevels(dir, mkdirSync(dir, { recursive: true, mode: MEDIA_DIR_MODE }), barrier);
 		sweepDeadWriterTemps(target);
 		await writeAtomically(target, async (temp) => {

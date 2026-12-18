@@ -72,6 +72,7 @@ import {
 } from '../../../core/diffusion_bridge/global_tables.ts';
 import {
 	diffusionFilesRoot,
+	MissingDiffusionFilesRootError,
 	PER_RECORD_FILE_FORMATS,
 	parsePublishedRecordFileName,
 	withdrawRecordFiles,
@@ -89,6 +90,7 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
+import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
@@ -456,6 +458,8 @@ export async function scanPublicTier(
 	// (a) the marker store — every dbs/<db>/<table>/<key>, whatever the ontology says now.
 	const base = markerStoreBase();
 	if (base !== null) {
+		// an unmounted volume is no evidence: its bare mount point reads as "every marker missing"
+		assertMediaMounted(base);
 		const dbsDir = path.join(base, 'dbs');
 		for (const dbName of await readdirQuiet(dbsDir)) {
 			for (const tableName of await readdirQuiet(path.join(dbsDir, dbName))) {
@@ -497,8 +501,9 @@ export async function scanPublicTier(
 	let filesRoot: string | null = null;
 	try {
 		filesRoot = diffusionFilesRoot();
-	} catch {
-		filesRoot = null; // no root configured: file targets cannot be compared, reported below
+	} catch (error) {
+		if (!(error instanceof MissingDiffusionFilesRootError)) throw error; // unmounted: refused above too
+		filesRoot = null; // no root configured: file targets cannot be compared
 	}
 	const probedDatabases = new Map<string, boolean>();
 	const scannedFileDirs = new Set<string>();

@@ -15,7 +15,7 @@
  * DISPLAY companion: derived tiers are built from the raw, never from it.
  */
 
-import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import { existsSync, renameSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { config } from '../../../config/config.ts';
 import {
@@ -28,6 +28,7 @@ import {
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { tempSibling } from '../atomic.ts';
 import { renameOldFiles, restoreBackedUp } from '../file_ops.ts';
+import { ensureMediaDir } from '../mounted_tree.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -283,8 +284,7 @@ export function prepareAddFile(input: AddFileInput): PreparedAddFile {
 		extension,
 		input.pathOpts,
 	).absolutePath;
-	const targetDir = target.slice(0, target.lastIndexOf('/'));
-	if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true, mode: 0o775 });
+	ensureMediaDir(target.slice(0, target.lastIndexOf('/')), { mode: 0o775 });
 	const incoming = tempSibling(target);
 	renameSync(source, incoming);
 	return {

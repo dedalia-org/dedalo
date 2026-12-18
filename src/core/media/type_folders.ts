@@ -1,12 +1,19 @@
 /**
  * THE MEDIA TYPE FOLDERS of a root — the one answer to "is this an installed media
- * tree, or a bare directory?", read by the two doors that must agree on it:
+ * tree, or a bare directory?", read by every door that must agree on it:
  *
  *  - the media-counter reconcile (counter_reconcile.ts): a root holding NONE of
  *    them is unjudgeable (EMPTY), never a clean run;
  *  - the boot pass (install/media_tree.ts provisionMediaTreeAtBoot): a root holding
  *    NONE of them is never populated at boot — that is the installer's job, and
- *    populating it would erase the only sign an unmounted volume leaves.
+ *    populating it would erase the only sign an unmounted volume leaves;
+ *  - every door that WRITES under the root (mounted_tree.ts) and the RAG image source
+ *    (ai/rag/image_source.ts): unmountedMediaReason, which also judges the one type
+ *    folder the file belongs to, since that folder may be a volume of its own.
+ *
+ * A FRESH INSTALLATION IS NOT BARE: the installer provisions the whole tree
+ * (install/directories.ts), so "none of the type folders" is an unmounted volume or a
+ * root no installer ever prepared — never a new archive that merely holds no file yet.
  *
  * Derived from the media types (concepts/media.ts) over every media model, never a
  * folder literal: an install that renames a type folder gets its folder.
@@ -144,4 +151,23 @@ export function bareMediaRootReason(root: string): string | null {
 	)
 		.map((f) => f.slice(absolute.length + 1))
 		.join(', ')}); ${device}`;
+}
+
+/**
+ * THE JUDGE of "is the media volume there?", for one file's place in the tree, or null
+ * when it is. `folder` is the type folder the file belongs to (`image`…), or null for a
+ * place outside them (staging, `.publication`, imports). Past the root's own answer
+ * ({@link bareMediaRootReason}), a type folder that is missing, or holds none of the
+ * directories the provisioner creates in it, is an unmounted volume too: an installation
+ * may mount `image` alone, and its sibling folders then keep the root from looking bare.
+ *
+ * LIMIT: a boot during the outage of a type folder's OWN volume fills that mount point
+ * (the root is an installed tree, and boot repairs those); nothing here can see it after.
+ */
+export function unmountedMediaReason(root: string, folder: string | null): string | null {
+	const bare = bareMediaRootReason(root);
+	if (bare !== null || folder === null) return bare;
+	const absolute = join(resolve(root), folder);
+	if (qualityPositionNames(folder).some((name) => isDirectory(join(absolute, name)))) return null;
+	return `the media type folder '${absolute}' is missing or holds none of its quality folders — if it is a volume of its own, it is not mounted`;
 }

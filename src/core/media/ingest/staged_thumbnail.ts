@@ -13,8 +13,8 @@
  * to null and the client keeps its local preview.
  */
 
-import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { ensureMediaDir } from '../mounted_tree.ts';
 import { buildThumbAtomically } from '../processing.ts';
 import { stagingDir } from './add_file.ts';
 import { STAGED_THUMB_DIR, stagedThumbnailUrl } from './staged_files.ts';
@@ -52,7 +52,7 @@ export async function createStagedThumbnail(
 	try {
 		const dir = stagingDir(userId, keyDir, mediaRoot);
 		const thumbDir = resolve(dir, STAGED_THUMB_DIR);
-		mkdirSync(thumbDir, { recursive: true, mode: 0o750 });
+		ensureMediaDir(thumbDir, { mode: 0o750 });
 		const source = resolve(dir, tmpName);
 		// Confinement: tmpName came from stagedTmpName/sanitizeSegment upstream,
 		// but re-assert that neither path escaped the key_dir before spawning.

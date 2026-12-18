@@ -37,10 +37,11 @@
  * (gate: `test/unit/sync_io_on_request_path_tripwire.test.ts`).
  */
 
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { renameSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { sweepSequenceSiblings } from './engine/imagemagick.ts';
 import { assertJobHold } from './job_scope.ts';
+import { ensureMediaDir } from './mounted_tree.ts';
 
 /**
  * A unique temp path in the same dir as `target` (atomic-rename staging). The
@@ -78,10 +79,9 @@ export function isTempSiblingName(name: string): boolean {
 const TEMP_SIBLING_NAME =
 	/\.tmp\.[0-9]+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.[^./]*)?$/;
 
-/** Ensure the parent dir of `absolutePath` exists. */
+/** Ensure the parent dir of `absolutePath` exists; refused on an unmounted media volume. */
 export function ensureDir(absolutePath: string): void {
-	const dir = dirname(absolutePath);
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o775 });
+	ensureMediaDir(dirname(absolutePath), { mode: 0o775 });
 }
 
 /**

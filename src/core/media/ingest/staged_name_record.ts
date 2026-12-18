@@ -45,7 +45,6 @@ import {
 	constants,
 	existsSync,
 	fstatSync,
-	mkdirSync,
 	openSync,
 	readdirSync,
 	readSync,
@@ -57,6 +56,7 @@ import { resolve, sep } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { MEDIA_DIR_MODE } from '../../install/media_tree.ts';
 import { writeAtomicallySync } from '../atomic.ts';
+import { ensureMediaDir } from '../mounted_tree.ts';
 import { sanitizeSegment } from './add_file.ts';
 
 /** Subdirectory (inside a key_dir) holding the display-name records. */
@@ -115,7 +115,7 @@ export function recordStagedDisplayName(
 		// the mode census (test/unit/media_tree_provision_native.test.ts) is what
 		// keeps the tree from drifting back to mixed 0775/0750 permissions.
 		const dir = resolve(stagingDirPath, STAGED_NAME_DIR);
-		if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: MEDIA_DIR_MODE });
+		ensureMediaDir(dir, { mode: MEDIA_DIR_MODE });
 		// Through the ONE atomic writer (media/atomic.ts): the ingest may read this
 		// while a re-upload rewrites it, and a half-written provenance value must be
 		// unobservable. Its `finally` is also what guarantees a failed write leaves
