@@ -163,14 +163,22 @@ describe('the registry actually BINDS', () => {
 
 describe('a test addresses an activity row by the columns it has (RCZ-269)', () => {
 	/** One statement that names the activity table and reads a `data` key of it. */
-	const DEAD_PREDICATE = /\bmatrix_activity\b[^;]{0,200}?\bdata\s*(?:->|@>|\?)/;
+	const DEAD_PREDICATE =
+		/\bmatrix_activity\b[^;]{0,200}?\bdata\b"?\s*\)?(?:\s*::\s*\w+)?\s*(?:->|@>|\?)/;
+	/** The source with each `${NAME}` of a local `NAME = 'matrix_activity'` spelled out. */
+	const spelled = (source: string): string =>
+		[...source.matchAll(/\b(\w+)(?:\s*:\s*string)?\s*=\s*['"`]matrix_activity['"`]/g)].reduce(
+			(text, match) => text.replaceAll(`\${${match[1]}}`, 'matrix_activity'),
+			source,
+		);
 
 	test('no SQL in test/ filters matrix_activity by `data`', () => {
-		const files = testTreeSourceFiles();
+		// less this file: its controls below are the dead predicate
+		const files = testTreeSourceFiles().filter((file) => !import.meta.path.endsWith(file));
 		expect(files.length).toBeGreaterThan(1_500);
 		const sources = files.map((file) => ({
 			file,
-			source: stripComments(readFileSync(join(REPO, file), 'utf8')),
+			source: spelled(stripComments(readFileSync(join(REPO, file), 'utf8'))),
 		}));
 		// anti-vacuity: the table IS named in the corpus as stripped
 		expect(
@@ -188,8 +196,12 @@ describe('a test addresses an activity row by the columns it has (RCZ-269)', () 
 			`DELETE FROM ${table} WHERE data->>'section_tipo' = $1`,
 			`DELETE FROM ${table}\n\t\tWHERE data ->> 'section_tipo' = $1`,
 			`SELECT count(*) FROM ${table} WHERE section_tipo = 'dd542' AND data @> $1`,
+			`DELETE FROM ${table} WHERE "data"->>'x' = $1`,
+			`DELETE FROM ${table} WHERE (data)->>'x' = $1`,
+			`DELETE FROM ${table} WHERE data::jsonb->>'x' = $1`,
+			"const T = 'matrix_activity', q = `DELETE FROM ${T} WHERE data->>'x' = $1`",
 		]) {
-			expect(DEAD_PREDICATE.test(dead), dead).toBe(true);
+			expect(DEAD_PREDICATE.test(spelled(dead)), dead).toBe(true);
 		}
 		for (const live of [
 			`DELETE FROM ${table} WHERE misc->'dd551'->0->'value'->>'section_tipo' = $1`,

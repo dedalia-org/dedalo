@@ -100,6 +100,6 @@ describe('workflow_yaml — one reading for every spelling', () => {
 				),
 			).map((body) => body.trim()),
 		).toEqual(['secrets.K', 'vars.N', 'x', "format('}}', y)", 'z']);
-		expect(expressions('no expression, $ {{ x }}')).toEqual([]);
+		expect(expressions('no expression: $ {{ x }}, one: ${{ y }}')).toEqual([' y ']);
 	});
 });

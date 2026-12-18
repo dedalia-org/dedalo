@@ -102,6 +102,35 @@ export async function sweepRecordActivityRows(
 }
 
 /**
+ * The rows about USER ACCOUNTS: the record's own saves and deletes (the payload names it), and
+ * whatever the account itself did, a revocation included (dd543, who).
+ */
+const OF_ACCOUNT = `section_tipo = 'dd542' AND (
+	(misc->'dd551'->0->'value'->>'section_tipo' = 'dd128'
+	 AND misc->'dd551'->0->'value'->>'section_id' = ANY(string_to_array($1, ',')))
+	OR relation->'dd543'->0->>'section_id' = ANY(string_to_array($1, ',')))`;
+
+/**
+ * Delete them on the SUITE database; returns how many. The revocation seam never awaits its
+ * audit row, so it sweeps until a round finds none.
+ */
+export async function sweepAccountActivityRows(ids: readonly number[]): Promise<number> {
+	if (ids.length === 0) return 0;
+	await assertTestDatabase('sweepAccountActivityRows');
+	let total = 0;
+	for (let quiet = 0; quiet < 3; ) {
+		const deleted = (await sql.unsafe(
+			`DELETE FROM matrix_activity WHERE ${OF_ACCOUNT} RETURNING id`,
+			[ids.map(String).join(',')],
+		)) as unknown[];
+		total += deleted.length;
+		quiet = deleted.length === 0 ? quiet + 1 : 0;
+		if (quiet < 3) await Bun.sleep(50);
+	}
+	return total;
+}
+
+/**
  * EVERY activity row of a SCRATCH (`zz*`) section the gate owns, whatever the
  * action and whatever the record id: the NEW rows (WHERE = the section) and
  * every row whose dd551 payload names the section (a SAVE's, a DELETE's). For a

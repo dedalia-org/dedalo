@@ -127,6 +127,7 @@ import {
 	storePasswordReset,
 } from '../../src/core/security/session_store.ts';
 import { handleRequest } from '../../src/server.ts';
+import { activityMark, sweepAccountActivityRows } from '../helpers/activity_rows.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const USERS_TABLE = 'matrix_users';
@@ -285,7 +286,11 @@ async function deleteRecordAsAdmin(sectionId: number): Promise<void> {
 	expect(response.status).toBe(200);
 }
 
+/** The last activity row before this gate's own. */
+let mark = 0;
+
 beforeAll(async () => {
+	mark = await activityMark();
 	superuser = await resolvePrincipal(-1);
 });
 
@@ -319,6 +324,14 @@ afterAll(async () => {
 		"DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND misc->'dd551'->0->'value'->>'username' LIKE $1",
 		[`${RUN_TAG}%`],
 	);
+	// A refused reset names no account: found by its cause, after this gate began.
+	await sql.unsafe(
+		"DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND section_id > $1 AND misc->'dd551'->0->'value'->>'cause' LIKE 'password_reset.%'",
+		[mark],
+	);
+	expect(await sweepAccountActivityRows(created)).toBeGreaterThan(0);
+	// One process per suite database (the run lock): whatever is newer is this gate's.
+	expect(await activityMark(), 'this gate left activity rows behind').toBeLessThanOrEqual(mark);
 });
 
 // ---------------------------------------------------------------------------

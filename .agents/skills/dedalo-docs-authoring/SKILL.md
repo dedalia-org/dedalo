@@ -138,7 +138,7 @@ is its from-component and is not judged; a TLD the release does not vendor is
 skipped. Prose and a ddo's `parent` are not read — the checklist still covers
 them. The bank is empty and shrink-only: correct a finding, never bank it.
 
-`test/unit/docs_current_engine_tripwire.test.ts` enforces four things:
+`test/unit/docs_current_engine_tripwire.test.ts` enforces:
 
 | gate | rule |
 |---|---|
@@ -146,6 +146,7 @@ them. The bank is empty and shrink-only: correct a finding, never bank it.
 | links resolve | Every internal link must resolve to a real file **inside** `docs/`. |
 | no escaping links | Repo paths outside `docs/` (`engineering/`, `src/`, `scripts/`) are named in `code font` as PLAIN TEXT, **never linked** — `engineering/` keeps its PHP references, so linking there re-imports PHP through the back door. |
 | no `rewrite/` tokens | `rewrite/` is gitignored and absent from a clone; a doc must never name a path under it. |
+| named files exist | A repo path in `code font` must exist. One that is absent on purpose (a file the reader creates) is an exact, reasoned row in the gate's `NAMED_FILES_ABSENT`. |
 
 ```bash
 bun test test/unit/docs_current_engine_tripwire.test.ts

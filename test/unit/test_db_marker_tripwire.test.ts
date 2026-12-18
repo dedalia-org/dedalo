@@ -209,6 +209,8 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 		"WRITES NO DATA — one scratch root per suite run for the isolated daemon packages (site_builder, host_agent): a mkdtemp directory through scratch_dir.ts's door (or a caller's absolute one), a VERBATIM copy of the package's committed `.env.test` into it, and its ownership; the package preload removes it. Filesystem only, no database connection, no config import; the daemons' suites never touch the suite database. Its own gate is test/unit/suite_run_root_native.test.ts.",
 	'test/helpers/scratch_dir.ts':
 		"WRITES NO DATA — the ONE door to OS-temp scratch space: `mkdtempSync` (atomic, random suffix, 0700) and the removal of a `dedalo_*` dir directly under the temp dir (refusing any other path). It creates and removes empty directories — plus, for a RUN scratch dir (runScratchDir), one owner-pid marker file, and the sweep that removes a marked dir of a given prefix whose owner pid is gone (sweepDeadRunScratch: real dirs of this user only) — holds no database connection and imports no config; what a gate writes INTO a scratch dir goes through that gate's own guarded doors. Its own gate is test/unit/predictable_tmp_tripwire.test.ts.",
+	'test/helpers/private_tmp_dir.ts':
+		'WRITES NO DATA — it creates one empty, fixed-name directory under the OS temp dir (the suite run lock’s and the client suite’s rendezvous) and refuses one this user does not own. Node built-ins only, no database connection; its own gate is test/unit/predictable_tmp_tripwire.test.ts.',
 	'test/helpers/media_scratch_root.ts':
 		"WRITES NO DATA — it plants the `.dedalo_test_media` marker in a gate's scratch directory so the media doors will write there. Filesystem only, no database.",
 	'test/helpers/seed_raw_restore.ts':
@@ -254,7 +256,7 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 };
 
 /** PINNED, EXACT: a row added or removed edits this literal in the same commit. */
-const EXEMPT_WRITERS_COUNT = 25;
+const EXEMPT_WRITERS_COUNT = 26;
 
 /**
  * Files whose DATABASE writes are not test data, each with the reason — the `db`
@@ -1397,6 +1399,10 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 		name: 'sweepRecordActivityRows',
 		run: async () =>
 			(await import('../helpers/activity_rows.ts')).sweepRecordActivityRows('test3', [-1]),
+	},
+	{
+		name: 'sweepAccountActivityRows',
+		run: async () => (await import('../helpers/activity_rows.ts')).sweepAccountActivityRows([-1]),
 	},
 	{
 		// a zz scratch section: the argument check runs (and refuses others) before the guard

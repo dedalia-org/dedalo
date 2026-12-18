@@ -44,7 +44,17 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
@@ -239,6 +249,32 @@ describe('predictable tmp — a FIXED rendezvous directory is verified, RUN (RCZ
 		const link = join(base, 'link');
 		symlinkSync(foreign, link);
 		expect(() => verifiedPrivateDir(link, 'gate')).toThrow(`REFUSING '${link}'`);
+		removeScratchDir(base);
+	});
+
+	test('the client suite asks that door for its socket directory: a squatted one is refused', () => {
+		// In a child: the module reads the engine config, which this gate does not.
+		const base = scratchDir('client-rendezvous-', { realpath: true });
+		const probe = join(base, 'probe.ts');
+		writeFileSync(
+			probe,
+			`import { suiteServerPaths } from ${JSON.stringify(join(REPO_ROOT, 'scripts/client_test_server.ts'))};\nconsole.log(suiteServerPaths(7).socketPath);\n`,
+		);
+		const ask = () =>
+			Bun.spawnSync(['bun', probe], {
+				cwd: REPO_ROOT,
+				env: { ...process.env, TMPDIR: base },
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+		const squatted = join(base, 'dedalo_client_test');
+		symlinkSync(mkdtempSync(join(base, 'elsewhere')), squatted);
+		const refused = ask();
+		expect(refused.exitCode).not.toBe(0);
+		expect(refused.stderr.toString()).toContain(`client suite: REFUSING '${squatted}'`);
+		rmSync(squatted);
+		// control: the same probe, nothing squatted
+		expect(ask().stdout.toString().trim()).toBe(join(squatted, 'server_7.sock'));
 		removeScratchDir(base);
 	});
 

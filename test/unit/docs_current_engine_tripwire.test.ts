@@ -18,7 +18,7 @@
  * docs), and `docs/core/**` explained TS by comparing it to PHP classes the reader has
  * never heard of. Prose rots back the moment nobody is watching, hence this gate.
  *
- * FOUR ASSERTIONS:
+ * THE ASSERTIONS:
  *   1. no `php` anywhere in docs/, outside the reason-stamped allowlist
  *   2. no `rewrite/` path token — rewrite/ is GITIGNORED, so every such link is dead on
  *      a clone (and AGENTS.md forbids anything reading a path under it)
@@ -28,7 +28,9 @@
  *      trap at the door (engineering/ deliberately KEEPS its PHP references, so a link
  *      from the manual into it would re-import PHP through the back door).
  *   4. the allowlist is EXACTLY the files below — set equality, so nobody can quietly
- *      add a fifth entry instead of doing the work.
+ *      add an entry instead of doing the work.
+ *   5. a repo path in code font exists; an intended absence is an exact, reasoned row of
+ *      NAMED_FILES_ABSENT.
  *
  * WHY A RAW SUBSTRING, NOT `\bphp\b`: no English word contains the letters p-h-p, so the
  * raw substring is false-positive-free — while the word-boundary form would sail past
