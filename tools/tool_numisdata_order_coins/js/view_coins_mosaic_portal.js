@@ -431,7 +431,7 @@ const rebuild_columns_map = async function(base_columns_map, self, view_mosaic) 
 *                                   `{ section_tipo, section_id, ... }`.
 * @returns {DocumentFragment} Fragment containing the assembled control column nodes.
 */
-const render_column_original_copy = function(options){
+export const render_column_original_copy = function(options){
 
 	// DocumentFragment
 	const fragment = new DocumentFragment()
@@ -535,6 +535,9 @@ const render_column_original_copy = function(options){
 						: true
 				})
 				input_copy.label = copy_label
+			// the coin's radios know each other: a stored status is shown on one only
+				const status_inputs = {original : input_original, copy : input_copy}
+				input_original.status_inputs = input_copy.status_inputs = status_inputs
 
 	// columns snap_item
 		const snap_item  = ui.create_dom_element({

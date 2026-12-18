@@ -23,7 +23,7 @@ import {component_radio_button} from '../../../core/component_radio_button/js/co
 import {component_relation_related} from '../../../core/component_relation_related/js/component_relation_related.js'
 import {order_coin_entries} from '../../../tools/tool_numisdata_order_coins/js/render_tool_numisdata_order_coins.js'
 import {ORDER_COINS_TIPOS, tool_numisdata_order_coins} from '../../../tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js'
-import {discard_coin_status} from '../../../tools/tool_numisdata_order_coins/js/view_coins_mosaic_portal.js'
+import {discard_coin_status, render_column_original_copy} from '../../../tools/tool_numisdata_order_coins/js/view_coins_mosaic_portal.js'
 
 
 
@@ -142,14 +142,23 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 			}
 		}
 
-		const radio = (section_id) => {
-			const node = document.createElement('input')
-			node.type = 'radio'
-			node.checked = true
-			node.section_id = section_id
-			node.label = document.createElement('label')
-			return node
+		// the tile the mosaic really renders: two radios, ONE LABEL EACH (RCZ-208)
+		const tile = (section_id, stored=null) => {
+			const locator = {section_tipo: 'zzcoins_w12', section_id}
+			const nodes = render_column_original_copy({
+				locator,
+				caller : {
+					datum	: {
+						context	: [discard_context],
+						data	: [{tipo: ORDER_COINS_TIPOS.discard, section_id, entries: stored ? [{section_id: stored}] : []}]
+					},
+					caller	: {get_tool_label: () => null, ordered_coins: {datum: {data: []}}}
+				}
+			})
+			const find = (name) => Object.assign(nodes.querySelector('input.input_' + name), {checked: true})
+			return {find, shown: () => [...nodes.querySelectorAll('.label_original, .label_copy')].map(el => el.className)}
 		}
+		const radio = (section_id, name='original') => tile(section_id).find(name)
 
 		const tool_with = () => {
 			const tool = new tool_numisdata_order_coins()
@@ -160,7 +169,7 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 		it('stores each coin\'s status against its loaded entry id and reports ok', async function() {
 			await with_patched({ok: true}, async (calls) => {
 				const original = radio('91001')
-				const copy = radio('91002')
+				const copy = radio('91002', 'copy')
 				const result = await tool_with().set_original_copy({ar_original: [original], ar_copies: [copy]})
 				assert.deepEqual(result, {ok: true, failed: []})
 				const discards = calls.filter(c => c.model==='component_radio_button')
@@ -175,10 +184,25 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 
 		it('a refused write is reported, and its coin is not styled as stored', async function() {
 			await with_patched(false, async () => {
-				const copy = radio('91003')
+				const copy = radio('91003', 'copy')
 				const result = await tool_with().set_original_copy({ar_original: [], ar_copies: [copy]})
 				assert.deepEqual(result, {ok: false, failed: ['91003']})
 				assert.isFalse(copy.label.classList.contains('label_copy'))
+			})
+		})
+
+		it('a re-classified coin shows its new status and not the old one (RCZ-208)', async function() {
+			await with_patched({ok: true}, async () => {
+				for (const [was, now] of [['2', 'original'], ['1', 'copy']]) {
+					const coin = tile('103', was)
+					assert.deepEqual(coin.shown(), [was==='1' ? 'label_original' : 'label_copy'], 'the stored status')
+					const inputs = [coin.find(now)]
+					await tool_with().set_original_copy({
+						ar_original	: now==='original' ? inputs : [],
+						ar_copies	: now==='copy' ? inputs : []
+					})
+					assert.deepEqual(coin.shown(), ['label_' + now])
+				}
 			})
 		})
 

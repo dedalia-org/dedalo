@@ -3,15 +3,14 @@
  *   tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js
  * driven through the REAL tool module (RCY-307).
  *
- * After a STORED write the coin's radio label shows the stored status
- * ('label_original' / 'label_copy'). The defect: the label only ever GAINED
- * the new class, so a coin re-classified Copy → Original (or back) showed
- * both. The contract: the label holds EXACTLY the stored status. Legs:
+ * After a STORED write the coin shows the stored status ('label_original' /
+ * 'label_copy'). A coin has TWO radios with ONE LABEL EACH (RCZ-208: this gate
+ * modelled a single shared label, and passed while the tile showed both). Legs:
  *  1. a Copy re-classified Original and an Original re-classified Copy each
- *     end with ONE status class — the new one;
- *  2. a refused write leaves the label as it was (the status was not stored)
- *     and is reported in `failed`;
- *  3. mark_coin_status itself: exactly one status class, unrelated classes kept.
+ *     end showing ONE status — the new one;
+ *  2. a refused write leaves the coin as it was (the status was not stored)
+ *     and is reported in `failed`.
+ * The tile's real two-label DOM: test_tool_numisdata_order_coins.js.
  *
  * HERMETIC + ISOLATED GATE (ui.js / css.js substituted, instances.js spread
  * with a fake `get_instance` whose `change_value` answers per coin; a resolver
@@ -66,6 +65,10 @@ else {
 		}
 		contains(name: string) {
 			return this.set.has(name);
+		}
+		toggle(name: string, force: boolean) {
+			if (force) this.set.add(name);
+			else this.set.delete(name);
 		}
 		list(): string[] {
 			return [...this.set].sort();
@@ -168,48 +171,55 @@ else {
 		};
 		return self;
 	}
-	function coin(section_id: string, ...classes: string[]) {
-		const label = new FakeEl();
-		label.classList.add(...classes);
-		return { section_id, checked: true, label };
+	/** A coin as the mosaic renders it: one radio + ONE LABEL OF ITS OWN per status. */
+	function coin(section_id: string, stored: 'original' | 'copy') {
+		const radio = (status: string) => {
+			const label = new FakeEl();
+			label.classList.add('radio_label');
+			if (status === stored) label.classList.add(`label_${status}`);
+			return { section_id, checked: false, label, status_inputs: {} as Record<string, unknown> };
+		};
+		const inputs = { original: radio('original'), copy: radio('copy') };
+		inputs.original.status_inputs = inputs.copy.status_inputs = inputs;
+		return inputs;
 	}
+	const shown = (inputs: ReturnType<typeof coin>) =>
+		[...inputs.original.label.classList.list(), ...inputs.copy.label.classList.list()].filter(
+			(name) => name !== 'radio_label',
+		);
 
 	describe('RCY-307: a stored Original/Copy write leaves EXACTLY the new status on the label', () => {
-		test('1. Copy → Original and Original → Copy: each label holds only its new status', async () => {
+		test('1. Copy → Original and Original → Copy: each coin shows only its new status', async () => {
 			refused.clear();
 			writes.length = 0;
-			const was_copy = coin('101', 'label_copy', 'radio_label');
-			const was_original = coin('102', 'label_original', 'radio_label');
+			const was_copy = coin('101', 'copy');
+			const was_original = coin('102', 'original');
+			was_copy.original.checked = was_original.copy.checked = true;
+			expect([shown(was_copy), shown(was_original)]).toEqual([['label_copy'], ['label_original']]);
 			const result = await tool().set_original_copy({
-				ar_original: [was_copy],
-				ar_copies: [was_original],
+				ar_original: [was_copy.original],
+				ar_copies: [was_original.copy],
 			});
 			expect(result).toEqual({ ok: true, failed: [] });
-			expect(was_copy.label.classList.list()).toEqual(['label_original', 'radio_label']);
-			expect(was_original.label.classList.list()).toEqual(['label_copy', 'radio_label']);
-			expect(was_copy.checked || was_original.checked).toBe(false);
+			expect(shown(was_copy)).toEqual(['label_original']);
+			expect(shown(was_original)).toEqual(['label_copy']);
+			expect(was_copy.original.label.classList.list()).toContain('radio_label');
+			expect(was_copy.original.checked || was_original.copy.checked).toBe(false);
 			// the situation is the one the tool writes: both coins' discard + the equivalents
 			expect(writes.filter((w) => w.tipo === module.ORDER_COINS_TIPOS.discard).length).toBe(2);
 		});
 
-		test('2. a refused write leaves the label as it was and reports the coin', async () => {
+		test('2. a refused write leaves the coin as it was and reports it', async () => {
 			refused.clear();
 			refused.add('101');
-			const was_copy = coin('101', 'label_copy');
-			const result = await tool().set_original_copy({ ar_original: [was_copy], ar_copies: [] });
+			const was_copy = coin('101', 'copy');
+			const result = await tool().set_original_copy({
+				ar_original: [was_copy.original],
+				ar_copies: [],
+			});
 			expect(result.ok).toBe(false);
 			expect(result.failed).toEqual(['101']);
-			expect(was_copy.label.classList.list()).toEqual(['label_copy']);
-		});
-
-		test('3. mark_coin_status: exactly one status class, unrelated classes kept', () => {
-			const label = new FakeEl();
-			label.classList.add('label_original', 'label_copy', 'radio_label');
-			module.mark_coin_status(label, 'copy');
-			expect(label.classList.list()).toEqual(['label_copy', 'radio_label']);
-			module.mark_coin_status(label, 'original');
-			expect(label.classList.list()).toEqual(['label_original', 'radio_label']);
-			expect(Object.values(module.COIN_STATUS_CLASSES)).toEqual(['label_original', 'label_copy']);
+			expect(shown(was_copy)).toEqual(['label_copy']);
 		});
 	});
 }

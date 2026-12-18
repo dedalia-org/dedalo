@@ -371,7 +371,7 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 		// reset node
 			original_node.checked = false
 			if (stored) {
-				mark_coin_status(original_node.label, 'original')
+				mark_coin_status(original_node, 'original')
 			}
 
 		// equivalents
@@ -416,7 +416,7 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 		// reset node
 			copy_node.checked = false
 			if (stored) {
-				mark_coin_status(copy_node.label, 'copy')
+				mark_coin_status(copy_node, 'copy')
 			}
 	}//end for (let i = ar_copies_len - 1; i >= 0; i--)
 
@@ -430,7 +430,8 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 
 /**
 * COIN_STATUS_CLASSES
-* The label class of each stored Original/Copy status (set_original_copy).
+* The class each status puts on ITS OWN radio's label (view_coins_mosaic_portal builds
+* one radio + one label per status and coin).
 */
 export const COIN_STATUS_CLASSES = Object.freeze({
 	original	: 'label_original',
@@ -441,20 +442,16 @@ export const COIN_STATUS_CLASSES = Object.freeze({
 
 /**
 * MARK_COIN_STATUS
-* Makes a coin's label show EXACTLY one stored status: the class of `status`
-* added, every other status class removed. A coin re-classified Copy → Original
-* must not keep showing both (RCY-307).
-* @param {HTMLElement} label - the coin's radio label
+* Makes a coin show EXACTLY one stored status: the label of `status` is marked, the
+* labels of the coin's other radios are not (RCY-307, RCZ-208).
+* @param {HTMLInputElement} input - the radio of the stored status; `status_inputs`
+*   ({original, copy}) and `label` are set by view_coins_mosaic_portal
 * @param {string} status - a COIN_STATUS_CLASSES key ('original' | 'copy')
 * @returns {void}
 */
-export const mark_coin_status = function(label, status) {
+export const mark_coin_status = function(input, status) {
 	for (const [key, class_name] of Object.entries(COIN_STATUS_CLASSES)) {
-		if (key===status) {
-			label.classList.add(class_name)
-		}else{
-			label.classList.remove(class_name)
-		}
+		input.status_inputs[key].label.classList.toggle(class_name, key===status)
 	}
 }//end mark_coin_status
 

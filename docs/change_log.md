@@ -274,6 +274,10 @@ Merged since the last release; these ship with the next one.
     - Dropping a record on a term whose section cannot hold the link is refused, and no empty term is created.
     - If the server does not save the link, the tool offers to delete the new, empty term.
 
+- **The coin ordering tool shows the new status when a coin is changed between original and copy**
+
+    - Both labels of the coin now change together. Before, the old status stayed highlighted next to the new one.
+
 - **One click creates one record, even when the answer is slow or lost**
 
     - Two quick clicks on a *+* button, on *New* or on *Duplicate* create one record. Before, they could create two.
