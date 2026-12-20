@@ -839,6 +839,11 @@
 			"skipped": 0,
 			"assertions": 42
 		},
+		"test/unit/client_lifecycle_census_tripwire.test.ts": {
+			"tests": 36,
+			"skipped": 0,
+			"assertions": 391
+		},
 		"test/unit/client_limit_zero_tripwire.test.ts": {
 			"tests": 8,
 			"skipped": 0,
@@ -7848,6 +7853,21 @@
 			"tests": 5,
 			"skipped": 0,
 			"assertions": 30
+		},
+		"test/unit/shell_discipline_tripwire.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 56
+		},
+		"test/unit/shell_drill_native.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 61
+		},
+		"test/unit/shellcheck_tripwire.test.ts": {
+			"tests": 13,
+			"skipped": 0,
+			"assertions": 59
 		},
 		"test/unit/sibling_order_write_native.test.ts": {
 			"tests": 10,
