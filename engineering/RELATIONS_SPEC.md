@@ -356,7 +356,7 @@ Datalist (§5.1) + single/multi selection semantics. Portal adds pagination (tot
 > where the appended locator lives; the page size is the client's own
 > `data->pagination->limit` when it sends one. `add_new_element` also reports
 > `result->created_section_id`, the address of the record it created (absent on
-> every other save). Both doors comply: `api/handlers/dd_core_api.ts` and the
+> every other save). Both doors comply: `api/handlers/dd_core_api/save.ts` and the
 > temporal one (`section/record/temporal.ts`). Before this the echo was page
 > ONE at the component's config limit, and a client that treats "the last
 > echoed entry" as the new record opened the FIRST one on any portal where

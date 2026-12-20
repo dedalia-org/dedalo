@@ -895,9 +895,11 @@ describe('GATE-18 — COLUMN-shaped jsonb binds: every placeholder feeding a mat
  * gate, then delete the entry.
  */
 const INLINE_SECTION_ID_MATCH_RATCHET = new Set<string>([
-	// WS-C S2-25: dispatch.ts's comment-level echoes of the client matcher moved
-	// with the extracted handler bodies (comments only — no inline matcher code).
-	'src/core/api/handlers/dd_core_api.ts',
+	// WS-C S2-25 → plan Q3.7: moved with get_indexation_grid out of dd_core_api.ts
+	// (the entry relocated, it did not grow): the source-term check compares the
+	// CANONICAL grid locators (canonicalGridLocators — section_id a typed number),
+	// so the loose-numeric '05'/5 case cannot arise there.
+	'src/core/api/handlers/dd_core_api/get_indexation_grid.ts',
 	'src/core/section/read_facade.ts',
 	'src/core/area/tree.ts',
 	'src/core/ontology/parser.ts',

@@ -77,7 +77,7 @@ example.
 
 ## Bulk delete — the `delete` API action
 
-The `delete` action handler (`src/core/api/handlers/dd_core_api.ts`) is the
+The `delete` action handler (`src/core/api/handlers/dd_core_api/delete.ts`) is the
 API's single delete entry point, for both one record and an SQO-matched set:
 
 ```ts
@@ -98,7 +98,7 @@ for (const targetId of targets) {
 Its guarantees, in the order they are enforced:
 
 - **Permissions.** Requires `getSectionPermissions(principal, sectionTipo) >= 2`
-  (`src/core/api/handlers/dd_core_api.ts`); refused otherwise.
+  (`src/core/api/handlers/dd_core_api/delete.ts`); refused otherwise.
 - **Per-record scope gate.** A non-global-admin deleting an explicit
   `section_id` must have that record inside their projects filter
   (`isRecordInScope()`, `src/core/security/record_scope.ts`). Without this, a

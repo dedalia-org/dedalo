@@ -491,7 +491,7 @@ async function boundedFrameLevel(
 
 /**
  * THE LEVEL OF A RECORD-ADDRESSED SOURCE COMPONENT for a DIRECT READ door (Gate
- * A, dd_core_api.ts gateReadSource; the component get_data self-gate,
+ * A, core_read_gates.ts gateReadSource; the component get_data self-gate,
  * section/read_facade.ts; the get_data main stamp, section/read.ts) —
  * `getRecordComponentPermission`, except a FIXED dataframe slot (dd560), which
  * is bound by its MAIN exactly as the write door binds it (T0-4 A residual: the

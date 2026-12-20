@@ -166,7 +166,7 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 		// (D1): countInverseReferences with the caller's rowScopeFor, for every
 		// principal (the predicate leaves a global admin unscoped). The outcome —
 		// count == paged walk == probe, bounded — is related_scope_equivalence_native.
-		const coreApi = read('src/core/api/handlers/dd_core_api.ts');
+		const coreApi = read('src/core/api/handlers/dd_core_api/count.ts');
 		expect(coreApi).toMatch(
 			/countInverseReferences\(locators[\s\S]{0,160}scope: rowScopeFor\(principal\)/,
 		);
@@ -264,9 +264,9 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 			kind: 'door',
 			why: 'the related-sections tab: emits which sections reference the host record',
 		},
-		'src/core/api/handlers/dd_core_api.ts': {
+		'src/core/api/handlers/dd_core_api/count.ts': {
 			kind: 'door',
-			why: "mode='related' paginator: the total is an existence count — countInverseReferences scoped by rowScopeFor (D1)",
+			why: "mode='related' paginator (the count action): the total is an existence count — countInverseReferences scoped by rowScopeFor (D1)",
 		},
 		'src/core/components/component_inverse/emit.ts': {
 			kind: 'door',

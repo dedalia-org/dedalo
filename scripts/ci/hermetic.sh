@@ -129,6 +129,10 @@ HERMETIC_TRIPWIRES=(
 	#     declared data, and the five are layered — Babel census of tracked files + the engine tree;
 	#     DB-free (verified DEDALO_TEST_DB_DISABLE=true, 14 pass / 0 fail).
 	test/unit/postgres_facade_tripwire.test.ts
+	# Q3.7 (2026-12-20): one module per dd_core_api action — the live registry equals the action modules both
+	#     ways, each handler IS its module's export, dd_core_api.ts is the table only, no action module loads a
+	#     sibling; DB-free (verified DEDALO_TEST_DB_DISABLE=true, 5 pass / 0 fail).
+	test/unit/core_api_action_modules_tripwire.test.ts
 	test/unit/diffusion_boundaries.test.ts
 	test/unit/diffusion_dispatch_gate.test.ts
 	test/unit/boundary_seam_tripwire.test.ts

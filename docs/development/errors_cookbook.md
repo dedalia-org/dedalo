@@ -34,7 +34,7 @@ if (isConsultationOnlySection(source.section_tipo) && wireId.kind === 'record') 
 }
 ```
 
-*Source: `src/core/api/handlers/dd_core_api.ts` (`read_raw`, `save`).*
+*Source: `src/core/api/handlers/dd_core_api/read_raw.ts`, `src/core/api/handlers/dd_core_api/save.ts`.*
 
 **What you get.** The dispatcher's one catch converts the throw: HTTP 400 for
 `request.invalid_source`, 403 for `perm.denied`, body
@@ -62,7 +62,7 @@ return {
 };
 ```
 
-*Source: `src/core/api/handlers/dd_core_api.ts`.*
+*Source: `src/core/api/handlers/dd_core_api/read_raw.ts`.*
 
 **What you get.** `{ok:true, request_id, data, notices?, …extend}`. `extend` is spread
 **first**, so an extension key can never overwrite `ok` / `request_id` / `data` /
@@ -210,7 +210,7 @@ const notices = skippedIds.length === 0 ? undefined : [{
 return { status: 200, body: ok(deleted, { requestId: context.requestId, notices }) };
 ```
 
-*Source: `src/core/api/handlers/dd_core_api.ts` (`delete`).*
+*Source: `src/core/api/handlers/dd_core_api/delete.ts`.*
 
 `searchDegraded` in `src/core/api/handlers/dd_external_api.ts` builds the same shape for a
 source that is down — `ok:true`, an empty result set, one `external.<kind>` notice carrying

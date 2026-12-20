@@ -26,13 +26,17 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { dirname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from '@babel/parser';
+import { dispatchRqo, listRegisteredActions } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { type AstNode, literalSpecifier, walkAst } from '../helpers/ast_walk.ts';
+import { asModuleFile, loadArgument } from '../helpers/module_loads.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -314,6 +318,177 @@ function walk(dir: string, out: string[] = []): string[] {
 	return out;
 }
 
+/**
+ * The dd_core_api temporal door census (plan Q3.7 layout). `modules`: action →
+ * module source. A WRITE DOOR is a module that NAMES a write engine anywhere —
+ * by AST: an Identifier (an alias, a destructure, a by-reference use) or a
+ * LITERAL string equal to it (`import { 'x' as y }`, `rec['x']`); comments,
+ * strings and regexes cannot hide it — in the module or in a handlers/ helper it loads
+ * (transitively — handlerHelperClosure), or that makes a load the census cannot
+ * judge or reaches a helper that does not exist (fail closed). It is MISSING the
+ * refusal when its exported handler `<camelCase action>Action` — any declaration
+ * form, located by AST — holds no `isTemporalSource` CALL (by AST: a string
+ * cannot forge it). A module without that export THROWS (fail closed).
+ * HONEST LIMIT: a name BUILT at runtime (`rec['save' + 'ComponentData']`, `rec[key]`,
+ * `Object.values(rec)[0]`) is not seen. A module OUTSIDE handlers/ is not followed — a write wrapper there
+ * (e.g. section/record/delete_door.ts) is seen only by its exported name in the
+ * hand-kept WRITE_ENGINES list (RCD-05 added deleteRecordsThroughDoor by hand).
+ */
+function temporalDoorFindings(
+	modules: ReadonlyMap<string, string>,
+	engines: readonly string[],
+	readHelper: (name: string) => string = (name) =>
+		readFileSync(join(ROOT, 'src/core/api/handlers', name), 'utf8'),
+): { writeDoors: string[]; missing: string[] } {
+	const writeDoors: string[] = [];
+	const missing: string[] = [];
+	for (const [action, source] of [...modules].sort(([a], [b]) => a.localeCompare(b))) {
+		const exportName = `${action.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())}Action`;
+		const program = parse(source, { sourceType: 'module', plugins: ['typescript'] }).program;
+		let span: { start: number; end: number } | null = null;
+		for (const statement of program.body) {
+			if (statement.type !== 'ExportNamedDeclaration' || !statement.declaration) continue;
+			const declaration = statement.declaration;
+			if (declaration.type === 'FunctionDeclaration' && declaration.id?.name === exportName) {
+				span = { start: declaration.start ?? 0, end: declaration.end ?? 0 };
+			}
+			if (declaration.type === 'VariableDeclaration') {
+				for (const declarator of declaration.declarations) {
+					if (declarator.id.type === 'Identifier' && declarator.id.name === exportName) {
+						span = { start: declarator.start ?? 0, end: declarator.end ?? 0 };
+					}
+				}
+			}
+		}
+		if (span === null) throw new Error(`dd_core_api/${action}.ts exports no ${exportName}`);
+		// The handlers/ helpers the module loads — TRANSITIVELY, resolved by AST (any
+		// literal load: `.js`/extensionless resolved) — are part of its write surface:
+		// an engine named in a helper a thin action forwards to makes it a door. (A
+		// non-literal load in an action module is refused by core_api_action_modules
+		// leg 4.)
+		const { helpers, unjudged } = handlerHelperClosure(
+			`dd_core_api/${action}.ts`,
+			source,
+			readHelper,
+		);
+		// A load the census cannot judge may reach a write engine: such a module is
+		// treated as a door (FAIL CLOSED — it must carry the refusal).
+		const unknowable = unjudged.length > 0;
+		// A NAME, by AST (comments, strings and regexes cannot hide it), not a call: an
+		// aliased import, a destructure, a by-reference use or a LITERAL string-named
+		// binding (`import { 'saveComponentData' as persist }`) still names it.
+		const namesEngine = [
+			program as unknown as AstNode,
+			...helpers.map((name) => parseModule(readHelper(name))),
+		].some((unit) => identifierNames(unit).some((name) => engines.includes(name)));
+		if (!unknowable && !namesEngine) continue;
+		writeDoors.push(action);
+		const handlerSpan = span;
+		let refuses = false;
+		walkAst(program, [], (node) => {
+			if (node.type !== 'CallExpression') return;
+			if ((node.start as number) < handlerSpan.start || (node.end as number) > handlerSpan.end)
+				return;
+			const callee = node.callee as AstNode;
+			const name =
+				callee.type === 'Identifier'
+					? callee.name
+					: callee.type === 'MemberExpression'
+						? (callee.property as AstNode).name
+						: undefined;
+			if (name === 'isTemporalSource') refuses = true;
+		});
+		if (!refuses) missing.push(action);
+	}
+	return { writeDoors, missing };
+}
+
+const HANDLERS_DIR = join(ROOT, 'src/core/api/handlers');
+
+function parseModule(text: string): AstNode {
+	return parse(text, { sourceType: 'module', plugins: ['typescript'] })
+		.program as unknown as AstNode;
+}
+
+/**
+ * Every NAME a program spells: each Identifier, and each string (a literal or a
+ * no-expression template) — a string-named import, key or computed member names
+ * its target as surely as an identifier. Over-inclusion only makes a door (loud).
+ */
+function identifierNames(program: AstNode): string[] {
+	const names: string[] = [];
+	walkAst(program, [], (node) => {
+		if (node.type === 'Identifier') names.push(String(node.name));
+		else {
+			const literal = literalSpecifier(node);
+			if (literal !== null) names.push(literal);
+		}
+	});
+	return names;
+}
+
+/**
+ * Every src/core/api/handlers/ module (outside dd_core_api/) reachable from a
+ * handlers-relative module, TRANSITIVELY, through the SAME load census as
+ * core_api_action_modules leg 4 (test/helpers/module_loads.ts: import, re-export,
+ * `import()`, type import, `import x = require`, `require`, `import.meta.require`,
+ * `module.require`, `mock.module`; a no-expression template is a literal).
+ * Relative, absolute and `file://` specifiers resolve (`.js`/`.mjs` → `.ts`, no
+ * extension → `.ts`). FAIL CLOSED: a non-literal load anywhere in the closure is
+ * returned in `unjudged` (what it loads is unknown). Paths are handlers-relative.
+ */
+function handlerHelperClosure(
+	start: string,
+	source: string,
+	read: (name: string) => string,
+): { helpers: string[]; unjudged: string[] } {
+	const seen = new Set<string>();
+	const unjudged: string[] = [];
+	const found = new Set<string>(); // the helpers actually read
+	const visit = (from: string, text: string): void => {
+		const program = parseModule(text);
+		const targets: string[] = [];
+		walkAst(program, [], (node) => {
+			const argument = loadArgument(node);
+			if (argument === undefined || argument === null) return;
+			const specifier = literalSpecifier(argument);
+			if (specifier === null) {
+				const line = (node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
+				unjudged.push(`${from}:${line}`);
+				return;
+			}
+			let absolute: string | null = null;
+			if (specifier.startsWith('file://')) absolute = fileURLToPath(specifier);
+			else if (specifier.startsWith('/')) absolute = normalize(specifier);
+			else if (specifier.startsWith('.')) absolute = join(HANDLERS_DIR, dirname(from), specifier);
+			if (absolute === null || !absolute.startsWith(`${HANDLERS_DIR}/`)) return; // a package / outside handlers/
+			const raw = absolute.slice(HANDLERS_DIR.length + 1);
+			const mapped = asModuleFile(raw);
+			// `save.helpers` is a module name, not an extension: Bun loads save.helpers.ts.
+			const target = mapped.endsWith('.ts') ? mapped : `${raw}.ts`;
+			// An action module loading another is refused by leg 4; a HELPER loading
+			// one is followed (that action module's engines reach the caller).
+			if (from.startsWith('dd_core_api/') && target.startsWith('dd_core_api/')) return;
+			targets.push(target);
+		});
+		for (const target of targets) {
+			if (seen.has(target)) continue;
+			seen.add(target);
+			let text: string;
+			try {
+				text = read(target);
+			} catch {
+				unjudged.push(`${from}: ${target} (no such module)`); // fail closed
+				continue;
+			}
+			found.add(target);
+			visit(target, text);
+		}
+	};
+	visit(start, source);
+	return { helpers: [...found].sort(), unjudged };
+}
+
 describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 	test('src/ reads source.is_temporal in exactly ONE place (the predicate)', () => {
 		const readers = walk(join(ROOT, 'src'))
@@ -401,18 +576,19 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 	});
 
 	test('every RECORD-WRITING dd_core_api door consults isTemporalSource', () => {
-		const handlerPath = join(ROOT, 'src/core/api/handlers/dd_core_api.ts');
-		const source = stripComments(readFileSync(handlerPath, 'utf8'));
-		// Split the action map into per-action bodies: `\n\t<name>: async (`.
-		const bodies = new Map<string, string>();
-		const heads = [...source.matchAll(/\n\t([a-z_]+): async \(/g)];
-		for (let index = 0; index < heads.length; index++) {
-			const start = heads[index]?.index ?? 0;
-			const end =
-				index + 1 < heads.length ? (heads[index + 1]?.index ?? source.length) : source.length;
-			bodies.set(heads[index]?.[1] as string, source.slice(start, end));
+		// One module per action (plan Q3.7): the action set is the LIVE registry
+		// (never a walk that could drop a module), each action's module is
+		// handlers/dd_core_api/<action>.ts — a missing one is red, not skipped.
+		const actions = listRegisteredActions()
+			.filter(({ apiClass }) => apiClass === 'dd_core_api')
+			.map(({ action }) => action);
+		expect(actions.length).toBeGreaterThan(10);
+		const modules = new Map<string, string>();
+		for (const action of actions) {
+			const file = join(ROOT, 'src/core/api/handlers/dd_core_api', `${action}.ts`);
+			modules.set(action, readFileSync(file, 'utf8')); // throws when the module is missing
 		}
-		expect(bodies.size).toBeGreaterThan(0);
+		expect(modules.size).toBe(actions.length);
 
 		// The write ENGINES a door must funnel through to touch a matrix record.
 		// Deriving the door set from these — instead of allowlisting read doors —
@@ -429,28 +605,211 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 			// the temporal refusal can only live at the RQO door that calls it.
 			'deleteRecordsThroughDoor',
 		];
-		// Calling a write engine IS what makes a door a write door — not the
-		// presence of a `section_id` token, which the create door used to carry
-		// only inside its (since relocated, P1-8) activity-row payload.
-		const writeDoors = [...bodies].filter(([, body]) =>
-			WRITE_ENGINES.some((fn) => body.includes(fn)),
-		);
+		// A module that calls a write engine ANYWHERE (its handler or a helper of
+		// it) is a write door; the refusal must sit in the HANDLER itself, before
+		// any helper runs — a helper consulting the flag does not make the door.
+		const { writeDoors, missing } = temporalDoorFindings(modules, WRITE_ENGINES);
 		// Self-test: if the engine names are ever renamed, this scan would silently
 		// find nothing and pass. The four known write doors must be present.
-		expect(writeDoors.map(([action]) => action).sort()).toEqual([
-			'create',
-			'delete',
-			'duplicate',
-			'save',
-		]);
-
-		const missing = writeDoors
-			.filter(([, body]) => !body.includes('isTemporalSource'))
-			.map(([action]) => action);
+		expect(writeDoors).toEqual(['create', 'delete', 'duplicate', 'save']);
+		// The one non-action module the doors share (core_read_gates.ts) names no write
+		// engine — a write hidden in it would reach a door this census cannot see.
+		const shared = stripComments(
+			readFileSync(join(ROOT, 'src/core/api/handlers/core_read_gates.ts'), 'utf8'),
+		);
+		expect(WRITE_ENGINES.filter((engine) => new RegExp(`\\b${engine}\\b`).test(shared))).toEqual(
+			[],
+		);
 		expect(
 			missing,
 			`dd_core_api doors that WRITE a record without consulting isTemporalSource: ${missing.join(', ')}`,
 		).toEqual([]);
+	});
+
+	test('the door census is fail-closed (planted modules)', () => {
+		const engines = ['saveComponentData'];
+		const planted = (handler: string): Map<string, string> =>
+			new Map([
+				[
+					'zz',
+					`import { saveComponentData } from 'x';\nasync function helper() { await saveComponentData(); }\n${handler}`,
+				],
+			]);
+		// A function-declared handler is found; a helper-only write still makes a write door.
+		expect(
+			temporalDoorFindings(
+				planted('export async function zzAction(rqo) { return helper(); }'),
+				engines,
+			),
+		).toEqual({ writeDoors: ['zz'], missing: ['zz'] });
+		expect(
+			temporalDoorFindings(
+				planted(
+					'export const zzAction = async (rqo) => { if (isTemporalSource(rqo.source)) throw 1; return helper(); };',
+				),
+				engines,
+			),
+		).toEqual({ writeDoors: ['zz'], missing: [] });
+		// The flag consulted only inside a helper does not count for the door.
+		expect(
+			temporalDoorFindings(
+				planted(
+					'function check(s) { return isTemporalSource(s); }\nexport const zzAction = async (rqo) => helper();',
+				),
+				engines,
+			).missing,
+		).toEqual(['zz']);
+		// An aliased or by-reference engine still makes a write door.
+		const aliased = new Map([
+			[
+				'zz',
+				`import { saveComponentData as persist } from 'x';\nexport const zzAction = async (rqo) => persist(rqo);`,
+			],
+		]);
+		expect(temporalDoorFindings(aliased, engines)).toEqual({ writeDoors: ['zz'], missing: ['zz'] });
+		const byReference = new Map([
+			['zz', `export const zzAction = async (rqo) => rqo.items.map(saveComponentData);`],
+		]);
+		expect(temporalDoorFindings(byReference, engines).writeDoors).toEqual(['zz']);
+		// A thin action forwarding to a handlers/ helper that writes is a write door.
+		const forwarding = new Map([
+			['zz', `import { zzDoor } from '../zz_door.ts';\nexport const zzAction = zzDoor;`],
+		]);
+		const helper = (name: string): string =>
+			name === 'zz_door.ts'
+				? 'export const zzDoor = async (rqo) => saveComponentData(rqo);'
+				: name === 'zz_hop.ts'
+					? "export { zzDoor } from './zz_door';"
+					: '';
+		expect(temporalDoorFindings(forwarding, engines, helper)).toEqual({
+			writeDoors: ['zz'],
+			missing: ['zz'],
+		});
+		// Extensionless, `.js` and two-hop forwarding are followed too.
+		// Every load shape and spelling of leg 4's census is followed: extensionless,
+		// `.js`, two hops, a template, `import x = require`, `import.meta.require`.
+		for (const load of [
+			`import { zzDoor } from '../zz_door';`,
+			`import { zzDoor } from '../zz_door.js';`,
+			`import { zzDoor } from '../zz_hop.ts';`,
+			'const { zzDoor } = await import(`../zz_door.ts`);',
+			`import zz = require('../zz_door.ts');\nconst zzDoor = zz.zzDoor;`,
+			`const { zzDoor } = import.meta.require('../zz_door.ts');`,
+			`const { zzDoor } = module.require('file://${ROOT}/src/core/api/handlers/zz_door.ts');`,
+			`import { zzDoor } from '${ROOT}/src/core/api/handlers/x/../zz_door.ts';`,
+		]) {
+			const forwarded = new Map([['zz', `${load}\nexport const zzAction = zzDoor;`]]);
+			expect({ load, ...temporalDoorFindings(forwarded, engines, helper) }).toEqual({
+				load,
+				writeDoors: ['zz'],
+				missing: ['zz'],
+			});
+		}
+		// A load the census cannot judge — in the module or in a followed helper — is a door.
+		const unjudgeable = new Map([
+			['zz', 'const m = await import(where);\nexport const zzAction = m.run;'],
+		]);
+		expect(temporalDoorFindings(unjudgeable, engines, helper)).toEqual({
+			writeDoors: ['zz'],
+			missing: ['zz'],
+		});
+		const viaHelper = (name: string): string =>
+			name === 'zz_dyn.ts' ? 'export const run = (await import(where)).run;' : '';
+		const dynamic = new Map([
+			['zz', `import { run } from '../zz_dyn.ts';\nexport const zzAction = run;`],
+		]);
+		expect(temporalDoorFindings(dynamic, engines, viaHelper)).toEqual({
+			writeDoors: ['zz'],
+			missing: ['zz'],
+		});
+		// A string-named engine is still named.
+		for (const spelling of [
+			"import { 'saveComponentData' as persist } from '../../section/record/save_component.ts';\nexport const zzAction = persist;",
+			"import * as rec from '../../section/record/save_component.ts';\nexport const zzAction = (rqo) => rec['saveComponentData'](rqo);",
+			"export const zzAction = async (rqo) => { const { 'saveComponentData': persist } = await import('../../section/record/save_component.ts'); return persist(rqo); };",
+		]) {
+			expect({
+				spelling,
+				...temporalDoorFindings(new Map([['zz', spelling]]), engines, () => ''),
+			}).toEqual({
+				spelling,
+				writeDoors: ['zz'],
+				missing: ['zz'],
+			});
+		}
+		// A regex cannot hide an engine either.
+		const regexHole = new Map([
+			[
+				'zz',
+				'const RE = /a\\/*b/;\nexport const zzAction = async (rqo) => saveComponentData(rqo);\n/** doc */',
+			],
+		]);
+		expect(temporalDoorFindings(regexHole, engines, () => '')).toEqual({
+			writeDoors: ['zz'],
+			missing: ['zz'],
+		});
+		// A string cannot hide an engine (`'image/*'` before the call), nor forge the refusal.
+		const tricky = new Map([
+			[
+				'zz',
+				"const ACCEPT = 'image/*';\nexport const zzAction = async (rqo) => { const label = 'isTemporalSource('; return saveComponentData(rqo); };\n/** doc */",
+			],
+		]);
+		expect(temporalDoorFindings(tricky, engines, () => '')).toEqual({
+			writeDoors: ['zz'],
+			missing: ['zz'],
+		});
+		// A dotted extensionless helper (`../save.helpers` → save.helpers.ts) is followed;
+		// one that does not exist is unjudged (a door, fail closed).
+		const dotted = (name: string): string => {
+			if (name === 'zz.helpers.ts') return 'export const zzDoor = saveComponentData;';
+			throw new Error(`no ${name}`);
+		};
+		for (const load of [`'../zz.helpers'`, `'../zz_missing.ts'`]) {
+			const forwarded = new Map([
+				['zz', `import { zzDoor } from ${load};\nexport const zzAction = zzDoor;`],
+			]);
+			expect({ load, ...temporalDoorFindings(forwarded, engines, dotted) }).toEqual({
+				load,
+				writeDoors: ['zz'],
+				missing: ['zz'],
+			});
+		}
+		// A HELPER that loads an action module is followed into it.
+		const viaAction = (name: string): string =>
+			name === 'zz_bridge.ts'
+				? "export { persist } from './dd_core_api/zz_writer.ts';"
+				: name === 'dd_core_api/zz_writer.ts'
+					? 'export const persist = saveComponentData;'
+					: '';
+		const bridged = new Map([
+			['zz', `import { persist } from '../zz_bridge.ts';\nexport const zzAction = persist;`],
+		]);
+		expect(temporalDoorFindings(bridged, engines, viaAction)).toEqual({
+			writeDoors: ['zz'],
+			missing: ['zz'],
+		});
+		// Another action module loaded BY an action module is not followed: core_api_action_modules
+		// leg 4 refuses that load outright. (Outside handlers/: see the HONEST LIMIT on the census.)
+		const writing = (): string => 'export const zzDoor = saveComponentData;';
+		for (const load of [`import { zzDoor } from './zz_other.ts';`]) {
+			const forwarded = new Map([['zz', `${load}\nexport const zzAction = zzDoor;`]]);
+			expect({ load, ...temporalDoorFindings(forwarded, engines, writing) }).toEqual({
+				load,
+				writeDoors: [],
+				missing: [],
+			});
+		}
+		// …and a pure read action (no engine, literal loads only) is not.
+		const reader = new Map([
+			['zz', `import { readThing } from '../zz_read.ts';\nexport const zzAction = readThing;`],
+		]);
+		expect(temporalDoorFindings(reader, engines, () => 'export const readThing = 1;')).toEqual({
+			writeDoors: [],
+			missing: [],
+		});
+		// A module whose handler export cannot be found is red, never skipped.
+		expect(() => temporalDoorFindings(planted('export const other = 1;'), engines)).toThrow();
 	});
 
 	test('the record-delete door is reached only from doors that cannot carry a temporal source unchecked', () => {
@@ -469,7 +828,7 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 			.sort();
 		expect(callers).toEqual([
 			'src/ai/mcp/tools/records_write.ts',
-			'src/core/api/handlers/dd_core_api.ts',
+			'src/core/api/handlers/dd_core_api/delete.ts',
 		]);
 		const door = stripComments(
 			readFileSync(join(ROOT, 'src/core/section/record/delete_door.ts'), 'utf8'),

@@ -8,7 +8,7 @@
  *     mapped `limit: 0` AND an absent limit to `false` = UNBOUNDED, passed any
  *     string straight through (`'all'` → `LIMIT NaN` → a raw Postgres 500) and
  *     never clamped the offset (`1e21` → `OFFSET 1e+21` → 500);
- *   - get_indexation_grid (api/handlers/dd_core_api.ts) forwarded rqo.sqo raw
+ *   - get_indexation_grid (api/handlers/dd_core_api/get_indexation_grid.ts) forwarded rqo.sqo raw
  *     (default 500, no ceiling).
  * The ONE-clamp law (DEC-07) says a client window is clamped to
  * CLIENT_MAX_LIMIT — a 200 with a visible clamp, never an unbounded read and
@@ -125,7 +125,7 @@
  * bound. The universal bound holds a second time with the wire schema
  * BYPASSED: the RQO handed straight to dispatch, as a server-internal caller
  * or a page that never crossed `wireSqoSchema` hands it (save's echo reads its
- * limit from `data.pagination`, dd_core_api.ts). The `read#(default)` member
+ * limit from `data.pagination`, dd_core_api/save.ts). The `read#(default)` member
  * (a component_relation_index get_data) read `rqo.sqo.offset` raw
  * (section/read.ts readComponentData → relation_index
  * findInverseReferenceLocators) until it adopted clampClientPage: offset `1e21`

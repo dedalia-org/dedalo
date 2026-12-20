@@ -51,7 +51,7 @@ Current per-subsystem state lives in rewrite/LEDGER.md (local-only). The durable
 ### The post-WS-C home rule (know this before adding a handler or read sub-action)
 
 - `src/core/api/dispatch.ts` is **registry + gates + envelope ONLY.** Do NOT add per-action business logic there.
-- Per-api-class handlers live in **`src/core/api/handlers/<class>.ts`** (e.g. `dd_core_api.ts`, `dd_ts_api.ts`, `dd_diffusion_api.ts`, `dd_area_maintenance_api.ts`). Add a class's actions there.
+- Per-api-class handlers live in **`src/core/api/handlers/<class>.ts`** (e.g. `dd_core_api.ts`, `dd_ts_api.ts`, `dd_diffusion_api.ts`, `dd_area_maintenance_api.ts`). Add a class's actions there. `dd_core_api` is a TABLE only: one module per action under `handlers/dd_core_api/<action>.ts`, shared read gates in `handlers/core_read_gates.ts` (plan Q3.7; gate `core_api_action_modules_tripwire`).
 - Section read sub-action routing lives in **`src/core/section/read_facade.ts`** (the shared `emitDdoData` and read engine live in `src/core/section/read.ts`).
 - Other clusters: `src/core/area_maintenance/` (maintenance widgets), `src/core/components/component_info/` (info widgets), and `hierarchy_provision.ts` + `ontology_delete.ts` in `src/core/ontology/`.
 

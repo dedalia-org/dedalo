@@ -150,7 +150,7 @@ const BULK_REASON =
 const CENSUS: Readonly<Record<string, Readonly<Record<string, CensusRow>>>> = {
 	[CREATE_RECORD]: {
 		// --- AUTHORIZES-CREATE ------------------------------------------------
-		'src/core/api/handlers/dd_core_api.ts#coreApiActions': {
+		'src/core/api/handlers/dd_core_api/create.ts#createAction': {
 			verdict: 'authorizes-section-create',
 			gate: 'self',
 			probes: ['dd_core_api:create'],
@@ -524,7 +524,7 @@ const CENSUS: Readonly<Record<string, Readonly<Record<string, CensusRow>>>> = {
 		},
 	},
 	[DUPLICATE]: {
-		'src/core/api/handlers/dd_core_api.ts#coreApiActions': {
+		'src/core/api/handlers/dd_core_api/duplicate.ts#duplicateAction': {
 			verdict: 'authorizes-create',
 			gate: 'self',
 			probes: ['dd_core_api:duplicate'],
@@ -758,7 +758,7 @@ describe('the create-door census is TOTAL', () => {
 		);
 		expect(derived.length).toBeGreaterThan(25);
 		expect(deriveCallers(closure, CREATE_RECORD)).toContain(
-			'src/core/api/handlers/dd_core_api.ts#coreApiActions',
+			'src/core/api/handlers/dd_core_api/create.ts#createAction',
 		);
 		expect(deriveCallers(closure, ADD_NEW_ELEMENT)).toContain(
 			'src/core/section/record/temporal.ts#applyTemporalAddNewElements',

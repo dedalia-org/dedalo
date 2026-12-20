@@ -545,7 +545,7 @@ const OPAQUE_ACTIVITY_EMITTERS: Record<string, { count: number; reason: string }
 		reason:
 			'SAVE / UPLOAD COMPLETE (ToolSpec.activity) of an MCP write call: every declaring tool REQUIRES section_tipo in its input, copied into data (mcp_activity_native)',
 	},
-	'src/core/api/handlers/dd_core_api.ts': {
+	'src/core/api/handlers/dd_core_api/read.ts': {
 		count: 1,
 		reason: 'LOAD EDIT / LOAD LIST (a template literal): the WHERE IS the section tipo',
 	},

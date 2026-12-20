@@ -28,7 +28,7 @@ Where it sits relative to its neighbours:
 | **`section` / `area_*` / `section_tool`** | The "main" page element — the record list/edit view, a thesaurus/graph/ontology area, or a tool-configured section. Built and destroyed by `page` on every navigation. |
 
 The server has no `page` model: the `start` action handler in
-`src/core/api/handlers/dd_core_api.ts` assembles the page context (the login
+`src/core/api/handlers/dd_core_api/start.ts` assembles the page context (the login
 context when not logged, via `buildLoginContext()`; otherwise the `menu`
 element plus the section/area/tool resolved from the URL, via
 `buildStructureContext()`) and returns it as the envelope's `data.context` (the
@@ -423,7 +423,7 @@ prompt.
 ## How it fits with the rest of Dédalo
 
 - **Server `start` action** — `page.build()` calls the Dédalo API `start` action
-  (the `start` handler in `src/core/api/handlers/dd_core_api.ts`), which
+  (the `start` handler in `src/core/api/handlers/dd_core_api/start.ts`), which
   returns the page context (login context, or `menu` + the resolved
   section/area/tool) and the `environment` payload. See the
   [Architecture overview › request lifecycle](../architecture_overview.md#the-request-lifecycle)

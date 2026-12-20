@@ -48,9 +48,10 @@ import {
 /** THE CENSUS: `file :: reason` → number of `own` sites. */
 const OWN_SITES: Readonly<Record<string, number>> = {
 	// start / menu / tool-shell builds: no caller, no data emission
-	'src/core/api/handlers/dd_core_api.ts :: area-or-menu': 5,
+	'src/core/api/handlers/dd_core_api/read.ts :: area-or-menu': 1,
+	'src/core/api/handlers/dd_core_api/start.ts :: area-or-menu': 4,
 	// get_element_context: one element built in isolation
-	'src/core/api/handlers/dd_core_api.ts :: element-context-request': 1,
+	'src/core/api/handlers/dd_core_api/get_element_context.ts :: element-context-request': 1,
 	'src/core/area/read.ts :: area-or-menu': 1,
 	// the picker caller's view probe (no read, no caller)
 	'src/core/area/read.ts :: element-context-request': 1,
@@ -82,8 +83,9 @@ const OWN_SITES: Readonly<Record<string, number>> = {
  * parameter — only inside a helper's home file).
  */
 const CALL_SITES: Readonly<Record<string, number>> = {
-	'src/core/api/handlers/dd_core_api.ts :: own:area-or-menu': 5,
-	'src/core/api/handlers/dd_core_api.ts :: own:element-context-request': 1,
+	'src/core/api/handlers/dd_core_api/get_element_context.ts :: own:element-context-request': 1,
+	'src/core/api/handlers/dd_core_api/read.ts :: own:area-or-menu': 1,
+	'src/core/api/handlers/dd_core_api/start.ts :: own:area-or-menu': 4,
 	'src/core/area/read.ts :: own:area-or-menu': 1,
 	'src/core/area/read.ts :: own:element-context-request': 1,
 	'src/core/relations/request_config/filters.ts :: own:search-panel-element': 1,

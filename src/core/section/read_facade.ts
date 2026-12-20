@@ -4,7 +4,7 @@
  * discriminates a read RQO into its concrete section-read strategy lives WITH
  * the section subsystem, so its semantics cannot drift from section/read.ts.
  *
- * The caller (api/handlers/dd_core_api.ts) has already run the ACL gates that
+ * The caller (api/handlers/dd_core_api/read.ts) has already run the ACL gates that
  * are NOT routing: the menu/area model dispatch, permission gate A (source
  * section_tipo+tipo) and gate B (every SQO target section). Everything below —
  * relation-list, related-sections (related_search), time-machine, resolve_data,
@@ -362,7 +362,7 @@ async function readableRelatedHosts(
  * the host SECTION read grant, then — for a record id of ours — the host RECORD
  * in scope (projects + record ACL, security/record_scope.ts). Judged HERE, at
  * the route, from the host the route serves — not from the sqo's shape: the
- * handler's sqo-keyed gate (dd_core_api.ts gateRelatedHosts) is skipped by an
+ * handler's sqo-keyed gate (core_read_gates.ts gateRelatedHosts) is skipped by an
  * rqo with no sqo or no `mode:'related'`. A missing and an out-of-scope record
  * answer the same `perm.denied`. A non-numeric id (an external service's
  * remote id) addresses no record of ours: the section grant alone.

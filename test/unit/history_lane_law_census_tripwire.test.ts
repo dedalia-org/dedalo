@@ -97,7 +97,7 @@ const LITERAL_LAW_SITES: Record<string, [number, string]> = {
 		1,
 		'sort expression of a literal value column: per-lang value path vs flat — a read projection, no history',
 	],
-	'src/core/api/handlers/dd_core_api.ts': [
+	'src/core/api/handlers/dd_core_api/save.ts': [
 		1,
 		"save echo of a literal translation: the saved language's slice; a media key echoes every item, as its emit does",
 	],

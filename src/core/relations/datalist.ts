@@ -947,7 +947,7 @@ export async function echoesDatalist(model: string): Promise<boolean> {
 
 /**
  * The datalist a SAVE ECHO attaches next to the saved value — ONE door for the
- * persisted echo (api/handlers/dd_core_api.ts) and the temporal echo
+ * persisted echo (api/handlers/dd_core_api/save.ts) and the temporal echo
  * (section/record/temporal.ts), so the two cannot drift and neither can fall
  * behind the read door. Select-family models go through {@link getEditDatalist}
  * (options completed against the SAVED value); the FILTER family goes to its

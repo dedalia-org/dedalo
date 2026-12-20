@@ -397,7 +397,7 @@ async function attachTemporalLiteralEchoDatalist(
  * WC-081: the persisted door stamps the same key — a temporal portal's add
  * button is the same button, and it must be able to open the same record.
  * The echo is an ok() envelope: the address rides INSIDE `data` (the payload),
- * exactly where dd_core_api.ts's persisted save puts it.
+ * exactly where dd_core_api/save.ts's persisted save puts it.
  */
 function stampTemporalEchoCreatedSectionId(echo: ApiResult, createdSectionId: number | null): void {
 	if (createdSectionId === null) return;

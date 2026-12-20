@@ -1307,7 +1307,7 @@ async function assertFrameTargetDuplicable(
 	assertSectionInWriteScope(target.sectionTipo, 'duplicateSectionRecord.remint');
 	// THE WRITE GRANT ON THE TARGET SECTION. The duplicate doors ask
 	// `getSectionPermissions(principal, sectionTipo) >= 2` on the HOST section
-	// and nothing else (api/handlers/dd_core_api.ts, ai/mcp/tools/fields_write.ts)
+	// and nothing else (api/handlers/dd_core_api/duplicate.ts, ai/mcp/tools/fields_write.ts)
 	// — no request naming a duplicate ever mentions the frame target's section,
 	// so the re-mint would otherwise MINT ROWS THERE for a curator holding level
 	// 1 (read-only) on it, or 0. Same shape the relation write path uses before

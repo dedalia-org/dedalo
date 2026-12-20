@@ -39,7 +39,7 @@
  *
  * Doors reached: every emitDdoData literal emission (section edit/list reads,
  * portal/relation child cells, get_data / tool_lang target reads, TM preview,
- * TM list cells) and the scalar save echo (dd_core_api.ts dispatches
+ * TM list cells) and the scalar save echo (dd_core_api/save.ts dispatches
  * decorateItem on it). NOT the temporal (search-form scratch) echo: it has no
  * stored record to pair against (documented in the WC entry).
  *

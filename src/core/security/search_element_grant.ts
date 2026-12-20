@@ -1,7 +1,7 @@
 /**
  * THE SEARCH PANEL'S FIELD GRANT — one rule, asked by the door that OFFERS a
  * field (resolve/section_elements_context.ts, `use_real_sections`) and by the
- * door that BUILDS it (Gate A, api/handlers/dd_core_api.ts gateReadSource, and
+ * door that BUILDS it (Gate A, api/handlers/core_read_gates.ts gateReadSource, and
  * the component get_data self-gate, section/read_facade.ts), so the panel can
  * never offer a field the build then refuses (WC-2026-12-07-search-element-grant).
  *

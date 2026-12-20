@@ -257,7 +257,7 @@ the `data`-column metadata (`buildRecordMetadata`), the created-by-user locator
 under `dd200` and the creation date under `dd199` — and inserts the row through
 the atomic counter allocator (`insertMatrixRecordWithCounter`,
 `src/core/db/matrix_write.ts`). The `create` action handler
-(`src/core/api/handlers/dd_core_api.ts`) is the gate: it requires
+(`src/core/api/handlers/dd_core_api/create.ts`) is the gate: it requires
 `getSectionPermissions(principal, sectionTipo) >= 2` before allocating, and
 refuses a write to an area. Because the `Activity` section is one of the
 `CONSULTATION_ONLY_SECTIONS` (`src/core/concepts/section.ts`, = {`dd15`, `dd542`}),

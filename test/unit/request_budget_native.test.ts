@@ -589,7 +589,7 @@ describe('request weight budget — E2', () => {
 		// stripped — a commented-out charge is no charge): a deleted site, or a new one
 		// not declared here, is red.
 		const SITES = new Set([
-			'src/core/api/handlers/dd_core_api.ts dd_core_api.${door}.changed_data',
+			'src/core/api/handlers/dd_core_api/save.ts dd_core_api.${door}.changed_data',
 			'src/core/section/record/save_component.ts save_component.change_weight',
 			'src/core/section/record/temporal.ts temporal.literal_mint',
 			'src/core/relations/request_config/explicit.ts request_config.get_ddo_map',
@@ -692,7 +692,7 @@ describe('request weight budget — E2', () => {
 			chargeSitesIn('export function chargeRequestBudget(units: number, site: string) {}'),
 		).toEqual([]);
 		// the save door charges at all three of its doors (persisted, temporal, non-record)
-		const core = readFileSync(join(root, 'src/core/api/handlers/dd_core_api.ts'), 'utf8');
+		const core = readFileSync(join(root, 'src/core/api/handlers/dd_core_api/save.ts'), 'utf8');
 		expect(core.match(/chargeChangedData\(dataPayload\.changed_data, '/g)?.length).toBe(3);
 	});
 });
