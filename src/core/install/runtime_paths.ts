@@ -47,8 +47,8 @@
 
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
-import { legacyAwareDefaultDir } from '../../config/catalog/media.ts';
 import { privateDir, processEnvValue, projectRoot, readEnv } from '../../config/env.ts';
+import { legacyAwareDefaultDir } from '../../config/legacy_dir_default.ts';
 import { readString } from '../../config/readers.ts';
 import { deriveProcessesDir } from '../media/processes_dir.ts';
 import { registryPath } from '../publication_host/registry.ts';
@@ -153,7 +153,7 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 		envKey: 'MEDIA_PATH',
 		consumer: 'src/config/config.ts:buildMediaConfig',
 		// Mirrors buildMediaConfig exactly: the test seam outranks everything,
-		// then MEDIA_PATH, then the legacy-aware default (catalog/media.ts).
+		// then MEDIA_PATH, then the legacy-aware default (config/legacy_dir_default.ts).
 		resolve: () =>
 			optional('DEDALO_TEST_MEDIA_ROOT') ??
 			optional('MEDIA_PATH') ??
@@ -446,8 +446,8 @@ export const RUNTIME_PATH_SCAN_EXEMPTIONS: Readonly<Record<string, string>> = Ob
 		'the install seed COMPILER: reads repo sources and writes the vendored seed + manifest INTO the checkout on purpose — a committed build artefact (like docs/change_log.md), not installation state; its child script is a code path',
 	'src/config/env.ts':
 		'defines projectRoot and privateDir themselves; the ../private default is the census private_dir entry',
-	'src/config/catalog/media.ts':
-		'catalog default thunks (legacyAwareDefaultDir): every path they can produce is a census-registered default, and the legacy existence check must name the in-tree location',
+	'src/config/legacy_dir_default.ts':
+		'the legacy-aware default (legacyAwareDefaultDir, behind the catalog default thunks): every path it can produce is a census-registered default, and the legacy existence check must name the in-tree location',
 	'src/core/install/runtime_paths.ts':
 		'the census itself: the legacy recovery-file path and the backup_path default must name in-tree/sibling locations to report them',
 	'src/core/install/dev_tls.ts':

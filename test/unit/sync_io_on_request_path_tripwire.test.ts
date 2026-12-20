@@ -395,9 +395,9 @@ const CEILING_CALLS = 137;
 
 const EXEMPTIONS: { file: string; reason: string }[] = [
 	{
-		file: 'src/config/catalog/media.ts',
+		file: 'src/config/legacy_dir_default.ts',
 		reason:
-			'reads/writes the install state file (a few hundred bytes of JSON) at config resolution, not per request',
+			'reads/writes the install state file (a few hundred bytes of JSON) at config resolution, not per request (moved out of src/config/catalog/media.ts, plan Q3.10)',
 	},
 	{
 		file: 'src/config/env.ts',

@@ -348,6 +348,9 @@ HERMETIC_TRIPWIRES=(
 	test/unit/release_root_entries_tripwire.test.ts
 	test/unit/thesaurus_picker_tripwire.test.ts
 	test/unit/config_declaration_tripwire.test.ts
+	# Q3.10 (2026-12-20): config catalog purity — a Babel census of src/config/catalog/** and its
+	#     static import closure + planted fixtures; DB-free (verified DEDALO_TEST_DB_DISABLE=true, 7 pass / 0 fail).
+	test/unit/config_catalog_purity_tripwire.test.ts
 	test/unit/engine_install_tld_tripwire.test.ts
 	test/unit/install_seed_drift_tripwire.test.ts
 	test/unit/install_seed_manifest_tripwire.test.ts

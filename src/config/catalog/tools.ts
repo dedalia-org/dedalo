@@ -5,7 +5,7 @@
  */
 
 import type { CatalogEntry } from '../catalog_types.ts';
-import { legacyAwareDefaultDir } from './media.ts';
+import { legacyAwareDefaultDir } from '../legacy_dir_default.ts';
 
 export const TOOLS_KEYS = {
 	DEDALO_ADDITIONAL_TOOLS: {

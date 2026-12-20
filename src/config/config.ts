@@ -32,13 +32,14 @@
  */
 
 import { trimEndChars } from '../core/concepts/linear_text.ts';
-import { legacyAwareDefaultDir, parseMediaWebBase } from './catalog/media.ts';
+import { parseMediaWebBase } from './catalog/media.ts';
 import { declaredDataLangs, NO_LANG, resolveCurrentDataLang } from './data_langs.ts';
 import { readEnv } from './env.ts';
 import { settleRetiredEnvKeys } from './env_retired_rename.ts';
 import { UNCONFIGURED } from './install_state.ts';
 import { resolveInstanceColor } from './instance_color.ts';
 import { isDiffusionLangCode } from './lang_code.ts';
+import { legacyAwareDefaultDir } from './legacy_dir_default.ts';
 import {
 	assertBooleanConfigValues,
 	assertChoiceConfigValues,
@@ -918,7 +919,7 @@ function buildMediaConfig(): MediaConfig {
 	// the guard did not see.
 	const testRootRaw = readEnv('DEDALO_TEST_MEDIA_ROOT');
 	const testRoot = testRootRaw !== undefined && testRootRaw !== '' ? testRootRaw : null;
-	// Unset MEDIA_PATH: the legacy-aware default (catalog/media.ts). Since the
+	// Unset MEDIA_PATH: the legacy-aware default (config/legacy_dir_default.ts). Since the
 	// runtime-path census (2026-08-23) the derived default is <privateDir>/media
 	// — a code update renames the whole projectRoot away, so an in-tree default
 	// silently moved the media library into the backup dir. A legacy

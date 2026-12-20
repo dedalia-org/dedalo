@@ -26,8 +26,8 @@ import {
 	isOntologyIoFileName,
 	probeOntologyLegacyDir,
 } from '../../src/config/catalog/maintenance.ts';
-import { legacyAwareDefaultDir } from '../../src/config/catalog/media.ts';
 import { privateDir, projectRoot } from '../../src/config/env.ts';
+import { legacyAwareDefaultDir } from '../../src/config/legacy_dir_default.ts';
 import { runtimePathsInsideTree } from '../../src/core/install/runtime_paths.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 

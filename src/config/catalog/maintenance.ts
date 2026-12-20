@@ -8,8 +8,8 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CatalogEntry } from '../catalog_types.ts';
 import { privateDir, readEnv } from '../env.ts';
+import { type LegacyDirProbe, legacyAwareDefaultDir } from '../legacy_dir_default.ts';
 import { installerCommand } from '../units_refresh_command.ts';
-import { type LegacyDirProbe, legacyAwareDefaultDir } from './media.ts';
 
 /**
  * The file names an ontology version directory holds — what a release ships

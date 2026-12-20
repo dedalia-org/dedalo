@@ -2,7 +2,7 @@
  * LEGACY MEDIA-ROOT STICKINESS (2026-08-23 review, FINDING 1).
  *
  * THE INVARIANT: the legacy-vs-modern default-dir decision
- * (`src/config/catalog/media.ts legacyAwareDefaultDir`) is decided ONCE and
+ * (`src/config/legacy_dir_default.ts legacyAwareDefaultDir`) is decided ONCE and
  * recorded durably in ts_state.json (`legacy_dir_fallback`) — never re-derived
  * from directory contents at every config build. Re-derivation made the media
  * root BISTABLE: a legacy dir holding only `.publication` (the media
@@ -26,8 +26,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { legacyAwareDefaultDir } from '../../src/config/catalog/media.ts';
 import { privateDir, projectRoot } from '../../src/config/env.ts';
+import { legacyAwareDefaultDir } from '../../src/config/legacy_dir_default.ts';
 import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
