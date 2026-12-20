@@ -20,7 +20,8 @@ name: codeql
 on:
   pull_request:
   push:
-    branches: [master]
+    # The active branches: exactly ci.yml's (rule 21 of ci_workflow_tripwire).
+    branches: [master, v7]
   schedule:
     # Fresh queries land upstream continuously — a weekly run re-analyses unchanged code
     # against them. Mondays 03:00 UTC (an hour after the secret scan, same reasoning).
@@ -31,9 +32,12 @@ permissions:
   # The one exception to `contents: read` only — writing alerts IS this job's output.
   security-events: write
 
+# A pull request's newer run replaces its older one; a push runs per commit; a scheduled or
+# manual run has a group of its own and is never cancelled — a push must not cut the weekly
+# scan short (rule 21 of ci_workflow_tripwire; ci.yml's shape).
 concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:

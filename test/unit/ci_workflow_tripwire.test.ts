@@ -133,6 +133,19 @@
  *      allowlist path matching a tracked file is an exact-file pattern (or one of
  *      the two named shipped-bundle prefixes); a block whose description says
  *      history-only matches NO tracked file.
+ *  21. A SCHEDULED RUN IS NEVER CANCELLED; THE SCANNERS COVER THE ACTIVE BRANCHES
+ *      (P3-21, 2026-12-20) — security.yml and codeql.yml grouped by ref with
+ *      `cancel-in-progress: true`, so a push to master cut the weekly scan short, and
+ *      they pushed on master only while ci.yml builds master AND v7. Held by OUTCOME:
+ *      each scheduled workflow's real `concurrency` expressions are EVALUATED for every
+ *      event it declares (and a second scheduled run; an event the model does not know
+ *      throws); NO other run may share a scheduled run's group — cancel-in-progress or
+ *      not, because GitHub replaces a PENDING run of a group when a newer one queues.
+ *      A workflow that must serialize with its scheduled run (one publisher, one
+ *      reporter) is a named exemption with its reason, never one whose runs CANCEL the
+ *      scheduled run, and never a stale one. No job-level concurrency in a scheduled
+ *      workflow. Planted controls hold the evaluator. The scanners' push branches cover
+ *      ci.yml's.
  *
  * SCANNERS THAT ARE NOT GATED HERE, deliberately: CodeQL (.github/workflows/codeql.yml)
  * and the secret scan (.github/workflows/security.yml) are third-party analyses whose
@@ -180,6 +193,7 @@ import {
 	parseWorkflow,
 	runnerLabels,
 	valuesOfKey,
+	workflowEvents,
 	workflowJobs,
 	workflowTriggers,
 	type YamlMap,
@@ -1475,6 +1489,148 @@ function internalDowngradeFaults(hook: string, nightly: string | null): string[]
 	return faults;
 }
 
+/**
+ * Rule 21's evaluator: the GitHub expression subset our `concurrency` blocks use — `${{ … }}`
+ * interpolation, `github.*` lookups, '…' literals, true/false, ==, !=, && and || (JavaScript's
+ * operand-returning semantics, which GitHub's match), parentheses. Anything else THROWS: a new
+ * spelling reds the rule until the evaluator learns it, never passes it unread.
+ */
+type ExprValue = string | boolean;
+function evaluateGithubExpression(expression: string, github: Record<string, string>): ExprValue {
+	const tokens = expression.match(/'(?:[^']|'')*'|==|!=|&&|\|\||[()]|[A-Za-z_][\w.]*|\S/g) ?? [];
+	let at = 0;
+	const peek = () => tokens[at];
+	const take = (want?: string) => {
+		const token = tokens[at++];
+		if (token === undefined || (want !== undefined && token !== want))
+			throw new Error(`rule 21: expected ${want ?? 'a token'} in \`${expression}\``);
+		return token;
+	};
+	const atom = (): ExprValue => {
+		const token = take();
+		if (token === '(') {
+			const inner = or();
+			take(')');
+			return inner;
+		}
+		if (token.startsWith("'")) return token.slice(1, -1).replace(/''/g, "'");
+		if (token === 'true' || token === 'false') return token === 'true';
+		if (token.startsWith('github.') && Object.hasOwn(github, token.slice(7)))
+			return github[token.slice(7)] as string;
+		throw new Error(`rule 21: \`${token}\` is outside the evaluated subset (\`${expression}\`)`);
+	};
+	const comparison = (): ExprValue => {
+		const left = atom();
+		const op = peek();
+		if (op !== '==' && op !== '!=') return left;
+		take();
+		const right = atom();
+		return op === '==' ? left === right : left !== right;
+	};
+	const and = (): ExprValue => {
+		let value = comparison();
+		while (peek() === '&&') {
+			take();
+			const right = comparison();
+			value = value ? right : value;
+		}
+		return value;
+	};
+	const or = (): ExprValue => {
+		let value = and();
+		while (peek() === '||') {
+			take();
+			const right = and();
+			value = value ? value : right;
+		}
+		return value;
+	};
+	const value = or();
+	if (at !== tokens.length) throw new Error(`rule 21: trailing tokens in \`${expression}\``);
+	return value;
+}
+
+/** A `concurrency` value (a template with `${{ … }}`, or a YAML boolean) for one event. */
+function concurrencyValue(value: unknown, github: Record<string, string>): ExprValue {
+	if (typeof value === 'boolean') return value;
+	if (typeof value !== 'string')
+		throw new Error(`rule 21: unreadable value ${JSON.stringify(value)}`);
+	const whole = /^\$\{\{(.*)\}\}$/s.exec(value.trim());
+	if (whole) return evaluateGithubExpression((whole[1] as string).trim(), github);
+	return value.replace(/\$\{\{(.*?)\}\}/gs, (_, inner: string) =>
+		String(evaluateGithubExpression(inner.trim(), github)),
+	);
+}
+
+/**
+ * Rule 21's exemptions: a scheduled workflow whose runs MUST serialize with the scheduled
+ * one. Sharing its group means a pending scheduled run can be REPLACED by a newer run of
+ * that group (never cancelled in progress: an exemption covers `shares`, never `cancels`).
+ */
+const SERIALIZED_SCHEDULES: Record<string, string> = {
+	'ci-image.yml':
+		"one publisher at a time — master and v7 receiving one commit would race to write the same tags. The cost, stated: a pending weekly run replaced by a newer push or dispatch builds WITH the layer cache (no-cache is schedule-only), so that week's distro-package refresh is lost until the next Monday",
+	'nightly.yml':
+		'one vendor-window report per ref at a time — two would open duplicate issues; a pending scheduled check replaced by a queued dispatch runs the same check',
+};
+
+/** The runs rule 21 simulates, per event; a second scheduled run included. */
+const RULE21_RUNS: Record<string, Record<string, string>[]> = {
+	pull_request: [{ event_name: 'pull_request', ref: 'refs/pull/7/merge', sha: 'p7', run_id: '1' }],
+	push: [{ event_name: 'push', ref: 'refs/heads/master', sha: 's1', run_id: '2' }],
+	workflow_dispatch: [
+		{ event_name: 'workflow_dispatch', ref: 'refs/heads/master', sha: 's1', run_id: '3' },
+	],
+	schedule: [
+		{ event_name: 'schedule', ref: 'refs/heads/master', sha: 's1', run_id: '4' },
+		{ event_name: 'schedule', ref: 'refs/heads/master', sha: 's1', run_id: '5' },
+	],
+};
+
+/**
+ * Every run of a scheduled workflow that lands in a scheduled run's concurrency group:
+ * `cancels` (its cancel-in-progress is true) or `shares` (it may replace the scheduled
+ * run while that one is pending). An event outside RULE21_RUNS, an expression outside
+ * the evaluated subset, or a job-level `concurrency` THROWS — never read as no fault.
+ */
+function scheduledRunFaults(
+	file: string,
+	src: string,
+): { kind: 'cancels' | 'shares'; text: string }[] {
+	for (const [id, job] of workflowJobs(src))
+		if (job.concurrency !== undefined)
+			throw new Error(
+				`${file}: job '${id}' has a job-level concurrency block — rule 21 does not evaluate those`,
+			);
+	const triggers = workflowTriggers(src);
+	const unknown = triggers.filter((name) => RULE21_RUNS[name] === undefined);
+	if (unknown.length > 0)
+		throw new Error(`${file}: rule 21 does not model the event(s) ${unknown.join(', ')}`);
+	const concurrency = parseWorkflow(src).concurrency;
+	if (concurrency === undefined) return [];
+	const block =
+		typeof concurrency === 'string'
+			? { group: concurrency, 'cancel-in-progress': false }
+			: (concurrency as Record<string, unknown>);
+	const group = (github: Record<string, string>) => String(concurrencyValue(block.group, github));
+	const cancels = (github: Record<string, string>) =>
+		Boolean(concurrencyValue(block['cancel-in-progress'] ?? false, github));
+	const [first] = RULE21_RUNS.schedule as Record<string, string>[];
+	const scheduledGroup = group(first as Record<string, string>);
+	const faults: { kind: 'cancels' | 'shares'; text: string }[] = [];
+	const others = triggers.flatMap((name) => RULE21_RUNS[name] as Record<string, string>[]);
+	// every simulated run once — the second scheduled run is among `others` (schedule is a trigger)
+	for (const run of others.filter((each) => each !== first)) {
+		if (group(run) !== scheduledGroup) continue;
+		const kind = cancels(run) ? 'cancels' : 'shares';
+		faults.push({
+			kind,
+			text: `${file}: a ${run.event_name} run (group '${scheduledGroup}') ${kind === 'cancels' ? 'cancels the scheduled run' : 'may replace the scheduled run while it is pending'}`,
+		});
+	}
+	return faults;
+}
+
 describe('CI workflow tripwire', () => {
 	test('every GitHub workflow using setup-bun pins via bun-version-file, never inline', () => {
 		for (const { rel, src } of allWorkflows) {
@@ -1582,6 +1738,106 @@ describe('CI workflow tripwire', () => {
 			stray,
 			'Workflow in .github/workflows-selfhosted/ that targets no self-hosted runner — if it can run hosted, it belongs in .github/workflows/ where it will actually execute:',
 		).toEqual([]);
+	});
+
+	// Rule 21 (P3-21).
+	test("no run may share a scheduled run's concurrency group (EVALUATED per event)", () => {
+		const scheduled = workflowFiles.filter((file) =>
+			workflowTriggers(readFileSync(join(workflowDir, file), 'utf8')).includes('schedule'),
+		);
+		// the vacuity floor: the scanners and the nightly are scheduled, or the rule reads nothing
+		expect(scheduled).toEqual(
+			expect.arrayContaining(['security.yml', 'codeql.yml', 'nightly.yml']),
+		);
+		const offenders: string[] = [];
+		const used = new Set<string>();
+		for (const file of scheduled) {
+			const faults = scheduledRunFaults(file, readFileSync(join(workflowDir, file), 'utf8'));
+			const reason = SERIALIZED_SCHEDULES[file];
+			if (reason !== undefined && faults.length > 0 && faults.every((f) => f.kind === 'shares')) {
+				used.add(file);
+				continue;
+			}
+			offenders.push(...faults.map((f) => f.text));
+		}
+		expect(
+			offenders,
+			"A scheduled run (the weekly secret scan, CodeQL's fresh queries, the nightly) that another run may cancel — or REPLACE while it is pending — is a scan that never runs. Give pull requests a group of their own (`github.ref`), pushes their commit (`github.sha`), every other run its id (`github.run_id`), and cancel pull requests only — ci.yml's shape:",
+		).toEqual([]);
+		expect(
+			Object.keys(SERIALIZED_SCHEDULES).filter((file) => !used.has(file)),
+			'SERIALIZED_SCHEDULES names a workflow whose scheduled run shares no group any more — delete the exemption:',
+		).toEqual([]);
+	});
+
+	test('rule 21 controls: the evaluator reads a planted block the way GitHub would', () => {
+		const planted = (
+			concurrency: string,
+			on = 'on:\n  push:\n    branches: [master]\n  pull_request:\n  schedule:\n    - cron: "1 1 * * 1"\n  workflow_dispatch:\n',
+		) =>
+			`${on}permissions:\n  contents: read\n${concurrency}jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n`;
+		const kinds = (src: string) => scheduledRunFaults('planted.yml', src).map((f) => f.kind);
+		// the pre-P3-21 scanners: push, dispatch and a second schedule share the master group and cancel
+		expect(
+			kinds(planted('concurrency:\n  group: x-${{ github.ref }}\n  cancel-in-progress: true\n')),
+		).toEqual(['cancels', 'cancels', 'cancels']);
+		// not cancelling is not enough: a pending scheduled run is REPLACED
+		expect(
+			kinds(planted('concurrency:\n  group: x-${{ github.ref }}\n  cancel-in-progress: false\n')),
+		).toEqual(['shares', 'shares', 'shares']);
+		// a static group: the pull request too (push, pull_request, the second schedule, dispatch)
+		expect(kinds(planted('concurrency: x-static\n'))).toEqual([
+			'shares',
+			'shares',
+			'shares',
+			'shares',
+		]);
+		// ci.yml's shape: nothing
+		expect(
+			kinds(
+				planted(
+					"concurrency:\n  group: x-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || github.run_id }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+				),
+			),
+		).toEqual([]);
+		// outside the evaluated subset, an unmodelled event, a job-level block: thrown, never read as green
+		expect(() => kinds(planted('concurrency:\n  group: x-${{ inputs.tag }}\n'))).toThrow();
+		expect(() =>
+			kinds(
+				planted(
+					'concurrency: x\n',
+					'on:\n  schedule:\n    - cron: "1 1 * * 1"\n  workflow_run:\n    workflows: [ci]\n',
+				),
+			),
+		).toThrow(/workflow_run/);
+		expect(() =>
+			scheduledRunFaults(
+				'planted.yml',
+				planted('').replace(
+					'    runs-on: ubuntu-latest\n',
+					'    runs-on: ubuntu-latest\n    concurrency: j\n',
+				),
+			),
+		).toThrow(/job-level/);
+	});
+
+	test('the scanners run on every branch ci.yml builds (rule 21)', () => {
+		const pushBranches = (file: string): string[] => {
+			const push = workflowEvents(readFileSync(join(workflowDir, file), 'utf8')).get('push');
+			const branches = push?.branches;
+			return Array.isArray(branches) ? branches.map(String) : [];
+		};
+		const active = pushBranches('ci.yml');
+		expect(
+			active.length,
+			'ci.yml pushes on no branch — the rule would read nothing',
+		).toBeGreaterThan(0);
+		for (const scanner of ['security.yml', 'codeql.yml']) {
+			expect(
+				active.filter((branch) => !pushBranches(scanner).includes(branch)),
+				`${scanner} does not scan a branch ci.yml builds (push.branches):`,
+			).toEqual([]);
+		}
 	});
 
 	// Rule 7 — least privilege. Binds to BOTH tiers: the self-hosted jobs are the ones
