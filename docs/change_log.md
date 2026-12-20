@@ -297,6 +297,21 @@ Merged since the last release; these ship with the next one.
 
     When you click into a field, Dédalo asks the server whether another user is editing it. That answer arrives a moment later. If you had already moved to another field and the first field turned out to be in use, the late answer took the cursor out of the field you were typing in. It also opened a warning about the field you had left, and could later move the cursor back there. Now an answer only acts while its field is still the one you are in. See [events](./core/events.md#activate_component).
 
+- **A staging field (search or tool form) no longer loses picks when two saves overlap, and refuses a save its store could not keep.**
+
+    Two saves of the same staging field arriving together each kept their own pick and could
+    drop the other one's. The read and the write of the staged set now run as one locked step,
+    so both picks survive. When the field keeps changing while a save is being applied, the save
+    is refused with "The field kept changing while it was being saved. Please try again" and
+    nothing is written.
+
+    When the staged set could not be read, the save used to replace every staged pick with the
+    page the form was showing. When it could not be written, the save still reported success,
+    and the next reload showed the older value. Both cases now refuse the save with an error,
+    and the staged set stays as it was.
+
+    Wire contract: `WC-079`.
+
 - **Time Machine previews show older record notes (frames) exactly as a restore would bring them back.**
 
     Older data-frame entries (the notes and ratings attached to a value) that do not name the field they belong to were handled one way by the Time Machine preview and another way by the restore. A preview of a deleted or archive-restored record could hide such entries that a restore brings back, and could show today's entry beside the historical one. The preview now shows exactly what a restore would write.

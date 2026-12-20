@@ -21,6 +21,13 @@
 			"test": "test/unit/rag_reconcile_store_fault_native.test.ts",
 			"answer": "unavailable",
 			"reads": "the ids holding a vector, which the RAG presence reconcile turns into index/delete markers: an unreadable vector store is never 'no record is indexed' (audit P2-9)"
+		},
+		{
+			"door": "src/core/section/record/temporal_store.ts",
+			"export": "readTemporalScratch",
+			"test": "test/unit/temporal_scratch_rmw_native.test.ts",
+			"answer": "throw",
+			"reads": "the staged set a temporal save merges its delta into and writes back: an unreadable or corrupt scratch row is never 'nothing staged', which would replace every staged pick with the client's page (audit P2-10)"
 		}
 	]
 }

@@ -206,3 +206,40 @@ and a missing record (no existence oracle). Gates:
 identically for an existing and a missing row),
 `test/unit/datalist_projects_scope_native.test.ts` (an ACCEPTED in-target pick
 outside the scoped list gets no `restricted` entry on the echo).
+
+## Addendum 2026-12-20 — one locked read-modify-write; a store failure refuses the save (P2-10)
+
+A scoped temporal RELATION save judges its picks against the stored base, then
+runs the batch's `add_new_element` creates and writes the scratch row in ONE
+transaction holding a transaction-scoped advisory lock on the scratch address
+(`temporal_store.ts lockTemporalScratchAddress`, class
+`TEMPORAL_SCRATCH_LOCK_CLASS` 17580008), with a compare-and-set on the base: the
+base is re-read under the lock, and a base another save moved meanwhile is
+judged again (`temporal.ts stageTemporalRelationSave`, at most 3 attempts, then
+`resource.conflict` (409, its registered public message asking to try again;
+the reason `temporal_scratch_moved` rides the log-only coordinates, never the
+wire), nothing written).
+Before, the read and the UPSERT were separate statements: two saves of one
+staging field each wrote base + their own pick, and the later one dropped the
+earlier one's — a lost staged relation with two 200s.
+
+WIRE CHANGE. A scratch store failure is no longer swallowed:
+- a failed READ of the base (or a stored row that is not an array) refuses the
+  save — it used to answer "nothing stored" and the save REPLACED the stored set
+  with the client's one page;
+- a failed WRITE refuses the save (literal and relation) — it used to echo the
+  edit as saved while the store kept the older value, which the next reload
+  restored as current. A relation save's `add_new_element` records roll back
+  with it.
+The READ graft (`get_data` of a temporal source) reads the same authoritative
+reader: a stored row that is not an array now refuses the read
+(`internal.invariant`) — it used to graft nothing, as if the user had staged
+nothing. Such a row is a codec regression (the module writes only through
+`encodeForJsonb`); the TTL sweep or the form's clear removes it. The store's
+best-effort TTL sweep, called by the write, runs AFTER the staging transaction
+commits: a failed prune inside it would abort the transaction, and its swallowed
+failure would turn the COMMIT into a silent ROLLBACK echoed as saved.
+The refusal is the error envelope of the failure (a database failure's `db.*`
+code, else `internal.*`), never a 200 echo. The store's deliberate refusals are
+unchanged (an oversized payload or the per-user row cap: logged, the stale row
+dropped, the edit echoed). Gate: `test/unit/temporal_scratch_rmw_native.test.ts`.

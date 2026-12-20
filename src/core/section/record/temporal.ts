@@ -62,6 +62,7 @@ import type { ApiResult } from '../../api/response.ts';
 import type { Rqo, RqoSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import { CLIENT_MAX_LOCATOR_PINS } from '../../concepts/sqo.ts';
+import { encodeForJsonb } from '../../db/json_codec.ts';
 import { withTransaction } from '../../db/postgres.ts';
 import { DedaloError, ok } from '../../errors/index.ts';
 import {
@@ -79,6 +80,12 @@ import {
 } from './resolve_echo.ts';
 import { type ChangedDataItem, isLangSlicedModel, unnamedRemoveRefusal } from './save_component.ts';
 import { saveRequestLang } from './save_request_lang.ts';
+import type { TemporalScratchAddress } from './temporal_store.ts';
+// A NAMESPACE import, read at call time: the store is a leaf of this module
+// (its imports are db/errors/concepts), so no lazy hop is needed, and the
+// fault-injection gates (temporal_scratch_rmw_native) reach it through the
+// same namespace.
+import * as temporalStore from './temporal_store.ts';
 
 /**
  * The record id the client stamps on a temporal instance (component_common.js
@@ -244,58 +251,195 @@ export function applyTemporalLiteralChanges(
 }
 
 /**
- * Persist a temporal value to the scratch store — the ONE store name this module
- * knows (`temporal_instance_tripwire` pins that this door reaches no matrix write
- * engine; the scratch table is owned entirely by ./temporal_store.ts).
- *
- * NO-OP unless the source names a scope: that is the opt-in, and it is what keeps
- * the propagate tool and the component_text_area pickers persisting nothing.
- *
- * BEST EFFORT by contract. The user's edit is already applied and about to be
- * echoed; losing cross-reload persistence is a far smaller failure than losing
- * the edit, so a store error is logged and swallowed, never propagated.
+ * The scratch a temporal save works against: its address (null = the source did
+ * not opt in — no store, behave as before) and, for a relation save, the DURABLE
+ * base (null = nothing stored yet).
  */
+interface TemporalScratch {
+	readonly address: TemporalScratchAddress | null;
+	readonly base: Record<string, unknown>[] | null;
+}
+
 /**
- * The DURABLE base for a relation save, or null when there is no scratch row.
- *
- * The client can only ever ship the page it is holding, so for a persisted
- * temporal instance the store — not the payload — is the authoritative set the
- * delta applies to. Returns null (meaning "use the client's value, as before")
- * when the source did not opt in or nothing is stored yet.
- *
- * Read failures return null rather than throwing: falling back to the client's
- * page loses a page-boundary edit, which is bad, but failing the save loses the
- * edit outright, which is worse.
+ * The DURABLE base for a relation save, read UNLOCKED (the judging pass of
+ * stageTemporalRelationSave — the staging transaction re-reads it under the
+ * lock). Null = the source did not opt in, or nothing is stored yet.
+ * AUTHORITATIVE: a failed read PROPAGATES (see lockedTemporalScratchBase).
  */
 async function readTemporalScratchBase(
 	source: RqoSource,
 	principal: Principal,
 ): Promise<Record<string, unknown>[] | null> {
-	try {
-		const { temporalScratchAddress, readTemporalScratch } = await import('./temporal_store.ts');
-		const address = await temporalScratchAddress(source);
-		if (address === null) return null;
-		const stored = await readTemporalScratch(principal.userId, address);
-		return stored === null ? null : (stored as Record<string, unknown>[]);
-	} catch (error) {
-		console.warn('[temporal] scratch base read failed:', (error as Error).message);
-		return null;
-	}
+	const address = await temporalStore.temporalScratchAddress(source);
+	if (address === null) return null;
+	const stored = await temporalStore.readTemporalScratch(principal.userId, address);
+	return stored === null ? null : (stored as Record<string, unknown>[]);
 }
 
-async function persistTemporalScratch(
+/**
+ * LOCK the address and read the DURABLE base for a relation save (P2-10).
+ *
+ * The client can only ever ship the page it is holding, so for a persisted
+ * temporal instance the store — not the payload — is the authoritative set the
+ * delta applies to. The base is null (meaning "use the client's value, as
+ * before") when the source did not opt in or nothing is stored yet.
+ *
+ * Called INSIDE the save's transaction: the address lock is held to COMMIT, so a
+ * concurrent save of the same field waits and then reads THIS save's write —
+ * two interleaved read-modify-writes no longer drop each other's picks.
+ *
+ * AUTHORITATIVE: a read that fails PROPAGATES and the save is refused. It used to
+ * answer null — "nothing stored" — and the save then REPLACED the stored set with
+ * the client's one page: every staged pick past that page gone, with a 200.
+ */
+async function lockedTemporalScratchBase(
 	source: RqoSource,
+	principal: Principal,
+): Promise<TemporalScratch> {
+	const address = await temporalStore.temporalScratchAddress(source);
+	if (address === null) return { address: null, base: null };
+	await temporalStore.lockTemporalScratchAddress(principal.userId, address);
+	const stored = await temporalStore.readTemporalScratch(principal.userId, address);
+	return { address, base: stored === null ? null : (stored as Record<string, unknown>[]) };
+}
+
+/** What a temporal RELATION save works with (resolveTemporalSave's relation branch). */
+interface TemporalRelationSave {
+	source: RqoSource;
+	principal: Principal;
+	payload: { entries?: unknown; value?: unknown };
+	changedData: ChangedDataItem[];
+	componentTipo: string;
+	sectionTipo: string;
+	model: string;
+	lang: string;
+}
+
+/** How many times a relation save re-judges when the stored base moved under it. */
+const TEMPORAL_SCRATCH_CAS_ATTEMPTS = 3;
+
+/**
+ * THE BASE the delta is applied to, the picks judged — UNLOCKED, outside any
+ * transaction (the insert law walks every pick; inside a transaction that walk
+ * is an order of magnitude slower). Ordinarily the base is the client's own
+ * value — but `payload.entries` is only the CURRENT PAGE of a portal (the read
+ * paginates). Once the value is DURABLE that is a data-loss bug: staging 15
+ * records then linking a 16th would ship a 10-item page, and the UPSERT would
+ * replace the stored 15 with 11. So when a scratch row exists it is the
+ * authoritative base: seed from IT and apply the delta. Behaviour is unchanged
+ * wherever no row exists (every temporal instance that did not opt in, WC-079).
+ */
+async function judgeTemporalPicks(
+	save: TemporalRelationSave,
+): Promise<{ base: Record<string, unknown>[] | null; picked: Record<string, unknown>[] }> {
+	const { componentTipo, sectionTipo, changedData } = save;
+	const base = await readTemporalScratchBase(save.source, save.principal);
+	let picked = mergeRelationChips(base ?? currentChipsFromPayload(save.payload), changedData);
+	// Stable item ids on the durable set. `remove` matches by id, and after a
+	// reload the client's ids come from what the graft emitted — so the stored
+	// locators must carry the same ids the echo hands out (resolveRelationEcho
+	// re-stamps 1..n positionally). Without this an unlink after a reload is a
+	// silent server-side no-op: the row keeps a locator the operator deleted.
+	picked = picked.map((locator, index) => ({ ...locator, id: index + 1 }));
+	// RCZ-073: the echo's bound is judged BEFORE anything below writes (the
+	// add_new_element creates, the scratch persist) — never stored, then refused.
+	assertTemporalPickWithinEchoBound(picked, changedData, { componentTipo, sectionTipo });
+	// RCZ-019: the picked set meets the persisted door's insert law BEFORE the
+	// add_new_element loop creates anything — a refused batch leaves no orphan
+	// record in the target section (that loop's own link is judged by
+	// applyAddNewElement before its create, the relation_link_law order).
+	picked = await confineTemporalPicks(picked, base, {
+		componentTipo,
+		model: save.model,
+		sectionTipo,
+		lang: save.lang,
+		principal: save.principal,
+	});
+	return { base, picked };
+}
+
+/** Two reads of one scratch address hold the same set (null = no row). */
+function sameScratchBase(
+	left: readonly unknown[] | null,
+	right: readonly unknown[] | null,
+): boolean {
+	if (left === null || right === null) return left === right;
+	return encodeForJsonb([...left]) === encodeForJsonb([...right]);
+}
+
+/**
+ * STAGE a temporal relation save (P2-10): the picks judged against the stored
+ * base ({@link judgeTemporalPicks}), then ONE transaction holding the address
+ * lock — the base re-read under it (compare-and-set: a concurrent save of the
+ * same field committed in between → judge again, at most
+ * TEMPORAL_SCRATCH_CAS_ATTEMPTS times, then `resource.conflict`), the batch's
+ * add_new_element creates, the scratch write. A concurrent save waits on the
+ * lock and then sees this one's write, so two interleaved read-modify-writes no
+ * longer drop each other's picks. A refusal or a failure anywhere in the
+ * transaction rolls back every record the batch created (RCZ-103) AND the
+ * scratch write.
+ */
+async function stageTemporalRelationSave(
+	save: TemporalRelationSave,
+): Promise<{ picked: Record<string, unknown>[]; createdSectionId: number | null }> {
+	for (let attempt = 1; attempt <= TEMPORAL_SCRATCH_CAS_ATTEMPTS; attempt++) {
+		const judged = await judgeTemporalPicks(save);
+		const staged = await withTransaction(async () => {
+			const scratch = await lockedTemporalScratchBase(save.source, save.principal);
+			if (!sameScratchBase(scratch.base, judged.base)) return null; // moved: judge again
+			const created = await applyTemporalAddNewElements(judged.picked, save.changedData, {
+				componentTipo: save.componentTipo,
+				sectionTipo: save.sectionTipo,
+				hostSectionId: Number(save.source.section_id ?? TEMPORAL_SECTION_ID_SENTINEL),
+				principal: save.principal,
+			});
+			// TEMPORAL SCRATCH (WC-079). Persist the RAW picked locators, before
+			// resolveRelationEcho — what comes back from that call are resolved CHIPS.
+			// A stored chip freezes a label the next reader may want in another
+			// language, or may not be allowed to see; the read path re-resolves.
+			await persistTemporalScratch(scratch.address, save.principal, created.picked);
+			return created;
+		});
+		if (staged !== null) return staged;
+	}
+	throw new DedaloError('resource.conflict', {
+		publicMessage: 'The field kept changing while it was being saved. Please try again',
+		coordinates: {
+			tipo: save.componentTipo,
+			section_tipo: save.sectionTipo,
+			reason: 'temporal_scratch_moved',
+		},
+	});
+}
+
+/** The scratch address of a temporal source (temporal_store.ts), null when it did not opt in. */
+async function temporalScratchAddressOf(source: RqoSource): Promise<TemporalScratchAddress | null> {
+	return temporalStore.temporalScratchAddress(source);
+}
+
+/**
+ * Persist a temporal value to the scratch store — the ONE store name this module
+ * knows (`temporal_instance_tripwire` pins that this door reaches no matrix write
+ * engine; the scratch table is owned entirely by ./temporal_store.ts).
+ *
+ * NO-OP unless the source names a scope (`address` null): that is the opt-in, and
+ * it is what keeps the propagate tool and the component_text_area pickers
+ * persisting nothing.
+ *
+ * A store failure PROPAGATES (P2-10): the save is refused, never echoed as saved.
+ * Echoing an edit the store did not keep is the "wrong value presented
+ * confidently" failure — the next reload restores the OLDER stored value as
+ * current. (The store's own deliberate refusals — an oversized payload, the
+ * per-user row cap — stay its answers: logged, the row dropped, never a stale
+ * restore.)
+ */
+async function persistTemporalScratch(
+	address: TemporalScratchAddress | null,
 	principal: Principal,
 	entries: readonly unknown[],
 ): Promise<void> {
-	try {
-		const { temporalScratchAddress, writeTemporalScratch } = await import('./temporal_store.ts');
-		const address = await temporalScratchAddress(source);
-		if (address === null) return;
-		await writeTemporalScratch(principal.userId, address, entries);
-	} catch (error) {
-		console.warn('[temporal] scratch persist failed:', (error as Error).message);
-	}
+	if (address === null) return;
+	await temporalStore.writeTemporalScratch(principal.userId, address, entries);
 }
 
 /**
@@ -642,58 +786,22 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 	// the client needs a labelled chip and a pagination.total, and only a real
 	// resolution produces them.
 	if (column === 'relation') {
-		// THE BASE the delta is applied to. Ordinarily the client's own value —
-		// but `payload.entries` is only the CURRENT PAGE of a portal (the read
-		// paginates; the client's own link_record notes it can see just the loaded
-		// page). Once the value is DURABLE that is a data-loss bug: staging 15
-		// records then linking a 16th would ship a 10-item page, and the UPSERT
-		// would replace the stored 15 with 11 — five staged relations gone, no
-		// error, invisible until the import runs.
-		//
-		// So when a scratch row exists it is the authoritative base: seed from IT
-		// and apply the delta. Behaviour is unchanged wherever no row exists,
-		// which is every temporal instance that did not opt in (WC-079).
-		const scratchBase = await readTemporalScratchBase(source, principal);
-		let picked = mergeRelationChips(scratchBase ?? currentChipsFromPayload(payload), changedData);
-		// Stable item ids on the durable set. `remove` matches by id, and after a
-		// reload the client's ids come from what the graft emitted — so the stored
-		// locators must carry the same ids the echo hands out (resolveRelationEcho
-		// re-stamps 1..n positionally). Without this an unlink after a reload is a
-		// silent server-side no-op: the row keeps a locator the operator deleted.
-		picked = picked.map((locator, index) => ({ ...locator, id: index + 1 }));
-		// RCZ-073: the echo's bound is judged BEFORE anything below writes (the
-		// add_new_element creates, the scratch persist) — never stored, then refused.
-		assertTemporalPickWithinEchoBound(picked, changedData, { componentTipo, sectionTipo });
-		// RCZ-019: the picked set meets the persisted door's insert law BEFORE the
-		// add_new_element loop below creates anything — a refused batch leaves no
-		// orphan record in the target section (that loop's own link is judged by
-		// applyAddNewElement before its create, the relation_link_law order).
-		picked = await confineTemporalPicks(picked, scratchBase, {
-			componentTipo,
-			model,
-			sectionTipo,
-			lang,
+		// THE BASE the delta is applied to is the STORED set when a scratch row
+		// exists (the client ships only its current page — judgeTemporalPicks):
+		// JUDGED, then STAGED under the address lock with a compare-and-set on the
+		// base (P2-10, stageTemporalRelationSave).
+		const staged = await stageTemporalRelationSave({
+			source,
 			principal,
+			payload,
+			changedData,
+			componentTipo,
+			sectionTipo,
+			model,
+			lang,
 		});
-		// Every add_new_element create in ONE transaction (RCZ-103): a refusal of
-		// a later change (or of a link) rolls back every record the batch created
-		// — none stays behind, committed and unlinked, under a 500.
-		const created = await withTransaction(() =>
-			applyTemporalAddNewElements(picked, changedData, {
-				componentTipo,
-				sectionTipo,
-				hostSectionId: Number(source.section_id ?? TEMPORAL_SECTION_ID_SENTINEL),
-				principal,
-			}),
-		);
-		picked = created.picked;
-		const createdSectionId = created.createdSectionId;
-		// TEMPORAL SCRATCH (WC-079). Persist the RAW picked locators, and do it
-		// HERE — before resolveRelationEcho — precisely because what comes back
-		// from that call are resolved CHIPS. A stored chip freezes a label the next
-		// reader may want in another language, or may not be allowed to see at all;
-		// the read path re-resolves from locators every time.
-		await persistTemporalScratch(source, principal, picked);
+		const picked = staged.picked;
+		const createdSectionId = staged.createdSectionId;
 		const echo = await resolveRelationEcho({
 			rqo,
 			principal,
@@ -724,7 +832,7 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 	// TEMPORAL SCRATCH (WC-079). `outcome.items` is the normalized, lang-stamped,
 	// id-minted array — the same value the client will hold as its next
 	// `self.data.entries`, so a reload restores exactly what the widget had.
-	await persistTemporalScratch(source, principal, outcome.items);
+	await persistTemporalScratch(await temporalScratchAddressOf(source), principal, outcome.items);
 
 	const { buildDataItem } = await import('../../resolve/component_data.ts');
 	const dataItem = buildDataItem(

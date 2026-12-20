@@ -6,13 +6,13 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1451,
-		"functions": 27335,
+		"functions": 27346,
 		"functionsOverCap": 1200,
 		"filesOverCap": 412,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7716,
-		"lengthExcess": 19128
+		"complexityExcess": 7715,
+		"lengthExcess": 19092
 	},
 	"ledger": [
 		{
@@ -461,6 +461,14 @@
 			"functionsOverLength": 215,
 			"complexityExcess": 7716,
 			"lengthExcess": 19128
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1200,
+			"filesOverCap": 412,
+			"functionsOverLength": 215,
+			"complexityExcess": 7715,
+			"lengthExcess": 19092
 		}
 	],
 	"files": {
@@ -710,7 +718,7 @@
 		"src/core/section/record/record_defaults.ts": 23,
 		"src/core/section/record/record_metadata.ts": 10,
 		"src/core/section/record/save_component.ts": 83,
-		"src/core/section/record/temporal.ts": 13,
+		"src/core/section/record/temporal.ts": 12,
 		"src/core/section/record/temporal_store.ts": 9,
 		"src/core/section/record_loader.ts": 10,
 		"src/core/section_record/save_event.ts": 7,
@@ -954,7 +962,7 @@
 		"src/core/section/record/observers.ts": 436,
 		"src/core/section/record/record_defaults.ts": 104,
 		"src/core/section/record/save_component.ts": 774,
-		"src/core/section/record/temporal.ts": 147,
+		"src/core/section/record/temporal.ts": 111,
 		"src/core/security/password_reset.ts": 123,
 		"src/core/tools/background.ts": 180,
 		"src/core/tools/register.ts": 105,
@@ -1004,8 +1012,8 @@
 			"3": 145,
 			"4": 112,
 			"5": 81,
-			"6": 68,
-			"7": 55,
+			"6": 69,
+			"7": 54,
 			"8": 40,
 			"9": 30,
 			"10": 37,
@@ -1058,7 +1066,7 @@
 			"8": 2,
 			"9": 2,
 			"10": 1,
-			"11": 4,
+			"11": 5,
 			"13": 1,
 			"14": 2,
 			"15": 1,
@@ -1085,7 +1093,6 @@
 			"39": 2,
 			"40": 2,
 			"46": 1,
-			"47": 1,
 			"48": 1,
 			"49": 4,
 			"50": 1,

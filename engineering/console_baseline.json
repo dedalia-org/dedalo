@@ -178,8 +178,7 @@
 		"src/core/section/record/observers.ts": 17,
 		"src/core/section/record/record_defaults.ts": 2,
 		"src/core/section/record/save_component.ts": 1,
-		"src/core/section/record/temporal.ts": 2,
-		"src/core/section/record/temporal_store.ts": 3,
+		"src/core/section/record/temporal_store.ts": 2,
 		"src/core/section/record/wiped_filter_reconcile.ts": 1,
 		"src/core/section_record/machine_name_save.ts": 1,
 		"src/core/section_record/obligation_ledger.ts": 9,
@@ -277,8 +276,8 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 273,
-		"total": 869
+		"files": 272,
+		"total": 866
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": [
@@ -1127,12 +1126,7 @@
 		"src/core/section/record/save_component.ts": [
 			"1d841f9d1eff"
 		],
-		"src/core/section/record/temporal.ts": [
-			"9951d30e7679",
-			"e62614460100"
-		],
 		"src/core/section/record/temporal_store.ts": [
-			"3e04a09c4c76",
 			"85b48ab6b5eb",
 			"aac01769bccb"
 		],

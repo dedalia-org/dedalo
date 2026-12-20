@@ -191,7 +191,7 @@
 		"src/core/section/record/resolve_echo.ts": 2,
 		"src/core/section/record/save_component.ts": 22,
 		"src/core/section/record/stored_members.ts": 2,
-		"src/core/section/record/temporal.ts": 8,
+		"src/core/section/record/temporal.ts": 6,
 		"src/core/section/record/write_value_gates.ts": 6,
 		"src/core/section/related_list.ts": 1,
 		"src/core/section_record/locator_targets.ts": 1,
@@ -265,7 +265,7 @@
 	},
 	"summary": {
 		"files": 260,
-		"total": 1482
+		"total": 1480
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": [
@@ -1781,12 +1781,10 @@
 			"a4f0d88725ea"
 		],
 		"src/core/section/record/temporal.ts": [
-			"5e2f6379f39c",
 			"6ebb706eee90",
 			"6fd54886a47f",
 			"8338e566c191",
 			"8bd5f78279e5",
-			"8fac5e00a76e",
 			"ad3ce4d0ebfb",
 			"e71701651d68"
 		],

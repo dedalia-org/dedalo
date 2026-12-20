@@ -2942,7 +2942,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 1249,
+		totalCeiling: 1246,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2955,7 +2955,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 			'src/core/security/': 31,
 			'src/core/tools/': 30,
 			'tools/': 139,
-			'src/core/section/record/': 16,
+			'src/core/section/record/': 13,
 			'src/core/db/': 19,
 			'src/core/concepts/section_id.ts': 0,
 		},
@@ -2964,7 +2964,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		id: 'console_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3's one logger took it to 869.
 		// Lower it when the census shrinks.
-		totalCeiling: 869,
+		totalCeiling: 866,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:
@@ -2975,7 +2975,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'dynamic_import_tag_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 1482,
+		totalCeiling: 1480,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:

@@ -286,8 +286,6 @@
 		"src/core/section/record/observer_subscriptions.ts": 1,
 		"src/core/section/record/observers.ts": 4,
 		"src/core/section/record/stored_members.ts": 1,
-		"src/core/section/record/temporal.ts": 2,
-		"src/core/section/record/temporal_store.ts": 1,
 		"src/core/section/record/wiped_filter_reconcile.ts": 1,
 		"src/core/section/record/write_value_gates.ts": 1,
 		"src/core/section_record/obligation_ledger.ts": 9,
@@ -454,14 +452,14 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 450,
-		"total": 1249,
+		"files": 448,
+		"total": 1246,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
 			"src/core/tools/": 30,
 			"tools/": 139,
-			"src/core/section/record/": 16,
+			"src/core/section/record/": 13,
 			"src/core/db/": 19,
 			"src/core/concepts/section_id.ts": 0
 		}
@@ -1782,13 +1780,6 @@
 		],
 		"src/core/section/record/stored_members.ts": [
 			"35bcbbda6cc9"
-		],
-		"src/core/section/record/temporal.ts": [
-			"83cd865cb5b7",
-			"ff1be30e7906"
-		],
-		"src/core/section/record/temporal_store.ts": [
-			"9f6fb5bfc872"
 		],
 		"src/core/section/record/wiped_filter_reconcile.ts": [
 			"0b6b240bdec7"
