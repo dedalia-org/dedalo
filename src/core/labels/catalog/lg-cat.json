@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "El host de publicació no ha respost a temps",
 	"error_publication_host_unconfigured": "Aquest host de publicació no està registrat en aquest servidor, o en falten les credencials",
 	"error_publication_host_unreachable": "No s'ha pogut contactar amb el host de publicació",
+	"error_rag_dimension_mismatch": "Indexació semàntica refusada: els vectors d'aquest model no coincideixen amb la mida per a la qual es va construir el seu índex — reconstruïu l'índex del model",
 	"error_rag_disabled": "La cerca semàntica (RAG) està desactivada en aquest servidor",
 	"error_rag_embedding_unavailable": "La cerca semàntica no està disponible: el servei d'incrustacions no ha respost",
 	"error_rag_generation_failed": "No s'ha pogut generar la resposta fonamentada",

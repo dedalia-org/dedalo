@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "The publication host did not answer in time",
 	"error_publication_host_unconfigured": "This publication host is not registered on this server, or its credentials are missing",
 	"error_publication_host_unreachable": "The publication host could not be reached",
+	"error_rag_dimension_mismatch": "Semantic indexing refused: this model's vectors do not match the size its index was built for — rebuild the model's index",
 	"error_rag_disabled": "Semantic search (RAG) is disabled on this server",
 	"error_rag_embedding_unavailable": "Semantic search is unavailable: the embedding service did not answer",
 	"error_rag_generation_failed": "The grounded answer could not be generated",

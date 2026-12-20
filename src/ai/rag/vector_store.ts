@@ -38,6 +38,7 @@
  * they cannot arrive.
  */
 
+import { resolve } from 'node:path';
 import { SQL } from 'bun';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
@@ -48,7 +49,7 @@ import {
 } from '../../config/pg_transport.ts';
 import { readString } from '../../config/readers.ts';
 import { suitePoolRefusal } from '../../config/suite_database.ts';
-import { pgLiteral } from '../../core/db/pg_quote.ts';
+import { sqlStateOf } from '../../core/db/statement_policy.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { currentDataLang } from '../../core/resolve/request_lang.ts';
 import { boundedRowLimit } from '../bounds.ts';
@@ -104,18 +105,6 @@ export function ragEndpoint(): PgEndpointInput {
 /** The RAG pool (module-level like the matrix pool — holds no request state). */
 export const ragSql = new SQL(buildRagSqlOptions());
 
-/** One chunk to store. */
-export interface RagChunk {
-	section_tipo: string;
-	section_id: number;
-	component_tipo: string;
-	lang: string;
-	chunk_index: number;
-	source_text: string;
-	source_hash: string;
-	embedding: number[];
-}
-
 /** A retrieval hit before ACL gating. */
 export interface RagHit {
 	section_tipo: string;
@@ -127,81 +116,6 @@ export interface RagHit {
 	/** Raw chunk_meta (jsonb) — carries `contributors` for group docs. */
 	chunk_meta?: unknown;
 	score: number;
-}
-
-/** Identifier grammar for the partition name derived from the model. */
-function partitionNameFor(model: string): string {
-	const slug = model.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-	return `rag_embeddings_${slug}`;
-}
-
-/**
- * Ensure the per-model LIST partition exists (the parent is partitioned BY
- * LIST (model); a new embedding model gets its own partition).
- */
-export async function ensureModelPartition(model: string): Promise<void> {
-	// INJ-05 guard: the partition-value literal is single-quote-escaped, but the
-	// model must stay server/config-derived. Assert a safe grammar so a future
-	// client-influenced model can never carry SQL into the DDL (which cannot take
-	// a bind parameter). Embedding model ids are plain slugs (e.g. 'text-embedding-3-small').
-	if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(model)) {
-		throw new Error(`rag: refusing unsafe embedding model id '${model}' (partition DDL guard)`);
-	}
-	// WRITE DOOR (partition DDL): a CREATE TABLE is a write, and a stray partition
-	// on an installation's index is exactly the kind of debris a suite leaves.
-	await assertTestRagDatabase(ragSql, 'ensureModelPartition');
-	const partition = partitionNameFor(model);
-	await ragSql.unsafe(
-		`CREATE TABLE IF NOT EXISTS "${partition}" PARTITION OF rag_embeddings FOR VALUES IN (${pgLiteral(model)})`,
-	);
-}
-
-/**
- * Replace one record's chunks for a provider/model (delete + insert — the
- * chunk set is derived state, atomically rebuilt per record).
- */
-export async function replaceRecordChunks(
-	provider: string,
-	model: string,
-	dimension: number,
-	chunks: RagChunk[],
-): Promise<void> {
-	if (chunks.length === 0) return;
-	// WRITE DOOR (DELETE + INSERT). Asked here as well as inside
-	// ensureModelPartition: a door refuses under its OWN name, so the refusal
-	// names the call the developer made, not the helper it happened to reach.
-	await assertTestRagDatabase(ragSql, 'replaceRecordChunks');
-	await ensureModelPartition(model);
-	const first = chunks[0] as RagChunk;
-	await ragSql.begin(async (transaction) => {
-		await transaction.unsafe(
-			`DELETE FROM rag_embeddings
-			 WHERE section_tipo = $1 AND section_id = $2 AND component_tipo = $3 AND model = $4`,
-			[first.section_tipo, first.section_id, first.component_tipo, model],
-		);
-		for (const chunk of chunks) {
-			await transaction.unsafe(
-				`INSERT INTO rag_embeddings
-					(section_tipo, section_id, component_tipo, lang, chunk_index,
-					 provider, model, dimension, embedding, source_hash, source_text, token_count)
-				 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::vector,$10,$11,$12)`,
-				[
-					chunk.section_tipo,
-					chunk.section_id,
-					chunk.component_tipo,
-					chunk.lang,
-					chunk.chunk_index,
-					provider,
-					model,
-					dimension,
-					JSON.stringify(chunk.embedding),
-					chunk.source_hash,
-					chunk.source_text,
-					chunk.source_text.split(/\s+/).length,
-				],
-			);
-		}
-	});
 }
 
 /** Remove every chunk of one record (record deletion hook). */
@@ -242,6 +156,8 @@ export interface BuiltQuery {
 	params: (string | number | null)[];
 	/** The LIMIT the statement asks for (sizes the index scan). */
 	limit: number;
+	/** The model and query-vector width a dense statement casts to (checked against the registry). */
+	vector?: { model: string; dimension: number };
 }
 
 /** pgvector's default (and floor here) for the HNSW candidate list. */
@@ -257,8 +173,35 @@ const HNSW_EF_SEARCH_FLOOR = 40;
  */
 export async function runDense<T>(query: BuiltQuery): Promise<T[]> {
 	return ragSql.begin(async (transaction) => {
-		await applyDenseScanSettings(transaction, query.limit);
+		const { registry } = await applyDenseScanSettings(transaction, query.limit);
+		if (registry && query.vector !== undefined) {
+			await assertRegisteredDimension(transaction, query.vector);
+		}
 		return (await transaction.unsafe(query.text, query.params)) as T[];
+	});
+}
+
+/**
+ * A query vector whose width differs from the one the model's index was built for
+ * (rag_model_partition) is `rag.dimension_mismatch` — never the cast error the index
+ * expression would raise, classified `internal.unexpected` (audit P3-22).
+ */
+async function assertRegisteredDimension(
+	transaction: Pick<SQL, 'unsafe'>,
+	vector: { model: string; dimension: number },
+): Promise<void> {
+	const rows = (await transaction.unsafe(
+		'SELECT dimension FROM rag_model_partition WHERE model = $1',
+		[vector.model],
+	)) as { dimension: number }[];
+	const registered = rows[0]?.dimension;
+	if (registered === undefined || Number(registered) === vector.dimension) return;
+	throw new DedaloError('rag.dimension_mismatch', {
+		coordinates: {
+			model: vector.model,
+			dimension: vector.dimension,
+			registered: Number(registered),
+		},
 	});
 }
 
@@ -282,16 +225,17 @@ export const PGVECTOR_ITERATIVE_SCAN_SQL = "string_to_array(extversion, '.')::in
 export async function applyDenseScanSettings(
 	transaction: { unsafe(text: string, params?: unknown[]): Promise<unknown> },
 	limit: number,
-): Promise<void> {
+): Promise<{ registry: boolean }> {
 	const efSearch = String(Math.max(HNSW_EF_SEARCH_FLOOR, Math.trunc(limit)));
 	const rows = (await transaction.unsafe(
 		`SELECT extversion,
 			set_config('hnsw.ef_search', $1, true) AS ef_search,
 			CASE WHEN ${PGVECTOR_ITERATIVE_SCAN_SQL}
-				THEN set_config('hnsw.iterative_scan', 'strict_order', true) END AS iterative_scan
+				THEN set_config('hnsw.iterative_scan', 'strict_order', true) END AS iterative_scan,
+			to_regclass('rag_model_partition') IS NOT NULL AS registry
 		FROM pg_extension WHERE extname = 'vector'`,
 		[efSearch],
-	)) as { extversion: string; iterative_scan: string | null }[];
+	)) as { extversion: string; iterative_scan: string | null; registry: boolean }[];
 	const installed = rows[0];
 	if (installed?.iterative_scan !== 'strict_order') {
 		throw new DedaloError('rag.store_unsupported', {
@@ -299,6 +243,8 @@ export async function applyDenseScanSettings(
 			coordinates: { extversion: installed?.extversion ?? 'not installed' },
 		});
 	}
+	// A database not yet upgraded to the partition registry (a read before any write).
+	return { registry: installed.registry === true };
 }
 
 /** DENSE search: cosine distance KNN for one model. Score = 1 - distance.
@@ -343,6 +289,7 @@ export function buildDenseSearch(
 	params.push(rowLimit);
 	return {
 		limit: rowLimit,
+		vector: { model, dimension: queryEmbedding.length },
 		text: `SELECT section_tipo, section_id, component_tipo, lang, chunk_index, source_text, chunk_meta,
 			1 - ${distance} AS score
 		 FROM rag_embeddings
@@ -448,11 +395,102 @@ function upsertRowParams(row: EmbeddingRow): (string | number | null)[] {
 	];
 }
 
+/**
+ * The sha256 of install/db/rag_embeddings.sql: the schema IDENTITY a vector database is
+ * stamped with (`rag_schema_meta.sha256`) once the file is applied. Any edit of the file
+ * reds test/unit/rag_partition_registry_native until this is updated — and updating it
+ * is all an upgrade takes: every install whose stamp differs re-applies the file on its
+ * next write. No version number exists to forget to bump.
+ */
+export const RAG_SCHEMA_SHA256 = 'cd11ed8c083df6f67325897f7fa5c47c70c4c0e867ac732272f4e294b781119e';
+
+/** The vendored schema, applied by ensureRagSchema (the install ships install/db/). */
+const RAG_SCHEMA_FILE = resolve(
+	import.meta.dir,
+	'..',
+	'..',
+	'..',
+	'install',
+	'db',
+	'rag_embeddings.sql',
+);
+
+/** How long a schema upgrade waits for a lock before failing (retried on the next write). */
+const RAG_SCHEMA_LOCK_TIMEOUT = '5s';
+
+/** The SQLSTATE rag_create_model_partition raises for a dimension other than the registered one. */
+const DIMENSION_MISMATCH_STATE = 'DRD01';
+
+/** The schema a vector database is stamped with; null before any stamp (or any table). */
+async function stampedSchema(db: Pick<SQL, 'unsafe'>): Promise<string | null> {
+	const present = (await db.unsafe(
+		"SELECT to_regclass('rag_schema_meta') IS NOT NULL AS present",
+	)) as Array<{ present: boolean }>;
+	if (present[0]?.present !== true) return null;
+	// Read through to_jsonb: the column is absent on a table an earlier file created.
+	const rows = (await db.unsafe(
+		"SELECT to_jsonb(m) ->> 'sha256' AS sha256 FROM rag_schema_meta m",
+	)) as Array<{
+		sha256: string | null;
+	}>;
+	return rows[0]?.sha256 ?? null;
+}
+
+/**
+ * THE UPGRADE PATH of an existing vector database (audit P3-22): a database whose stamp
+ * is not RAG_SCHEMA_SHA256 gets the vendored schema re-applied and stamped — idempotent
+ * DDL, ONE transaction, serialized by an advisory lock and re-checked under it, so two
+ * writers upgrade once. Every write door that provisions a partition calls it first; an
+ * up-to-date database costs two catalog reads.
+ */
+export async function ensureRagSchema(): Promise<void> {
+	// WRITE DOOR (schema DDL).
+	await assertTestRagDatabase(ragSql, 'ensureRagSchema');
+	if ((await stampedSchema(ragSql)) === RAG_SCHEMA_SHA256) return;
+	const ddl = await Bun.file(RAG_SCHEMA_FILE).text();
+	await ragSql.begin(async (transaction) => {
+		// Bounded: a contended upgrade (another upgrader, or the parent index DDL queued
+		// behind a long writer) fails fast as a retryable write failure, never a stall.
+		await transaction.unsafe(`SET LOCAL lock_timeout = '${RAG_SCHEMA_LOCK_TIMEOUT}'`);
+		await transaction.unsafe("SELECT pg_advisory_xact_lock(hashtext('rag_schema'))");
+		if ((await stampedSchema(transaction)) === RAG_SCHEMA_SHA256) return;
+		// One simple-protocol batch: the file carries dollar-quoted function bodies.
+		await transaction.unsafe(ddl);
+		await transaction.unsafe('UPDATE rag_schema_meta SET sha256 = $1', [RAG_SCHEMA_SHA256]);
+	});
+}
+
+/**
+ * A provisioning failure, typed: the registry's dimension refusal is the operator's
+ * `rag.dimension_mismatch` (rebuild the model's index), anything else propagates as is.
+ */
+function partitionFailure(error: unknown, model: string, dimension: number): unknown {
+	if (sqlStateOf(error) !== DIMENSION_MISMATCH_STATE) return error;
+	return new DedaloError('rag.dimension_mismatch', {
+		coordinates: { model, dimension },
+		cause: error,
+	});
+}
+
+/** One `rag_create_model_partition` call, its dimension refusal typed. */
+async function provisionPartition(
+	db: Pick<SQL, 'unsafe'>,
+	model: string,
+	dimension: number,
+): Promise<void> {
+	try {
+		await db.unsafe('SELECT rag_create_model_partition($1, $2)', [model, dimension]);
+	} catch (error) {
+		throw partitionFailure(error, model, dimension);
+	}
+}
+
 /** Idempotently provision a per-model partition + its typed column & HNSW index. */
 export async function ensureModelPartitionTyped(model: string, dimension: number): Promise<void> {
 	// WRITE DOOR (partition DDL, via the stored procedure).
 	await assertTestRagDatabase(ragSql, 'ensureModelPartitionTyped');
-	await ragSql.unsafe('SELECT rag_create_model_partition($1, $2)', [model, dimension]);
+	await ensureRagSchema();
+	await provisionPartition(ragSql, model, dimension);
 }
 
 /**
@@ -466,15 +504,13 @@ export async function upsertEmbeddingRows(rows: EmbeddingRow[]): Promise<void> {
 	// `begin`, so a refusal costs no transaction and the "nothing was written"
 	// sentence in the message is literally true.
 	await assertTestRagDatabase(ragSql, 'upsertEmbeddingRows');
+	await ensureRagSchema();
 	const ensured = new Set<string>();
 	await ragSql.begin(async (transaction) => {
 		for (const row of rows) {
 			const key = `${row.model}|${row.dimension}`;
 			if (!ensured.has(key)) {
-				await transaction.unsafe('SELECT rag_create_model_partition($1, $2)', [
-					row.model,
-					row.dimension,
-				]);
+				await provisionPartition(transaction, row.model, row.dimension);
 				ensured.add(key);
 			}
 			await transaction.unsafe(UPSERT_ROW_SQL, upsertRowParams(row));
@@ -736,6 +772,7 @@ export function buildQueryDense(
 	params.push(rowLimit);
 	return {
 		limit: rowLimit,
+		vector: { model, dimension: queryVector.length },
 		text: `SELECT section_tipo, section_id, component_tipo, lang, chunk_index,
 			source_text, source_kind, modality, egress_class, parent_key, chunk_meta,
 			${distance} AS distance

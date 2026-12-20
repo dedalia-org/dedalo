@@ -27,6 +27,7 @@ import {
 	buildDenseSearch,
 	buildQueryDense,
 	denseSearch,
+	ensureRagSchema,
 	PGVECTOR_ITERATIVE_SCAN_SQL,
 	queryDense,
 	ragSql,
@@ -42,8 +43,21 @@ const CASES = [
 	{ model: 'zzhnsw-half', dimension: 2_048 },
 ] as const;
 
+/** Each model's partition, as the registry named it (rag_model_partition; read in beforeAll). */
+const CHILD = new Map<string, string>();
+
 function childOf(model: string): string {
-	return `rag_embeddings_${model.toLowerCase().replace(/[^a-z0-9_]+/g, '_')}`;
+	const child = CHILD.get(model);
+	if (child === undefined) throw new Error(`no registered partition for ${model}`);
+	return child;
+}
+
+/** The partition the registry holds for a model, or null. */
+async function registeredChild(model: string): Promise<string | null> {
+	const rows = (await ragSql.unsafe('SELECT partition FROM rag_model_partition WHERE model = $1', [
+		model,
+	])) as { partition: string }[];
+	return rows[0]?.partition ?? null;
 }
 
 function vectorFor(seed: number, dimension: number): number[] {
@@ -94,22 +108,36 @@ async function planOf(query: BuiltQuery): Promise<string> {
  */
 async function dropScratchPartitions(): Promise<void> {
 	for (const { model } of CASES) {
-		await ragSql.unsafe(`DROP TABLE IF EXISTS "${childOf(model)}"`);
+		if ((await registeredChild(model)) !== null) {
+			await ragSql.unsafe('SELECT rag_drop_model_partition($1)', [model]);
+		}
+		// A pre-registry run's slug-named leftover.
+		await ragSql.unsafe(
+			`DROP TABLE IF EXISTS "rag_embeddings_${model.toLowerCase().replace(/[^a-z0-9_]+/g, '_')}"`,
+		);
 		const left = (await ragSql.unsafe(
-			'SELECT count(*)::int AS n FROM pg_class WHERE relname = $1',
-			[childOf(model)],
+			`SELECT count(*)::int AS n FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+			  WHERE i.inhparent = 'rag_embeddings'::regclass
+			    AND pg_get_expr(c.relpartbound, c.oid) = format('FOR VALUES IN (%s)', quote_literal($1::text))`,
+			[model],
 		)) as { n: number }[];
 		expect(left[0]?.n).toBe(0);
+		expect(await registeredChild(model)).toBeNull();
 	}
 }
 
 beforeAll(async () => {
 	await assertTestDatabase('rag_hnsw_index_use_native');
+	await ensureRagSchema();
 	await dropScratchPartitions();
 	for (const { model, dimension } of CASES) {
 		await upsertEmbeddingRows(
 			Array.from({ length: 40 }, (_, i) => rowFor(model, dimension, i + 1)),
 		);
+		// A fresh model gets the registry's injective name (audit P3-22), never a slug.
+		const child = await registeredChild(model);
+		expect(child).toMatch(/^rag_embeddings_p\d+$/);
+		if (child !== null) CHILD.set(model, child);
 	}
 	// The recall situation: 400 majority rows crowd the query's neighbourhood;
 	// 3 minority-scope rows sit far away (an inverted vector).
@@ -128,12 +156,11 @@ afterAll(async () => {
 
 describe('dense queries are answered by the partition HNSW index', () => {
 	for (const { model, dimension } of CASES) {
-		const index = `${childOf(model)}_hnsw_idx`;
 		const vector = vectorFor(999, dimension);
 
 		test(`denseSearch — ${dimension} dims`, async () => {
 			const plan = await planOf(buildDenseSearch(model, vector, 10, undefined, [SECTION]));
-			expect(plan).toContain(index);
+			expect(plan).toContain(`${childOf(model)}_hnsw_idx`);
 		});
 
 		test(`queryDense (with max distance) — ${dimension} dims`, async () => {
@@ -141,7 +168,7 @@ describe('dense queries are answered by the partition HNSW index', () => {
 				sectionTipos: [SECTION],
 				maxDistance: 0.9,
 			});
-			expect(await planOf(query)).toContain(index);
+			expect(await planOf(query)).toContain(`${childOf(model)}_hnsw_idx`);
 		});
 	}
 

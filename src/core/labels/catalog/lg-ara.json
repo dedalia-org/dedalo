@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "لم يُجب مضيف النشر في الوقت المحدد",
 	"error_publication_host_unconfigured": "مضيف النشر هذا غير مسجّل على هذا الخادم، أو أن بيانات اعتماده مفقودة",
 	"error_publication_host_unreachable": "تعذّر الوصول إلى مضيف النشر",
+	"error_rag_dimension_mismatch": "تم رفض الفهرسة الدلالية: لا يتطابق حجم متجهات هذا النموذج مع الحجم الذي بُني عليه فهرسه — أعد بناء فهرس النموذج",
 	"error_rag_disabled": "البحث الدلالي (RAG) معطّل على هذا الخادم",
 	"error_rag_embedding_unavailable": "البحث الدلالي غير متاح: لم تُجب خدمة التضمين",
 	"error_rag_generation_failed": "تعذّر توليد الإجابة المستندة إلى المصادر",

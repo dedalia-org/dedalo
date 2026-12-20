@@ -1849,6 +1849,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Semantic search keeps one index per embedding model even when two model names look alike, refuses vectors of the wrong size with a clear error, and upgrades its database by itself.**
+
+    Before, the vector database named each embedding model's storage after a simplified form of the model name. Two models whose names differed only in punctuation or case (for example `A.b` and `a_b`) collided: the second could never store vectors. If an embedding service started answering vectors of a different size for the same model, every write and search for it failed with a database error, and the index queue retried the same records forever.
+
+    Now each model gets its own storage, named from a registry that also records the vector size its index was built for. A model whose vectors change size is refused with `rag.dimension_mismatch` ("The embedding model's vectors do not match the size its index was built for"), both when indexing and when searching. The queue keeps the affected records parked with that code instead of retrying them. To rebuild it, run `SELECT rag_drop_model_partition('<model>')` on the vector database, then re-index. Existing storage is kept under its old name. The vector database also upgrades itself: after an update that changes its schema, the first index write applies it, with no manual step. See [semantic search](./administration/ai/rag_cookbook.md).
+
+    Wire contract: `WC-2026-12-20-rag-partition-registry`.
+
 - **The semantic-index presence check no longer queues a full re-index when the vector database cannot be read, and reports only the corrections it really queued.**
 
     Before, when the vector database was down, the presence check (`rag_drain --reconcile <section>` and the `rag_index` reconcile in Maintenance) read it as empty: every record of the section looked unindexed, and an apply queued a re-embedding of all of them. It also reported every correction it asked for as queued, even when the queue refused the write.
@@ -3360,7 +3368,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 118 entries"
+??? note "Wire contract — 119 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3477,6 +3485,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-ai-egress-by-address`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
     - `WC-2026-12-20-projects-picker-record-allowlist`
+    - `WC-2026-12-20-rag-partition-registry`
     - `WC-2026-12-20-rag-reconcile-store-unavailable`
     - `WC-2026-12-20-section-map-empty-role-fallback`
     - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`

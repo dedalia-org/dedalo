@@ -64,6 +64,7 @@ import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { ProfileError, parseProfile } from '../../src/core/identify/profile.ts';
 import { getSectionMapValue } from '../../src/core/ontology/section_map.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 
 // The action is behind both switches; the live half needs them ON. (A test file
 // may touch process.env — the config tripwire scans src/, and this is how
@@ -857,9 +858,7 @@ afterAll(async () => {
 			id,
 		]);
 	}
-	await ragSql
-		.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, '_')}"`)
-		.catch(() => {});
+	await dropScratchModelPartition(MODEL);
 });
 
 /** The real deps, with ONLY the encoder replaced (and its own partition). */

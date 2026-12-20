@@ -330,13 +330,17 @@ function lineOf(source: string, index: number): number {
  * about what the function DOES, never "it looked safe". STALENESS IS FAILURE.
  */
 const EXEMPT_DOORS: Readonly<Record<string, string>> = {
-	// One entry: every OTHER function of the store that carries a statement asks
-	// the guard first. The map stays
+	// Every OTHER function of the store that carries a statement asks the guard
+	// first. The map stays
 	// because the alternative to an exemption WITH a reason is an exemption in
 	// someone's head. `deleteRecord` is not listed — it carries no statement at
 	// all (it is one call to `deleteRecordChunks`), so the classifier never
 	// classifies it as a door and an entry here would be stale on arrival; the
 	// delegation is asserted on its own below.
+	provisionPartition:
+		'A HELPER (audit P3-22): the one rag_create_model_partition call, its dimension refusal typed. ' +
+		'Reached only from ensureModelPartitionTyped and upsertEmbeddingRows, each of which asks the guard ' +
+		"under its OWN name first; it runs on the caller's transaction, which the guard does not take.",
 	runDense:
 		'READ-ONLY (RCX-158): opens a transaction only so two set_config(…, true) calls — ' +
 		'hnsw.ef_search and hnsw.iterative_scan — are LOCAL to the one dense SELECT it runs; ' +
@@ -365,10 +369,9 @@ describe('rule 1 — the write-door inventory is derived', () => {
 		).toContain('UPSERT_ROW_SQL');
 		const names = WRITE_DOORS.map((fn) => fn.name);
 		for (const door of [
-			'ensureModelPartition',
-			'replaceRecordChunks',
 			'deleteRecordChunks',
-			'ensureModelPartitionTyped',
+			'ensureRagSchema',
+			'provisionPartition',
 			'upsertEmbeddingRows',
 			'deleteStale',
 			'deleteRecordModality',

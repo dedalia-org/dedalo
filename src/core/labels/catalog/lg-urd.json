@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "اشاعتی میزبان نے وقت پر جواب نہیں دیا",
 	"error_publication_host_unconfigured": "یہ اشاعتی میزبان اس سرور پر رجسٹرڈ نہیں، یا اس کی اسناد موجود نہیں",
 	"error_publication_host_unreachable": "اشاعتی میزبان تک رسائی نہیں ہو سکی",
+	"error_rag_dimension_mismatch": "معنوی انڈیکسنگ مسترد: اس ماڈل کے ویکٹرز کا سائز اس کے انڈیکس کے بنائے گئے سائز سے مطابقت نہیں رکھتا — ماڈل کا انڈیکس دوبارہ بنائیں",
 	"error_rag_disabled": "اس سرور پر معنوی تلاش (RAG) غیر فعال ہے",
 	"error_rag_embedding_unavailable": "معنوی تلاش دستیاب نہیں: ایمبیڈنگ سروس نے جواب نہیں دیا",
 	"error_rag_generation_failed": "ماخذ پر مبنی جواب تیار نہیں ہو سکا",

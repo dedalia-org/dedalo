@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "प्रकाशन होस्टले समयमै जवाफ दिएन",
 	"error_publication_host_unconfigured": "यो प्रकाशन होस्ट यो सर्भरमा दर्ता गरिएको छैन, वा यसका प्रमाणहरू हराएका छन्",
 	"error_publication_host_unreachable": "प्रकाशन होस्टमा पुग्न सकिएन",
+	"error_rag_dimension_mismatch": "अर्थगत अनुक्रमण अस्वीकृत: यो मोडेलका भेक्टरहरूको आकार यसको अनुक्रमणिका बनाइएको आकारसँग मेल खाँदैन — मोडेलको अनुक्रमणिका पुनः बनाउनुहोस्",
 	"error_rag_disabled": "यो सर्भरमा अर्थगत खोज (RAG) निष्क्रिय छ",
 	"error_rag_embedding_unavailable": "अर्थगत खोज उपलब्ध छैन: एम्बेडिङ सेवाले जवाफ दिएन",
 	"error_rag_generation_failed": "स्रोतमा आधारित जवाफ उत्पन्न गर्न सकिएन",

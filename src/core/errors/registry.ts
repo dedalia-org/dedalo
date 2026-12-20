@@ -1427,6 +1427,22 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// Thrown when a model's vector partition is registered (the vector-store schema's
+	// partition registry) at a dimension other than the vectors now written to it or
+	// queried against it (src/ai/rag/vector_store.ts provisionPartition, runDense): the
+	// HNSW expression index is cast to ONE dimension, so mixed sizes are unsearchable
+	// (audit P3-22). The drain parks the marker under this code; the operator rebuilds
+	// the model's index (the schema's drop-partition function + re-index). Retrying
+	// the same write cannot succeed.
+	'rag.dimension_mismatch': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_rag_dimension_mismatch',
+		message: "The embedding model's vectors do not match the size its index was built for",
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	// Thrown by every dense query (src/ai/rag/vector_store.ts
 	// applyDenseScanSettings) when the vector database's pgvector predates
 	// hnsw.iterative_scan (0.8): scoped searches would come back short, silently.

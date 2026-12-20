@@ -331,7 +331,7 @@
 			"a2f9371c415d"
 		],
 		"src/ai/rag/queue.ts": [
-			"e200e2808e8d"
+			"ad7a631c0a11"
 		],
 		"src/boot_refusal.ts": [
 			"441dd32fe57f"
@@ -1729,6 +1729,12 @@
 				"src/ai/rag/indexer.ts"
 			],
 			"reason": "Q2 peer facades (2026-12-20): console sites moved with their code into src/ai/api/ and src/external/api/; re-frozen on HEAD 191f1df55c + Q2"
+		},
+		{
+			"files": [
+				"src/ai/rag/queue.ts"
+			],
+			"reason": "a failed vector-store write is classified, not swallowed: a non-retryable refusal (rag.dimension_mismatch) is thrown to the drain and parked under its code; a refused half is held so the other half still runs (audit P3-22)"
 		}
 	]
 }

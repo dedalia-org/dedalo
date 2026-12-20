@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "प्रकाशन होस्ट ने समय पर उत्तर नहीं दिया",
 	"error_publication_host_unconfigured": "यह प्रकाशन होस्ट इस सर्वर पर पंजीकृत नहीं है, या इसकी क्रेडेंशियल अनुपलब्ध हैं",
 	"error_publication_host_unreachable": "प्रकाशन होस्ट तक पहुँचा नहीं जा सका",
+	"error_rag_dimension_mismatch": "अर्थ-आधारित अनुक्रमण अस्वीकृत: इस मॉडल के सदिशों का आकार उसके अनुक्रमणिका के आकार से मेल नहीं खाता — मॉडल की अनुक्रमणिका फिर से बनाएँ",
 	"error_rag_disabled": "इस सर्वर पर अर्थगत खोज (RAG) अक्षम है",
 	"error_rag_embedding_unavailable": "अर्थगत खोज उपलब्ध नहीं है: एम्बेडिंग सेवा ने उत्तर नहीं दिया",
 	"error_rag_generation_failed": "स्रोत-आधारित उत्तर उत्पन्न नहीं किया जा सका",

@@ -50,6 +50,7 @@ import {
 	sweepAiSpendLedger,
 } from '../helpers/ai_spend_ledger.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 /**
@@ -298,9 +299,7 @@ afterAll(async () => {
 	if (MEDIA_ROOT !== null) {
 		rmSync(stagingDir(USER_ID, KEY_DIR, MEDIA_ROOT), { recursive: true, force: true });
 	}
-	await ragSql
-		.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, '_')}"`)
-		.catch(() => {});
+	await dropScratchModelPartition(MODEL);
 	// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets the key
 	delete process.env.DEDALO_RAG_ENABLED;
 	// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets the key

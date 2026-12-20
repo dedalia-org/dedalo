@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "Argitalpen-ostalariak ez du garaiz erantzun",
 	"error_publication_host_unconfigured": "Argitalpen-ostalari hau ez dago zerbitzari honetan erregistratuta, edo bere kredentzialak falta dira",
 	"error_publication_host_unreachable": "Ezin izan da argitalpen-ostalariarekin konektatu",
+	"error_rag_dimension_mismatch": "Indexazio semantikoa ukatua: eredu honen bektoreak ez datoz bat haren indizea eraiki zen tamainarekin — berreraiki ereduaren indizea",
 	"error_rag_disabled": "Bilaketa semantikoa (RAG) desgaituta dago zerbitzari honetan",
 	"error_rag_embedding_unavailable": "Bilaketa semantikoa ez dago erabilgarri: embedding-zerbitzuak ez du erantzun",
 	"error_rag_generation_failed": "Ezin izan da iturrietan oinarritutako erantzuna sortu",

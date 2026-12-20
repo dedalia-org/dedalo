@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "发布主机未及时响应",
 	"error_publication_host_unconfigured": "此发布主机未在此服务器上注册，或缺少其凭据",
 	"error_publication_host_unreachable": "无法连接发布主机",
+	"error_rag_dimension_mismatch": "语义索引被拒绝：该模型的向量维度与其索引构建时的维度不符——请重建该模型的索引",
 	"error_rag_disabled": "此服务器已禁用语义搜索（RAG）",
 	"error_rag_embedding_unavailable": "语义搜索不可用：嵌入服务未响应",
 	"error_rag_generation_failed": "无法生成基于资料的回答",

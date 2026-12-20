@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "প্রকাশনা হোস্ট সময়মতো উত্তর দেয়নি",
 	"error_publication_host_unconfigured": "এই প্রকাশনা হোস্টটি এই সার্ভারে নিবন্ধিত নয়, অথবা এর পরিচয়পত্র অনুপস্থিত",
 	"error_publication_host_unreachable": "প্রকাশনা হোস্টে পৌঁছানো যায়নি",
+	"error_rag_dimension_mismatch": "অর্থভিত্তিক সূচিকরণ প্রত্যাখ্যাত: এই মডেলের ভেক্টরের আকার তার সূচির আকারের সাথে মেলে না — মডেলের সূচি পুনর্গঠন করুন",
 	"error_rag_disabled": "এই সার্ভারে অর্থভিত্তিক অনুসন্ধান (RAG) নিষ্ক্রিয়",
 	"error_rag_embedding_unavailable": "অর্থভিত্তিক অনুসন্ধান উপলব্ধ নয়: এমবেডিং পরিষেবা উত্তর দেয়নি",
 	"error_rag_generation_failed": "উৎসভিত্তিক উত্তর তৈরি করা যায়নি",

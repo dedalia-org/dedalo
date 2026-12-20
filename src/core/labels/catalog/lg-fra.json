@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "Le serveur de publication n'a pas répondu à temps",
 	"error_publication_host_unconfigured": "Ce serveur de publication n'est pas enregistré sur ce serveur, ou ses identifiants sont manquants",
 	"error_publication_host_unreachable": "Le serveur de publication est injoignable",
+	"error_rag_dimension_mismatch": "Indexation sémantique refusée : les vecteurs de ce modèle ne correspondent pas à la taille pour laquelle son index a été construit — reconstruisez l'index du modèle",
 	"error_rag_disabled": "La recherche sémantique (RAG) est désactivée sur ce serveur",
 	"error_rag_embedding_unavailable": "La recherche sémantique n'est pas disponible : le service de plongements n'a pas répondu",
 	"error_rag_generation_failed": "La réponse fondée sur les sources n'a pas pu être générée",

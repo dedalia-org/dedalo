@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "게시 호스트가 제시간에 응답하지 않았습니다",
 	"error_publication_host_unconfigured": "이 게시 호스트가 이 서버에 등록되어 있지 않거나 자격 증명이 없습니다",
 	"error_publication_host_unreachable": "게시 호스트에 연결할 수 없습니다",
+	"error_rag_dimension_mismatch": "의미 색인이 거부되었습니다: 이 모델의 벡터 크기가 색인을 만든 크기와 일치하지 않습니다 — 모델의 색인을 다시 구축하세요",
 	"error_rag_disabled": "이 서버에서는 의미 검색(RAG)이 비활성화되어 있습니다",
 	"error_rag_embedding_unavailable": "의미 검색을 사용할 수 없습니다: 임베딩 서비스가 응답하지 않았습니다",
 	"error_rag_generation_failed": "근거 기반 답변을 생성할 수 없습니다",

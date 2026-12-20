@@ -46,7 +46,6 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:f
 import { dirname, join } from 'node:path';
 import {
 	deleteRecord as deleteRagRecord,
-	ragSql,
 	upsertEmbeddingRows,
 } from '../../src/ai/rag/vector_store.ts';
 import { config } from '../../src/config/config.ts';
@@ -101,6 +100,7 @@ import {
 	SEED_TERM,
 	TERM_SECTION,
 } from '../helpers/observer_term_seed.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
 
 /* ------------------------------------------------------------ situations */
@@ -424,7 +424,7 @@ afterAll(async () => {
 	await sweepObserverScratch();
 	await dropObserverTerm();
 	await deleteRagRecord({ sectionTipo: RAG_SECTION, sectionId: 7 }).catch(() => {});
-	await ragSql.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${RAG_MODEL}"`).catch(() => {});
+	await dropScratchModelPartition(RAG_MODEL);
 	await sweepMediaSituation();
 	await sweepOntologySituation();
 	await sweepHierarchySituation();

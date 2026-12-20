@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "公開ホストが時間内に応答しませんでした",
 	"error_publication_host_unconfigured": "この公開ホストはこのサーバーに登録されていないか、資格情報がありません",
 	"error_publication_host_unreachable": "公開ホストに接続できませんでした",
+	"error_rag_dimension_mismatch": "意味インデックス作成が拒否されました：このモデルのベクトルの次元が、インデックス作成時の次元と一致しません — モデルのインデックスを再構築してください",
 	"error_rag_disabled": "このサーバーではセマンティック検索（RAG）が無効になっています",
 	"error_rag_embedding_unavailable": "セマンティック検索は利用できません：埋め込みサービスが応答しませんでした",
 	"error_rag_generation_failed": "根拠に基づく回答を生成できませんでした",

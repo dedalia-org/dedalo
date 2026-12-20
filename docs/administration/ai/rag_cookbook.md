@@ -83,7 +83,9 @@ createdb dedalo7_rag              # or: CREATE DATABASE dedalo7_rag;
 > from the DDL vendored in the repo at `install/db/rag_embeddings.sql` — the parent
 > table, its lookup and lexical indexes, and the
 > `rag_create_model_partition(model, dimension)` provisioner the store calls before
-> its first write. It is idempotent, so re-applying it after an upgrade is a no-op.
+> its first write. It is idempotent, and it is also the upgrade path: the store
+> stamps the database with the file's checksum and re-applies the file by itself on
+> its first write after an upgrade that changed it. You apply it once, at install.
 
 ```bash
 psql -d dedalo7_rag -f install/db/rag_embeddings.sql
@@ -95,6 +97,12 @@ and what an installation runs cannot drift apart.
 
 You do **not** create per-model partitions by hand — the indexer calls
 `rag_create_model_partition()` the first time it writes vectors for a model.
+Each model gets its own partition, named `rag_embeddings_p<n>` by a registry
+(`rag_model_partition`) that also records the vector size the model's index was
+built for. If the provider later answers vectors of another size, writes and
+searches for that model are refused with `rag.dimension_mismatch` instead of failing
+one by one, and the queue parks the affected records under that code: rebuild the
+model's index (R11).
 
 ### Step 3 — The queue table (matrix DB) — automatic
 
@@ -727,7 +735,11 @@ await indexer.reconcileSection(
 
 - **New embedding model** (`DEDALO_RAG_EMBEDDING_MODEL`): a new partition. Re-index
   the affected sections (R2). Optionally drop the stale partition:
-  `DROP TABLE rag_embeddings_<old_model_slug>;`
+  `psql -d dedalo7_rag -c "SELECT rag_drop_model_partition('<old model>')"`.
+- **Same model, new vector size** (the provider changed its output; writes are
+  refused with `rag.dimension_mismatch`): drop that model's partition with the
+  same `rag_drop_model_partition('<model>')`, then re-index the affected sections
+  (R2). The next write rebuilds the partition and its index at the new size.
 - **Chunker algorithm change**: bump `CHUNKER_VERSION` in `chunker.ts` — every
   chunk's `source_hash` changes, so the next drain re-embeds everything (the
   hash-diff no longer matches). Then re-drain / re-index.

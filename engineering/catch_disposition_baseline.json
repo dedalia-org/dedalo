@@ -534,14 +534,14 @@
 		],
 		"src/ai/rag/indexer.ts": [
 			"03a3dcb6c65f",
-			"2ac96192b0aa",
+			"0d93ad9985fa",
 			"2ac96192b0aa",
 			"2cbc147530ea",
 			"3a1240b8a14b",
+			"65c385267704",
 			"775aabd6f43d",
 			"8ecf3eee8588",
 			"e490bb1025bf",
-			"ed7389852527",
 			"ed7389852527"
 		],
 		"src/ai/rag/multimodal_embedding_provider.ts": [
@@ -550,7 +550,7 @@
 			"f044a434bcaf"
 		],
 		"src/ai/rag/queue.ts": [
-			"2d5d34c5b276",
+			"7af4e05961c3",
 			"fcfab2fe8780"
 		],
 		"src/ai/rag/role_reader.ts": [
@@ -2636,6 +2636,13 @@
 				"src/external/api/publish.ts"
 			],
 			"reason": "plan Q2 (2026-12-20): the two undisposed catch sites of src/external/config.ts (the api_config shaper's URL parse + refusal) moved into the leaf src/external/api/publish.ts, and src/ai/capabilities.ts's one site into src/ai/api/capabilities.ts; growth admitted with --allow-regression because the enclosing files changed, giving new fingerprints — no new swallow"
+		},
+		{
+			"files": [
+				"src/ai/rag/indexer.ts",
+				"src/ai/rag/queue.ts"
+			],
+			"reason": "a failed vector-store write is classified, not swallowed: a non-retryable refusal (rag.dimension_mismatch) is thrown to the drain and parked under its code; a refused half is held so the other half still runs (audit P3-22)"
 		}
 	]
 }

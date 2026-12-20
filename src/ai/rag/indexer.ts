@@ -35,10 +35,12 @@ import { config } from '../../config/config.ts';
 import { readString } from '../../config/readers.ts';
 import { incrementCounter } from '../../core/api/counter_store.ts';
 import {
+	isDedaloError,
 	type Readout,
 	readOk,
 	readUnavailable,
 	readValueOrThrow,
+	specOf,
 } from '../../core/errors/index.ts';
 import { getTermByTipo } from '../../core/ontology/resolver.ts';
 import {
@@ -170,8 +172,16 @@ export class RagIndexer {
 	 * failing must keep the queue marker so the record is retried.
 	 */
 	async indexRecord(locator: RecordLocator): Promise<boolean> {
-		const textOk = await this.indexRecordText(locator);
-		const imageOk = await this.indexRecordImages(locator);
+		// A half that THROWS (a non-retryable store refusal, audit P3-22) does not stop
+		// the other half: it is held, the other half runs, then it is thrown to the drain.
+		let thrown: { error: unknown } | null = null;
+		const hold = (error: unknown): false => {
+			thrown ??= { error };
+			return false;
+		};
+		const textOk = await this.indexRecordText(locator).catch(hold);
+		const imageOk = await this.indexRecordImages(locator).catch(hold);
+		if (thrown !== null) throw (thrown as { error: unknown }).error;
 		return textOk && imageOk;
 	}
 
@@ -336,8 +346,8 @@ export class RagIndexer {
 			for (const [ct, lg, cnt] of pendingStale) {
 				await this.deps.store.deleteStale(locator, ct, lg, model, cnt, 'image');
 			}
-		} catch {
-			return false; // retryable: the vector store write failed
+		} catch (error) {
+			return storeWriteFailed(error);
 		}
 
 		return !embedFailure;
@@ -510,8 +520,8 @@ export class RagIndexer {
 			for (const [ct, lg, cnt] of pendingStale) {
 				await this.deps.store.deleteStale(locator, ct, lg, model, cnt, 'text');
 			}
-		} catch {
-			return false; // retryable: the vector store write failed
+		} catch (error) {
+			return storeWriteFailed(error);
 		}
 
 		return !embedFailure;
@@ -596,6 +606,18 @@ export class RagIndexer {
 			return '';
 		}
 	}
+}
+
+/**
+ * A failed vector-store write. One the registry marks NOT retryable
+ * (`rag.dimension_mismatch`: the model's index was built for another vector width) is
+ * THROWN to the drain, which parks the marker under its code for the operator — never
+ * counted a transient failure and re-embedded on every pass (audit P3-22). Anything
+ * else is a retryable `false`: the queue backs off and retries.
+ */
+function storeWriteFailed(error: unknown): false {
+	if (isDedaloError(error) && !specOf(error.code).retryable) throw error;
+	return false;
 }
 
 /** A presence correction: index a matrix-only record, delete a vector-only id. */

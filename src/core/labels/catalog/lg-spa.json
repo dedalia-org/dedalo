@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "El host de publicación no respondió a tiempo",
 	"error_publication_host_unconfigured": "Este host de publicación no está registrado en este servidor, o faltan sus credenciales",
 	"error_publication_host_unreachable": "No se pudo contactar con el host de publicación",
+	"error_rag_dimension_mismatch": "Indexación semántica rechazada: los vectores de este modelo no coinciden con el tamaño para el que se construyó su índice — reconstruya el índice del modelo",
 	"error_rag_disabled": "La búsqueda semántica (RAG) está desactivada en este servidor",
 	"error_rag_embedding_unavailable": "La búsqueda semántica no está disponible: el servicio de embeddings no respondió",
 	"error_rag_generation_failed": "No se pudo generar la respuesta fundamentada",

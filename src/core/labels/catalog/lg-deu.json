@@ -324,6 +324,7 @@
 	"error_publication_host_timeout": "Der Publikationshost hat nicht rechtzeitig geantwortet",
 	"error_publication_host_unconfigured": "Dieser Publikationshost ist auf diesem Server nicht registriert oder seine Zugangsdaten fehlen",
 	"error_publication_host_unreachable": "Der Publikationshost war nicht erreichbar",
+	"error_rag_dimension_mismatch": "Semantische Indexierung abgelehnt: Die Vektoren dieses Modells passen nicht zur Größe, für die sein Index gebaut wurde — Index des Modells neu aufbauen",
 	"error_rag_disabled": "Die semantische Suche (RAG) ist auf diesem Server deaktiviert",
 	"error_rag_embedding_unavailable": "Die semantische Suche ist nicht verfügbar: Der Embedding-Dienst hat nicht geantwortet",
 	"error_rag_generation_failed": "Die quellenbasierte Antwort konnte nicht erzeugt werden",
