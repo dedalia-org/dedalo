@@ -51,7 +51,14 @@ THROW a `DedaloError` or RETURN a typed `unavailable` outcome CARRYING the
 caught error (a value that carries the error propagates it); it must never
 answer with an empty value its caller would take as "there is nothing" (an
 empty list a prune then acts on is a deletion — that part IS gated, below: a
-swallow may answer only an absence).
+swallow may answer only an absence). The typed form of `unavailable` is
+`Readout<T>` (`src/core/errors/outcome.ts`: `{kind:'ok', value}` |
+`{kind:'unavailable', code, cause}`). A reader judged authoritative is LISTED in
+`engineering/authoritative_readers.json` with the `*_native` fault-injection test
+that proves it — the fs/DB call under it throws, and the test asserts the throw
+(the error propagates, typed or raw) or `unavailable`, never an empty answer
+(gate: `authoritative_reader_registry`, which holds the wiring and the answer's
+shape; which readers are authoritative stays the reviewer's judgement).
 
 **Every other swallow has exactly one disposition, from a closed set:**
 

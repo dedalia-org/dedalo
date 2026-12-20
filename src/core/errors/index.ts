@@ -31,6 +31,7 @@ export {
 	spec,
 } from './dedalo_error.ts';
 export { type SectionIdCode, SectionIdRefused } from './families.ts';
+export { type Readout, readOk, readUnavailable, readValueOrThrow } from './outcome.ts';
 export { formatErrorLine, type LogErrorContext, logError } from './log.ts';
 export {
 	CATEGORY_STATUS,

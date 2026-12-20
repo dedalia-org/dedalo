@@ -1,0 +1,19 @@
+{
+	"$comment": "The AUTHORITATIVE READERS (engineering/CONVENTIONS.md §1, plan Q1.3, src/core/errors/outcome.ts): durable state that feeds a write, delete, prune, refusal or report. Each entry names the door (module + export) and the *_native FAULT-INJECTION test where the fs/DB call under it throws and the test asserts a throw or `unavailable`, never an empty answer. Gate: test/unit/authoritative_reader_registry.test.ts. `answer`: 'throw' = the error propagates (typed or raw), asserted by the test; 'unavailable' = the door returns Readout<T>. The set is pinned by identity in the gate (PINNED_READERS): add the key there with the entry.",
+	"readers": [
+		{
+			"door": "src/diffusion/targets/mediastore/media_index.ts",
+			"export": "hasPubMarker",
+			"test": "test/unit/media_index_io_error_native.test.ts",
+			"answer": "throw",
+			"reads": "the pub/ marker a media-copy round withdraws on: an EACCES/EIO is never 'no marker'"
+		},
+		{
+			"door": "src/diffusion/targets/mediastore/media_index.ts",
+			"export": "diffMediaIndex",
+			"test": "test/unit/media_index_io_error_native.test.ts",
+			"answer": "throw",
+			"reads": "the dbs/ + pub/ trees the media_index reconcile applies a diff from"
+		}
+	]
+}
