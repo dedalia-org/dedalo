@@ -1827,6 +1827,62 @@ function isImportMetaMain(node: AstNode): boolean {
 	return meta.type === 'MetaProperty' && nameOf(meta.meta) === 'import';
 }
 
+/**
+ * THE ONE CONSOLE REDIRECT (Q1.5). Output is redirected through `setLogSink`
+ * (src/core/log/sink.ts) — it replaced four private monkey-patches (the MCP stdio server,
+ * the installer's redaction, the install probe, the installer UI's ring) that each
+ * rewrote the process-global console in its own way and composed only by accident of call
+ * order. This census finds a REDIRECT: an assignment to a console method
+ * (`console.log = …`, `console[m] = …`, `globalThis.console.warn = …`) or to the console
+ * itself (`globalThis.console = …`), or a reflective rewrite (`Object.assign` /
+ * `defineProperty` / `setPrototypeOf`, `Reflect.set` / `defineProperty` / `deleteProperty`
+ * / `setPrototypeOf` on the console). Only CONSOLE_SINK may hold one (console_ratchet).
+ */
+export function consoleRedirects(file: string, source: string): { file: string; line: number }[] {
+	const found: { file: string; line: number }[] = [];
+	walkAst(parseModule(file, source).program, [], (node, ancestors) => {
+		if (isConsoleRedirect(node, ancestors)) found.push({ file, line: lineOf(node) });
+	});
+	return found;
+}
+
+/** The global console as an expression: `console`, or `globalThis.console` (casts stripped). */
+function isConsoleObject(node: AstNode | null | undefined, ancestors: readonly AstNode[]): boolean {
+	const bare = stripTypeLayers(node);
+	if (bare === null) return false;
+	if (isMember(bare))
+		return isGlobalObject(bare.object as AstNode) && propertyOf(bare) === 'console';
+	return identifierName(bare) === 'console' && readsGlobalConsole(bare, undefined, ancestors);
+}
+
+/** The reflective calls that rewrite an object's members or prototype, by receiver. */
+const BULK_REWRITES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	['Object', new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf'])],
+	['Reflect', new Set(['set', 'defineProperty', 'deleteProperty', 'setPrototypeOf'])],
+]);
+
+function isConsoleRedirect(node: AstNode, ancestors: readonly AstNode[]): boolean {
+	if (node.type === 'AssignmentExpression') return assignsConsole(node, ancestors);
+	return node.type === 'CallExpression' && bulkRewritesConsole(node, ancestors);
+}
+
+/** `console.x = …`, or the console itself replaced (`globalThis.console = …`); casts stripped. */
+function assignsConsole(node: AstNode, ancestors: readonly AstNode[]): boolean {
+	const target = stripTypeLayers(node.left as AstNode);
+	if (target === null) return false;
+	if (isConsoleObject(target, ancestors)) return true;
+	return isMember(target) && isConsoleObject(target.object as AstNode, ancestors);
+}
+
+/** `Object.assign(console, …)`, `Reflect.set(console, …)`, `Object.setPrototypeOf(console, …)` and kin. */
+function bulkRewritesConsole(node: AstNode, ancestors: readonly AstNode[]): boolean {
+	const callee = node.callee as AstNode;
+	if (!isMember(callee)) return false;
+	const methods = BULK_REWRITES.get(identifierName(callee.object as AstNode) ?? '');
+	const bulk = methods?.has(propertyOf(callee) ?? '') ?? false;
+	return bulk && isConsoleObject((node.arguments as AstNode[])[0], ancestors);
+}
+
 // ---------------------------------------------------------------------------
 // dynamic_import_tag (Q3.2, CONVENTIONS §2)
 // ---------------------------------------------------------------------------
@@ -2868,6 +2924,20 @@ export const CONSOLE_ENTRYPOINTS = exemptionTable([
 	}),
 ]);
 
+/**
+ * THE LOG SINK — the engine's one console bridge (src/core/log/sink.ts, Q1.5). Its console
+ * use IS the sink (it saves the console, redirects it into the installed sink, writes
+ * records out through it and gives it back), so the per-file baseline does not hold it, and
+ * it is the ONLY file that may redirect the console (`consoleRedirects`). It is not a
+ * blank cheque: console_ratchet holds its console references and its redirects to the
+ * EXACT budgets below (a new console write hidden in the sink is red), and holds it to
+ * still define `setLogSink` (the stale leg).
+ */
+export const CONSOLE_SINK = 'src/core/log/sink.ts';
+
+/** CONSOLE_SINK's console references and redirects, exactly (measured 2026-12-20). */
+export const CONSOLE_SINK_BUDGET = { references: 5, redirects: 2 } as const;
+
 export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
@@ -2892,13 +2962,15 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'console_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 890,
+		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3's one logger took it to 869.
+		// Lower it when the census shrinks.
+		totalCeiling: 869,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
-		counts: 'references to the global `console` outside the reasoned CLI/TTY entrypoints',
+		counts:
+			'references to the global `console` outside the reasoned CLI/TTY entrypoints and the log sink',
 		measure: consoleCensus,
-		exempt: new Set(CONSOLE_ENTRYPOINTS.keys()),
+		exempt: new Set([...CONSOLE_ENTRYPOINTS.keys(), CONSOLE_SINK]),
 	},
 	{
 		id: 'dynamic_import_tag_baseline',

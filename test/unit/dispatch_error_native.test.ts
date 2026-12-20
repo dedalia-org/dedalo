@@ -22,7 +22,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { logApiAccess } from '../../src/core/api/access_log.ts';
+import { accessLogEvent } from '../../src/core/api/access_log.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { utilsApiActions } from '../../src/core/api/handlers/dd_utils_api.ts';
 import { getProcessPoison, resetProcessPoisonForTests } from '../../src/core/api/process_health.ts';
@@ -32,6 +32,7 @@ import { ok } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
 import { apiEnvelopeSchema } from '../../src/core/errors/schema.ts';
+import { renderJson } from '../../src/core/log/emit.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { handleRequest } from '../../src/server.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -302,45 +303,24 @@ describe('the HTTP door (server.ts)', () => {
 
 describe('the access log carries the error identity', () => {
 	test('error_code / error_category are on the line for ok:false, absent on success', () => {
-		const original = console.log;
-		const lines: string[] = [];
-		console.log = (line: unknown) => {
-			lines.push(String(line));
-		};
-		const previousFlag = process.env.DEDALO_ACCESS_LOG;
-		process.env.DEDALO_ACCESS_LOG = 'true';
-		try {
-			logApiAccess({
-				requestId: 'r1',
-				userId: null,
-				apiClass: 'dd_utils_api',
-				action: 'x',
-				status: 403,
-				ms: 1,
-				error_code: 'perm.denied',
-				error_category: 'permission',
-			});
-			logApiAccess({
-				requestId: 'r2',
-				userId: null,
-				apiClass: 'dd_utils_api',
-				action: 'x',
-				status: 200,
-				ms: 1,
-			});
-		} finally {
-			console.log = original;
-			if (previousFlag === undefined) delete process.env.DEDALO_ACCESS_LOG;
-			else process.env.DEDALO_ACCESS_LOG = previousFlag;
-		}
-		const access = lines
-			.filter((line) => line.includes('"type":"access"'))
-			.map((line) => JSON.parse(line) as Record<string, unknown>);
-		// config.ops.accessLog may be frozen at boot; assert only when lines were emitted.
-		if (access.length === 2) {
-			expect(access[0]?.error_code).toBe('perm.denied');
-			expect(access[0]?.error_category).toBe('permission');
-			expect('error_code' in (access[1] ?? {})).toBe(false);
-		}
+		const base = { requestId: 'r1', userId: null, apiClass: 'dd_utils_api', action: 'x', ms: 1 };
+		const failed = JSON.parse(
+			renderJson(
+				accessLogEvent({
+					...base,
+					status: 403,
+					error_code: 'perm.denied',
+					error_category: 'permission',
+				}),
+			),
+		) as Record<string, unknown>;
+		const succeeded = JSON.parse(renderJson(accessLogEvent({ ...base, status: 200 }))) as Record<
+			string,
+			unknown
+		>;
+		expect(failed.error_code).toBe('perm.denied');
+		expect(failed.error_category).toBe('permission');
+		expect('error_code' in succeeded).toBe(false);
+		expect('error_category' in succeeded).toBe(false);
 	});
 });

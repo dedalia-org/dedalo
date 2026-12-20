@@ -766,11 +766,34 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
 
 ## 5. Observability (S2-37)
 
+- **One logger** (`src/core/log/`, `emit`): every engine line is
+  `[subsystem] event key=value … [req <id>]`, or, with `DEDALO_LOG_FORMAT=json`,
+  one JSON object per line `{ts, severity, subsystem, event, request_id?,
+  …fields}` (numbers and booleans stay typed; a field named like a fixed key is
+  written `field_<name>`). Field values are escaped (control characters, ANSI,
+  U+2028/2029 written as `\n`/`\x1b`/`\u2028`…) and capped at 256 characters,
+  and a URL is logged as its origin only — so one event is always one line,
+  whatever a client sent. In the JSON form an event's error rides INSIDE the
+  record: `error: {name, code?, stack, causes?}` — each stack capped at 8192
+  characters (cut marker kept), at most 4 `cause` links, all escaped; a record
+  over 32 KiB (bytes, after escaping — journald splits a line over its LineMax)
+  drops its causes, then shortens its stack, then its fields, and says
+  `truncated: true`. Each event
+  ticks `log_events_total`, `log_<severity>_total` and `log_event_<event>` on
+  the counters endpoint; an event that is not a fixed label (an id or a tipo
+  folded into its name) counts under `log_event_unlabelled`, so the counter set
+  stays closed.
 - **Access log**: `DEDALO_ACCESS_LOG=true` → one JSON line per API request on
-  stdout: `{ts, type:'access', request_id, user_id, api:'class::action',
-  status, ms}`. journald captures it (`journalctl -u dedalo-ts -o cat | jq`).
+  stdout (always JSON, whatever `DEDALO_LOG_FORMAT` says):
+  `{ts, severity:'info', subsystem:'api', event:'access', request_id,
+  type:'access', user_id, api:'class::action', status, ms, error_code?,
+  error_category?}`. `api` is the requested class and action only when both
+  are identifiers; anything else is logged as `<not-an-identifier:N chars>`,
+  never as the text a client sent. journald captures it
+  (`journalctl -u dedalo-ts -o cat | jq`).
 - **Slow requests**: `DEDALO_SLOW_REQUEST_MS` (default 5000) warn-logs slower
-  handlers regardless of the access-log flag.
+  handlers regardless of the access-log flag:
+  `[slow-request] request.slow api=… ms=… threshold_ms=… user=… detail=… [req <id>]`.
 - **Counters endpoint**: `GET /api/v1/counters` — session-gated,
   **global-admin only** (404 otherwise). Aggregates request totals/latency,
   slow-request and pool-wait counters, diffusion queue depths + scheduler

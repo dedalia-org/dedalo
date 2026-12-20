@@ -3759,6 +3759,32 @@ DEDALO_ACCESS_LOG=false
 
 ---
 
+### Choosing the log line format
+
+DEDALO_LOG_FORMAT `text | json`
+
+How the engine writes its log events — errors, refusals, degraded optional services, slow
+requests — to the service log.
+
+- `text` (the default): one line per event, `[<subsystem>] <event> key=value … [req <id>]`,
+  easy to read at a terminal and with `journalctl`.
+- `json`: one JSON object per line, with `ts`, `severity`, `subsystem`, `event`,
+  `request_id` and the same fields — for a log shipper or `jq`.
+
+Either way, every value a request can influence is made safe before it is written: a line break or
+a terminal control character in it is escaped, so one event is always exactly one line, a long value
+is cut and marked, and a web address is logged as its scheme and host only. The access log
+(`DEDALO_ACCESS_LOG`) is JSON whatever this is set to. Any value other than `text` or `json`
+stops the server at start, naming this key.
+
+```bash
+DEDALO_LOG_FORMAT=text
+```
+
+*Default: text*
+
+---
+
 ### Defining the database backups directory
 
 DEDALO_BACKUP_DIR `string`

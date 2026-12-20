@@ -22,6 +22,7 @@
  */
 
 import { incrementCounter } from '../api/counter_store.ts';
+import { emit } from '../log/emit.ts';
 
 /**
  * The tag grammar of a subsystem or event name: a CLOSED-SHAPED label — lower-case words
@@ -44,7 +45,7 @@ function tag(name: string): string {
 
 /**
  * An OPTIONAL subsystem failed and the caller continues without it. Counts the event
- * and logs one line `[<subsystem>] degraded <event>` with the error (its stack survives).
+ * and logs one line `[<subsystem>] degraded what=<event>` with the error (its stack survives).
  * `subsystem` / `event` are fixed labels (`'rag'`, `'enqueue.retry'`) — never an id: see NAME.
  */
 export function reportDegraded(subsystem: string, event: string, error: unknown): void {
@@ -52,7 +53,8 @@ export function reportDegraded(subsystem: string, event: string, error: unknown)
 	const what = tag(event);
 	incrementCounter('degraded_total');
 	incrementCounter(`degraded_${counterPart(owner)}_${counterPart(what)}`);
-	console.warn(`[${owner}] degraded ${what}`, error);
+	// A producer of the structured logger (Q1.5): `[<subsystem>] degraded what=<event>`.
+	emit({ severity: 'warn', subsystem: owner, event: 'degraded', fields: { what }, error });
 }
 
 /**

@@ -141,16 +141,28 @@ gate's: the gate holds the bans for every swallow instead, so an authoritative
 reader that swallows can at best answer `null`. That its caller must then refuse
 to act is review guidance, ungated.
 
-**Log line grammar**: `[subsystem] imperative summary` + the thrown error +
-identifying coordinates (tipo/section_id/job id) — which is what
-`logError(error, {subsystem, requestId})` (`src/core/errors/log.ts`) emits, at
-the registry severity, incrementing `errors_total` and `error_<code>`. Prefer
-it to a bare `console.*` on any path that already has a typed error. Request-scale telemetry
-belongs in the structured access log (S2-37, `src/server.ts`), not scattered
-console lines. Never log secrets or full record payloads. `console.*` calls are
-frozen per file by `console_ratchet` (shrink-only; CLI/TTY entrypoints are its
-only reasoned exemptions): a new one goes through `logError` /
-`reportDegraded`, or waits for the structured logger.
+**One logger** (P3-3, `src/core/log/`): `emit({severity, subsystem, event,
+fields, error?, requestId?})` writes every engine line as `[subsystem] event
+key=value … [req <id>]`, or as one JSON object per line when
+`DEDALO_LOG_FORMAT=json`. `event` is a NAME (`[a-z0-9_:.-]+`, anything else is
+normalized), never a sentence; everything variable is a FIELD, and a field value
+is escaped (control characters, ANSI, U+2028/2029) and capped (256), a URL
+reduced to its origin — so caller-chosen text can never forge or split a line.
+Text a client sent before auth (an unknown action, a slow request's api) is
+logged only through `actionIdentifier`: an identifier, or `<not-an-identifier:N
+chars>`. `logError(error, {subsystem, requestId})` (`src/core/errors/log.ts`),
+`logApiAccess` (`src/core/api/access_log.ts`) and `reportDegraded`
+(`src/core/errors/swallow.ts`) are its producers; prefer them to a bare
+`console.*` on any path that already has a typed error. Each event ticks
+`log_events_total`, `log_<severity>_total` and `log_event_<event>`. Where a
+line GOES is the sink's business: `setLogSink(make)` (`src/core/log/sink.ts`)
+stacks a sink over the previous one and returns its restorer — the ONE console
+redirect (the MCP stdio server's stderr, the installer's redaction and capture
+ring all use it); `console_ratchet` refuses any other file that reassigns a
+`console` method. Never log secrets or full record payloads. `console.*` calls
+are frozen per file by `console_ratchet` (shrink-only; CLI/TTY entrypoints and
+the sink are its only reasoned exemptions): a new line goes through `emit` or a
+producer.
 
 **Outbound subsystems name the counterparty, and only the ORIGIN of it.** The
 external-services subsystem (`src/external/`, engineering/EXTERNAL_SPEC.md)

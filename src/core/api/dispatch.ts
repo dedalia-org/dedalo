@@ -39,6 +39,7 @@ import type { Rqo } from '../concepts/rqo.ts';
 import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
+import { emit } from '../log/emit.ts';
 import {
 	drainStagedConfigNotices,
 	newStagedConfigCollector,
@@ -57,7 +58,7 @@ import {
 } from '../security/scope_ledger.ts';
 import { maintenanceModeHeld, refusedUnderMaintenance } from '../security/session_gate.ts';
 import { verifyCsrf } from '../security/session_store.ts';
-import { logApiAccess } from './access_log.ts';
+import { apiIdentifier, logApiAccess } from './access_log.ts';
 import type { ActionHandler, ApiRequestContext } from './handler_context.ts';
 import { areaMaintenanceApiActions } from './handlers/dd_area_maintenance_api.ts';
 import { component3dApiActions } from './handlers/dd_component_3d_api.ts';
@@ -1444,7 +1445,9 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
 	try {
 		result = await runGatesAndHandler(rqo, context);
 	} catch (error) {
-		result = failureResult(error, context, `${apiClass}::${action}`);
+		// The pair is the CALLER's text until gate 1 has resolved it: printed only as an
+		// identifier (P3-3 — a newline in an unknown action must not forge a log line).
+		result = failureResult(error, context, apiIdentifier(apiClass, action));
 	}
 	if (context.session !== null && result.body.csrf_token === undefined) {
 		result.body.csrf_token = context.session.csrfToken;
@@ -1572,9 +1575,20 @@ async function runAuthGates(
 		// login elsewhere, or the beforeunload lock beacon carrying the previous
 		// session's value. The channel separates them: 'header' is an XHR that will
 		// retry, 'body' is sendBeacon, which cannot. NEVER the token bytes.
-		console.warn(
-			`[csrf] refused ${actionKey}: token ${context.csrfCandidate === null || context.csrfCandidate.length === 0 ? 'ABSENT' : 'MISMATCHED'} (channel: ${context.csrfSource ?? 'none'}, user: ${context.session.username})`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'csrf',
+			event: 'refused',
+			fields: {
+				api: actionKey,
+				token:
+					context.csrfCandidate === null || context.csrfCandidate.length === 0
+						? 'absent'
+						: 'mismatched',
+				channel: context.csrfSource ?? 'none',
+				user: context.session.username,
+			},
+		});
 		throw new DedaloError('auth.csrf_failed', { extend: { action } });
 	}
 }
@@ -1611,7 +1625,13 @@ function refuseSimpleCrossSiteBody(
 	if (context.bodyContentType === undefined) return;
 	if (!runsWithoutCsrfToken(actionKey, context.session === null)) return;
 	if (isJsonContentType(context.bodyContentType)) return;
-	console.warn(`[csrf] refused ${actionKey}: a non-JSON body (a cross-site form can send one)`);
+	// A non-JSON body: a cross-site form can send one.
+	emit({
+		severity: 'warn',
+		subsystem: 'csrf',
+		event: 'refused',
+		fields: { api: actionKey, body: 'non_json' },
+	});
 	throw new DedaloError('auth.csrf_failed', { extend: { action } });
 }
 

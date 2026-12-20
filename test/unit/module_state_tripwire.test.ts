@@ -471,6 +471,11 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// THE LOG SINK'S saved console (Q1.5, src/core/log/sink.ts): the console methods as they
+	// were when the first sink went in, so the last restore puts back exactly those. A fact of
+	// the PROCESS (one stdout / stderr), set by an entry point, never per request — no user,
+	// session or lang.
+	'core/log/sink.ts:bridgedConsole',
 	// Request-path export cursors held per owner user id (RCX-073, the per-user
 	// share of the selection slots): a keyed COUNTER — written by the open that
 	// took the slot, decremented by its close and DELETED at zero (so it holds at
@@ -1101,6 +1106,11 @@ function limiterSites(file: string, source: string): string[] {
  * may ever land in it.
  */
 const ALLOWLISTED_MODULE_CONST = new Set<string>([
+	// THE LOG SINK STACK (Q1.5, src/core/log/sink.ts): the sinks an entry point installed (the
+	// MCP stdio server, the installer's redaction and UI ring, the install probe) — where the
+	// PROCESS's log output goes, never per request; no user, session or lang. Emptied by the
+	// restorers setLogSink answers.
+	'core/log/sink.ts:sinkStack',
 	// The page CSP's configured direct tile hosts (WC-2026-12-07-map-sources-delivery): the exact
 	// hosts of the ontology's map-source defaults declared `delivery: "direct"` and the generation
 	// of the load that produced them — a fact of the INSTALLED ONTOLOGY, the same for every request

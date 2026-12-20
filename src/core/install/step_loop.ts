@@ -29,6 +29,8 @@
 
 import type { Subprocess } from 'bun';
 import { processEnvValue } from '../../config/env.ts';
+import { renderEvent } from '../log/emit.ts';
+import { type LogEvent, type LogRecord, setLogSink } from '../log/sink.ts';
 import { hostRefuse } from './host/refuse.ts';
 import { ALL_STEP_IDS, type StepId } from './install_plan.ts';
 import type { RunIo, StepPhase } from './run_events.ts';
@@ -419,9 +421,6 @@ export function interruptOnce(ctx: LoopContext, interrupt: () => Promise<never>)
 
 // ── the console and the children ─────────────────────────────────────────────
 
-/** The console methods a run's output can leave through (errors/log.ts uses info). */
-const CONSOLE_METHODS = ['log', 'info', 'debug', 'trace', 'warn', 'error'] as const;
-
 /**
  * One console argument redacted: a string, or an Error — its stack (message
  * included) becomes redacted TEXT, since a connection error can quote a
@@ -433,18 +432,64 @@ function cleanArg(ctx: LoopContext, arg: unknown): unknown {
 	return arg;
 }
 
-/** Redact every console line for the run's duration; answers the restorer. */
+/**
+ * One log record redacted: a console call's every argument; an event's RAW values (its
+ * fields, request id and error — before the logger escapes and caps them, where a secret
+ * still matches its own text: an escaped `\\` or a value cut at 256 would not), rendered
+ * again; and the line itself, for a record that carries no event.
+ */
+export function redactRecord(ctx: LoopContext, record: LogRecord): LogRecord {
+	if (record.kind === 'console')
+		return { ...record, args: record.args.map((arg) => cleanArg(ctx, arg)) };
+	const error = record.error === undefined ? undefined : cleanArg(ctx, record.error);
+	if (record.event === undefined || record.format === undefined)
+		return { ...record, line: redact(ctx, record.line), error };
+	const event = redactEvent(ctx, record.event);
+	return { ...record, event, line: redact(ctx, renderEvent(event, record.format)), error };
+}
+
+/** An event with every raw text value redacted: field strings, the request id, the error chain. */
+function redactEvent(ctx: LoopContext, event: LogEvent): LogEvent {
+	const fields = Object.fromEntries(
+		Object.entries(event.fields ?? {}).map(([key, value]) => [
+			key,
+			typeof value === 'string' ? redact(ctx, value) : value,
+		]),
+	);
+	const requestId = event.requestId === undefined ? undefined : redact(ctx, event.requestId);
+	return { ...event, fields, requestId, error: redactThrown(ctx, event.error, 0) };
+}
+
+/** How deep a redacted error copy follows `cause` (the JSON record shows four links). */
+const REDACTED_CAUSE_DEPTH = 5;
+
+/**
+ * A thrown value redacted for the JSON record: an Error becomes a COPY (name, code, message,
+ * stack redacted; its cause the same way, bounded), anything else its redacted text.
+ */
+function redactThrown(ctx: LoopContext, thrown: unknown, depth: number): unknown {
+	if (thrown === undefined || depth > REDACTED_CAUSE_DEPTH) return undefined;
+	if (thrown instanceof Error) return redactedErrorCopy(ctx, thrown, depth);
+	return redact(ctx, typeof thrown === 'string' ? thrown : Bun.inspect(thrown));
+}
+
+function redactedErrorCopy(ctx: LoopContext, thrown: Error, depth: number): Error {
+	const cause = redactThrown(ctx, thrown.cause, depth + 1);
+	const copy = new Error(redact(ctx, thrown.message), { cause });
+	copy.name = thrown.name;
+	copy.stack = redact(ctx, thrown.stack ?? `${thrown.name}: ${thrown.message}`);
+	const code = (thrown as { code?: unknown }).code;
+	if (typeof code === 'string') Object.assign(copy, { code });
+	return copy;
+}
+
+/**
+ * Redact every log record — console calls and structured events — for the run's
+ * duration; answers the restorer. A sink over the current one (core/log/sink.ts), so
+ * a UI's console ring installed before the run receives the record already redacted.
+ */
 export function redactConsole(ctx: LoopContext): () => void {
-	const original = Object.fromEntries(
-		CONSOLE_METHODS.map((method) => [method, console[method]]),
-	) as Record<(typeof CONSOLE_METHODS)[number], (...args: unknown[]) => void>;
-	for (const method of CONSOLE_METHODS) {
-		const write = original[method];
-		console[method] = (...args: unknown[]) => write(...args.map((arg) => cleanArg(ctx, arg)));
-	}
-	return () => {
-		for (const method of CONSOLE_METHODS) console[method] = original[method];
-	};
+	return setLogSink((previous) => (record) => previous(redactRecord(ctx, record)));
 }
 
 /** Kill the run's children (psql, apt, certbot, the engine child…) and wait (bounded). */

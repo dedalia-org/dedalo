@@ -30,14 +30,14 @@ describe('reportDegraded', () => {
 		expect(counter('degraded_total')).toBe(total + 1);
 		expect(counter('degraded_rag_enqueue_retry')).toBe(own + 1);
 		expect(warn).toHaveBeenCalledTimes(1);
-		expect(warn.mock.calls[0]).toEqual(['[rag] degraded enqueue.retry', error]);
+		expect(warn.mock.calls[0]).toEqual(['[rag] degraded what=enqueue.retry', error]);
 	});
 
 	test('a tag outside the grammar is still reported, under a name that says so', () => {
 		const invalid = counter('degraded_invalid_tag_invalid_tag');
 		reportDegraded('RAG\nforged', 'x y', new Error('e'));
 		expect(counter('degraded_invalid_tag_invalid_tag')).toBe(invalid + 1);
-		expect(warn.mock.calls[0]?.[0]).toBe('[invalid_tag] degraded invalid_tag');
+		expect(warn.mock.calls[0]?.[0]).toBe('[invalid_tag] degraded what=invalid_tag');
 	});
 
 	test('a tag carrying coordinates (digits, an over-long label) mints no counter of its own', () => {

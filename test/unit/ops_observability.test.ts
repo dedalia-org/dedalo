@@ -14,7 +14,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { logApiAccess } from '../../src/core/api/access_log.ts';
+import { config } from '../../src/config/config.ts';
+import { accessLogEvent, logApiAccess } from '../../src/core/api/access_log.ts';
 import {
 	getCounters,
 	incrementCounter,
@@ -23,6 +24,8 @@ import {
 } from '../../src/core/api/counter_store.ts';
 import { collectOpsCounters, handleCountersRequest } from '../../src/core/api/counters.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { emit, renderJson } from '../../src/core/log/emit.ts';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import {
 	createSession,
 	destroySession,
@@ -35,19 +38,16 @@ import {
 	parseLinks,
 } from '../helpers/door_census.ts';
 
-/** Capture console.log lines for the duration of `work`. */
-function captureConsoleLog(work: () => void): string[] {
-	const lines: string[] = [];
-	const original = console.log;
-	console.log = (...args: unknown[]) => {
-		lines.push(args.map(String).join(' '));
-	};
+/** Every log record (structured events and console calls) written during `work`, through the one sink. */
+function captureLogRecords(work: () => void): LogRecord[] {
+	const records: LogRecord[] = [];
+	const restore = setLogSink(() => (record) => records.push(record));
 	try {
 		work();
 	} finally {
-		console.log = original;
+		restore();
 	}
-	return lines;
+	return records;
 }
 
 describe('the counter store is a leaf', () => {
@@ -182,29 +182,9 @@ describe('structured access log (S2-37)', () => {
 		expect(counters.requests_4xx).toBe(1);
 	});
 
-	test('the JSON line carries the documented fields (flag forced on)', () => {
-		// config is frozen at import; emulate the enabled path by asserting the
-		// line SHAPE through the module's own serializer: temporarily monkeypatch
-		// config.ops is not possible — so this asserts via the dispatch-level
-		// contract instead when DEDALO_ACCESS_LOG is set for the process.
-		if (process.env.DEDALO_ACCESS_LOG !== 'true') {
-			// Shape is covered by the smoke test (ops_shutdown) when enabled;
-			// here we at least pin that no line is emitted when off.
-			const lines = captureConsoleLog(() =>
-				logApiAccess({
-					requestId: 'req-3',
-					userId: 1,
-					apiClass: 'dd_core_api',
-					action: 'read',
-					status: 200,
-					ms: 5,
-				}),
-			);
-			expect(lines.filter((line) => line.includes('"type":"access"'))).toHaveLength(0);
-			return;
-		}
-		const lines = captureConsoleLog(() =>
-			logApiAccess({
+	test('the JSON line carries the documented fields (accessLogEvent, the one renderer)', () => {
+		const line = renderJson(
+			accessLogEvent({
 				requestId: 'req-3',
 				userId: 1,
 				apiClass: 'dd_core_api',
@@ -213,14 +193,51 @@ describe('structured access log (S2-37)', () => {
 				ms: 5,
 			}),
 		);
-		const accessLine = lines.find((line) => line.includes('"type":"access"'));
-		expect(accessLine).toBeDefined();
-		const parsed = JSON.parse(accessLine as string) as Record<string, unknown>;
+		const parsed = JSON.parse(line) as Record<string, unknown>;
+		expect(parsed.type).toBe('access');
 		expect(parsed.request_id).toBe('req-3');
 		expect(parsed.user_id).toBe(1);
 		expect(parsed.api).toBe('dd_core_api::read');
 		expect(parsed.status).toBe(200);
 		expect(typeof parsed.ms).toBe('number');
+	});
+
+	test('with the flag off, logApiAccess writes NO access record (whatever console method it would use)', () => {
+		expect(config.ops.accessLog).toBe(false);
+		const records = captureLogRecords(() =>
+			logApiAccess({
+				requestId: 'req-4',
+				userId: 1,
+				apiClass: 'dd_core_api',
+				action: 'read',
+				status: 200,
+				ms: 5,
+			}),
+		);
+		expect(
+			records.filter(
+				(record) => record.kind === 'event' && record.line.includes('"type":"access"'),
+			),
+		).toEqual([]);
+		// Positive control: the same capture DOES see an access record when one is written.
+		const control = captureLogRecords(() =>
+			emit(
+				accessLogEvent({
+					requestId: 'req-5',
+					userId: 1,
+					apiClass: 'a',
+					action: 'b',
+					status: 200,
+					ms: 1,
+				}),
+				'json',
+			),
+		);
+		expect(
+			control.filter(
+				(record) => record.kind === 'event' && record.line.includes('"type":"access"'),
+			),
+		).toHaveLength(1);
 	});
 
 	test('dispatchRqo counts gate denials too', async () => {

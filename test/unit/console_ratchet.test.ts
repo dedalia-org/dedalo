@@ -37,7 +37,10 @@ import { computeDrift, loadBaseline } from '../../scripts/lib/per_file_ratchet.t
 import {
 	CONSOLE_ENTRYPOINTS,
 	CONSOLE_ENTRYPOINTS_SIZE,
+	CONSOLE_SINK,
+	CONSOLE_SINK_BUDGET,
 	consoleCensus,
+	consoleRedirects,
 	isEntrypoint,
 	NEVER_CONSOLE_ENTRYPOINTS,
 	perFileCensus,
@@ -151,6 +154,69 @@ describe('console ratchet — the rules', () => {
 		).toEqual([]);
 		for (const key of CONSOLE_ENTRYPOINTS.keys()) expect(BASELINE.files[key]).toBeUndefined();
 	});
+});
+
+describe('THE ONE CONSOLE REDIRECT — only the log sink rewrites the console (Q1.5)', () => {
+	const redirects = CORPUS.flatMap(({ file, source }) => consoleRedirects(file, source));
+
+	test('the sink is live: it defines setLogSink and holds the bridge (stale leg, anti-vacuity)', () => {
+		const sink = CORPUS.find((entry) => entry.file === CONSOLE_SINK);
+		expect(sink, `${CONSOLE_SINK} moved: update CONSOLE_SINK`).toBeDefined();
+		expect(sink?.source).toContain('export function setLogSink(');
+		expect(redirects.filter((found) => found.file === CONSOLE_SINK).length).toBeGreaterThan(0);
+		expect(BASELINE.files[CONSOLE_SINK]).toBeUndefined();
+	});
+
+	test('the sink is held to its EXACT console budget — not a whole-file exemption', () => {
+		const sink = CORPUS.find((entry) => entry.file === CONSOLE_SINK);
+		const measured = {
+			references: consoleCensus(CONSOLE_SINK, sink?.source ?? '').sites.length,
+			redirects: redirects.filter((found) => found.file === CONSOLE_SINK).length,
+		};
+		expect(
+			measured,
+			"The log sink's console use changed. A new console write belongs on emit() / a sink, not " +
+				'hidden in the bridge; a fall lowers CONSOLE_SINK_BUDGET (scripts/lib/source_census.ts).',
+		).toEqual({ ...CONSOLE_SINK_BUDGET });
+		// Planted: one more console write in the sink is a different measure.
+		const planted = `${sink?.source ?? ''}\nexport const zz = () => console.log('hidden');\n`;
+		expect(consoleCensus(CONSOLE_SINK, planted).sites.length).toBe(
+			CONSOLE_SINK_BUDGET.references + 1,
+		);
+	});
+
+	test('no other engine file assigns to the console — redirect output with setLogSink', () => {
+		expect(
+			redirects.filter((found) => found.file !== CONSOLE_SINK),
+			'A console monkey-patch outside the log sink. Install a sink instead: ' +
+				'setLogSink((previous) => (record) => …) from src/core/log/sink.ts (it carries console ' +
+				'calls AND structured events, composes, and gives the console back).',
+		).toEqual([]);
+	});
+
+	const REDIRECT_PLANTS: readonly { source: string; redirects: number }[] = [
+		{ source: 'console.log = (...a) => process.stderr.write(String(a));', redirects: 1 },
+		{ source: "console['info'] = console.error;", redirects: 1 },
+		{ source: 'for (const m of ms) console[m] = () => {};', redirects: 1 },
+		{ source: '(globalThis as any).console.warn = () => {};', redirects: 1 },
+		{ source: 'Object.assign(console, { log: () => {} });', redirects: 1 },
+		{ source: "Object.defineProperty(globalThis.console, 'log', { value: f });", redirects: 1 },
+		{ source: 'globalThis.console = { ...console, log: () => {} };', redirects: 1 },
+		{ source: "Reflect.set(console, 'log', () => {});", redirects: 1 },
+		{ source: "Reflect.defineProperty(console, 'warn', { value: f });", redirects: 1 },
+		{ source: "Reflect.deleteProperty(console, 'log');", redirects: 1 },
+		{ source: 'Object.setPrototypeOf(console, proxy);', redirects: 1 },
+		{ source: "Reflect.set(options, 'log', f); Object.assign(target, console);", redirects: 0 },
+		{ source: 'console.log("a call is not a redirect");', redirects: 0 },
+		{ source: 'const options = { console: true }; options.console = false;', redirects: 0 },
+	];
+	for (const plant of REDIRECT_PLANTS) {
+		test(`planted: ${plant.source}`, () => {
+			expect(consoleRedirects('src/core/zz_planted/x.ts', plant.source)).toHaveLength(
+				plant.redirects,
+			);
+		});
+	}
 });
 
 describe('console ratchet — planted violations', () => {

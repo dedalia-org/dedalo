@@ -802,6 +802,7 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_DEBUG_API_ERRORS',
 	'DEDALO_ACCESS_LOG',
 	'DEDALO_SLOW_REQUEST_MS',
+	'DEDALO_LOG_FORMAT',
 	'DEDALO_SUPERVISED',
 	// set by the code updater on its own pre-swap smoke-boot child, never by an operator
 	'DEDALO_SMOKE_BOOT',

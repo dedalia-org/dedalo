@@ -1,11 +1,10 @@
 {
 	"generated_by": "bun run scripts/source_census_baseline.ts console_baseline --update (AST census of the engine server corpus — scripts/lib/source_census.ts over test/helpers/door_census.ts engineServerFiles)",
-	"rule": "SHRINK-ONLY per-file ratchet: references to the global `console` outside the reasoned CLI/TTY entrypoints. Each entry is that file's count frozen at today's value; a file absent from the list is capped at 0. An entry may only go DOWN. Every counted site has a FINGERPRINT (`fingerprints`: its source text, comments stripped, hashed). A RELOCATION (an entry rose or a file is new, every one of its new sites carries a fingerprint that vanished elsewhere, and the total — and every zero-tier prefix total — is conserved: code moved) needs no flag but a --reason naming what moved where. Anything else is GROWTH — a trade (a new fingerprint paid for by a fix elsewhere) included — refused without --allow-regression and a --reason. Both reasons are appended to `raises`. The totals are also pinned in code (scripts/lib/source_census.ts totalCeiling / zeroTierCeiling). A file now BELOW its entry, or an entry for a gone file, is a GATE FAILURE: re-freeze with bun run scripts/source_census_baseline.ts console_baseline --update. DO NOT hand-edit. Gate: test/unit/console_ratchet.test.ts.",
+	"rule": "SHRINK-ONLY per-file ratchet: references to the global `console` outside the reasoned CLI/TTY entrypoints and the log sink. Each entry is that file's count frozen at today's value; a file absent from the list is capped at 0. An entry may only go DOWN. Every counted site has a FINGERPRINT (`fingerprints`: its source text, comments stripped, hashed). A RELOCATION (an entry rose or a file is new, every one of its new sites carries a fingerprint that vanished elsewhere, and the total — and every zero-tier prefix total — is conserved: code moved) needs no flag but a --reason naming what moved where. Anything else is GROWTH — a trade (a new fingerprint paid for by a fix elsewhere) included — refused without --allow-regression and a --reason. Both reasons are appended to `raises`. The totals are also pinned in code (scripts/lib/source_census.ts totalCeiling / zeroTierCeiling). A file now BELOW its entry, or an entry for a gone file, is a GATE FAILURE: re-freeze with bun run scripts/source_census_baseline.ts console_baseline --update. DO NOT hand-edit. Gate: test/unit/console_ratchet.test.ts.",
 	"files": {
 		"src/ai/api/settings.ts": 1,
 		"src/ai/identify/vision.ts": 3,
 		"src/ai/mcp/activity.ts": 1,
-		"src/ai/mcp/server.ts": 3,
 		"src/ai/mcp/tools/llm_map.ts": 1,
 		"src/ai/mcp/tools/media.ts": 1,
 		"src/ai/rag/bootstrap.ts": 2,
@@ -26,9 +25,7 @@
 		"src/core/ai/model_integrity.ts": 2,
 		"src/core/ai/model_manifest.ts": 2,
 		"src/core/ai/model_store.ts": 1,
-		"src/core/api/access_log.ts": 2,
 		"src/core/api/activity.ts": 1,
-		"src/core/api/dispatch.ts": 2,
 		"src/core/api/handlers/activity_log.ts": 1,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 1,
 		"src/core/api/handlers/dd_core_api/read.ts": 1,
@@ -76,8 +73,6 @@
 		"src/core/db/tx_runtime.ts": 4,
 		"src/core/diffusion_bridge/diffusion_delete.ts": 16,
 		"src/core/error_report/store.ts": 1,
-		"src/core/errors/log.ts": 3,
-		"src/core/errors/swallow.ts": 1,
 		"src/core/files/durable.ts": 1,
 		"src/core/geo/direct_tile_hosts.ts": 1,
 		"src/core/geo/direct_tile_hosts_loader.ts": 1,
@@ -96,13 +91,10 @@
 		"src/core/install/hierarchy_reset_debt.ts": 3,
 		"src/core/install/host/production/publication_host_verb.ts": 4,
 		"src/core/install/host/production/refresh_units_cli.ts": 6,
-		"src/core/install/install_probe.ts": 4,
 		"src/core/install/install_probe_failure.ts": 1,
 		"src/core/install/media_tree.ts": 6,
 		"src/core/install/runtime_paths.ts": 1,
 		"src/core/install/seed_build.ts": 2,
-		"src/core/install/step_loop.ts": 3,
-		"src/core/install/ui/console_capture.ts": 3,
 		"src/core/install/ui_plain/reporter.ts": 3,
 		"src/core/mailer/mailer.ts": 3,
 		"src/core/media/alternate_preflight.ts": 2,
@@ -285,8 +277,8 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 281,
-		"total": 890
+		"files": 273,
+		"total": 869
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": [
@@ -299,11 +291,6 @@
 		],
 		"src/ai/mcp/activity.ts": [
 			"fbaa34caf928"
-		],
-		"src/ai/mcp/server.ts": [
-			"8fc70afa121f",
-			"8fc70afa121f",
-			"f22ade076e22"
 		],
 		"src/ai/mcp/tools/llm_map.ts": [
 			"7c4d732f5efd"
@@ -407,16 +394,8 @@
 		"src/core/ai/model_store.ts": [
 			"d076579685d4"
 		],
-		"src/core/api/access_log.ts": [
-			"50e412639c3e",
-			"77b1f610dcda"
-		],
 		"src/core/api/activity.ts": [
 			"85982be10448"
-		],
-		"src/core/api/dispatch.ts": [
-			"99d57ea5efbb",
-			"cc99ecbed9f6"
 		],
 		"src/core/api/handlers/activity_log.ts": [
 			"ce6ad02dd10a"
@@ -648,14 +627,6 @@
 		"src/core/error_report/store.ts": [
 			"375534c83b05"
 		],
-		"src/core/errors/log.ts": [
-			"74c63e67139d",
-			"9fd0ce5b8120",
-			"e5c0855be9ae"
-		],
-		"src/core/errors/swallow.ts": [
-			"bb8d19494cf4"
-		],
 		"src/core/files/durable.ts": [
 			"03e749e11b18"
 		],
@@ -737,12 +708,6 @@
 			"b04c37119f8f",
 			"cd8c35c5eee1"
 		],
-		"src/core/install/install_probe.ts": [
-			"b3ffd777a2d1",
-			"b3ffd777a2d1",
-			"e622bec0afba",
-			"e622bec0afba"
-		],
 		"src/core/install/install_probe_failure.ts": [
 			"5b7eb36be26b"
 		],
@@ -760,16 +725,6 @@
 		"src/core/install/seed_build.ts": [
 			"2010e01479a1",
 			"37c9f6f6090b"
-		],
-		"src/core/install/step_loop.ts": [
-			"030836ed1cee",
-			"2ef971796310",
-			"302530a04923"
-		],
-		"src/core/install/ui/console_capture.ts": [
-			"36bb0907de9d",
-			"531b8f4c9b40",
-			"8d6b8bf22244"
 		],
 		"src/core/install/ui_plain/reporter.ts": [
 			"728150dbdb4c",
