@@ -29,3 +29,9 @@
 - **Gate reconciliation:** no parity gate replays `save_order`
   (`test/parity/ts_mutations_differential.test.ts` names it only in its header); no
   fixture change, no re-harvest.
+
+## Addendum 2026-12-20 — the expected set is the caller's visible children (P3-5)
+
+The completeness check now compares the list with the children the CALLER MAY SEE (record
+scope), not every child; hidden siblings keep their order slots. Superseding detail:
+WC-2026-12-20-save-order-scoped-slots.

@@ -318,6 +318,17 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`.
 
+- **An editor can reorder thesaurus terms when some siblings are outside their projects.**
+
+    Reordering the children of a term always failed with "the list of terms is out of date" when
+    one of its siblings belonged to a project the editor cannot see. The order is now checked
+    against the terms the editor sees. The visible terms swap the positions they already hold, and
+    the hidden ones keep theirs. If the visible terms have no distinct positions to swap, the save
+    is refused as outside your project scope and nothing changes; an administrator can reorder that
+    branch.
+
+    Wire contract: `WC-2026-12-20-save-order-scoped-slots`, `WC-2026-11-07-save-order-complete-list`.
+
 - **Closing an auction or bibliography preview stops its requests to the website.**
 
     A preview that was closed before it finished kept its place in the queue for that website and still sent its request later, which delayed everybody else's previews of the same site.
@@ -3399,7 +3410,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 119 entries"
+??? note "Wire contract — 120 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3518,6 +3529,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-projects-picker-record-allowlist`
     - `WC-2026-12-20-rag-partition-registry`
     - `WC-2026-12-20-rag-reconcile-store-unavailable`
+    - `WC-2026-12-20-save-order-scoped-slots`
     - `WC-2026-12-20-section-map-empty-role-fallback`
     - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
 
