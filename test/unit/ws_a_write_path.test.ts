@@ -28,7 +28,7 @@
 // were replaced by their twins from src/core/test_data/test_tld_tipo_map.json.
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import {
 	insertMatrixRecordWithCounter,

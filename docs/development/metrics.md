@@ -22,8 +22,8 @@ that only counts depends on nothing but this file (gated by
 that reads it. The endpoint reaches media jobs, background tools and the session
 gate, so code that records a metric imports `counter_store.ts`, never the
 endpoint: that would fuse the counting module into the endpoint's lazy import
-graph. Three older modules still count through the endpoint's re-export; they
-are listed by name in `ops_observability.test.ts`, and a new one is red.
+graph. The endpoint re-exports none of the store, and only `src/server.ts` (the
+route) may load it; `ops_observability.test.ts` holds both, so a new importer is red.
 
 | Function | Use |
 | --- | --- |

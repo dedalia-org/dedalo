@@ -41,7 +41,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { timeMachineHighWater } from '../../src/core/db/time_machine.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';

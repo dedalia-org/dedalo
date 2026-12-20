@@ -128,7 +128,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { isInTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { recordBulkPair } from '../../src/core/db/time_machine.ts';

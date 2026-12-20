@@ -68,7 +68,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';

@@ -70,7 +70,7 @@ import {
 } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { handleMapTile } from '../../src/core/api/map_tile.ts';
 import { SECURITY_HEADERS } from '../../src/core/api/static_asset.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';

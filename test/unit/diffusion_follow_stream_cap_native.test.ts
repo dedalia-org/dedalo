@@ -14,7 +14,7 @@
  * writes the suite database's diffusion jobs table (rows of this file's own fake element).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {

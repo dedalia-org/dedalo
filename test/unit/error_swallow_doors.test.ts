@@ -10,7 +10,7 @@ import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { ignoreRejection, reportDegraded } from '../../src/core/errors/swallow.ts';
 
 function counter(name: string): number {
@@ -71,7 +71,7 @@ function childRun(body: string): { exitCode: number; stdout: string; stderr: str
 }
 
 const DOORS = JSON.stringify(join(import.meta.dir, '../../src/core/errors/swallow.ts'));
-const COUNTERS = JSON.stringify(join(import.meta.dir, '../../src/core/api/counters.ts'));
+const COUNTERS = JSON.stringify(join(import.meta.dir, '../../src/core/api/counter_store.ts'));
 
 describe('ignoreRejection', () => {
 	test('a rejection is counted and handled; a resolution counts nothing', async () => {

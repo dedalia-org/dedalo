@@ -25,7 +25,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { getCounters, resetCountersForTests } from '../../src/core/api/counters.ts';
+import { getCounters, resetCountersForTests } from '../../src/core/api/counter_store.ts';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';

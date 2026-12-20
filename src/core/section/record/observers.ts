@@ -107,7 +107,7 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../../db/postgres.ts';

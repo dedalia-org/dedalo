@@ -14,22 +14,13 @@
 
 import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { globalAdminSessionFromCookie } from '../security/session_gate.ts';
 import { getCounters, opsGaugeProviders, requestLatency } from './counter_store.ts';
 import { getProcessPoison } from './process_health.ts';
 
-// The store this endpoint reads — re-exported for the importers that still name
-// this module (server.ts's boot wiring, db/pool.ts, observers.ts — pinned exactly in
-// ops_observability.test.ts — and tests); a module that only COUNTS imports
-// counter_store.ts, the leaf. It goes once none of them takes a store name from here.
-export {
-	type GaugeProvider,
-	getCounters,
-	incrementCounter,
-	observeRequest,
-	recordPoolWait,
-	registerOpsGauge,
-	resetCountersForTests,
-} from './counter_store.ts';
+// The store this endpoint reads lives in counter_store.ts, the import-free leaf. This
+// module re-exports none of it: a module that COUNTS imports the leaf, never the
+// endpoint (ops_observability.test.ts pins both — no re-export, and who loads this file).
 
 /** The full aggregated payload served by the endpoint. */
 export async function collectOpsCounters(): Promise<Record<string, unknown>> {
@@ -93,13 +84,6 @@ export async function handleCountersRequest(
 ): Promise<Response> {
 	// The Principal, resolved for THIS request — never the login-time session stamp
 	// (SEC-14: a demoted admin kept these counters for the session TTL).
-	// Dynamic import, CONVENTIONS §2 rationale 1 (cycle-breaking at a chokepoint):
-	// db/pool.ts still reaches this module (recordPoolWait, through the re-export
-	// until the hub-split lane moves it to counter_store.ts), and the gate resolves
-	// the Principal THROUGH postgres — a static edge here would fuse it into the DB
-	// component (import_scc_tripwire).
-	// Same posture as the gauge providers above (media/jobs, tools/background).
-	const { globalAdminSessionFromCookie } = await import('../security/session_gate.ts');
 	const session = await globalAdminSessionFromCookie(request.headers.get('cookie'));
 	if (session === null) {
 		// Converter-made (ERRORS_SPEC §4): the same 404 shape a route miss answers.

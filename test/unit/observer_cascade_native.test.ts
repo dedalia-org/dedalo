@@ -87,7 +87,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { recordTimeMachine } from '../../src/core/db/time_machine.ts';
 import { dbTimestamp } from '../../src/core/section/record/create_record.ts';

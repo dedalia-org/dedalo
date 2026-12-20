@@ -158,7 +158,7 @@ import { resolve } from 'node:path';
 import { answerOk, requireInSync } from '../../scripts/seed_build_child.ts';
 import { setField } from '../../src/ai/mcp/tools/fields_write.ts';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { tldHoldsNodes } from '../../src/core/db/dd_ontology.ts';

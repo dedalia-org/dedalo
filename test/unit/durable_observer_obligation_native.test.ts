@@ -43,7 +43,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import {
 	absorbComponentItemIds,

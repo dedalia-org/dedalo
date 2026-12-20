@@ -38,6 +38,7 @@ import { config, recordOntologyDataIoDefault } from './config/config.ts';
 import { projectRoot, readEnv } from './config/env.ts';
 import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
 import { AI_MODEL_URL_PREFIX, serveModelRequest } from './core/ai/model_store.ts';
+import { incrementCounter, registerOpsGauge } from './core/api/counter_store.ts';
 import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
 import { handleEnvironmentView } from './core/api/environment_view.ts';
@@ -2362,7 +2363,6 @@ export async function startServer() {
 		// evidence qualifier) — `url.*` doors are permanent and excluded from it.
 		{
 			const { registerSectionIdCoercionObserver } = await import('./core/concepts/section_id.ts');
-			const { incrementCounter } = await import('./core/api/counters.ts');
 			registerSectionIdCoercionObserver((source) =>
 				incrementCounter(`section_id_string_coercions.${source}`),
 			);
@@ -2571,7 +2571,6 @@ export async function startServer() {
 			const { getSubscriptionRegistry, validateSubscriptionContract } = await import(
 				'./core/section/record/observer_subscriptions.ts'
 			);
-			const { registerOpsGauge } = await import('./core/api/counters.ts');
 			registerOpsGauge('observers_registry', async () => {
 				const index = await getSubscriptionRegistry();
 				return {
@@ -2593,7 +2592,6 @@ export async function startServer() {
 		// request. The manifest prewarm is fire-and-forget: a failure only means
 		// the first get_dedalo_files pays the walk it used to pay every time.
 		void (async () => {
-			const { registerOpsGauge } = await import('./core/api/counters.ts');
 			const { relatedClosureStats } = await import('./core/relations/related.ts');
 			registerOpsGauge('relation_closure', async () => relatedClosureStats());
 			const { prewarmDedaloFilesManifest } = await import('./core/api/dedalo_files.ts');
@@ -2618,7 +2616,6 @@ export async function startServer() {
 				// boundary tripwire allows exactly two seams; this is the inversion).
 				const { countQueuedJobs, countRunningJobs } = await import('./diffusion/jobs/queue.ts');
 				const { getMaxRunners, isSchedulerPaused } = await import('./diffusion/jobs/scheduler.ts');
-				const { registerOpsGauge } = await import('./core/api/counters.ts');
 				registerOpsGauge('diffusion', async () => ({
 					queued: await countQueuedJobs(),
 					running: await countRunningJobs(),

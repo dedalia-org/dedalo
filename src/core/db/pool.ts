@@ -16,7 +16,7 @@ import {
 	resolvePgTransport,
 } from '../../config/pg_transport.ts';
 import { suiteDatabaseRefusal } from '../../config/suite_database.ts';
-import { recordPoolWait } from '../api/counters.ts';
+import { recordPoolWait } from '../api/counter_store.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { DEDICATED_CONNECTIONS_MAX, DEDICATED_SESSION_CONNECTIONS } from './connection_budget.ts';
 

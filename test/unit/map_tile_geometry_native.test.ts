@@ -44,7 +44,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { MapSourceBody } from '../../src/core/geo/map_source.ts';
 import { WMS_CRS } from '../../src/core/geo/map_source.ts';

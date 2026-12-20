@@ -34,7 +34,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
@@ -150,7 +150,7 @@ async function termTasks(): Promise<{ id: number; state: string }[]> {
 function childSave(ref: number, before: string, after: string): string {
 	return `
 await import(${repoModule('src/core/components/registry.ts')});
-const { getCounters } = await import(${repoModule('src/core/api/counters.ts')});
+const { getCounters } = await import(${repoModule('src/core/api/counter_store.ts')});
 const { mediaJobs } = await import(${repoModule('src/core/media/jobs.ts')});
 const { saveComponentData } = await import(${repoModule('src/core/section/record/save_component.ts')});
 const { spyOn } = await import('bun:test');

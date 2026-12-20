@@ -21,7 +21,7 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { catalogEntry } from '../../src/config/catalog/index.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { searchFailed } from '../../src/core/api/handlers/dd_external_api.ts';
 import { type DedaloError, isDedaloError } from '../../src/core/errors/index.ts';
 import { checkBreaker, recordFailure, resetBreakerForOrigin } from '../../src/external/breaker.ts';

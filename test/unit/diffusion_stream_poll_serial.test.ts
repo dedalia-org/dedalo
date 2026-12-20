@@ -10,7 +10,7 @@
  * opened/closed counters (the leak alarm the queue stream already had) converge on cancel.
  */
 import { describe, expect, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import {
 	buildJobFollowStream,
 	buildQueueFollowStream,

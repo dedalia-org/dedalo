@@ -15,14 +15,13 @@
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { logApiAccess } from '../../src/core/api/access_log.ts';
-import { incrementCounter as storeIncrement } from '../../src/core/api/counter_store.ts';
 import {
-	collectOpsCounters,
 	getCounters,
-	handleCountersRequest,
+	incrementCounter,
 	registerOpsGauge,
 	resetCountersForTests,
-} from '../../src/core/api/counters.ts';
+} from '../../src/core/api/counter_store.ts';
+import { collectOpsCounters, handleCountersRequest } from '../../src/core/api/counters.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import {
 	createSession,
@@ -62,7 +61,13 @@ describe('the counter store is a leaf', () => {
 		return [...links.edges.map((edge) => edge.specifier), ...(links.opaque ? ['<opaque>'] : [])];
 	};
 
-	test('counter_store.ts imports nothing; counters.ts (the endpoint) reads it', async () => {
+	/** The re-export edges of a source, by the same parser (`export … from`, `export * from`). */
+	const reexportsOf = (source: string) =>
+		parseLinks('src/core/api/probe.ts', source)
+			.edges.filter((edge) => edge.kind === 'reexport')
+			.map((edge) => edge.specifier);
+
+	test('counter_store.ts imports nothing; counters.ts (the endpoint) reads it and re-exports none of it', async () => {
 		const store = await Bun.file(
 			new URL('../../src/core/api/counter_store.ts', import.meta.url),
 		).text();
@@ -71,6 +76,39 @@ describe('the counter store is a leaf', () => {
 		).text();
 		expect(importsOf(store)).toEqual([]);
 		expect(importsOf(endpoint)).toContain('./counter_store.ts');
+		// No store name passes through the endpoint: a module that counts cannot reach the
+		// leaf by naming counters.ts (the re-export that carried the last three is gone).
+		expect(reexportsOf(endpoint)).toEqual([]);
+	});
+
+	test('OUTCOME: no runtime export of counters.ts is a store value (any spelling, any alias)', async () => {
+		// The parser check above reads `export … from`; a local `import { x } …; export { x }`
+		// or `export const inc = store.incrementCounter` passes the store through without
+		// one. The module objects cannot be spelled around: compare the exported VALUES.
+		const store = await import('../../src/core/api/counter_store.ts');
+		const endpoint = await import('../../src/core/api/counters.ts');
+		const storeValues = new Set<unknown>(Object.values(store));
+		expect(storeValues.size).toBeGreaterThan(5); // the store exports its API, so the empty set cannot pass
+		const passedThrough = Object.entries(endpoint)
+			.filter(([, value]) => storeValues.has(value))
+			.map(([name]) => name);
+		expect(passedThrough).toEqual([]);
+		// Control: the same comparison sees an aliased pass-through.
+		const aliased = { inc: store.incrementCounter, own: () => 0 };
+		expect(
+			Object.entries(aliased)
+				.filter(([, value]) => storeValues.has(value))
+				.map(([name]) => name),
+		).toEqual(['inc']);
+	});
+
+	test('the re-export reader sees both re-export forms (the "none" above is not a blind read)', () => {
+		const planted = [
+			"export { getCounters } from './counter_store.ts';",
+			"export * from './counter_store.ts';",
+			"import { a } from './a.ts';",
+		].join('\n');
+		expect(reexportsOf(planted)).toEqual(['./counter_store.ts', './counter_store.ts']);
 	});
 
 	test('the scan sees every import form (a leaf is not judged by a blind reader)', () => {
@@ -85,20 +123,14 @@ describe('the counter store is a leaf', () => {
 	});
 
 	/**
-	 * The modules that still load the ENDPOINT module (counters.ts) — each with why. A module
-	 * that only counts imports counter_store.ts; counters.ts re-exports the store only for
-	 * these. An EXACT, reviewed allowlist (file-granular): a new importer is red (it would
-	 * fuse itself into the endpoint's lazy graph) until this list is edited in review, and a
-	 * migrated one is red until it leaves it. The re-export goes once no listed importer
-	 * takes a STORE name through it — server.ts still does (its boot wiring), not only
-	 * handleCountersRequest.
+	 * The modules that load the ENDPOINT module (counters.ts) — each with why. A module that
+	 * only counts imports counter_store.ts (counters.ts re-exports none of it, pinned above).
+	 * An EXACT, reviewed allowlist (file-granular): a new importer is red (it would fuse
+	 * itself into the endpoint's graph) until this list is edited in review, and one that
+	 * stops loading it is red until it leaves it.
 	 */
 	const ENDPOINT_IMPORTERS: Readonly<Record<string, string>> = {
-		'src/server.ts':
-			'routes GET /api/v1/counters (handleCountersRequest); its boot wiring still takes incrementCounter / registerOpsGauge through the re-export — outside this lane, moves to counter_store.ts with its owner',
-		'src/core/db/pool.ts': 'recordPoolWait through the re-export — the hub-split lane moves it',
-		'src/core/section/record/observers.ts':
-			'incrementCounter through the re-export — owned by the observer lane, moves with it',
+		'src/server.ts': 'routes GET /api/v1/counters (handleCountersRequest) — the endpoint itself',
 	};
 
 	test('only the listed modules load counters.ts (the endpoint), exactly', () => {
@@ -113,10 +145,11 @@ describe('the counter store is a leaf', () => {
 		expect(importers).toEqual(Object.keys(ENDPOINT_IMPORTERS).sort());
 	});
 
-	test('the store and the endpoint re-export are ONE registry', () => {
+	test('the endpoint serves the store it reads (ONE registry)', async () => {
 		resetCountersForTests();
-		storeIncrement('leaf_probe_total', 2);
-		expect(getCounters().leaf_probe_total).toBe(2);
+		incrementCounter('leaf_probe_total', 2);
+		const payload = (await collectOpsCounters()) as { counters: Record<string, number> };
+		expect(payload.counters.leaf_probe_total).toBe(2);
 	});
 });
 

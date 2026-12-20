@@ -8,7 +8,7 @@
 		"src/ai/mcp/tools/media.ts": 3,
 		"src/ai/mcp/tools/records_write.ts": 8,
 		"src/core/api/activity.ts": 2,
-		"src/core/api/counters.ts": 3,
+		"src/core/api/counters.ts": 2,
 		"src/core/api/dispatch.ts": 3,
 		"src/core/api/handlers/core_read_gates.ts": 3,
 		"src/core/api/handlers/dd_area_maintenance_api.ts": 5,
@@ -249,7 +249,7 @@
 		"src/diffusion/plan/compile.ts": 1,
 		"src/diffusion/resolve/external_value.ts": 1,
 		"src/diffusion/runner.ts": 10,
-		"src/server.ts": 50,
+		"src/server.ts": 46,
 		"src/write_process_boot.ts": 4,
 		"tools/tool_export/server/activity.ts": 1,
 		"tools/tool_import_files/server/index.ts": 2,
@@ -267,7 +267,7 @@
 	},
 	"summary": {
 		"files": 262,
-		"total": 1497
+		"total": 1492
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": [
@@ -309,7 +309,6 @@
 			"88a051cb83cd"
 		],
 		"src/core/api/counters.ts": [
-			"759650a629bf",
 			"941ce4aa5f3e",
 			"9a7f1ed4dc39"
 		],
@@ -2153,7 +2152,6 @@
 		"src/server.ts": [
 			"00d96814b3ec",
 			"19b79d927a1e",
-			"1d0fd35431f5",
 			"2014ac4089a1",
 			"25b3994491b3",
 			"2ad103e85951",
@@ -2161,15 +2159,11 @@
 			"462317260a15",
 			"480ae0ed9881",
 			"4f7f8d72ea67",
-			"500897f99dad",
-			"500897f99dad",
-			"500897f99dad",
 			"508e90122ee9",
 			"52043635847a",
 			"58d91dd84d86",
 			"5ba652a76c6a",
 			"5caa7c6019f5",
-			"73f213cc4217",
 			"777864c0449d",
 			"7a4d6039a7af",
 			"8099f9cd9263",
@@ -2184,6 +2178,7 @@
 			"a63a0f02d9c5",
 			"a6c0a7d660ad",
 			"aa86eef3c331",
+			"b4fb33600b9c",
 			"b7f92aa136e9",
 			"bc0cd0f1c85d",
 			"bf8c076a1469",
@@ -2304,6 +2299,12 @@
 				"src/core/section/read.ts"
 			],
 			"reason": "Q3.5 relocation: the get_data strategy table moved 15 untagged import() sites of src/core/section/read.ts into per-strategy functions; the count is unchanged (80), only fingerprints moved."
+		},
+		{
+			"files": [
+				"src/server.ts"
+			],
+			"reason": "counter-store repoint: server.ts boot gauge/counter imports moved from lazy counters.ts loads to one static counter_store.ts import, which rewrote the enclosing boot statements' text; sites unchanged, count conserved or lower"
 		}
 	]
 }

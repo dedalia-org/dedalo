@@ -47,7 +47,7 @@ export const SCC_REASON_MIN_WORDS = 12;
  * is; a flagged raise must lower nothing here and raise this in the same reviewed change.
  * Lower it when the allowlist shrinks.
  */
-export const LAZY_SCC_CEILING = { components: 4, members: 276, lazy_edges: 388 } as const;
+export const LAZY_SCC_CEILING = { components: 4, members: 259, lazy_edges: 374 } as const;
 
 /** One measured knot: its files and the lazy edges with both ends inside it (`from -> to`). */
 export interface LazyKnot {

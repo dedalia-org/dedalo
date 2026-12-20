@@ -39,7 +39,7 @@ import {
 	spyOn,
 	test,
 } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { setExternalTransportDepsForTests } from '../../src/core/components/component_external/value.ts';
 import type { Ddo } from '../../src/core/concepts/ddo.ts';
 import { isGoverningDdo } from '../../src/core/concepts/governing_ddo.ts';

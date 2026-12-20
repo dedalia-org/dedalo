@@ -62,7 +62,7 @@
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sqoSchema } from '../../src/core/concepts/sqo.ts';
 import {

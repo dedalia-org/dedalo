@@ -43,7 +43,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
 import type { RelatedGraphIO, RelatedReference } from '../../src/core/relations/related.ts';
