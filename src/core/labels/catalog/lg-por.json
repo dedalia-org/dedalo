@@ -328,6 +328,7 @@
 	"error_rag_embedding_unavailable": "A pesquisa semântica não está disponível: o serviço de embeddings não respondeu",
 	"error_rag_generation_failed": "Não foi possível gerar a resposta fundamentada",
 	"error_rag_media_disabled": "A semelhança de imagens (RAG media) está desativada neste servidor",
+	"error_rag_store_unavailable": "Não foi possível ler a base de dados vetorial",
 	"error_rag_store_unsupported": "A pesquisa semântica não está disponível: a base de dados vetorial requer pgvector 0.8 ou mais recente",
 	"error_rate_limited": "Demasiados pedidos; tente novamente mais tarde",
 	"error_record_dataframe_unduplicable": "Este registo não pode ser duplicado: o seu campo dataframe '${component_tipo}' enquadra um registo que a cópia não pode possuir (${reason})",

@@ -108,11 +108,14 @@ export class RagQueue {
 
 	/**
 	 * The same marker write, for an OPERATOR job that must report what it really
-	 * queued (rag_drain --reindex): a failed write rejects instead of vanishing.
+	 * queued (rag_drain --reindex / --reconcile, the rag_index reconcile): a failed
+	 * write rejects instead of vanishing, and the answer says whether a marker was
+	 * WRITTEN — false for a locator that addresses no record (section_id < 1, no
+	 * tipo), which writes nothing and must not be counted as queued (audit P2-9).
 	 * Never call it from a save path — that is what `enqueue` is for.
 	 */
-	async enqueueOrThrow(locator: RecordLocator, op: RagQueueOp = 'index'): Promise<void> {
-		if (locator.sectionId < 1 || locator.sectionTipo === '') return;
+	async enqueueOrThrow(locator: RecordLocator, op: RagQueueOp = 'index'): Promise<boolean> {
+		if (locator.sectionId < 1 || locator.sectionTipo === '') return false;
 		await this.db.query(
 			`INSERT INTO rag_index_queue
 						(section_tipo, section_id, op, attempts, last_error, next_attempt_at, enqueued_at)
@@ -126,6 +129,7 @@ export class RagQueue {
 						enqueued_at = now()`,
 			[locator.sectionTipo, locator.sectionId, op],
 		);
+		return true;
 	}
 
 	/**

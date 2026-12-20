@@ -34,6 +34,12 @@ import { createHash } from 'node:crypto';
 import { config } from '../../config/config.ts';
 import { readString } from '../../config/readers.ts';
 import { incrementCounter } from '../../core/api/counter_store.ts';
+import {
+	type Readout,
+	readOk,
+	readUnavailable,
+	readValueOrThrow,
+} from '../../core/errors/index.ts';
 import { getTermByTipo } from '../../core/ontology/resolver.ts';
 import {
 	CLOSED_EGRESS_POLICY,
@@ -540,31 +546,40 @@ export class RagIndexer {
 	 * Reconcile a section: detect record-id PRESENCE drift between the matrix and
 	 * the vector store and enqueue corrections. matrix-only ids → index; vector-only
 	 * ids → delete. The matrix id source is injected (no @dedalo/search coupling).
+	 *
+	 * Both reads are AUTHORITATIVE (they feed index and delete markers): a vector
+	 * store that cannot be read is `rag.store_unavailable`, THROWN — never an empty
+	 * id set, which made every matrix record "missing" and queued a full re-embed
+	 * (audit P2-9). `enqueue` answers whether it WROTE a marker: only those count as
+	 * `enqueued`; a marker write that throws counts as `failed` (its first error is
+	 * returned for the report) and the sweep goes on — never "applied" on faith.
 	 */
 	async reconcileSection(
 		sectionTipo: string,
 		matrixIds: () => Promise<number[]>,
-		enqueue: (locator: RecordLocator, op: 'index' | 'delete') => Promise<void>,
-	): Promise<{ missing: number; orphan: number }> {
-		const out = { missing: 0, orphan: 0 };
+		enqueue: (locator: RecordLocator, op: RagCorrection) => Promise<boolean>,
+	): Promise<ReconcileSectionOutcome> {
+		const out: ReconcileSectionOutcome = {
+			missing: 0,
+			orphan: 0,
+			enqueued: 0,
+			failed: 0,
+			firstFailure: null,
+		};
 		if (!(await this.deps.config.sectionIsRagEnabled(sectionTipo))) return out;
 
 		const matrixSet = new Set(await matrixIds());
-		const vectorRows = await this.deps.store
-			.listSectionIds(sectionTipo)
-			.catch(() => [] as number[]);
-		const vectorSet = new Set(vectorRows);
-
-		for (const id of matrixSet) {
-			if (!vectorSet.has(id)) {
-				await enqueue({ sectionTipo, sectionId: id }, 'index');
-				out.missing++;
-			}
-		}
-		for (const id of vectorSet) {
-			if (!matrixSet.has(id)) {
-				await enqueue({ sectionTipo, sectionId: id }, 'delete');
-				out.orphan++;
+		const vectorSet = new Set(
+			readValueOrThrow(await readVectorSectionIds(this.deps.store, sectionTipo)),
+		);
+		for (const [sectionId, op] of presenceCorrections(matrixSet, vectorSet)) {
+			if (op === 'index') out.missing++;
+			else out.orphan++;
+			try {
+				if (await enqueue({ sectionTipo, sectionId }, op)) out.enqueued++;
+			} catch (error) {
+				out.failed++;
+				out.firstFailure ??= error;
 			}
 		}
 		return out;
@@ -580,6 +595,53 @@ export class RagIndexer {
 		} catch {
 			return '';
 		}
+	}
+}
+
+/** A presence correction: index a matrix-only record, delete a vector-only id. */
+export type RagCorrection = 'index' | 'delete';
+
+/** What one section's presence reconcile found and really queued (reconcileSection). */
+export interface ReconcileSectionOutcome {
+	/** Matrix records with no vector (an `index` correction each). */
+	missing: number;
+	/** Vector-only ids (a `delete` correction each). */
+	orphan: number;
+	/** Corrections whose marker was CONFIRMED written. */
+	enqueued: number;
+	/** Corrections whose marker write threw. */
+	failed: number;
+	/** The first of those errors, for the operator's report; null when none failed. */
+	firstFailure: unknown;
+}
+
+/** Matrix-only ids → index, then vector-only ids → delete. */
+function presenceCorrections(
+	matrixSet: ReadonlySet<number>,
+	vectorSet: ReadonlySet<number>,
+): Array<[number, RagCorrection]> {
+	const index = [...matrixSet].filter((id) => !vectorSet.has(id));
+	const orphans = [...vectorSet].filter((id) => !matrixSet.has(id));
+	return [
+		...index.map((id): [number, RagCorrection] => [id, 'index']),
+		...orphans.map((id): [number, RagCorrection] => [id, 'delete']),
+	];
+}
+
+/**
+ * AUTHORITATIVE READER (engineering/authoritative_readers.json): the ids of one section
+ * that hold at least one vector. A store that cannot be read answers `unavailable`
+ * carrying its error — never `[]`, which a presence reconcile reads as "no record is
+ * indexed" (audit P2-9).
+ */
+export async function readVectorSectionIds(
+	store: Pick<RagStore, 'listSectionIds'>,
+	sectionTipo: string,
+): Promise<Readout<number[]>> {
+	try {
+		return readOk(await store.listSectionIds(sectionTipo));
+	} catch (error) {
+		return readUnavailable('rag.store_unavailable', error);
 	}
 }
 

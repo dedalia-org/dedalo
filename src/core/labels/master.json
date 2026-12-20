@@ -328,6 +328,7 @@
 	"error_rag_embedding_unavailable": "Semantic search is unavailable: the embedding service did not answer",
 	"error_rag_generation_failed": "The grounded answer could not be generated",
 	"error_rag_media_disabled": "Image similarity (RAG media) is disabled on this server",
+	"error_rag_store_unavailable": "The vector database could not be read",
 	"error_rag_store_unsupported": "Semantic search is unavailable: the vector database needs pgvector 0.8 or newer",
 	"error_rate_limited": "Too many requests; try again later",
 	"error_record_dataframe_unduplicable": "This record cannot be duplicated: its dataframe field '${component_tipo}' frames a record the copy cannot own (${reason})",

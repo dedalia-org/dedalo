@@ -18,7 +18,7 @@
 		"src/ai/rag/embed_source.ts": 1,
 		"src/ai/rag/embedding_provider.ts": 1,
 		"src/ai/rag/image_source.ts": 7,
-		"src/ai/rag/indexer.ts": 11,
+		"src/ai/rag/indexer.ts": 10,
 		"src/ai/rag/multimodal_embedding_provider.ts": 3,
 		"src/ai/rag/queue.ts": 2,
 		"src/ai/rag/role_reader.ts": 1,
@@ -455,7 +455,7 @@
 	},
 	"summary": {
 		"files": 450,
-		"total": 1250,
+		"total": 1249,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
@@ -540,7 +540,6 @@
 			"3a1240b8a14b",
 			"775aabd6f43d",
 			"8ecf3eee8588",
-			"a0ae05b67c74",
 			"e490bb1025bf",
 			"ed7389852527",
 			"ed7389852527"

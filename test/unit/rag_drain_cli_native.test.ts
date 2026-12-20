@@ -113,6 +113,7 @@ describe('--reindex <section_tipo> (RCY-087 follow-up): every record of the sect
 		const queue = {
 			enqueueOrThrow: async (locator: { sectionTipo: string; sectionId: number }, op = 'index') => {
 				enqueued.push({ ...locator, op });
+				return true;
 			},
 		};
 		const outcome = await enqueueSectionReindex(queue, 'test3', async (tipo) =>
@@ -130,10 +131,20 @@ describe('--reindex <section_tipo> (RCY-087 follow-up): every record of the sect
 		const queue = {
 			enqueueOrThrow: async (locator: { sectionTipo: string; sectionId: number }) => {
 				if (locator.sectionId === 2) throw new Error('queue table unavailable');
+				return true;
 			},
 		};
 		const outcome = await enqueueSectionReindex(queue, 'test3', async () => [1, 2, 7]);
 		expect(outcome).toEqual({ records: 3, queued: 2, failed: 1 });
+	});
+
+	test('a marker the queue did NOT write (no addressable record) is not counted as queued (P2-9)', async () => {
+		const queue = {
+			enqueueOrThrow: async (locator: { sectionTipo: string; sectionId: number }) =>
+				locator.sectionId >= 1,
+		};
+		const outcome = await enqueueSectionReindex(queue, 'test3', async () => [0, 2, 7]);
+		expect(outcome).toEqual({ records: 3, queued: 2, failed: 0 });
 	});
 
 	test.if(DB_READY)(
@@ -168,6 +179,8 @@ describe('--reindex <section_tipo> (RCY-087 follow-up): every record of the sect
 				await expect(broken.enqueueOrThrow({ sectionTipo: 'test3', sectionId: 1 })).rejects.toThrow(
 					'refused',
 				);
+				// …and a locator that addresses no record writes nothing and SAYS so (P2-9).
+				expect(await broken.enqueueOrThrow({ sectionTipo: 'test3', sectionId: 0 })).toBe(false);
 				await broken.enqueue({ sectionTipo: 'test3', sectionId: 1 }); // the save-path twin never throws
 			} finally {
 				await clear();
@@ -203,6 +216,7 @@ describe('runRagDrainCli — the database-free exits', () => {
 					enqueue: async () => {},
 					enqueueOrThrow: async (locator) => {
 						if (locator.sectionId === failing) throw new Error('queue table unavailable');
+						return true;
 					},
 					drain: async () => {
 						drained++;

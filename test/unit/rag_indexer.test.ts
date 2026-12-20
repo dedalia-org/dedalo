@@ -319,10 +319,11 @@ describe('RagIndexer group hash-diff', () => {
 			async () => [1, 2], // matrix ids
 			async (loc, op) => {
 				enqueued.push({ id: loc.sectionId, op });
+				return true;
 			},
 		);
 		// matrix-only {1} → index ; vector-only {3} → delete ; {2} in both → nothing
-		expect(out).toEqual({ missing: 1, orphan: 1 });
+		expect(out).toEqual({ missing: 1, orphan: 1, enqueued: 2, failed: 0, firstFailure: null });
 		expect(enqueued).toContainEqual({ id: 1, op: 'index' });
 		expect(enqueued).toContainEqual({ id: 3, op: 'delete' });
 		expect(enqueued.find((e) => e.id === 2)).toBeUndefined();

@@ -14,6 +14,13 @@
 			"test": "test/unit/media_index_io_error_native.test.ts",
 			"answer": "throw",
 			"reads": "the dbs/ + pub/ trees the media_index reconcile applies a diff from"
+		},
+		{
+			"door": "src/ai/rag/indexer.ts",
+			"export": "readVectorSectionIds",
+			"test": "test/unit/rag_reconcile_store_fault_native.test.ts",
+			"answer": "unavailable",
+			"reads": "the ids holding a vector, which the RAG presence reconcile turns into index/delete markers: an unreadable vector store is never 'no record is indexed' (audit P2-9)"
 		}
 	]
 }

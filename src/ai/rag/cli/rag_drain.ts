@@ -31,9 +31,9 @@
 import '../../../core/components/registry.ts';
 import { sql } from '../../../core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
-import { isRagEnabled } from '../../api/settings.ts';
-import { buildRagIndexer } from '../indexer.ts';
+import { buildRagIndexer, type RagIndexer } from '../indexer.ts';
 import { buildRagQueue, ensureRagQueueTable } from '../queue.ts';
+import { isRagEnabled } from '../../api/settings.ts';
 
 /** Every record id of a section, from its own matrix table. */
 async function matrixIdsOf(sectionTipo: string, flag: string): Promise<number[]> {
@@ -47,20 +47,31 @@ async function matrixIdsOf(sectionTipo: string, flag: string): Promise<number[]>
 	return rows.map((row) => Number(row.section_id));
 }
 
-/** Enqueue presence-drift corrections for one section (see module doc). */
-async function reconcile(
-	queue: Pick<ReturnType<typeof buildRagQueue>, 'enqueue'>,
+/**
+ * Enqueue presence-drift corrections for one section (see module doc). Only markers
+ * CONFIRMED written count; a vector store that cannot be read throws
+ * `rag.store_unavailable` (never "every record missing" — audit P2-9).
+ * Exported for the gate; the CLI is its only production caller.
+ */
+export async function reconcileSectionMarkers(
+	queue: Pick<ReturnType<typeof buildRagQueue>, 'enqueueOrThrow'>,
 	sectionTipo: string,
-): Promise<void> {
-	const indexer = buildRagIndexer();
+	indexer: Pick<RagIndexer, 'reconcileSection'> = buildRagIndexer(),
+	ids: (sectionTipo: string) => Promise<number[]> = (tipo) => matrixIdsOf(tipo, 'reconcile'),
+): Promise<{ corrections: number; queued: number; failed: number }> {
 	const outcome = await indexer.reconcileSection(
 		sectionTipo,
-		() => matrixIdsOf(sectionTipo, 'reconcile'),
-		(locator, op) => queue.enqueue(locator, op),
+		() => ids(sectionTipo),
+		(locator, op) => queue.enqueueOrThrow(locator, op),
 	);
-	console.log(
-		`[rag] reconcile ${sectionTipo}: enqueued ${outcome.missing} missing index(es), ${outcome.orphan} orphan delete(s)`,
+	const corrections = outcome.missing + outcome.orphan;
+	reportQueued(
+		`reconcile ${sectionTipo}`,
+		`${outcome.missing} missing index(es), ${outcome.orphan} orphan delete(s)`,
+		{ total: corrections, queued: outcome.enqueued, failed: outcome.failed },
+		outcome.firstFailure,
 	);
+	return { corrections, queued: outcome.enqueued, failed: outcome.failed };
 }
 
 /**
@@ -74,25 +85,42 @@ export async function enqueueSectionReindex(
 ): Promise<{ records: number; queued: number; failed: number }> {
 	const sectionIds = await ids(sectionTipo);
 	let queued = 0;
+	let failed = 0;
 	let firstError: unknown = null;
 	for (const sectionId of sectionIds) {
 		try {
-			await queue.enqueueOrThrow({ sectionTipo, sectionId }, 'index');
-			queued++;
+			if (await queue.enqueueOrThrow({ sectionTipo, sectionId }, 'index')) queued++;
 		} catch (error) {
+			failed++;
 			firstError ??= error;
 		}
 	}
-	const failed = sectionIds.length - queued;
-	// What was REALLY written, never the id count: an operator re-runs on a shortfall.
-	console.log(`[rag] reindex ${sectionTipo}: queued ${queued} of ${sectionIds.length} record(s)`);
-	if (failed > 0) {
+	reportQueued(
+		`reindex ${sectionTipo}`,
+		`${sectionIds.length} record(s)`,
+		{ total: sectionIds.length, queued, failed },
+		firstError,
+	);
+	return { records: sectionIds.length, queued, failed };
+}
+
+/**
+ * What an operator job REALLY wrote, never the count it meant to: an operator re-runs on
+ * a shortfall, so the failed markers and their first cause are printed beside it.
+ */
+function reportQueued(
+	job: string,
+	scope: string,
+	counts: { total: number; queued: number; failed: number },
+	firstError: unknown,
+): void {
+	console.log(`[rag] ${job}: queued ${counts.queued} of ${counts.total} — ${scope}`);
+	if (counts.failed > 0) {
 		console.error(
-			`[rag] reindex ${sectionTipo}: ${failed} marker(s) NOT written — re-run --reindex. First cause:`,
+			`[rag] ${job}: ${counts.failed} marker(s) NOT written — re-run. First cause:`,
 			firstError,
 		);
 	}
-	return { records: sectionIds.length, queued, failed };
 }
 
 /**
@@ -162,6 +190,7 @@ export interface DrainCliDeps {
 	ensureTable: () => Promise<void>;
 	queue: () => Pick<ReturnType<typeof buildRagQueue>, 'enqueueOrThrow' | 'enqueue' | 'drain'>;
 	sectionIds?: (sectionTipo: string) => Promise<number[]>;
+	indexer?: () => Pick<RagIndexer, 'reconcileSection'>;
 }
 
 const PRODUCTION_DEPS: DrainCliDeps = {
@@ -184,19 +213,33 @@ export async function runRagDrainCli(
 	}
 	await deps.ensureTable();
 	const queue = deps.queue();
-	if (parsed.reconcileSectionTipo !== null) {
-		await reconcile(queue, parsed.reconcileSectionTipo);
-	}
-	const reindex =
-		parsed.reindexSectionTipo === null
-			? null
-			: await enqueueSectionReindex(queue, parsed.reindexSectionTipo, deps.sectionIds);
+	const failed = await queueOperatorJobs(queue, parsed, deps);
 	const result = await queue.drain({ batch: parsed.batch });
 	console.log(
 		`[rag] drain: ${JSON.stringify(result)}${result.ranSingleFlight ? '' : ' (another worker holds the lock)'}`,
 	);
 	// A shortfall is the run's outcome: exit non-zero, so a script sees it.
-	return reindex !== null && reindex.failed > 0 ? 1 : 0;
+	return failed > 0 ? 1 : 0;
+}
+
+/** Run the requested --reconcile / --reindex jobs; the markers that could NOT be written. */
+async function queueOperatorJobs(
+	queue: ReturnType<DrainCliDeps['queue']>,
+	parsed: { reconcileSectionTipo: string | null; reindexSectionTipo: string | null },
+	deps: DrainCliDeps,
+): Promise<number> {
+	let failed = 0;
+	if (parsed.reconcileSectionTipo !== null) {
+		const indexer = deps.indexer?.();
+		failed += (
+			await reconcileSectionMarkers(queue, parsed.reconcileSectionTipo, indexer, deps.sectionIds)
+		).failed;
+	}
+	if (parsed.reindexSectionTipo !== null) {
+		failed += (await enqueueSectionReindex(queue, parsed.reindexSectionTipo, deps.sectionIds))
+			.failed;
+	}
+	return failed;
 }
 
 // Entry point ONLY when invoked directly (`bun run src/ai/rag/cli/rag_drain.ts`):

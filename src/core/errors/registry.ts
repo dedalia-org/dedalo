@@ -1439,6 +1439,20 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// Thrown by the presence reconcile (src/ai/rag/indexer.ts reconcileSection, via
+	// the authoritative reader readVectorSectionIds) when the vector database cannot
+	// be read: before, the read answered [] and every matrix record read as
+	// "missing", queueing a full re-embed (audit P2-9). Retryable: the same sweep
+	// succeeds once the store answers.
+	'rag.store_unavailable': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_rag_store_unavailable',
+		message: 'The vector database could not be read',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: true,
+	},
 	'rag.media_disabled': {
 		category: 'unavailable',
 		status: 503,
