@@ -272,6 +272,15 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'bun run scripts/source_census_baseline.ts path_confinement_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth — ask resolveInside instead)',
 	},
 	{
+		id: 'knip_unused_export_baseline',
+		artifacts: ['engineering/knip_unused_export_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'knip_unused_export_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'knip_unused_export_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts knip_unused_export_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth — delete the export, or move a test-only symbol under `__test`)',
+	},
+	{
 		id: 'lazy_scc_allowlist',
 		artifacts: ['engineering/lazy_scc_allowlist.json'],
 		tier: 'hermetic',

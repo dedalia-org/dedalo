@@ -30,7 +30,6 @@
  * Exit 0 iff every enabled stage is green.
  */
 
-import { readFileSync } from 'node:fs';
 import { $ } from 'bun';
 import { removeScratchDir } from '../test/helpers/scratch_dir.ts';
 // One scratch root per verify run for the daemon suites (two lanes' verify in one tree used
@@ -241,6 +240,8 @@ const TRIPWIRES = [
 	'test/unit/authoritative_reader_registry.test.ts',
 	'test/unit/peer_boot_closure_tripwire.test.ts',
 	'test/unit/pg_quote_tripwire.test.ts',
+	'test/unit/dead_module_tripwire.test.ts',
+	'test/unit/knip_unused_export_census.test.ts',
 	'test/unit/error_taxonomy_tripwire.test.ts',
 	'test/unit/client_error_contract_tripwire.test.ts',
 	'test/unit/sw_tombstone_tripwire.test.ts',

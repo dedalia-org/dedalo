@@ -69,7 +69,6 @@
  * Gate: test/unit/subdatum_permission_native.test.ts ((h) and (i) describes).
  */
 
-import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { isConsultationOnlySection } from '../concepts/section.ts';
 import type { ElementNode } from '../relations/element_registry.ts';
 import { getPermissionGrant, inheritSubdatumPermission, type Principal } from './permissions.ts';

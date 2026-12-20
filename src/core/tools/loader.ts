@@ -38,7 +38,7 @@ export interface LoadedTool {
 	rootIndex: number;
 }
 
-const TOOL_NAME_PATTERN = /^tool_[a-z0-9_]+$/;
+export const TOOL_NAME_PATTERN = /^tool_[a-z0-9_]+$/;
 
 /** The loaded-tools registry, populated once. Null until the first load. */
 let loadedTools: Map<string, LoadedTool> | null = null;

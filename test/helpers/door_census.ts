@@ -40,7 +40,7 @@ import { join } from 'node:path';
 import { dirname, join as joinPosix, normalize as normalizePosix } from 'node:path/posix';
 import { parse } from '@babel/parser';
 import { thinReasonProblem } from '../../scripts/lib/reason_validator.ts';
-import { type AstNode, literalSpecifier, NOT_CODE_KEYS, nameOf } from './ast_walk.ts';
+import { type AstNode, literalSpecifier, NOT_CODE_KEYS, nameOf, walkAst } from './ast_walk.ts';
 
 export type { AstNode } from './ast_walk.ts';
 
@@ -565,7 +565,11 @@ export function parseModule(file: string, source: string): ParsedModule {
 	try {
 		const ast = parse(source, {
 			sourceType: 'module',
-			plugins: ['typescript', 'decorators-legacy'],
+			// A declaration file (`.d.ts`) is ambient: `const x: T;` without an initializer is legal there.
+			plugins: [
+				file.endsWith('.d.ts') ? ['typescript', { dts: true }] : 'typescript',
+				'decorators-legacy',
+			],
 		});
 		return {
 			program: ast.program as unknown as AstNode,
@@ -819,4 +823,144 @@ export function plantedMismatches(
 		}
 	}
 	return wrong;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Liveness references: every module a file NAMES, whatever it does with it
+// ---------------------------------------------------------------------------
+
+/** `import.meta.dir` / `import.meta.dirname`: the directory a path is built from. */
+function isImportMetaDir(node: AstNode | undefined): boolean {
+	if (node?.type !== 'MemberExpression') return false;
+	const object = node.object as AstNode;
+	const property = node.property as AstNode;
+	return (
+		object.type === 'MetaProperty' &&
+		property.type === 'Identifier' &&
+		(property.name === 'dir' || property.name === 'dirname')
+	);
+}
+
+/** `import.meta.url`. */
+function isImportMetaUrl(node: AstNode | undefined): boolean {
+	if (node?.type !== 'MemberExpression') return false;
+	const property = node.property as AstNode;
+	return (
+		(node.object as AstNode).type === 'MetaProperty' &&
+		property.type === 'Identifier' &&
+		property.name === 'url'
+	);
+}
+
+/** Every argument a string literal: their values, or null. */
+function literalArguments(args: readonly unknown[]): string[] | null {
+	const values = args.map((argument) => literalSpecifier(argument));
+	return values.every((value): value is string => typeof value === 'string') ? values : null;
+}
+
+/**
+ * The module paths a node NAMES as a file to run, relative to its own file:
+ * `new URL('./x.ts', import.meta.url)` (a Worker or a child named by URL) and
+ * `join|resolve(import.meta.dir, 'lib', 'x.ts')` (a child spawned by path).
+ */
+function namedRunPath(node: AstNode): string | null {
+	if (node.type === 'NewExpression') {
+		const callee = node.callee as AstNode;
+		const args = node.arguments as AstNode[];
+		if (callee.type !== 'Identifier' || callee.name !== 'URL' || !isImportMetaUrl(args[1]))
+			return null;
+		return literalSpecifier(args[0]);
+	}
+	if (node.type !== 'CallExpression') return null;
+	const callee = node.callee as AstNode;
+	const name = callee.type === 'Identifier' ? callee.name : null;
+	if (name !== 'join' && name !== 'resolve') return null;
+	const args = node.arguments as AstNode[];
+	if (!isImportMetaDir(args[0])) {
+		// `join('scripts', 'ops', 'x.ts')`: a child named from the REPOSITORY root (a spawn's cwd).
+		const segments = literalArguments(args);
+		return segments !== null && REPO_RUN_ROOT.test(segments[0] ?? '')
+			? `${REPO_SPECIFIER}${segments.join('/')}`
+			: null;
+	}
+	const rest = literalArguments(args.slice(1));
+	if (rest === null || rest.length === 0) return null;
+	return `./${rest.join('/')}`;
+}
+
+/** The top directories a repository-root run path starts with. */
+const REPO_RUN_ROOT = /^(src|scripts|tools)$/;
+
+/** The prefix of a specifier named from the repository root, not from the naming file. */
+const REPO_SPECIFIER = 'repo:';
+
+/**
+ * An argv that RUNS a repository module: `[bun, 'run', 'scripts/x.ts', …]` — the
+ * element after a literal `'run'`, when it is a literal `src|scripts|tools/….ts` path.
+ */
+function argvRunPaths(node: AstNode): string[] {
+	if (node.type !== 'ArrayExpression') return [];
+	const elements = node.elements as (AstNode | null)[];
+	const named: string[] = [];
+	elements.forEach((element, index) => {
+		if (index === 0 || literalSpecifier(elements[index - 1] ?? undefined) !== 'run') return;
+		const value = literalSpecifier(element ?? undefined)?.replace(/^\.\//, '');
+		if (value !== undefined && value !== null && /^(src|scripts|tools)\/.+\.ts$/.test(value))
+			named.push(`${REPO_SPECIFIER}${value}`);
+	});
+	return named;
+}
+
+/**
+ * Every specifier a module NAMES — for LIVENESS, not evaluation order: its
+ * runtime edges (static, re-export, `import()`, `require()`), its TYPE-only
+ * imports and re-exports (a type module is alive while a type is read from it),
+ * `import('x')` in a type position, and a file named to run (`new URL(lit,
+ * import.meta.url)`, `join(import.meta.dir, …lits)`, a repository-root
+ * `join('scripts', …lits)`, an argv `[…, 'run', 'scripts/x.ts']` — those two
+ * as `repo:<path>`). Relative specifiers
+ * resolve with `resolveSpecifier`; a non-literal name is opaque and named nowhere.
+ */
+export function referencedSpecifiers(file: string, source: string): string[] {
+	const program = parseProgram(file, source);
+	const named = parseLinks(file, source).edges.map((edge) => edge.specifier);
+	for (const statement of program.body as AstNode[]) {
+		const declares = /^(ImportDeclaration|ExportNamedDeclaration|ExportAllDeclaration)$/.test(
+			statement.type,
+		);
+		const from = declares ? (statement.source as AstNode | null | undefined) : null;
+		if (from?.type === 'StringLiteral') named.push(String(from.value));
+	}
+	walkAst(program, [], (node: AstNode) => {
+		if (node.type === 'TSImportType') {
+			// Babel 8 holds the specifier in `source`; older trees in `argument` (a TSLiteralType).
+			const argument = (node.source ?? node.argument) as AstNode | undefined;
+			const literal = argument?.type === 'TSLiteralType' ? (argument.literal as AstNode) : argument;
+			const value = literal === undefined ? null : literalSpecifier(literal);
+			if (value !== null) named.push(value);
+			return;
+		}
+		const run = namedRunPath(node);
+		if (run !== null) named.push(run);
+		named.push(...argvRunPaths(node));
+	});
+	return [...new Set(named)];
+}
+
+/** file → the corpus files it names (`referencedSpecifiers`, resolved). Every file is a node. */
+export function referenceGraph(sources: ReadonlyMap<string, string>): Map<string, string[]> {
+	const graph = new Map<string, string[]>();
+	for (const [file, source] of sources) {
+		const targets = referencedSpecifiers(file, source)
+			.map((specifier) =>
+				specifier.startsWith(REPO_SPECIFIER)
+					? sources.has(specifier.slice(REPO_SPECIFIER.length))
+						? specifier.slice(REPO_SPECIFIER.length)
+						: null
+					: resolveSpecifier(file, specifier, sources),
+			)
+			.filter((target): target is string => target !== null);
+		graph.set(file, [...new Set(targets)]);
+	}
+	return graph;
 }

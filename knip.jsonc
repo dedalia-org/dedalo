@@ -1,0 +1,43 @@
+{
+	// knip — the module-graph measure behind knip_unused_export_census (plan Q6.3,
+	// scripts/lib/knip_census.ts). Run in PRODUCTION mode: an entry or project glob with
+	// `!` is production code; the test tree is an entry only outside that mode, so a test
+	// reaching an export does not keep it alive (a symbol a gate needs goes under the
+	// `__test` export, see engineering/CONVENTIONS.md §3). `files` is included: a module
+	// only a test reaches is alive to dead_module_tripwire (it roots the suite) but is
+	// production-dead, and counts here. The gate holds this file to these four keys: an
+	// `ignore*` key would hide a finding without a reason. publication/* daemons are
+	// separate packages (own package.json), not this one. A production entry missing
+	// below fails LOUD, never quiet: its files, exports and dependencies count as unused.
+	"$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+	"entry": [
+		"src/server.ts!",
+		"src/write_process_boot.ts!",
+		"src/ai/mcp/server.ts!",
+		"tools/*/server/index.ts!",
+		"scripts/**/*.ts!",
+		"install/**/*.ts!",
+		"test/**/*.ts"
+	],
+	"project": [
+		"src/**/*.ts!",
+		"tools/*/server/**/*.ts!",
+		"scripts/**/*.ts!",
+		"install/**/*.ts!",
+		"test/**/*.ts"
+	],
+	"include": [
+		"files",
+		"exports",
+		"types",
+		"nsExports",
+		"nsTypes",
+		"enumMembers",
+		"duplicates",
+		"dependencies",
+		"devDependencies",
+		"unlisted",
+		"binaries",
+		"unresolved"
+	]
+}

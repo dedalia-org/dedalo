@@ -135,8 +135,7 @@ instance (declared in `section.js`):
 
 ### The `entries` array (the page of rows)
 
-The read engine's envelope (`SECTIONS_ENVELOPE_TYPO = 'sections'`,
-`src/core/concepts/sections.ts`) is a single `data` item with `typo:
+The read engine's envelope (`src/core/section/read.ts`) is a single `data` item with `typo:
 'sections'` whose `entries` is the page of records. Each entry is a locator
 plus a `paginated_key` (its absolute position = `offset + row_index`, used to
 navigate straight to that record in edit mode), built by `readSectionRows()`:

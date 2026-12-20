@@ -80,7 +80,6 @@
  * test/unit/relation_index_context_native.test.ts (the carve-out).
  */
 
-import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';

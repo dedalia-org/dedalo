@@ -22,17 +22,6 @@
  * in-process cache with correct invalidation (spec §4).
  */
 
-import { z } from 'zod';
-
-/**
- * Tipo codes: `letters+digits`, bounded — §7.6 gate shape.
- *
- * RE-EXPORTED, not redefined (as LANG_PATTERN below): the definition moved down
- * to the leaf `src/config/tipo_code.ts` because config validates tipos itself
- * (EXCLUDE_DIFFUSION_ELEMENTS, `src/config/element_tipo_list.ts`). ONE copy.
- */
-import { TIPO_PATTERN } from '../../config/tipo_code.ts';
-
 /**
  * Language codes: 'lg-*' or the 'all' sentinel — §7.6 gate shape.
  *
@@ -43,6 +32,14 @@ import { TIPO_PATTERN } from '../../config/tipo_code.ts';
  * ("link, never duplicate").
  */
 export { isValidLang, LANG_PATTERN } from '../../config/lang_code.ts';
+
+/**
+ * Tipo codes: `letters+digits`, bounded — §7.6 gate shape.
+ *
+ * RE-EXPORTED, not redefined (as LANG_PATTERN below): the definition moved down
+ * to the leaf `src/config/tipo_code.ts` because config validates tipos itself
+ * (EXCLUDE_DIFFUSION_ELEMENTS, `src/config/element_tipo_list.ts`). ONE copy.
+ */
 export { isValidTipo, TIPO_PATTERN } from '../../config/tipo_code.ts';
 
 /**
@@ -59,28 +56,3 @@ export const TLD_PATTERN = /^[a-z]{2,}$/;
 export function isValidTld(candidate: unknown): candidate is string {
 	return typeof candidate === 'string' && TLD_PATTERN.test(candidate);
 }
-
-export const tipoSchema = z.string().regex(TIPO_PATTERN, 'invalid ontology tipo');
-export type Tipo = z.infer<typeof tipoSchema>;
-
-/**
- * An ontology node as this server consumes it. Deliberately minimal for the
- * first milestone; grows with the resolver in Phase 1/2.
- */
-export const ontologyNodeSchema = z
-	.object({
-		tipo: z.string(),
-		/** Behavior/class name, e.g. 'component_input_text', 'section', 'area_thesaurus'. */
-		model: z.string(),
-		/** Parent tipo in the ontology tree. */
-		parent: z.string().nullable().optional(),
-		/** Per-node configuration JSON (request_config lives under properties.source). */
-		properties: z.record(z.string(), z.unknown()).nullable().optional(),
-		/** Human labels by language. */
-		label: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
-		/** Whether component data is language-translatable. */
-		translatable: z.boolean().optional(),
-	})
-	.passthrough();
-
-export type OntologyNode = z.infer<typeof ontologyNodeSchema>;

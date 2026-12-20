@@ -256,8 +256,9 @@ same row can never observe the same pre-increment count. The counter lives in
 the **`meta`** column, e.g. `{"dd750":[{"count":3}]}`. Imports and migrations
 that carry explicit ids are absorbed by `absorbComponentItemIds()`, which
 raises the counter to `GREATEST(persisted, incoming max)` — **never lowers
-it** — so original ids survive without future collision. See the counter-law
-note in `src/core/concepts/section_record.ts`.
+it** — so original ids survive without future collision. See the counter law at
+`allocateComponentItemId()` and `absorbComponentItemIds()` in
+`src/core/db/matrix_write.ts`.
 
 !!! tip "Why ids matter — dataframes and Time Machine"
     Because ids are **never recycled**, the [dataframe](../components/component_dataframe.md)

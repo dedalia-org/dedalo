@@ -282,3 +282,36 @@ cycle that indicates wrong layering — is a defect: fix the layering.
 Tripwires scan RAW SOURCE (not the runtime graph) precisely because dynamic
 edges are invisible to static analysis; keep seam-class imports inside their
 ledgered files or the gates fail.
+
+## 3. Test-only exports (plan Q6.3)
+
+A production module in `src/` or `tools/<tool>/server/` exports what PRODUCTION
+code uses. Every other export is dead code that only looks alive, and
+`knip_unused_export_census` counts it. It reads knip's module graph in production
+mode (`knip.jsonc`, `scripts/lib/knip_census.ts`), where a test is not an entry. It
+also counts two more kinds of site:
+
+- a whole module that only tests reach. `dead_module_tripwire` treats it as alive,
+  because it roots the suite;
+- an export behind one of knip's escape tags (`@internal`, `@public`, `@beta`,
+  `@alias`), which knip never reports. Do not tag an export to quiet the census:
+  use `__test`.
+
+A gate that needs an internal symbol (a pure helper, a constant, a parser stage)
+reaches it through ONE export, `__test`:
+
+```ts
+export const __test = { normalizeEntry, MAX_DEPTH };
+```
+
+and imports it as `import { __test } from '…/module.ts'`. That one name is not
+counted, and the gate holds what it may hold:
+
+- It is a `const` initialised by an object literal of references to the module's
+  OWN bindings. An imported binding would keep another module's export alive.
+- A test imports it, and EACH member is read by some test (`__test.x`, or
+  destructured). A member no test reads is dead code parked inside the object.
+
+A NEW unused export is a regression. Delete it, or move it under `__test` if a
+test genuinely needs it. Moving or renaming an export is a relocation, banked with
+`--reason`.

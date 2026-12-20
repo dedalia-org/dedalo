@@ -199,8 +199,8 @@
  * updateMatrixRecord) — this module owns the contract, not the statements.
  *
  * NOT a class on purpose: the PHP class shape (per-request instance singleton,
- * lazy JSON decode) is PHP-runtime machinery — see concepts/section_record.ts
- * for the mapping of the concept onto TS.
+ * lazy JSON decode) is PHP-runtime machinery — see section_record/index.ts for
+ * the mapping of the concept onto TS.
  */
 
 import { incrementCounter } from '../api/counter_store.ts';

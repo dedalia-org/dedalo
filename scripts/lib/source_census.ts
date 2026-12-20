@@ -47,6 +47,7 @@ import {
 	type SourceFile,
 	stronglyConnected,
 } from '../../test/helpers/door_census.ts';
+import { knipUnusedExportCensus } from './knip_census.ts';
 import type { LazyKnot } from './lazy_scc_allowlist.ts';
 import { thinReasonProblem } from './reason_validator.ts';
 import { ZERO_TIER } from './throw_census.ts';
@@ -3015,6 +3016,17 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 			"inline path-confinement tests outside the one judge (`resolveInside`, src/core/security/path_confinement.ts): a `startsWith` whose argument is a prefix ending in the path separator (`x.startsWith(root + sep)`, `` `${root}${sep}` ``, `path.sep`, an aliased `sep` import) and a `startsWith('..')` (the `relative()`-escape test)",
 		measure: pathConfinementCensus,
 		exempt: new Set([PATH_CONFINEMENT_JUDGE]),
+	},
+	{
+		id: 'knip_unused_export_baseline',
+		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode). Lower it
+		// when the census shrinks.
+		totalCeiling: 3943,
+		baseline: 'engineering/knip_unused_export_baseline.json',
+		gate: 'test/unit/knip_unused_export_census.test.ts',
+		counts:
+			"production exports no production module reaches — knip's module graph in production mode (scripts/lib/knip_census.ts): unused exports, types, namespace members, enum members and duplicate exports; the one `__test` export is not counted (its own leg holds that a test reaches it)",
+		measure: knipUnusedExportCensus,
 	},
 ];
 

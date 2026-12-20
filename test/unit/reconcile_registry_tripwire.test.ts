@@ -39,6 +39,8 @@ import {
 	reconcileGauge,
 	validateDefinition,
 } from '../../src/core/reconcile/registry.ts';
+import type { AstNode } from '../helpers/ast_walk.ts';
+import { parseModule, resolveSpecifier } from '../helpers/door_census.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
@@ -81,8 +83,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		'THE REGISTRY ITSELF (reconcileGauge is the ops gauge provider, not a reconcile)',
 	'src/core/security/session_media.ts':
 		"reconcileIsSafeHere: a configuration PREDICATE guarding the auth-marker prune (is MEDIA_PATH this process's own?) — decides whether protection.ts may prune, compares no stores",
-	'scripts/repair_tm_test_tail.ts':
-		'ONE-STORE data repair (matrix_time_machine timestamps of a measured id span, DEC-03), no second store is compared',
 	'scripts/test_db_setup.ts':
 		'inspectDropTarget: the suite-database builder asking a database for its own dedalo_test_marker before dropping it — a refusal probe, not a store comparison',
 	'src/core/area_maintenance/widgets/reconcile_status.ts':
@@ -133,6 +133,31 @@ const REGISTERED = await registerAllReconciles();
 const ALL_RECONCILES = await loadAllReconciles();
 const SOURCES = new Set(REGISTERED.flatMap((definition) => definition.sources));
 
+/**
+ * A re-export FACADE of a registered source (a peer's lazy `<peer>/api/` door, Q2) is
+ * covered by that source. This is DERIVED from the AST, never a hand-listed row: every
+ * statement is an `export … from` whose module is a registered source. With one local
+ * declaration the file is judged like any other hit.
+ */
+function isSourceFacade(path: string, source: string): boolean {
+	const body = parseModule(path, source).program.body as AstNode[];
+	return (
+		body.length > 0 &&
+		body.every((statement) => {
+			const from = statement.source as AstNode | null | undefined;
+			if (
+				(statement.type !== 'ExportNamedDeclaration' &&
+					statement.type !== 'ExportAllDeclaration') ||
+				from === null ||
+				from === undefined
+			) {
+				return false;
+			}
+			return resolveSpecifier(path, String(from.value), SOURCES) !== null;
+		})
+	);
+}
+
 describe('reconcile registry census (S-10)', () => {
 	test('the classifier fires on a synthetic offender (positive control) and stays quiet on prose', () => {
 		expect(
@@ -157,6 +182,20 @@ describe('reconcile registry census (S-10)', () => {
 		expect(isReconcileShaped('src/x/foo.ts', 'const r = await reconcileFooBar();')).toBeNull();
 	});
 
+	test('a re-export facade of a registered source is covered; one local declaration is not', () => {
+		const source = [...SOURCES].sort().find((path) => path.startsWith('src/')) as string;
+		expect(source.startsWith('src/')).toBe(true);
+		const from = 'src/zz_planted/reconcile.ts';
+		const specifier = `../${source.slice('src/'.length)}`;
+		expect(isSourceFacade(from, `export { X } from '${specifier}';`)).toBe(true);
+		expect(isSourceFacade(from, `export * from '${specifier}';`)).toBe(true);
+		expect(
+			isSourceFacade(from, `export { X } from '${specifier}';\nexport function reconcileY() {}`),
+		).toBe(false);
+		expect(isSourceFacade(from, "export { X } from '../core/not_a_source.ts';")).toBe(false);
+		expect(isSourceFacade(from, '')).toBe(false);
+	});
+
 	test('the corpus walk is real: a floor on files scanned and on hits', () => {
 		expect(CORPUS.scanned).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
 		expect(CORPUS.hits.length).toBeGreaterThan(5);
@@ -164,7 +203,10 @@ describe('reconcile registry census (S-10)', () => {
 
 	test('every reconcile-shaped module is a registered definition source, or an ENUMERATED exemption', () => {
 		const unaccounted = CORPUS.hits.filter(
-			(hit) => !SOURCES.has(hit.path) && EXEMPT[hit.path] === undefined,
+			(hit) =>
+				!SOURCES.has(hit.path) &&
+				EXEMPT[hit.path] === undefined &&
+				!isSourceFacade(hit.path, readFileSync(join(ROOT, hit.path), 'utf8')),
 		);
 		expect(
 			unaccounted.map((hit) => `${hit.path} (${hit.why})`),

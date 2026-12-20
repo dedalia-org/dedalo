@@ -1900,11 +1900,6 @@ else {
 			reason:
 				'every site runs INSIDE page.evaluate: a browser-side import of a SERVED client URL (/dedalo/core/common/js/instances.js, tools_common/js/tool_common.js) in headless Chrome — not a server module, no matrix writer (same shape as tool_viewport_check).',
 		},
-		'scripts/update_probe_ui_proof.ts': {
-			sites: 1,
-			reason:
-				'inside page.evaluate: the browser imports the SERVED update_code_phases.js by URL to prove the served bytes — client code in headless Chrome, no matrix writer.',
-		},
 	};
 
 	/**
