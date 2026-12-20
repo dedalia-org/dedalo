@@ -26,6 +26,8 @@
  *               (human_write_scope_tripwire), out of this map's question.
  */
 
+import type { ScopeCheckedEmitter } from './scope_ledger.ts';
+
 export type RecordScopePosture =
 	| { records: 'scoped'; via: string }
 	| { records: 'own'; via: string }
@@ -189,4 +191,153 @@ export const RECORD_SCOPE_POSTURE: ReadonlyMap<string, RecordScopePosture> = new
 	['dd_mcp_api:agent_chat', { records: 'delegates', to: 'mcp:<tool> via ai/agent/loop.ts' }],
 	['dd_mcp_api:agent_chat_stream', { records: 'delegates', to: 'mcp:<tool> via ai/agent/loop.ts' }],
 	['dd_mcp_api:agent_apply', write('applies a change plan through the write tools')],
+]);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OPTION EMITTERS (Q5.9, P2-4)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * How one RECORD-OPTION shape is scoped. A record-option shape is a type that
+ * carries a DISPLAY member (`label`, `term`, `title`, `name`, `full_name`)
+ * beside a record ADDRESS — a member typed as one (`{ section_tipo, section_id }`
+ * inline, any `*Locator` type, a declared type with both keys, arrays/unions of
+ * them) or the two keys as direct siblings — an option a picker offers, a label a
+ * list value shows. The class leaked once: the projects picker enumerated dd153
+ * raw and offered labels/ids the caller's dd478 list excluded (P2-4) while every
+ * door refused the record. The set is DERIVED from the source
+ * (record_scope_doors_tripwire: an AST census over src/ + tools/), so a new
+ * option shape is red until it is classified here. HONEST LIMIT: the census
+ * reads declared TYPES — an option built as an untyped object literal, or whose
+ * display key is none of the five, is not seen.
+ *
+ *   checked    Built outside the assembler, so it calls the emitter check
+ *              (scope_ledger.ts assertEmissionScoped) as `emitter` — a member
+ *              of SCOPE_CHECKED_EMITTERS whose call lives in the shape's file.
+ *   assembler  Every option is a row of the assembler built WITH the principal
+ *              (projects + dd478 + record ACL in one statement) — `via`.
+ *   exempt     Not an enumeration of a scoped section — `reason`.
+ *   open       AN UNJUDGED ENUMERATION, KNOWN: it enumerates a section outside
+ *              the assembler and calls no emitter check — `reason` names the
+ *              gap. The tripwire pins the open set shrink-only: a new shape
+ *              cannot be parked here.
+ */
+export type OptionEmitterPosture =
+	| { kind: 'checked'; emitter: ScopeCheckedEmitter }
+	| { kind: 'assembler'; via: string }
+	| { kind: 'exempt'; reason: string }
+	| { kind: 'open'; reason: string };
+
+/** Every record-option shape (`<file>#<type>`) → its posture. */
+export const OPTION_EMITTER_POSTURE: ReadonlyMap<string, OptionEmitterPosture> = new Map<
+	string,
+	OptionEmitterPosture
+>([
+	[
+		'src/core/relations/filter_projects.ts#AuthorizedProject',
+		{ kind: 'checked', emitter: 'filter_projects.authorized_projects' },
+	],
+	[
+		'src/core/relations/filter_projects.ts#FilterDatalistItem',
+		{ kind: 'checked', emitter: 'filter_projects.authorized_projects' },
+	],
+	[
+		'src/core/relations/datalist.ts#DatalistItem',
+		{
+			kind: 'assembler',
+			via: 'buildTargetStatements → buildSearchSql { principal } (PHP COMP-01); the cache key is the statement fingerprint, so dd478 is in it',
+		},
+	],
+	[
+		'src/core/relations/select_lang.ts#SelectLangDatalistItem',
+		{
+			kind: 'exempt',
+			reason:
+				'the configured project languages (DEDALO_PROJECTS_DEFAULT_LANGS) resolved to lg1 records — a system vocabulary named by configuration, not an enumeration of a scoped section',
+		},
+	],
+	[
+		'src/core/components/component_text_area/tags_persons.ts#PersonTagElement',
+		{
+			kind: 'exempt',
+			reason:
+				'persons are PORTAL TARGETS stored on owners the caller reads: the host (scoped by its door) and the related records, whose feed is the assembler with the principal (scopedRelatedSections / relatedRecordsFeed, WC-2026-11-28-text-area-emit-persons-scoped); an ordinary portal target is not record-scoped (scope_ledger.ts header)',
+		},
+	],
+	[
+		'src/core/components/component_text_area/tags_info.ts#TagTermElement',
+		{
+			kind: 'exempt',
+			reason:
+				"the host's OWN stored tag locators (the host record scoped by its door), each labelled through the shared relation-list term resolver (getTermByLocator) — relation targets the host holds, not an enumeration; an ordinary relation target is not record-scoped (scope_ledger.ts header)",
+		},
+	],
+	[
+		'src/core/relations/related.ts#CalculatedReference',
+		{ kind: 'checked', emitter: 'related.labelOfReference' },
+	],
+	[
+		'src/core/api/activity.ts#ActivityRow',
+		{
+			kind: 'exempt',
+			reason:
+				"the caller's OWN jobs (dd_utils_api get_activity: collectActivity(principal.userId), posture `own`) or the jobs of ONE record its door judged first (section grant + principalCanAccessRecord, RCX-034) — not an enumeration of a section",
+		},
+	],
+	[
+		'src/core/media/jobs.ts#JobTarget',
+		{
+			kind: 'exempt',
+			reason:
+				'an in-process job spec (the media job registry), never served as an option: its record reaches a client only as an ActivityRow, classified above',
+		},
+	],
+	[
+		'src/core/archive/skipped_references.ts#DroppedReferenceTarget',
+		{
+			kind: 'exempt',
+			reason:
+				"the archive restore's report to its operator (the maintenance archive door): it names the ARCHIVE's records, never a record of this installation",
+		},
+	],
+	[
+		'tools/tool_import_rdf/server/rdf_import_execute.ts#RdfCreatedEntry',
+		{
+			kind: 'exempt',
+			reason:
+				'the import report of the records THIS run created for the caller, labelled by the identifier it was created for — not an enumeration of a section',
+		},
+	],
+	[
+		'tools/tool_import_rdf/server/rdf_import_execute.ts#LazyBulk',
+		{
+			kind: 'exempt',
+			reason:
+				"the import run's in-process bulk state (its caller locator + run label), never serialized to a client",
+		},
+	],
+	[
+		'src/core/test_data/situations/situation.ts#Situation',
+		{
+			kind: 'exempt',
+			reason:
+				'a suite fixture definition (src/core/test_data — refused outside the marked suite database), never served',
+		},
+	],
+	[
+		'src/core/test_data/situations/situation.ts#SituationDescriptor',
+		{
+			kind: 'exempt',
+			reason:
+				'a suite fixture definition (src/core/test_data — refused outside the marked suite database), never served',
+		},
+	],
+	[
+		'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts#HierarchyEntry',
+		{
+			kind: 'open',
+			reason:
+				'the period widget loads the thesaurus target sections WHOLE and emits every term (address + label) with no principal and no emitter check — the dd478 class P2-4 closed for the projects picker; the thesaurus tree door judges the same terms (ts_object.buildNodeData). Reported 2026-12-20 (Q5.9 census) for its own row',
+		},
+	],
 ]);

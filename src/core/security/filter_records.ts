@@ -115,11 +115,44 @@ export async function getUserFilterRecords(userId: number): Promise<Map<string, 
 	});
 }
 
-/** The dd478 verdict for one record address, as {@link globalAdminAllowList} answers it. */
+/** The dd478 verdict for one record address — {@link recordAllowList}'s judge. */
 export interface AllowListJudge {
-	/** No section of the admin's list restricts anything: every record passes. */
+	/** No section of the user's list restricts anything: every record passes. */
 	readonly unrestricted: boolean;
 	admits(sectionTipo: string, sectionId: number): boolean;
+	/**
+	 * The ids the list allows in `sectionTipo` (sorted), or undefined when the
+	 * list names no entry for it — the section is unrestricted. The SAME
+	 * membership {@link AllowListJudge.admits} answers per record and the
+	 * assembler's `section_id IN (…)` clause renders (sql_assembler.ts
+	 * buildUserRecordsFilter): for a door that enumerates a section itself and
+	 * must narrow the enumeration, not judge record by record.
+	 */
+	listed(sectionTipo: string): readonly number[] | undefined;
+}
+
+/**
+ * THE dd478 JUDGE of any user — the allow-list as the assembler applies it to
+ * every principal (buildUserRecordsFilter has no admin arm). For a door that
+ * builds its record set WITHOUT the assembler (an option list enumerated from
+ * its section, the projects picker — P2-4): the record predicate's dd478 leg,
+ * stated once, never re-read from the datum by the door.
+ */
+export async function recordAllowList(principal: {
+	readonly userId: number;
+}): Promise<AllowListJudge> {
+	const allowed = await getUserFilterRecords(principal.userId);
+	return {
+		unrestricted: allowed.size === 0,
+		admits: (sectionTipo, sectionId) => {
+			const ids = allowed.get(sectionTipo);
+			return ids === undefined || ids.includes(Number(sectionId));
+		},
+		listed: (sectionTipo) => {
+			const ids = allowed.get(sectionTipo);
+			return ids === undefined ? undefined : [...ids].sort((a, b) => a - b);
+		},
+	};
 }
 
 /**
@@ -129,8 +162,8 @@ export interface AllowListJudge {
  * assembler applies the list to every principal (sql_assembler.ts
  * buildUserRecordsFilter has no admin arm), so a door that answered `true` for an
  * admin served a record the same admin's list could not show. Each door's admin
- * bypass asks THIS instead: the same list, the same `section_id IN (…)`
- * membership, so the per-record answer equals the list answer.
+ * bypass asks THIS instead: the same list ({@link recordAllowList}), the same
+ * `section_id IN (…)` membership, so the per-record answer equals the list answer.
  *
  * Null for anyone else — a non-admin's door applies its own full scope path,
  * which already carries this list (the assembler's clause).
@@ -140,12 +173,5 @@ export async function globalAdminAllowList(principal: {
 	readonly userId: number;
 }): Promise<AllowListJudge | null> {
 	if (!principal.isGlobalAdmin) return null;
-	const allowed = await getUserFilterRecords(principal.userId);
-	return {
-		unrestricted: allowed.size === 0,
-		admits: (sectionTipo, sectionId) => {
-			const ids = allowed.get(sectionTipo);
-			return ids === undefined || ids.includes(Number(sectionId));
-		},
-	};
+	return recordAllowList(principal);
 }

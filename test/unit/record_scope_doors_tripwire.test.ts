@@ -18,15 +18,30 @@
  *     scope_ledger.ts SCOPE_CHECKED_EMITTERS (RCY-429): the call sites in src/ + tools/
  *     are collected and must equal the set — a documented emitter without its
  *     call, or a call outside the set, is red.
+ *  6. OPTION EMITTERS (Q5.9, P2-4): every RECORD-OPTION shape in src/ + tools/ — a
+ *     declared type carrying a display member (label/term/title/name/full_name)
+ *     beside a record address (an inline `{ section_tipo, section_id }`, any
+ *     `*Locator`, a declared address type, arrays/unions of them, or the two
+ *     keys as siblings), found by an AST census (never a name list) — is
+ *     classified in record_scope_doors.ts OPTION_EMITTER_POSTURE; a `checked` one
+ *     has its emitter call in its own file; the `open` set (known unjudged
+ *     enumerations) is shrink-only. The projects picker offered dd478-excluded
+ *     labels/ids because nothing asked an option list how it was scoped. HONEST
+ *     LIMIT: an option built as an untyped object literal is not seen.
  */
 
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from '@babel/parser';
 import { discoverFiles } from '../../scripts/lib/throw_census.ts';
 import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
-import { RECORD_SCOPE_POSTURE } from '../../src/core/security/record_scope_doors.ts';
+import {
+	OPTION_EMITTER_POSTURE,
+	RECORD_SCOPE_POSTURE,
+} from '../../src/core/security/record_scope_doors.ts';
 import { SCOPE_CHECKED_EMITTERS } from '../../src/core/security/scope_ledger.ts';
+import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -261,5 +276,244 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 		expect([...new Set(called)].sort()).toEqual([...SCOPE_CHECKED_EMITTERS].sort());
 		// one call per emitter: a second site under one name hides which point is checked
 		expect(called.length).toBe(SCOPE_CHECKED_EMITTERS.length);
+	});
+});
+
+// ---------------------------------------------------------------- 6. option emitters (Q5.9)
+
+/** A member's declared name (`label`, `'label'`), or '' for a computed / index member. */
+function memberName(member: AstNode): string {
+	return member.type === 'TSPropertySignature' ? nameOf(member.key) : '';
+}
+
+/** The members an option DISPLAYS a record by. */
+const DISPLAY_MEMBERS = new Set(['label', 'term', 'title', 'name', 'full_name']);
+
+/** A type body's members, or null for a declaration that is no object shape. */
+function shapeMembers(node: AstNode): AstNode[] | null {
+	if (node.type === 'TSInterfaceDeclaration') {
+		return (node.body as { body: AstNode[] }).body;
+	}
+	const literal = node.typeAnnotation as AstNode | undefined;
+	if (node.type === 'TSTypeAliasDeclaration' && literal?.type === 'TSTypeLiteral') {
+		return literal.members as AstNode[];
+	}
+	return null;
+}
+
+/** Members naming BOTH address keys (`section_tipo` + `section_id`) as siblings. */
+function holdsAddressKeys(members: readonly AstNode[]): boolean {
+	const names = new Set(members.map(memberName));
+	return names.has('section_tipo') && names.has('section_id');
+}
+
+/** A parsed module of the corpus. */
+interface ParsedSource {
+	readonly file: string;
+	readonly program: AstNode;
+}
+
+function parseSource(file: string, source: string): ParsedSource {
+	const ast = parse(source, { sourceType: 'module', plugins: ['typescript'] });
+	return { file, program: ast.program as unknown as AstNode };
+}
+
+/**
+ * The declared ADDRESS types: every interface / type literal of the corpus that
+ * holds both address keys. A reference to one of these names (or to any
+ * `*Locator` type) types an address.
+ */
+function addressTypeNames(sources: readonly ParsedSource[]): Set<string> {
+	const names = new Set<string>();
+	for (const { program } of sources) {
+		walkAst(program, [], (node) => {
+			const members = shapeMembers(node);
+			if (members !== null && holdsAddressKeys(members)) names.add(nameOf(node.id));
+		});
+	}
+	return names;
+}
+
+/** The type params of a reference (`Array<T>`, `Readonly<T>`), or none. */
+function typeParams(type: AstNode): AstNode[] {
+	return ((type.typeParameters as AstNode | undefined)?.params as AstNode[] | undefined) ?? [];
+}
+
+/** Does `type` type a record ADDRESS (through arrays, unions, readonly and named types)? */
+function typesAnAddress(type: AstNode | undefined, addressTypes: ReadonlySet<string>): boolean {
+	if (type === undefined) return false;
+	const inner = (child: AstNode | undefined) => typesAnAddress(child, addressTypes);
+	switch (type.type) {
+		case 'TSTypeLiteral':
+			return holdsAddressKeys(type.members as AstNode[]);
+		case 'TSArrayType':
+			return inner(type.elementType as AstNode);
+		case 'TSTypeOperator':
+			return inner(type.typeAnnotation as AstNode);
+		case 'TSUnionType':
+			return (type.types as AstNode[]).some(inner);
+		case 'TSTypeReference':
+			return namesAnAddress(nameOf(type.typeName), addressTypes) || typeParams(type).some(inner);
+		default:
+			return false;
+	}
+}
+
+/** A type NAME that is an address: any `*Locator`, or a declared address type. */
+function namesAnAddress(name: string, addressTypes: ReadonlySet<string>): boolean {
+	return /Locator$/.test(name) || addressTypes.has(name);
+}
+
+/** Does the shape carry an address — as a typed member or as sibling keys? */
+function carriesAddress(members: readonly AstNode[], addressTypes: ReadonlySet<string>): boolean {
+	if (holdsAddressKeys(members)) return true;
+	return members.some((member) =>
+		typesAnAddress(
+			(member.typeAnnotation as AstNode | undefined)?.typeAnnotation as AstNode | undefined,
+			addressTypes,
+		),
+	);
+}
+
+/**
+ * THE CENSUS: every record-option shape declared in `parsed` — an interface or a
+ * type literal with a DISPLAY member AND a record address (typed member or
+ * sibling keys). Keys are `<file>#<type>`.
+ */
+function recordOptionShapes(parsed: ParsedSource, addressTypes: ReadonlySet<string>): string[] {
+	const shapes: string[] = [];
+	walkAst(parsed.program, [], (node) => {
+		const members = shapeMembers(node);
+		if (members === null) return;
+		const displayed = members.some((member) => DISPLAY_MEMBERS.has(memberName(member)));
+		if (displayed && carriesAddress(members, addressTypes)) {
+			shapes.push(`${parsed.file}#${nameOf(node.id)}`);
+		}
+	});
+	return shapes;
+}
+
+/** The census over the engine corpus (src/ + tools/, the registered lister's). */
+function engineOptionShapes(): string[] {
+	const sources = discoverFiles().map((file) =>
+		parseSource(file, readFileSync(join(REPO, file), 'utf8')),
+	);
+	const addressTypes = addressTypeNames(sources);
+	return sources.flatMap((parsed) => recordOptionShapes(parsed, addressTypes)).sort();
+}
+
+/**
+ * The KNOWN unjudged enumerations (posture `open`) — SHRINK-ONLY: a shape leaves
+ * when its emission is judged; none may join (a new shape is classified, not
+ * parked).
+ */
+const OPEN_OPTION_SHAPES_CEILING: readonly string[] = [
+	'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts#HierarchyEntry',
+];
+
+describe('record_scope_doors — OPTION EMITTERS are derived, classified and checked (Q5.9, P2-4)', () => {
+	const shapes = engineOptionShapes();
+
+	test('floor: the census finds the known option shapes', () => {
+		expect(shapes.length).toBeGreaterThanOrEqual(15);
+		expect(shapes).toContain('src/core/relations/filter_projects.ts#FilterDatalistItem');
+		expect(shapes).toContain('src/core/relations/datalist.ts#DatalistItem');
+		// a named address type (`data: TagLocator`) and sibling keys are both seen
+		expect(shapes).toContain('src/core/components/component_text_area/tags_info.ts#TagTermElement');
+		expect(shapes).toContain(
+			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts#HierarchyEntry',
+		);
+	});
+
+	test('TOTAL + NO STALE: every record-option shape is classified, every entry is a live shape', () => {
+		expect(shapes).toEqual([...OPTION_EMITTER_POSTURE.keys()].sort());
+	});
+
+	test('WELL-FORMED: every posture names its mechanism', () => {
+		const blank = [...OPTION_EMITTER_POSTURE]
+			.filter(([, posture]) => {
+				const text =
+					posture.kind === 'checked'
+						? posture.emitter
+						: posture.kind === 'assembler'
+							? posture.via
+							: posture.reason;
+				return text.trim().length < 8;
+			})
+			.map(([shape]) => shape);
+		expect(blank).toEqual([]);
+	});
+
+	test('OPEN is shrink-only: the open set IS the frozen ceiling — none joins, a judged one leaves it', () => {
+		const open = [...OPTION_EMITTER_POSTURE]
+			.filter(([, posture]) => posture.kind === 'open')
+			.map(([shape]) => shape)
+			.sort();
+		// a NEW open shape is red (parked, not classified) …
+		expect(open.filter((shape) => !OPEN_OPTION_SHAPES_CEILING.includes(shape))).toEqual([]);
+		// … and a ceiling entry no longer open (judged) or gone is red until removed
+		// from the ceiling in the same change — so it can never be re-parked
+		const stale = OPEN_OPTION_SHAPES_CEILING.filter(
+			(shape) => OPTION_EMITTER_POSTURE.get(shape)?.kind !== 'open' || !shapes.includes(shape),
+		);
+		expect(stale).toEqual([]);
+	});
+
+	test('CHECKED: a checked shape names a SCOPE_CHECKED_EMITTERS member whose call lives in its own file', () => {
+		const problems: string[] = [];
+		for (const [shape, posture] of OPTION_EMITTER_POSTURE) {
+			if (posture.kind !== 'checked') continue;
+			const file = shape.slice(0, shape.indexOf('#'));
+			if (!(SCOPE_CHECKED_EMITTERS as readonly string[]).includes(posture.emitter)) {
+				problems.push(`${shape}: '${posture.emitter}' is no checked emitter`);
+			}
+			const code = stripComments(readFileSync(join(REPO, file), 'utf8'));
+			const call = new RegExp(`\\bassertEmissionScoped\\(\\s*'${posture.emitter}'`);
+			if (!call.test(code)) problems.push(`${shape}: ${file} never calls '${posture.emitter}'`);
+		}
+		expect(problems).toEqual([]);
+	});
+
+	test('the census reads SHAPES, not names (planted controls)', () => {
+		const planted = (body: string) => {
+			const parsed = parseSource('planted.ts', body);
+			return recordOptionShapes(parsed, addressTypeNames([parsed]));
+		};
+		const ADDRESS = '{ section_tipo: string; section_id: number }';
+		// an unclassified option shape — under any name, interface or type literal
+		expect(planted(`export interface Widget { label: string; value: ${ADDRESS} }`)).toEqual([
+			'planted.ts#Widget',
+		]);
+		expect(planted(`type Pick = { 'label': string; target: ${ADDRESS} };`)).toEqual([
+			'planted.ts#Pick',
+		]);
+		// a record option nested in a class-free function body is still a declaration
+		expect(planted(`function f() { interface Row { label: string; at: ${ADDRESS} } }`)).toEqual([
+			'planted.ts#Row',
+		]);
+		// the address as a NAMED type: any *Locator, a declared address, arrays/unions of them
+		expect(planted('interface L { label: string; value: Locator }')).toEqual(['planted.ts#L']);
+		expect(planted('interface T { label: string | null; data: TagLocator }')).toEqual([
+			'planted.ts#T',
+		]);
+		expect(
+			planted(`interface Addr ${ADDRESS}\ninterface N { label: string; at: Addr | null }`),
+		).toEqual(['planted.ts#N']);
+		expect(planted('interface M { label: string; picks: readonly Locator[] }')).toEqual([
+			'planted.ts#M',
+		]);
+		// the address as SIBLING keys, and a display member other than `label`
+		expect(
+			planted('interface F { section_tipo: string; section_id: number; label: string }'),
+		).toEqual(['planted.ts#F']);
+		expect(planted('interface R { term: string; value: Locator }')).toEqual(['planted.ts#R']);
+		// not an option: no display member, a non-address value, an incomplete address
+		expect(planted(`interface A { value: ${ADDRESS} }`)).toEqual([]);
+		expect(planted('interface B { label: string; value: string }')).toEqual([]);
+		expect(planted('interface C { label: string; value: { section_tipo: string } }')).toEqual([]);
+		expect(planted('interface D { label: string; value: Widget }')).toEqual([]);
+		expect(planted('interface E { label: string; section_tipo: string }')).toEqual([]);
+		// a planted shape is RED against the posture map (TOTAL)
+		expect(OPTION_EMITTER_POSTURE.has('planted.ts#Widget')).toBe(false);
 	});
 });

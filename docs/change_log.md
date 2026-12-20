@@ -809,6 +809,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-20-ai-egress-by-address`.
 
+- **The projects selector no longer offers projects an account's record allow-list excludes.**
+
+    An account's record allow-list (the user field that limits it to chosen records of a section) already hid excluded projects from lists, searches and direct opening. The projects selector of every record still offered them, by name, number and place in the project tree. It now offers only the projects the list allows, and saving a record with an excluded project is refused. Accounts without a list for the projects section are unaffected.
+
+    Wire contract: `WC-2026-12-20-projects-picker-record-allowlist`.
+
 - **The client address is believed only from the reverse proxy — the engine's socket is no longer open to every local account.** *(action needed)*
 
     The engine takes the client's address from the `X-Forwarded-For` header the reverse proxy sends, and uses it for the per-address login limit and in the activity records. It believed that header from anything that connected to its unix socket, and the socket was open to every account on the server, so any local account could choose its own address. With `TRUSTED_PROXY_TRANSPORT=tcp` it believed it from every TCP peer.
@@ -3346,7 +3352,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 116 entries"
+??? note "Wire contract — 117 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3462,6 +3468,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-transcription-save-job-handle`
     - `WC-2026-12-20-ai-egress-by-address`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
+    - `WC-2026-12-20-projects-picker-record-allowlist`
     - `WC-2026-12-20-section-map-empty-role-fallback`
     - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
 

@@ -34,19 +34,42 @@
  * granted component then answers data and the denied one the shell, and the
  * only difference between the two reads is the component's level.
  *
+ * (3) P2-4 — the dd478 RECORD allow-list binds the picker too. The datalist
+ *     enumerated dd153 itself and never asked the caller's dd478 list, so a
+ *     project the list excludes (every scoped door refuses the record) was still
+ *     offered by label, id and tree position; the cache key did not carry the
+ *     list either. The legs set a dd478 entry for dd153 on the fixture user
+ *     (restored after) and read through a dispatched-shape request context, so
+ *     the scope ledger's emitter check (scope_ledger.ts, armed in a test
+ *     process) judges every emitted project — against the picker's own
+ *     admission, so a scope that lost its narrowing is refused. The write door
+ *     (added_relation_locators.ts project_not_member) reads the same scope: a
+ *     project the list excludes cannot be added either.
+ *
  * NOT HERMETIC: resolves the fixture principals through matrix_users /
- * matrix_profiles, reads matrix_projects, and mints/sweeps one matrix_test row.
+ * matrix_profiles, reads matrix_projects, mints/sweeps one matrix_test row and
+ * sets/restores the fixture users' dd478 datum.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
+import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { getParentTipo } from '../../src/core/relations/children.ts';
 import {
 	clearFilterProjectsCache,
+	emitAuthorizedProjects,
 	getFilterDatalist,
+	getFilterListValue,
 	getUserAuthorizedProjects,
 } from '../../src/core/relations/filter_projects.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
+import { fireSaveEvent } from '../../src/core/section_record/save_event.ts';
+import { refuseAddedRelationLocator } from '../../src/core/security/added_relation_locators.ts';
+import {
+	clearUserFilterRecordsCache,
+	FILTER_RECORDS_COMPONENT,
+} from '../../src/core/security/filter_records.ts';
 import {
 	ddoIsAuthorized,
 	getUserProjects,
@@ -54,6 +77,14 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import {
+	admitForEmitter,
+	admitRecords,
+	assertEmissionScoped,
+	isRestrictedAdmin,
+	newRecordScopeLedger,
+	type RecordScopeLedger,
+} from '../../src/core/security/scope_ledger.ts';
 import {
 	ensureSuiteProjectsFixture,
 	removeSuiteProjectsFixture,
@@ -132,6 +163,88 @@ const as = <T>(principal: Principal, fn: () => Promise<T>): Promise<T> =>
 		{ principal, session: null, requestId: 'filter_projects_scope_native', clientIp: '127.0.0.1' },
 		fn,
 	);
+
+/**
+ * Run `fn` as `principal` with a fresh scope ledger — the shape the dispatch door
+ * gives a handler, so the emitter check judges what `fn` emits.
+ */
+const asDispatched = async <T>(
+	principal: Principal,
+	fn: () => Promise<T>,
+	ledger: RecordScopeLedger = newRecordScopeLedger(),
+): Promise<T> => {
+	// as api/dispatch.ts arms it: a global admin bound by their own dd478 is judged
+	ledger.restrictedAdmin = await isRestrictedAdmin(principal);
+	return runWithRequestContext(
+		{
+			principal,
+			session: null,
+			requestId: 'filter_projects_scope_native:p2-4',
+			clientIp: '127.0.0.1',
+			recordScope: ledger,
+		},
+		fn,
+	);
+};
+
+/** test3's component_filter — a projects bag the write door judges (added_relation_locators.ts). */
+const projectsBag = (actor: Principal) => ({
+	componentTipo: 'test101',
+	hostSectionTipo: 'test3',
+	actor,
+});
+
+/** What the write door answers to ADDING project `id` to a projects bag as `actor`. */
+const addProject = async (actor: Principal, id: number): Promise<string | null> =>
+	(
+		await refuseAddedRelationLocator(
+			{
+				type: 'dd675',
+				section_tipo: PROJECTS_SECTION,
+				section_id: id,
+				from_component_tipo: 'test101',
+			},
+			projectsBag(actor),
+		)
+	)?.code ?? null;
+
+/**
+ * Run `fn` with the user's dd478 allow-list naming ONLY `projectIds` in dd153,
+ * then restore the user's datum exactly (absent stays absent).
+ */
+async function withProjectsAllowList<T>(
+	userId: number,
+	projectIds: number[],
+	fn: () => Promise<T>,
+): Promise<T> {
+	await assertTestDatabase('filter_projects_scope_native');
+	const [row] = (await sql.unsafe(
+		`SELECT misc->$2 AS entries FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
+		[userId, FILTER_RECORDS_COMPONENT],
+	)) as { entries: unknown }[];
+	expect(row).toBeDefined(); // the fixture user exists
+	const entries = [{ id: 1, tipo: PROJECTS_SECTION, value: projectIds }];
+	await sql.unsafe(
+		`UPDATE matrix_users SET misc = jsonb_set(COALESCE(misc, '{}'::jsonb), ARRAY[$2::text], $3::text::jsonb)
+		 WHERE section_tipo = 'dd128' AND section_id = $1`,
+		[userId, FILTER_RECORDS_COMPONENT, encodeForJsonb(entries)],
+	);
+	clearUserFilterRecordsCache(userId);
+	try {
+		return await fn();
+	} finally {
+		await sql.unsafe(
+			row?.entries === null || row?.entries === undefined
+				? `UPDATE matrix_users SET misc = misc - $2::text WHERE section_tipo = 'dd128' AND section_id = $1`
+				: `UPDATE matrix_users SET misc = jsonb_set(misc, ARRAY[$2::text], $3::text::jsonb)
+				   WHERE section_tipo = 'dd128' AND section_id = $1`,
+			row?.entries === null || row?.entries === undefined
+				? [userId, FILTER_RECORDS_COMPONENT]
+				: [userId, FILTER_RECORDS_COMPONENT, encodeForJsonb(row.entries)],
+		);
+		clearUserFilterRecordsCache(userId);
+	}
+}
 
 const projectIds = (projects: readonly { locator: { section_id: number } }[]): number[] =>
 	projects.map((project) => project.locator.section_id).sort((a, b) => a - b);
@@ -230,6 +343,181 @@ describe.if(DB_READY)(
 			expect(await ddoIsAuthorized(admin, SECTION, ACL_DENIED_COMPONENT)).toBe(false);
 			expect(await getDataRows(admin, ACL_DENIED_COMPONENT)).toEqual([]);
 			expect((await getDataRows(admin, ACL_GRANTED_COMPONENT)).length).toBeGreaterThan(0);
+		});
+
+		test('(3) P2-4 — a non-admin whose dd478 list excludes their project is offered NO label or id of it', async () => {
+			// FLOOR: without the list the project is offered (same request shape).
+			const before = await asDispatched(reader, getFilterDatalist);
+			expect(before.map((option) => option.section_id)).toEqual([ACL_PROJECT_ID]);
+			const label = before[0]?.label;
+			await withProjectsAllowList(reader.userId, [SUITE_SECOND_PROJECT_ID], async () => {
+				const options = await asDispatched(reader, getFilterDatalist);
+				expect(options).toEqual([]);
+				// the list value of a record carrying the project: no label either
+				const labels = await asDispatched(reader, () =>
+					getFilterListValue([{ section_tipo: PROJECTS_SECTION, section_id: ACL_PROJECT_ID }]),
+				);
+				expect(labels).toEqual([]);
+				expect(JSON.stringify(options)).not.toContain(String(label));
+			});
+			// the list lifted: offered again — the cache never served the narrowed answer back
+			expect((await asDispatched(reader, getFilterDatalist)).map((o) => o.section_id)).toEqual([
+				ACL_PROJECT_ID,
+			]);
+		});
+
+		test('(3) P2-4 — a global admin is bound by their OWN dd478 list (RCY-163): only the listed project', async () => {
+			const full = projectIds(await asDispatched(admin, getUserAuthorizedProjects));
+			expect(full).toContain(SUITE_SECOND_PROJECT_ID); // FLOOR: the catalog is wider
+			await withProjectsAllowList(admin.userId, [ACL_PROJECT_ID], async () => {
+				const projects = await asDispatched(admin, getUserAuthorizedProjects);
+				expect(projectIds(projects)).toEqual([ACL_PROJECT_ID]);
+				const options = await asDispatched(admin, getFilterDatalist);
+				expect(options.map((option) => option.section_id)).toEqual([ACL_PROJECT_ID]);
+			});
+			// lifted: the full catalog again (a fresh key, not the narrowed entry)
+			expect(projectIds(await asDispatched(admin, getUserAuthorizedProjects))).toEqual(full);
+		});
+
+		test('(3) P2-4 — the emitter check judges the picker against its OWN admission, not the scope it was built with', async () => {
+			// A scope that lost its dd478 narrowing (the pre-fix `all` for an admin, the bare
+			// dd170 set for a member) emits a project the picker's judge never admitted.
+			await withProjectsAllowList(admin.userId, [ACL_PROJECT_ID], async () => {
+				await expect(
+					asDispatched(admin, () => emitAuthorizedProjects(admin, { kind: 'all' })),
+				).rejects.toMatchObject({ code: 'internal.invariant' });
+				// the honest door passes — and seeds NOTHING into the shared ledger
+				const ledger = newRecordScopeLedger();
+				expect(projectIds(await asDispatched(admin, getUserAuthorizedProjects, ledger))).toEqual([
+					ACL_PROJECT_ID,
+				]);
+				expect(ledger.admitted.get(PROJECTS_SECTION)).toBeUndefined();
+			});
+			await withProjectsAllowList(reader.userId, [SUITE_SECOND_PROJECT_ID], async () => {
+				await expect(
+					asDispatched(reader, () =>
+						emitAuthorizedProjects(reader, { kind: 'set', ids: [ACL_PROJECT_ID] }),
+					),
+				).rejects.toMatchObject({ code: 'internal.invariant' });
+			});
+			// membership is judged too: a project the reader is no member of
+			await expect(
+				asDispatched(reader, () =>
+					emitAuthorizedProjects(reader, { kind: 'set', ids: [SUITE_SECOND_PROJECT_ID] }),
+				),
+			).rejects.toMatchObject({ code: 'internal.invariant' });
+		});
+
+		test('(3) P2-4 — the picker is judged by its OWN admission only: a dd153 record another door admitted never admits it', async () => {
+			await withProjectsAllowList(admin.userId, [ACL_PROJECT_ID], async () => {
+				await expect(
+					asDispatched(admin, () => {
+						// a dd153 read through scopeRecords earlier in the same request
+						admitRecords(PROJECTS_SECTION, [SUITE_SECOND_PROJECT_ID]);
+						return emitAuthorizedProjects(admin, { kind: 'all' });
+					}),
+				).rejects.toMatchObject({ code: 'internal.invariant' });
+			});
+		});
+
+		test("(3) P2-4 — an own admission is the emitter's alone: it admits nothing to another emitter, nor to the shared set", async () => {
+			const ledger = newRecordScopeLedger();
+			await asDispatched(
+				reader,
+				async () => {
+					admitForEmitter('filter_projects.authorized_projects', PROJECTS_SECTION, [
+						SUITE_SECOND_PROJECT_ID,
+					]);
+					// the owner's check passes …
+					assertEmissionScoped(
+						'filter_projects.authorized_projects',
+						PROJECTS_SECTION,
+						SUITE_SECOND_PROJECT_ID,
+					);
+					// … another checked emitter's refuses the same record
+					expect(() =>
+						assertEmissionScoped(
+							'related.labelOfReference',
+							PROJECTS_SECTION,
+							SUITE_SECOND_PROJECT_ID,
+						),
+					).toThrow(expect.objectContaining({ code: 'internal.invariant' }));
+				},
+				ledger,
+			);
+			expect(ledger.admitted.get(PROJECTS_SECTION)).toBeUndefined();
+		});
+
+		test('(3) P2-4 — `parent` is the nearest ALLOWED ancestor: a project the list excludes is skipped, never named', async () => {
+			// THE SITUATION: two scratch projects, CHILD → MID → the ACL project.
+			await assertTestDatabase('filter_projects_scope_native');
+			const parentTipo = await getParentTipo(PROJECTS_SECTION);
+			expect(parentTipo).not.toBeNull(); // FLOOR: dd153 has a parent component
+			const PARENT = parentTipo as string;
+			const MID = 931611;
+			const CHILD = 931612;
+			const parentBag = (id: number) =>
+				encodeForJsonb({
+					[PARENT]: [
+						{
+							type: 'dd47',
+							section_tipo: PROJECTS_SECTION,
+							section_id: id,
+							from_component_tipo: PARENT,
+						},
+					],
+				});
+			await sql.unsafe(
+				`INSERT INTO matrix_projects (section_tipo, section_id, relation)
+				 VALUES ($1, $2, $3::text::jsonb), ($1, $4, $5::text::jsonb)`,
+				[PROJECTS_SECTION, MID, parentBag(ACL_PROJECT_ID), CHILD, parentBag(MID)],
+			);
+			await fireSaveEvent(PROJECTS_SECTION);
+			clearFilterProjectsCache();
+			const parentOf = async (): Promise<unknown> =>
+				(await asDispatched(admin, getUserAuthorizedProjects)).find(
+					(project) => project.locator.section_id === CHILD,
+				)?.parent;
+			try {
+				// FLOOR: unrestricted, CHILD's parent IS MID
+				expect(await parentOf()).toEqual({ section_tipo: PROJECTS_SECTION, section_id: MID });
+				await withProjectsAllowList(admin.userId, [CHILD, ACL_PROJECT_ID], async () => {
+					// MID excluded: skipped to the allowed grandparent, never named
+					expect(await parentOf()).toEqual({
+						section_tipo: PROJECTS_SECTION,
+						section_id: ACL_PROJECT_ID,
+					});
+				});
+				await withProjectsAllowList(admin.userId, [CHILD], async () => {
+					expect(await parentOf()).toBeNull(); // no allowed ancestor at all
+				});
+			} finally {
+				for (const id of [CHILD, MID]) {
+					await deleteMatrixRecord('matrix_projects', PROJECTS_SECTION, id);
+				}
+				await fireSaveEvent(PROJECTS_SECTION);
+				clearFilterProjectsCache();
+			}
+		});
+
+		test('(3) P2-4 — the WRITE door reads the same scope: a project the dd478 list excludes cannot be added (project_not_member)', async () => {
+			// FLOOR: without a list the reader adds their own project, the admin any project
+			expect(await addProject(reader, ACL_PROJECT_ID)).toBeNull();
+			expect(await addProject(admin, SUITE_SECOND_PROJECT_ID)).toBeNull();
+			await withProjectsAllowList(reader.userId, [SUITE_SECOND_PROJECT_ID], async () => {
+				// their own dd170 project, excluded by the list → refused
+				expect(await addProject(reader, ACL_PROJECT_ID)).toBe('project_not_member');
+				// listed, but no member → still refused (membership binds too)
+				expect(await addProject(reader, SUITE_SECOND_PROJECT_ID)).toBe('project_not_member');
+			});
+			await withProjectsAllowList(admin.userId, [ACL_PROJECT_ID], async () => {
+				// a global admin bound by their own list (RCY-163)
+				expect(await addProject(admin, SUITE_SECOND_PROJECT_ID)).toBe('project_not_member');
+				expect(await addProject(admin, ACL_PROJECT_ID)).toBeNull();
+			});
+			// lifted: accepted again
+			expect(await addProject(reader, ACL_PROJECT_ID)).toBeNull();
+			expect(await addProject(admin, SUITE_SECOND_PROJECT_ID)).toBeNull();
 		});
 	},
 );
