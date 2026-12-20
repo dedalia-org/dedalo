@@ -677,6 +677,9 @@ HERMETIC_TRIPWIRES=(
 	#     private job managers, the tool loader, a source census; DB-free (verified DB_HOST=127.0.0.1
 	#     DB_PORT=1, 13 pass / 0 fail).
 	test/unit/maintenance_lane_cap_tripwire.test.ts
+	# Q7.1 + Q7.3 (2026-12-20): client lifecycle ownership — a Babel census of the first-party
+	#     client + planted fixtures; DB-free (verified DB_HOST=127.0.0.1 DB_PORT=59999, 36 pass / 0 fail).
+	test/unit/client_lifecycle_census_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run
@@ -694,9 +697,6 @@ HERMETIC_SERIAL_LANE=(
 	# budget, so the verdict cannot change — but it would slow its neighbours down.
 	test/unit/redos_lint_tripwire.test.ts
 )
-	# Q7.1 + Q7.3 (2026-12-20): client lifecycle ownership — a Babel census of the first-party
-	#     client + planted fixtures; DB-free (verified DB_HOST=127.0.0.1 DB_PORT=59999, 36 pass / 0 fail).
-	test/unit/client_lifecycle_census_tripwire.test.ts
 
 echo "== hermetic: bun install (frozen lockfile)"
 bun install --frozen-lockfile

@@ -537,6 +537,8 @@ const TRIPWIRES = [
 	'test/unit/hierarchy_tld_reader_census_tripwire.test.ts',
 	// Z8 / RCZ-142 — the maintenance lane: root's reserved operator slot, the per-user cap, every maintenance tool action covered (2026-12-18).
 	'test/unit/maintenance_lane_cap_tripwire.test.ts',
+	// Q7.1 + Q7.3 (CODE_QUALITY_PLAN 2026-12-19) — client lifecycle ownership: common.js wires the two scopes; every long-lived client registration classified, unowned shrink-only (2026-12-20).
+	'test/unit/client_lifecycle_census_tripwire.test.ts',
 ];
 
 // ---------------------------------------------------------------------------
@@ -546,8 +548,6 @@ const argv = Bun.argv.slice(2);
 const baseIdx = argv.indexOf('--base');
 const base = baseIdx !== -1 ? argv[baseIdx + 1] : 'HEAD';
 const runTests = !argv.includes('--no-tests');
-	// Q7.1 + Q7.3 (CODE_QUALITY_PLAN 2026-12-19) — client lifecycle ownership: common.js wires the two scopes; every long-lived client registration classified, unowned shrink-only (2026-12-20).
-	'test/unit/client_lifecycle_census_tripwire.test.ts',
 const changedOnly = argv.includes('--changed');
 
 // ---------------------------------------------------------------------------
