@@ -189,25 +189,51 @@ comment, or it does not merge:
 2. **SANCTIONED BOUNDARY SEAM into an optional/heavy subsystem.** Core
    reaches `src/diffusion/**` only through lazy imports of the
    `diffusion/api/` facade (enforced: `test/unit/diffusion_boundaries.test.ts`
-   + `test/unit/boundary_seam_tripwire.test.ts`); same posture for core→ai
-   (RAG off ⇒ pgvector never loads) and for **core→external**
-   (`src/external/api/`, 2026-08-05): `src/external` is a PEER of core, so a
-   STATIC value edge from core into it would fuse the two into one import
+   + `test/unit/boundary_seam_tripwire.test.ts`); same posture for **core→ai**
+   (`src/ai/api/`, 2026-12-20: RAG off ⇒ the RAG handlers and write hooks
+   never load) and for
+   **core→external** (`src/external/api/`, 2026-08-05): each is a PEER of core,
+   so a STATIC value edge from core into it would fuse the two into one import
    component — the S2-20 defect class the SCC tripwire exists to prevent — and
-   an installation with no external section (which is nearly all of them)
-   would still load the transport, the breaker and every adapter at boot. The
-   TYPE import stays static: it is erased, and the SCC gate excludes
-   `import type`. The laziness IS the boundary: an unconfigured subsystem must
-   cost nothing at boot.
+   an installation with the subsystem off (no RAG, no assistant — nearly all
+   of them) would still load its pools and providers at boot. The TYPE import stays static: it is erased,
+   and the SCC gate excludes `import type`. The laziness IS the boundary: an
+   unconfigured subsystem must cost nothing at boot. MEASURED, not trusted:
+   `test/unit/peer_boot_closure_tripwire.test.ts` computes the static closure
+   of the boot: `src/server.ts`, `src/write_process_boot.ts`, every
+   `src/core/**` module and every `tools/<tool>/server/index.ts` (the tool
+   loader imports each at boot). An `import()` the module evaluates with
+   itself (top level, an IIFE, a module-scope promise or iteration callback)
+   counts as static. The gate holds that closure free of every peer module
+   except two reasoned kinds, each a table in the gate (the one place they are
+   listed): a PEER LEAF (`PEER_LEAVES`) under `<peer>/api/` whose own closure
+   loads no peer module but other leaves (the AI switches, read BEFORE a facade
+   so a disabled peer refuses with its typed code and is never evaluated, are
+   one), and an ACCEPTED FACADE (`BOOT_ACCEPTED_FACADES`) whose closure every
+   install evaluates on purpose (its closure is judged for OTHER peers). A
+   boot-time `import()` with a computed specifier fails the gate closed. The
+   same gate measures the switches as an outcome: with RAG and the assistant
+   off, a child process that runs every `dd_rag_api` and `dd_mcp_api` action,
+   the capability flags, the write process's RAG registration and the boot's
+   reconcile registration loads no AI module but the leaves and the pinned,
+   pool-free RAG reconcile definition. The facades a request can reach join the boot warm-up
+   (rationale 4; `core/api/peer_warm_set.ts` `bootWarmPlan`, which states per
+   facade when it is planned and why). The AI identify facade is always
+   warmed: its get_proposals action has no switch of its own. Its closure holds
+   the vector store module, so until plan Q2.4 (a lazy RAG pool) a RAG-off boot
+   still constructs that SQL client (it opens no connection until a query).
 3. **RARELY-HIT / TOOL-SCALE lazy loading.** Per-action tool handlers and
    cold paths (delete-record media moves loading `node:fs`) defer module
    cost to first use so boot and the hot read path stay lean.
 4. **BOOT WARM-UP.** Exactly ONE site: `server.ts warmCoreModuleGraph()`
-   serially evaluates the whole src/core graph before listening, so no
+   serially evaluates the whole src/core graph (and the peer facades a
+   request can reach) before listening, so no
    request-time concurrent module evaluation can TDZ-poison the process
-   (the first-load race, 2026-07-07). Its specifiers are the file tree
-   itself — every target is already a legal static member of the core
-   graph, so no boundary or SCC edge is added. Do not add a second site.
+   (the first-load race, 2026-07-07). Its list is `bootWarmPlan`'s: the core
+   file tree itself (every target a legal static member of the core graph, so
+   no SCC edge is added), then the `<peer>/api/` facades
+   `core/api/peer_warm_set.ts` plans — facades, never peer internals, pinned
+   by `peer_boot_closure_tripwire`. Do not add a second site.
 
 **The rationale TAG.** A dynamic import states its rationale in a comment the
 `lazy_scc_tripwire` parses:

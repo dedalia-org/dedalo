@@ -33,7 +33,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { Glob } from 'bun';
 
 const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
@@ -42,14 +42,15 @@ const TOOLS_DIR = join(import.meta.dir, '..', '..', 'tools');
 
 /**
  * The facade subtrees: the only legal targets for NEW core→subsystem imports.
- * One entry per PEER subsystem of src/core (diffusion, external — src/ai is
- * still governed only by the direction gate). Adding a peer subsystem means
- * adding its facade prefix here, or the seam grows through its internals.
+ * One entry per PEER subsystem of src/core (diffusion, external, ai — the last
+ * since Q2.2, 2026-12-20: every core→ai edge goes through src/ai/api/, and
+ * peer_boot_closure_tripwire holds those edges lazy). Adding a peer subsystem
+ * means adding its facade prefix here, or the seam grows through its internals.
  */
-const FACADE_PREFIX = new Set(['diffusion/api/', 'external/api/']);
+const FACADE_PREFIX = new Set(['diffusion/api/', 'external/api/', 'ai/api/']);
 
-/** The subsystem directories this gate governs, in specifier form. */
-const GOVERNED_SUBSYSTEMS = ['diffusion', 'external'];
+/** The subsystem directories this gate governs (under src/), in target form. */
+const GOVERNED_SUBSYSTEMS = ['diffusion', 'external', 'ai'];
 
 /**
  * Grandfathered NON-facade pairs (file → set of imported diffusion modules).
@@ -95,19 +96,31 @@ interface SeamEdge {
 	target: string; // normalized 'diffusion/...' module path
 }
 
+/** The repo path a ledger key names: `tools/…` as is, every other key under src/. */
+function repoPathOf(file: string): string {
+	return file.startsWith('tools/') ? file : `src/${file}`;
+}
+
 /**
  * The seam edges of ONE source text (`file` is its ledger key). FULL-TEXT: `\s*`
- * spans newlines, so a formatter-split `await import(\n\t'…/diffusion/…')` is an
+ * spans newlines, so a formatter-split `await import(\n\t'…')` is an
  * edge too (review 2026-12-11 — the per-line scan never saw that shape).
+ * The target is the specifier RESOLVED against the importer (2026-12-20): a
+ * stripped spelling read core's own `src/core/ai/` model store as the AI peer.
  */
 function seamEdgesOf(file: string, text: string): SeamEdge[] {
 	const edges: SeamEdge[] = [];
-	const specifierRoot = new RegExp(`^.*?((?:${GOVERNED_SUBSYSTEMS.join('|')})/)`);
+	const governed = new RegExp(`^src/((?:${GOVERNED_SUBSYSTEMS.join('|')})/.+)$`);
 	for (const match of text.matchAll(SUBSYSTEM_SPECIFIER)) {
 		const specifier = match[1] as string;
-		const normalized = specifier.replace(/^(?:\.\.?\/)+/, '').replace(specifierRoot, '$1');
+		const resolved = posix.normalize(posix.join(posix.dirname(repoPathOf(file)), specifier));
+		const target = governed.exec(resolved)?.[1];
+		if (target === undefined) continue; // not a governed peer (src/core/ai/, a sibling dir)
+		// Inside a governed subsystem only its OWN tree is free: a peer → peer edge
+		// (ai → diffusion internals) goes through the other peer's facade like core's.
+		if (target.split('/')[0] === file.split('/')[0]) continue;
 		const line = text.slice(0, match.index ?? 0).split('\n').length;
-		edges.push({ file, line, target: normalized });
+		edges.push({ file, line, target });
 	}
 	return edges;
 }
@@ -115,9 +128,9 @@ function seamEdgesOf(file: string, text: string): SeamEdge[] {
 function scanSeamEdges(): SeamEdge[] {
 	const edges: SeamEdge[] = [];
 	const glob = new Glob('**/*.ts');
-	const insideSubsystem = new RegExp(`^(?:${GOVERNED_SUBSYSTEMS.join('|')})/`);
+	// Every src/ file, the governed subsystems included (2026-12-20): their edges
+	// into ANOTHER governed peer are judged too (seamEdgesOf skips their own tree).
 	for (const relativePath of glob.scanSync({ cwd: SRC_DIR })) {
-		if (insideSubsystem.test(relativePath)) continue; // inside a governed subsystem
 		edges.push(...seamEdgesOf(relativePath, readFileSync(join(SRC_DIR, relativePath), 'utf8')));
 	}
 	// tools/: keyed 'tools/<path>' (every tool file is outside the subsystems)
@@ -159,7 +172,14 @@ describe('core→subsystem seams are facade-only (S3-02 tripwire)', () => {
 		// tool_export reaches the export engine — through the facade.
 		const toolEdges = edges.filter((edge) => edge.file.startsWith('tools/'));
 		expect(toolEdges.length).toBeGreaterThan(0);
-		expect(toolEdges.every((edge) => edge.target.startsWith('diffusion/api/'))).toBe(true);
+		expect(toolEdges.some((edge) => edge.target.startsWith('diffusion/api/'))).toBe(true);
+		expect(
+			toolEdges.filter(
+				(edge) =>
+					![...FACADE_PREFIX].some((prefix) => edge.target.startsWith(prefix)) &&
+					!(GRANDFATHERED_INTERNAL[edge.file] ?? []).includes(edge.target),
+			),
+		).toEqual([]);
 		// Positive control: the pre-2026-09-24 spelling of tool_export's zip import
 		// is an internal edge the rule refuses (not a facade, not grandfathered).
 		const planted = seamEdgesOf(
@@ -174,7 +194,7 @@ describe('core→subsystem seams are facade-only (S3-02 tripwire)', () => {
 		expect(
 			seamEdgesOf(
 				'core/x.ts',
-				"const { f } = await import(\n\t'../../diffusion/resolve/resolver.ts'\n);",
+				"const { f } = await import(\n\t'../diffusion/resolve/resolver.ts'\n);",
 			).map((edge) => [edge.line, edge.target]),
 		).toEqual([[1, 'diffusion/resolve/resolver.ts']]);
 	});
@@ -183,5 +203,47 @@ describe('core→subsystem seams are facade-only (S3-02 tripwire)', () => {
 		expect(() => readFileSync(join(SRC_DIR, 'diffusion/api/actions.ts'))).not.toThrow();
 		expect(() => readFileSync(join(SRC_DIR, 'external/api/index.ts'))).not.toThrow();
 		expect(() => readFileSync(join(SRC_DIR, 'diffusion/api/export.ts'))).not.toThrow();
+		expect(() => readFileSync(join(SRC_DIR, 'ai/api/rag.ts'))).not.toThrow();
+	});
+
+	test("core's own src/core/ai/ model store is not the AI peer; a core→ai internal is red (planted)", () => {
+		expect(
+			seamEdgesOf('core/geoip/download.ts', "import { x } from '../ai/model_integrity.ts';"),
+		).toEqual([]);
+		const planted = seamEdgesOf(
+			'core/api/handlers/dd_x.ts',
+			"import { queryDense } from '../../../ai/rag/vector_store.ts';",
+		);
+		expect(planted.map((edge) => edge.target)).toEqual(['ai/rag/vector_store.ts']);
+		expect(GRANDFATHERED_INTERNAL[(planted[0] as SeamEdge).file]).toBeUndefined();
+		expect(
+			seamEdgesOf('core/api/handlers/dd_x.ts', "await import('../../../ai/api/rag.ts')").map(
+				(edge) => edge.target,
+			),
+		).toEqual(['ai/api/rag.ts']);
+	});
+
+	test('a peer → peer internal edge is judged; a peer inside its own tree is free (planted)', () => {
+		// src/ai reaching a diffusion internal: an edge, not a facade, not grandfathered.
+		const planted = seamEdgesOf(
+			'ai/rag/x.ts',
+			"import { enqueue } from '../../diffusion/jobs/queue.ts';",
+		);
+		expect(planted.map((edge) => edge.target)).toEqual(['diffusion/jobs/queue.ts']);
+		expect([...FACADE_PREFIX].some((prefix) => 'diffusion/jobs/queue.ts'.startsWith(prefix))).toBe(
+			false,
+		);
+		expect(GRANDFATHERED_INTERNAL['ai/rag/x.ts']).toBeUndefined();
+		// Non-vacuity: the real scan reads inside the governed trees (diffusion reaches
+		// the external facade lazily for its external-value columns).
+		expect(
+			edges.some(
+				(edge) => edge.file.startsWith('diffusion/') && edge.target.startsWith('external/api/'),
+			),
+		).toBe(true);
+		// Its own tree is free, whatever the spelling.
+		expect(seamEdgesOf('ai/identify/x.ts', "import { a } from '../../ai/rag/fusion.ts';")).toEqual(
+			[],
+		);
 	});
 });

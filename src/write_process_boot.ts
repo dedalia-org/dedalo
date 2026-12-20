@@ -22,14 +22,35 @@
  * Gate: test/unit/mcp_stdio_write_hooks_native.test.ts.
  */
 
-import { initRagHooks } from './ai/rag/bootstrap.ts';
+import { isRagEnabled } from './ai/api/settings.ts';
 
 /** Register every write-side hook this process's writes fire into. */
 export async function registerWriteProcessHooks(): Promise<void> {
-	// RAG save/delete/ingest → index-queue hooks (cleared when RAG is off).
-	initRagHooks();
+	// RAG save/delete/ingest → index-queue hooks (left empty when RAG is off).
+	await registerRagHooks();
 	await registerDiffusionDelete();
 	await registerMediaIndex();
+}
+
+/**
+ * The RAG save/delete/ingest hooks — through the AI facade, loaded only when RAG
+ * is on: with RAG off the slots stay empty (a write fires into nothing) and the
+ * hooks' module is never evaluated (CONVENTIONS §2 rationale 2;
+ * peer_boot_closure_tripwire, which runs this in a child with RAG off and reads
+ * the loaded-module registry: exported for that gate).
+ */
+export async function registerRagHooks(): Promise<void> {
+	if (!isRagEnabled()) {
+		// The install-level fact is stated HERE, once, to the operator — never to
+		// the user: an install that deliberately never implemented RAG must look
+		// like a normal install in the client (the capability probe answers
+		// `{groups: []}` and the semantic UI simply does not appear).
+		console.log('[rag] disabled (DEDALO_RAG_ENABLED off) — no indexing, no semantic search');
+		return;
+	}
+	// lazy:boundary the write process reaches the RAG hooks only through the AI facade, RAG on
+	const rag = await import('./ai/api/rag.ts');
+	rag.initRagHooks();
 }
 
 /** Native in-process SQL delete propagation (DIFFUSION_SPEC §4.2) — core never imports src/diffusion statically. */

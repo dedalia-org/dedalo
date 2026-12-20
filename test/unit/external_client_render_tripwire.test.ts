@@ -27,7 +27,7 @@
  *     concatenates it with a section_id into a window the curator opens on
  *     click, and `api_config` is cataloguing data anyone with ontology write
  *     access can edit — so a `javascript:` value was stored XSS. The vetting
- *     lives in `publishApiConfig` (src/external/config.ts, gated by
+ *     lives in `publishApiConfig` (src/external/api/publish.ts, gated by
  *     external_secret_confinement_tripwire); this gate keeps the client from
  *     growing a SECOND, unvetted concatenation site.
  *

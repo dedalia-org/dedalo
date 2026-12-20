@@ -122,7 +122,7 @@ const ENV_KEYS = [
 
 /**
  * The catalog this gate BUILDS instead of borrowing the host's: the assistant is
- * only offered (src/ai/capabilities.ts → tool_assistant's grant) when the catalog
+ * only offered (src/ai/api/capabilities.ts → tool_assistant's grant) when the catalog
  * resolves to a model, and without this pin that depended on an ANTHROPIC_API_KEY
  * in the ambient env (red in the CI image, green on a developer machine). The
  * entry is never called: resolveProvider is mocked above.

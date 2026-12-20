@@ -233,6 +233,7 @@ const TRIPWIRES = [
 	'test/unit/path_confinement_census.test.ts',
 	'test/unit/path_confinement_native.test.ts',
 	'test/unit/authoritative_reader_registry.test.ts',
+	'test/unit/peer_boot_closure_tripwire.test.ts',
 	'test/unit/error_taxonomy_tripwire.test.ts',
 	'test/unit/client_error_contract_tripwire.test.ts',
 	'test/unit/sw_tombstone_tripwire.test.ts',

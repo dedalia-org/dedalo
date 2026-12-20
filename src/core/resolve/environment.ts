@@ -14,6 +14,7 @@
  * and kept honest by the differential gate.
  */
 
+import { aiCapabilities } from '../../ai/api/capabilities.ts';
 import { config, INSTALLED_DATA_LANGS } from '../../config/config.ts';
 import { readBool, readString } from '../../config/readers.ts';
 import { clientCssVersion } from '../api/dedalo_files.ts';
@@ -192,9 +193,9 @@ export async function buildPageGlobals(
 		// TS-ONLY key: which AI entry points this deployment can offer (assistant
 		// needs the HTTP switch AND a model; semantic needs a real embedding sidecar;
 		// identify is hidden). The client hides an entry point unless its flag is
-		// true, so a missing key is treated as hidden. Dynamic import keeps ai/ out
-		// of environment's static import graph (SCC rule, as for tools/ above).
-		ai_capabilities: (await import('../../ai/capabilities.ts')).aiCapabilities(),
+		// true, so a missing key is treated as hidden. A peer leaf
+		// (src/ai/api/capabilities.ts): configuration only, no other AI module.
+		ai_capabilities: await aiCapabilities(),
 		is_root: (session?.userId ?? null) === -1,
 		user_id: session?.userId ?? null,
 		username: session?.username ?? null,

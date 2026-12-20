@@ -338,6 +338,58 @@ describe('identify_by_image — the declines (a registered code, never a 500)', 
 		expect(decline.code).toBe('identify.provider_unavailable');
 	});
 
+	// The production provider factory is ASYNC: the AI facade loads lazily (plan Q2),
+	// so a refusal arrives as a REJECTION, and only the `await` inside the handler's
+	// provider try keeps its typed decline. These twins pin that.
+	test('an egress refusal that REJECTS (the async production shape) is still egress_forbidden', async () => {
+		const decline = await declineOf(
+			buildIdentifyByImage(
+				fakeDeps({
+					buildProvider: async () => {
+						throw new Error(
+							"Multimodal image embedding would send object images off this host (endpoint 'https://api.vendor.com' is not on this host or its private network), but DEDALO_RAG_IMAGE_EGRESS_POLICY is 'local_only'.",
+						);
+					},
+				}),
+			)(rqo({ image }), ctx(SUPERUSER)),
+		);
+		expect(decline.code).toBe('identify.egress_forbidden');
+		expect(decline.spec.status).toBe(403);
+		expect(decline.publicMessage).toContain('DEDALO_RAG_IMAGE_EGRESS_POLICY');
+	});
+
+	test('a provider failure that REJECTS under an OPEN policy is provider_unavailable', async () => {
+		const decline = await declineOf(
+			buildIdentifyByImage(
+				fakeDeps({
+					config: () => fakeConfig({ imageEgressPolicy: 'allow_external' }),
+					buildProvider: async () => {
+						throw new Error('sidecar configuration is incomplete');
+					},
+				}),
+			)(rqo({ image }), ctx(SUPERUSER)),
+		);
+		expect(decline.code).toBe('identify.provider_unavailable');
+	});
+
+	test('a sources layer that cannot load PROPAGATES (never a provider decline), and no provider is built', async () => {
+		let built = 0;
+		const failure = new Error('facade evaluation failed');
+		const run = buildIdentifyByImage(
+			fakeDeps({
+				loadSources: async () => {
+					throw failure;
+				},
+				buildProvider: () => {
+					built++;
+					return fakeProvider();
+				},
+			}),
+		)(rqo({ image }), ctx(SUPERUSER));
+		await expect(run).rejects.toBe(failure);
+		expect(built).toBe(0);
+	});
+
 	test('an encoder that returns nothing is embed_failed (never a partial batch)', async () => {
 		const decline = await declineOf(
 			buildIdentifyByImage(fakeDeps({ buildProvider: () => fakeProvider(null) }))(

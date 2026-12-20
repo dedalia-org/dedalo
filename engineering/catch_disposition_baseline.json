@@ -4,7 +4,7 @@
 	"files": {
 		"src/ai/agent/loop.ts": 2,
 		"src/ai/agent/openai_compat_provider.ts": 3,
-		"src/ai/capabilities.ts": 1,
+		"src/ai/api/capabilities.ts": 1,
 		"src/ai/identify/vision.ts": 3,
 		"src/ai/mcp/activity.ts": 1,
 		"src/ai/mcp/tools/discovery.ts": 1,
@@ -393,8 +393,8 @@
 		"src/diffusion/writers/files.ts": 11,
 		"src/diffusion/writers/mariadb_sql.ts": 5,
 		"src/diffusion/writers/rdf.ts": 4,
+		"src/external/api/publish.ts": 2,
 		"src/external/cache.ts": 5,
-		"src/external/config.ts": 2,
 		"src/external/errors.ts": 2,
 		"src/external/fields_map.ts": 1,
 		"src/external/record_fields.ts": 1,
@@ -476,7 +476,7 @@
 			"8238a2e21632",
 			"bc986722f261"
 		],
-		"src/ai/capabilities.ts": [
+		"src/ai/api/capabilities.ts": [
 			"d7ec8cf4877b"
 		],
 		"src/ai/identify/vision.ts": [
@@ -2307,16 +2307,16 @@
 			"fcf97688daba",
 			"fcf97688daba"
 		],
+		"src/external/api/publish.ts": [
+			"37643fb02da1",
+			"752617b5809e"
+		],
 		"src/external/cache.ts": [
 			"2528dd4be1f5",
 			"3f4465be997f",
 			"66ae4f9b290b",
 			"a9b914b9a2dc",
 			"b8b847bb8e92"
-		],
-		"src/external/config.ts": [
-			"2333f2bcd73a",
-			"e5730ce07040"
 		],
 		"src/external/errors.ts": [
 			"375a02f58ae6",
@@ -2630,6 +2630,13 @@
 				"src/server.ts"
 			],
 			"reason": "P2-1: the socket chmod catch left server.ts for proxy_trust.restrictUnixSocket (fail-closed); server.ts 39->38, one handler re-fingerprinted by the edit around it — no new swallow"
+		},
+		{
+			"files": [
+				"src/ai/api/capabilities.ts",
+				"src/external/api/publish.ts"
+			],
+			"reason": "plan Q2 (2026-12-20): the two undisposed catch sites of src/external/config.ts (the api_config shaper's URL parse + refusal) moved into the leaf src/external/api/publish.ts, and src/ai/capabilities.ts's one site into src/ai/api/capabilities.ts; growth admitted with --allow-regression because the enclosing files changed, giving new fingerprints — no new swallow"
 		}
 	]
 }

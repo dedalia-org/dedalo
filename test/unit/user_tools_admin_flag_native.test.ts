@@ -25,17 +25,17 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { aiCapabilities, toolOfferedByCapabilities } from '../../src/ai/capabilities.ts';
+import { aiCapabilities, toolOfferedByCapabilities } from '../../src/ai/api/capabilities.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { getSuperuserUserTools, getUserTools } from '../../src/core/tools/registry.ts';
 
 /**
  * The superuser's list AS getUserTools offers it: the raw registry minus the AI
- * tools hidden on this deployment (src/ai/capabilities.ts). The raw
+ * tools hidden on this deployment (src/ai/api/capabilities.ts). The raw
  * getSuperuserUserTools() is unchanged; the hiding is applied once in getUserTools.
  */
 async function offeredSuperuserTools() {
-	const capabilities = aiCapabilities();
+	const capabilities = await aiCapabilities();
 	const all = await getSuperuserUserTools();
 	return all.filter((tool) => toolOfferedByCapabilities(tool.name, capabilities));
 }

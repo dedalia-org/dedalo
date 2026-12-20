@@ -122,6 +122,7 @@ import type {
 } from '../../core/identify/types.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
+import { isRagEnabled } from '../api/settings.ts';
 import { CLUSTER_NEIGHBOUR_TOP_K_MAX, CLUSTER_POOL_CAP_MAX } from '../bounds.ts';
 import { defaultOntologyPort, RagConfig } from '../rag/config.ts';
 import {
@@ -130,7 +131,6 @@ import {
 	multimodalConfigFromEnv,
 } from '../rag/multimodal_config.ts';
 import { ObjectRetrieval } from '../rag/object_retrieval.ts';
-import { isRagEnabled } from '../rag/rag_enabled.ts';
 import { boundedDiameter } from './graph_diameter.ts';
 
 /* ─────────────────────────────── the vocabulary ─────────────────────────── */

@@ -38,13 +38,11 @@
  * one lacks.
  */
 
-import { CLUSTER_POOL_CAP_MAX } from '../../../src/ai/bounds.ts';
-import {
-	type CandidateRecord,
-	type ClusterProgress,
-	type ClusterReport,
-	clusterRecords,
-} from '../../../src/ai/identify/cluster.ts';
+import type {
+	CandidateRecord,
+	ClusterProgress,
+	ClusterReport,
+} from '../../../src/ai/api/identify.ts';
 import { isValidLang } from '../../../src/core/concepts/ontology.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { DEFAULT_CLUSTER_POOL_CAP } from '../../../src/core/identify/record_pool.ts';
@@ -57,8 +55,15 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 
-/** Hard ceiling on the pool, whatever a caller asks for: the run is quadratic. */
-const MAX_CAP = CLUSTER_POOL_CAP_MAX;
+/**
+ * The AI identify layer, through its facade and only when an action runs: the
+ * tool loader evaluates this module at every boot, and the clustering run pulls in
+ * the vector store (CONVENTIONS §2 rationale 2; peer_boot_closure_tripwire).
+ */
+function identifyAi(): Promise<typeof import('../../../src/ai/api/identify.ts')> {
+	// lazy:boundary a tool reaches the AI identify layer only through its facade, when it runs
+	return import('../../../src/ai/api/identify.ts');
+}
 
 /** The section targets of a cluster request — what the 'section_list' gate reads. */
 function clusterSectionTipos(options: Record<string, unknown>): unknown[] {
@@ -163,17 +168,19 @@ async function cluster(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	// Validated BEFORE anything runs (R2): a refused lang reaches no reader.
 	const lang = clusterLang(ctx.options.lang);
+	const ai = await identifyAi();
 	const rawCap = Number(ctx.options.cap);
+	// Hard ceiling on the pool, whatever a caller asks for: the run is quadratic.
 	const cap =
 		Number.isFinite(rawCap) && rawCap > 0
-			? Math.min(Math.trunc(rawCap), MAX_CAP)
+			? Math.min(Math.trunc(rawCap), ai.CLUSTER_POOL_CAP_MAX)
 			: DEFAULT_CLUSTER_POOL_CAP;
 	const rawTopK = Number(ctx.options.neighbour_top_k);
 	const rawMinSize = Number(ctx.options.min_cluster_size);
 	const sqoRaw = ctx.options.sqo;
 	const publish = ctx.publishProgress;
 
-	const report = await clusterRecords({
+	const report = await ai.clusterRecords({
 		sectionTipos,
 		principal: ctx.principal,
 		records: parseRecords(ctx.options.records),

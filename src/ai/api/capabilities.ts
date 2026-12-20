@@ -1,17 +1,21 @@
 /**
- * The server's AI capability flags: which AI entry points this deployment can
- * ACTUALLY offer. The client hides an entry point unless its flag is true, so a
- * deployment without a working model shows no dead buttons.
+ * AI CAPABILITY FLAGS — a PEER LEAF of the AI facade (plan Q2.2): which AI entry
+ * points this deployment can ACTUALLY offer. The client hides an entry point
+ * unless its flag is true, so a deployment without a working model shows no dead
+ * buttons.
  *
  * The flags are computed from configuration only (no network call, no DB read),
  * so they are cheap to evaluate on every page load. They are shipped to the
- * client as page_globals.ai_capabilities (src/core/resolve/environment.ts).
+ * client as page_globals.ai_capabilities (src/core/resolve/environment.ts) and
+ * applied to every tool listing (src/core/tools/registry.ts).
+ *
+ * A LEAF: core imports it statically, so its static closure holds no other AI
+ * module (peer_boot_closure_tripwire). The model catalog — and the provider SDKs
+ * behind it — is imported only when the assistant switch is on.
  */
 
-import { readEnv } from '../config/env.ts';
-import { readString } from '../config/readers.ts';
-import { agentModelCatalog, ModelCatalogError } from './agent/model_catalog.ts';
-import { isRagEnabled } from './rag/rag_enabled.ts';
+import { readString } from '../../config/readers.ts';
+import { isAgentHttpEnabled, isRagEnabled } from './settings.ts';
 
 /** The three AI entry points the client may show. */
 export interface AiCapabilities {
@@ -32,8 +36,10 @@ export interface AiCapabilities {
  * - An invalid catalog (ModelCatalogError) is fail-closed: the assistant is
  *   disabled, never partially offered. Any other error is a bug and propagates.
  */
-function assistantAvailable(): boolean {
-	if (readEnv('DEDALO_AGENT_HTTP_ENABLED') !== 'true') return false;
+async function assistantAvailable(): Promise<boolean> {
+	if (!isAgentHttpEnabled()) return false;
+	// lazy:cold the model catalog and the provider SDKs it imports load only when the assistant switch is on
+	const { agentModelCatalog, ModelCatalogError } = await import('../agent/model_catalog.ts');
 	try {
 		return agentModelCatalog().length > 0;
 	} catch (error) {
@@ -57,9 +63,9 @@ function semanticAvailable(): boolean {
 }
 
 /** The AI capability flags for this deployment, computed from configuration. */
-export function aiCapabilities(): AiCapabilities {
+export async function aiCapabilities(): Promise<AiCapabilities> {
 	return {
-		assistant: assistantAvailable(),
+		assistant: await assistantAvailable(),
 		semantic: semanticAvailable(),
 		// identify is hidden until it is redesigned. Keep this false even if its
 		// configuration looks complete: the entry point must not reach users yet.

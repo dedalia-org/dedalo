@@ -23,11 +23,12 @@
  */
 
 import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { DEFAULT_MULTIMODAL_MODEL } from '../api/settings.ts';
 import { type EndpointEgress, endpointEgress } from '../egress_decision.ts';
 import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';
 
-/** Default LOCAL joint image+text model id. */
-export const DEFAULT_MULTIMODAL_MODEL = 'clip-ViT-B-32';
+/** Default LOCAL joint image+text model id (declared once, in the AI settings leaf). */
+export { DEFAULT_MULTIMODAL_MODEL };
 
 /** An image given to embedImage(): raw bytes or a base64 string (no data: prefix). */
 export type ImageInput = Uint8Array | string;

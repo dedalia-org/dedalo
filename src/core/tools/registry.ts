@@ -32,6 +32,7 @@
  *   specific record) — that is the get_element_context tool branch (Phase 6).
  */
 
+import { aiCapabilities, toolOfferedByCapabilities } from '../../ai/api/capabilities.ts';
 import { isConsultationOnlySection, TIME_MACHINE_SECTION_TIPO } from '../concepts/section.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
@@ -168,11 +169,9 @@ export async function getUserTools(
 	deprecatedIsGlobalAdmin?: boolean,
 ): Promise<ToolSimpleContext[]> {
 	void deprecatedIsGlobalAdmin;
-	// AI tools hidden without a model or until redesigned (src/ai/capabilities.ts).
-	// Applied HERE, once, so no door can offer or grant a hidden tool. Dynamic
-	// import keeps ai/ out of the tools registry's static import graph.
-	const { aiCapabilities, toolOfferedByCapabilities } = await import('../../ai/capabilities.ts');
-	const capabilities = aiCapabilities();
+	// AI tools hidden without a model or until redesigned (src/ai/api/capabilities.ts,
+	// a peer leaf). Applied HERE, once, so no door can offer or grant a hidden tool.
+	const capabilities = await aiCapabilities();
 	const offered = (tools: ToolSimpleContext[]) =>
 		tools.filter((tool) => toolOfferedByCapabilities(tool.name, capabilities));
 
@@ -659,11 +658,10 @@ export async function getElementTools(target: ElementToolsTarget): Promise<Eleme
 	// list, not the whole registry — so a tool their profile does not grant can
 	// never reach a toolbar. null = no filter (global admin / no request scope).
 	const actorTools = await currentActorToolNames();
-	// AI tools hidden without a model or until redesigned (src/ai/capabilities.ts).
+	// AI tools hidden without a model or until redesigned (src/ai/api/capabilities.ts).
 	// Applied for EVERY actor, the global admin included: actorTools is null for
 	// the superuser, so without this gate an admin's toolbar would still list them.
-	const { aiCapabilities, toolOfferedByCapabilities } = await import('../../ai/capabilities.ts');
-	const capabilities = aiCapabilities();
+	const capabilities = await aiCapabilities();
 	const inPropertyTools = new Set(target.toolConfigKeys);
 	const context = {
 		calledClass: target.model,
@@ -736,8 +734,7 @@ export async function buildToolElementContext(
 	const row = rows[0];
 	if (row === undefined) return null;
 	// A tool hidden on this deployment has no element context either (open_tool by name).
-	const { aiCapabilities, toolOfferedByCapabilities } = await import('../../ai/capabilities.ts');
-	if (!toolOfferedByCapabilities(name, aiCapabilities())) return null;
+	if (!toolOfferedByCapabilities(name, await aiCapabilities())) return null;
 
 	const appLang = currentApplicationLang();
 	const baseUrl = getToolUrl(name);

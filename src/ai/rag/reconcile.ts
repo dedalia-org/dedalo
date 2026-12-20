@@ -19,8 +19,6 @@ import { sql } from '../../core/db/postgres.ts';
 import { getMatrixTableFromTipo, listSectionNodes } from '../../core/ontology/resolver.ts';
 import type { ReconcileDefinition } from '../../core/reconcile/registry.ts';
 import { defaultOntologyPort, RagConfig } from './config.ts';
-import { buildRagIndexer } from './indexer.ts';
-import { buildRagQueue, ensureRagQueueTable } from './queue.ts';
 import type { RecordLocator } from './types.ts';
 
 /** The sections a full run walks: those whose ontology intent enables RAG. */
@@ -44,6 +42,14 @@ export const RAG_INDEX_RECONCILE: ReconcileDefinition = {
 	sources: ['src/ai/rag/reconcile.ts', 'src/ai/rag/indexer.ts', 'src/ai/rag/cli/rag_drain.ts'],
 	async run({ apply, scope }) {
 		const sections = scope === undefined ? await listRagEnabledSections() : [...scope];
+		// The indexer and the queue (and through them the vector store and its pool) load
+		// only when an operator RUNS the sweep: the definition itself is registered at
+		// every boot, RAG on or off, and must not evaluate pgvector there (CONVENTIONS §2).
+		// lazy:cold the operator sweep alone needs the vector store, never the boot registration
+		const [{ buildRagIndexer }, { buildRagQueue, ensureRagQueueTable }] = await Promise.all([
+			import('./indexer.ts'),
+			import('./queue.ts'),
+		]);
 		const indexer = buildRagIndexer();
 		const queue = apply ? buildRagQueue() : null;
 		if (queue !== null) await ensureRagQueueTable();

@@ -34,7 +34,6 @@
 		"src/core/api/handlers/dd_core_api/start.ts": 13,
 		"src/core/api/handlers/dd_diffusion_api.ts": 13,
 		"src/core/api/handlers/dd_external_api.ts": 10,
-		"src/core/api/handlers/dd_mcp_api.ts": 3,
 		"src/core/api/handlers/dd_tools_api.ts": 2,
 		"src/core/api/handlers/dd_ts_api.ts": 5,
 		"src/core/api/handlers/dd_utils_api.ts": 37,
@@ -116,7 +115,6 @@
 		"src/core/media/tools/posterframe.ts": 2,
 		"src/core/media/tools/rotation.ts": 1,
 		"src/core/ontology/alias.ts": 1,
-		"src/core/ontology/data_io.ts": 1,
 		"src/core/ontology/hierarchy_state.ts": 1,
 		"src/core/ontology/machine_name_reconcile.ts": 1,
 		"src/core/ontology/ontology_state.ts": 2,
@@ -155,7 +153,7 @@
 		"src/core/relations/select_lang.ts": 1,
 		"src/core/resolve/component_data.ts": 1,
 		"src/core/resolve/dd_info.ts": 1,
-		"src/core/resolve/environment.ts": 3,
+		"src/core/resolve/environment.ts": 2,
 		"src/core/resolve/read_tm.ts": 12,
 		"src/core/resolve/related_sections.ts": 1,
 		"src/core/resolve/relation_list.ts": 4,
@@ -225,7 +223,7 @@
 		"src/core/tools/import_execute.ts": 1,
 		"src/core/tools/import_field_refusal.ts": 2,
 		"src/core/tools/loader.ts": 1,
-		"src/core/tools/registry.ts": 9,
+		"src/core/tools/registry.ts": 6,
 		"src/core/tools/transcription_asr.ts": 8,
 		"src/core/tools/translation.ts": 13,
 		"src/core/ts_object/node_repository.ts": 1,
@@ -266,8 +264,8 @@
 		"tools/tool_upload/server/index.ts": 1
 	},
 	"summary": {
-		"files": 262,
-		"total": 1492
+		"files": 260,
+		"total": 1484
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": [
@@ -491,11 +489,6 @@
 			"e0a75ee51088",
 			"e9020803f898",
 			"fe5cc709827b"
-		],
-		"src/core/api/handlers/dd_mcp_api.ts": [
-			"e1acbcdd7e5b",
-			"ee47b16100d8",
-			"f9adf64c958d"
 		],
 		"src/core/api/handlers/dd_tools_api.ts": [
 			"3cf232235016",
@@ -1110,9 +1103,6 @@
 		"src/core/ontology/alias.ts": [
 			"ddf6c20f5d8a"
 		],
-		"src/core/ontology/data_io.ts": [
-			"070ff062c121"
-		],
 		"src/core/ontology/hierarchy_state.ts": [
 			"24979a2a552a"
 		],
@@ -1398,7 +1388,6 @@
 			"620ed7f7a60c"
 		],
 		"src/core/resolve/environment.ts": [
-			"834bc0965873",
 			"add0952b832a",
 			"af1c1bf0df6a"
 		],
@@ -2022,14 +2011,11 @@
 		],
 		"src/core/tools/registry.ts": [
 			"0ae99e8fc0de",
-			"28c6fb66a57d",
-			"403cbd91ac8d",
 			"59d7a9daaa24",
 			"a9e9247e15da",
 			"e889e209500d",
 			"e912200abef8",
-			"f3a59b8ead89",
-			"fd7b69537b9a"
+			"f3a59b8ead89"
 		],
 		"src/core/tools/transcription_asr.ts": [
 			"0755ca18eac1",

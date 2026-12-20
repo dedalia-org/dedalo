@@ -35,7 +35,6 @@
  * that used to translate it is DELETED; error_taxonomy_tripwire guards).
  */
 
-import { ragApiActions } from '../../ai/rag/api.ts';
 import type { Rqo } from '../concepts/rqo.ts';
 import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -71,6 +70,7 @@ import { diffusionApiActions } from './handlers/dd_diffusion_api.ts';
 import { externalApiActions } from './handlers/dd_external_api.ts';
 import { identifyApiActions } from './handlers/dd_identify_api.ts';
 import { mcpApiActions } from './handlers/dd_mcp_api.ts';
+import { ragApiActions } from './handlers/dd_rag_api.ts';
 import { toolsApiActions } from './handlers/dd_tools_api.ts';
 import { tsApiActions } from './handlers/dd_ts_api.ts';
 import { utilsApiActions } from './handlers/dd_utils_api.ts';

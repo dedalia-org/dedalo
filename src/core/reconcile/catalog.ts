@@ -17,7 +17,6 @@
  * DIFFUSION_IMPORT_SEAMS there.
  */
 
-import { RAG_INDEX_RECONCILE } from '../../ai/rag/reconcile.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { COUNTERS_MEDIA_RECONCILE } from '../media/counter_reconcile.ts';
 import { FILES_INFO_RECONCILE } from '../media/files_info_reconcile.ts';
@@ -43,8 +42,10 @@ import {
 	registerReconcile,
 } from './registry.ts';
 
-/** Every definition the engine ships, in registry order (the diffusion one lazily). */
+/** Every definition the engine ships, in registry order (the diffusion and AI ones lazily). */
 export async function loadAllReconciles(): Promise<readonly ReconcileDefinition[]> {
+	// lazy:boundary core reaches the RAG reconcile only through the AI facade, off the boot path
+	const { RAG_INDEX_RECONCILE } = await import('../../ai/api/reconcile.ts');
 	const {
 		MEDIA_COPY_RECONCILE,
 		MEDIA_INDEX_RECONCILE,

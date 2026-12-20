@@ -117,3 +117,10 @@ The line above, "`parseApiConfig` (the SERVER binding) still enforces it", is
 superseded: `parseApiConfig` no longer consults the host allowlist; it is
 enforced only at the outbound door (`fetchExternalJson` → `parseAllowedUrl`).
 Publication is unchanged. See `WC-2026-09-27-external-allowlist-at-door-only`.
+
+## Addendum 2026-12-20 — the shaper moved to a pure entry of the external facade (plan Q2.5); NO wire change
+
+`publishApiConfig` (with its key lists, `CREDENTIAL_SHAPED_KEY` and `formatExternalError`) moved from
+`src/external/config.ts` to `src/external/api/publish.ts`. That is a peer leaf: core imports it
+statically, and it loads no other external module (`peer_boot_closure_tripwire`). `src/external/config.ts`
+stays the one parser. The published keys, the refusals and the log line are byte-identical.

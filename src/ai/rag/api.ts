@@ -54,6 +54,7 @@ import {
 	resolvePrincipal,
 } from '../../core/security/permissions.ts';
 import { assertToolGranted } from '../../core/tools/security.ts';
+import { isRagEnabled } from '../api/settings.ts';
 import { assertRagQueryBound } from '../bounds.ts';
 import { RESTRICTED_MSG, runAsk } from './ask.ts';
 import {
@@ -75,7 +76,6 @@ import {
 	multimodalConfigFromEnv,
 } from './multimodal_config.ts';
 import { ObjectRetrieval, type SimilarityMode } from './object_retrieval.ts';
-import { isRagEnabled } from './rag_enabled.ts';
 import { PassThroughReranker } from './reranker.ts';
 import { type RagSearchHit, retrievePassages, semanticSearch, similarTo } from './retrieval.ts';
 import { buildRoleReader } from './role_reader.ts';

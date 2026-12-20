@@ -32,7 +32,8 @@ import { join } from 'node:path';
 import { Glob } from 'bun';
 import { catalogEntry } from '../../src/config/catalog/index.ts';
 import { resolveEmittedPropertiesAndCss } from '../../src/core/resolve/structure_context.ts';
-import { parseApiConfig, publishApiConfig } from '../../src/external/config.ts';
+import { publishApiConfig } from '../../src/external/api/publish.ts';
+import { parseApiConfig } from '../../src/external/config.ts';
 import { ExternalServiceError } from '../../src/external/errors.ts';
 import { listExternalServices } from '../../src/external/registry.ts';
 import { zenon } from '../../src/external/services/zenon.ts';
@@ -424,7 +425,8 @@ describe('(d) the positive control drives BOTH publication paths', () => {
 		// through publishApiConfig. A raw read like `properties.api_config` is
 		// allowed ONLY where it is immediately handed to the shaper.
 		const SANCTIONED = new Set([
-			'src/external/config.ts', // the shaper itself
+			'src/external/api/publish.ts', // the shaper itself (the facade's pure entry)
+			'src/external/config.ts', // THE parser (server side; vets through the shaper's leaf)
 			'src/core/relations/request_config/external.ts', // path 1
 			'src/core/relations/request_config/explicit.ts', // path 1: the typed field
 			'src/core/resolve/structure_context.ts', // path 2
@@ -470,7 +472,7 @@ describe('(d) the positive control drives BOTH publication paths', () => {
 		}
 		expect(
 			offenders,
-			'a new api_config site appeared — route it through publishApiConfig (src/external/config.ts) and add it to SANCTIONED',
+			'a new api_config site appeared — route it through publishApiConfig (src/external/api/publish.ts) and add it to SANCTIONED',
 		).toEqual([]);
 		expect(
 			exemptionsThatGrew,

@@ -52,3 +52,10 @@
 - **Recording:** parity has no `tier_pass` drop (both gates pass with the absence assertions). The
   cost is in the unit per-file floor: the 7 new skips are recorded with
   `--allow-regression --reason` in the CI image.
+
+## Addendum 2026-12-20 — the flags moved into the AI facade (plan Q2.2); NO wire change
+
+`aiCapabilities` / `toolOfferedByCapabilities` now live in `src/ai/api/capabilities.ts`, a peer leaf
+that core imports statically (`peer_boot_closure_tripwire`). The old `src/ai/capabilities.ts` is gone.
+`aiCapabilities()` is now async: the model catalog loads only when `DEDALO_AGENT_HTTP_ENABLED` is on.
+The keys, the values and the rule are unchanged.

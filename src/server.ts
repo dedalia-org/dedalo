@@ -52,6 +52,7 @@ import {
 } from './core/api/json_body.ts';
 import { handleLabelsRequest, LABELS_PATHS } from './core/api/labels_resource.ts';
 import { handleMapTile } from './core/api/map_tile.ts';
+import { bootWarmPlan } from './core/api/peer_warm_set.ts';
 import { getProcessPoison } from './core/api/process_health.ts';
 import { handleRawView } from './core/api/raw_view.ts';
 import {
@@ -2158,15 +2159,20 @@ async function shutdownGracefully(
  * latch (core/api/process_health.ts → /health 503 → watchdog) is the
  * defense-in-depth layer behind it.
  *
- * Scope is src/core ONLY: src/diffusion and src/ai stay lazy by boundary
- * design — an unconfigured subsystem must cost nothing at boot (CONVENTIONS §2
- * rationale 2). Tool per-action handlers (rationale 3) load on first use as
- * before; the observed failure class lives in the core graph's cycles.
+ * Scope is src/core plus the peer facades a request can reach (plan Q2.6,
+ * core/api/peer_warm_set.ts bootWarmPlan, which states per facade when it is
+ * planned and why). Core reaches a peer only lazily, through `<peer>/api/`
+ * (CONVENTIONS §2 rationale 2; peer_boot_closure_tripwire), and a lazy first
+ * load at request time is exactly the race this pass removes. A facade whose
+ * switch is off is not planned: its actions refuse with their typed code before
+ * any import. Diffusion (no single switch) and tool per-action handlers
+ * (rationale 3) load on first use as before.
  *
  * Dynamic import rationale (CONVENTIONS §2 rationale 4, BOOT WARM-UP): the
- * specifier set is the core file tree itself, enumerated at runtime; every
- * target is already a legal static member of the core graph, so no boundary
- * or SCC edge is added.
+ * specifier set is the core file tree itself, enumerated at runtime, plus the
+ * planned peer facades; every core target is already a legal static member of
+ * the core graph, and every peer target is a facade core already reaches
+ * lazily, so no boundary or SCC edge is added.
  *
  * A module that fails to evaluate here is a DETERMINISTIC defect that would
  * otherwise surface as the poisoned-process class on its first request — the
@@ -2176,11 +2182,13 @@ async function shutdownGracefully(
 async function warmCoreModuleGraph(): Promise<void> {
 	const coreDir = resolve(import.meta.dir, 'core');
 	const startedAt = performance.now();
-	const files: string[] = [];
+	const coreFiles: string[] = [];
 	for await (const relPath of new Glob('**/*.ts').scan({ cwd: coreDir })) {
-		files.push(relPath);
+		coreFiles.push(relPath);
 	}
-	files.sort();
+	// The core tree, then the facades of the peers a request can reach (relative
+	// to core/): THE plan, consumed verbatim (core/api/peer_warm_set.ts).
+	const files = bootWarmPlan(coreFiles);
 	const failures: string[] = [];
 	for (const relPath of files) {
 		try {

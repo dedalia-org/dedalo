@@ -20,6 +20,10 @@
 import { incrementCounter } from '../core/api/counter_store.ts';
 import { DedaloError } from '../core/errors/dedalo_error.ts';
 import { logError } from '../core/errors/log.ts';
+import { formatExternalError } from './api/publish.ts';
+
+/** The LOG GRAMMAR lives in the facade's pure entry (one grammar, one place). */
+export { formatExternalError };
 
 /** How far the outbound attempt got before it failed. */
 export type ExternalErrorKind =
@@ -144,17 +148,6 @@ export class ExternalSearchUnsupportedError extends ExternalServiceError {
 		this.name = 'ExternalSearchUnsupportedError';
 		this.reason = fields.reason;
 	}
-}
-
-/** The LOG GRAMMAR: `[external:<service>] <kind> origin=… section=… id=…`. */
-export function formatExternalError(fields: ExternalErrorFields): string {
-	const parts = [`[external:${fields.service}]`, fields.kind];
-	if (fields.origin !== undefined) parts.push(`origin=${fields.origin}`);
-	if (fields.status !== undefined) parts.push(`status=${fields.status}`);
-	if (fields.sectionTipo !== undefined) parts.push(`section=${fields.sectionTipo}`);
-	if (fields.remoteId !== undefined) parts.push(`id=${fields.remoteId}`);
-	if (fields.detail !== undefined) parts.push(fields.detail);
-	return parts.join(' ');
 }
 
 /**

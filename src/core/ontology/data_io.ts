@@ -880,7 +880,8 @@ export async function exportLlmMap(): Promise<OntologyIoResponse> {
 	// SEAM core→ai): the map builder reuses the MCP discovery machinery
 	// (src/ai/mcp/tools/), which must stay OUT of core's static import graph —
 	// an install that never exports ontologies never loads the ai subsystem.
-	const { buildLlmMap } = await import('../../ai/mcp/tools/llm_map.ts');
+	// lazy:boundary core reaches the LLM map builder only through the AI facade
+	const { buildLlmMap } = await import('../../ai/api/llm_map.ts');
 
 	let map: unknown[];
 	let skipped: string[];

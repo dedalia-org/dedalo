@@ -213,6 +213,12 @@ export interface ModuleEdge {
 	specifier: string;
 	kind: EdgeKind;
 	line: number;
+	/**
+	 * An `import()` / `require()` evaluated when the MODULE is (not inside a function
+	 * or an instance field): a top-level `await import()` loads its target at import
+	 * time, exactly as a static import does. Absent on static and re-export edges.
+	 */
+	eager?: boolean;
 }
 
 export interface ModuleLinks {
@@ -227,6 +233,12 @@ export interface ModuleLinks {
 	opaque: boolean;
 	/** The lines of those non-literal loads. */
 	opaqueLines: number[];
+	/**
+	 * The lines of those non-literal loads evaluated WITH the module (not inside a
+	 * function): a boot-time load whose target cannot be read, so a closure judge
+	 * must fail closed on it.
+	 */
+	opaqueEager: number[];
 }
 
 /** The 1-based line a node starts on (0 when Babel gave none). */
@@ -379,15 +391,141 @@ function loadKind(node: AstNode): EdgeKind {
 	return callee?.type === 'Identifier' ? 'require' : 'dynamic';
 }
 
+/** Nodes whose body runs when CALLED (or, an instance field, when constructed) — not at module load. */
+const DEFERRED_BODY =
+	/^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod|TSDeclareMethod)$/;
+
+/** Does this node defer the evaluation of what it holds past the module's own evaluation? */
+function defersEvaluation(node: AstNode): boolean {
+	if (DEFERRED_BODY.test(node.type)) return true;
+	// An instance field initializer runs per construction; a static one at class definition.
+	return (
+		(node.type === 'ClassProperty' || node.type === 'ClassPrivateProperty') && node.static !== true
+	);
+}
+
+/** A function written in place (`function () {}`, `() => {}`), through parentheses and casts. */
+function inlineFunction(node: unknown): AstNode | null {
+	let at = node as AstNode | null;
+	while (
+		at !== null &&
+		typeof at === 'object' &&
+		/^(ParenthesizedExpression|TSAsExpression|TSSatisfiesExpression|TSNonNullExpression)$/.test(
+			at.type,
+		)
+	) {
+		at = at.expression as AstNode;
+	}
+	return at !== null &&
+		typeof at === 'object' &&
+		/^(FunctionExpression|ArrowFunctionExpression)$/.test(at.type)
+		? at
+		: null;
+}
+
+/** Callees that run a callback as soon as the current evaluation lets them. */
+const SCHEDULING_CALLEE = /^(queueMicrotask|setTimeout|setInterval|setImmediate)$/;
+/**
+ * Methods that run a callback NOW or as soon as the evaluation lets them: promise
+ * reactions, `process.nextTick`, and the synchronous iteration of arrays,
+ * iterators and `Array.from(items, fn)`.
+ */
+const RUNNING_METHOD =
+	/^(then|catch|finally|nextTick|forEach|map|filter|reduce|reduceRight|some|every|find|findIndex|findLast|findLastIndex|flatMap|sort|toSorted|from)$/;
+
+/** A member access, plain or optional (`x.m`, `x?.m`). */
+function isMember(node: AstNode): boolean {
+	return node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression';
+}
+
+/** A call, plain or optional (`f()`, `f?.()`, `x?.m()`), or a `new`. */
+function isCall(node: AstNode): boolean {
+	return /^(CallExpression|OptionalCallExpression|NewExpression)$/.test(node.type);
+}
+
+/** The name a callee is called by: `f` for `f(…)`, `m` for `x.m(…)` / `x?.m(…)`, else null. */
+function calleeName(callee: AstNode): string | null {
+	if (callee.type === 'Identifier') return String(callee.name);
+	if (isMember(callee) && (callee.property as AstNode).type === 'Identifier')
+		return String((callee.property as AstNode).name);
+	return null;
+}
+
+/**
+ * The inline functions a call RUNS when the call itself runs: an immediately
+ * invoked callee (`(async () => { … })()`), a Promise executor
+ * (`new Promise((resolve) => …)`), a callback handed to a scheduler
+ * (`queueMicrotask(cb)`, `setTimeout(cb)`, `.then(cb)`) and one handed to a
+ * synchronous iteration (`.forEach(cb)`, `.map(cb)`, `Array.from(x, cb)`). At
+ * module scope those bodies are evaluated with the module (at boot), so their
+ * loads are EAGER — the call may be optional (`x?.then(cb)`), the callback cast
+ * (`(cb) as never`), the invocation `.call` / `.apply` of an inline function.
+ * KNOWN LIMIT: an inline callback handed to any OTHER function (a registration
+ * such as `on('save', cb)`, which is the common case) and a module-scope call of
+ * a NAMED local function are judged deferred — a gate whose verdict must not
+ * depend on that measures the evaluation itself (peer_boot_closure_tripwire's
+ * warm-plan leg evaluates the plan in a child process and reads what loaded).
+ */
+function runsNow(call: AstNode): Set<AstNode> {
+	const ran = new Set<AstNode>();
+	const callee = call.callee as AstNode;
+	const immediate = inlineFunction(callee);
+	if (immediate !== null) ran.add(immediate);
+	const name = calleeName(callee);
+	// `(function () { … }).call(this)` / `.apply(…)`: the object is invoked now.
+	if (isMember(callee) && (name === 'call' || name === 'apply')) {
+		const invoked = inlineFunction(callee.object);
+		if (invoked !== null) ran.add(invoked);
+	}
+	const isExecutor =
+		call.type === 'NewExpression' && callee.type === 'Identifier' && name === 'Promise';
+	const isScheduler = callee.type === 'Identifier' && name !== null && SCHEDULING_CALLEE.test(name);
+	const isRunningMethod = isMember(callee) && name !== null && RUNNING_METHOD.test(name);
+	if (isExecutor || isScheduler || isRunningMethod) {
+		for (const argument of (call.arguments as unknown[]) ?? []) {
+			const fn = inlineFunction(argument);
+			if (fn !== null) ran.add(fn);
+		}
+	}
+	return ran;
+}
+
 /** Every `import()` / `require()` anywhere in the module, however deeply nested. */
-function collectLoads(node: unknown, links: ModuleLinks): void {
+function collectLoads(node: unknown, links: ModuleLinks, deferred = false): void {
 	if (Array.isArray(node)) {
-		for (const child of node) collectLoads(child, links);
+		for (const child of node) collectLoads(child, links, deferred);
 		return;
 	}
 	if (node === null || typeof node !== 'object') return;
-	recordLoad(node as AstNode, links);
-	for (const child of codeChildren(node)) collectLoads(child, links);
+	recordLoad(node as AstNode, links, deferred);
+	const inside = deferred || defersEvaluation(node as AstNode);
+	const ranNow = !inside && isCall(node as AstNode) ? runsNow(node as AstNode) : new Set<AstNode>();
+	// A function run by this very call (seen through a cast or parentheses, and
+	// as the object of `.call` / `.apply`): its body evaluates now, not later.
+	const ranBy = (item: unknown): AstNode | null => {
+		const direct = inlineFunction(item);
+		if (direct !== null && ranNow.has(direct)) return direct;
+		const at = item as AstNode | null;
+		if (at !== null && typeof at === 'object' && isMember(at)) {
+			const object = inlineFunction(at.object);
+			if (object !== null && ranNow.has(object)) return object;
+		}
+		return null;
+	};
+	const descend = (item: unknown): void => {
+		const fn = ranBy(item);
+		if (fn === null) {
+			collectLoads(item, links, inside);
+			return;
+		}
+		for (const part of codeChildren(fn)) collectLoads(part, links, inside);
+		const at = item as AstNode;
+		if (isMember(at)) collectLoads(at.property, links, inside);
+	};
+	for (const child of codeChildren(node)) {
+		if (Array.isArray(child)) for (const item of child) descend(item);
+		else descend(child);
+	}
 }
 
 /** A node's children that are code (not locations, comments, or scalars). */
@@ -398,16 +536,22 @@ function codeChildren(node: object): unknown[] {
 }
 
 /** This node, when it is an `import()` / `require()`: its edge, or (non-literal) an opaque line. */
-function recordLoad(node: AstNode, links: ModuleLinks): void {
+function recordLoad(node: AstNode, links: ModuleLinks, deferred: boolean): void {
 	const loaded = loadedSpecifier(node);
 	if (loaded === undefined) return;
 	if (loaded === null) {
 		links.opaque = true;
 		links.opaqueLines.push(lineOf(node));
+		if (!deferred) links.opaqueEager.push(lineOf(node));
 		return;
 	}
 	links.imports.push({ specifier: loaded, imported: '*', local: null });
-	links.edges.push({ specifier: loaded, kind: loadKind(node), line: lineOf(node) });
+	links.edges.push({
+		specifier: loaded,
+		kind: loadKind(node),
+		line: lineOf(node),
+		eager: !deferred,
+	});
 }
 
 /** A module's whole parse: the program and every comment in it. */
@@ -447,6 +591,7 @@ export function linksOf(program: AstNode): ModuleLinks {
 		edges: [],
 		opaque: false,
 		opaqueLines: [],
+		opaqueEager: [],
 	};
 	for (const statement of program.body as AstNode[]) collectStatement(statement, links);
 	collectLoads(program.body, links);

@@ -83,31 +83,18 @@
  * (its documented recovery path). No session schema, no module state.
  */
 
-import { buildAgentEgressPolicy } from '../../../ai/agent/egress.ts';
-import type { AgentImage } from '../../../ai/agent/llm_provider.ts';
 import type {
 	AgentHistoryEntry,
+	AgentImage,
 	AgentLoopEvent,
 	AgentRunOptions,
 	AgentRunResult,
 	AgentTurnMeter,
-} from '../../../ai/agent/loop.ts';
-import {
-	type CatalogModel,
-	ModelCatalogError,
-	modelTurnMaxTokens,
-	publicModelList,
-	resolveProvider,
-} from '../../../ai/agent/model_catalog.ts';
-import { type AgentUiContext, buildSystemPrompt } from '../../../ai/agent/system_prompt.ts';
-import { asToolResult, ok as structuredOk } from '../../../ai/mcp/envelope.ts';
-import {
-	getToolSpec,
-	type RegistryGates,
-	registeredTools,
-	runTool,
-	toAgentToolDefinition,
-} from '../../../ai/mcp/registry.ts';
+	AgentUiContext,
+	CatalogModel,
+	RegistryGates,
+} from '../../../ai/api/agent.ts';
+import { isAgentHttpEnabled } from '../../../ai/api/settings.ts';
 import { readEnv } from '../../../config/env.ts';
 import { readOptionalList } from '../../../config/readers.ts';
 import {
@@ -133,6 +120,20 @@ import { assertToolGranted } from '../../tools/security.ts';
 import type { ActionHandler, ApiRequestContext } from '../handler_context.ts';
 import { requirePrincipal } from '../handler_context.ts';
 import { INLINE_IMAGE_MAX_BASE64_CHARS, inlineFileTooLarge } from '../inline_files.ts';
+
+/** The AI agent facade: what this class reaches of the AI peer, loaded behind the agent door. */
+type AgentApi = typeof import('../../../ai/api/agent.ts');
+
+/**
+ * Load the agent facade. Called only AFTER `requireAgentAccess` admitted the
+ * request, so an install with the assistant off never evaluates the AI peer
+ * (CONVENTIONS §2 rationale 2; peer_boot_closure_tripwire). The module cache
+ * makes every call after the first free.
+ */
+function agentApi(): Promise<AgentApi> {
+	// lazy:boundary core reaches the AI agent only through its facade, behind the agent door
+	return import('../../../ai/api/agent.ts');
+}
 
 // The literal stale-session message js/mcp_client.js matches on —
 // 'No valid MCP session ID provided' — is the REGISTRY message of
@@ -195,7 +196,7 @@ const AGENT_TOOL = 'tool_assistant';
  * operator's configured service principal, not a web session.
  */
 async function requireAgentAccess(action: string, context: ApiRequestContext): Promise<void> {
-	if (readEnv('DEDALO_AGENT_HTTP_ENABLED') !== 'true') {
+	if (!isAgentHttpEnabled()) {
 		throw new DedaloError('request.unknown_action', { details: { action } });
 	}
 	const principal = requirePrincipal(context);
@@ -493,17 +494,21 @@ export async function parseAgentChatOptions(
  * for catalog problems — the dispatch chokepoint converts it.
  */
 function buildAgentRun(
+	agent: AgentApi,
 	parsed: ParsedChatOptions,
 	gates: RegistryGates,
 ): {
 	model: CatalogModel;
-	provider: ReturnType<typeof resolveProvider>['provider'];
+	provider: ReturnType<AgentApi['resolveProvider']>['provider'];
 	mode: 'read' | 'write';
 	runOptions: Omit<AgentRunOptions, 'meter'>;
 } {
-	const { model, provider } = resolveProvider(parsed.modelId);
+	const { model, provider } = agent.resolveProvider(parsed.modelId);
 	if (parsed.images !== undefined && parsed.images.length > 0 && !model.vision) {
-		throw new ModelCatalogError('ai.model_no_vision', `model "${model.id}" does not accept images`);
+		throw new agent.ModelCatalogError(
+			'ai.model_no_vision',
+			`model "${model.id}" does not accept images`,
+		);
 	}
 	const mode = parsed.modeRequested === 'write' && gates.allowWrite === true ? 'write' : 'read';
 	const external = model.egress === 'external';
@@ -512,8 +517,8 @@ function buildAgentRun(
 		writableSections: gates.writableSections,
 		history: parsed.history,
 		...(parsed.uiContext !== undefined ? { uiContext: parsed.uiContext } : {}),
-		egress: { external, policy: buildAgentEgressPolicy() },
-		systemPrompt: buildSystemPrompt({
+		egress: { external, policy: agent.buildAgentEgressPolicy() },
+		systemPrompt: agent.buildSystemPrompt({
 			mode,
 			egress: external ? 'external' : 'local',
 			deploymentAppend: readEnv('DEDALO_AGENT_SYSTEM_PROMPT_APPEND'),
@@ -588,11 +593,12 @@ function transcriptSummary(run: AgentRunResult): Record<string, unknown>[] {
  *    the resent history and however many runs are in flight.
  */
 async function reserveAgentRun(
+	agent: AgentApi,
 	principal: Principal,
 	door: string,
 	model: CatalogModel,
 ): Promise<AgentTurnMeter> {
-	const outputTokensPerTurn = modelTurnMaxTokens(model);
+	const outputTokensPerTurn = agent.modelTurnMaxTokens(model);
 	const run = await reserveAiSpend(principal, { door, runs: 1, tokens: outputTokensPerTurn });
 	await run.settle({ tokens: 0 });
 	return {
@@ -678,9 +684,10 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 		}
 
 		const gates = requestGates(context);
+		const agent = await agentApi();
 		if (method === 'tools/list') {
-			const tools = registeredTools(gates).map((spec) => {
-				const definition = toAgentToolDefinition(spec);
+			const tools = agent.registeredTools(gates).map((spec) => {
+				const definition = agent.toAgentToolDefinition(spec);
 				return {
 					name: definition.name,
 					description: definition.description,
@@ -697,7 +704,7 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 		// tools/call — the LOGGED-IN user's principal, the registry chokepoint.
 		const params = (envelope.params ?? {}) as { name?: unknown; arguments?: unknown };
 		const toolName = typeof params.name === 'string' ? params.name : '';
-		const spec = getToolSpec(toolName);
+		const spec = agent.getToolSpec(toolName);
 		// A write tool on a read-only surface is refused by runTool with a coded
 		// envelope; an unknown tool is a JSON-RPC error (the client throws it).
 		if (spec === undefined) {
@@ -711,10 +718,10 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 				}),
 			};
 		}
-		const structured = await runTool(spec, principal, params.arguments ?? {}, gates);
+		const structured = await agent.runTool(spec, principal, params.arguments ?? {}, gates);
 		return {
 			status: 200,
-			body: ok(rpcResult(envelope.id, asToolResult(structured)), {
+			body: ok(rpcResult(envelope.id, agent.asToolResult(structured)), {
 				requestId: context.requestId,
 			}),
 		};
@@ -724,12 +731,13 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 	agent_models: async (_rqo, context) => {
 		requirePrincipal(context);
 		const gates = requestGates(context);
+		const agent = await agentApi();
 		// A broken catalog THROWS ModelCatalogError (public `ai.*` code): the
 		// assistant is disabled with the operator's own sentence on the wire.
 		return {
 			status: 200,
 			body: ok(
-				{ models: publicModelList(), write_allowed: gates.allowWrite === true },
+				{ models: agent.publicModelList(), write_allowed: gates.allowWrite === true },
 				{ requestId: context.requestId },
 			),
 		};
@@ -747,11 +755,11 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 		}
 		const gates = requestGates(context);
 
-		const { runAgent } = await import('../../../ai/agent/loop.ts');
+		const agent = await agentApi();
 		// Catalog/config problems throw a public `ai.*` code — dispatch converts.
-		const setup = buildAgentRun(parsed.value, gates);
-		const meter = await reserveAgentRun(principal, 'dd_mcp_api.agent_chat', setup.model);
-		const run = await runAgent(
+		const setup = buildAgentRun(agent, parsed.value, gates);
+		const meter = await reserveAgentRun(agent, principal, 'dd_mcp_api.agent_chat', setup.model);
+		const run = await agent.runAgent(
 			principal,
 			parsed.value.images !== undefined
 				? { text: parsed.value.question, images: parsed.value.images }
@@ -794,11 +802,11 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 		}
 		const gates = requestGates(context);
 
-		const { runAgent } = await import('../../../ai/agent/loop.ts');
-		const setup = buildAgentRun(parsed.value, gates);
+		const agent = await agentApi();
+		const setup = buildAgentRun(agent, parsed.value, gates);
 		const { model, provider, mode, runOptions } = setup;
 		// Reserved HERE, before the stream exists: a refusal is a JSON envelope.
-		const meter = await reserveAgentRun(principal, 'dd_mcp_api.agent_chat_stream', model);
+		const meter = await reserveAgentRun(agent, principal, 'dd_mcp_api.agent_chat_stream', model);
 		const requestId = context.requestId;
 		const parsedValue = parsed.value;
 
@@ -867,7 +875,7 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 				void (async () => {
 					let run: AgentRunResult | undefined;
 					try {
-						run = await runAgent(
+						run = await agent.runAgent(
 							principal,
 							parsedValue.images !== undefined
 								? { text: parsedValue.question, images: parsedValue.images }
@@ -925,12 +933,12 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 			});
 		}
 		const gates = requestGates(context);
-		const { applyChangePlan } = await import('../../../ai/agent/change_plan.ts');
+		const agent = await agentApi();
 		// A plan refused as a WHOLE (write opt-in, hash, validation) THROWS — the
 		// failure envelope carries its code; a plan that ran and stopped on an
 		// op is a REPORT (applied/failed/skipped) and rides as `data`, wrapped
 		// as the MCP structured envelope the plan-confirm card reads.
-		const report = await applyChangePlan(principal, options.plan, options.plan_hash, gates);
-		return { status: 200, body: ok(structuredOk(report), { requestId: context.requestId }) };
+		const report = await agent.applyChangePlan(principal, options.plan, options.plan_hash, gates);
+		return { status: 200, body: ok(agent.structuredOk(report), { requestId: context.requestId }) };
 	},
 });

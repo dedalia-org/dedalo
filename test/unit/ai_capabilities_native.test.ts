@@ -1,5 +1,5 @@
 /**
- * Gate: the AI capability flags (src/ai/capabilities.ts) — which AI entry points
+ * Gate: the AI capability flags (src/ai/api/capabilities.ts, a peer leaf) — which AI entry points
  * the deployment offers. Pure/offline: every input is a stubbed process env
  * value (readEnv reads process.env before ../private/.env, so explicit values
  * here win over the installation's own file). No DB, no network.
@@ -12,7 +12,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { aiCapabilities, toolOfferedByCapabilities } from '../../src/ai/capabilities.ts';
+import { aiCapabilities, toolOfferedByCapabilities } from '../../src/ai/api/capabilities.ts';
+import { walkAst } from '../helpers/ast_walk.ts';
+import {
+	type AstNode,
+	parseLinks,
+	parseProgram,
+	resolveSpecifier,
+} from '../helpers/door_census.ts';
 
 /** Every env key the flags read. Saved once, restored after every test. */
 const KEYS = [
@@ -67,83 +74,83 @@ const VALID_CATALOG = JSON.stringify([
 ]);
 
 describe('assistant flag', () => {
-	test('hidden when the HTTP switch is off, even with a valid model', () => {
+	test('hidden when the HTTP switch is off, even with a valid model', async () => {
 		stubEnv({ DEDALO_AGENT_HTTP_ENABLED: 'false', DEDALO_AGENT_MODELS: VALID_CATALOG });
-		expect(aiCapabilities().assistant).toBe(false);
+		expect((await aiCapabilities()).assistant).toBe(false);
 	});
 
-	test('hidden when the switch is unset', () => {
+	test('hidden when the switch is unset', async () => {
 		stubEnv({ DEDALO_AGENT_MODELS: VALID_CATALOG });
-		expect(aiCapabilities().assistant).toBe(false);
+		expect((await aiCapabilities()).assistant).toBe(false);
 	});
 
-	test('shown when the switch is on and the catalog has a model', () => {
+	test('shown when the switch is on and the catalog has a model', async () => {
 		stubEnv({ DEDALO_AGENT_HTTP_ENABLED: 'true', DEDALO_AGENT_MODELS: VALID_CATALOG });
-		expect(aiCapabilities().assistant).toBe(true);
+		expect((await aiCapabilities()).assistant).toBe(true);
 	});
 
-	test('a missing model yields assistant=false (switch on, no catalog, no key)', () => {
+	test('a missing model yields assistant=false (switch on, no catalog, no key)', async () => {
 		stubEnv({ DEDALO_AGENT_HTTP_ENABLED: 'true' });
-		expect(aiCapabilities().assistant).toBe(false);
+		expect((await aiCapabilities()).assistant).toBe(false);
 	});
 
-	test('the zero-config implicit Anthropic model counts as a model', () => {
+	test('the zero-config implicit Anthropic model counts as a model', async () => {
 		stubEnv({ DEDALO_AGENT_HTTP_ENABLED: 'true', ANTHROPIC_API_KEY: 'sk-test-not-real' });
-		expect(aiCapabilities().assistant).toBe(true);
+		expect((await aiCapabilities()).assistant).toBe(true);
 	});
 
-	test('an invalid catalog is fail-closed: assistant=false, no throw', () => {
+	test('an invalid catalog is fail-closed: assistant=false, no throw', async () => {
 		stubEnv({ DEDALO_AGENT_HTTP_ENABLED: 'true', DEDALO_AGENT_MODELS: 'not json' });
-		expect(() => aiCapabilities()).not.toThrow();
-		expect(aiCapabilities().assistant).toBe(false);
+		await expect(aiCapabilities()).resolves.toBeDefined();
+		expect((await aiCapabilities()).assistant).toBe(false);
 	});
 
-	test('a catalog that is JSON but not an array is fail-closed', () => {
+	test('a catalog that is JSON but not an array is fail-closed', async () => {
 		stubEnv({ DEDALO_AGENT_HTTP_ENABLED: 'true', DEDALO_AGENT_MODELS: '{"id":"x"}' });
-		expect(aiCapabilities().assistant).toBe(false);
+		expect((await aiCapabilities()).assistant).toBe(false);
 	});
 });
 
 describe('semantic flag', () => {
-	test('hidden when RAG is off, even with a sidecar configured', () => {
+	test('hidden when RAG is off, even with a sidecar configured', async () => {
 		stubEnv({
 			DEDALO_RAG_ENABLED: 'false',
 			DEDALO_RAG_EMBEDDING_PROVIDER: 'sidecar',
 			DEDALO_RAG_EMBEDDING_ENDPOINT: 'http://127.0.0.1:8085',
 		});
-		expect(aiCapabilities().semantic).toBe(false);
+		expect((await aiCapabilities()).semantic).toBe(false);
 	});
 
-	test('hidden with RAG on but the provider left on the hash fallback', () => {
+	test('hidden with RAG on but the provider left on the hash fallback', async () => {
 		stubEnv({
 			DEDALO_RAG_ENABLED: 'true',
 			DEDALO_RAG_EMBEDDING_PROVIDER: 'deterministic',
 			DEDALO_RAG_EMBEDDING_ENDPOINT: 'http://127.0.0.1:8085',
 		});
-		expect(aiCapabilities().semantic).toBe(false);
+		expect((await aiCapabilities()).semantic).toBe(false);
 	});
 
-	test('hidden with RAG on and sidecar but no endpoint (would silently hash)', () => {
+	test('hidden with RAG on and sidecar but no endpoint (would silently hash)', async () => {
 		stubEnv({
 			DEDALO_RAG_ENABLED: 'true',
 			DEDALO_RAG_EMBEDDING_PROVIDER: 'sidecar',
 			DEDALO_RAG_EMBEDDING_ENDPOINT: '   ',
 		});
-		expect(aiCapabilities().semantic).toBe(false);
+		expect((await aiCapabilities()).semantic).toBe(false);
 	});
 
-	test('shown with RAG on, a sidecar provider and an endpoint', () => {
+	test('shown with RAG on, a sidecar provider and an endpoint', async () => {
 		stubEnv({
 			DEDALO_RAG_ENABLED: 'true',
 			DEDALO_RAG_EMBEDDING_PROVIDER: 'sidecar',
 			DEDALO_RAG_EMBEDDING_ENDPOINT: 'http://127.0.0.1:8085',
 		});
-		expect(aiCapabilities().semantic).toBe(true);
+		expect((await aiCapabilities()).semantic).toBe(true);
 	});
 });
 
 describe('identify flag', () => {
-	test('always false, even when every other AI prerequisite is satisfied', () => {
+	test('always false, even when every other AI prerequisite is satisfied', async () => {
 		stubEnv({
 			DEDALO_AGENT_HTTP_ENABLED: 'true',
 			DEDALO_AGENT_MODELS: VALID_CATALOG,
@@ -151,18 +158,41 @@ describe('identify flag', () => {
 			DEDALO_RAG_EMBEDDING_PROVIDER: 'sidecar',
 			DEDALO_RAG_EMBEDDING_ENDPOINT: 'http://127.0.0.1:8085',
 		});
-		expect(aiCapabilities().identify).toBe(false);
+		expect((await aiCapabilities()).identify).toBe(false);
 	});
 });
 
 describe('wiring (source contract)', () => {
 	const repo = join(import.meta.dir, '..', '..');
 
+	// MEASURED, not spelled: the payload key's value is a call of a binding that
+	// environment.ts imports from the ONE module, whatever the import spelling.
 	test('page_globals carries ai_capabilities from the one module', () => {
-		const source = readFileSync(join(repo, 'src/core/resolve/environment.ts'), 'utf8');
-		expect(source).toContain(
-			"ai_capabilities: (await import('../../ai/capabilities.ts')).aiCapabilities()",
-		);
+		const file = 'src/core/resolve/environment.ts';
+		const source = readFileSync(join(repo, file), 'utf8');
+		const one = 'src/ai/api/capabilities.ts';
+		const known = { has: (path: string) => path === one };
+		const bound = parseLinks(file, source)
+			.imports.filter(
+				(link) =>
+					link.imported === 'aiCapabilities' &&
+					resolveSpecifier(file, link.specifier, known) === one,
+			)
+			.map((link) => String(link.local));
+		expect(bound.length).toBe(1);
+		const callees = awaitedCallees(file, source);
+		expect(callees).toEqual(bound);
+	});
+
+	test('POSITIVE CONTROL: an un-awaited call (a Promise serialised as {}) is red', () => {
+		const planted = 'const g = { ai_capabilities: aiCapabilities() };';
+		expect(awaitedCallees('src/core/resolve/environment.ts', planted)).toEqual(['<not awaited>']);
+		expect(
+			awaitedCallees(
+				'src/core/resolve/environment.ts',
+				'async function f() { return { ai_capabilities: await aiCapabilities() }; }',
+			),
+		).toEqual(['aiCapabilities']);
 	});
 
 	test('getUserTools is the one chokepoint that applies the tool rule', () => {
@@ -201,3 +231,26 @@ describe('tool rule', () => {
 		expect(toolOfferedByCapabilities('tool_export', off)).toBe(true);
 	});
 });
+
+/**
+ * The callee of every `ai_capabilities: <value>` property: the binding an AWAITED
+ * direct call names. The capability reader is async, so a bare call puts a
+ * Promise in the payload (`{}` on the wire): that is `<not awaited>`.
+ */
+function awaitedCallees(file: string, source: string): string[] {
+	const callees: string[] = [];
+	walkAst(parseProgram(file, source), [], (node: AstNode) => {
+		if (node.type !== 'ObjectProperty') return;
+		const key = node.key as AstNode;
+		if (key.type !== 'Identifier' || key.name !== 'ai_capabilities') return;
+		const value = node.value as AstNode;
+		if (value.type !== 'AwaitExpression') {
+			callees.push('<not awaited>');
+			return;
+		}
+		const call = value.argument as AstNode;
+		const callee = call.type === 'CallExpression' ? (call.callee as AstNode) : null;
+		callees.push(callee?.type === 'Identifier' ? String(callee.name) : '<not a direct call>');
+	});
+	return callees;
+}

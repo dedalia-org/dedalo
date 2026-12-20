@@ -85,31 +85,22 @@
 /** The tool whose grant authorizes a vision-model spend. */
 export const VISION_SPEND_TOOL = 'tool_identify';
 
+import type {
+	Candidate,
+	ElementProposal,
+	MultimodalEmbeddingProvider,
+	ProposeInput,
+	ProposeReport,
+	VisionElementProposal,
+	VisionProposeInput,
+	VisionProposeReport,
+} from '../../../ai/api/identify.ts';
 import {
-	type ElementProposal,
-	type ProposeInput,
-	type ProposeReport,
-	proposeElements,
-} from '../../../ai/identify/propose.ts';
-import {
-	proposeFromVision,
-	type VisionElementProposal,
-	type VisionProposeInput,
-	type VisionProposeReport,
-} from '../../../ai/identify/vision.ts';
-import { collapseToRecords, tagScore } from '../../../ai/rag/fusion.ts';
-import { storedThumbUrl } from '../../../ai/rag/image_source.ts';
-import {
-	buildMultimodalProvider,
 	isMediaEnabled,
+	isRagEnabled,
 	type MultimodalRuntimeConfig,
 	multimodalConfigFromEnv,
-} from '../../../ai/rag/multimodal_config.ts';
-import type { MultimodalEmbeddingProvider } from '../../../ai/rag/multimodal_embedding_provider.ts';
-import { isRagEnabled } from '../../../ai/rag/rag_enabled.ts';
-import { aclFilterCandidates } from '../../../ai/rag/retrieval.ts';
-import type { Candidate } from '../../../ai/rag/types.ts';
-import { queryDense } from '../../../ai/rag/vector_store.ts';
+} from '../../../ai/api/settings.ts';
 import { envSnapshot } from '../../../config/env.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
 import type { Rqo } from '../../concepts/rqo.ts';
@@ -661,10 +652,22 @@ export interface IdentifyByImageDeps {
 	ragEnabled(): boolean;
 	/** The image half's own switch (DEDALO_RAG_MEDIA_ENABLED). */
 	mediaEnabled(): boolean;
+	/**
+	 * Load the AI identify layer (production: the facade). Awaited BEFORE the
+	 * provider's try, so a module that cannot evaluate propagates as the defect
+	 * it is, never a provider decline. Optional: a fake that injects every source
+	 * needs no layer.
+	 */
+	loadSources?(): Promise<void>;
 	/** The multimodal runtime config (model name = the vector partition, egress policy). */
 	config(): MultimodalRuntimeConfig;
-	/** Build the provider that would embed the image. THROWS when egress is forbidden. */
-	buildProvider(cfg: MultimodalRuntimeConfig): MultimodalEmbeddingProvider;
+	/**
+	 * Build the provider that would embed the image. THROWS (or rejects) when egress is
+	 * forbidden. May answer a promise: the production one loads the AI facade lazily.
+	 */
+	buildProvider(
+		cfg: MultimodalRuntimeConfig,
+	): MultimodalEmbeddingProvider | Promise<MultimodalEmbeddingProvider>;
 	/** ANN over the IMAGE partition of the vector store. */
 	queryImagePartition(input: {
 		model: string;
@@ -704,6 +707,31 @@ export interface IdentifyByImageDeps {
 	chargeVision(principal: Principal, door: string): Promise<void>;
 }
 
+/** The AI identify facade: what this class reaches of the AI peer. */
+type IdentifyAi = typeof import('../../../ai/api/identify.ts');
+
+/**
+ * Load the AI identify facade (CONVENTIONS §2 rationale 2;
+ * peer_boot_closure_tripwire). identify_by_image reaches it only once the RAG and
+ * media switches (read from the AI settings leaf, a static import) have admitted
+ * the request. get_proposals has no switch of its own: its neighbour vote runs
+ * without RAG. The module cache makes every call after the first free.
+ */
+function identifyAi(): Promise<IdentifyAi> {
+	// lazy:boundary core reaches the AI identify layer only through its facade, after the switches
+	return import('../../../ai/api/identify.ts');
+}
+
+/**
+ * identify_by_image's AI layer, loaded OUTSIDE the provider's try (through the
+ * `loadSources` seam first): a module that cannot evaluate is a defect that must
+ * propagate, never a provider decline.
+ */
+async function identifyLayer(deps: IdentifyByImageDeps): Promise<IdentifyAi> {
+	await deps.loadSources?.();
+	return identifyAi();
+}
+
 /** One vision call against the daily AI budget (TOOLS-4). */
 const chargeOneVisionCall = (principal: Principal, door: string): Promise<void> =>
 	chargeAiSpend(principal, { door, vision: 1 });
@@ -716,11 +744,19 @@ export function defaultIdentifyByImageDeps(): IdentifyByImageDeps {
 		// ONE env snapshot per read, applying the documented precedence (real
 		// process environment over ../private/.env) — the buildMediaStack posture.
 		mediaEnabled: () => isMediaEnabled(envSnapshot()),
+		loadSources: async () => {
+			await identifyAi();
+		},
 		config: () => multimodalConfigFromEnv(envSnapshot()),
-		buildProvider: buildMultimodalProvider,
-		queryImagePartition: ({ model, vector, limit, sectionTipos }) =>
-			queryDense(model, vector, limit, { sectionTipos, modality: 'image', maxDistance: null }),
-		filterAccessible: aclFilterCandidates,
+		buildProvider: async (cfg) => (await identifyAi()).buildMultimodalProvider(cfg),
+		queryImagePartition: async ({ model, vector, limit, sectionTipos }) =>
+			(await identifyAi()).queryDense(model, vector, limit, {
+				sectionTipos,
+				modality: 'image',
+				maxDistance: null,
+			}),
+		filterAccessible: async (principal, candidates) =>
+			(await identifyAi()).aclFilterCandidates(principal, candidates),
 		componentGrant: getPermissions,
 		scopeRecords: scopeRecordHits,
 		labelComponent: async (sectionTipo) => {
@@ -897,10 +933,11 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 			const image = await readRequestImage(options, principal.userId);
 			if (!image.ok) declineImage(image);
 
+			const ai = await identifyLayer(deps);
 			const cfg = deps.config();
 			let provider: MultimodalEmbeddingProvider;
 			try {
-				provider = deps.buildProvider(cfg);
+				provider = await deps.buildProvider(cfg);
 			} catch (error) {
 				// buildMultimodalProvider refuses LOUDLY when the configured provider
 				// would send object images off this host under a 'local_only' policy.
@@ -954,7 +991,7 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				);
 			}
 
-			const accessible = await deps.filterAccessible(principal, tagScore(hits));
+			const accessible = await deps.filterAccessible(principal, ai.tagScore(hits));
 			// THE SECTION GRANT ON EVERY SURVIVING HIT, named scope or not (P1-3 /
 			// SEC-11). A NAMED scope was narrowed to readable sections above; an
 			// OMITTED one meant "the whole image index", and a hit from a section
@@ -980,7 +1017,7 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				}
 				if (allowed) inScope.push(candidate);
 			}
-			const records = collapseToRecords(inScope, 'score').slice(0, limit);
+			const records = ai.collapseToRecords(inScope, 'score').slice(0, limit);
 
 			// Per-section lookups are memoised for THIS request only (no module state):
 			// a page of results is usually one or two sections.
@@ -1089,7 +1126,7 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 					// The thumb of the identity the INDEXER stored for this vector, on
 					// today's media web base — present only when the section declares a
 					// media component and its thumb derivative existed at index time.
-					thumb_url: storedThumbUrl(meta),
+					thumb_url: ai.storedThumbUrl(meta),
 					media_tipo: typeof meta.media_tipo === 'string' ? meta.media_tipo : null,
 					context: candidate.sourceText,
 					types: (await typesOf(candidate.sectionTipo, candidate.sectionId)).map((type) => ({
@@ -1262,6 +1299,12 @@ export interface IdentifyProposalsDeps {
 	runNeighbourVote(input: ProposeInput): Promise<ProposeReport>;
 	/** The vision source. Only ever called when the request opted in. */
 	runVision(input: VisionProposeInput): Promise<VisionProposeReport>;
+	/**
+	 * Load what the sources run on (the AI identify facade in production), once,
+	 * OUTSIDE the sources' try: a layer that cannot evaluate is a defect that
+	 * propagates, never a per-source `source_failed` decline.
+	 */
+	loadSources?(): Promise<void>;
 	/** Per-(section, component) grant — `getPermissions` in production. */
 	componentGrant(principal: Principal, sectionTipo: string, componentTipo: string): Promise<number>;
 	/** The component's ontology model, so the client knows what it is writing into. */
@@ -1291,8 +1334,11 @@ export function defaultIdentifyProposalsDeps(): IdentifyProposalsDeps {
 		requireToolGrant: assertToolGranted,
 		chargeVision: chargeOneVisionCall,
 		loadProfile: (sectionTipo) => loadProfileForSection(sectionTipo),
-		runNeighbourVote: proposeElements,
-		runVision: proposeFromVision,
+		runNeighbourVote: async (input) => (await identifyAi()).proposeElements(input),
+		runVision: async (input) => (await identifyAi()).proposeFromVision(input),
+		loadSources: async () => {
+			await identifyAi();
+		},
 		canReadSection: async (principal, sectionTipo) =>
 			(await getPermissions(principal, sectionTipo, sectionTipo)) >= 1,
 		componentGrant: getPermissions,
@@ -1622,6 +1668,7 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 			const sources: Record<string, unknown>[] = [];
 			const proposals: { order: number; rank: number; wire: Record<string, unknown> }[] = [];
 			const rankOf = (name: ProposalSourceName): number => (name === 'neighbour_vote' ? 0 : 1);
+			await deps.loadSources?.(); // outside both sources' try (see the seam's doc)
 
 			// ── the neighbour vote ───────────────────────────────────────────────────
 			if (requested.sources.includes('neighbour_vote')) {

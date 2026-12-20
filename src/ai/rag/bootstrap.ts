@@ -1,6 +1,6 @@
 /**
  * RAG bootstrap — wires the save/delete seam to the deferred index queue
- * (Brick 3). Called once from startServer().
+ * (Brick 3). Called once per write process, from src/write_process_boot.ts.
  *
  * When DEDALO_RAG_ENABLED is on, every record write/delete fires
  * `fireRagRecordEvent` (record_write.ts) → this hook → best-effort enqueue into
@@ -18,19 +18,19 @@
 
 import { registerMediaIngestHook } from '../../core/media/ingest/ingest_event.ts';
 import { registerRagRecordHook } from '../../core/section_record/save_event.ts';
+import { isRagEnabled } from '../api/settings.ts';
 import { defaultMatrixQueryer, ensureRagQueueTable, RagQueue } from './queue.ts';
-import { isRagEnabled } from './rag_enabled.ts';
 
-/** Register (or clear) the RAG save/delete hook based on the kill-switch. */
+/**
+ * Register (or clear) the RAG save/delete hook based on the kill-switch. The
+ * write-process boot (src/write_process_boot.ts) calls it only with RAG on — the
+ * OFF case is answered there, without loading this peer, and states the fact to
+ * the operator; the clearing branch here is the backstop for a direct caller.
+ */
 export function initRagHooks(): void {
 	if (!isRagEnabled()) {
 		registerRagRecordHook(null);
 		registerMediaIngestHook(null);
-		// The install-level fact is stated HERE, once, to the operator — never to
-		// the user: an install that deliberately never implemented RAG must look
-		// like a normal install in the client (the capability probe answers
-		// `{groups: []}` and the semantic UI simply does not appear, api.ts).
-		console.log('[rag] disabled (DEDALO_RAG_ENABLED off) — no indexing, no semantic search');
 		return;
 	}
 	// enqueue-only queue: the save path never indexes (the drain does), so no
