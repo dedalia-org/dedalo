@@ -329,11 +329,22 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 			'rag_partition_registry_native.test.ts',
 			'rag_hnsw_index_use_native.test.ts',
 		]);
-		const offenders = readdirSync(join(ROOT, 'test', 'unit'))
-			.filter((name) => name.endsWith('.ts') && !allowed.has(name))
-			.filter((name) =>
-				/rag_embeddings_\$\{/.test(readFileSync(join(ROOT, 'test', 'unit', name), 'utf-8')),
-			);
+		// The retired idiom: a partition name built by interpolating into `rag_embeddings_`.
+		const slugIdiom = /rag_embeddings_\$\{/;
+		// Planted control: the teardown every RAG gate used before the registry is caught.
+		expect(
+			slugIdiom.test(
+				'DROP TABLE IF EXISTS "rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, \'_\')}"',
+			),
+		).toBe(true);
+		const files = readdirSync(join(ROOT, 'test', 'unit')).filter(
+			(name) => name.endsWith('.ts') && !allowed.has(name),
+		);
+		// Floor on THIS census: the walk read the unit suite, not an empty directory.
+		expect(files.length).toBeGreaterThan(500);
+		const offenders = files.filter((name) =>
+			slugIdiom.test(readFileSync(join(ROOT, 'test', 'unit', name), 'utf-8')),
+		);
 		expect(
 			offenders,
 			'use test/helpers/rag_scratch_partition.ts dropScratchModelPartition',
