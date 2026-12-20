@@ -40,7 +40,12 @@ import {
 	cancel_browser_translation,
 	dispose_browser_worker,
 	extract_dedalo_marks,
+	extract_text_marks,
+	finish_translation,
 	mark_report_lines,
+	prepare_translation,
+	reorder_inverted_pairs,
+	restore_placeholders,
 	translate_component_browser,
 	validate_translation,
 } from '../../../tools/tool_lang/js/browser_translation.js';
@@ -1270,6 +1275,47 @@ describe('TOOL_LANG BROWSER TRANSLATION — every Dédalo mark accounted for (A1
 			mark_report_lines(report, () => null).join(' '),
 			'1 marks ended up inside the markup instead of the text',
 		);
+	});
+});
+
+describe('TOOL_LANG BROWSER TRANSLATION — a mark-shaped string inside markup is never restored as markup (P1-2)', function () {
+	// The stored-XSS shape: a note mark in a SINGLE-quoted attribute. Pre-fix it became a token,
+	// Chrome re-serialised the shielded <p> double-quoted, and the raw mark bytes put back into
+	// it closed the attribute — the <img onerror> was parsed by the streaming overlay's innerHTML
+	// and saved. Chrome's own parser and serialiser here (the bun gate runs a parse5 stand-in).
+	const PAYLOAD = '[note-a-1-x-data:"><img src=x onerror=alert(1)>:data]';
+	const ATTACK = `<p title='${PAYLOAD}'>Texto de la nota antigua</p>`;
+	const parsed = (html) => new DOMParser().parseFromString(html, 'text/html').body;
+
+	it('identity run: the saved html and the overlay preview hold no element but the <p>, its title intact', function () {
+		const prepared = prepare_translation(ATTACK);
+		assert.isUndefined(prepared.refused);
+		const { restored_text } = finish_translation(prepared, prepared.md, {});
+		const saved = parsed(restored_text);
+		assert.deepEqual([...saved.querySelectorAll('*')].map((node) => node.localName), ['p'], restored_text);
+		assert.strictEqual(saved.querySelector('p').getAttribute('title'), PAYLOAD);
+		const preview = restore_placeholders(prepared.to_html(prepared.md), prepared.placeholders).text;
+		assert.deepEqual([...parsed(preview).querySelectorAll('*')].map((node) => node.localName), ['p'], preview);
+	});
+
+	it('only a mark in a text node is a token; a token outside one is restored escaped', function () {
+		const text_mark = `[note-n-3--data:{"section_id":"1"}:data]`;
+		assert.deepEqual(extract_text_marks(`<p>${text_mark}uno</p>`).map((item) => item.mark), [text_mark]);
+		assert.deepEqual(extract_text_marks(ATTACK), []);
+		const restored = restore_placeholders('<p title="[[[1]]]">x [[[2]]]y</p>', {
+			'[[[1]]]': '"><img src=x onerror=alert(1)>',
+			'[[[2]]]': '<b>',
+		}).text;
+		const body = parsed(restored);
+		assert.isNull(body.querySelector('img'), restored);
+		assert.isNotNull(body.querySelector('b'), restored);
+		assert.strictEqual(body.querySelector('p').getAttribute('title'), '"><img src=x onerror=alert(1)>');
+	});
+
+	it('reorder_inverted_pairs never moves a mark out of an attribute into the text', function () {
+		const open = '[index-n-1-whale-data:"><img src=x onerror=alert(1)>:data]';
+		const html = `<p>one [/index-n-1-whale-data::data] two <span title='${open}'>three</span></p>`;
+		assert.deepEqual(reorder_inverted_pairs(html), { text: html, reordered: [] });
 	});
 });
 

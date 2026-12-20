@@ -98,7 +98,10 @@ else {
 					'export const get_json_langs = async () => [];\n' +
 					'export const is_equal = (a, b) => Bun.deepEquals(a, b);\n' +
 					"export const error_text = (api_error) => (api_error && api_error.code) || '';\n" +
-					"export const render_value = (value) => String(value ?? '');\n",
+					"export const render_value = (value) => String(value ?? '');\n" +
+					// restore_tokens (P1-2) escapes a token outside a text node with escape_html:
+					// the stub keeps render_escape.js's five-character rule, not a pass-through
+					"export const escape_html = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;');\n",
 				loader: 'js',
 			}));
 		},
@@ -2434,6 +2437,118 @@ else {
 			}
 			const unknown = await expectIdentity('unknown element', '<p>Texto <foo>x</foo> fin</p>');
 			expect(unknown.sent).toEqual(['Texto [[[1]]]x[[[2]]] fin']);
+		});
+	});
+	/**
+	 * P1-2 (CODE_HEALTH_AND_IMPROVEMENT_REPORT, stored XSS): a mark-shaped string inside MARKUP
+	 * is not a mark. Extracted from the whole string, the note mark in a single-quoted title
+	 * attribute became a token, the browser re-serialised the shielded <p> double-quoted, and
+	 * the token was restored as the mark's RAW bytes into it — '"' closed the attribute and the
+	 * <img onerror> it carried was parsed by the streaming overlay's innerHTML (and saved).
+	 * Now only marks wholly inside a text node are tokens (extract_text_marks), and the ONE
+	 * restorer escapes a token found anywhere but a text node (restore_tokens). Every leg is
+	 * red on the pre-fix browser_translation.js.
+	 */
+	describe('P1-2 — a mark-shaped string inside markup is never restored as markup', () => {
+		const PAYLOAD = '[note-a-1-x-data:"><img src=x onerror=alert(1)>:data]';
+		const ATTACK = `<p title='${PAYLOAD}'>Texto de la nota antigua</p>`;
+		// biome-ignore lint/suspicious/noExplicitAny: the parse5 stand-in's wrapped nodes
+		const firstElement = (html: string): any =>
+			new (
+				globalThis as unknown as {
+					DOMParser: new () => {
+						parseFromString: (h: string, t: string) => { body: { childNodes: unknown[] } };
+					};
+				}
+			).DOMParser()
+				.parseFromString(html, 'text/html')
+				.body.childNodes.find((node) => (node as { nodeType: number }).nodeType === 1);
+
+		test('the attack source saves as written: no element is born, the attribute keeps its text', async () => {
+			const run = await pipeline(ATTACK);
+			expect(run.refusedBefore).toBeUndefined();
+			expect(elementNames(run.out), run.out).toEqual(['p']);
+			expect(firstElement(run.out).getAttribute('title')).toBe(PAYLOAD);
+			// the streaming overlay's preview (translate_component_browser preview_html)
+			const preview = B.restore_placeholders(
+				run.prepared.to_html(run.accumulated),
+				run.prepared.placeholders,
+			).text;
+			expect(elementNames(preview), preview).toEqual(['p']);
+		});
+
+		test('only marks in a text node become tokens; one in an attribute or across a tag does not', () => {
+			const text_mark = '[note-n-3--data:{"section_id":"1"}:data]';
+			const marks = (html: string) =>
+				B.extract_text_marks(html).map((m: { mark: string }) => m.mark);
+			expect(marks(`<p>${text_mark}uno</p>`)).toEqual([text_mark]);
+			expect(marks(ATTACK)).toEqual([]);
+			// opens in text, closes inside a tag: the tag start rides in its bytes
+			expect(marks(`<p>[note-a-1-x-data:<img alt=':data]' src=x onerror=alert(1)>fin</p>`)).toEqual(
+				[],
+			);
+			// a comment is not text
+			expect(marks(`<p>uno<!-- ${text_mark} --></p>`)).toEqual([]);
+			expect(B.replace_dedalo_marks_with_placeholders(ATTACK).safe_source_text).toBe(ATTACK);
+		});
+
+		test('a token outside a text node is restored ESCAPED, one in text as written', () => {
+			const placeholders = { '[[[1]]]': '"><img src=x onerror=alert(1)>', '[[[2]]]': '<b>' };
+			const restored = B.restore_placeholders(
+				'<p title="[[[1]]]">x [[[2]]]y</p>',
+				placeholders,
+			).text;
+			expect(elementNames(restored), restored).toEqual(['p', 'b']);
+			expect(firstElement(restored).getAttribute('title')).toBe(placeholders['[[[1]]]']);
+		});
+
+		test('an entity-encoded token or sentinel cannot pass for one in text (the probe nonce)', () => {
+			const placeholders = { '[[[1]]]': '"><img src=x onerror=alert(1)>' };
+			// the sentinel is \uE000<nonce>:<index>\uE001; each forgery below decodes, in a TEXT
+			// node, to the sentinel of span 0 under a weak nonce — empty, '0', '00' — so a probe
+			// without a fresh random nonce counts the title's token as text and restores it raw
+			for (const forged of ['&#xE000;:0&#xE001;', '&#xE000;0:0&#xE001;', '&#xE000;00:0&#xE001;']) {
+				const html = `<p title="[[[1]]]">&#91;&#91;&#91;1&#93;&#93;&#93; ${forged}</p>`;
+				const restored = B.restore_placeholders(html, placeholders).text;
+				expect(elementNames(restored), restored).toEqual(['p']);
+				expect(firstElement(restored).getAttribute('title')).toBe(placeholders['[[[1]]]']);
+			}
+		});
+
+		test('reorder_inverted_pairs never moves a mark between an attribute and the text', async () => {
+			const open = '[index-n-1-ballena-data:"><img src=x onerror=alert(1)>:data]';
+			const close = '[/index-n-1-ballena-data::data]';
+			// the close in text BEFORE its open, which sits in a single-quoted attribute
+			const html = `<p>uno ${close} dos <span title='${open}'>tres</span></p>`;
+			const reordered = B.reorder_inverted_pairs(html);
+			expect(reordered.reordered).toEqual([]);
+			expect(reordered.text).toBe(html);
+			// a split pair in attributes only is not swapped either
+			const attrs = `<p title="${close}">uno <span title="[index-n-1-ballena-data::data]">x</span></p>`;
+			expect(B.reorder_inverted_pairs(attrs)).toEqual({ text: attrs, reordered: [] });
+			// and the whole run births no element the source did not have
+			const run = await pipeline(html);
+			expect(elementNames(run.out), run.out).not.toContain('img');
+		});
+
+		test('token-shaped text inside an attribute-held mark refuses the run; the same mark in text does not', async () => {
+			const attribute_held = "<p title='[note-a-1-x-data:[[[1]]]:data]'>Texto antiguo</p>";
+			expect(B.source_has_token_shaped_text(attribute_held)).toBe(true);
+			expect((await pipeline(attribute_held)).refusedBefore).toBe('token_collision');
+			expect(
+				B.source_has_token_shaped_text('<p>[note-a-1-x-data:[[[1]]]:data]Texto antiguo</p>'),
+			).toBe(false);
+		});
+
+		test('a mark inside a shielded raw-text atom after the body content (<title>, <style>) saves as written', async () => {
+			const mark = "[note-n-3--data:{'section_tipo':'test3','section_id':'1'}:data]";
+			for (const atom of ['title', 'style']) {
+				const html = `<p>Texto antiguo de la nota</p><${atom}>${mark}</${atom}>`;
+				const run = await pipeline(html);
+				expect(run.refusedBefore, atom).toBeUndefined();
+				expect(run.report.refused, `${atom}: ${JSON.stringify(run.report)}`).toBe(false);
+				expect(run.out, atom).toContain(mark);
+			}
 		});
 	});
 }
