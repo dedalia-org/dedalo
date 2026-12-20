@@ -31,8 +31,6 @@
 			"suppressed:SC2034": 6
 		},
 		"install.sh": {
-			"SC2015": 1,
-			"SC2086": 3,
 			"suppressed:SC2317": 1
 		},
 		"publication/host_agent/deploy/install.sh": {
@@ -182,6 +180,75 @@
 				"install.sh": {
 					"SC2015": 1,
 					"SC2086": 3,
+					"suppressed:SC2317": 1
+				},
+				"publication/host_agent/deploy/install.sh": {
+					"suppressed:SC2010": 1,
+					"suppressed:SC2086": 7
+				},
+				"publication/site_builder/deploy/probes/lead1b_pid1_probe.sh": {
+					"suppressed:SC2001": 2,
+					"suppressed:SC2015": 30,
+					"suppressed:SC2016": 5
+				},
+				"scripts/ci/db_tier.sh": {
+					"suppressed:SC2086": 1
+				},
+				"scripts/ci/env_guard.sh": {
+					"suppressed:SC2016": 1
+				},
+				"scripts/ci/hermetic.sh": {
+					"suppressed:SC2089": 2,
+					"suppressed:SC2090": 2
+				},
+				"scripts/ci/hosted_env.sh": {
+					"suppressed:SC2089": 3,
+					"suppressed:SC2090": 3
+				},
+				"scripts/ci/instance_tier.sh": {
+					"suppressed:SC2034": 3
+				},
+				"scripts/hooks/pre-push": {
+					"suppressed:SC2016": 2
+				},
+				"scripts/sync_client.sh": {
+					"SC1071": 1
+				}
+			}
+		},
+		{
+			"date": "2026-12-20",
+			"shellcheck": "0.10.0",
+			"files": {
+				"deploy/dedalo-image-lib.sh": {
+					"suppressed:SC2086": 3,
+					"suppressed:SC2206": 2
+				},
+				"deploy/dedalo-image-update.sh": {
+					"suppressed:SC2317": 18
+				},
+				"deploy/dedalo-image-updater.sh": {
+					"suppressed:SC2012": 1
+				},
+				"deploy/dedalo-media-rules.sh": {
+					"suppressed:SC2094": 2
+				},
+				"deploy/dedalo-tls-rotate.sh": {
+					"SC2015": 1,
+					"SC2018": 1,
+					"SC2019": 1,
+					"SC2030": 1,
+					"SC2031": 4,
+					"SC2128": 7,
+					"SC2178": 6
+				},
+				"deploy/dedalo-tree-backup.sh": {
+					"suppressed:SC2010": 1
+				},
+				"deploy/image_registries.sh": {
+					"suppressed:SC2034": 6
+				},
+				"install.sh": {
 					"suppressed:SC2317": 1
 				},
 				"publication/host_agent/deploy/install.sh": {

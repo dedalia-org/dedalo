@@ -42,6 +42,13 @@ import {
 	type RootOnlyRuntime,
 	renderFapolicydRules,
 } from '../../publication/host_agent/src/provision/fapolicyd_rules.ts';
+import {
+	expectOldOrNewSet,
+	failNth,
+	killAfter,
+	ShellDrill,
+	snapshotSet,
+} from '../helpers/shell_drill.ts';
 
 /** A runtime directory as the renderer takes it: judged, here on a host where it is root's alone. */
 function rootOnly(dir: string): RootOnlyRuntime {
@@ -209,6 +216,51 @@ describe('the file is written once, and only ours is replaced', () => {
 		).toBe('status 0\n');
 		expect(readFileSync(file, 'utf8')).toBe(`${next}\n`);
 		expect(existsSync(`${file}.new`)).toBe(false);
+	});
+
+	// The one rename install.sh does to live state (Q9.3): the rule file fapolicyd reads is the OLD
+	// one or the NEW one, whole, whatever happens at that rename. The tracked script's exact bytes
+	// in library mode (a runner sources it and calls the function), its real `mv` wrapped.
+	function rulesDrill(): { drill: ShellDrill; runner: string } {
+		const root = dir('rules_drill');
+		const runner = join(root, 'lib_runner.sh');
+		writeFileSync(
+			runner,
+			'#!/bin/sh\nscript=$1 fn=$2 a1=$3 a2=$4 a3=$5\nset -- --lib\n. "$script"\n"$fn" "$a1" "$a2" "$a3"\n',
+		);
+		chmodSync(runner, 0o755);
+		const drill = new ShellDrill({ subject: 'install.sh', root: join(root, 'drill') });
+		drill.wrap('mv');
+		return { drill, runner };
+	}
+
+	test('drill: the rule file rename FAILS or is KILLED — the file fapolicyd reads is old or new, whole', () => {
+		const NEXT = TEXT.replace('dir=/t/', 'dir=/v/');
+		const name = `${FAPOLICYD_RULES_PREFIX}installer.rules`;
+		const sets = { old: { [name]: `${TEXT}\n` }, new: { [name]: `${NEXT}\n` } };
+		for (const mode of ['fail', 'kill'] as const) {
+			const rules = dir('rules');
+			const file = join(rules, name);
+			writeFileSync(file, `${TEXT}\n`);
+			const { drill, runner } = rulesDrill();
+			drill.inject(
+				mode === 'fail'
+					? failNth('mv', { id: 'rules_rename', match: { lastArg: file } })
+					: killAfter('mv', { id: 'rules_rename', match: { lastArg: file } }),
+			);
+			const run = drill.run(['fapolicyd_write_rules', rules, 'installer', NEXT], {
+				interpreter: runner,
+			});
+			expect(drill.fired('rules_rename'), `${mode}: the rename was reached`).toBe(true);
+			// a failed rename keeps the old file (and says so); a kill after it leaves the new one
+			expect(expectOldOrNewSet(snapshotSet(rules, [name]), sets)).toBe(
+				mode === 'fail' ? 'old' : 'new',
+			);
+			if (mode === 'fail') {
+				expect(run.code, run.stderr).toBe(3);
+				expect(run.stderr).toContain(`cannot write ${file}`);
+			} else expect(run.signal).toBe('SIGKILL');
+		}
 	});
 
 	test("an operator's file of that name is refused and kept", () => {
@@ -1928,7 +1980,7 @@ ${before}${answer}
 			}
 		}
 		const COMMAND_START =
-			'(?:^|[(;&|]\\s*|\\$\\(\\s*|\\bexec\\s+|\\bstart_installer\\s+|\\s--\\s+)(?:[A-Za-z_]\\w*=(?:"[^"]*"|[^\\s;&|()$"]+)\\s+)*';
+			'(?:^|[(;&|]\\s*|\\$\\(\\s*|\\bexec\\s+|\\bstart_installer\\s+|\\s--\\s+|\\benv\\s+-i\\s+"\\$@"\\s+)(?:[A-Za-z_]\\w*=(?:"[^"]*"|[^\\s;&|()$"]+)\\s+)*';
 		const runs = code.flatMap((line) => {
 			const found = new RegExp(
 				`${COMMAND_START}(?:${ref(namesAt(line.at))}|${BUN_PATH})\\s+[^\\s|&;<>)]`,
@@ -1967,14 +2019,16 @@ ${before}${answer}
 		const classes = runs.map((run) =>
 			run.after.includes('--config=')
 				? 'pinned'
-				: run.text.startsWith('(cd "$2" && ') && fnAt.get(run.at) === 'install_deps'
+				: (run.text.startsWith('(cd "$2" && ') && fnAt.get(run.at) === 'install_deps') ||
+						// the checkout owner's install (P2-5): the same cd into the tree, under env -i
+						(run.text.startsWith('(cd "$_ob_tree" && ') && fnAt.get(run.at) === 'owner_bun_install')
 					? 'verified release'
 					: /^\$\(\s*"\$\d\/bun" --version\b/.test(run.after)
 						? 'exempt: --version'
 						: `UNCLASSED: ${run.text}`,
 		);
 		// the walk found the Bun where it is handed on (never an empty walk passing)
-		expect([...bunVars].sort()).toEqual(['BUN', 'FAPOLICYD_PROBE_BUN', '_run']);
+		expect([...bunVars].sort()).toEqual(['BUN', 'FAPOLICYD_PROBE_BUN', '_ob_run', '_run']);
 		expect(classes.sort()).toEqual([
 			'exempt: --version',
 			'pinned',
@@ -2084,7 +2138,9 @@ describe('a failed dependency install is named by its cause', () => {
 			source.indexOf('install_deps() {'),
 			source.indexOf('\n}\n', source.indexOf('install_deps() {')),
 		);
-		expect(body.match(/" install --frozen-lockfile/g)?.length).toBe(3);
+		// two installs here, the owner's through owner_bun_install (P2-5) — each answered by deps_failed
+		expect(body.match(/" install --frozen-lockfile/g)?.length).toBe(2);
+		expect(body.match(/\bowner_bun_install "/g)?.length).toBe(1);
 		expect(body.match(/\|\| deps_failed/g)?.length).toBe(3);
 	});
 });

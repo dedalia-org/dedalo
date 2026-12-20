@@ -520,7 +520,6 @@ const UNDRILLED_PATHS = [
 	'deploy/dedalo-media-rules.sh',
 	'deploy/dedalo-tls-rotate.sh',
 	'deploy/dedalo-tree-backup.sh',
-	'install.sh',
 	'publication/host_agent/deploy/install.sh',
 ] as const;
 

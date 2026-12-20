@@ -7,7 +7,6 @@
 		"deploy/dedalo-media-rules.sh": "places each rendered rule file beside the live one and renames it in; its gate drives the refusals but injects no failure at the rename itself",
 		"deploy/dedalo-tls-rotate.sh": "P3-18 is open in the P-fix lane: the key and the certificate are renamed separately, so a kill between them leaves a mixed pair; the drill lands with the atomic pair swap",
 		"deploy/dedalo-tree-backup.sh": "promotes a complete work copy to its generation name and flips the latest link; its gates execute it without an injected failure at those renames",
-		"install.sh": "P2-5, P2-6 and P3-12 are open on this file in the P-fix lane; its one rename installs a fapolicyd rule file from a staged copy, and its drill lands with those fixes",
 		"publication/host_agent/deploy/install.sh": "its renames install root-owned files (fapolicyd rules, the undo copy, the staged source); init_install_sh drives its library functions, but not those renames under an injected failure"
 	},
 	"not_live_state": {

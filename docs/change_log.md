@@ -1887,6 +1887,20 @@ Merged since the last release; these ship with the next one.
     and leaves the update pending, so the watchdog retries on its next check. A rollback that
     is stopped half-way, by a kill or a power cut, is picked up where it stopped by the next run.
 
+- **install.sh gives the checkout owner's dependency install none of root's environment, and completes a half-filled node_modules.**
+
+    Run with `sudo` in a checkout that is not root's, `install.sh` installs the installer's
+    dependencies as the checkout's owner. That install inherited root's whole environment,
+    including any secret exported in the shell it was started from. It now runs under
+    `env -i` and receives a fixed `PATH`, the owner's own `HOME`, the locale, the colour
+    switches, the proxy variables and a CA bundle, and nothing else.
+
+    A `node_modules` left half-filled by an interrupted install was taken as complete, and the
+    installer then failed on a missing module. The bootstrap now runs the frozen dependency
+    install every time: Bun finishes a half-filled `node_modules` and leaves a whole one as it
+    is. An empty
+    `--offline-bun` (its variable unset) is refused instead of being replaced by a download.
+
 - **Semantic search keeps one index per embedding model even when two model names look alike, refuses vectors of the wrong size with a clear error, and upgrades its database by itself.**
 
     Before, the vector database named each embedding model's storage after a simplified form of the model name. Two models whose names differed only in punctuation or case (for example `A.b` and `a_b`) collided: the second could never store vectors. If an embedding service started answering vectors of a different size for the same model, every write and search for it failed with a database error, and the index queue retried the same records forever.
