@@ -82,7 +82,7 @@
  * No module-level state.
  */
 
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import type { Rqo } from '../../concepts/rqo.ts';
 import { isTemporalSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';

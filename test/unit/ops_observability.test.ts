@@ -8,11 +8,14 @@
  * - the /api/v1/counters surface is fail-closed: no session and non-admin
  *   sessions get a plain 404; a global-admin session gets the aggregate;
  * - dispatchRqo emits the access line for gate DENIALS too (the wrapper sits
- *   outside the gates).
+ *   outside the gates);
+ * - the counter STORE (counter_store.ts) is a leaf: it imports nothing, so a
+ *   module that only counts never reaches the endpoint's lazy edges.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { logApiAccess } from '../../src/core/api/access_log.ts';
+import { incrementCounter as storeIncrement } from '../../src/core/api/counter_store.ts';
 import {
 	collectOpsCounters,
 	getCounters,
@@ -26,6 +29,12 @@ import {
 	destroySession,
 	SESSION_COOKIE,
 } from '../../src/core/security/session_store.ts';
+import {
+	ENGINE_SERVER_FLOOR,
+	engineServerFiles,
+	moduleGraph,
+	parseLinks,
+} from '../helpers/door_census.ts';
 
 /** Capture console.log lines for the duration of `work`. */
 function captureConsoleLog(work: () => void): string[] {
@@ -41,6 +50,75 @@ function captureConsoleLog(work: () => void): string[] {
 	}
 	return lines;
 }
+
+describe('the counter store is a leaf', () => {
+	/**
+	 * Every module a source loads, by the census's own parser (door_census parseLinks —
+	 * the reader lazy_scc_tripwire builds its graph with): static, `export … from`,
+	 * import(), require(); a non-literal load is opaque and counts too.
+	 */
+	const importsOf = (source: string) => {
+		const links = parseLinks('src/core/api/probe.ts', source);
+		return [...links.edges.map((edge) => edge.specifier), ...(links.opaque ? ['<opaque>'] : [])];
+	};
+
+	test('counter_store.ts imports nothing; counters.ts (the endpoint) reads it', async () => {
+		const store = await Bun.file(
+			new URL('../../src/core/api/counter_store.ts', import.meta.url),
+		).text();
+		const endpoint = await Bun.file(
+			new URL('../../src/core/api/counters.ts', import.meta.url),
+		).text();
+		expect(importsOf(store)).toEqual([]);
+		expect(importsOf(endpoint)).toContain('./counter_store.ts');
+	});
+
+	test('the scan sees every import form (a leaf is not judged by a blind reader)', () => {
+		const planted = [
+			"import { a } from './a.ts';",
+			"export { b } from './b.ts';",
+			"const c = await import('./c.ts');",
+			"const d = require('./d.ts');",
+			'const e = await import(name);',
+		].join('\n');
+		expect(importsOf(planted).sort()).toEqual(['./a.ts', './b.ts', './c.ts', './d.ts', '<opaque>']);
+	});
+
+	/**
+	 * The modules that still load the ENDPOINT module (counters.ts) — each with why. A module
+	 * that only counts imports counter_store.ts; counters.ts re-exports the store only for
+	 * these. An EXACT, reviewed allowlist (file-granular): a new importer is red (it would
+	 * fuse itself into the endpoint's lazy graph) until this list is edited in review, and a
+	 * migrated one is red until it leaves it. The re-export goes once no listed importer
+	 * takes a STORE name through it — server.ts still does (its boot wiring), not only
+	 * handleCountersRequest.
+	 */
+	const ENDPOINT_IMPORTERS: Readonly<Record<string, string>> = {
+		'src/server.ts':
+			'routes GET /api/v1/counters (handleCountersRequest); its boot wiring still takes incrementCounter / registerOpsGauge through the re-export — outside this lane, moves to counter_store.ts with its owner',
+		'src/core/db/pool.ts': 'recordPoolWait through the re-export — the hub-split lane moves it',
+		'src/core/section/record/observers.ts':
+			'incrementCounter through the re-export — owned by the observer lane, moves with it',
+	};
+
+	test('only the listed modules load counters.ts (the endpoint), exactly', () => {
+		const corpus = new Map(engineServerFiles().map((entry) => [entry.file, entry.source]));
+		expect(corpus.size).toBeGreaterThan(ENGINE_SERVER_FLOOR);
+		expect(corpus.has('src/core/api/counters.ts')).toBe(true);
+		const graph = moduleGraph(corpus, new Set(['static', 'reexport', 'dynamic', 'require']));
+		const importers = [...graph]
+			.filter(([, edges]) => edges.some((edge) => edge.to === 'src/core/api/counters.ts'))
+			.map(([file]) => file)
+			.sort();
+		expect(importers).toEqual(Object.keys(ENDPOINT_IMPORTERS).sort());
+	});
+
+	test('the store and the endpoint re-export are ONE registry', () => {
+		resetCountersForTests();
+		storeIncrement('leaf_probe_total', 2);
+		expect(getCounters().leaf_probe_total).toBe(2);
+	});
+});
 
 // Reset BEFORE each test too: the counters module is process-global by design,
 // so sibling suites that dispatched requests earlier in the same bun process

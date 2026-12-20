@@ -45,7 +45,7 @@
  * `'registry'`.
  */
 
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { readNestedItemsById } from '../../db/matrix_entry_read.ts';
 import type { InteractiveAddressFrom } from '../../harvest/interactive_limits.ts';

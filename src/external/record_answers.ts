@@ -45,7 +45,7 @@
  * (a changed api_url lands on a new key by construction).
  */
 
-import { incrementCounter } from '../core/api/counters.ts';
+import { incrementCounter } from '../core/api/counter_store.ts';
 import { logExternalRecordEndpointSuspect } from './errors.ts';
 
 /** Consecutive record-path 4xx answers, nothing delivered, that make an endpoint suspect. */

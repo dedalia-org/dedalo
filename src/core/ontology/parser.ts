@@ -42,7 +42,7 @@
  * is not reproduced — it only logs; it never changes the parsed node.
  */
 
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
 import {
 	type DdOntologyNode,

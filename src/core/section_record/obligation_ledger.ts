@@ -90,7 +90,7 @@
  * is loaded by the chokepoint every write goes through.
  */
 
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import {
 	getTransactionMemo,

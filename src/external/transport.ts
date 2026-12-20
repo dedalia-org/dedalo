@@ -73,7 +73,7 @@
 
 import { catalogEntry } from '../config/catalog/index.ts';
 import { readOptionalString } from '../config/readers.ts';
-import { incrementCounter } from '../core/api/counters.ts';
+import { incrementCounter } from '../core/api/counter_store.ts';
 import { DedaloError, isDedaloError } from '../core/errors/dedalo_error.ts';
 import type { LimiterRelease } from '../core/harvest/origin_limiter.ts';
 import type { PinnedFetchInit, SafeUrlResult } from '../core/security/ssrf_guard.ts';

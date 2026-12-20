@@ -157,7 +157,7 @@ import { buildUpstream, type UpstreamRequest } from '../geo/tile_proxy/upstream_
 import { geoServiceSeams, interactiveSeamDeps } from '../geo_services/geo_seams.ts';
 import { type InteractiveDeps, interactiveFetch } from '../harvest/harvest.ts';
 import { sessionPrincipalFromCookie } from '../security/session_gate.ts';
-import { incrementCounter } from './counters.ts';
+import { incrementCounter } from './counter_store.ts';
 import { SECURITY_HEADERS } from './static_asset.ts';
 
 /** The response headers of a relayed tile, over the app's own security headers. */

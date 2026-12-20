@@ -20,7 +20,7 @@
  */
 
 import { config } from '../../config/config.ts';
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { sql } from '../db/postgres.ts';
 import { translationLangOf } from '../resolve/lang_alias.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';

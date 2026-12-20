@@ -14,9 +14,16 @@ The design rule is that metrics are **process-lifetime, low-cardinality and chea
 
 ## The counter registry
 
-`src/core/api/counters.ts` holds the whole facility: a `Map<string, number>` of
+`src/core/api/counter_store.ts` holds the registry: a `Map<string, number>` of
 named integers, a request-latency aggregate, and a set of named **gauge
-providers** that subsystems register at boot.
+providers** that subsystems register at boot. It imports nothing, so a module
+that only counts depends on nothing but this file (gated by
+`ops_observability.test.ts`). `src/core/api/counters.ts` is the admin endpoint
+that reads it. The endpoint reaches media jobs, background tools and the session
+gate, so code that records a metric imports `counter_store.ts`, never the
+endpoint: that would fuse the counting module into the endpoint's lazy import
+graph. Three older modules still count through the endpoint's re-export; they
+are listed by name in `ops_observability.test.ts`, and a new one is red.
 
 | Function | Use |
 | --- | --- |
@@ -152,7 +159,7 @@ overall, including statements that stay under the threshold.
 
 ## Adding a metric
 
-1. **A plain counter** — `import { incrementCounter } from '../api/counters.ts'`
+1. **A plain counter** — `import { incrementCounter } from '../api/counter_store.ts'`
    and call it at the event site. Keep the name low-cardinality: `imports_failed`,
    not `imports_failed_<section_tipo>`.
 2. **A live gauge** — if the value is *state* rather than an event count (a queue

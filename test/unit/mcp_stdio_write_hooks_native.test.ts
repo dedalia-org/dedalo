@@ -1651,7 +1651,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 			'a /api/v1/counters coercion counter (observability of the web server)',
 		'src/core/update/restart.ts#registerGracefulShutdown':
 			'web server process lifecycle (SIGTERM drain)',
-		'src/core/api/counters.ts#registerOpsGauge':
+		'src/core/api/counter_store.ts#registerOpsGauge':
 			'observability gauges served at /api/v1/counters (web server only)',
 		'src/core/api/activity.ts#registerActivityProvider':
 			'the activity panel’s read-side providers (web server only)',

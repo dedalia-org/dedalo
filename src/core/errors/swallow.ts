@@ -16,11 +16,12 @@
  * `unavailable` carrying the error (review guidance, ungated — which readers are authoritative is a
  * reviewer's judgement; the census holds the empty-answer bans for every swallow).
  *
- * Counters (`/api/v1/counters`, core/api/counters.ts): `degraded_total` and
- * `degraded_<subsystem>_<event>`; `rejections_ignored_total` for `ignoreRejection`.
+ * Counters (`/api/v1/counters`, stored in the leaf core/api/counter_store.ts):
+ * `degraded_total` and `degraded_<subsystem>_<event>`; `rejections_ignored_total`
+ * for `ignoreRejection`.
  */
 
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 
 /**
  * The tag grammar of a subsystem or event name: a CLOSED-SHAPED label — lower-case words

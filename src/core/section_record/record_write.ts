@@ -203,7 +203,7 @@
  * for the mapping of the concept onto TS.
  */
 
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { canonicalEquals, canonicalJson } from '../concepts/canonical_json.ts';
 import { ACTIVITY_SECTION_TIPO, AUDIT_TIPOS } from '../concepts/section.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';

@@ -361,7 +361,7 @@ Dédalo records lightweight, process-lifetime operational counters — request t
 
 See [metrics.md](metrics.md) for full documentation on:
 
-- The counter registry (`src/core/api/counters.ts`) and the recording API (`incrementCounter`, `observeRequest`, `recordPoolWait`, `registerOpsGauge`)
+- The counter registry (`src/core/api/counter_store.ts`, an import-free leaf; the endpoint is `src/core/api/counters.ts`) and the recording API (`incrementCounter`, `observeRequest`, `recordPoolWait`, `registerOpsGauge`)
 - The structured access log (`DEDALO_ACCESS_LOG`) and the slow-request warning threshold
 - `GET /api/v1/counters` — the admin-only aggregated payload and its fail-closed gate
 - How to add a new counter or gauge

@@ -56,7 +56,7 @@
  */
 
 import { config } from '../../../../config/config.ts';
-import { incrementCounter } from '../../../api/counters.ts';
+import { incrementCounter } from '../../../api/counter_store.ts';
 import {
 	extractTagLocators,
 	type TagLocator,

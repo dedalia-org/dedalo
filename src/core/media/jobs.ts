@@ -66,7 +66,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { runDetachedFromTransaction } from '../db/postgres.ts';
 import { toDedaloError, toStructuredErr, wireMessage } from '../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';

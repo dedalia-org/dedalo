@@ -12,10 +12,10 @@
  * `coordinates` are the k=v pairs (tipo/section_id/job) — they are LOG-ONLY by
  * contract. `details` are never logged (they may echo caller input); nothing
  * here formats a URL, a secret or a payload. Counters: `errors_total` and
- * `error_<code with . → _>` via core/api/counters.ts.
+ * `error_<code with . → _>` via core/api/counter_store.ts.
  */
 
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import type { DedaloError } from './dedalo_error.ts';
 
 export interface LogErrorContext {

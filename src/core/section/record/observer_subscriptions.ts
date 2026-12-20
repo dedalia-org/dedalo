@@ -156,7 +156,7 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import { getTransactionMemo, isInTransaction, registerCommitAction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';

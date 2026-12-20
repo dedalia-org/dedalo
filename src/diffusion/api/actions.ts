@@ -27,7 +27,7 @@
  */
 
 import { config } from '../../config/config.ts';
-import { incrementCounter } from '../../core/api/counters.ts';
+import { incrementCounter } from '../../core/api/counter_store.ts';
 import { type ApiResult, streamResult } from '../../core/api/response.ts';
 import type { Rqo } from '../../core/concepts/rqo.ts';
 import { sanitizeClientSqo } from '../../core/concepts/sqo.ts';

@@ -21,7 +21,7 @@
  * the abandoned counter).
  */
 
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import { sql, withUnboundedStatements } from '../../db/postgres.ts';
 import { getMatrixTableFromTipo, getNode, listSectionNodes } from '../../ontology/resolver.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../../reconcile/registry.ts';

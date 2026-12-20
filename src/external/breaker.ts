@@ -74,7 +74,7 @@
  * open circuit is two log lines and a number, not 20 000 stacks.
  */
 
-import { incrementCounter } from '../core/api/counters.ts';
+import { incrementCounter } from '../core/api/counter_store.ts';
 import {
 	type ExternalServiceError,
 	logExternalCircuitClosed,

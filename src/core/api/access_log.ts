@@ -15,7 +15,7 @@
  */
 
 import { config } from '../../config/config.ts';
-import { incrementCounter, observeRequest } from './counters.ts';
+import { incrementCounter, observeRequest } from './counter_store.ts';
 
 export interface AccessLogEntry {
 	requestId: string;

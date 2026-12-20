@@ -47,7 +47,7 @@
  * candidate sets and the kernel's target precondition.
  */
 
-import { incrementCounter } from '../../../api/counters.ts';
+import { incrementCounter } from '../../../api/counter_store.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,

@@ -125,7 +125,7 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../../concepts/media.ts';
 import { isConsultationOnlySection, TM_NOTES_SECTION_TIPO } from '../../concepts/section.ts';
 import { isConvertibleSectionIdString, isSectionId } from '../../concepts/section_id.ts';

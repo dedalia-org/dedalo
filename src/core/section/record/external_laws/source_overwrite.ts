@@ -48,7 +48,7 @@
  * (numisdata679 ← numisdata77 had no declared edge).
  */
 
-import { incrementCounter } from '../../../api/counters.ts';
+import { incrementCounter } from '../../../api/counter_store.ts';
 import { canonicalizeStoredSectionId } from '../../../concepts/section_id.ts';
 import { sql } from '../../../db/postgres.ts';
 import { getMatrixTableFromTipo, getNode } from '../../../ontology/resolver.ts';

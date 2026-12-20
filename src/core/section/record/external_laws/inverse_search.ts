@@ -18,7 +18,7 @@
  * `dependencies()` is `[]` (critique 11): its inputs are the declared edges.
  */
 
-import { incrementCounter } from '../../../api/counters.ts';
+import { incrementCounter } from '../../../api/counter_store.ts';
 import { sql } from '../../../db/postgres.ts';
 import { getModelByTipo, getNode } from '../../../ontology/resolver.ts';
 // type-only: erased at build, so no static relations↔section cycle is created

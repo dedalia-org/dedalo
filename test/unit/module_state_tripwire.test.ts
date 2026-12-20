@@ -166,7 +166,7 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	'diffusion/jobs/scheduler.ts:lastPurgeAt',
 	// section_id deprecation-counter observer (D10 of the WC entry
 	// WC-2026-08-10-section-id-int-canonical): wired ONCE at boot to
-	// api/counters incrementCounter (the
+	// api/counter_store incrementCounter (the
 	// registerOpsGauge inversion — concepts/ is a pure leaf and cannot import
 	// api/). Carries no request identity: the per-door SOURCE string is code-
 	// authored, never user data.
@@ -620,8 +620,8 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	'core/tools/bulk_run_registry.ts:revertsInFlight',
 	// Request/gauge counters (WS-E observability): monotonic ops metrics,
 	// never cleared by design.
-	'core/api/counters.ts:counters',
-	'core/api/counters.ts:gaugeProviders',
+	'core/api/counter_store.ts:counters',
+	'core/api/counter_store.ts:gaugeProviders',
 	// Activity providers (the job tray's read model): the SAME inversion as
 	// gaugeProviders above and with the same lifecycle — subsystems register at
 	// BOOT because core/api may not import src/diffusion, and the map is written
@@ -1122,7 +1122,7 @@ const ALLOWLISTED_MODULE_CONST = new Set<string>([
 	'server.ts:dbHealth',
 	// Request-latency aggregate (WS-E observability): monotonic count/total/max
 	// ops metrics fed by access_log — never cleared by design, no identity.
-	'core/api/counters.ts:latency',
+	'core/api/counter_store.ts:latency',
 	// Export selection-cursor admission (PERF-1): a process-wide slot counter
 	// plus the FIFO of background exports waiting for a slot — pooled-connection
 	// budget (ops state, max(1, floor(DB_POOL_MAX/4))), never request identity.

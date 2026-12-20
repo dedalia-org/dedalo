@@ -33,7 +33,7 @@
  * classification is computed once, but each refused recompute is one event.
  */
 
-import { incrementCounter } from '../../../api/counters.ts';
+import { incrementCounter } from '../../../api/counter_store.ts';
 import { LOCATOR_TAG_TYPES } from '../../../components/component_text_area/tag_grammar.ts';
 import { isValidTipo } from '../../../concepts/ontology.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';

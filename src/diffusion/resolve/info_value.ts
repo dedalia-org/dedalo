@@ -40,7 +40,7 @@
  * `diffusion_info_widget_compute` counts the real computes.
  */
 
-import { incrementCounter } from '../../core/api/counters.ts';
+import { incrementCounter } from '../../core/api/counter_store.ts';
 import { computeInfoWidgetsParsed } from '../../core/components/component_info/widgets/registry.ts';
 import {
 	normalizeWidgetEntryKeys,

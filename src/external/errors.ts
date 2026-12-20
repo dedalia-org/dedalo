@@ -17,7 +17,7 @@
  * configuration — no id, no field, no query — and is the likeliest cause.
  */
 
-import { incrementCounter } from '../core/api/counters.ts';
+import { incrementCounter } from '../core/api/counter_store.ts';
 import { DedaloError } from '../core/errors/dedalo_error.ts';
 import { logError } from '../core/errors/log.ts';
 
