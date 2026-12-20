@@ -2370,7 +2370,12 @@ states of the sentinel and logs which one it saw:
    the first rename: nothing was swapped, nothing to restore; mark the
    sentinel attempted and exit 0.
 3. **pending, both present** — the normal post-swap rollback: park the failed
-   tree, restore the backup.
+   tree, restore the backup. (**3b**: backupDir missing, APP_DIR present AND
+   this stamp's `restoring_<stamp>` marker standing — written durably before
+   the trees move, removed once the sentinel says `rolled_back`; an earlier run
+   of state 1 or 3 restored, then died before marking: carry `.git` back if
+   still owed, mark it `rolled_back` and restart. State 1 parks nothing, so the
+   marker, never a parked tree, is what tells 3b from state 2.)
 4. **confirmed / needs_restore / absent / already attempted** — exit 0, touch
    nothing. A sentinel with no `status` at all is torn or foreign: RED, exit 1.
 
@@ -2378,15 +2383,25 @@ The script rewrites ONLY `status` and `rollback_attempted`, in place, and keeps
 every other key (`installDigest`, `backup_waived`, …) byte-for-byte; the write
 is temp + fsync + rename + directory fsync, read back before it counts.
 
-For a restore (states 1 and 3) it: flips `rollback_attempted` FIRST (a
-rollback that itself fails must never loop), parks any failed tree at
+For a restore (states 1 and 3) it parks any failed tree at
 `<backup root>/failed_<stamp>`, moves the backup tree back (it keeps its own
 `node_modules` — the pipeline does not strip it from the backup, which is
 exactly what makes the restore bootable offline), carries `.git` back if the
-backup lacks it, marks the sentinel `rolled_back`, restarts, health-waits, and
-says GREEN or "manual intervention required". The four states are drilled
-against a real filesystem fixture by
-`test/unit/install_restart_supervisor_tripwire.test.ts`.
+backup lacks it, and only THEN marks the sentinel `rolled_back` with
+`rollback_attempted: true`; it restarts, health-waits, and says GREEN or
+"manual intervention required". `rollback_attempted` records an OUTCOME (P1-4,
+2026-12-20), never an intention: a restored tree that is dead too is not rolled
+back again, because its sentinel already says `rolled_back`. A run that FAILS
+while the trees move (a refused rename, a full disk) puts a whole tree back at
+APP_DIR before it exits — the parked failed tree; the backup stays whole beside
+it — and leaves the sentinel pending and unattempted, so the watchdog's next
+tick or the next start-limit failure retries. A run KILLED mid-way leaves it
+unattempted as well, and the next run resumes from the state it finds (1 after
+the park, 3b after the restore). Until P1-4 the flag was set before the first
+rename, so a failed restore left no tree AND a sentinel that blocked every later
+rollback. The states are drilled against a real filesystem fixture by
+`test/unit/install_restart_supervisor_tripwire.test.ts` — the failed and killed
+restores through the shell drill harness (`test/helpers/shell_drill.ts`).
 
 **Honest limit:** automatic rollback REQUIRES the systemd units. A plain
 `bun run start:supervised` loop respawns on exit 75 but has no failure hook —

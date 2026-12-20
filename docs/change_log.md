@@ -1875,6 +1875,18 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **An automatic code rollback that cannot land no longer blocks every later one.**
+
+    The rollback service (`dedalo-code-rollback.sh`) marked its update as attempted before it
+    moved a single tree. A restore that then failed — a refused rename, a full disk — left
+    nothing at the install path and a record that stopped every later automatic rollback, so
+    the installation stayed down until someone stepped in.
+
+    The record now says attempted only once the previous version is back. A rollback that
+    fails while it moves the trees puts the failed tree back, keeps the backup whole beside it,
+    and leaves the update pending, so the watchdog retries on its next check. A rollback that
+    is stopped half-way, by a kill or a power cut, is picked up where it stopped by the next run.
+
 - **Semantic search keeps one index per embedding model even when two model names look alike, refuses vectors of the wrong size with a clear error, and upgrades its database by itself.**
 
     Before, the vector database named each embedding model's storage after a simplified form of the model name. Two models whose names differed only in punctuation or case (for example `A.b` and `a_b`) collided: the second could never store vectors. If an embedding service started answering vectors of a different size for the same model, every write and search for it failed with a database error, and the index queue retried the same records forever.

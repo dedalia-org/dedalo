@@ -514,7 +514,6 @@ const census = JSON.parse(readFileSync(join(ROOT, CENSUS_REL), 'utf8')) as {
  * census requires is visible to review.
  */
 const UNDRILLED_PATHS = [
-	'deploy/dedalo-code-rollback.sh',
 	'deploy/dedalo-db-backup.sh',
 	'deploy/dedalo-image-lib.sh',
 	'deploy/dedalo-image-updater.sh',

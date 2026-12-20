@@ -47,8 +47,16 @@
 # database and its boot migrations succeeded; a failed boot migration that
 # already moved the schema flips it to "needs_restore" instead (a database
 # backup restore by a human — this script never acts on it, U-01/D-2). This script acts ONLY on status=="pending" && rollback_attempted==
-# false, and flips rollback_attempted to true BEFORE touching the filesystem —
-# a rollback that itself fails must never loop.
+# false. rollback_attempted turns true ONLY with an OUTCOME (P1-4, 2026-12-20): with
+# "rolled_back", once the restore rename succeeded — so a restored tree that is dead
+# too is never rolled back again (no loop) — or in state 2, where nothing was swapped.
+# It was flipped BEFORE the first rename until then: a restore rename that failed left
+# no tree at APP_DIR AND a sentinel that blocked every later rollback (the watchdog
+# acts only on rollback_attempted == false). Now a run that fails while the trees move
+# puts a WHOLE tree back at APP_DIR on EXIT (the parked failed tree; the backup stays
+# whole beside it) and leaves the sentinel pending and unattempted, so the next trigger
+# retries; a run killed outright (SIGKILL, power cut) leaves it unattempted too, and the
+# next run resumes from the state it finds — the four states below are re-entrant.
 #
 # FOUR STATES of a pending, unattempted sentinel (each is logged by name):
 #   state 1  backupDir exists, APP_DIR missing/broken — the crash landed
@@ -58,6 +66,10 @@
 #            sentinel attempted and exit 0.
 #   state 3  both present — the normal post-swap rollback: park the failed
 #            tree, restore the backup.
+#            (3b: backupDir missing, APP_DIR present AND this stamp's restore
+#            marker standing — an earlier run of state 1 or 3 restored, then
+#            died before it marked the sentinel: carry .git back, finish the
+#            bookkeeping and the restart.)
 #   state 4  sentinel confirmed / absent / already attempted — exit 0.
 #
 # LOAD-BEARING INVARIANT: the update pipeline backs up the old tree WITH its
@@ -210,6 +222,41 @@ health_wait() { # up to 30s for /health over the unix socket (deploy.sh idiom)
 	return 1
 }
 
+# carry_git_back: .git from the failed tree into the restored one when the backup lacks it
+# (the pipeline preserves .git in the LIVE tree across swaps, so the backup may not have
+# it). Idempotent — state 3b repeats it after a run killed between the restore and this
+# step. Not fatal: the restored tree serves without it, and the marker must follow.
+carry_git_back() {
+	if [ ! -e "$APP_DIR/.git" ] && [ -e "$FAILED_DIR/.git" ]; then
+		if mv "$FAILED_DIR/.git" "$APP_DIR/.git"; then
+			log "carried .git back from the failed tree"
+		else
+			log "WARN — could not carry .git back from $FAILED_DIR; the restored tree serves without it" >&2
+		fi
+	fi
+}
+
+# The EXIT trap while the trees move (states 1 and 3; header, P1-4): a run that
+# stops before the restore landed leaves a WHOLE tree at APP_DIR — the parked
+# failed tree goes back; the backup is never touched here, so the next run finds
+# state 3 again — and the sentinel pending and unattempted. Armed only for that
+# window (TREES_MOVING); every other exit passes through untouched.
+TREES_MOVING=false
+put_a_tree_back() {
+	local code=$?
+	[ "$TREES_MOVING" = true ] || return 0
+	if [ -d "$BACKUP_DIR" ]; then rm -f "$RESTORING"; fi # the restore did not land
+	if [ ! -e "$APP_DIR" ] && [ -d "$FAILED_DIR" ] && mv "$FAILED_DIR" "$APP_DIR"; then
+		echo "== rollback: RED — the restore of $BACKUP_DIR did not land; the failed tree is back at $APP_DIR and the backup is whole; the sentinel stays pending and unattempted, so the next trigger retries" >&2
+	elif [ ! -e "$APP_DIR" ]; then
+		echo "== rollback: RED — the restore did not land and no tree could be put back at $APP_DIR (backup: $BACKUP_DIR, failed tree: $FAILED_DIR); the sentinel stays pending and unattempted" >&2
+	else
+		echo "== rollback: RED — stopped before the restore; $APP_DIR is untouched and the sentinel stays pending and unattempted" >&2
+	fi
+	exit "$((code == 0 ? 1 : code))"
+}
+trap put_a_tree_back EXIT
+
 # --- the sentinel is a plain file, never a link ------------------------------
 if [ -L "$SENTINEL" ]; then
 	echo "== rollback: RED — $SENTINEL is a symbolic link; refusing; manual intervention required" >&2
@@ -251,6 +298,12 @@ UPDATE_MODE="$(json_str updateMode)"
 STAMP="$(json_str stamp)"
 BACKUP_DIR="$(json_str backupDir)"
 INSTALL_DIGEST="$(json_str installDigest)"
+FAILED_DIR="$BACKUP_ROOT/failed_$STAMP"
+# The restore's step marker (states 1/3 → 3b): written, durably, BEFORE the trees move
+# and removed once the sentinel says rolled_back. A backup that is gone while this marker
+# stands means the restore LANDED — whether or not a failed tree was parked (state 1
+# parks nothing) — and is told from state 2 by it, never by the trees.
+RESTORING="$BACKUP_ROOT/restoring_$STAMP"
 
 # --- sanity gates: refuse absurd inputs, loudly -----------------------------
 if [ -z "$BACKUP_DIR" ]; then
@@ -278,7 +331,15 @@ if [ -f "$APP_DIR/src/server.ts" ]; then
 	app_present=true
 fi
 
-if [ ! -d "$BACKUP_DIR" ]; then
+if [ ! -d "$BACKUP_DIR" ] && $app_present && [ -f "$RESTORING" ] && [ ! -L "$RESTORING" ]; then
+	# --- state 3b: an earlier run restored, then died before marking ---------
+	# Only this script writes the marker, and only right before the trees move:
+	# the backup is gone because it IS the tree at APP_DIR now.
+	carry_git_back
+	write_sentinel "rolled_back" "true"
+	rm -f "$RESTORING"
+	log "state 3b — an earlier run restored $PREVIOUS_VERSION over failed $VERSION but stopped before marking the sentinel — marked rolled_back"
+elif [ ! -d "$BACKUP_DIR" ]; then
 	if $app_present; then
 		# --- state 2: the crash happened BEFORE the first rename ------------
 		# The sentinel is written pre-swap and names the backupDir the
@@ -291,33 +352,41 @@ if [ ! -d "$BACKUP_DIR" ]; then
 	fi
 	echo "== rollback: RED — sentinel pending, backupDir '$BACKUP_DIR' missing AND no tree at $APP_DIR — nothing restorable; manual intervention required" >&2
 	exit 1
-fi
-
-# --- states 1 & 3: once-only guard FIRST, then act --------------------------
-write_sentinel "pending" "true"
-
-if $app_present; then
-	log "state 3 — post-swap rollback: restoring $PREVIOUS_VERSION over failed $VERSION ($UPDATE_MODE, stamp $STAMP)"
 else
-	log "state 1 — crash window W1: no usable tree at $APP_DIR; restoring $PREVIOUS_VERSION from $BACKUP_DIR ($UPDATE_MODE, stamp $STAMP)"
-fi
+	# --- states 1 & 3: move the trees; the sentinel records only the outcome --
+	if $app_present; then
+		log "state 3 — post-swap rollback: restoring $PREVIOUS_VERSION over failed $VERSION ($UPDATE_MODE, stamp $STAMP, installed digest ${INSTALL_DIGEST:-unrecorded})"
+	else
+		log "state 1 — crash window W1: no usable tree at $APP_DIR; restoring $PREVIOUS_VERSION from $BACKUP_DIR ($UPDATE_MODE, stamp $STAMP, installed digest ${INSTALL_DIGEST:-unrecorded})"
+	fi
+	# A tree to park onto a name that is taken would land INSIDE it. (State 1 after a
+	# run killed right after the park finds the parked tree there and APP_DIR empty:
+	# nothing to park — it just restores.)
+	if [ -e "$APP_DIR" ] && { [ -e "$FAILED_DIR" ] || [ -L "$FAILED_DIR" ]; }; then
+		echo "== rollback: RED — $FAILED_DIR already exists and $APP_DIR holds a tree to park there; refusing to nest one inside the other; manual intervention required" >&2
+		exit 1
+	fi
 
-FAILED_DIR="$BACKUP_ROOT/failed_$STAMP"
-if [ -e "$APP_DIR" ]; then
-	mv "$APP_DIR" "$FAILED_DIR"
-	log "failed tree parked at $FAILED_DIR"
-fi
-# The backup carries its own node_modules (see header) — this mv is the
-# complete restore, no install step.
-mv "$BACKUP_DIR" "$APP_DIR"
-# Carry .git back from the failed tree if the backup lacks it (the pipeline
-# preserves .git in the LIVE tree across swaps, so the backup may not have it).
-if [ ! -e "$APP_DIR/.git" ] && [ -e "$FAILED_DIR/.git" ]; then
-	mv "$FAILED_DIR/.git" "$APP_DIR/.git"
-	log "carried .git back from the failed tree"
-fi
+	# While the trees move, a failure must leave a WHOLE tree at APP_DIR (header,
+	# P1-4): put_a_tree_back (above) acts on EXIT until the restore has landed.
+	# The marker first: a run killed after the restore is then state 3b, never 2.
+	TREES_MOVING=true
+	: >"$RESTORING"
+	sync_path "$RESTORING"
+	sync_path "$BACKUP_ROOT"
 
-write_sentinel "rolled_back" "true"
+	if [ -e "$APP_DIR" ]; then
+		mv "$APP_DIR" "$FAILED_DIR"
+		log "failed tree parked at $FAILED_DIR"
+	fi
+	# The backup carries its own node_modules (see header) — this mv is the
+	# complete restore, no install step.
+	mv "$BACKUP_DIR" "$APP_DIR"
+	TREES_MOVING=false
+	carry_git_back
+	write_sentinel "rolled_back" "true"
+	rm -f "$RESTORING"
+fi
 
 if ! $RESTART; then
 	log "restored — the restart is the unit's (ExecStartPost, as root)"
@@ -328,13 +397,14 @@ fi
 systemctl reset-failed "$SERVICE" || true
 systemctl start "$SERVICE"
 
-if health_wait; then
-	if [ -e "$FAILED_DIR" ]; then
-		log "GREEN — previous tree ($PREVIOUS_VERSION) healthy; failed $VERSION kept at $FAILED_DIR"
-	else
-		log "GREEN — previous tree ($PREVIOUS_VERSION) healthy; failed $VERSION left no tree to park"
-	fi
-	exit 0
+if ! health_wait; then
+	echo "== rollback: RED — restored tree never went green on /health — manual intervention required (failed tree: $FAILED_DIR)" >&2
+	exit 1
 fi
-echo "== rollback: RED — restored tree never went green on /health — manual intervention required (failed tree: $FAILED_DIR)" >&2
-exit 1
+# The green path is the script's natural end (no trailing `exit`), so the EXIT trap
+# above stays a reachable handler to shellcheck too.
+if [ -e "$FAILED_DIR" ]; then
+	log "GREEN — previous tree ($PREVIOUS_VERSION) healthy; failed $VERSION kept at $FAILED_DIR"
+else
+	log "GREEN — previous tree ($PREVIOUS_VERSION) healthy; failed $VERSION left no tree to park"
+fi
