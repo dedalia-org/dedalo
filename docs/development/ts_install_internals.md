@@ -485,9 +485,23 @@ would refuse, an active hierarchy, a registry row of a non-core hierarchy, an on
 extension refuses the compile. The database user needs `CREATEDB`.
 
 The seed is committed with `install/db/dedalo_install.manifest.json`: the seed's
-digest, its row counts, and a digest of every source file. Changing what an install
+digest, its row counts, and a digest of every DATA source. Changing what an install
 is born with is a change to a source, then `bun run seed:build`, then commit the seed
 and the manifest together — a source changed without a recompile is reported STALE.
+
+Staleness has two judges, split by what changed:
+
+- **Data — hermetic** (`install_seed_manifest_tripwire`). The data sources are the
+  declared inputs of `seed_sources.ts` plus every data module (JSON, SQL…) the
+  compiler's import closure imports, found by `compilerClosure` from
+  `seed_build.ts` and `scripts/seed_build_child.ts` — derived, never listed by hand.
+  Any one changed, added or gone is STALE on every run, no database needed.
+- **Code — the DB tier** (`seed_build_native`, REPRODUCIBLE). The closure's ~600
+  code files are recorded in the manifest (`code_closure`: digest + file list) for
+  diagnostics only; an engine edit is not by itself a stale seed. Every DB-tier run
+  compiles HEAD and compares its content and row counts with the committed seed
+  (`reproducibleFindings`): different is STALE, with the fix command and how the code
+  closure moved since the last proven build; equal is green, whatever code changed.
 To ship a newer ontology, export the release packages on the ontology master first, then
 `bun run seed:build --from <name>` (`<name>` = an `ONTOLOGY_SERVERS` entry): it downloads that
 master's release through the ontology update's own manifest + download doors

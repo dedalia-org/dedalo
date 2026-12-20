@@ -8,7 +8,12 @@
  * (test/helpers/seed_contract.ts, the same one the committed seed is held to).
  * Then:
  *  - REPRODUCIBLE: its content digest equals the COMMITTED manifest's, i.e. the
- *    seed in the tree is exactly what these sources compile to, on this machine;
+ *    seed in the tree is exactly what these sources compile to, on this machine.
+ *    THE AUTHORITY FOR CODE DRIFT (P2-18 ruling B): the hermetic tripwire hashes the
+ *    compiler's DATA, never its ~600-file code closure, so an engine edit that
+ *    changes the seed reds HERE, on every DB-tier run (no condition), with the fix
+ *    command — and an edit that does not change it stays green (`reproducibleFindings`,
+ *    planted in install_seed_manifest_tripwire);
  *  - its own manifest agrees with it (manifestFindings === []);
  *  - the run's verification really ran the install (lg active, root verified,
  *    every TLD in sync) and left no scratch database behind;
@@ -45,6 +50,8 @@ import {
 import {
 	manifestFindings,
 	observeCommittedSeed,
+	compilerClosure,
+	reproducibleFindings,
 	type SeedManifest,
 } from '../../src/core/install/seed_manifest.ts';
 import {
@@ -151,8 +158,11 @@ describe('seed compiler — repo sources → a seed that installs', () => {
 			true,
 		);
 		const committed = JSON.parse(readFileSync(SEED_MANIFEST_PATH, 'utf8')) as SeedManifest;
-		expect(built.manifest.seed.content_sha256).toBe(committed.seed.content_sha256);
-		expect(built.manifest.tables).toEqual(committed.tables);
+		expect(reproducibleFindings(built.manifest, committed)).toEqual([]);
+		// Wiring, not the walk's correctness (that is the planted tree in
+		// install_seed_manifest_tripwire): the fresh compile RECORDED the walk — not a hand
+		// list, not a copy of the committed manifest, not nothing.
+		expect(built.manifest.code_closure.files).toEqual(compilerClosure().code);
 	});
 });
 
