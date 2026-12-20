@@ -81,7 +81,7 @@
 		"src/core/area_maintenance/widgets/sequences_status.ts": 2,
 		"src/core/area_maintenance/widgets/site_builder_status.ts": 3,
 		"src/core/area_maintenance/widgets/system_info.ts": 1,
-		"src/core/client_libs/serving.ts": 2,
+		"src/core/client_libs/serving.ts": 1,
 		"src/core/components/component_external/value.ts": 1,
 		"src/core/components/component_text_area/tag_endpoint.ts": 1,
 		"src/core/components/component_text_area/tag_grammar.ts": 4,
@@ -456,7 +456,7 @@
 	},
 	"summary": {
 		"files": 451,
-		"total": 1253,
+		"total": 1252,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
@@ -853,7 +853,6 @@
 			"e1a8692258e9"
 		],
 		"src/core/client_libs/serving.ts": [
-			"5a541da5022e",
 			"a2e21445cc52"
 		],
 		"src/core/components/component_external/value.ts": [

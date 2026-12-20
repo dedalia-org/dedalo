@@ -341,6 +341,8 @@ HERMETIC_TRIPWIRES=(
 	test/unit/lazy_scc_tripwire.test.ts
 	test/unit/json_parse_cast_census.test.ts
 	test/unit/double_cast_census.test.ts
+	test/unit/path_confinement_census.test.ts
+	test/unit/path_confinement_native.test.ts
 	test/unit/authoritative_reader_registry.test.ts
 	test/unit/log_section_policy_tripwire.test.ts
 	test/unit/password_cost_tripwire.test.ts

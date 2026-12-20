@@ -8,16 +8,18 @@
  * whatever a transitive package happens to ship). An unregistered id is a 404
  * before any filesystem call.
  *
- * Then the usual confinement: the decoded subpath is resolved against the lib's
- * canonical root and must stay under it, and the extension must be servable.
+ * Then the usual confinement: the decoded subpath must name a FILE under the lib's
+ * canonical root — the final file canonicalised too (libFileUnder) — and the
+ * extension must be servable.
  * Response semantics (validators/304/Cache-Control/gzip) come from
  * staticAssetResponse, exactly as for the rest of the client tree.
  */
 
-import { existsSync, realpathSync } from 'node:fs';
-import { extname, resolve, sep } from 'node:path';
+import { existsSync } from 'node:fs';
+import { extname } from 'node:path';
 import { staticAssetResponse } from '../api/static_asset.ts';
 import { DedaloError, toErrorEnvelope } from '../errors/index.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 import { isDevMode, libRoot, registeredClientLib } from './registry.ts';
 
 /** URL prefix every registered lib is served at. */
@@ -82,25 +84,29 @@ export function resolveClientLibPath(id: string, subPath: string): string | null
 	const lib = registeredClientLib(id);
 	if (lib === null) return null; // ← the allowlist. Nothing else may be reached.
 	if (lib.devOnly === true && !isDevMode()) return null;
-
 	const root = libRoot(id);
-	if (root === null || !existsSync(root)) return null;
+	return root === null ? null : libFileUnder(root, subPath);
+}
 
-	// Confine on the CANONICAL root: a package may legitimately be a symlink (bun
-	// links workspace/file: deps), so compare realpaths, never the raw strings.
-	let canonicalRoot: string;
-	try {
-		canonicalRoot = realpathSync(root);
-	} catch {
-		return null;
-	}
-	const fullPath = resolve(canonicalRoot, subPath);
-	if (fullPath !== canonicalRoot && !fullPath.startsWith(canonicalRoot + sep)) {
-		return null; // traversal attempt
-	}
-	if (!SERVABLE_EXTENSIONS.has(extname(fullPath).toLowerCase())) return null;
-	if (!existsSync(fullPath)) return null;
-	return fullPath;
+/** A servable extension, on the path as requested AND on the file actually opened. */
+function servable(path: string): boolean {
+	return SERVABLE_EXTENSIONS.has(extname(path).toLowerCase());
+}
+
+/**
+ * The servable FILE `subPath` names under a lib root — or null. Judged by the one
+ * confinement judge (core/security/path_confinement.ts) on the CANONICAL pair: a
+ * package may legitimately be a symlink (bun links workspace/file: deps), so the
+ * root is realpath'd; and the FILE is realpath'd too, so a symlink inside the
+ * package that points out of it is refused (P2-3 — only the root used to be
+ * canonicalised, so `<lib>/x.js -> /etc/…` was served). The answer is the canonical
+ * path: the server opens exactly what was judged. Exported for the truth-table gate
+ * (test/unit/path_confinement_native.test.ts), which plants that link in a scratch root.
+ */
+export function libFileUnder(root: string, subPath: string): string | null {
+	const file = resolveInside(root, subPath, { realpath: true });
+	if (file === null || !servable(subPath) || !servable(file) || !existsSync(file)) return null;
+	return file;
 }
 
 /**

@@ -1,0 +1,197 @@
+{
+	"generated_by": "bun run scripts/source_census_baseline.ts path_confinement_baseline --update (AST census of the engine server corpus — scripts/lib/source_census.ts over test/helpers/door_census.ts engineServerFiles)",
+	"rule": "SHRINK-ONLY per-file ratchet: inline path-confinement tests outside the one judge (`resolveInside`, src/core/security/path_confinement.ts): a `startsWith` whose argument is a prefix ending in the path separator (`x.startsWith(root + sep)`, `` `${root}${sep}` ``, `path.sep`, an aliased `sep` import) and a `startsWith('..')` (the `relative()`-escape test). Each entry is that file's count frozen at today's value; a file absent from the list is capped at 0. An entry may only go DOWN. Every counted site has a FINGERPRINT (`fingerprints`: its source text, comments stripped, hashed). A RELOCATION (an entry rose or a file is new, every one of its new sites carries a fingerprint that vanished elsewhere, and the total — and every zero-tier prefix total — is conserved: code moved) needs no flag but a --reason naming what moved where. Anything else is GROWTH — a trade (a new fingerprint paid for by a fix elsewhere) included — refused without --allow-regression and a --reason. Both reasons are appended to `raises`. The totals are also pinned in code (scripts/lib/source_census.ts totalCeiling / zeroTierCeiling). A file now BELOW its entry, or an entry for a gone file, is a GATE FAILURE: re-freeze with bun run scripts/source_census_baseline.ts path_confinement_baseline --update. DO NOT hand-edit. Gate: test/unit/path_confinement_census.test.ts.",
+	"files": {
+		"src/core/ai/model_fetch.ts": 1,
+		"src/core/ai/model_integrity.ts": 2,
+		"src/core/ai/model_manifest.ts": 1,
+		"src/core/ai/model_store.ts": 2,
+		"src/core/api/handlers/system_info.ts": 1,
+		"src/core/archive/manifest.ts": 1,
+		"src/core/geoip/download.ts": 1,
+		"src/core/install/front_end.ts": 1,
+		"src/core/install/host/fs.ts": 1,
+		"src/core/install/media_tree.ts": 2,
+		"src/core/install/runtime_paths.ts": 1,
+		"src/core/install/seed_build.ts": 1,
+		"src/core/install/seed_panel.ts": 1,
+		"src/core/install/steps.ts": 1,
+		"src/core/media/ingest/add_file.ts": 3,
+		"src/core/media/ingest/staged_files.ts": 4,
+		"src/core/media/ingest/staged_name_record.ts": 2,
+		"src/core/media/ingest/staging_gc.ts": 2,
+		"src/core/media/ingest/upload.ts": 1,
+		"src/core/media/mounted_tree.ts": 1,
+		"src/core/media/path.ts": 1,
+		"src/core/media/tools/posterframe.ts": 1,
+		"src/core/ontology/data_io.ts": 1,
+		"src/core/ontology/data_io_import.ts": 1,
+		"src/core/publication_host/registry.ts": 1,
+		"src/core/tools/loader.ts": 1,
+		"src/core/tools/paths.ts": 4,
+		"src/core/update/channel.ts": 1,
+		"src/core/update/code_build_plan.ts": 1,
+		"src/core/update/code_manifest.ts": 1,
+		"src/core/update/code_update.ts": 3,
+		"src/core/update/restore_points.ts": 1,
+		"src/core/update/transform/definitions.ts": 2,
+		"src/server.ts": 2,
+		"tools/tool_export/server/artifact_store.ts": 3,
+		"tools/tool_export/server/writers/media_zip.ts": 1,
+		"tools/tool_import_dedalo_csv/server/index.ts": 3,
+		"tools/tool_import_marc21/server/index.ts": 1,
+		"tools/tool_import_zotero/server/index.ts": 1
+	},
+	"summary": {
+		"files": 39,
+		"total": 60
+	},
+	"fingerprints": {
+		"src/core/ai/model_fetch.ts": [
+			"a1ca9bbd7b03"
+		],
+		"src/core/ai/model_integrity.ts": [
+			"a80c4ac3d889",
+			"aa22153649cb"
+		],
+		"src/core/ai/model_manifest.ts": [
+			"5534b0416b79"
+		],
+		"src/core/ai/model_store.ts": [
+			"29051b8cd78a",
+			"662de108f399"
+		],
+		"src/core/api/handlers/system_info.ts": [
+			"ee52534a8987"
+		],
+		"src/core/archive/manifest.ts": [
+			"5dfae98e2f1c"
+		],
+		"src/core/geoip/download.ts": [
+			"6218b11913e5"
+		],
+		"src/core/install/front_end.ts": [
+			"03d4515095fc"
+		],
+		"src/core/install/host/fs.ts": [
+			"5521becdb635"
+		],
+		"src/core/install/media_tree.ts": [
+			"6295f6cd47bb",
+			"ae8f6fcb123d"
+		],
+		"src/core/install/runtime_paths.ts": [
+			"da521472d74d"
+		],
+		"src/core/install/seed_build.ts": [
+			"aacf9508d05f"
+		],
+		"src/core/install/seed_panel.ts": [
+			"88030e95710d"
+		],
+		"src/core/install/steps.ts": [
+			"0f4b385b4aed"
+		],
+		"src/core/media/ingest/add_file.ts": [
+			"41781c85281b",
+			"571e5dec0338",
+			"b92ce9f7206d"
+		],
+		"src/core/media/ingest/staged_files.ts": [
+			"0032ed57a039",
+			"44b2a3315e0e",
+			"75146c07fe59",
+			"e7b5409d3e8e"
+		],
+		"src/core/media/ingest/staged_name_record.ts": [
+			"478e9e0d4720",
+			"6edb080ba2e8"
+		],
+		"src/core/media/ingest/staging_gc.ts": [
+			"30385bc5bccb",
+			"312c28e5a7e6"
+		],
+		"src/core/media/ingest/upload.ts": [
+			"68cea55587bb"
+		],
+		"src/core/media/mounted_tree.ts": [
+			"476a7003a2d0"
+		],
+		"src/core/media/path.ts": [
+			"beef00155590"
+		],
+		"src/core/media/tools/posterframe.ts": [
+			"14c1df3ef00f"
+		],
+		"src/core/ontology/data_io.ts": [
+			"b81662069748"
+		],
+		"src/core/ontology/data_io_import.ts": [
+			"6218b11913e5"
+		],
+		"src/core/publication_host/registry.ts": [
+			"16dab1c450a5"
+		],
+		"src/core/tools/loader.ts": [
+			"9b9dab7cb636"
+		],
+		"src/core/tools/paths.ts": [
+			"1733c6219d8f",
+			"30a5b1a7b0de",
+			"656b6a7c54cf",
+			"ce57392859fe"
+		],
+		"src/core/update/channel.ts": [
+			"ace0aaaf8eda"
+		],
+		"src/core/update/code_build_plan.ts": [
+			"fad6cb0deeda"
+		],
+		"src/core/update/code_manifest.ts": [
+			"d3e572139e89"
+		],
+		"src/core/update/code_update.ts": [
+			"05921b19e196",
+			"32399c81ef31",
+			"b85476f08224"
+		],
+		"src/core/update/restore_points.ts": [
+			"ee137f1d9c7d"
+		],
+		"src/core/update/transform/definitions.ts": [
+			"7f4767992c72",
+			"aed5ec1d48e1"
+		],
+		"src/server.ts": [
+			"5df69d799159",
+			"a9c58d710110"
+		],
+		"tools/tool_export/server/artifact_store.ts": [
+			"47b8bec905ba",
+			"5d71c0a91a43",
+			"7011eb59efea"
+		],
+		"tools/tool_export/server/writers/media_zip.ts": [
+			"0ead5d15b9b0"
+		],
+		"tools/tool_import_dedalo_csv/server/index.ts": [
+			"1e3a5ce689cb",
+			"3189caa66ca8",
+			"d6f8b2c3e1c4"
+		],
+		"tools/tool_import_marc21/server/index.ts": [
+			"74a4b77d1e12"
+		],
+		"tools/tool_import_zotero/server/index.ts": [
+			"74a4b77d1e12"
+		]
+	},
+	"raises": [
+		{
+			"files": [
+				"(freeze: 39 files)"
+			],
+			"reason": "Q5.3 freeze: the inline startsWith(root+sep) / startsWith('..') confinement tests (and const-bound sep prefixes) that predate the one judge resolveInside; migrate each, never add one"
+		}
+	]
+}

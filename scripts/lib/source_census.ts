@@ -7,6 +7,7 @@
  *   dynamic_import_tag  `import()` sites with no `lazy:<rationale>` tag (CONVENTIONS §2)
  *   json_parse_cast     `JSON.parse(...)` results cast to a type instead of decoded
  *   double_cast         type-erasing assertions: `x as unknown as T`, `x as never` (Q3.4)
+ *   path_confinement    inline `startsWith(root + sep)` / `startsWith('..')` outside the judge (Q5.3)
  *
  * plus the strongly connected components of the module graph INCLUDING `import()`
  * edges (lazy_scc_tripwire). ONE implementation: the generator
@@ -2691,6 +2692,121 @@ export function doubleCastCensus(file: string, source: string): FileCensus {
 }
 
 // ---------------------------------------------------------------------------
+// path_confinement (Q5.3)
+// ---------------------------------------------------------------------------
+
+/** The ONE confinement judge (`resolveInside`): its own separator tests are the rule, not debt. */
+export const PATH_CONFINEMENT_JUDGE = 'src/core/security/path_confinement.ts';
+
+/** The modules whose `sep` is the platform path separator. */
+const PATH_MODULES: ReadonlySet<string> = new Set([
+	'node:path',
+	'path',
+	'node:path/posix',
+	'path/posix',
+	'node:path/win32',
+	'path/win32',
+]);
+
+/** The local names a file binds the path separator to (`import { sep }`, `{ sep as S }`). */
+function pathSepNames(program: AstNode): Set<string> {
+	const names = new Set<string>();
+	for (const statement of program.body as AstNode[]) {
+		if (statement.type !== 'ImportDeclaration') continue;
+		if (!PATH_MODULES.has(String((statement.source as AstNode).value))) continue;
+		for (const specifier of statement.specifiers as AstNode[]) {
+			if (specifier.type === 'ImportSpecifier' && nameOf(specifier.imported) === 'sep') {
+				names.add(nameOf(specifier.local));
+			}
+		}
+	}
+	return names;
+}
+
+/** The path separator: an imported `sep` (any alias), or `<anything>.sep` (`path.sep`). */
+function isPathSep(node: AstNode | null, sepNames: ReadonlySet<string>): boolean {
+	if (node === null) return false;
+	if (isMember(node)) return propertyOf(node) === 'sep';
+	return sepNames.has(identifierName(node) ?? '');
+}
+
+/** `root + sep` or `` `${root}${sep}` `` — a prefix that ends in the separator. */
+function endsWithPathSep(arg: AstNode, sepNames: ReadonlySet<string>): boolean {
+	if (arg.type === 'BinaryExpression') {
+		return arg.operator === '+' && isPathSep(unwrap(arg.right as AstNode), sepNames);
+	}
+	if (arg.type !== 'TemplateLiteral') return false;
+	const quasis = arg.quasis as AstNode[];
+	const expressions = arg.expressions as AstNode[];
+	const tail = (quasis[quasis.length - 1]?.value as { cooked?: string } | undefined)?.cooked;
+	return tail === '' && isPathSep(unwrap(expressions[expressions.length - 1]), sepNames);
+}
+
+/** `'..'` / `` `..${sep}` `` — the escaped-by-`relative()` test. */
+function startsWithDotDot(arg: AstNode): boolean {
+	if (arg.type === 'StringLiteral') return String(arg.value).startsWith('..');
+	if (arg.type !== 'TemplateLiteral') return false;
+	const head = ((arg.quasis as AstNode[])[0]?.value as { cooked?: string } | undefined)?.cooked;
+	return head?.startsWith('..') === true;
+}
+
+/**
+ * The names a file binds, with `const`, to a separator-ended prefix (`const prefix = root +
+ * sep`) — the judge's own idiom, so a copy of it is seen. By NAME across the file, not by
+ * scope: a shadowing binding of the same name elsewhere is read as the prefix too (over-red,
+ * never blind).
+ */
+function boundSepPrefixes(program: AstNode, sepNames: ReadonlySet<string>): Set<string> {
+	const names = new Set<string>();
+	walkAst(program, [], (node, ancestors) => {
+		if (node.type !== 'VariableDeclarator' || ancestors.at(-1)?.kind !== 'const') return;
+		const init = unwrap(node.init as AstNode | null);
+		const name = identifierName(node.id as AstNode);
+		if (init !== null && name !== null && endsWithPathSep(init, sepNames)) names.add(name);
+	});
+	return names;
+}
+
+/** What inline confinement test a node is, or null. */
+function confinementSite(
+	node: AstNode,
+	sepNames: ReadonlySet<string>,
+	boundPrefixes: ReadonlySet<string>,
+): string | null {
+	if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return null;
+	const callee = node.callee as AstNode;
+	if (!isMember(callee) || propertyOf(callee) !== 'startsWith') return null;
+	const arg = unwrap((node.arguments as AstNode[])[0]);
+	if (arg === null) return null;
+	if (endsWithPathSep(arg, sepNames) || boundPrefixes.has(identifierName(arg) ?? '')) {
+		return 'startsWith(<root> + sep)';
+	}
+	return startsWithDotDot(arg) ? "startsWith('..')" : null;
+}
+
+/**
+ * Every INLINE path-confinement test outside the judge: a `startsWith` whose argument is a
+ * prefix ending in the path separator (`x.startsWith(root + sep)`, `` `${root}${sep}` ``,
+ * `path.sep`, an aliased `sep` import, or a `const` bound to one of those), and a
+ * `startsWith('..')` — the `relative()`-escape
+ * test. Each is a private answer to "is this path inside that directory?", deciding for
+ * itself whether symlinks count and when to ask; `resolveInside` is the one answer.
+ */
+export function pathConfinementCensus(file: string, source: string): FileCensus {
+	const census: FileCensus = { sites: [], problems: [] };
+	const { program, comments } = parseModule(file, source);
+	const sepNames = pathSepNames(program);
+	const boundPrefixes = boundSepPrefixes(program, sepNames);
+	walkAst(program, [], (node, ancestors) => {
+		const what = confinementSite(node, sepNames, boundPrefixes);
+		if (what === null) return;
+		const fingerprint = fingerprintOf(source, node, comments, ancestors);
+		census.sites.push({ file, line: lineOf(node), what, fingerprint });
+	});
+	return census;
+}
+
+// ---------------------------------------------------------------------------
 // The per-file ratchets
 // ---------------------------------------------------------------------------
 
@@ -2756,7 +2872,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 1253,
+		totalCeiling: 1252,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2816,6 +2932,17 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		zeroTier: ['src/core/section/read.ts'],
 		// Measured at the Q3.4 freeze, 2026-12-20 (plan: read.ts <= 3). Lower it when it shrinks.
 		zeroTierCeiling: { 'src/core/section/read.ts': 1 },
+	},
+	{
+		id: 'path_confinement_baseline',
+		// Measured at the Q5.3 freeze, 2026-12-20. Lower it when the census shrinks.
+		totalCeiling: 60,
+		baseline: 'engineering/path_confinement_baseline.json',
+		gate: 'test/unit/path_confinement_census.test.ts',
+		counts:
+			"inline path-confinement tests outside the one judge (`resolveInside`, src/core/security/path_confinement.ts): a `startsWith` whose argument is a prefix ending in the path separator (`x.startsWith(root + sep)`, `` `${root}${sep}` ``, `path.sep`, an aliased `sep` import) and a `startsWith('..')` (the `relative()`-escape test)",
+		measure: pathConfinementCensus,
+		exempt: new Set([PATH_CONFINEMENT_JUDGE]),
 	},
 ];
 

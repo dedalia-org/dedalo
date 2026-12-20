@@ -228,6 +228,8 @@ const TRIPWIRES = [
 	'test/unit/lazy_scc_tripwire.test.ts',
 	'test/unit/json_parse_cast_census.test.ts',
 	'test/unit/double_cast_census.test.ts',
+	'test/unit/path_confinement_census.test.ts',
+	'test/unit/path_confinement_native.test.ts',
 	'test/unit/authoritative_reader_registry.test.ts',
 	'test/unit/error_taxonomy_tripwire.test.ts',
 	'test/unit/client_error_contract_tripwire.test.ts',

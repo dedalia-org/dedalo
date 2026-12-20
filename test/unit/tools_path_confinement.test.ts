@@ -22,8 +22,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { rmSync, symlinkSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
 import { getRoots, resolveToolAssetPath } from '../../src/core/tools/paths.ts';
 import { serveToolsRequest } from '../../src/core/tools/serving.ts';
@@ -212,13 +212,25 @@ describe('serving: tool_common (the CORE url) is confined by the CLIENT handler'
 		'js',
 		'zz_confinement_escape.js',
 	);
+	// P2-3: a DIRECTORY whose appended index.html links out of the tree — the old handler
+	// judged the directory and then opened the index unjudged.
+	const ESCAPE_DIR = join(dirname(ESCAPE_LINK), 'zz_confinement_dir');
+	// …and a directory LINK out of the tree: 404 before any stat, never a 301.
+	const ESCAPE_DIR_LINK = join(dirname(ESCAPE_LINK), 'zz_confinement_dir_link');
 	beforeAll(() => {
 		rmSync(ESCAPE_LINK, { force: true });
+		rmSync(ESCAPE_DIR, { recursive: true, force: true });
+		rmSync(ESCAPE_DIR_LINK, { force: true });
 		// → repo-root package.json: lexically INSIDE the client tree, canonically outside.
 		symlinkSync(join(import.meta.dir, '..', '..', 'package.json'), ESCAPE_LINK);
+		mkdirSync(ESCAPE_DIR);
+		symlinkSync(join(import.meta.dir, '..', '..', 'package.json'), join(ESCAPE_DIR, 'index.html'));
+		symlinkSync(join(import.meta.dir, '..', '..', 'src'), ESCAPE_DIR_LINK);
 	});
 	afterAll(() => {
 		rmSync(ESCAPE_LINK, { force: true });
+		rmSync(ESCAPE_DIR, { recursive: true, force: true });
+		rmSync(ESCAPE_DIR_LINK, { force: true });
 	});
 
 	test('a real asset is served', async () => {
@@ -247,6 +259,21 @@ describe('serving: tool_common (the CORE url) is confined by the CLIENT handler'
 		const response = await serveClient('/dedalo/core/tools_common/js/zz_confinement_escape.js');
 		expect(response.status).toBe(404);
 		expect(await response.text()).not.toContain('"name"');
+	});
+
+	test('a directory URL whose appended index.html links out of the tree is 404 (P2-3)', async () => {
+		const response = await serveClient('/dedalo/core/tools_common/js/zz_confinement_dir/');
+		expect(response.status).toBe(404);
+		expect(await response.text()).not.toContain('"name"');
+	});
+
+	test('a directory LINK out of the tree is 404, never a redirect revealing its target (P2-3)', async () => {
+		expect((await serveClient('/dedalo/core/tools_common/js/zz_confinement_dir_link')).status).toBe(
+			404,
+		);
+		expect(
+			(await serveClient('/dedalo/core/tools_common/js/zz_confinement_dir_link/')).status,
+		).toBe(404);
 	});
 
 	test('a malformed percent-encoding is a 404, not a throw', async () => {

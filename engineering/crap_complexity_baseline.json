@@ -5,14 +5,14 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1434,
-		"functions": 27139,
-		"functionsOverCap": 1205,
-		"filesOverCap": 416,
+		"files": 1436,
+		"functions": 27155,
+		"functionsOverCap": 1204,
+		"filesOverCap": 415,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7752,
-		"lengthExcess": 19149
+		"complexityExcess": 7739,
+		"lengthExcess": 19127
 	},
 	"ledger": [
 		{
@@ -411,6 +411,14 @@
 			"functionsOverLength": 215,
 			"complexityExcess": 7752,
 			"lengthExcess": 19149
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1204,
+			"filesOverCap": 415,
+			"functionsOverLength": 215,
+			"complexityExcess": 7739,
+			"lengthExcess": 19127
 		}
 	],
 	"files": {
@@ -509,7 +517,6 @@
 		"src/core/area_maintenance/widgets/site_builder_status.ts": 8,
 		"src/core/area_maintenance/widgets/system_info.ts": 7,
 		"src/core/area_maintenance/widgets/update_ontology.ts": 7,
-		"src/core/client_libs/serving.ts": 11,
 		"src/core/components/component_date/date_value.ts": 20,
 		"src/core/components/component_external/value.ts": 12,
 		"src/core/components/component_info/widgets/dd/user_activity.ts": 17,
@@ -771,7 +778,7 @@
 		"src/external/search.ts": 15,
 		"src/external/services/zenon.ts": 12,
 		"src/external/transport.ts": 24,
-		"src/server.ts": 103,
+		"src/server.ts": 100,
 		"src/tld/registry.ts": 8,
 		"tools/tool_bibliography_acquisition/server/index.ts": 29,
 		"tools/tool_bibliography_acquisition/server/lib/domain/abstract_langs.ts": 10,
@@ -953,12 +960,12 @@
 	},
 	"debt": {
 		"complexity": {
-			"1": 242,
+			"1": 243,
 			"2": 192,
 			"3": 146,
 			"4": 111,
-			"5": 84,
-			"6": 69,
+			"5": 83,
+			"6": 68,
 			"7": 55,
 			"8": 40,
 			"9": 30,
@@ -999,7 +1006,7 @@
 			"71": 1,
 			"72": 1,
 			"77": 1,
-			"97": 1
+			"94": 1
 		},
 		"lines": {
 			"1": 1,
@@ -1116,7 +1123,7 @@
 			"380": 1,
 			"381": 1,
 			"403": 1,
-			"448": 1,
+			"426": 1,
 			"570": 1,
 			"643": 1,
 			"644": 1,

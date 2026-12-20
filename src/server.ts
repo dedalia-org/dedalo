@@ -30,7 +30,7 @@
 import './boot_refusal.ts';
 import { chmodSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { Glob } from 'bun';
 import { startOnlineMigrations, stopOnlineMigrations } from '../install/db/migrate.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
@@ -111,6 +111,7 @@ import { SEED_BUILD_URL_PREFIX, serveSeedBuildFile } from './core/install/seed_b
 import { isServableOntologyIoFile } from './core/ontology/data_io_import.ts';
 import { HIERARCHY_MANIFEST_FILE } from './core/ontology/hierarchy_manifest_format.ts';
 import { corsPreflightResponse, corsResponseHeaders } from './core/security/cors.ts';
+import { resolveInside } from './core/security/path_confinement.ts';
 import {
 	bodyCallerClass,
 	dispatchSessionFromCookie,
@@ -122,7 +123,6 @@ import {
 import { claimMissingSessionMediaKey } from './core/security/session_media.ts';
 import { SESSION_COOKIE, SESSION_IDLE_TTL_SECONDS } from './core/security/session_store.ts';
 import { startToolBootHooks, toolHttpRouteFor } from './core/tools/loader.ts';
-import { safeRealpath } from './core/tools/paths.ts';
 import { serveToolsRequest } from './core/tools/serving.ts';
 import { writeBootMarker } from './core/update/boot_marker.ts';
 import {
@@ -147,15 +147,6 @@ import {
 } from './core/update/run/boot.ts';
 import { productionBootSchemaSeams } from './core/update/run/boot_schema_seams.ts';
 import { registerWriteProcessHooks } from './write_process_boot.ts';
-
-/**
- * CLIENT_ROOT canonicalised once. The symlink-escape check in serveClientAsset
- * compares canonical paths, so the BASE must be canonical too — otherwise a
- * checkout reached through a symlinked parent (…/v7 → /Volumes/…) would fail
- * every comparison and 404 the whole client. Falls back to the lexical root if
- * the tree is somehow unreadable at boot.
- */
-const CLIENT_ROOT_CANONICAL = safeRealpath(CLIENT_ROOT) ?? CLIENT_ROOT;
 
 /**
  * Media directory served under /dedalo/<mediaDir>/ (the PHP DEDALO_MEDIA_URL
@@ -619,17 +610,19 @@ function redirectResponse(location: string): Response {
 }
 
 /**
- * Serve one copied-client asset (GET /dedalo/*). Fail-closed: decoded paths are
- * resolved and must stay inside CLIENT_ROOT — LEXICALLY (traversal) and then
- * CANONICALLY (symlink escape); anything missing or outside is a plain 404. A
- * directory path serves its index.html. Response semantics
+ * Serve one copied-client asset (GET /dedalo/*). Fail-closed: the decoded path must
+ * stay inside CLIENT_ROOT, judged by the ONE confinement judge
+ * (core/security/path_confinement.ts) — canonically (symlink escape), on the requested
+ * path and again on the FINAL file after a directory URL's `index.html` is appended
+ * (clientAssetTarget); anything missing or outside is a plain 404. Response semantics
  * (validators/304/Cache-Control/gzip) come from staticAssetResponse.
  *
- * The canonical half arrived with WC-006 (2026-08-16): the tool_common subtree
- * moved in here from a route of its own whose `confineUnder` canonicalised with
- * realpath, and a move must not weaken a guarantee. The whole client tree gets
- * the stronger check — one realpath per asset request, on a path that is
- * stat()ed anyway. Gate: tools_path_confinement.test.ts plants a real symlink.
+ * P2-3 (2026-12-20): the canonical check ran on the requested path only, BEFORE the
+ * `index.html` append, so the file actually opened was never judged — an `index.html`
+ * link pointing out of the tree was served. The judge canonicalises the root itself (a
+ * checkout reached through a symlinked parent keeps working) and answers the canonical
+ * path, so the server opens exactly what was judged. The canonical half arrived with
+ * WC-006 (2026-08-16). Gates: path_confinement_native.test.ts, tools_path_confinement.test.ts.
  */
 async function serveClientAsset(
 	pathname: string,
@@ -642,41 +635,53 @@ async function serveClientAsset(
 	} catch {
 		return notFoundResponse(requestId);
 	}
-	// Strip the /dedalo prefix; map onto the client root.
+	const target = await clientAssetTarget(CLIENT_ROOT, decodedPath);
+	if (target === null) return notFoundResponse(requestId);
+	// Redirect the RAW pathname — decodedPath would double-encode on the way out.
+	if (target === 'redirect') return redirectResponse(`${pathname}/${new URL(request.url).search}`);
+	return (await staticAssetResponse(target, request)) ?? notFoundResponse(requestId);
+}
+
+/**
+ * What a decoded client-asset URL answers under `clientRoot`: the canonical FILE to
+ * serve, `'redirect'` (a directory URL missing its trailing slash), or null (404).
+ *
+ * Both judgments are CANONICAL. The requested path first — BEFORE it is stat()ed, so a
+ * link out of the tree is a 404 and never a redirect that would tell a caller whether a
+ * directory exists at its target. Then the FINAL file, after a directory's `index.html`
+ * is appended. A missing file canonicalises under its existing ancestor and 404s at the
+ * open, so existence is never leaked either way.
+ *
+ * A directory URL must carry its trailing slash before its index.html is served: the
+ * client references its assets RELATIVELY (core/page/index.html asks for "js/index.js"),
+ * so serving the shell at /dedalo/core/page would resolve every one of them against
+ * /dedalo/core/ and boot a blank page. Apache (DirectorySlash) and nginx both redirect;
+ * the engine has to, since in dev nothing is in front of it.
+ *
+ * Exported for path_confinement_native.test.ts, which drives it on a scratch root.
+ */
+export async function clientAssetTarget(
+	clientRoot: string,
+	decodedPath: string,
+): Promise<string | 'redirect' | null> {
 	const relativePath = decodedPath.replace(/^\/dedalo\/?/, '');
-	let fullPath = resolve(CLIENT_ROOT, relativePath);
-	if (fullPath !== CLIENT_ROOT && !fullPath.startsWith(CLIENT_ROOT + sep)) {
-		return notFoundResponse(requestId); // traversal attempt
-	}
-	// Symlink escape: a lexical check passes a link that POINTS outside the tree.
-	// Canonicalise and re-check. A missing path canonicalises to null and falls
-	// through to the normal 404 below (existence is never leaked either way).
-	const canonicalPath = safeRealpath(fullPath);
-	if (
-		canonicalPath !== null &&
-		canonicalPath !== CLIENT_ROOT_CANONICAL &&
-		!canonicalPath.startsWith(CLIENT_ROOT_CANONICAL + sep)
-	) {
-		return notFoundResponse(requestId); // symlink escape
-	}
-	const isDirectory = await stat(fullPath)
+	const requested = resolveInside(clientRoot, relativePath, { realpath: true, allowRoot: true });
+	if (requested === null) return null;
+	const isDirectory = await stat(requested)
 		.then((entry) => entry.isDirectory())
 		.catch(() => false);
-	// A directory URL must carry its trailing slash before we serve its index.html:
-	// the client references its assets RELATIVELY (core/page/index.html asks for
-	// "js/index.js"), so serving the shell at /dedalo/core/page would resolve every
-	// one of them against /dedalo/core/ and boot a blank page. Apache (DirectorySlash)
-	// and nginx both redirect here; the engine has to, since in dev nothing is in front
-	// of it. Redirect the RAW pathname — decodedPath would double-encode on the way out.
-	if (isDirectory && !decodedPath.endsWith('/')) {
-		return redirectResponse(`${pathname}/${new URL(request.url).search}`);
-	}
-	// Directory (trailing slash or bare dir) → its index.html.
-	if (decodedPath.endsWith('/') || !fullPath.split(sep).pop()?.includes('.')) {
-		fullPath = resolve(fullPath, 'index.html');
-	}
-	const response = await staticAssetResponse(fullPath, request);
-	return response ?? notFoundResponse(requestId);
+	if (isDirectory && !decodedPath.endsWith('/')) return 'redirect';
+	// Judged RELATIVE to the root again — never the canonical answer above fed back in,
+	// which a root reached through a symlink would refuse (every asset a 404).
+	return resolveInside(clientRoot, clientAssetFile(relativePath), { realpath: true });
+}
+
+/** The file a client-asset URL opens, relative to the root: a directory URL (trailing slash, or no extension) → its index.html. */
+function clientAssetFile(relativePath: string): string {
+	const leaf = relativePath.split('/').pop() ?? '';
+	return relativePath === '' || relativePath.endsWith('/') || !leaf.includes('.')
+		? join(relativePath, 'index.html')
+		: relativePath;
 }
 
 /**
@@ -1220,6 +1225,58 @@ function appendSessionMediaCookie(
 }
 
 /**
+ * The dev media fallback's FILE for a decoded media-relative path, or null to 404.
+ *
+ * MEDIA-04 / CARRY-11: AN ALLOWLIST, NOT A DENYLIST. This was a denylist of two
+ * subtrees — `upload/` and `.publication` — and a denylist only excludes what
+ * someone thought of. It did not exclude the import STAGING tree, so the dev
+ * listener served another user's un-ingested source CSVs: a curator's raw data,
+ * readable across accounts. The class is only closed by inverting it: everything
+ * that is not a MEDIA TYPE FOLDER is refused, which makes a new sibling directory
+ * (staging, exports, a cache) unreachable by default instead of reachable until
+ * someone remembers to name it. The folder labels come from config
+ * (DEDALO_*_FOLDER), never hardcoded — an install may rename them. And the marker
+ * store never, wherever it sits (its filenames ARE valid media-auth cookie values).
+ *
+ * P2-3 (2026-12-20): the confinement was LEXICAL only, so a symlink anywhere under
+ * a type folder (an archive extracted with its links) served whatever it pointed
+ * at. Now the one judge (core/security/path_confinement.ts) confines the file
+ * under its TYPE FOLDER's canonical directory: an operator may legitimately point
+ * a whole type folder at external storage (`image -> /Volumes/media/image`), so
+ * that folder — realpath'd — is the root, and any link below it that leaves is refused:
+ * a QUALITY folder (`image/original -> /Volumes/…`) linked elsewhere is therefore not
+ * followed on this development route — mount such a volume in place. The canonical file
+ * must keep the requested file's extension (sameMediaFile).
+ * Exported for path_confinement_native.test.ts.
+ */
+export function mediaFallbackFile(
+	mediaRoot: string,
+	mediaPath: string,
+): { file: string; relSegments: string[] } | null {
+	const requested = resolveInside(mediaRoot, mediaPath);
+	if (requested === null) return null;
+	const relSegments = requested.slice(mediaRoot.length + 1).split(sep);
+	const typeFolder = relSegments[0] ?? '';
+	if (!MEDIA_TYPE_FOLDERS().has(typeFolder) || relSegments.includes('.publication')) return null;
+	const file = resolveInside(join(mediaRoot, typeFolder), relSegments.slice(1).join(sep), {
+		realpath: true,
+	});
+	return file === null || !sameMediaFile(requested, file) ? null : { file, relSegments };
+}
+
+/**
+ * The canonical file may be served for the requested path only when it is the same KIND
+ * of file and not the marker store: the response's Content-Type comes from the file
+ * opened, while its SVG safety class (mediaSvgSafetyHeaders) comes from the requested
+ * path — a `x.png` link to an `.svg` would otherwise be served as an inline SVG document
+ * under the image-envelope CSP instead of quarantined.
+ */
+function sameMediaFile(requested: string, file: string): boolean {
+	if (file.split(sep).includes('.publication')) return false;
+	return extname(requested).toLowerCase() === extname(file).toLowerCase();
+}
+
+/**
  * Route a request. Kept as a plain function (not inline in Bun.serve) so tests
  * can call it directly without a socket.
  */
@@ -1313,33 +1370,11 @@ export async function handleRequest(request: Request, context: RequestContext): 
 		} catch {
 			return notFoundResponse(context.requestId);
 		}
-		const fullMediaPath = resolve(MEDIA_ROOT, mediaPath);
-		if (!fullMediaPath.startsWith(MEDIA_ROOT + sep)) {
-			return notFoundResponse(context.requestId); // traversal
-		}
-		// MEDIA-04 / CARRY-11: AN ALLOWLIST, NOT A DENYLIST.
-		//
-		// This was a denylist of two subtrees — `upload/` and `.publication` — and
-		// a denylist only excludes what someone thought of. It did not exclude the
-		// import STAGING tree, so the dev listener served another user's
-		// un-ingested source CSVs: a curator's raw data, readable across accounts.
-		// The class is only closed by inverting it: everything that is not a
-		// MEDIA TYPE FOLDER is refused, which makes a new sibling directory
-		// (staging, exports, a cache) unreachable by default instead of reachable
-		// until someone remembers to name it.
-		//
-		// The folder labels come from config (DEDALO_*_FOLDER), never hardcoded —
-		// an install may rename them, and a hardcoded list would silently deny
-		// everything there.
-		const relSegments = fullMediaPath.slice((MEDIA_ROOT + sep).length).split(sep);
-		if (!MEDIA_TYPE_FOLDERS().has(relSegments[0] ?? '')) {
+		const mediaTarget = mediaFallbackFile(MEDIA_ROOT, mediaPath);
+		if (mediaTarget === null) {
 			return notFoundResponse(context.requestId);
 		}
-		// ...and the marker store never, wherever it sits (its filenames ARE valid
-		// media-auth cookie values).
-		if (relSegments.includes('.publication')) {
-			return notFoundResponse(context.requestId);
-		}
+		const { file: fullMediaPath, relSegments } = mediaTarget;
 		const mediaFile = Bun.file(fullMediaPath);
 		if (!(await mediaFile.exists())) {
 			return notFoundResponse(context.requestId);
