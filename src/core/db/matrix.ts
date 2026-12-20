@@ -196,11 +196,14 @@ export async function foldMatchTexts(texts: readonly string[]): Promise<Map<stri
 	const folds = new Map<string, string>();
 	if (texts.length === 0) return folds;
 	// The set rides as one jsonb array (the driver binds no JS array); the
-	// pattern is bound too — no text reaches the statement.
+	// pattern is bound too — no text reaches the statement. Encoded through THE
+	// codec (P3-7): a text jsonb cannot hold (U+0000, a lone surrogate) is refused
+	// typed (`request.invalid_data`, its path named) before the statement — a raw
+	// JSON.stringify shipped it as an escape Postgres refuses untyped (22P05/22P02).
 	const rows = (await sql.unsafe(
 		`SELECT t.text, ${matchFoldSql('t.text', '$2')} AS folded
 		   FROM jsonb_array_elements_text($1::text::jsonb) AS t(text)`,
-		[JSON.stringify([...new Set(texts)]), MATCH_TRIM_PATTERN],
+		[encodeForJsonb([...new Set(texts)]), MATCH_TRIM_PATTERN],
 	)) as { text: string; folded: string | null }[];
 	for (const row of rows) folds.set(row.text, row.folded ?? '');
 	return folds;
