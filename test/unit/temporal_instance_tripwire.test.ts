@@ -631,169 +631,185 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 		const planted = (handler: string): Map<string, string> =>
 			new Map([
 				[
-					'zz',
+					'planted',
 					`import { saveComponentData } from 'x';\nasync function helper() { await saveComponentData(); }\n${handler}`,
 				],
 			]);
 		// A function-declared handler is found; a helper-only write still makes a write door.
 		expect(
 			temporalDoorFindings(
-				planted('export async function zzAction(rqo) { return helper(); }'),
+				planted('export async function plantedAction(rqo) { return helper(); }'),
 				engines,
 			),
-		).toEqual({ writeDoors: ['zz'], missing: ['zz'] });
+		).toEqual({ writeDoors: ['planted'], missing: ['planted'] });
 		expect(
 			temporalDoorFindings(
 				planted(
-					'export const zzAction = async (rqo) => { if (isTemporalSource(rqo.source)) throw 1; return helper(); };',
+					'export const plantedAction = async (rqo) => { if (isTemporalSource(rqo.source)) throw 1; return helper(); };',
 				),
 				engines,
 			),
-		).toEqual({ writeDoors: ['zz'], missing: [] });
+		).toEqual({ writeDoors: ['planted'], missing: [] });
 		// The flag consulted only inside a helper does not count for the door.
 		expect(
 			temporalDoorFindings(
 				planted(
-					'function check(s) { return isTemporalSource(s); }\nexport const zzAction = async (rqo) => helper();',
+					'function check(s) { return isTemporalSource(s); }\nexport const plantedAction = async (rqo) => helper();',
 				),
 				engines,
 			).missing,
-		).toEqual(['zz']);
+		).toEqual(['planted']);
 		// An aliased or by-reference engine still makes a write door.
 		const aliased = new Map([
 			[
-				'zz',
-				`import { saveComponentData as persist } from 'x';\nexport const zzAction = async (rqo) => persist(rqo);`,
+				'planted',
+				`import { saveComponentData as persist } from 'x';\nexport const plantedAction = async (rqo) => persist(rqo);`,
 			],
 		]);
-		expect(temporalDoorFindings(aliased, engines)).toEqual({ writeDoors: ['zz'], missing: ['zz'] });
+		expect(temporalDoorFindings(aliased, engines)).toEqual({
+			writeDoors: ['planted'],
+			missing: ['planted'],
+		});
 		const byReference = new Map([
-			['zz', `export const zzAction = async (rqo) => rqo.items.map(saveComponentData);`],
+			['planted', `export const plantedAction = async (rqo) => rqo.items.map(saveComponentData);`],
 		]);
-		expect(temporalDoorFindings(byReference, engines).writeDoors).toEqual(['zz']);
+		expect(temporalDoorFindings(byReference, engines).writeDoors).toEqual(['planted']);
 		// A thin action forwarding to a handlers/ helper that writes is a write door.
 		const forwarding = new Map([
-			['zz', `import { zzDoor } from '../zz_door.ts';\nexport const zzAction = zzDoor;`],
+			[
+				'planted',
+				`import { plantedDoor } from '../planted_door.ts';\nexport const plantedAction = plantedDoor;`,
+			],
 		]);
 		const helper = (name: string): string =>
-			name === 'zz_door.ts'
-				? 'export const zzDoor = async (rqo) => saveComponentData(rqo);'
-				: name === 'zz_hop.ts'
-					? "export { zzDoor } from './zz_door';"
+			name === 'planted_door.ts'
+				? 'export const plantedDoor = async (rqo) => saveComponentData(rqo);'
+				: name === 'planted_hop.ts'
+					? "export { plantedDoor } from './planted_door';"
 					: '';
 		expect(temporalDoorFindings(forwarding, engines, helper)).toEqual({
-			writeDoors: ['zz'],
-			missing: ['zz'],
+			writeDoors: ['planted'],
+			missing: ['planted'],
 		});
 		// Extensionless, `.js` and two-hop forwarding are followed too.
 		// Every load shape and spelling of leg 4's census is followed: extensionless,
 		// `.js`, two hops, a template, `import x = require`, `import.meta.require`.
 		for (const load of [
-			`import { zzDoor } from '../zz_door';`,
-			`import { zzDoor } from '../zz_door.js';`,
-			`import { zzDoor } from '../zz_hop.ts';`,
-			'const { zzDoor } = await import(`../zz_door.ts`);',
-			`import zz = require('../zz_door.ts');\nconst zzDoor = zz.zzDoor;`,
-			`const { zzDoor } = import.meta.require('../zz_door.ts');`,
-			`const { zzDoor } = module.require('file://${ROOT}/src/core/api/handlers/zz_door.ts');`,
-			`import { zzDoor } from '${ROOT}/src/core/api/handlers/x/../zz_door.ts';`,
+			`import { plantedDoor } from '../planted_door';`,
+			`import { plantedDoor } from '../planted_door.js';`,
+			`import { plantedDoor } from '../planted_hop.ts';`,
+			'const { plantedDoor } = await import(`../planted_door.ts`);',
+			`import planted = require('../planted_door.ts');\nconst plantedDoor = planted.plantedDoor;`,
+			`const { plantedDoor } = import.meta.require('../planted_door.ts');`,
+			`const { plantedDoor } = module.require('file://${ROOT}/src/core/api/handlers/planted_door.ts');`,
+			`import { plantedDoor } from '${ROOT}/src/core/api/handlers/x/../planted_door.ts';`,
 		]) {
-			const forwarded = new Map([['zz', `${load}\nexport const zzAction = zzDoor;`]]);
+			const forwarded = new Map([
+				['planted', `${load}\nexport const plantedAction = plantedDoor;`],
+			]);
 			expect({ load, ...temporalDoorFindings(forwarded, engines, helper) }).toEqual({
 				load,
-				writeDoors: ['zz'],
-				missing: ['zz'],
+				writeDoors: ['planted'],
+				missing: ['planted'],
 			});
 		}
 		// A load the census cannot judge — in the module or in a followed helper — is a door.
 		const unjudgeable = new Map([
-			['zz', 'const m = await import(where);\nexport const zzAction = m.run;'],
+			['planted', 'const m = await import(where);\nexport const plantedAction = m.run;'],
 		]);
 		expect(temporalDoorFindings(unjudgeable, engines, helper)).toEqual({
-			writeDoors: ['zz'],
-			missing: ['zz'],
+			writeDoors: ['planted'],
+			missing: ['planted'],
 		});
 		const viaHelper = (name: string): string =>
-			name === 'zz_dyn.ts' ? 'export const run = (await import(where)).run;' : '';
+			name === 'planted_dyn.ts' ? 'export const run = (await import(where)).run;' : '';
 		const dynamic = new Map([
-			['zz', `import { run } from '../zz_dyn.ts';\nexport const zzAction = run;`],
+			['planted', `import { run } from '../planted_dyn.ts';\nexport const plantedAction = run;`],
 		]);
 		expect(temporalDoorFindings(dynamic, engines, viaHelper)).toEqual({
-			writeDoors: ['zz'],
-			missing: ['zz'],
+			writeDoors: ['planted'],
+			missing: ['planted'],
 		});
 		// A string-named engine is still named.
 		for (const spelling of [
-			"import { 'saveComponentData' as persist } from '../../section/record/save_component.ts';\nexport const zzAction = persist;",
-			"import * as rec from '../../section/record/save_component.ts';\nexport const zzAction = (rqo) => rec['saveComponentData'](rqo);",
-			"export const zzAction = async (rqo) => { const { 'saveComponentData': persist } = await import('../../section/record/save_component.ts'); return persist(rqo); };",
+			"import { 'saveComponentData' as persist } from '../../section/record/save_component.ts';\nexport const plantedAction = persist;",
+			"import * as rec from '../../section/record/save_component.ts';\nexport const plantedAction = (rqo) => rec['saveComponentData'](rqo);",
+			"export const plantedAction = async (rqo) => { const { 'saveComponentData': persist } = await import('../../section/record/save_component.ts'); return persist(rqo); };",
 		]) {
 			expect({
 				spelling,
-				...temporalDoorFindings(new Map([['zz', spelling]]), engines, () => ''),
+				...temporalDoorFindings(new Map([['planted', spelling]]), engines, () => ''),
 			}).toEqual({
 				spelling,
-				writeDoors: ['zz'],
-				missing: ['zz'],
+				writeDoors: ['planted'],
+				missing: ['planted'],
 			});
 		}
 		// A regex cannot hide an engine either.
 		const regexHole = new Map([
 			[
-				'zz',
-				'const RE = /a\\/*b/;\nexport const zzAction = async (rqo) => saveComponentData(rqo);\n/** doc */',
+				'planted',
+				'const RE = /a\\/*b/;\nexport const plantedAction = async (rqo) => saveComponentData(rqo);\n/** doc */',
 			],
 		]);
 		expect(temporalDoorFindings(regexHole, engines, () => '')).toEqual({
-			writeDoors: ['zz'],
-			missing: ['zz'],
+			writeDoors: ['planted'],
+			missing: ['planted'],
 		});
 		// A string cannot hide an engine (`'image/*'` before the call), nor forge the refusal.
 		const tricky = new Map([
 			[
-				'zz',
-				"const ACCEPT = 'image/*';\nexport const zzAction = async (rqo) => { const label = 'isTemporalSource('; return saveComponentData(rqo); };\n/** doc */",
+				'planted',
+				"const ACCEPT = 'image/*';\nexport const plantedAction = async (rqo) => { const label = 'isTemporalSource('; return saveComponentData(rqo); };\n/** doc */",
 			],
 		]);
 		expect(temporalDoorFindings(tricky, engines, () => '')).toEqual({
-			writeDoors: ['zz'],
-			missing: ['zz'],
+			writeDoors: ['planted'],
+			missing: ['planted'],
 		});
 		// A dotted extensionless helper (`../save.helpers` → save.helpers.ts) is followed;
 		// one that does not exist is unjudged (a door, fail closed).
 		const dotted = (name: string): string => {
-			if (name === 'zz.helpers.ts') return 'export const zzDoor = saveComponentData;';
+			if (name === 'planted.helpers.ts') return 'export const plantedDoor = saveComponentData;';
 			throw new Error(`no ${name}`);
 		};
-		for (const load of [`'../zz.helpers'`, `'../zz_missing.ts'`]) {
+		for (const load of [`'../planted.helpers'`, `'../planted_missing.ts'`]) {
 			const forwarded = new Map([
-				['zz', `import { zzDoor } from ${load};\nexport const zzAction = zzDoor;`],
+				[
+					'planted',
+					`import { plantedDoor } from ${load};\nexport const plantedAction = plantedDoor;`,
+				],
 			]);
 			expect({ load, ...temporalDoorFindings(forwarded, engines, dotted) }).toEqual({
 				load,
-				writeDoors: ['zz'],
-				missing: ['zz'],
+				writeDoors: ['planted'],
+				missing: ['planted'],
 			});
 		}
 		// A HELPER that loads an action module is followed into it.
 		const viaAction = (name: string): string =>
-			name === 'zz_bridge.ts'
-				? "export { persist } from './dd_core_api/zz_writer.ts';"
-				: name === 'dd_core_api/zz_writer.ts'
+			name === 'planted_bridge.ts'
+				? "export { persist } from './dd_core_api/planted_writer.ts';"
+				: name === 'dd_core_api/planted_writer.ts'
 					? 'export const persist = saveComponentData;'
 					: '';
 		const bridged = new Map([
-			['zz', `import { persist } from '../zz_bridge.ts';\nexport const zzAction = persist;`],
+			[
+				'planted',
+				`import { persist } from '../planted_bridge.ts';\nexport const plantedAction = persist;`,
+			],
 		]);
 		expect(temporalDoorFindings(bridged, engines, viaAction)).toEqual({
-			writeDoors: ['zz'],
-			missing: ['zz'],
+			writeDoors: ['planted'],
+			missing: ['planted'],
 		});
 		// Another action module loaded BY an action module is not followed: core_api_action_modules
 		// leg 4 refuses that load outright. (Outside handlers/: see the HONEST LIMIT on the census.)
-		const writing = (): string => 'export const zzDoor = saveComponentData;';
-		for (const load of [`import { zzDoor } from './zz_other.ts';`]) {
-			const forwarded = new Map([['zz', `${load}\nexport const zzAction = zzDoor;`]]);
+		const writing = (): string => 'export const plantedDoor = saveComponentData;';
+		for (const load of [`import { plantedDoor } from './planted_other.ts';`]) {
+			const forwarded = new Map([
+				['planted', `${load}\nexport const plantedAction = plantedDoor;`],
+			]);
 			expect({ load, ...temporalDoorFindings(forwarded, engines, writing) }).toEqual({
 				load,
 				writeDoors: [],
@@ -802,7 +818,10 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 		}
 		// …and a pure read action (no engine, literal loads only) is not.
 		const reader = new Map([
-			['zz', `import { readThing } from '../zz_read.ts';\nexport const zzAction = readThing;`],
+			[
+				'planted',
+				`import { readThing } from '../planted_read.ts';\nexport const plantedAction = readThing;`,
+			],
 		]);
 		expect(temporalDoorFindings(reader, engines, () => 'export const readThing = 1;')).toEqual({
 			writeDoors: [],
