@@ -114,17 +114,21 @@ view_text_list_iri.render = async function(self, options) {
 				view				: 'line',
 				mode				: 'list'
 			})
-			// Add dataframe instance to component dependencies array
-			// so that the parent component_iri teardown can destroy it.
-			self.ar_instances.push(component_dataframe)
-			// Render the dataframe wrapper
-			const dataframe_node = await component_dataframe.render()
-			// Get only the text content discarding HTML nodes
-			// `textContent` collapses all descendant text into a flat string;
-			// any anchor links, spans, or bold text in the dataframe are stripped.
-			const text_node = dataframe_node.textContent
-			if (text_node) {
-				ar_line.push(text_node)
+			// no frame (no dataframe slot, or this render resumed after the
+			// component_iri was destroyed): the title and IRI still print
+			if (component_dataframe) {
+				// Add dataframe instance to component dependencies array
+				// so that the parent component_iri teardown can destroy it.
+				self.ar_instances.push(component_dataframe)
+				// Render the dataframe wrapper
+				const dataframe_node = await component_dataframe.render()
+				// Get only the text content discarding HTML nodes
+				// `textContent` collapses all descendant text into a flat string;
+				// any anchor links, spans, or bold text in the dataframe are stripped.
+				const text_node = dataframe_node.textContent
+				if (text_node) {
+					ar_line.push(text_node)
+				}
 			}
 
 			// title

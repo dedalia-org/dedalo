@@ -161,7 +161,19 @@ const text = self.get_tool_label('my_first_label') || 'Fallback text'
 
 ## Events
 
-Use the global `event_manager` for cross-component communication (e.g. `upload_file_done_{id}` from `service_upload` — see the template). Push subscriptions into `self.events_tokens` so `destroy()` unsubscribes them.
+Use the global `event_manager` for cross-component communication (e.g. `upload_file_done_{id}` from `service_upload` — see the template). Push subscriptions into `self.events_tokens` so `destroy()` unsubscribes them, or register them through the instance scope.
+
+Anything a tool registers outside its own DOM — a listener on `document` or `window`, an interval, a Worker, an observer — goes through the instance's lifetime scope, so `destroy()` (and, for `self.render_scope`, the next refresh) ends it:
+
+```js
+self.scope.listen(document, 'keydown', on_key)          // ends on destroy
+self.scope.interval(poll_progress, 2000)
+self.scope.observer(new MutationObserver(on_change)).observe(container, {childList: true})
+```
+
+After an `await`, check `self.scope.is_current()` before touching the DOM: a tool closed mid-request must not render into a detached modal. Both scopes, the shared-resource helper and the gates are described in [Lifetime scopes](../../core/client/lifecycle.md#lifetime-scopes-lifecyclejs).
+
+`bun run test:client` opens, renders, refreshes three times and destroys every registered tool, and requires zero growth of global listeners, intervals, Workers, observers and bus subscriptions. A tool that cannot pass yet is listed, with its reason, in `client/dedalo/test/client/js/lifecycle_probe_reds.js`; that list only shrinks.
 
 ## Assets and multi-root tools
 

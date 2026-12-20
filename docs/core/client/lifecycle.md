@@ -374,6 +374,69 @@ its DOM position survive while the inner value is regenerated.
 
 This keeps both the registry and the event bus leak-free.
 
+### Lifetime scopes — `lifecycle.js`
+
+Anything an instance registers OUTSIDE its own node outlives it unless
+something owns it: a listener on `document`, `window` or `document.body`, an
+interval, a Worker, an observer, a bus subscription. `core/common/js/lifecycle.js`
+gives every instance an owner for each, in two lifetimes:
+
+| scope | created | ended |
+| --- | --- | --- |
+| `self.scope` | right after `init` (`get_instance`, and `common.init`) | when `destroy` begins, before the dependencies are torn down (and again, idempotently, first thing in `do_delete_self`) |
+| `self.render_scope` | lazily, then renewed by **every** render pass (full or content) and by a `refresh` that destroys its dependencies | by the next render pass / destroying refresh, and by destroy |
+
+Register through the scope instead of the raw API:
+
+```js
+// lives as long as the instance
+self.scope.listen(document, 'keydown', on_key)
+self.scope.interval(poll, 5000)
+const worker = self.scope.worker(new Worker(url, {type: 'module'}))
+self.scope.observer(new ResizeObserver(on_resize)).observe(node)
+self.scope.subscribe('update_data_' + self.id_base, on_update)
+
+// lives as long as the CURRENT render: a refresh ends it
+render_scope_of(self, event_manager).listen(window, 'scroll', on_scroll)
+```
+
+- `listen` passes the scope's `signal` (merged with any caller `signal`), so an
+  ended scope detaches the listener even if a disposer was skipped.
+- `dispose()` is idempotent, runs the disposers last-in-first-out, and isolates
+  each one: a throwing disposer is logged and the rest still run.
+- A registration made on an ENDED scope is undone at once — a late `await`
+  that resumes after destroy cannot leak.
+- `is_current()` answers whether the scope is still live: check it after an
+  `await` before touching the DOM or the instance.
+- `scope.add(fn)` registers any other teardown. The dataframe helper
+  (`get_dataframe`) adds each frame's destroy to the caller's render scope
+  once the frame is built: the caller's next render pass, a destroying
+  refresh or its destroy ends the frame, and a frame whose pass ended while
+  it was building is destroyed at once and never returned.
+- A refcounted page singleton (one Worker, one observer shared by all
+  instances) is `create_shared_resource({create, release})`: each instance
+  calls `acquire(self.scope)`; the resource is created by the first acquire
+  and released when the last holder's scope ends.
+
+`self.events_tokens` keeps working and is still drained by `do_delete_self`.
+
+Two gates keep this honest:
+
+- the static census `client_lifecycle_census_tripwire` classifies every
+  long-lived registration of the client as *scoped* (a `signal` the census
+  can prove something ends — a scope's, or a controller the same file
+  aborts — or handed to a scope), *paired* (an explicit removal in the same file), *page lifetime*
+  (an enumerated, reasoned page singleton) or *unowned*; *unowned* only
+  shrinks, and an anonymous global handler without a signal, a discarded
+  `setInterval` / `Worker` result, or an observer that is never bound is
+  refused outright;
+- the runtime probe of `bun run test:client` counts global listeners,
+  intervals, live Workers, connected observers and bus subscriptions before
+  `init` and after `destroy` of every component in every mode and view, and
+  over open → render → refresh ×3 → destroy of every registered tool. A zero
+  delta is required, except for the disclosed, shrink-only list in
+  `test/client/js/lifecycle_probe_reds.js`.
+
 ## How a section composes its components
 
 A **section composes its components on the client** by reading its
@@ -481,6 +544,7 @@ lang is `lg-nolan`) from `"old"` to `"new"`.
 | `core/component_common/js/component_common.js` | `init`, `build` / `do_build`, `change_value`, `save`, `update_data_value`, `save_unsaved_components` |
 | `core/common/js/data_manager.js` | `request`, `replay`, `check_server_health`, `get_element_context`, `resolve_model`, `get_page_element`, `request_stream` / `request_fetch_stream` / `read_stream`, `create_sse_frame_parser`, `get_local_db` |
 | `core/common/js/event_manager.js` | `event_manager_class`, `subscribe`, `subscribe_once`, `publish`, `unsubscribe`, `clear_event`, `clear_all`, `event_exists` |
+| `core/common/js/lifecycle.js` | `create_scope`, `instance_scope`, `render_scope_of`, `renew_render_scope`, `dispose_instance_scopes`, `create_shared_resource` |
 | `core/common/js/render_common.js`, `core/common/js/ui.js` | render delegates and the `ui.*` builders (`create_dom_element`, `build_wrapper_*`, `build_content_data`, `add_tools`, `place_element`, `activate`/`deactivate`) |
 | `core/common/js/worker_data.js` | self-contained `request` replica for the optional background Worker (deactivated in `request`) |
 

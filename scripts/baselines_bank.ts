@@ -288,6 +288,15 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		artifacts: ['engineering/crap_coverage_exempt.json'],
 		tier: 'manual',
 		reason:
+	{
+		id: 'client_lifecycle_baseline',
+		artifacts: ['engineering/client_lifecycle_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/client_lifecycle_baseline.ts', '--check', '--json'],
+		bank: ['scripts/client_lifecycle_baseline.ts'],
+		regressionPath:
+			'unowned / probe_reds: bun run scripts/client_lifecycle_baseline.ts --allow-regression --reason "<why>" (recorded in the artifact growth_log); zero_tolerance: none — own the registration (lifecycle.js scope) or reason it in PAGE_LIFETIME',
+	},
 			'a hand-curated list of DECISIONS (a function no test may execute, each with its reason and a COVERAGE-EXEMPT marker next to the code); there is no measure to regenerate it from',
 	},
 	{

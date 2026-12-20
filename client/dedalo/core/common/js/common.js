@@ -7,6 +7,7 @@
 // imports
 	import {clone, load_style, load_script, strip_tags, is_empty_entry} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {instance_scope, renew_render_scope, dispose_instance_scopes} from '../../common/js/lifecycle.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {delete_instance} from '../../common/js/instances.js'
 	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input} from '../../common/js/events.js'
@@ -77,7 +78,8 @@ export const common = function(){
 *   model, tipo, section_tipo, section_id, mode, lang, type,
 *   context, data, datum, rqo, properties, view, render_level,
 *   caller, standalone, events_tokens (empty array), ar_instances (empty array),
-*   node (null — populated during render).
+*   node (null — populated during render), scope (the init → destroy lifecycle
+*   scope, lifecycle.js — disposed first by destroy).
 *
 * @param {Object} options - Initialization options bag
 * @param {string} options.model - Component/section class name, e.g. 'component_input_text'
@@ -138,6 +140,12 @@ common.prototype.init = async function(options) {
 	// declared_properties (declared_properties_of): the creation-time properties,
 	// the ONLY ones create_source sends back as source.properties.
 		self.declared_properties = declared_properties_of(options)
+
+	// lifecycle scope (lifecycle.js). Owns what the instance starts for its whole
+	// life: global listeners, timers, workers, observers. destroy disposes it
+	// first (do_delete_self). The render-pass scope (self.render_scope) is
+	// renewed by render / refresh.
+		instance_scope(self, event_manager)
 
 	// var containers
 		self.events_tokens	= [] // array of events of current component
@@ -566,6 +574,14 @@ common.prototype.render = async function (options={}) {
 	// fix current render level
 		self.render_level = render_level
 
+	// render scope. EVERY render pass (full or content) replaces what the previous
+	// pass drew, so what that pass registered (lifecycle.js render_scope) ends
+	// here, before the view registers again — a content render called directly
+	// (a portal's tag filter, a page navigation) must not pile up listeners.
+	// What must outlive a content pass (wrapper-level) belongs in self.scope.
+	// a destroying refresh also renews it, before it tears the dependencies down.
+		renew_render_scope(self, event_manager)
+
 	// self data verification before render
 		//if (typeof self.data==="undefined") {
 		//	console.warn("self.data is undefined !! Using default empty value for render");
@@ -847,6 +863,13 @@ const refresh_locked = async function(self, options) {
 		// Note: this action takes a insignificant amount of time (0 to 3 ms),
 		// it is worth waiting until it is finished to make sure to destroy events safely
 		if (destroy===true) {
+			// render scope. A destroying refresh tears the dependencies down:
+			// what the previous render pass registered (lifecycle.js
+			// render_scope) ends with them, before they go. A refresh that keeps
+			// its dependencies leaves the pass alone until render renews it — a
+			// rebuild that fails must not leave the content on screen with its
+			// owned parts already destroyed.
+			renew_render_scope(self, event_manager)
 			await self.destroy(
 				false, // bool delete_self
 				true, // bool delete_dependencies
@@ -1390,6 +1413,15 @@ common.prototype.destroy = async function(delete_self=true, delete_dependencies=
 			return result
 		}
 
+	// the life ends when its destroy BEGINS: the instance's lifetime scopes
+	// (lifecycle.js) end before its dependencies are torn down, so a step that
+	// resumes DURING the teardown (a child a pending render creates) registers
+	// into an ended scope and is undone at once. do_delete_self ends them again
+	// (idempotent) for a delete_self reached without destroy.
+		if (delete_self===true) {
+			dispose_instance_scopes(self, event_manager)
+		}
+
 	// a destroyed instance can no longer be the active component
 		if (delete_self===true && window.page_globals?.component_active===self) {
 			window.page_globals.component_active = null
@@ -1441,6 +1473,11 @@ common.prototype.destroy = async function(delete_self=true, delete_dependencies=
 * Internal helper called by destroy() when delete_self is true.
 * Performs ordered teardown of all resources owned by the instance:
 *
+*  0. Disposes the lifecycle scopes FIRST (lifecycle.js): `self.render_scope`,
+*     then `self.scope` — every listener, timer, worker, observer and
+*     subscription registered through them, before anything they may reference
+*     is torn down. Both stay on the instance, disposed: a registration that
+*     arrives later (a late async step) is undone at once.
 *  1. Unsubscribes every token in `self.events_tokens` (reverse-iterates to
 *     safely splice while iterating).
 *  2. Destroys `self.paginator` if present.
@@ -1459,6 +1496,9 @@ common.prototype.destroy = async function(delete_self=true, delete_dependencies=
 * @returns {Promise<boolean>} true when cleanup is complete
 */
 const do_delete_self = async function (self) {
+
+	// lifecycle scopes. First, before events_tokens: render pass, then instance
+		dispose_instance_scopes(self, event_manager)
 
 	// delete events. Delete the instance registered events
 		const events_tokens	= self.events_tokens || []

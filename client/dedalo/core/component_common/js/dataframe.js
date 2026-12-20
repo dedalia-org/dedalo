@@ -7,6 +7,8 @@
 // imports
 	import { clone } from '../../common/js/utils/index.js'
 	import { get_instance, get_all_instances } from '../../common/js/instances.js'
+	import { event_manager } from '../../common/js/event_manager.js'
+	import { has_ended, render_scope_of } from '../../common/js/lifecycle.js'
 
 
 
@@ -211,9 +213,33 @@ export const get_dataframe = async function(options) {
 	// add lang if is defined from options
 	instance_options.lang = lang
 
+	// a caller whose life is over (a render step that resumed after its destroy)
+	// gets no new frame: nothing would ever destroy it
+	if (has_ended(self)) {
+		return null
+	}
+
+	// OWNERSHIP. A frame lives as long as the caller's render pass that asked for
+	// it (lifecycle.js render_scope): the next render pass, a destroying refresh
+	// or the caller's destroy (which ends its scopes when it BEGINS) destroys it.
+	// The pass is captured NOW; the frame joins it only once its build has
+	// settled — destroying an instance mid-build would let the build resume on
+	// nulled properties. A pass that ended meanwhile gets nothing back, and the
+	// frame is destroyed here (ar_instances still gets a returned frame from the
+	// call site; a second destroy is a no-op).
+	const render_pass = render_scope_of(self, event_manager)
+	const pass_ended = () => !render_pass.is_current() || has_ended(self)
+
 	// component_dataframe init instance. Registers (or retrieves) the instance
 	// from the global instance cache; build() has not run yet at this point.
 	const component_dataframe = await get_instance(instance_options)
+	const discard = async () => {
+		await component_dataframe.destroy(true, true, false)
+		return null
+	}
+	if (pass_ended()) {
+		return discard()
+	}
 
 	// data. Retrieve the frame locator from the caller datum instead of issuing
 	// a separate API request — mirrors how section_record.get_component_data()
@@ -256,7 +282,7 @@ export const get_dataframe = async function(options) {
 	)
 	if (!context) {
 		console.warn(`Context not found for component ${component_dataframe.tipo} in section ${component_dataframe.section_id}. Cannot proceed.`);
-		return null;
+		return discard();
 	}
 
 	// view. Get view from options. If not defined, get from ddo
@@ -283,13 +309,23 @@ export const get_dataframe = async function(options) {
 	component_dataframe.caller	= self
 
 	// build component. false = do not re-fetch data from server
-	await component_dataframe.build(false)
-
-	// caller destroyed while the frame was building: nobody will adopt (and later destroy) it
-	if (self.status==='destroyed') {
-		await component_dataframe.destroy(true, true, false)
-		return null
+	try {
+		await component_dataframe.build(false)
+	} catch (error) {
+		await discard()
+		throw error
 	}
+
+	// the caller's pass ended while the frame was building (a newer render
+	// pass, a destroying refresh, its destroy): nobody will adopt it
+	if (pass_ended()) {
+		return discard()
+	}
+	render_pass.add(() => {
+		component_dataframe.destroy(true, true, false).catch((error) => {
+			console.error('get_dataframe: frame destroy failed', error)
+		})
+	})
 
 	return component_dataframe
 }//end get_dataframe

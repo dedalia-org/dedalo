@@ -457,7 +457,7 @@ location /dedalo/ {
 ```
 
 The site's `http2 on;` line is not decoration: the client boots as a static ES module
-graph of 36 modules, 5 import levels deep, 40 requests before the first API
+graph of 37 modules, 5 import levels deep, 41 requests before the first API
 call (measured and pinned by `test/unit/page_load_budget_native.test.ts`). h2
 multiplexes them onto one connection. A PLAIN-HTTP front end cannot have it —
 browsers negotiate HTTP/2 through the TLS handshake, never in cleartext — which
