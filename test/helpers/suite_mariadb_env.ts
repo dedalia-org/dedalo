@@ -29,8 +29,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { privateDir, readEnv } from '../../src/config/env.ts';
 import type { Situation } from '../../src/core/test_data/situations/situation.ts';
 import { testDatabaseName } from './test_database.ts';
@@ -90,14 +90,37 @@ export interface SuiteMariadbPaths {
 	socket: string;
 }
 
-/** Every path of one lane's suite server. Pure. */
+/**
+ * A lane path's ONE spelling: its real path, resolved through the deepest ancestor that
+ * exists (the root may not exist yet — a claim creates it). Every lane path, the socket
+ * hash included, derives from it, so two spellings of one directory — a scratch clone
+ * whose `../private` is a symlink to the real one, a relative `DEDALO_PRIVATE_DIR` — are
+ * ONE lane: one socket, one lock, one pid file, one server. Keyed on the spelling, the
+ * clone hashed a socket of its own, found nothing listening there and started a SECOND
+ * mariadbd on the same datadir — which then fought the first over `ibdata1` ("Unable to
+ * lock ./ibdata1 error 35") and took every lane on that datadir down (2026-12-20, twice).
+ * Held by suite_mariadb_target_native ('one datadir, one server, whatever the spelling').
+ */
+export function realLanePath(path: string): string {
+	let head = path;
+	const rest: string[] = [];
+	while (!existsSync(head)) {
+		const parent = dirname(head);
+		if (parent === head) return path;
+		rest.unshift(basename(head));
+		head = parent;
+	}
+	return join(realpathSync(head), ...rest);
+}
+
+/** Every path of one lane's suite server. Reads the file system only to resolve the root's real path. */
 export function suiteMariadbPaths(suiteDb?: string): SuiteMariadbPaths {
 	const lane = suiteDb ?? testDatabaseName();
 	if (!NAME.test(lane))
 		throw new Error(
 			`suite_mariadb: lane name '${lane}' contains characters outside [A-Za-z0-9_.-]; refusing to derive paths from it`,
 		);
-	const root = join(privateDir, 'test_mariadb', lane);
+	const root = realLanePath(join(privateDir, 'test_mariadb', lane));
 	const socketDir = `/tmp/dedalo_tmdb_${createHash('sha256').update(root).digest('hex').slice(0, 12)}`;
 	const socket = `${socketDir}/s`;
 	if (socket.length > SOCKET_PATH_LIMIT)
