@@ -280,6 +280,12 @@ Merged since the last release; these ship with the next one.
 
     See [client lifecycle](./core/client/lifecycle.md).
 
+- **Date searches such as >=-200 or <=-200 (BC years) now filter instead of being ignored.**
+
+    A date typed as text with a two-character comparison and a negative (BC) year, such as `>=-200` or `<=-200`, was not recognised and the date condition was silently left out, so the search returned unfiltered results. It now filters. A date comparison that cannot be read (for example `>=1936-13`, a month that does not exist) is now refused with a message instead of being ignored or narrowed to the year; this applies to the Time Machine date filter too. Text that is no date at all — an inventory number typed into the quick search, `==2004`, or `>5 items` — still adds no date condition, so the other fields' matches are kept.
+
+    Wire contract: `WC-2026-12-20-date-plain-text-explicit-parse`.
+
 - **A value derived from other fields is no longer left stale when one of its updates fails during a save.**
 
     When a save updates fields that are computed from other records (information widgets, mirrored
@@ -3334,7 +3340,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 114 entries"
+??? note "Wire contract — 115 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3449,6 +3455,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-rag-compare-scope-option`
     - `WC-2026-12-18-transcription-save-job-handle`
     - `WC-2026-12-20-ai-egress-by-address`
+    - `WC-2026-12-20-date-plain-text-explicit-parse`
     - `WC-2026-12-20-section-map-empty-role-fallback`
 
 ## 7.0.0-beta.10 — 2026-12-08
