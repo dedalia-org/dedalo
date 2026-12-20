@@ -48,9 +48,9 @@ import {
 	seedFinishSql,
 } from '../../src/core/install/seed_build.ts';
 import {
+	compilerClosure,
 	manifestFindings,
 	observeCommittedSeed,
-	compilerClosure,
 	reproducibleFindings,
 	type SeedManifest,
 } from '../../src/core/install/seed_manifest.ts';
@@ -153,7 +153,7 @@ describe('seed compiler — repo sources → a seed that installs', () => {
 		expect(manifestFindings(manifest, await observeCommittedSeed(outFile))).toEqual([]);
 	});
 
-	test('REPRODUCIBLE: the committed seed is exactly what these sources compile to', () => {
+	test('REPRODUCIBLE: the committed seed is exactly what these sources compile to', async () => {
 		expect(existsSync(SEED_MANIFEST_PATH), 'no committed manifest — run `bun run seed:build`').toBe(
 			true,
 		);
@@ -162,7 +162,7 @@ describe('seed compiler — repo sources → a seed that installs', () => {
 		// Wiring, not the walk's correctness (that is the planted tree in
 		// install_seed_manifest_tripwire): the fresh compile RECORDED the walk — not a hand
 		// list, not a copy of the committed manifest, not nothing.
-		expect(built.manifest.code_closure.files).toEqual(compilerClosure().code);
+		expect(built.manifest.code_closure.files).toEqual((await compilerClosure()).code);
 	});
 });
 

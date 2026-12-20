@@ -66,8 +66,8 @@ describe('install seed manifest tripwire', () => {
 		expect(manifestFindings(manifest(), await observeCommittedSeed(SEED_DUMP_PATH))).toEqual([]);
 	});
 
-	test('the manifest names every source the compiler reads (anti-vacuity)', () => {
-		const files = seedSourceFiles();
+	test('the manifest names every source the compiler reads (anti-vacuity)', async () => {
+		const files = await seedSourceFiles();
 		expect(files.length).toBeGreaterThan(20);
 		// Derived from the compiler's own declarations — never a hand list of paths.
 		const expected = [
@@ -81,13 +81,13 @@ describe('install seed manifest tripwire', () => {
 		for (const file of expected) expect(files).toContain(file);
 		expect(files.some((file) => file.startsWith('install/db/migrations/'))).toBe(true);
 		// the closure's data modules — the audit's named miss (P2-18) among them
-		for (const data of compilerClosure().data) expect(files).toContain(data);
+		for (const data of (await compilerClosure()).data) expect(files).toContain(data);
 		expect(files).toContain('src/core/db/db_pg_definitions.json');
 		expect(Object.keys(manifest().sources)).toEqual(files);
 	});
 
-	test("the manifest records the compiler's code closure — shape only: drift is never a hermetic finding (ruling B)", () => {
-		const { code } = compilerClosure();
+	test("the manifest records the compiler's code closure — shape only: drift is never a hermetic finding (ruling B)", async () => {
+		const { code } = await compilerClosure();
 		expect(code).toEqual(expect.arrayContaining([...SEED_COMPILER_ENTRIES]));
 		expect(code).toContain('src/core/db/db_assets.ts');
 		// What the compile recorded: its entries, a real closure, a digest. Whether the
@@ -100,7 +100,7 @@ describe('install seed manifest tripwire', () => {
 		expect(recorded.digest).toMatch(/^[0-9a-f]{64}$/);
 	});
 
-	test('planted: the closure walk follows static, dynamic and extensionless imports, sorts code from data, and refuses an import that resolves to nothing', () => {
+	test('planted: the closure walk follows static, dynamic and extensionless imports, sorts code from data, and refuses an import that resolves to nothing', async () => {
 		const tree = mkdtempSync(join(tmpdir(), 'dedalo-seed-closure-'));
 		try {
 			const put = (path: string, text: string) => {
@@ -127,12 +127,14 @@ describe('install seed manifest tripwire', () => {
 			put('schema.sql', 'select 1;');
 			put('never.json', '{}');
 			put('unrelated.json', '{}');
-			expect(compilerClosure(['entry.ts'], tree)).toEqual({
+			expect(await compilerClosure(['entry.ts'], tree)).toEqual({
 				code: ['entry.ts', 'late/index.ts', 'lib.ts'],
 				data: ['assets/rows.json', 'schema.sql'],
 			});
 			put('lib.ts', "import gone from './gone.json';\nexport default gone;\n");
-			expect(() => compilerClosure(['entry.ts'], tree)).toThrow(/gone\.json resolves to no file/);
+			await expect(compilerClosure(['entry.ts'], tree)).rejects.toThrow(
+				/gone\.json resolves to no file/,
+			);
 		} finally {
 			rmSync(tree, { recursive: true, force: true });
 		}

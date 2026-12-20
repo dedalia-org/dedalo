@@ -25,7 +25,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -89,6 +89,8 @@ export const SEED_COMPILER_ENTRIES: readonly string[] = Object.freeze([
 ]);
 
 const CODE_MODULE = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/;
+/** A relative import specifier (`./x`, `../x`) — a bare one names a package, outside the repo's sources. */
+const RELATIVE_SPECIFIER = /^\.\.?\//;
 
 /** The closure walk could not complete: the operator's sentence, under the seed compiler's registered code. */
 function closureFailed(sentence: string): never {
@@ -107,30 +109,49 @@ function closureFailed(sentence: string): never {
  * dynamic import with a computed specifier is not followed; a read through a path
  * (`readFile`) is a declared input of seed_sources.ts or it is the DB tier's to see.
  */
-export function compilerClosure(
+export async function compilerClosure(
 	entries: readonly string[] = SEED_COMPILER_ENTRIES,
 	root: string = projectRoot,
-): { code: string[]; data: string[] } {
+): Promise<{ code: string[]; data: string[] }> {
 	const transpiler = new Bun.Transpiler({ loader: 'ts' });
 	const seen = new Set<string>();
 	const pending = entries.map((entry) => resolveModule(join(root, entry), root));
 	while (pending.length > 0) {
 		const file = pending.pop() as string;
 		if (seen.has(file)) continue;
-		if (!existsSync(file))
-			closureFailed(`${relative(root, file)} does not exist (the seed compiler's import closure).`);
+		requireModule(file, root);
 		seen.add(file);
-		if (!CODE_MODULE.test(file)) continue;
-		for (const { path } of transpiler.scanImports(readFileSync(file, 'utf8'))) {
-			if (!path.startsWith('./') && !path.startsWith('../')) continue;
-			pending.push(resolveModule(join(dirname(file), path), root));
-		}
+		pending.push(...(await relativeImports(transpiler, file, root)));
 	}
 	const all = [...seen].map((file) => relative(root, file)).sort();
 	return {
 		code: all.filter((file) => CODE_MODULE.test(file)),
 		data: all.filter((file) => !CODE_MODULE.test(file)),
 	};
+}
+
+/** A module of the closure must exist (a resolved import that vanished is a refusal). */
+function requireModule(file: string, root: string): void {
+	if (!existsSync(file))
+		closureFailed(`${relative(root, file)} does not exist (the seed compiler's import closure).`);
+}
+
+/**
+ * The modules a CODE module imports through a relative specifier, resolved; none for a
+ * data module (JSON, SQL…: it imports nothing).
+ */
+async function relativeImports(
+	transpiler: Bun.Transpiler,
+	file: string,
+	root: string,
+): Promise<string[]> {
+	if (!CODE_MODULE.test(file)) return [];
+	// Async: the seed build is reachable from the maintenance dispatch, and a sync read of
+	// ~600 modules would stall the one event loop (sync_io_on_request_path_tripwire).
+	return transpiler
+		.scanImports(await readFile(file, 'utf8'))
+		.filter(({ path }) => RELATIVE_SPECIFIER.test(path))
+		.map(({ path }) => resolveModule(join(dirname(file), path), root));
 }
 
 /** A specifier as Bun resolves it: the file itself, an extension, or a directory index. */
@@ -154,7 +175,7 @@ function resolveModule(base: string, root: string): string {
  * inputs and the closure's data modules. A file added here (a new migration) or
  * changed makes the committed seed STALE — hermetically.
  */
-export function seedSourceFiles(): string[] {
+export async function seedSourceFiles(): Promise<string[]> {
 	const absolute = [
 		SEED_SCHEMA_PATH,
 		SEED_SCAFFOLD_PATH,
@@ -168,13 +189,16 @@ export function seedSourceFiles(): string[] {
 			.map((name) => join(SEED_MIGRATIONS_DIR, name)),
 	];
 	return [
-		...new Set([...absolute.map((path) => relative(projectRoot, path)), ...compilerClosure().data]),
+		...new Set([
+			...absolute.map((path) => relative(projectRoot, path)),
+			...(await compilerClosure()).data,
+		]),
 	].sort();
 }
 
 /** The compiler's code closure: its files and one digest over (path, sha256) of each. */
 export async function seedCodeClosure(): Promise<{ digest: string; files: string[] }> {
-	const files = compilerClosure().code;
+	const files = (await compilerClosure()).code;
 	const lines: string[] = [];
 	for (const file of files) lines.push(`${file}\0${await sha256File(join(projectRoot, file))}`);
 	return { digest: sha256Hex(lines.join('\n')), files };
@@ -189,7 +213,7 @@ export async function seedSourceDigests(
 ): Promise<Record<string, string>> {
 	const shipped = `${relative(projectRoot, ONTOLOGY_RELEASE_DIR)}/`;
 	const digests: Record<string, string> = {};
-	for (const file of seedSourceFiles()) {
+	for (const file of await seedSourceFiles()) {
 		const path = file.startsWith(shipped)
 			? join(releaseDir, file.slice(shipped.length))
 			: join(projectRoot, file);
