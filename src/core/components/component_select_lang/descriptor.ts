@@ -8,6 +8,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_select_lang: ComponentModel = {
 	model: 'component_select_lang',
 	column: 'relation',
+	getData: 'option_list', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	importAppend: {
 		refuse:

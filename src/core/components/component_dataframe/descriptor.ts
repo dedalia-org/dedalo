@@ -10,6 +10,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_dataframe: ComponentModel = {
 	model: 'component_dataframe',
 	column: 'relation',
+	getData: 'paired_frame', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	importAppend: 'items',
 	// dd490 (DEDALO_RELATION_TYPE_DATAFRAME) — NOT the dd151 link type this

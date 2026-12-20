@@ -6,13 +6,13 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1433,
-		"functions": 27106,
-		"functionsOverCap": 1206,
+		"functions": 27137,
+		"functionsOverCap": 1205,
 		"filesOverCap": 416,
-		"functionsOverLength": 216,
+		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7815,
-		"lengthExcess": 19721
+		"complexityExcess": 7752,
+		"lengthExcess": 19153
 	},
 	"ledger": [
 		{
@@ -395,6 +395,14 @@
 			"functionsOverLength": 216,
 			"complexityExcess": 7815,
 			"lengthExcess": 19721
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1205,
+			"filesOverCap": 416,
+			"functionsOverLength": 215,
+			"complexityExcess": 7752,
+			"lengthExcess": 19153
 		}
 	],
 	"files": {
@@ -638,7 +646,7 @@
 		"src/core/section/indexation_grid.ts": 35,
 		"src/core/section/list_definitions/section_list.ts": 8,
 		"src/core/section/locks.ts": 15,
-		"src/core/section/read.ts": 69,
+		"src/core/section/read.ts": 61,
 		"src/core/section/read_facade.ts": 20,
 		"src/core/section/read_source.ts": 11,
 		"src/core/section/record/delete_record.ts": 25,
@@ -883,7 +891,7 @@
 		"src/core/search/sql_assembler.ts": 295,
 		"src/core/section/indexation_grid.ts": 290,
 		"src/core/section/locks.ts": 114,
-		"src/core/section/read.ts": 668,
+		"src/core/section/read.ts": 357,
 		"src/core/section/read_facade.ts": 166,
 		"src/core/section/record/create_record.ts": 193,
 		"src/core/section/record/delete_record.ts": 245,
@@ -980,7 +988,6 @@
 			"44": 1,
 			"50": 1,
 			"55": 1,
-			"63": 1,
 			"71": 1,
 			"72": 1,
 			"77": 1,
@@ -1102,7 +1109,6 @@
 			"381": 1,
 			"403": 1,
 			"448": 1,
-			"568": 1,
 			"570": 1,
 			"644": 1,
 			"647": 1,

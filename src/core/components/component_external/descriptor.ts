@@ -52,6 +52,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_external: ComponentModel = {
 	model: 'component_external',
 	column: 'relation', // INERT — column-map parity only (see the header)
+	getData: 'paged_portal', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	derived: true, // owns no stored value (types.ts `derived`)
 	importAppend: {

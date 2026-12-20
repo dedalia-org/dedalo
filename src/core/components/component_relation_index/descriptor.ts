@@ -12,6 +12,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_relation_index: ComponentModel = {
 	model: 'component_relation_index',
 	column: 'relation',
+	getData: 'relation_index', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	// Computed, never stored forward (edit + list read the inverse question;
 	// only search mode reads the column) — an append would be written and never read.

@@ -62,7 +62,12 @@ bottom; the descriptor-facet steps are enforced by
    `media_translatable_lanes_native`). The two facets are exclusive (`descriptor_completeness_tripwire`).
 4. Relation-column model? Declare `resolveData` (row emission), `search`
    (`{status:'ported'}` or a ledgered `'unported'` reason), and
-   `defaultRelationType` (the PHP class-level `$default_relation_type`).
+   `defaultRelationType` (the PHP class-level `$default_relation_type`), and
+   `getData` — how a DIRECT component get_data answers it (`types.ts`
+   `GetDataReadId`: `option_list` / `relation_index` / `computed_children` /
+   `paired_frame` / `paged_portal`), the key of `section/read.ts` `GET_DATA_READS`;
+   a relation model without one throws there, and the family must agree with the
+   resolver and datalist sets (`descriptor_completeness_tripwire`).
    The propagate/relation-data set derives automatically from the column.
 5. Non-relation searchable model? Declare `searchBuilder`
    (`'string' | 'number' | 'date' | 'iri' | 'section_id' | 'json'`) — without it,

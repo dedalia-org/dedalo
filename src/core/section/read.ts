@@ -27,7 +27,8 @@
 
 import { config as dedaloConfig } from '../../config/config.ts';
 import { type EmitHookContext, getEmitHook } from '../components/emit_hooks.ts';
-import { getComponentModel } from '../components/registry.ts';
+import { getComponentModel, getGetDataReadId } from '../components/registry.ts';
+import type { GetDataReadId } from '../components/types.ts';
 import { SELF_SENTINEL } from '../concepts/ddo.ts';
 import { configOwnerOf, type EmitRow } from '../concepts/emit_row.ts';
 import type { GoverningDdo } from '../concepts/governing_ddo.ts';
@@ -2466,25 +2467,86 @@ function portalChildrenLang(lang: string): string {
 	return lang === 'lg-nolan' ? currentDataLang() : lang;
 }
 
+/**
+ * A direct component get_data, ADDRESSED: everything the family strategies
+ * share, resolved once by readComponentDataUnflagged before the dispatch — the
+ * validated address, the runtime model, the request lang, the temporal scratch
+ * value, the classified wire id and the Time Machine preview.
+ */
+interface GetDataRead {
+	readonly rqo: Rqo;
+	readonly source: RqoSource;
+	readonly tipo: string;
+	readonly sectionTipo: string;
+	/** The wire id as sent (never null here: the address is validated). */
+	readonly sectionId: NonNullable<RqoSource['section_id']>;
+	readonly model: string;
+	readonly lang: string;
+	/** WC-079: the operator's staged value (scoped), or null when none / no principal. */
+	readonly scratchEntries: unknown[] | null;
+	/** True when the wire id is a record the read may address (sourceAddressesRecord). */
+	readonly hasRecordId: boolean;
+	/** The addressed record id; NaN unless hasRecordId (RCX-019). */
+	readonly numericSectionId: number;
+	/** The id every emission stamps on its row (emissionRowId — RCY-008). */
+	readonly rowId: number | string;
+	/** The owning record a node's config may read: the admitted address only (RCY-029). */
+	readonly ownerRecordId: number | null;
+	/** The SERVED Time Machine preview (an unserved one answered before the dispatch). */
+	readonly preview: TmPreview;
+}
+
+/** One family's answer to a direct get_data (GET_DATA_READS). */
+type GetDataStrategy = (read: GetDataRead) => Promise<ProducedData>;
+
+/**
+ * THE STRATEGY TABLE of a direct get_data, keyed by the family a model's
+ * descriptor declares (components/types.ts GetDataReadId; `literal` = every
+ * non-relation model, by its column). A `Record` over the id union: a declared
+ * id without a strategy does not compile, and descriptor_completeness_tripwire
+ * holds that every relation-column model declares one.
+ */
+const GET_DATA_READS: Readonly<Record<GetDataReadId | 'literal', GetDataStrategy>> = {
+	literal: readLiteralGetData,
+	relation_index: readRelationIndexGetData,
+	option_list: readOptionListGetData,
+	computed_children: readComputedChildrenGetData,
+	paired_frame: readPairedFrameGetData,
+	paged_portal: readPagedPortalGetData,
+};
+
+/** The get_data family of a runtime model: its descriptor's `getData`, else literal by its column. */
+function getDataFamilyOf(model: string): GetDataReadId | 'literal' {
+	if (getColumnNameByModel(model) !== 'relation') return 'literal';
+	const declared = getGetDataReadId(model);
+	if (declared === undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: `readComponentData: relation model '${model}' declares no getData strategy (components/types.ts GetDataReadId)`,
+		});
+	}
+	return declared;
+}
+
+/** The component a get_data addresses — tipo, section_tipo and section_id are required. */
+function getDataSourceOf(
+	rqo: Rqo,
+): Pick<GetDataRead, 'source' | 'tipo' | 'sectionTipo' | 'sectionId'> {
+	const source = rqo.source ?? {};
+	const { tipo, section_tipo: sectionTipo, section_id: sectionId } = source;
+	if (tipo === undefined || sectionTipo === undefined || sectionId == null) {
+		throw new DedaloError('request.invalid_source', {
+			message: 'readComponentData: source.tipo/section_tipo/section_id are required',
+		});
+	}
+	return { source, tipo, sectionTipo, sectionId };
+}
+
 /** readComponentData's body; a refused TM preview row is recorded in `refusal`. */
 async function readComponentDataUnflagged(
 	rqo: Rqo,
 	refusal: TmPreviewRefusal,
 ): Promise<ProducedData> {
-	const source = rqo.source ?? {};
-	const tipo = source.tipo;
-	const sectionTipo = source.section_tipo;
-	const sectionId = source.section_id;
-	if (
-		tipo === undefined ||
-		sectionTipo === undefined ||
-		sectionId === undefined ||
-		sectionId === null
-	) {
-		throw new DedaloError('request.invalid_source', {
-			message: 'readComponentData: source.tipo/section_tipo/section_id are required',
-		});
-	}
+	const { source, tipo, sectionTipo, sectionId } = getDataSourceOf(rqo);
 	const model = await getModelByTipo(tipo);
 	if (model === null) {
 		throw new DedaloError('request.invalid_tipo', {
@@ -2495,90 +2557,142 @@ async function readComponentDataUnflagged(
 	// Request-scoped data lang, never a hardcoded install default (S2-28): an
 	// RQO that omits lang resolves the session's active data language.
 	const lang = source.lang ?? currentDataLang();
+	const scratchEntries = await getDataScratchEntries(source, model);
+	const addressed = await getDataAddressOf(source, sectionTipo, sectionId);
 
-	// TEMPORAL SCRATCH (WC-079). service_tmp_section's staging form persists its
-	// values server-side, per user; load them ONCE here and GRAFT below, so all
-	// three record-less branches share one lookup and one policy.
-	//
-	// The graft is the point: it feeds the value into the SAME virtual-record slot
-	// the Time Machine override and component_relation_children use, so the
-	// STANDARD pipeline resolves it — relation locators come back as real labelled
-	// chips with a real pagination, in the caller's language and under the caller's
-	// grants, instead of the bare locators that were stored.
-	//
-	// Identity comes from the request-scoped ALS rather than a threaded parameter:
-	// readComponentData is reached from several doors and this is a leaf-position
-	// read, which is the backstop role request_context.ts documents. FAIL-CLOSED —
-	// no principal (unit tests, timer/scheduler work — a job-manager job carries
-	// its submitter's principal snapshot) means no graft and today's
-	// behaviour, never another user's row.
-	let scratchEntries: unknown[] | null = null;
-	{
-		const { temporalScratchAddress, readTemporalScratch } = await import(
-			'./record/temporal_store.ts'
-		);
-		const scratchAddress = await temporalScratchAddress(source);
-		if (scratchAddress !== null) {
-			const { currentPrincipal } = await import('../security/request_context.ts');
-			const scratchPrincipal = currentPrincipal();
-			if (scratchPrincipal !== undefined) {
-				scratchEntries = await readTemporalScratch(scratchPrincipal.userId, scratchAddress);
-				// AUTHZ-02 (the hole this store shipped with, fixed 2026-07-30). The
-				// stored locators are CLIENT-SUPPLIED: the save door persists `picked`
-				// before resolveRelationEcho applies its own scope filter, admits at a
-				// READ grant, and read_facade exempts temporal sources from the
-				// per-record gate. Grafting them unscoped let a level-1 user inject any
-				// locator and have the standard expansion hand back another tenant's
-				// field values. Scope them with the SAME filter the search-chip door
-				// uses — at read time, because a projects assignment can change after
-				// the row was written.
-				if (scratchEntries !== null && getColumnNameByModel(model) === 'relation') {
-					const { filterLocatorsInScope } = await import('../security/record_scope.ts');
-					scratchEntries = await filterLocatorsInScope(
-						scratchEntries as Record<string, unknown>[],
-						scratchPrincipal,
-						dedaloConfig.usersSectionTipo,
-					);
-				}
-			}
-		}
-	}
-	/** Graft the scratch value into a record's slot for the standard pipeline. */
-	const graftScratch = async (target: MatrixRecord): Promise<void> => {
-		if (scratchEntries === null || scratchEntries.length === 0) return;
-		// Under the DATA tipo, not the ddo tipo: expandPortal and the select-family
-		// resolver both look the slot up by resolveDataTipo, so an aliased component
-		// (WC-020) would otherwise graft into a slot nothing reads.
-		const { resolveDataTipo } = await import('../ontology/alias.ts');
-		const { injectComponentData } = await import('../section_record/index.ts');
-		injectComponentData(target, await resolveDataTipo(tipo), model, scratchEntries);
+	// Time Machine preview override (PHP component_common::get_data data_source
+	// ='tm' branch, dd_core_api :2372-2383): the tool_time_machine preview pane
+	// loads this component's value from a SPECIFIC matrix_time_machine row
+	// (matrix_id), not the live record. Resolve that snapshot once here and graft
+	// it over whatever record the strategies read — the section context /
+	// datalist stay live (real section_tipo/section_id), only the value changes.
+	// Without this, every preview shows the live value regardless of the row the
+	// user picked (the "always the last value" bug).
+	const preview = await resolveTmPreview(
+		source,
+		model,
+		tipo,
+		sectionTipo,
+		addressed.numericSectionId,
+		refusal,
+	);
+	// PHP get_data returns null (empty) when the snapshot is absent — or, since
+	// P0-14, when it belongs to a dead generation at the same address.
+	if (preview.served === false) return bareData([]);
+
+	const read: GetDataRead = {
+		rqo,
+		source,
+		tipo,
+		sectionTipo,
+		sectionId,
+		model,
+		lang,
+		scratchEntries,
+		...addressed,
+		preview,
 	};
+	return GET_DATA_READS[getDataFamilyOf(model)](read);
+}
 
-	// Classify the wire id ONCE (WC-2026-08-10-section-id-int-canonical) —
-	// replaces the Number()/NaN sniff. A SYNTHETIC search-filter id
-	// ('search_<n>', search.js get_section_id) addresses NO matrix record, and
-	// an EXTERNAL remote id ('001338683', 'Q42') is not a matrix address at all
-	// (the old sniff coerced a digits-only remote id into a bogus record read):
-	// both resolve to a null record WITHOUT touching the DB, so the branches
-	// below build a record-independent widget (PHP get_data serves the
-	// datalist/empty item). This also spares VIRTUAL sections whose matrix
-	// "table" is not a readable record store: dd15 Time Machine →
-	// matrix_time_machine, which readMatrixRecord rejects via the identifier
-	// allowlist. Without this guard, dragging any dd15 field into the search
-	// panel threw and every filter rendered "Invalid component". A real record
-	// id (incl. 0 and root -1) still reads normally.
-	// DELIBERATE DIVERGENCE (WC-2026-08-10-section-id-int-canonical): '' now
-	// classifies as `absent` and takes the no-record branch — the NaN era's
-	// Number('') === 0 slipped an empty id past this gate and read record 0.
-	// A TEMPORAL instance (source.is_temporal — a tool's throwaway editable
-	// clone, WC-059) is the second no-record case: its section_id is a client
-	// sentinel (1), so reading it would serve a STRANGER'S record as the clone's
-	// starting value. Same resolution as the synthetic search id — context and
-	// datalist, empty value.
-	// A classifier refusal ('007', out-of-range digits, non-scalar) on a READ is
-	// served as the no-record widget, never a 500: the value addresses nothing,
-	// and the read pipeline's honest answer to "no address" already exists.
-	// (The WRITE doors 400 instead — a refusal there must be visible.)
+/**
+ * TEMPORAL SCRATCH (WC-079). service_tmp_section's staging form persists its
+ * values server-side, per user; loaded ONCE per read and GRAFTED by the
+ * strategies (graftScratch), so every record-less branch shares one lookup and
+ * one policy.
+ *
+ * The graft is the point: it feeds the value into the SAME virtual-record slot
+ * the Time Machine override and component_relation_children use, so the
+ * STANDARD pipeline resolves it — relation locators come back as real labelled
+ * chips with a real pagination, in the caller's language and under the caller's
+ * grants, instead of the bare locators that were stored.
+ *
+ * Identity comes from the request-scoped ALS rather than a threaded parameter:
+ * readComponentData is reached from several doors and this is a leaf-position
+ * read, which is the backstop role request_context.ts documents. FAIL-CLOSED —
+ * no principal (unit tests, timer/scheduler work — a job-manager job carries
+ * its submitter's principal snapshot) means no graft and today's behaviour,
+ * never another user's row.
+ */
+async function getDataScratchEntries(source: RqoSource, model: string): Promise<unknown[] | null> {
+	const { temporalScratchAddress, readTemporalScratch } = await import(
+		'./record/temporal_store.ts'
+	);
+	const scratchAddress = await temporalScratchAddress(source);
+	if (scratchAddress === null) return null;
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const scratchPrincipal = currentPrincipal();
+	if (scratchPrincipal === undefined) return null;
+	const entries = await readTemporalScratch(scratchPrincipal.userId, scratchAddress);
+	// AUTHZ-02 (the hole this store shipped with, fixed 2026-07-30). The stored
+	// locators are CLIENT-SUPPLIED: the save door persists `picked` before
+	// resolveRelationEcho applies its own scope filter, admits at a READ grant,
+	// and read_facade exempts temporal sources from the per-record gate.
+	// Grafting them unscoped let a level-1 user inject any locator and have the
+	// standard expansion hand back another tenant's field values. Scope them
+	// with the SAME filter the search-chip door uses — at read time, because a
+	// projects assignment can change after the row was written.
+	if (entries === null || getColumnNameByModel(model) !== 'relation') return entries;
+	const { filterLocatorsInScope } = await import('../security/record_scope.ts');
+	return filterLocatorsInScope(
+		entries as Record<string, unknown>[],
+		scratchPrincipal,
+		dedaloConfig.usersSectionTipo,
+	);
+}
+
+/** True when the operator has a NON-empty staged value for this read. */
+function hasStagedScratch(read: GetDataRead): boolean {
+	return read.scratchEntries !== null && read.scratchEntries.length > 0;
+}
+
+/** Graft the read's scratch value into a record's slot for the standard pipeline. */
+async function graftScratch(read: GetDataRead, target: MatrixRecord): Promise<void> {
+	if (!hasStagedScratch(read)) return;
+	// Under the DATA tipo, not the ddo tipo: expandPortal and the select-family
+	// resolver both look the slot up by resolveDataTipo, so an aliased component
+	// (WC-020) would otherwise graft into a slot nothing reads.
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const { injectComponentData } = await import('../section_record/index.ts');
+	injectComponentData(
+		target,
+		await resolveDataTipo(read.tipo),
+		read.model,
+		read.scratchEntries ?? [],
+	);
+}
+
+/**
+ * The wire id CLASSIFIED once (WC-2026-08-10-section-id-int-canonical) —
+ * replaces the Number()/NaN sniff. A SYNTHETIC search-filter id
+ * ('search_<n>', search.js get_section_id) addresses NO matrix record, and an
+ * EXTERNAL remote id ('001338683', 'Q42') is not a matrix address at all (the
+ * old sniff coerced a digits-only remote id into a bogus record read): both
+ * resolve to a null record WITHOUT touching the DB, so the strategies build a
+ * record-independent widget (PHP get_data serves the datalist/empty item). This
+ * also spares VIRTUAL sections whose matrix "table" is not a readable record
+ * store: dd15 Time Machine → matrix_time_machine, which readMatrixRecord rejects
+ * via the identifier allowlist. Without this guard, dragging any dd15 field into
+ * the search panel threw and every filter rendered "Invalid component". A real
+ * record id (incl. 0 and root -1) still reads normally.
+ *
+ * DELIBERATE DIVERGENCE (WC-2026-08-10-section-id-int-canonical): '' now
+ * classifies as `absent` and takes the no-record branch — the NaN era's
+ * Number('') === 0 slipped an empty id past this gate and read record 0. A
+ * TEMPORAL instance (source.is_temporal — a tool's throwaway editable clone,
+ * WC-059) is the second no-record case: its section_id is a client sentinel
+ * (1), so reading it would serve a STRANGER'S record as the clone's starting
+ * value. Same resolution as the synthetic search id — context and datalist,
+ * empty value. A classifier refusal ('007', out-of-range digits, non-scalar)
+ * on a READ is served as the no-record widget, never a 500: the value addresses
+ * nothing, and the read pipeline's honest answer to "no address" already
+ * exists. (The WRITE doors 400 instead — a refusal there must be visible.)
+ */
+async function getDataAddressOf(
+	source: RqoSource,
+	sectionTipo: string,
+	sectionId: NonNullable<RqoSource['section_id']>,
+): Promise<Pick<GetDataRead, 'hasRecordId' | 'numericSectionId' | 'rowId' | 'ownerRecordId'>> {
 	const wireSectionId = await classifyWireSectionId(
 		sectionId,
 		sectionTipo,
@@ -2593,480 +2707,558 @@ async function readComponentDataUnflagged(
 	const hasRecordId = wireSectionId.kind === 'record' && sourceAddressesRecord(source);
 	// NaN unless hasRecordId: a TEMPORAL source's id is a client sentinel that
 	// addresses NO record (RCX-019) — the record gate exempts it on exactly that
-	// promise, so neither the TM preview nor any branch below may use it as one.
+	// promise, so neither the TM preview nor any strategy may use it as one.
 	const numericSectionId = addressedRecordId(wireSectionId, hasRecordId);
-	// The id every emission below stamps on its row — and so the id every emit
-	// hook that reads the DB by row.section_id reads (component_info widgets,
-	// component_inverse, relation_children): the admitted address, else 0 for a
-	// temporal sentinel (no record has 0 — principalCanAccessRecord refuses < 1),
-	// echoed back afterwards (echoTemporalSentinel). RCY-008.
-	const rowId = emissionRowId(source, sectionId, numericSectionId, hasRecordId);
-	// The owning record a node's config may read (fixed_filter component_data):
-	// the admitted address only (RCY-029).
-	const ownerRecordId = admittedRecordOrNull(numericSectionId, hasRecordId);
-
-	// Time Machine preview override (PHP component_common::get_data data_source
-	// ='tm' branch, dd_core_api :2372-2383): the tool_time_machine preview pane
-	// loads this component's value from a SPECIFIC matrix_time_machine row
-	// (matrix_id), not the live record. Resolve that snapshot once here and graft
-	// it over whatever record the branches below read — the section context /
-	// datalist stay live (real section_tipo/section_id), only the value changes.
-	// Without this, every preview shows the live value regardless of the row the
-	// user picked (the "always the last value" bug).
-	const preview = await resolveTmPreview(
-		source,
-		model,
-		tipo,
-		sectionTipo,
+	return {
+		hasRecordId,
 		numericSectionId,
-		refusal,
-	);
-	// PHP get_data returns null (empty) when the snapshot is absent — or, since
-	// P0-14, when it belongs to a dead generation at the same address.
-	if (preview.served === false) return bareData([]);
-	const tmOverride: TmPreviewGraft | null = preview.graft;
+		// The id every emission stamps on its row — and so the id every emit hook
+		// that reads the DB by row.section_id reads (component_info widgets,
+		// component_inverse, relation_children): the admitted address, else 0 for
+		// a temporal sentinel (no record has 0 — principalCanAccessRecord refuses
+		// < 1), echoed back afterwards (echoTemporalSentinel). RCY-008.
+		rowId: emissionRowId(source, sectionId, numericSectionId, hasRecordId),
+		ownerRecordId: admittedRecordOrNull(numericSectionId, hasRecordId),
+	};
+}
 
-	// NON-relation components: PHP dd_core_api serves get_data for ANY
-	// component (the autocomplete_hi edit-in-place widget refreshes the chosen
-	// term's `component_input_text` value this way) — resolve the single ddo
-	// through the generic emission path against the target record.
-	if (getColumnNameByModel(model) !== 'relation') {
-		const literalTable = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
-		let literalRecord = hasRecordId
-			? await memoizedReadMatrixRecord(literalTable, sectionTipo, numericSectionId)
-			: null;
-		/** The no-record SEARCH shell — drives the id fixups after the emission. */
-		let literalSearchShell = false;
-		let literalRowId = rowId as number;
-		if (literalRecord === null) {
-			const shell = await materializeLiteralShell(source, sectionTipo, rowId, tmOverride);
-			if (shell === null) return bareData([]); // PHP empty shell
-			literalRecord = shell.record;
-			literalRowId = shell.rowId;
-			literalSearchShell = shell.searchShell;
-			// WC-079: the staged value, if the operator has one. Freshly built there,
-			// so no cloneRecord is needed. A TM preview still wins below — a history
-			// playback must never be overwritten by a scratch form.
-			await graftScratch(literalRecord);
-		}
-		if (tmOverride !== null) {
-			literalRecord = await applyTmGraft(literalRecord, tipo, model, tmOverride);
-		}
-		const literalRoot = await tmPreviewEmission(preview, literalRecord);
-		const literalEmission = literalRoot.emission;
-		const literalData = literalEmission.items;
-		const literalMode = source.mode ?? 'edit';
-		// The literal's node (and its frames' governing lines) IS the main
-		// context entry's: pinned before the emission (pinGetDataTarget).
-		const literalNode = await pinGetDataTarget(rqo, literalEmission.nodes);
-		// The ddo carries the lang ONLY when the caller sent one: a component
-		// read's own `source.lang` is an EXPLICIT ask (the tool_lang target
-		// building rsc85-like transliterables in lg-spa — resolver.ts
-		// elementLang), while an omitted one leaves the instance-lang rule to
-		// pick the default (the ambient lang for a translatable, the lg-nolan
-		// base otherwise). Stamping the ambient default here would make every
-		// lang-less read look explicit.
-		await emitDdoData(
-			{
-				tipo,
-				section_tipo: sectionTipo,
-				mode: literalMode,
-				...explicitLangField(source),
-			},
-			[],
-			literalRoot.root,
-			{ section_tipo: sectionTipo, section_id: literalRowId },
-			literalMode,
-			lang,
-			tipo,
-			literalEmission,
-		);
-
-		stampSearchShellItems(literalData as DataItem[], sectionId, literalSearchShell);
-
-		// component_security_access DIRECT get_data: the datalist / changes_files /
-		// parent locator are attached in the shared emitDdoData literal branch
-		// above. get_data-specific tweaks vs the section read (PHP get_data_item):
-		// the response SUBJECT is not a subdatum row, so it drops row_section_id,
-		// and its section_id / parent_section_id echo the source id in CANONICAL
-		// form (WC-2026-08-10-section-id-int-canonical — repeals the raw-String()
-		// echo: a record address is an INT; anything else survives verbatim).
-		if (model === 'component_security_access') {
-			const item = literalData.find(
-				(entry): entry is DataItem => (entry as DataItem).tipo === tipo,
-			);
-			if (item !== undefined) {
-				// biome-ignore lint/performance/noDelete: PHP parity — row_section_id must be ABSENT here
-				delete (item as { row_section_id?: unknown }).row_section_id;
-				const canonicalId = canonicalizeStoredSectionId(sectionId) as number | string;
-				item.section_id = canonicalId;
-				item.parent_section_id = canonicalId;
-			}
-		}
-		return producedFrom(literalData as DataItem[], literalEmission.nodes, literalNode);
+/**
+ * LITERAL (every NON-relation component): PHP dd_core_api serves get_data for
+ * ANY component (the autocomplete_hi edit-in-place widget refreshes the chosen
+ * term's `component_input_text` value this way) — resolve the single ddo
+ * through the generic emission path against the target record.
+ */
+async function readLiteralGetData(read: GetDataRead): Promise<ProducedData> {
+	const { source, tipo, sectionTipo, sectionId, model } = read;
+	const tmOverride: TmPreviewGraft | null = read.preview.graft;
+	const literal = await literalRecordOf(read);
+	if (literal === null) return bareData([]); // PHP empty shell
+	let literalRecord = literal.record;
+	const { rowId: literalRowId, searchShell: literalSearchShell } = literal;
+	if (tmOverride !== null) {
+		literalRecord = await applyTmGraft(literalRecord, tipo, model, tmOverride);
 	}
-	// Client-managed paging: the paginator rqo carries sqo.limit/offset — a
-	// CLIENT page, bounded HERE by the ONE page primitive (clampClientPage,
-	// READ-4), never by trusting that the wire schema bounded it first: save's
-	// echo hands this door a limit read from `data.pagination`, which no sqo
-	// schema ever parsed. 0/'all'/out-of-range → the client ceiling (show-all
-	// becomes the ceiling in the response pagination); a negative / non-numeric
-	// offset → 0, one past any page (1e21) → an empty page, never a raw sink
-	// refusal.
-	// A NULL (or absent) limit is NOT show-all: the real client sends
-	// sqo.limit:null on every tool-component read meaning "server decides"
-	// (common.js "force to generate default limit from server") — PHP answers
-	// with the component's config limit (wire-pinned 2026-07-10: the epigraphy
-	// coins read with limit:null pages at the override's 1, not 1000). So the
-	// DOOR DEFAULT is maxRowsPerPage (clamped too); treating null as 0 clamped
-	// every tool portal to the full list — the 34-coins bug.
-	// Gate: client_page_doors_native (every member bounds its OWN page).
+	const literalRoot = await tmPreviewEmission(read.preview, literalRecord);
+	const literalEmission = literalRoot.emission;
+	const literalData = literalEmission.items;
+	const literalMode = source.mode ?? 'edit';
+	// The literal's node (and its frames' governing lines) IS the main
+	// context entry's: pinned before the emission (pinGetDataTarget).
+	const literalNode = await pinGetDataTarget(read.rqo, literalEmission.nodes);
+	// The ddo carries the lang ONLY when the caller sent one: a component
+	// read's own `source.lang` is an EXPLICIT ask (the tool_lang target
+	// building rsc85-like transliterables in lg-spa — resolver.ts
+	// elementLang), while an omitted one leaves the instance-lang rule to
+	// pick the default (the ambient lang for a translatable, the lg-nolan
+	// base otherwise). Stamping the ambient default here would make every
+	// lang-less read look explicit.
+	await emitDdoData(
+		{ tipo, section_tipo: sectionTipo, mode: literalMode, ...explicitLangField(source) },
+		[],
+		literalRoot.root,
+		{ section_tipo: sectionTipo, section_id: literalRowId },
+		literalMode,
+		read.lang,
+		tipo,
+		literalEmission,
+	);
+
+	stampSearchShellItems(literalData as DataItem[], sectionId, literalSearchShell);
+	if (model === 'component_security_access') {
+		securityAccessSubjectFixups(literalData as DataItem[], tipo, sectionId);
+	}
+	return producedFrom(literalData as DataItem[], literalEmission.nodes, literalNode);
+}
+
+/**
+ * The literal's record: the addressed one, else the no-record shell
+ * (materializeLiteralShell) with the operator's staged value grafted — null
+ * when PHP answers the empty shell. `searchShell` drives the id fixups after
+ * the emission.
+ */
+async function literalRecordOf(
+	read: GetDataRead,
+): Promise<{ record: MatrixRecord; rowId: number; searchShell: boolean } | null> {
+	const { source, sectionTipo } = read;
+	const record = await addressedRecordOf(read);
+	if (record !== null) return { record, rowId: read.rowId as number, searchShell: false };
+	const shell = await materializeLiteralShell(source, sectionTipo, read.rowId, read.preview.graft);
+	if (shell === null) return null;
+	// WC-079: the staged value, if the operator has one. Freshly built there,
+	// so no cloneRecord is needed. A TM preview still wins after — a history
+	// playback must never be overwritten by a scratch form.
+	await graftScratch(read, shell.record);
+	return { record: shell.record, rowId: shell.rowId, searchShell: shell.searchShell };
+}
+
+/**
+ * component_security_access DIRECT get_data: the datalist / changes_files /
+ * parent locator are attached in the shared emitDdoData literal branch.
+ * get_data-specific tweaks vs the section read (PHP get_data_item): the
+ * response SUBJECT is not a subdatum row, so it drops row_section_id, and its
+ * section_id / parent_section_id echo the source id in CANONICAL form
+ * (WC-2026-08-10-section-id-int-canonical — repeals the raw-String() echo: a
+ * record address is an INT; anything else survives verbatim).
+ */
+function securityAccessSubjectFixups(
+	data: DataItem[],
+	tipo: string,
+	sectionId: GetDataRead['sectionId'],
+): void {
+	const item = data.find((entry) => entry.tipo === tipo);
+	if (item === undefined) return;
+	// biome-ignore lint/performance/noDelete: PHP parity — row_section_id must be ABSENT here
+	delete (item as { row_section_id?: unknown }).row_section_id;
+	const canonicalId = canonicalizeStoredSectionId(sectionId) as number | string;
+	item.section_id = canonicalId;
+	item.parent_section_id = canonicalId;
+}
+
+/** A relation get_data's CLIENT page (getDataPage). */
+interface GetDataPage {
+	readonly limit: number;
+	readonly offset: number;
+	/** The client's sqo.limit as sent (null/absent = "server decides"). */
+	readonly rawLimit: unknown;
+}
+
+/**
+ * Client-managed paging: the paginator rqo carries sqo.limit/offset — a CLIENT
+ * page, bounded HERE by the ONE page primitive (clampClientPage, READ-4), never
+ * by trusting that the wire schema bounded it first: save's echo hands this
+ * door a limit read from `data.pagination`, which no sqo schema ever parsed.
+ * 0/'all'/out-of-range → the client ceiling (show-all becomes the ceiling in
+ * the response pagination); a negative / non-numeric offset → 0, one past any
+ * page (1e21) → an empty page, never a raw sink refusal.
+ *
+ * A NULL (or absent) limit is NOT show-all: the real client sends
+ * sqo.limit:null on every tool-component read meaning "server decides"
+ * (common.js "force to generate default limit from server") — PHP answers with
+ * the component's config limit (wire-pinned 2026-07-10: the epigraphy coins
+ * read with limit:null pages at the override's 1, not 1000). So the DOOR
+ * DEFAULT is maxRowsPerPage (clamped too); treating null as 0 clamped every
+ * tool portal to the full list — the 34-coins bug.
+ * Gate: client_page_doors_native (every member bounds its OWN page).
+ */
+async function getDataPage(read: GetDataRead): Promise<GetDataPage> {
 	const { clampClientPage } = await import('../concepts/sqo.ts');
-	const rawLimit = rqo.sqo?.limit;
-	const { limit, offset: sqoOffset } = clampClientPage(
+	const rawLimit = read.rqo.sqo?.limit;
+	const { limit, offset } = clampClientPage(
 		rawLimit,
-		rqo.sqo?.offset,
-		sectionTipo,
+		read.rqo.sqo?.offset,
+		read.sectionTipo,
 		dedaloConfig.features.maxRowsPerPage,
 	);
+	return { limit, offset, rawLimit };
+}
 
-	// relation_index: its own flow (readRelationIndexBranch).
-	if (model === 'component_relation_index') {
-		return readRelationIndexBranch(rqo, tipo, sectionTipo, sectionId, { limit, offset: sqoOffset });
-	}
+/** RELATION_INDEX: its own flow (readRelationIndexBranch). */
+async function readRelationIndexGetData(read: GetDataRead): Promise<ProducedData> {
+	const { limit, offset } = await getDataPage(read);
+	return readRelationIndexBranch(read.rqo, read.tipo, read.sectionTipo, read.sectionId, {
+		limit,
+		offset,
+	});
+}
 
-	// SELECT / FILTER family flag — reused by BOTH the null-record search path
-	// (synthetic filter-row ids) and the datalist dispatch below: these models
-	// resolve to option lists (get_list_of_values), never paginated portals.
-	const { SELECT_FAMILY_MODELS } = await import('../relations/models/select_family.ts');
-	const isSelectOrFilterFamily =
-		SELECT_FAMILY_MODELS.has(model) ||
-		model === 'component_filter' ||
-		model === 'component_filter_master';
+/** A relation strategy's record: the one to read, or the answer a missing record gives. */
+type GetDataRecord =
+	| { readonly record: MatrixRecord; readonly liveRecord: MatrixRecord | null }
+	| { readonly answer: ProducedData };
 
-	const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
-	let record = hasRecordId
-		? await memoizedReadMatrixRecord(table, sectionTipo, numericSectionId)
-		: null;
+/**
+ * The record a relation strategy reads — the addressed one, or, when it
+ * resolves none, what the family does without one. `onNoRecord` is the family's
+ * own answer (computed children: an empty item; the option list: the options
+ * over an empty virtual record), tried AFTER a TM playback stand-in and BEFORE
+ * the shared no-record contract (relationNoRecord).
+ */
+async function getDataRecord(
+	read: GetDataRead,
+	onNoRecord: () => Promise<GetDataRecord | null> = async () => null,
+): Promise<GetDataRecord> {
 	// The record as it lives NOW, before any virtual stand-in (applyTmPreview).
-	const liveRecord = record;
-	if (record === null && previewPlaysBack(preview)) {
+	const record = await addressedRecordOf(read);
+	if (record !== null) return { record, liveRecord: record };
+	if (previewPlaysBack(read.preview)) {
 		// TM preview of a component whose live record is gone: play back the
 		// snapshot against an empty virtual record (PHP get_data still renders it).
 		const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
-		record = makeVirtualRecord(sectionTipo, rowId as number);
+		return { record: makeVirtualRecord(read.sectionTipo, read.rowId as number), liveRecord: null };
 	}
-	if (record === null) {
-		// CHILDREN always answer with their (empty) own item — PHP instantiates
-		// the component regardless of record resolution (the dz1 §503 pin:
-		// data-driven tipos resolve no table/record through this generic path).
-		if (model === 'component_relation_children') {
-			const emptyItem = buildDataItem(
-				tipo,
-				sectionTipo,
-				sectionId,
-				source.mode ?? 'edit',
-				'lg-nolan',
-				[],
-			);
-			emptyItem.pagination = { total: 0, limit, offset: sqoOffset };
-			emptyItem.parent_tipo = tipo;
-			emptyItem.parent_section_id = Number(sectionId);
-			return bareData([emptyItem]);
-		}
-		// SELECT / FILTER family in SEARCH mode against a SYNTHETIC filter-row id:
-		// the search panel builds each filter component with a client-minted
-		// section_id ('search_<n>', search.js get_section_id) that resolves NO
-		// matrix record. PHP still emits the option datalist here (get_list_of_values
-		// lists the target section's records — yes/no, projects… — independent of
-		// any stored value), so component_publication renders its radio buttons and
-		// component_select its options. Materialize an EMPTY virtual record and fall
-		// through to the SELECT/FILTER datalist dispatch below (entries:[]) — instead
-		// of the bare, datalist-less item the generic search branch returns, which
-		// left the filter blank (render_search_component_publication iterates
-		// data.datalist).
-		// A TEMPORAL instance (WC-059) reaches here for the SAME reason — it
-		// addresses no record — but in mode 'edit', so it needs its own clause or
-		// the `return []` below blanks it. `service_tmp_section`'s staging form is
-		// built almost entirely from this family (component_select / _filter /
-		// _radio_button, all mode 'edit'): an empty answer leaves `self.data = {}`
-		// and the widget renders ZERO options, which nothing can then repair —
-		// nothing can be picked, so no save echo ever arrives.
-		if (
-			((source.mode ?? 'edit') === 'search' || isTemporalSource(source)) &&
-			isSelectOrFilterFamily
-		) {
-			const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
-			record = makeVirtualRecord(sectionTipo, 0);
-			// WC-079: the staged pick. The select-family resolver emits its item
-			// regardless of the slot, so there is no empty-set trap here — the
-			// datalist still renders when nothing is staged.
-			await graftScratch(record);
-		} else {
-			// SEARCH mode builds a blank search form independent of any stored record —
-			// PHP get_data returns the component's own item with empty entries so the
-			// search widget renders even when the source points at a record that does
-			// not exist (e.g. component_external's zenon fixture on a DB without that
-			// record). The client's search renders read self.data.entries directly and
-			// the external one is unguarded (render_search_component_external :178
-			// data.entries[0]), so a null record must still answer an item with
-			// entries:[] rather than nothing. section_id is echoed VERBATIM (leading
-			// zeros kept) so String(el.section_id)===String(self.section_id) matches.
-			if ((source.mode ?? 'edit') === 'search') {
-				return bareData([buildDataItem(tipo, sectionTipo, sectionId, 'search', lang, [])]);
-			}
-			// TEMPORAL (WC-059): same contract, the clone's own mode. The client
-			// resolves its item by the stringified section_id, so the SENTINEL is
-			// echoed verbatim — an item with entries:[] is what makes the widget
-			// render empty rather than not render at all.
-			if (isTemporalSource(source)) {
-				// WC-079: with a staged value, graft it and FALL THROUGH to the
-				// standard expansion, which resolves the locators into labelled chips
-				// with a real pagination (expandPortal).
-				//
-				// (!) THE EMPTY-SET TRAP. expandPortal returns early on an empty
-				// locator set and emits NO item at all (relation_core.ts, the PHP
-				// portal_json guard). Falling through with nothing staged would leave
-				// the client's `self.data = data || {}` without an entries array —
-				// a worse regression than the bug this store fixes. So an empty
-				// scratch keeps the bare item and only a NON-empty one falls through.
-				if (scratchEntries === null || scratchEntries.length === 0) {
-					return bareData([
-						buildDataItem(tipo, sectionTipo, sectionId, source.mode ?? 'edit', lang, []),
-					]);
-				}
-				const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
-				record = makeVirtualRecord(sectionTipo, rowId as number);
-				await graftScratch(record);
-			} else {
-				return bareData([]);
-			}
-		}
-	}
+	return (await onNoRecord()) ?? relationNoRecord(read);
+}
 
-	// TM preview: graft the snapshot over the (live or virtual) record so the
-	// SELECT-family and portal paths below page/resolve it exactly like a stored
-	// value. This REPLACES the live value and short-circuits the relation_children
-	// computation (the snapshot already holds what changed).
-	// The computed children (RCX-274: their content boundary, applied at the expansion below).
-	let computedChildren: readonly ChildLocator[] | null = null;
-	if (previewPlaysBack(preview)) {
-		record = await applyTmPreview(record, liveRecord, tipo, model, preview);
-	} else if (model === 'component_relation_children') {
-		// relation_children: COMPUTED locators (inverse dd47 — the component owns
-		// no rows). Grafted into a CLONE of the record (never the shared original)
-		// via the substitution API, so the shared portal expansion pages and
-		// resolves child ddos exactly like a stored relation (PHP get_data :113
-		// computes, then the json controller runs the standard pipeline).
-		const { getChildren } = await import('../relations/children.ts');
-		const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
-		// The ADMITTED record's children only — a temporal clone has none (RCY-008).
-		const computed =
-			ownerRecordId === null ? [] : await getChildren(ownerRecordId, sectionTipo, tipo);
-		record = cloneRecord(record);
-		injectComponentData(record, tipo, model, computed);
-		computedChildren = computed;
-	}
+/** The record the read addresses, read through the request memo; null when it addresses none or none exists. */
+async function addressedRecordOf(read: GetDataRead): Promise<MatrixRecord | null> {
+	if (!read.hasRecordId) return null;
+	const table = (await getMatrixTableFromTipo(read.sectionTipo)) ?? 'matrix';
+	return memoizedReadMatrixRecord(table, read.sectionTipo, read.numericSectionId);
+}
 
-	// SELECT / FILTER family get_data: the PHP json controllers of these models
-	// (component_publication_json / component_select_lang_json / component_filter_json,
-	// etc.) switch on mode — list/tm → label strings (get_list_value), edit →
-	// stored locators + the option datalist (get_list_of_values) — and NEVER run
-	// the portal pagination/child-expansion path. Dispatch through the SAME
-	// registry resolver the section-read uses (emitDdoData → getRelationResolver),
-	// honoring source.mode, so the direct get_data endpoint and the section read
-	// produce identical output. Portal/dataframe/parent/external keep the
-	// pagination path below.
-	if (isSelectOrFilterFamily) {
-		const mode = source.mode ?? 'edit';
-		const familyRoot = await tmPreviewEmission(preview, record);
-		const familyEmission = familyRoot.emission;
-		const familyData = familyEmission.items;
-		const familyNode = await pinGetDataTarget(rqo, familyEmission.nodes);
-		// Echo a non-record id VERBATIM — the search filter's 'search_<n>' token
-		// and an external remote id both match the client instance by String()
-		// equality; a RECORD address emits as canonical INT
-		// (WC-2026-08-10-section-id-int-canonical — the old blanket Number()
-		// corrupted digits-only external ids, '001338683' → 1338683).
-		const emitSectionId = rowId;
-		await emitDdoData(
-			{ tipo, section_tipo: sectionTipo, mode, lang },
-			[],
-			familyRoot.root,
-			{ section_tipo: sectionTipo, section_id: emitSectionId as number },
-			mode,
-			lang,
+/**
+ * The shared NO-RECORD contract of a relation get_data. SEARCH mode builds a
+ * blank search form independent of any stored record — PHP get_data returns
+ * the component's own item with empty entries so the search widget renders
+ * even when the source points at a record that does not exist (e.g.
+ * component_external's zenon fixture on a DB without that record). The
+ * client's search renders read self.data.entries directly and the external one
+ * is unguarded (render_search_component_external :178 data.entries[0]), so a
+ * null record must still answer an item with entries:[] rather than nothing.
+ * section_id is echoed VERBATIM (leading zeros kept) so
+ * String(el.section_id)===String(self.section_id) matches. Anything else that
+ * addresses no record answers nothing — except a TEMPORAL instance.
+ */
+async function relationNoRecord(read: GetDataRead): Promise<GetDataRecord> {
+	const { source, tipo, sectionTipo, sectionId, lang } = read;
+	const mode = source.mode ?? 'edit';
+	if (mode === 'search') {
+		return { answer: bareData([buildDataItem(tipo, sectionTipo, sectionId, 'search', lang, [])]) };
+	}
+	if (!isTemporalSource(source)) return { answer: bareData([]) };
+	// TEMPORAL (WC-059): same contract, the clone's own mode. The client resolves
+	// its item by the stringified section_id, so the SENTINEL is echoed verbatim
+	// — an item with entries:[] is what makes the widget render empty rather
+	// than not render at all. WC-079: with a staged value, graft it and FALL
+	// THROUGH to the standard expansion, which resolves the locators into
+	// labelled chips with a real pagination (expandPortal).
+	//
+	// (!) THE EMPTY-SET TRAP. expandPortal returns early on an empty locator set
+	// and emits NO item at all (relation_core.ts, the PHP portal_json guard).
+	// Falling through with nothing staged would leave the client's
+	// `self.data = data || {}` without an entries array — a worse regression
+	// than the bug this store fixes. So an empty scratch keeps the bare item and
+	// only a NON-empty one falls through.
+	if (!hasStagedScratch(read)) {
+		return { answer: bareData([buildDataItem(tipo, sectionTipo, sectionId, mode, lang, [])]) };
+	}
+	const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
+	const record = makeVirtualRecord(sectionTipo, read.rowId as number);
+	await graftScratch(read, record);
+	return { record, liveRecord: null };
+}
+
+/**
+ * TM preview: graft the snapshot over the (live or virtual) record so the
+ * option list and the portal paths page/resolve it exactly like a stored value.
+ * Null when the preview plays nothing back.
+ */
+async function previewPlayedBack(
+	read: GetDataRead,
+	found: { readonly record: MatrixRecord; readonly liveRecord: MatrixRecord | null },
+): Promise<MatrixRecord | null> {
+	if (!previewPlaysBack(read.preview)) return null;
+	return applyTmPreview(found.record, found.liveRecord, read.tipo, read.model, read.preview);
+}
+
+/**
+ * OPTION LIST (the SELECT / FILTER family): the PHP json controllers of these
+ * models (component_publication_json / component_select_lang_json /
+ * component_filter_json, etc.) switch on mode — list/tm → label strings
+ * (get_list_value), edit → stored locators + the option datalist
+ * (get_list_of_values) — and NEVER run the portal pagination/child-expansion
+ * path. Dispatch through the SAME registry resolver the section read uses
+ * (emitDdoData → getRelationResolver), honoring source.mode, so the direct
+ * get_data endpoint and the section read produce identical output.
+ */
+async function readOptionListGetData(read: GetDataRead): Promise<ProducedData> {
+	const { source, tipo, sectionTipo, lang } = read;
+	const found = await getDataRecord(read, () => optionListWithoutRecord(read));
+	if ('answer' in found) return found.answer;
+	const record = (await previewPlayedBack(read, found)) ?? found.record;
+	const mode = source.mode ?? 'edit';
+	const familyRoot = await tmPreviewEmission(read.preview, record);
+	const familyEmission = familyRoot.emission;
+	const familyData = familyEmission.items;
+	const familyNode = await pinGetDataTarget(read.rqo, familyEmission.nodes);
+	// Echo a non-record id VERBATIM — the search filter's 'search_<n>' token
+	// and an external remote id both match the client instance by String()
+	// equality; a RECORD address emits as canonical INT
+	// (WC-2026-08-10-section-id-int-canonical — the old blanket Number()
+	// corrupted digits-only external ids, '001338683' → 1338683).
+	await emitDdoData(
+		{ tipo, section_tipo: sectionTipo, mode, lang },
+		[],
+		familyRoot.root,
+		{ section_tipo: sectionTipo, section_id: read.rowId as number },
+		mode,
+		lang,
+		tipo,
+		familyEmission,
+	);
+	// The direct get_data item is the response SUBJECT, not a subdatum row —
+	// PHP get_data_item carries no row_section_id (that stamp belongs to
+	// get_subdatum rows only, as the portal get_data path also strips).
+	for (const item of familyData) {
+		if ((item as DataItem).tipo === tipo)
+			// biome-ignore lint/performance/noDelete: PHP parity — row_section_id must be ABSENT here
+			delete (item as { row_section_id?: unknown }).row_section_id;
+	}
+	return producedFrom(familyData as DataItem[], familyEmission.nodes, familyNode);
+}
+
+/**
+ * The option list against no record, in SEARCH mode against a SYNTHETIC
+ * filter-row id: the search panel builds each filter component with a
+ * client-minted section_id ('search_<n>', search.js get_section_id) that
+ * resolves NO matrix record. PHP still emits the option datalist here
+ * (get_list_of_values lists the target section's records — yes/no, projects… —
+ * independent of any stored value), so component_publication renders its radio
+ * buttons and component_select its options: an EMPTY virtual record (entries:[])
+ * — not the bare, datalist-less item of the shared search contract, which left
+ * the filter blank (render_search_component_publication iterates data.datalist).
+ *
+ * A TEMPORAL instance (WC-059) needs the same — it addresses no record — in
+ * mode 'edit': `service_tmp_section`'s staging form is built almost entirely
+ * from this family (component_select / _filter / _radio_button, all mode
+ * 'edit'): an empty answer leaves `self.data = {}` and the widget renders ZERO
+ * options, which nothing can then repair — nothing can be picked, so no save
+ * echo ever arrives. Any other mode takes the shared contract (null here).
+ */
+async function optionListWithoutRecord(read: GetDataRead): Promise<GetDataRecord | null> {
+	if ((read.source.mode ?? 'edit') !== 'search' && !isTemporalSource(read.source)) return null;
+	const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
+	const record = makeVirtualRecord(read.sectionTipo, 0);
+	// WC-079: the staged pick. The select-family resolver emits its item
+	// regardless of the slot, so there is no empty-set trap here — the datalist
+	// still renders when nothing is staged.
+	await graftScratch(read, record);
+	return { record, liveRecord: null };
+}
+
+/**
+ * COMPUTED CHILDREN (component_relation_children): COMPUTED locators (inverse
+ * dd47 — the component owns no rows), grafted into a CLONE of the record (never
+ * the shared original) via the substitution API, so the shared portal
+ * expansion pages and resolves child ddos exactly like a stored relation (PHP
+ * get_data :113 computes, then the json controller runs the standard
+ * pipeline). A TM preview REPLACES the value and short-circuits the
+ * computation (the snapshot already holds what changed).
+ */
+async function readComputedChildrenGetData(read: GetDataRead): Promise<ProducedData> {
+	const { tipo, sectionTipo, sectionId, model } = read;
+	const page = await getDataPage(read);
+	// CHILDREN always answer with their (empty) own item — PHP instantiates the
+	// component regardless of record resolution (the dz1 §503 pin: data-driven
+	// tipos resolve no table/record through this generic path).
+	const found = await getDataRecord(read, async () => {
+		const emptyItem = buildDataItem(
 			tipo,
-			familyEmission,
+			sectionTipo,
+			sectionId,
+			read.source.mode ?? 'edit',
+			'lg-nolan',
+			[],
 		);
-		// The direct get_data item is the response SUBJECT, not a subdatum row —
-		// PHP get_data_item carries no row_section_id (that stamp belongs to
-		// get_subdatum rows only, as the portal get_data path also strips below).
-		for (const item of familyData) {
-			if ((item as DataItem).tipo === tipo)
-				// biome-ignore lint/performance/noDelete: PHP parity — row_section_id must be ABSENT here
-				delete (item as { row_section_id?: unknown }).row_section_id;
-		}
-		return producedFrom(familyData as DataItem[], familyEmission.nodes, familyNode);
-	}
+		emptyItem.pagination = { total: 0, limit: page.limit, offset: page.offset };
+		emptyItem.parent_tipo = tipo;
+		emptyItem.parent_section_id = Number(sectionId);
+		return { answer: bareData([emptyItem]) };
+	});
+	if ('answer' in found) return found.answer;
+	const played = await previewPlayedBack(read, found);
+	if (played !== null) return expandGetDataPortal(read, played, page, { childrenRead: true });
+	const { getChildren } = await import('../relations/children.ts');
+	const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
+	// The ADMITTED record's children only — a temporal clone has none (RCY-008).
+	const computed =
+		read.ownerRecordId === null ? [] : await getChildren(read.ownerRecordId, sectionTipo, tipo);
+	const record = cloneRecord(found.record);
+	injectComponentData(record, tipo, model, computed);
+	// The computed children (RCX-274: their content boundary, applied at the expansion).
+	return expandGetDataPortal(read, record, page, {
+		childrenRead: true,
+		computedChildren: computed,
+	});
+}
 
-	// DATAFRAME get_data — the PAIRED read (PHP component_dataframe::get_data
-	// :103-129 filters the slot by the caller predicate; component_dataframe_json
-	// :196-206 stamps id_key + main_component_tipo on the item).
-	//
-	// This branch is the read half of the pairing contract, and it was MISSING:
-	// the generic portal expansion below reads the whole slot, so a frame widget
-	// refresh — and, worse, the SAVE ECHO, which is the same call — served every
-	// frame belonging to every main item, with no id_key on the item. The client
-	// assigns that response straight onto `self.data` (component_common.js :409
-	// on build, :776 on save success) and sources its next write's `id_key` from
-	// it (common.js create_source :1192), so the missing stamp did not just show
-	// the wrong rows: it destroyed the pairing key of the following write.
-	//
-	// HOW: by GRAFTING the caller's frame subset over the record and letting the
-	// STANDARD portal expansion below run on it — the same substitution trick
-	// component_relation_children uses a few lines up. A bespoke emitter here
-	// (the first attempt) silently dropped everything that path provides: the
-	// sqo limit/offset paging, the source.properties override, the ddinfo
-	// breadcrumb, and the mode handling — it re-derived the render mode from
-	// source.mode where the portal path pins 'edit', which routes the client
-	// into a different view. Grafting keeps ONE expansion for every door and
-	// confines this branch to the one thing it owns: the pairing.
-	//
-	// Only a COMPLETE pairing takes this path (callerDataframePairing is the
-	// single gate). Search mode is excluded outright: the client sends
-	// caller_dataframe on every dataframe request, including search, where the
-	// widget wants the blank search shape and not a paired frame.
-	let dataframeStamp: { main_component_tipo: string; id_key: number | string } | null = null;
-	if (model === 'component_dataframe' && (source.mode ?? 'edit') !== 'search') {
-		const pairing = callerDataframePairing(source);
-		if (pairing !== null) {
-			const { filterCallerEntries } = await import('../relations/dataframe.ts');
-			const { resolveDataTipo } = await import('../ontology/alias.ts');
-			const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
-			const frameDataTipo = await resolveDataTipo(tipo);
-			const slotBag =
-				((record.columns.relation as Record<string, unknown[]> | null)?.[frameDataTipo] as
-					| Record<string, unknown>[]
-					| undefined) ?? [];
-			const paired = filterCallerEntries(
-				slotBag,
-				{ main_component_tipo: pairing.main_component_tipo, id_key: pairing.id_key },
-				tipo,
-			);
-			// A CLONE — never the shared record: the graft must not leak this
-			// caller's narrowed slot into another request's view of the row.
-			record = cloneRecord(record);
-			injectComponentData(record, tipo, model, paired);
-			dataframeStamp = pairing;
-			if (paired.length === 0) {
-				// THE EMPTY-SET TRAP. expandPortal emits NO item for an empty
-				// relation, and the client's `self.data = data || {}` would then
-				// leave the widget with no entries array at all — worse than the
-				// wrong rows this branch is fixing. A main item with no frames yet
-				// is the NORMAL state of a fresh dataframe, so answer the empty
-				// item explicitly, carrying the pairing the client echoes back.
-				const emptyItem = buildDataItem(
-					tipo,
-					sectionTipo,
-					sectionId,
-					source.mode ?? 'edit',
-					'lg-nolan',
-					[],
-				);
-				emptyItem.pagination = { total: 0, limit, offset: sqoOffset };
-				emptyItem.parent_tipo = tipo;
-				emptyItem.id_key = Number(pairing.id_key);
-				emptyItem.main_component_tipo = pairing.main_component_tipo;
-				return bareData([emptyItem]);
-			}
-		}
-	}
+/**
+ * PAIRED FRAME (component_dataframe) — the PAIRED read (PHP
+ * component_dataframe::get_data :103-129 filters the slot by the caller
+ * predicate; component_dataframe_json :196-206 stamps id_key +
+ * main_component_tipo on the item).
+ *
+ * This is the read half of the pairing contract, and it was MISSING: the
+ * generic portal expansion reads the whole slot, so a frame widget refresh —
+ * and, worse, the SAVE ECHO, which is the same call — served every frame
+ * belonging to every main item, with no id_key on the item. The client assigns
+ * that response straight onto `self.data` (component_common.js :409 on build,
+ * :776 on save success) and sources its next write's `id_key` from it
+ * (common.js create_source :1192), so the missing stamp did not just show the
+ * wrong rows: it destroyed the pairing key of the following write.
+ *
+ * HOW: by GRAFTING the caller's frame subset over the record and letting the
+ * STANDARD portal expansion run on it — the same substitution trick computed
+ * children use. A bespoke emitter here (the first attempt) silently dropped
+ * everything that path provides: the sqo limit/offset paging, the
+ * source.properties override, the ddinfo breadcrumb, and the mode handling — it
+ * re-derived the render mode from source.mode where the portal path pins
+ * 'edit', which routes the client into a different view. Grafting keeps ONE
+ * expansion for every door and confines this strategy to the one thing it
+ * owns: the pairing.
+ *
+ * Only a COMPLETE pairing narrows (callerDataframePairing is the single gate).
+ * Search mode is excluded outright: the client sends caller_dataframe on every
+ * dataframe request, including search, where the widget wants the blank search
+ * shape and not a paired frame — those read as a plain paged portal.
+ */
+async function readPairedFrameGetData(read: GetDataRead): Promise<ProducedData> {
+	const { source, tipo, model } = read;
+	const page = await getDataPage(read);
+	const found = await getDataRecord(read);
+	if ('answer' in found) return found.answer;
+	let record = (await previewPlayedBack(read, found)) ?? found.record;
+	const pairing = getDataPairingOf(source);
+	if (pairing === null) return expandGetDataPortal(read, record, page);
+	const paired = await pairedFrameEntries(record, tipo, pairing);
+	// A CLONE — never the shared record: the graft must not leak this caller's
+	// narrowed slot into another request's view of the row.
+	const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
+	record = cloneRecord(record);
+	injectComponentData(record, tipo, model, paired);
+	// THE EMPTY-SET TRAP. expandPortal emits NO item for an empty relation, and
+	// the client's `self.data = data || {}` would then leave the widget with no
+	// entries array at all — worse than the wrong rows this strategy is fixing.
+	// A main item with no frames yet is the NORMAL state of a fresh dataframe,
+	// so answer the empty item explicitly, carrying the pairing the client
+	// echoes back.
+	if (paired.length === 0) return bareData([emptyPairedFrameItem(read, page, pairing)]);
+	return expandGetDataPortal(read, record, page, { dataframeStamp: pairing });
+}
 
-	// THE ELEMENT'S NODE (relations/element_node.ts resolveElement) — its ONE
-	// effective config, the same one its context reads:
-	//  - STAGE 1 when this rqo carries a `show` (request_config/from_rqo.ts —
-	//    validated, consolidated, grant-judged client ddos; PHP
-	//    build_request_config_from_rqo). The portal paginator sends none
-	//    (add_show=false), so paging resolves the element's own map;
-	//  - otherwise its OWN config through the one base resolver
-	//    (request_config/own_config.ts): an rqo `source.properties` OVERRIDE
-	//    replaces the ontology properties (PHP dd_core_api read :2305-2308 —
-	//    TOOL component instances read with their ddo_map-declared properties,
-	//    so the child map, the external sqo and the page size all derive from
-	//    the override: the epigraphy coins portal pages by the override's
-	//    sqo_config.limit 1, not the ontology's 9, wire-pinned 2026-07-10), else
-	//    the alias-merged properties (WC-020).
-	// The mode is the READ's real mode (`source.mode ?? 'edit'` — exactly the
-	// main context entry's, buildGetDataContext), so a LIST get_data (a list
-	// cell's paginator) resolves the section_list config its context declares
-	// and page 2 expands the same children the section read's list cell did
-	// (models/portal.ts resolves that cell in its real mode too). The emitted
-	// items keep their pinned 'edit' expansion below — only the CONFIG follows
-	// the mode. A top-level read has no caller: nothing is injected.
-	const { occurrenceKey, resolveElement } = await import('../relations/element_node.ts');
-	const { currentPrincipal: principalOfRequest } = await import('../security/request_context.ts');
-	const portalRoot = await tmPreviewEmission(preview, record);
-	const emission = portalRoot.emission;
-	const data = emission.items;
-	const nodeMode = source.mode ?? 'edit';
-	const propertiesOverride = await judgedSourceProperties(
-		rqo,
+/** A paired frame's item with no frames yet: entries [], total 0, the pairing stamped. */
+function emptyPairedFrameItem(
+	read: GetDataRead,
+	page: GetDataPage,
+	pairing: { main_component_tipo: string; id_key: number | string },
+): DataItem {
+	const { source, tipo, sectionTipo, sectionId } = read;
+	const emptyItem = buildDataItem(
 		tipo,
 		sectionTipo,
-		nodeMode,
-		principalOfRequest(),
+		sectionId,
+		source.mode ?? 'edit',
+		'lg-nolan',
+		[],
 	);
-	const node = await resolveElement({
-		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: nodeMode },
-		parentNode: await getDataCallerNode(rqo, emission.nodes, principalOfRequest(), lang),
-		ownerSectionTipo: sectionTipo,
-		ownerSectionId: ownerRecordId,
-		mode: nodeMode,
-		lang,
-		registry: emission.nodes,
-		model,
-		...(propertiesOverride !== undefined ? { propertiesOverride } : {}),
-		rqo,
-		principal: principalOfRequest(),
-	});
+	emptyItem.pagination = { total: 0, limit: page.limit, offset: page.offset };
+	emptyItem.parent_tipo = tipo;
+	emptyItem.id_key = Number(pairing.id_key);
+	emptyItem.main_component_tipo = pairing.main_component_tipo;
+	return emptyItem;
+}
+
+/**
+ * The caller pairing a get_data narrows by — only a COMPLETE one
+ * (callerDataframePairing is the single gate), never in search mode.
+ */
+function getDataPairingOf(
+	source: RqoSource,
+): { main_component_tipo: string; id_key: number } | null {
+	return (source.mode ?? 'edit') !== 'search' ? callerDataframePairing(source) : null;
+}
+
+/** The frames of the record's slot that belong to the caller's main item (PHP get_data :103-129). */
+async function pairedFrameEntries(
+	record: MatrixRecord,
+	tipo: string,
+	pairing: { main_component_tipo: string; id_key: number | string },
+): Promise<Record<string, unknown>[]> {
+	const { filterCallerEntries } = await import('../relations/dataframe.ts');
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const frameDataTipo = await resolveDataTipo(tipo);
+	const relation = record.columns.relation as Record<string, unknown[]> | null;
+	const slotBag = (relation?.[frameDataTipo] as Record<string, unknown>[] | undefined) ?? [];
+	return filterCallerEntries(
+		slotBag,
+		{ main_component_tipo: pairing.main_component_tipo, id_key: pairing.id_key },
+		tipo,
+	);
+}
+
+/** PAGED PORTAL: the stored locators paged by the client sqo and expanded through the child ddos. */
+async function readPagedPortalGetData(read: GetDataRead): Promise<ProducedData> {
+	const page = await getDataPage(read);
+	const found = await getDataRecord(read);
+	if ('answer' in found) return found.answer;
+	return expandGetDataPortal(read, (await previewPlayedBack(read, found)) ?? found.record, page);
+}
+
+/** What a strategy adds to the shared portal expansion (expandGetDataPortal). */
+interface GetDataPortalOptions {
+	/** The computed children whose content boundary the expansion applies (RCX-274). */
+	readonly computedChildren?: readonly ChildLocator[];
+	/** The pairing a paired frame stamps on its item (PHP component_dataframe_json :196-206). */
+	readonly dataframeStamp?: { main_component_tipo: string; id_key: number | string };
+	/** component_relation_children's item particularities (relationChildrenFixups). */
+	readonly childrenRead?: boolean;
+}
+
+/**
+ * THE PAGED PORTAL EXPANSION every non-option relation strategy ends in, over
+ * the record the strategy prepared.
+ *
+ * THE ELEMENT'S NODE (relations/element_node.ts resolveElement) — its ONE
+ * effective config, the same one its context reads:
+ *  - STAGE 1 when this rqo carries a `show` (request_config/from_rqo.ts —
+ *    validated, consolidated, grant-judged client ddos; PHP
+ *    build_request_config_from_rqo). The portal paginator sends none
+ *    (add_show=false), so paging resolves the element's own map;
+ *  - otherwise its OWN config through the one base resolver
+ *    (request_config/own_config.ts): an rqo `source.properties` OVERRIDE
+ *    replaces the ontology properties (PHP dd_core_api read :2305-2308 — TOOL
+ *    component instances read with their ddo_map-declared properties, so the
+ *    child map, the external sqo and the page size all derive from the
+ *    override: the epigraphy coins portal pages by the override's
+ *    sqo_config.limit 1, not the ontology's 9, wire-pinned 2026-07-10), else the
+ *    alias-merged properties (WC-020).
+ * The mode is the READ's real mode (`source.mode ?? 'edit'` — exactly the main
+ * context entry's, buildGetDataContext), so a LIST get_data (a list cell's
+ * paginator) resolves the section_list config its context declares and page 2
+ * expands the same children the section read's list cell did (models/portal.ts
+ * resolves that cell in its real mode too). The emitted items keep their pinned
+ * 'edit' expansion — only the CONFIG follows the mode. A top-level read has no
+ * caller: nothing is injected.
+ */
+async function expandGetDataPortal(
+	read: GetDataRead,
+	record: MatrixRecord,
+	page: GetDataPage,
+	options: GetDataPortalOptions = {},
+): Promise<ProducedData> {
+	const { rqo, tipo, sectionTipo, model, lang } = read;
+	const portalRoot = await tmPreviewEmission(read.preview, record);
+	const emission = portalRoot.emission;
+	const node = await getDataPortalNode(read, emission);
+	const { occurrenceKey } = await import('../relations/element_node.ts');
 
 	// PHP page-size precedence (calculate_default_limit + the element's
 	// pagination sync, wire-pinned 2026-07-10): the client's sqo.limit wins;
 	// else the component's EFFECTIVE config limit (sqo.limit ??
 	// show.sqo_config.limit, LAST config item wins — same chain as
-	// relation_core's ownEditLimit); else the clamped mode default above.
-	const configuredLimit = rawLimit == null ? await getDataConfigLimit(node) : null;
-	const effectiveLimit = configuredLimit ?? limit;
-	// EVERY config item's children, not just the first one's (PHP full_ddo_map,
-	// class.common.php:2312) — the node's direct children through the ONE
-	// mapper shared with the section read (config_ddo_map.ts
-	// configChildRenderFields). It keeps the DECLARED section list INTACT (a
-	// picked fr1 term under rsc92's hierarchy25 [es1,fr1,…] must match the
-	// per-locator grouping — found live 2026-07-09), carries the child `limit`
-	// (numisdata965 → numisdata9 limit 4 on every refresh / save echo / page) and
-	// a second source's columns (rsc368: dedalo + zenon).
-	const childDdos: GoverningDdo[] = [...node.children];
+	// relation_core's ownEditLimit); else the clamped mode default.
+	const effectiveLimit = await getDataPortalLimit(page, node);
+	const rowAddress = { section_tipo: sectionTipo, section_id: read.rowId as number };
 
 	// Portal ddo: paginate the locators by the rqo sqo (get_data pages fully).
 	// tmAsOf: a TM preview's frame children read as of the row
 	// (WC-2026-09-29-tm-preview-frame-children-as-of), rooted at this record
-	// (the emission above, whose registry holds the node).
-	const portalDdo: GoverningDdo = {
-		tipo,
-		section_tipo: sectionTipo,
-		parent: 'self',
-		mode: 'edit',
-		limit: effectiveLimit,
-	};
+	// (the emission above, whose registry holds the node). The children are
+	// EVERY config item's (PHP full_ddo_map, class.common.php:2312) — the node's
+	// direct children through the ONE mapper shared with the section read
+	// (config_ddo_map.ts configChildRenderFields). It keeps the DECLARED section
+	// list INTACT (a picked fr1 term under rsc92's hierarchy25 [es1,fr1,…] must
+	// match the per-locator grouping — found live 2026-07-09), carries the child
+	// `limit` (numisdata965 → numisdata9 limit 4 on every refresh / save echo /
+	// page) and a second source's columns (rsc368: dedalo + zenon).
 	await expandPortal(
 		portalRoot.root,
-		portalDdo,
+		{ tipo, section_tipo: sectionTipo, parent: 'self', mode: 'edit', limit: effectiveLimit },
 		model,
-		childDdos,
+		[...node.children],
 		'edit',
 		lang,
-		{ section_tipo: sectionTipo, section_id: rowId as number },
+		rowAddress,
 		tipo, // caller is the component itself
 		emission,
 		emitDdoData,
@@ -3080,8 +3272,8 @@ async function readComponentDataUnflagged(
 		// 2026-07-09). A stage-1 (client show) config is not the own config.
 		{
 			node,
-			path: [occurrenceKey({ section_tipo: sectionTipo, section_id: rowId as number }, tipo)],
-			offset: sqoOffset,
+			path: [occurrenceKey(rowAddress, tipo)],
+			offset: page.offset,
 			// The TEMPORARY header-click order (sqo.view_order, wire-validated by
 			// sqoSchema — WC-2026-10-31-portal-order-model): the full list ordered
 			// before this page is cut; paginated_key stays the stored index.
@@ -3090,50 +3282,106 @@ async function readComponentDataUnflagged(
 			childRowFromTarget: true,
 			childrenFromOwnConfig: node.configSource === 'own' && !node.dataChildrenInjected,
 			ddinfoBare: true,
-			...portalAsOfOption(model, preview),
-			...(await childrenWithholdingOption(computedChildren, emission, node)),
+			...portalAsOfOption(model, read.preview),
+			...(await childrenWithholdingOption(options.computedChildren ?? null, emission, node)),
 		},
 	);
-	// The portal's OWN item in a direct get_data carries NO row_section_id —
-	// that stamp belongs to SUBDATUM rows (PHP get_subdatum :2792); the item
-	// here is the top-level response subject, not a row of a parent.
-	const portalItem = data[0] as DataItem | undefined;
+	const data = emission.items as DataItem[];
+	portalSubjectFixups(data[0], tipo, options.dataframeStamp ?? null);
+	if (options.childrenRead === true) {
+		relationChildrenFixups(read, data, { limit: effectiveLimit, offset: page.offset });
+	}
+	return { items: data, nodes: emission.nodes, mainNode: node };
+}
+
+/** The page size: the client's sqo.limit, else the node's effective config limit, else the clamped default. */
+async function getDataPortalLimit(page: GetDataPage, node: ElementNode): Promise<number> {
+	const configuredLimit = page.rawLimit == null ? await getDataConfigLimit(node) : null;
+	return configuredLimit ?? page.limit;
+}
+
+/** The get_data element's node — its ONE effective config (doc on expandGetDataPortal). */
+async function getDataPortalNode(
+	read: GetDataRead,
+	emission: Awaited<ReturnType<typeof tmPreviewEmission>>['emission'],
+): Promise<ElementNode> {
+	const { rqo, source, tipo, sectionTipo, model, lang } = read;
+	const { currentPrincipal: principalOfRequest } = await import('../security/request_context.ts');
+	const nodeMode = source.mode ?? 'edit';
+	const propertiesOverride = await judgedSourceProperties(
+		rqo,
+		tipo,
+		sectionTipo,
+		nodeMode,
+		principalOfRequest(),
+	);
+	const { resolveElement } = await import('../relations/element_node.ts');
+	return resolveElement({
+		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: nodeMode },
+		parentNode: await getDataCallerNode(rqo, emission.nodes, principalOfRequest(), lang),
+		ownerSectionTipo: sectionTipo,
+		ownerSectionId: read.ownerRecordId,
+		mode: nodeMode,
+		lang,
+		registry: emission.nodes,
+		model,
+		...(propertiesOverride !== undefined ? { propertiesOverride } : {}),
+		rqo,
+		principal: principalOfRequest(),
+	});
+}
+
+/**
+ * The portal's OWN item in a direct get_data carries NO row_section_id — that
+ * stamp belongs to SUBDATUM rows (PHP get_subdatum :2792); the item here is the
+ * top-level response subject, not a row of a parent. A paired frame's item also
+ * carries its pairing (the same two fields emitDataframeItem puts on the
+ * section-read frame item) — load-bearing, not cosmetic: the client assigns this
+ * response onto self.data and sources the NEXT write's id_key from it (common.js
+ * create_source), so an unstamped echo destroys the following write's pairing.
+ */
+function portalSubjectFixups(
+	portalItem: DataItem | undefined,
+	tipo: string,
+	dataframeStamp: { main_component_tipo: string; id_key: number | string } | null,
+): void {
+	if (portalItem === undefined || portalItem.tipo !== tipo) return;
+	// biome-ignore lint/performance/noDelete: PHP parity — row_section_id must be ABSENT here
+	delete portalItem.row_section_id;
+	if (dataframeStamp !== null) {
+		portalItem.id_key = Number(dataframeStamp.id_key);
+		portalItem.main_component_tipo = dataframeStamp.main_component_tipo;
+	}
+}
+
+/**
+ * CHILDREN particularities (PHP component_relation_children get_data):
+ * computed locators carry NO paginated_key, the own item echoes the source's
+ * RAW (string) section_id, and the item emits even when the computed set is
+ * EMPTY (entries [], total 0 — the dz1 §503 pin).
+ */
+function relationChildrenFixups(
+	read: GetDataRead,
+	data: DataItem[],
+	page: { limit: number; offset: number },
+): void {
+	const { tipo, sectionTipo, sectionId } = read;
+	const portalItem = data[0];
 	if (portalItem !== undefined && portalItem.tipo === tipo) {
-		// biome-ignore lint/performance/noDelete: PHP parity — row_section_id must be ABSENT here
-		delete portalItem.row_section_id;
-		// DATAFRAME pairing stamp (PHP component_dataframe_json :196-206), the
-		// same two fields emitDataframeItem puts on the section-read frame item.
-		// Load-bearing, not cosmetic: the client assigns this response onto
-		// self.data and sources the NEXT write's id_key from it (common.js
-		// create_source), so an unstamped echo destroys the following write's
-		// pairing.
-		if (dataframeStamp !== null) {
-			portalItem.id_key = Number(dataframeStamp.id_key);
-			portalItem.main_component_tipo = dataframeStamp.main_component_tipo;
-		}
+		portalItem.section_id = sectionId;
+		portalItem.entries = (portalItem.entries ?? []).map((entry) => {
+			const clean = { ...(entry as Record<string, unknown>) };
+			// biome-ignore lint/performance/noDelete: PHP children locators never carry the key
+			delete clean.paginated_key;
+			return clean;
+		});
+		return;
 	}
-	// CHILDREN particularities (PHP component_relation_children get_data):
-	// computed locators carry NO paginated_key, the own item echoes the
-	// source's RAW (string) section_id, and the item emits even when the
-	// computed set is EMPTY (entries [], total 0 — the dz1 §503 pin).
-	if (model === 'component_relation_children') {
-		if (portalItem !== undefined && portalItem.tipo === tipo) {
-			portalItem.section_id = sectionId;
-			portalItem.entries = (portalItem.entries ?? []).map((entry) => {
-				const clean = { ...(entry as Record<string, unknown>) };
-				// biome-ignore lint/performance/noDelete: PHP children locators never carry the key
-				delete clean.paginated_key;
-				return clean;
-			});
-		} else {
-			const emptyItem = buildDataItem(tipo, sectionTipo, sectionId, 'edit', 'lg-nolan', []);
-			emptyItem.pagination = { total: 0, limit: effectiveLimit, offset: sqoOffset };
-			emptyItem.parent_tipo = tipo;
-			emptyItem.parent_section_id = Number(sectionId);
-			data.unshift(emptyItem);
-		}
-	}
-	return { items: data as DataItem[], nodes: emission.nodes, mainNode: node };
+	const emptyItem = buildDataItem(tipo, sectionTipo, sectionId, 'edit', 'lg-nolan', []);
+	emptyItem.pagination = { total: 0, limit: page.limit, offset: page.offset };
+	emptyItem.parent_tipo = tipo;
+	emptyItem.parent_section_id = Number(sectionId);
+	data.unshift(emptyItem);
 }
 
 /**

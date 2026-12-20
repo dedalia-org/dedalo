@@ -516,7 +516,6 @@
 				"src/core/section/read.ts -> src/core/relations/element_node.ts",
 				"src/core/section/read.ts -> src/core/relations/models/relation_children.ts",
 				"src/core/section/read.ts -> src/core/relations/models/relation_index.ts",
-				"src/core/section/read.ts -> src/core/relations/models/select_family.ts",
 				"src/core/section/read.ts -> src/core/relations/registry.ts",
 				"src/core/section/read.ts -> src/core/relations/request_config/build.ts",
 				"src/core/section/read.ts -> src/core/relations/request_config/client_config.ts",
@@ -660,7 +659,7 @@
 				"src/diffusion/plan/cache.ts -> src/diffusion/plan/compile.ts",
 				"src/diffusion/plan/compile.ts -> src/diffusion/parsers/registry.ts"
 			],
-			"reason": "The engine core knot (269 files, 384 distinct lazy edges inside it): relations, components, section, security, search, media, ontology, resolve, section_record, db, tools, diffusion_bridge, plus the diffusion plan/api facade and src/external, fused by await import() edges — chokepoint up-calls (the write chokepoint to observers, cache invalidation and the obligation ledger; structure context to the tools registry), core to peer facades (diffusion, external), and read-path recursion (section read to relation resolvers and back). The STATIC graph is acyclic (import_scc_tripwire), so evaluation order is safe, but no member can be extracted or reasoned about alone. Plan Q3.3 cuts the write-path cycles first (record_write to observers, observers to obligation_ledger), Q2 the core to peer edges. Grew 290 → 295 files on 2026-12-20: the Q3.7/Q3.8 splits of dd_core_api.ts and postgres.ts (moved code, no new cycle). Shrank 295 → 269 files on 2026-12-20: the counter sink moved to the import-free leaf src/core/api/counter_store.ts, so a module that only counts (errors/log, errors/swallow, part of src/external, the geo tile proxy…) no longer reaches the counters endpoint's lazy edges; src/ai left the knot with them (no src/ai member or edge remains)."
+			"reason": "The engine core knot (269 files, 383 distinct lazy edges inside it): relations, components, section, security, search, media, ontology, resolve, section_record, db, tools, diffusion_bridge, plus the diffusion plan/api facade and src/external, fused by await import() edges — chokepoint up-calls (the write chokepoint to observers, cache invalidation and the obligation ledger; structure context to the tools registry), core to peer facades (diffusion, external), and read-path recursion (section read to relation resolvers and back). The STATIC graph is acyclic (import_scc_tripwire), so evaluation order is safe, but no member can be extracted or reasoned about alone. Plan Q3.3 cuts the write-path cycles first (record_write to observers, observers to obligation_ledger), Q2 the core to peer edges. Grew 290 → 295 files on 2026-12-20: the Q3.7/Q3.8 splits of dd_core_api.ts and postgres.ts (moved code, no new cycle). Shrank 295 → 269 files on 2026-12-20: the counter sink moved to the import-free leaf src/core/api/counter_store.ts, so a module that only counts (errors/log, errors/swallow, part of src/external, the geo tile proxy…) no longer reaches the counters endpoint's lazy edges; src/ai left the knot with them (no src/ai member or edge remains)."
 		},
 		{
 			"members": [
@@ -699,7 +698,7 @@
 	"summary": {
 		"components": 4,
 		"members": 276,
-		"lazy_edges": 389
+		"lazy_edges": 388
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",

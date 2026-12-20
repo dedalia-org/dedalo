@@ -8,6 +8,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_radio_button: ComponentModel = {
 	model: 'component_radio_button',
 	column: 'relation',
+	getData: 'option_list', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	importAppend: {
 		refuse:

@@ -204,6 +204,15 @@ export function getResolveDataId(model: string): ComponentModel['resolveData'] {
 }
 
 /**
+ * How a direct get_data of a model is answered (descriptor `getData`),
+ * alias-following. Undefined for non-relation models (the literal family) and
+ * unregistered ones.
+ */
+export function getGetDataReadId(model: string): ComponentModel['getData'] {
+	return resolveCanonical(model)?.getData;
+}
+
+/**
  * What a model feeds a calculation widget input (PHP get_calculation_data),
  * alias-following: the declared facet, else `relation` for every
  * relation-column model (derived, as the relation search dispatch), else

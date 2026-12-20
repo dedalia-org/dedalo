@@ -9,6 +9,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_filter: ComponentModel = {
 	model: 'component_filter',
 	column: 'relation',
+	getData: 'option_list', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	importAppend: 'items',
 	defaultRelationType: 'dd675',

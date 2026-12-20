@@ -9,6 +9,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_portal: ComponentModel = {
 	model: 'component_portal',
 	column: 'relation',
+	getData: 'paged_portal', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	importAppend: 'items',
 	defaultRelationType: 'dd151',

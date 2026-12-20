@@ -13,6 +13,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_relation_children: ComponentModel = {
 	model: 'component_relation_children',
 	column: 'relation',
+	getData: 'computed_children', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	// Computed, never stored forward: edit, list AND search (builder_relation_children,
 	// over the CHILD rows) read the inverse question. A save writes THROUGH to each

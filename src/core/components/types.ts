@@ -47,6 +47,33 @@ export type RelationResolverId =
 	| 'relation_related';
 
 /**
+ * How a relation-column model answers a DIRECT component get_data (section/read.ts
+ * readComponentData) — the strategy table GET_DATA_READS is keyed by it, so the
+ * family a model belongs to is declared here, never re-derived from model-name sets
+ * inside the read. A non-relation model has no id: it is the LITERAL family by its
+ * column. Adding an id = add it here + its strategy in GET_DATA_READS (a
+ * `Record<GetDataReadId, …>`, so a missing strategy does not compile).
+ *
+ *  - `option_list` — the select/filter family: stored locators + the option
+ *    datalist (or label strings in list/tm), through the section read's own
+ *    resolver; never paginated, and a no-record search/temporal read still lists
+ *    the options (PHP get_list_of_values).
+ *  - `relation_index` — the inverse index: its own flow (indexation rows, not a slot).
+ *  - `computed_children` — the dd47 inverse computed per read and grafted into a
+ *    clone, then the paged portal expansion; answers an EMPTY item, never nothing.
+ *  - `paired_frame` — a dataframe: a complete caller pairing narrows the slot to
+ *    the main item's frames (id_key) before the paged portal expansion.
+ *  - `paged_portal` — the stored locators paged by the client sqo and expanded
+ *    through the element's child ddos.
+ */
+export type GetDataReadId =
+	| 'option_list'
+	| 'relation_index'
+	| 'computed_children'
+	| 'paired_frame'
+	| 'paged_portal';
+
+/**
  * The emit-hook IDs a descriptor may name in `emitHook` (audit S2-24).
  * Adding a hook = add the ID here + its implementation entry in
  * components/emit_hooks.ts EMIT_HOOKS.
@@ -382,6 +409,13 @@ export interface ComponentModel {
 	 * is a resolvable relation.
 	 */
 	readonly resolveData?: RelationResolverId;
+	/**
+	 * How a DIRECT get_data of this model is answered (GetDataReadId). Every
+	 * canonical relation-column model declares it, no other model does
+	 * (descriptor_completeness_tripwire); read by section/read.ts through
+	 * getGetDataReadId.
+	 */
+	readonly getData?: GetDataReadId;
 	/**
 	 * CLASS-level relation type fallback (PHP component_relation_common
 	 * $default_relation_type, overridden per concrete subclass) — used only
