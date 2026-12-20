@@ -1,6 +1,6 @@
 /**
  * SOURCE-CENSUS BASELINES — generator and drift checker for the engine's AST census
- * ratchets (scripts/lib/source_census.ts, plan CODE_QUALITY_PLAN.md Q1.2/Q1.5/Q3.2/Q5.7).
+ * ratchets (scripts/lib/source_census.ts, plan CODE_QUALITY_PLAN.md Q1.2/Q1.5/Q3.2/Q3.4/Q5.7).
  *
  *   bun run scripts/source_census_baseline.ts <id>                  # report + drift (exit 1 on drift)
  *   bun run scripts/source_census_baseline.ts <id> --check --json   # the bank's verdict
@@ -10,7 +10,7 @@
  *   … --own <path,prefix/> the uncommitted engine files that are YOURS to bank
  *
  * <id>: catch_disposition_baseline | console_baseline | dynamic_import_tag_baseline |
- *       json_parse_cast_baseline | lazy_scc_allowlist
+ *       json_parse_cast_baseline | double_cast_baseline | lazy_scc_allowlist
  *
  * The writer REFUSES growth without `--allow-regression` and a validated `--reason`
  * (scripts/lib/per_file_ratchet.ts updateDecision; the lazy SCC list: allowlistDecision),

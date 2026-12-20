@@ -1,7 +1,7 @@
 /**
  * THE PER-FILE CENSUS RATCHET — one artifact shape, one drift, one write decision for
  * every census in scripts/lib/source_census.ts (catch_disposition, console,
- * dynamic_import_tag, json_parse_cast).
+ * dynamic_import_tag, json_parse_cast, double_cast).
  *
  * The artifact: `{ generated_by, rule, files: {<path>: count}, summary: {files, total,
  * zero_tier?}, raises: [{files, reason}] }`. `files` lists only counts > 0, keys sorted,

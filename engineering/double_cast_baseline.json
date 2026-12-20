@@ -1,0 +1,475 @@
+{
+	"generated_by": "bun run scripts/source_census_baseline.ts double_cast_baseline --update (AST census of the engine server corpus — scripts/lib/source_census.ts over test/helpers/door_census.ts engineServerFiles)",
+	"rule": "SHRINK-ONLY per-file ratchet: type-erasing assertions — a double cast (an assertion to a real type whose operand is a cast to an erasing type: `unknown` / `any` / `never` / `{}` / `object`, a union / intersection / built-in wrapper / array reducing to one, or a scoped local alias of one — `x as unknown as T`, `<T>(<unknown>x)`, `x as {} as T`), a single cast to `any` / `never` or a type holding `any` (assignable anywhere), and an erasure DOOR (a declared alias of an erasing or any-holding type, an identity generic, an empty interface); `x as unknown` alone is honest. The read path (src/core/section/read.ts) is zero-tier: its count may never rise, flag or not. Each entry is that file's count frozen at today's value; a file absent from the list is capped at 0. An entry may only go DOWN. Every counted site has a FINGERPRINT (`fingerprints`: its source text, comments stripped, hashed). A RELOCATION (an entry rose or a file is new, every one of its new sites carries a fingerprint that vanished elsewhere, and the total — and every zero-tier prefix total — is conserved: code moved) needs no flag but a --reason naming what moved where. Anything else is GROWTH — a trade (a new fingerprint paid for by a fix elsewhere) included — refused without --allow-regression and a --reason. Both reasons are appended to `raises`. Under a ZERO-TIER prefix (summary.zero_tier) a total that rose, or a new fingerprint, is refused even with the flag. The totals are also pinned in code (scripts/lib/source_census.ts totalCeiling / zeroTierCeiling). A file now BELOW its entry, or an entry for a gone file, is a GATE FAILURE: re-freeze with bun run scripts/source_census_baseline.ts double_cast_baseline --update. DO NOT hand-edit. Gate: test/unit/double_cast_census.test.ts.",
+	"files": {
+		"src/ai/agent/egress_door.ts": 1,
+		"src/ai/mcp/envelope.ts": 1,
+		"src/ai/mcp/tool_spec.ts": 1,
+		"src/ai/mcp/tools/records_read.ts": 1,
+		"src/ai/rag/queue.ts": 2,
+		"src/core/api/dispatch.ts": 2,
+		"src/core/api/handlers/dd_core_api/count.ts": 1,
+		"src/core/api/handlers/dd_core_api/save.ts": 1,
+		"src/core/api/handlers/dd_external_api.ts": 3,
+		"src/core/api/handlers/dd_mcp_api.ts": 2,
+		"src/core/api/job_stream.ts": 1,
+		"src/core/api/process_status.ts": 2,
+		"src/core/area/read.ts": 3,
+		"src/core/area_maintenance/backup.ts": 1,
+		"src/core/area_maintenance/user_stats.ts": 1,
+		"src/core/area_maintenance/widgets/check_config.ts": 1,
+		"src/core/components/component_info/widgets/oh/tags.ts": 1,
+		"src/core/db/locks.ts": 1,
+		"src/core/db/matrix_write.ts": 1,
+		"src/core/db/pool.ts": 1,
+		"src/core/db/tx_runtime.ts": 11,
+		"src/core/files/zip.ts": 1,
+		"src/core/harvest/html_selection.ts": 1,
+		"src/core/identify/match.ts": 1,
+		"src/core/identify/record_pool.ts": 2,
+		"src/core/install/host/stack/site_rerender.ts": 2,
+		"src/core/install/install_probe_client.ts": 1,
+		"src/core/install/install_session.ts": 1,
+		"src/core/install/screen_model.ts": 1,
+		"src/core/install/ui/app.ts": 2,
+		"src/core/media/files_info_reconcile.ts": 1,
+		"src/core/media/jobs.ts": 1,
+		"src/core/ontology/data_io.ts": 2,
+		"src/core/ontology/hierarchy_state.ts": 5,
+		"src/core/ontology/machine_name_rules.ts": 1,
+		"src/core/publication_host/pair_flow.ts": 1,
+		"src/core/relations/datalist.ts": 2,
+		"src/core/relations/declared_order_reconcile.ts": 2,
+		"src/core/relations/element_node.ts": 2,
+		"src/core/relations/locator_source.ts": 2,
+		"src/core/relations/models/relation_index.ts": 1,
+		"src/core/relations/models/select_family.ts": 1,
+		"src/core/relations/order_locators.ts": 1,
+		"src/core/relations/relation_core.ts": 2,
+		"src/core/relations/request_config/client_config.ts": 1,
+		"src/core/relations/request_config/implicit.ts": 2,
+		"src/core/relations/save.ts": 9,
+		"src/core/resolve/read_tm.ts": 11,
+		"src/core/resolve/relation_list.ts": 2,
+		"src/core/resolve/structure_context.ts": 2,
+		"src/core/search/record_position.ts": 2,
+		"src/core/search/relation_targets.ts": 1,
+		"src/core/search/search_statement.ts": 1,
+		"src/core/search/sql_assembler.ts": 5,
+		"src/core/section/indexation_grid.ts": 3,
+		"src/core/section/read.ts": 1,
+		"src/core/section/read_source.ts": 2,
+		"src/core/section/record/append_merge.ts": 1,
+		"src/core/section/record/delete_record.ts": 1,
+		"src/core/section/record/external_laws/observed_data.ts": 1,
+		"src/core/section/record/missing_default_check.ts": 1,
+		"src/core/section/record/record_defaults.ts": 1,
+		"src/core/section/record/resolve_echo.ts": 1,
+		"src/core/section/record/save_component.ts": 3,
+		"src/core/section/record/wiped_filter_reconcile.ts": 3,
+		"src/core/section_record/obligation_ledger.ts": 1,
+		"src/core/section_record/pending_task_store.ts": 1,
+		"src/core/security/added_relation_locators.ts": 4,
+		"src/core/security/host_component_read.ts": 1,
+		"src/core/security/read_floor.ts": 1,
+		"src/core/security/writer_chain_scope.ts": 1,
+		"src/core/test_data/seed.ts": 1,
+		"src/core/test_data/suite_login.ts": 1,
+		"src/core/test_data/test_tld_materialize.ts": 1,
+		"src/core/tools/background.ts": 1,
+		"src/core/tools/transcription_asr.ts": 1,
+		"src/core/tools/transcription_local_asr.ts": 1,
+		"src/core/ts_object/ts_object.ts": 2,
+		"src/core/update/catalog.ts": 1,
+		"src/core/update/catalog_file.ts": 1,
+		"src/core/update/code_serving.ts": 1,
+		"src/diffusion/api/actions.ts": 3,
+		"src/diffusion/export/atoms.ts": 1,
+		"src/diffusion/export/grid.ts": 6,
+		"src/diffusion/export/ndjson_stream.ts": 1,
+		"src/diffusion/export/selection_cursor.ts": 3,
+		"src/diffusion/jobs/queue.ts": 1,
+		"src/diffusion/resolve/resolver.ts": 3,
+		"src/diffusion/runner.ts": 1,
+		"src/diffusion/targets/mediastore/media_copy_apply.ts": 1,
+		"src/server.ts": 2,
+		"tools/tool_export/server/spool_reader.ts": 1,
+		"tools/tool_export/server/writers/media_zip.ts": 1
+	},
+	"summary": {
+		"files": 93,
+		"total": 173,
+		"zero_tier": {
+			"src/core/section/read.ts": 1
+		}
+	},
+	"fingerprints": {
+		"src/ai/agent/egress_door.ts": [
+			"54f54ca43033"
+		],
+		"src/ai/mcp/envelope.ts": [
+			"22b5fe226f5d"
+		],
+		"src/ai/mcp/tool_spec.ts": [
+			"ec4983814a2f"
+		],
+		"src/ai/mcp/tools/records_read.ts": [
+			"c36749552b63"
+		],
+		"src/ai/rag/queue.ts": [
+			"3584dcdf677b",
+			"f84eeeac7b16"
+		],
+		"src/core/api/dispatch.ts": [
+			"37b98e5d398d",
+			"c7e86aa52d57"
+		],
+		"src/core/api/handlers/dd_core_api/count.ts": [
+			"85e9d51c5d7c"
+		],
+		"src/core/api/handlers/dd_core_api/save.ts": [
+			"eb15523f9217"
+		],
+		"src/core/api/handlers/dd_external_api.ts": [
+			"52fa86e29c3b",
+			"9f86875c0939",
+			"c7e8902477dd"
+		],
+		"src/core/api/handlers/dd_mcp_api.ts": [
+			"9ff0fd590a63",
+			"f99de33713e2"
+		],
+		"src/core/api/job_stream.ts": [
+			"7b7933e9cbb8"
+		],
+		"src/core/api/process_status.ts": [
+			"872d580c1370",
+			"a8d5f0578a4b"
+		],
+		"src/core/area/read.ts": [
+			"7c6ba5bc980f",
+			"99fd3c6ff98c",
+			"aa780c339f94"
+		],
+		"src/core/area_maintenance/backup.ts": [
+			"b6d03d89650e"
+		],
+		"src/core/area_maintenance/user_stats.ts": [
+			"02c3b60defd7"
+		],
+		"src/core/area_maintenance/widgets/check_config.ts": [
+			"5b646902d632"
+		],
+		"src/core/components/component_info/widgets/oh/tags.ts": [
+			"1369364c6594"
+		],
+		"src/core/db/locks.ts": [
+			"696eb989c36c"
+		],
+		"src/core/db/matrix_write.ts": [
+			"2042c558b2d3"
+		],
+		"src/core/db/pool.ts": [
+			"85ee05bd5e6e"
+		],
+		"src/core/db/tx_runtime.ts": [
+			"27036bcce4d9",
+			"27036bcce4d9",
+			"27036bcce4d9",
+			"36af2df56b18",
+			"3ce0299bebd2",
+			"41cb21830c54",
+			"45d044db4ef1",
+			"a1efec7fa016",
+			"c727956f4205",
+			"cad25c6505a1",
+			"f185f6bfe3cc"
+		],
+		"src/core/files/zip.ts": [
+			"97e42b9b21bd"
+		],
+		"src/core/harvest/html_selection.ts": [
+			"593e652cf09d"
+		],
+		"src/core/identify/match.ts": [
+			"803191221e15"
+		],
+		"src/core/identify/record_pool.ts": [
+			"7890fc50a760",
+			"aa36f21fba95"
+		],
+		"src/core/install/host/stack/site_rerender.ts": [
+			"a1d3ccb85b87",
+			"b3e607cf7d75"
+		],
+		"src/core/install/install_probe_client.ts": [
+			"db2bd587d66f"
+		],
+		"src/core/install/install_session.ts": [
+			"6b58eb788b3a"
+		],
+		"src/core/install/screen_model.ts": [
+			"a2d99519468d"
+		],
+		"src/core/install/ui/app.ts": [
+			"390cb81889a0",
+			"d83953f99835"
+		],
+		"src/core/media/files_info_reconcile.ts": [
+			"621d87375d88"
+		],
+		"src/core/media/jobs.ts": [
+			"0614348bb32e"
+		],
+		"src/core/ontology/data_io.ts": [
+			"2580e2ba8db6",
+			"e520d9103713"
+		],
+		"src/core/ontology/hierarchy_state.ts": [
+			"30aa953357f1",
+			"314cc929d383",
+			"4d90163315f4",
+			"7f1a59b56dc0",
+			"dba9c7b2ed14"
+		],
+		"src/core/ontology/machine_name_rules.ts": [
+			"203e235ac0ce"
+		],
+		"src/core/publication_host/pair_flow.ts": [
+			"b2ec2267bcf8"
+		],
+		"src/core/relations/datalist.ts": [
+			"6792697ffacc",
+			"8a914fe7e49c"
+		],
+		"src/core/relations/declared_order_reconcile.ts": [
+			"103873bd9963",
+			"44b2210ac45f"
+		],
+		"src/core/relations/element_node.ts": [
+			"a3267714e745",
+			"ab1fda17d501"
+		],
+		"src/core/relations/locator_source.ts": [
+			"6dc94c0c0373",
+			"d220ad8599b0"
+		],
+		"src/core/relations/models/relation_index.ts": [
+			"62282a2db63b"
+		],
+		"src/core/relations/models/select_family.ts": [
+			"6b2793539671"
+		],
+		"src/core/relations/order_locators.ts": [
+			"8bd726a822bb"
+		],
+		"src/core/relations/relation_core.ts": [
+			"0d7f20769c26",
+			"fcf5629588c8"
+		],
+		"src/core/relations/request_config/client_config.ts": [
+			"eb22884b6802"
+		],
+		"src/core/relations/request_config/implicit.ts": [
+			"4f54ee6a9754",
+			"f9644a159b2b"
+		],
+		"src/core/relations/save.ts": [
+			"0ba0900998bd",
+			"6463e096efc1",
+			"8808633ab76b",
+			"8eb7572b1bd9",
+			"9f69fdeb4ed9",
+			"b2b00a35d905",
+			"c26dc20bbd16",
+			"f06a80cb5c4f",
+			"ffbb67622f91"
+		],
+		"src/core/resolve/read_tm.ts": [
+			"03442967b69d",
+			"0d3a8bf3558c",
+			"14e3f9ec89ed",
+			"27701014ea20",
+			"443f0edaf67f",
+			"57877cd5b974",
+			"658dbef0f2ac",
+			"821e75015872",
+			"849b0097cda8",
+			"d17d5d88db8f",
+			"e62a2a85b924"
+		],
+		"src/core/resolve/relation_list.ts": [
+			"09abebd6cbd0",
+			"45a9ea5066e5"
+		],
+		"src/core/resolve/structure_context.ts": [
+			"9d2bdb08df44",
+			"b8bd1ae00f94"
+		],
+		"src/core/search/record_position.ts": [
+			"710551fea2bc",
+			"f19d0efc26a5"
+		],
+		"src/core/search/relation_targets.ts": [
+			"587175a13ef1"
+		],
+		"src/core/search/search_statement.ts": [
+			"9e4ec755f757"
+		],
+		"src/core/search/sql_assembler.ts": [
+			"2e5ee51b445c",
+			"4a23a448c6e8",
+			"592e0fe77f51",
+			"bdb4a52bf891",
+			"c284d0cd4e19"
+		],
+		"src/core/section/indexation_grid.ts": [
+			"1291501d7d76",
+			"c577b879a3f8",
+			"e4e7bf7f5513"
+		],
+		"src/core/section/read.ts": [
+			"c9b5e1503501"
+		],
+		"src/core/section/read_source.ts": [
+			"d468935654b1",
+			"d468935654b1"
+		],
+		"src/core/section/record/append_merge.ts": [
+			"df07fefa82ce"
+		],
+		"src/core/section/record/delete_record.ts": [
+			"9c24c9d24bed"
+		],
+		"src/core/section/record/external_laws/observed_data.ts": [
+			"4ed3c5fb8e79"
+		],
+		"src/core/section/record/missing_default_check.ts": [
+			"103873bd9963"
+		],
+		"src/core/section/record/record_defaults.ts": [
+			"2e388ea33b21"
+		],
+		"src/core/section/record/resolve_echo.ts": [
+			"d23202a158c8"
+		],
+		"src/core/section/record/save_component.ts": [
+			"9c66ba80b0de",
+			"ad0086b3ab40",
+			"edd210068101"
+		],
+		"src/core/section/record/wiped_filter_reconcile.ts": [
+			"103873bd9963",
+			"3d94070e1789",
+			"f1731decd0ba"
+		],
+		"src/core/section_record/obligation_ledger.ts": [
+			"cca822282b04"
+		],
+		"src/core/section_record/pending_task_store.ts": [
+			"85ce06d0a9c3"
+		],
+		"src/core/security/added_relation_locators.ts": [
+			"337f09818022",
+			"604759ca685b",
+			"953dd214cdda",
+			"bb16c2243d03"
+		],
+		"src/core/security/host_component_read.ts": [
+			"c471061aa6b1"
+		],
+		"src/core/security/read_floor.ts": [
+			"33504db389ad"
+		],
+		"src/core/security/writer_chain_scope.ts": [
+			"c94817ecb56f"
+		],
+		"src/core/test_data/seed.ts": [
+			"ee9e1f76ccf2"
+		],
+		"src/core/test_data/suite_login.ts": [
+			"9c9f98299854"
+		],
+		"src/core/test_data/test_tld_materialize.ts": [
+			"67d9726db1aa"
+		],
+		"src/core/tools/background.ts": [
+			"2666d664e128"
+		],
+		"src/core/tools/transcription_asr.ts": [
+			"c07b4a0f7be0"
+		],
+		"src/core/tools/transcription_local_asr.ts": [
+			"d72351bc2439"
+		],
+		"src/core/ts_object/ts_object.ts": [
+			"4d029ac713a2",
+			"9ecda821ba07"
+		],
+		"src/core/update/catalog.ts": [
+			"018de593aef6"
+		],
+		"src/core/update/catalog_file.ts": [
+			"e43021718572"
+		],
+		"src/core/update/code_serving.ts": [
+			"01db6eea6eb6"
+		],
+		"src/diffusion/api/actions.ts": [
+			"2426a60bfbe7",
+			"38c39078536d",
+			"c365fa1f4103"
+		],
+		"src/diffusion/export/atoms.ts": [
+			"09abebd6cbd0"
+		],
+		"src/diffusion/export/grid.ts": [
+			"2a7ff618cc62",
+			"486ea5ff7b28",
+			"55a0729c60b5",
+			"667063ba37f5",
+			"b8a0e720ce4f",
+			"df3e52ae15da"
+		],
+		"src/diffusion/export/ndjson_stream.ts": [
+			"367dbb5673f5"
+		],
+		"src/diffusion/export/selection_cursor.ts": [
+			"3e14bca1ab9e",
+			"7b150b82943d",
+			"bf74a157060c"
+		],
+		"src/diffusion/jobs/queue.ts": [
+			"354d39dd61f5"
+		],
+		"src/diffusion/resolve/resolver.ts": [
+			"00260970c207",
+			"0a7c627c0860",
+			"8c2b80873c56"
+		],
+		"src/diffusion/runner.ts": [
+			"b1a24a46fe10"
+		],
+		"src/diffusion/targets/mediastore/media_copy_apply.ts": [
+			"a545d35f45be"
+		],
+		"src/server.ts": [
+			"1ef9d9c875de",
+			"d3d301072e6d"
+		],
+		"tools/tool_export/server/spool_reader.ts": [
+			"7a660a31422d"
+		],
+		"tools/tool_export/server/writers/media_zip.ts": [
+			"efa1f96d1be9"
+		]
+	},
+	"raises": [
+		{
+			"files": [
+				"(freeze: 93 files)"
+			],
+			"reason": "First freeze of the type-erasing assertion census (plan Q3.4, 2026-12-20), measured after the GoverningDdo work dropped the read path's casts: 105 double casts through unknown, 67 single casts to never (none to any), 1 erasure door (matrix_write.ts MatrixColumnWrite = unknown | RawJsonText | null) — 171 in src/, 2 in tools/*/server; src/core/section/read.ts pinned at 1."
+		}
+	]
+}

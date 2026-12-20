@@ -227,6 +227,7 @@ const TRIPWIRES = [
 	'test/unit/console_ratchet.test.ts',
 	'test/unit/lazy_scc_tripwire.test.ts',
 	'test/unit/json_parse_cast_census.test.ts',
+	'test/unit/double_cast_census.test.ts',
 	'test/unit/error_taxonomy_tripwire.test.ts',
 	'test/unit/client_error_contract_tripwire.test.ts',
 	'test/unit/sw_tombstone_tripwire.test.ts',

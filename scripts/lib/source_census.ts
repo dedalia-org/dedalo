@@ -1,11 +1,12 @@
 /**
- * THE ENGINE SOURCE CENSUSES — the AST measures behind four shrink-only ratchets
- * (plan audits/2026-12-19_inherited_audit/CODE_QUALITY_PLAN.md Q1.2, Q1.5, Q3.2, Q5.7):
+ * THE ENGINE SOURCE CENSUSES — the AST measures behind five shrink-only ratchets
+ * (plan audits/2026-12-19_inherited_audit/CODE_QUALITY_PLAN.md Q1.2, Q1.5, Q3.2, Q3.4, Q5.7):
  *
  *   catch_disposition   swallowing catch handlers with no disposition (CONVENTIONS §1)
  *   console             `console` references outside the reasoned CLI/TTY entrypoints
  *   dynamic_import_tag  `import()` sites with no `lazy:<rationale>` tag (CONVENTIONS §2)
  *   json_parse_cast     `JSON.parse(...)` results cast to a type instead of decoded
+ *   double_cast         type-erasing assertions: `x as unknown as T`, `x as never` (Q3.4)
  *
  * plus the strongly connected components of the module graph INCLUDING `import()`
  * edges (lazy_scc_tripwire). ONE implementation: the generator
@@ -2192,6 +2193,504 @@ function bindingAnnotation(parent: AstNode, child: AstNode): AstNode | null | un
 }
 
 // ---------------------------------------------------------------------------
+// double_cast (Q3.4)
+// ---------------------------------------------------------------------------
+
+/**
+ * What an erasing type erases INTO: `unknown` (must be narrowed), `any` / `never` (assign
+ * anywhere), or `object` — a top object type (`{}`, `object`, `Object`) every object type is
+ * comparable with, so a cast through it re-types as freely as one through `unknown`.
+ */
+type Erasure = 'unknown' | 'any' | 'never' | 'object';
+
+const ERASING_KEYWORD: Readonly<Record<string, Erasure>> = {
+	TSUnknownKeyword: 'unknown',
+	TSAnyKeyword: 'any',
+	TSNeverKeyword: 'never',
+	TSObjectKeyword: 'object',
+};
+
+/** Layers that keep a value's type: parentheses, `!`, `satisfies`. */
+const TYPE_KEEPING = /^(ParenthesizedExpression|TSNonNullExpression|TSSatisfiesExpression)$/;
+
+/** The nodes that hold `type X = …` declarations: a module, a block, a namespace body. */
+const ALIAS_SCOPE = /^(Program|BlockStatement|TSModuleBlock|StaticBlock)$/;
+
+/** A type alias as declared: its type, and where it sits (its own scope chain). */
+interface DeclaredAlias {
+	type: AstNode;
+	ancestors: readonly AstNode[];
+	/** Its type parameters (`type Box<T> = T` → ['T']). */
+	params: readonly string[];
+	/** Each parameter's default (`type Box<T = unknown>` → [unknown]), null where none. */
+	defaults: readonly (AstNode | null)[];
+}
+
+/** A declaration as an alias: its type, its scope chain, its parameters and their defaults. */
+function declaredAlias(node: AstNode, type: AstNode, ancestors: readonly AstNode[]): DeclaredAlias {
+	const declaration = node.typeParameters as AstNode | null | undefined;
+	const params = (declaration?.params as AstNode[] | undefined) ?? [];
+	return {
+		type,
+		ancestors: [...ancestors, node],
+		params: typeParameterNames(node),
+		defaults: params.map((param) => (param.default as AstNode | null | undefined) ?? null),
+	};
+}
+
+/**
+ * Empty interfaces that MERGE with a declaration of their name, in the same scope, that ADDS
+ * members (`interface Foo { a: number } interface Foo {}`, `interface C {} class C { a = 1 }`):
+ * the merged type is not `{}`, so they are neither a top object type nor an erasure door. A
+ * merge of empties (`interface R {} interface R {}`, an empty class) or with a namespace (it
+ * adds values, never type members) is still `{}` and still counted.
+ */
+const MERGED_INTERFACES = new WeakSet<AstNode>();
+
+/** The declarations an interface can merge with by name. */
+const MERGING_DECLARATION = /^(TSInterfaceDeclaration|ClassDeclaration|TSModuleDeclaration)$/;
+
+/** Does this declaration add members to the merged INSTANCE type of its name? */
+function addsTypeMembers(node: AstNode): boolean {
+	const members = ((node.body as AstNode | undefined)?.body as AstNode[] | undefined) ?? [];
+	if (node.type === 'TSInterfaceDeclaration') {
+		return members.length > 0 || ((node.extends as AstNode[] | null | undefined) ?? []).length > 0;
+	}
+	if (node.type !== 'ClassDeclaration') return false;
+	return node.superClass != null || members.some(addsInstanceMember);
+}
+
+/**
+ * A class member that is part of the INSTANCE type: a non-static field, method or accessor;
+ * a constructor only through its parameter properties (`constructor(public a: number)`).
+ */
+function addsInstanceMember(member: AstNode): boolean {
+	if (member.static === true || member.type === 'StaticBlock') return false;
+	if (member.kind !== 'constructor') return true;
+	const value = member.value as AstNode | undefined;
+	const params = ((value?.params ?? member.params) as AstNode[] | undefined) ?? [];
+	return params.some((param) => param.type === 'TSParameterProperty');
+}
+
+/** An empty interface (no members, no `extends`) IS `{}`: the declaration stands for that type. */
+const EMPTY_OBJECT_TYPE: AstNode = { type: 'TSTypeLiteral', members: [] } as unknown as AstNode;
+
+/** The type a declaration names: a `type X = …` alias's, or `{}` for an empty interface. */
+function declaredType(node: AstNode): AstNode | null {
+	if (node.type === 'TSTypeAliasDeclaration') return node.typeAnnotation as AstNode;
+	if (node.type !== 'TSInterfaceDeclaration' || MERGED_INTERFACES.has(node)) return null;
+	const members = ((node.body as AstNode | undefined)?.body as AstNode[] | undefined) ?? [];
+	const heritage = (node.extends as AstNode[] | null | undefined) ?? [];
+	return members.length === 0 && heritage.length === 0 ? EMPTY_OBJECT_TYPE : null;
+}
+
+/** scope node → the aliases declared directly in it, by name. */
+type AliasScopes = Map<AstNode, Map<string, DeclaredAlias>>;
+
+/** Every `type X = …` of the file, filed under the scope that declares it. */
+function aliasScopes(program: AstNode): AliasScopes {
+	markMergedInterfaces(program);
+	const scopes: AliasScopes = new Map();
+	walkAst(program, [], (node, ancestors) => {
+		const name = identifierName(node.id as AstNode);
+		const type = declaredType(node);
+		if (type === null || name === null) return;
+		const scope = declaringScope(ancestors);
+		if (scope === undefined) return;
+		const declared = scopes.get(scope) ?? new Map<string, DeclaredAlias>();
+		declared.set(name, declaredAlias(node, type, ancestors));
+		scopes.set(scope, declared);
+	});
+	return scopes;
+}
+
+/** The nearest scope node that holds a declaration made at this point. */
+function declaringScope(ancestors: readonly AstNode[]): AstNode | undefined {
+	return [...ancestors].reverse().find((ancestor) => ALIAS_SCOPE.test(ancestor.type));
+}
+
+/** File every interface that shares its name with another merging declaration of its scope. */
+function markMergedInterfaces(program: AstNode): void {
+	const declarations = new Map<AstNode, Map<string, AstNode[]>>();
+	walkAst(program, [], (node, ancestors) => {
+		const name = identifierName(node.id as AstNode);
+		const scope = declaringScope(ancestors);
+		if (!MERGING_DECLARATION.test(node.type) || name === null || scope === undefined) return;
+		const named = declarations.get(scope) ?? new Map<string, AstNode[]>();
+		named.set(name, [...(named.get(name) ?? []), node]);
+		declarations.set(scope, named);
+	});
+	for (const named of declarations.values()) {
+		for (const nodes of named.values()) {
+			if (!nodes.some(addsTypeMembers)) continue;
+			for (const node of nodes) {
+				if (node.type === 'TSInterfaceDeclaration') MERGED_INTERFACES.add(node);
+			}
+		}
+	}
+}
+
+/** The type parameter names a node declares (`function f<T>`, `class C<T>`, `type B<T>`). */
+function typeParameterNames(node: AstNode): string[] {
+	const declaration = node.typeParameters as AstNode | null | undefined;
+	if (declaration?.type !== 'TSTypeParameterDeclaration') return [];
+	return (declaration.params as AstNode[]).map((param) =>
+		typeof param.name === 'string' ? param.name : (identifierName(param.name as AstNode) ?? ''),
+	);
+}
+
+/** The alias a type name means at this point: the nearest scope's, unless a type parameter shadows it. */
+function resolveAlias(
+	name: string,
+	ancestors: readonly AstNode[],
+	scopes: AliasScopes,
+): DeclaredAlias | null {
+	for (let at = ancestors.length - 1; at >= 0; at--) {
+		const node = ancestors[at] as AstNode;
+		if (typeParameterNames(node).includes(name)) return null;
+		const found = scopes.get(node)?.get(name);
+		if (found !== undefined) return found;
+	}
+	return null;
+}
+
+/** Where a type is read, for alias resolution: the scopes around it. */
+interface TypeSite {
+	ancestors: readonly AstNode[];
+	scopes: AliasScopes;
+	/**
+	 * Inside a generic alias's body, what each of its parameters was passed, as an erasure
+	 * (`Nullable<unknown>` reads `T | null` with T = unknown).
+	 */
+	bindings?: ReadonlyMap<string, Erasure | null>;
+}
+
+/** The erasure of a union: `any` absorbs, then `unknown`, then a top object type; `never` is absorbed. */
+function unionErasure(members: readonly (Erasure | null)[]): Erasure | null {
+	for (const kind of ['any', 'unknown', 'object'] as const) {
+		if (members.includes(kind)) return kind;
+	}
+	return null;
+}
+
+/**
+ * The erasure of an intersection: `never` or `any` anywhere in it decides; one made ONLY of
+ * erasing types reduces to `unknown` (all `unknown`) or a top object type (`unknown & {}`).
+ */
+function intersectionErasure(members: readonly (Erasure | null)[]): Erasure | null {
+	if (members.includes('never')) return 'never';
+	if (members.includes('any')) return 'any';
+	if (members.length === 0 || members.includes(null)) return null;
+	return members.every((member) => member === 'unknown') ? 'unknown' : 'object';
+}
+
+/** A type reference: `Object`, or the alias it resolves to here. */
+function referenceErasure(type: AstNode, site: TypeSite, depth: number): Erasure | null {
+	const name = identifierName(type.typeName as AstNode);
+	if (name === null) return null;
+	const args = typeArgumentsOf(type);
+	const alias = resolveAlias(name, site.ancestors, site.scopes);
+	if (alias === null) {
+		if (site.bindings?.has(name)) return site.bindings.get(name) ?? null;
+		return builtinErasure(name, args, site, depth);
+	}
+	// A generic alias is read with its arguments SUBSTITUTED: `type Nullable<T> = T | null`
+	// passed unknown is unknown; a missing argument takes the parameter's default.
+	// A default is read left to right, seeing the parameters before it (`<T, U = T>`).
+	const bindings = new Map<string, Erasure | null>();
+	alias.params.forEach((param, at) => {
+		const argument = args[at];
+		const fallback = alias.defaults[at] ?? null;
+		const erasure =
+			argument !== undefined
+				? erasureOf(argument, site, depth + 1)
+				: fallback === null
+					? null
+					: erasureOf(fallback, { ...aliasSite(alias, site), bindings }, depth + 1);
+		bindings.set(param, erasure);
+	});
+	return settled(alias, `erasure:${[...bindings.values()].join(',')}`, null, () =>
+		erasureOf(alias.type, { ...aliasSite(alias, site), bindings }),
+	);
+}
+
+/** Where an alias's own type is read: its declaration's scopes. */
+function aliasSite(alias: DeclaredAlias, site: TypeSite): TypeSite {
+	return { ancestors: alias.ancestors, scopes: site.scopes };
+}
+
+/**
+ * An alias's verdicts, computed ONCE per (declaration, arguments): its type is read in its own
+ * scope, so the answer does not depend on where it is referenced. Without the memo a recursive
+ * or much-shared alias (`type Json = string | Json[] | { [k: string]: Json }`) is re-walked at
+ * every reference — exponential.
+ *
+ * A CYCLE (`type A = B | unknown; type B = A | string`) is solved to a fixpoint, so the verdict
+ * does not depend on which alias is reached first: a reference back to an alias still being
+ * computed reads its provisional value (starting at "not erasing"), the alias is recomputed
+ * until that value is stable, and every verdict computed in between from a provisional value
+ * is left unmemoized (recomputed when next asked).
+ */
+interface Evaluation {
+	alias: DeclaredAlias;
+	key: string;
+	value: unknown;
+	/** Something read this alias's provisional value during the current round. */
+	cyclic: boolean;
+	/** This verdict read ANOTHER alias's provisional value: not final, not memoized. */
+	provisional: boolean;
+}
+
+const ALIAS_VERDICTS = new WeakMap<DeclaredAlias, Map<string, unknown>>();
+const EVALUATING: Evaluation[] = [];
+const FIXPOINT_ROUNDS = 8;
+
+function settled<V>(alias: DeclaredAlias, key: string, bottom: V, compute: () => V): V {
+	const memo = ALIAS_VERDICTS.get(alias) ?? new Map<string, unknown>();
+	ALIAS_VERDICTS.set(alias, memo);
+	if (memo.has(key)) return memo.get(key) as V;
+	const open = EVALUATING.findIndex((frame) => frame.alias === alias && frame.key === key);
+	if (open >= 0) {
+		const frame = EVALUATING[open] as Evaluation;
+		frame.cyclic = true;
+		for (const above of EVALUATING.slice(open + 1)) above.provisional = true;
+		return frame.value as V;
+	}
+	const frame: Evaluation = { alias, key, value: bottom, cyclic: false, provisional: false };
+	for (let round = 0; round < FIXPOINT_ROUNDS; round++) {
+		frame.cyclic = false;
+		EVALUATING.push(frame);
+		let next: V;
+		try {
+			next = compute();
+		} finally {
+			EVALUATING.pop();
+		}
+		const stable = !frame.cyclic || next === frame.value;
+		frame.value = next;
+		if (stable) break;
+	}
+	if (!frame.provisional) memo.set(key, frame.value);
+	return frame.value as V;
+}
+
+/** A reference's type arguments (`Box<unknown>` → [unknown]); Babel 8 `typeArguments`, 7 `typeParameters`. */
+function typeArgumentsOf(reference: AstNode): AstNode[] {
+	const holder = (reference.typeArguments ?? reference.typeParameters) as
+		| AstNode
+		| null
+		| undefined;
+	return (holder?.params as AstNode[] | undefined) ?? [];
+}
+
+/** For an IDENTITY generic (`type Box<T> = T`), the index of the parameter it hands back; else -1. */
+function identityParameter(alias: DeclaredAlias): number {
+	const body = alias.type;
+	if (body.type !== 'TSTypeReference' || typeArgumentsOf(body).length > 0) return -1;
+	return alias.params.indexOf(identifierName(body.typeName as AstNode) ?? '');
+}
+
+/** The built-in wrappers that hand back (a reshaping of) their argument's erasure. */
+const ERASURE_PRESERVING = new Set(['Partial', 'Required', 'Readonly', 'NonNullable', 'Awaited']);
+
+/** A global type name: `Object`, `Partial<unknown>` and its kin, `Array<unknown>`. */
+function builtinErasure(
+	name: string,
+	args: readonly AstNode[],
+	site: TypeSite,
+	depth: number,
+): Erasure | null {
+	if (name === 'Object') return 'object';
+	if (args.length !== 1) return null;
+	const inner = erasureOf(args[0], site, depth + 1);
+	if (ERASURE_PRESERVING.has(name)) return inner;
+	return name === 'Array' || name === 'ReadonlyArray' ? arrayErasure(inner) : null;
+}
+
+/**
+ * An array of an erasing element is itself an erasing step (`x as unknown[] as T[]`): of `any`
+ * it is `any`, of anything else erasing it is `unknown` (honest alone, a site when cast through).
+ */
+function arrayErasure(element: Erasure | null): Erasure | null {
+	if (element === null) return null;
+	return element === 'any' ? 'any' : 'unknown';
+}
+
+/**
+ * The erasure a type node names, or null for a real type: an erasing keyword, an empty type
+ * literal `{}`, `Object`, a union or intersection that reduces to one, or an alias of one —
+ * resolved by SCOPE (the nearest declaring block outward; a type parameter of the same name
+ * shadows it), chains followed.
+ */
+function erasureOf(type: AstNode | null | undefined, site: TypeSite, depth = 0): Erasure | null {
+	if (type == null || depth > 32) return null;
+	const keyword = ERASING_KEYWORD[type.type];
+	if (keyword !== undefined) return keyword;
+	const parts = (type.types as AstNode[] | undefined) ?? [];
+	switch (type.type) {
+		case 'TSParenthesizedType':
+			return erasureOf(type.typeAnnotation as AstNode, site, depth);
+		case 'TSTypeLiteral':
+			return (type.members as AstNode[]).length === 0 ? 'object' : null;
+		case 'TSUnionType':
+			return unionErasure(parts.map((part) => erasureOf(part, site, depth)));
+		case 'TSIntersectionType':
+			return intersectionErasure(parts.map((part) => erasureOf(part, site, depth)));
+		case 'TSTypeReference':
+			return referenceErasure(type, site, depth);
+		case 'TSArrayType':
+			return arrayErasure(erasureOf(type.elementType as AstNode, site, depth + 1));
+		case 'TSTypeOperator':
+			return erasureOf(type.typeAnnotation as AstNode, site, depth);
+		default:
+			return null;
+	}
+}
+
+/** Does `any` appear anywhere inside this type (`any[]`, `Record<string, any>`, a local alias of one)? */
+function containsAny(type: AstNode, site: TypeSite): boolean {
+	let found = false;
+	walkAst(type, [], (node) => {
+		found ||= node.type === 'TSAnyKeyword' || referencesAnyAlias(node, site);
+	});
+	return found;
+}
+
+/** A reference to a local alias whose own type holds `any` (`type Loose = Record<string, any>`). */
+function referencesAnyAlias(node: AstNode, site: TypeSite): boolean {
+	if (node.type !== 'TSTypeReference') return false;
+	const name = identifierName(node.typeName as AstNode) ?? '';
+	const alias = resolveAlias(name, site.ancestors, site.scopes);
+	return alias !== null && aliasHoldsAny(alias, site.scopes);
+}
+
+function aliasHoldsAny(alias: DeclaredAlias, scopes: AliasScopes): boolean {
+	return settled(alias, 'holds any', false, () =>
+		containsAny(alias.type, { ancestors: alias.ancestors, scopes }),
+	);
+}
+
+/** The operand of a cast below the parentheses, `!` and `satisfies` that keep its type. */
+function castOperand(cast: AstNode): AstNode | null {
+	let operand = (cast.expression as AstNode | undefined) ?? null;
+	while (operand !== null && TYPE_KEEPING.test(operand.type)) {
+		operand = operand.expression as AstNode;
+	}
+	return operand;
+}
+
+/** What one cast step does: the erasure it names, `holding any` (`any[]`), or null (a real type). */
+type CastStep = Erasure | 'holding any' | null;
+
+/** The steps that re-type anywhere on their own: a single cast to them is a site. */
+const RETYPES_ANYWHERE: ReadonlySet<CastStep> = new Set<CastStep>(['any', 'never', 'holding any']);
+
+/** What this cast step erases (or null), its type read in its own scope. */
+function stepOf(cast: AstNode, ancestors: readonly AstNode[], scopes: AliasScopes): CastStep {
+	const annotation = cast.typeAnnotation as AstNode;
+	const site: TypeSite = { ancestors: [...ancestors, cast], scopes };
+	return erasureOf(annotation, site) ?? (containsAny(annotation, site) ? 'holding any' : null);
+}
+
+/** How a step reads in a site message. */
+function stepLabel(step: Exclude<CastStep, null>): string {
+	return step === 'holding any' ? 'a type holding any' : step;
+}
+
+/** The cast this one is the FIRST step of (`(x as any) as T`), below type-keeping layers. */
+function outerCastOf(
+	ancestors: readonly AstNode[],
+): { cast: AstNode; ancestors: readonly AstNode[] } | null {
+	for (let at = ancestors.length - 1; at >= 0; at--) {
+		const parent = ancestors[at] as AstNode;
+		if (TYPE_KEEPING.test(parent.type)) continue;
+		return isCast(parent) ? { cast: parent, ancestors: ancestors.slice(0, at) } : null;
+	}
+	return null;
+}
+
+/**
+ * Is an erasing step already counted by the cast around it? The outer cast is a site of its
+ * own unless it only erases to `unknown` / a top object type (honest alone) — then the inner
+ * step must count, or wrapping it would hide it.
+ */
+function countedByOuter(ancestors: readonly AstNode[], scopes: AliasScopes): boolean {
+	const outer = outerCastOf(ancestors);
+	if (outer === null) return false;
+	const step = stepOf(outer.cast, outer.ancestors, scopes);
+	return step !== 'unknown' && step !== 'object';
+}
+
+/**
+ * An ERASURE DOOR: a declared type that exists to be cast through — an alias of an erasing
+ * type or of one holding `any` (`type Raw = unknown`, `type Loose = Record<string, any>`), an
+ * identity generic (`type Box<T> = T`), an empty interface. The census reads one file; a door
+ * declared in one module and cast through in another would be invisible at the cast, so the
+ * declaration itself is the site.
+ */
+function erasureDoor(
+	node: AstNode,
+	ancestors: readonly AstNode[],
+	scopes: AliasScopes,
+): string | null {
+	const type = declaredType(node);
+	if (type === null) return null;
+	const door = declaredAlias(node, type, ancestors);
+	const site: TypeSite = { ancestors: door.ancestors, scopes };
+	if (identityParameter(door) >= 0) return 'erasure door: an identity generic';
+	const erasure = erasureOf(type, site);
+	if (erasure !== null) return `erasure door: a type that is ${erasure}`;
+	return containsAny(type, site) ? 'erasure door: a type holding any' : null;
+}
+
+/** What a cast is as a type-erasing site, or null when it re-types nothing unchecked. */
+function erasingCastSite(
+	node: AstNode,
+	ancestors: readonly AstNode[],
+	scopes: AliasScopes,
+): string | null {
+	if (!isCast(node)) return null;
+	const step = stepOf(node, ancestors, scopes);
+	if (RETYPES_ANYWHERE.has(step)) {
+		if (countedByOuter(ancestors, scopes)) return null;
+		return step === 'holding any'
+			? 'cast to a type holding any'
+			: `cast to ${step} (assignable anywhere)`;
+	}
+	if (step !== null) return null;
+	const operand = castOperand(node);
+	if (operand === null || !isCast(operand)) return null;
+	const through = stepOf(operand, [...ancestors, node], scopes);
+	return through === null ? null : `double cast through ${stepLabel(through)}`;
+}
+
+/**
+ * Every TYPE-ERASING ASSERTION — a value re-typed with the type system switched off rather
+ * than consulted. `x as T` is checked (the compiler refuses unrelated types); these are not:
+ *   - a DOUBLE CAST: a cast to a real type whose operand (below parentheses, `!`,
+ *     `satisfies`) is a cast to an erasing type — `x as unknown as T`, `<T>(<unknown>x)`,
+ *     `(x as any) as T`, `x as {} as T`, `x as (unknown | null) as T`;
+ *   - a SINGLE cast to `any` / `never` (both assign anywhere) or to a type holding `any`
+ *     (`as any[]`, `as Record<string, any>`) — one step doing what the double cast does in two.
+ * An erasing type: `unknown`, `any`, `never`, a top object type (`{}`, `object`, `Object`), a
+ * union / intersection reducing to one, or the file's own alias of one, resolved by scope. A
+ * chain counts once per re-typing step; `x as unknown` (or `as {}`) alone is honest, and so is
+ * a double cast INTO an erasing type that is not `any` / `never` (`x as unknown as {}`).
+ */
+export function doubleCastCensus(file: string, source: string): FileCensus {
+	const census: FileCensus = { sites: [], problems: [] };
+	const { program, comments } = parseModule(file, source);
+	const scopes = aliasScopes(program);
+	walkAst(program, [], (node, ancestors) => {
+		const what = erasingCastSite(node, ancestors, scopes) ?? erasureDoor(node, ancestors, scopes);
+		if (what === null) return;
+		const fingerprint = fingerprintOf(source, node, comments, ancestors);
+		census.sites.push({ file, line: lineOf(node), what, fingerprint });
+	});
+	return census;
+}
+
+// ---------------------------------------------------------------------------
 // The per-file ratchets
 // ---------------------------------------------------------------------------
 
@@ -2304,6 +2803,19 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		counts:
 			'`JSON.parse(...)` results NOT decoded at the boundary — asserted to a type (`as T`, `<T>`, `as unknown as T`, `const v: T =`), bound or used untyped (implicit `any`), or `JSON.parse` handed on as a function; only `as unknown` / `: unknown`, a call argument (a decoder) or a discarded statement are honest',
 		measure: jsonParseCastCensus,
+	},
+	{
+		id: 'double_cast_baseline',
+		// Measured at the Q3.4 freeze, 2026-12-20. Lower it when the census shrinks.
+		totalCeiling: 173,
+		baseline: 'engineering/double_cast_baseline.json',
+		gate: 'test/unit/double_cast_census.test.ts',
+		counts:
+			'type-erasing assertions — a double cast (an assertion to a real type whose operand is a cast to an erasing type: `unknown` / `any` / `never` / `{}` / `object`, a union / intersection / built-in wrapper / array reducing to one, or a scoped local alias of one — `x as unknown as T`, `<T>(<unknown>x)`, `x as {} as T`), a single cast to `any` / `never` or a type holding `any` (assignable anywhere), and an erasure DOOR (a declared alias of an erasing or any-holding type, an identity generic, an empty interface); `x as unknown` alone is honest. The read path (src/core/section/read.ts) is zero-tier: its count may never rise, flag or not',
+		measure: doubleCastCensus,
+		zeroTier: ['src/core/section/read.ts'],
+		// Measured at the Q3.4 freeze, 2026-12-20 (plan: read.ts <= 3). Lower it when it shrinks.
+		zeroTierCeiling: { 'src/core/section/read.ts': 1 },
 	},
 ];
 
