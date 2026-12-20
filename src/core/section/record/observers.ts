@@ -310,6 +310,36 @@ function noteGuardFailure(guard: CascadeGuard | undefined, what: string, error: 
 	guard?.failures?.push(failureSentence(what, error));
 }
 
+/**
+ * MARK ON SUCCESS (P2-12). Every execute-once set of a guard (`recomputed`,
+ * `resaved`, `visited`) means "THIS operation already did it" — and a later
+ * reach of the same key is deduped on that word. So the key is claimed for the
+ * duration of `work` (a re-entrant reach while it runs dedups, as before) and
+ * RELEASED when `work` throws: a failed attempt did not do it. Without the
+ * release the next reach in the same operation — a converged branch, or the
+ * next obligation drained on the transaction's shared guard — was deduped as
+ * though done, wrote nothing, and its drain settled clean over a stale mirror.
+ * The failure propagates untouched (a `finally`, no catch) to the caller's
+ * containment, which logs, counts and records it on the drain's sink
+ * (noteGuardFailure).
+ */
+async function claimUntilSettled<T>(
+	claimed: Set<string>,
+	key: string,
+	work: () => Promise<T>,
+): Promise<T> {
+	claimed.add(key);
+	let settled = false;
+	try {
+		const outcome = await work();
+		settled = true;
+		return outcome;
+	} finally {
+		// the failure itself propagates untouched — only the claim is undone
+		if (!settled) claimed.delete(key);
+	}
+}
+
 /** The shared generation clock of one logical operation (CascadeGuard.generations). */
 export interface CascadeGenerations {
 	/** The last generation issued (0 = no derived write yet). */
@@ -318,6 +348,12 @@ export interface CascadeGenerations {
 	recomputedAt: Map<string, number>;
 	/** emitCascadeHop's visited key → the generation of the hop it last emitted. */
 	emittedAt: Map<string, number>;
+	/**
+	 * emitCascadeHop's visited key → the generations of its hops still PENDING or
+	 * DISPATCHED (a failed one leaves): the key stays visited, at the newest of
+	 * them, while any remains (P2-12) — planted on first claim.
+	 */
+	liveEmissions?: Map<string, Set<number>>;
 }
 
 /** The guard's generation clock — planted on first use (CascadeGuard.generations). */
@@ -329,6 +365,63 @@ function generationsOf(guard: CascadeGuard): CascadeGenerations {
 /** The depth ceiling — a backstop over a measured depth-≤2 graph. Exported
  * for the depth-budget gate in observer_cascade_native.test.ts. */
 export const MAX_CASCADE_DEPTH = 8;
+
+/**
+ * Mark a hop visited (and its emission generation) for the cascade — and hand
+ * back the RELEASE: MARK ON SUCCESS (P2-12, claimUntilSettled's rule), a hop that
+ * failed did not dispatch, so a converged branch reaching this node later must
+ * retry it instead of skipping it as converged. One key can hold several claims
+ * (a newer generation re-emits it before the older hop ran — both deferred to the
+ * commit lane): the release withdraws only ITS generation, and the key stays
+ * visited, at the newest generation still pending or dispatched, while any is.
+ */
+function claimHopVisit(
+	guard: CascadeGuard,
+	generations: CascadeGenerations,
+	key: string,
+	hopGeneration: number,
+): () => void {
+	generations.liveEmissions ??= new Map();
+	const live = generations.liveEmissions.get(key) ?? new Set<number>();
+	generations.liveEmissions.set(key, live.add(hopGeneration));
+	guard.visited.add(key);
+	generations.emittedAt.set(key, hopGeneration);
+	return () => {
+		live.delete(hopGeneration);
+		if (live.size > 0) {
+			generations.emittedAt.set(key, Math.max(...live));
+			return;
+		}
+		generations.liveEmissions?.delete(key);
+		guard.visited.delete(key);
+		generations.emittedAt.delete(key);
+	};
+}
+
+/** The guard a hop's own dispatch runs under: the parent's shared sets, one level deeper. */
+function childGuardOf(
+	guard: CascadeGuard,
+	generations: CascadeGenerations,
+	hopGeneration: number,
+	depth: number,
+	chainLabel: string,
+): CascadeGuard {
+	return {
+		maxDepth: guard.maxDepth,
+		visited: guard.visited,
+		recomputed: guard.recomputed,
+		// planted on the parent first, so siblings and descendants share ONE set
+		resaved: resavedSetOf(guard),
+		verbatim: guard.verbatim,
+		written: guard.written,
+		generations,
+		inputSeq: hopGeneration,
+		depth,
+		chain: [...guard.chain, chainLabel],
+		failures: guard.failures,
+		...(guard.replay !== undefined ? { replay: guard.replay } : {}),
+	};
+}
 
 /**
  * Emit one cascade hop: guard-check (visited + depth budget), then either run
@@ -406,25 +499,20 @@ export async function emitCascadeHop(
 		incrementCounter('observers_cascade_depth_exceeded');
 		return;
 	}
-	guard.visited.add(key);
-	generations.emittedAt.set(key, hopGeneration);
-	const childGuard: CascadeGuard = {
-		maxDepth: guard.maxDepth,
-		visited: guard.visited,
-		recomputed: guard.recomputed,
-		// planted on the parent first, so siblings and descendants share ONE set
-		resaved: resavedSetOf(guard),
-		verbatim: guard.verbatim,
-		written: guard.written,
-		generations,
-		inputSeq: hopGeneration,
-		depth: nextDepth,
-		chain: [...guard.chain, chainLabel],
-		failures: guard.failures,
-		...(guard.replay !== undefined ? { replay: guard.replay } : {}),
+	const release = claimHopVisit(guard, generations, key, hopGeneration);
+	const childGuard = childGuardOf(guard, generations, hopGeneration, nextDepth, chainLabel);
+	const hop = async (): Promise<void> => {
+		const ran = await runObserverCascadeHop(
+			observerTipo,
+			sectionTipo,
+			sectionId,
+			userId,
+			now,
+			childGuard,
+			removed,
+		);
+		if (ran !== true) release(); // MARK ON SUCCESS (P2-12): a failed hop is not "visited"
 	};
-	const hop = () =>
-		runObserverCascadeHop(observerTipo, sectionTipo, sectionId, userId, now, childGuard, removed);
 	if (isInTransaction()) {
 		if (!registerCommitAction(hop)) {
 			// The commit lane refused the registration: the ambient tx context is
@@ -477,6 +565,9 @@ function isNewerHop(
  * are swallowed LOUDLY — permitted precisely because the hop owns every
  * transaction it opens (an ambient tx would be poisoned by a swallowed error;
  * that is what the assert forbids).
+ *
+ * Answers `true` when the hop DISPATCHED; a failed hop (logged, counted, noted
+ * on the guard) answers nothing, so its emitter releases the node (P2-12).
  */
 export async function runObserverCascadeHop(
 	observerTipo: string,
@@ -486,7 +577,7 @@ export async function runObserverCascadeHop(
 	now: Date,
 	guard: CascadeGuard,
 	removed: readonly unknown[] = [],
-): Promise<void> {
+): Promise<true | undefined> {
 	if (isInTransaction()) {
 		incrementCounter('observers_cascade_in_transaction_refused');
 		throw new DedaloError('internal.invariant', {
@@ -523,6 +614,7 @@ export async function runObserverCascadeHop(
 			now,
 			guard,
 		);
+		return true;
 	} catch (error) {
 		// Hop-owned containment (B6): safe to swallow ONLY because the assert
 		// above guarantees no ambient transaction can be poisoned. Loud + counted.
@@ -1158,22 +1250,25 @@ export async function recomputeMirrorAndHop(
 	) {
 		return undefined;
 	}
-	guard.recomputed.add(key);
-	const outcome = await recomputeExternalRelation(
-		observerTipo,
-		sectionTipo,
-		sectionId,
-		userId,
-		now,
-		// The full law persists, drops included (2026-08-06). The only thing that
-		// can still withhold a drop is a DEGRADED SEED, and the kernel derives
-		// that for itself — see recomputeExternalRelation. A record born VERBATIM
-		// in this operation keeps its snapshot's stamps (CascadeGuard.verbatim).
-		{
-			...verbatimStampOptions(guard, sectionTipo, sectionId),
-			...lockTimeoutOption(bound),
-			...(bound.classes === undefined ? {} : { classes: bound.classes }),
-		},
+	// Claimed, never pre-marked (P2-12): a recompute that THROWS is released, so
+	// the next reach of this slot in the operation recomputes instead of deduping.
+	const outcome = await claimUntilSettled(guard.recomputed, key, () =>
+		recomputeExternalRelation(
+			observerTipo,
+			sectionTipo,
+			sectionId,
+			userId,
+			now,
+			// The full law persists, drops included (2026-08-06). The only thing that
+			// can still withhold a drop is a DEGRADED SEED, and the kernel derives
+			// that for itself — see recomputeExternalRelation. A record born VERBATIM
+			// in this operation keeps its snapshot's stamps (CascadeGuard.verbatim).
+			{
+				...verbatimStampOptions(guard, sectionTipo, sectionId),
+				...lockTimeoutOption(bound),
+				...(bound.classes === undefined ? {} : { classes: bound.classes }),
+			},
+		),
 	);
 	if (outcome.wrote === true) {
 		// A DERIVED write: the next generation, announced by its hop.
@@ -1381,7 +1476,21 @@ export async function resaveObserverThroughSaveRules(
 	const resaved = resavedSetOf(guard);
 	const key = `resave|${observerTipo}|${sectionTipo}|${sectionId}`;
 	if (resaved.has(key)) return 'deduped';
-	resaved.add(key);
+	// Claimed, released on a throw (P2-12): 'deduped' means a re-save that RAN.
+	return claimUntilSettled(resaved, key, () =>
+		resaveClaimedObserver(observerTipo, sectionTipo, sectionId, userId, now, guard),
+	);
+}
+
+/** resaveObserverThroughSaveRules past its dedup — the claimed re-save. */
+async function resaveClaimedObserver(
+	observerTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<ObserverResaveOutcome> {
 	if (!(await hostsObserver(observerTipo, sectionTipo))) return 'not_host';
 	// The cheap pre-gate BEFORE the row lock: an identity-rule key (every relay
 	// edge whose observer declares no order) takes no FOR UPDATE transaction and
@@ -1393,6 +1502,7 @@ export async function resaveObserverThroughSaveRules(
 	// CONVENTIONS §2 rationale 1 (cycle-breaking at the chokepoint seam):
 	// section_record/ → obligation_ledger → this module, like every other
 	// door this file reaches there.
+	// lazy:cycle section_record/ reaches this module back through obligation_ledger
 	const { applyKeySaveRules, persistObserverResaveKeys } = await import(
 		'../../section_record/index.ts'
 	);
@@ -1608,7 +1718,22 @@ export async function applyRefreshDataClear(
 	const resaved = resavedSetOf(guard);
 	const key = `refresh|${observerTipo}|${sectionTipo}|${sectionId}`;
 	if (resaved.has(key)) return { kind: 'deduped' };
-	resaved.add(key);
+	// Claimed, released on a throw (P2-12): 'deduped' means a clear that RAN.
+	return claimUntilSettled(resaved, key, () =>
+		applyClaimedRefreshClear(observerTipo, target, userId, now, guard),
+	);
+}
+
+/** applyRefreshDataClear past its dedup — the claimed clear. */
+async function applyClaimedRefreshClear(
+	observerTipo: string,
+	target: { section_tipo: string; section_id: number },
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<RefreshDataClearOutcome> {
+	const sectionTipo = target.section_tipo;
+	const sectionId = target.section_id;
 	if (guard.written?.has(`${observerTipo}|${sectionTipo}|${String(sectionId)}`) === true) {
 		incrementCounter('observers_refresh_data_skipped');
 		return { kind: 'self_written' };
@@ -1622,6 +1747,7 @@ export async function applyRefreshDataClear(
 	const { table, jsonbColumn } = storage;
 	// CONVENTIONS §2 rationale 1 (cycle-breaking at the chokepoint seam), as
 	// every other door this file reaches there.
+	// lazy:cycle section_record/ reaches this module back through obligation_ledger
 	const { persistObserverResaveKeys } = await import('../../section_record/index.ts');
 	const writeTarget = { table, sectionTipo, sectionId };
 	return withTransaction(async (): Promise<RefreshDataClearOutcome> => {

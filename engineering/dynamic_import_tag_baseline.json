@@ -186,7 +186,7 @@
 		"src/core/section/record/external_laws/source_overwrite.ts": 3,
 		"src/core/section/record/external_refresh.ts": 1,
 		"src/core/section/record/observer_subscriptions.ts": 3,
-		"src/core/section/record/observers.ts": 33,
+		"src/core/section/record/observers.ts": 31,
 		"src/core/section/record/record_defaults.ts": 9,
 		"src/core/section/record/resolve_echo.ts": 2,
 		"src/core/section/record/save_component.ts": 22,
@@ -265,7 +265,7 @@
 	},
 	"summary": {
 		"files": 260,
-		"total": 1484
+		"total": 1482
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": [
@@ -1707,7 +1707,6 @@
 		"src/core/section/record/observers.ts": [
 			"03c9b5a4ac6d",
 			"0a1a0ac34fcb",
-			"0b7a1231bb25",
 			"0e2f9713217f",
 			"1b6610079661",
 			"29bab79d0556",
@@ -1734,7 +1733,6 @@
 			"d8607d8282c0",
 			"d999dbde7cce",
 			"dabe9d4ce012",
-			"dec691fee383",
 			"ea500496e5d3",
 			"fa5551793c5e",
 			"fdf07293177f"

@@ -84,12 +84,13 @@
 // observer_subscriptions.ts `touchesScratchObserverNamespace` excludes from the
 // contract diagnostics, so renaming them would redden the registry gate.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { recordTimeMachine } from '../../src/core/db/time_machine.ts';
+import * as related from '../../src/core/relations/related.ts';
 import { dbTimestamp } from '../../src/core/section/record/create_record.ts';
 import {
 	type CascadeGuard,
@@ -992,6 +993,73 @@ describe('depth budget — the backstop refusal', () => {
 		expect((getCounters().observers_cascade_depth_exceeded ?? 0) - depthBefore).toBe(1);
 		expect((getCounters().observers_cascade_cycle_refused ?? 0) - cycleBefore).toBe(0);
 		expect(guard.visited.size).toBe(0);
+	}, 20000);
+});
+
+describe('mark on success — a hop that FAILED is not visited (P2-12)', () => {
+	test('a hop whose dispatch throws is released: the same node emitted again under the guard runs, never "converged"', async () => {
+		const guard: CascadeGuard = {
+			depth: 0,
+			maxDepth: MAX_CASCADE_DEPTH,
+			visited: new Set(),
+			recomputed: new Set(),
+			chain: [`p2_12@${REF_SECTION}/${REF_A}`],
+			failures: [],
+		};
+		// FAULT: the hop's read of the observer's current value throws
+		const spy = spyOn(related, 'getStoredWithReferences').mockImplementation(async () => {
+			throw new Error('observer_cascade_native: planted hop read failure (P2-12)');
+		});
+		const hopFailed = getCounters().observers_cascade_hop_failed ?? 0;
+		try {
+			await emitCascadeHop(guard, RELAY, 'relay', TERM_SECTION, TERM_A, -1, new Date());
+		} finally {
+			spy.mockRestore();
+		}
+		// FLOOR: the fault fired (counted, recorded on the drain sink)
+		expect((getCounters().observers_cascade_hop_failed ?? 0) - hopFailed).toBe(1);
+		expect(guard.failures).toHaveLength(1);
+		// released: the node is not claimed by a hop that never dispatched
+		expect(guard.visited.size).toBe(0);
+		// the same node again under the SAME guard dispatches — never deduped as converged
+		const converged = getCounters().observers_cascade_converged_skipped ?? 0;
+		await emitCascadeHop(guard, RELAY, 'relay', TERM_SECTION, TERM_A, -1, new Date());
+		expect((getCounters().observers_cascade_converged_skipped ?? 0) - converged).toBe(0);
+		expect(guard.visited.has(`${RELAY}|relay|${TERM_SECTION}|${TERM_A}`)).toBe(true);
+		expect(guard.failures).toHaveLength(1);
+	}, 20000);
+	test('a NEWER hop of a node that already DISPATCHED failing withdraws only itself — the node stays visited', async () => {
+		const key = `${RELAY}|relay|${TERM_SECTION}|${TERM_A}`;
+		const guard: CascadeGuard = {
+			depth: 0,
+			maxDepth: MAX_CASCADE_DEPTH,
+			visited: new Set(),
+			recomputed: new Set(),
+			chain: [`p2_12_newer@${REF_SECTION}/${REF_A}`],
+			failures: [],
+		};
+		// generation 1 dispatches
+		await emitCascadeHop(guard, RELAY, 'relay', TERM_SECTION, TERM_A, -1, new Date(), [], 1);
+		expect(guard.visited.has(key)).toBe(true);
+		expect(guard.generations?.emittedAt.get(key)).toBe(1);
+		// generation 2 (a newer derived write) re-emits it, and its hop FAILS
+		const spy = spyOn(related, 'getStoredWithReferences').mockImplementation(async () => {
+			throw new Error('observer_cascade_native: planted newer-hop read failure (P2-12)');
+		});
+		try {
+			await emitCascadeHop(guard, RELAY, 'relay', TERM_SECTION, TERM_A, -1, new Date(), [], 2);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(guard.failures, 'FLOOR: the newer hop failed').toHaveLength(1);
+		// the failure withdraws generation 2 only: generation 1 DID dispatch
+		expect(guard.visited.has(key)).toBe(true);
+		expect(guard.generations?.emittedAt.get(key)).toBe(1);
+		// and generation 2 is not claimed: re-emitted, it runs again
+		const converged = getCounters().observers_cascade_converged_skipped ?? 0;
+		await emitCascadeHop(guard, RELAY, 'relay', TERM_SECTION, TERM_A, -1, new Date(), [], 2);
+		expect((getCounters().observers_cascade_converged_skipped ?? 0) - converged).toBe(0);
+		expect(guard.generations?.emittedAt.get(key)).toBe(2);
 	}, 20000);
 });
 

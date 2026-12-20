@@ -2975,7 +2975,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'dynamic_import_tag_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 1484,
+		totalCeiling: 1482,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:

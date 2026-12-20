@@ -31,7 +31,10 @@
  *    relation column (two hops: the term leaf → the target's autocomplete → the
  *    host; the intermediate is re-saved through identity rules — no write, no
  *    TM row); a host already in order is not written; a guard at maxDepth
- *    stops the hop loudly; a host revisited under one guard is not re-written.
+ *    stops the hop loudly; a host revisited under one guard is not re-written
+ *    — but a re-save that THREW is not "done": the guard releases it, and the
+ *    same host reached again under that guard re-sorts (P2-12, mark on success;
+ *    red before: 'deduped' over the unsorted host).
  *
  *  - BACKFILL: the `portal_declared_order` reconcile at the ontology-change
  *    point — a portal node whose `order` declaration projectOntologyNode or
@@ -1483,6 +1486,51 @@ describe('observer re-sort — editing a target re-sorts its hosts, no host save
 				freshGuard(),
 			),
 		).toBe('not_host');
+	}, 30000);
+
+	test('P2-12 a re-save that THROWS is released on its guard: the same host reached again under it re-sorts', async () => {
+		const host = await scratchIn(HOST_SECTION);
+		await assertTestDatabase('portal_order_native released re-save seed');
+		await sql.unsafe(
+			`UPDATE ${TABLE}
+			 SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($2::text, $3::text::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $4`,
+			[
+				HOST_SECTION,
+				HOSTED,
+				JSON.stringify([
+					relLocator(HOSTED, SECTION, oscar, 1),
+					relLocator(HOSTED, SECTION, november, 2),
+				]),
+				host,
+			],
+		);
+		const guard = freshGuard();
+		const target = { section_tipo: HOST_SECTION, section_id: host };
+		// FAULT: the rank throws on this host's first attempt
+		const spy = spyOn(orderLocators, 'sortByDeclaredOrder').mockImplementation(async () => {
+			throw new DedaloError('request.invalid_tipo', { message: 'planted rank failure (P2-12)' });
+		});
+		let first: string;
+		try {
+			first = await resaveObserverThroughSaveRules(HOSTED, target, USER_ID, new Date(), guard).then(
+				(outcome) => `resolved:${outcome}`,
+				(error: unknown) => (error as { code?: string }).code ?? String(error),
+			);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(first).toBe('request.invalid_tipo');
+		expect(idsOf(await storedAt(HOST_SECTION, host, HOSTED))).toEqual([oscar, november]);
+		// the same host, the SAME guard: re-sorted — never deduped over a failed attempt
+		expect(await resaveObserverThroughSaveRules(HOSTED, target, USER_ID, new Date(), guard)).toBe(
+			'written',
+		);
+		expect(idsOf(await storedAt(HOST_SECTION, host, HOSTED))).toEqual([november, oscar]);
+		// …and once it RAN, the guard dedups it as before
+		expect(await resaveObserverThroughSaveRules(HOSTED, target, USER_ID, new Date(), guard)).toBe(
+			'deduped',
+		);
 	}, 30000);
 
 	test('a re-save that THROWS is isolated per target: the next host still re-sorts, counted observers_resave_failed, the propagation is not failed', async () => {

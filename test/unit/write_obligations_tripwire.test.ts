@@ -142,6 +142,8 @@ const U = {
 	resaveObserverThroughSaveRules: `${OBSERVERS}#resaveObserverThroughSaveRules`,
 	resaveIsolated: `${OBSERVERS}#resaveIsolated`,
 	applyRefreshDataClear: `${OBSERVERS}#applyRefreshDataClear`,
+	resaveClaimedObserver: `${OBSERVERS}#resaveClaimedObserver`,
+	applyClaimedRefreshClear: `${OBSERVERS}#applyClaimedRefreshClear`,
 	dispatchRefreshData: `${OBSERVERS}#dispatchRefreshData`,
 	refreshExternalMirror: `${OBSERVERS}#refreshExternalMirror`,
 	maybeRefreshExternal: `${EXTERNAL_REFRESH}#maybeRefreshExternal`,
@@ -631,8 +633,20 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.persistObserverResaveKeys,
-		allowed: [U.resaveObserverThroughSaveRules, U.applyRefreshDataClear],
+		allowed: [U.resaveClaimedObserver, U.applyClaimedRefreshClear],
 		why: 'the SECOND cascade-owned entry (portal order model — WC-2026-08-02-observer-relay-writes-nothing addendum): an observer re-written by its OWN edge, WITHOUT a ledger entry (the dispatch hops it itself) — the default branch re-saving an observer its own save rules change, and the refresh_data perform clearing the observer on its host (WC-2026-11-13-observer-refresh-data); only those two may skip the ledger this way.',
+	},
+	{
+		// P2-12 (mark on success): the claimed bodies are reached ONLY through their
+		// dedup doors, which claim the key for the run and release it on a throw.
+		target: U.resaveClaimedObserver,
+		allowed: [U.resaveObserverThroughSaveRules],
+		why: "the claimed re-save runs only behind resaveObserverThroughSaveRules' dedup claim (claimUntilSettled): a second caller would re-save an observer outside the guard's execute-once set — twice per operation, or after a failure was released for retry.",
+	},
+	{
+		target: U.applyClaimedRefreshClear,
+		allowed: [U.applyRefreshDataClear],
+		why: "the claimed clear runs only behind applyRefreshDataClear's dedup claim (claimUntilSettled): a second caller would clear an observer outside the guard's execute-once `written` set — twice per operation, or after a failure was released for retry.",
 	},
 	{
 		target: U.applyRefreshDataClear,

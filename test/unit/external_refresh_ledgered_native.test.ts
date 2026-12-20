@@ -31,13 +31,26 @@
  *       → red).
  * Mutant (refreshExternalMirror back to recomputeMirrorAndHop + the
  * cascade-owned write) → L1 and L2 red: no row is ever written.
+ *
+ *   M1  MARK ON SUCCESS (P2-12): a mirror recompute that THROWS (fault: the
+ *       TERM row held FOR UPDATE by another transaction, the bounded lock wait
+ *       runs out — 55P03) is released on the operation's guard and rethrown to
+ *       the caller's containment; the next reach of the same slot under the SAME guard
+ *       recomputes and the mirror converges. Red before: the key was marked
+ *       before the recompute, so the second reach was deduped (`undefined`) and
+ *       the mirror stayed stale with the drain none the wiser.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
-import { refreshExternalMirror } from '../../src/core/section/record/observers.ts';
+import {
+	type CascadeGuard,
+	MAX_CASCADE_DEPTH,
+	recomputeMirrorAndHop,
+	refreshExternalMirror,
+} from '../../src/core/section/record/observers.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	OBSERVER_OBLIGATION_KIND,
@@ -299,5 +312,70 @@ describe('the refresh door owes its observers through the ledger (RCZ-087)', () 
 		expect(await addresses(TERM, TERM_ID, MIRROR)).toEqual([`${REF}/${REF_ID}`]);
 		expect(await addresses(REF, REF_ID, SECOND)).toEqual([`${TERM}/${TERM_ID}`]);
 		expect(await termTasks()).toEqual([]);
+	}, 60_000);
+});
+
+/** Hold the TERM row FOR UPDATE in another transaction while `during` runs. */
+async function whileTermRowHeld<T>(during: () => Promise<T>): Promise<T> {
+	const table = (await getMatrixTableFromTipo(TERM)) ?? 'matrix';
+	let release = (): void => undefined;
+	const released = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let markHeld = (): void => undefined;
+	const held = new Promise<void>((resolve) => {
+		markHeld = resolve;
+	});
+	const holder = withTransaction(async () => {
+		await sql.unsafe(
+			`SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+			[TERM, TERM_ID],
+		);
+		markHeld();
+		await released;
+	});
+	await held;
+	try {
+		return await during();
+	} finally {
+		release();
+		await holder;
+	}
+}
+
+describe('mark on success: a failed recompute is not "done" (P2-12)', () => {
+	test('M1 a recompute that throws is released; the next reach on the same guard recomputes', async () => {
+		await plantRaw(TERM, TERM_ID, MIRROR, []);
+		await plantRaw(REF, REF_ID, SECOND, []);
+		const guard: CascadeGuard = {
+			depth: 0,
+			maxDepth: MAX_CASCADE_DEPTH,
+			visited: new Set(),
+			recomputed: new Set(),
+			verbatim: new Set(),
+			written: new Set(),
+			chain: ['p2_12:m1'],
+		};
+		const reach = () =>
+			recomputeMirrorAndHop(MIRROR, TERM, TERM_ID, ACTOR, new Date(), guard, 'on-write', {
+				lockTimeout: '200ms',
+			});
+		// FAULT: the row is locked elsewhere — the bounded wait runs out (55P03)
+		const first = await whileTermRowHeld(() =>
+			reach().then(
+				() => 'resolved',
+				(error: unknown) => (error as { code?: string }).code ?? String(error),
+			),
+		);
+		expect(first, 'the fault did not fire: the recompute was not refused').not.toBe('resolved');
+		expect(await addresses(TERM, TERM_ID, MIRROR)).toEqual([]);
+		// released — the guard does not claim a recompute that never ran
+		expect(guard.recomputed.has(`${MIRROR}|${TERM}|${TERM_ID}`)).toBe(false);
+		// the second reach under the SAME guard recomputes (never deduped to undefined)
+		const second = await reach();
+		expect(second, 'deduped as though the failed attempt had run').toBeDefined();
+		expect((second as { wrote?: boolean }).wrote).toBe(true);
+		expect(await addresses(TERM, TERM_ID, MIRROR)).toEqual([`${REF}/${REF_ID}`]);
+		expect(guard.recomputed.has(`${MIRROR}|${TERM}|${TERM_ID}`)).toBe(true);
 	}, 60_000);
 });

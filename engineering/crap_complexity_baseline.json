@@ -5,13 +5,13 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1447,
-		"functions": 27247,
-		"functionsOverCap": 1203,
-		"filesOverCap": 415,
+		"files": 1451,
+		"functions": 27293,
+		"functionsOverCap": 1202,
+		"filesOverCap": 414,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7723,
+		"complexityExcess": 7721,
 		"lengthExcess": 19128
 	},
 	"ledger": [
@@ -437,6 +437,14 @@
 			"complexityExcess": 7723,
 			"lengthExcess": 19128,
 			"reason": "Q2 peer facades (2026-12-20): publishApiConfig moved to src/external/api/publish.ts at 13; buildIdentifyByImage/buildGetProposals +1 statement each (loadSources seam); re-frozen on HEAD 191f1df55c + Q2"
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1202,
+			"filesOverCap": 414,
+			"functionsOverLength": 215,
+			"complexityExcess": 7721,
+			"lengthExcess": 19128
 		}
 	],
 	"files": {
@@ -489,7 +497,6 @@
 		"src/config/render.ts": 16,
 		"src/config/writable_roots.ts": 17,
 		"src/core/ai/model_store.ts": 10,
-		"src/core/api/access_log.ts": 7,
 		"src/core/api/dedalo_files.ts": 9,
 		"src/core/api/dispatch.ts": 19,
 		"src/core/api/handlers/dd_component_3d_api.ts": 10,
@@ -978,11 +985,11 @@
 	},
 	"debt": {
 		"complexity": {
-			"1": 243,
+			"1": 242,
 			"2": 193,
 			"3": 146,
-			"4": 111,
-			"5": 82,
+			"4": 112,
+			"5": 81,
 			"6": 68,
 			"7": 55,
 			"8": 40,
