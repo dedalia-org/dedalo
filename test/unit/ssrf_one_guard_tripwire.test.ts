@@ -43,10 +43,8 @@
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { basename, dirname, join as joinPosix, normalize as normalizePosix } from 'node:path/posix';
-import { parse } from '@babel/parser';
-import { Glob } from 'bun';
+import { join } from 'node:path';
+import { basename, dirname } from 'node:path/posix';
 import type { DedaloError } from '../../src/core/errors/index.ts';
 import * as harvestModule from '../../src/core/harvest/harvest.ts';
 import { extractRfc6052Ipv4, packCidr } from '../../src/core/security/ip_address.ts';
@@ -67,12 +65,28 @@ import { isSafeLocalAsrUrl } from '../../src/core/tools/transcription_local_asr.
 // dd_mcp_api.ts, because the literal 'image/*' opens a block comment that runs
 // to the next `*/` — and a marker planted in that window scanned as absent.
 import {
+	type AstNode,
 	isNameOnly,
+	literalSpecifier,
+	nameOf,
 	patternNames,
 	readsProperty,
 	TYPE_POSITION,
 	walkAst,
 } from '../helpers/ast_walk.ts';
+import {
+	engineTreeFiles,
+	type LocalRef,
+	loadedSpecifier,
+	type ModuleLinks,
+	parseLinks,
+	parseProgram,
+	resolveSpecifier,
+	SCRIPT_TREE_FLOOR,
+	scriptTreeFiles,
+	trackedGap,
+	trackedScriptFiles,
+} from '../helpers/door_census.ts';
 import {
 	HARVEST_ARMING_BINDERS,
 	HARVEST_ARMING_DOOR,
@@ -212,27 +226,25 @@ const PRIVATE_CHANNEL_DOORS: Record<string, string> = {
 		'reader. Policed by publication_host_door_tripwire and publication_host_transport_native.',
 };
 
-/** The operator scripts (`scripts/**`), read like `sourceFiles` — for a census that must see them too. */
+/**
+ * The operator scripts (`scripts/**`), read like `sourceFiles` — for a census that must see
+ * them too. The walk is the shared census toolkit's (test/helpers/door_census.ts).
+ */
 function scriptFiles(): { file: string; code: string }[] {
-	return [...new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, 'scripts') })].map((match) => {
-		const file = `scripts/${match}`;
-		return { file, code: stripComments(readFileSync(join(REPO_ROOT, file), 'utf8')) };
-	});
+	return scriptTreeFiles().map(({ file, source }) => ({ file, code: stripComments(source) }));
 }
 
-/** `code`: comments stripped, literals kept. `blanked`: literal bodies blanked too. */
+/**
+ * Every non-test `.ts` under src/ and tools/ — the shared census toolkit's floored walk
+ * (test/helpers/door_census.ts). `code`: comments stripped, literals kept. `blanked`:
+ * literal bodies blanked too.
+ */
 function sourceFiles(): { file: string; code: string; blanked: string }[] {
-	const files: { file: string; code: string; blanked: string }[] = [];
-	for (const dir of ['src', 'tools'] as const) {
-		for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
-			if (match.endsWith('.test.ts')) continue;
-			const file = relative(REPO_ROOT, join(REPO_ROOT, dir, match));
-			const source = readFileSync(join(REPO_ROOT, file), 'utf8');
-			const blanked = stripComments(source, { blankStrings: true, blankRegexBodies: true });
-			files.push({ file, code: stripComments(source), blanked });
-		}
-	}
-	return files.sort((a, b) => a.file.localeCompare(b.file));
+	return engineTreeFiles().map(({ file, source }) => ({
+		file,
+		code: stripComments(source),
+		blanked: stripComments(source, { blankStrings: true, blankRegexBodies: true }),
+	}));
 }
 
 describe('outbound SSRF: one guard', () => {
@@ -246,6 +258,12 @@ describe('outbound SSRF: one guard', () => {
 		// A glob that silently matched nothing would make every census below pass.
 		expect(scanned.length).toBeGreaterThan(400);
 		expect(scanned.some((entry) => entry.file === GUARD)).toBe(true);
+		// The scripts/ corpus the arming, seam and hop-vetter censuses also read: floored and
+		// proved ⊇ the git index, or an empty walk would pass every one of them.
+		expect(scriptTreeFiles().length).toBeGreaterThan(SCRIPT_TREE_FLOOR);
+		expect(
+			trackedGap(scriptTreeFiles(), trackedScriptFiles(), (file) => file.endsWith('.ts')),
+		).toEqual([]);
 		// And the stripper must not blind it: the file whose 'image/*' literal ate
 		// 71 lines under the old regex stripper must still scan at full length.
 		const mcp = scanned.find((e) => e.file.endsWith('dd_mcp_api.ts'));
@@ -1665,37 +1683,6 @@ const HARVEST_DOOR_GATES: ReadonlySet<string> = new Set([
  * configured service belongs in engine code (`src/core/tools/translation.ts`).
  */
 
-type AstNode = { type: string; [key: string]: unknown };
-
-/** One runtime binding a module takes from another. `imported` '*' = the whole namespace. */
-interface ImportLink {
-	specifier: string;
-	imported: string;
-	local: string | null;
-}
-
-/** `export { a as b } from`, `export * as ns from` (imported '*'), `export * from` (exported '*'). */
-interface ReExportLink {
-	specifier: string;
-	imported: string;
-	exported: string;
-}
-
-/** A local binding (or a namespace member of one) exported under a name. */
-interface LocalRef {
-	local: string;
-	member: string | null;
-}
-
-interface ModuleLinks {
-	imports: ImportLink[];
-	reexports: ReExportLink[];
-	localExports: Array<LocalRef & { exported: string }>;
-	/** Top-level `const x = y` / `const x = ns.y` — one module-internal rename. */
-	aliases: Map<string, LocalRef>;
-	opaque: boolean;
-}
-
 type Exposure = Map<string, Set<string>>;
 
 interface CensusState {
@@ -1705,177 +1692,6 @@ interface CensusState {
 	links: Map<string, ModuleLinks>;
 	/** For each door-CARRYING module: export name → the doors it hands out. */
 	exposure: Map<string, Exposure>;
-}
-
-/** An identifier or string-literal name (`import { 'x' as y }` is legal). */
-function nameOf(node: unknown): string {
-	const named = node as { name?: string; value?: string };
-	return named.name ?? named.value ?? '';
-}
-
-/** A module specifier written as a literal, or null. */
-function literalSpecifier(node: unknown): string | null {
-	const literal = node as AstNode | undefined;
-	if (literal?.type === 'StringLiteral') return literal.value as string;
-	const quasis = literal?.quasis as Array<{ value: { cooked: string } }> | undefined;
-	if (literal?.type === 'TemplateLiteral' && (literal.expressions as unknown[]).length === 0) {
-		return quasis?.[0]?.value.cooked ?? null;
-	}
-	return null;
-}
-
-/**
- * `x`, `ns.x`, `ns['x']`, and any of them under a type assertion — else null.
- * `ns[key]` with a key the scanner cannot read is the WHOLE namespace: the
- * census cannot know which member it is, so it assumes every one.
- */
-function refOf(expression: unknown): LocalRef | null {
-	const node = expression as AstNode | null;
-	if (node === null || node === undefined) return null;
-	if (/^TS(As|Satisfies|NonNull)Expression$|^ParenthesizedExpression$/.test(node.type)) {
-		return refOf(node.expression);
-	}
-	if (node.type === 'Identifier') return { local: node.name as string, member: null };
-	const object = node.object as AstNode | undefined;
-	if (node.type !== 'MemberExpression' || object?.type !== 'Identifier') return null;
-	const member = node.computed === true ? literalSpecifier(node.property) : nameOf(node.property);
-	return { local: object.name as string, member };
-}
-
-function collectImport(statement: AstNode, links: ModuleLinks): void {
-	if (statement.importKind === 'type') return; // erased at compile time: reaches nothing
-	const specifier = (statement.source as AstNode).value as string;
-	for (const binding of statement.specifiers as AstNode[]) {
-		if (binding.importKind === 'type') continue;
-		const imported =
-			binding.type === 'ImportSpecifier'
-				? nameOf(binding.imported)
-				: binding.type === 'ImportDefaultSpecifier'
-					? 'default'
-					: '*';
-		links.imports.push({ specifier, imported, local: nameOf(binding.local) });
-	}
-}
-
-function collectDeclaredRefs(
-	declaration: AstNode | null,
-	links: ModuleLinks,
-	exported: boolean,
-): void {
-	if (declaration?.type !== 'VariableDeclaration') return;
-	for (const declarator of declaration.declarations as AstNode[]) {
-		const id = declarator.id as AstNode;
-		const ref = refOf(declarator.init);
-		if (id.type !== 'Identifier' || ref === null) continue;
-		links.aliases.set(id.name as string, ref);
-		if (exported) links.localExports.push({ ...ref, exported: id.name as string });
-	}
-}
-
-function collectExportNamed(statement: AstNode, links: ModuleLinks): void {
-	if (statement.exportKind === 'type') return;
-	const source = statement.source as AstNode | null;
-	for (const binding of (statement.specifiers ?? []) as AstNode[]) {
-		if (binding.exportKind === 'type') continue;
-		const exported = nameOf(binding.exported);
-		const imported = binding.type === 'ExportNamespaceSpecifier' ? '*' : nameOf(binding.local);
-		if (source !== null) {
-			links.reexports.push({ specifier: source.value as string, imported, exported });
-		} else {
-			links.localExports.push({ local: imported, member: null, exported });
-		}
-	}
-	collectDeclaredRefs(statement.declaration as AstNode | null, links, true);
-}
-
-function collectStatement(statement: AstNode, links: ModuleLinks): void {
-	if (statement.type === 'ImportDeclaration') collectImport(statement, links);
-	else if (statement.type === 'ExportNamedDeclaration') collectExportNamed(statement, links);
-	else if (statement.type === 'VariableDeclaration') collectDeclaredRefs(statement, links, false);
-	else if (statement.type === 'ExportAllDeclaration' && statement.exportKind !== 'type') {
-		const specifier = (statement.source as AstNode).value as string;
-		links.reexports.push({ specifier, imported: '*', exported: '*' });
-	} else if (statement.type === 'ExportDefaultDeclaration') {
-		const ref = refOf(statement.declaration);
-		if (ref !== null) links.localExports.push({ ...ref, exported: 'default' });
-	} else if (statement.type === 'TSImportEqualsDeclaration' && statement.importKind !== 'type') {
-		const specifier = literalSpecifier((statement.moduleReference as AstNode).expression);
-		const local = nameOf(statement.id);
-		if (specifier !== null) links.imports.push({ specifier, imported: '*', local });
-	}
-}
-
-/** The specifier an `import()` / `require()` node loads: a string, null when not literal, undefined when not a load. */
-function loadedSpecifier(node: AstNode): string | null | undefined {
-	if (node.type === 'ImportExpression') return literalSpecifier(node.source);
-	if (node.type !== 'CallExpression') return undefined;
-	const callee = node.callee as AstNode;
-	const isLoad =
-		callee.type === 'Import' || (callee.type === 'Identifier' && callee.name === 'require');
-	return isLoad ? literalSpecifier((node.arguments as unknown[])[0]) : undefined;
-}
-
-const NOT_CODE_KEYS = new Set([
-	'loc',
-	'extra',
-	'leadingComments',
-	'trailingComments',
-	'innerComments',
-]);
-
-/** Every `import()` / `require()` anywhere in the module, however deeply nested. */
-function collectLoads(node: unknown, links: ModuleLinks): void {
-	if (Array.isArray(node)) {
-		for (const child of node) collectLoads(child, links);
-		return;
-	}
-	if (node === null || typeof node !== 'object') return;
-	const loaded = loadedSpecifier(node as AstNode);
-	if (loaded === null) links.opaque = true;
-	else if (loaded !== undefined)
-		links.imports.push({ specifier: loaded, imported: '*', local: null });
-	for (const [key, child] of Object.entries(node)) {
-		if (!NOT_CODE_KEYS.has(key) && typeof child === 'object') collectLoads(child, links);
-	}
-}
-
-/** A module's program. A parse failure THROWS: a module the census cannot read is not a clean one. */
-function parseProgram(file: string, source: string): AstNode {
-	try {
-		const ast = parse(source, {
-			sourceType: 'module',
-			plugins: ['typescript', 'decorators-legacy'],
-		});
-		return ast.program as unknown as AstNode;
-	} catch (error) {
-		throw new Error(`door census: cannot parse ${file}: ${String(error)}`);
-	}
-}
-
-function parseLinks(file: string, source: string): ModuleLinks {
-	const links: ModuleLinks = {
-		imports: [],
-		reexports: [],
-		localExports: [],
-		aliases: new Map(),
-		opaque: false,
-	};
-	const program = parseProgram(file, source);
-	for (const statement of program.body as AstNode[]) collectStatement(statement, links);
-	collectLoads(program.body, links);
-	return links;
-}
-
-/** The repo file a relative specifier names, or null (packages, `bun:` — never a door). */
-function resolveSpecifier(
-	from: string,
-	specifier: string,
-	known: ReadonlyMap<string, string>,
-): string | null {
-	if (!specifier.startsWith('.')) return null;
-	const base = normalizePosix(joinPosix(dirname(from), specifier));
-	const candidates = [base, base.replace(/\.js$/, '.ts'), `${base}.ts`, `${base}/index.ts`];
-	return candidates.find((candidate) => known.has(candidate)) ?? null;
 }
 
 /** The doors a module hands out under `name` ('*' = all of them). */
@@ -4442,10 +4258,8 @@ function armingProblems(
 /** src/, tools/ AND scripts/ — a script is production code too. */
 function armingSources(): Map<string, string> {
 	const sources = new Map(sourceFiles().map((entry) => [entry.file, entry.code]));
-	for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, 'scripts') })) {
-		if (match.endsWith('.test.ts')) continue;
-		const file = relative(REPO_ROOT, join(REPO_ROOT, 'scripts', match));
-		sources.set(file, stripComments(readFileSync(join(REPO_ROOT, file), 'utf8')));
+	for (const { file, code } of scriptFiles()) {
+		if (!file.endsWith('.test.ts')) sources.set(file, code);
 	}
 	return sources;
 }
