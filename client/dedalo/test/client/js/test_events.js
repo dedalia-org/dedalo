@@ -5,7 +5,9 @@
 
 
 
-import {when_in_dom} from '../../../core/common/js/events.js'
+import {set_tool_event, when_in_dom} from '../../../core/common/js/events.js'
+import {create_scope, dispose_instance_scopes, renew_render_scope} from '../../../core/common/js/lifecycle.js'
+import {ui} from '../../../core/common/js/ui.js'
 
 
 
@@ -194,6 +196,99 @@ describe(`EVENTS when_in_dom`, () => {
 	});
 
 });//end describe(`EVENTS when_in_dom`
+
+
+
+// P2-24 — a tool button's keyboard shortcut lived on document for the page's life (one more
+// listener on every render); it now belongs to the scope that owns the button
+describe('EVENTS set_tool_event: the shortcut belongs to the scope that owns its button (P2-24)', () => {
+
+	const SHORTCUT = {type: 'keyup', action: 'click', validate: [{key: 'key', value: 'F9'}, {key: 'ctrlKey', value: true}]}
+	const press = (init) => {
+		const event = new KeyboardEvent('keyup', Object.assign({bubbles: true, cancelable: true}, init))
+		document.dispatchEvent(event)
+		return event
+	}
+
+	it('the shortcut clicks the button until its scope ends; another key keeps its default', () => {
+		const scope		= create_scope({label: 'test_set_tool_event'})
+		const button	= document.body.appendChild(document.createElement('button'))
+		let clicks = 0
+		button.addEventListener('click', () => clicks++)
+		try {
+			set_tool_event({tool_event: SHORTCUT, tool_button: button, scope})
+			const other = press({key: 'a', ctrlKey: true})
+			assert.equal(clicks, 0)
+			assert.isFalse(other.defaultPrevented, 'a key that is not the shortcut is left alone')
+			const hit = press({key: 'F9', ctrlKey: true})
+			assert.equal(clicks, 1)
+			assert.isTrue(hit.defaultPrevented, "the shortcut's browser default gives way to the tool")
+			scope.dispose()
+			press({key: 'F9', ctrlKey: true})
+			assert.equal(clicks, 1, 'the render that built the button is over: no listener left')
+		} finally {
+			scope.dispose()
+			button.remove()
+		}
+	})
+
+	it('a button that left the document lets go of its listener at the next key', () => {
+		const scope		= create_scope({label: 'test_set_tool_event'})
+		const button	= document.createElement('button') // never attached
+		try {
+			set_tool_event({tool_event: SHORTCUT, tool_button: button, scope})
+			assert.equal(scope.size, 1)
+			press({key: 'x'})
+			assert.equal(scope.size, 0, 'released, not kept for the scope to end')
+		} finally {
+			scope.dispose()
+		}
+	})
+
+	it('a scope is required (a shortcut nobody owns is refused)', () => {
+		assert.throws(() => set_tool_event({tool_event: SHORTCUT, tool_button: document.createElement('button')}), TypeError)
+	})
+
+	// review of P2-24: a list section builds its tool buttons in the WRAPPER (a full pass);
+	// paginate / search re-render only the content and keep that button
+	const tool_context = {name: 'tool_zz_shortcut', model: 'tool_zz_shortcut', label: 'zz', properties: {events: [SHORTCUT]}}
+	const build_on = (render_level) => {
+		const self = {id: 'zz_shortcut_' + render_level, type: 'section', model: 'section', render_level}
+		const button = document.body.appendChild(ui.build_tool_button(self, tool_context))
+		const counter = {clicks: 0}
+		button.addEventListener('click', () => counter.clicks++)
+		return {self, button, counter}
+	}
+
+	it('ui: a button a FULL pass built keeps its shortcut across content passes, until the destroy', () => {
+		const {self, button, counter} = build_on('full')
+		try {
+			renew_render_scope(self) // a content pass (paginate): the wrapper button stays
+			press({key: 'F9', ctrlKey: true})
+			assert.equal(counter.clicks, 1, 'the kept button still answers its shortcut')
+			dispose_instance_scopes(self)
+			press({key: 'F9', ctrlKey: true})
+			assert.equal(counter.clicks, 1, 'destroyed: no listener left')
+		} finally {
+			dispose_instance_scopes(self)
+			button.remove()
+		}
+	})
+
+	it('ui: a button a CONTENT pass built ends with that pass', () => {
+		const {self, button, counter} = build_on('content')
+		try {
+			press({key: 'F9', ctrlKey: true})
+			assert.equal(counter.clicks, 1)
+			renew_render_scope(self) // the next pass replaces the content that held it
+			press({key: 'F9', ctrlKey: true})
+			assert.equal(counter.clicks, 1, 'the pass is over: no listener left')
+		} finally {
+			dispose_instance_scopes(self)
+			button.remove()
+		}
+	})
+})
 
 
 

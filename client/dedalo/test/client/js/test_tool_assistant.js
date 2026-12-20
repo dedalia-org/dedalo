@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, assert, page_globals */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -23,6 +23,7 @@
 
 import {chat_render} from '../../../tools/tool_assistant/js/chat_render.js'
 import {tool_assistant} from '../../../tools/tool_assistant/js/tool_assistant.js'
+import {set_label_resolver, t} from '../../../tools/tool_assistant/js/tool_labels.js'
 
 
 
@@ -120,6 +121,95 @@ describe('TOOL_ASSISTANT CLIENT TEST', function() {
 			const rows = chat_render.plan_op_rows('x'.repeat(2000))
 			assert.strictEqual(rows.length, 1)
 			assert.strictEqual(rows[0].text.length, 2000)
+		})
+	})
+
+	// P2-24: the module-level label resolver must not pin a destroyed tool
+	describe('tool_labels: a destroyed tool lets go of the label resolver', function() {
+
+		it('a release clears only its OWN registration; the newer tool keeps resolving', function() {
+			const tool_a = {get_tool_label: (key) => 'a:' + key}
+			const tool_b = {get_tool_label: (key) => 'b:' + key}
+			const release_a = set_label_resolver(tool_a)
+			assert.equal(t('zz_key', 'fallback'), 'a:zz_key')
+			const release_b = set_label_resolver(tool_b)
+			release_a() // A was destroyed after B opened
+			assert.equal(t('zz_key', 'fallback'), 'b:zz_key', "A's release does not take B's resolver")
+			release_b()
+			assert.equal(t('zz_key', 'fallback'), 'fallback', 'nothing pins the destroyed tool')
+		})
+
+		it('closing the NEWER assistant hands the labels back to an older one still open', function() {
+			// the menu's panel (A) under an assistant opened as a tool modal (B)
+			const tool_a = {get_tool_label: (key) => 'a:' + key}
+			const tool_b = {get_tool_label: (key) => 'b:' + key}
+			const release_a = set_label_resolver(tool_a)
+			const release_b = set_label_resolver(tool_b)
+			assert.equal(t('zz_key', 'fallback'), 'b:zz_key')
+			release_b()
+			assert.equal(t('zz_key', 'fallback'), 'a:zz_key', 'B closed: A, still open, resolves again')
+			release_b() // a second release is inert
+			assert.equal(t('zz_key', 'fallback'), 'a:zz_key')
+			release_a()
+			assert.equal(t('zz_key', 'fallback'), 'fallback')
+		})
+
+		it("the controller's destroy releases its tool's resolver", async function() {
+			const controller_module = await import('../../../tools/tool_assistant/js/assistant_controller.js')
+			const tool = {get_tool_label: (key) => 'tool:' + key}
+			const controller = new controller_module.assistant_controller({tool_self: tool})
+			assert.equal(t('zz_key', 'fallback'), 'tool:zz_key')
+			controller.destroy()
+			assert.equal(t('zz_key', 'fallback'), 'fallback')
+		})
+
+		it('the chat build requires the scope that owns its document listener', function() {
+			assert.throws(() => new chat_render().build({}), TypeError)
+		})
+	})
+
+	// P2-24 (review): the menu's assistant panel is the menu render's — its re-render (a
+	// lang or menu-config change) or destroy ends the panel, the controller and the chat
+	describe('menu assistant panel: owned by the menu render pass', function() {
+
+		it('a menu re-render removes the panel and releases its controller (label resolver)', async function() {
+			this.timeout(30000)
+			const {get_instance}		= await import('../../../core/common/js/instances.js')
+			const {renew_render_scope}	= await import('../../../core/common/js/lifecycle.js')
+			const {event_manager}		= await import('../../../core/common/js/event_manager.js')
+			const saved_capabilities	= page_globals.ai_capabilities
+			page_globals.ai_capabilities = Object.assign({}, saved_capabilities, {assistant : true})
+			// a resolver registered BEFORE the panel opens: it resolves again once the
+			// panel's controller let go of its own (the registration stack)
+			const release_probe = set_label_resolver({get_tool_label: (key) => 'probe:' + key})
+			const menu_instance = await get_instance({model : 'menu', lang : page_globals.dedalo_application_lang})
+			let node = null
+			try {
+				await menu_instance.build(true)
+				node = await menu_instance.render()
+				document.body.appendChild(node)
+				const button = node.querySelector('.ai_assistant_button')
+				assert.ok(button, 'the menu offers the assistant')
+				button.click()
+				let panel = null
+				for (let i = 0; i < 300 && !(panel && panel.childElementCount > 0); i++) {
+					await new Promise((resolve) => setTimeout(resolve, 50))
+					panel = document.querySelector('.assistant_container')
+				}
+				assert.ok(panel && panel.childElementCount > 0, 'the panel opened with its chat')
+				assert.notEqual(t('zz_key', 'fallback'), 'probe:zz_key', "the panel's controller resolves now")
+				renew_render_scope(menu_instance, event_manager) // the menu's next render pass
+				assert.isFalse(panel.isConnected, 'the panel left with its render pass')
+				assert.equal(t('zz_key', 'fallback'), 'probe:zz_key', "the controller's resolver is released")
+			} finally {
+				page_globals.ai_capabilities = saved_capabilities
+				release_probe()
+				await menu_instance.destroy()
+				if (node) node.remove()
+				for (const el of document.querySelectorAll('.assistant_container')) {
+					el.remove()
+				}
+			}
 		})
 	})
 

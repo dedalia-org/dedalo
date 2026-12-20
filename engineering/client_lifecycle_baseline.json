@@ -5,13 +5,13 @@
 	"totals": {
 		"global_listener": {
 			"scoped": 0,
-			"paired": 53,
+			"paired": 50,
 			"page_lifetime": 10,
-			"unowned": 8
+			"unowned": 7
 		},
 		"interval": {
 			"scoped": 0,
-			"paired": 10,
+			"paired": 8,
 			"page_lifetime": 1,
 			"unowned": 0
 		},
@@ -22,18 +22,15 @@
 			"unowned": 1
 		},
 		"observer": {
-			"scoped": 0,
+			"scoped": 3,
 			"paired": 14,
-			"page_lifetime": 0,
-			"unowned": 11
+			"page_lifetime": 1,
+			"unowned": 7
 		}
 	},
 	"unowned": {
 		"client/dedalo/core/area_common/js/dashboard.js": {
 			"observer ResizeObserver": 1
-		},
-		"client/dedalo/core/common/js/a11y.js": {
-			"observer MutationObserver": 1
 		},
 		"client/dedalo/core/common/js/row_window.js": {
 			"observer IntersectionObserver": 1
@@ -45,10 +42,6 @@
 			"global_listener document:copy": 1,
 			"global_listener document:keydown": 1,
 			"global_listener document:paste": 1
-		},
-		"client/dedalo/core/inspector/js/render_inspector.js": {
-			"observer IntersectionObserver": 1,
-			"observer ResizeObserver": 1
 		},
 		"client/dedalo/core/login/js/login.js": {
 			"worker Worker": 1
@@ -66,37 +59,15 @@
 			"global_listener document:mousemove": 1,
 			"global_listener document:mouseup": 1
 		},
-		"client/dedalo/core/services/service_ckeditor/js/service_ckeditor.js": {
-			"observer ResizeObserver": 1
-		},
 		"client/dedalo/core/tools_common/js/pane_switch.js": {
 			"observer MutationObserver": 1
-		},
-		"tools/tool_assistant/js/chat_render.js": {
-			"global_listener document:click": 1
 		},
 		"tools/tool_print/js/canvas_tool_print.js": {
 			"global_listener document:keydown": 1
 		}
 	},
-	"zero_tolerance": {
-		"tools/tool_assistant/js/chat_render.js": {
-			"anonymous_global_handler document:click": 1
-		}
-	},
+	"zero_tolerance": {},
 	"probe_reds": {
-		"component:component_3d:edit/default": {
-			"kinds": ["observer:MutationObserver"],
-			"racy": [],
-			"open": null,
-			"match": null
-		},
-		"tool:tool_assistant": {
-			"kinds": ["listener:document:click"],
-			"racy": [],
-			"open": null,
-			"match": null
-		},
 		"tool:tool_cataloging": {
 			"kinds": [],
 			"racy": [],
@@ -150,12 +121,6 @@
 			"racy": [],
 			"open": "refresh 1",
 			"match": "refused (false, status 'built')"
-		},
-		"tool:tool_lang": {
-			"kinds": ["observer:MutationObserver"],
-			"racy": [],
-			"open": null,
-			"match": null
 		},
 		"tool:tool_numisdata_order_coins": {
 			"kinds": [],

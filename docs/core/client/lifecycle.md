@@ -416,7 +416,15 @@ render_scope_of(self, event_manager).listen(window, 'scroll', on_scroll)
 - A refcounted page singleton (one Worker, one observer shared by all
   instances) is `create_shared_resource({create, release})`: each instance
   calls `acquire(self.scope)`; the resource is created by the first acquire
-  and released when the last holder's scope ends.
+  and released when the last holder's scope ends. The browser translation
+  worker of tool_lang and tool_lang_multi is held this way: one tool's close
+  never takes the model from another tool that is still open, and the last
+  close frees it.
+- The release that `scope.add` returns RUNS the disposer. A teardown that
+  must not fire after a normal end needs its own flag: a run that finishes
+  marks itself done, then releases. Examples are the browser-whisper worker
+  of tool_transcription and a tool_lang translation run. Only a close while
+  the run is still going ends it.
 
 `self.events_tokens` keeps working and is still drained by `do_delete_self`.
 
@@ -435,7 +443,10 @@ Two gates keep this honest:
   `init` and after `destroy` of every component in every mode and view, and
   over open → render → refresh ×3 → destroy of every registered tool. A zero
   delta is required, except for the disclosed, shrink-only list in
-  `test/client/js/lifecycle_probe_reds.js`.
+  `test/client/js/lifecycle_probe_reds.js`. The page's lazy singletons (the
+  tooltip, the a11y control observer) are installed before the first baseline
+  (`lifecycle_probe.warm`). Otherwise the first instance that happened to
+  trigger one would be charged with it.
 
 ## How a section composes its components
 

@@ -77,6 +77,7 @@
 	import { common, create_source, rebuild_component_in_lang } from '../../../core/common/js/common.js'
 	import { has_pending_edit } from '../../../core/component_common/js/component_common.js'
 	import { tool_common } from '../../../core/tools_common/js/tool_common.js'
+	import { instance_scope } from '../../../core/common/js/lifecycle.js'
 	import { render_tool_transcription } from './render_tool_transcription.js'
 	import { parse_transcript, segments_to_html, tc_to_seconds } from '../transcribers/lib/paragraphs.js'
 	import { ui } from '../../../core/common/js/ui.js'
@@ -972,6 +973,30 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 
 	return new Promise(async function(resolve){
 
+		// The run belongs to the tool (P2-24): a destroy mid-run (the tool closed, the
+		// page left) ends the worker, the unload guards and the server's audio copy with
+		// it, and the caller's await ends with false — nothing to save. Every in-page exit
+		// below retires the worker through retire_worker, which lets go of the tool first:
+		// a release RUNS its disposer, so a retired run's disposer does nothing (the exit
+		// path resolves with its own result).
+		let retired = false
+		const release_run = instance_scope(self, event_manager).add(function() {
+			if (retired) {
+				return
+			}
+			retired = true
+			transcribe_worker.terminate()
+			self.transcribe_worker = null
+			delete_audio()
+			resolve( false )
+		})
+		const retire_worker = function() {
+			retired = true
+			release_run()
+			transcribe_worker.terminate()
+			self.transcribe_worker = null
+		}
+
 		// The standing messages were already dropped at the START of this attempt
 		// (see the guarded panel.clear above): clearing again here would discard
 		// anything this run has reported since — and left the refusals of a run
@@ -994,8 +1019,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		*/
 		const finish = function(segments) {
 
-			transcribe_worker.terminate()
-			self.transcribe_worker = null
+			retire_worker()
 			delete_audio()
 			// ONLY THIS RUN'S SLOT. A finished `small` run has no business
 			// clearing the hour of `medium` waiting in the next slot — it did not
@@ -1149,8 +1173,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 					break;
 
 				case 'error':
-					transcribe_worker.terminate()
-					self.transcribe_worker = null
+					retire_worker()
 					delete_audio()
 					set_error( data.message, {
 						phase	: data.phase || 'transcribe',
@@ -1163,8 +1186,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		}
 
 		transcribe_worker.onerror = function(e) {
-			transcribe_worker.terminate()
-			self.transcribe_worker = null
+			retire_worker()
 			delete_audio()
 			// A module worker that fails to LOAD raises an ErrorEvent with an empty
 			// `message`: classification then falls through to the generic failure
@@ -1225,8 +1247,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 				[ audio_chanel.buffer ]
 			);
 		} catch (error) {
-			transcribe_worker.terminate()
-			self.transcribe_worker = null
+			retire_worker()
 			delete_audio()
 			set_error( error.message, { phase: 'audio' } )
 			resolve( false )

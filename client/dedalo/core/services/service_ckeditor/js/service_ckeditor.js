@@ -9,6 +9,7 @@
 	import {event_manager} from '../../../common/js/event_manager.js'
 	import {dd_request_idle_callback} from '../../../common/js/events.js'
 	import {common} from '../../../common/js/common.js'
+	import {create_scope} from '../../../common/js/lifecycle.js'
 	import {clone, get_json_langs, load_script} from '../../../common/js/utils/index.js'
 	import {render_button, render_find_and_replace} from './render_text_editor.js'
 
@@ -183,6 +184,9 @@ export const service_ckeditor = function() {
 		this.key
 		this.editor
 		this.fallback_value
+		// what this editor registers outside its own DOM (the body mouseup that hides the
+		// toolbar, the value_container ResizeObserver) ends with destroy (P2-24)
+		this.scope = create_scope({ label : 'service_ckeditor' })
 
 
 
@@ -523,13 +527,13 @@ export const service_ckeditor = function() {
 							} );
 
 						// resize value_container observer
-							const resizeObserver = new ResizeObserver((entries) => {
+							const resizeObserver = self.scope.observer(new ResizeObserver((entries) => {
 								for (const entry of entries) {
 									if (entry.contentBoxSize) {
 										window.requestAnimationFrame(adjust_size)
 									}
 								}
-							});
+							}));
 							resizeObserver.observe(self.value_container);
 					})()
 
@@ -683,6 +687,15 @@ export const service_ckeditor = function() {
 				self.value_container.remove()
 			}
 
+		// the body mouseup that hides the toolbar on a click outside: ONE at a time, owned
+		// by the editor's scope (destroy ends it even when no outside click came)
+			let release_remove = null
+			const arm_remove = function() {
+				if (!release_remove) {
+					release_remove = self.scope.listen(document.body, 'mouseup', fn_remove)
+				}
+			}
+
 		// click event
 			self.click = function(e) {
 				e.stopPropagation()
@@ -691,7 +704,7 @@ export const service_ckeditor = function() {
 				self.toolbar_container.classList.remove('hide')
 				editor.editing.view.focus()
 
-				document.body.addEventListener('mouseup', fn_remove)
+				arm_remove()
 			}
 
 		// add custom class to the root element of the editor
@@ -706,7 +719,7 @@ export const service_ckeditor = function() {
 			node.addEventListener('mousedown', function() {
 				// remove the class 'hide' to show the toolbar
 				self.toolbar_container.classList.remove('hide')
-				document.body.addEventListener('mouseup', fn_remove)
+				arm_remove()
 			})
 			function fn_remove(e) {
 				if (e.target!==node) {
@@ -714,7 +727,10 @@ export const service_ckeditor = function() {
 					const found	= path.find(el => el===node)
 					if (!found) {
 						self.toolbar_container.classList.add('hide')
-						document.body.removeEventListener('mouseup', fn_remove)
+						if (release_remove) {
+							release_remove()
+							release_remove = null
+						}
 					}
 				}
 			}
@@ -2566,6 +2582,8 @@ export const service_ckeditor = function() {
 	* 	A Promise that resolves when the editor is destroyed (or immediately if no editor exists).
 	*/
 	this.destroy = async function() {
+		// the body listener and the observer go first (P2-24)
+		this.scope.dispose()
 		// a late debounce would read the editor of a render that is gone
 		clearTimeout(this.change_timer);
 		this.change_timer = null;

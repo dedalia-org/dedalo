@@ -154,11 +154,17 @@ export const chat_render = class chat_render {
 	 * @param {Function} [options.on_settings_change]  - Called with `{model_id, device, dtype, thinking}` on Apply.
 	 * @param {Function} [options.on_list_threads]     - Must return an array of thread objects for the history dropdown.
 	 * @param {Function} [options.get_settings]        - Must return the current settings object (models, model_id, device, etc.).
+	 * @param {Object}   options.scope                 - lifecycle.js scope of this build (the tool's render pass):
+	 *                                                   owns the document listener (P2-24).
 	 * @returns {HTMLElement} The mounted `content_data` root element.
 	 */
 	build(options={}) {
 
 		const self = this
+
+		if (!options.scope || typeof options.scope.listen!=='function') {
+			throw new TypeError('chat_render.build: options.scope (the render pass that owns the document listener) is required')
+		}
 
 		this._on_send				= options.on_send || function(){}
 		this._on_new_conversation	= options.on_new_conversation || function(){}
@@ -241,8 +247,8 @@ export const chat_render = class chat_render {
 
 		content_data.appendChild(this._toolbar)
 
-	// click outside closes popovers
-		document.addEventListener('click', function() {
+	// click outside closes popovers — one listener per build, ended with its render pass (P2-24)
+		options.scope.listen(document, 'click', function() {
 			self._close_history()
 			self._close_settings()
 		})

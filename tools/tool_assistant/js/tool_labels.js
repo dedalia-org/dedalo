@@ -25,21 +25,39 @@
 
 
 
-/** @type {Object|null} The tool_assistant instance, once injected. */
-let tool_instance = null
+/**
+ * @type {Object[]} The LIVE tool_assistant registrations, oldest first. The newest
+ * resolves; a release removes its own entry, so closing one assistant hands the
+ * labels back to an older one still open (the menu panel under a tool modal).
+ */
+const registrations = []
 
 
 
 /**
  * SET_LABEL_RESOLVER
  * Register the tool instance whose `get_tool_label` resolves this tool's labels.
- * Called once, from the assistant_controller constructor.
+ * Called once, from the assistant_controller constructor. Returns the release the
+ * controller calls on destroy (P2-24): the module must not pin a destroyed tool. A
+ * release only removes its OWN registration — a newer tool's stays, and an older
+ * one still open resolves again.
  * @param {Object|null} instance - the tool_assistant instance (exposes get_tool_label)
- * @returns {void}
+ * @returns {Function} release
  */
 export const set_label_resolver = function(instance) {
 
-	tool_instance = instance || null
+	if (!instance) {
+		return function release_label_resolver() {}
+	}
+	const entry = { instance }
+	registrations.push(entry)
+
+	return function release_label_resolver() {
+		const index = registrations.indexOf(entry)
+		if (index!==-1) {
+			registrations.splice(index, 1)
+		}
+	}
 }//end set_label_resolver
 
 
@@ -60,6 +78,9 @@ export const set_label_resolver = function(instance) {
  */
 export const t = function(key, fallback) {
 
+	const tool_instance = registrations.length > 0
+		? registrations[registrations.length - 1].instance
+		: null
 	if (tool_instance && typeof tool_instance.get_tool_label === 'function') {
 		const value = tool_instance.get_tool_label(key)
 		if (value) return value

@@ -169,7 +169,15 @@ export const PAGE_LIFETIME: ReadonlyArray<{
 		file: 'client/dedalo/core/common/js/error_capture.js',
 		kind: 'global_listener',
 		detail: 'window:unhandledrejection',
-		reason: 'The same once-per-page error capture, installed at boot, for the rejected promises nobody awaited.',
+		reason:
+			'The same once-per-page error capture, installed at boot, for the rejected promises nobody awaited.',
+	},
+	{
+		file: 'client/dedalo/core/common/js/a11y.js',
+		kind: 'observer',
+		detail: 'control_observer',
+		reason:
+			'ensure_control_observer: the ONE document-level observer (behind `if (control_observer) return`) that names the controls appended under a labelled group after its wrapper was built. Created by the first label_group of the page; every component render after that one relies on it, so it lives as long as the page.',
 	},
 	{
 		file: 'client/dedalo/core/common/js/error_report_launcher.js',
@@ -202,7 +210,8 @@ export const PAGE_LIFETIME: ReadonlyArray<{
 		file: 'client/dedalo/core/common/js/events.js',
 		kind: 'global_listener',
 		detail: 'document:focusout',
-		reason: 'events_init (once per page, at boot): the type-then-revert commit of the same page-wide unsaved-data guard.',
+		reason:
+			'events_init (once per page, at boot): the type-then-revert commit of the same page-wide unsaved-data guard.',
 	},
 	{
 		file: 'client/dedalo/core/common/js/ui.js',
@@ -215,7 +224,8 @@ export const PAGE_LIFETIME: ReadonlyArray<{
 		file: 'client/dedalo/core/common/js/ui.js',
 		kind: 'global_listener',
 		detail: 'document:mouseover',
-		reason: 'The second half of the same once-per-page tooltip safety net, installed once at boot for every view.',
+		reason:
+			'The second half of the same once-per-page tooltip safety net, installed once at boot for every view.',
 	},
 	{
 		file: 'client/dedalo/core/common/js/utils/util.js',

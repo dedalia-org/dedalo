@@ -869,9 +869,14 @@ function yield_to_main () {
 * action to fire. This makes multi-modifier shortcuts (Ctrl+Shift+S, etc.) easy
 * to express without bespoke code per tool.
 *
-* The handler registers itself on the document and performs a self-cleanup check
-* on every invocation: if tool_button is no longer connected to the DOM (e.g. the
-* tool panel was closed), the listener is removed automatically, preventing leaks.
+* The handler is registered on the document THROUGH THE CALLER'S SCOPE (P2-24),
+* the one that owns the button: the render pass for a button inside content_data,
+* the instance for a wrapper-level one (ui.build_tool_button chooses). Its end —
+* the next pass, the destroy — leaves no listener behind (before, every render
+* added one, removed only by a keystroke after the button left the DOM). A
+* button no longer in the DOM still releases it at its next key, as a fallback. The
+* event's default is prevented only for a MATCHING shortcut — never for every
+* keystroke on the page.
 *
 * Currently the only supported `action` is 'click', which programmatically clicks
 * the button element. Unknown actions emit a console warning.
@@ -879,6 +884,8 @@ function yield_to_main () {
 * @param {Object} options - Configuration object with the following shape:
 *   @param {Object}      options.tool_event  - Event descriptor (type, validate, action).
 *   @param {HTMLElement} options.tool_button  - The toolbar button to click on match.
+*   @param {Object}      options.scope        - lifecycle.js scope that owns the listener
+*                                              (the scope that owns the button).
 * @returns {boolean} Always true after the document listener has been attached.
 */
 export const set_tool_event = function (options) {
@@ -886,6 +893,10 @@ export const set_tool_event = function (options) {
 	// options
 		const tool_event	= options.tool_event
 		const tool_button	= options.tool_button
+		const scope			= options.scope
+		if (!scope || typeof scope.listen!=='function') {
+			throw new TypeError('set_tool_event: options.scope (the render scope that owns the listener) is required')
+		}
 
 	// tool_event
 		// tool_event sample:
@@ -908,11 +919,10 @@ export const set_tool_event = function (options) {
 
 	// event_handler
 		const event_handler = (e) => {
-			e.preventDefault()
 
 			// if button is not connected to the DOM, remove the event
 			if (!tool_button.isConnected) {
-				document.removeEventListener(type, event_handler)
+				release()
 				return
 			}
 
@@ -926,6 +936,9 @@ export const set_tool_event = function (options) {
 				}
 			}
 
+			// a matching shortcut: its default (a browser binding) gives way to the tool
+			e.preventDefault()
+
 			switch (action) {
 
 				case 'click':
@@ -938,8 +951,8 @@ export const set_tool_event = function (options) {
 			}
 		}
 
-	// listener
-	document.addEventListener(type, event_handler)
+	// listener, owned by the caller's scope
+	const release = scope.listen(document, type, event_handler)
 
 
 	return true

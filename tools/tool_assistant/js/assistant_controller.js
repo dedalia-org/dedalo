@@ -78,7 +78,7 @@ export const assistant_controller = class assistant_controller {
 
 		// Wire this tool's own labels (register.json misc.dd1372) into the `t()`
 		// helper shared by this module and chat_render.
-		set_label_resolver(this._tool_self)
+		this._release_labels	= set_label_resolver(this._tool_self)
 
 		/** @type {chat_render} DOM manager for the chat UI. */
 		this._chat_render		= new chat_render()
@@ -121,13 +121,16 @@ export const assistant_controller = class assistant_controller {
 	 * Build the chat DOM, restore the active thread, and load the server
 	 * capabilities (model catalog + write availability). Returns the
 	 * content_data element render_tool_assistant mounts.
+	 * @param {Object} scope - lifecycle.js scope of this render pass (owns the chat's
+	 *   document listener; the tool's render_scope_of)
 	 * @returns {Promise<HTMLElement>}
 	 */
-	async build_chat_ui() {
+	async build_chat_ui(scope) {
 
 		const self = this
 
 		const content_data = this._chat_render.build({
+			scope				: scope,
 			on_send				: (message) => self._handle_user_message(message),
 			on_abort			: () => self._abort_generation(),
 			on_new_conversation	: () => self._new_conversation(),
@@ -156,11 +159,17 @@ export const assistant_controller = class assistant_controller {
 
 	/**
 	 * DESTROY
-	 * Release listeners and abort any in-flight stream.
+	 * Release listeners, abort any in-flight stream and let go of the label resolver
+	 * (tool_labels.js must not pin the destroyed tool, P2-24). Called by the tool's
+	 * instance scope (render_tool_assistant).
 	 */
 	destroy() {
 		if (this._abort_controller) this._abort_controller.abort()
 		this._client_context.destroy()
+		if (this._release_labels) {
+			this._release_labels()
+			this._release_labels = null
+		}
 	}//end destroy
 
 

@@ -48,17 +48,6 @@
  */
 
 export const PROBE_REDS = Object.freeze({
-	'component:component_3d:edit/default': {
-		kinds: ['observer:MutationObserver'],
-		reason:
-			'the edit render registers a when_in_dom callback (events.js) on a node the suite never attaches: the entry stays pending, so the SHARED events.js MutationObserver keeps watching document and retains the destroyed node. destroy cancels no pending when_in_dom entry — when_in_dom needs to take a scope (or a signal) from its caller.',
-	},
-	'tool:tool_assistant': {
-		kinds: ['listener:document:click'],
-		reason:
-			'chat_render.js build() adds an anonymous document click listener per render (4 after open + 3 refreshes) and never removes it (census: zero-tolerance legacy anonymous_global_handler).',
-		p_row: 'P2-24',
-	},
 	'tool:tool_export': {
 		kinds: ['event_manager'],
 		reason:
@@ -79,12 +68,6 @@ export const PROBE_REDS = Object.freeze({
 		kinds: ['event_manager', 'listener:document:dragover', 'listener:document:drop'],
 		reason:
 			'same service_upload drop zone as tool_import_marc21: document dragover/drop + upload_file_status_* survive destroy.',
-	},
-	'tool:tool_lang': {
-		kinds: ['observer:MutationObserver'],
-		reason:
-			'a MutationObserver started by its render stays connected on a live node after destroy (tool_lang.js destroy is the plain common destroy; the shared browser-translation singleton is the P2-24 site).',
-		p_row: 'P2-24',
 	},
 	'tool:tool_posterframe': {
 		kinds: ['late_error'],
@@ -161,12 +144,35 @@ export const PROBE_REDS = Object.freeze({
 		match: "refused (false, status 'built')",
 	},
 	'tool:tool_transcription': {
-		open: 'refresh 1 is refused: the tool stays at status built after render (its worker / poll / beforeunload are the P2-24 site; the cycle cannot reach them until it refreshes).',
+		open: 'refresh 1 is refused: its build fails on the test3 caller (load_relation_list reads .model of a null media caller — it needs an AV record), so the tool renders its error panel and stays built. Its worker and model-job poll (P2-24) only start on a user action the cycle never takes; they are gated by test_tool_transcription.js (P2-24 legs).',
 		step: 'refresh 1',
 		match: "refused (false, status 'built')",
-		p_row: 'P2-24',
 	},
 });
+
+/**
+ * WARMED
+ * What lifecycle_probe.js `warm()` installs before a baseline — and so never
+ * charges to any suite. Each entry MUST be a reasoned page-lifetime registration
+ * of the census (scripts/lib/client_lifecycle_census.ts PAGE_LIFETIME, same
+ * file/kind/detail): client_lifecycle_census_tripwire holds the two together, so
+ * warm() can never hide a per-instance leak. A new install in warm() is listed here.
+ */
+export const WARMED = Object.freeze([
+	// a11y.js ensure_control_observer: created by the first label_group
+	{ file: 'client/dedalo/core/common/js/a11y.js', kind: 'observer', detail: 'control_observer' },
+	// ui.activate_tooltips: the ONE page tooltip's safety net
+	{
+		file: 'client/dedalo/core/common/js/ui.js',
+		kind: 'global_listener',
+		detail: 'document:pointerdown',
+	},
+	{
+		file: 'client/dedalo/core/common/js/ui.js',
+		kind: 'global_listener',
+		detail: 'document:mouseover',
+	},
+]);
 
 /** Kinds that depend on WHEN a stale step lands: allowed by an entry, never required. */
 export const TIMING_KINDS = Object.freeze(['late_error']);

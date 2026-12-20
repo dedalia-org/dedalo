@@ -170,4 +170,39 @@ describe(`COMPONENT_TEXT_AREA EDITOR TAG IMAGES LAZY`, function() {
 		assert.equal(component.status,'destroyed')
 	});
 });
+describe(`COMPONENT_TEXT_AREA EDITOR SERVICE: what it registers outside its DOM is its own (P2-24)`, function() {
+	this.timeout(10000);
+	it(`the body mouseup is armed once per editor, released by an outside click, and the destroy ends the rest`, async function() {
+		const options = Object.assign({}, component_options, {section_id:section_id,mode:'edit',view:'default',tipo:'test17',section_tipo:section_tipo,permissions:2});
+		const component = await get_instance(options)
+		await component.build(true)
+		component.data.entries = [{id:1, value:'<p>p2_24</p>', lang:component.lang}]
+		component.auto_init_editor = true
+		let node = null
+		try {
+			node = await component.render()
+			component_container.appendChild(node)
+			const started = Date.now()
+			while (!component.text_editor?.[0]?.editor && Date.now() - started < 8000) {
+				await new Promise(resolve => setTimeout(resolve, 50))
+			}
+			const service = component.text_editor?.[0]
+			assert.ok(service?.editor, 'editor not initialised')
+			const before = service.scope.size
+			service.click(new MouseEvent('click', {cancelable: true}))
+			assert.equal(service.scope.size, before + 1, "the toolbar's outside-click mouseup is the editor's")
+			service.click(new MouseEvent('click', {cancelable: true}))
+			assert.equal(service.scope.size, before + 1, 'one at a time, however many clicks')
+			document.body.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}))
+			assert.equal(service.scope.size, before, 'an outside click hides the toolbar and lets go')
+			service.click(new MouseEvent('click', {cancelable: true}))
+			await component.destroy(true)
+			assert.isTrue(service.scope.disposed, 'the destroy ends the mouseup still armed and the resize observer')
+		} finally {
+			// a failed assert above must not leave a live editor for the next suite
+			if (component.status!=='destroyed') await component.destroy(true)
+			if (node) node.remove()
+		}
+	});
+});
 // @license-end

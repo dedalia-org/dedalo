@@ -44,7 +44,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { resolveClientModuleOverride } from '../helpers/client_module_overrides.ts';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 import {
@@ -64,8 +64,8 @@ else {
 	/**
 	 * tools/tool_lang/js/browser_translation.js is served from a root where `tools/` and
 	 * `core/` are siblings; on disk the client lives under client/dedalo/core. The pipeline's
-	 * own dependencies load for REAL — tr.js (the Dédalo mark patterns) and api_error.js are
-	 * pure modules; the three that reach the DOM page (utils/index, render_api_error,
+	 * own dependencies load for REAL — tr.js (the Dédalo mark patterns), api_error.js and
+	 * lifecycle.js (the run's owner scope, P2-24) are pure modules; the three that reach the DOM page (utils/index, render_api_error,
 	 * render_escape) are used only by the save/overlay half the gate does not run, and are
 	 * stubbed. Confined to importers inside tools/tool_lang/js.
 	 */
@@ -74,13 +74,11 @@ else {
 		setup(build) {
 			const fromToolLang = (importer: string) =>
 				importer.includes(`${join('tools', 'tool_lang', 'js')}/`);
-			build.onResolve({ filter: /core\/common\/js\/(tr|api_error)\.js$/ }, (args) => {
+			build.onResolve({ filter: /core\/common\/js\/(tr|api_error|lifecycle)\.js$/ }, (args) => {
 				const override = resolveClientModuleOverride(args.path);
 				if (override !== null) return { path: override };
 				if (!fromToolLang(args.importer)) return undefined;
-				return {
-					path: join(CLIENT_COMMON, args.path.endsWith('tr.js') ? 'tr.js' : 'api_error.js'),
-				};
+				return { path: join(CLIENT_COMMON, basename(args.path)) };
 			});
 			build.onResolve(
 				{ filter: /core\/common\/js\/(utils\/index|render_api_error|utils\/render_escape)\.js$/ },

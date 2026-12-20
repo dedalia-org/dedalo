@@ -387,6 +387,13 @@ else {
 					? { path: join(ROOT, 'client', 'dedalo', 'core', 'common', 'js', 'api_error.js') }
 					: undefined,
 			);
+			// The run's owner (P2-24): lifecycle.js is import-free too, so the REAL one is
+			// loaded — the same module the leg's own owner scope comes from.
+			build.onResolve({ filter: /core\/common\/js\/lifecycle\.js$/ }, (args) =>
+				importerIsToolLang(args.importer)
+					? { path: join(ROOT, 'client', 'dedalo', 'core', 'common', 'js', 'lifecycle.js') }
+					: undefined,
+			);
 			build.onResolve({ filter: /core\/common\/js\/render_api_error\.js$/ }, (args) =>
 				importerIsToolLang(args.importer)
 					? { path: 'render-api-error-stub', namespace: 'tool-lang-error-stub' }
@@ -399,6 +406,7 @@ else {
 			// The ONE escaper (C26, render_escape_tripwire): browser_translation.js renders
 			// its streaming overlay through render_value. It pulls util.js (DOM), so the
 			// stub answers the text as given — this leg judges the SAVE, never the overlay.
+			// escape_html is the token-restore escaper (P1-2): the real body, which is pure.
 			build.onResolve({ filter: /core\/common\/js\/utils\/render_escape\.js$/ }, (args) =>
 				importerIsToolLang(args.importer)
 					? { path: 'render-escape-stub', namespace: 'tool-lang-escape-stub' }
@@ -407,6 +415,7 @@ else {
 			build.onLoad({ filter: /.*/, namespace: 'tool-lang-escape-stub' }, () => ({
 				contents:
 					"export const render_value = (value) => String(value ?? '');\n" +
+					"export const escape_html = (value) => (value === null || value === undefined ? '' : String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;'));\n" +
 					"export const render_join = (values, separator) => (values ?? []).map((v) => String(v ?? '')).join(separator ?? '');\n",
 				loader: 'js',
 			}));
@@ -433,6 +442,8 @@ else {
 					'export const markdown_to_html = (markdown) => String(markdown);\n' +
 					"export const segment_markdown = (markdown) => String(markdown).split(/(?=<p>)/).filter(Boolean).map((text) => ({ text, sep: '' }));\n" +
 					'export const marks_in_text_nodes = (html, extract) => extract(String(html)).map((item) => item.mark);\n' +
+					// the text-node matcher (P1-2) walks a DOM; tags stripped is its text here
+					"export const text_node_matches = (html, pattern) => [...String(html).replace(/<[^>]*>/g, ' ').matchAll(pattern)].map((m) => m[0]);\n" +
 					// block_runner.js's own (browser_translation.js imports its BLOCK_ERROR_CODES)
 					'export const conform_emphasis = (source, output) => output;\n' +
 					'export const conform_delimiters = (source, output) => ({ text: output, deleted: [], excess: [] });\n' +
@@ -540,13 +551,17 @@ else {
 			const created: StubWorker[] = [];
 			globals.document = { createElement: () => fakeNode() };
 			globals.Worker = StubWorker;
+			// the run's owner: the tool's instance scope in the client (P2-24). The run holds
+			// the shared worker through it; the finally lets go of it.
+			const { create_scope } = await import('../../client/dedalo/core/common/js/lifecycle.js');
+			const owner = create_scope({ label: 'lossless_writeback' }) as { dispose: () => unknown };
 			try {
 				const { translate_component_browser, dispose_browser_worker } = await import(
 					'../../tools/tool_lang/js/browser_translation.js'
 				);
-				// the worker is a MODULE-LEVEL singleton (it caches the ~1.5 GB model), so a
-				// second run in this file would reuse the first run's stub and never construct
-				// one. dispose_browser_worker is the tool's own way of dropping it.
+				// the worker is SHARED across tools (it caches the ~1.5 GB model), so a second
+				// run in this file would reuse the first run's stub and never construct one.
+				// dispose_browser_worker is the fatal-reset door that drops it.
 				dispose_browser_worker();
 				const saves: unknown[] = [];
 				/** The target component: its live `data` (what the operator sees), the stored baseline, save and refresh. */
@@ -587,6 +602,7 @@ else {
 					// (tools_common/js/tool_common.js get_tool_label), which is what makes the
 					// English literals fire.
 					get_label: () => null,
+					owner_scope: owner,
 				});
 				// the orchestrator awaits get_json_langs before it builds the worker
 				await new Promise((done) => setTimeout(done, 20));
@@ -609,6 +625,7 @@ else {
 				);
 				return { saves, target, status, rejected, resolved };
 			} finally {
+				owner.dispose();
 				globals.document = savedDocument;
 				globals.Worker = savedWorker;
 			}

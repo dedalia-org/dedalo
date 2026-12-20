@@ -82,11 +82,11 @@ export const SCANNED_FILE_FLOOR = 500;
  * zero-tolerance half is judged against THIS, not only against the artifact,
  * so no artifact — absent, hand-edited, regenerated — can admit a new one; a
  * fixed occurrence must also leave this constant (a STALE line until it does),
- * which is a reviewed code change. The P2-24 lane owns chat_render.js.
+ * which is a reviewed code change. EMPTY since P2-24: the last occurrence
+ * (chat_render.js's document click) is owned by its render scope — the client
+ * holds no zero-tolerance occurrence at all, and none can enter.
  */
-export const LEGACY_ZERO_TOLERANCE: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-	'tools/tool_assistant/js/chat_render.js': { 'anonymous_global_handler document:click': 1 },
-};
+export const LEGACY_ZERO_TOLERANCE: Readonly<Record<string, Readonly<Record<string, number>>>> = {};
 
 /** A growth reason is a decision about shipped code: a sentence, not a word. */
 export const REASON_MIN_WORDS = 12;
@@ -184,7 +184,9 @@ export function probeRedIdentity(entry: {
 
 /** The disclosed probe reds, by key → identity. */
 export async function probeRedIdentities(): Promise<Record<string, ProbeRedIdentity>> {
-	const module = (await import(join(REPO_ROOT, PROBE_REDS_PATH))) as {
+	// a LITERAL specifier (= PROBE_REDS_PATH): the tool write-back census follows it, and a
+	// computed one is a module it cannot see (tool_lossless_writeback_tripwire, LEG 4)
+	const module = (await import('../client/dedalo/test/client/js/lifecycle_probe_reds.js')) as {
 		PROBE_REDS: Record<string, Parameters<typeof probeRedIdentity>[0]>;
 	};
 	return Object.fromEntries(

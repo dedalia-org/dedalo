@@ -481,6 +481,51 @@ describe('Q7.3 — every long-lived client registration is owned or reasoned', a
 		);
 	});
 
+	// P2-24 (CODE_HEALTH register): the sites migrated onto lifecycle.js stay owned. The
+	// artifact is shrink-only, but its growth door (--allow-regression) is open to every
+	// file; these are closed by name — a migrated site that goes back to a bare
+	// registration is red here whatever the artifact admits.
+	test('P2-24: the migrated sites hold no unowned or zero-tolerance registration; their observers are scoped', () => {
+		const migrated = [
+			'client/dedalo/core/common/js/events.js',
+			'client/dedalo/core/common/js/ui.js',
+			'client/dedalo/core/inspector/js/render_inspector.js',
+			'client/dedalo/core/services/service_ckeditor/js/service_ckeditor.js',
+			'tools/tool_assistant/js/chat_render.js',
+			'tools/tool_assistant/js/tool_labels.js',
+			'tools/tool_lang/js/browser_translation.js',
+			'tools/tool_lang/js/tool_lang.js',
+			'tools/tool_transcription/js/render_tool_transcription.js',
+			'tools/tool_transcription/js/tool_transcription.js',
+		];
+		for (const file of migrated) {
+			expect(read(file).length, `${file} is in the checkout`).toBeGreaterThan(0);
+			expect(measured.summary.unowned[file], `${file} unowned`).toBeUndefined();
+			expect(measured.summary.zero_tolerance[file], `${file} zero tolerance`).toBeUndefined();
+		}
+		const scoped = (file: string, detail: string) =>
+			measured.registrations.filter(
+				(r) =>
+					r.file === file && r.kind === 'observer' && r.detail === detail && r.cls === 'scoped',
+			).length;
+		expect(
+			scoped('client/dedalo/core/inspector/js/render_inspector.js', 'IntersectionObserver'),
+		).toBe(1);
+		expect(scoped('client/dedalo/core/inspector/js/render_inspector.js', 'ResizeObserver')).toBe(1);
+		expect(
+			scoped(
+				'client/dedalo/core/services/service_ckeditor/js/service_ckeditor.js',
+				'ResizeObserver',
+			),
+		).toBe(1);
+		// the a11y control observer the probe warms is a REASONED page-lifetime registration
+		expect(
+			measured.registrations.filter(
+				(r) => r.file === 'client/dedalo/core/common/js/a11y.js' && r.cls === 'page_lifetime',
+			).length,
+		).toBe(1);
+	});
+
 	// planted fixtures — the SAME classifier
 	const one = (files: Record<string, string>): Registration[] =>
 		classify(new Map(Object.entries(files)), []);
@@ -734,20 +779,39 @@ describe('Q7.3 — every long-lived client registration is owned or reasoned', a
 	});
 
 	test('planted drift: a SWAP of a legacy zero-tolerance occurrence for a new one is red (identity, not count)', () => {
-		const legacy = measured.registrations.find((r) => r.zero === 'anonymous_global_handler');
-		expect(legacy, 'the legacy occurrence the swap needs').toBeDefined();
-		const victim = legacy as Registration;
-		const registrations = [
-			...measured.registrations.filter((r) => r !== victim),
-			{ ...victim, detail: 'window:zz_planted_swap', line: 1 },
-		];
-		const swapped: Measure = {
-			summary: summarize(registrations, measured.summary.scanned_files),
-			registrations,
-			probeReds: measured.probeReds,
+		// The client's last legacy occurrence (chat_render.js) left with P2-24, so the
+		// legacy is PLANTED: an artifact that froze one anonymous `document:click` handler
+		// in a fixture file. The code-pinned set (LEGACY_ZERO_TOLERANCE, empty) refuses any
+		// occurrence whatever the artifact says; the artifact's own half is what this
+		// proves — it judges by identity: the same occurrence passes it, a swap does not.
+		expect(frozen).not.toBeNull();
+		const base = frozen as Baseline;
+		const file = 'client/dedalo/planted_fixture.js';
+		const withLegacy: Baseline = {
+			...base,
+			zero_tolerance: {
+				...base.zero_tolerance,
+				[file]: { 'anonymous_global_handler document:click': 1 },
+			},
 		};
-		const verdict = checkVerdict(frozen, swapped);
-		expect(verdict.regressions.some((l) => l.includes('window:zz_planted_swap'))).toBe(true);
+		const artifactLines = (verdict: ReturnType<typeof checkVerdict>) =>
+			verdict.regressions.filter((l) => l.includes(' zero anonymous_global_handler'));
+		const kept = checkVerdict(withLegacy, planted("document.addEventListener('click', () => {})"));
+		expect(artifactLines(kept), 'the frozen occurrence itself passes the artifact').toEqual([]);
+		expect(
+			kept.regressions.some((l) => l.includes(' legacy anonymous_global_handler document:click')),
+		).toBe(true);
+		const swapped = checkVerdict(
+			withLegacy,
+			planted("window.addEventListener('zz_planted_swap', () => {})"),
+		);
+		expect(
+			artifactLines(swapped).some((l) => l.includes('window:zz_planted_swap')),
+			JSON.stringify(swapped.regressions),
+		).toBe(true);
+		expect(
+			swapped.improvements.some((l) => l.includes('zero anonymous_global_handler document:click')),
+		).toBe(true);
 	});
 
 	test('planted drift: probe_reds is frozen by ENTRY — a new key, a widened entry, a kind turned racy, a changed open step, a wider match', () => {
@@ -1013,7 +1077,7 @@ describe('Q7.3 — every long-lived client registration is owned or reasoned', a
 // ── 3. the probe's disclosed reds (Q7.2) ─────────────────────────────────────
 
 describe('Q7.2 — the lifecycle probe reds are disclosed, reasoned and frozen', async () => {
-	const { PROBE_REDS, cycle_verdict, probe_verdict, TIMING_KINDS } = (await import(
+	const { PROBE_REDS, WARMED, cycle_verdict, probe_verdict, TIMING_KINDS } = (await import(
 		join(REPO_ROOT, PROBE_REDS_PATH)
 	)) as {
 		PROBE_REDS: Record<string, ProbeRed>;
@@ -1024,10 +1088,35 @@ describe('Q7.2 — the lifecycle probe reds are disclosed, reasoned and frozen',
 		) => { ok: boolean; message: string };
 		probe_verdict: (key: string, kinds: string[]) => { ok: boolean; message: string };
 		TIMING_KINDS: readonly string[];
+		WARMED: readonly { file: string; kind: string; detail: string }[];
 	};
 	const tools = new Set(toolDirectoryNames());
 	/** The steps run_cycle names (test_tool_lifecycle_cycle.js). */
 	const STEP = /^(open|build|render|refresh [1-9]|destroy)$/;
+
+	// review of P2-24: warm() pre-installs registrations no suite is then charged for —
+	// each is a REASONED page-lifetime one, or warm() would hide a leak from the probe
+	test('every registration warm() pre-installs (WARMED) is a reasoned PAGE_LIFETIME registration', async () => {
+		expect(WARMED.length).toBeGreaterThan(0);
+		const measured = await measure();
+		for (const warmed of WARMED) {
+			const entry = PAGE_LIFETIME.find(
+				(e) => e.file === warmed.file && e.kind === warmed.kind && e.detail === warmed.detail,
+			);
+			expect(
+				entry,
+				`${warmed.file} ${warmed.kind} ${warmed.detail} is in PAGE_LIFETIME`,
+			).toBeDefined();
+			expect(
+				measured.registrations.some(
+					(r) => r.file === warmed.file && r.kind === warmed.kind && r.cls === 'page_lifetime',
+				),
+				`${warmed.file} ${warmed.kind} is measured page_lifetime`,
+			).toBe(true);
+		}
+		// warm() names its installs in the source the probe runs
+		expect(read('client/dedalo/test/client/js/lifecycle_probe.js')).toContain('WARMED');
+	});
 
 	test('every entry is reasoned, well-keyed and names a tool of this checkout', () => {
 		const keys = Object.keys(PROBE_REDS);
@@ -1133,6 +1222,9 @@ describe('Q7.2 — the lifecycle probe reds are disclosed, reasoned and frozen',
 
 	test('the frozen probe_reds equal each disclosed entry identity (growth is the generator flag, never a silent edit)', async () => {
 		expect(readBaseline()?.probe_reds).toEqual(await probeRedIdentities());
+		// the generator loads the list through a LITERAL specifier (the write-back census
+		// must follow it): it is the very module PROBE_REDS_PATH names
+		expect(Object.keys(await probeRedIdentities())).toEqual(Object.keys(PROBE_REDS).sort());
 	});
 });
 

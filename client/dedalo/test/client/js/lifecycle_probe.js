@@ -24,9 +24,9 @@
  *                             leak (the browser collects both).
  *   event:<name>              event_manager subscriptions.
  *
- * Page singletons a page installs lazily (the one tooltip) are installed by
- * `warm()` before a suite's first baseline; they are page_lifetime, not a leak
- * of whichever instance triggered them first.
+ * Page singletons a page installs lazily (the one tooltip, the a11y control
+ * observer) are installed by `warm()` before a suite's first baseline; they
+ * are page_lifetime, not a leak of whichever instance triggered them first.
  *
  * HONEST LIMITS:
  *   - It sees what is registered AFTER `install()`. A suite imports this
@@ -283,13 +283,21 @@ const install = () => {
 	 * WARM
 	 * Install the page's lazy SINGLETONS before a baseline is taken, so their
 	 * once-per-page install is not charged to the first instance that happens
-	 * to trigger it. Today: the one page tooltip (ui.activate_tooltips creates
-	 * ui.tooltip on the first edit render, with its document safety net and its
-	 * observer) — the registrations the census reasons as page_lifetime
-	 * (scripts/lib/client_lifecycle_census.ts PAGE_LIFETIME, ui.js). Idempotent.
+	 * to trigger it. Today: the a11y control observer (a11y.js
+	 * ensure_control_observer, created by the first label_group — before this,
+	 * the first tool or component with a labelled field was charged a
+	 * MutationObserver: tool_lang, component_3d) and the one page tooltip
+	 * (ui.activate_tooltips creates ui.tooltip on the first edit render, with its
+	 * document safety net and its observer) — listed in WARMED
+	 * (lifecycle_probe_reds.js), which the census tripwire holds to its reasoned
+	 * page_lifetime set (scripts/lib/client_lifecycle_census.ts PAGE_LIFETIME):
+	 * a new install here is a WARMED entry. Idempotent.
 	 * @returns {Promise<void>}
 	 */
 	const warm = async () => {
+		const { label_group } = await import('../../../core/common/js/a11y.js');
+		const group = document.createElement('div');
+		label_group(group, group.appendChild(document.createElement('span')));
 		const { ui } = await import('../../../core/common/js/ui.js');
 		if (ui.tooltip) {
 			return;
