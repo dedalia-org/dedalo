@@ -1,14 +1,17 @@
 /**
- * CYCLOMATIC-COMPLEXITY RATCHET — src/core/ may only get simpler.
+ * COMPLEXITY + FUNCTION-LENGTH RATCHET — src/ and every tools/<tool>/server/
+ * may only get simpler and shorter.
  *
  * CRAP(m) = comp² × (1 − cov)³ + comp. At full coverage that collapses to
  * CRAP = comp, so a "CRAP ≤ 6" rule IS a hard CYCLOMATIC cap of 6 no matter how
- * well tested a function is. About a fifth of src/core/'s functions exceed 6
+ * well tested a function is. A large share of the engine's functions exceed 6
  * today (the exact census lives in the baseline's `summary`, not restated here
  * where it would go stale), so a flat CRAP ≤ 6 gate can NEVER pass and was
  * rejected. What is enforceable — and what this gate is — is a SHRINK-ONLY
  * RATCHET: every file over the cap is FROZEN at the complexity it has today.
- * This gate freezes the debt; it does not demand it be paid at once.
+ * This gate freezes the debt; it does not demand it be paid at once. The
+ * SECOND dimension is function LENGTH (AST span; LENGTH_CAP lines): the same
+ * per-file freeze (`lengths`), the same new-file cap, the same staleness.
  *
  * Coverage is deliberately not an input. There is no lcov artifact in CI
  * (verified: nothing in scripts/ci/ or the workflows produces one), so the
@@ -43,17 +46,20 @@
  *     re-freezes it, and it may later regress all the way back to 19 unseen.
  *     Same posture as INLINE_SECTION_ID_MATCH_RATCHET's self-test in
  *     ws_a_tripwires.test.ts, and a deleted/moved entry is stale, never skipped.
- *  3. NEW FILES ARE CAPPED: a src/core/ file absent from the baseline may not
- *     exceed complexity 7 — it may not enter "population B", the
- *     untested-and-branchy set this whole program targets. Two legitimate
- *     answers: simplify it, or add a NAMED exemption with a substantive reason.
+ *  3. NEW FILES ARE CAPPED: a file absent from the baseline may not exceed the
+ *     complexity cap — it may not enter "population B", the
+ *     untested-and-branchy set this whole program targets — nor the length
+ *     cap. Two legitimate answers: simplify it, or add a NAMED exemption with a
+ *     substantive reason. (A file holding RELOCATED debt — a function moved or
+ *     split there, whose excess packs into the frozen debt mass — is listed by
+ *     a plain `--update` and is then no longer "absent".)
  *  5. NO SILENT SKIPS AT THE DISCOVERY LAYER: the set of source files under
- *     src/core/ that the metric does NOT measure is PINNED by name. The engine
+ *     the scan roots that the metric does NOT measure is PINNED by name. The engine
  *     throws on anything it cannot parse, but a file the glob never returned
  *     throws nothing at all — so the glob follows symlinks and dot-directories
  *     (this repo has a symlink culture), and everything left over is listed.
  *  6. THE COVERAGE-EXEMPT LIST (2026-08-11, part three of the ratchet — its own
- *     describe at the bottom of this file, with its own header): which src/core/
+ *     describe at the bottom of this file, with its own header): which engine
  *     functions no gate may EXECUTE and why, indexed in
  *     engineering/crap_coverage_exempt.json and MARKED next to the code. It is
  *     about LINE coverage, changes nothing about complexity, and may never be
@@ -84,17 +90,20 @@
  *    LINE coverage, so the gate is strictly WEAKER than a real CRAP ≤ 6 (a
  *    comp-6 function at 50% coverage scores CRAP 10.5, at 0% it scores 42).
  *    The naming is historical: what is enforced is cyclomatic complexity.
- *  - IT COVERS src/core/ ONLY, and inside it `*.ts` only. src/ai, src/config,
- *    src/diffusion, src/external, tools/, scripts/ (including the metric and
- *    generator this gate imports), publication/ and client/ are UNGATED — a new
- *    branchy module in any of them passes untouched. Non-.ts source inside
- *    src/core is enumerated and PINNED below rather than silently dropped.
- *  - IT CANNOT SEE A SPLIT. Move a 19-complexity function out of a listed file
- *    into a brand-new one: the old entry goes stale, the new file trips rule 3,
- *    and a regeneration makes both green with functionsOverCap unmoved. Nothing
- *    here distinguishes that from a genuine improvement — only the baseline
- *    diff and a reviewer do. `--update` refusing to RAISE an entry without an
- *    explicit `--allow-regression` is what keeps the regeneration honest.
+ *  - IT COVERS all of src/ and every tools/<tool>/server/, and inside them
+ *    `*.ts` only. scripts/ (including the metric and generator this gate
+ *    imports), test/, publication/ and client/ are UNGATED — a new branchy
+ *    module in any of them passes untouched. Non-.ts source under the roots is
+ *    enumerated and PINNED below rather than silently dropped.
+ *  - A SPLIT OR A MOVE IS SEEN, AS DEBT MASS (scripts/crap_baseline.ts
+ *    `packDebt`): every over-cap function's excess over the cap must pack into
+ *    the frozen slots. A function moved to a new file fits its own slot; a god
+ *    function split into pieces still over the cap fits the slot it vacated;
+ *    a genuinely new over-cap function fits nowhere unless the same change
+ *    retired that much debt. What it cannot tell apart, said out loud: such a
+ *    TRADE inside one change (the mass does not grow; the per-file entries
+ *    still refuse a worse function in an already-listed file). Proved on
+ *    constructed measurements in the "debt mass" describe below.
  *  - Rule 3 is strictly weaker than rule 1 today and is a statement of the
  *    ENTRY rule rather than an independent net: an unlisted file at 7 already
  *    fails rule 1 at cap 6, and once `--update` freezes a new branchy file it
@@ -122,20 +131,31 @@ import { join } from 'node:path';
 import type { CoverageExemptEntry } from '../../scripts/crap_baseline.ts';
 import {
 	BASELINE_PATH,
+	buildBaseline,
 	CENSUS_FLOORS,
 	COVERAGE_EXEMPT_MARKER,
 	COVERAGE_EXEMPT_PATH,
 	computeDrift,
 	FIX_COMMAND,
 	formatDrift,
+	isUnderScanRoots,
+	ledgerProblems,
 	loadBaseline,
 	loadCoverageExempt,
 	measure,
+	packDebt,
 	RESCUED_CLASS,
 	SCAN_ROOT,
 	unmeasuredSources,
 } from '../../scripts/crap_baseline.ts';
-import { analyzeFile, COMPLEXITY_CAP, summarize } from '../../scripts/lib/complexity.ts';
+import {
+	analyzeFile,
+	COMPLEXITY_CAP,
+	type FileComplexity,
+	LENGTH_CAP,
+	measureFunctions,
+	summarize,
+} from '../../scripts/lib/complexity.ts';
 import { thinReasonProblem } from '../../scripts/lib/reason_validator.ts';
 import { findStatusProse } from '../../scripts/lib/status_prose.ts';
 
@@ -153,7 +173,7 @@ const DRIFT = computeDrift(RESULTS, BASELINE);
 /** Shared framing for the failure messages — the thing a reader gets wrong first. */
 const METRIC_NOTE =
 	'This is CYCLOMATIC COMPLEXITY (CRAP == comp at full coverage, so "CRAP <= 6" IS a cyclomatic cap of 6). ' +
-	`~20% of src/core/'s functions exceed ${COMPLEXITY_CAP} by construction, so a flat cap is unreachable: this gate FREEZES that debt rather than demanding it be paid at once.`;
+	`A large share of the engine's functions exceed ${COMPLEXITY_CAP} (and some exceed ${LENGTH_CAP} lines) by construction, so a flat cap is unreachable: this gate FREEZES that debt rather than demanding it be paid at once.`;
 
 // ---------------------------------------------------------------------------
 // 1. SHRINK-ONLY — the forward gate.
@@ -171,7 +191,7 @@ const METRIC_NOTE =
  * second declaration exists anywhere under scripts/ or test/.
  */
 
-describe('crap ratchet — src/core/ complexity may only shrink', () => {
+describe('crap ratchet — src/ + tools/*/server complexity and length may only shrink', () => {
 	test('no file exceeds its frozen baseline max', () => {
 		expect(
 			DRIFT.regressions,
@@ -215,7 +235,7 @@ describe('crap ratchet — src/core/ complexity may only shrink', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * A file arriving new in src/core/ may not be born branchy. Frozen debt is a
+ * A file arriving new under the scan roots may not be born branchy. Frozen debt is a
  * legacy fact; NEW debt is a choice.
  *
  * THIS MUST EQUAL `baseline.cap`. `computeDrift` scores an unlisted file with
@@ -244,7 +264,7 @@ const NEW_FILE_CAP = COMPLEXITY_CAP;
  */
 const NEW_FILE_COMPLEXITY_EXEMPTIONS: Readonly<Record<string, string>> = {};
 
-describe('crap ratchet — a NEW src/core/ file may not be born over the cap', () => {
+describe('crap ratchet — a NEW file may not be born over either cap', () => {
 	// The gate and the generator must score an unlisted file IDENTICALLY.
 	// computeDrift uses `frozen ?? baseline.cap`; this rule uses NEW_FILE_CAP. If
 	// they ever differ, a file at the boundary passes one and fails the other, and
@@ -272,9 +292,31 @@ describe('crap ratchet — a NEW src/core/ file may not be born over the cap', (
 		}
 		expect(
 			violations,
-			`A NEW ${SCAN_ROOT}/ file is born over complexity ${NEW_FILE_CAP}. ${METRIC_NOTE} Frozen debt is a legacy fact; new debt is a choice, and a file at 8+ enters "population B" — the untested-and-branchy set this whole program targets.\n` +
+			`A NEW file under ${SCAN_ROOT} is born over complexity ${NEW_FILE_CAP}. ${METRIC_NOTE} Frozen debt is a legacy fact; new debt is a choice, and a file at 8+ enters "population B" — the untested-and-branchy set this whole program targets.\n` +
 				`Two legitimate answers, and only two: (a) SIMPLIFY it — extract the branchy part into its own named function; (b) add a NAMED entry to NEW_FILE_COMPLEXITY_EXEMPTIONS in this file with a SUBSTANTIVE reason naming the irreducible structure (an exhaustive dispatch over a wire enum, a generated table). "Temporary" or "will refactor later" is not a reason and the reason test below will reject a thin one. Do NOT add the file to ${BASELINE_PATH} to make this green.\nOffenders: ${violations.join(', ')}`,
 		).toEqual([]);
+	});
+
+	test(`files absent from the length baseline stay at or under ${LENGTH_CAP} lines per function`, () => {
+		const violations: string[] = [];
+		for (const result of RESULTS) {
+			if (BASELINE.lengths?.[result.file] !== undefined) continue; // frozen debt, rule 1 owns it
+			if (result.maxLines <= LENGTH_CAP) continue;
+			violations.push(
+				`${result.file}: ${result.maxLines} lines` +
+					(result.longest ? ` (${result.longest.name} at line ${result.longest.line})` : ''),
+			);
+		}
+		expect(
+			violations,
+			`A NEW function longer than ${LENGTH_CAP} lines (AST span) in a file with no length entry. Split it: extract the phases into named functions — an orchestrator reads as a list of steps. Do NOT add the file to ${BASELINE_PATH} by hand; a function MOVED or SPLIT here from listed debt is listed by a plain \`${FIX_COMMAND}\`, new debt is refused without --allow-regression --reason.\nOffenders: ${violations.join(', ')}`,
+		).toEqual([]);
+		// The length dimension saw real code: the floor and the cap agree with the artifact.
+		expect(BASELINE.lengthCap).toBe(LENGTH_CAP);
+		expect(
+			Object.keys(BASELINE.lengths ?? {}).length,
+			'the length baseline lists implausibly few files — a truncated or hand-edited artifact',
+		).toBeGreaterThanOrEqual(50);
 	});
 
 	test('every new-file exemption carries a substantive reason and is not stale', () => {
@@ -319,7 +361,7 @@ describe('crap ratchet — a NEW src/core/ file may not be born over the cap', (
 
 /**
  * WHY THIS EXISTS: every assertion above is of the form "this list of
- * violations is empty". A broken glob, a renamed/moved src/core/, a parser
+ * violations is empty". A broken glob, a renamed/moved scan root, a parser
  * returning no functions, or a scan root that silently resolves to nothing
  * would make ALL of them pass having inspected NOTHING — a green gate that
  * proves the opposite of what it claims. This project has already shipped that
@@ -408,12 +450,12 @@ describe('crap ratchet — the scan is not vacuous', () => {
 	// -----------------------------------------------------------------------
 
 	/**
-	 * Every source file under src/core/ that the metric does NOT measure —
+	 * Every source file under the scan roots that the metric does NOT measure —
 	 * other code extensions, plus the `*.test.ts` / `*.d.ts` exclusions.
 	 *
-	 * WHY THIS IS A GATE AND NOT A COMMENT: "the scan root is src/core/" reads
+	 * WHY THIS IS A GATE AND NOT A COMMENT: "the scan root is src/" reads
 	 * as "the directory is covered", and it is not — the metric is `*.ts` only.
-	 * Left unpinned, a new `.tsx`/`.js` module (or a src/core module named
+	 * Left unpinned, a new `.tsx`/`.js` module (or an engine module named
 	 * `foo.test.ts`, which would be excluded by shape) would enter the tree
 	 * completely outside the gate with nothing to notice it. Pinned, it arrives
 	 * as a red test naming the file.
@@ -429,8 +471,137 @@ describe('crap ratchet — the scan is not vacuous', () => {
 		expect(
 			unmeasuredSources(),
 			`The set of source files under ${SCAN_ROOT} that this metric does NOT measure has changed. The scan measures *.ts only (minus *.test.ts and *.d.ts), so anything listed here is OUTSIDE the ratchet — which is fine only while it is DISCLOSED. ` +
-				`If a new .tsx/.mts/.js module appeared: either bring it into the metric (scripts/lib/complexity.ts MEASURED_EXTENSION) or add it to UNMEASURED_SOURCE_UNDER_SCAN_ROOT in this file with a note saying what it is. If a src/core module was named *.test.ts, rename it — that suffix is an undetectable escape hatch. Never delete this assertion to get green.`,
+				`If a new .tsx/.mts/.js module appeared: either bring it into the metric (scripts/lib/complexity.ts MEASURED_EXTENSION) or add it to UNMEASURED_SOURCE_UNDER_SCAN_ROOT in this file with a note saying what it is. If an engine module was named *.test.ts, rename it — that suffix is an undetectable escape hatch. Never delete this assertion to get green.`,
 		).toEqual(UNMEASURED_SOURCE_UNDER_SCAN_ROOT);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// 5b. THE DEBT MASS — a move or a split is seen; new debt is refused.
+// ---------------------------------------------------------------------------
+
+/**
+ * Positive controls on CONSTRUCTED measurements, run through the real fold
+ * (`measureFunctions`), the real writer (`buildBaseline`) and the real checker
+ * (`computeDrift`): the identity-free rule must accept exactly a move and a
+ * split, and refuse new debt wherever it hides. A checker mutated back to
+ * "unlisted over-cap file = regression" turns the move/split legs red; one
+ * mutated to "packing always ok" turns the new-debt legs green — red here.
+ */
+describe('crap ratchet — debt MASS: a move or a split is relocation, new debt is refused', () => {
+	const fn = (name: string, complexity: number, lines: number) => ({
+		name,
+		line: 1,
+		complexity,
+		lines,
+	});
+	const file = (path: string, ...functions: ReturnType<typeof fn>[]): FileComplexity =>
+		measureFunctions(path, [fn('small', 2, 5), ...functions]);
+	const GOD = fn('god', COMPLEXITY_CAP + 13, LENGTH_CAP + 50);
+	const frozenTree = [file('src/core/zz/a.ts', GOD), file('src/core/zz/b.ts')];
+	const frozen = buildBaseline(frozenTree);
+	const drift = (tree: FileComplexity[]) => computeDrift(tree, frozen);
+
+	test('the planted baseline froze the god function in both dimensions', () => {
+		expect(frozen.files['src/core/zz/a.ts']).toBe(COMPLEXITY_CAP + 13);
+		expect(frozen.lengths?.['src/core/zz/a.ts']).toBe(LENGTH_CAP + 50);
+		expect(drift(frozenTree).regressions).toEqual([]);
+		expect(drift(frozenTree).stale).toEqual([]);
+	});
+
+	test('a MOVE to a new file is relocated debt: stale (bank it), never a regression', () => {
+		const moved = drift([
+			file('src/core/zz/a.ts'),
+			file('src/core/zz/b.ts'),
+			file('src/core/zz/new.ts', GOD),
+		]);
+		expect(moved.regressions).toEqual([]);
+		expect(moved.stale.filter((line) => line.includes('RELOCATED'))).toHaveLength(2);
+		expect(moved.stale.some((line) => line.startsWith('src/core/zz/a.ts:'))).toBe(true);
+	});
+
+	test('a SPLIT into pieces still over the caps packs into the vacated slot', () => {
+		const split = drift([
+			file('src/core/zz/a.ts', fn('god', COMPLEXITY_CAP + 4, LENGTH_CAP + 10)),
+			file('src/core/zz/b.ts'),
+			file('src/core/zz/piece.ts', fn('piece', COMPLEXITY_CAP + 5, LENGTH_CAP + 20)),
+		]);
+		expect(split.regressions).toEqual([]);
+		expect(split.summary.some((line) => line.startsWith('summary.functionsOverCap'))).toBe(true);
+	});
+
+	test("NEW debt is refused — in a new file, and hidden under a listed file's max", () => {
+		const inNewFile = drift([
+			...frozenTree,
+			file('src/core/zz/c.ts', fn('k', COMPLEXITY_CAP + 2, 10)),
+		]);
+		expect(inNewFile.regressions.some((line) => line.startsWith('src/core/zz/c.ts:'))).toBe(true);
+		expect(inNewFile.regressions.some((line) => line.startsWith('debt.complexity:'))).toBe(true);
+		const hidden = drift([
+			file('src/core/zz/a.ts', GOD, fn('k', COMPLEXITY_CAP + 2, 10)),
+			file('src/core/zz/b.ts'),
+		]);
+		expect(hidden.regressions).toEqual([
+			expect.stringContaining('debt.complexity: 1 over-cap function'),
+		]);
+		const longer = drift([
+			file('src/core/zz/a.ts', fn('god', COMPLEXITY_CAP + 13, LENGTH_CAP + 51)),
+			file('src/core/zz/b.ts'),
+		]);
+		expect(longer.regressions.some((line) => line.includes('longest function'))).toBe(true);
+		expect(longer.regressions.some((line) => line.startsWith('debt.lines:'))).toBe(true);
+	});
+
+	test('packing is best-fit: a set that only packs by pairing pieces is accepted, an overflow is named', () => {
+		expect(packDebt({ '6': 1, '10': 1 }, { '5': 2, '6': 1 })).toEqual({ ok: true, unpacked: [] });
+		expect(packDebt({ '6': 1 }, { '7': 1 })).toEqual({ ok: false, unpacked: [7] });
+		expect(packDebt({}, { '1': 1 }).ok).toBe(false);
+		expect(packDebt({ '3': 2 }, {}).ok).toBe(true);
+	});
+
+	test('the ledger between mass-carrying lines: a mass rise, a count rise (decomposition: what moved where) or a flat line needs a reason; a shrink does not', () => {
+		const line = (functionsOverCap: number, complexityExcess: number, reason?: string) => ({
+			generated: '2026-12-21',
+			functionsOverCap,
+			filesOverCap: 400,
+			functionsOverLength: 200,
+			complexityExcess,
+			lengthExcess: 19000,
+			...(reason === undefined ? {} : { reason }),
+		});
+		const opening = line(1200, 7800);
+		const artifact = (next: ReturnType<typeof line>) => ({
+			...frozen,
+			summary: { ...frozen.summary, ...next },
+			ledger: [
+				{ generated: '2026-09-01', functionsOverCap: 688, filesOverCap: 268 },
+				{
+					...opening,
+					reason:
+						'The scope widened to the whole engine; every function newly measured is frozen debt that was always there but ungated.',
+				},
+				next,
+			],
+		});
+		expect(ledgerProblems(artifact(line(1199, 7790)))).toEqual([]);
+		expect(ledgerProblems(artifact(line(1203, 7790)))[0]).toContain(
+			'functionsOverCap 1200 -> 1203 under a mass that did not rise',
+		);
+		expect(
+			ledgerProblems(
+				artifact(
+					line(
+						1203,
+						7790,
+						'Split the god resolver into three hop handlers in their own modules; each is still over the cap but far smaller.',
+					),
+				),
+			),
+		).toEqual([]);
+		expect(ledgerProblems(artifact(line(1199, 7801)))[0]).toContain(
+			'complexityExcess 7800 -> 7801',
+		);
+		expect(ledgerProblems(artifact(line(1200, 7800)))[0]).toContain('flat counters');
 	});
 });
 
@@ -442,7 +613,7 @@ describe('crap ratchet — the scan is not vacuous', () => {
  * WHAT THIS PART ADDS. Rules 1-5 above freeze CYCLOMATIC COMPLEXITY. They say
  * nothing about whether a function is exercised at all — and they cannot: there
  * is no lcov artifact in CI, and any COVERAGE figure discussed in this project
- * is LINE coverage, because Bun emits no BRDA branch records. So a src/core/
+ * is LINE coverage, because Bun emits no BRDA branch records. So an engine
  * function absent from every suite raises a question this gate answers by
  * SHAPE rather than by measurement: is that a gap, or a decision?
  * `engineering/crap_coverage_exempt.json` is where a DECISION is recorded, with
@@ -599,8 +770,8 @@ function exemptEntryProblems(
 		const key = `${entry.file}::${entry.symbol}`;
 		if (seen.has(key)) problems.push(`${key}: DUPLICATE entry`);
 		seen.add(key);
-		if (!entry.file.startsWith(`${SCAN_ROOT}/`)) {
-			problems.push(`${key}: file is outside ${SCAN_ROOT}/ — this list covers the scan root only`);
+		if (!isUnderScanRoots(entry.file)) {
+			problems.push(`${key}: file is outside ${SCAN_ROOT} — this list covers the scan roots only`);
 			continue;
 		}
 		const source = readSource(entry.file);
@@ -652,7 +823,7 @@ describe('crap ratchet — the COVERAGE-EXEMPT list is named, reasoned, marked a
 		const problems = exemptEntryProblems(EXEMPT.entries, readSourceOrNull);
 		expect(
 			problems,
-			`${COVERAGE_EXEMPT_PATH} is stale or thin. This list records which src/core/ functions no test may execute, and why — it is about LINE COVERAGE (Bun emits no BRDA records, so nothing in this repo measures branch coverage) and has NO effect on the complexity ratchet. A reason must name the IRREDUCIBLE structure: what executing the function would destroy, or why there is no decision to assert. "Temporary" and "hard to test" are not reasons. If a symbol was renamed or deleted, update or remove the entry — a stale exemption makes the list look like it is doing work it is not.\n  ${problems.join('\n  ')}`,
+			`${COVERAGE_EXEMPT_PATH} is stale or thin. This list records which engine functions no test may execute, and why — it is about LINE COVERAGE (Bun emits no BRDA records, so nothing in this repo measures branch coverage) and has NO effect on the complexity ratchet. A reason must name the IRREDUCIBLE structure: what executing the function would destroy, or why there is no decision to assert. "Temporary" and "hard to test" are not reasons. If a symbol was renamed or deleted, update or remove the entry — a stale exemption makes the list look like it is doing work it is not.\n  ${problems.join('\n  ')}`,
 		).toEqual([]);
 	});
 
@@ -689,7 +860,7 @@ describe('crap ratchet — the COVERAGE-EXEMPT list is named, reasoned, marked a
 		const plantedReason =
 			'three dynamic imports and one component read turning an id into a display name; every branch is null-vs-value on its own read, asserted where its callers inject it';
 		const planted: CoverageExemptEntry = {
-			file: `${SCAN_ROOT}/zz_synthetic/importer.ts`,
+			file: `src/core/zz_synthetic/importer.ts`,
 			symbol: 'resolveUserName',
 			class: 'vacuous-projection',
 			reason: plantedReason,
@@ -701,9 +872,9 @@ describe('crap ratchet — the COVERAGE-EXEMPT list is named, reasoned, marked a
 		]);
 		expect(exemptEntryProblems([{ ...planted, symbol: 'foldStatsRows' }], fakeReader)).toEqual([]);
 		expect(
-			exemptEntryProblems([{ ...planted, file: `${SCAN_ROOT}/zz_synthetic/gone.ts` }], fakeReader),
+			exemptEntryProblems([{ ...planted, file: `src/core/zz_synthetic/gone.ts` }], fakeReader),
 		).toEqual([
-			`${SCAN_ROOT}/zz_synthetic/gone.ts::resolveUserName: file does not exist (deleted or moved) — the entry is STALE`,
+			`src/core/zz_synthetic/gone.ts::resolveUserName: file does not exist (deleted or moved) — the entry is STALE`,
 		]);
 
 		const orphaned = [
@@ -728,7 +899,7 @@ describe('crap ratchet — the COVERAGE-EXEMPT list is named, reasoned, marked a
 		// …and through the marker walk with a planted entry: the orphan is listed,
 		// the attached one is not, a RESCUED entry is skipped by its own rule.
 		const orphanEntry: CoverageExemptEntry = {
-			file: `${SCAN_ROOT}/zz_synthetic/orphan.ts`,
+			file: `src/core/zz_synthetic/orphan.ts`,
 			symbol: 'restoreCodeOwned',
 			class: 'shell',
 			reason: 'a planted reason long enough to pass the thin-reason rule of twelve words here',

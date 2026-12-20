@@ -305,8 +305,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 	'test/unit/config_census_tripwire.test.ts':
 		'DEBT: `envKeysReadInSrc()` is consumed without a floor (the 150 floor is on the catalog, not the scan).',
 	'test/unit/config_env_tripwire.test.ts': 'DEBT: the {src,tools,scripts} glob is never floored.',
-	'test/unit/crap_complexity_ratchet.test.ts':
-		'DEBT: the CRAP scan (`scripts/crap_baseline.ts` over `scripts/lib/complexity.ts`) is never floored — the 200 floor is on the committed baseline JSON, not on the files the scan visited.',
 	'test/unit/date_flat_value_single_source_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/diffusion_boundaries.test.ts': 'DEBT: the src/ boundary glob is never floored.',
@@ -326,7 +324,7 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 };
 
 /** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273). */
-const FLOORLESS_WALK_COUNT = 16;
+const FLOORLESS_WALK_COUNT = 15;
 
 /**
  * GATES THAT CHOOSE A WALK ROOT — by a derivation call of their own, or by the
@@ -463,8 +461,6 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/runtime_paths_census_tripwire.test.ts': 'ROOTS: `src`.',
 	'test/unit/section_id_int_tripwire.test.ts': 'ROOTS: `src` `tools`.',
 	'test/unit/seed_definitions_equality_tripwire.test.ts': 'ROOTS: `install/db/migrations` ×2.',
-	'test/unit/ssrf_one_guard_tripwire.test.ts':
-		'ROOTS: `src` `tools`; `scripts` ×2 — the arming opener census and the download hop-vetter census read scripts/ too.',
 	'test/unit/suite_assertion_floor_tripwire.test.ts': 'ROOTS: `test`.',
 	'test/unit/temporal_instance_tripwire.test.ts': 'ROOTS: `client` `src` `tools`.',
 	'test/unit/test_db_marker_tripwire.test.ts':
@@ -498,7 +494,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 };
 
 /** The private-walker baseline's exact size — it only shrinks. */
-const PRIVATE_ROOT_WALKER_CAP = 95;
+const PRIVATE_ROOT_WALKER_CAP = 94;
 
 /**
  * The exact number of walk sites this rule cannot evaluate across the baseline — each written as `[opaque: n]`.
@@ -626,6 +622,14 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		scope:
 			"the engine's own source roots for gates that census src/ — the whole tree, the API handler layer (every door a request reaches), the media subsystem (every converter spawn), the three read-path trees (relations/resolve/section) and the search fragment builders",
 	},
+	'test/helpers/door_census.ts': {
+		roots: [
+			['scripts', 'src', 'tools'],
+			['src', 'tools'],
+		],
+		scope:
+			"the census toolkit's corpus (CODE_QUALITY_PLAN F1): one recursive walk fed the engine trees ENGINE_TREE_ROOTS (src/, tools/ — engineTreeFiles; engineServerFiles narrows tools/ to tools/<tool>/server/ by path) and scripts/ (scriptTreeFiles); and the `git ls-files` of src/ + tools/ (trackedEngineFiles) that proves the walk holds every tracked file. Read by ssrf_one_guard_tripwire and the source-census gates (catch_disposition, console, lazy_scc, json_parse_cast).",
+	},
 	'test/helpers/test_tree_corpus.ts': {
 		roots: [['test']],
 		scope:
@@ -707,13 +711,14 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 			'every *.test.ts gate — the silent-return census, the unfloored-emptiness census, and the corpus size both are witnessed by',
 	},
 	'scripts/lib/complexity.ts': {
-		roots: [['src/core']],
+		roots: [['src', 'tools']],
 		scope:
-			'a parameterized glob lister — the CALLER (scripts/crap_baseline.ts, SCAN_ROOT) names its root and patterns; what it is fed today is written here too',
+			'a parameterized glob lister — the CALLER (scripts/crap_baseline.ts measure/unmeasuredSources) names its roots and the glob prefix that narrows tools/ to each tool server; what it is fed today is written here too',
 	},
 	'scripts/crap_baseline.ts': {
-		roots: [['src/core']],
-		scope: 'the CRAP ratchet driver: SCAN_ROOT, the one root it hands scripts/lib/complexity.ts',
+		roots: [['src', 'tools']],
+		scope:
+			'the CRAP + function-length ratchet driver: all of src/, and tools/ narrowed by TOOL_SERVER_PREFIX to every tools/<tool>/server/ — the two literal roots it hands scripts/lib/complexity.ts',
 	},
 	'scripts/lib/throw_census.ts': {
 		roots: [['src', 'tools']],

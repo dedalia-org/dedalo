@@ -776,12 +776,18 @@ describe('checkVerdict: gate_vacuity_budget (vacuityVerdict)', () => {
 
 describe('checkVerdict: crap_complexity_baseline', () => {
 	const fnsPerFile = Math.ceil(crap.CENSUS_FLOORS.functions / crap.CENSUS_FLOORS.files) + 1;
+	// Every over-cap function of a planted file sits at the file's max; all are short.
 	const file = (path: string, max: number, over = 0, fns = fnsPerFile): FileComplexity => ({
 		file: path,
 		maxComplexity: max,
 		functionCount: fns,
 		functionsOverCap: over,
 		worst: null,
+		maxLines: 10,
+		functionsOverLength: 0,
+		longest: null,
+		complexityExcess: Array.from({ length: over }, () => max - COMPLEXITY_CAP),
+		lengthExcess: [],
 	});
 	// A census just above both vacuity floors, all under the cap, plus ONE over-cap file.
 	const body = Array.from({ length: crap.CENSUS_FLOORS.files }, (_, i) =>
@@ -833,6 +839,32 @@ describe('checkVerdict: crap_complexity_baseline', () => {
 			file('src/core/planted/new.ts', COMPLEXITY_CAP + 1, 1),
 		]);
 		expect(v.regressions.some((line) => line.startsWith('src/core/planted/new.ts:'))).toBe(true);
+	});
+	// A move or a split is NOT growth (the debt packs: no debt line, no flag),
+	// but it is not a reflex-bankable shrink either: the numbers cannot tell it
+	// from a trade, so the writer needs a --reason naming what moved where, and
+	// the bank reports exactly that refusal — never a silent bank.
+	test('the over-cap function MOVED to a new file: relocated debt — not growth, but banked only with a reason', () => {
+		const v = verdictFor([
+			...body,
+			file(HOT, COMPLEXITY_CAP - 1, 0),
+			file('src/core/planted/moved.ts', frozenMax, 1),
+		]);
+		expect(v.improvements.some((line) => line.startsWith('src/core/planted/moved.ts:'))).toBe(true);
+		expect(v.regressions.some((line) => line.startsWith('debt.'))).toBe(false);
+		expect(v.regressions).toEqual([expect.stringContaining('--update refuses')]);
+		expect(v.regressions[0]).toContain('what moved where');
+	});
+	test('the over-cap function SPLIT into two smaller over-cap pieces: the mass fell — not growth, banked only with a reason', () => {
+		const v = verdictFor([
+			...body,
+			file(HOT, COMPLEXITY_CAP + 3, 1),
+			file('src/core/planted/piece.ts', COMPLEXITY_CAP + 4, 1),
+		]);
+		expect(v.improvements).toContain('summary.complexityExcess: 10 → 7');
+		expect(v.regressions.some((line) => line.startsWith('debt.'))).toBe(false);
+		expect(v.regressions).toEqual([expect.stringContaining('--update refuses')]);
+		expect(v.regressions[0]).toContain('what moved where');
 	});
 	test('a blind scan: vacuity is a regression, whatever else fell', () => {
 		const v = verdictFor([file(HOT, COMPLEXITY_CAP - 1)]);
