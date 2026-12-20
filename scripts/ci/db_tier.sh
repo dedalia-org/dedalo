@@ -306,7 +306,7 @@ if [ -n "${DEDALO_CI_UNIT_RECORD_OUT:-}" ]; then
 	record_args=''
 	[ "${DEDALO_CI_UNIT_RECORD_ALLOW:-0}" != 1 ] || record_args=--allow-regression
 	[ -z "${DEDALO_CI_UNIT_RECORD_NEW:-}" ] || record_args="--record-new ${DEDALO_CI_UNIT_RECORD_NEW}"
-	# shellcheck disable=SC2086 # empty → no argument; a file list → one argument per file
+	# shellcheck disable=SC2086 # unquoted on purpose: an empty value passes no argument; a file list → one argument per file
 	bun run scripts/unit_baseline.ts $record_args || record_rc=$?
 	[ "$record_rc" -eq 0 ] || { echo "== db_tier: RED in the unit-baseline recording (exit $record_rc) — nothing copied out"; tier_status=1; }
 	[ "$record_rc" -ne 0 ] || cp engineering/unit_baseline.json "$DEDALO_CI_UNIT_RECORD_OUT/unit_baseline.json"
@@ -337,7 +337,7 @@ if [ -n "${DEDALO_CI_PARITY_RECORD_OUT:-}" ]; then
 	echo "== db_tier: RECORDING engineering/parity_baseline.json (ci:local --record-parity-baseline)"
 	precord_args=''
 	[ "${DEDALO_CI_PARITY_RECORD_ALLOW:-0}" != 1 ] || precord_args=--allow-regression
-	# shellcheck disable=SC2086 # empty → no argument
+	# shellcheck disable=SC2086 # unquoted on purpose: an empty value passes no argument
 	bun run scripts/parity_baseline.ts $precord_args || parity_rc=$?
 	[ "$parity_rc" -ne 0 ] || cp engineering/parity_baseline.json "$DEDALO_CI_PARITY_RECORD_OUT/parity_baseline.json"
 else

@@ -186,6 +186,15 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'none — this budget only shrinks; remove the new silent return / unfloored toEqual([])',
 	},
 	{
+		id: 'shellcheck_baseline',
+		artifacts: ['engineering/shellcheck_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/shellcheck_baseline.ts', '--check', '--json'],
+		bank: ['scripts/shellcheck_baseline.ts'],
+		regressionPath:
+			'bun run scripts/shellcheck_baseline.ts --allow-regression --reason "<why the finding cannot be fixed>"',
+	},
+	{
 		id: 'crap_complexity_baseline',
 		artifacts: ['engineering/crap_complexity_baseline.json'],
 		tier: 'hermetic',
@@ -383,6 +392,13 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		tier: 'manual',
 		reason:
 			'a hand-curated, shrink-only list of manual examples not yet corrected (RCY-340), each with its reason; doc_example_tipo_tripwire reds on an entry that no longer fires and on any finding outside it, so a fall is removed by hand with the doc fix',
+	},
+	{
+		id: 'shell_drill_census',
+		artifacts: ['engineering/shell_drill_census.json'],
+		tier: 'manual',
+		reason:
+			'a hand-curated, shrink-only list of live-state scripts with no drill yet (plus the reasoned not-live-state exemptions), each with its reason and pinned path by path in shell_discipline_tripwire; it reds on a mutator outside it and on an entry that is drilled or gone, so an entry is removed by hand, with its pinned path, in the change that adds its drill',
 	},
 	{
 		id: 'observer_shrink_budget',

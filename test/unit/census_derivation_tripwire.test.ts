@@ -566,6 +566,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		scope:
 			"the tracked text that could NAME a served stylesheet — `git ls-files` over the whole index (ROOT narrows nothing), narrowed by CSS_REFERENCE_TREES — the build's own SEARCH_DIRS (client/, tools/) plus the three server-side trees that emit or install markup (src/, install/, deploy/).",
 	},
+	'scripts/lib/shell_corpus.ts': {
+		roots: [['.'], ['.']],
+		scope:
+			'every tracked shell script — `git ls-files` over the whole index (ROOT narrows nothing), classified by shebang, a leading `# shellcheck shell=` directive or the `.sh` name; the same walk yields the tracked `*.test.ts` files a drill may live in. Read by shellcheck_baseline.ts, shellcheck_tripwire and shell_discipline_tripwire.',
+	},
 	'test/helpers/shipped_text_corpus.ts': {
 		roots: [['client', 'deploy', 'publication', 'scripts', 'src', 'tools']],
 		scope:

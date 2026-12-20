@@ -11,8 +11,11 @@
  *
  * HOW. Each case builds a scratch STACK DIRECTORY — the real deploy/ scripts
  * (updater, host library, generated registry list, build override), a stack
- * file, a `.dedalo.env`, a version.ts — and runs the real script with stub
- * `docker`, `git`, `cosign` and `sleep` first on PATH. The stubs record every
+ * file, a `.dedalo.env`, a version.ts — and runs the real script through the
+ * shell drill harness (test/helpers/shell_drill.ts) with stub `docker`, `git`,
+ * `cosign` and `sleep` first on PATH, and the REAL mv / cp observed and failed by
+ * its injection primitives (a rename that fails, a kill after one, a half copy).
+ * The stubs record every
  * argv and simulate the states (engine running, backup service, health per
  * recreation, pull/build/verify failures, the engine's check-target verdict).
  * The assertions read the OUTCOMES: the env file afterwards (byte for byte),
@@ -40,7 +43,6 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
-	chmodSync,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
@@ -68,6 +70,16 @@ import {
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { engineCliAt } from '../helpers/engine_cli_tree.ts';
 import { escapeRegExp } from '../helpers/regex_escape.ts';
+import {
+	enospc,
+	expectOldOrNewSet,
+	failNth,
+	type Injection,
+	killAfter,
+	ShellDrill,
+	signalAfter,
+	snapshotSet,
+} from '../helpers/shell_drill.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 // realpath: the script resolves its env file against the PHYSICAL cwd (/private/var on macOS).
@@ -441,62 +453,46 @@ exit 0
 `;
 
 /**
- * mv: the real one, except `signal_on_marker_mv` — a signal name sent ONCE to the
- * update script right after the pin marker is moved into place: the window between
- * write_pin_marker's mv and the line that owns the marker (review C2#13).
+ * mv and cp are the REAL commands, observed by the drill harness (test/helpers/shell_drill.ts)
+ * and failed through its injection primitives, armed per case (`Situation.inject`):
+ *  - `SWAP_RENAME_FAILS(path)` — the FIRST mv onto that path fails, renaming nothing (review 4 #8);
+ *  - `KILL_AFTER_RENAME(path)` — SIGKILL right after a mv onto that path (review 3 #0: each
+ *    rename of the site swap, a power cut between them);
+ *  - `TERM_AFTER_MARKER_MV` — TERM right after the pin marker is moved into place: the
+ *    window between write_pin_marker's mv and the line that owns the marker (review C2#13);
+ *  - `KILL_AFTER_TMP_COPY` — the site's temporary copy written, then SIGKILL before its
+ *    rename (review 4 #3);
+ *  - `COPY_BACK_FAILS` — every copy BACK from the previous site fails until disarmed (review 4 #7);
+ *  - `HALF_COPY` — a copy into the site's temporary copy writes HALF the source and fails,
+ *    as ENOSPC does (review 3 #1/#3).
+ * Every signal goes to the update script's lock holder, as the stubs above send theirs.
  */
-const REAL_MV = Bun.which('mv', { PATH: '/usr/bin:/bin' }) ?? '/bin/mv';
-const MV_STUB = `#!/bin/bash
-for last in "$@"; do :; done
-# mv_fail_to: the FIRST mv onto the path the flag names fails, renaming nothing (review 4 #8)
-if [ -e "$STUB_STATE/mv_fail_to" ] && [ "$last" = "$(cat "$STUB_STATE/mv_fail_to")" ]; then
-	rm -f "$STUB_STATE/mv_fail_to"
-	exit 1
-fi
-${REAL_MV} "$@" || exit
-# kill_on_mv_to: SIGKILL ONCE right after a mv onto the path the flag names (review 3 #0:
-# each rename of the site swap, a power cut between them)
-if [ -e "$STUB_STATE/kill_on_mv_to" ] && [ "$last" = "$(cat "$STUB_STATE/kill_on_mv_to")" ]; then
-	rm -f "$STUB_STATE/kill_on_mv_to"
-	kill -KILL "$(cat .dedalo-image-update.lock/pid)"
-fi
-if [ "$last" = .dedalo-image-update.pin ] && [ -e "$STUB_STATE/signal_on_marker_mv" ]; then
-	sig="$(cat "$STUB_STATE/signal_on_marker_mv")"; rm -f "$STUB_STATE/signal_on_marker_mv"
-	kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
-fi
-exit 0
-`;
-
-/**
- * cp: the real one, except `cp_partial_fail` — a copy into the site's temporary copy
- * (deploy/.nginx-site-copy.*) writes HALF the source and fails, as ENOSPC or a signal
- * mid-write does (review 3 #1/#3).
- */
-const REAL_CP = Bun.which('cp', { PATH: '/usr/bin:/bin' }) ?? '/bin/cp';
-const CP_STUB = `#!/bin/bash
-for last in "$@"; do :; done
-case "$last" in
-	deploy/.nginx-site-copy.*)
-		# kill_on_cp_tmp: the temporary copy written, then SIGKILL before its rename (review 4 #3)
-		if [ -e "$STUB_STATE/kill_on_cp_tmp" ]; then
-			rm -f "$STUB_STATE/kill_on_cp_tmp"
-			${REAL_CP} "$@"
-			kill -KILL "$(cat .dedalo-image-update.lock/pid)"
-			exit 0
-		fi
-		# cp_fail_from_prev: the copy BACK from the previous site fails (review 4 #7)
-		if [ -e "$STUB_STATE/cp_fail_from_prev" ]; then
-			for src in "$@"; do case "$src" in *.pre-update) exit 1 ;; esac; done
-		fi
-		if [ -e "$STUB_STATE/cp_partial_fail" ]; then
-			for src in "$@"; do [ -f "$src" ] && [ "$src" != "$last" ] && break; done
-			head -c "$(( $(wc -c <"$src") / 2 ))" "$src" >"$last"
-			exit 1
-		fi
-		;;
-esac
-exec ${REAL_CP} "$@"
-`;
+const LOCK_HOLDER = { pidFile: '.dedalo-image-update.lock/pid' };
+const SITE_TMP_COPY_GLOB = 'deploy/.nginx-site-copy.*';
+const SWAP_RENAME_FAILS = (path: string): Injection =>
+	failNth('mv', { id: 'swap_rename_fails', match: { lastArg: path } });
+const KILL_AFTER_RENAME = (path: string): Injection =>
+	killAfter('mv', { id: 'kill_after_rename', match: { lastArg: path }, target: LOCK_HOLDER });
+const TERM_AFTER_MARKER_MV = (): Injection =>
+	signalAfter('mv', 'TERM', {
+		id: 'term_after_marker_mv',
+		match: { lastArg: '.dedalo-image-update.pin' },
+		target: LOCK_HOLDER,
+	});
+const KILL_AFTER_TMP_COPY = (): Injection =>
+	killAfter('cp', {
+		id: 'kill_after_tmp_copy',
+		match: { lastArg: SITE_TMP_COPY_GLOB },
+		target: LOCK_HOLDER,
+	});
+const COPY_BACK_FAILS = (): Injection =>
+	failNth('cp', {
+		id: 'copy_back_fails',
+		repeat: true,
+		match: { lastArg: SITE_TMP_COPY_GLOB, argv: '\\.pre-update( |$)' },
+	});
+const HALF_COPY = (): Injection =>
+	enospc('cp', { id: 'half_copy', repeat: true, match: { lastArg: SITE_TMP_COPY_GLOB } });
 
 // ---------------------------------------------------------------------------
 // The scratch stack.
@@ -518,6 +514,8 @@ interface Situation {
 	engine?: string;
 	/** The stack file's text (default: no services — the pre-C25 cases name none). */
 	stackFile?: string;
+	/** Failures injected into the real mv / cp (and the stubs) — see the primitives above. */
+	inject?: Injection[];
 }
 
 interface Stack {
@@ -525,6 +523,8 @@ interface Stack {
 	state: string;
 	envFile: string;
 	envBefore: string;
+	/** The harness that runs the scripts with the stubs first on PATH (test/helpers/shell_drill.ts). */
+	drill: ShellDrill;
 }
 
 /** The data version (X.Y.Z) an image tag names. */
@@ -576,20 +576,19 @@ function makeStack(situation: Situation = {}): Stack {
 		].join('\n');
 	const envFile = join(dir, '.dedalo.env');
 	writeFileSync(envFile, envText, { mode: 0o600 });
+	const drill = new ShellDrill({ subject: 'deploy/dedalo-image-update.sh', root, bin, state });
 	const stubs: Record<string, string> = {
 		docker: DOCKER_STUB,
 		git: GIT_STUB,
 		sleep: SLEEP_STUB,
 		sync: SYNC_STUB,
 		mktemp: MKTEMP_STUB,
-		mv: MV_STUB,
-		cp: CP_STUB,
 	};
 	if (situation.cosign !== false) stubs.cosign = COSIGN_STUB;
-	for (const [name, body] of Object.entries(stubs)) {
-		writeFileSync(join(bin, name), body);
-		chmodSync(join(bin, name), 0o755);
-	}
+	for (const [name, body] of Object.entries(stubs)) drill.stub(name, body);
+	drill.wrap('mv');
+	drill.wrap('cp');
+	drill.inject(...(situation.inject ?? []));
 	const flags: Record<string, string> = {
 		running_dedalo: '',
 		running_backup: '',
@@ -599,7 +598,7 @@ function makeStack(situation: Situation = {}): Stack {
 		...situation.state,
 	};
 	for (const [name, content] of Object.entries(flags)) writeFileSync(join(state, name), content);
-	return { dir, state, envFile, envBefore: envText };
+	return { dir, state, envFile, envBefore: envText, drill };
 }
 
 /** Run git in `cwd` (identity and config isolated from the host's). */
@@ -665,30 +664,18 @@ interface Result {
 
 function runUpdate(stack: Stack, args: string[]): Result {
 	const outcomeFile = join(stack.state, 'outcome.json');
-	const run = Bun.spawnSync(
-		[
-			'bash',
-			join(stack.dir, 'deploy', 'dedalo-image-update.sh'),
-			...args,
-			'--outcome-file',
-			outcomeFile,
-		],
-		{
-			cwd: stack.dir,
-			env: {
-				PATH: `${join(stack.state, '..', 'bin')}:/usr/bin:/bin`,
-				STUB_STATE: stack.state,
-				ENGINE_BUN: process.execPath,
-			},
-		},
-	);
+	const run = stack.drill.run([...args, '--outcome-file', outcomeFile], {
+		script: join(stack.dir, 'deploy', 'dedalo-image-update.sh'),
+		cwd: stack.dir,
+		env: { STUB_STATE: stack.state, ENGINE_BUN: process.execPath },
+	});
 	const calls = existsSync(join(stack.state, 'calls.log'))
 		? readFileSync(join(stack.state, 'calls.log'), 'utf8').split('\n').filter(Boolean)
 		: [];
 	return {
-		code: run.exitCode ?? -1,
-		stdout: new TextDecoder().decode(run.stdout),
-		stderr: new TextDecoder().decode(run.stderr),
+		code: run.code ?? -1,
+		stdout: run.stdout,
+		stderr: run.stderr,
 		calls,
 		outcome: existsSync(outcomeFile) ? JSON.parse(readFileSync(outcomeFile, 'utf8')) : null,
 		env: readFileSync(stack.envFile, 'utf8'),
@@ -1524,10 +1511,10 @@ describe('interrupted after the re-pin (U-20)', () => {
 	 * dropped — every later run refused, every --recover rollback_failed (no tag).
 	 */
 	test('SIGTERM right after the pin marker is moved into place: the marker adopted, rolled back, the next run is not refused', () => {
-		const stack = makeStack({ state: { signal_on_marker_mv: 'TERM' } });
+		const stack = makeStack({ inject: [TERM_AFTER_MARKER_MV()] });
 		const result = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
 		expect(result.code, result.stderr).toBe(1);
-		expect(existsSync(join(stack.state, 'signal_on_marker_mv'))).toBe(false); // it fired
+		expect(stack.drill.fired('term_after_marker_mv')).toBe(true); // it fired
 		expect(result.outcome).toMatchObject({ status: 'rolled_back', detail: 'interrupted' });
 		expect(result.env).toBe(stack.envBefore);
 		expect(existsSync(join(stack.dir, MARKER))).toBe(false);
@@ -1721,26 +1708,14 @@ describe('interrupted after the re-pin (U-20)', () => {
 			join(REPO_ROOT, 'deploy', 'dedalo-image-updater.sh'),
 			join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
 		);
-		const pass = Bun.spawnSync(
-			[
-				'bash',
-				join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
-				'run',
-				'--stack-dir',
-				stack.dir,
-			],
-			{
-				cwd: stack.dir,
-				env: {
-					PATH: `${join(stack.state, '..', 'bin')}:/usr/bin:/bin`,
-					STUB_STATE: stack.state,
-					ENGINE_BUN: process.execPath,
-					TMPDIR: stack.state,
-				},
-			},
-		);
-		const stderr = pass.stderr.toString();
-		expect(pass.exitCode, stderr).toBe(0);
+		const pass = stack.drill.run(['run', '--stack-dir', stack.dir], {
+			script: join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
+			as: 'deploy/dedalo-image-updater.sh',
+			cwd: stack.dir,
+			env: { STUB_STATE: stack.state, ENGINE_BUN: process.execPath, TMPDIR: stack.state },
+		});
+		const stderr = pass.stderr;
+		expect(pass.code, stderr).toBe(0);
 		expect(readFileSync(stack.envFile, 'utf8')).toBe(stack.envBefore);
 		expect(existsSync(join(stack.dir, MARKER))).toBe(false);
 		const recorded = JSON.parse(readFileSync(join(stack.state, 'recorded_outcome'), 'utf8'));
@@ -2308,25 +2283,13 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 			join(REPO_ROOT, 'deploy', 'dedalo-image-updater.sh'),
 			join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
 		);
-		const pass = Bun.spawnSync(
-			[
-				'bash',
-				join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
-				'run',
-				'--stack-dir',
-				stack.dir,
-			],
-			{
-				cwd: stack.dir,
-				env: {
-					PATH: `${join(stack.state, '..', 'bin')}:/usr/bin:/bin`,
-					STUB_STATE: stack.state,
-					ENGINE_BUN: process.execPath,
-					TMPDIR: stack.state,
-				},
-			},
-		);
-		return { code: pass.exitCode, stderr: pass.stderr.toString() };
+		const pass = stack.drill.run(['run', '--stack-dir', stack.dir], {
+			script: join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
+			as: 'deploy/dedalo-image-updater.sh',
+			cwd: stack.dir,
+			env: { STUB_STATE: stack.state, ENGINE_BUN: process.execPath, TMPDIR: stack.state },
+		});
+		return { code: pass.code, stderr: pass.stderr };
 	};
 	const STEP_2B = 'an image build was interrupted before it re-pinned';
 
@@ -2530,7 +2493,8 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 	});
 
 	test('--recover, a refused checkout AND a site whose bytes cannot be copied back: exit 1 (never 3 — the checkout is not settled), the copy and the marker kept (review 5 #1 #6)', () => {
-		const { stack, site, prev } = refusedCheckout(() => 'garbage\n', { cp_fail_from_prev: '' });
+		const { stack, site, prev } = refusedCheckout(() => 'garbage\n');
+		stack.drill.inject(COPY_BACK_FAILS());
 		const recovered = runUpdate(stack, ['--recover']);
 		expect(recovered.code).toBe(1);
 		expect(recovered.outcome).toMatchObject({ status: 'refused', detail: 'interrupted' });
@@ -3000,7 +2964,7 @@ describe('the script itself', () => {
 			).toEqual([]);
 		}
 		// Executed as one parsed unit: build mode checks out another version of this file.
-		expect(source.trimEnd().split('\n').at(-1)).toBe('main "$@"; exit');
+		expect(source.trimEnd().split('\n').at(-1)).toBe('{ main "$@"; exit; }');
 	});
 });
 
@@ -3030,8 +2994,13 @@ const NEW_SITE = `${STAMP}\nserver { listen 443; disable_symlinks if_not_owner; 
 const RECORD = { plan: { plan_hash: 'sha256:p' }, state: { schema: 's' } };
 
 /** A docker-route stack serving the generated site, its install record beside it. */
-function siteStack(site: string | null, state: Record<string, string> = {}, record = true): Stack {
-	const stack = makeStack({ state });
+function siteStack(
+	site: string | null,
+	state: Record<string, string> = {},
+	record = true,
+	inject: Injection[] = [],
+): Stack {
+	const stack = makeStack({ state, inject });
 	const env = stack.envBefore.replace(
 		'DEDALO_NGINX_CONF=nginx.simple.conf',
 		'DEDALO_NGINX_CONF=nginx.docker.generated.conf',
@@ -3333,15 +3302,18 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 	for (const point of ['copy', 'site'] as const) {
 		test(`SIGKILL right after the swap's rename onto the ${point === 'copy' ? 'previous copy' : 'site'}: a whole site at the name; --recover serves the previous one`, () => {
 			const target = point === 'copy' ? PREV : SITE;
-			const stack = siteStack(OLD_SITE, { render: NEW_SITE, kill_on_mv_to: target });
+			const stack = siteStack(OLD_SITE, { render: NEW_SITE }, true, [KILL_AFTER_RENAME(target)]);
 			const killed = runUpdate(stack, ['--version', '7.0.1']);
 			expect(killed.outcome).toBeNull();
-			expect(existsSync(join(stack.state, 'kill_on_mv_to')), 'the kill point was reached').toBe(
-				false,
-			);
+			expect(stack.drill.fired('kill_after_rename'), 'the kill point was reached').toBe(true);
 			expect(killed.env).toBe(stack.envBefore);
 			expect(statSync(join(stack.dir, SITE)).isFile()).toBe(true);
-			expect([OLD_SITE, NEW_SITE]).toContain(readFileSync(join(stack.dir, SITE), 'utf8'));
+			// the served site is WHOLE: exactly the old one or exactly the new one
+			expectOldOrNewSet(
+				snapshotSet(stack.dir, [SITE]),
+				{ old: { [SITE]: OLD_SITE }, new: { [SITE]: NEW_SITE } },
+				'the served site',
+			);
 			expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
 			const recovered = runUpdate(stack, ['--recover']);
 			expect(recovered.code, recovered.stderr).toBe(0);
@@ -3352,7 +3324,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 
 	for (const sweeper of ['--recover', 'the next update'] as const) {
 		test(`SIGKILL after the temporary copy is written, before its rename: no copy at the name; ${sweeper} sweeps it (review 4 #3 #6, review 5 #3)`, () => {
-			const stack = siteStack(OLD_SITE, { render: NEW_SITE, kill_on_cp_tmp: '' });
+			const stack = siteStack(OLD_SITE, { render: NEW_SITE }, true, [KILL_AFTER_TMP_COPY()]);
 			const killed = runUpdate(stack, ['--version', '7.0.1']);
 			expect(killed.outcome).toBeNull();
 			expect(tmpCopies(stack)).toHaveLength(1);
@@ -3375,7 +3347,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(true);
 		rmSync(join(stack.state, 'signal_on_up_1'));
 		// the rollback's copy-back killed after its temporary copy is written
-		writeFileSync(join(stack.state, 'kill_on_cp_tmp'), '');
+		stack.drill.inject(KILL_AFTER_TMP_COPY());
 		const first = runUpdate(stack, ['--recover']);
 		expect(first.outcome).toBeNull();
 		expect(tmpCopies(stack)).toHaveLength(1);
@@ -3386,7 +3358,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 	});
 
 	test('the new site cannot take the name (mv fails): failed / site_render_failed, the previous site back, nothing left (review 4 #8)', () => {
-		const stack = siteStack(OLD_SITE, { render: NEW_SITE, mv_fail_to: SITE });
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE }, true, [SWAP_RENAME_FAILS(SITE)]);
 		const result = runUpdate(stack, ['--version', '7.0.1']);
 		expect(result.code).toBe(1);
 		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
@@ -3399,17 +3371,15 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 	});
 
 	test('nginx -t fails AND the previous site cannot be copied back: the copy KEPT, said; --recover serves it (review 4 #7)', () => {
-		const stack = siteStack(OLD_SITE, {
-			render: NEW_SITE,
-			nginx_t_fail: '',
-			cp_fail_from_prev: '',
-		});
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, nginx_t_fail: '' }, true, [
+			COPY_BACK_FAILS(),
+		]);
 		const result = runUpdate(stack, ['--version', '7.0.1']);
 		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
 		expect(result.env).toBe(stack.envBefore);
 		expect(result.stderr).toContain(`could not copy ${PREV} back`);
 		expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
-		rmSync(join(stack.state, 'cp_fail_from_prev'));
+		stack.drill.disarm('copy_back_fails');
 		const before = result.calls.length;
 		const recovered = runUpdate(stack, ['--recover']);
 		expect(recovered.code, recovered.stderr).toBe(0);
@@ -3442,7 +3412,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 	});
 
 	test('a copy of the previous site that fails half-written touches nothing: failed / site_render_failed, the site intact, no copy left (review 3 #1/#3)', () => {
-		const stack = siteStack(OLD_SITE, { render: NEW_SITE, cp_partial_fail: '' });
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE }, true, [HALF_COPY()]);
 		const result = runUpdate(stack, ['--version', '7.0.1']);
 		expect(result.code).toBe(1);
 		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });

@@ -18,7 +18,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	chmodSync,
@@ -77,6 +76,7 @@ import {
 import { ageMinutes, buildRealArchive, truncatedCopy } from '../helpers/real_backup_archive.ts';
 import { refusalOf, refusalOfSync } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+import { ShellDrill } from '../helpers/shell_drill.ts';
 
 // Capture the REAL modules ONCE at top level; mock.restore() does NOT revert
 // mock.module, so afterAll re-installs them — a per-test `await import()` would
@@ -2459,7 +2459,7 @@ describe('the publication manifest is written at extract (publication host L1)',
  * unwritable first (a root run would make this whole block meaningless).
  */
 describe('the instance-dir rule: an update, a restore and a rollback never write the parent', () => {
-	const ROLLBACK_SCRIPT = join(import.meta.dir, '..', '..', 'deploy', 'dedalo-code-rollback.sh');
+	const ROLLBACK_SCRIPT = 'deploy/dedalo-code-rollback.sh';
 
 	/** A scratch `<parent>/instance/master_dedalo` + `<parent>/instance/backups/code`. */
 	function instanceLayout(name: string): {
@@ -2528,20 +2528,18 @@ describe('the instance-dir rule: an update, a restore and a rollback never write
 				)) as { ok: boolean };
 				expect(out.ok).toBe(true);
 				expect(existsSync(join(layout.targetRoot, 'src', 'new_file.ts'))).toBe(true);
-				// the supervisor-side rollback, as the rollback unit runs it (no restart)
-				const run = spawnSync(
-					'bash',
-					[
-						ROLLBACK_SCRIPT,
-						'--no-restart',
-						'--app-dir',
-						layout.targetRoot,
-						'--backup-root',
-						layout.backupRoot,
-					],
-					{ encoding: 'utf8' },
+				// the supervisor-side rollback, as the rollback unit runs it (no restart): the
+				// tracked script's exact bytes, through the shell drill harness, in this
+				// process's own environment (no stub: every command it calls is the real one)
+				const drill = new ShellDrill({
+					subject: ROLLBACK_SCRIPT,
+					root: mkdtempSync(join(ROOT, 'rollback_drill_')),
+				});
+				const run = drill.run(
+					['--no-restart', '--app-dir', layout.targetRoot, '--backup-root', layout.backupRoot],
+					{ inheritEnv: true, stubs: false },
 				);
-				expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
+				expect(run.code, `${run.stdout}\n${run.stderr}`).toBe(0);
 				expect(readFileSync(join(layout.targetRoot, 'package.json'), 'utf8')).toBe(
 					'{"name":"old"}',
 				);

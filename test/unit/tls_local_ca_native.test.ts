@@ -41,7 +41,6 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
-	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -51,11 +50,10 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+import { ShellDrill } from '../helpers/shell_drill.ts';
 
-const ROOT = resolve(import.meta.dir, '../..');
-const SCRIPT = join(ROOT, 'deploy/dedalo-tls-rotate.sh');
 const SCRATCH = scratchDir('tls_local_ca');
 mkdirSync(SCRATCH, { recursive: true });
 afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
@@ -77,33 +75,37 @@ function opensslCandidates(): string[] {
 }
 const OPENSSLS = opensslCandidates();
 
-/** The stubs: systemctl (state via marker files) and docker, both logging their argv. */
-const STUBS = join(SCRATCH, 'stubs');
+/**
+ * The script runs through the shell drill harness (test/helpers/shell_drill.ts): the tracked
+ * bytes, and — where a leg asks for them — stub systemctl (state via marker files) and
+ * docker first on PATH, both logging their argv. STUBS is the stubs' state dir.
+ */
+const DRILL = new ShellDrill({
+	subject: 'deploy/dedalo-tls-rotate.sh',
+	root: join(SCRATCH, 'drill'),
+});
+const STUBS = DRILL.state;
 const STUB_LOG = join(STUBS, 'calls.log');
-mkdirSync(STUBS, { recursive: true });
-writeFileSync(
-	join(STUBS, 'systemctl'),
+DRILL.stub(
+	'systemctl',
 	`#!/bin/sh\necho "systemctl $*" >> '${STUB_LOG}'\ncase "$1" in\n\tis-active) [ -f '${STUBS}/active' ] ;;\n\treload) [ ! -f '${STUBS}/reload-fails' ] ;;\n\t*) exit 0 ;;\nesac\n`,
 );
-writeFileSync(
-	join(STUBS, 'docker'),
+DRILL.stub(
+	'docker',
 	`#!/bin/sh\necho "docker $*" >> '${STUB_LOG}'\n[ ! -f '${STUBS}/docker-fails' ]\n`,
 );
-chmodSync(join(STUBS, 'systemctl'), 0o755);
-chmodSync(join(STUBS, 'docker'), 0o755);
 
 type Run = { code: number | null; out: string; err: string };
 
 function lane(openssl: string) {
 	const env = { ...process.env, PATH: `${dirname(openssl)}:/usr/bin:/bin` };
-	const stubEnv = { ...process.env, PATH: `${STUBS}:${dirname(openssl)}:/usr/bin:/bin` };
 	const rotate = (args: string[], withStubs = false): Run => {
-		const proc = Bun.spawnSync(['bash', SCRIPT, ...args], {
-			stdout: 'pipe',
-			stderr: 'pipe',
-			env: withStubs ? stubEnv : env,
+		const run = DRILL.run(args, {
+			inheritEnv: true,
+			stubs: withStubs,
+			pathTail: [dirname(openssl), '/usr/bin', '/bin'],
 		});
-		return { code: proc.exitCode, out: proc.stdout.toString(), err: proc.stderr.toString() };
+		return { code: run.code, out: run.stdout, err: run.stderr };
 	};
 	const ssl = (args: string[]): Run => {
 		const proc = Bun.spawnSync([openssl, ...args], { stdout: 'pipe', stderr: 'pipe', env });

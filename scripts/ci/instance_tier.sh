@@ -345,10 +345,13 @@ else
 		crawl_db="$(sed -n 2p "$lane_logs/databases")"
 		mdb_db="$(sed -n 3p "$lane_logs/databases")"
 		(in_lane "$client_db" && lane_client) >"$lane_logs/client.log" 2>&1 &
+		# shellcheck disable=SC2034 # the variable is read indirectly below, as "${!pid_var}"
 		client_pid=$!
 		(in_lane "$crawl_db" && lane_crawl) >"$lane_logs/crawl.log" 2>&1 &
+		# shellcheck disable=SC2034 # the variable is read indirectly below, as "${!pid_var}"
 		crawl_pid=$!
 		(in_lane "$mdb_db" && lane_pubhost) >"$lane_logs/pubhost.log" 2>&1 &
+		# shellcheck disable=SC2034 # the variable is read indirectly below, as "${!pid_var}"
 		pubhost_pid=$!
 		echo "-- instance_tier: lanes running — client ($client_db), crawl ($crawl_db), pubhost ($mdb_db); each lane's log prints when it ends"
 		for lane in client crawl pubhost; do

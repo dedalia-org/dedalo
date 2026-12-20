@@ -179,8 +179,9 @@
 # chooses only a version, and that version still has to walk forward, survive the
 # engine's check, the backup and the health check. The engine never gets docker.
 #
-# The whole program is functions and `main "$@"; exit` on ONE line: bash reads a
-# script as it runs, and build mode checks out another version of THIS file.
+# The whole program is functions and ONE brace group at the end, `{ main "$@"; exit; }`:
+# bash reads a script as it runs, and build mode checks out another version of THIS file —
+# a group is parsed whole before any of it runs (see the comment above that last line).
 
 set -euo pipefail
 
@@ -275,7 +276,9 @@ json_value() {
 }
 
 uuid_grammar() { [[ "$1" =~ $UUID_RE ]]; }
+# shellcheck disable=SC2317 # reached only as json_value's CHECK argument ("$2" "$1")
 mode_grammar() { [ "$1" = 'pull' ] || [ "$1" = 'build' ]; }
+# shellcheck disable=SC2317 # reached only as json_value's CHECK argument ("$2" "$1")
 iso_grammar() { [[ "$1" =~ $ISO_RE ]]; }
 backup_path_grammar() { [[ "$1" =~ $BACKUP_PATH_RE ]]; }
 
@@ -298,9 +301,10 @@ outcome_json() {
 write_outcome() {
 	local tmp=''
 	[ -n "$OUTCOME_FILE" ] || return 0
-	tmp="$(mktemp "$(dirname "$OUTCOME_FILE")/.image-update-outcome.XXXXXX")" &&
-		outcome_json "$1" "$2" >"$tmp" && mv -f "$tmp" "$OUTCOME_FILE" ||
+	if ! { tmp="$(mktemp "$(dirname "$OUTCOME_FILE")/.image-update-outcome.XXXXXX")" &&
+		outcome_json "$1" "$2" >"$tmp" && mv -f "$tmp" "$OUTCOME_FILE"; }; then
 		say "could not write the outcome to $OUTCOME_FILE"
+	fi
 }
 
 # finish STATUS DETAIL [message] — write the outcome, print the verdict, exit.
@@ -344,10 +348,13 @@ ANCHOR_OWNED='false'
 
 write_pin_marker() {
 	local tmp=''
-	tmp="$(mktemp "./.dedalo-image-update-pin.XXXXXX")" &&
+	if ! { tmp="$(mktemp "./.dedalo-image-update-pin.XXXXXX")" &&
 		printf 'from=%s\nto=%s\nrollback=%s\nrequest=%s\nprev_head=%s\nprev_branch=%s\n' \
 			"$FROM" "$TARGET" "$ROLLBACK_REF" "$REQUEST_ID" "$PREV_HEAD" "$PREV_BRANCH" >"$tmp" &&
-		mv -f "$tmp" "$PIN_MARKER" || { rm -f "$tmp"; return 1; }
+		mv -f "$tmp" "$PIN_MARKER"; }; then
+		rm -f "$tmp"
+		return 1
+	fi
 	# Owned the moment it exists: a TERM during the sync below runs on_signal, and
 	# its rollback must settle (remove) the marker it wrote — never leave one that
 	# refuses every later run as 'interrupted' (review 2026-10-30 #8).
@@ -495,6 +502,7 @@ recover() {
 # moved checkout back and drops the rollback tag. Once the pin may have moved:
 # roll back ONCE. A signal during the rollback or the final settlement lets it
 # finish. Either way the exit is non-zero (finish).
+# shellcheck disable=SC2317 # reached only through the TERM/INT/HUP traps
 on_signal() {
 	if [ "$ROLLING_BACK" = 'true' ] || [ "$FINISHING" = 'true' ]; then
 		say "SIG$1 during the rollback or the final settlement — letting it finish"
@@ -905,8 +913,9 @@ check_image() {
 	command -v cosign >/dev/null 2>&1 || finish refused verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
 	digest="$(remote_digest "$ref" || true)"
 	labels="$(remote_version_label "$IMAGE@$digest" || true)"
-	[ -n "$digest" ] && dedalo_cosign_verify "$IMAGE@$digest" && declares_version "$labels" ||
+	if ! { [ -n "$digest" ] && dedalo_cosign_verify "$IMAGE@$digest" && declares_version "$labels"; }; then
 		finish refused verify_failed "$ref does not carry Dédalo's signature for version $TARGET"
+	fi
 	say "signature verified (dry run): $IMAGE@$digest is version $TARGET"
 }
 
@@ -952,8 +961,9 @@ pull_image() {
 	DIGEST="$(dedalo_repo_digest "$IMAGE" "$TARGET" || true)"
 	[ "$VERIFY" = 'cosign' ] || return 0
 	command -v cosign >/dev/null 2>&1 || finish failed verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
-	[ -n "$DIGEST" ] && dedalo_verify_release "$IMAGE" "$DIGEST" "$TARGET" ||
+	if ! { [ -n "$DIGEST" ] && dedalo_verify_release "$IMAGE" "$DIGEST" "$TARGET"; }; then
 		finish failed verify_failed "$IMAGE:$TARGET does not carry Dédalo's signature for version $TARGET"
+	fi
 	say "signature verified: $IMAGE@$DIGEST is version $TARGET"
 }
 
@@ -996,10 +1006,13 @@ CHECKOUT_MOVED='false' CHECKOUT_RESTORED='false'
 
 write_checkout_marker() {
 	local tmp=''
-	tmp="$(mktemp "./.dedalo-image-update-checkout.XXXXXX")" &&
+	if ! { tmp="$(mktemp "./.dedalo-image-update-checkout.XXXXXX")" &&
 		printf 'prev_head=%s\nprev_branch=%s\nrollback=%s\nfrom=%s\nto=%s\n' \
 			"$PREV_HEAD" "$PREV_BRANCH" "$ROLLBACK_REF" "$FROM" "$TARGET" >"$tmp" &&
-		mv -f "$tmp" "$CHECKOUT_MARKER" || { rm -f "$tmp"; return 1; }
+		mv -f "$tmp" "$CHECKOUT_MARKER"; }; then
+		rm -f "$tmp"
+		return 1
+	fi
 	sync "$CHECKOUT_MARKER" . 2>/dev/null || sync
 }
 
@@ -1278,8 +1291,9 @@ refresh_stack_site() {
 		say "kept $SITE_CONF: it does not start with the installer's stamp, so this update does not replace it. To render this release's site by hand: $(site_hand_command)"
 		return 0
 	fi
-	[ -f "$SITE_RECORD/install.plan.json" ] && [ -f "$SITE_RECORD/install.state.json" ] ||
+	if ! { [ -f "$SITE_RECORD/install.plan.json" ] && [ -f "$SITE_RECORD/install.state.json" ]; }; then
 		finish failed site_render_failed "$SITE_CONF is the installer's, but its install record ($(pwd)/$SITE_RECORD) is gone — nothing re-pinned, the running stack unchanged"
+	fi
 	render_site >"$next" || {
 		rm -f "$next"
 		finish failed site_render_failed "$IMAGE:$TARGET could not render the stack's nginx site from the install record — nothing re-pinned, the running stack unchanged"
@@ -1454,4 +1468,7 @@ main() {
 	roll_back "${HEALTH_DETAIL:-unhealthy}"
 }
 
-main "$@"; exit
+# One parsed unit, read whole before it runs (build mode checks out another version of this
+# file); main never returns, and the exit stops bash reading whatever the file holds later.
+# shellcheck disable=SC2317 # the exit is the guard for a main that returned anyway
+{ main "$@"; exit; }

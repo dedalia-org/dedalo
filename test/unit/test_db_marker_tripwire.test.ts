@@ -256,12 +256,14 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 		"WRITES NO DATA — the session/state isolation preload: it makes ONE mkdtemp scratch dir under the OS temp dir for the run's session store and state file and removes it at the run's end (test/helpers/run_end.ts). It sets environment seams and holds no database connection; the sqlite store it points at is that scratch dir's.",
 	'test/helpers/media_index_union_race_child.ts':
 		'WRITES NO SUITE DATA — the child process of media_index_union_race_native: it writes only signal files and the media-index marker store under the temp base the PARENT gate created (overrideMediaIndexBaseForTests accepts temp paths only), through the real door. No database connection.',
+	'test/helpers/shell_drill.ts':
+		"WRITES NO DATA — the shell drill harness (code-quality plan Q9.2): it writes its stubs, wrappers, injection rules and call log under the CALLER's scratch root (a required argument: the caller removes it), then runs a TRACKED shell script against the caller's scratch tree. Filesystem only; it holds no database connection and never opens one.",
 	'test/helpers/power_loss_model.ts':
 		"WRITES NO DATA OF ITS OWN — the power-cut model SPIES node:fs: its only writes are the spies FORWARDING the code under test's own rename/unlink to the real fs (recording them to model the page cache). It decides no path and holds no database connection; what the spied writer writes is that writer's business, under its own gate's scratch root.",
 };
 
 /** PINNED, EXACT: a row added or removed edits this literal in the same commit. */
-const EXEMPT_WRITERS_COUNT = 26;
+const EXEMPT_WRITERS_COUNT = 27;
 
 /**
  * Files whose DATABASE writes are not test data, each with the reason — the `db`

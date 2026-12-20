@@ -145,7 +145,7 @@ dedalo_identity_key() {
 	local identity="${1-}" major='' minor='' patch='' prerelease='' labels=''
 	dedalo_identity_grammar "$identity" || return 1
 	IFS=. read -r major minor patch <<<"$(dedalo_version_triple "$identity")"
-	# shellcheck disable=SC2086 # deliberate split: count the labels
+	# shellcheck disable=SC2086 # deliberate word split: the labels are counted as words
 	labels="$(set -- $DEDALO_PRERELEASE_LABELS && echo "$#")"
 	case "$identity" in
 		*-dev) printf '%s %s %s %s 0' "$major" "$minor" "$patch" "$labels" ;;
@@ -359,7 +359,7 @@ dedalo_checkout_version() {
 	found="$(tr '\011\012\013\014\015' '     ' <"$file" | grep -oE "$DEDALO_TRIPLE_RE" | head -n 1)" || true
 	[ -n "$found" ] || return 1
 	found="$(printf '%s' "$found" | tr -cs '0-9' ' ')"
-	# shellcheck disable=SC2086 # deliberate split: three numbers
+	# shellcheck disable=SC2086 # deliberate word split: the version is three numbers
 	set -- $found
 	[ "$#" -eq 3 ] || return 1
 	printf '%s.%s.%s' "$1" "$2" "$3"
@@ -412,7 +412,7 @@ dedalo_checkout_next_dev() {
 	found="$(tr '\011\012\013\014\015' '     ' <"$file" | sed 's/^.*DEDALO_NEXT_RELEASE//' | grep -oE "$DEDALO_TRIPLE_RE" | head -n 1)" || true
 	[ -n "$found" ] || return 1
 	found="$(printf '%s' "$found" | tr -cs '0-9' ' ')"
-	# shellcheck disable=SC2086 # deliberate split: three numbers
+	# shellcheck disable=SC2086 # deliberate word split: the version is three numbers
 	set -- $found
 	[ "$#" -eq 3 ] || return 1
 	printf '%s.%s.%s' "$1" "$2" "$3"
@@ -586,7 +586,8 @@ DEDALO_IMAGE_CONTEXT='.dedalo-install/image-context'
 # short left in CHECKOUT, removed; the one door callers use, so the snapshot's
 # location stays this file's constant (RCY-191: put_checkout_back).
 dedalo_image_context_sweep() {
-	rm -rf "$1/$DEDALO_IMAGE_CONTEXT" "$1/$DEDALO_IMAGE_CONTEXT.tar"
+	[ -n "${1:-}" ] || return 1
+	rm -rf "${1:?}/$DEDALO_IMAGE_CONTEXT" "${1:?}/$DEDALO_IMAGE_CONTEXT.tar"
 }
 
 # dedalo_is_checkout DIR — status 0 when DIR is a git checkout (DIR/.git exists:

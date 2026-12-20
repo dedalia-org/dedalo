@@ -111,13 +111,16 @@ export DEDALO_VENDOR_DATED_CHECKS=0
 # NOT `: "${VAR:=<json>}"`: a `}` inside the default TERMINATES the parameter
 # expansion, so a JSON object map arrives truncated and the catalog rejects it
 # ("must be a non-empty JSON object map"). Plain if-blocks with single quotes.
+# shellcheck disable=SC2089 # a JSON value, exported as one word; never word-split
 : "${DEDALO_PROJECTS_DEFAULT_LANGS:=[\"lg-eng\"]}"
 if [ -z "${DEDALO_APPLICATION_LANGS:-}" ]; then
+	# shellcheck disable=SC2089 # a JSON value, exported as one word; never word-split
 	DEDALO_APPLICATION_LANGS='{"lg-eng":"English"}'
 fi
 : "${DEDALO_APPLICATION_LANGS_DEFAULT:=lg-eng}"
 : "${DEDALO_DATA_LANG_DEFAULT:=lg-eng}"
 export ENTITY DB_NAME DB_HOST DB_PORT DB_USER
+# shellcheck disable=SC2090 # `export NAME` passes the value whole; nothing word-splits it
 export DEDALO_PROJECTS_DEFAULT_LANGS DEDALO_APPLICATION_LANGS DEDALO_APPLICATION_LANGS_DEFAULT DEDALO_DATA_LANG_DEFAULT
 
 # Tripwires proven to run with no DB, no ../private, no sibling PHP tree.
@@ -398,6 +401,11 @@ HERMETIC_TRIPWIRES=(
 	test/unit/client_gate_inventory_tripwire.test.ts
 	test/unit/authz_substring_gate_tripwire.test.ts
 	test/unit/census_derivation_tripwire.test.ts
+	# Q9.1–Q9.4 (2026-12-20): shell scripts — shellcheck (the image's pinned binary), the drill and
+	#     error-mode censuses (git ls-files + file reads), the drill harness on scratch dirs; DB-free.
+	test/unit/shellcheck_tripwire.test.ts
+	test/unit/shell_discipline_tripwire.test.ts
+	test/unit/shell_drill_native.test.ts
 	test/unit/write_obligations_tripwire.test.ts
 	test/unit/value_law_agreement_tripwire.test.ts
 	test/unit/int4_row_id_bind_tripwire.test.ts

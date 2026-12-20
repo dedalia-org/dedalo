@@ -72,6 +72,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
+import { REGISTRY } from '../../scripts/baselines_bank.ts';
 import {
 	ADVISORY_REASON_MIN_WORDS,
 	type Baseline as AdvisoryBaseline,
@@ -151,9 +152,17 @@ function runGenerator(args: string[]): { exitCode: number; stderr: string; stdou
  * that my census could not see them, which is the same "the list is not the
  * corpus" defect this whole row is about. A generator is now anything that
  * writes a baseline directly OR through the shared writer.
+ *
+ * And not "spells `--update`" either (review of the Q9.1 shellcheck ratchet, 2026-12-20): a
+ * FLAGLESS writer banks by default and was invisible to that spelling. So every script a
+ * baselines_bank REGISTRY entry names as its `bank` command is a generator too — the
+ * registry is total over the committed baselines (baseline_registry_tripwire).
  */
 function generators(): { file: string; source: string }[] {
 	const found: { file: string; source: string }[] = [];
+	const banked = new Set(
+		REGISTRY.flatMap((entry) => (entry.bank?.[0] === undefined ? [] : [entry.bank[0]])),
+	);
 	for (const dir of ['scripts', 'scripts/ci'] as const) {
 		for (const rel of new Glob('*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
 			const file = `${dir}/${rel}`;
@@ -161,7 +170,7 @@ function generators(): { file: string; source: string }[] {
 			const writesDirectly =
 				/['"]--update['"]/.test(source) && /Bun\.write|writeFileSync/.test(source);
 			const writesViaSharedWriter = /red_baseline\.ts/.test(source);
-			if (!writesDirectly && !writesViaSharedWriter) continue;
+			if (!writesDirectly && !writesViaSharedWriter && !banked.has(file)) continue;
 			found.push({ file, source });
 		}
 	}
@@ -182,6 +191,8 @@ describe('every ratchet refuses its own laundering', () => {
 		const files = all.map((entry) => entry.file);
 		expect(files).toContain('scripts/ci/audit.ts');
 		expect(files).toContain('scripts/crap_baseline.ts');
+		// A flagless writer, found through the registry's bank command (not a spelling).
+		expect(files).toContain('scripts/shellcheck_baseline.ts');
 		// The two that delegate their write — the ones the first draft could not see.
 		expect(files).toContain('scripts/unit_baseline.ts');
 		expect(files).toContain('scripts/parity_baseline.ts');
@@ -236,7 +247,8 @@ describe('every ratchet refuses its own laundering', () => {
 			{ allowRegression: false, reason: null, today: '2026-12-21' },
 		);
 		expect(refusedLegacy.kind).toBe('refuse');
-		if (refusedLegacy.kind === 'refuse') expect(refusedLegacy.message).toContain('functionsOverCap');
+		if (refusedLegacy.kind === 'refuse')
+			expect(refusedLegacy.message).toContain('functionsOverCap');
 		// LIVE shape (debt mass): the debt pack is the guard.
 		const fn = (name: string, complexity: number) => ({ name, line: 1, complexity, lines: 5 });
 		const before = buildBaseline([measureFunctions('src/core/x.ts', [fn('god', 20)])]);

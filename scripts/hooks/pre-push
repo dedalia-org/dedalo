@@ -133,7 +133,7 @@
 #
 # Environment: DEDALO_PREPUSH=full forces the db + instance tiers (any remote).
 
-set -u
+set -u # no -e: the hook reads each stage's exit code (0 / 1 / 3 banked) and decides; errexit would abort on the 3
 
 ZERO_SHA_RE='^0*$'
 
@@ -252,6 +252,7 @@ find_tool() { # <name> <candidate dir>... — prepends the first dir holding it
 find_bun_or_refuse() {
 	find_tool bun "${BUN_INSTALL:-${HOME:-/nonexistent}/.bun}/bin" && return 0
 	say "REFUSED — bun is not on PATH, nor at ${BUN_INSTALL:-${HOME:-\$HOME}/.bun}/bin."
+	# shellcheck disable=SC2016 # the backticks quote a command for the reader; nothing runs
 	say '  Push from a shell where `bun --version` works, or set BUN_INSTALL.'
 	exit 1
 }

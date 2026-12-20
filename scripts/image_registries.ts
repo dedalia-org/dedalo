@@ -75,7 +75,7 @@ export function renderShellFile(list: ImageRegistryList): string {
 		...(absent.length === 0
 			? ['#   (none)']
 			: absent.map((entry) => `#   ${entry.id} — ${oneLine(entry.reason ?? '')}`)),
-		'# shellcheck shell=bash disable=SC2034',
+		'# shellcheck shell=bash disable=SC2034 # the arrays are read by the scripts that source this file',
 		shellArray(
 			'DEDALO_REGISTRY_IDS',
 			offered.map((entry) => entry.id),

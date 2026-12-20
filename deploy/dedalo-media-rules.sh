@@ -89,7 +89,7 @@
 #
 # Runs as ROOT from the root-owned /opt/dedalo/instances/<i>/bin (F2). POSIX sh
 # + grep -E + awk (the gate drives it on the developer's machine too).
-set -u
+set -u # no -e: every step's failure goes through refuse, which puts the previous copies back before exiting 1
 
 SOURCE=""
 DEST=""
@@ -112,7 +112,7 @@ while [ $# -gt 0 ]; do
 		*) echo "dedalo-media-rules: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
-[ -n "$SOURCE" ] && [ -n "$DEST" ] || { echo "dedalo-media-rules: --source and --dest are required" >&2; exit 2; }
+if [ -z "$SOURCE" ] || [ -z "$DEST" ]; then echo "dedalo-media-rules: --source and --dest are required" >&2; exit 2; fi
 
 refuse() {
 	echo "dedalo-media-rules: REFUSED — $*; nothing was installed" >&2
@@ -1179,6 +1179,7 @@ prefix_of() { # prefix_of <copy> <envelope start> <source>
 # byte, or the unbalanced <IfModule> nesting); prints nothing for an accepted set.
 # BEGIN addon grammar
 addon_refusal() {
+	# shellcheck disable=SC2094 # both ends only READ the file: nothing in the pipeline writes it
 	if ! LC_ALL=C tr -d '\000' < "$1" | cmp -s - "$1"; then
 		echo "a NUL byte"
 		return 0
@@ -1407,7 +1408,7 @@ GNU_SYNC=0
 sync --version 2>/dev/null | grep -q GNU && GNU_SYNC=1
 durable() { [ "$GNU_SYNC" = 0 ] || sync "$1"; }
 place() {
-	cp ${3:-} "$1" "$DEST/.$2.new" || return 1
+	cp ${3:+"$3"} "$1" "$DEST/.$2.new" || return 1
 	durable "$DEST/.$2.new"
 	mv -f "$DEST/.$2.new" "$DEST/$2" || return 1
 	durable "$DEST"
@@ -1438,7 +1439,7 @@ for name in $COPIES; do
 		refuse "cannot install $DEST/$name (the previous copies are back)"
 	}
 done
-echo "dedalo-media-rules: $DEST/{$(echo $COPIES | tr ' ' ',')} rendered from $SOURCE (byte-equal to this release's rules)"
+echo "dedalo-media-rules: $DEST/{$(printf '%s' "$COPIES" | tr ' ' ',')} rendered from $SOURCE (byte-equal to this release's rules)"
 
 [ -n "$WEB_BIN" ] || exit 0
 

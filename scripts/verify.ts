@@ -272,6 +272,10 @@ const TRIPWIRES = [
 	'test/unit/client_gate_inventory_tripwire.test.ts',
 	'test/unit/authz_substring_gate_tripwire.test.ts',
 	'test/unit/census_derivation_tripwire.test.ts',
+	// Q9.1–Q9.4 (CODE_QUALITY_PLAN 2026-12-19) — every tracked shell script: shellcheck shrink-only per file/code; live-state mutators drilled or listed; error mode declared; the drill harness's own gate (2026-12-20).
+	'test/unit/shellcheck_tripwire.test.ts',
+	'test/unit/shell_discipline_tripwire.test.ts',
+	'test/unit/shell_drill_native.test.ts',
 	'test/unit/read_door_acl_tripwire.test.ts',
 	'test/unit/action_scope_binding_tripwire.test.ts',
 	'test/unit/write_obligations_tripwire.test.ts',

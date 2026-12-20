@@ -71,7 +71,7 @@
 #     [--state-file <path>] [--probe-cmd <cmd>] [--escalate-cmd <cmd>]
 #     [--proc-root /proc]
 
-set -uo pipefail
+set -uo pipefail # no -e: a failing probe is the very input this script judges, so its status is read, never fatal
 
 # THE THRESHOLD IS PART OF THE CONTRACT WITH THE COMPOSE FILES. Keep the literal
 # default equal to `retries:` in the healthcheck of every shipped stack.

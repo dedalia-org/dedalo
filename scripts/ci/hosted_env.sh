@@ -51,13 +51,16 @@ export PUPPETEER_SKIP_DOWNLOAD=1
 # several goldens were harvested under it, so a narrower set here would not be a
 # smaller test -- it would be a different one.
 if [ -z "${DEDALO_APPLICATION_LANGS:-}" ]; then
+	# shellcheck disable=SC2089 # a JSON value, exported as one word; never word-split
 	DEDALO_APPLICATION_LANGS='{"lg-spa":"Castellano","lg-cat":"Català","lg-eng":"English","lg-fra":"Français","lg-por":"Português","lg-deu":"German","lg-ell":"Ελληνικά","lg-ita":"Italiano"}'
 fi
 : "${DEDALO_APPLICATION_LANGS_DEFAULT:=lg-spa}"
 : "${DEDALO_DATA_LANG_DEFAULT:=lg-spa}"
+# shellcheck disable=SC2089 # a JSON value, exported as one word; never word-split
 : "${DEDALO_PROJECTS_DEFAULT_LANGS:=[\"lg-spa\",\"lg-cat\",\"lg-vlca\",\"lg-eus\",\"lg-eng\",\"lg-por\",\"lg-fra\",\"lg-ara\",\"lg-ell\",\"lg-deu\",\"lg-ita\",\"lg-nep\"]}"
 # The publication languages: what config derives from DEDALO_PROJECTS_DEFAULT_LANGS,
 # stated, so a local suite (test/helpers/suite_posture.ts) pins the same value.
+# shellcheck disable=SC2089 # a JSON value, exported as one word; never word-split
 : "${DEDALO_DIFFUSION_LANGS:=[\"lg-spa\",\"lg-cat\",\"lg-vlca\",\"lg-eus\",\"lg-eng\",\"lg-por\",\"lg-fra\",\"lg-ara\",\"lg-ell\",\"lg-deu\",\"lg-ita\",\"lg-nep\"]}"
 
 # Wall-clock. Europe/Madrid is the catalog default and the dev install does not
@@ -142,7 +145,9 @@ export ENTITY DB_HOST DB_PORT DB_USER DB_PASSWORD DB_NAME
 export DEDALO_DEV_MODE DEDALO_DIFFUSION_NATIVE DEDALO_DIFFUSION_DOMAIN DEDALO_ENTITY_ID
 export DEDALO_UPLOAD_SERVICE_CHUNK_FILES DEDALO_MEDIA_EXPORT_BASE
 export DEDALO_IMAGE_EXTENSIONS_SUPPORTED DEDALO_IMAGE_ALTERNATIVE_EXTENSIONS
+# shellcheck disable=SC2090 # `export NAME` passes the value whole; nothing word-splits it
 export DEDALO_APPLICATION_LANGS DEDALO_APPLICATION_LANGS_DEFAULT DEDALO_DATA_LANG_DEFAULT
+# shellcheck disable=SC2090 # `export NAME` passes the value whole; nothing word-splits it
 export DEDALO_PROJECTS_DEFAULT_LANGS DEDALO_DIFFUSION_LANGS DEDALO_TIMEZONE DEDALO_PG_BIN_PATH
 export DIFFUSION_JOBS_TABLE DIFFUSION_ACTIVITY_TABLE DEDALO_SESSION_DB_PATH DEDALO_TS_STATE_PATH
 
