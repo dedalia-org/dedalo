@@ -59,7 +59,11 @@ import {
 	RequestBudget,
 	runWithRequestBudget,
 } from './core/api/request_budget.ts';
-import { MIN_GZIP_BYTES, SECURITY_HEADERS, staticAssetResponse } from './core/api/static_asset.ts';
+import {
+	ENGINE_RESPONSE_HEADERS,
+	MIN_GZIP_BYTES,
+	staticAssetResponse,
+} from './core/api/static_asset.ts';
 import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
@@ -495,7 +499,7 @@ function mediaAuthCookieHeader(value: string, options: { clear?: boolean } = {})
 	return `${MEDIA_AUTH_COOKIE}=${value}; ${attributes.join('; ')}`;
 }
 
-// SECURITY_HEADERS (L6, every response) now lives in core/api/static_asset.ts
+// ENGINE_RESPONSE_HEADERS (L6, every response) now lives in core/api/static_asset.ts
 // — one definition shared with the static handlers. Authenticated JSON
 // additionally gets Cache-Control: no-store below.
 
@@ -503,7 +507,7 @@ function mediaAuthCookieHeader(value: string, options: { clear?: boolean } = {})
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
 		status,
-		headers: { 'Content-Type': 'application/json', ...SECURITY_HEADERS },
+		headers: { 'Content-Type': 'application/json', ...ENGINE_RESPONSE_HEADERS },
 	});
 }
 
@@ -626,7 +630,7 @@ const ENTRY_REDIRECT_PATHS: ReadonlySet<string> = new Set([
 function redirectResponse(location: string): Response {
 	return new Response(null, {
 		status: 302,
-		headers: { Location: location, 'Cache-Control': 'no-store', ...SECURITY_HEADERS },
+		headers: { Location: location, 'Cache-Control': 'no-store', ...ENGINE_RESPONSE_HEADERS },
 	});
 }
 
@@ -747,7 +751,7 @@ async function serveHierarchyExportFile(pathname: string, request: Request, requ
 			'Content-Type': isManifest ? 'application/json; charset=utf-8' : 'application/gzip',
 			'Content-Disposition': `attachment; filename="${fileName}"`,
 			'Cache-Control': 'no-store',
-			...SECURITY_HEADERS,
+			...ENGINE_RESPONSE_HEADERS,
 		},
 	});
 }
@@ -779,7 +783,7 @@ async function serveOntologyIoFile(pathname: string, requestId: string): Promise
 		headers: {
 			'Content-Type': fileName.endsWith('.json') ? 'application/json' : 'application/gzip',
 			'Cache-Control': 'no-store',
-			...SECURITY_HEADERS,
+			...ENGINE_RESPONSE_HEADERS,
 		},
 	});
 }
@@ -1451,7 +1455,7 @@ export async function handleRequest(request: Request, context: RequestContext): 
 						'Content-Range': `bytes ${start}-${end}/${totalSize}`,
 						'Content-Length': String(end - start + 1),
 						'Accept-Ranges': 'bytes',
-						...SECURITY_HEADERS,
+						...ENGINE_RESPONSE_HEADERS,
 						...svgSafetyHeaders,
 					},
 				});
@@ -1462,7 +1466,7 @@ export async function handleRequest(request: Request, context: RequestContext): 
 				'Content-Type': contentType,
 				'Content-Length': String(totalSize),
 				'Accept-Ranges': 'bytes',
-				...SECURITY_HEADERS,
+				...ENGINE_RESPONSE_HEADERS,
 				...svgSafetyHeaders,
 			},
 		});
@@ -1765,7 +1769,7 @@ export async function handleRequest(request: Request, context: RequestContext): 
 		// (RFC 6265 §3), and the browser would mangle both.
 		const headers = new Headers({
 			'Content-Type': 'application/json',
-			...SECURITY_HEADERS,
+			...ENGINE_RESPONSE_HEADERS,
 			// A successful preflight only buys the right to SEND the request; the
 			// browser still discards the RESPONSE unless it too carries
 			// Access-Control-Allow-Origin. Both halves or neither.
@@ -1828,7 +1832,7 @@ export async function handleRequest(request: Request, context: RequestContext): 
 			return new Response(outcome.stream, {
 				status: outcome.status,
 				headers: {
-					...SECURITY_HEADERS,
+					...ENGINE_RESPONSE_HEADERS,
 					'Cache-Control': 'no-store',
 					...outcome.streamHeaders,
 				},

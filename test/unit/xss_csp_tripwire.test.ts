@@ -12,7 +12,7 @@
  *     the ONE inline script the page ships (index.html's importmap). If that
  *     block is edited without updating the hash, the browser refuses the
  *     importmap and the app does not boot — caught here, not in production.
- * (3) The CSP is actually applied (present in SECURITY_HEADERS).
+ * (3) The CSP is actually applied (present in ENGINE_RESPONSE_HEADERS).
  * (4) FEATURE-CONSISTENT (2026-08-08, WC-2026-08-08-csp-connect-src-update-masters):
  *     `connect-src` carries every update master this install is configured to
  *     pull from, and `script-src`/`object-src` carry none of them. Both update
@@ -64,9 +64,9 @@ import {
 	buildEmbedDirectives,
 	DIRECT_TILE_HOSTS,
 	deriveUpdateMasterOrigins,
+	ENGINE_RESPONSE_HEADERS,
 	MEDIA_CSP_EMBED_SOURCE,
 	MEDIA_CSP_ORIGIN,
-	SECURITY_HEADERS,
 	UPDATE_MASTER_CSP_ORIGINS,
 } from '../../src/core/api/static_asset.ts';
 import {
@@ -502,7 +502,7 @@ describe('XSS-02 — enforcing app CSP', () => {
 		const before = configuredDirectTileHosts();
 		try {
 			setConfiguredDirectTileHosts([], nextDirectTileHostsTicket());
-			expect(SECURITY_HEADERS['Content-Security-Policy']).toBe(APP_CSP);
+			expect(ENGINE_RESPONSE_HEADERS['Content-Security-Policy']).toBe(APP_CSP);
 		} finally {
 			setConfiguredDirectTileHosts(before, nextDirectTileHostsTicket());
 		}
@@ -524,7 +524,7 @@ describe('XSS-02 — enforcing app CSP', () => {
 					nextDirectTileHostsTicket(),
 				),
 			).toBe(true);
-			const served = SECURITY_HEADERS['Content-Security-Policy'] ?? '';
+			const served = ENGINE_RESPONSE_HEADERS['Content-Security-Policy'] ?? '';
 			expect(served).toBe(appCsp(['other.example.net', 'tiles.example.org']));
 			expect(directive(served, 'img-src')).toEqual([
 				...directive(APP_CSP, 'img-src'),
@@ -536,7 +536,7 @@ describe('XSS-02 — enforcing app CSP', () => {
 				expect(directive(served, name), name).toEqual(directive(APP_CSP, name));
 			}
 			// the spread every response does evaluates the getter (not a value frozen at import)
-			expect({ ...SECURITY_HEADERS }['Content-Security-Policy']).toBe(served);
+			expect({ ...ENGINE_RESPONSE_HEADERS }['Content-Security-Policy']).toBe(served);
 			// an older load never overwrites a newer one
 			expect(setConfiguredDirectTileHosts(['stale.example.org'], older)).toBe(false);
 			expect(configuredDirectTileHosts()).toEqual(['other.example.net', 'tiles.example.org']);
@@ -548,7 +548,7 @@ describe('XSS-02 — enforcing app CSP', () => {
 			// restored with a fresh ticket: a later real load (a newer ticket) still wins
 			setConfiguredDirectTileHosts(before, nextDirectTileHostsTicket());
 		}
-		expect(SECURITY_HEADERS['Content-Security-Policy']).toBe(appCsp(before));
+		expect(ENGINE_RESPONSE_HEADERS['Content-Security-Policy']).toBe(appCsp(before));
 	});
 
 	test('CONFIGURED direct hosts: only plain DNS names reach the header — a scheme, port, wildcard, path or separator is dropped', () => {

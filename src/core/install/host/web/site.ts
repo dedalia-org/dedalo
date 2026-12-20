@@ -55,8 +55,12 @@ export interface MediaRules {
 	readonly note: readonly string[];
 }
 
-/** The security headers (name, value) — the ONE list both renderers emit. */
-export const SECURITY_HEADERS: readonly (readonly [string, string])[] = Object.freeze([
+/**
+ * The proxy SITE's security headers (name, value) — the ONE list both renderers emit.
+ * Not the engine's own set (`ENGINE_RESPONSE_HEADERS`, core/api/static_asset.ts): where
+ * both carry a header they must agree (nginx_site_policy_tripwire).
+ */
+export const PROXY_SITE_HEADERS: readonly (readonly [string, string])[] = Object.freeze([
 	['Strict-Transport-Security', 'max-age=31536000; includeSubDomains'],
 	['X-Content-Type-Options', 'nosniff'],
 	['X-Frame-Options', 'SAMEORIGIN'],

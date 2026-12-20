@@ -43,7 +43,7 @@ import {
 	enginePagePattern,
 	httpsOrigin,
 	type MediaRules,
-	SECURITY_HEADERS,
+	PROXY_SITE_HEADERS,
 	type SiteInput,
 	siteHeader,
 	siteNames,
@@ -51,7 +51,9 @@ import {
 
 /** The security header lines at `indent`. */
 function headerLines(indent: string): string[] {
-	return SECURITY_HEADERS.map(([name, value]) => `${indent}add_header ${name} "${value}" always;`);
+	return PROXY_SITE_HEADERS.map(
+		([name, value]) => `${indent}add_header ${name} "${value}" always;`,
+	);
 }
 
 /** A proxied location to this instance's upstream. */

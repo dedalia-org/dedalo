@@ -41,7 +41,7 @@
  * one. Exactly two segments follow the prefix.
  */
 
-import { SECURITY_HEADERS } from '../../../src/core/api/static_asset.ts';
+import { ENGINE_RESPONSE_HEADERS } from '../../../src/core/api/static_asset.ts';
 import {
 	DedaloError,
 	isDedaloError,
@@ -227,7 +227,7 @@ export async function serveExportArtifact(
 	);
 	return new Response(file, {
 		headers: {
-			...SECURITY_HEADERS,
+			...ENGINE_RESPONSE_HEADERS,
 			// Never rendered by the app: an exported HTML opened in place still gets no
 			// script, no subresource and an opaque origin (the media responses' CSP).
 			'Content-Security-Policy': "default-src 'none'; sandbox",

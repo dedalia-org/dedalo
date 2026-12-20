@@ -175,10 +175,10 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 		performedBy: 'deriveUpdateMasterOrigins',
 		definedIn: 'src/core/api/static_asset.ts',
 		// Module-level derivation: the result feeds CONNECT_SRC -> APP_CSP ->
-		// SECURITY_HEADERS in the same file, and SECURITY_HEADERS is what server.ts
+		// ENGINE_RESPONSE_HEADERS in the same file, and ENGINE_RESPONSE_HEADERS is what server.ts
 		// puts on responses. Nobody CALLS the deriver across a file boundary, so the
 		// plain caller rule would fire on code that is demonstrably live.
-		wiredInto: 'SECURITY_HEADERS',
+		wiredInto: 'ENGINE_RESPONSE_HEADERS',
 	},
 	{
 		key: 'DEDALO_RECONCILE_SCHEDULER_ENABLED',

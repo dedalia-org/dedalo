@@ -120,7 +120,7 @@ import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.t
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
 import { NGINX_SYMLINK_POLICY } from '../../src/core/install/host/web/nginx.ts';
-import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
+import { PROXY_SITE_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { ADDON_IFMODULES, buildHtaccess } from '../../src/core/media/protection.ts';
 import { nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
@@ -565,7 +565,7 @@ describe('the site files (d)', () => {
 			);
 			expect(withHeaders.length).toBeGreaterThanOrEqual(2);
 			for (const block of withHeaders) {
-				for (const [name] of SECURITY_HEADERS) {
+				for (const [name] of PROXY_SITE_HEADERS) {
 					expect(
 						block.directives.some((line) => line.startsWith(`add_header ${name} `)),
 						`${block.header}: ${name}`,

@@ -72,7 +72,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { handleMapTile } from '../../src/core/api/map_tile.ts';
-import { SECURITY_HEADERS } from '../../src/core/api/static_asset.ts';
+import { ENGINE_RESPONSE_HEADERS } from '../../src/core/api/static_asset.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { readNestedItemsById } from '../../src/core/db/matrix_entry_read.ts';
@@ -967,7 +967,7 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 		expect(hosts).toContain('direct.example.org');
 		// the RELAYED defaults' hosts stay out: the proxy fetches them, not the page
 		expect(hosts).not.toContain('default.example.org');
-		const imgSrc = (SECURITY_HEADERS['Content-Security-Policy'] ?? '')
+		const imgSrc = (ENGINE_RESPONSE_HEADERS['Content-Security-Policy'] ?? '')
 			.split(';')
 			.map((d) => d.trim())
 			.find((d) => d.startsWith('img-src '));
@@ -976,7 +976,7 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 
 	test('an ONTOLOGY WRITE re-reads the direct hosts by itself (added, then removed), coalesced to at most two reads', async () => {
 		const imgSrc = () =>
-			(SECURITY_HEADERS['Content-Security-Policy'] ?? '')
+			(ENGINE_RESPONSE_HEADERS['Content-Security-Policy'] ?? '')
 				.split(';')
 				.map((d) => d.trim())
 				.find((d) => d.startsWith('img-src '))

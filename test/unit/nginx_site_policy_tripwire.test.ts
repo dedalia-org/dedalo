@@ -23,6 +23,11 @@
  *      page and every HTML document to the engine (its CSP): a regex location
  *      of exactly site.ts `enginePagePattern`, proxied, and no `^~` prefix that
  *      would shadow it.
+ *  (e) Q4.3 (2026-12-20) — ONE header policy across the chain engine ↔ renderer
+ *      ↔ deploy/: `ENGINE_RESPONSE_HEADERS` (core/api/static_asset.ts) and
+ *      site.ts `PROXY_SITE_HEADERS` carry the same value for every header both
+ *      name (floored to the three shared), and every shipped nginx `add_header`
+ *      of a proxy-site header carries the renderer's value.
  *
  * The RCX-085 symlink policy keeps its own leg (install_host_render_tripwire,
  * over the same lister). What the real servers DO with a render is measured
@@ -36,9 +41,10 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ENGINE_RESPONSE_HEADERS } from '../../src/core/api/static_asset.ts';
 import { siteText } from '../../src/core/install/host/production/web.ts';
 import { renderStackNginx } from '../../src/core/install/host/stack/files.ts';
-import { enginePagePattern, SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
+import { enginePagePattern, PROXY_SITE_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { nginxConfFiles } from '../helpers/deploy_artifact_corpus.ts';
 import { HOST_VARIANTS, productionPlanCtx, stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
@@ -402,12 +408,52 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 });
 
 describe('the security set the renderer repeats is the one this gate asks of deploy/', () => {
-	test('site.ts SECURITY_HEADERS ⊆ the reference TLS file server set', () => {
+	test('site.ts PROXY_SITE_HEADERS ⊆ the reference TLS file server set', () => {
 		const deploy = parse(
 			readFileSync(nginxConfFiles().find((file) => file.endsWith('/nginx.conf')) as string, 'utf8'),
 		);
 		const server = walk(deploy, 'server').find((s) => own(s, 'add_header').length > 0);
 		const names = own(server as Directive, 'add_header').map((d) => d.args[0]);
-		for (const [name] of SECURITY_HEADERS) expect(names).toContain(name);
+		for (const [name] of PROXY_SITE_HEADERS) expect(names).toContain(name);
+	});
+
+	// …and SAY what the renderer says: every `add_header` of a PROXY_SITE_HEADERS name, in
+	// every shipped nginx file, at every level (server and nested location), carries the
+	// renderer's value — the name check above would pass a `DENY` frame policy.
+	test('every deploy/ add_header of a proxy-site header carries the renderer value', () => {
+		const expected = new Map(
+			PROXY_SITE_HEADERS.map(([name, value]) => [name.toLowerCase(), value]),
+		);
+		const seen: string[] = [];
+		for (const file of nginxConfFiles()) {
+			for (const directive of walk(parse(readFileSync(file, 'utf8')), 'add_header')) {
+				const [name = '', value = ''] = directive.args;
+				const want = expected.get(name.toLowerCase());
+				if (want === undefined) continue;
+				seen.push(name);
+				expect(value, `${file}: add_header ${name}`).toBe(want);
+			}
+		}
+		// floored: the reference files do carry the set (an emptied corpus is not a pass)
+		expect(new Set(seen.map((name) => name.toLowerCase()))).toEqual(new Set(expected.keys()));
+	});
+
+	// Q4.3 (2026-12-20): two header sets, two names — the ENGINE's (on every response it
+	// serves, with the page CSP) and the PROXY SITE's (rendered into nginx/Apache, with
+	// HSTS). They were both `SECURITY_HEADERS`. Where they name the same header they must
+	// say the same thing, or a page served through the proxy carries one policy and the
+	// same page served by the engine (dev, a socket probe) another.
+	test('the engine set and the proxy site set agree on every header both carry', () => {
+		const engine = new Map(
+			Object.entries(ENGINE_RESPONSE_HEADERS).map(([name, value]) => [name.toLowerCase(), value]),
+		);
+		const shared = PROXY_SITE_HEADERS.filter(([name]) => engine.has(name.toLowerCase()));
+		// floored: the three this rule exists for — a rename on either side cannot empty it
+		expect(shared.map(([name]) => name).sort()).toEqual([
+			'Referrer-Policy',
+			'X-Content-Type-Options',
+			'X-Frame-Options',
+		]);
+		for (const [name, value] of shared) expect(engine.get(name.toLowerCase())).toBe(value);
 	});
 });

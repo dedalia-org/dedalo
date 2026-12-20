@@ -22,7 +22,7 @@
  * it is already code-gated.
  */
 
-import { SECURITY_HEADERS } from '../api/static_asset.ts';
+import { ENGINE_RESPONSE_HEADERS } from '../api/static_asset.ts';
 import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { codeReleasePath, releaseArchiveNameOf } from './code_manifest.ts';
@@ -87,7 +87,7 @@ export async function serveCodeReleaseRequest(
 		});
 		return new Response(JSON.stringify(body), {
 			status,
-			headers: { 'Content-Type': 'application/json', ...SECURITY_HEADERS },
+			headers: { 'Content-Type': 'application/json', ...ENGINE_RESPONSE_HEADERS },
 		});
 	};
 	const target = resolveCodeReleaseFile(pathname, cfg);
@@ -98,7 +98,7 @@ export async function serveCodeReleaseRequest(
 		headers: {
 			'Content-Type': target.contentType,
 			'Cache-Control': 'no-store',
-			...SECURITY_HEADERS,
+			...ENGINE_RESPONSE_HEADERS,
 		},
 	});
 }

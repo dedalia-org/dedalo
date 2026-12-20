@@ -236,7 +236,7 @@ export const DIRECT_TILE_HOSTS: readonly string[] = Object.freeze(['tile.openstr
  * The page CSP for a set of CONFIGURED direct tile hosts (the exact hosts of the ontology's
  * `delivery: "direct"` map-source defaults, geo/direct_tile_hosts.ts — already reduced to plain
  * DNS names there). They join `img-src` only, after the static hosts, deduplicated. Pure: the
- * served policy is `appCsp(configuredDirectTileHosts())`, read per response (SECURITY_HEADERS).
+ * served policy is `appCsp(configuredDirectTileHosts())`, read per response (ENGINE_RESPONSE_HEADERS).
  */
 export function appCsp(configuredHosts: readonly string[]): string {
 	const imgHosts = [...new Set([...DIRECT_TILE_HOSTS, ...configuredHosts])];
@@ -285,13 +285,15 @@ export const APP_CSP = appCsp([]);
  * `nosniff` stops MIME-confusion; the frame/referrer headers are safe defaults;
  * the CSP (APP_CSP) is the XSS-02 control. Media responses spread these FIRST
  * and then their own stricter `default-src 'none'; sandbox` CSP, which wins.
- * Single definition — server.ts and tools/serving.ts import it.
+ * Single definition — server.ts and tools/serving.ts import it. Not the proxy SITE's
+ * set (`PROXY_SITE_HEADERS`, install/host/web/site.ts): where both carry a header they
+ * must agree (nginx_site_policy_tripwire).
  */
-export const SECURITY_HEADERS: Record<string, string> = {
+export const ENGINE_RESPONSE_HEADERS: Record<string, string> = {
 	'X-Content-Type-Options': 'nosniff',
 	'X-Frame-Options': 'SAMEORIGIN',
 	'Referrer-Policy': 'strict-origin-when-cross-origin',
-	// A GETTER (enumerable, so `...SECURITY_HEADERS` evaluates it per response): the img-src
+	// A GETTER (enumerable, so `...ENGINE_RESPONSE_HEADERS` evaluates it per response): the img-src
 	// hosts of the ontology's direct map-source defaults change with the ontology, not per
 	// request — geo/direct_tile_hosts.ts holds the current list.
 	get 'Content-Security-Policy'(): string {
@@ -362,7 +364,7 @@ function etagFor(size: number, mtimeMs: number): string {
 export async function staticAssetResponse(
 	fullPath: string,
 	request: Request,
-	extraHeaders: Record<string, string> = SECURITY_HEADERS,
+	extraHeaders: Record<string, string> = ENGINE_RESPONSE_HEADERS,
 ): Promise<Response | null> {
 	let fileStat: Awaited<ReturnType<typeof stat>>;
 	try {

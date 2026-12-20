@@ -24,7 +24,7 @@ import { isValidLang } from '../../config/lang_code.ts';
 import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getLabels, getLabelsVersion, labelsServingLang } from '../labels/catalog.ts';
-import { MIN_GZIP_BYTES, SECURITY_HEADERS } from './static_asset.ts';
+import { ENGINE_RESPONSE_HEADERS, MIN_GZIP_BYTES } from './static_asset.ts';
 
 export const LABELS_PATHS: ReadonlySet<string> = new Set([
 	'/api/v1/labels',
@@ -45,7 +45,7 @@ export async function handleLabelsRequest(
 	const version = await getLabelsVersion(lang);
 	const etag = `"${version}"`;
 	const headers = new Headers({
-		...SECURITY_HEADERS,
+		...ENGINE_RESPONSE_HEADERS,
 		'Content-Type': 'application/json; charset=utf-8',
 		'Cache-Control': url.searchParams.get('v') === version ? IMMUTABLE_CACHE : 'no-cache',
 		ETag: etag,
@@ -67,7 +67,7 @@ function notFound(requestId: string): Response {
 	const converted = toErrorEnvelope(new DedaloError('resource.not_found'), { requestId });
 	return new Response(JSON.stringify(converted.body), {
 		status: converted.status,
-		headers: { 'Content-Type': 'application/json', ...SECURITY_HEADERS },
+		headers: { 'Content-Type': 'application/json', ...ENGINE_RESPONSE_HEADERS },
 	});
 }
 
