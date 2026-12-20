@@ -1,6 +1,25 @@
 {
-	"_": "SHRINK-ONLY budget for P2-19. silent_returns: test bodies that `return` before asserting anything — Bun counts each as a PASS. unfloored_emptiness: files asserting toEqual([]) with no corpus floor, which pass when the census feeding them read nothing. Both may only go DOWN. The honest idiom for a genuinely unrunnable test is test.skip with the reason in the test NAME. Regenerate with: bun run scripts/gate_vacuity_budget.ts --update (it REFUSES to raise).",
+	"_": "SHRINK-ONLY budget for P2-19. silent_returns: test bodies that `return` before asserting anything — Bun counts each as a PASS. unfloored_emptiness: emptiness verdicts (toEqual([]) and every equivalent spelling) no floor reaches (a floor counts only for the census it asserts on — scripts/lib/emptiness_binding.ts, P3-14), which pass when the census feeding them read nothing. Both may only go DOWN. The honest idiom for a genuinely unrunnable test is test.skip with the reason in the test NAME. Regenerate with: bun run scripts/gate_vacuity_budget.ts --update (it REFUSES to raise). ledger is the history; each line carries the fingerprint of the census rules that measured it. A line whose rules changed (a recensus, up or down) needs --reason of 12+ words (growth also --allow-regression) and a pin in code (VACUITY_RECENSUS); growth under the same rules is refused. It starts at VACUITY_BIRTH and the counts equal its last line — gate_vacuity_tripwire reads it.",
 	"silent_returns": 148,
-	"unfloored_emptiness": 90,
-	"measured": "2026-12-18"
+	"unfloored_emptiness": 701,
+	"measured": "2026-12-20",
+	"ledger": [
+		{
+			"measured": "2026-12-18",
+			"silent_returns": 148,
+			"unfloored_emptiness": 90
+		},
+		{
+			"measured": "2026-12-20",
+			"silent_returns": 148,
+			"unfloored_emptiness": 701,
+			"census": "ee341c3fc8914118",
+			"reason": "P3-14 recensus: a floor counts only for the emptiness verdicts whose census it reaches, not every verdict in its file; every listed spelling of the verdict counts (size, empty object, toBeEmpty, join to empty string, some false, every true, length equals zero, through resolves and rejects); a greater-or-equal-zero bound, toBeDefined and toBeTruthy are no floors; a world read over another argument (any call chain, or a local fed by one), another member of an import, a per-element call in a callback no longer excuses a verdict. Base 54689c5d95 measures 148/701 under these rules, the same as this tree: no new debt.",
+			"base": {
+				"commit": "54689c5d9562847b52fd1bf5acdc06f08844a32e",
+				"silent_returns": 148,
+				"unfloored_emptiness": 701
+			}
+		}
+	]
 }

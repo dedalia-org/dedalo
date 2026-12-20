@@ -36,7 +36,12 @@ import { removeScratchDir } from '../test/helpers/scratch_dir.ts';
 // One scratch root per verify run for the daemon suites (two lanes' verify in one tree used
 // to share <package>/.test-tmp and wipe each other's roots): test/helpers/suite_run_root.ts.
 import { makeRunRoot } from '../test/helpers/suite_run_root.ts';
-import { judgeBunTestRun, judgeBunTestRunWithFrozen } from './lib/bun_test_verdict.ts';
+import {
+	FROZEN_BASELINES,
+	frozenFailuresFrom,
+	judgeBunTestRun,
+	judgeBunTestRunWithFrozen,
+} from './lib/bun_test_verdict.ts';
 // The daemon stage's spawn lives in a lib so a gate can measure the env it hands the suite.
 import { daemonStageEnv, runDaemonStage } from './lib/daemon_stage.ts';
 // The neighbour selector lives in a lib so a gate can exercise it — verify.ts
@@ -661,23 +666,18 @@ async function lintBrowserBudget(): Promise<void> {
  * the db tier's `unit_baseline.ts --check`, so this cannot become a way to
  * silence a real regression.
  */
-function frozenBaselineFailures(): Set<string> {
-	const out = new Set<string>();
-	for (const path of ['engineering/parity_baseline.json', 'engineering/unit_baseline.json']) {
-		try {
-			const json = JSON.parse(readFileSync(path, 'utf8')) as {
-				files?: Record<string, string[]>;
-			};
-			for (const names of Object.values(json.files ?? {})) for (const n of names) out.add(n);
-		} catch {
-			// No baseline, or unreadable: forgive NOTHING from it. Fail-closed by
-			// design — a missing baseline must never become a blanket amnesty.
-		}
-	}
-	return out;
+function frozenBaselineFailures(): Map<string, string[]> {
+	// Keyed by FILE (P3-15): a frozen name forgives that name in ITS file only, once per
+	// listing — never the same name failing in a neighbour (bun_test_verdict applyAmnesty).
+	// An absent baseline forgives nothing; a corrupt one throws (P3-17) — never an amnesty.
+	return frozenFailuresFrom(FROZEN_BASELINES);
 }
 
-async function runTestFiles(name: string, files: string[], forgiven?: Set<string>): Promise<void> {
+async function runTestFiles(
+	name: string,
+	files: string[],
+	forgiven?: ReadonlyMap<string, readonly string[]>,
+): Promise<void> {
 	banner(`${name} (${files.length} file${files.length === 1 ? '' : 's'})`);
 	if (files.length === 0) {
 		results.push({ name, ok: true, detail: 'no files' });

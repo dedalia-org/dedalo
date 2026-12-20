@@ -229,10 +229,15 @@ describe.if(DB_READY)(`the read-only role '${RO_ROLE}'`, () => {
 			// a syntax error dressed up as enforcement. Running the identical bytes
 			// as the configured (owning) user must succeed — and, WHERE false, moves
 			// no data on the marked suite database.
+			const moved: { label: string; count: unknown }[] = [];
 			for (const probe of WRITE_PROBES) {
-				await sql.unsafe(probe.statement);
+				const result = await sql.unsafe(probe.statement);
+				moved.push({ label: probe.label, count: (result as { count?: unknown }).count });
 			}
-			expect(true).toBe(true);
+			// Each one RAN as a write and moved nothing: Bun.sql reports the command's
+			// row count, so a statement that failed would have thrown above, and one
+			// that touched a row would read non-zero here.
+			expect(moved).toEqual(WRITE_PROBES.map((probe) => ({ label: probe.label, count: 0 })));
 		},
 	);
 });

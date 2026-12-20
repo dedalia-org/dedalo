@@ -183,7 +183,7 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		check: ['scripts/gate_vacuity_budget.ts', '--check', '--json'],
 		bank: ['scripts/gate_vacuity_budget.ts', '--update'],
 		regressionPath:
-			'none — this budget only shrinks; remove the new silent return / unfloored toEqual([])',
+			'none for growth — remove the new silent return / unfloored toEqual([]); a SHARPER census (a rule that now sees more) raises with: bun run scripts/gate_vacuity_budget.ts --update --allow-regression --reason "<what the census now sees>" (12+ words, with --base <sha>: the commit before the change, measured under the new rules; only under census rules other than the last ledger line\'s, and only once the recensus is pinned in VACUITY_RECENSUS — a fall under new rules needs the reason, the base and the pin too)',
 	},
 	{
 		id: 'shellcheck_baseline',

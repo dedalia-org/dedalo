@@ -66,6 +66,13 @@ const READ_RQO = {
 	},
 };
 
+/**
+ * The banked coverage gap (P3-13): PHP context fields the TS read does not emit
+ * for the same entry, measured against the frozen store. Shrink-only in spirit —
+ * a field TS starts emitting leaves this list; a field TS stops emitting fails.
+ */
+const UNMODELED_CONTEXT_FIELDS: readonly string[] = ['debug'];
+
 /** The structural subset both sides must agree on (v0 scope). */
 function subset(entry: Record<string, unknown>): Record<string, unknown> {
 	return {
@@ -150,45 +157,26 @@ describe.if(hasPhpCredentials())('structure-context subset differential (Phase 4
 		}
 	});
 
-	test('coverage ledger: PHP context fields not yet emitted by TS', () => {
-		const emitted = new Set([
-			'label',
-			'tipo',
-			'section_tipo',
-			'model',
-			'legacy_model',
-			'parent_grouper',
-			'mode',
-			'translatable',
-			'properties',
-			'css',
-			'tools',
-			'buttons',
-			'sortable',
-			'path',
-			'columns_map',
-			'permissions',
-			'parent',
-			'lang',
-			'view',
-			'request_config',
-			'matrix_table',
-			'config',
-			'section_map',
-			'type',
-			'typo',
-		]);
+	test('coverage ledger: the PHP context fields TS does not emit are exactly the banked gap', () => {
+		// MEASURED, not claimed: a field counts as emitted only when the TS entry for
+		// the same tipo carries it. The PHP side is the frozen store, so the gap can
+		// grow only by a TS regression (a field dropped) and shrink only by modelling
+		// one — both move this list in the same commit (P3-13).
+		const tsByTipo = new Map(tsContext.map((entry) => [entry.tipo as string, entry]));
 		const missing = new Set<string>();
 		for (const entry of phpContext) {
+			const tsEntry = tsByTipo.get(entry.tipo as string);
+			if (tsEntry === undefined) {
+				missing.add(`<entry ${String(entry.tipo)}>`);
+				continue;
+			}
 			for (const field of Object.keys(entry)) {
-				if (!emitted.has(field)) missing.add(field);
+				if (!(field in tsEntry)) missing.add(field);
 			}
 		}
-		if (missing.size > 0) {
-			console.warn(
-				`[UNCOVERED] PHP context fields not yet modeled: ${[...missing].sort().join(', ')}`,
-			);
-		}
-		expect(true).toBe(true);
+		expect(
+			[...missing].sort(),
+			'PHP context fields TS does not emit moved: a NEW entry is a TS regression (restore the field); a REMOVED one is a field now modelled (drop it from UNMODELED_CONTEXT_FIELDS)',
+		).toEqual([...UNMODELED_CONTEXT_FIELDS]);
 	});
 });

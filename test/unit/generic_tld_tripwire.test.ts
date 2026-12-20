@@ -110,12 +110,15 @@
  * Registered in engineering/TRIPWIRES.md + scripts/verify.ts.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
 import {
 	BASELINE_PATH,
 	computeDrift,
+	existingBaseline,
 	FIX_COMMAND,
 	formatDrift,
 	loadBaseline,
@@ -393,3 +396,31 @@ describe.if(DB_READY)(
 		});
 	},
 );
+
+/** P3-17 — the loader's three states, on planted files (never the committed artifact). */
+describe('P3-17: a corrupt baseline is refused, never read as absent', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'p3_17_'));
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	const plant = (name: string, text: string): string => {
+		const path = join(dir, name);
+		writeFileSync(path, text);
+		return path;
+	};
+	test('absent reads as null — the first run, the only state a writer may mint from', () => {
+		expect(existingBaseline(join(dir, 'absent.json'))).toBeNull();
+	});
+	test('a file that does not parse is CORRUPT (a conflict marker, a truncated write)', () => {
+		expect(() => existingBaseline(plant('truncated.json', '{"files": {'))).toThrow(
+			/CORRUPT \(not valid JSON/,
+		);
+		expect(() => existingBaseline(plant('conflict.json', '<<<<<<< HEAD\n{}\n=======\n'))).toThrow(
+			/CORRUPT/,
+		);
+	});
+	test('a file of the wrong shape is CORRUPT', () => {
+		expect(() => existingBaseline(plant('shape.json', '[]'))).toThrow(/CORRUPT \(malformed/);
+	});
+	test('control: a well-formed baseline reads', () => {
+		expect(existingBaseline(plant('valid.json', '{"files":{},"summary":{}}'))).not.toBeNull();
+	});
+});

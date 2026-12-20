@@ -29,6 +29,8 @@
  * Gates: test/unit/verify_bun_test_verdict.test.ts, test/unit/tier_runner_outcome_native.test.ts
  * (real `bun test` runs).
  */
+import { join } from 'node:path';
+import { baselineOrNull, readBaselineFile } from './baseline_file.ts';
 
 export interface BunTestSummary {
 	readonly pass: number;
@@ -129,16 +131,42 @@ function withoutRecap(lines: readonly string[]): readonly string[] {
 	return lines;
 }
 
+/**
+ * bun's per-file header, printed before a file's results (one file or many):
+ * `test/unit/x.test.ts:`, or `::group::test/unit/x.test.ts:` under GitHub Actions. The
+ * path is relative to bun's cwd — the repo root for verify, so it is the key the frozen
+ * baselines use.
+ */
+const FILE_HEADER = /^(?:::group::)?(\S+\.(?:test|spec)\.[cm]?[jt]sx?):\s*$/;
+
+/** One named failure and the file whose header it was printed under (null: before any header). */
+export interface BunTestFailure {
+	readonly file: string | null;
+	readonly name: string;
+}
+
+function failName(line: string): string {
+	return line
+		.replace(/^\(fail\)\s*/, '')
+		.replace(/\s*\[[\d.]+m?s\]\s*$/, '')
+		.trim();
+}
+
+/** bun's `(fail) <name> [1.2ms]` lines, one per failure (recap excluded), each with its file. */
+export function bunTestFailures(output: string): BunTestFailure[] {
+	const failures: BunTestFailure[] = [];
+	let file: string | null = null;
+	for (const line of withoutRecap(cleanLines(output))) {
+		const header = line.match(FILE_HEADER);
+		if (header !== null) file = (header[1] as string).replace(/^\.\//, '');
+		else if (isFailLine(line)) failures.push({ file, name: failName(line) });
+	}
+	return failures;
+}
+
 /** The names of bun's `(fail) <name> [1.2ms]` lines, one per failure (recap excluded), timing stripped. */
 export function bunTestFailedNames(output: string): string[] {
-	return withoutRecap(cleanLines(output))
-		.filter(isFailLine)
-		.map((line) =>
-			line
-				.replace(/^\(fail\)\s*/, '')
-				.replace(/\s*\[[\d.]+m?s\]\s*$/, '')
-				.trim(),
-		);
+	return bunTestFailures(output).map((failure) => failure.name);
 }
 
 /** What the RUNNER said about one `bun test` process, beside its per-test report. JSON-safe: a sharded bin writes it to disk. */
@@ -205,11 +233,101 @@ export function bunRunnerFaults(outcome: BunRunnerOutcome, named: number): strin
 	return [];
 }
 
+/**
+ * A frozen red baseline: per test FILE, the failing names it forgives. A name listed twice
+ * forgives two failures of that name in that file — and never one in any other file.
+ */
+export type FrozenFailures = ReadonlyMap<string, readonly string[]>;
+
+/** The frozen red baselines whose names verify's neighbour stage forgives, per file. */
+export const FROZEN_BASELINES: readonly string[] = [
+	'engineering/parity_baseline.json',
+	'engineering/unit_baseline.json',
+];
+
+function validRedBaseline(value: unknown): { files: Record<string, string[]> } {
+	const files = (value as { files?: unknown } | null)?.files;
+	const valid =
+		typeof files === 'object' &&
+		files !== null &&
+		Object.values(files).every(
+			(names) => Array.isArray(names) && names.every((n) => typeof n === 'string'),
+		);
+	if (!valid) throw new Error('needs `files`: { <test file>: <failing test names>[] }');
+	return value as { files: Record<string, string[]> };
+}
+
+/**
+ * The amnesty verify hands its neighbour stage, keyed by FILE as bun's header prints it
+ * (repo-relative, no `./`; P3-15): every baseline's listed names merged per file. An ABSENT
+ * baseline forgives nothing (fail-closed); a CORRUPT one throws (P3-17) — it is never
+ * read as "nothing to forgive" silently, nor as a blanket amnesty.
+ */
+export function frozenFailuresFrom(paths: readonly string[], root = '.'): Map<string, string[]> {
+	const out = new Map<string, string[]>();
+	for (const path of paths) {
+		const baseline = baselineOrNull(readBaselineFile(join(root, path), path, validRedBaseline));
+		for (const [file, names] of Object.entries(baseline?.files ?? {}))
+			out.set(file, [...(out.get(file) ?? []), ...names]);
+	}
+	return out;
+}
+
 export interface FrozenAwareVerdict extends BunTestVerdict {
-	/** Failing test names NOT in the frozen baseline. */
+	/** Failing tests NOT in the frozen baseline, as `<file> > <name>` (`<name>` when no header named the file). */
 	readonly unfrozen: readonly string[];
-	/** How many failing names the baseline forgave. */
+	/** How many failures the baseline forgave. */
 	readonly frozenSeen: number;
+	/** How many failures the baseline forgave in each file — never above that file's listed count. */
+	readonly frozenPerFile: Readonly<Record<string, number>>;
+}
+
+/** One (file, name) slot of the amnesty. NUL cannot occur in a path or a printed test name. */
+function amnestyKey(file: string, name: string): string {
+	return `${file}\u0000${name}`;
+}
+
+/**
+ * Split the failures into forgiven and not (P3-15). Keyed by FILE + name, and counted:
+ * each listed name forgives ONE failure in ITS file, so a frozen name cannot absorb the
+ * same name failing in another file, nor a second failure of it in its own. A failure no
+ * header attributes to a file is never forgiven.
+ */
+function applyAmnesty(
+	failures: readonly BunTestFailure[],
+	forgiven: FrozenFailures | undefined,
+): { unfrozen: string[]; frozenPerFile: Record<string, number> } {
+	const left = amnestySlots(forgiven);
+	const unfrozen: string[] = [];
+	const frozenPerFile: Record<string, number> = {};
+	for (const failure of failures) {
+		if (takeSlot(left, failure)) {
+			const file = failure.file as string;
+			frozenPerFile[file] = (frozenPerFile[file] ?? 0) + 1;
+		} else
+			unfrozen.push(failure.file === null ? failure.name : `${failure.file} > ${failure.name}`);
+	}
+	return { unfrozen, frozenPerFile };
+}
+
+/** How many failures each (file, name) slot forgives: one per listing. */
+function amnestySlots(forgiven: FrozenFailures | undefined): Map<string, number> {
+	const slots = new Map<string, number>();
+	for (const [file, names] of forgiven ?? []) {
+		for (const name of names)
+			slots.set(amnestyKey(file, name), (slots.get(amnestyKey(file, name)) ?? 0) + 1);
+	}
+	return slots;
+}
+
+/** Spend one slot on this failure; false when its file + name has none left (or no file named it). */
+function takeSlot(slots: Map<string, number>, failure: BunTestFailure): boolean {
+	if (failure.file === null) return false;
+	const key = amnestyKey(failure.file, failure.name);
+	const left = slots.get(key) ?? 0;
+	if (left === 0) return false;
+	slots.set(key, left - 1);
+	return true;
 }
 
 /**
@@ -225,31 +343,32 @@ export interface FrozenAwareVerdict extends BunTestVerdict {
  *
  * The law: no runner fault ({@link bunRunnerFaults}: the summary block exists, no error
  * outside a test, the summary's fail count equals the named `(fail)` lines — recap
- * excluded, RCZ-224 — and the exit code agrees), and every named failure is frozen.
+ * excluded, RCZ-224 — and the exit code agrees), and every named failure is frozen FOR
+ * ITS FILE, counted ({@link applyAmnesty}, P3-15).
  */
 export function judgeBunTestRunWithFrozen(
 	exitCode: number,
 	output: string,
-	forgiven: ReadonlySet<string> | undefined,
+	forgiven: FrozenFailures | undefined,
 ): FrozenAwareVerdict {
 	const base = judgeBunTestRun(exitCode, output);
-	const failedNames = bunTestFailedNames(output);
-	const unfrozen =
-		forgiven === undefined ? failedNames : failedNames.filter((n) => !forgiven.has(n));
-	const frozenSeen = failedNames.length - unfrozen.length;
+	const failures = bunTestFailures(output);
+	const { unfrozen, frozenPerFile } = applyAmnesty(failures, forgiven);
+	const frozenSeen = failures.length - unfrozen.length;
 	const summary = base.summary;
-	if (summary === null) return { ...base, unfrozen, frozenSeen };
-	const faults = bunRunnerFaults(bunRunnerOutcome(exitCode, output), failedNames.length);
+	if (summary === null) return { ...base, unfrozen, frozenSeen, frozenPerFile };
+	const faults = bunRunnerFaults(bunRunnerOutcome(exitCode, output), failures.length);
 	const ok = faults.length === 0 && unfrozen.length === 0;
 	const frozenNote = frozenSeen > 0 ? ` (${frozenSeen} frozen)` : '';
 	const errorNote = summary.errors > 0 ? `, ${summary.errors} error(s) outside a test` : '';
-	const unnamed = summary.fail - failedNames.length;
+	const unnamed = summary.fail - failures.length;
 	const unnamedNote = unnamed > 0 ? `, ${unnamed} failure(s) with no (fail) line` : '';
 	return {
 		ok,
 		summary,
 		unfrozen,
 		frozenSeen,
+		frozenPerFile,
 		detail: `${summary.pass} pass / ${unfrozen.length} fail${frozenNote}${errorNote}${unnamedNote}${ok || exitCode === 0 ? '' : ` (exit ${exitCode})`}`,
 	};
 }

@@ -15,6 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Glob } from 'bun';
+import { emptinessVerdicts } from './emptiness_binding.ts';
 
 export interface VacuitySite {
 	file: string;
@@ -108,29 +109,19 @@ export function vacuitySites(repoRoot: string): VacuitySite[] {
 }
 
 /**
- * Gates whose verdict is `toEqual([])` — "this list is empty". Such an
- * assertion passes when the census that feeds it read NOTHING, so each one
- * needs a corpus floor (a minimum the scan must have seen) and ideally a
- * planted-offender positive control.
+ * Gates whose verdict is `toEqual([])` — "this list is empty". Such an assertion
+ * passes when the census that feeds it read NOTHING, so each one needs a FLOOR on
+ * THAT census (P3-14: a floor elsewhere in the file over another census no longer
+ * excuses it — the binding rule is scripts/lib/emptiness_binding.ts). Returns the
+ * verdicts no floor reaches.
  */
 export function emptinessAssertions(repoRoot: string): VacuitySite[] {
 	const found: VacuitySite[] = [];
 	for (const match of new Glob('**/*.test.ts').scanSync({ cwd: join(repoRoot, 'test') })) {
 		const file = relative(repoRoot, join(repoRoot, 'test', match));
 		const source = readFileSync(join(repoRoot, file), 'utf8');
-		// A floor is any assertion that something was actually counted —
-		// INCLUDING `toHaveLength(n)` with n > 0, which is the same statement in
-		// bun's own vocabulary and was being missed, so a gate that proves its
-		// corpus with `expect(regions).toHaveLength(2)` counted as floorless.
-		const hasFloor =
-			/toBeGreaterThan(?:OrEqual)?\s*\(|\.length\s*\)\s*\.toBe\s*\(\s*[1-9]|toHaveLength\s*\(\s*[1-9]/.test(
-				source,
-			);
-		if (hasFloor) continue;
-		for (const [index, raw] of source.split('\n').entries()) {
-			if (/\.toEqual\(\s*\[\s*\]\s*\)/.test(raw)) {
-				found.push({ file, line: index + 1, text: raw.trim() });
-			}
+		for (const verdict of emptinessVerdicts(file, source)) {
+			if (!verdict.floored) found.push({ file, line: verdict.line, text: verdict.text });
 		}
 	}
 	return found.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
