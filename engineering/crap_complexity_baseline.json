@@ -5,14 +5,14 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1431,
-		"functions": 27096,
+		"files": 1433,
+		"functions": 27106,
 		"functionsOverCap": 1206,
 		"filesOverCap": 416,
 		"functionsOverLength": 216,
 		"filesOverLength": 118,
-		"complexityExcess": 7816,
-		"lengthExcess": 19722
+		"complexityExcess": 7815,
+		"lengthExcess": 19721
 	},
 	"ledger": [
 		{
@@ -387,6 +387,14 @@
 			"complexityExcess": 7816,
 			"lengthExcess": 19722,
 			"reason": "plan Q3.7: src/core/api/handlers/dd_core_api.ts split into one module per action (dd_core_api/<action>.ts) + core_read_gates.ts behind the action table; every handler moved byte-identical (AST-verified) — the dd_core_api.ts entries (complexity 56 = saveAction, length 481) become per-module entries (save.ts 56/477, start.ts 38/333, delete.ts 21/150, get_indexation_grid.ts 15/125, read.ts 20, get_element_context.ts 20, …); filesOverCap 407→416 is the decomposition, lengthExcess 19727→19722 fell (the handler header lines)"
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1206,
+			"filesOverCap": 416,
+			"functionsOverLength": 216,
+			"complexityExcess": 7815,
+			"lengthExcess": 19721
 		}
 	],
 	"files": {
@@ -582,7 +590,7 @@
 		"src/core/ontology/section_map.ts": 9,
 		"src/core/reconcile/registry.ts": 9,
 		"src/core/relations/children.ts": 12,
-		"src/core/relations/config_ddo_map.ts": 12,
+		"src/core/relations/config_ddo_map.ts": 11,
 		"src/core/relations/dataframe.ts": 8,
 		"src/core/relations/datalist.ts": 19,
 		"src/core/relations/filter_projects.ts": 13,
@@ -857,7 +865,7 @@
 		"src/core/ontology/ontology_update.ts": 173,
 		"src/core/ontology/parser.ts": 171,
 		"src/core/relations/models/portal.ts": 109,
-		"src/core/relations/relation_core.ts": 224,
+		"src/core/relations/relation_core.ts": 223,
 		"src/core/relations/request_config/explicit.ts": 129,
 		"src/core/relations/request_config/filters.ts": 159,
 		"src/core/relations/request_config/presets.ts": 118,
@@ -933,8 +941,8 @@
 			"2": 192,
 			"3": 146,
 			"4": 111,
-			"5": 83,
-			"6": 70,
+			"5": 84,
+			"6": 69,
 			"7": 55,
 			"8": 40,
 			"9": 30,
@@ -1061,7 +1069,8 @@
 			"119": 1,
 			"120": 2,
 			"121": 3,
-			"124": 3,
+			"123": 1,
+			"124": 2,
 			"125": 1,
 			"128": 2,
 			"132": 1,

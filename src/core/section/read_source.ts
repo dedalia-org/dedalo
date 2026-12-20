@@ -18,9 +18,9 @@
  * `tmReadSource` (src/core/resolve/read_tm.ts) serves the virtual dd15 section.
  */
 
-import type { Ddo } from '../concepts/ddo.ts';
 import { SELF_SENTINEL } from '../concepts/ddo.ts';
 import type { EmitRow } from '../concepts/emit_row.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { Rqo } from '../concepts/rqo.ts';
 import type { Sqo } from '../concepts/sqo.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
@@ -51,8 +51,8 @@ export interface SectionRow {
 
 /** The shared per-ddo emitter (section/read.ts emitDdoData), passed in to avoid a cycle. */
 export type EmitDdo = (
-	ddo: Ddo,
-	ddoMap: Ddo[],
+	ddo: GoverningDdo,
+	ddoMap: GoverningDdo[],
 	record: MatrixRecord,
 	row: EmitRow,
 	defaultMode: string,
@@ -64,7 +64,7 @@ export type EmitDdo = (
 /** Everything a source needs to emit ONE row's data items. */
 export interface EmitRowContext {
 	row: SectionRow;
-	ddoMap: Ddo[];
+	ddoMap: GoverningDdo[];
 	mode: string;
 	lang: string;
 	callerTipo: string;

@@ -21,8 +21,8 @@
  */
 
 import { config as dedaloConfig } from '../../config/config.ts';
-import type { Ddo } from '../concepts/ddo.ts';
 import { configOwnerOf, type EmitRow } from '../concepts/emit_row.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { dataframeEntryMatches } from '../concepts/subdatum.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
@@ -123,7 +123,7 @@ interface TargetChildShape {
  */
 async function targetChildShapes(
 	page: readonly Record<string, unknown>[],
-	childDdos: readonly Ddo[],
+	childDdos: readonly GoverningDdo[],
 ): Promise<ReadonlyMap<string, TargetChildShape>> {
 	const shapes = new Map<string, TargetChildShape>();
 	const distinct = new Set<string>();
@@ -189,7 +189,7 @@ async function loadPortalTarget(
 	table: string,
 	sectionTipo: string,
 	sectionId: number | string,
-	childDdos: readonly Ddo[],
+	childDdos: readonly GoverningDdo[],
 ): Promise<MatrixRecord | null> {
 	if (targetsAsOf === undefined || !isSectionId(sectionId)) {
 		return loadAddressedRecord(emission, table, sectionTipo, sectionId);
@@ -236,7 +236,7 @@ async function externalComponentApplies(
  * check then refused every row).
  */
 async function collectRemoteFields(
-	childDdos: readonly Ddo[],
+	childDdos: readonly GoverningDdo[],
 	targetSectionTipo: string,
 ): Promise<string[]> {
 	const { parseFieldsMap, remoteFieldsOf } = await import('../../external/api/index.ts');
@@ -274,7 +274,7 @@ async function collectRemoteFields(
  * undeclared section_tipo match every target; an array matches by membership
  * (numisdata20's hierarchy25 spans 26 sections — never flatten it to [0]).
  */
-function ddoTargetsSection(ddo: Ddo, targetSectionTipo: string): boolean {
+function ddoTargetsSection(ddo: GoverningDdo, targetSectionTipo: string): boolean {
 	const declared = ddo.section_tipo;
 	if (declared === undefined || declared === 'self') return true;
 	return Array.isArray(declared)
@@ -299,7 +299,7 @@ function ddoTargetsSection(ddo: Ddo, targetSectionTipo: string): boolean {
  */
 async function prefetchExternalTargets(
 	page: readonly Record<string, unknown>[],
-	childDdos: readonly Ddo[],
+	childDdos: readonly GoverningDdo[],
 	childShapes: ReadonlyMap<string, TargetChildShape>,
 	emission: EmissionContext,
 ): Promise<void> {
@@ -368,7 +368,10 @@ async function prefetchExternalTargets(
  * config-driven trigger; the thesaurus-TABLE check alone misses user-defined
  * thesauri living in the generic `matrix` table (`tch555`'s `tchi1`).
  */
-export function portalCellEmitsDdinfo(childDdos: Ddo[], targetSectionTipo: string): boolean {
+export function portalCellEmitsDdinfo(
+	childDdos: GoverningDdo[],
+	targetSectionTipo: string,
+): boolean {
 	return childDdos.some(
 		(childDdo) =>
 			(childDdo as { value_with_parents?: unknown }).value_with_parents === true &&
@@ -626,9 +629,9 @@ function bindToNode(
 
 export async function expandPortal(
 	record: MatrixRecord,
-	portalDdo: Ddo,
+	portalDdo: GoverningDdo,
 	model: string,
-	childDdos: Ddo[],
+	childDdos: GoverningDdo[],
 	portalMode: string,
 	portalLang: string,
 	row: EmitRow,
@@ -760,8 +763,8 @@ export async function expandPortal(
 /** Everything one portal expansion threads through its per-locator helpers. */
 interface PortalExpansion {
 	record: MatrixRecord;
-	portalDdo: Ddo;
-	childDdos: Ddo[];
+	portalDdo: GoverningDdo;
+	childDdos: GoverningDdo[];
 	portalMode: string;
 	row: EmitRow;
 	callerTipo: string;
@@ -812,7 +815,7 @@ function ownRequestConfigLimit(effectiveProperties: unknown): number | undefined
  * → every locator for the hierarchy widget, else the fixed list default.
  */
 function listCellLimit(
-	portalDdo: Ddo,
+	portalDdo: GoverningDdo,
 	options: ExpandPortalOptions,
 	storedModel: string,
 	locatorCount: number,
@@ -830,7 +833,7 @@ function listCellLimit(
  * value request_config/build.ts stamps for the client paginator).
  */
 function portalPageLimit(
-	portalDdo: Ddo,
+	portalDdo: GoverningDdo,
 	portalMode: string,
 	options: ExpandPortalOptions,
 	storedModel: string,
@@ -1019,7 +1022,7 @@ function portalChildScope(expansion: PortalExpansion): EmitScope {
  * to the portal targets); a component_dataframe always passes.
  */
 function skipsPortalChild(
-	childDdo: Ddo,
+	childDdo: GoverningDdo,
 	childModel: string | null | undefined,
 	targetSectionTipo: string,
 	targetSectionId: number | string,
@@ -1058,7 +1061,7 @@ function skipsPortalChild(
 async function frameChildEmits(
 	emission: EmissionContext,
 	frameScope: EmitScope,
-	child: Ddo,
+	child: GoverningDdo,
 	targetSection: string,
 	isAddress: boolean,
 ): Promise<boolean> {
@@ -1076,7 +1079,7 @@ async function frameChildEmits(
 async function frameAdmitted(
 	emission: EmissionContext,
 	scope: EmitScope | undefined,
-	frameDdo: Ddo,
+	frameDdo: GoverningDdo,
 	main: { readonly componentTipo: string; readonly section: string },
 ): Promise<boolean> {
 	return scope === undefined || admitFrameAtMain(emission, scope.parentNode, frameDdo, main);
@@ -1096,7 +1099,7 @@ export function mainItemPairId(locator: { id?: unknown; section_id?: unknown }):
 /** Emits ONE child ddo at a locator's target: a dataframe pairs with the MAIN record, every other model resolves at the target record. */
 async function emitPortalChild(
 	expansion: PortalExpansion,
-	childDdo: Ddo,
+	childDdo: GoverningDdo,
 	locator: Record<string, unknown>,
 	target: PortalTarget,
 	targetRow: { section_tipo: string; section_id: number },
@@ -1318,7 +1321,7 @@ function stampPortalChild(
  */
 async function frameBagRecord(
 	emission: EmissionContext,
-	frameDdo: Ddo,
+	frameDdo: GoverningDdo,
 	mainRecord: MatrixRecord,
 	mainComponentTipo: string,
 	row: { section_tipo: string; section_id: number },
@@ -1393,7 +1396,10 @@ interface FrameBound {
 }
 
 /** The frame ddo's declared section when it is a SIBLING (none of `ownSections`); null = the main record holds the bag. */
-function siblingFrameSection(frameDdo: Ddo, ownSections: readonly string[]): string | null {
+function siblingFrameSection(
+	frameDdo: GoverningDdo,
+	ownSections: readonly string[],
+): string | null {
 	const declared = Array.isArray(frameDdo.section_tipo)
 		? frameDdo.section_tipo[0]
 		: frameDdo.section_tipo;
@@ -1416,7 +1422,7 @@ const FRAME_DEFAULT_PAGE_LIMIT = 1;
  * stamped from_component_tipo = the frame.
  */
 export async function emitDataframeItem(
-	frameDdo: Ddo,
+	frameDdo: GoverningDdo,
 	mainRecord: MatrixRecord,
 	mainComponentTipo: string,
 	pairId: number | string,
@@ -1462,12 +1468,11 @@ export async function emitDataframeItem(
 	// GOVERNING ddo, and the child's own node reads its page size and governing
 	// fields from it (a caller `limit: 2` on a frame child portal is that
 	// portal's page).
-	type FrameChild = Record<string, unknown> & { tipo: string; mode?: string; lang?: string };
-	const frameChildren: FrameChild[] = frameNode.children.map((child) => {
+	const frameChildren: GoverningDdo[] = frameNode.children.map((child) => {
 		const { mode, lang, ...rest } = child;
 		return {
 			...rest,
-			tipo: child.tipo as string,
+			tipo: child.tipo,
 			...(typeof mode === 'string' ? { mode } : {}),
 			...(typeof lang === 'string' ? { lang } : {}),
 		};
@@ -1584,7 +1589,7 @@ export async function emitDataframeItem(
 				: await loadRecordCached(emission, table, targetSection, frameTargetId as number);
 		if (targetRecord === null) continue;
 		for (const child of frameChildren) {
-			if (!(await frameChildEmits(emission, frameScope, child as Ddo, targetSection, isAddress))) {
+			if (!(await frameChildEmits(emission, frameScope, child, targetSection, isAddress))) {
 				continue;
 			}
 			// Frame config children default to LIST mode (dd1715); declared modes
@@ -1599,7 +1604,7 @@ export async function emitDataframeItem(
 					parent: frameDdo.tipo,
 					mode: childMode,
 					lang: child.lang,
-				} as unknown as Ddo,
+				},
 				[],
 				targetRecord,
 				{ section_tipo: targetSection, section_id: frameTargetId as number },

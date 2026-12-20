@@ -22,6 +22,7 @@
  * rsc368's map) overrides it from the parent side.
  */
 
+import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import { sql } from '../../db/postgres.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import {
@@ -30,19 +31,11 @@ import {
 	registerOntologyCacheClearer,
 } from '../../ontology/cache_invalidation.ts';
 import { findFirstChildByModel, getModelByTipo } from '../../ontology/resolver.ts';
-import { type ConfigDdoMapSource, flattenConfigDdoMaps } from '../../relations/config_ddo_map.ts';
+import { flattenConfigDdoMaps } from '../../relations/config_ddo_map.ts';
 import { selectLocalConfigItem } from '../../relations/request_config/engine_select.ts';
 
-export interface RawConfigDdo {
-	tipo: string;
-	parent?: string;
-	section_tipo?: string | string[];
-	mode?: string;
-	lang?: string;
-	limit?: number;
-	model?: string;
-	[key: string]: unknown;
-}
+/** A list cell's authored ddo — the server's governing ddo (concepts/governing_ddo.ts), one shape. */
+export type RawConfigDdo = GoverningDdo;
 
 export interface ListCellMap {
 	/** Explicit path: the raw ddo_map entries of the resolved request_config. */
@@ -106,10 +99,10 @@ async function pickConfig(
 	const rcs = (properties as { source?: { request_config?: RcEntry[] } } | null)?.source
 		?.request_config;
 	if (!Array.isArray(rcs) || rcs.length === 0) return null;
-	const flattened = flattenConfigDdoMaps(rcs as unknown as ConfigDdoMapSource[], {
+	const flattened = flattenConfigDdoMaps(rcs, {
 		ownerTipo,
 		includeHideDdos: options?.includeHideDdos,
-	}) as unknown as RawConfigDdo[];
+	});
 	const ddos = await dropUnresolvableDdos(flattened, ownerTipo);
 	const main = selectLocalConfigItem(rcs);
 	const rawLimit = main?.show?.sqo_config?.limit ?? main?.sqo?.limit;

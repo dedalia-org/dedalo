@@ -80,7 +80,7 @@
  * test/unit/relation_index_context_native.test.ts (the carve-out).
  */
 
-import type { Ddo } from '../concepts/ddo.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
@@ -328,7 +328,7 @@ async function derivedTargetsOf(
 			section_tipo: host.sectionTipo,
 			parent: 'self',
 			mode: host.mode,
-		} as Ddo,
+		},
 		parentNode: chain.parentNode,
 		ownerSectionTipo: host.sectionTipo,
 		ownerSectionId: host.sectionId,

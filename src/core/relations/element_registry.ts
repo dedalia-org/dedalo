@@ -29,6 +29,7 @@
  * pulling the relations graph into resolve/ (import_scc_tripwire).
  */
 
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { ApiNotice } from '../errors/schema.ts';
 import type {
 	ConfigSlot,
@@ -107,7 +108,7 @@ export interface ElementNode {
 	 */
 	readonly childOrigin: DdoMapOrigin;
 	/** The direct children the data path expands (show + hide of effectiveConfig, flattened). */
-	readonly children: readonly Readonly<Record<string, unknown>>[];
+	readonly children: readonly Readonly<GoverningDdo>[];
 	/**
 	 * THE DECISION-(d) BASIS (relations/nested_admission.ts): the children the
 	 * SERVER derives for this element — its own config plus what an ONTOLOGY

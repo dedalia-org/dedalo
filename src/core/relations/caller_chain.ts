@@ -91,7 +91,7 @@
  * page-2 stage-1 inheritance; the read floor and the count door).
  */
 
-import type { Ddo } from '../concepts/ddo.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { Principal } from '../security/permissions.ts';
 import { MAX_DDO_DEPTH, resolveElement, rootNodeFor } from './element_node.ts';
 import { type ElementNode, ElementNodeRegistry } from './element_registry.ts';
@@ -133,7 +133,7 @@ export interface VerifiedCallerChain {
 	/** The node of the target's DIRECT caller (its effective config injects the target's children). */
 	readonly parentNode: ElementNode;
 	/** The caller's line for the target (its governing ddo). */
-	readonly line: Readonly<Record<string, unknown>>;
+	readonly line: Readonly<GoverningDdo>;
 }
 
 /** A non-empty, bounded string, else null. */
@@ -213,7 +213,7 @@ function rootAuthorized(
  * its declared section, the first of a list, 'self' / undeclared = the
  * section itself).
  */
-function rootGateSection(ddo: Ddo, sectionTipo: string): string {
+function rootGateSection(ddo: GoverningDdo, sectionTipo: string): string {
 	const declared = ddo.section_tipo as unknown;
 	const entries = Array.isArray(declared) ? declared : [declared];
 	const first = entries.find(
@@ -246,7 +246,7 @@ async function sectionMapNode(
 		undefined,
 		true,
 	);
-	let map: Ddo[] = derived;
+	let map: GoverningDdo[] = derived;
 	if (principal !== undefined) {
 		const { ddoIsAuthorized } = await import('../security/permissions.ts');
 		map = [];
@@ -306,7 +306,7 @@ async function componentRootNode(
 		mode === 'edit' ? await componentUnderSectionMap(link, model, mode, input, registry) : null;
 	if (underSection !== null) return underSection;
 	return resolveElement({
-		ddo: { tipo: link.tipo, section_tipo: link.section_tipo, parent: 'self', mode } as Ddo,
+		ddo: { tipo: link.tipo, section_tipo: link.section_tipo, parent: 'self', mode },
 		parentNode: null,
 		ownerSectionTipo: link.section_tipo,
 		mode,
@@ -342,7 +342,7 @@ async function componentUnderSectionMap(
 	const line = await childLineOf(sectionNode, link.tipo, link.section_tipo);
 	if (line === null) return null;
 	return resolveElement({
-		ddo: { ...(line as unknown as Ddo), mode },
+		ddo: { ...line, mode },
 		parentNode: sectionNode,
 		ownerSectionTipo: link.section_tipo,
 		mode,
@@ -370,9 +370,7 @@ async function rootNodeOf(
 async function targetSectionsOf(node: ElementNode): Promise<readonly string[]> {
 	if (node.configSource === 'root') return [node.section_tipo];
 	const { extractSqoSectionTipos } = await import('./request_config/explicit.ts');
-	return node.effectiveConfig.flatMap((item) =>
-		extractSqoSectionTipos(item as unknown as Parameters<typeof extractSqoSectionTipos>[0]),
-	);
+	return node.effectiveConfig.flatMap((item) => extractSqoSectionTipos(item));
 }
 
 /** Whether a line's declared section_tipo names `sectionTipo` ('self' / undeclared = the element's targets). */
@@ -395,7 +393,7 @@ async function childLineOf(
 	parent: ElementNode,
 	tipo: string,
 	sectionTipo: string,
-): Promise<Readonly<Record<string, unknown>> | null> {
+): Promise<Readonly<GoverningDdo> | null> {
 	for (const line of parent.children) {
 		if (line.tipo !== tipo) continue;
 		if (await lineNamesSection(line, sectionTipo, parent)) return line;
@@ -417,7 +415,7 @@ async function nestedLinkNode(
 	if (model === null || !model.startsWith('component_')) return null;
 	const mode = typeof line.mode === 'string' && line.mode !== '' ? line.mode : 'list';
 	return resolveElement({
-		ddo: line as unknown as Ddo,
+		ddo: line,
 		parentNode: parent,
 		ownerSectionTipo: link.section_tipo,
 		mode,

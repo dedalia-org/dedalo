@@ -382,7 +382,7 @@ async function chainedSourceNode(
 	const { ElementNodeRegistry } = await import('../relations/element_registry.ts');
 	const declaredMode = chain.line.mode;
 	return resolveElement({
-		ddo: chain.line as unknown as import('../concepts/ddo.ts').Ddo,
+		ddo: chain.line,
 		parentNode: chain.parentNode,
 		ownerSectionTipo: sectionTipo,
 		mode: typeof declaredMode === 'string' && declaredMode !== '' ? declaredMode : 'list',

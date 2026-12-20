@@ -21,7 +21,8 @@
  * pattern byte-identical.
  */
 
-import { type Ddo, SELF_SENTINEL } from '../concepts/ddo.ts';
+import { SELF_SENTINEL } from '../concepts/ddo.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { type MatrixRecord, readMatrixRecordBatch } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
 import { resolveDataTipo } from '../ontology/alias.ts';
@@ -165,7 +166,7 @@ export function recordLoaderCacheSize(emission: EmissionContext): number {
  */
 export async function pagePrefetchLocators(
 	rows: readonly { raw?: unknown }[],
-	ddoMap: readonly Ddo[],
+	ddoMap: readonly GoverningDdo[],
 	callerTipo: string,
 ): Promise<PrefetchLocator[]> {
 	const tipos = await directColumnDataTipos(ddoMap, callerTipo);
@@ -184,7 +185,7 @@ export async function pagePrefetchLocators(
 
 /** The DATA tipos of the map's direct columns (the emitRow predicate; aliases resolved). */
 async function directColumnDataTipos(
-	ddoMap: readonly Ddo[],
+	ddoMap: readonly GoverningDdo[],
 	callerTipo: string,
 ): Promise<Set<string>> {
 	const tipos = new Set<string>();

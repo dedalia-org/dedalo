@@ -25,8 +25,8 @@
  * (build_legacy_ddo_map).
  */
 
-import type { Ddo } from '../../concepts/ddo.ts';
 import { configOwnerOf, type EmitRow } from '../../concepts/emit_row.ts';
+import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import type { RelationEmitContext, RelationModelResolver } from '../registry.ts';
 import { expandPortal } from '../relation_core.ts';
 
@@ -255,13 +255,13 @@ async function boundedPortalChildren(
 	path: readonly string[],
 	occurrence: string,
 	depth: number,
-): Promise<Ddo[]> {
+): Promise<GoverningDdo[]> {
 	if (path.includes(occurrence)) {
 		emission.nodes.addNotices([await elementNode.recordCycleNotice(owner, tipo, path.length)]);
 		return [];
 	}
 	const atDepthBound = depth + 1 > elementNode.MAX_DDO_DEPTH && node.childOrigin !== 'client';
-	if (!atDepthBound) return node.children as unknown as Ddo[];
+	if (!atDepthBound) return [...node.children];
 	if (node.children.length > 0) {
 		emission.nodes.addNotices([await elementNode.depthBoundNotice(owner, tipo, depth)]);
 	}

@@ -106,12 +106,13 @@
  * in the emission registry, bounded and deduplicated there.
  */
 
-import { type Ddo, SELF_SENTINEL } from '../concepts/ddo.ts';
+import { SELF_SENTINEL } from '../concepts/ddo.ts';
 import { configOwnerOf, type EmitRow } from '../concepts/emit_row.ts';
+import { type GoverningDdo, isGoverningDdo } from '../concepts/governing_ddo.ts';
 import type { StoredSectionId } from '../concepts/locator.ts';
 import type { ApiNotice } from '../errors/schema.ts';
 import type { Principal } from '../security/permissions.ts';
-import { type ConfigDdo, configChildRenderFields, flattenConfigDdoMaps } from './config_ddo_map.ts';
+import { configChildRenderFields, flattenConfigDdoMaps } from './config_ddo_map.ts';
 import type {
 	ElementConfigSource,
 	ElementNode,
@@ -135,7 +136,7 @@ import { isSelfSectionTipoEntry, partitionDeepSelfDdos } from './request_config/
 /** What one element occurrence is resolved from. */
 export interface ResolveElementInput {
 	/** The GOVERNING ddo: the parent's line for this element (or the read's own ddo). */
-	readonly ddo: Ddo;
+	readonly ddo: GoverningDdo;
 	/** The parent element's node; null = a top-level element with no caller config. */
 	readonly parentNode: ElementNode | null;
 	/** The section the element's own config resolves against (its owner section). */
@@ -180,19 +181,19 @@ export interface ResolveElementInput {
 }
 
 /** A positive integer page size, else null (the governing limit rule). */
-function governingLimitOf(ddo: Ddo): number | null {
+function governingLimitOf(ddo: GoverningDdo): number | null {
 	const limit = (ddo as { limit?: unknown }).limit;
 	return typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? limit : null;
 }
 
 /** A string field of the governing ddo, else null. */
-function stringField(ddo: Ddo, key: string): string | null {
+function stringField(ddo: GoverningDdo, key: string): string | null {
 	const value = (ddo as Record<string, unknown>)[key];
 	return typeof value === 'string' && value !== '' ? value : null;
 }
 
 /** The governing ddo's `properties` object, else null. */
-function propertiesField(ddo: Ddo): Readonly<Record<string, unknown>> | null {
+function propertiesField(ddo: GoverningDdo): Readonly<Record<string, unknown>> | null {
 	const value = (ddo as Record<string, unknown>).properties;
 	return value !== null && typeof value === 'object' && !Array.isArray(value)
 		? (value as Record<string, unknown>)
@@ -246,7 +247,7 @@ function withoutOwnSlots(config: readonly InjectableConfigItem[]): InjectableCon
  * `permissions` is NOT one of them: it changes nothing the node is (the level
  * is computed, section/node_permissions.ts — element_registry.ts ElementNode).
  */
-function governingFieldsKey(ddo: Ddo): string {
+function governingFieldsKey(ddo: GoverningDdo): string {
 	const record = ddo as Record<string, unknown>;
 	const fields: Record<string, unknown> = {};
 	for (const name of ['view', 'parent_grouper', 'properties', 'value_with_parents']) {
@@ -338,15 +339,11 @@ export function directDataChildren(
 	config: readonly InjectableConfigItem[],
 	logEmptyShowMap = true,
 	ownerModel: string | null = null,
-): Record<string, unknown>[] {
-	const flattened = flattenConfigDdoMaps(
-		config as unknown as Parameters<typeof flattenConfigDdoMaps>[0],
-		{ ownerTipo: tipo, ownerModel, logEmptyShowMap },
-	);
-	const children: Record<string, unknown>[] = [];
+): GoverningDdo[] {
+	const flattened = flattenConfigDdoMaps(config, { ownerTipo: tipo, ownerModel, logEmptyShowMap });
+	const children: GoverningDdo[] = [];
 	for (const child of flattened) {
-		const childTipo = child.tipo;
-		if (typeof childTipo !== 'string' || childTipo === '') continue;
+		if (!isGoverningDdo(child)) continue;
 		if (child.parent !== tipo && child.parent !== SELF_SENTINEL) continue;
 		children.push(dataChildDdo(tipo, child));
 	}
@@ -354,8 +351,8 @@ export function directDataChildren(
 }
 
 /** One config child as the emission path takes it. */
-function dataChildDdo(ownerTipo: string, child: ConfigDdo): Record<string, unknown> {
-	const ddo: Record<string, unknown> = {
+function dataChildDdo(ownerTipo: string, child: GoverningDdo): GoverningDdo {
+	const ddo: GoverningDdo = {
 		tipo: child.tipo,
 		parent: ownerTipo,
 		lang: typeof child.lang === 'string' ? child.lang : undefined,
@@ -441,9 +438,7 @@ async function stageOneConfig(
 					tipo: input.ddo.tipo,
 					mode: input.mode,
 					sectionTipo: input.ownerSectionTipo,
-					targetSectionTipos: baseConfig.flatMap((item) =>
-						extractSqoSectionTipos(item as unknown as Parameters<typeof extractSqoSectionTipos>[0]),
-					),
+					targetSectionTipos: baseConfig.flatMap((item) => extractSqoSectionTipos(item)),
 					inheritedDdos: everySlotDdo(baseConfig) as { tipo: string }[],
 				} as const);
 	const built = await buildRequestConfigFromRqo(input.rqo, element, input.principal);
@@ -755,9 +750,7 @@ export async function serverDerivedChildren(
 	for (const ddo of everySlotDdo(serverConfig)) {
 		byTipo.set(String(ddo.tipo), mergedServerSections(byTipo.get(String(ddo.tipo)), ddo));
 	}
-	const targets = serverConfig.flatMap((item) =>
-		extractSqoSectionTipos(item as unknown as Parameters<typeof extractSqoSectionTipos>[0]),
-	);
+	const targets = serverConfig.flatMap((item) => extractSqoSectionTipos(item));
 	return { byTipo, targets: [...new Set(targets)] };
 }
 
@@ -792,7 +785,7 @@ function nodeDataChildren(
 	input: ResolveElementInput,
 	effectiveConfig: readonly InjectableConfigItem[],
 	resolvedModel: string,
-): Record<string, unknown>[] {
+): GoverningDdo[] {
 	if (input.mode === 'solved') return [];
 	// The RESOLVED model (not `input.model`): callers like the read-floor /
 	// writer-chain node builders omit it, and the empty-show-map log keys on it.
@@ -818,7 +811,7 @@ export function rootNodeFor(
 	callerTipo: string,
 	sectionTipo: string,
 	mode: string,
-	ddoMap: readonly Ddo[],
+	ddoMap: readonly GoverningDdo[],
 ): ElementNode {
 	const build = (key: string): ElementNode => {
 		const notices: ApiNotice[] = [];
@@ -865,9 +858,9 @@ export function rootNodeFor(
 /** One EMITTED element occurrence — what every emitter knows when it resolves its node. */
 export interface EmittedElementInput {
 	/** The governing ddo (the caller's line for the element). */
-	readonly ddo: Ddo;
+	readonly ddo: GoverningDdo;
 	/** The read's root map (the caller of a top-level element). */
-	readonly ddoMap: readonly Ddo[];
+	readonly ddoMap: readonly GoverningDdo[];
 	/** The record the element sits on. */
 	readonly row: EmitRow;
 	readonly model: string;
@@ -912,7 +905,7 @@ export function resolveEmittedElement(input: EmittedElementInput): Promise<Eleme
 				input.callerTipo,
 				input.row.section_tipo,
 				input.defaultMode,
-				input.ddoMap as Ddo[],
+				input.ddoMap,
 			),
 		ownerSectionTipo: owner.section_tipo,
 		ownerSectionId: owner.section_id,

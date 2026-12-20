@@ -28,8 +28,9 @@
 import { config as dedaloConfig } from '../../config/config.ts';
 import { type EmitHookContext, getEmitHook } from '../components/emit_hooks.ts';
 import { getComponentModel } from '../components/registry.ts';
-import { type Ddo, SELF_SENTINEL } from '../concepts/ddo.ts';
+import { SELF_SENTINEL } from '../concepts/ddo.ts';
 import { configOwnerOf, type EmitRow } from '../concepts/emit_row.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import {
 	callerDataframePairing,
 	isTemporalSource,
@@ -71,6 +72,7 @@ import { assertNestedEmissionJudged } from '../relations/nested_admission.ts';
 import { emitDataframeItem, expandPortal } from '../relations/relation_core.ts';
 import type { JudgedConfig } from '../relations/request_config/client_config.ts';
 import type {
+	ConsolidatedDdo,
 	RqoRequestConfigItem,
 	StageOneTargetsScope,
 } from '../relations/request_config/from_rqo.ts';
@@ -362,7 +364,7 @@ function finishSectionContexts(
 	entries: StructureContextEntry[],
 	sectionEntry: StructureContextEntry | null,
 	rqo: Rqo,
-	ddoMap: readonly Ddo[],
+	ddoMap: readonly GoverningDdo[],
 	stageOneConfig: readonly RqoRequestConfigItem[] | null,
 ): void {
 	attachSectionTabChildren(entries);
@@ -650,7 +652,7 @@ function sectionEntryConfigFrom(
 interface SectionColumnPass {
 	readonly rqo: Rqo;
 	/** The column map the DATA half emitted (readSectionRowsEmission). */
-	readonly ddoMap: readonly Ddo[];
+	readonly ddoMap: readonly GoverningDdo[];
 	readonly callerTipo: string;
 	readonly sectionTipo: string;
 	readonly mode: string;
@@ -786,7 +788,7 @@ async function appendSectionColumnContexts(
 /** One column-map ddo's entry at one of its sections (appendSectionColumnContexts). */
 async function appendColumnEntry(
 	contexts: NodeContextSet,
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoSectionTipo: string,
 	pass: SectionColumnPass,
 	columnNodes: ColumnNodeMemo,
@@ -814,7 +816,7 @@ async function appendColumnEntry(
  * The resolved parent of a column ddo: 'self' / undeclared = the caller (a
  * TOP-LEVEL column); anything else names the column's parent element.
  */
-function columnParentOf(ddo: Ddo, callerTipo: string): string {
+function columnParentOf(ddo: GoverningDdo, callerTipo: string): string {
 	return ddo.parent === undefined || ddo.parent === SELF_SENTINEL ? callerTipo : ddo.parent;
 }
 
@@ -849,7 +851,7 @@ interface ColumnNodeMemo {
  * has no node.
  */
 async function columnNodeOf(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoSectionTipo: string,
 	pass: SectionColumnPass,
 	memo: ColumnNodeMemo,
@@ -895,7 +897,7 @@ async function nestedColumnParentNode(
 
 /** A column's parent node (the read's ROOT map for a top-level column), and whether it is top-level. */
 async function columnParentNode(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	pass: SectionColumnPass,
 	memo: ColumnNodeMemo,
 ): Promise<{ parentNode: ColumnNode; topLevel: boolean }> {
@@ -905,13 +907,7 @@ async function columnParentNode(
 		return { parentNode: await nestedColumnParentNode(parentTipo, pass, memo), topLevel };
 	const { rootNodeFor } = await import('../relations/element_node.ts');
 	return {
-		parentNode: rootNodeFor(
-			pass.nodes,
-			pass.callerTipo,
-			pass.sectionTipo,
-			pass.mode,
-			pass.ddoMap as Ddo[],
-		),
+		parentNode: rootNodeFor(pass.nodes, pass.callerTipo, pass.sectionTipo, pass.mode, pass.ddoMap),
 		topLevel,
 	};
 }
@@ -921,12 +917,13 @@ async function columnParentNode(
  * is its parent node's line for it — exactly what the data path handed it
  * (relation_core expandPortal: node.children).
  */
-function governingColumnDdo(ddo: Ddo, parentNode: ElementNode, topLevel: boolean): Ddo {
+function governingColumnDdo(
+	ddo: GoverningDdo,
+	parentNode: ElementNode,
+	topLevel: boolean,
+): GoverningDdo {
 	if (topLevel) return ddo;
-	const line = parentNode.children.find((child) => child.tipo === ddo.tipo) as unknown as
-		| Ddo
-		| undefined;
-	return line ?? ddo;
+	return parentNode.children.find((child) => child.tipo === ddo.tipo) ?? ddo;
 }
 
 /**
@@ -936,7 +933,7 @@ function governingColumnDdo(ddo: Ddo, parentNode: ElementNode, topLevel: boolean
  * FIRST target — exactly the section the flattened map handed this gate
  * before; a client map's array likewise.
  */
-function ddoGateSection(ddo: Ddo, readSection: string): string {
+function ddoGateSection(ddo: GoverningDdo, readSection: string): string {
 	const declared = Array.isArray(ddo.section_tipo) ? ddo.section_tipo[0] : ddo.section_tipo;
 	return declared === undefined || declared === 'self' ? readSection : declared;
 }
@@ -958,9 +955,9 @@ function ddoGateSection(ddo: Ddo, readSection: string): string {
 async function scopedDeclaredSections(
 	principal: Principal,
 	scope: TargetSearchScope,
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	readSection: string,
-): Promise<Ddo | null> {
+): Promise<GoverningDdo | null> {
 	const declared = ddo.section_tipo;
 	const entries: readonly unknown[] = Array.isArray(declared)
 		? declared.length > 0
@@ -979,11 +976,11 @@ async function scopedDeclaredSections(
  * `ddo` narrowed to the `kept` sections of its declared list (a copy), itself
  * when nothing was dropped, null when nothing was kept (scopedDeclaredSections).
  */
-function narrowedDdo(ddo: Ddo, kept: readonly string[]): Ddo | null {
+function narrowedDdo(ddo: GoverningDdo, kept: readonly string[]): GoverningDdo | null {
 	if (kept.length === 0) return null;
 	const declared = ddo.section_tipo;
 	if (!Array.isArray(declared) || kept.length === declared.length) return ddo;
-	return { ...ddo, section_tipo: [...kept] } as Ddo;
+	return { ...ddo, section_tipo: [...kept] };
 }
 
 /** A declared section entry, 'self' / undeclared standing for the read's section (scopedDeclaredSections). */
@@ -1006,12 +1003,12 @@ function declaredSectionOf(entry: unknown, readSection: string): string {
 async function authorizedColumnMap(
 	principal: Principal,
 	scope: TargetSearchScope | undefined,
-	ddoMap: readonly Ddo[],
+	ddoMap: readonly GoverningDdo[],
 	readSection: string,
 	readsTimeMachine: boolean,
 	frame: UnscopedColumnFrame,
-): Promise<Ddo[]> {
-	const authorized: Ddo[] = [];
+): Promise<GoverningDdo[]> {
+	const authorized: GoverningDdo[] = [];
 	for (const ddo of ddoMap) {
 		const gated = await gatedColumnDdo(principal, scope, ddo, readSection, readsTimeMachine, frame);
 		if (gated !== null && (await scopedRowsReadable(scope, ddo.tipo))) authorized.push(gated);
@@ -1023,11 +1020,11 @@ async function authorizedColumnMap(
 async function gatedColumnDdo(
 	principal: Principal,
 	scope: TargetSearchScope | undefined,
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	readSection: string,
 	readsTimeMachine: boolean,
 	frame: UnscopedColumnFrame,
-): Promise<Ddo | null> {
+): Promise<GoverningDdo | null> {
 	if (readsTimeMachine) {
 		return (await scopedDdoReadable(principal, scope, TIME_MACHINE_SECTION_TIPO, ddo.tipo))
 			? ddo
@@ -1046,14 +1043,14 @@ async function gatedColumnDdo(
 interface UnscopedColumnFrame {
 	readonly rowSections: readonly string[];
 	readonly callerTipo: string;
-	readonly ddoMap: readonly Ddo[];
+	readonly ddoMap: readonly GoverningDdo[];
 	readonly clientMap: boolean;
 	/**
 	 * The map indexed by tipo (the FIRST ddo naming it — what `find` answered)
 	 * and each map parent's configured targets, both built once per frame
 	 * (RCZ-002: a `find` plus a parent build per nested ddo per row section).
 	 */
-	readonly byTipo: ReadonlyMap<string, Ddo>;
+	readonly byTipo: ReadonlyMap<string, GoverningDdo>;
 	readonly parentTargets: Map<string, Promise<string[]>>;
 }
 
@@ -1061,10 +1058,10 @@ interface UnscopedColumnFrame {
 function unscopedColumnFrame(
 	rowSections: readonly string[],
 	callerTipo: string,
-	ddoMap: readonly Ddo[],
+	ddoMap: readonly GoverningDdo[],
 	clientMap: boolean,
 ): UnscopedColumnFrame {
-	const byTipo = new Map<string, Ddo>();
+	const byTipo = new Map<string, GoverningDdo>();
 	for (const ddo of ddoMap) if (!byTipo.has(ddo.tipo)) byTipo.set(ddo.tipo, ddo);
 	return { rowSections, callerTipo, ddoMap, clientMap, byTipo, parentTargets: new Map() };
 }
@@ -1087,7 +1084,7 @@ function unscopedColumnFrame(
  */
 async function unscopedColumnReadable(
 	principal: Principal,
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	readSection: string,
 	frame: UnscopedColumnFrame,
 ): Promise<boolean> {
@@ -1105,7 +1102,7 @@ async function unscopedColumnReadable(
 }
 
 /** A column the row emits from its OWN record (read_source.ts emitRow's test). */
-function isDirectColumn(ddo: Ddo, callerTipo: string): boolean {
+function isDirectColumn(ddo: GoverningDdo, callerTipo: string): boolean {
 	const parent = ddo.parent ?? SELF_SENTINEL;
 	return parent === SELF_SENTINEL || parent === callerTipo;
 }
@@ -1120,7 +1117,7 @@ function isDirectColumn(ddo: Ddo, callerTipo: string): boolean {
  * prove. A throw is provable: column_gate_row_section_native, stage-1-bypass
  * describe, mixed leg.
  */
-function refuseMixedSelfDeclaration(ddo: Ddo): void {
+function refuseMixedSelfDeclaration(ddo: GoverningDdo): void {
 	if (plainSectionEntries(ddo.section_tipo).length === 0) return;
 	throw new DedaloError('engine.uncovered_scope', {
 		message: `nested ddo ${ddo.tipo} mixes 'self' with plain sections (${JSON.stringify(ddo.section_tipo)}): uncovered scope`,
@@ -1161,7 +1158,7 @@ async function rowSectionsAdmit(
  */
 async function nestedTargetsAdmit(
 	principal: Principal,
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	frame: UnscopedColumnFrame,
 	readSection: string,
 ): Promise<boolean> {
@@ -1193,7 +1190,7 @@ async function nestedTargetsAdmit(
  * nested client ddo per row section, uncharged.
  */
 function parentConfiguredTargets(
-	parent: Ddo,
+	parent: GoverningDdo,
 	frame: UnscopedColumnFrame,
 	chain: ReadonlySet<string>,
 ): Promise<string[]> {
@@ -1208,7 +1205,7 @@ function parentConfiguredTargets(
 
 /** parentConfiguredTargets' build (its memo's compute). */
 async function computedParentTargets(
-	parent: Ddo,
+	parent: GoverningDdo,
 	frame: UnscopedColumnFrame,
 	chain: ReadonlySet<string>,
 ): Promise<string[]> {
@@ -1223,7 +1220,7 @@ async function computedParentTargets(
 
 /** The sections a map parent is READ from (parentConfiguredTargets). */
 async function parentReadSections(
-	parent: Ddo,
+	parent: GoverningDdo,
 	frame: UnscopedColumnFrame,
 	chain: ReadonlySet<string>,
 ): Promise<readonly string[]> {
@@ -1269,7 +1266,7 @@ async function componentModelOf(tipo: string): Promise<string | null> {
 
 /** columnNodeOf's resolution (no memo). */
 async function resolveColumnNode(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoSectionTipo: string,
 	pass: SectionColumnPass,
 	memo: ColumnNodeMemo,
@@ -1286,7 +1283,7 @@ async function resolveColumnNode(
 
 /** A column's node under its resolved parent: the emitted occurrence, else resolved now. */
 async function emittedOrFreshColumnNode(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoSectionTipo: string,
 	parentNode: ElementNode,
 	topLevel: boolean,
@@ -1305,8 +1302,8 @@ async function emittedOrFreshColumnNode(
 
 /** A column node no row emitted (an empty page still ships its structure): resolved now. */
 async function resolveFreshColumnNode(
-	ddo: Ddo,
-	governing: Ddo,
+	ddo: GoverningDdo,
+	governing: GoverningDdo,
 	parentNode: ElementNode,
 	ddoSectionTipo: string,
 	mode: string,
@@ -1347,7 +1344,7 @@ function columnOrderPathFrom(
 }
 
 /** A column ddo's declared per-occurrence fields, defaulted from the pass. */
-function columnDeclaredFields(ddo: Ddo, pass: SectionColumnPass) {
+function columnDeclaredFields(ddo: GoverningDdo, pass: SectionColumnPass) {
 	return {
 		mode: ddo.mode ?? pass.mode,
 		lang: ddo.lang ?? pass.lang,
@@ -1362,7 +1359,7 @@ function columnDeclaredFields(ddo: Ddo, pass: SectionColumnPass) {
 
 /** One column entry (appendSectionColumnContexts), from its node when it has one. */
 async function buildColumnEntry(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoSectionTipo: string,
 	node: ElementNode | null,
 	pass: SectionColumnPass,
@@ -1402,7 +1399,7 @@ async function buildColumnEntry(
  * a multi-target column is stamped per section), else the column's own level.
  */
 async function columnPermissions(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoSectionTipo: string,
 	node: ElementNode | null,
 	pass: SectionColumnPass,
@@ -1431,7 +1428,7 @@ async function columnPermissions(
  */
 async function stampColumnContextOptions(
 	entry: StructureContextEntry,
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoSectionTipo: string,
 	pass: SectionColumnPass,
 ): Promise<void> {
@@ -1588,7 +1585,7 @@ function hasCallerShow(rqo: Rqo): boolean {
  */
 function narrowSectionShowToCaller(
 	sectionEntry: StructureContextEntry,
-	callerDdoMap: readonly Ddo[],
+	callerDdoMap: readonly GoverningDdo[],
 	context: readonly StructureContextEntry[],
 ): void {
 	const items = sectionEntry.request_config;
@@ -1603,7 +1600,7 @@ function narrowSectionShowToCaller(
 }
 
 function callerColumns(
-	callerDdoMap: readonly Ddo[],
+	callerDdoMap: readonly GoverningDdo[],
 	sectionEntry: StructureContextEntry,
 	ontologyDdos: readonly Record<string, unknown>[],
 	context: readonly StructureContextEntry[],
@@ -1632,7 +1629,7 @@ function selfOr<T>(value: T | undefined, fallback: string): T | string {
  * entry (the per-component READ gate dropped it): no column either.
  */
 function callerColumn(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	sectionEntry: StructureContextEntry,
 	ontologyDdos: readonly Record<string, unknown>[],
 	context: readonly StructureContextEntry[],
@@ -1701,7 +1698,7 @@ export function attachSectionTabChildren(context: StructureContextEntry[]): void
  * target — the pre-existing behaviour.
  */
 export function resolveDdoContextSections(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ownSectionTipo: string,
 	data: readonly unknown[],
 ): string[] {
@@ -1715,7 +1712,7 @@ export function resolveDdoContextSections(
 }
 
 /** The sections a ddo_map entry NAMES, 'self' resolved, non-string members dropped. */
-function declaredDdoTargets(ddo: Ddo, ownSectionTipo: string): string[] {
+function declaredDdoTargets(ddo: GoverningDdo, ownSectionTipo: string): string[] {
 	if (ddo.section_tipo === undefined || ddo.section_tipo === 'self') return [ownSectionTipo];
 	if (!Array.isArray(ddo.section_tipo)) return [ddo.section_tipo];
 	const declared = ddo.section_tipo.filter((tipo): tipo is string => typeof tipo === 'string');
@@ -1886,7 +1883,7 @@ const TEMPORAL_ROW_ID = 0;
 function echoTemporalSentinel(items: DataItem[], source: NonNullable<Rqo['source']>): void {
 	if (!isTemporalSource(source)) return;
 	const echo = canonicalizeStoredSectionId(source.section_id) as number | string;
-	for (const item of items as unknown as Record<string, unknown>[]) {
+	for (const item of items) {
 		for (const key of TEMPORAL_ECHO_KEYS) {
 			if (item[key] === TEMPORAL_ROW_ID) item[key] = echo;
 		}
@@ -2675,7 +2672,7 @@ async function readComponentDataUnflagged(
 				section_tipo: sectionTipo,
 				mode: literalMode,
 				...explicitLangField(source),
-			} as Ddo,
+			},
 			[],
 			literalRoot.root,
 			{ section_tipo: sectionTipo, section_id: literalRowId },
@@ -2893,7 +2890,7 @@ async function readComponentDataUnflagged(
 		// corrupted digits-only external ids, '001338683' → 1338683).
 		const emitSectionId = rowId;
 		await emitDdoData(
-			{ tipo, section_tipo: sectionTipo, mode, lang } as Ddo,
+			{ tipo, section_tipo: sectionTipo, mode, lang },
 			[],
 			familyRoot.root,
 			{ section_tipo: sectionTipo, section_id: emitSectionId as number },
@@ -3021,7 +3018,7 @@ async function readComponentDataUnflagged(
 		principalOfRequest(),
 	);
 	const node = await resolveElement({
-		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: nodeMode } as Ddo,
+		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: nodeMode },
 		parentNode: await getDataCallerNode(rqo, emission.nodes, principalOfRequest(), lang),
 		ownerSectionTipo: sectionTipo,
 		ownerSectionId: ownerRecordId,
@@ -3049,19 +3046,19 @@ async function readComponentDataUnflagged(
 	// per-locator grouping — found live 2026-07-09), carries the child `limit`
 	// (numisdata965 → numisdata9 limit 4 on every refresh / save echo / page) and
 	// a second source's columns (rsc368: dedalo + zenon).
-	const childDdos = node.children as unknown as Ddo[];
+	const childDdos: GoverningDdo[] = [...node.children];
 
 	// Portal ddo: paginate the locators by the rqo sqo (get_data pages fully).
 	// tmAsOf: a TM preview's frame children read as of the row
 	// (WC-2026-09-29-tm-preview-frame-children-as-of), rooted at this record
 	// (the emission above, whose registry holds the node).
-	const portalDdo: Ddo = {
+	const portalDdo: GoverningDdo = {
 		tipo,
 		section_tipo: sectionTipo,
 		parent: 'self',
 		mode: 'edit',
 		limit: effectiveLimit,
-	} as Ddo;
+	};
 	await expandPortal(
 		portalRoot.root,
 		portalDdo,
@@ -3152,7 +3149,16 @@ export async function resolveSearchData(rqo: Rqo, principal?: Principal): Promis
 	return (await resolveSearchDataEmission(rqo, principal)).items;
 }
 
-/** resolve_data — items AND nodes (ProducedData). */
+/**
+ * resolve_data — items AND nodes (ProducedData).
+ *
+ * THE NULL ROW. The injected locators are expanded at a row that addresses NO
+ * record: the wire carries section_id null (PHP search mode). EmitRow.section_id
+ * is `number` because ~13 relation-family consumers (occurrence keys, the
+ * relation_index locator filters, select_family/relation_related item builders)
+ * assume a record; widening it is a contract change of its own, so the
+ * expansion below is the one place the null row enters, by a named cast.
+ */
 export async function resolveSearchDataEmission(
 	rqo: Rqo,
 	principal?: Principal,
@@ -3242,7 +3248,7 @@ export async function resolveSearchDataEmission(
 	const searchEmission = new EmissionContext();
 	const data = searchEmission.items;
 	const node = await resolveElement({
-		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: 'search' } as Ddo,
+		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: 'search' },
 		parentNode: await getDataCallerNode(rqo, searchEmission.nodes, principal, lang),
 		ownerSectionTipo: sectionTipo,
 		mode: 'search',
@@ -3254,9 +3260,9 @@ export async function resolveSearchDataEmission(
 	});
 	// Dataframe ddos are NOT per-target children — they pair with the MAIN
 	// item's entries (id_key) and are emitted separately below.
-	const dataframeDdos: Ddo[] = [];
-	const childDdos: Ddo[] = [];
-	for (const child of node.children as unknown as Ddo[]) {
+	const dataframeDdos: GoverningDdo[] = [];
+	const childDdos: GoverningDdo[] = [];
+	for (const child of node.children) {
 		if ((await modelOf(child.tipo)) === 'component_dataframe') {
 			dataframeDdos.push(child);
 			continue;
@@ -3264,7 +3270,7 @@ export async function resolveSearchDataEmission(
 		// PHP instantiates each child with its INSTANCE lang: the request lang
 		// for translatable components, lg-nolan otherwise.
 		const childLang = (await getTranslatableByTipo(child.tipo)) ? lang : 'lg-nolan';
-		childDdos.push({ ...child, lang: child.lang ?? childLang } as Ddo);
+		childDdos.push({ ...child, lang: child.lang ?? childLang });
 	}
 
 	// Synthetic record carrying ONLY the injected locators (via the substitution
@@ -3283,12 +3289,12 @@ export async function resolveSearchDataEmission(
 			parent: 'self',
 			mode: 'search',
 			limit: injected.length,
-		} as Ddo,
+		},
 		model,
 		childDdos,
 		'search',
 		lang,
-		{ section_tipo: sectionTipo, section_id: null as unknown as number },
+		{ section_tipo: sectionTipo, section_id: null as unknown as number }, // THE NULL ROW (doc above)
 		tipo,
 		searchEmission,
 		emitDdoData,
@@ -3332,7 +3338,7 @@ export async function resolveSearchDataEmission(
 		});
 		for (let index = 0; index < injected.length; index++) {
 			const idKey = index + 1;
-			const frameItem = {
+			const frameItem: DataItem = {
 				section_id: null,
 				section_tipo: sectionTipo,
 				tipo: dataframeDdo.tipo,
@@ -3346,7 +3352,7 @@ export async function resolveSearchDataEmission(
 				id_key: idKey,
 				main_component_tipo: tipo,
 				row_section_id: idKey,
-			} as unknown as DataItem;
+			};
 			searchEmission.nodes.bindItem(frameItem, frameNode);
 			data.push(frameItem);
 		}
@@ -3519,7 +3525,7 @@ export async function deriveSectionDdoMap(
 	 * RCX-272: a preset-built list is not reproduced, fail-closed).
 	 */
 	ontologyOnly = false,
-): Promise<Ddo[]> {
+): Promise<GoverningDdo[]> {
 	const { getNode } = await import('../ontology/resolver.ts');
 	const { buildRequestConfigForElement } = await import('../relations/request_config/build.ts');
 	const node = propertiesOverride !== undefined ? null : await getNode(sectionTipo);
@@ -3535,9 +3541,7 @@ export async function deriveSectionDdoMap(
 		},
 	);
 	const showDdos = config[0]?.show?.ddo_map ?? [];
-	return showDdos.map((ddo) =>
-		sectionColumnDdo(ddo as unknown as Record<string, unknown>, sectionTipo),
-	);
+	return showDdos.map((ddo) => sectionColumnDdo(ddo, sectionTipo));
 }
 
 /**
@@ -3571,30 +3575,30 @@ const SECTION_COLUMN_GOVERNING_FIELDS = [
  * at every fr1 target.
  */
 function sectionColumnDdo(
-	ddo: Record<string, unknown>,
+	ddo: GoverningDdo,
 	sectionTipo: string,
 	callerTipo: string = sectionTipo,
-): Ddo {
-	const parent = ddo.parent as string | undefined;
+): GoverningDdo {
+	const parent = ddo.parent;
 	// undefined / 'self' / the section / the caller: a TOP-LEVEL column.
 	const topLevel = [undefined, SELF_SENTINEL, sectionTipo, callerTipo].includes(parent);
-	const declaredSection = ddo.section_tipo as string | string[] | undefined;
-	const column: Record<string, unknown> = {
+	const declaredSection = ddo.section_tipo;
+	const column: GoverningDdo = {
 		tipo: ddo.tipo,
 		// The read loop resolves direct children against each row's
 		// section; keep the ddo's own section_tipo for cross-section ddos.
 		section_tipo: topLevel && Array.isArray(declaredSection) ? declaredSection[0] : declaredSection,
 		parent,
-		mode: ddo.mode as string | undefined,
-		lang: ddo.lang as string | undefined,
+		mode: ddo.mode,
+		lang: ddo.lang,
 		// view drives the client's per-cell renderer choice (e.g. the
 		// publication toggle needs view 'line') — must survive derivation.
-		view: ddo.view as string | undefined,
+		view: ddo.view,
 	};
 	for (const field of SECTION_COLUMN_GOVERNING_FIELDS) {
-		if (ddo[field] !== undefined) column[field] = ddo[field];
+		if (ddo[field] !== undefined) Object.assign(column, { [field]: ddo[field] });
 	}
-	return column as unknown as Ddo;
+	return column;
 }
 
 /**
@@ -3603,7 +3607,7 @@ function sectionColumnDdo(
  * test both that function and the descendant walk's origin use, so the two
  * cannot disagree about whose map it is.
  */
-function clientShowDdoMap(rqo: Rqo): Ddo[] | null {
+function clientShowDdoMap(rqo: Rqo): GoverningDdo[] | null {
 	const literal = rqo.show?.ddo_map;
 	return Array.isArray(literal) && literal.length > 0 ? literal : null;
 }
@@ -3640,7 +3644,7 @@ function clientShowDdoMap(rqo: Rqo): Ddo[] | null {
  */
 async function stageOneSectionMap(
 	rqo: Rqo,
-	literal: Ddo[],
+	literal: GoverningDdo[],
 	callerTipo: string,
 	sectionTipo: string,
 	mode: string,
@@ -3666,11 +3670,11 @@ async function stageOneSectionMap(
 	// section's own context request_config (PHP build_request_config returns it
 	// and stops — :2964-2975), so the section entry ships exactly what the data
 	// half read (buildSectionEntry).
-	return { ddoMap: (built[0]?.show.ddo_map ?? []) as unknown as Ddo[], stageOneConfig: built };
+	return { ddoMap: built[0]?.show.ddo_map ?? [], stageOneConfig: built };
 }
 
 /** A ddo in 'list' (a copy when it named another mode; a mode-less ddo stays mode-less). */
-function listModeDdo(ddo: Ddo): Ddo {
+function listModeDdo(ddo: GoverningDdo): GoverningDdo {
 	return ddo.mode === undefined || ddo.mode === 'list' ? ddo : { ...ddo, mode: 'list' };
 }
 
@@ -3680,7 +3684,7 @@ function listModeDdo(ddo: Ddo): Ddo {
  * (null for every other source: derived, directive, TM, component-sourced).
  */
 interface SectionColumnMap {
-	readonly ddoMap: Ddo[];
+	readonly ddoMap: GoverningDdo[];
 	readonly stageOneConfig: readonly RqoRequestConfigItem[] | null;
 }
 
@@ -3712,12 +3716,12 @@ interface SectionColumnMap {
  */
 async function stageOneTargetSectionsMap(
 	rqo: Rqo,
-	literal: Ddo[],
+	literal: GoverningDdo[],
 	callerTipo: string,
 	mode: string,
 	principal: Principal | undefined,
-): Promise<Ddo[]> {
-	const merged = new Map<string, Record<string, unknown>>();
+): Promise<GoverningDdo[]> {
+	const merged = new Map<string, GoverningDdo>();
 	let built = false;
 	const { newStageOneTargetsScope } = await import('../relations/request_config/from_rqo.ts');
 	// ONE scope for every target: the same client ddos, judged on the same
@@ -3728,13 +3732,13 @@ async function stageOneTargetSectionsMap(
 		if (map === null) continue;
 		built = true;
 		for (const consolidated of map) {
-			const ddo = { ...(consolidated as Record<string, unknown>) };
+			const ddo: GoverningDdo = { ...consolidated };
 			if (ddo.parent === target) ddo.parent = callerTipo;
 			mergeTargetDdo(merged, ddo);
 		}
 	}
 	if (!built) return literal;
-	return [...merged.values()] as unknown as Ddo[];
+	return [...merged.values()];
 }
 
 /** The rqo sqo.section_tipo's distinct non-empty STRING members (the client grammar PHP's in_array gate matches). */
@@ -3755,7 +3759,7 @@ async function stageOneTargetMap(
 	mode: string,
 	principal: Principal | undefined,
 	scope: StageOneTargetsScope,
-): Promise<readonly unknown[] | null> {
+): Promise<readonly ConsolidatedDdo[] | null> {
 	if ((await getModelByTipo(target)) !== 'section') return null;
 	const { buildTargetSectionShowMapFromRqo } = await import(
 		'../relations/request_config/from_rqo.ts'
@@ -3780,17 +3784,14 @@ function readsOneRow(rqo: Rqo): boolean {
 }
 
 /** One target build's ddo into the merge: first-wins per (tipo, parent), sections unioned. */
-function mergeTargetDdo(
-	merged: Map<string, Record<string, unknown>>,
-	ddo: Record<string, unknown>,
-): void {
+function mergeTargetDdo(merged: Map<string, GoverningDdo>, ddo: GoverningDdo): void {
 	const key = `${String(ddo.tipo)}|${String(ddo.parent ?? SELF_SENTINEL)}`;
 	const existing = merged.get(key);
 	if (existing === undefined) {
 		merged.set(key, ddo);
 		return;
 	}
-	const sectionsOf = (value: unknown): unknown[] =>
+	const sectionsOf = (value: GoverningDdo['section_tipo'] | null): string[] =>
 		Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
 	const union = [
 		...new Set([...sectionsOf(existing.section_tipo), ...sectionsOf(ddo.section_tipo)]),
@@ -3835,15 +3836,13 @@ async function resolveServerSectionColumnDdoMap(
 	sectionTipo: string,
 	mode: string,
 	notices: ApiNotice[],
-): Promise<Ddo[]> {
+): Promise<GoverningDdo[]> {
 	const directive = clientGetDdoMapDirective(rqo);
 	if (directive !== undefined) {
 		const { resolveSectionMapGetDdoMap } = await import('../relations/request_config/explicit.ts');
 		const raw = await resolveSectionMapGetDdoMap(callerTipo, sectionTipo, directive);
 		if (raw.length > 0) {
-			return raw.map((d) =>
-				sectionColumnDdo(d as unknown as Record<string, unknown>, sectionTipo, callerTipo),
-			);
+			return raw.map((d) => sectionColumnDdo(d, sectionTipo, callerTipo));
 		}
 	}
 	// TIME MACHINE (dd15): the columns are derived from the AUTHORISED SCOPE, not
@@ -3863,16 +3862,13 @@ async function resolveServerSectionColumnDdoMap(
 		});
 		const derived = await tmListColumns(scope);
 		if (derived !== null) {
-			return derived.map(
-				(column) =>
-					({
-						tipo: column.tipo,
-						section_tipo: TIME_MACHINE_SECTION_TIPO,
-						parent: TIME_MACHINE_SECTION_TIPO,
-						mode: 'list',
-						view: column.view ?? undefined,
-					}) as Ddo,
-			);
+			return derived.map((column) => ({
+				tipo: column.tipo,
+				section_tipo: TIME_MACHINE_SECTION_TIPO,
+				parent: TIME_MACHINE_SECTION_TIPO,
+				mode: 'list',
+				view: column.view ?? undefined,
+			}));
 		}
 	}
 	return deriveSectionDdoMap(
@@ -3994,7 +3990,7 @@ export interface SectionRowsEmission {
 	 * the read's root node is keyed by this map object, element_node.ts
 	 * rootNodeFor).
 	 */
-	readonly ddoMap: Ddo[];
+	readonly ddoMap: GoverningDdo[];
 	/**
 	 * The stage-1 request_config the column map came from, when the read target
 	 * is a SECTION the client sent a show for (SectionColumnMap), else null —
@@ -4067,7 +4063,7 @@ export async function readSectionRowsEmission(
 		targetSearchScope === undefined ? principal : undefined,
 		configNotices,
 	);
-	let ddoMap: Ddo[] = columnMap.ddoMap;
+	let ddoMap: GoverningDdo[] = columnMap.ddoMap;
 	// Per-component READ gate on the DATA side (PHP check_ddo_permissions +
 	// STEP 5 filter_authorized_related): a component the actor holds level 0 on
 	// never reaches emitDdoData — client-sent maps included (the config-build
@@ -4390,8 +4386,8 @@ export async function readSectionRowsEmission(
  * they get a node like any element).
  */
 export async function emitDdoData(
-	ddo: Ddo,
-	ddoMap: Ddo[],
+	ddo: GoverningDdo,
+	ddoMap: GoverningDdo[],
 	record: MatrixRecord,
 	row: EmitRow,
 	defaultMode: string,
@@ -4447,8 +4443,8 @@ export async function emitDdoData(
 
 /** What resolveUnboundElementNode needs (emitDdoData's own arguments). */
 interface UnboundElementInput {
-	readonly ddo: Ddo;
-	readonly ddoMap: Ddo[];
+	readonly ddo: GoverningDdo;
+	readonly ddoMap: GoverningDdo[];
 	readonly row: EmitRow;
 	readonly model: string;
 	readonly defaultMode: string;
@@ -4500,7 +4496,7 @@ function literalFrameDdo(
 	frameTipo: string,
 	literalTipo: string,
 	row: EmitRow,
-): Ddo {
+): GoverningDdo {
 	const governingSections = governing?.section_tipo;
 	const declared = Array.isArray(governingSections) ? governingSections[0] : governingSections;
 	const frameSection =
@@ -4509,18 +4505,20 @@ function literalFrameDdo(
 		declared !== configOwnerOf(row).section_tipo
 			? declared
 			: row.section_tipo;
-	return {
-		...(governing ?? {}),
+	// The governing line's own fields first, then the frame's address over them.
+	const frameDdo: GoverningDdo = { tipo: frameTipo };
+	Object.assign(frameDdo, governing, {
 		tipo: frameTipo,
 		section_tipo: frameSection,
 		parent: literalTipo,
-	} as unknown as Ddo;
+	});
+	return frameDdo;
 }
 
 /** emitDdoData's body (the per-model emission), before the item → node binding. */
 async function emitDdoDataUnbound(
-	ddo: Ddo,
-	ddoMap: Ddo[],
+	ddo: GoverningDdo,
+	ddoMap: GoverningDdo[],
 	record: MatrixRecord,
 	row: EmitRow,
 	defaultMode: string,
@@ -4832,7 +4830,7 @@ async function resolveGetDataMainNode(
 			parent: 'self',
 			mode: target.mode,
 			...(governing.limit !== undefined ? { limit: governing.limit } : {}),
-		} as Ddo,
+		},
 		parentNode: await getDataCallerNode(rqo, nodes, principal, target.lang),
 		ownerSectionTipo: target.sectionTipo,
 		...(await getDataOwnerFields(rqo, target, principal)),
@@ -5314,19 +5312,16 @@ async function syncMainContextPagination(
 	tipo: string,
 ): Promise<void> {
 	if (!Array.isArray(mainEntry.request_config)) return;
-	const mainItem = items.find(
-		(item) =>
-			item.tipo === tipo &&
-			typeof (item as { pagination?: { limit?: unknown } }).pagination?.limit === 'number',
-	);
-	if (mainItem === undefined) return;
+	const limit = items
+		.filter((item) => item.tipo === tipo)
+		.map((item) => (item as { pagination?: { limit?: unknown } }).pagination?.limit)
+		.find((value): value is number => typeof value === 'number');
+	if (limit === undefined) return;
 	const { selectLocalConfigItem } = await import('../relations/request_config/engine_select.ts');
 	const dedaloItem = selectLocalConfigItem(
 		mainEntry.request_config as { api_engine?: string; sqo?: Record<string, unknown> }[],
 	);
 	if (dedaloItem?.sqo !== undefined) {
-		dedaloItem.sqo.limit = (
-			mainItem as unknown as { pagination: { limit: number } }
-		).pagination.limit;
+		dedaloItem.sqo.limit = limit;
 	}
 }

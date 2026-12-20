@@ -48,6 +48,9 @@
  * child then matched only the first target section).
  */
 
+import { type GoverningDdo, isGoverningDdo } from '../concepts/governing_ddo.ts';
+import { reportDegraded } from '../errors/swallow.ts';
+
 /**
  * One request_config item, as far as this module cares. NO index signature —
  * callers pass their own richer item types unchanged (ParsedRequestConfigItem,
@@ -56,12 +59,20 @@
 export interface ConfigDdoMapSource {
 	readonly show?: { ddo_map?: unknown } | null;
 	readonly hide?: { ddo_map?: unknown } | null;
-	/** Read only by the skip log (logsEmptyShowMap): does the item target any section? */
-	readonly sqo?: { section_tipo?: unknown } | null;
+	/**
+	 * Read only by the skip log (logsEmptyShowMap): does the item target any
+	 * section? `unknown`, so an element node's effective (injectable) config
+	 * item and a parsed one both pass as they are; narrowed where it is read.
+	 */
+	readonly sqo?: unknown;
 }
 
-/** A raw ddo entry — shape is the caller's business; only `tipo` is assumed. */
-export type ConfigDdo = Record<string, unknown>;
+/**
+ * A config ddo entry: the server's internal GOVERNING ddo (concepts/governing_ddo.ts)
+ * — a string `tipo` guaranteed (flattenConfigDdoMaps admits nothing else), the
+ * rest the caller's business.
+ */
+export type ConfigDdo = GoverningDdo;
 
 /**
  * Stable structural rendering of any JSON-ish value: object keys sorted, array
@@ -143,8 +154,27 @@ function logsEmptyShowMap(
 ): boolean {
 	if (options.logEmptyShowMap !== true) return false;
 	if (options.ownerModel !== 'component_relation_index') return true;
-	const targets = item?.sqo?.section_tipo;
+	const targets = (item?.sqo as { readonly section_tipo?: unknown } | null | undefined)
+		?.section_tipo;
 	return !Array.isArray(targets) || targets.length > 0;
+}
+
+/**
+ * A ddo_map entry as a config ddo, or null. A ddo names a tipo or it names
+ * nothing: every consumer keys on it (element children, list columns, search
+ * paths), so a tipo-less object is dropped LOUDLY, never passed on as a
+ * tipo-less column (counted: degraded_relations_config_ddo_map_tipo_less_ddo_ignored); a non-object
+ * is skipped silently, as it always was.
+ */
+function admittedConfigDdo(candidate: unknown, ownerTipo: string): ConfigDdo | null {
+	if (candidate === null || typeof candidate !== 'object') return null;
+	if (isGoverningDdo(candidate)) return candidate;
+	reportDegraded(
+		'relations.config_ddo_map',
+		'tipo_less_ddo_ignored',
+		`${ownerTipo}: ddo_map entry without a string tipo ignored`,
+	);
+	return null;
 }
 
 /** Flatten EVERY config item's show (+ hide, unless refused) maps into one deduped list. */
@@ -172,8 +202,8 @@ export function flattenConfigDdoMaps(
 		const hideDdos = includeHide ? item?.hide?.ddo_map : undefined;
 		const candidates = Array.isArray(hideDdos) ? [...showDdos, ...hideDdos] : showDdos;
 		for (const candidate of candidates) {
-			if (candidate === null || typeof candidate !== 'object') continue;
-			const ddo = candidate as ConfigDdo;
+			const ddo = admittedConfigDdo(candidate, options.ownerTipo);
+			if (ddo === null) continue;
 			const key = normalizedDdoKey(ddo);
 			if (seen.has(key)) continue; // FIRST occurrence wins (PHP array_filter)
 			seen.add(key);

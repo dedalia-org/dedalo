@@ -25,8 +25,8 @@
 
 import { getComponentModel } from '../components/registry.ts';
 import type { RelationResolverId } from '../components/types.ts';
-import type { Ddo } from '../concepts/ddo.ts';
 import type { EmitRow } from '../concepts/emit_row.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { DataItem, EmissionContext, SectionsEnvelope } from '../resolve/component_data.ts';
@@ -47,8 +47,8 @@ export type ResponseData = (SectionsEnvelope | DataItem)[];
  * model-family logic (relations, media, literals) without an import cycle.
  */
 export type EmitDdoFn = (
-	ddo: Ddo,
-	ddoMap: Ddo[],
+	ddo: GoverningDdo,
+	ddoMap: GoverningDdo[],
 	record: MatrixRecord,
 	row: EmitRow,
 	defaultMode: string,
@@ -70,9 +70,9 @@ export type EmitDdoFn = (
 /** Everything a relation resolver needs to emit one ddo's item(s) for one record. */
 export interface RelationEmitContext {
 	/** The ddo being resolved. */
-	ddo: Ddo;
+	ddo: GoverningDdo;
 	/** The full ddo map the ddo came from (descendants resolve by parent chain). */
-	ddoMap: Ddo[];
+	ddoMap: GoverningDdo[];
 	/** The host record the relation data is stored on. */
 	record: MatrixRecord;
 	/** The host row identity (outer record); its config side via configOwnerOf. */

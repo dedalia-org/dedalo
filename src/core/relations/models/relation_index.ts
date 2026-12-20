@@ -21,8 +21,8 @@
  * the pointing sections' related_list components are dumped per locator.
  */
 
-import type { Ddo } from '../../concepts/ddo.ts';
 import { configOwnerOf } from '../../concepts/emit_row.ts';
+import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import type { StoredSectionId } from '../../concepts/locator.ts';
 import { clampClientLimit } from '../../concepts/sqo.ts';
 import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
@@ -211,7 +211,7 @@ async function emitOwnConfigIndexData(
 	await portalResolver.emitDdoItems({
 		...context,
 		record: syntheticRecord,
-		ddo: { ...ddo, limit } as Ddo,
+		ddo: { ...ddo, limit },
 		...(unreadable.size > 0 ? { existenceOnlyTargets: unreadable } : {}),
 		...(await indexRecordWithholding()),
 	});
@@ -223,7 +223,7 @@ async function emitOwnConfigIndexData(
 
 /** Decides the configured index's raw page limit by mode: ddo limit → list-cell limit → list default (list), ddo limit → edit limit (edit). */
 async function ownConfigRawLimit(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoMode: string,
 	config: RelationIndexConfig,
 ): Promise<number> {
@@ -317,7 +317,7 @@ async function emitRelatedListChildren(
 					section_tipo: pointingSection,
 					parent: ddo.tipo,
 					mode: plan.mode,
-				} as Ddo,
+				},
 				[],
 				targetRecord,
 				{ section_tipo: pointingSection, section_id: recordId },
@@ -960,7 +960,7 @@ async function readOwnConfigIndexData<Hit extends { section_tipo: string }>(
 		rawText: {},
 	};
 	await portalResolver.emitDdoItems({
-		ddo: { tipo, section_tipo: sectionTipo, mode, limit } as Ddo,
+		ddo: { tipo, section_tipo: sectionTipo, mode, limit },
 		ddoMap: [],
 		record: syntheticRecord,
 		row: { section_tipo: sectionTipo, section_id: Number(sectionId) },
@@ -1092,7 +1092,7 @@ async function emitPoolEntry(
 				section_tipo: entry.sectionTipo,
 				parent: tipo,
 				mode: plan.mode,
-			} as Ddo,
+			},
 			[],
 			targetRecord,
 			{ section_tipo: entry.sectionTipo, section_id: entry.sectionId },
