@@ -32,6 +32,7 @@
 import { chmodSync, chownSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { readList, readString } from '../../config/readers.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { type PackedCidr, packAddress, packCidr, packedInBlock } from '../security/ip_address.ts';
 
 /** The socket's mode: owner and group read/write, nobody else. */
@@ -123,12 +124,27 @@ export function assertSocketGroupUsable(group: string = configuredSocketGroup())
 function applySocketGroup(socketPath: string, group: string): string | null {
 	const gid = resolveGroupId(group);
 	if (gid === null) return `SERVER_UNIX_SOCKET_GROUP '${group}' names no group on this host`;
+	// A non-root engine may only hand a file to a group it is a member of.
+	const done = fsChange('socket_group_refused', () =>
+		chownSync(socketPath, statSync(socketPath).uid, gid),
+	);
+	return done
+		? null
+		: `could not give ${socketPath} to group '${group}' (the engine's account must be a member; the cause is in the degraded log line)`;
+}
+
+/**
+ * Run one filesystem change on the socket. `undefined` when the OS refused it: DEGRADED,
+ * never fatal — the socket still serves (its header is then not believed), the error
+ * goes to the log (reportDegraded), and the caller words the boot line.
+ */
+function fsChange(event: string, change: () => void): true | undefined {
 	try {
-		chownSync(socketPath, statSync(socketPath).uid, gid);
-		return null;
+		change();
+		return true;
 	} catch (error) {
-		// A non-root engine may only hand a file to a group it is a member of.
-		return `could not give ${socketPath} to group '${group}' (the engine's account must be a member): ${String(error)}`;
+		reportDegraded('proxy_trust', event, error);
+		return undefined;
 	}
 }
 
@@ -160,11 +176,13 @@ export function restrictUnixSocket(socketPath: string, group: string): UnixSocke
 		const refused = applySocketGroup(socketPath, group);
 		if (refused !== null) problems.push(refused);
 	}
-	try {
-		chmodSync(socketPath, UNIX_SOCKET_MODE);
-	} catch (error) {
+	if (
+		fsChange('socket_mode_refused', () => chmodSync(socketPath, UNIX_SOCKET_MODE)) === undefined
+	) {
 		// Fail closed: a socket whose mode is unknown is not private, and is not probed further.
-		problems.push(`could not set mode 0660 on ${socketPath}: ${String(error)}`);
+		problems.push(
+			`could not set mode 0660 on ${socketPath} (the cause is in the degraded log line)`,
+		);
 		return { private: false, problems };
 	}
 	const reachable = socketReachableByOthers(socketPath);
