@@ -370,7 +370,7 @@ beforeAll(async () => {
 	await assertTestDatabase('tm_preview_frame_as_of_native');
 	await ensureSituation(SITUATION);
 	for (const tipo of [SECTION, TSECTION, SIBLING]) {
-		expect(await getMatrixTableFromTipo(tipo)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(tipo)).toBe(TABLE);
 	}
 	personas = await PERSONAS.install();
 }, 60_000);

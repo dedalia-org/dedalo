@@ -336,8 +336,8 @@ async function poisonSnapshot(target: number, revertId: number, kind: Unrestorab
 beforeAll(async () => {
 	await assertTestDatabase('bulk_revert_cascade_target_scope_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
-	expect(await getMatrixTableFromTipo(FSECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(FSECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(HMAIN)).toEqual([HSLOT]);
 	await installAclIdentityFixture();
 	// Level 2 on everything the unit and the undelete touch — the SCOPE is the

@@ -124,7 +124,7 @@ const EXCLUDED_ID = 987_654_321;
 beforeAll(async () => {
 	await assertTestDatabase('tm_save_before_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 }, 60_000);
 
 afterAll(async () => {

@@ -59,8 +59,8 @@ import { readTimeMachineHistory } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { requireReconcileActor } from '../../ontology/apply_actor.ts';
 import {
+	findRecordTable,
 	getComponentFilterTipo,
-	getMatrixTableFromTipo,
 	listSectionNodes,
 } from '../../ontology/resolver.ts';
 import type {
@@ -180,7 +180,7 @@ function scopeSet(scope: readonly string[] | undefined): ReadonlySet<string> | n
 async function siteOf(sectionTipo: string): Promise<FilterSite | null> {
 	const filterTipo = await getComponentFilterTipo(sectionTipo);
 	if (filterTipo === null) return null;
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	const storage = await mainStorage(filterTipo);
 	if (table === null || storage === null || !MATRIX_TABLE_ALLOWLIST.includes(table)) return null;
 	return { table, sectionTipo, filterTipo, column: storage.column };
@@ -283,7 +283,7 @@ async function namedProjectExists(
 /** Whether every project a filter value names has a record. */
 async function projectsExist(value: readonly unknown[]): Promise<boolean> {
 	const projectsTipo = config.features.filterSectionTipo;
-	const table = await getMatrixTableFromTipo(projectsTipo);
+	const table = await findRecordTable(projectsTipo);
 	if (table === null || !MATRIX_TABLE_ALLOWLIST.includes(table)) return false;
 	for (const item of value) {
 		if (!(await namedProjectExists(table, projectsTipo, item))) return false;

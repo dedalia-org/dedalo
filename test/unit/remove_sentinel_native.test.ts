@@ -179,7 +179,7 @@ async function itemLangs(id: number): Promise<Record<string, string | undefined>
 describe('the remove sentinel — an id-less remove destroys nothing', () => {
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
-		expect(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
 		await reseed();
 	});
 	afterAll(async () => {

@@ -339,7 +339,7 @@ describe('the generic search engine is not a TM reader', () => {
 		// would read the undo log with no narrowing at all. Measured: it refuses.
 		const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
 		const { buildSearchSql } = await import('../../src/core/search/sql_assembler.ts');
-		expect(await getMatrixTableFromTipo('dd15')).toBe('matrix_time_machine');
+		expect<unknown>(await getMatrixTableFromTipo('dd15')).toBe('matrix_time_machine');
 		await expect(buildSearchSql({ section_tipo: ['dd15'], limit: 1 } as never)).rejects.toThrow(
 			'matrix_time_machine',
 		);

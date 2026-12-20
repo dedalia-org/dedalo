@@ -566,7 +566,7 @@ beforeAll(async () => {
 	// failed to pick up `test24` would put the row where nothing reads it and
 	// the degraded-seed gate would assert against an absent bag.
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(DEGRADED_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(DEGRADED_SECTION)).toBe(SCRATCH_TABLE);
 });
 
 afterAll(async () => {

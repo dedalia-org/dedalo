@@ -102,7 +102,7 @@ import {
 	withTransaction,
 } from '../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable } from '../ontology/resolver.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
 import { declareRecordless } from '../security/scope_ledger.ts';
 import {
@@ -360,7 +360,7 @@ async function groupedTargets(clock: CensusClock | null): Promise<RelationTarget
  * operator, never offered.
  */
 async function targetIsOpenable(tipo: string, principal: Principal | undefined): Promise<boolean> {
-	const table = isValidTipo(tipo) ? await getMatrixTableFromTipo(tipo) : null;
+	const table = isValidTipo(tipo) ? await findRecordTable(tipo) : null;
 	if (table === null || !isMatrixTable(table)) {
 		console.warn(
 			`[relation_targets] target section ${JSON.stringify(tipo)} has no record table — not offered`,

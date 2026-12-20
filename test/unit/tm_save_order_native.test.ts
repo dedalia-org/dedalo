@@ -867,7 +867,7 @@ async function transliterate(kind: Kind, id: number, targetLang: string): Promis
 beforeAll(async () => {
 	await assertTestDatabase('tm_save_order_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	// STRUCTURE FLOOR: every kind's slot is its declared slot.
 	for (const kind of KINDS) {
 		expect(await resolveDataframeSlotTipos(kind.main)).toEqual([kind.slot]);

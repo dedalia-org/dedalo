@@ -177,7 +177,7 @@ beforeAll(async () => {
 	await assertTestDatabase('dataframe_stale_main_native');
 	await ensureSituation(SITUATION);
 	// STRUCTURE FLOOR: the declared slot, and a main name that truly resolves to nothing.
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(MAIN)).toEqual([SLOT]);
 	expect(await resolveDataframeSlotTipos(CMAIN)).toEqual([CSLOT]);
 	expect((await getNode(CSLOT))?.parent).toBe(SECTION); // no declaring parent

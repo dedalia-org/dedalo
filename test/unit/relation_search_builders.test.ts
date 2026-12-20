@@ -199,7 +199,7 @@ let TABLE = '';
 beforeAll(async () => {
 	await ensureSituation(S);
 	const resolved = await getMatrixTableFromTipo(OWNER_SECTION);
-	expect(resolved).toBe('matrix_test'); // the test24 relation, proven not assumed
+	expect<unknown>(resolved).toBe('matrix_test'); // the test24 relation, proven not assumed
 	TABLE = resolved as string;
 }, 60000);
 

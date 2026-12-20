@@ -29,6 +29,7 @@ import {
 	resolveNumberFormat,
 } from '../components/component_number/number_format.ts';
 import { int4RowIds } from '../concepts/section_id.ts';
+import { isMatrixTable, type MatrixTableName } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
@@ -54,6 +55,24 @@ export interface NodeLocator {
 export interface NodeInfo {
 	order: number | string | null;
 	is_indexable: boolean;
+}
+
+/**
+ * The RECORD table a tree node's section lives in — branded, so the statements
+ * below interpolate a proven identifier (plan Q5.1, P2-11). The repository reads
+ * record columns (`number`, `relation`), so a section whose store is not a
+ * matrix record table (the dd15 log store, an unresolvable section) is refused
+ * here, naming the door, never queried.
+ */
+async function nodeRecordTable(sectionTipo: string, door: string): Promise<MatrixTableName> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null || !isMatrixTable(table)) {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `${door}: no matrix table for section '${sectionTipo}' (none, or not a record table)`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
+	return table;
 }
 
 /** PHP safe_tipo: the tipo grammar `[a-z]+[0-9]+`. */
@@ -222,13 +241,7 @@ export async function fetchNodeInfo(
 	const info = new Map<string, NodeInfo>();
 
 	for (const [sectionTipo, sectionIds] of groups) {
-		const table = await getMatrixTableFromTipo(sectionTipo);
-		if (table === null || table === '') {
-			throw new DedaloError('request.invalid_tipo', {
-				message: `fetch_node_info: no matrix table for section '${sectionTipo}'`,
-				coordinates: { section_tipo: sectionTipo },
-			});
-		}
+		const table = await nodeRecordTable(sectionTipo, 'fetch_node_info');
 
 		const sectionMap = await getSectionMap(sectionTipo);
 		const thesaurus = (sectionMap?.thesaurus ?? {}) as {
@@ -356,13 +369,7 @@ export async function batchDescriptorFlags(
 				coordinates: { section_tipo: sectionTipo, is_descriptor_tipo: isDescriptorTipo },
 			});
 		}
-		const table = await getMatrixTableFromTipo(sectionTipo);
-		if (table === null || table === '') {
-			throw new DedaloError('request.invalid_tipo', {
-				message: `batch_descriptor_flags: no matrix table for section '${sectionTipo}'`,
-				coordinates: { section_tipo: sectionTipo },
-			});
-		}
+		const table = await nodeRecordTable(sectionTipo, 'batch_descriptor_flags');
 
 		const rows = (await sql.unsafe(
 			`SELECT section_id, relation->'${safeDescriptorTipo}'->0->>'section_id' AS descriptor_value

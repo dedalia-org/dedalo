@@ -135,7 +135,7 @@ describe('resolver: an unknown tipo never grows a cache (UNKNOWN_TIPO_MEMO_CAP)'
 		expect(await getMatrixTableFromTipo(component)).toBeNull();
 		expect(await getSectionRealTipo(component)).toBe(component);
 		expect(await getChildTipoModels(component)).toEqual([]);
-		expect(await getMatrixTableFromTipo(ontologySection)).toBe('matrix_ontology');
+		expect<unknown>(await getMatrixTableFromTipo(ontologySection)).toBe('matrix_ontology');
 		const before = resolverCacheSizes();
 		expect(await getModelByTipo(KNOWN)).toBe('section');
 		expect(await getMatrixTableFromTipo(KNOWN)).not.toBeNull();

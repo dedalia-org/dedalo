@@ -220,7 +220,7 @@ beforeAll(async () => {
 	const resolved = await getMatrixTableFromTipo(SECTION);
 	// Proven, not assumed: every twin, every sweep and every stored-key read below
 	// addresses this table, so a wrong answer here is a silent wrong-rows gate.
-	expect(resolved).toBe('matrix_test');
+	expect<unknown>(resolved).toBe('matrix_test');
 	TABLE = resolved as string;
 });
 

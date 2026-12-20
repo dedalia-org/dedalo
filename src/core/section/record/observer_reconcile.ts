@@ -23,7 +23,7 @@
 
 import { incrementCounter } from '../../api/counter_store.ts';
 import { sql, withUnboundedStatements } from '../../db/postgres.ts';
-import { getMatrixTableFromTipo, getNode, listSectionNodes } from '../../ontology/resolver.ts';
+import { findRecordTable, getNode, listSectionNodes } from '../../ontology/resolver.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../../reconcile/registry.ts';
 import { isStoredExternalLaw, resolveExternalLaw } from './external_laws/classify.ts';
 import {
@@ -721,7 +721,8 @@ export const defaultReconcileIO: ReconcileIO = {
 	},
 	hostSectionsFor,
 	isHostSection: isObserverHostSection,
-	matrixTableFor: (sectionTipo: string) => getMatrixTableFromTipo(sectionTipo),
+	// a section declaring a table outside this version's set is SKIPPED like an unprovisioned one
+	matrixTableFor: (sectionTipo: string) => findRecordTable(sectionTipo),
 	candidateIds,
 	recompute: recomputeExternalRelation,
 };

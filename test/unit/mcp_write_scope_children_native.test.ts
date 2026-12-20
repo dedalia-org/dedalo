@@ -146,7 +146,7 @@ beforeAll(async () => {
 	expect(await getSectionRealTipo(SECTION_A)).toBe('hierarchy20');
 	expect(await getSectionRealTipo(SECTION_B)).toBe('hierarchy20');
 	table = mustGet(await getMatrixTableFromTipo(SECTION_A), 'table of A');
-	expect(await getMatrixTableFromTipo(SECTION_B)).toBe(table);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION_B)).toBe(table);
 	parentTipo = mustGet(await getParentTipo(SECTION_A), 'parent tipo of A');
 	expect(await getParentTipo(SECTION_B)).toBe(parentTipo);
 	childrenTipo = mustGet(await getChildrenTipo(SECTION_A), 'children tipo of A');

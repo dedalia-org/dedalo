@@ -46,8 +46,8 @@ import { isDedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
 import {
+	findRecordTable,
 	getAncestorSectionTipo,
-	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNodesWithProperty,
 	getSectionRealTipo,
@@ -204,7 +204,7 @@ async function addressPeers(): Promise<AddressPeer[]> {
 	const generation = currentOntologyGeneration();
 	const peers: AddressPeer[] = [];
 	for (const sectionTipo of await imageIdSections()) {
-		const table = await getMatrixTableFromTipo(sectionTipo);
+		const table = await findRecordTable(sectionTipo);
 		if (table === null) continue;
 		for (const sibling of (await imageIdSiblingsOf(sectionTipo)).values()) {
 			for (const imageTipo of sibling.imageTipos) {

@@ -95,7 +95,7 @@ describe('situation — materialized through the engine write path', () => {
 		expect(await getModelByTipo('zzsit2')).toBe('component_input_text');
 		const children = await getChildrenNodes('zzsit1');
 		expect(children.map((c) => c.tipo)).toEqual(['zzsit2', 'zzsit3']);
-		expect(await getMatrixTableFromTipo('zzsit1')).toBe('matrix_test');
+		expect<unknown>(await getMatrixTableFromTipo('zzsit1')).toBe('matrix_test');
 	});
 
 	test('the record lands in the resolved table and reads back through the engine', async () => {

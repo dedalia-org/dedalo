@@ -445,7 +445,7 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 				dd698: 'component_number',
 				dd699: 'component_number',
 			});
-			expect({
+			expect<unknown>({
 				ledger: await getMatrixTableFromTipo(AI_SPEND_LEDGER.section),
 				users: await getMatrixTableFromTipo(AI_SPEND_LIMITS.user.section),
 				profiles: await getMatrixTableFromTipo(AI_SPEND_LIMITS.profile.section),
@@ -1399,7 +1399,7 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 			const png =
 				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 			const rqo = { action: 'identify_by_image', options: { image: png } } as unknown as Rqo;
-			expect({
+			expect<unknown>({
 				code: await refusalOf(handler(rqo, identifyCtx(ids.toolGranted))),
 				embeds: calls.embed,
 			}).toEqual({ code: 'ai.budget_exhausted', embeds: 0 });

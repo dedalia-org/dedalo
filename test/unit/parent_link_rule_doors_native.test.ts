@@ -431,8 +431,8 @@ describe('the Time Machine restore doors ask the parent-link rule (RCD-21 siblin
 		expect(await getPermissions(editor, OWN, PARENT)).toBe(2);
 		expect(await getPermissions(editor, FOREIGN, FOREIGN)).toBe(1);
 		expect(await getPermissions(both, FOREIGN, FOREIGN)).toBe(2);
-		expect(await getMatrixTableFromTipo(FOREIGN)).toBe(childTable);
-		expect(await getMatrixTableFromTipo(NO_TREE)).toBe(childTable);
+		expect<unknown>(await getMatrixTableFromTipo(FOREIGN)).toBe(childTable);
+		expect<unknown>(await getMatrixTableFromTipo(NO_TREE)).toBe(childTable);
 		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
 		expect(await readMatrixRecord(childTable, OWN, ABSENT)).toBeNull();
 	});

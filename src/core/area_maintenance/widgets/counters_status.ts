@@ -19,8 +19,8 @@ import { counterFloorExpression, counterTableFor } from '../../db/matrix_write.t
 import { sql } from '../../db/postgres.ts';
 import { ONTOLOGY_LABEL_FALLBACK_LANG, termByTipo } from '../../ontology/labels.ts';
 import {
-	getMatrixTableFromTipo,
 	getModelByTipo,
+	getSectionTableVerdict,
 	listSectionNodes,
 } from '../../ontology/resolver.ts';
 import { refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
@@ -88,6 +88,17 @@ interface CounterRow {
 }
 
 /**
+ * The NAME a section's store resolves to, proven or not (resolver.ts
+ * getSectionTableVerdict, P2-11): this audit must NAME a section on a table
+ * outside the closed set (UNVERIFIED, below), never abort on it. Interpolated
+ * only once isMatrixTable proved it.
+ */
+async function sectionTableName(sectionTipo: string): Promise<string | null> {
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	return verdict.kind === 'table' ? verdict.table : verdict.name;
+}
+
+/**
  * The section's live MAX(section_id) and its HIGH-WATER MARK floor.
  *
  * THE COMPARISON VALUE (P0-14): drift is measured against the floor, not against
@@ -106,8 +117,9 @@ async function measureSection(
 	// BEFORE the try, not inside it: `counterFloorExpression` asserts the table
 	// and a throw swallowed by the catch below would fabricate `floor_value: 0`,
 	// which reads as "healthy" — silently hiding a lagging counter on the panel
-	// built to reveal it. `getMatrixTableFromTipo` admits any safe identifier, so
-	// an ontology naming e.g. `matrix_structurations` really does reach here.
+	// built to reveal it. The ontology can name a table outside the closed set
+	// (getSectionTableVerdict carries it as `unrecognized`: a section on
+	// `matrix_structurations` really does reach here), and so can the dd15 log store.
 	if (!isMatrixTable(table)) {
 		errors.push(
 			`Counter row with tipo: '${sectionTipo}' maps to table '${table}', which the write ` +
@@ -185,7 +197,7 @@ async function auditRowFor(
 		return null;
 	}
 
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await sectionTableName(sectionTipo);
 	const { lastSectionId, floorValue } = await measureSection(table, sectionTipo, errors);
 
 	// THE VALUE THE ALLOCATOR READS — the row in the GOVERNING table, or 0 when
@@ -285,7 +297,7 @@ export async function countersStatusGetValue(): Promise<WidgetResponse> {
  * id: a repair button strictly worse than pressing nothing (P0-14).
  */
 async function raiseCounterToFloor(sectionTipo: string): Promise<boolean> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await sectionTableName(sectionTipo);
 	// An unrecognized table returns FALSE rather than throwing: inside
 	// repair_all_counters a throw would abort the loop mid-way and leave the
 	// remaining counters unrepaired with no partial report.

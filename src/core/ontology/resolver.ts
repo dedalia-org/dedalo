@@ -24,6 +24,7 @@
 
 import { isValidTipo } from '../concepts/ontology.ts';
 import { DD_ONTOLOGY_SIBLING_ORDER_SQL } from '../db/dd_ontology.ts';
+import { isSectionTable, type SectionTableName } from '../db/matrix.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from './cache_factory.ts';
@@ -1388,17 +1389,72 @@ export async function relatedTipoByExactModel(tipo: string, model: string): Prom
  * section tipo → matrix table (PHP common::get_matrix_table_from_tipo).
  * Resolution: hardcoded users/projects cases, then the section's ontology
  * relations pointing at a node of model 'matrix_table' whose term holds the
- * table name; default 'matrix'.
+ * table name; default 'matrix'. Cached RAW (the name the ontology declares);
+ * proven per answer below.
  */
 const matrixTableCache = createOntologyCache<string, string | null>();
 
-export async function getMatrixTableFromTipo(sectionTipo: string): Promise<string | null> {
-	return memoizeOntologyRead(matrixTableCache, sectionTipo, sectionTipo, () =>
+/**
+ * What the ontology says a section's store is (plan Q5.1, P2-11):
+ *   - `table`        a PROVEN store (db/matrix.ts SectionTableName), or null for
+ *                    a tipo that is no section / names no node;
+ *   - `unrecognized` a `matrix_table` name outside the closed set (a node no
+ *                    shipped section uses, a misconfiguration, a poisoned term) —
+ *                    carried as a VALUE, unbranded: never interpolated.
+ * For the doors that CLASSIFY sections rather than read or write them — the
+ * counter audit, the restore-day counter reconcile, the orphan sweep's census —
+ * which must name or skip such a section, not abort on it. Every record door
+ * reads getMatrixTableFromTipo, which refuses it.
+ */
+export type SectionTableVerdict =
+	| { readonly kind: 'table'; readonly table: SectionTableName | null }
+	| { readonly kind: 'unrecognized'; readonly name: string };
+
+export async function getSectionTableVerdict(sectionTipo: string): Promise<SectionTableVerdict> {
+	const table = await memoizeOntologyRead(matrixTableCache, sectionTipo, sectionTipo, () =>
 		readMatrixTable(sectionTipo),
 	);
+	if (table === null || isSectionTable(table)) return { kind: 'table', table };
+	return { kind: 'unrecognized', name: table };
 }
 
-/** getMatrixTableFromTipo's uncached answer (see there). */
+/**
+ * The CLASSIFYING read (P2-11): a section's proven record table, or null when it
+ * has none HERE — no section, or a declared `matrix_table` outside this version's
+ * set (getSectionTableVerdict `unrecognized`). For the census doors that walk many
+ * sections and SKIP such a one exactly as they skip a section outside their table
+ * allowlist (the area dashboard count, MCP list_sections, the reconcile scans) —
+ * one misdeclared section must not abort the whole walk. Never for a door that
+ * reads or writes the section's records: getMatrixTableFromTipo refuses it there.
+ */
+export async function findRecordTable(sectionTipo: string): Promise<SectionTableName | null> {
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	return verdict.kind === 'table' ? verdict.table : null;
+}
+
+/**
+ * THE IDENTIFIER GATE AT THE RESOLVER (INJ-02 → plan Q5.1, P2-11): the resolved
+ * name is interpolated into `"${table}"` at every record SQL site, so it leaves
+ * here PROVEN — a matrix record table or a section log store (db/matrix.ts
+ * assertSectionTable), branded SectionTableName. A name outside that set (the old
+ * shape check let any safe-looking identifier through: matrix_structurations,
+ * dd_ontology, a table of another subsystem) is refused here, loudly, never
+ * read or written — as the DEFINITION DEFECT it is: `ontology.invalid_node`
+ * naming the section and the table (WC-2026-10-28-section-definition-defects,
+ * the code the search assembler already answers), never an engine-bug code.
+ */
+export async function getMatrixTableFromTipo(
+	sectionTipo: string,
+): Promise<SectionTableName | null> {
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	if (verdict.kind === 'table') return verdict.table;
+	throw new DedaloError('ontology.invalid_node', {
+		message: `section '${sectionTipo}' stores its records in '${verdict.name}', which is not a record table in this version — the ontology must retire or repoint the section`,
+		coordinates: { tipo: sectionTipo, table: verdict.name },
+	});
+}
+
+/** getSectionTableVerdict's uncached reading: the name the ontology declares (see there). */
 async function readMatrixTable(sectionTipo: string): Promise<string | null> {
 	let table: string | null;
 	if (sectionTipo === 'all') {
@@ -1436,18 +1492,7 @@ async function readMatrixTable(sectionTipo: string): Promise<string | null> {
 			table = table ?? 'matrix'; // PHP default-table fallback
 		}
 	}
-	// INJ-02 central identifier guard: the resolved table name is interpolated
-	// verbatim into `"${table}"` at ~20 write/resolve SQL sites that (unlike the
-	// read path) do not re-assert it. A poisoned ontology term (dd627 label) is
-	// only reachable with ontology-write compromise, but this makes it structurally
-	// impossible for such a value to break out of the identifier quoting. Every
-	// real matrix table (incl. matrix_time_machine, matrix_structurations — which
-	// are outside MATRIX_TABLE_ALLOWLIST) matches this safe SQL-identifier shape.
-	if (table !== null && !/^[a-z_][a-z0-9_]*$/.test(table)) {
-		throw new Error(
-			`ontology: refusing unsafe matrix table name '${table}' for '${sectionTipo}' (INJ-02 identifier guard)`,
-		);
-	}
+	// Proven per answer, not here: getSectionTableVerdict brands or names it.
 	return table;
 }
 

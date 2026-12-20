@@ -431,7 +431,7 @@ async function walk(
 		{ record: seedRecord, sectionTipo: seed.sectionTipo, sectionId: seed.sectionId },
 	];
 	/** The table the CURRENT frontier lives in (the frontier's exemption arm). */
-	let frontierTable = seedTable;
+	let frontierTable: string = seedTable;
 	const scope = options.scope;
 
 	// --- HOPS: mirror search/conform.ts buildJoinChain (see the module doc) ---

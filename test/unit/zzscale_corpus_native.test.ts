@@ -125,7 +125,7 @@ describe('zzscale corpus — the structure it declares', () => {
 		expect(await getModelByTipo(ZZSCALE_SECTION)).toBe('section');
 		// NEVER the installation's `matrix`: a corpus that landed there would be
 		// swept — and residue-counted — in the wrong table.
-		expect(await getMatrixTableFromTipo(ZZSCALE_SECTION)).toBe(SCRATCH_TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(ZZSCALE_SECTION)).toBe(SCRATCH_TABLE);
 		const children = await getChildrenNodes(ZZSCALE_SECTION);
 		expect(children.length).toBeGreaterThan(5);
 		const models = new Map(children.map((c) => [c.tipo, c.model]));

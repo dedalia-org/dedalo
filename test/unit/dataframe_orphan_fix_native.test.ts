@@ -157,7 +157,7 @@ describe.if(DB_READY)(
 	() => {
 		beforeAll(async () => {
 			const resolved = await getMatrixTableFromTipo(SECTION);
-			expect(resolved).toBe('matrix_test');
+			expect<unknown>(resolved).toBe('matrix_test');
 			TABLE = resolved as string;
 		});
 

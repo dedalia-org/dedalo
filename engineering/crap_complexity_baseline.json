@@ -6,13 +6,13 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1451,
-		"functions": 27346,
+		"functions": 27352,
 		"functionsOverCap": 1200,
 		"filesOverCap": 412,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7715,
-		"lengthExcess": 19092
+		"complexityExcess": 7709,
+		"lengthExcess": 19086
 	},
 	"ledger": [
 		{
@@ -469,6 +469,14 @@
 			"functionsOverLength": 215,
 			"complexityExcess": 7715,
 			"lengthExcess": 19092
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1200,
+			"filesOverCap": 412,
+			"functionsOverLength": 215,
+			"complexityExcess": 7709,
+			"lengthExcess": 19086
 		}
 	],
 	"files": {
@@ -656,7 +664,7 @@
 		"src/core/ontology/ontology_update_target.ts": 11,
 		"src/core/ontology/ontology_write.ts": 10,
 		"src/core/ontology/parser.ts": 16,
-		"src/core/ontology/resolver.ts": 12,
+		"src/core/ontology/resolver.ts": 10,
 		"src/core/reconcile/registry.ts": 9,
 		"src/core/relations/children.ts": 12,
 		"src/core/relations/config_ddo_map.ts": 11,
@@ -749,7 +757,7 @@
 		"src/core/tools/serving.ts": 8,
 		"src/core/tools/transcription_asr.ts": 17,
 		"src/core/tools/translation.ts": 14,
-		"src/core/ts_object/node_repository.ts": 36,
+		"src/core/ts_object/node_repository.ts": 34,
 		"src/core/ts_object/search.ts": 8,
 		"src/core/ts_object/term_resolver.ts": 10,
 		"src/core/ts_object/ts_api.ts": 12,
@@ -968,7 +976,7 @@
 		"src/core/tools/register.ts": 105,
 		"src/core/tools/security.ts": 127,
 		"src/core/tools/translation.ts": 158,
-		"src/core/ts_object/node_repository.ts": 107,
+		"src/core/ts_object/node_repository.ts": 101,
 		"src/core/ts_object/ts_api.ts": 124,
 		"src/core/update/run/production.ts": 122,
 		"src/diffusion/api/actions.ts": 139,
@@ -1010,12 +1018,12 @@
 			"1": 242,
 			"2": 192,
 			"3": 145,
-			"4": 112,
+			"4": 113,
 			"5": 81,
-			"6": 69,
-			"7": 54,
+			"6": 68,
+			"7": 55,
 			"8": 40,
-			"9": 30,
+			"9": 29,
 			"10": 37,
 			"11": 26,
 			"12": 14,
@@ -1033,9 +1041,9 @@
 			"24": 5,
 			"25": 6,
 			"26": 3,
-			"28": 2,
+			"28": 3,
 			"29": 5,
-			"30": 4,
+			"30": 3,
 			"31": 3,
 			"32": 3,
 			"33": 2,
@@ -1056,13 +1064,13 @@
 			"94": 1
 		},
 		"lines": {
-			"1": 1,
+			"1": 2,
 			"2": 6,
 			"3": 3,
 			"4": 4,
 			"5": 5,
 			"6": 4,
-			"7": 7,
+			"7": 6,
 			"8": 2,
 			"9": 2,
 			"10": 1,

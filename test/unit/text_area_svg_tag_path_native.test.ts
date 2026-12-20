@@ -200,7 +200,7 @@ let createdDir: string | null = null;
 
 beforeAll(async () => {
 	await ensureSituation(S);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe('matrix_test');
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe('matrix_test');
 	sessionCookie = `${SESSION_COOKIE}=${createSession(-1, 'root', true)}`;
 
 	// The suite media root must be the MARKED one before anything is written.

@@ -490,7 +490,7 @@ beforeAll(async () => {
 	await assertTestDatabase('duplicate_record_media_verdict_native');
 	sweep(config.media.rootPath);
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(config.media.rootPath, 'no suite media root — the preload did not arm it').not.toBeNull();
 	expect(QUALITY).toBeDefined();
 }, 60_000);

@@ -124,7 +124,7 @@ beforeAll(async () => {
 	}
 	await clearResolverCaches();
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
 	await sql.unsafe(
 		`INSERT INTO ${SCRATCH_TABLE} (section_id, section_tipo, relation) VALUES ($1, '${TERM_SECTION}', '{}'::jsonb)`,
 		[TERM_GOOD],

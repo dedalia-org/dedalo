@@ -442,7 +442,7 @@ describe.if(DB_READY)(
 			expect(after.get(`${ZZARC_MAIN}/1`)?.number).toContain('1.10');
 			expect(after.get(`${ZZARC_MAIN}/2`)?.number).toBeNull();
 			// The virtual section resolves its table through the restored REAL section again.
-			expect(await getMatrixTableFromTipo(ZZARC_VIRTUAL)).toBe('matrix_test');
+			expect<unknown>(await getMatrixTableFromTipo(ZZARC_VIRTUAL)).toBe('matrix_test');
 			expect(after.get(`${ZZARC_VIRTUAL}/1`)?.string).toContain(`"${ZZARC_TARGET_CHILD}"`);
 
 			for (const [tipo, rowBefore] of beforeOntology) {

@@ -285,7 +285,7 @@ beforeAll(async () => {
 	await assertTestDatabase('media_files_info_lost_update_native');
 	sweepSeededFiles();
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(IMAGE)).toBe('component_image');
 	expect(config.media.rootPath, 'no suite media root — the preload did not arm it').not.toBeNull();
 	expect(PLAIN_QUALITY).toBeDefined();

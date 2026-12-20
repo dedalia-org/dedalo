@@ -184,7 +184,7 @@ async function interleave(
 
 beforeAll(async () => {
 	await assertTestDatabase('import_rdf_fill_when_empty_locked_native');
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(SELECT)).toBe('component_select');
 	expect(await getModelByTipo(CODE)).toBe('component_input_text');
 }, 60_000);

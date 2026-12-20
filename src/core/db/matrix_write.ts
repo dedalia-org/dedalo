@@ -47,6 +47,7 @@ import {
 	CAPABILITY_GUARDED_MATRIX_TABLES,
 	MATRIX_JSONB_COLUMNS,
 	type MatrixJsonbColumn,
+	type MatrixTableName,
 } from './matrix.ts';
 import { isInTransaction, sql } from './postgres.ts';
 import { ensureRecordGenerationTable } from './record_generation.ts';
@@ -152,7 +153,11 @@ export function registerTableWriteCapability(tableName: string, capability: symb
  * capability-guarded table — the registered capability, by identity. A call
  * without it is refused naming the owning module; nothing is written.
  */
-function assertWritableTable(tableName: string, door: string, capability?: symbol): void {
+function assertWritableTable(
+	tableName: string,
+	door: string,
+	capability?: symbol,
+): asserts tableName is MatrixTableName {
 	assertMatrixTable(tableName);
 	const owner = CAPABILITY_GUARDED_TABLES[tableName];
 	if (owner === undefined) return;
@@ -455,7 +460,7 @@ function assertLockedKeyRead(
 	columnName: MatrixJsonbColumn,
 	key: string,
 	coordinates: { section_tipo: string; section_id: number },
-): void {
+): asserts tableName is MatrixTableName {
 	assertWritableTable(tableName, door);
 	if (!MATRIX_JSONB_COLUMNS.includes(columnName)) {
 		throw new DedaloError('internal.invariant', {
@@ -597,8 +602,11 @@ export async function lockMatrixRowsForKeyShare(
 /** Group, validate and order the rows of one lock batch (see lockMatrixRowsForUpdate). */
 function groupRowsForLocking(
 	rows: readonly MatrixRowRef[],
-): { table: string; sectionTipo: string; ids: number[] }[] {
-	const groups = new Map<string, { table: string; sectionTipo: string; ids: Set<number> }>();
+): { table: MatrixTableName; sectionTipo: string; ids: number[] }[] {
+	const groups = new Map<
+		string,
+		{ table: MatrixTableName; sectionTipo: string; ids: Set<number> }
+	>();
 	for (const row of rows) {
 		assertWritableTable(row.table, 'matrix row lock');
 		const id = Math.trunc(Number(row.sectionId));
@@ -704,7 +712,7 @@ export async function allocateComponentItemId(
 
 /** Whether the record row exists (the ceiling vs not-found split above). */
 async function componentCounterRowExists(
-	tableName: string,
+	tableName: MatrixTableName,
 	sectionTipo: string,
 	sectionId: number,
 ): Promise<boolean> {
@@ -1475,7 +1483,7 @@ export async function pruneMatrixEventRowsByAge(
  * the column's own text (µs exact), never a JS Date.
  */
 async function pruneMatrixEventRowsStep(
-	tableName: string,
+	tableName: MatrixTableName,
 	cutoffIso: string,
 	after: PruneCursor | null,
 	limit: number,

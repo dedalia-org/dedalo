@@ -22,7 +22,7 @@
 import { sql } from '../../core/db/postgres.ts';
 import { isDedaloError } from '../../core/errors/index.ts';
 import { reportDegraded } from '../../core/errors/swallow.ts';
-import { getMatrixTableFromTipo, listSectionNodes } from '../../core/ontology/resolver.ts';
+import { findRecordTable, listSectionNodes } from '../../core/ontology/resolver.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../../core/reconcile/registry.ts';
 import { defaultOntologyPort, RagConfig } from './config.ts';
 import type { RagIndexer, ReconcileSectionOutcome } from './indexer.ts';
@@ -170,7 +170,7 @@ function sectionReport(outcome: SweepOutcome): SectionReport {
 
 /** The production matrix id source: the section's matrix table, or null without one. */
 async function matrixIdsOf(sectionTipo: string): Promise<(() => Promise<number[]>) | null> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return null;
 	return async () => {
 		const rows = (await sql.unsafe(`SELECT section_id FROM "${table}" WHERE section_tipo = $1`, [

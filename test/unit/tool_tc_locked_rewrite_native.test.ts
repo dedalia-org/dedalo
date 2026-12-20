@@ -174,7 +174,7 @@ const doorValue = (door: { value: ToolResponse } | { error: unknown }): ToolResp
 beforeAll(async () => {
 	await assertTestDatabase('tool_tc_locked_rewrite_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(TEXT)).toBe('component_text_area');
 }, 60_000);
 

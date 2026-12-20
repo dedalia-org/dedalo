@@ -244,7 +244,7 @@ beforeAll(async () => {
 	// ANTI-VACUITY FLOOR. Every assertion below depends on these five ontology
 	// facts; a moved, renamed or re-modelled fixture must redden this gate rather
 	// than quietly satisfy it by making the merge branch unreachable.
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(TRANSLATABLE)).toBe('component_input_text');
 	expect(await getTranslatableByTipo(TRANSLATABLE)).toBe(true);
 	expect(await getTranslatableByTipo(NOLAN)).toBe(false);

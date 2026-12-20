@@ -252,8 +252,8 @@ beforeAll(async () => {
 	// here, so a section that failed to pick up `test24` would leave its rows
 	// where nothing reads them and every mirror would read back empty.
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
-	expect(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
 	// The three class members …
 	for (const termId of TERMS) {
 		await sql.unsafe(

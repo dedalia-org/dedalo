@@ -381,7 +381,7 @@ beforeAll(async () => {
 	await ensureSituation(SITUATION);
 	clearOntologyCaches();
 	TABLE = mustGet(await getMatrixTableFromTipo(HOST), 'host table');
-	expect(await getMatrixTableFromTipo(FRAME_SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(FRAME_SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(SLOT)).toBe('component_dataframe');
 	principal = await resolvePrincipal(SUPERUSER_ID);
 });

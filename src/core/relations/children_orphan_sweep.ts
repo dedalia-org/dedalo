@@ -27,10 +27,10 @@
 import { assertMatrixTable, isMatrixTable } from '../db/matrix.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import {
-	getMatrixTableFromTipo,
 	getModelByTipo,
 	getRecursiveChildrenTipos,
 	getSectionRealTipo,
+	getSectionTableVerdict,
 	listSectionNodes,
 } from '../ontology/resolver.ts';
 import { persistRecordKeys } from '../section_record/index.ts';
@@ -85,7 +85,10 @@ async function noteTable(
 	tables: Set<string>,
 	skippedTables: Set<string>,
 ): Promise<void> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	// The verdict, not the record door (P2-11): a section on a table outside the
+	// closed set is SKIPPED and named, never an abort of the whole census.
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	const table = verdict.kind === 'table' ? verdict.table : verdict.name;
 	if (table === null) return;
 	if (isMatrixTable(table)) tables.add(table);
 	else skippedTables.add(table);

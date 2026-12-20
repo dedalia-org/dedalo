@@ -178,7 +178,7 @@ async function saveAndEcho(
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
 	await seedRecord(TRANSLATABLE_ID, 'string', TRANSLATABLE_TIPO, [
 		{ id: 1, lang: 'lg-eng', value: 'Inventory' },
 		{ id: 1, lang: 'lg-spa', value: 'Inventario' },

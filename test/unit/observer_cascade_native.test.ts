@@ -895,8 +895,8 @@ beforeAll(async () => {
 	// reason. This is the check that was missing when the install sections
 	// carried the table implicitly.
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
-	expect(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
 });
 
 afterAll(async () => {

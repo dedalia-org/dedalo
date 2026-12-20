@@ -651,7 +651,7 @@ async function zRelationKeys(id: number): Promise<string[]> {
 describe('T2-SL-6: a literal reads the ONE declared slot set (+ a caller-injected frame)', () => {
 	beforeAll(async () => {
 		await ensureSituation(SLOT_SITUATION);
-		expect(await getMatrixTableFromTipo(ZSECTION)).toBe(ZTABLE);
+		expect<unknown>(await getMatrixTableFromTipo(ZSECTION)).toBe(ZTABLE);
 	}, 60_000);
 
 	afterAll(async () => {

@@ -234,7 +234,7 @@ beforeAll(async () => {
 	});
 	await clearOntologyDerivedCaches();
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 
 	registerRagRecordHook(async (event) => {
 		ragEvents.push(event);

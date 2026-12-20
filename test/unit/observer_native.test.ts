@@ -333,8 +333,8 @@ beforeAll(async () => {
 	}
 	await clearResolverCaches();
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
-	expect(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
 
 	// The term and its ancestor chain — what the relation_search golden walks.
 	for (const [id, parentId] of TERM_CHAIN) {

@@ -141,7 +141,7 @@ beforeAll(async () => {
 	await ensureTreeSituation(TREE);
 	await ensureTreeSituation(ARCHIVE_TREE);
 	for (const s of [ORDERED, PLAIN, ARCHIVE_TREE.ordered, ARCHIVE_TREE.plain]) {
-		expect(await getMatrixTableFromTipo(s.section)).toBe(s.table);
+		expect<unknown>(await getMatrixTableFromTipo(s.section)).toBe(s.table);
 		expect(await getParentTipo(s.section)).toBe(s.parent);
 	}
 }, 60_000);

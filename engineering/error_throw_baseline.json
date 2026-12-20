@@ -41,7 +41,7 @@
 		"src/core/ontology/data_io.ts": 1,
 		"src/core/ontology/data_io_import.ts": 2,
 		"src/core/ontology/hierarchy_provision.ts": 2,
-		"src/core/ontology/resolver.ts": 2,
+		"src/core/ontology/resolver.ts": 1,
 		"src/core/ontology/tld.ts": 1,
 		"src/core/search/bare_count.ts": 1,
 		"src/core/search/search_related.ts": 2,
@@ -64,6 +64,6 @@
 	},
 	"summary": {
 		"files": 59,
-		"total": 114
+		"total": 113
 	}
 }

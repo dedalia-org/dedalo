@@ -359,7 +359,7 @@ function storedFrame(slot: unknown, itemA: number): Record<string, unknown> | nu
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
 	// Structure floor: what the doors will resolve, asserted rather than assumed.
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(MAIN)).toBe('component_portal');
 	expect(await getModelByTipo(SLOT)).toBe('component_dataframe');
 	expect(getColumnNameByModel('component_portal')).toBe('relation');

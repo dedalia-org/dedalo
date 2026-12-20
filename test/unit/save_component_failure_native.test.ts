@@ -114,7 +114,7 @@ async function tmRowCount(sectionId: number): Promise<number> {
 describe('save_component failure propagation (write paths never absorb integrity errors)', () => {
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
-		expect(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
 		await cleanScratchRecord(SECTION_TIPO, EXISTING_ID, TABLE);
 		await cleanScratchRecord(SECTION_TIPO, UNBORN_ID, TABLE);
 		await createScratchRecord(SECTION_TIPO, EXISTING_ID, SEED_COLUMNS, { table: TABLE });

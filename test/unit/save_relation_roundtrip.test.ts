@@ -72,7 +72,7 @@ function cleanup(): Promise<void> {
 describe('relation save round-trip (write-path family coverage)', () => {
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
-		expect(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
 		await cleanup();
 		// Seed the record (upsert INSERT branch) with an empty relation column
 		// carrying the component key.

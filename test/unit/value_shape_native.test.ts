@@ -226,7 +226,7 @@ const COLUMN_OF: Record<string, string> = {
 describe('the save door refuses a value shape its model does not store', () => {
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
-		expect(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
 		await cleanScratchRecord(SECTION_TIPO, ABSENT_ID, TABLE);
 		await reseed();
 	});

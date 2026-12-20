@@ -1886,6 +1886,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-20-section-map-empty-role-fallback`.
 
+- **A section whose ontology names a table outside this version reports a definition error everywhere.**
+
+    A section that stores its records in a table this version does not use (for example a v6 table
+    the upgrade never migrated) answered a definition error ("An ontology node definition is
+    unusable") only on lists and searches. Opening, saving or counting its records failed with an
+    internal error instead. Every door now gives the same definition error, naming the section and
+    the table, so the fix is made in the ontology.
+
+    Wire contract: `WC-2026-10-28-section-definition-defects`.
+
 - **The container watchdog no longer stops an engine that restarted in place and is still starting.**
 
     Under Docker, the watchdog leaves a starting engine alone for up to one hour. It measured that hour from when the process began. On the development overlay a code change restarts the engine inside the same process, so on a container more than an hour old the next long start (a migration, a search rebuild) could be stopped halfway. The hour is now counted from the start itself.

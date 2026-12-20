@@ -18,7 +18,7 @@ import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
 import { labelByTipo, resolveLabel } from '../../../core/ontology/labels.ts';
 import {
-	getMatrixTableFromTipo,
+	findRecordTable,
 	getModelByTipo,
 	getOrderedSubtree,
 	getPropertiesByTipo,
@@ -140,7 +140,7 @@ export async function listSections(
 	const sections: { tipo: string; label: string | null }[] = [];
 	for (const node of await listSectionNodes()) {
 		// Only real record-bearing sections (a matrix table resolves) …
-		if ((await getMatrixTableFromTipo(node.tipo)) === null) continue;
+		if ((await findRecordTable(node.tipo)) === null) continue;
 		// … the principal may read.
 		if ((await getPermissions(principal, node.tipo, node.tipo)) < 1) continue;
 		sections.push({

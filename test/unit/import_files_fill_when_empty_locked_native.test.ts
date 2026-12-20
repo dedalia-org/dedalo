@@ -174,7 +174,7 @@ async function interleave(sectionId: number, role: Role): Promise<boolean> {
 beforeAll(async () => {
 	await assertTestDatabase('import_files_fill_when_empty_locked_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(FILENAME)).toBe('component_input_text');
 	expect(await getModelByTipo(DATE)).toBe('component_date');
 	writeFileSync(MEDIA_FILE, BASE_JPEG);
