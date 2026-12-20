@@ -1744,6 +1744,8 @@ describe('T5 — an interpolated table identifier carries the brand (Q5.1)', () 
 			grown,
 			'a table identifier interpolated without proof — type the value MatrixTableName / SectionTableName (getMatrixTableFromTipo, or an assertMatrixTable door), never bank it',
 		).toEqual([]);
+		// floor: the bank is the shrink census (an emptied bank would excuse nothing and check nothing)
+		expect(Object.keys(UNBRANDED_TABLE_HOLES_BANK).length).toBeGreaterThan(50);
 		const shrunk = Object.entries(UNBRANDED_TABLE_HOLES_BANK)
 			.filter(([file, count]) => (perFile[file] ?? 0) < count)
 			.map(([file, count]) => `${file}: ${perFile[file] ?? 0} < banked ${count}`);

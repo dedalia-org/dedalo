@@ -141,8 +141,11 @@ describe.if(DB_READY)('#3 a section naming a non-record table is an ontology def
 		const listed = (await listSections(superuser, {})).sections.map((section) => section.tipo);
 		expect(listed).not.toContain('zzbt1');
 		expect(listed).toContain('test3');
-		// the missing-defaults scan reaches the section's table first: it completes
-		const scan = await scanMissingDefaults({ scope: ['zzbt1'] });
+		// the missing-defaults scan reaches the section's table first: it completes —
+		// over zzbt1 AND a test section that declares defaults (test1137 → test1146), so
+		// the scan's census is non-empty and its empty `unreadable` is a measurement
+		const scan = await scanMissingDefaults({ scope: ['zzbt1', 'test1137'] });
+		expect(scan.scanned).toBeGreaterThan(0);
 		expect(scan.unreadable).toEqual([]);
 		// the children-orphan census names the table as skipped and finishes
 		const sweep = await sweepRelationChildrenOrphans({
@@ -198,6 +201,8 @@ function resolverCalls(source: string): { refusing: number; classifying: number 
 
 describe('#3 the classifying doors never call the refusing record door (P2-11)', () => {
 	test('each listed door reaches tables through the classifying read only', () => {
+		// floor: the door list is the census (a list emptied by a careless edit checks nothing)
+		expect(CLASSIFYING_DOORS.length).toBeGreaterThan(10);
 		const offenders = CLASSIFYING_DOORS.flatMap((file) => {
 			const calls = resolverCalls(readFileSync(file, 'utf8'));
 			if (calls.classifying === 0) return [`${file}: no classifying read (stale entry?)`];

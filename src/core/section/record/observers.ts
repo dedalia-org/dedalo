@@ -122,6 +122,8 @@ import {
 import { mayDeclareOrder } from '../../relations/order_locators.ts';
 // type-only: erased at build (no relations↔section value cycle).
 import type { RelatedClassMemo } from '../../relations/related.ts';
+// static: section_record/index.ts reaches this module through no static import (lazy_scc leg C)
+import { applyKeySaveRules, persistObserverResaveKeys } from '../../section_record/index.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { dbTimestamp } from './create_record.ts';
 // external_laws/: the law registry (classify / resolvers / compute) is reached
@@ -1499,13 +1501,6 @@ async function resaveClaimedObserver(
 	const storage = await observerJsonbStorage(observerTipo, sectionTipo);
 	if (storage === null) return 'absent';
 	const { table, jsonbColumn } = storage;
-	// CONVENTIONS §2 rationale 1 (cycle-breaking at the chokepoint seam):
-	// section_record/ → obligation_ledger → this module, like every other
-	// door this file reaches there.
-	// lazy:cycle section_record/ reaches this module back through obligation_ledger
-	const { applyKeySaveRules, persistObserverResaveKeys } = await import(
-		'../../section_record/index.ts'
-	);
 	const writeTarget = { table, sectionTipo, sectionId };
 	return withTransaction(async (): Promise<ObserverResaveOutcome> => {
 		const stored = await readMatrixKeyForUpdate(
@@ -1745,10 +1740,6 @@ async function applyClaimedRefreshClear(
 	const storage = await observerJsonbStorage(observerTipo, sectionTipo);
 	if (storage === null) return { kind: 'absent' };
 	const { table, jsonbColumn } = storage;
-	// CONVENTIONS §2 rationale 1 (cycle-breaking at the chokepoint seam), as
-	// every other door this file reaches there.
-	// lazy:cycle section_record/ reaches this module back through obligation_ledger
-	const { persistObserverResaveKeys } = await import('../../section_record/index.ts');
 	const writeTarget = { table, sectionTipo, sectionId };
 	return withTransaction(async (): Promise<RefreshDataClearOutcome> => {
 		const stored = await readMatrixKeyForUpdate(
