@@ -30,6 +30,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { projectRoot } from '../../config/env.ts';
+import { DedaloError } from '../errors/index.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import {
 	ONTOLOGY_RELEASE_DIR,
@@ -89,6 +90,14 @@ export const SEED_COMPILER_ENTRIES: readonly string[] = Object.freeze([
 
 const CODE_MODULE = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/;
 
+/** The closure walk could not complete: the operator's sentence, under the seed compiler's registered code. */
+function closureFailed(sentence: string): never {
+	throw new DedaloError('maintenance.action_failed', {
+		message: sentence,
+		publicMessage: `Error. ${sentence}`,
+	});
+}
+
 /**
  * The compiler's IMPORT CLOSURE from `entries` (repo-relative), walked through every
  * relative value import — static, dynamic (a literal specifier) and require — as Bun's
@@ -109,7 +118,7 @@ export function compilerClosure(
 		const file = pending.pop() as string;
 		if (seen.has(file)) continue;
 		if (!existsSync(file))
-			throw new Error(`compilerClosure: ${relative(root, file)} does not exist`);
+			closureFailed(`${relative(root, file)} does not exist (the seed compiler's import closure).`);
 		seen.add(file);
 		if (!CODE_MODULE.test(file)) continue;
 		for (const { path } of transpiler.scanImports(readFileSync(file, 'utf8'))) {
@@ -135,7 +144,9 @@ function resolveModule(base: string, root: string): string {
 		join(base, 'index.js'),
 	])
 		if (existsSync(candidate) && !statSync(candidate).isDirectory()) return candidate;
-	throw new Error(`compilerClosure: the import ${relative(root, base)} resolves to no file`);
+	closureFailed(
+		`the import ${relative(root, base)} resolves to no file (the seed compiler's import closure).`,
+	);
 }
 
 /**
