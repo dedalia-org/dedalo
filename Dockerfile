@@ -257,9 +257,11 @@ EXPOSE 3600
 # rewrote ../private/.env and restarted the process). Named volumes bound that in the shipped stacks; a bind-mounted
 # /private — which the comments in this file contemplate — is where it bites.
 #
-# The socket now gets its 0666 explicitly, from the one place that knows which
-# file it is (src/server.ts, right after Bun.serve). Everything else inherits a
-# umask that does not hand the world a writable private directory.
+# The socket now gets its mode explicitly, from the one place that knows which
+# file it is (src/server.ts, right after Bun.serve): 0660 since P2-1 (2026-12-20)
+# — owner + group, never world; the nginx container joins the engine account's
+# group (gid 1000) to reach it. Everything else inherits a umask that does not
+# hand the world a writable private directory.
 ENTRYPOINT ["/bin/sh", "-c", "umask 0027; exec \"$@\"", "--"]
 CMD ["bun", "run", "src/server.ts"]
 

@@ -653,8 +653,42 @@ If the file already exists at start-up the engine probes it: when a live instanc
 it **refuses to start** rather than quietly steal the running server's socket; a leftover
 file from an unclean stop is removed.
 
+The socket is created with mode \`0660\`: the engine's account and the socket's group may
+connect, nobody else (\`SERVER_UNIX_SOCKET_GROUP\`).
+
 \`\`\`bash
 SERVER_UNIX_SOCKET="/run/dedalo/dedalo_ts.sock"
+\`\`\``,
+	},
+	SERVER_UNIX_SOCKET_GROUP: {
+		type: 'string',
+		scope: 'operator',
+		default: '',
+		emptyIsUnset: true,
+		heading: 'Defining who may connect to the server socket',
+		typeLabel: 'string (group name or numeric id)',
+		typeSuffix: '(optional)',
+		doc: `The group whose members may connect to the engine's unix socket
+(\`SERVER_UNIX_SOCKET\`): the group the reverse proxy runs in. The socket is mode \`0660\`,
+so its owner (the engine) and this group can open it, and no other account on the host.
+
+Empty (**default**): the socket keeps the group it is created with — the service group under
+the installer's systemd unit (the web server is a member of it), the engine account's group in
+the container stack (the proxy container is added to it). Set it only when the proxy runs in
+another group. The group must exist (\`/etc/group\` or the host's name service — LDAP/sssd —
+or give the numeric gid) and hold the engine's account, unless it runs as root: otherwise the
+server refuses to start, because the proxy could not open the socket.
+
+Who can open the socket matters because the engine believes the \`X-Forwarded-For\` header
+that arrives over it (\`TRUSTED_PROXY_TRANSPORT=socket\`). Until 2026-12-20 the socket was
+world-writable: any local account could connect, write its own address into that header,
+escape the per-address login limit and put any address in an audit record. After binding, the
+engine checks who can reach the socket; if any account can (the mode could not be set, or the
+file sits under directories everyone can enter), the header is **not** believed and the
+start-up log says why.
+
+\`\`\`bash
+SERVER_UNIX_SOCKET_GROUP=www-data
 \`\`\``,
 	},
 	TRUSTED_PROXY_TRANSPORT: {
@@ -674,11 +708,12 @@ it. It is trustworthy only because a proxy is known to have rewritten it — so 
 on one transport and ignored on the other, and on the other the connection's own peer
 address is used instead.
 
-* \`socket\` (**default**) — the unix socket (\`SERVER_UNIX_SOCKET\`), which only the local
-  reverse proxy can open. This is the documented production topology.
-* \`tcp\` — a proxy really does stand in front of \`SERVER_TCP_PORT\`. Set this ONLY when
-  that is true: on a port a browser reaches directly, it lets any client choose its own
-  address.
+* \`socket\` (**default**) — the unix socket (\`SERVER_UNIX_SOCKET\`), which only the engine's
+  account and the socket's group can open (\`SERVER_UNIX_SOCKET_GROUP\`). This is the
+  documented production topology. A socket any local account can open is not believed.
+* \`tcp\` — a proxy really does stand in front of \`SERVER_TCP_PORT\`. The header is believed
+  only from the peers listed in \`TRUSTED_PROXY_ADDRESSES\`; with none listed, the server
+  refuses to start.
 * \`none\` — never read the header. Every request is attributed to its peer address. The
   unix socket has none: there, every request is \`local\`, which is no address, so the
   per-address login and recovery limits do not apply to it (the per-account ones still do).
@@ -693,6 +728,26 @@ address. The address is used for throttling and audit; the hop arithmetic is
 
 \`\`\`bash
 TRUSTED_PROXY_TRANSPORT=socket
+\`\`\``,
+	},
+	TRUSTED_PROXY_ADDRESSES: {
+		type: 'string_list',
+		scope: 'operator',
+		default: [],
+		heading: 'Defining the reverse proxy in front of the TCP listener',
+		typeLabel: 'array (addresses or CIDR blocks)',
+		typeSuffix: '(optional)',
+		doc: `With \`TRUSTED_PROXY_TRANSPORT=tcp\` only: the address or addresses of the reverse proxy in
+front of \`SERVER_TCP_PORT\`. The \`X-Forwarded-For\` header is believed only on a connection
+that comes from one of them; from any other peer the connection's own address is used. Each
+entry is an address (\`127.0.0.1\`, \`::1\`) or a CIDR block (\`10.0.0.0/24\`). An IPv4 peer
+reported in its IPv6-mapped form (\`::ffff:127.0.0.1\`) matches its IPv4 entry.
+
+With \`tcp\` and no entry, or with an entry that is neither an address nor a block, the server
+refuses to start. Ignored for the other transports.
+
+\`\`\`bash
+TRUSTED_PROXY_ADDRESSES=127.0.0.1,::1
 \`\`\``,
 	},
 	TRUSTED_PROXY_HOPS: {

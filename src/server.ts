@@ -28,7 +28,7 @@
 // A bare side-effect import: the import sorter never moves one, and the order of
 // evaluation IS the order of the module's first request.
 import './boot_refusal.ts';
-import { chmodSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { Glob } from 'bun';
@@ -63,6 +63,16 @@ import { MIN_GZIP_BYTES, SECURITY_HEADERS, staticAssetResponse } from './core/ap
 import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
+import {
+	assertSocketGroupUsable,
+	assertTcpProxyDeclared,
+	configuredProxyAddresses,
+	configuredSocketGroup,
+	isDeclaredProxyPeer,
+	ProxyDeclarationRefusal,
+	restrictUnixSocket,
+	type UnixSocketAccess,
+} from './core/edge/proxy_trust.ts';
 import { CLIENT_ROOT, publishClientAtBoot } from './core/install/client_publish.ts';
 import {
 	refuseBootOnNonUtf8Database,
@@ -332,6 +342,17 @@ function trustedProxyHops(): number {
 function trustedProxyTransport(): string {
 	// the catalog's closed set, checked at boot (assertChoiceConfigValues; RCY-161)
 	return readString('TRUSTED_PROXY_TRANSPORT');
+}
+
+/**
+ * May this TCP connection's X-Forwarded-For be believed? Only under `tcp` and only from a
+ * DECLARED proxy (TRUSTED_PROXY_ADDRESSES, core/edge/proxy_trust.ts). Exported for
+ * proxy_trust_peer_native.test.ts.
+ */
+export function tcpPeerIsProxy(peerIp: string | null): boolean {
+	return (
+		trustedProxyTransport() === 'tcp' && isDeclaredProxyPeer(peerIp, configuredProxyAddresses())
+	);
 }
 
 /**
@@ -955,10 +976,17 @@ async function resolveDevListenerOrRefuse(): Promise<{
 }> {
 	try {
 		const listener = devTcpListener();
+		// P2-1: `tcp` believes X-Forwarded-For from the DECLARED proxies only — none declared
+		// refuses; and a socket group that cannot be applied (no such group, or one the engine
+		// is not in) would leave the proxy outside the socket — every request a 502 — refused too.
+		assertTcpProxyDeclared(listener !== null, trustedProxyTransport());
+		assertSocketGroupUsable();
 		const tls = listener?.tls ? await loadDevListenerTls(listener.tls) : null;
 		return { listener, tls };
 	} catch (error) {
-		if (!(error instanceof DevListenerTlsRefusal)) throw error;
+		if (!(error instanceof DevListenerTlsRefusal || error instanceof ProxyDeclarationRefusal)) {
+			throw error;
+		}
 		console.error(
 			`[boot] REFUSED — ${error.message} (exit ${DEV_LISTENER_REFUSED_EXIT_CODE}; supervisors must not restart)`,
 		);
@@ -967,7 +995,10 @@ async function resolveDevListenerOrRefuse(): Promise<{
 }
 
 /** What a listener answers with: the engine (handleRequest) or the holding listener. */
-type ListenerServe = (request: Request, context: RequestContext) => Response | Promise<Response>;
+export type ListenerServe = (
+	request: Request,
+	context: RequestContext,
+) => Response | Promise<Response>;
 
 /**
  * Bind the unix-socket listener — the ONE place it is bound, for the real
@@ -978,11 +1009,20 @@ type ListenerServe = (request: Request, context: RequestContext) => Response | P
  * over it. Removing a STALE socket is the standard fix — but first PROBE it
  * (S2-17b): if something answers, another instance is live and starting would
  * silently orphan it. Refuse loudly instead.
+ *
+ * Exported for proxy_trust_peer_native.test.ts (a scratch socket, a forged header).
  */
-async function bindSocketListener(
+export async function bindSocketListener(
 	socketPath: string,
 	serve: ListenerServe,
+	// The restriction + reach measurement — a parameter so the gate can plant a socket
+	// measured REACHABLE and prove its header is then not believed.
+	restrict: (socketPath: string, group: string) => UnixSocketAccess = restrictUnixSocket,
 ): Promise<ReturnType<typeof Bun.serve>> {
+	// Believed only once the socket is MEASURED private (restrictUnixSocket below): a request
+	// that lands between the bind and that measurement is attributed to the socket, never to
+	// its header.
+	let socketHeaderTrusted = false;
 	if (existsSync(socketPath)) {
 		if (await unixSocketIsLive(socketPath)) {
 			console.error(
@@ -1005,14 +1045,17 @@ async function bindSocketListener(
 		// 2026-08-25: do NOT drop the cast on the strength of the types.
 		idleTimeout: config.ops.idleTimeoutSeconds as unknown as undefined,
 		fetch(request) {
-			// The unix socket is reachable only by whatever can open that file — in the
-			// documented topology, the local reverse proxy and nothing else. That is what
-			// makes its X-Forwarded-For believable, and why `socket` is the default
-			// TRUSTED_PROXY_TRANSPORT. A socket peer has no address to report, so there
-			// is no peerIp: on this listener the header is the only source there is.
+			// The unix socket is reachable only by whatever can open that file — the engine's
+			// account and the socket's group (0660, SERVER_UNIX_SOCKET_GROUP), i.e. the local
+			// reverse proxy. That is what makes its X-Forwarded-For believable, and why
+			// `socket` is the default TRUSTED_PROXY_TRANSPORT — and only while the measurement
+			// says no other account can open it (P2-1). A socket peer has no address to report,
+			// so there is no peerIp: on this listener the header is the only source there is.
 			return serve(
 				request,
-				createRequestContext({ proxyTrusted: trustedProxyTransport() === 'socket' }),
+				createRequestContext({
+					proxyTrusted: socketHeaderTrusted && trustedProxyTransport() === 'socket',
+				}),
 			);
 		},
 		// Catch-all for any throw that escapes handleRequest (API-01 hardening).
@@ -1025,39 +1068,30 @@ async function bindSocketListener(
 		},
 	});
 
-	// THE SOCKET IS THE ONE THING THAT NEEDS TO BE WORLD-WRITABLE (P2-15/OPS-05).
+	// THE SOCKET IS 0660, OWNER + GROUP (P2-1, 2026-12-20; was 0666 — P2-15/OPS-05).
 	//
-	// Connecting to a unix socket requires WRITE permission on it, and the proxy
-	// container runs as a different user — without this, every request is a 502.
-	// The Dockerfile used to buy that by setting `umask 0000` for the whole engine
-	// process for its whole life: correct reason, wrong scope. EVERY file created
-	// without an explicit mode then landed 0666 — the session store and its
-	// -wal/-shm, process and job records, media derivatives, and `ts_state.json`,
-	// which is not inert: it carries `media_access_mode` (which WINS over .env —
-	// a world-writable file lets any local user switch media protection off) and
-	// `install_status` (writing a non-sealed value takes the instance down at its
-	// next restart: src/config/install_state.ts).
-	//
-	// Named volumes bound that in the shipped stacks; an operator bind-mounting
-	// /private — which the Dockerfile's own comments contemplate — is where it
-	// bites. So the umask is narrow now and the permission is granted HERE, to
-	// this file and nothing else.
-	try {
-		chmodSync(socketPath, 0o666);
-	} catch (error) {
-		// Never fatal: a platform that refuses chmod on a socket still serves, and
-		// a 502 with this line in the log is far easier to diagnose than a silent
-		// world-writable private directory.
-		console.warn(`[server] could not set the socket mode on ${socketPath}:`, error);
-	}
+	// Connecting to a unix socket requires WRITE permission on it, and the proxy runs as a
+	// different user. The Dockerfile once bought that with `umask 0000` for the whole
+	// process (every file it created landed 0666, ts_state.json included); the fix narrowed
+	// the umask and made the socket alone 0666 — still every local account. That account
+	// could connect and write its own X-Forwarded-For, which this listener believed: any
+	// address in an audit row, a fresh login-throttle bucket per request. The proxy needs
+	// the socket's GROUP, not the world: systemd's `Group=` (the web server is in it), the
+	// container user's group (the proxy container is added to it), or the operator's
+	// SERVER_UNIX_SOCKET_GROUP. core/edge/proxy_trust.ts restricts the file, then MEASURES
+	// who can reach it; the header is believed only when nobody else can. Never fatal: a
+	// socket that could not be restricted still serves, unbelieved, and says why.
+	const access = restrict(socketPath, configuredSocketGroup());
+	for (const problem of access.problems) console.warn(`[server] socket access: ${problem}`);
+	socketHeaderTrusted = access.private;
 	return server;
 }
 
 /**
  * Bind the optional TCP dev listener — the ONE place it is bound, for the real
- * listener and for the HOLDING one alike.
+ * listener and for the HOLDING one alike. Exported for proxy_trust_peer_native.test.ts.
  */
-function bindDevListener(
+export function bindDevListener(
 	devListener: DevTcpListener,
 	tls: DevListenerTlsMaterial | null,
 	serve: ListenerServe,
@@ -1069,6 +1103,7 @@ function bindDevListener(
 		maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
 		idleTimeout: config.ops.idleTimeoutSeconds,
 		fetch(request, server) {
+			const peerIp = server.requestIP(request)?.address ?? null;
 			// devListener: THIS listener is the only one a browser can reach without a
 			// web server in front, so it is the only one that may answer media from the
 			// engine (mediaFallbackAllowed). The socket listener never sets it.
@@ -1077,13 +1112,14 @@ function bindDevListener(
 			// so its X-Forwarded-For is written by whoever connected — not by a proxy.
 			// The peer address from the connection is the honest client identity here,
 			// and the header is believed only if an operator declared a proxy in front
-			// of this port (TRUSTED_PROXY_TRANSPORT=tcp).
+			// of this port (TRUSTED_PROXY_TRANSPORT=tcp) AND this connection comes from it
+			// (TRUSTED_PROXY_ADDRESSES — P2-1: `tcp` used to believe every peer).
 			return serve(
 				request,
 				createRequestContext({
 					devListener: true,
-					peerIp: server.requestIP(request)?.address ?? null,
-					proxyTrusted: trustedProxyTransport() === 'tcp',
+					peerIp,
+					proxyTrusted: tcpPeerIsProxy(peerIp),
 				}),
 			);
 		},

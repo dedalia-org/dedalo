@@ -1561,7 +1561,6 @@
 			"168dd47949b8",
 			"17538cd9a6fc",
 			"1e69c598f896",
-			"1f0659d885ae",
 			"217b17b24f84",
 			"245bf5eed394",
 			"3096bcd65462",
@@ -1605,6 +1604,7 @@
 			"b4fb33600b9c",
 			"b5bb13d493bc",
 			"b654e62938f9",
+			"b6de8822e394",
 			"bbd92737a0fb",
 			"bf8c076a1469",
 			"ce16c718bfe9",
@@ -1748,6 +1748,12 @@
 				"src/server.ts"
 			],
 			"reason": "counter-store repoint: server.ts boot gauge/counter imports moved from lazy counters.ts loads to one static counter_store.ts import, which rewrote the enclosing boot statements' text; sites unchanged, count conserved or lower"
+		},
+		{
+			"files": [
+				"src/server.ts"
+			],
+			"reason": "P2-1: bindSocketListener's socket-mode console.warn now reports restrictUnixSocket problems — same count, moved"
 		}
 	]
 }

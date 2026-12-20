@@ -795,6 +795,9 @@ export const NEW_IN_V7: readonly string[] = [
 	'SERVER_SHUTDOWN_GRACE_MS',
 	'TRUSTED_PROXY_HOPS',
 	'TRUSTED_PROXY_TRANSPORT',
+	// P2-1: who may connect to the socket / which TCP peers are the proxy.
+	'SERVER_UNIX_SOCKET_GROUP',
+	'TRUSTED_PROXY_ADDRESSES',
 	'DEDALO_DEV_MODE',
 	'DEDALO_DEBUG_API_ERRORS',
 	'DEDALO_ACCESS_LOG',

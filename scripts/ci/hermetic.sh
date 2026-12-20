@@ -355,6 +355,7 @@ HERMETIC_TRIPWIRES=(
 	test/unit/maintenance_widget_get_value_tripwire.test.ts
 	test/unit/media_writer_discipline_tripwire.test.ts
 	test/unit/proxy_trust_tripwire.test.ts
+	test/unit/proxy_trust_peer_native.test.ts
 	test/unit/client_serving.test.ts
 	test/unit/docs_locator_shape_tripwire.test.ts
 	test/unit/docs_account_sql_tripwire.test.ts

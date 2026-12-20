@@ -67,6 +67,7 @@ const TRIPWIRES = [
 	'test/unit/install_seed_drift_tripwire.test.ts',
 	'test/unit/ip_address.test.ts',
 	'test/unit/proxy_trust_tripwire.test.ts',
+	'test/unit/proxy_trust_peer_native.test.ts',
 	'test/unit/password_cost_tripwire.test.ts',
 	'test/unit/config_docs_tripwire.test.ts',
 	'test/unit/production_doc_defaults_tripwire.test.ts',

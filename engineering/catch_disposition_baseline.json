@@ -401,7 +401,7 @@
 		"src/external/record_fields.ts": 1,
 		"src/external/search.ts": 1,
 		"src/external/shared_flight.ts": 1,
-		"src/server.ts": 39,
+		"src/server.ts": 38,
 		"src/write_process_boot.ts": 2,
 		"tools/tool_bibliography_acquisition/server/index.ts": 1,
 		"tools/tool_bibliography_acquisition/server/lib/extraction/parser-utils.ts": 1,
@@ -456,7 +456,7 @@
 	},
 	"summary": {
 		"files": 451,
-		"total": 1252,
+		"total": 1251,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
@@ -2343,6 +2343,7 @@
 			"0346ca72269e",
 			"0b5d03c4bd8f",
 			"107614b5b6c5",
+			"1e692f518b47",
 			"24f945d7dde1",
 			"24fb369964b3",
 			"3282cbf88c83",
@@ -2352,7 +2353,6 @@
 			"55b6a3947860",
 			"570a12af8a41",
 			"5ff5a869f551",
-			"658c525774b3",
 			"6b8cff54a76b",
 			"703f919d57fe",
 			"7feb2cdd6ea4",
@@ -2360,7 +2360,6 @@
 			"88e2c92f2ed0",
 			"925c035739aa",
 			"975b68d35250",
-			"9ab00929ec5a",
 			"9bbef4656bb2",
 			"a31995739eb5",
 			"ac50b501fd25",
@@ -2629,6 +2628,12 @@
 				"(freeze: 451 files)"
 			],
 			"reason": "Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q1.2/Q1.5/Q3.2/Q5.7): today's sites predate the gate and are frozen, not excused"
+		},
+		{
+			"files": [
+				"src/server.ts"
+			],
+			"reason": "P2-1: the socket chmod catch left server.ts for proxy_trust.restrictUnixSocket (fail-closed); server.ts 39->38, one handler re-fingerprinted by the edit around it — no new swallow"
 		}
 	]
 }

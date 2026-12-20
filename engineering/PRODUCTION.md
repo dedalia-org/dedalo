@@ -468,6 +468,23 @@ is why `deploy/nginx.simple.conf` (installer TLS mode 4 only) carries a
 `TRUSTED_PROXY_HOPS` (default 1) must equal the number of proxies appending
 X-Forwarded-For, or the login throttle keys on the wrong address.
 
+**Who may speak for the client (P2-1, 2026-12-20).** X-Forwarded-For is believed
+only from a peer that cannot be anyone but the proxy. Over the socket
+(`TRUSTED_PROXY_TRANSPORT=socket`, default) the engine sets it `0660` right after
+binding — owner + group (`SERVER_UNIX_SOCKET_GROUP`, else the group it is created
+with: the unit's service group, the container's shared gid 1000) — then measures
+reach: a socket any local account can open (mode not settable, or a world-writable
+file under an all-searchable chain) keeps serving but its header is NOT believed,
+and the boot log says why. A `SERVER_UNIX_SOCKET_GROUP` that names no group (looked up
+in `/etc/group`, then the name service) or that does not hold the engine's account
+(non-root) REFUSES the boot (exit 78): the proxy could not open the socket, and every
+request would 502 while the engine's own socket probes stay green. It was `0666` in `/tmp`: any local account could forge
+its address past the per-address login limit and into audit rows. Over TCP
+(`tcp`) the header is believed only from `TRUSTED_PROXY_ADDRESSES` (addresses /
+CIDR blocks); `tcp` with none declared REFUSES to start. Code:
+`src/core/edge/proxy_trust.ts`; gate: `test/unit/proxy_trust_peer_native.test.ts`
+(a forged XFF from an undeclared peer is ignored, on a real listener).
+
 **Where the client tree comes from.** On bare metal the `alias` above points at
 the checkout's `client/dedalo/` — the tree the engine itself runs from, so client
 and engine are one version by construction. The container stacks cannot do that:

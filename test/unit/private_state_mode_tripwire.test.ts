@@ -17,9 +17,10 @@
  * this in the shipped stacks; an operator bind-mounting /private, which the
  * Dockerfile's own comments contemplate, is where it bites.
  *
- * Measured 2026-08-31: under `umask 0027` Bun creates the socket 0750, and the
- * explicit chmod brings it to 0666 — so the narrow umask plus one targeted
- * grant gives the proxy exactly what it needs and nothing else.
+ * Measured 2026-08-31: under `umask 0027` Bun creates the socket 0750, and one
+ * explicit chmod grants what the proxy needs. Since P2-1 (2026-12-20) that grant
+ * is 0660 — owner + the group the deployment shares with the proxy — never
+ * world: a world-writable socket let any local account forge X-Forwarded-For.
  *
  * THE /tmp RACE. install.sh downloaded Docker's installer to the fixed path
  * `/tmp/dedalo_get-docker.sh` and executed it AS ROOT — CWE-377 on sticky /tmp,
@@ -30,9 +31,10 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { restrictUnixSocket, UNIX_SOCKET_MODE } from '../../src/core/edge/proxy_trust.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -58,16 +60,27 @@ describe('private state is not world-writable, and /tmp is not raced', () => {
 		expect(Number((umask as string).slice(-1)) & 0o2).toBe(0o2);
 	});
 
-	test('the socket gets its permission explicitly, where the file is known', () => {
-		const server = read('src/server.ts');
-		expect(
-			server,
-			'nothing grants the unix socket write permission — with a narrow umask every proxy ' +
-				'request becomes a 502',
-		).toMatch(/chmodSync\(socketPath, 0o666\)/);
-		// And it must not be fatal: a platform refusing chmod on a socket still serves.
-		const grant = server.slice(server.indexOf('chmodSync(socketPath'));
-		expect(grant.slice(0, 400)).toMatch(/catch/);
+	test('the socket gets its permission explicitly — 0660, never world — and a refusal is not fatal', () => {
+		// EXECUTED on a scratch file (P2-1, 2026-12-20): the grant is owner + group, so the
+		// proxy reaches the socket through the group the deployment shares with it (systemd
+		// Group=, the container's shared gid), and a local account outside it cannot forge
+		// X-Forwarded-For. The bind wiring itself: proxy_trust_peer_native.
+		expect(UNIX_SOCKET_MODE).toBe(0o660);
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_sock_mode_'));
+		try {
+			const file = join(dir, 'engine.sock');
+			writeFileSync(file, '', { mode: 0o600 });
+			const access = restrictUnixSocket(file, '');
+			expect(statSync(file).mode & 0o777).toBe(0o660);
+			expect(access.problems).toEqual([]);
+			// A platform refusing the chmod still serves: problems, not a throw — and the
+			// socket whose mode is unknown is NOT private (its header is not believed).
+			const refused = restrictUnixSocket(join(dir, 'vanished.sock'), '');
+			expect(refused.private).toBe(false);
+			expect(refused.problems.join('\n')).toContain('could not set mode 0660');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('the installer does not download to a predictable /tmp path (nor install Docker at all)', () => {
