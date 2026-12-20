@@ -53,6 +53,7 @@ import { readString } from '../../config/readers.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { publishTempAsync, writeTextFileDurablyAsync } from '../files/durable_async.ts';
@@ -711,7 +712,7 @@ async function runCopyExport(
 				message: `ontology export: ${copyProgramPathRefusal(temp)}`,
 			});
 		}
-		const copyCommand = `\\copy (${copySelect}) TO PROGRAM '${program}';`;
+		const copyCommand = `\\copy (${copySelect}) TO PROGRAM ${psqlCopyFile(program)};`;
 		const { exitCode, stderr } = await runCopy(copyCommand);
 		const failure =
 			exitCode !== 0
@@ -797,7 +798,7 @@ export async function exportToFile(
 		return response;
 	}
 
-	const copySelect = `SELECT ${MATRIX_COPY_COLUMNS.join(', ')} FROM "matrix_ontology" WHERE section_tipo = '${sectionTipo}'`;
+	const copySelect = `SELECT ${MATRIX_COPY_COLUMNS.join(', ')} FROM "matrix_ontology" WHERE section_tipo = ${pgLiteral(sectionTipo)}`;
 	// (!) A failed export THROWS (PHP parity — callers wrap in try/catch); the
 	// previous served file is untouched (U-21, atomic publish).
 	const { stderr } = await runCopyExport(copySelect, filePath, deps.runCopy ?? defaultCopyRunner);

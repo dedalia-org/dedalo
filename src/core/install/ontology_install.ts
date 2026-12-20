@@ -60,6 +60,7 @@ import {
 	readDdOntologyReferenceRows,
 } from '../db/dd_ontology.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgLiteral } from '../db/pg_quote.ts';
 import {
 	DirectoryBarrier,
 	fsyncFile,
@@ -599,7 +600,7 @@ async function tldInstalled(conn: DbConnDescriptor, tld: string): Promise<boolea
 	if (!/^[a-z][a-z0-9_]*$/.test(tld)) return false;
 	const probe = await runPsqlScript(
 		conn,
-		`SELECT EXISTS (SELECT 1 FROM matrix_ontology WHERE section_tipo = '${tld}0')`,
+		`SELECT EXISTS (SELECT 1 FROM matrix_ontology WHERE section_tipo = ${pgLiteral(`${tld}0`)})`,
 		{ flags: ['-tA'] },
 	);
 	if (probe.exitCode !== 0 || probe.stdout.trim() !== 't') return false;

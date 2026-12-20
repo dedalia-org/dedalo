@@ -515,7 +515,9 @@ const T2_UNRESOLVED_OWNER_TARGETS: Readonly<Record<string, { targets: number; re
  * enumerated with its write-shape count and the ENCODING GUARANTEE that makes
  * the channel safe: values reach Postgres verbatim inside quoted literals (psql
  * substitutes nothing inside '…' / $tag$…$tag$; there is no Bun type inference,
- * so the ::text::jsonb bind trap does not exist on this channel).
+ * so the ::text::jsonb bind trap does not exist on this channel), and every
+ * such literal / identifier is built by src/core/db/pg_quote.ts — correct under
+ * either standard_conforming_strings — never by hand (pg_quote_tripwire leg 2).
  *
  * A psql-channel file may not ALSO import the pool (asserted): one channel per
  * file is what makes this attribution exact.

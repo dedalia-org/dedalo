@@ -42,6 +42,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { pgLiteral, pgLiteralList } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { CORE_ONTOLOGY_TLDS } from '../ontology/core_tlds.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
@@ -91,7 +92,7 @@ function assertInstallId(installId: string): void {
 /** The SQL that stamps the current database with `installId` (appended to the seed's transaction). */
 function installStampSql(installId: string): string {
 	assertInstallId(installId);
-	return `\nDO $stamp$ BEGIN EXECUTE format('COMMENT ON DATABASE %I IS %L', current_database(), '${INSTALL_STAMP_PREFIX}${installId}'); END $stamp$;\n`;
+	return `\nDO $stamp$ BEGIN EXECUTE format('COMMENT ON DATABASE %I IS %L', current_database(), ${pgLiteral(`${INSTALL_STAMP_PREFIX}${installId}`)}); END $stamp$;\n`;
 }
 
 /** The step's answer on the ONLY path that returns: restored (every refusal throws). */
@@ -365,7 +366,7 @@ const USER_NAMESPACE = `n.nspname NOT IN ('pg_catalog', 'information_schema')
 
 /** `<alias>` is not a member of an extension (pg_depend deptype 'e'). */
 function notExtensionMember(catalog: string, oid: string): string {
-	return `NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = '${catalog}'::regclass AND d.objid = ${oid} AND d.deptype = 'e')`;
+	return `NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = ${pgLiteral(catalog)}::regclass AND d.objid = ${oid} AND d.deptype = 'e')`;
 }
 
 /** Every user object of the database, `kind:name`, one per row. */
@@ -398,8 +399,7 @@ async function installerSessions(
 	conn: DbConnDescriptor,
 	ownAppName: string | undefined,
 ): Promise<{ seed: number | null; seedInstallId: string | null; others: number[] }> {
-	const own =
-		ownAppName === undefined ? '' : ` AND application_name <> '${ownAppName.replace(/'/g, "''")}'`;
+	const own = ownAppName === undefined ? '' : ` AND application_name <> ${pgLiteral(ownAppName)}`;
 	const rows = await scalar(
 		conn,
 		`SELECT coalesce(string_agg(pid || ':' || application_name, ','), '') FROM pg_stat_activity
@@ -453,7 +453,7 @@ export async function inspectTargetDatabase(
 	if ((await scalar(conn, 'SELECT 1')) === null) {
 		const maintenance = await scalar(
 			conn,
-			`SELECT count(*) FROM pg_database WHERE datname = '${conn.database.replace(/'/g, "''")}'`,
+			`SELECT count(*) FROM pg_database WHERE datname = ${pgLiteral(conn.database)}`,
 			'postgres',
 		);
 		return { ...absent, reachable: maintenance !== null, exists: maintenance === '1' };
@@ -523,7 +523,7 @@ export async function endSeedRestore(conn: DbConnDescriptor, installId: string):
 		   FROM (SELECT pid, pg_terminate_backend(pid, 5000) AS ended
 		           FROM (SELECT pid FROM pg_stat_activity
 		                  WHERE datname = current_database() AND pid <> pg_backend_pid()
-		                    AND application_name = '${name}' OFFSET 0) AS mine) AS done`,
+		                    AND application_name = ${pgLiteral(name)} OFFSET 0) AS mine) AS done`,
 	);
 	return (ended ?? '')
 		.split(',')
@@ -640,7 +640,7 @@ export async function searchStoreStampsOf(
 				message: `db_restore: search store name '${store}' is outside [a-z_]`,
 			});
 		}
-		return `'${store}'`;
+		return pgLiteral(store);
 	});
 	const json = await scalar(
 		conn,
@@ -964,16 +964,15 @@ export async function resetDatabaseToEmpty(
 		);
 	}
 	const lockTimeoutMs = resetLockTimeoutMs(options);
-	const keep =
-		preexistingExtensions.map((name) => `'${name.replace(/'/g, "''")}'`).join(',') || "''";
+	const keep = pgLiteralList(preexistingExtensions) || "''";
 	const expected = `${INSTALL_STAMP_PREFIX}${installId}`;
 	const sql = `BEGIN;
-SET LOCAL lock_timeout = '${lockTimeoutMs}ms';
+SET LOCAL lock_timeout = ${pgLiteral(`${lockTimeoutMs}ms`)};
 DO $reset$
 DECLARE r record;
 BEGIN
   IF coalesce((SELECT shobj_description(d.oid, 'pg_database') FROM pg_database d
-                WHERE d.datname = current_database()), '') <> '${expected}' THEN
+                WHERE d.datname = current_database()), '') <> ${pgLiteral(expected)} THEN
     RAISE EXCEPTION 'the database is not stamped by this install — refusing to reset it';
   END IF;
   FOR r IN SELECT extname FROM pg_extension WHERE extname NOT IN (${keep}) LOOP

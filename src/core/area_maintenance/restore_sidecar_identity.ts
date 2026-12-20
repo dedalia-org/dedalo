@@ -32,6 +32,7 @@
  * ONE CHANNEL, as the door: psql against explicit descriptors, never the pool.
  */
 
+import { pgIdent, pgLiteral } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DbConnDescriptor, runPsqlScript } from '../install/pg_exec.ts';
 
@@ -61,10 +62,6 @@ export interface IdentityContext {
 	readonly maintenanceDatabase: string;
 }
 
-function sqlLiteral(value: string): string {
-	return `'${value.replace(/'/g, "''")}'`;
-}
-
 /**
  * One JSON object per database. `to_jsonb(d)` reads the locale columns whatever
  * the server version calls them (datlocale on 17+, daticulocale on 15–16).
@@ -84,7 +81,7 @@ function identityQuery(name: string): string {
 		'grantable', a.is_grantable,
 		'is_owner', a.grantee = d.datdba) ORDER BY a.grantee, a.privilege_type), '[]'::json)
 		FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a)
-) FROM pg_database d WHERE d.datname = ${sqlLiteral(name)}`;
+) FROM pg_database d WHERE d.datname = ${pgLiteral(name)}`;
 }
 
 /** The identity of `name`, or null when no such database exists. */
@@ -108,12 +105,12 @@ export async function readDatabaseIdentity(
 
 /** The locale clause for the target's provider (libc / icu / builtin). */
 function localeClause(identity: DatabaseIdentity): string {
-	const libc = `LC_COLLATE ${sqlLiteral(identity.collate)} LC_CTYPE ${sqlLiteral(identity.ctype)}`;
+	const libc = `LC_COLLATE ${pgLiteral(identity.collate)} LC_CTYPE ${pgLiteral(identity.ctype)}`;
 	if (identity.provider === 'i') {
-		return `LOCALE_PROVIDER icu ICU_LOCALE ${sqlLiteral(identity.providerLocale)} ${libc}`;
+		return `LOCALE_PROVIDER icu ICU_LOCALE ${pgLiteral(identity.providerLocale)} ${libc}`;
 	}
 	if (identity.provider === 'b') {
-		return `LOCALE_PROVIDER builtin BUILTIN_LOCALE ${sqlLiteral(identity.providerLocale)} ${libc}`;
+		return `LOCALE_PROVIDER builtin BUILTIN_LOCALE ${pgLiteral(identity.providerLocale)} ${libc}`;
 	}
 	return libc;
 }
@@ -125,7 +122,7 @@ export function createSidecarStatement(
 	target: DatabaseIdentity | null,
 ): string {
 	const locale = target === null ? '' : ` ${localeClause(target)}`;
-	return `CREATE DATABASE "${sidecar}" TEMPLATE template0 OWNER ${ownerIdentifier} ENCODING 'UTF8'${locale}`;
+	return `CREATE DATABASE ${pgIdent(sidecar)} TEMPLATE template0 OWNER ${ownerIdentifier} ENCODING 'UTF8'${locale}`;
 }
 
 /** The ACL the sidecar must carry, minus the sidecar owner's own (implicit) entries. */
@@ -141,10 +138,10 @@ export function expectedAcl(
 /** REVOKE everything from PUBLIC, then GRANT each expected entry. */
 export function aclStatements(sidecar: string, expected: readonly AclEntry[]): string {
 	return [
-		`REVOKE ALL ON DATABASE "${sidecar}" FROM PUBLIC;`,
+		`REVOKE ALL ON DATABASE ${pgIdent(sidecar)} FROM PUBLIC;`,
 		...expected.map(
 			(entry) =>
-				`GRANT ${entry.privilege} ON DATABASE "${sidecar}" TO ${entry.grantee}${entry.grantable ? ' WITH GRANT OPTION' : ''};`,
+				`GRANT ${entry.privilege} ON DATABASE ${pgIdent(sidecar)} TO ${entry.grantee}${entry.grantable ? ' WITH GRANT OPTION' : ''};`,
 		),
 	].join('\n');
 }

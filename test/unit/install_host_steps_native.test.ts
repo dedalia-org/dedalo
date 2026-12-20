@@ -71,6 +71,7 @@ import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
+import { pgIdent } from '../../src/core/db/pg_quote.ts';
 import type {
 	ExecCommand,
 	HostCommand,
@@ -94,10 +95,7 @@ import { hostReview, hostTable } from '../../src/core/install/host/host_table.ts
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { osRowById, supportedOsList } from '../../src/core/install/host/os_support.ts';
 import { sitePath } from '../../src/core/install/host/production/common.ts';
-import {
-	databaseCommands,
-	sqlIdentifier,
-} from '../../src/core/install/host/production/database.ts';
+import { databaseCommands } from '../../src/core/install/host/production/database.ts';
 import {
 	abortRequest,
 	engineAnswers,
@@ -631,11 +629,11 @@ function stdinSql(host: ScratchHost, argv: string): string[] {
 }
 
 /** The statements host_database runs as postgres, by name (production/database.ts). */
-const CREATE_ROLE = `CREATE ROLE ${sqlIdentifier(`ded_${INSTANCE}`)} LOGIN;\n`;
-const CREATE_DATABASE = `CREATE DATABASE ${sqlIdentifier(DB)} OWNER ${sqlIdentifier(`ded_${INSTANCE}`)} ENCODING 'UTF8' TEMPLATE template0;\n`;
-const CONNECT_ONLY = `REVOKE CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(DB)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(DB)} TO ${sqlIdentifier(`ded_${INSTANCE}`)};\n`;
-const DROP_DATABASE = `DROP DATABASE ${sqlIdentifier(DB)};\n`;
-const DROP_ROLE = `DROP ROLE ${sqlIdentifier(`ded_${INSTANCE}`)};\n`;
+const CREATE_ROLE = `CREATE ROLE ${pgIdent(`ded_${INSTANCE}`)} LOGIN;\n`;
+const CREATE_DATABASE = `CREATE DATABASE ${pgIdent(DB)} OWNER ${pgIdent(`ded_${INSTANCE}`)} ENCODING 'UTF8' TEMPLATE template0;\n`;
+const CONNECT_ONLY = `REVOKE CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} TO ${pgIdent(`ded_${INSTANCE}`)};\n`;
+const DROP_DATABASE = `DROP DATABASE ${pgIdent(DB)};\n`;
+const DROP_ROLE = `DROP ROLE ${pgIdent(`ded_${INSTANCE}`)};\n`;
 
 describe('abort undoes only what this install created (e)', () => {
 	test('a COMPLETE install: only the host steps after the engine are undone; the instance and every decoy survive', async () => {

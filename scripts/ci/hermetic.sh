@@ -347,6 +347,7 @@ HERMETIC_TRIPWIRES=(
 	test/unit/path_confinement_native.test.ts
 	test/unit/authoritative_reader_registry.test.ts
 	test/unit/peer_boot_closure_tripwire.test.ts
+	test/unit/pg_quote_tripwire.test.ts
 	test/unit/log_section_policy_tripwire.test.ts
 	test/unit/password_cost_tripwire.test.ts
 	test/unit/section_id_int_tripwire.test.ts

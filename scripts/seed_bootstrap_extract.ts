@@ -38,6 +38,7 @@ import { gunzipSync } from 'node:zlib';
 import { projectRoot } from '../src/config/env.ts';
 import { ddOntologyScaffoldQuery } from '../src/core/db/dd_ontology.ts';
 import { MATRIX_COPY_COLUMNS } from '../src/core/db/matrix_write.ts';
+import { pgIdent, pgLiteralList } from '../src/core/db/pg_quote.ts';
 import { CORE_HIERARCHIES } from '../src/core/install/hierarchy_meta.ts';
 import { resolvePgBinary } from '../src/core/install/pg_bin.ts';
 import { connArgs, connFromConfig, pgClientEnv, runPsql } from '../src/core/install/pg_exec.ts';
@@ -158,7 +159,10 @@ try {
 		.split('\n')
 		.filter(Boolean);
 	if (orphans.length > 0) {
-		await psql(scratch.name, ['-c', orphans.map((name) => `DROP SEQUENCE "${name}";`).join(' ')]);
+		await psql(scratch.name, [
+			'-c',
+			orphans.map((name) => `DROP SEQUENCE ${pgIdent(name)};`).join(' '),
+		]);
 	}
 	console.log(`dropped ${orphans.length} orphan sequence(s): ${orphans.join(', ')}`);
 
@@ -169,7 +173,7 @@ try {
 	await psql(scratch.name, [
 		'-1',
 		'-c',
-		`DELETE FROM matrix_hierarchy_main WHERE lower(COALESCE(string->'hierarchy6'->0->>'value', '')) NOT IN (${allowed.map((tld) => `'${tld}'`).join(',')});
+		`DELETE FROM matrix_hierarchy_main WHERE lower(COALESCE(string->'hierarchy6'->0->>'value', '')) NOT IN (${pgLiteralList(allowed)});
 		 UPDATE matrix_hierarchy_main SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object(
 			'hierarchy4', jsonb_build_array(jsonb_build_object('id', 1, 'type', 'dd151', 'section_id', 2, 'section_tipo', 'dd64', 'from_component_tipo', 'hierarchy4')),
 			'hierarchy125', jsonb_build_array(jsonb_build_object('id', 1, 'type', 'dd151', 'section_id', 2, 'section_tipo', 'dd64', 'from_component_tipo', 'hierarchy125')));`,

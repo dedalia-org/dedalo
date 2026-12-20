@@ -123,6 +123,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readEnv } from '../src/config/env.ts';
+import { pgIdent, pgLiteral } from '../src/core/db/pg_quote.ts';
 // DB-free ON PURPOSE (see that module's header): the provenance check below must
 // name the marker table WITHOUT importing the marker module, whose postgres.ts
 // import connects the pool at module scope — a session held on the target makes
@@ -424,7 +425,7 @@ switch (provenance.state) {
 						? `its '${TEST_MARKER_TABLE}' row does not carry the purpose sentence this engine ships — the marker was not written by this script (a hand-made table, or a different engine version)`
 						: `its '${TEST_MARKER_TABLE}' row names database '${provenance.markerDatabase}', not '${testDb}' — a test-database dump restored somewhere it does not belong. Investigate the misrouted restore before anything else`;
 		console.error(
-			`REFUSING to DROP database '${testDb}': ${why}. Nothing was dropped, nothing was written. If it truly is disposable, re-run with --force; otherwise point DEDALO_TEST_DATABASE elsewhere.`,
+			`REFUSING to DROP database ${pgLiteral(testDb)}: ${why}. Nothing was dropped, nothing was written. If it truly is disposable, re-run with --force; otherwise point DEDALO_TEST_DATABASE elsewhere.`,
 		);
 		process.exit(1);
 	}
@@ -504,11 +505,11 @@ console.log(`[test-db] rebuilding '${testDb}' (application DB '${appDb}' is neve
 //
 // This is the generic-TLD law applied to the DATABASE: the suite builds the situation it
 // tests instead of borrowing the host's.
-await psql('postgres', ['-c', `DROP DATABASE IF EXISTS "${testDb}"`]);
+await psql('postgres', ['-c', `DROP DATABASE IF EXISTS ${pgIdent(testDb)}`]);
 await psql('postgres', [
 	'-c',
-	`CREATE DATABASE "${testDb}" TEMPLATE template0 ENCODING 'UTF8' ` +
-		`LOCALE_PROVIDER icu ICU_LOCALE '${SUITE_ICU_LOCALE}' LC_COLLATE 'C' LC_CTYPE 'C'`,
+	`CREATE DATABASE ${pgIdent(testDb)} TEMPLATE template0 ENCODING 'UTF8' ` +
+		`LOCALE_PROVIDER icu ICU_LOCALE ${pgLiteral(SUITE_ICU_LOCALE)} LC_COLLATE 'C' LC_CTYPE 'C'`,
 ]);
 
 // 2. The install seed THROUGH THE INSTALLER'S RESTORE DOOR — the same
@@ -766,7 +767,7 @@ await psql(
 	ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO dedalo_test_ro;\n`,
 );
 console.log(
-	`[test-db] read-only role 'dedalo_test_ro' ensured and granted SELECT on '${testDb}' (fixed non-secret credential; the database is disposable by declaration)`,
+	`[test-db] read-only role 'dedalo_test_ro' ensured and granted SELECT on ${pgLiteral(testDb)} (fixed non-secret credential; the database is disposable by declaration)`,
 );
 
 // 6. THE TEST CORPUS IS **NOT** SEEDED HERE — and that is the design, not an

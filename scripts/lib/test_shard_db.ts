@@ -82,6 +82,7 @@
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
+import { pgIdent } from '../../src/core/db/pg_quote.ts';
 // DB-free ON PURPOSE (see that module's header): the marker is named through
 // the constant, never the literal (test_db_marker_tripwire rule 5), and never
 // through the marker module itself (its postgres.ts import connects the pool
@@ -288,12 +289,12 @@ export async function provisionShardDatabase(template: string, shard: number): P
 	for (const line of killed) {
 		console.log(`[shard-db] terminated template backend: ${line}`);
 	}
-	await psql('postgres', ['-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`]);
+	await psql('postgres', ['-c', `DROP DATABASE IF EXISTS ${pgIdent(name)} WITH (FORCE)`]);
 	// FILE_COPY, explicitly — see the header for why the WAL_LOG default is
 	// wrong here and why the physical copy sidesteps re-derivation entirely.
 	await psql('postgres', [
 		'-c',
-		`CREATE DATABASE "${name}" TEMPLATE "${template}" STRATEGY = FILE_COPY`,
+		`CREATE DATABASE ${pgIdent(name)} TEMPLATE ${pgIdent(template)} STRATEGY = FILE_COPY`,
 	]);
 	// The clone's marker row still names the TEMPLATE — the 'misrouted' state
 	// every test-data writer refuses. Rewrite it to name the clone itself:
@@ -407,7 +408,7 @@ export function treeFingerprint(root: string): string | null {
 
 /** DROP one clone — call ONLY after `probeProvenance` answered 'marked'. */
 export async function dropShardDatabase(name: string): Promise<void> {
-	await psql('postgres', ['-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`]);
+	await psql('postgres', ['-c', `DROP DATABASE IF EXISTS ${pgIdent(name)} WITH (FORCE)`]);
 }
 
 // ── media twin ───────────────────────────────────────────────────────────────

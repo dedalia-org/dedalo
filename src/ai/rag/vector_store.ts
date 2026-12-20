@@ -48,6 +48,7 @@ import {
 } from '../../config/pg_transport.ts';
 import { readString } from '../../config/readers.ts';
 import { suitePoolRefusal } from '../../config/suite_database.ts';
+import { pgLiteral } from '../../core/db/pg_quote.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { currentDataLang } from '../../core/resolve/request_lang.ts';
 import { boundedRowLimit } from '../bounds.ts';
@@ -151,7 +152,7 @@ export async function ensureModelPartition(model: string): Promise<void> {
 	await assertTestRagDatabase(ragSql, 'ensureModelPartition');
 	const partition = partitionNameFor(model);
 	await ragSql.unsafe(
-		`CREATE TABLE IF NOT EXISTS "${partition}" PARTITION OF rag_embeddings FOR VALUES IN ('${model.replace(/'/g, "''")}')`,
+		`CREATE TABLE IF NOT EXISTS "${partition}" PARTITION OF rag_embeddings FOR VALUES IN (${pgLiteral(model)})`,
 	);
 }
 

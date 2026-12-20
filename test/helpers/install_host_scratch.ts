@@ -1358,8 +1358,8 @@ export function stackResponses(
  * logged command that matches none of these changed something — the gates hold
  * every such command to the Review's list.
  */
-/** A SQL string literal (sqlLiteral: quotes doubled), as a regex source. */
-const SQL_LITERAL = "'(?:[^']|'')*'";
+/** A SQL string literal (pg_quote.pgLiteral: quotes doubled; `E'…'` when it holds a backslash), as a regex source. */
+const SQL_LITERAL = "E?'(?:[^']|'')*'";
 
 /** facts.ts pgObjectFacts' statement: does the database / the role exist (counts). */
 const FACTS_PG_OBJECTS = `SELECT \\(SELECT count\\(\\*\\) FROM pg_database WHERE datname = ${SQL_LITERAL}\\) \\|\\| ' ' \\|\\| \\(SELECT count\\(\\*\\) FROM pg_roles WHERE rolname = ${SQL_LITERAL}\\)`;

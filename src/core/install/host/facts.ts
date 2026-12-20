@@ -16,6 +16,7 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { pgLiteral } from '../../db/pg_quote.ts';
 import type { InstallAnswers } from '../install_plan.ts';
 import { type FirewallFacts, parseUfwStatus, words } from './firewall.ts';
 import type { HostFs } from './fs.ts';
@@ -357,11 +358,6 @@ async function pgClusterFacts(
 		.map((cols) => ({ version: cols[0] as string, port: cols[2] as string }));
 }
 
-/** A SQL string literal (the names are validated by the plan; quotes doubled anyway). */
-export function sqlLiteral(value: string): string {
-	return `'${value.replace(/'/g, "''")}'`;
-}
-
 /** Does the database / the role exist? (PostgreSQL running; null each when it is not.) */
 async function pgObjectFacts(
 	runner: CommandRunner,
@@ -370,7 +366,7 @@ async function pgObjectFacts(
 	running: boolean,
 ): Promise<{ dbExists: boolean | null; roleExists: boolean | null }> {
 	if (!running) return { dbExists: null, roleExists: null };
-	const sql = `SELECT (SELECT count(*) FROM pg_database WHERE datname = ${sqlLiteral(answers.db_database)}) || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = ${sqlLiteral(answers.db_username)})`;
+	const sql = `SELECT (SELECT count(*) FROM pg_database WHERE datname = ${pgLiteral(answers.db_database)}) || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = ${pgLiteral(answers.db_username)})`;
 	const result = await probe(runner, [
 		binaryOf(row, 'runuser'),
 		'-u',

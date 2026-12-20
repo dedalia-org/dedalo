@@ -6,6 +6,7 @@
 import { config } from '../../../config/config.ts';
 import { readString } from '../../../config/readers.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
+import { pgLiteral } from '../../db/pg_quote.ts';
 import { DedaloError, isDedaloError, ok } from '../../errors/index.ts';
 import { publicOrigin, publicOriginIsLocal } from '../../resolve/public_origin.ts';
 import {
@@ -34,8 +35,7 @@ export function resolveSqlForDisplay(sql: string, params: readonly unknown[]): s
 	let resolved = sql;
 	for (let i = params.length; i >= 1; i--) {
 		const param = params[i - 1];
-		const literal =
-			typeof param === 'number' ? String(param) : `'${String(param).replace(/'/g, "''")}'`;
+		const literal = typeof param === 'number' ? String(param) : pgLiteral(String(param));
 		resolved = resolved.replaceAll(`$${i}`, literal);
 	}
 	return resolved;

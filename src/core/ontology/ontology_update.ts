@@ -61,6 +61,7 @@ import {
 } from '../db/dd_ontology.ts';
 import { MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgIdent, pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/index.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from '../install/pg_exec.ts';
 import { engineOwnsInstall } from '../update/ownership.ts';
@@ -514,9 +515,9 @@ export async function snapshotTableRows(
 	// data_io.ts exportToFile. A `:'tipo'` here reaches the server literally and
 	// fails with "syntax error at or near :".
 	if (sectionTipo !== null && !isSafeSectionTipo(sectionTipo)) return false;
-	const columns = MATRIX_COPY_COLUMNS.map((column) => `"${column}"`).join(',');
-	const where = sectionTipo === null ? '' : ` WHERE section_tipo = '${sectionTipo}'`;
-	const copy = `\\copy (SELECT ${columns} FROM "${table}"${where} ORDER BY section_id ASC) TO '${outFile}'`;
+	const columns = MATRIX_COPY_COLUMNS.map(pgIdent).join(',');
+	const where = sectionTipo === null ? '' : ` WHERE section_tipo = ${pgLiteral(sectionTipo)}`;
+	const copy = `\\copy (SELECT ${columns} FROM ${pgIdent(table)}${where} ORDER BY section_id ASC) TO ${psqlCopyFile(outFile)}`;
 	const run = await runPsqlScript(conn, copy);
 	return run.exitCode === 0;
 }

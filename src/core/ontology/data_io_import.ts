@@ -50,6 +50,7 @@ import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { isSecureUpdateSource } from '../../config/readers.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgIdent, pgLiteral, pgLiteralList, psqlCopyFile } from '../db/pg_quote.ts';
 import {
 	connFromConfig,
 	type DbConnDescriptor,
@@ -635,14 +636,14 @@ async function uncompressedCopyFile(
  * The two lines that load a staged `.copy` into a transaction-local stage table
  * shaped like `table` — shared by the scoped import and the import census
  * (`stagedOntologyDiff`), so both read the file through the same statement.
- * `uncompressed` is a regex-screened, confined path (psql cannot interpolate
- * inside a `\copy` argument).
+ * `uncompressed` is a regex-screened, confined path, quoted for psql's `\copy`
+ * lexer by pg_quote.psqlCopyFile (psql cannot interpolate inside it).
  */
 function stageCopyLines(table: string, uncompressed: string): string[] {
-	const columnsList = MATRIX_COPY_COLUMNS.map((column) => `"${column}"`).join(',');
+	const columnsList = MATRIX_COPY_COLUMNS.map(pgIdent).join(',');
 	return [
-		`CREATE TEMP TABLE dd_import_stage (LIKE "${table}" INCLUDING DEFAULTS) ON COMMIT DROP;`,
-		`\\copy dd_import_stage (${columnsList}) FROM '${uncompressed}'`,
+		`CREATE TEMP TABLE dd_import_stage (LIKE ${pgIdent(table)} INCLUDING DEFAULTS) ON COMMIT DROP;`,
+		`\\copy dd_import_stage (${columnsList}) FROM ${psqlCopyFile(uncompressed)}`,
 	];
 }
 
@@ -710,23 +711,23 @@ export async function importFromCopyFile(
 		// a duplication. The whole-table path (matrix_dd) has no single target tipo
 		// and keeps the direct COPY.
 		const uncompressed = source.path;
-		const columnsList = MATRIX_COPY_COLUMNS.map((column) => `"${column}"`).join(',');
+		const columnsList = MATRIX_COPY_COLUMNS.map(pgIdent).join(',');
 		const projected = MATRIX_COPY_COLUMNS.map((column) =>
-			column === 'section_tipo' ? `:'tipo'` : `"${column}"`,
+			column === 'section_tipo' ? `:'tipo'` : pgIdent(column),
 		).join(',');
 		const script = deleteTable
 			? [
 					'BEGIN;',
-					`DELETE FROM "${options.matrixTable}";`,
-					`\\copy "${options.matrixTable}" (${columnsList}) FROM '${uncompressed}'`,
+					`DELETE FROM ${pgIdent(options.matrixTable)};`,
+					`\\copy ${pgIdent(options.matrixTable)} (${columnsList}) FROM ${psqlCopyFile(uncompressed)}`,
 					'COMMIT;',
 					'',
 				].join('\n')
 			: [
 					'BEGIN;',
-					`DELETE FROM "${options.matrixTable}" WHERE section_tipo = :'tipo';`,
+					`DELETE FROM ${pgIdent(options.matrixTable)} WHERE section_tipo = :'tipo';`,
 					...stageCopyLines(options.matrixTable, uncompressed),
-					`INSERT INTO "${options.matrixTable}" (${columnsList}) SELECT ${projected} FROM dd_import_stage;`,
+					`INSERT INTO ${pgIdent(options.matrixTable)} (${columnsList}) SELECT ${projected} FROM dd_import_stage;`,
 					'COMMIT;',
 					'',
 				].join('\n');
@@ -754,7 +755,7 @@ export async function importFromCopyFile(
 		// -- sequence bump (PHP parity; non-fatal)
 		const setval = await runPsqlScript(
 			conn,
-			`SELECT setval('${options.matrixTable}_id_seq', (SELECT MAX(id) FROM "${options.matrixTable}")+1);`,
+			`SELECT setval(${pgLiteral(pgIdent(`${options.matrixTable}_id_seq`))}, (SELECT MAX(id) FROM ${pgIdent(options.matrixTable)})+1);`,
 		);
 		if (setval.exitCode !== 0) {
 			console.warn(`[data_io_import] sequence bump failed (non-fatal): ${setval.stderr.trim()}`);
@@ -865,8 +866,7 @@ export async function countRecordsBySectionTipo(
 	if (tipos.length === 0) return {};
 	const safeTables = tables.filter((table) => /^[a-z_]+$/.test(table));
 	if (!tipos.every(isSafeSectionTipo) || safeTables.length === 0) return null;
-	const array = (values: readonly string[]) =>
-		`ARRAY[${values.map((value) => `'${value}'`).join(',')}]::text[]`;
+	const array = (values: readonly string[]) => `ARRAY[${pgLiteralList(values)}]::text[]`;
 	const script = `BEGIN READ ONLY;
 SELECT coalesce(json_object_agg(tipo, n), '{}'::json) FROM (
   SELECT s.tipo, sum((xpath('/row/c/text()', query_to_xml(
@@ -899,7 +899,7 @@ export async function consolidateSectionCounter(
 ): Promise<boolean> {
 	if (!isSafeSectionTipo(sectionTipo) || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(matrixTable))
 		return false;
-	// The already-validated tipo is inlined as a quoted literal (psql never
+	// The already-validated tipo is inlined as a pg_quote literal (psql never
 	// substitutes inside one) — no `-v tipo=` variable for a one-statement script.
 	// High-water mark, not MAX(live section_id) — see hierarchy_import and
 	// matrix_write.ts counterFloorExpression (P0-14): a counter row this CREATES
@@ -907,7 +907,7 @@ export async function consolidateSectionCounter(
 	const sql = `INSERT INTO matrix_counter (tipo, value)
 SELECT live.section_tipo,
        GREATEST(live.max_id, COALESCE((SELECT MAX(tm.section_id) FROM matrix_time_machine tm WHERE tm.section_tipo = live.section_tipo), 0))
-  FROM (SELECT section_tipo, MAX(section_id) AS max_id FROM "${matrixTable}" WHERE section_tipo = '${sectionTipo}' GROUP BY section_tipo) live
+  FROM (SELECT section_tipo, MAX(section_id) AS max_id FROM ${pgIdent(matrixTable)} WHERE section_tipo = ${pgLiteral(sectionTipo)} GROUP BY section_tipo) live
 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter.value, EXCLUDED.value);`;
 	const run = await runPsqlScript(conn, sql);
 	return run.exitCode === 0;
@@ -973,14 +973,14 @@ export async function normalizeOntologyTld(
 	//     component (its ontology5 term).
 	const statement = `WITH upd AS (
   UPDATE "matrix_ontology"
-     SET "string" = jsonb_set("string", '{${ONTOLOGY_TLD}}', '${item}'::jsonb)
-   WHERE section_tipo = '${sectionTipo}'
+     SET "string" = jsonb_set("string", '{${ONTOLOGY_TLD}}', ${pgLiteral(item)}::jsonb)
+   WHERE section_tipo = ${pgLiteral(sectionTipo)}
      AND jsonb_typeof("string") = 'object'
      AND EXISTS (
            SELECT 1 FROM jsonb_object_keys("string") AS k(key)
             WHERE k.key <> '${ONTOLOGY_TLD}'
          )
-     AND ("string"->'${ONTOLOGY_TLD}'->0->>'value') IS DISTINCT FROM '${tld}'
+     AND ("string"->'${ONTOLOGY_TLD}'->0->>'value') IS DISTINCT FROM ${pgLiteral(tld)}
   RETURNING 1
 ) SELECT count(*) FROM upd;`;
 	// runPsqlScript's `-X`: a server-side ~/.psqlrc (\timing, \pset …) prints banners

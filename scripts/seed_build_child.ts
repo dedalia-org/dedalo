@@ -30,6 +30,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { pgIdent, pgLiteral } from '../src/core/db/pg_quote.ts';
 import type { ChildAnswer, CompilePlan, VerifyPlan } from '../src/core/install/seed_build.ts';
 
 const answer: ChildAnswer = { ok: false, checks: [], errors: [] };
@@ -76,7 +77,7 @@ async function guard(plan: CompilePlan | VerifyPlan): Promise<void> {
 	const probe = await runPsql(connFromConfig(), [
 		'-X',
 		'-tAc',
-		`SELECT to_regclass('public.${SEED_BUILD_MARKER_TABLE}') IS NOT NULL`,
+		`SELECT to_regclass(${pgLiteral(`public.${SEED_BUILD_MARKER_TABLE}`)}) IS NOT NULL`,
 	]);
 	if (probe.exitCode !== 0 || probe.stdout.trim() !== 't') {
 		refuse(`'${plan.database}' carries no ${SEED_BUILD_MARKER_TABLE} — refusing to write`);
@@ -179,7 +180,7 @@ async function verify(plan: VerifyPlan): Promise<void> {
 	await ensureSearchStores();
 	const { sql } = await import('../src/core/db/postgres.ts');
 	for (const { store, stamp } of declaredSearchStoreDerivations()) {
-		const [row] = (await sql.unsafe(`SELECT count(*)::int AS n FROM "${store}"`, [])) as {
+		const [row] = (await sql.unsafe(`SELECT count(*)::int AS n FROM ${pgIdent(store)}`, [])) as {
 			n: number;
 		}[];
 		if ((row?.n ?? 0) > 0)

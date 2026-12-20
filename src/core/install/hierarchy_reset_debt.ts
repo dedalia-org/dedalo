@@ -66,6 +66,7 @@
 import { createReadStream } from 'node:fs';
 import { createGunzip } from 'node:zlib';
 import { config } from '../../config/config.ts';
+import { pgIdent, pgLiteral, pgLiteralList } from '../db/pg_quote.ts';
 import {
 	activityTable,
 	ensureDiffusionActivityTable,
@@ -200,7 +201,7 @@ async function liveRecords(
 
 /** The sections as an SQL list of literals, each refused unless it is safe to inline. */
 function sectionList(sections: readonly string[]): string {
-	return sections.map((section) => `'${checkedSection(section)}'`).join(', ');
+	return pgLiteralList(sections.map(checkedSection));
 }
 
 /** A section tipo, refused unless it is safe to inline (cannot happen: map keys are tipos). */
@@ -357,16 +358,13 @@ function checkedInteger(value: number): number {
 /** The guard DO block over the capture table and step 1's row ids (see ResetDebtUnitSql.guard). */
 function resetDebtGuardSql(ledgerTable: string, owedRowIds: readonly number[]): string {
 	const rowIds = owedRowIds.map(checkedInteger).join(',');
-	const owed = owedUnpublishClause(
-		'debt.relation',
-		(payload) => `'${payload.replaceAll("'", "''")}'`,
-	);
+	const owed = owedUnpublishClause('debt.relation', pgLiteral);
 	return [
 		'DO $reset_debt$ DECLARE unowed text; BEGIN',
 		" SELECT string_agg(gone.section_tipo || '/' || gone.section_id, ', ' ORDER BY gone.section_tipo, gone.section_id) INTO unowed FROM (",
 		`  SELECT removed.section_tipo, removed.section_id FROM pg_temp.${REMOVED_TABLE} removed`,
 		`   WHERE NOT EXISTS (SELECT 1 FROM ${HIERARCHY_TABLE} live WHERE live.section_tipo = removed.section_tipo AND live.section_id = removed.section_id)`,
-		`     AND NOT EXISTS (SELECT 1 FROM "${ledgerTable}" debt WHERE debt.section_tipo = 'dd1758' AND debt.section_id = ANY('{${rowIds}}'::bigint[]) AND ${owed}`,
+		`     AND NOT EXISTS (SELECT 1 FROM ${pgIdent(ledgerTable)} debt WHERE debt.section_tipo = 'dd1758' AND debt.section_id = ANY(${pgLiteral(`{${rowIds}}`)}::bigint[]) AND ${owed}`,
 		`       AND debt.relation->'dd1763'->0->>'section_tipo' = removed.section_tipo AND debt.relation->'dd1763'->0->>'section_id' = removed.section_id::text)`,
 		'   ORDER BY 1, 2 LIMIT 20) gone;',
 		' IF unowed IS NOT NULL THEN',

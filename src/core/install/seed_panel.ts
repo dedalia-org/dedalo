@@ -32,6 +32,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, projectRoot } from '../../config/env.ts';
+import { pgIdent } from '../db/pg_quote.ts';
 import { toDedaloError } from '../errors/convert.ts';
 import { DedaloError } from '../errors/index.ts';
 import { logError } from '../errors/log.ts';
@@ -359,7 +360,7 @@ async function roleCheck(
 				id: 'database_role',
 				ok: false,
 				detail: `database user '${conn.user}' may not create databases (the build compiles in a scratch database and drops it after)`,
-				fix: `a PostgreSQL superuser runs: ALTER ROLE "${conn.user}" CREATEDB;`,
+				fix: `a PostgreSQL superuser runs: ALTER ROLE ${pgIdent(conn.user)} CREATEDB;`,
 			};
 }
 

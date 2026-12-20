@@ -121,6 +121,7 @@ import { TM_EXCLUDED_SECTIONS } from '../concepts/section.ts';
 import { dbTimestamp } from '../db/db_timestamp.ts';
 import { MATRIX_JSONB_COLUMNS } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgIdent, pgLiteral, pgLiteralList } from '../db/pg_quote.ts';
 import { openEpochsIfRebornSql, RECORD_GENERATION_TABLE_DDL } from '../db/record_generation.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { safeTld } from '../ontology/data_io.ts';
@@ -235,7 +236,7 @@ function consolidateCounterSql(tld: string): string {
 		         SELECT MAX(tm.section_id) FROM matrix_time_machine tm
 		          WHERE tm.section_tipo = live.section_tipo), 0))
 		  FROM (SELECT section_tipo, MAX(section_id) AS max_id
-		          FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ '^${tld}[0-9]+$'
+		          FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ ${pgLiteral(`^${tld}[0-9]+$`)}
 		         GROUP BY section_tipo) live
 		ON CONFLICT (tipo) DO UPDATE
 		  SET value = GREATEST(matrix_counter.value, EXCLUDED.value);`;
@@ -253,7 +254,7 @@ async function listedSectionCounts(
 	conn: DbConnDescriptor,
 	sections: readonly string[],
 ): Promise<Map<string, number> | null> {
-	const list = sections.map((tipo) => `'${tipo}'`).join(', ');
+	const list = pgLiteralList(sections);
 	const res = await runPsqlScript(
 		conn,
 		`SELECT section_tipo, count(*) FROM ${HIERARCHY_TABLE} WHERE section_tipo IN (${list}) GROUP BY section_tipo`,
@@ -917,12 +918,14 @@ export function resetDeleteSql(tld: string, actorId: number | undefined, capture
 			message: `resetDeleteSql: unexpected timestamp shape '${stamp}'`,
 		});
 	}
-	const image = MATRIX_JSONB_COLUMNS.map((column) => `'${column}', "${column}"`).join(', ');
-	const excluded = [...TM_EXCLUDED_SECTIONS].map((tipo) => `'${tipo}'`).join(', ');
+	const image = MATRIX_JSONB_COLUMNS.map(
+		(column) => `${pgLiteral(column)}, ${pgIdent(column)}`,
+	).join(', ');
+	const excluded = pgLiteralList([...TM_EXCLUDED_SECTIONS]);
 	return [
-		`WITH removed AS (DELETE FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ '^${tld}[0-9]+$' RETURNING *),`,
+		`WITH removed AS (DELETE FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ ${pgLiteral(`^${tld}[0-9]+$`)} RETURNING *),`,
 		` audited AS (INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)`,
-		` SELECT section_id, section_tipo, section_tipo, 'lg-nolan', '${stamp}'::timestamp, '${String(actorId)}', jsonb_build_object(${image})`,
+		` SELECT section_id, section_tipo, section_tipo, 'lg-nolan', ${pgLiteral(stamp)}::timestamp, ${pgLiteral(String(actorId))}, jsonb_build_object(${image})`,
 		` FROM removed WHERE section_id > 0 AND section_tipo NOT IN (${excluded}) ORDER BY section_tipo, section_id)`,
 		capture === undefined ? '' : `,${capture}`,
 		` SELECT DISTINCT '${REMOVED_SECTION_TAG}' || section_tipo FROM removed;`,
@@ -950,7 +953,7 @@ export function resetDeleteSql(tld: string, actorId: number | undefined, capture
  */
 function rebornEpochSql(tld: string): string {
 	return `${RECORD_GENERATION_TABLE_DDL};\n${openEpochsIfRebornSql(
-		`SELECT section_tipo, section_id FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ '^${tld}[0-9]+$' AND xmin = xid(pg_current_xact_id())`,
+		`SELECT section_tipo, section_id FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ ${pgLiteral(`^${tld}[0-9]+$`)} AND xmin = xid(pg_current_xact_id())`,
 	)};`;
 }
 
@@ -1089,7 +1092,7 @@ async function killedUnitOutcome(
 ): Promise<KilledUnitOutcome> {
 	await runPsqlScript(
 		conn,
-		`SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ${pid} AND backend_xid = xid('${xid}'::xid8)`,
+		`SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ${pid} AND backend_xid = xid(${pgLiteral(xid)}::xid8)`,
 		{ flags: ['-tA'] },
 	);
 	const deadline = Date.now() + KILLED_UNIT_SETTLE_MS;
@@ -1106,7 +1109,7 @@ async function xactOutcome(
 	conn: DbConnDescriptor,
 	xid: string,
 ): Promise<KilledUnitOutcome | 'in progress'> {
-	const read = await runPsqlScript(conn, `SELECT pg_xact_status('${xid}'::xid8)`, {
+	const read = await runPsqlScript(conn, `SELECT pg_xact_status(${pgLiteral(xid)}::xid8)`, {
 		flags: ['-tA'],
 	});
 	const status = read.exitCode === 0 ? read.stdout : '';

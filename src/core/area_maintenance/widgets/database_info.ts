@@ -20,6 +20,7 @@
 import { type PgEndpointInput, resolvePgTransport } from '../../../config/pg_transport.ts';
 import { sectionIdAddressSqlPredicate } from '../../concepts/section_id.ts';
 import { readIdHeadroom } from '../../db/id_headroom.ts';
+import { pgIdent } from '../../db/pg_quote.ts';
 import { runWithoutStatementTimeout, sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
@@ -635,7 +636,7 @@ export async function sweepInvalidConcurrentIndexes(
 	for (const name of await readInvalidConcurrentIndexes(tables)) {
 		try {
 			await runWithoutStatementTimeout(
-				`DROP INDEX CONCURRENTLY IF EXISTS "public"."${name.replaceAll('"', '""')}"`,
+				`DROP INDEX CONCURRENTLY IF EXISTS "public".${pgIdent(name)}`,
 			);
 			report.dropped.push(name);
 		} catch (error) {

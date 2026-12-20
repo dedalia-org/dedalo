@@ -20,6 +20,7 @@
  */
 
 import type { Subprocess } from 'bun';
+import { pgLiteral } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/index.ts';
 import { resolvePgBinary } from './pg_bin.ts';
 import { connArgs, type DbConnDescriptor, pgClientEnv } from './pg_exec.ts';
@@ -333,7 +334,7 @@ async function askForLock(
 	signal: AbortSignal | undefined,
 ): Promise<{ answer: string; pid: string }> {
 	session.stdin.write(
-		`SELECT pg_try_advisory_lock(hashtext('${key}'));\nSELECT pg_backend_pid();\n`,
+		`SELECT pg_try_advisory_lock(hashtext(${pgLiteral(key)}));\nSELECT pg_backend_pid();\n`,
 	);
 	await session.stdin.flush();
 	return readAnswers(session, options.readDeadlineMs ?? LOCK_READ_DEADLINE_MS, signal);
