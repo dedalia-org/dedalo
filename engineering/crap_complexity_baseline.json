@@ -5,14 +5,14 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1433,
-		"functions": 27137,
+		"files": 1434,
+		"functions": 27139,
 		"functionsOverCap": 1205,
 		"filesOverCap": 416,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
 		"complexityExcess": 7752,
-		"lengthExcess": 19153
+		"lengthExcess": 19149
 	},
 	"ledger": [
 		{
@@ -403,6 +403,14 @@
 			"functionsOverLength": 215,
 			"complexityExcess": 7752,
 			"lengthExcess": 19153
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1205,
+			"filesOverCap": 416,
+			"functionsOverLength": 215,
+			"complexityExcess": 7752,
+			"lengthExcess": 19149
 		}
 	],
 	"files": {
@@ -926,7 +934,7 @@
 		"src/external/cache.ts": 128,
 		"src/external/search.ts": 107,
 		"src/external/transport.ts": 137,
-		"src/server.ts": 747,
+		"src/server.ts": 743,
 		"tools/tool_bibliography_acquisition/server/index.ts": 288,
 		"tools/tool_export/server/artifact_store.ts": 744,
 		"tools/tool_export/server/spool_reader.ts": 237,
@@ -1110,8 +1118,8 @@
 			"403": 1,
 			"448": 1,
 			"570": 1,
+			"643": 1,
 			"644": 1,
-			"647": 1,
 			"674": 1,
 			"1323": 1
 		}
