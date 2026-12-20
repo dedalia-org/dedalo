@@ -57,6 +57,7 @@ $.throws(false); // we inspect exit codes ourselves; a red stage is data, not a 
 // ---------------------------------------------------------------------------
 const TRIPWIRES = [
 	'test/unit/sql_confinement_tripwire.test.ts',
+	'test/unit/postgres_facade_tripwire.test.ts',
 	'test/unit/config_env_tripwire.test.ts',
 	'test/unit/config_census_tripwire.test.ts',
 	'test/unit/config_declaration_tripwire.test.ts',

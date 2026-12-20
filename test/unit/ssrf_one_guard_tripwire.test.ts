@@ -931,7 +931,10 @@ interface TransportRow {
  * `fetch` census was blind to, not new doors; a NEW one is red, never a new row by habit.
  */
 // measured 2026-12-17 (every `SQL` site the census sees: the import binding + each value reference)
-const SQL_SITES_POSTGRES = 7;
+// 5 since plan Q3.8 (was 7 in postgres.ts): the import + four constructions in pool.ts — the
+// three dedicated-connection dials (liveness lease, dedicated session, backend cancel) now
+// share ONE, pool.ts openDedicatedConnection.
+const SQL_SITES_POSTGRES = 5;
 const SQL_SITES_VECTOR = 2;
 const SQL_SITES_MARIADB = 3;
 const PLANTED_SQL_FILE = 'src/core/planted/sql.ts';
@@ -941,7 +944,7 @@ const TRANSPORT_EXEMPT: readonly TransportRow[] = [
 	// (sql_confinement_tripwire NEW_SQL_ALLOWLIST — read from that gate, equal both ways),
 	// each dialling a CONFIGURED database; each site counted.
 	{
-		file: 'src/core/db/postgres.ts',
+		file: 'src/core/db/pool.ts',
 		kind: 'Bun.SQL',
 		sites: SQL_SITES_POSTGRES,
 		reason:

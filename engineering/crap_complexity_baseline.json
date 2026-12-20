@@ -5,8 +5,8 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1408,
-		"functions": 27088,
+		"files": 1414,
+		"functions": 27096,
 		"functionsOverCap": 1206,
 		"filesOverCap": 407,
 		"functionsOverLength": 216,
@@ -369,6 +369,15 @@
 			"complexityExcess": 7816,
 			"lengthExcess": 19727,
 			"reason": "Scope widened from src/core to all of src plus every tools/<tool>/server (plan Q3.1, 2026-12-20): the census now covers about 1,400 files instead of about 1,070, so the over-cap functions of src/ai, src/config, src/diffusion, src/external, src/tld, server.ts and the tool servers enter as frozen debt that was always there but ungated, and the length dimension (functions over 100 lines) and the two debt masses are recorded for the first time. No function grew: src/core itself measures unchanged at 597 over-cap functions."
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1206,
+			"filesOverCap": 407,
+			"functionsOverLength": 216,
+			"complexityExcess": 7816,
+			"lengthExcess": 19727,
+			"reason": "plan Q3.8: src/core/db/postgres.ts split behind a re-export facade; withTransaction (complexity 8, 95 lines) moved byte-identical to src/core/db/tx_runtime.ts — the postgres.ts entry (8) becomes the tx_runtime.ts entry (8)"
 		}
 	],
 	"files": {
@@ -491,7 +500,7 @@
 		"src/core/db/json_codec.ts": 9,
 		"src/core/db/matrix_index_policy.ts": 11,
 		"src/core/db/matrix_write.ts": 10,
-		"src/core/db/postgres.ts": 8,
+		"src/core/db/tx_runtime.ts": 8,
 		"src/core/diffusion_bridge/diffusion_delete.ts": 12,
 		"src/core/diffusion_bridge/diffusion_graph.ts": 14,
 		"src/core/geoip/download.ts": 9,

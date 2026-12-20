@@ -2289,7 +2289,7 @@ function sqlPoolSites(): string[] {
 	for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, POOL_SCAN_ROOT) })) {
 		if (match.endsWith('.test.ts')) continue;
 		const file = `${POOL_SCAN_ROOT}/${match}`;
-		// Comments describe the rule (core/db/postgres.ts's T1 header names `new SQL(...)`
+		// Comments describe the rule (core/db/pool.ts's T1 header names `new SQL(...)`
 		// in prose); only real constructor calls are pools.
 		const source = stripComments(read(file));
 		const lines = source.split('\n');
@@ -2304,10 +2304,10 @@ type PoolVerdict = 'marker-guarded' | 'read-only' | 'PENDING';
 
 /** Keyed by FILE — a file's pools share a purpose and a guard. */
 const POOL_VERDICTS: Readonly<Record<string, { verdict: PoolVerdict; reason: string }>> = {
-	'src/core/db/postgres.ts': {
+	'src/core/db/pool.ts': {
 		verdict: 'marker-guarded',
 		reason:
-			'THE matrix pool. Every test-data writer that reaches it calls assertTestDatabase() before its first write (rule 1 above), and the suite is repointed by test/preload/test_database.ts. This is the guard the other pools are measured against.',
+			'THE matrix pool (behind the core/db/postgres.ts facade). Every test-data writer that reaches it calls assertTestDatabase() before its first write (rule 1 above), and the suite is repointed by test/preload/test_database.ts. This is the guard the other pools are measured against.',
 	},
 	'src/ai/rag/vector_store.ts': {
 		verdict: 'marker-guarded',
@@ -2335,7 +2335,7 @@ describe('rule 4 — every SQL pool the process can open is classified', () => {
 			sites.length,
 			'no `new SQL(` site found in src/ — the scan is broken',
 		).toBeGreaterThanOrEqual(3);
-		expect(files).toContain('src/core/db/postgres.ts');
+		expect(files).toContain('src/core/db/pool.ts');
 		expect(files).toContain('src/ai/rag/vector_store.ts');
 	});
 
@@ -2371,7 +2371,7 @@ describe('rule 4 — every SQL pool the process can open is classified', () => {
 	test('a marker-guarded pool really names its guard', () => {
 		// The verdict is a claim about the source; check it rather than trust it.
 		const guards: Readonly<Record<string, string>> = {
-			'src/core/db/postgres.ts': 'assertTestDatabase',
+			'src/core/db/pool.ts': 'assertTestDatabase',
 			'src/ai/rag/vector_store.ts': 'assertTestRagDatabase',
 		};
 		for (const [file, symbol] of Object.entries(guards)) {

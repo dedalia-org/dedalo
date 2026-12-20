@@ -597,7 +597,7 @@ vector store's own pool (a separate database on the same cluster, when it is
 one) comes on top. `sql.reserve()` takes a gate slot until its `release()` —
 nothing can exhaust a pool behind the gate.
 
-All keys are live in `src/core/db/postgres.ts`: an acquire gate fronts EACH
+All keys are live in `src/core/db/pool.ts` (behind the `postgres.ts` facade): an acquire gate fronts EACH
 pool so saturation is observable (`db_pool_waits` counter, `getPoolStats()` —
 request pool plus `maintenance`) and bounded; `DEDALO_SLOW_QUERY_MS` is
 evaluated in `src/core/db/query_tap.ts`, called from all three executor lanes.
@@ -668,7 +668,7 @@ parallel (and count it in the budget).
 
 **The ceiling is lifted; the lock-wait bound is not.** The transactional
 maintenance pool is born with `lock_timeout = 5s` (startup packet,
-`MAINTENANCE_LOCK_TIMEOUT` in `src/core/db/postgres.ts` — also the data-update
+`MAINTENANCE_LOCK_TIMEOUT` in `src/core/db/pool.ts` — also the data-update
 unit's default `SET LOCAL lock_timeout`). PostgreSQL grants locks in queue
 order, so a declared action waiting for ACCESS EXCLUSIVE (a store rebuild's
 TRUNCATE, an ALTER, a `LOCK TABLE`) behind a long reader would otherwise hold
@@ -688,7 +688,7 @@ runDefinitionFile), so a lock wait — or any failure — rolls that file back w
 instead of committing its first tables under the new tipo (a section split
 between two tipos, a half-applied locator move); a file that still fails is
 named in `errors` with what its OWN transaction did — `pg_xact_status` of its xid
-(`postgres.ts outcomeOfFailedUnit`, the data-update engine's classifier), since a
+(`backend_cancel.ts outcomeOfFailedUnit`, the data-update engine's classifier), since a
 failure during COMMIT may have committed it: rolled back, COMMITTED (its deltas
 counted), or "outcome UNKNOWN" (the run stops; a locator move is not idempotent,
 so a re-run on a guessed rollback would move it twice); a transaction that ended
@@ -831,7 +831,7 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   Several engines on one database (a rolling restart, a dedicated scheduler
   instance — §8) never re-drain each other's live work (RCY-144): every process
   holds a **liveness lease** for its lifetime (a session advisory lock on its boot
-  id, class `17580007` — `db/postgres.ts` `holdProcessLiveness`, taken before the
+  id, class `17580007` — `db/locks.ts` `holdProcessLiveness`, taken before the
   high-water read and released when the pool closes), stamps the dd1604 rows it
   writes and claims with that boot id (`data.owner_boot`), and a replay takes a row
   only when its owner's lease is FREE (the process is gone) — listed without it,
@@ -1669,7 +1669,7 @@ quoting of list keys and the mangled value then outranks the file).
     swap recycles its pool connections at once; any other engine process on the
     same database (a peer instance, a worker) recycles its own on the first
     `0A000` it meets, so at most one transaction per stale connection fails there
-    (`src/core/db/postgres.ts` POOL GENERATIONS). No restart is needed. Only
+    (`src/core/db/pool.ts` POOL GENERATIONS). No restart is needed. Only
     that exact failure recycles — any other `0A000` (feature not supported) is
     the caller's error and recycles nothing. The online run itself holds no
     pool connection: it runs on a dedicated session

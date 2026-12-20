@@ -167,7 +167,7 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 		claim:
 			'maintenance does not run under this ceiling: the maintenance-area actions and the data-update engine run on a separate, unbounded maintenance pool',
 		performedBy: 'withUnboundedStatements',
-		definedIn: 'src/core/db/postgres.ts',
+		definedIn: 'src/core/db/tx_runtime.ts',
 	},
 	{
 		key: 'ONTOLOGY_SERVERS',

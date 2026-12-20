@@ -6,7 +6,7 @@
  * the audit census found 76 files legitimately authoring SQL. Its enforceable
  * successor is tiered, and THIS file is the tripwire the old rule never had:
  *
- *   T1  Connection ownership: `new SQL(` exists ONLY in core/db/postgres.ts
+ *   T1  Connection ownership: `new SQL(` exists ONLY in core/db/pool.ts (behind the postgres.ts facade)
  *       plus the two sanctioned separate pools (RAG pgvector DB, MariaDB
  *       diffusion target). Everything else uses the exported `sql` proxy /
  *       tx helpers — which is what makes parameterization and pool lifecycle
@@ -112,7 +112,7 @@ function read(file: string): string {
  * and the MariaDB diffusion target (a different DBMS entirely).
  */
 const NEW_SQL_ALLOWLIST = new Set<string>([
-	'src/core/db/postgres.ts', // THE system-of-record pool
+	'src/core/db/pool.ts', // THE system-of-record pool (behind the postgres.ts facade, plan Q3.8)
 	'src/ai/rag/vector_store.ts', // sanctioned: separate pgvector DB
 	'src/diffusion/targets/mariadb/db.ts', // sanctioned: MariaDB publication target
 ]);
@@ -129,7 +129,7 @@ describe('T1 — Postgres connection ownership', () => {
 		}
 		expect(
 			violations,
-			`Unsanctioned SQL pool construction. Use the exported proxy/tx helpers from src/core/db/postgres.ts (or, for a genuinely separate datastore, add the file here WITH justification): ${violations.join(', ')}`,
+			`Unsanctioned SQL pool construction. Use the exported proxy/tx helpers from the src/core/db/postgres.ts facade (or, for a genuinely separate datastore, add the file here WITH justification): ${violations.join(', ')}`,
 		).toEqual([]);
 	});
 });

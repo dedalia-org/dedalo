@@ -22,7 +22,12 @@ section_record/record_write    (the per-record write contract)
         │  delegates every read/save/delete to a db-layer function
         ▼
 src/core/db/                    ← this subsystem
-  ├── postgres.ts        connection pool, transactions, advisory locks
+  ├── postgres.ts        THE import door: re-exports the five modules below
+  ├── pool.ts            connection pools, lanes, the slot gate
+  ├── statement_policy.ts what a statement may be; how its failure is typed
+  ├── tx_runtime.ts      the `sql` handle, transactions, savepoints, budgets
+  ├── locks.ts           advisory locks, the liveness lease, dedicated sessions
+  ├── backend_cancel.ts  cancel / status reads on a dedicated connection
   ├── matrix.ts          matrix table READ + the identifier allowlists
   ├── matrix_write.ts    matrix CRUD writes (update / update_by_key / insert / delete)
   ├── json_codec.ts      the single JSONB encode/decode chokepoint (byte-compat)
@@ -120,7 +125,12 @@ done one layer up.
 
 ```text
 src/core/db/
-├── postgres.ts            connection pool + withTransaction + acquireNodeLock
+├── postgres.ts            the facade every caller imports (re-exports only)
+├── pool.ts                request pool, maintenance + non-transactional lanes, slot gate, generations
+├── statement_policy.ts    session-state refusal, statement_timeout directives, SQLSTATE typing, runOnPool
+├── tx_runtime.ts          sql proxy, withTransaction + post-commit lanes, maintenance unit, savepoints
+├── locks.ts               acquireNodeLock, value-claim locks, liveness lease, closeDatabasePool
+├── backend_cancel.ts      backend cancel + pg_xact_status on a dedicated connection
 ├── matrix.ts              matrix READ + MATRIX_JSONB_COLUMNS / MATRIX_TABLE_ALLOWLIST
 ├── matrix_write.ts        matrix CRUD writes + item-id allocators + inserts
 ├── json_codec.ts          encodeForJsonb / decodeFromJsonb — the byte-compat chokepoint
@@ -169,6 +179,12 @@ Grouped by concern. Names below are verified against the source; signatures are
 abbreviated.
 
 ### Connection & transactions (`postgres.ts`)
+
+Every caller imports from `postgres.ts`; it holds no code, only re-exports of
+`pool.ts`, `statement_policy.ts`, `backend_cancel.ts`, `tx_runtime.ts` and
+`locks.ts` (in layer order: each imports only those before it). Importing one
+of those modules from anywhere but its siblings, the other `src/core/db/`
+modules included, is refused by `postgres_facade_tripwire`.
 
 | symbol | purpose |
 | --- | --- |

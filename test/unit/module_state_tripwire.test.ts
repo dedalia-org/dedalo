@@ -222,17 +222,17 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// slot accounting only — no principal, no language, no record. (The slot
 	// state that used to be the top-level availablePoolSlots/poolSlotWaiters now
 	// lives inside each makeSlotGate closure.)
-	'core/db/postgres.ts:maintenanceLane',
+	'core/db/pool.ts:maintenanceLane',
 	// Its NON-TRANSACTIONAL twin (runWithoutStatementTimeout's lane — the same
 	// gate, its own application_name the shutdown cancel spares): lazily built,
 	// connections only, no request identity.
-	'core/db/postgres.ts:nonTransactionalLane',
+	'core/db/pool.ts:nonTransactionalLane',
 	// The PROCESS LIVENESS LEASE (RCY-144): the reserved connection holding this
 	// process's (class, hashtext(boot id)) advisory lock for its lifetime, so a
 	// peer engine can tell a live owner of a dd1604 row from a dead one. Taken
 	// once, released by closeDatabasePool. One connection — no principal, no
 	// language, no record.
-	'core/db/postgres.ts:livenessLease',
+	'core/db/locks.ts:livenessLease',
 	// The full-read slot of backup verification (OPS-1, 2026-09-30): the settle-
 	// promise of the last `pg_restore -f /dev/null` queued, so at most one multi-GB
 	// read runs at a time. A FIFO of promises — no principal, no language, no
@@ -1514,6 +1514,11 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 		'src/diffusion/targets/mediastore/media_copy_worker.ts',
 	]);
 
+	const RUN_DETACHED_HOMES: ReadonlySet<string> = new Set([
+		'src/core/db/tx_runtime.ts',
+		'src/core/db/postgres.ts',
+	]);
+
 	test('only the job manager imports the transaction-ALS escape hatch', () => {
 		const glob = new Glob('**/*.ts');
 		const importers: string[] = [];
@@ -1525,7 +1530,8 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 			[join(SRC_DIR, '..', 'tools'), 'tools/'],
 		] as [string, string][]) {
 			for (const rel of glob.scanSync(root)) {
-				if (`${prefix}${rel}` === 'src/core/db/postgres.ts') continue; // its home
+				// Its home (tx_runtime.ts) and the facade that re-exports it (postgres.ts, plan Q3.8).
+				if (RUN_DETACHED_HOMES.has(`${prefix}${rel}`)) continue;
 				if (readFileSync(join(root, rel), 'utf8').includes('runDetachedFromTransaction')) {
 					importers.push(`${prefix}${rel}`);
 				}

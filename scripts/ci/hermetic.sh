@@ -124,6 +124,11 @@ export DEDALO_PROJECTS_DEFAULT_LANGS DEDALO_APPLICATION_LANGS DEDALO_APPLICATION
 HERMETIC_TRIPWIRES=(
 	test/unit/config_env_tripwire.test.ts
 	test/unit/module_state_tripwire.test.ts
+	# Q3.8 (2026-12-20): postgres.ts is a re-export facade over db/{pool,statement_policy,tx_runtime,locks,
+	#     backend_cancel}.ts, nothing but those five imports them (db peers included), a path naming one is
+	#     declared data, and the five are layered — Babel census of tracked files + the engine tree;
+	#     DB-free (verified DEDALO_TEST_DB_DISABLE=true, 14 pass / 0 fail).
+	test/unit/postgres_facade_tripwire.test.ts
 	test/unit/diffusion_boundaries.test.ts
 	test/unit/diffusion_dispatch_gate.test.ts
 	test/unit/boundary_seam_tripwire.test.ts
