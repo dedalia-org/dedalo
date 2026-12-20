@@ -1831,6 +1831,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A section map role declared empty now falls back to the main, thesaurus or relation-list value.**
+
+    When a section map declared a role (for example the term of the thesaurus scope) with an empty value, that empty value was used and the main, thesaurus or relation-list value of the same role was never consulted. An empty value now counts as not declared, so the next scope's value is used, as for a role that is absent.
+
+    Wire contract: `WC-2026-12-20-section-map-empty-role-fallback`.
+
 - **The container watchdog no longer stops an engine that restarted in place and is still starting.**
 
     Under Docker, the watchdog leaves a starting engine alone for up to one hour. It measured that hour from when the process began. On the development overlay a code change restarts the engine inside the same process, so on a container more than an hour old the next long start (a migration, a search rebuild) could be stopped halfway. The hour is now counted from the start itself.
@@ -3328,7 +3334,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 113 entries"
+??? note "Wire contract — 114 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3443,6 +3449,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-rag-compare-scope-option`
     - `WC-2026-12-18-transcription-save-job-handle`
     - `WC-2026-12-20-ai-egress-by-address`
+    - `WC-2026-12-20-section-map-empty-role-fallback`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

@@ -6,12 +6,12 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1451,
-		"functions": 27293,
-		"functionsOverCap": 1202,
-		"filesOverCap": 414,
+		"functions": 27295,
+		"functionsOverCap": 1201,
+		"filesOverCap": 413,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7721,
+		"complexityExcess": 7718,
 		"lengthExcess": 19128
 	},
 	"ledger": [
@@ -445,6 +445,14 @@
 			"functionsOverLength": 215,
 			"complexityExcess": 7721,
 			"lengthExcess": 19128
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1201,
+			"filesOverCap": 413,
+			"functionsOverLength": 215,
+			"complexityExcess": 7718,
+			"lengthExcess": 19128
 		}
 	],
 	"files": {
@@ -634,7 +642,6 @@
 		"src/core/ontology/ontology_write.ts": 10,
 		"src/core/ontology/parser.ts": 16,
 		"src/core/ontology/resolver.ts": 12,
-		"src/core/ontology/section_map.ts": 9,
 		"src/core/reconcile/registry.ts": 9,
 		"src/core/relations/children.ts": 12,
 		"src/core/relations/config_ddo_map.ts": 11,
@@ -987,7 +994,7 @@
 		"complexity": {
 			"1": 242,
 			"2": 193,
-			"3": 146,
+			"3": 145,
 			"4": 112,
 			"5": 81,
 			"6": 68,
