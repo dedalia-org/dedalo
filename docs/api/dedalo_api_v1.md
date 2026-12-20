@@ -35,7 +35,7 @@ Every request passes through the gates in `dispatchRqo`, in this order:
 
 1. **Allowlist** — the `(dd_api, action)` pair must be explicitly registered in `ACTION_REGISTRY`; otherwise the request is refused with *"Undefined or unauthorized method (action)"*.
 2. **Authentication** — a session is required unless the action is in `NO_LOGIN_ACTIONS` (`login`, `get_environment`, `start`, `get_login_context`, `change_lang` (the login panel's language selector), plus the ontology/code master-server actions).
-3. **CSRF** — authenticated, non-exempt actions must present a valid CSRF token (constant-time compare). The exemptions are listed in `CSRF_EXEMPT_ACTIONS`. A CSRF failure answers `error.code: 'auth.csrf_failed'` (HTTP 403 — the code's category is `permission`) plus the session's current `csrf_token` — the shape the client's transparent retry keys on.
+3. **CSRF** — a caller with a session must present a valid CSRF token (constant-time compare) unless the action is in `CSRF_EXEMPT_ACTIONS`. A caller without a session reaches only the no-login actions, and runs them with no token check; any token-free call must arrive as `application/json`. The [action index](#api-classes-and-actions-from-the-action-registry) gives the rule per action. A CSRF failure answers `error.code: 'auth.csrf_failed'` (HTTP 403 — the code's category is `permission`) plus the session's current `csrf_token` — the shape the client's transparent retry keys on.
 4. **Request-scoped language** — the handler runs inside a language context (`AsyncLocalStorage`, `src/core/resolve/request_lang.ts`) seeded from the session, so a user's language choice takes effect on the next request without a caller passing it explicitly, and one caller's language never bleeds into another's request.
 5. **Per-action permission gates** — each handler resolves the caller's `Principal` and checks section/component permission levels before any DB work (read requires level ≥ 1, write ≥ 2).
 
@@ -74,11 +74,110 @@ curl -X POST \
 
 ## API classes and actions (from the action registry)
 
-This index lists every `(dd_api, action)` pair registered in `src/core/api/dispatch.ts`. If an action is not listed here and not in the registry, it is not callable.
+This index lists every `(dd_api, action)` pair registered in `src/core/api/dispatch.ts`, with the session and CSRF rule the dispatcher applies to it. An action that is not in the registry is not callable. The table is generated from the registry (`bun run docs:api-actions`); a gate fails when it differs, so do not edit it by hand. The notes after it describe each class.
+
+<!-- BEGIN GENERATED — the action registry (src/core/api/dispatch.ts) · regenerate: bun run docs:api-actions -->
+
+92 actions in 15 classes. **Session**: `required` refuses a caller without one (`auth.not_logged`); `optional` is the no-login set. **CSRF token**: when the dispatcher compares the token the client sends against the session's. An action that runs with no token check must still arrive as `application/json` — a cross-site page cannot send that without a preflight the server never grants.
+
+| `dd_api` | `action` | Session | CSRF token |
+|---|---|---|---|
+| `dd_core_api` | `count` | required | checked |
+| `dd_core_api` | `create` | required | checked |
+| `dd_core_api` | `delete` | required | checked |
+| `dd_core_api` | `duplicate` | required | checked |
+| `dd_core_api` | `get_activity_metric` | required | checked |
+| `dd_core_api` | `get_element_context` | required | checked |
+| `dd_core_api` | `get_environment` | optional | never checked (exempt) |
+| `dd_core_api` | `get_indexation_grid` | required | checked |
+| `dd_core_api` | `get_ip_country` | required | checked |
+| `dd_core_api` | `get_section_elements_context` | required | checked |
+| `dd_core_api` | `get_section_terms` | required | checked |
+| `dd_core_api` | `read` | required | checked |
+| `dd_core_api` | `read_raw` | required | checked |
+| `dd_core_api` | `relation_targets` | required | checked |
+| `dd_core_api` | `save` | required | checked |
+| `dd_core_api` | `start` | optional | never checked (exempt) |
+| `dd_tools_api` | `tool_request` | required | checked |
+| `dd_tools_api` | `user_tools` | required | checked |
+| `dd_area_maintenance_api` | `get_widget_value` | required | checked |
+| `dd_area_maintenance_api` | `lock_components_actions` | required | checked |
+| `dd_area_maintenance_api` | `parse_simple_schema_changes_files` | required | checked |
+| `dd_area_maintenance_api` | `widget_request` | required | checked |
+| `dd_diffusion_api` | `cancel_process` | required | checked |
+| `dd_diffusion_api` | `count_pending_deletions` | required | checked |
+| `dd_diffusion_api` | `diffuse` | required | checked |
+| `dd_diffusion_api` | `follow_queue` | required | checked |
+| `dd_diffusion_api` | `get_diffusion_info` | required | checked |
+| `dd_diffusion_api` | `get_engine_advisory` | required | checked |
+| `dd_diffusion_api` | `get_process_status` | required | checked |
+| `dd_diffusion_api` | `list_processes` | required | checked |
+| `dd_diffusion_api` | `rebuild_media_index` | required | checked |
+| `dd_diffusion_api` | `retry_pending_deletions` | required | checked |
+| `dd_diffusion_api` | `sweep_published_langs` | required | checked |
+| `dd_diffusion_api` | `validate` | required | checked |
+| `dd_component_portal_api` | `delete_locator` | required | checked |
+| `dd_component_text_area_api` | `create_tm_note` | required | checked |
+| `dd_component_text_area_api` | `delete_tag` | required | checked |
+| `dd_component_text_area_api` | `get_tags_info` | required | checked |
+| `dd_component_av_api` | `create_posterframe` | required | checked |
+| `dd_component_av_api` | `delete_posterframe` | required | checked |
+| `dd_component_av_api` | `download_fragment` | required | checked |
+| `dd_component_av_api` | `get_media_streams` | required | checked |
+| `dd_component_info` | `get_widget_data` | required | checked |
+| `dd_component_3d_api` | `delete_posterframe` | required | checked |
+| `dd_component_3d_api` | `move_file_to_dir` | required | checked |
+| `dd_ts_api` | `add_child` | required | checked |
+| `dd_ts_api` | `get_children_data` | required | checked |
+| `dd_ts_api` | `get_node_data` | required | checked |
+| `dd_ts_api` | `save_order` | required | checked |
+| `dd_ts_api` | `update_parent_data` | required | checked |
+| `dd_utils_api` | `change_lang` | optional | checked with a session; none without one |
+| `dd_utils_api` | `confirm_password_reset` | optional | never checked (exempt) |
+| `dd_utils_api` | `convert_search_object_to_sql_query` | required | checked |
+| `dd_utils_api` | `delete_uploaded_file` | required | checked |
+| `dd_utils_api` | `get_activity` | required | checked |
+| `dd_utils_api` | `get_code_update_info` | optional | never checked (exempt) |
+| `dd_utils_api` | `get_dedalo_files` | required | never checked (exempt) |
+| `dd_utils_api` | `get_job_events` | required | checked |
+| `dd_utils_api` | `get_lock_status` | required | checked |
+| `dd_utils_api` | `get_login_context` | optional | never checked (exempt) |
+| `dd_utils_api` | `get_ontology_update_info` | optional | never checked (exempt) |
+| `dd_utils_api` | `get_process_status` | required | checked |
+| `dd_utils_api` | `get_record_info` | required | checked |
+| `dd_utils_api` | `get_record_jobs` | required | checked |
+| `dd_utils_api` | `get_server_ready_status` | optional | never checked (exempt) |
+| `dd_utils_api` | `get_system_info` | required | checked |
+| `dd_utils_api` | `join_chunked_files_uploaded` | required | checked |
+| `dd_utils_api` | `list_uploaded_files` | required | checked |
+| `dd_utils_api` | `login` | optional | never checked (exempt) |
+| `dd_utils_api` | `quit` | required | checked |
+| `dd_utils_api` | `request_password_reset` | optional | never checked (exempt) |
+| `dd_utils_api` | `stop_process` | required | checked |
+| `dd_utils_api` | `update_lock_components_state` | required | checked |
+| `dd_rag_api` | `ask` | required | checked |
+| `dd_rag_api` | `characterize_object` | required | checked |
+| `dd_rag_api` | `embed_groups` | required | checked |
+| `dd_rag_api` | `get_agent_context` | required | checked |
+| `dd_rag_api` | `retrieve` | required | checked |
+| `dd_rag_api` | `search_by_text_image` | required | checked |
+| `dd_rag_api` | `semantic_search` | required | checked |
+| `dd_rag_api` | `similar_objects` | required | checked |
+| `dd_rag_api` | `similar_to` | required | checked |
+| `dd_identify_api` | `find_matches` | required | checked |
+| `dd_identify_api` | `get_proposals` | required | checked |
+| `dd_identify_api` | `identify_by_image` | required | checked |
+| `dd_identify_api` | `resolve_type_link` | required | checked |
+| `dd_external_api` | `search` | required | checked |
+| `dd_mcp_api` | `agent_apply` | required | checked |
+| `dd_mcp_api` | `agent_chat` | required | checked |
+| `dd_mcp_api` | `agent_chat_stream` | required | checked |
+| `dd_mcp_api` | `agent_models` | required | checked |
+| `dd_mcp_api` | `mcp_proxy` | required | checked |
+
+<!-- END GENERATED -->
 
 ### dd_core_api (section/record lifecycle and page context)
-
-Registered actions: `start`, `read`, `save`, `read_raw`, `create`, `duplicate`, `delete`, `count`, `get_element_context`, `get_section_elements_context`, `get_section_terms`, `get_indexation_grid`, `get_activity_metric`, `get_ip_country`, `get_environment`.
 
 The page-globals, plain-vars and label payloads are not separate actions: they are served as one `environment` block by `get_environment` and by `start`.
 
@@ -89,8 +188,6 @@ Example — `start` (get the initial context):
 ```
 
 ### dd_utils_api (utility and system operations)
-
-Registered actions: `login`, `quit`, `get_login_context`, `request_password_reset`, `confirm_password_reset`, `get_system_info`, `get_dedalo_files`, `change_lang`, `convert_search_object_to_sql_query`, `join_chunked_files_uploaded`, `list_uploaded_files`, `get_job_events`, `get_process_status`, `stop_process`, `update_lock_components_state`, `get_lock_status`, `get_server_ready_status`, `get_ontology_update_info`, `get_code_update_info`.
 
 > Note: file `upload` is not a JSON-dispatched action — multipart uploads are handled by the media ingest branch of the API path in `src/server.ts`. `join_chunked_files_uploaded` is the JSON RQO that reassembles a completed chunked upload.
 >
@@ -104,8 +201,6 @@ Example — `login` (JSON body):
 
 ### dd_tools_api (user tools)
 
-Registered actions: `user_tools`, `tool_request`.
-
 For `tool_request`, the tool name is passed in `source.model` and the tool method in `source.action`; the per-tool action allowlist and dispatch live in `src/core/tools/dispatch.ts`:
 
 ```json
@@ -114,7 +209,7 @@ For `tool_request`, the tool name is passed in `source.model` and the tool metho
 
 ### dd_ts_api (thesaurus / hierarchical tree)
 
-Registered actions: `get_node_data`, `get_children_data`, `add_child`, `update_parent_data`, `save_order`. These are thin wrappers over `src/core/ts_object/ts_api.ts`, which owns permission gating and every refusal.
+The tree actions are thin wrappers over `src/core/ts_object/ts_api.ts`, which owns permission gating and every refusal.
 
 ```json
 { "dd_api": "dd_ts_api", "action": "get_node_data", "source": { "section_tipo": "es1", "section_id": 13919 }, "options": {} }
@@ -122,26 +217,32 @@ Registered actions: `get_node_data`, `get_children_data`, `add_child`, `update_p
 
 ### dd_area_maintenance_api (maintenance and admin)
 
-Registered actions: `widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files`. The maintenance dashboard is a widget framework: each panel is one widget, executed through `widget_request` and loaded through `get_widget_value`. The widget registry and its per-widget action allowlists live in `src/core/area_maintenance/widgets/registry.ts`; the widget modules sit alongside it in `src/core/area_maintenance/widgets/`.
+The maintenance dashboard is a widget framework: each panel is one widget, executed through `widget_request` and loaded through `get_widget_value`. The widget registry and its per-widget action allowlists live in `src/core/area_maintenance/widgets/registry.ts`; the widget modules sit alongside it in `src/core/area_maintenance/widgets/`.
 
 Counter administration is a method of the `counters_status` widget, reached through `widget_request` — not a top-level action.
 
 ### dd_diffusion_api (publication)
 
-Registered actions: `diffuse`, `get_process_status`, `list_processes`, `cancel_process`, `get_diffusion_info`, `get_engine_advisory`, `retry_pending_deletions`, `validate`, `rebuild_media_index` — the full publication action set, served natively by the core dispatcher (jobs + spawned runner processes). See [The diffusion engine](../diffusion/native_engine.md#client-compatibility).
+The full publication action set is served natively by the core dispatcher (jobs + spawned runner processes). See [The diffusion engine](../diffusion/native_engine.md#client-compatibility).
 
 ### dd_rag_api (semantic retrieval)
 
-Registered actions (from `src/ai/rag/api.ts`): `semantic_search`, `retrieve`, `get_agent_context`, `similar_to`, `ask`, `embed_groups`, `similar_objects`, `search_by_text_image`, `characterize_object`. Results are ACL-gated inside each handler (schema ACL + per-record projects filter). The retrieval actions accept an optional `group` (embed-group facet id); `embed_groups {section_tipo}` returns the section's facet ids — empty alike for a malformed tipo, a denied caller or a not-opted-in section (never an existence oracle).
+The handlers live in `src/ai/rag/api.ts`. Results are ACL-gated inside each handler (schema ACL + per-record projects filter). The retrieval actions accept an optional `group` (embed-group facet id); `embed_groups {section_tipo}` returns the section's facet ids — empty alike for a malformed tipo, a denied caller or a not-opted-in section (never an existence oracle).
 
 ### Component APIs
 
-- `dd_component_portal_api` — portal component. Registered action: `delete_locator`.
-- `dd_component_av_api` — audio/video component. Registered actions: `create_posterframe`, `delete_posterframe`, `get_media_streams`.
-- `dd_component_3d_api` — 3D component. Registered actions: `move_file_to_dir`, `delete_posterframe`.
-- `dd_component_info` — registered action: `get_widget_data`, the single-widget and async-widget compute channel of the [component_info](../core/components/component_info.md) framework. Read-time (non-async) widgets are computed during the section read instead, by the `component_info` emit hook.
+- `dd_component_portal_api` — portal component.
+- `dd_component_text_area_api` — transcription tags of a [text area](../core/components/component_text_area.md): `get_tags_info` resolves a text's marks into the records they point at, `delete_tag` removes one tag's marks from every language of the text, and `create_tm_note` creates a Time Machine note bound to its row.
+- `dd_component_av_api` — audio/video component.
+- `dd_component_3d_api` — 3D component.
+- `dd_component_info` — `get_widget_data`, the single-widget and async-widget compute channel of the [component_info](../core/components/component_info.md) framework. Read-time (non-async) widgets are computed during the section read instead, by the `component_info` emit hook.
 
-Text-area tags have no API class of their own: tag resolution is served read-time through the section read pipeline (`src/core/section/media_features.ts`), and the transcription tags widget is a `component_info` widget.
+Read-time tag data (not the actions above) is served through the section read pipeline (`src/core/section/media_features.ts`).
+
+### Object identification and external records
+
+- `dd_identify_api` — object identification (`src/core/identify/`): the records that share a seed's identifying features. Results are ACL-gated inside the engine.
+- `dd_external_api` — a third-party catalogue searched through the engine (`src/external/`), so the request passes the engine's one outbound door. It is never callable without a session.
 
 ### Machine-to-machine classes
 

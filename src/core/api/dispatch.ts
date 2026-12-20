@@ -1566,7 +1566,11 @@ async function runAuthGates(
 	if (!MAINTENANCE_OWN_SESSION_ACTIONS.has(actionKey)) {
 		await refuseUnderMaintenance(context.session.userId);
 	}
-	if (!CSRF_EXEMPT_ACTIONS.has(actionKey) && !verifyCsrf(context.session, context.csrfCandidate)) {
+	// The SAME predicate gate 0 and the API reference's CSRF column read (P3-26): one rule.
+	if (
+		!runsWithoutCsrfToken(actionKey, false) &&
+		!verifyCsrf(context.session, context.csrfCandidate)
+	) {
 		// ONE diagnostic line, in the LOG only (the wire body is unchanged — envelope
 		// keys are contract). `auth.csrf_failed` alone cannot be acted on: a token that
 		// was NEVER SENT is a client that has not obtained one yet (the bootstrap race

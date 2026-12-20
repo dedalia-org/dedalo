@@ -222,6 +222,8 @@ HERMETIC_TRIPWIRES=(
 	test/unit/tier_file_order_tripwire.test.ts
 	test/unit/tier_assignment_tripwire.test.ts
 	test/unit/docs_current_engine_tripwire.test.ts
+	# verified DEDALO_TEST_DB_DISABLE=true, 9 pass / 0 fail
+	test/unit/api_action_docs_tripwire.test.ts
 	test/unit/docs_versioning_tripwire.test.ts
 	test/unit/docs_manual_install_tripwire.test.ts
 	test/unit/css_build_tripwire.test.ts

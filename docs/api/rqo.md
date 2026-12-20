@@ -631,7 +631,13 @@ The reverse path also exists: when a client sends `rqo->show` (e.g. time machine
 | 6 | Maintenance permission | not a separate dispatch-level gate — each `dd_area_maintenance_api` handler (`widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files`) resolves the principal and checks permission itself, inside the handler | `dd_area_maintenance_api` requires maintenance-area perm ≥ 2 |
 | 7 | Permission checks | per handler in `ACTION_REGISTRY` (`getPermissions()`, `src/core/security/permissions.ts`); handlers return a `denied()` `ApiResult` directly | Section/element access levels |
 
-`NO_LOGIN_ACTIONS` and `CSRF_EXEMPT_ACTIONS` are keyed on the exact `${dd_api}:${action}` pair (so a same-named action on a different class does not inherit an exemption) and are **not identical**: every no-login action is also CSRF-exempt (the first call has no token yet), but `dd_utils_api:get_dedalo_files` is CSRF-exempt while still requiring a session — a service-worker call that is read-only but authenticated. Check the two `Set`s in `src/core/api/dispatch.ts` directly before relying on either.
+`NO_LOGIN_ACTIONS` and `CSRF_EXEMPT_ACTIONS` are keyed on the exact `${dd_api}:${action}` pair (so a same-named action on a different class does not inherit an exemption), and neither set contains the other:
+
+- A no-login action is **not** automatically CSRF-exempt. The token check runs only for a caller with a session: for a caller without one, the login gate returns before it, so every no-login action runs token-free for an anonymous caller. A no-login action outside `CSRF_EXEMPT_ACTIONS` still has its token checked when the caller is logged in — `dd_utils_api:change_lang` is one.
+- A CSRF-exempt action does not have to be a no-login one: `dd_utils_api:get_dedalo_files` is exempt but still requires a session (the service worker calls it from outside the page that holds the token).
+- Any call that runs with no token check — an exempt action, or a no-login action from an anonymous caller (`runsWithoutCsrfToken()`) — must arrive as `application/json`; another body type is refused as `auth.csrf_failed`, because a cross-site page can send a form but not JSON.
+
+The per-action result of both sets is generated into the [action index](dedalo_api_v1.md#api-classes-and-actions-from-the-action-registry) (the *Session* and *CSRF token* columns).
 
 !!! note "Known asymmetry"
 	`choose.ddo_map` is validated through the same strict `ddoMapSchema` as `show`/`search` — all three blocks share one schema (`rqoDdoBlockSchema`), so there is no separate treatment for `choose`.

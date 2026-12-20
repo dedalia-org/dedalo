@@ -24,6 +24,7 @@
 		"docs:publish": "bun run scripts/docs_publish.ts",
 		"changelog": "bun run scripts/changelog.ts",
 		"config:gen": "bun run scripts/gen_config_docs.ts",
+		"docs:api-actions": "bun run scripts/gen_api_action_docs.ts",
 		"config:check": "bun run scripts/gen_config_docs.ts --check",
 		"libs:gen": "bun run scripts/gen_client_lib_docs.ts",
 		"libs:check": "bun run scripts/gen_client_lib_docs.ts --check",

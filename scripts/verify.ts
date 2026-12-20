@@ -161,6 +161,7 @@ const TRIPWIRES = [
 	'test/unit/ci_workflow_tripwire.test.ts',
 	'test/unit/local_db_stores_tripwire.test.ts',
 	'test/unit/docs_current_engine_tripwire.test.ts',
+	'test/unit/api_action_docs_tripwire.test.ts',
 	'test/unit/docs_versioning_tripwire.test.ts',
 	'test/unit/docs_manual_install_tripwire.test.ts',
 	'test/unit/docs_locator_shape_tripwire.test.ts',
