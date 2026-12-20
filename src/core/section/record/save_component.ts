@@ -118,7 +118,7 @@ import type {
 import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
 import { applyItemGate } from './item_gates.ts';
-import { clientItemIdRefusal, introducedDuplicateIds } from './item_id_law.ts';
+import { clientItemIdRefusal, introducedDuplicateIds, namedItemsOf } from './item_id_law.ts';
 import {
 	assertItemLaneTargets,
 	isItemLaneKey,
@@ -1606,6 +1606,25 @@ function assertClientItemIds(request: SaveRequest, model: string | null): void {
 	if (why !== null) throw itemIdLawError(request, model, why);
 }
 
+/**
+ * Absorb into the slot's item counter, BEFORE the first allocation, the stored
+ * items plus — leg C of the item-id law (P3-29) — the items whose ids THIS save
+ * names, so an id-less change earlier in the batch is never minted an id a later
+ * change names. None of the named ones for an APPEND-IMPORT save, for leg A's
+ * reason: its incoming ids are FILE ids the merge strips — absorbing one would
+ * raise the counter to a CSV row number no stored item holds.
+ */
+async function absorbSaveItemIds(
+	table: string,
+	request: SaveRequest,
+	changedData: readonly ChangedDataItem[],
+	stored: readonly unknown[],
+): Promise<void> {
+	const named = isAppendImport(request) ? [] : namedItemsOf(changedData);
+	const { sectionTipo, sectionId, componentTipo } = request;
+	await absorbComponentItemIds(table, sectionTipo, sectionId, componentTipo, [...stored, ...named]);
+}
+
 function itemIdLawError(request: SaveRequest, model: string | null, why: string): DedaloError {
 	const message = `${model ?? 'unknown model'} '${request.componentTipo}': ${why}`;
 	return new DedaloError('request.invalid_data', {
@@ -2555,7 +2574,7 @@ async function applySaveComponentData(
 	// The whole stored value as the caller sees it echoed: the full slot for a
 	// dataframe save, the stored array otherwise (read before the change loop).
 	const storedValue = isDataframeSave ? fullSlotItems : items;
-	await absorbComponentItemIds(table, sectionTipo, sectionId, componentTipo, storedValue);
+	await absorbSaveItemIds(table, request, changedData, storedValue);
 
 	// Split changes: updates mutate the read array; inserts are applied as
 	// ATOMIC single-statement appends (no read-modify-write), so concurrent
@@ -3443,7 +3462,7 @@ async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Pro
 		callerMain: batch.main,
 	});
 	const stored = locked.items;
-	await absorbComponentItemIds(batch.table, sectionTipo, sectionId, componentTipo, stored);
+	await absorbSaveItemIds(batch.table, request, changedData, stored);
 	const ctx: FrameBatchContext = { request, batch, lane };
 	const applied = await applyFrameItems(ctx, stored, changedData);
 	const result: SaveResult = {

@@ -19,6 +19,9 @@
  *      frame kept);
  *   E3 a refusal of one item (the slot's data_limit) refuses the whole batch,
  *      nothing written;
+ *   E4 (P3-29) a frame id the batch NAMES is absorbed before an id-less frame of
+ *      the same batch is minted one — never re-minted (red before: the id-less
+ *      frame took counter+1 and leg B refused the batch);
  *   S1 CSV, one row with N vs 4N labelled iri items: the record's history rows do
  *      not grow with N, its bytes grow linearly;
  *   S2 CSV, one row with a dataframe SLOT column of N vs 4N frames: the same;
@@ -343,6 +346,28 @@ describe('the batch is the sequence of its single saves', () => {
 		);
 		expect(refusal).not.toBe('resolved');
 		expect(await stored(host.id, 'relation', SLOT)).toEqual(before);
+	}, 60_000);
+
+	test('E4 a frame id the batch names is absorbed before an id-less frame is minted (P3-29)', async () => {
+		const host = await iriHost(2);
+		const [first, second] = host.itemIds as [number, number];
+		const before = await stored(host.id, 'relation', SLOT);
+		const named = Math.max(0, ...before.map((frame) => Number(frame.id) || 0)) + 1;
+		const outcome = await saveComponentData({
+			...batchRequest(host.id, [], false),
+			changedData: [
+				{ action: 'set_data', id: null, value: [labelFrame(labelA)] },
+				{ action: 'set_data', id: null, value: [{ ...labelFrame(labelB), id: named }] },
+			],
+			callerDataframe: { main_component_tipo: IRI, id_key: first },
+			frameBatch: [first, second],
+		});
+		expect(outcome.ok, outcome.message).toBe(true);
+		const slot = await stored(host.id, 'relation', SLOT);
+		const idOf = (labelId: number) =>
+			Number(slot.find((frame) => Number(frame.section_id) === labelId)?.id);
+		expect(idOf(labelB)).toBe(named);
+		expect(idOf(labelA)).toBeGreaterThan(named);
 	}, 60_000);
 });
 
