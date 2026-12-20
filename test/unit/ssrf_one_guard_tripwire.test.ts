@@ -3583,6 +3583,14 @@ const CARRIER_PRIMITIVE_IMPORTERS: Record<
 			'extractRfc6052Ipv4 goes with them. packBlocks/packedInBlock stay for METADATA_BLOCKS, ' +
 			'the cloud metadata endpoints: a destination list, not a carrier.',
 	},
+	'src/core/edge/proxy_trust.ts': {
+		primitives: ['packCidr', 'packedInBlock'],
+		reason:
+			'INBOUND, not a carrier table: TRUSTED_PROXY_ADDRESSES is an operator allowlist of the ' +
+			'reverse proxies whose X-Forwarded-For may be believed (P2-1). packCidr parses a declared ' +
+			'network, packedInBlock asks whether the connecting PEER lies in it; no destination is ' +
+			'built or judged, and the only embedding read is the ::ffff: mapping of the peer itself.',
+	},
 };
 
 function carrierViolations(census: Map<string, Set<string>>): string[] {
@@ -3703,6 +3711,14 @@ const ADDRESS_JUDGES: Record<string, AddressJudgeRow> = {
 		reason:
 			'the on-premise transcriber’s destination policy (the private-host exemption); with ' +
 			'the exemption OFF it must be the guard, which the drive below measures row by row.',
+	},
+	'src/core/edge/proxy_trust.ts': {
+		direction: 'inbound',
+		reason:
+			'judges the CONNECTING PEER of a TCP request against the operator allowlist ' +
+			'TRUSTED_PROXY_ADDRESSES (address / CIDR) to decide whether its X-Forwarded-For is ' +
+			'believed (P2-1); the server never connects anywhere on this verdict, so no destination ' +
+			'is judged. Its truth table is proxy_trust_peer_native.',
 	},
 };
 
