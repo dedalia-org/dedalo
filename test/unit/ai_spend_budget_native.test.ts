@@ -58,6 +58,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { WITHHELD_ANSWER } from '../../src/ai/agent/egress_door.ts';
+import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import { setField } from '../../src/ai/mcp/tools/fields_write.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
@@ -1385,7 +1386,7 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 				dimension: () => 3,
 				model: () => 'zzspend-encoder',
 				provider: () => 'zzspend-cloud',
-				isExternal: () => true,
+				egress: () => endpointEgress('', true),
 			};
 			const handler = buildIdentifyByImage({
 				...defaultIdentifyByImageDeps(),

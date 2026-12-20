@@ -1122,7 +1122,14 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_RAG_CHUNK_MIN_TOKENS',
 	'DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD',
 	'DEDALO_RAG_RRF_K',
+	// The RAG opt-in for repository text leaving the premises (plan Q5.4): read
+	// since the ask path, declared only now. NEW_IN_V7 — v6 had no external embedder.
+	'DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT',
 	'DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS',
+	// Tighten-only egress declarations (plan Q5.4 review): an on-premises address
+	// that forwards off premises. NEW_IN_V7.
+	'DEDALO_RAG_EMBEDDING_EGRESS',
+	'DEDALO_RAG_LLM_EGRESS',
 	// The image layer (object photographs). DEDALO_RAG_IMAGE_EGRESS_POLICY is the
 	// institution's own switch for whether those images may be embedded off-host.
 	'DEDALO_RAG_MEDIA_ENABLED',

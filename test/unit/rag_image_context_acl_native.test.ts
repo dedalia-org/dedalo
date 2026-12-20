@@ -31,6 +31,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { CLOSED_EGRESS_POLICY } from '../../src/ai/egress_decision.ts';
 import { buildImageContextSummary } from '../../src/ai/rag/image_source.ts';
 import { defaultRagStore, RagIndexer } from '../../src/ai/rag/indexer.ts';
 import { DeterministicMultimodalProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
@@ -104,7 +105,7 @@ const indexer = new RagIndexer({
 		}),
 		contextSummary: buildImageContextSummary,
 		maxPx: 512,
-		allowExternal: false,
+		egressPolicy: CLOSED_EGRESS_POLICY,
 	},
 });
 

@@ -5544,6 +5544,29 @@ DEDALO_RAG_EMBEDDING_ENDPOINT="http://127.0.0.1:8085"
 
 ---
 
+### Declaring an embedding service external
+
+DEDALO_RAG_EMBEDDING_EGRESS `string`
+
+Whether the embedding service counts as outside your premises. With the default
+`address`, its **address** decides: this machine (`127.0.0.1`, `localhost`, `[::1]`) or an
+address literal on your private network (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`)
+is local; a public address and any DNS name are external.
+
+Set `external` when the endpoint is local but only FORWARDS the text elsewhere — a gateway on
+this machine that relays to a vendor. The declaration can only make the service external, never
+local. An external service receives record text only under
+`DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT`, and never that of a section on
+`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`. Any other value is treated as `address`.
+
+```bash
+DEDALO_RAG_EMBEDDING_EGRESS="address"
+```
+
+*Default: address*
+
+---
+
 ### Defining the embedding model
 
 DEDALO_RAG_EMBEDDING_MODEL `string`
@@ -5608,6 +5631,39 @@ DEDALO_RAG_ENABLED=true
 
 ---
 
+### Allowing record text to reach external semantic-search models
+
+DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT `bool`
+
+This parameter decides whether the text of your records may be sent to a semantic-search
+model that runs **outside your institution** — the embedding service that indexes record text
+(`DEDALO_RAG_EMBEDDING_ENDPOINT`) and the language model that writes grounded answers
+(`DEDALO_RAG_LLM_ENDPOINT`).
+
+Where a model runs is decided by its endpoint **address**, never by a provider name: a loopback
+address (`127.0.0.1`, `localhost`) or a private-network address literal (`10.x`,
+`172.16–31.x`, `192.168.x`, `fc00::/7`) is on your premises; a public address, a shared
+carrier address, or any DNS name is not — only an address proves where a request goes, so name a
+model on your own network by its IP address.
+
+With the default `false`, a model on your premises receives everything, and an outside model
+receives no record text at all: the indexer withholds every document before the embedding call
+(it is counted as `rag_index_egress_withheld`), and `ask` refuses rather than send a passage.
+A question a user types is the user's own words and always reaches the configured model. Set it
+to `true` to let outside models receive record text, minus whatever you list in
+`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`.
+
+After changing this value, re-index (`rag_drain --reindex`): records withheld earlier are not
+queued again by themselves.
+
+```bash
+DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=false
+```
+
+*Default: false*
+
+---
+
 ### Defining sections forbidden to external providers
 
 DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS `string[]`
@@ -5633,6 +5689,28 @@ DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS=oh1,rsc45
 ```
 
 *Default: (unset)*
+
+---
+
+### Declaring the answering model external
+
+DEDALO_RAG_LLM_EGRESS `string`
+
+Whether the language model that writes grounded answers (`DEDALO_RAG_LLM_ENDPOINT`)
+counts as outside your premises. With the default `address`, its **address** decides, exactly
+as for the embedding service (`DEDALO_RAG_EMBEDDING_EGRESS`): a model on this machine or on a
+private-network address literal is local and may read every passage; a public address or a DNS
+name is external, and passages of restricted sections are withheld from it.
+
+Set `external` when the endpoint is local but forwards the prompt elsewhere (a gateway to a
+vendor). The declaration can only make the model external, never local. Any other value is
+treated as `address`.
+
+```bash
+DEDALO_RAG_LLM_EGRESS="address"
+```
+
+*Default: address*
 
 ---
 

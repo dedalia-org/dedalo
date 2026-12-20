@@ -90,6 +90,7 @@ const TRIPWIRES = [
 	'test/unit/media_thumb_census_tripwire.test.ts',
 	'test/unit/mcp_write_scope_tripwire.test.ts',
 	'test/unit/agent_egress_tripwire.test.ts',
+	'test/unit/ai_egress_judge_tripwire.test.ts',
 	'test/unit/matrix_copy_columns_tripwire.test.ts',
 	'test/unit/matrix_counter_monotonic_tripwire.test.ts',
 	'test/unit/tm_epoch_tripwire.test.ts',

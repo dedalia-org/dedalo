@@ -60,9 +60,10 @@
  * A vision model is by definition external unless the institution runs one. The
  * decision is NOT a new policy key: it is the institution's existing statement
  * about object images leaving the host, `DEDALO_RAG_IMAGE_EGRESS_POLICY`, read
- * through `rag/multimodal_config.ts` and judged the same way — the model's
- * declared egress class AND its endpoint ADDRESS (`endpointIsLocal`, which fails
- * closed on anything unparseable). Under `local_only` a non-local model is
+ * through `rag/multimodal_config.ts` and judged by the ONE judge
+ * (`egress_decision.endpointEgress`, plan Q5.4): the endpoint ADDRESS decides,
+ * the model's declared egress class can only tighten it, and anything
+ * unparseable fails closed. Under `local_only` an off-premises model is
  * refused with the operator-facing message naming the key, before any image is
  * read from disk.
  *
@@ -142,13 +143,10 @@ import {
 } from '../agent/egress_door.ts';
 import type { AgentImage, AgentLlmProvider, AgentTurnRequest } from '../agent/llm_provider.ts';
 import { type CatalogModel, ModelCatalogError, resolveProvider } from '../agent/model_catalog.ts';
+import { endpointEgress } from '../egress_decision.ts';
 import type { Evidence } from '../rag/characterizer.ts';
 import { type ExtractedImage, extractImageForEmbedding } from '../rag/image_source.ts';
-import {
-	endpointIsLocal,
-	type ImageEgressPolicy,
-	multimodalConfigFromEnv,
-} from '../rag/multimodal_config.ts';
+import { type ImageEgressPolicy, multimodalConfigFromEnv } from '../rag/multimodal_config.ts';
 
 /* ─────────────────────────────── the contract ───────────────────────────── */
 
@@ -863,23 +861,25 @@ export async function proposeFromVision(input: VisionProposeInput): Promise<Visi
  * The operator-facing refusal when this model would send the record's
  * photograph off the host under a `local_only` policy, or null when it may run.
  *
- * The model's declared egress class is necessary but NOT sufficient, exactly as
- * `multimodal_config.assertEgressAllowed` argues: a deployer can label an
- * openai_compatible entry "local" while pointing it at a vendor URL, and the
- * address is what actually decides. `endpointIsLocal` fails closed on anything
- * it cannot parse.
+ * The model's declared egress class is necessary but NOT sufficient: a deployer
+ * can label an openai_compatible entry "local" while pointing it at a vendor URL,
+ * and the address is what actually decides (`endpointEgress`, the one judge —
+ * fails closed on a DNS name or anything it cannot parse). An entry with no
+ * endpoint (the Anthropic API) is declared external and stays so.
  */
 export function visionEgressRefusal(
 	model: Pick<CatalogModel, 'id' | 'egress' | 'endpoint' | 'provider'>,
 	policy: ImageEgressPolicy,
 ): string | null {
 	if (policy === 'allow_external') return null;
-	const addressLocal = endpointIsLocal(model.endpoint ?? '');
-	if (model.egress === 'local' && addressLocal) return null;
-	const reason =
-		model.egress === 'external'
-			? `model '${model.id}' is declared egress 'external'`
-			: `endpoint '${model.endpoint ?? ''}' is not on this host or its private network`;
+	const egress = endpointEgress(model.endpoint ?? '', model.egress === 'external');
+	if (!egress.offPremises) return null;
+	// The ADDRESS speaks first: `model.egress` is the catalog's EFFECTIVE class, already
+	// tightened by the address, so a 'local' entry on a DNS name must hear the remedy.
+	const address = endpointEgress(model.endpoint ?? '');
+	const reason = address.offPremises
+		? `endpoint '${model.endpoint ?? ''}' is not on this host or its private network: ${address.reason}`
+		: `model '${model.id}' is declared egress 'external'`;
 	return `Showing this record's photograph to model '${model.id}' would send it off this host (${reason}), but DEDALO_RAG_IMAGE_EGRESS_POLICY is 'local_only'. Set it to allow_external to permit it, or configure a vision model you run yourself.`;
 }
 

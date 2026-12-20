@@ -89,6 +89,9 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 				headers,
 				body: JSON.stringify(body),
 				signal: controller.signal,
+				// A redirect is a failure (not ok), never followed: record content is
+				// judged for THIS address only (egress_decision, plan Q5.4).
+				redirect: 'manual',
 			});
 			if (!response.ok) {
 				const detail = await readProviderErrorDetail(response, controller.signal);

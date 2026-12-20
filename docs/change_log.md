@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Semantic search and the AI tools now decide whether a model is local from its address, and record text no longer reaches an outside embedding service unless you allow it.
     - The client address is believed only from the reverse proxy — the engine's socket is no longer open to every local account.
     - "Publication host: API v2 listens on its own unix socket; the v2 port is gone."
     - Another website can no longer sign your browser in to someone else's account.
@@ -766,6 +767,16 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **Semantic search and the AI tools now decide whether a model is local from its address, and record text no longer reaches an outside embedding service unless you allow it.** *(action needed)*
+
+    Before, the indexer sent the text of every record to whatever embedding service `DEDALO_RAG_EMBEDDING_ENDPOINT` named, even when a section was on the never-egress list (`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`). And "local" was a label: a question answered by a model on `127.0.0.1` was treated as external and refused, while an image service named only by a vendor URL was treated as local, so identification by photograph skipped its tool permission and its daily limit.
+
+    Now one rule decides, from the endpoint **address**: this machine (`127.0.0.1`, `localhost`, `[::1]`) or a private-network address literal (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`) is local; a public address, a shared carrier address and any DNS name are not. A local model receives everything. An outside one receives record text and photographs only when you opt in, and never those of a section on the never-egress list. The text indexer withholds a document before the call (counted as `rag_index_egress_withheld`, and stated once in the log when every document is withheld), including text resolved into a record from a forbidden section; when a withheld record has CHANGED, its old index entries are removed rather than kept. A local endpoint that forwards to a vendor (a gateway) is declared with `DEDALO_RAG_LLM_EGRESS=external` / `DEDALO_RAG_EMBEDDING_EGRESS=external`, and a redirect from any AI service is a failed call, never followed.
+
+    **Action needed** if your embedding service runs outside your premises, or is named by a DNS name: with the default `DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=false`, no record text is indexed through it. Name a model on your own network by its IP address, or set the key to `true` if your institution allows record text to leave, then re-index (`rag_drain --reindex`). An assistant model declared `"egress": "local"` whose address is not local is now treated as external. See [the configuration reference](./administration/configuration/config.md) and [semantic search](./administration/ai/rag_cookbook.md).
+
+    Wire contract: `WC-2026-12-20-ai-egress-by-address`.
 
 - **The client address is believed only from the reverse proxy — the engine's socket is no longer open to every local account.** *(action needed)*
 
@@ -3276,7 +3287,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 112 entries"
+??? note "Wire contract — 113 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3390,6 +3401,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-media-write-unmounted-volume`
     - `WC-2026-12-18-rag-compare-scope-option`
     - `WC-2026-12-18-transcription-save-job-handle`
+    - `WC-2026-12-20-ai-egress-by-address`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

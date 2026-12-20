@@ -417,11 +417,32 @@ describe('dd_rag_api ask', () => {
 		}
 	});
 
+	// P2-7 (plan Q5.4): localness is the endpoint ADDRESS. `Boolean(endpoint)` called
+	// the cookbook's own R5 recipe (`http://127.0.0.1:8080/…`) external, so with the
+	// default policy every passage was 'restricted' and ask refused without calling
+	// the model the institution runs itself. A loopback model IS the local provider:
+	// it is reached (here a dead port, so the reach shows as generation_failed —
+	// never the restricted refusal), with external egress NOT opted in.
+	test('a loopback LLM endpoint is the local provider: reached under the closed policy', async () => {
+		process.env.DEDALO_RAG_LLM_ENDPOINT = 'http://127.0.0.1:1/v1/chat/completions';
+		try {
+			await expect(
+				ragApiActions.ask(askRqo({ query: 'moneda de bronce', limit: 5 }), {
+					principal: SUPERUSER,
+				} as Ctx),
+			).rejects.toMatchObject({ code: 'rag.generation_failed' });
+		} finally {
+			// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets the key
+			delete process.env.DEDALO_RAG_LLM_ENDPOINT;
+		}
+	});
+
 	test('an external endpoint is NOT reached for restricted content (egress gate)', async () => {
-		// Endpoint configured (external) but external egress NOT permitted by default
-		// ⇒ every passage is restricted ⇒ the gate must refuse WITHOUT transport, so
-		// a connection-refused endpoint never produces generation_failed.
-		process.env.DEDALO_RAG_LLM_ENDPOINT = 'http://127.0.0.1:1/nope';
+		// Endpoint configured OFF PREMISES (a TEST-NET-3 address: not this host, not a
+		// private network) but external egress NOT permitted by default ⇒ every
+		// passage is restricted ⇒ the gate must refuse WITHOUT transport, so the
+		// unroutable endpoint never produces generation_failed.
+		process.env.DEDALO_RAG_LLM_ENDPOINT = 'http://203.0.113.9:1/nope';
 		try {
 			const res = await ragApiActions.ask(askRqo({ query: 'moneda de bronce', limit: 5 }), {
 				principal: SUPERUSER,

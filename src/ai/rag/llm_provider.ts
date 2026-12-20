@@ -174,6 +174,9 @@ export class HttpLlmProvider implements LlmProvider {
 				headers,
 				body: JSON.stringify(payload),
 				signal: controller.signal,
+				// A redirect is a failure (not ok), never followed: the prompt may carry
+				// restricted passages judged for THIS address only.
+				redirect: 'manual',
 			});
 			if (!response.ok) {
 				throw new DedaloError('rag.generation_failed', {

@@ -135,6 +135,35 @@ describe('agent model catalog — parse/validate (fail-closed)', () => {
 	});
 });
 
+describe('agent model catalog — egress is the ADDRESS, the label only tightens (Q5.4 / P2-8)', () => {
+	const effective = (endpoint: string, egress: 'local' | 'external'): string | undefined =>
+		agentModelCatalog({
+			DEDALO_AGENT_MODELS: JSON.stringify([
+				{ id: 'o', label: 'O', provider: 'openai_compatible', model: 'm', endpoint, egress },
+			]),
+		})[0]?.egress;
+
+	test('a "local" label on an off-premises address is served external', () => {
+		expect(effective('https://api.vendor.example/v1/chat/completions', 'local')).toBe('external');
+		expect(effective('http://8.8.8.8:8000/v1', 'local')).toBe('external');
+		// A DNS name proves nothing about where the packet goes: fail closed.
+		expect(effective('http://gpu-box.lan:8000/v1', 'local')).toBe('external');
+		// Shared carrier space (CGNAT / overlay VPNs) is not the institution's network.
+		expect(effective('http://100.64.1.2:8000/v1', 'local')).toBe('external');
+	});
+
+	test('an on-premises address keeps its "local" label', () => {
+		expect(effective('http://127.0.0.1:8000/v1', 'local')).toBe('local');
+		expect(effective('http://[::1]:8000/v1', 'local')).toBe('local');
+		expect(effective('http://192.168.1.20:8000/v1', 'local')).toBe('local');
+		expect(effective('http://[fd12::7]:8000/v1', 'local')).toBe('local');
+	});
+
+	test('an "external" label is never loosened by a local address', () => {
+		expect(effective('http://127.0.0.1:8000/v1', 'external')).toBe('external');
+	});
+});
+
 describe('agent model catalog — implicit zero-config fallback', () => {
 	test('unset catalog + ANTHROPIC_API_KEY ⇒ single implicit external Anthropic entry', () => {
 		const models = agentModelCatalog({ ANTHROPIC_API_KEY: 'k', AGENT_MODEL: 'claude-opus-4-8' });
@@ -157,7 +186,7 @@ describe('agent model catalog — public projection is secret-free', () => {
 				label: 'X',
 				provider: 'openai_compatible',
 				model: 'native-model-id',
-				endpoint: 'http://internal-host:8000/v1/chat/completions',
+				endpoint: 'http://10.20.30.40:8000/v1/chat/completions',
 				api_key_env: 'MY_SECRET_KEY',
 				egress: 'local',
 			},
@@ -165,7 +194,7 @@ describe('agent model catalog — public projection is secret-free', () => {
 		const list = publicModelList({ DEDALO_AGENT_MODELS: withSecrets });
 		expect(list.length).toBe(1);
 		const serialized = JSON.stringify(list);
-		expect(serialized).not.toContain('internal-host');
+		expect(serialized).not.toContain('10.20.30.40');
 		expect(serialized).not.toContain('MY_SECRET_KEY');
 		expect(serialized).not.toContain('native-model-id');
 		expect(list[0]).toEqual({ id: 'x', label: 'X', egress: 'local', vision: false, default: true });

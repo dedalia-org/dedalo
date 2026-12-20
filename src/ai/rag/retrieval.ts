@@ -33,6 +33,7 @@ import {
 	SIMILAR_SCAN_CONCURRENCY,
 	similarSeedLimit,
 } from '../bounds.ts';
+import { CLOSED_EGRESS_POLICY, egressDecision } from '../egress_decision.ts';
 import { RAG_GROUP_PREFIX } from './config.ts';
 import { getEmbeddingProvider } from './embedding_provider.ts';
 import { collapseToRecords, fuse } from './fusion.ts';
@@ -457,6 +458,20 @@ async function hybridCandidates(
 ): Promise<Candidate[]> {
 	assertRagQueryBound(query);
 	const provider = getEmbeddingProvider();
+	// THE EGRESS DECISION (Q5.4, audit P1-1): the query is the USER's own words, so
+	// it may reach the configured embedder wherever it runs — stated here, where it
+	// leaves, not assumed. Repository text never takes this path (a similarity seed
+	// reuses STORED vectors, similarTo below).
+	const verdict = egressDecision({
+		egress: provider.egress,
+		content: { kind: 'user_input' },
+		policy: CLOSED_EGRESS_POLICY,
+	});
+	if (!verdict.allowed) {
+		throw new DedaloError('internal.invariant', {
+			message: `rag query embedding refused by the egress decision: ${verdict.reason}`,
+		});
+	}
 	const embedded = await provider.embed([query]);
 	const queryEmbedding = assertQueryVector(embedded, provider.dimension);
 	const facetTipo = groupStorageTipo(group);

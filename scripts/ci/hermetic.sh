@@ -247,6 +247,8 @@ HERMETIC_TRIPWIRES=(
 	test/unit/calculation_fn_registry_tripwire.test.ts
 	test/unit/no_remote_code_tripwire.test.ts
 	test/unit/agent_egress_tripwire.test.ts
+	# Q5.4 (2026-12-20): the one AI egress judge — truth table through every surface + AST census; DB-free.
+	test/unit/ai_egress_judge_tripwire.test.ts
 	test/unit/human_write_scope_tripwire.test.ts
 	test/unit/rag_index_scope_tripwire.test.ts
 	test/unit/local_db_stores_tripwire.test.ts

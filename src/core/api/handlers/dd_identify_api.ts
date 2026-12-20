@@ -915,9 +915,9 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 			}
 
 			// AN EXTERNAL ENCODER IS A SPEND (TOOLS-4): granted by tool_identify, asked
-			// before the image leaves the host. A local encoder spends nothing.
+			// before the image leaves the host. External = its ADDRESS, never its label (P2-8).
 			// …and METERED (one vision call against the daily budget), still before it leaves.
-			if (provider.isExternal()) {
+			if (provider.egress().offPremises) {
 				await deps.requireToolGrant(principal, VISION_SPEND_TOOL);
 				await deps.chargeVision(principal, 'dd_identify_api.identify_by_image');
 			}

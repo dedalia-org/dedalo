@@ -34,6 +34,7 @@
 // the same meaning here as the install one did.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import {
 	type MultimodalRuntimeConfig,
 	multimodalConfigFromEnv,
@@ -126,7 +127,7 @@ function fakeProvider(vector: number[] | null = [1, 0, 0]): MultimodalEmbeddingP
 		dimension: () => (vector === null ? null : vector.length),
 		model: () => 'fake-multimodal',
 		provider: () => 'local',
-		isExternal: () => false,
+		egress: () => endpointEgress(''),
 	};
 }
 

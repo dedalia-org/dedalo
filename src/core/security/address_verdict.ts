@@ -378,3 +378,97 @@ export function isLoopbackHostIn(hostname: string, nat64: Nat64Context): boolean
 	if (kind === 6) return isLoopbackIpv6(host, nat64);
 	return isLoopbackName(host);
 }
+
+// ---------------------------------------------------------------------------
+// The institution's own network — "does a packet to this address stay on premises?"
+// ---------------------------------------------------------------------------
+
+/**
+ * The PRIVATE-USE address space a packet cannot leave the institution's own network
+ * through (2026-12-20, Q5.4): RFC 1918 and IPv4 link-local, IPv6 unique-local and
+ * link-local. A STRICT SUBSET of the non-public tables above (the endpoint-class
+ * truth table proves it), and deliberately not all of them: the shared CGNAT space
+ * (100.64/10 — ISP and overlay-VPN carriers, whose far end can be anywhere), the
+ * documentation, benchmarking, multicast and reserved blocks are non-public yet say
+ * nothing about WHERE the host is, so they are not proof of "on premises".
+ *
+ * Loopback is its own question (isLoopbackHostIn) and is not listed here.
+ */
+export const PRIVATE_NETWORK_IPV4_CIDRS: readonly string[] = Object.freeze([
+	'10.0.0.0/8',
+	'172.16.0.0/12',
+	'192.168.0.0/16',
+	'169.254.0.0/16',
+]);
+export const PRIVATE_NETWORK_IPV6_CIDRS: readonly string[] = Object.freeze([
+	'fc00::/7', // unique-local (RFC 4193)
+	'fe80::/10', // link-local
+]);
+const PRIVATE_NETWORK_IPV4: readonly PackedCidr[] = packBlocks(PRIVATE_NETWORK_IPV4_CIDRS);
+const PRIVATE_NETWORK_IPV6: readonly PackedCidr[] = packBlocks(PRIVATE_NETWORK_IPV6_CIDRS);
+/**
+ * The NAT64 WELL-KNOWN prefix never PROVES an on-premises destination: RFC 6052 §3.1
+ * forbids it to carry a non-global IPv4, so `64:ff9b::a00:5` reaches whichever
+ * translator the network routes it to (possibly the carrier's), not the LAN host.
+ */
+const NAT64_WELL_KNOWN: PackedCidr = packBlocks(['64:ff9b::/96'])[0] as PackedCidr;
+const IPV4_MAPPED: PackedCidr = packBlocks(['::ffff:0:0/96'])[0] as PackedCidr;
+
+/**
+ * True when an IP literal PROVES a request stays on this machine: 127/8, 0.0.0.0, `::1`,
+ * `::`, or one of those IPv4s IPv4-mapped. The ACCEPT side's own predicate — narrower
+ * than the guard's deny-side `isLoopbackHost`, which also refuses NAT64- and
+ * name-coated loopback (refusing those is right; ACCEPTING them would rest on a
+ * translator or a resolver). Anything else, including a zone id: false.
+ */
+export function isLoopbackIpForAccept(ip: string): boolean {
+	const kind = isIP(ip);
+	if (kind === 4) return isLoopbackIpv4(ip);
+	return kind === 6 && !ip.includes('%') && isLoopbackIpv6ForAccept(packIpv6(ip));
+}
+
+/** The IPv6 half of isLoopbackIpForAccept: `::1`, `::`, or an IPv4-MAPPED loopback. */
+function isLoopbackIpv6ForAccept(bytes: Uint8Array | null): boolean {
+	if (bytes === null) return false;
+	if (isLoopbackOrUnspecifiedIpv6(bytes)) return true;
+	return packedInBlock(bytes, IPV4_MAPPED) && isLoopbackIpv4Bytes(bytes.subarray(12));
+}
+
+function inPrivateNetworkIpv4(bytes: Uint8Array): boolean {
+	return PRIVATE_NETWORK_IPV4.some((block) => packedInBlock(bytes, block));
+}
+
+/**
+ * True when an IP literal is in the institution's private-use space, judged under
+ * `nat64`. An IPv4-carrying IPv6 address is judged AS the IPv4 it carries, and only
+ * when EVERY carrier reading is private-use and one of them is authoritative — the
+ * accept side of a verdict never rests on a resolver's word, nor on the NAT64
+ * well-known prefix (RFC 6052 §3.1: it never carries a private IPv4). A zone id, a declared
+ * NAT64 prefix that does not parse, or anything that is not an address: false.
+ */
+export function isPrivateNetworkIpIn(ip: string, nat64: Nat64Context): boolean {
+	const kind = isIP(ip);
+	if (kind === 4) return isPrivateNetworkIpv4Literal(ip);
+	if (kind !== 6 || ip.includes('%') || nat64.declaredInvalid) return false;
+	const bytes = packIpv6(ip);
+	return bytes !== null && isPrivateNetworkIpv6(bytes, nat64);
+}
+
+/** The IPv4 half of isPrivateNetworkIpIn. */
+function isPrivateNetworkIpv4Literal(ip: string): boolean {
+	const bytes = packIpv4(ip);
+	return bytes !== null && inPrivateNetworkIpv4(bytes);
+}
+
+/** The IPv6 half of isPrivateNetworkIpIn, on an already-packed, zone-free address. */
+function isPrivateNetworkIpv6(bytes: Uint8Array, nat64: Nat64Context): boolean {
+	if (packedInBlock(bytes, NAT64_WELL_KNOWN)) return false;
+	const carried = carriedIpv4s(bytes, nat64);
+	if (carried.length > 0) {
+		return (
+			carried.every((reading) => inPrivateNetworkIpv4(reading.ipv4)) &&
+			carried.some((reading) => reading.authoritative)
+		);
+	}
+	return PRIVATE_NETWORK_IPV6.some((block) => packedInBlock(bytes, block));
+}

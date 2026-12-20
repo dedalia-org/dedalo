@@ -4,6 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { CLOSED_EGRESS_POLICY, endpointEgress } from '../../src/ai/egress_decision.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import {
 	aggregateCategorical,
@@ -179,7 +180,7 @@ function buildImageIndexer(multimodal: MultimodalEmbeddingProvider = provider): 
 			maxPx: MAX_PX,
 			// The deterministic provider is 'local', so this is never consulted —
 			// stated explicitly so the gate cannot ship bytes off the host if it changes.
-			allowExternal: false,
+			egressPolicy: CLOSED_EGRESS_POLICY,
 		},
 	});
 }
@@ -514,7 +515,7 @@ describe.if(REAL_INGEST)('the stored image row IS the ingest pipeline output', (
 			dimension: () => provider.dimension(),
 			model: () => MODEL,
 			provider: () => 'local',
-			isExternal: () => false,
+			egress: () => endpointEgress(''),
 		};
 		const sectionId = createdIds[0] as number;
 		const ok = await buildImageIndexer(counting).indexRecordImages({

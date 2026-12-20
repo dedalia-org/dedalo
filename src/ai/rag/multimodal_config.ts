@@ -1,5 +1,6 @@
 import { envSnapshot } from '../../config/env.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { endpointEgress } from '../egress_decision.ts';
 import {
 	DEFAULT_MULTIMODAL_MODEL,
 	DeterministicMultimodalProvider,
@@ -122,61 +123,16 @@ export function multimodalConfigFromEnv(env: Env = envSnapshot()): MultimodalRun
 	};
 }
 
-/** Hostnames that are genuinely on this machine or its private network. */
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
-	'localhost',
-	'127.0.0.1',
-	'::1',
-	'[::1]',
-	'0.0.0.0',
-]);
-
-/**
- * Whether an endpoint URL actually leaves this host, judged by its ADDRESS.
- *
- * The `provider` label cannot be trusted for this: it is optional, defaults to
- * 'local', and looks decorative next to the endpoint that does the real work.
- * An operator who sets only `DEDALO_RAG_MULTIMODAL_ENDPOINT=https://api.vendor.com/v1`
- * would otherwise be declared local by default, and every object photograph
- * would be POSTed to that vendor under a `local_only` policy — precisely the
- * "no image leaves the building through an oversight in a settings file"
- * promise the policy key makes.
- *
- * Unparseable is treated as EXTERNAL: fail closed.
- */
-export function endpointIsLocal(endpoint: string): boolean {
-	if (endpoint.trim() === '') return true; // no endpoint ⇒ nothing transmitted
-	let host: string;
-	try {
-		host = new URL(endpoint).hostname.toLowerCase();
-	} catch {
-		return false;
-	}
-	if (LOOPBACK_HOSTS.has(host)) return true;
-	// Unique-local IPv6 (fc00::/7). URL.hostname strips the brackets.
-	if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
-
-	// RFC1918 + link-local, matched only against a REAL IPv4 literal. A prefix
-	// test on the raw hostname is a bypass: `10.0.0.5.evil.com` starts with
-	// "10." and is a public domain someone else controls.
-	const octets = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-	if (octets === null) return false;
-	const [a, b] = [Number(octets[1]), Number(octets[2])];
-	if ([a, b, Number(octets[3]), Number(octets[4])].some((part) => part > 255)) return false;
-	if (a === 10) return true;
-	if (a === 127) return true;
-	if (a === 192 && b === 168) return true;
-	if (a === 172 && b >= 16 && b <= 31) return true;
-	if (a === 169 && b === 254) return true;
-	return false;
-}
-
 /**
  * The egress decision, enforced at the ONE place an image can leave the host:
  * constructing the provider that would transmit it.
  *
- * A provider is external when EITHER its declared label says so OR its endpoint
- * address is off-host — the label alone is not enough (see endpointIsLocal).
+ * The ADDRESS decides, through the one judge (egress_decision.endpointEgress, plan
+ * Q5.4); the declared provider label can only tighten it — the label alone is not
+ * enough: it is optional, defaults to 'local', and looks decorative next to the
+ * endpoint that does the real work, so `DEDALO_RAG_MULTIMODAL_ENDPOINT=https://api.vendor.com/v1`
+ * alone would otherwise POST every object photograph to that vendor under
+ * `local_only`. A DNS name or an unparseable endpoint is off premises: fail closed.
  * Refusing LOUDLY rather than falling back to the deterministic provider is
  * deliberate: the fallback would keep indexing happily and write meaningless vectors
  * under a real model's name, which is a worse failure than a stopped feature and a
@@ -184,12 +140,11 @@ export function endpointIsLocal(endpoint: string): boolean {
  */
 function assertEgressAllowed(cfg: MultimodalRuntimeConfig): void {
 	if (cfg.imageEgressPolicy === 'allow_external') return;
-	const labelledLocal = cfg.provider === 'local';
-	const addressLocal = endpointIsLocal(cfg.endpoint);
-	if (labelledLocal && addressLocal) return;
-	const reason = addressLocal
+	const egress = endpointEgress(cfg.endpoint, cfg.provider !== 'local');
+	if (!egress.offPremises) return;
+	const reason = egress.declaredExternal
 		? `provider '${cfg.provider}' is declared external`
-		: `endpoint '${cfg.endpoint}' is not on this host or its private network`;
+		: `endpoint '${cfg.endpoint}' is not on this host or its private network: ${egress.reason}`;
 	throw new DedaloError('rag.media_disabled', {
 		message: `Multimodal image embedding would send object images off this host (${reason}), but DEDALO_RAG_IMAGE_EGRESS_POLICY is 'local_only'. Set it to allow_external to permit it, or point the image layer at a provider you run yourself.`,
 		coordinates: { reason },

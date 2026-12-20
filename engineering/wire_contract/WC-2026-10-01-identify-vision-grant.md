@@ -30,3 +30,7 @@
   `'all'`, zero PROFILE LOADS on the refusal and one on the granted twin — the order
   "before the profile is loaded" is gated, so an ungranted caller cannot learn which
   sections carry an identification profile; a local encoder serves the ungranted caller).
+
+## Addendum 2026-12-20 — "external" is the encoder's ADDRESS (WC-2026-12-20-ai-egress-by-address)
+
+`provider.isExternal()` (the provider-id label: anything but `local`) is gone. `identify_by_image` now asks `provider.egress().offPremises`: the endpoint ADDRESS judged by the one judge (`src/core/security/endpoint_class.ts`), the label only tightening it. A vendor URL or any DNS name under the default label `local` now needs the `tool_identify` grant and is metered (audit P2-8); an encoder on this machine or a private-network address literal stays ungranted.

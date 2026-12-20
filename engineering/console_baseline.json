@@ -334,7 +334,7 @@
 		"src/ai/rag/indexer.ts": [
 			"9fbd04f70a69",
 			"b642bae744b8",
-			"c70757e21d78"
+			"c96cbac54af3"
 		],
 		"src/ai/rag/multimodal_config.ts": [
 			"a2f9371c415d",
@@ -1754,6 +1754,12 @@
 				"src/server.ts"
 			],
 			"reason": "P2-1: bindSocketListener's socket-mode console.warn now reports restrictUnixSocket problems — same count, moved"
+		},
+		{
+			"files": [
+				"src/ai/rag/indexer.ts"
+			],
+			"reason": "a standing text withhold is stated once at indexer build (review of P1-1); it replaces the per-record image warn this change removed, so the file count equals master's"
 		}
 	]
 }

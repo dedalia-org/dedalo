@@ -37,6 +37,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import { proposeElements } from '../../src/ai/identify/propose.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
@@ -307,7 +308,7 @@ const fakeEncoder: MultimodalEmbeddingProvider = {
 	dimension: () => 3,
 	model: () => 'fake-multimodal',
 	provider: () => 'local',
-	isExternal: () => false,
+	egress: () => endpointEgress(''),
 };
 
 const identifyByImageAs = (principal: Principal) => {

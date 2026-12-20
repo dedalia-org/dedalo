@@ -22,6 +22,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import {
@@ -207,7 +208,7 @@ describe.if(DB_READY)('TOOLS-4 grant half — the vision spend needs tool_identi
 			dimension: () => 3,
 			model: () => 'zzvision-encoder',
 			provider: () => (external ? 'zzvision-cloud' : 'local'),
-			isExternal: () => external,
+			egress: () => endpointEgress('', external),
 		};
 		return {
 			...defaultIdentifyByImageDeps(),

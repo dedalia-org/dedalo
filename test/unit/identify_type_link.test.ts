@@ -35,6 +35,7 @@
 // ship with every installation.
 
 import { describe, expect, test } from 'bun:test';
+import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
 import {
 	buildIdentifyByImage,
@@ -273,7 +274,7 @@ describe('the Type-link rule has ONE definition — identify_by_image applies it
 				dimension: () => 3,
 				model: () => 'fake-multimodal',
 				provider: () => 'local',
-				isExternal: () => false,
+				egress: () => endpointEgress(''),
 			}),
 			queryImagePartition: async () => [
 				{

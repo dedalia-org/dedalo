@@ -33,7 +33,16 @@
 import { createHash } from 'node:crypto';
 import { config } from '../../config/config.ts';
 import { readString } from '../../config/readers.ts';
+import { incrementCounter } from '../../core/api/counter_store.ts';
 import { getTermByTipo } from '../../core/ontology/resolver.ts';
+import {
+	CLOSED_EGRESS_POLICY,
+	defaultRagEgressEnv,
+	type EgressPolicy,
+	egressDecision,
+	imageEgressPolicy,
+	ragEgressPolicy,
+} from '../egress_decision.ts';
 import { type Chunk, type ChunkOpts, chunk } from './chunker.ts';
 import { defaultOntologyPort, type OntologyPort, RAG_GROUP_PREFIX, RagConfig } from './config.ts';
 import { type EmbedDoc, type ResolveEmbedDocsInput, resolveEmbedDocs } from './embed_source.ts';
@@ -99,6 +108,13 @@ export interface RagIndexerDeps {
 	/** Best-effort record display label for the chunker's contextual header. */
 	recordTitle: (sectionTipo: string, lang: string) => Promise<string>;
 	/**
+	 * The institution's egress statement for TEXT (the never-egress list + the RAG
+	 * external opt-in), judged by egress_decision before EVERY embed call that would
+	 * hand repository text to an off-premises embedder (audit P1-1). Absent ⇒ the
+	 * closed policy: no list, no opt-in — an off-premises embedder receives nothing.
+	 */
+	egressPolicy?: EgressPolicy;
+	/**
 	 * The IMAGE half. Absent when media indexing is switched off, in which case
 	 * the image pass is a no-op that touches nothing. Injected (rather than read
 	 * from env here) so the indexer stays env-free and unit-testable.
@@ -131,8 +147,11 @@ export interface RagImageDeps {
 	}) => Promise<ImageContextSummary>;
 	/** Longest-side cap for the encoder input. */
 	maxPx: number;
-	/** Whether this install permits images to reach an EXTERNAL provider. */
-	allowExternal: boolean;
+	/**
+	 * The institution's egress statement for IMAGES: the never-egress section list
+	 * and DEDALO_RAG_IMAGE_EGRESS_POLICY as the opt-in (egress_decision.imageEgressPolicy).
+	 */
+	egressPolicy: EgressPolicy;
 }
 
 export class RagIndexer {
@@ -176,16 +195,6 @@ export class RagIndexer {
 			} catch {
 				return false;
 			}
-		}
-
-		// The institution's egress policy, applied where bytes would actually
-		// leave the host. Refusing here (rather than pruning) keeps an existing
-		// index intact while the policy is off.
-		if (image.provider.isExternal() && !image.allowExternal) {
-			console.warn(
-				`[rag_image] skipping ${locator.sectionTipo}/${locator.sectionId}: external provider not permitted by policy`,
-			);
-			return true;
 		}
 
 		const model = image.provider.model();
@@ -249,6 +258,13 @@ export class RagIndexer {
 				continue;
 			}
 
+			// Withheld (P1-1): nothing is sent. Only a CHANGED image reaches here, so the
+			// stored vector no longer matches the record: prune it (deleting leaks nothing;
+			// an opt-in re-index rebuilds it). An unchanged one was kept just above.
+			if (!imageMayLeave(image, locator)) {
+				pendingStale.push([componentTipo, lang, 0]);
+				continue;
+			}
 			const vectors = await image.provider.embedImage([extracted.base64]);
 			const vector = vectors[0];
 			if (vectors.length !== 1 || vector === undefined || vector.length === 0) {
@@ -402,13 +418,20 @@ export class RagIndexer {
 			}
 
 			if (toEmbedIdx.length > 0) {
-				const embedTexts = toEmbedIdx.map((i) => (chunks[i] as Chunk).embedText);
-				const vectors = await this.deps.provider.embed(embedTexts);
 				// A FAILED embed keeps the stored group exactly as it was (RCY-241):
 				// its key stays live, so the orphan sweep below does not read it as a
 				// removed facet and delete every stored chunk — write nothing, prune
 				// nothing, the queue retries (the image half's rule).
 				const keepStored = () => liveKeys.add(`${storageTipo}|${doc.lang}`);
+				// Withheld (P1-1): nothing sent; this CHANGED group no longer matches the record, so
+				// prune it (leaks nothing). An unchanged one never gets here: a toggle prunes nothing.
+				if (!this.textMayLeave(locator, doc)) {
+					pendingStale.push([storageTipo, doc.lang, 0]);
+					liveKeys.add(`${storageTipo}|${doc.lang}`);
+					continue;
+				}
+				const embedTexts = toEmbedIdx.map((i) => (chunks[i] as Chunk).embedText);
+				const vectors = await this.deps.provider.embed(embedTexts);
 				if (vectors.length !== toEmbedIdx.length) {
 					embedFailure = true; // do not write garbage; queue retries the record
 					keepStored();
@@ -467,16 +490,7 @@ export class RagIndexer {
 		// produce — groups renamed/removed in the descriptor, langs dropped from
 		// config, and any pre-group-era rows. Without this, editing the descriptor
 		// would leave stale facets forever retrievable.
-		const orphanKeys = new Set<string>();
-		for (const key of existingHashes.keys()) {
-			const [ct, lg] = key.split('|', 2) as [string, string];
-			const pairKey = `${ct}|${lg}`;
-			if (!liveKeys.has(pairKey)) orphanKeys.add(pairKey);
-		}
-		for (const pairKey of orphanKeys) {
-			const [ct, lg] = pairKey.split('|', 2) as [string, string];
-			pendingStale.push([ct, lg, 0]);
-		}
+		pendingStale.push(...orphanPairs(existingHashes, liveKeys));
 
 		if (pendingUpserts.length === 0 && pendingStale.length === 0) {
 			return !embedFailure;
@@ -495,6 +509,21 @@ export class RagIndexer {
 		}
 
 		return !embedFailure;
+	}
+
+	/**
+	 * THE EGRESS DECISION for one text document, before any byte of it leaves (P1-1):
+	 * the host section AND every section whose text was resolved into it. Withheld is a
+	 * POLICY outcome, not a failure — counted (`rag_index_egress_withheld`), never retried.
+	 */
+	private textMayLeave(locator: RecordLocator, doc: EmbedDoc): boolean {
+		const verdict = egressDecision({
+			egress: this.deps.provider.egress,
+			content: { kind: 'records', sections: docSections(locator.sectionTipo, doc) },
+			policy: this.deps.egressPolicy ?? CLOSED_EGRESS_POLICY,
+		});
+		if (!verdict.allowed) incrementCounter('rag_index_egress_withheld');
+		return verdict.allowed;
 	}
 
 	/** Remove every vector for a record. Returns false on a retryable failure. */
@@ -555,6 +584,41 @@ export class RagIndexer {
 }
 
 /**
+ * The institution's egress decision for one record's images, applied where bytes would
+ * actually leave the host — the provider's ADDRESS-derived locality, the record's section
+ * against the never-egress list, the image opt-in. Withheld is counted, never retried.
+ */
+function imageMayLeave(image: RagImageDeps, locator: RecordLocator): boolean {
+	const verdict = egressDecision({
+		egress: image.provider.egress(),
+		content: { kind: 'records', sections: [locator.sectionTipo] },
+		policy: image.egressPolicy,
+	});
+	if (!verdict.allowed) incrementCounter('rag_index_egress_withheld');
+	return verdict.allowed;
+}
+
+/**
+ * The stored (component_tipo|lang) pairs a pass did NOT produce, each as a prune-all
+ * stale entry — the indexRecordText orphan sweep.
+ */
+function orphanPairs(
+	existingHashes: ReadonlyMap<string, string>,
+	liveKeys: ReadonlySet<string>,
+): Array<[string, string, number]> {
+	const orphanKeys = new Set<string>();
+	for (const key of existingHashes.keys()) {
+		const [ct, lg] = key.split('|', 2) as [string, string];
+		const pairKey = `${ct}|${lg}`;
+		if (!liveKeys.has(pairKey)) orphanKeys.add(pairKey);
+	}
+	return [...orphanKeys].map((pairKey) => {
+		const [ct, lg] = pairKey.split('|', 2) as [string, string];
+		return [ct, lg, 0];
+	});
+}
+
+/**
  * An image row's `chunk_meta.contributors`: one entry per role component that
  * wrote its context — the SAME shape a group chunk stores, so the one ACL gate
  * (retrieval.ts aclGate) reads both. A role is read from the host record only
@@ -568,6 +632,19 @@ export function imageContextContributors(
 		componentTipo,
 		sectionTipos: [sectionTipo],
 	}));
+}
+
+/**
+ * Every section a group document's text came from: the host, each contributor's
+ * sections, and the sections of its declared nested ddos (RCY-087 `gated`).
+ */
+export function docSections(hostSectionTipo: string, doc: EmbedDoc): Set<string> {
+	const sections = new Set<string>([hostSectionTipo]);
+	for (const contributor of doc.contributors) {
+		for (const sectionTipo of contributor.sectionTipos) sections.add(sectionTipo);
+		for (const pair of contributor.gated ?? []) sections.add(pair.sectionTipo);
+	}
+	return sections;
 }
 
 /** The production vector-store bundle (functional exports as one object). */
@@ -600,17 +677,39 @@ export function buildRagIndexer(): RagIndexer {
 	// they come from config, like every other language list (owner rule, 2026-07-09).
 	const langs = config.menu.projectsDefaultLangs;
 	const nolan = readString('DEDALO_DATA_NOLAN');
+	const provider = getEmbeddingProvider();
+	const egressPolicy = ragEgressPolicy(defaultRagEgressEnv());
 	return new RagIndexer({
 		config: new RagConfig(ontology),
-		provider: getEmbeddingProvider(),
+		provider,
 		ontology,
 		store: defaultRagStore(),
 		langs,
 		nolan,
 		resolveDocs: resolveEmbedDocs,
 		recordTitle: async (sectionTipo, lang) => (await getTermByTipo(sectionTipo, lang)) ?? '',
+		egressPolicy: withheldTextWarning(provider, egressPolicy),
 		...(buildImageDeps() ?? {}),
 	});
+}
+
+/**
+ * The operator-visible trace of a STANDING withhold (the counter alone lives in the
+ * process that indexed): an embedding service off the premises with the opt-in off
+ * withholds every document, so the indexer says so once, where it is built.
+ */
+function withheldTextWarning(provider: EmbeddingProvider, policy: EgressPolicy): EgressPolicy {
+	const verdict = egressDecision({
+		egress: provider.egress,
+		content: { kind: 'records', sections: [] },
+		policy,
+	});
+	if (!verdict.allowed) {
+		console.warn(
+			`[rag] indexing: record text is WITHHELD from the embedding service — ${verdict.reason}. Set DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=true if your institution allows it, or name an on-premises service by its address.`,
+		);
+	}
+	return policy;
 }
 
 /**
@@ -641,10 +740,14 @@ function buildImageDeps(): { image: RagImageDeps } | null {
 			extract: extractImageForEmbedding,
 			contextSummary: buildImageContextSummary,
 			maxPx: cfg.imageMaxPx,
-			// The institution's decision, not ours. Kept as a runtime check too:
-			// the build-time assert only sees the CONFIGURED provider, and this
-			// is the last gate before bytes are handed over.
-			allowExternal: cfg.imageEgressPolicy === 'allow_external',
+			// The institution's decision, not ours. Judged per record too: the
+			// build-time assert only sees the CONFIGURED provider, and this is the
+			// last gate before bytes are handed over — where a never-egress
+			// section's photographs are withheld under allow_external.
+			egressPolicy: imageEgressPolicy(
+				ragEgressPolicy(defaultRagEgressEnv()).forbiddenSections,
+				cfg.imageEgressPolicy,
+			),
 		},
 	};
 }

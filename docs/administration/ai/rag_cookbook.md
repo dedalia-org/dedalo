@@ -249,7 +249,7 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 
 | Key | Default | Notes |
 |---|---|---|
-| `DEDALO_RAG_MULTIMODAL_PROVIDER` | `local` | Non-`local` ⇒ `isExternal()` true (future egress gate). |
+| `DEDALO_RAG_MULTIMODAL_PROVIDER` | `local` | A non-`local` id declares the provider external (tighten-only); otherwise the `DEDALO_RAG_MULTIMODAL_ENDPOINT` address decides. |
 | `DEDALO_RAG_MULTIMODAL_MODEL` | `clip-ViT-B-32` | |
 | `DEDALO_RAG_MULTIMODAL_ENDPOINT` | `` | Unset ⇒ deterministic multimodal provider. |
 | `DEDALO_RAG_MULTIMODAL_API_KEY` | — | |
@@ -565,6 +565,17 @@ DEDALO_RAG_LLM_TEMPERATURE=0
 }
 ```
 
+**Local means the address.** A loopback endpoint (`127.0.0.1`, `localhost`, `[::1]`)
+or a private-network address literal (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`)
+is a model on your premises: it answers every question, whatever the egress policy,
+because nothing leaves. A public address, a shared carrier address (`100.64.0.0/10`)
+or any **DNS name** is off premises — only an address proves where a request goes —
+so restricted passages are withheld from it (R7). Name a LAN model by its IP address.
+If the local endpoint is a **gateway that forwards** to a vendor, declare it:
+`DEDALO_RAG_LLM_EGRESS=external` (and `DEDALO_RAG_EMBEDDING_EGRESS=external` for an
+embedding gateway) — a declaration can only make a service external, never local. A
+redirect from a provider is a failed call, never followed.
+
 **Guarantees:** no permitted context ⇒ `grounded:false`, empty citations, **no
 model call**, and `msg: "no_grounded_context"`. A transport/protocol failure ⇒
 `generation_failed` (never a fabricated answer). With no `DEDALO_RAG_LLM_ENDPOINT`,
@@ -600,8 +611,14 @@ never a garbage vector.
 ### R7 — Keep a sensitive section local-only
 
 Egress is **fail-closed by default**: with `DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT`
-off, every record is `restricted`. To allow external generation generally but pin
-specific collections to local-only:
+off, every record is `restricted` for a model **off your premises** — judged by the
+endpoint address, never a provider name (R5). A model on your premises is never gated.
+The same statement governs **indexing**: an off-premises embedding service never receives
+a restricted record's text — the document is withheld before the call (counted as
+`rag_index_egress_withheld`), including text resolved into a host record from a forbidden
+section, and the image layer withholds a forbidden section's photographs even under
+`DEDALO_RAG_IMAGE_EGRESS_POLICY=allow_external`. To allow external models generally but
+pin specific collections to local-only:
 
 ```dotenv
 DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=true

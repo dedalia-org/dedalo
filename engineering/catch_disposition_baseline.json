@@ -19,7 +19,6 @@
 		"src/ai/rag/embedding_provider.ts": 1,
 		"src/ai/rag/image_source.ts": 7,
 		"src/ai/rag/indexer.ts": 11,
-		"src/ai/rag/multimodal_config.ts": 1,
 		"src/ai/rag/multimodal_embedding_provider.ts": 3,
 		"src/ai/rag/queue.ts": 2,
 		"src/ai/rag/role_reader.ts": 1,
@@ -455,8 +454,8 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 451,
-		"total": 1251,
+		"files": 450,
+		"total": 1250,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
@@ -545,9 +544,6 @@
 			"e490bb1025bf",
 			"ed7389852527",
 			"ed7389852527"
-		],
-		"src/ai/rag/multimodal_config.ts": [
-			"c3b031187e87"
 		],
 		"src/ai/rag/multimodal_embedding_provider.ts": [
 			"719120c146d1",
