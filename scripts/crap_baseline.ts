@@ -767,8 +767,15 @@ export interface Drift {
 	regressions: string[];
 	/** Entries that no longer match reality and must be pruned or lowered. */
 	stale: string[];
-	/** Debt-census mismatches: functionsOverCap / filesOverCap only. */
+	/** Debt-census mismatches: the asserted summary counters and the debt histograms. */
 	summary: string[];
+	/**
+	 * The subset of `summary` a plain `--update` banks: a debt histogram that
+	 * differs from the measured one but still HOLDS it (an inflated slot — a
+	 * merge, a hand edit, or debt the change retired). A histogram the
+	 * measurement does not pack into is a regression line instead.
+	 */
+	refreezable: string[];
 	/** The scan itself is implausible — a broken glob or a moved root. */
 	vacuity: string[];
 }
@@ -934,11 +941,13 @@ export function computeDrift(
 				: '';
 		summary.push(`summary.${key}: baseline ${recorded} vs measured ${fresh[key]}${moved}`);
 	}
+	const refreezable: string[] = [];
 	for (const dimension of DEBT_DIMENSIONS) {
-		if (!sameHistogram(baseline.debt?.[dimension], measuredDebt[dimension]))
-			summary.push(
-				`debt.${dimension}: the frozen histogram differs from the measured one${packs.get(dimension)?.ok ? ' (the measurement packs into it — re-freeze)' : ''}`,
-			);
+		if (sameHistogram(baseline.debt?.[dimension], measuredDebt[dimension])) continue;
+		const packsInto = packs.get(dimension)?.ok === true;
+		const line = `debt.${dimension}: the frozen histogram differs from the measured one${packsInto ? ' (the measurement packs into it — re-freeze)' : ''}`;
+		summary.push(line);
+		if (packsInto) refreezable.push(line);
 	}
 
 	// Vacuity is what the census used to guard. Guard it directly, against the
@@ -954,7 +963,7 @@ export function computeDrift(
 			`only ${fresh.functions} functions measured under ${SCAN_ROOT} (floor ${CENSUS_FLOORS.functions}) — a parser returning no function nodes makes every check here green while checking nothing.`,
 		);
 
-	return { regressions, stale, summary, vacuity };
+	return { regressions, stale, summary, refreezable, vacuity };
 }
 
 /** Two histograms hold the same multiset. */
@@ -1004,8 +1013,10 @@ export function formatDrift(drift: Drift): string {
  *                  {@link updateDecision} itself would refuse flaglessly. The
  *                  writer is asked, not paraphrased: a classification that
  *                  disagreed with the writer is the one failure a bank must not have.
- *   improvements — stale entries (lowered, gone, now at/under the cap) and a
- *                  counter that FELL: exactly what a plain `--update` prunes.
+ *   improvements — stale entries (lowered, gone, now at/under the cap), a
+ *                  counter that FELL, and a debt histogram that differs from
+ *                  the measured one but still holds it (Drift.refreezable):
+ *                  exactly what a plain `--update` prunes or re-freezes.
  */
 export function checkVerdict(
 	results: readonly FileComplexity[],
@@ -1022,6 +1033,10 @@ export function checkVerdict(
 	verdict.regressions.push(...drift.regressions, ...drift.vacuity.map((l) => `vacuity: ${l}`));
 	verdict.regressions.push(...ledgerProblems(committed).map((l) => `ledger: ${l}`));
 	verdict.improvements.push(...drift.stale);
+	// A frozen debt HISTOGRAM that differs from the measured one but still holds
+	// it is drift --check reports: a plain --update re-freezes it downward, so it
+	// is bankable. One the measurement does NOT pack into is already a regression.
+	verdict.improvements.push(...drift.refreezable);
 	const fresh = summarize(results);
 	const measuredDebt = debtOf(results);
 	for (const { key, dimension } of ASSERTED_SUMMARY) {

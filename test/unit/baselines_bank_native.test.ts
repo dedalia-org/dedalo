@@ -811,6 +811,19 @@ describe('checkVerdict: crap_complexity_baseline', () => {
 		expect(crap.ledgerProblems(committed)).toEqual([]);
 		expect(committed.files[HOT]).toBe(frozenMax);
 	});
+	test('an INFLATED frozen debt histogram (summary and ledger consistent) is drift the bank sees — never "clean" while --check exits 1', () => {
+		const inflated = {
+			...committed,
+			debt: { ...committed.debt, complexity: { ...committed.debt?.complexity, '50': 1 } },
+		} as typeof committed;
+		const v = crap.checkVerdict(results(frozenMax), inflated, {
+			kind: 'present',
+			baseline: inflated,
+		});
+		expect(crap.computeDrift(results(frozenMax), inflated).summary.length).toBeGreaterThan(0);
+		expect(v.regressions).toEqual([]);
+		expect(v.improvements).toEqual([expect.stringMatching(/^debt\.complexity: .*packs into it/)]);
+	});
 	test('at the record: no drift', () => {
 		expect(buckets(verdictFor(results(frozenMax)))).toEqual({ improvements: [], regressions: [] });
 	});
@@ -832,6 +845,10 @@ describe('checkVerdict: crap_complexity_baseline', () => {
 	test('a NEW over-cap function hiding under the frozen max: the counter is a regression', () => {
 		const v = verdictFor(results(frozenMax, 2));
 		expect(v.regressions).toContain('summary.functionsOverCap: 1 → 2');
+		// The histogram that does NOT pack is growth, never a bankable re-freeze —
+		// both halves of the classification, so neither clause can be dropped.
+		expect(v.regressions.some((line) => line.startsWith('debt.complexity:'))).toBe(true);
+		expect(v.improvements.some((line) => line.startsWith('debt.'))).toBe(false);
 	});
 	test('a NEW over-cap file: a regression', () => {
 		const v = verdictFor([

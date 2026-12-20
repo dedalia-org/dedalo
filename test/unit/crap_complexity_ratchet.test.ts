@@ -49,10 +49,12 @@
  *  3. NEW FILES ARE CAPPED: a file absent from the baseline may not exceed the
  *     complexity cap — it may not enter "population B", the
  *     untested-and-branchy set this whole program targets — nor the length
- *     cap. Two legitimate answers: simplify it, or add a NAMED exemption with a
- *     substantive reason. (A file holding RELOCATED debt — a function moved or
- *     split there, whose excess packs into the frozen debt mass — is listed by
- *     a plain `--update` and is then no longer "absent".)
+ *     cap. For complexity: simplify it, or add a NAMED exemption with a
+ *     substantive reason. For length there is no exemption map: split it. (A
+ *     file holding RELOCATED debt — a function moved or split there, or a trade,
+ *     whose excess packs into the frozen debt mass — is listed by
+ *     `--update --reason "<what moved where>"`, no flag, and is then no longer
+ *     "absent"; debt that does not pack needs `--allow-regression --reason`.)
  *  5. NO SILENT SKIPS AT THE DISCOVERY LAYER: the set of source files under
  *     the scan roots that the metric does NOT measure is PINNED by name. The engine
  *     throws on anything it cannot parse, but a file the glob never returned
@@ -309,7 +311,7 @@ describe('crap ratchet — a NEW file may not be born over either cap', () => {
 		}
 		expect(
 			violations,
-			`A NEW function longer than ${LENGTH_CAP} lines (AST span) in a file with no length entry. Split it: extract the phases into named functions — an orchestrator reads as a list of steps. Do NOT add the file to ${BASELINE_PATH} by hand; a function MOVED or SPLIT here from listed debt is listed by a plain \`${FIX_COMMAND}\`, new debt is refused without --allow-regression --reason.\nOffenders: ${violations.join(', ')}`,
+			`A NEW function longer than ${LENGTH_CAP} lines (AST span) in a file with no length entry. Split it: extract the phases into named functions — an orchestrator reads as a list of steps. There is no named exemption for length. Do NOT add the file to ${BASELINE_PATH} by hand; a function MOVED or SPLIT here from listed debt is listed by \`${FIX_COMMAND} --reason "<what moved where>"\` (no flag: it packs), new debt is refused without --allow-regression --reason.\nOffenders: ${violations.join(', ')}`,
 		).toEqual([]);
 		// The length dimension saw real code: the floor and the cap agree with the artifact.
 		expect(BASELINE.lengthCap).toBe(LENGTH_CAP);
@@ -376,7 +378,7 @@ describe('crap ratchet — a NEW file may not be born over either cap', () => {
 /** A known-branchy, long-lived core file — the canary that the scan saw real code. */
 const KNOWN_BRANCHY_FILE = 'src/core/api/dispatch.ts';
 const KNOWN_BRANCHY_FLOOR = 10;
-/** Sanity floors under the tools/<tool>/server leg (measured far above both: ~110 files, ~27 tools). */
+/** Sanity floors under the tools/<tool>/server leg — deliberately far below its measured census (`--report`). */
 const TOOL_SERVER_FILE_FLOOR = 40;
 const TOOL_SERVER_TOOL_FLOOR = 15;
 
@@ -826,6 +828,28 @@ function readSourceOrNull(file: string): string | null {
 		return null;
 	}
 }
+
+describe('crap ratchet — the scan-root predicate, both directions', () => {
+	test('src/ and tools/<tool>/server/ are in scope; scripts/, publication/, tool clients and test/ are not', () => {
+		for (const inside of [
+			'src/core/a.ts',
+			'src/diffusion/x/y.ts',
+			'tools/tool_x/server/a.ts',
+			'tools/tool_x/server/sub/b.ts',
+		])
+			expect(isUnderScanRoots(inside), inside).toBe(true);
+		for (const outside of [
+			'scripts/x.ts',
+			'publication/x.ts',
+			'tools/tool_x/js/a.ts',
+			'tools/tool_x/a.ts',
+			'tools/server/a.ts',
+			'test/unit/x.test.ts',
+			'client/dedalo/core/x.ts',
+		])
+			expect(isUnderScanRoots(outside), outside).toBe(false);
+	});
+});
 
 /**
  * THE LIST WALKS, as functions of (entries, reader) rather than loops over the
