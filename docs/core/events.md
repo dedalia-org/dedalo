@@ -136,6 +136,10 @@ event_manager.publish('activate_component', component)
 
 - ui.js
 
+**Subscribed by:**
+
+- page.js (`lock_activation_handler`): asks the server for the component's focus lock. Every activation is a ticket (`begin_lock_activation`), and the next activation ends it, even one that takes no lock, such as a read-only field. The lock is asked after an idle tick, and only if the field is still the active one by then. A lock answer acts only while its ticket is current and its component is still the active one, not destroyed (`lock_answer_is_current`). A late answer to a field the user already left therefore never blurs the newer field and never opens a warning about the old one. The watch that re-activates a field once its holder releases it belongs to the same ticket, so the next activation, or the page's destroy, stops it.
+
 ### active_layer_
 
 ```js
