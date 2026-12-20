@@ -595,6 +595,8 @@ describe('dead module tripwire (Q6.1): every module of src/, tools/, scripts/ is
 				expect: 'red',
 			},
 		];
+		// Anti-vacuity: the planted table is real (each shape of reach, each orphan).
+		expect(cases.length).toBeGreaterThan(10);
 		expect(plantedMismatches(cases, (sources) => judgeLiveness(sources, []).orphans)).toEqual([]);
 		// The CLI table: a row whose doc does not name the script is red; one that does is clean.
 		const row = cli(
