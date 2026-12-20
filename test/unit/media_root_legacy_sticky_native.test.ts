@@ -24,11 +24,25 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import {
+	chmodSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { privateDir, projectRoot } from '../../src/config/env.ts';
-import { legacyAwareDefaultDir } from '../../src/config/legacy_dir_default.ts';
+import {
+	legacyAwareDefaultDir,
+	recordLegacyAwareDefaultDir,
+} from '../../src/config/legacy_dir_default.ts';
 import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
+import { setServerState } from '../../src/core/resolve/server_state.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const KEY = 'MEDIA_PATH'; // real key name; the sticky store is scratch, so nothing leaks
@@ -49,7 +63,8 @@ function rels(): { legacyRel: string[]; privateRel: string[] } {
 
 function callDefault(options: { record?: boolean } = {}): string {
 	const { legacyRel, privateRel } = rels();
-	return legacyAwareDefaultDir(KEY, legacyRel, privateRel, options);
+	const ask = options.record === true ? recordLegacyAwareDefaultDir : legacyAwareDefaultDir;
+	return ask(KEY, legacyRel, privateRel);
 }
 
 function stickyRecorded(): unknown {
@@ -145,6 +160,82 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 		expect(state.maintenance_mode).toBe(true);
 		expect(stickyRecorded()).toBe('modern');
 	});
+
+	test('a TORN state file is never overwritten: the decision is answered, not recorded, and the bytes stay', () => {
+		// server_state reads an unparseable ts_state.json FAIL-CLOSED (maintenance on);
+		// a recorder that started from {} would turn it into a valid file with every
+		// other boot-resolved fact erased (review of the Q3.10 move, 2026-12-20).
+		for (const torn of ['', '{"maintenance_mode": tr', '[1, 2]', 'null', 'absent']) {
+			writeFileSync(statePath, torn);
+			expect(callDefault({ record: true })).toBe(modernDir);
+			expect(readFileSync(statePath, 'utf8')).toBe(torn);
+		}
+	});
+
+	// A READ error that still allows the rename (EACCES on the file, the directory
+	// writable): without the guard, the replace would succeed and erase the file.
+	// Root reads any file, so the case needs a non-root run.
+	test.if(process.getuid?.() !== 0)(
+		'an UNREADABLE state file (EACCES, not a parse error) is never replaced (non-root only: root reads a 0o000 file)',
+		() => {
+			writeFileSync(statePath, '{"maintenance_mode": true}\n');
+			chmodSync(statePath, 0o000);
+			const inode = statSync(statePath).ino;
+			try {
+				expect(callDefault({ record: true })).toBe(modernDir);
+				expect(statSync(statePath).ino).toBe(inode); // not renamed over
+				expect(statSync(statePath).mode & 0o777).toBe(0o000);
+			} finally {
+				chmodSync(statePath, 0o600);
+			}
+			expect(readFileSync(statePath, 'utf8')).toBe('{"maintenance_mode": true}\n');
+			const named = readdirSync(dirname(statePath)).filter((name) =>
+				name.startsWith(basename(statePath)),
+			);
+			expect(named).toEqual([basename(statePath)]); // no temp sibling was ever left
+		},
+	);
+
+	test('the record REPLACES the file (temp sibling + rename): a new inode, the old one untouched, no temp left', () => {
+		writeFileSync(statePath, '{}\n');
+		const held = `${statePath}.held`;
+		linkSync(statePath, held); // a second name on the ORIGINAL inode
+		expect(callDefault({ record: true })).toBe(modernDir);
+		expect(statSync(statePath).ino).not.toBe(statSync(held).ino);
+		expect(readFileSync(held, 'utf8')).toBe('{}\n'); // an in-place write would have changed it
+		// Exactly the two names on the state file's prefix: no `.tmp-` sibling left.
+		const named = readdirSync(dirname(statePath))
+			.filter((name) => name.startsWith(basename(statePath)))
+			.sort();
+		expect(named).toEqual([basename(statePath), basename(held)].sort());
+		expect(stickyRecorded()).toBe('modern');
+	});
+
+	test("the record keeps the state file's mode, and a first write gets server_state's mode", () => {
+		// Pinned umask: the mode is asked of the temp file's create, which the umask masks
+		// (for both ts_state.json writers alike); 022 keeps 0640 whole.
+		const previousUmask = process.umask(0o022);
+		try {
+			recordKeepsMode();
+		} finally {
+			process.umask(previousUmask);
+		}
+	});
+
+	function recordKeepsMode(): void {
+		writeFileSync(statePath, '{}\n');
+		chmodSync(statePath, 0o640);
+		expect(callDefault({ record: true })).toBe(modernDir);
+		expect(statSync(statePath).mode & 0o777).toBe(0o640);
+
+		// First write: the two ts_state.json writers agree.
+		rmSync(statePath);
+		expect(callDefault({ record: true })).toBe(modernDir);
+		const recorderMode = statSync(statePath).mode & 0o777;
+		rmSync(statePath);
+		setServerState({});
+		expect(statSync(statePath).mode & 0o777).toBe(recorderMode);
+	}
 });
 
 describe('DEDALO_TEST_MEDIA_ROOT precedence (the write-guard seam must keep outranking)', () => {

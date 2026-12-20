@@ -8,7 +8,11 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CatalogEntry } from '../catalog_types.ts';
 import { privateDir, readEnv } from '../env.ts';
-import { type LegacyDirProbe, legacyAwareDefaultDir } from '../legacy_dir_default.ts';
+import {
+	type LegacyDirOptions,
+	type LegacyDirProbe,
+	legacyAwareDefaultDir,
+} from '../legacy_dir_default.ts';
 import { installerCommand } from '../units_refresh_command.ts';
 
 /**
@@ -60,31 +64,27 @@ export function probeOntologyLegacyDir(path: string): LegacyDirProbe {
 }
 
 /**
- * The ONTOLOGY_DATA_IO_DIR default: `<private>/import/ontology`, unless the
- * legacy in-tree dir holds operator content (probe above). `record` + `warn`
- * belong to the ONE consumer call (config.ts), as for MEDIA_PATH.
+ * The ONTOLOGY_DATA_IO_DIR legacy-aware question: `<private>/import/ontology`,
+ * unless the legacy in-tree dir holds operator content (probe above). One
+ * definition for the catalog default below (a pure question) and the boot-time
+ * record (config.ts recordOntologyDataIoDefault — the catalog writes nothing).
  */
-export function ontologyDataIoDefaultDir(
-	options: { record?: boolean; warn?: boolean } = {},
-): string {
-	return legacyAwareDefaultDir(
-		'ONTOLOGY_DATA_IO_DIR',
-		['install', 'import', 'ontology'],
-		['import', 'ontology'],
-		{ preferPrivateWhenExists: true, probe: probeOntologyLegacyDir, ...options },
-	);
-}
+export const ONTOLOGY_DATA_IO_LEGACY: {
+	readonly key: string;
+	readonly legacyRel: readonly string[];
+	readonly privateRel: readonly string[];
+	readonly options: LegacyDirOptions;
+} = {
+	key: 'ONTOLOGY_DATA_IO_DIR',
+	legacyRel: ['install', 'import', 'ontology'],
+	privateRel: ['import', 'ontology'],
+	options: { preferPrivateWhenExists: true, probe: probeOntologyLegacyDir },
+};
 
-/**
- * SERVER BOOT: freeze the derived decision in ts_state.json (the sticky home).
- * At BOOT and not at config import, because `pg_bin.ts` loads config during the
- * installer's machine preflight — and a refused install writes NOTHING into its
- * private dir (install_validation_upfront_tripwire). A configured key needs no
- * record: the explicit value wins on every read.
- */
-export function recordOntologyDataIoDefault(): void {
-	if ((readEnv('ONTOLOGY_DATA_IO_DIR') ?? '').trim() !== '') return;
-	ontologyDataIoDefaultDir({ record: true, warn: true });
+/** The ONTOLOGY_DATA_IO_DIR default (a pure question: it never records). */
+export function ontologyDataIoDefaultDir(): string {
+	const { key, legacyRel, privateRel, options } = ONTOLOGY_DATA_IO_LEGACY;
+	return legacyAwareDefaultDir(key, legacyRel, privateRel, options);
 }
 
 export const MAINTENANCE_KEYS = {

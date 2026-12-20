@@ -32,6 +32,7 @@
  */
 
 import { trimEndChars } from '../core/concepts/linear_text.ts';
+import { ONTOLOGY_DATA_IO_LEGACY } from './catalog/maintenance.ts';
 import { parseMediaWebBase } from './catalog/media.ts';
 import { declaredDataLangs, NO_LANG, resolveCurrentDataLang } from './data_langs.ts';
 import { readEnv } from './env.ts';
@@ -39,7 +40,7 @@ import { settleRetiredEnvKeys } from './env_retired_rename.ts';
 import { UNCONFIGURED } from './install_state.ts';
 import { resolveInstanceColor } from './instance_color.ts';
 import { isDiffusionLangCode } from './lang_code.ts';
-import { legacyAwareDefaultDir } from './legacy_dir_default.ts';
+import { recordLegacyAwareDefaultDir } from './legacy_dir_default.ts';
 import {
 	assertBooleanConfigValues,
 	assertChoiceConfigValues,
@@ -931,7 +932,7 @@ function buildMediaConfig(): MediaConfig {
 			? testRoot
 			: mediaPath !== undefined && mediaPath !== ''
 				? mediaPath
-				: legacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media'], { warn: true, record: true });
+				: recordLegacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media'], { warn: true });
 	// The `bin(key, name)` helper is gone: each binary key now declares its own computed
 	// default (`<DEDALO_BINARY_BASE>/<name>`) in src/config/catalog/media.ts, so the census
 	// can print it and readString resolves it.
@@ -1469,7 +1470,7 @@ export const config: DedaloConfig = Object.freeze({
 		backupVerifySecondsPerGb: Math.max(1, readNumber('DEDALO_BACKUP_VERIFY_SECONDS_PER_GB')),
 		// The legacy-aware default comes from the catalog (empty = unset, its
 		// emptyIsUnset). The decision is RECORDED at server boot instead
-		// (catalog/maintenance.ts recordOntologyDataIoDefault): config is imported
+		// (recordOntologyDataIoDefault below): config is imported
 		// inside a refused install, which must write nothing.
 		ontologyDataIoDir: readString('ONTOLOGY_DATA_IO_DIR'),
 		transformDefinitionsDir: readString('DEDALO_TRANSFORM_DEFINITIONS_DIR'),
@@ -1501,3 +1502,23 @@ export const config: DedaloConfig = Object.freeze({
 		maxRows: Math.max(0, readNumber('DEDALO_ERROR_REPORT_MAX_ROWS')),
 	}),
 });
+
+/**
+ * SERVER BOOT: freeze the derived ONTOLOGY_DATA_IO_DIR decision in ts_state.json
+ * (the sticky home). At BOOT and not at config import, because `pg_bin.ts` loads
+ * config during the installer's machine preflight — and a refused install writes
+ * NOTHING into its private dir (install_validation_upfront_tripwire). A
+ * configured key needs no record: the explicit value wins on every read. Here,
+ * not in the catalog (catalog/maintenance.ts holds the pure question): the
+ * catalog writes no file (config_catalog_purity_tripwire).
+ *
+ * `definition` is the shipped one; a gate passes it with only the directories
+ * pointed at scratch (ontology_io_dir_default_native).
+ */
+export function recordOntologyDataIoDefault(
+	definition: typeof ONTOLOGY_DATA_IO_LEGACY = ONTOLOGY_DATA_IO_LEGACY,
+): void {
+	if ((readEnv(definition.key) ?? '').trim() !== '') return;
+	const { key, legacyRel, privateRel, options } = definition;
+	recordLegacyAwareDefaultDir(key, legacyRel, privateRel, { ...options, warn: true });
+}
