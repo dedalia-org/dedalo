@@ -376,6 +376,9 @@ describe('crap ratchet — a NEW file may not be born over either cap', () => {
 /** A known-branchy, long-lived core file — the canary that the scan saw real code. */
 const KNOWN_BRANCHY_FILE = 'src/core/api/dispatch.ts';
 const KNOWN_BRANCHY_FLOOR = 10;
+/** Sanity floors under the tools/<tool>/server leg (measured far above both: ~110 files, ~27 tools). */
+const TOOL_SERVER_FILE_FLOOR = 40;
+const TOOL_SERVER_TOOL_FLOOR = 15;
 
 describe('crap ratchet — the scan is not vacuous', () => {
 	test('the measurement saw a plausible corpus, and an unparseable file fails LOUDLY', () => {
@@ -440,6 +443,76 @@ describe('crap ratchet — the scan is not vacuous', () => {
 			const result = analyzeFile(decorated, 'decorated.ts');
 			expect(result.functionCount).toBe(1);
 			expect(result.maxComplexity).toBe(2);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('the tools/<tool>/server scope is MEASURED, and nothing else under tools/ is', () => {
+		// src/ alone clears the corpus floor, so a prefix that silently matched
+		// nothing under tools/ (or matched tools/<tool>/js) would pass every
+		// assertion above — and a plain --update would bank the vanished tool
+		// servers as a shrink. Positive control on the scope itself.
+		const toolFiles = RESULTS.filter((result) => result.file.startsWith('tools/'));
+		expect(
+			toolFiles.length,
+			`only ${toolFiles.length} tools/<tool>/server files measured — the tools/ leg of the scan (TOOL_SERVER_PREFIX) matched (nearly) nothing.`,
+		).toBeGreaterThanOrEqual(TOOL_SERVER_FILE_FLOOR);
+		expect(
+			new Set(toolFiles.map((result) => result.file.split('/')[1])).size,
+			'tools/ files measured come from too few tools — the prefix matched one tool, not every tool server.',
+		).toBeGreaterThanOrEqual(TOOL_SERVER_TOOL_FLOOR);
+		expect(
+			toolFiles.filter((result) => !/^tools\/[^/]+\/server\//.test(result.file)).map((r) => r.file),
+			'files under tools/ OUTSIDE a tool server were measured — the scope is src/ + tools/<tool>/server/ only',
+		).toEqual([]);
+	});
+
+	test('the AST length span is the declaration, nested closures inside, the doc block outside (hand-counted)', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'crap-length-'));
+		try {
+			const path = join(dir, 'span.ts');
+			const longBody = Array.from(
+				{ length: LENGTH_CAP },
+				(_, index) => `\tconst v${index} = ${index};`,
+			);
+			writeFileSync(
+				path,
+				[
+					'/**', // 1 — the doc block is NOT part of the span
+					' * outer: six lines, holding a three-line closure.', // 2
+					' */', // 3
+					'export function outer(a: number) {', // 4 — outer starts
+					'\tconst inner = () => {', // 5 — inner starts
+					'\t\treturn a > 1 ? 1 : 2;', // 6
+					'\t};', // 7 — inner ends (3 lines)
+					'\treturn inner();', // 8
+					'}', // 9 — outer ends (6 lines)
+					'export function long() {', // 10 — long starts
+					...longBody, // 11 .. 10 + LENGTH_CAP
+					'}', // 11 + LENGTH_CAP — long ends (LENGTH_CAP + 2 lines)
+					'',
+				].join('\n'),
+				'utf-8',
+			);
+			const result = analyzeFile(path, 'span.ts');
+			expect(result.functionCount).toBe(3);
+			expect(result.maxLines).toBe(LENGTH_CAP + 2);
+			expect(result.longest?.lines).toBe(LENGTH_CAP + 2);
+			expect(result.functionsOverLength).toBe(1);
+			expect(result.lengthExcess).toEqual([2]);
+			// The two short functions: the closure's own span, and the outer span
+			// that contains it (a nested function counts INSIDE its parent).
+			const shortPath = join(dir, 'short.ts');
+			writeFileSync(
+				shortPath,
+				readFileSync(path, 'utf-8').split('\n').slice(0, 9).join('\n'),
+				'utf-8',
+			);
+			const short = analyzeFile(shortPath, 'short.ts');
+			expect(short.functionCount).toBe(2);
+			expect(short.maxLines).toBe(6);
+			expect(short.lengthExcess).toEqual([]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
