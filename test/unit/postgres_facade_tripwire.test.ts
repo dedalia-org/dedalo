@@ -80,6 +80,8 @@ const SELF = 'test/unit/postgres_facade_tripwire.test.ts';
  */
 const NAMES_AS_DATA: Readonly<Record<string, string>> = {
 	[SELF]: 'this gate: the module list and its planted controls.',
+	'test/unit/catch_disposition_census.test.ts':
+		"a dirty-tree fixture: 'src/core/db/pool.ts' is a path string in the refusal's planted dirty list, never loaded.",
 	'test/unit/catalog_behaviour_tripwire.test.ts':
 		'the catalog key DB_STATEMENT_TIMEOUT_MS is read where it is defined (tx_runtime.ts) — a source census.',
 	'test/unit/census_derivation_tripwire.test.ts':
@@ -671,6 +673,12 @@ function corpusCensus(): { files: string[]; reaches: Reach[]; spellings: Reach[]
 	return census;
 }
 
+/**
+ * `mock.module` as planted SOURCE TEXT: spelled indirectly so mock_isolation's
+ * scanner (it reads `mock.module(` in code) does not take a planted string for a call.
+ */
+const MOCK_MODULE = ['mock', 'module'].join('.');
+
 describe('postgres.ts is a facade over src/core/db/{pool,statement_policy,backend_cancel,tx_runtime,locks}.ts', () => {
 	test('1. the facade holds re-exports of the five modules only, and re-exports each', () => {
 		const program = parseProgram(readFileSync(join(ROOT, FACADE), 'utf8'), FACADE);
@@ -771,12 +779,12 @@ describe('positive controls: each import shape is seen', () => {
 
 	test('a seam on a sub-module is red however its path is built', () => {
 		const file = 'test/unit/zz_planted.test.ts';
-		expect(reachesIn(file, `mock.module('../../src/core/db/pool.ts', () => ({}));`)).toBe(1);
+		expect(reachesIn(file, `${MOCK_MODULE}('../../src/core/db/pool.ts', () => ({}));`)).toBe(1);
 		expect(
-			reachesIn(file, `mock.module(join(ROOT, 'src/core/db/tx_runtime.ts'), () => ({}));`),
+			reachesIn(file, `${MOCK_MODULE}(join(ROOT, 'src/core/db/tx_runtime.ts'), () => ({}));`),
 		).toBe(1);
 		expect(
-			reachesIn(file, `mock.module(join(ROOT, 'src', 'core', 'db', 'pool.ts'), () => ({}));`),
+			reachesIn(file, `${MOCK_MODULE}(join(ROOT, 'src', 'core', 'db', 'pool.ts'), () => ({}));`),
 		).toBe(1);
 		expect(reachesIn(file, `await import(join(ROOT, 'src/core/db', 'locks.ts'));`)).toBe(1);
 		expect(
@@ -788,14 +796,14 @@ describe('positive controls: each import shape is seen', () => {
 		expect(
 			reachesIn(
 				file,
-				`const DB = '../../src/core/db';\nmock.module(\`\${DB}/pool.ts\`, () => ({}));`,
+				`const DB = '../../src/core/db';\n${MOCK_MODULE}(\`\${DB}/pool.ts\`, () => ({}));`,
 			),
 		).toBe(1);
 		expect(reachesIn(file, `await import('../../src/core/db/' + 'locks.ts');`)).toBe(1);
 		expect(
 			reachesIn(
 				file,
-				`const POOL = '../../src/core/db/pool.ts';\nconst real = await import(POOL);\nmock.module(POOL, () => ({}));`,
+				`const POOL = '../../src/core/db/pool.ts';\nconst real = await import(POOL);\n${MOCK_MODULE}(POOL, () => ({}));`,
 			),
 		).toBe(2);
 		expect(reachesIn(file, 'await import(`${SRC}/core/db/tx_runtime.ts`);')).toBe(1);
@@ -809,9 +817,9 @@ describe('positive controls: each import shape is seen', () => {
 		expect(
 			reachesIn(file, `const source = readFileSync(join(ROOT, 'src/core/db/pool.ts'), 'utf8');`),
 		).toBe(0);
-		expect(reachesIn(file, `mock.module('../../src/core/db/postgres.ts', () => ({}));`)).toBe(0);
+		expect(reachesIn(file, `${MOCK_MODULE}('../../src/core/db/postgres.ts', () => ({}));`)).toBe(0);
 		expect(reachesIn(file, `import { sql } from '../../src/core/db/tx_runtime.js';`)).toBe(1);
-		expect(reachesIn(file, `mock.module('../../src/core/db/pool.js', () => ({}));`)).toBe(1);
+		expect(reachesIn(file, `${MOCK_MODULE}('../../src/core/db/pool.js', () => ({}));`)).toBe(1);
 		expect(reachesIn(file, `await import(c ? '../../src/core/db/tx_runtime.ts' : './x.ts');`)).toBe(
 			1,
 		);
@@ -819,7 +827,7 @@ describe('positive controls: each import shape is seen', () => {
 		expect(
 			reachesIn(
 				file,
-				`let P = './x.ts';\nP = '../../src/core/db/pool.ts';\nmock.module(P, () => ({}));`,
+				`let P = './x.ts';\nP = '../../src/core/db/pool.ts';\n${MOCK_MODULE}(P, () => ({}));`,
 			),
 		).toBe(1);
 		expect(reachesIn(file, `let P;\nP = '../../src/core/db/pool.ts';\nawait import(P);`)).toBe(1);
@@ -838,12 +846,12 @@ describe('positive controls: each import shape is seen', () => {
 		const reader = 'test/unit/module_state_tripwire.test.ts';
 		expect(NAMES_AS_DATA[reader]).toBeDefined();
 		for (const shape of [
-			`mock.module(pathToFileURL(join(ROOT, 'src/core/db/pool.ts')).href, () => ({}));`,
+			`${MOCK_MODULE}(pathToFileURL(join(ROOT, 'src/core/db/pool.ts')).href, () => ({}));`,
 			`await import(import.meta.resolve('../../src/core/db/pool.ts'));`,
-			`mock.module(repoModule('src/core/db/pool.ts'), () => ({}));`,
+			`${MOCK_MODULE}(repoModule('src/core/db/pool.ts'), () => ({}));`,
 			`await import(fileURLToPath(new URL('../../src/core/db/locks.ts', import.meta.url)));`,
 			`let P = join(ROOT, 'src/core/db/pool.ts');\nawait import(P);`,
-			`const P = pathToFileURL(join(ROOT, 'src', 'core', 'db', 'tx_runtime.ts')).href;\nmock.module(P, () => ({}));`,
+			`const P = pathToFileURL(join(ROOT, 'src', 'core', 'db', 'tx_runtime.ts')).href;\n${MOCK_MODULE}(P, () => ({}));`,
 		]) {
 			expect({ shape, reaches: reachesIn(reader, shape) }).toEqual({ shape, reaches: 1 });
 		}
@@ -861,7 +869,7 @@ describe('positive controls: each import shape is seen', () => {
 			const scopes = `function b() { const DB = ${first}; }\nfunction a() { const DB = ${second}; `;
 			expect(reachesIn(file, `${scopes}return import(\`\${DB}/pool.ts\`); }`)).toBe(1);
 			expect(
-				reachesIn(file, `${scopes}return mock.module(join(DB, 'locks.ts'), () => ({})); }`),
+				reachesIn(file, `${scopes}return ${MOCK_MODULE}(join(DB, 'locks.ts'), () => ({})); }`),
 			).toBe(1);
 			expect(spell(file, `${scopes}return \`import { pool } from '\${DB}/pool.ts'\`; }`)).toBe(1);
 		}

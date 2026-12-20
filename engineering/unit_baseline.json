@@ -1264,6 +1264,11 @@
 			"skipped": 0,
 			"assertions": 664
 		},
+		"test/unit/config_catalog_purity_tripwire.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 121
+		},
 		"test/unit/config_census_tripwire.test.ts": {
 			"tests": 11,
 			"skipped": 0,
@@ -1358,6 +1363,11 @@
 			"tests": 9,
 			"skipped": 0,
 			"assertions": 69
+		},
+		"test/unit/core_api_action_modules_tripwire.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 55
 		},
 		"test/unit/core_tool_edge_tripwire.test.ts": {
 			"tests": 13,
@@ -5813,6 +5823,11 @@
 			"tests": 17,
 			"skipped": 0,
 			"assertions": 49
+		},
+		"test/unit/postgres_facade_tripwire.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 129
 		},
 		"test/unit/pre_push_gate_native.test.ts": {
 			"tests": 62,

@@ -165,6 +165,12 @@ function tableShapeFindings(source: string): string[] {
 const SHARED_GATES_FILE = 'src/core/api/handlers/core_read_gates.ts';
 
 /**
+ * `mock.module` as planted SOURCE TEXT: spelled indirectly so mock_isolation's
+ * scanner (it reads `mock.module(` in code) does not take a planted string for a call.
+ */
+const MOCK_MODULE = ['mock', 'module'].join('.');
+
+/**
  * Leg 4 — FAIL CLOSED: every load in `file` whose target is another action
  * module, the table file, or the action directory itself, and every load whose
  * argument is not a literal (a computed path cannot be judged, so it is refused:
@@ -342,7 +348,7 @@ export const coreApiActions: Record<string, ActionHandler> = { read: readAction 
 			`${ACTION_DIR}save.ts`,
 		]);
 		expect(siblingImports(`const m = require('./save.ts');`, file)).toHaveLength(1);
-		expect(siblingImports(`mock.module('./save.ts', () => ({}));`, file)).toHaveLength(1);
+		expect(siblingImports(`${MOCK_MODULE}('./save.ts', () => ({}));`, file)).toHaveLength(1);
 		expect(siblingImports(`import { coreApiActions } from '../dd_core_api.ts';`, file)).toEqual([
 			TABLE_FILE,
 		]);
