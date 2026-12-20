@@ -204,6 +204,56 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'bun run scripts/error_throw_baseline.ts --allow-regression (and say why in the commit message)',
 	},
 	{
+		id: 'catch_disposition_baseline',
+		artifacts: ['engineering/catch_disposition_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'catch_disposition_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'catch_disposition_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts catch_disposition_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth; never a zero-tier total)',
+	},
+	{
+		id: 'console_baseline',
+		artifacts: ['engineering/console_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'console_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'console_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts console_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth)',
+	},
+	{
+		id: 'dynamic_import_tag_baseline',
+		artifacts: ['engineering/dynamic_import_tag_baseline.json'],
+		tier: 'hermetic',
+		check: [
+			'scripts/source_census_baseline.ts',
+			'dynamic_import_tag_baseline',
+			'--check',
+			'--json',
+		],
+		bank: ['scripts/source_census_baseline.ts', 'dynamic_import_tag_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts dynamic_import_tag_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth)',
+	},
+	{
+		id: 'json_parse_cast_baseline',
+		artifacts: ['engineering/json_parse_cast_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'json_parse_cast_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'json_parse_cast_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts json_parse_cast_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth)',
+	},
+	{
+		id: 'lazy_scc_allowlist',
+		artifacts: ['engineering/lazy_scc_allowlist.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'lazy_scc_allowlist', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'lazy_scc_allowlist', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts lazy_scc_allowlist --update --allow-regression --reason "<why>"',
+	},
+	{
 		id: 'generic_tld_baseline',
 		artifacts: ['engineering/generic_tld_baseline.json'],
 		tier: 'hermetic',

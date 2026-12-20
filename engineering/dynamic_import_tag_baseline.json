@@ -1,0 +1,2303 @@
+{
+	"generated_by": "bun run scripts/source_census_baseline.ts dynamic_import_tag_baseline --update (AST census of the engine server corpus — scripts/lib/source_census.ts over test/helpers/door_census.ts engineServerFiles)",
+	"rule": "SHRINK-ONLY per-file ratchet: `import()` sites with no `lazy:<cycle|boundary|cold|warmup> <reason>` tag (CONVENTIONS §2). Each entry is that file's count frozen at today's value; a file absent from the list is capped at 0. An entry may only go DOWN. Every counted site has a FINGERPRINT (`fingerprints`: its source text, comments stripped, hashed). A RELOCATION (an entry rose or a file is new, every one of its new sites carries a fingerprint that vanished elsewhere, and the total — and every zero-tier prefix total — is conserved: code moved) needs no flag but a --reason naming what moved where. Anything else is GROWTH — a trade (a new fingerprint paid for by a fix elsewhere) included — refused without --allow-regression and a --reason. Both reasons are appended to `raises`. The totals are also pinned in code (scripts/lib/source_census.ts totalCeiling / zeroTierCeiling). A file now BELOW its entry, or an entry for a gone file, is a GATE FAILURE: re-freeze with bun run scripts/source_census_baseline.ts dynamic_import_tag_baseline --update. DO NOT hand-edit. Gate: test/unit/lazy_scc_tripwire.test.ts.",
+	"files": {
+		"src/ai/mcp/activity.ts": 1,
+		"src/ai/mcp/tools/discovery.ts": 2,
+		"src/ai/mcp/tools/fields_write.ts": 10,
+		"src/ai/mcp/tools/media.ts": 3,
+		"src/ai/mcp/tools/records_write.ts": 8,
+		"src/core/api/activity.ts": 2,
+		"src/core/api/counters.ts": 3,
+		"src/core/api/dispatch.ts": 3,
+		"src/core/api/handlers/core_read_gates.ts": 3,
+		"src/core/api/handlers/dd_area_maintenance_api.ts": 5,
+		"src/core/api/handlers/dd_component_3d_api.ts": 6,
+		"src/core/api/handlers/dd_component_av_api.ts": 7,
+		"src/core/api/handlers/dd_component_info.ts": 3,
+		"src/core/api/handlers/dd_component_portal_api.ts": 1,
+		"src/core/api/handlers/dd_component_text_area_api.ts": 9,
+		"src/core/api/handlers/dd_core_api/count.ts": 5,
+		"src/core/api/handlers/dd_core_api/create.ts": 2,
+		"src/core/api/handlers/dd_core_api/delete.ts": 5,
+		"src/core/api/handlers/dd_core_api/duplicate.ts": 3,
+		"src/core/api/handlers/dd_core_api/get_activity_metric.ts": 2,
+		"src/core/api/handlers/dd_core_api/get_element_context.ts": 4,
+		"src/core/api/handlers/dd_core_api/get_environment.ts": 1,
+		"src/core/api/handlers/dd_core_api/get_indexation_grid.ts": 5,
+		"src/core/api/handlers/dd_core_api/get_ip_country.ts": 1,
+		"src/core/api/handlers/dd_core_api/get_section_elements_context.ts": 1,
+		"src/core/api/handlers/dd_core_api/get_section_terms.ts": 1,
+		"src/core/api/handlers/dd_core_api/read.ts": 6,
+		"src/core/api/handlers/dd_core_api/read_raw.ts": 2,
+		"src/core/api/handlers/dd_core_api/save.ts": 19,
+		"src/core/api/handlers/dd_core_api/start.ts": 13,
+		"src/core/api/handlers/dd_diffusion_api.ts": 13,
+		"src/core/api/handlers/dd_external_api.ts": 10,
+		"src/core/api/handlers/dd_mcp_api.ts": 3,
+		"src/core/api/handlers/dd_tools_api.ts": 2,
+		"src/core/api/handlers/dd_ts_api.ts": 5,
+		"src/core/api/handlers/dd_utils_api.ts": 37,
+		"src/core/api/handlers/media_action_context.ts": 9,
+		"src/core/api/handlers/menu.ts": 5,
+		"src/core/api/handlers/section_terms_access.ts": 1,
+		"src/core/area/dashboard.ts": 1,
+		"src/core/area/read.ts": 10,
+		"src/core/area_maintenance/user_stats.ts": 7,
+		"src/core/area_maintenance/widgets/add_hierarchy.ts": 1,
+		"src/core/area_maintenance/widgets/build_database_version.ts": 11,
+		"src/core/area_maintenance/widgets/check_config.ts": 15,
+		"src/core/area_maintenance/widgets/config_areas.ts": 4,
+		"src/core/area_maintenance/widgets/counters_status.ts": 1,
+		"src/core/area_maintenance/widgets/database_info.ts": 12,
+		"src/core/area_maintenance/widgets/dataframe_control.ts": 1,
+		"src/core/area_maintenance/widgets/diffusion_server_control.ts": 12,
+		"src/core/area_maintenance/widgets/export_hierarchy.ts": 1,
+		"src/core/area_maintenance/widgets/legacy_passwords.ts": 9,
+		"src/core/area_maintenance/widgets/lock_components.ts": 2,
+		"src/core/area_maintenance/widgets/make_backup.ts": 4,
+		"src/core/area_maintenance/widgets/media_control.ts": 12,
+		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": 4,
+		"src/core/area_maintenance/widgets/move_common.ts": 9,
+		"src/core/area_maintenance/widgets/publication_api.ts": 5,
+		"src/core/area_maintenance/widgets/publication_host_setup.ts": 16,
+		"src/core/area_maintenance/widgets/publication_hosts.ts": 14,
+		"src/core/area_maintenance/widgets/register_tools.ts": 3,
+		"src/core/area_maintenance/widgets/registry.ts": 1,
+		"src/core/area_maintenance/widgets/runtime_info.ts": 3,
+		"src/core/area_maintenance/widgets/serve_code.ts": 4,
+		"src/core/area_maintenance/widgets/serve_ontology.ts": 1,
+		"src/core/area_maintenance/widgets/site_builder_status.ts": 1,
+		"src/core/area_maintenance/widgets/support.ts": 1,
+		"src/core/area_maintenance/widgets/system_info.ts": 4,
+		"src/core/area_maintenance/widgets/unit_test.ts": 1,
+		"src/core/area_maintenance/widgets/update_code.ts": 10,
+		"src/core/area_maintenance/widgets/update_data_version.ts": 8,
+		"src/core/area_maintenance/widgets/update_ontology.ts": 12,
+		"src/core/components/calculation_data.ts": 2,
+		"src/core/components/component_external/value.ts": 6,
+		"src/core/components/component_filter_records/emit.ts": 3,
+		"src/core/components/component_info/emit.ts": 3,
+		"src/core/components/component_info/widgets/dd/user_activity.ts": 4,
+		"src/core/components/component_info/widgets/grid.ts": 5,
+		"src/core/components/component_info/widgets/mdcat/sum_dates.ts": 2,
+		"src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts": 2,
+		"src/core/components/component_info/widgets/oh/media_icons.ts": 4,
+		"src/core/components/component_info/widgets/oh/tags.ts": 3,
+		"src/core/components/component_info/widgets/state/state.ts": 4,
+		"src/core/components/component_info/widgets/widget_common.ts": 1,
+		"src/core/components/component_inverse/emit.ts": 1,
+		"src/core/components/component_security_access/emit.ts": 2,
+		"src/core/components/component_text_area/emit.ts": 6,
+		"src/core/components/component_text_area/tag_endpoint.ts": 1,
+		"src/core/components/component_text_area/tag_locator_access.ts": 1,
+		"src/core/components/component_text_area/tags_info.ts": 2,
+		"src/core/components/lang_versions_emit.ts": 3,
+		"src/core/concepts/section_id.ts": 1,
+		"src/core/diffusion_bridge/diffusion_delete.ts": 6,
+		"src/core/install/db_probe.ts": 1,
+		"src/core/install/db_restore.ts": 6,
+		"src/core/install/dev_serve.ts": 2,
+		"src/core/install/executor.ts": 16,
+		"src/core/install/hierarchy_reset_debt.ts": 1,
+		"src/core/install/host/review.ts": 2,
+		"src/core/install/install_probe.ts": 1,
+		"src/core/install/probes.ts": 32,
+		"src/core/install/register_tools.ts": 1,
+		"src/core/install/seed_build_download.ts": 1,
+		"src/core/install/step_runs.ts": 19,
+		"src/core/install/steps.ts": 22,
+		"src/core/install/tui_loader.ts": 1,
+		"src/core/media/component_emit.ts": 16,
+		"src/core/media/ingest/process_uploaded_file.ts": 2,
+		"src/core/media/processing.ts": 1,
+		"src/core/media/thumb.ts": 1,
+		"src/core/media/tools/files_info_persist.ts": 1,
+		"src/core/media/tools/posterframe.ts": 2,
+		"src/core/media/tools/rotation.ts": 1,
+		"src/core/ontology/alias.ts": 1,
+		"src/core/ontology/data_io.ts": 1,
+		"src/core/ontology/hierarchy_state.ts": 1,
+		"src/core/ontology/machine_name_reconcile.ts": 1,
+		"src/core/ontology/ontology_state.ts": 2,
+		"src/core/ontology/tld_repair.ts": 1,
+		"src/core/reconcile/catalog.ts": 1,
+		"src/core/relations/caller_chain.ts": 7,
+		"src/core/relations/config_children.ts": 4,
+		"src/core/relations/dataframe.ts": 8,
+		"src/core/relations/dataframe_slots.ts": 1,
+		"src/core/relations/datalist.ts": 12,
+		"src/core/relations/element_node.ts": 8,
+		"src/core/relations/locator_source.ts": 9,
+		"src/core/relations/models/portal.ts": 3,
+		"src/core/relations/models/relation_children.ts": 2,
+		"src/core/relations/models/relation_index.ts": 22,
+		"src/core/relations/models/relation_related.ts": 5,
+		"src/core/relations/models/select_family.ts": 7,
+		"src/core/relations/nested_admission.ts": 5,
+		"src/core/relations/order_locators.ts": 6,
+		"src/core/relations/registry.ts": 3,
+		"src/core/relations/related.ts": 3,
+		"src/core/relations/relation_core.ts": 14,
+		"src/core/relations/request_config/build.ts": 1,
+		"src/core/relations/request_config/client_config.ts": 5,
+		"src/core/relations/request_config/client_config_candidates.ts": 2,
+		"src/core/relations/request_config/engine_select.ts": 1,
+		"src/core/relations/request_config/explicit.ts": 18,
+		"src/core/relations/request_config/filters.ts": 6,
+		"src/core/relations/request_config/from_rqo.ts": 3,
+		"src/core/relations/request_config/implicit.ts": 4,
+		"src/core/relations/request_config/own_config.ts": 1,
+		"src/core/relations/request_config/preset_judge.ts": 2,
+		"src/core/relations/request_config/presets.ts": 1,
+		"src/core/relations/request_config/search_display_paths.ts": 2,
+		"src/core/relations/save.ts": 34,
+		"src/core/relations/select_lang.ts": 1,
+		"src/core/resolve/component_data.ts": 1,
+		"src/core/resolve/dd_info.ts": 1,
+		"src/core/resolve/environment.ts": 3,
+		"src/core/resolve/read_tm.ts": 12,
+		"src/core/resolve/related_sections.ts": 1,
+		"src/core/resolve/relation_list.ts": 4,
+		"src/core/resolve/section_elements_context.ts": 1,
+		"src/core/resolve/structure_context.ts": 23,
+		"src/core/retention/prune.ts": 5,
+		"src/core/search/builders/builder_references.ts": 1,
+		"src/core/search/builders/builder_relation_index.ts": 2,
+		"src/core/search/component_key.ts": 2,
+		"src/core/search/conform.ts": 11,
+		"src/core/search/hop_scope.ts": 2,
+		"src/core/search/identifier_gate.ts": 1,
+		"src/core/search/order_path.ts": 4,
+		"src/core/search/sql_assembler.ts": 3,
+		"src/core/section/buttons.ts": 2,
+		"src/core/section/context.ts": 2,
+		"src/core/section/indexation_grid.ts": 15,
+		"src/core/section/list_definitions/time_machine_list.ts": 1,
+		"src/core/section/locks.ts": 3,
+		"src/core/section/read.ts": 80,
+		"src/core/section/read_facade.ts": 14,
+		"src/core/section/read_source.ts": 2,
+		"src/core/section/record/create_record.ts": 4,
+		"src/core/section/record/delete_door.ts": 8,
+		"src/core/section/record/delete_record.ts": 17,
+		"src/core/section/record/duplicate_record.ts": 8,
+		"src/core/section/record/external_laws/inverse_search.ts": 8,
+		"src/core/section/record/external_laws/observed_data.ts": 4,
+		"src/core/section/record/external_laws/resolvers.ts": 2,
+		"src/core/section/record/external_laws/source_overwrite.ts": 3,
+		"src/core/section/record/external_refresh.ts": 1,
+		"src/core/section/record/observer_subscriptions.ts": 3,
+		"src/core/section/record/observers.ts": 33,
+		"src/core/section/record/record_defaults.ts": 9,
+		"src/core/section/record/resolve_echo.ts": 2,
+		"src/core/section/record/save_component.ts": 22,
+		"src/core/section/record/stored_members.ts": 2,
+		"src/core/section/record/temporal.ts": 8,
+		"src/core/section/record/write_value_gates.ts": 6,
+		"src/core/section/related_list.ts": 1,
+		"src/core/section_record/locator_targets.ts": 1,
+		"src/core/section_record/machine_name_save.ts": 1,
+		"src/core/section_record/obligation_ledger.ts": 7,
+		"src/core/section_record/ontology_projection.ts": 1,
+		"src/core/section_record/record_write.ts": 25,
+		"src/core/section_record/save_event.ts": 2,
+		"src/core/security/added_relation_locators.ts": 1,
+		"src/core/security/auth.ts": 6,
+		"src/core/security/frontier_scope.ts": 3,
+		"src/core/security/host_component_read.ts": 17,
+		"src/core/security/legacy_password_migration.ts": 1,
+		"src/core/security/password_reset.ts": 2,
+		"src/core/security/permissions.ts": 5,
+		"src/core/security/read_floor.ts": 7,
+		"src/core/security/revocation.ts": 4,
+		"src/core/security/root_password_reset.ts": 2,
+		"src/core/security/scope_ledger.ts": 1,
+		"src/core/security/user_identity.ts": 14,
+		"src/core/security/write_door.ts": 2,
+		"src/core/security/writer_chain_scope.ts": 9,
+		"src/core/test_data/seed.ts": 1,
+		"src/core/test_data/test_corpus/ensure.ts": 1,
+		"src/core/test_data/test_tld_materialize.ts": 1,
+		"src/core/tm_record/frame_as_of.ts": 6,
+		"src/core/tools/import_code_lookup.ts": 16,
+		"src/core/tools/import_conform.ts": 8,
+		"src/core/tools/import_execute.ts": 1,
+		"src/core/tools/import_field_refusal.ts": 2,
+		"src/core/tools/loader.ts": 1,
+		"src/core/tools/registry.ts": 9,
+		"src/core/tools/transcription_asr.ts": 8,
+		"src/core/tools/translation.ts": 13,
+		"src/core/ts_object/node_repository.ts": 1,
+		"src/core/ts_object/term_resolver.ts": 1,
+		"src/core/ts_object/ts_api.ts": 3,
+		"src/core/ts_object/ts_object.ts": 5,
+		"src/core/update/boot_confirm.ts": 1,
+		"src/core/update/code_restore.ts": 3,
+		"src/core/update/code_update.ts": 1,
+		"src/core/update/engine.ts": 5,
+		"src/core/update/run/boot.ts": 1,
+		"src/core/update/run/boot_schema_seams.ts": 3,
+		"src/core/update/transform/engine.ts": 1,
+		"src/core/update/transform/section_id_restore.ts": 1,
+		"src/diffusion/api/actions.ts": 6,
+		"src/diffusion/api/info.ts": 1,
+		"src/diffusion/export/atoms.ts": 1,
+		"src/diffusion/export/external_prefetch.ts": 2,
+		"src/diffusion/jobs/pending_retry.ts": 2,
+		"src/diffusion/plan/cache.ts": 1,
+		"src/diffusion/plan/compile.ts": 1,
+		"src/diffusion/resolve/external_value.ts": 1,
+		"src/diffusion/runner.ts": 10,
+		"src/server.ts": 50,
+		"src/write_process_boot.ts": 4,
+		"tools/tool_export/server/activity.ts": 1,
+		"tools/tool_import_files/server/index.ts": 2,
+		"tools/tool_import_marc21/server/index.ts": 1,
+		"tools/tool_import_rdf/server/rdf_import_plan.ts": 8,
+		"tools/tool_import_zotero/server/index.ts": 1,
+		"tools/tool_media_versions/server/media_versions.ts": 1,
+		"tools/tool_ontology/server/tool_ontology.ts": 3,
+		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": 1,
+		"tools/tool_posterframe/server/index.ts": 3,
+		"tools/tool_time_machine/server/bulk_revert.ts": 1,
+		"tools/tool_time_machine/server/tool_time_machine.ts": 1,
+		"tools/tool_update_cache/server/index.ts": 33,
+		"tools/tool_upload/server/index.ts": 1
+	},
+	"summary": {
+		"files": 262,
+		"total": 1497
+	},
+	"fingerprints": {
+		"src/ai/mcp/activity.ts": [
+			"13113fa528ef"
+		],
+		"src/ai/mcp/tools/discovery.ts": [
+			"e466f9a0dc95",
+			"e64d57860c0e"
+		],
+		"src/ai/mcp/tools/fields_write.ts": [
+			"1cfdcd2576b4",
+			"2eab208c4e73",
+			"347c8dc1da92",
+			"450f2dd8219a",
+			"49e4e23dcdb5",
+			"53e50456dee5",
+			"5e4baf666cc1",
+			"6b0a169614a5",
+			"d953cd1bcb74",
+			"e8d736f7e1d9"
+		],
+		"src/ai/mcp/tools/media.ts": [
+			"0f504b97d5db",
+			"51f1b4356870",
+			"6fcd84954eb1"
+		],
+		"src/ai/mcp/tools/records_write.ts": [
+			"148e1fe66e3d",
+			"16c467e53923",
+			"347c8dc1da92",
+			"7827b6591984",
+			"bb59f9e5a15f",
+			"d953cd1bcb74",
+			"dc0c4029c788",
+			"f9664d2c79a7"
+		],
+		"src/core/api/activity.ts": [
+			"6a406d72cde8",
+			"88a051cb83cd"
+		],
+		"src/core/api/counters.ts": [
+			"759650a629bf",
+			"941ce4aa5f3e",
+			"9a7f1ed4dc39"
+		],
+		"src/core/api/dispatch.ts": [
+			"25f027b3b888",
+			"938b53d7da26",
+			"993fd633a921"
+		],
+		"src/core/api/handlers/core_read_gates.ts": [
+			"5a80c66556f8",
+			"b24c9c005c4c",
+			"f8e8f95db442"
+		],
+		"src/core/api/handlers/dd_area_maintenance_api.ts": [
+			"300704ca505f",
+			"63764f7916c2",
+			"81ea61df8b6e",
+			"bd54e426cb71",
+			"d6b1e6328f19"
+		],
+		"src/core/api/handlers/dd_component_3d_api.ts": [
+			"20213c0e16fa",
+			"2e23844bce75",
+			"4fe58e87fa62",
+			"58990ad3e0c9",
+			"60dd29732064",
+			"d1bc6d5f9a36"
+		],
+		"src/core/api/handlers/dd_component_av_api.ts": [
+			"1a070f46d959",
+			"47374602465c",
+			"9a5b1fd7f07e",
+			"a20545dcb319",
+			"a66a025d252a",
+			"d94ab75aad3e",
+			"ec4ef814f15d"
+		],
+		"src/core/api/handlers/dd_component_info.ts": [
+			"0c28cf912456",
+			"4b693c8643cd",
+			"7ab74133a7cb"
+		],
+		"src/core/api/handlers/dd_component_portal_api.ts": [
+			"fd381a9b4d49"
+		],
+		"src/core/api/handlers/dd_component_text_area_api.ts": [
+			"11fce51f4cee",
+			"3510f79a96f2",
+			"4901e4fc98fb",
+			"57469d1dd731",
+			"80f0d2ba9a25",
+			"aa1248b99851",
+			"ba830d67b62d",
+			"c55f41e66dae",
+			"deb179a47a95"
+		],
+		"src/core/api/handlers/dd_core_api/count.ts": [
+			"22bb0cf3bfef",
+			"4565e0b01e62",
+			"6d7e865baeb6",
+			"795075eca9fe",
+			"ecbf83ba8eec"
+		],
+		"src/core/api/handlers/dd_core_api/create.ts": [
+			"5ed335b26aca",
+			"bfc46acb5716"
+		],
+		"src/core/api/handlers/dd_core_api/delete.ts": [
+			"21a0971a0f48",
+			"2e0df9f4896c",
+			"35a70bbc40e6",
+			"4c52c0394a74",
+			"58c3c41c6b7e"
+		],
+		"src/core/api/handlers/dd_core_api/duplicate.ts": [
+			"8dff3077c29a",
+			"9345206e48c4",
+			"cbc2e3c6f608"
+		],
+		"src/core/api/handlers/dd_core_api/get_activity_metric.ts": [
+			"6fdf11a6d2c3",
+			"87aabe6497a5"
+		],
+		"src/core/api/handlers/dd_core_api/get_element_context.ts": [
+			"598482bd8603",
+			"64192d40d4e7",
+			"d2f369b854c1",
+			"e97b55be2581"
+		],
+		"src/core/api/handlers/dd_core_api/get_environment.ts": [
+			"24eedf3f39a1"
+		],
+		"src/core/api/handlers/dd_core_api/get_indexation_grid.ts": [
+			"0bfdb18eebb8",
+			"3ba95b654330",
+			"496f09c2231b",
+			"adc238ace70b",
+			"b925e2758bc5"
+		],
+		"src/core/api/handlers/dd_core_api/get_ip_country.ts": [
+			"42fca4126512"
+		],
+		"src/core/api/handlers/dd_core_api/get_section_elements_context.ts": [
+			"bb49f752bb55"
+		],
+		"src/core/api/handlers/dd_core_api/get_section_terms.ts": [
+			"8fe00b6355b9"
+		],
+		"src/core/api/handlers/dd_core_api/read.ts": [
+			"18459557e309",
+			"228acf67ff93",
+			"7830e5566ea9",
+			"8a6420126381",
+			"bc4aafad0e9d",
+			"df3be2ff351d"
+		],
+		"src/core/api/handlers/dd_core_api/read_raw.ts": [
+			"3ad9bb62cd93",
+			"de0ed91711e5"
+		],
+		"src/core/api/handlers/dd_core_api/save.ts": [
+			"1163234f44aa",
+			"1ee2099bb039",
+			"2d978da38552",
+			"32823ee8c061",
+			"38b8163c83a5",
+			"52de75abc3e8",
+			"535e6e0939a6",
+			"6e2d8bddc9d4",
+			"6ebd1be0f33d",
+			"79a0c54d758d",
+			"7cd870b93258",
+			"7e79c7ba596e",
+			"b33b2375c756",
+			"b64fc103b92e",
+			"bc5b2e55ead0",
+			"c4ed1bcfd01f",
+			"d353e5ee67ac",
+			"f701691b54fe",
+			"f9dcfddd7fcb"
+		],
+		"src/core/api/handlers/dd_core_api/start.ts": [
+			"0325f2bde556",
+			"299efc7d5f32",
+			"3bb95df35978",
+			"4a17147a0da2",
+			"4dbbc23e3760",
+			"5604b518602c",
+			"a7eda6c3cab3",
+			"b5b766e1de3e",
+			"c5692dcc1eb9",
+			"d001993aefc6",
+			"d6aa3f0d7020",
+			"db0faf175205",
+			"fe1aa0cd54af"
+		],
+		"src/core/api/handlers/dd_diffusion_api.ts": [
+			"05b85c2e8d5c",
+			"14e5b820d3c9",
+			"1ef90087ec2f",
+			"1fd5711bda08",
+			"21054ea0a46b",
+			"947085f25b8c",
+			"9e432eb3cfa7",
+			"aa7c06a33d9a",
+			"b61d5ca7de5b",
+			"b7e3df76d51b",
+			"daa46196e792",
+			"f4147d3dda62",
+			"f73cb6bfe645"
+		],
+		"src/core/api/handlers/dd_external_api.ts": [
+			"11fd49e1d181",
+			"1dff1a763f0b",
+			"59f2464766d5",
+			"6950213e7ba3",
+			"9e9ddb5ef9ff",
+			"b906610776dd",
+			"c96e02befb59",
+			"e0a75ee51088",
+			"e9020803f898",
+			"fe5cc709827b"
+		],
+		"src/core/api/handlers/dd_mcp_api.ts": [
+			"e1acbcdd7e5b",
+			"ee47b16100d8",
+			"f9adf64c958d"
+		],
+		"src/core/api/handlers/dd_tools_api.ts": [
+			"3cf232235016",
+			"7b3de5006d25"
+		],
+		"src/core/api/handlers/dd_ts_api.ts": [
+			"76e1ee07f01f",
+			"9997309745e1",
+			"ca4374c51930",
+			"d1f35bbbaa9a",
+			"f4f075e635d9"
+		],
+		"src/core/api/handlers/dd_utils_api.ts": [
+			"0633704665f3",
+			"07b007db725b",
+			"0935faa3111e",
+			"0a96f20de880",
+			"17e161df3dd0",
+			"24971fa668e5",
+			"2b03cf3164fd",
+			"33df9815ae51",
+			"3599c124bc59",
+			"437cfb6e61ea",
+			"54bb1a52e030",
+			"58ac1252a3a4",
+			"5bd7fc4e3701",
+			"6094427658c0",
+			"65e5f81670d5",
+			"6dd3f9b9fa42",
+			"71cbb9796aa8",
+			"74b9d862aa8e",
+			"797364ffd990",
+			"8c5e2225e98d",
+			"8f756b73b8e6",
+			"9e5f9d7e49a2",
+			"ab13ec39a294",
+			"af64e5e4c339",
+			"b5a47f38efab",
+			"bdc768468a9a",
+			"c37c58a756a8",
+			"cb190a688b43",
+			"ccc800edde58",
+			"cf56f60ccd7d",
+			"d660a9da780b",
+			"d685c5072f25",
+			"e59859c5f9f7",
+			"e7e850e58e2d",
+			"fa49495eef90",
+			"fb68702a6164",
+			"fd05d67b7a62"
+		],
+		"src/core/api/handlers/media_action_context.ts": [
+			"09d0b0a2c1f4",
+			"241a7f97f33f",
+			"43ea6a7eef31",
+			"643945451c4c",
+			"79f46c8beb79",
+			"8a7de9fc9caa",
+			"bea6e94b7a06",
+			"ceb4c540fd99",
+			"d3db8885f90e"
+		],
+		"src/core/api/handlers/menu.ts": [
+			"31252292ebff",
+			"3cc0603ed5ef",
+			"705e1bd0cc78",
+			"deaf6c0b7d4b",
+			"e9c7eefadb60"
+		],
+		"src/core/api/handlers/section_terms_access.ts": [
+			"42a3b8ba7004"
+		],
+		"src/core/area/dashboard.ts": [
+			"74973aebb478"
+		],
+		"src/core/area/read.ts": [
+			"09039e8f5628",
+			"1a50a01e8dbe",
+			"1e4aa5da9d6e",
+			"397b0bb295ec",
+			"58afba591db1",
+			"67a7c13d0686",
+			"8d64ec7b1791",
+			"94dfe91c7211",
+			"a52dab5b752e",
+			"d6ab9331630c"
+		],
+		"src/core/area_maintenance/user_stats.ts": [
+			"17d6f2cd07ed",
+			"19e861bd95d8",
+			"282bf847ed54",
+			"36d58227e82c",
+			"59682aa1cc91",
+			"6e4e186857ff",
+			"d8cf244448f4"
+		],
+		"src/core/area_maintenance/widgets/add_hierarchy.ts": [
+			"7617973e4c3c"
+		],
+		"src/core/area_maintenance/widgets/build_database_version.ts": [
+			"14aa4621909f",
+			"16a21f480af7",
+			"31290d8e1e40",
+			"44f89fed93f0",
+			"47070ea76d4c",
+			"8731648cab1d",
+			"9980ec5860e9",
+			"c6ce315b4e09",
+			"de6ead03b80d",
+			"f3d502375785",
+			"f68137679319"
+		],
+		"src/core/area_maintenance/widgets/check_config.ts": [
+			"04c8f3a748ba",
+			"1b51a7be0435",
+			"20b191e2ff54",
+			"2c1d60903b1c",
+			"5e8dfe43f8e9",
+			"5f69dc35b032",
+			"63b74c392571",
+			"9c4b12c895b3",
+			"a6a4229b97f0",
+			"c801872e8eab",
+			"d49cc446b059",
+			"e3d5674405b6",
+			"f0fc246ab6f7",
+			"f27ad5d1b1d4",
+			"f99724c69273"
+		],
+		"src/core/area_maintenance/widgets/config_areas.ts": [
+			"2ca1835d3ff8",
+			"855d32be4978",
+			"c3a2025e16bd",
+			"e55b0ac6564d"
+		],
+		"src/core/area_maintenance/widgets/counters_status.ts": [
+			"6ce00671e540"
+		],
+		"src/core/area_maintenance/widgets/database_info.ts": [
+			"0f482519355a",
+			"1a602ca48b32",
+			"4044b3c3b8e7",
+			"44498064f8c5",
+			"460b5979eb34",
+			"4d5d59eeccdd",
+			"511e6032d471",
+			"5de72b27e67a",
+			"9f6713aad8ac",
+			"daed7e78c134",
+			"de129226f81c",
+			"f790c7b69f14"
+		],
+		"src/core/area_maintenance/widgets/dataframe_control.ts": [
+			"b53e28d99a41"
+		],
+		"src/core/area_maintenance/widgets/diffusion_server_control.ts": [
+			"0087638cbdd1",
+			"25faf9f8a869",
+			"31ed1b23e45b",
+			"385f86920fc2",
+			"3b42f959aecc",
+			"7c45be4e01cf",
+			"884f45ee0a37",
+			"d5e1753e07c5",
+			"d5e1753e07c5",
+			"d5e1753e07c5",
+			"d5e1753e07c5",
+			"d5e1753e07c5"
+		],
+		"src/core/area_maintenance/widgets/export_hierarchy.ts": [
+			"2e2b2d36e9b8"
+		],
+		"src/core/area_maintenance/widgets/legacy_passwords.ts": [
+			"09552a4d7a5e",
+			"49d38d727278",
+			"4c62978c1b88",
+			"52107ebea9db",
+			"7dc7aa6d0e14",
+			"9035e9c10a7e",
+			"aeca8b117a84",
+			"b9bf2cbebfde",
+			"c435f9fe2cd5"
+		],
+		"src/core/area_maintenance/widgets/lock_components.ts": [
+			"cb635c1d00f3",
+			"ef5970b8d020"
+		],
+		"src/core/area_maintenance/widgets/make_backup.ts": [
+			"23fa052b7b1e",
+			"59c7ec50947f",
+			"cc0bb55050d5",
+			"f329cd97e488"
+		],
+		"src/core/area_maintenance/widgets/media_control.ts": [
+			"4643cbc8445e",
+			"7aee993361bf",
+			"8092ad40a22f",
+			"993daf7fc5ad",
+			"993daf7fc5ad",
+			"993daf7fc5ad",
+			"993daf7fc5ad",
+			"9b282bb15958",
+			"bb138c5a1c9b",
+			"c4b6d0bf505b",
+			"c695329ec921",
+			"daa46196e792"
+		],
+		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": [
+			"188d9f4ff985",
+			"a34a107780b5",
+			"ca40ab6bbb40",
+			"cad8201edb95"
+		],
+		"src/core/area_maintenance/widgets/move_common.ts": [
+			"00b3c1ead101",
+			"06f7469695fa",
+			"16359d04f888",
+			"18733fd62c2b",
+			"2125f9fe992a",
+			"8a04240213bd",
+			"c18e0d743ed3",
+			"e26f19331858",
+			"f5ae55149b0a"
+		],
+		"src/core/area_maintenance/widgets/publication_api.ts": [
+			"b3ffb40cf6af",
+			"ba72e9faf840",
+			"dcfe4458fe27",
+			"e0710839e63d",
+			"eb12b028823a"
+		],
+		"src/core/area_maintenance/widgets/publication_host_setup.ts": [
+			"00f0c9faf602",
+			"10b40779edd3",
+			"270a8ea70828",
+			"33ef868b776a",
+			"461864bcc801",
+			"601b8bdfff7b",
+			"7c8b7b350ff4",
+			"80952b3be6bd",
+			"b4056b284d19",
+			"bc88410873d7",
+			"bd7c619a874e",
+			"bfebf8f0bcae",
+			"c4cbd5b8085b",
+			"cc236a4ea4d7",
+			"d53d52fee670",
+			"fb06310dab40"
+		],
+		"src/core/area_maintenance/widgets/publication_hosts.ts": [
+			"1976df928ff8",
+			"27f754d800d0",
+			"2f91675ceb07",
+			"403583508177",
+			"769f3d565794",
+			"84238aebed86",
+			"8f1ace392732",
+			"993daf7fc5ad",
+			"a7842e0f6e8f",
+			"b135cd523d03",
+			"c503428ea6de",
+			"c7cce2ecaf23",
+			"e6756c081567",
+			"eb2442aebe60"
+		],
+		"src/core/area_maintenance/widgets/register_tools.ts": [
+			"16eb32c1e22d",
+			"827ec8ead9e6",
+			"a949fab815c2"
+		],
+		"src/core/area_maintenance/widgets/registry.ts": [
+			"9f274ba07771"
+		],
+		"src/core/area_maintenance/widgets/runtime_info.ts": [
+			"1cac55deab7f",
+			"5b3b7634fd98",
+			"b31e3b3282c8"
+		],
+		"src/core/area_maintenance/widgets/serve_code.ts": [
+			"3f5f7eaae33e",
+			"beb68a8110f6",
+			"e08bd4cbbb67",
+			"ed239e3b339d"
+		],
+		"src/core/area_maintenance/widgets/serve_ontology.ts": [
+			"f579039e87f3"
+		],
+		"src/core/area_maintenance/widgets/site_builder_status.ts": [
+			"19b38b3afd7d"
+		],
+		"src/core/area_maintenance/widgets/support.ts": [
+			"890fa8592042"
+		],
+		"src/core/area_maintenance/widgets/system_info.ts": [
+			"09a463096342",
+			"4554e2946b33",
+			"5c39602cdf65",
+			"b497f06c4472"
+		],
+		"src/core/area_maintenance/widgets/unit_test.ts": [
+			"b7808f80a145"
+		],
+		"src/core/area_maintenance/widgets/update_code.ts": [
+			"29f6a6ffc101",
+			"3a36950f9acd",
+			"3fd87cf9b6fa",
+			"6927fac13af3",
+			"9a6d5c6241a3",
+			"bdba52098987",
+			"c741deaf1dcd",
+			"ce8fb4643ff1",
+			"e22ba4650565",
+			"ec90474bbb8a"
+		],
+		"src/core/area_maintenance/widgets/update_data_version.ts": [
+			"00b3c1ead101",
+			"1fc725b2e7ba",
+			"333f3e8d602c",
+			"44999664542a",
+			"7367ce95778d",
+			"87dc192f4d12",
+			"dcfe6aa0500b",
+			"df4c44482316"
+		],
+		"src/core/area_maintenance/widgets/update_ontology.ts": [
+			"2a9cde6ad915",
+			"2f85ed4187f0",
+			"32706e2590e2",
+			"41b4a6b7e351",
+			"4bef982132cc",
+			"69c61dcbae27",
+			"9452ee76ced1",
+			"aede556e99ef",
+			"c5684b3f8895",
+			"cb3f41461cca",
+			"d468a530b231",
+			"f05794d14f85"
+		],
+		"src/core/components/calculation_data.ts": [
+			"039224db5e13",
+			"e176506ed896"
+		],
+		"src/core/components/component_external/value.ts": [
+			"1344570f928f",
+			"2073233a0cd8",
+			"695a26b94593",
+			"74686e1ebf1d",
+			"a00b3f7b2955",
+			"d755d0a8bc8c"
+		],
+		"src/core/components/component_filter_records/emit.ts": [
+			"821fd40ff276",
+			"ccd88ffcbaf5",
+			"ffb503385e29"
+		],
+		"src/core/components/component_info/emit.ts": [
+			"765f4a9d2570",
+			"a7991edfecdc",
+			"c8412c7842ce"
+		],
+		"src/core/components/component_info/widgets/dd/user_activity.ts": [
+			"07b732e1adbb",
+			"0a806846c212",
+			"36033372f27b",
+			"91352cf66998"
+		],
+		"src/core/components/component_info/widgets/grid.ts": [
+			"08b3d4545fd7",
+			"52c827f05ccd",
+			"62c6b77f9b50",
+			"6b6a0818a5cb",
+			"c87a2d6b28ab"
+		],
+		"src/core/components/component_info/widgets/mdcat/sum_dates.ts": [
+			"a4c0cf9c820a",
+			"f8c7c0d454fe"
+		],
+		"src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts": [
+			"92dea2a9d373",
+			"f7f68defb271"
+		],
+		"src/core/components/component_info/widgets/oh/media_icons.ts": [
+			"3a658002833f",
+			"7c087bf844c0",
+			"942c82984fe4",
+			"d8b90745ce35"
+		],
+		"src/core/components/component_info/widgets/oh/tags.ts": [
+			"2217eac997ed",
+			"508838c47538",
+			"9bfbe32c3e00"
+		],
+		"src/core/components/component_info/widgets/state/state.ts": [
+			"0408615286ae",
+			"2025186a79b5",
+			"7837b9922b54",
+			"9be9e674ee44"
+		],
+		"src/core/components/component_info/widgets/widget_common.ts": [
+			"f388abdadd1a"
+		],
+		"src/core/components/component_inverse/emit.ts": [
+			"14028cca9ed7"
+		],
+		"src/core/components/component_security_access/emit.ts": [
+			"d24f83fa4dcb",
+			"ffa05858a091"
+		],
+		"src/core/components/component_text_area/emit.ts": [
+			"06c75c00aea5",
+			"199b14847141",
+			"7bec2f2665a6",
+			"a1afa3a48e7c",
+			"db85af0e7d32",
+			"def855c6da7a"
+		],
+		"src/core/components/component_text_area/tag_endpoint.ts": [
+			"62589f4956a2"
+		],
+		"src/core/components/component_text_area/tag_locator_access.ts": [
+			"d68979580068"
+		],
+		"src/core/components/component_text_area/tags_info.ts": [
+			"499b38456402",
+			"93885e18a3c4"
+		],
+		"src/core/components/lang_versions_emit.ts": [
+			"04f93c649f54",
+			"727dcd659987",
+			"a9eef3a3e979"
+		],
+		"src/core/concepts/section_id.ts": [
+			"5dd621d4a2b0"
+		],
+		"src/core/diffusion_bridge/diffusion_delete.ts": [
+			"2ef85c4d37e1",
+			"5bc2758ce74d",
+			"609972b6533c",
+			"8bd52e0fae32",
+			"bbeddbfc8351",
+			"eaad106ce44f"
+		],
+		"src/core/install/db_probe.ts": [
+			"4708e425ab5f"
+		],
+		"src/core/install/db_restore.ts": [
+			"1cd4e5286c5a",
+			"2574a12177dd",
+			"3406b11f739f",
+			"4a283e49e7c4",
+			"d5d1fcd9732f",
+			"e102145796a9"
+		],
+		"src/core/install/dev_serve.ts": [
+			"7114bed54692",
+			"ce40609978e4"
+		],
+		"src/core/install/executor.ts": [
+			"00bd46570bbe",
+			"21ba07f11e54",
+			"4f805f67ad12",
+			"5f350f4a28a4",
+			"78b93d467f90",
+			"825b7fbb7c55",
+			"adcfe0b116eb",
+			"b6966149a44d",
+			"c72b8e0cb987",
+			"ce9fd62e6973",
+			"d295a695aa81",
+			"d4d2fbd9433c",
+			"d62f695b2fff",
+			"d9c02c68abb1",
+			"ddb915a52a49",
+			"ee6fce683efa"
+		],
+		"src/core/install/hierarchy_reset_debt.ts": [
+			"5fa68ab82ef1"
+		],
+		"src/core/install/host/review.ts": [
+			"58bf67320c1d",
+			"ace597001a0a"
+		],
+		"src/core/install/install_probe.ts": [
+			"826f4c2fa488"
+		],
+		"src/core/install/probes.ts": [
+			"10b873d60741",
+			"1582a07cc307",
+			"16e203b3563b",
+			"22c0fbd70298",
+			"29e0905251e3",
+			"2bc2bf877235",
+			"30839b55a098",
+			"3992f9837ff5",
+			"45a64b582526",
+			"5688f83177f4",
+			"5cc1e877fb66",
+			"6a48c068e89c",
+			"7fa2c0ca6e9d",
+			"7fb54902cd91",
+			"8846f7aba70c",
+			"8f22fad18aa6",
+			"980639138002",
+			"9c45506cae90",
+			"a547f9ae46fd",
+			"a6bbf024c1a9",
+			"a71301bff9fe",
+			"a875b542346d",
+			"aa89f7fb007d",
+			"aacc43b9a0d0",
+			"ac0e0a9358a5",
+			"b77b60140e51",
+			"bcaa785a8f2f",
+			"c6dca79eb988",
+			"d3d800ae3944",
+			"d8ec764d5089",
+			"da9623212e96",
+			"f3c7b90c30d1"
+		],
+		"src/core/install/register_tools.ts": [
+			"0bf41387b67a"
+		],
+		"src/core/install/seed_build_download.ts": [
+			"d83b4d5caa6f"
+		],
+		"src/core/install/step_runs.ts": [
+			"0215757436ee",
+			"050321ac2db1",
+			"05c14da8137f",
+			"23214c0b83bc",
+			"2c28a93f0802",
+			"3e3797c97c39",
+			"3f30445c398b",
+			"414350fddd90",
+			"53a00661def8",
+			"5eea54e80519",
+			"5fc1f19d9b97",
+			"63dc666ce1f5",
+			"7dc72c49fb4d",
+			"916d2e12f71d",
+			"984bb35f34bb",
+			"ac9d4637f80a",
+			"c07c54169e96",
+			"e1f2c7124445",
+			"f60f63496a4a"
+		],
+		"src/core/install/steps.ts": [
+			"0de9e12d7df8",
+			"20bbe8fb881f",
+			"2dc3adbd700c",
+			"2dc3adbd700c",
+			"35cc1003e854",
+			"464542d706fa",
+			"46906764db2c",
+			"65e07cc4044f",
+			"6c0818dc324a",
+			"7a4b000f1777",
+			"8abaaab77b82",
+			"9269a9d16a8b",
+			"9f55ee7063d5",
+			"a608c32c0ccd",
+			"b449849f7f1d",
+			"befadbced06c",
+			"c3978b4c110c",
+			"c671d1217d3d",
+			"c8aed260f3ef",
+			"e9b487fb0584",
+			"e9b487fb0584",
+			"f0a7ebb98a63"
+		],
+		"src/core/install/tui_loader.ts": [
+			"39b0ec0fe745"
+		],
+		"src/core/media/component_emit.ts": [
+			"0b4eeaf5cbc6",
+			"0c533d3f2707",
+			"202f16f7461b",
+			"2a82536b37b7",
+			"44e94ceb412f",
+			"45a667524634",
+			"4ed9038a3385",
+			"673bee2a438b",
+			"723bf22a88fb",
+			"91a1bcb144cd",
+			"b2412ec7981f",
+			"bf751a808a90",
+			"cdd1f26fe3f5",
+			"e33cfee1d1bf",
+			"e93107790130",
+			"f4d71d4b25d0"
+		],
+		"src/core/media/ingest/process_uploaded_file.ts": [
+			"1af40e463188",
+			"7fca0739d5a6"
+		],
+		"src/core/media/processing.ts": [
+			"0b609952c5b9"
+		],
+		"src/core/media/thumb.ts": [
+			"8b84a13e7087"
+		],
+		"src/core/media/tools/files_info_persist.ts": [
+			"84cfb2fc2a80"
+		],
+		"src/core/media/tools/posterframe.ts": [
+			"48651b9cdfb4",
+			"956044342e74"
+		],
+		"src/core/media/tools/rotation.ts": [
+			"178256708d48"
+		],
+		"src/core/ontology/alias.ts": [
+			"ddf6c20f5d8a"
+		],
+		"src/core/ontology/data_io.ts": [
+			"070ff062c121"
+		],
+		"src/core/ontology/hierarchy_state.ts": [
+			"24979a2a552a"
+		],
+		"src/core/ontology/machine_name_reconcile.ts": [
+			"d556e2b52696"
+		],
+		"src/core/ontology/ontology_state.ts": [
+			"01c032c55c1a",
+			"e30157cac64d"
+		],
+		"src/core/ontology/tld_repair.ts": [
+			"373071dcdbc5"
+		],
+		"src/core/reconcile/catalog.ts": [
+			"bc44e62d4b6b"
+		],
+		"src/core/relations/caller_chain.ts": [
+			"379b50f72059",
+			"3c4c324679ed",
+			"4dc2ecd61fc8",
+			"5ff2afc802a0",
+			"6ed5e523689b",
+			"8bd26f534933",
+			"ad3c85dc98e2"
+		],
+		"src/core/relations/config_children.ts": [
+			"54333082a55e",
+			"7d4ff8244c6e",
+			"9ddb139c5ad6",
+			"bd8ac9a7c7e8"
+		],
+		"src/core/relations/dataframe.ts": [
+			"117125e5f898",
+			"25d1c85277fe",
+			"46ec8786032a",
+			"511a1287276f",
+			"96501a351f35",
+			"9a8b0ec51017",
+			"cb313d30c5cd",
+			"eea5fdd2e733"
+		],
+		"src/core/relations/dataframe_slots.ts": [
+			"95146376ce10"
+		],
+		"src/core/relations/datalist.ts": [
+			"069d75127a23",
+			"06e328257a2c",
+			"0919007dd32c",
+			"0faa00e8ceaf",
+			"1235c61ecc85",
+			"3155051a3716",
+			"4f0618ff8187",
+			"563409141ce3",
+			"b4610cdc37e5",
+			"bf787480ee90",
+			"c84d7d571e8a",
+			"d772c98cfa80"
+		],
+		"src/core/relations/element_node.ts": [
+			"01a6e2605407",
+			"3d22fe6f4420",
+			"3dc84ce336e6",
+			"520e721f097c",
+			"64e281e6b7af",
+			"82589020c495",
+			"831aac20faeb",
+			"85c3b6848781"
+		],
+		"src/core/relations/locator_source.ts": [
+			"05798d3cbb43",
+			"52a73fa94279",
+			"658e8a1a0ff7",
+			"70cd25cd4737",
+			"91f4838722bc",
+			"b51068f509d3",
+			"e216577f76a7",
+			"e2d4541a1920",
+			"f88ea327ee05"
+		],
+		"src/core/relations/models/portal.ts": [
+			"36500416800d",
+			"976e599a1cac",
+			"c9c78b9aaf4a"
+		],
+		"src/core/relations/models/relation_children.ts": [
+			"36500416800d",
+			"923559bc3a0b"
+		],
+		"src/core/relations/models/relation_index.ts": [
+			"008f1ceeb191",
+			"02215553b7d9",
+			"08139723cd44",
+			"20267c38f25e",
+			"27815eec9d34",
+			"2b067de85867",
+			"4921bc5fcbf9",
+			"4ddd0e59f9c5",
+			"677786c15eba",
+			"6f8d885ed5da",
+			"7248a0fad59e",
+			"72a6221c41f7",
+			"82883a27d576",
+			"86c8db3aa82b",
+			"871127d41850",
+			"94828381b983",
+			"9d0f12bf5f4f",
+			"9dd29405161c",
+			"9eb9b50aa270",
+			"a7727dbfcef8",
+			"eb24122514b4",
+			"faa9a8575296"
+		],
+		"src/core/relations/models/relation_related.ts": [
+			"1c5a9b74edb0",
+			"471aeca22ec1",
+			"6489f9f03489",
+			"9081a491ca39",
+			"9862b2aab947"
+		],
+		"src/core/relations/models/select_family.ts": [
+			"04ec3cc10380",
+			"14170f2f4097",
+			"186ba96adfdb",
+			"2394ac4def0f",
+			"821aff02f4ff",
+			"cdd38d3312c6",
+			"f154c3ad428b"
+		],
+		"src/core/relations/nested_admission.ts": [
+			"1589465a3be5",
+			"a9dc52999599",
+			"b2afde19090b",
+			"e710aa46df11",
+			"f0ebf1100c47"
+		],
+		"src/core/relations/order_locators.ts": [
+			"00eb019f601a",
+			"28ea85b980cb",
+			"30591cdb9d47",
+			"7639cc60e368",
+			"a1ae81743e04",
+			"e895c44ba0a9"
+		],
+		"src/core/relations/registry.ts": [
+			"0d7c9d2582a5",
+			"3332d941f46e",
+			"58ebef03a324"
+		],
+		"src/core/relations/related.ts": [
+			"15c5301baaf8",
+			"1b17b5886184",
+			"4e029c5ca31e"
+		],
+		"src/core/relations/relation_core.ts": [
+			"004c88f3f121",
+			"2b96350f25fb",
+			"2f03f501b643",
+			"2fc10ad7f80f",
+			"6bba2ff50806",
+			"7bddebdc6032",
+			"95da7eb8f1d7",
+			"a7178dedf18a",
+			"d6b577df9ed5",
+			"e695b0b01a19",
+			"e767bf2814ce",
+			"ecb0cdef8f5e",
+			"f398ca96a919",
+			"fce331981d74"
+		],
+		"src/core/relations/request_config/build.ts": [
+			"8ed3b1d8b8bd"
+		],
+		"src/core/relations/request_config/client_config.ts": [
+			"11cc1d44dddc",
+			"262a445a7b27",
+			"2fa3c8453fe5",
+			"6d4bedb0d389",
+			"a0c4879fd6fb"
+		],
+		"src/core/relations/request_config/client_config_candidates.ts": [
+			"517f70d52428",
+			"ee5c26c52386"
+		],
+		"src/core/relations/request_config/engine_select.ts": [
+			"b6a5ff48cab9"
+		],
+		"src/core/relations/request_config/explicit.ts": [
+			"3765acb682d3",
+			"47140f608936",
+			"4afc9b3fe317",
+			"4de25902183d",
+			"5445dfe40f0d",
+			"59de102af1a6",
+			"6d0ce93ec6d3",
+			"7ab7e373b9c3",
+			"8f0eee260d3a",
+			"a2233faed659",
+			"bdb2d51ba9ca",
+			"c337fae1d42b",
+			"c7f17f8fb8f3",
+			"ca6e6f70b823",
+			"d740315fca7e",
+			"e6aa97db12ac",
+			"eb4bee8e614e",
+			"fc99eba478f4"
+		],
+		"src/core/relations/request_config/filters.ts": [
+			"3ec52632d6b4",
+			"73c556f57865",
+			"772c1044062c",
+			"8662ae7533d5",
+			"8902b3e50d8d",
+			"a2e23c1e6c03"
+		],
+		"src/core/relations/request_config/from_rqo.ts": [
+			"26c2c5b032c1",
+			"7011c6a16f28",
+			"9988c9f246a5"
+		],
+		"src/core/relations/request_config/implicit.ts": [
+			"2e7a77843a54",
+			"b3167c791370",
+			"b75078b63bfa",
+			"d60fecf2fa51"
+		],
+		"src/core/relations/request_config/own_config.ts": [
+			"d58aec8fe690"
+		],
+		"src/core/relations/request_config/preset_judge.ts": [
+			"117a770e4513",
+			"51d4ea5a77b0"
+		],
+		"src/core/relations/request_config/presets.ts": [
+			"8e15f568c494"
+		],
+		"src/core/relations/request_config/search_display_paths.ts": [
+			"643818c29b50",
+			"76cb8728e36c"
+		],
+		"src/core/relations/save.ts": [
+			"0c3ed3fffff3",
+			"0ff888eb9d4a",
+			"10895c1941d7",
+			"1621f48ba002",
+			"1687edc0c1cf",
+			"26a1aa80828e",
+			"2a88c4d90a71",
+			"353a9133ef50",
+			"3dd2ab121b2d",
+			"3dd3b1bebc2e",
+			"44c4305df0c6",
+			"615c1146e0ec",
+			"6e15168fbf51",
+			"794ae2ca7f47",
+			"7a75b58e36fc",
+			"8a739c02e1c0",
+			"8d6788418f00",
+			"94ee5d0a645f",
+			"9a6144357b58",
+			"a5cf0ae90ec5",
+			"a793057c9d20",
+			"b0bb311bfbac",
+			"b433c95c1743",
+			"b60a3d448d70",
+			"be9478d67d0f",
+			"db6a541d1611",
+			"e46aae2d08de",
+			"e7b37506956b",
+			"ea4be84e8fc0",
+			"f3b5414a0671",
+			"fa23360009dc",
+			"fcaa37a461b7",
+			"fcf85624c95e",
+			"fe3d1b13563d"
+		],
+		"src/core/relations/select_lang.ts": [
+			"d1c130e6b739"
+		],
+		"src/core/resolve/component_data.ts": [
+			"22483f08e0f3"
+		],
+		"src/core/resolve/dd_info.ts": [
+			"620ed7f7a60c"
+		],
+		"src/core/resolve/environment.ts": [
+			"834bc0965873",
+			"add0952b832a",
+			"af1c1bf0df6a"
+		],
+		"src/core/resolve/read_tm.ts": [
+			"04b5548c0798",
+			"14ce9ad09bc5",
+			"37804e0db107",
+			"5702502cefce",
+			"9ef2e9b3735b",
+			"afa98feaf158",
+			"b7b942df976f",
+			"c928380d465d",
+			"f47a66b283b9",
+			"f70894e30f45",
+			"f94becebe9d7",
+			"f9a20f532e1c"
+		],
+		"src/core/resolve/related_sections.ts": [
+			"bb31bdc44b6e"
+		],
+		"src/core/resolve/relation_list.ts": [
+			"21a65fe9f7ba",
+			"22639e56e559",
+			"855cad66c9bd",
+			"bb31bdc44b6e"
+		],
+		"src/core/resolve/section_elements_context.ts": [
+			"9dcd950a9786"
+		],
+		"src/core/resolve/structure_context.ts": [
+			"02b4871abe9d",
+			"094c60906a0e",
+			"1a078caaa9ad",
+			"210d77d51b26",
+			"2345ee2dc4b1",
+			"2886c5d29452",
+			"2f5d19a87d90",
+			"3e62fd70a878",
+			"3f9574054eff",
+			"43edde05474a",
+			"63e0c5288574",
+			"655ccc8fbe67",
+			"739356670596",
+			"8a2084f1e4b9",
+			"9b38d378f7c4",
+			"a0eff964e088",
+			"a8f3252fb513",
+			"c7b407d0742e",
+			"d10c10b2e244",
+			"dfc855db1b80",
+			"e87d315bcba8",
+			"f4c03c2e4537",
+			"fa3f5caac062"
+		],
+		"src/core/retention/prune.ts": [
+			"6d6629912709",
+			"79688994f2a8",
+			"94fd938107cc",
+			"a7b669fa5043",
+			"e8a2cc35604e"
+		],
+		"src/core/search/builders/builder_references.ts": [
+			"0309cd869f47"
+		],
+		"src/core/search/builders/builder_relation_index.ts": [
+			"9a4286a6e395",
+			"9a4286a6e395"
+		],
+		"src/core/search/component_key.ts": [
+			"62167f34072d",
+			"ea0b59f27619"
+		],
+		"src/core/search/conform.ts": [
+			"0a4a1bd08d00",
+			"0d38d0fd5fcf",
+			"3e7b42ab09e5",
+			"42cad553d177",
+			"49ec76978d20",
+			"61d516ec9eb4",
+			"70b6a0fd7083",
+			"9ea485041b27",
+			"c09c8ff9f5d7",
+			"e10fe946745e",
+			"f1101fa95ed2"
+		],
+		"src/core/search/hop_scope.ts": [
+			"97131cb09e29",
+			"97131cb09e29"
+		],
+		"src/core/search/identifier_gate.ts": [
+			"4a0c149a1270"
+		],
+		"src/core/search/order_path.ts": [
+			"3457fcfcbcab",
+			"8e1a5be96878",
+			"bd6a57232da4",
+			"cbbf66ad9da8"
+		],
+		"src/core/search/sql_assembler.ts": [
+			"1a2952cabedc",
+			"7c9f76359fa8",
+			"c84a53b8075a"
+		],
+		"src/core/section/buttons.ts": [
+			"52b8f4393e1f",
+			"7795235a001e"
+		],
+		"src/core/section/context.ts": [
+			"8365452cd463",
+			"dabfeb3249c1"
+		],
+		"src/core/section/indexation_grid.ts": [
+			"0da9ec28fddc",
+			"0dd1a3ca2b3f",
+			"0f826f086303",
+			"1dcfb1504810",
+			"46f0aa77a242",
+			"63f1d7472e11",
+			"6563c0e2d32b",
+			"77d7c78410b1",
+			"79e594fb9f18",
+			"9c528ce2b600",
+			"c7732834e705",
+			"d86317d5ddb7",
+			"d88afe3ba378",
+			"f991f4dc38a2",
+			"fca0e0543a4a"
+		],
+		"src/core/section/list_definitions/time_machine_list.ts": [
+			"91838d343eb3"
+		],
+		"src/core/section/locks.ts": [
+			"2b4d4cf12021",
+			"4d662cbb1cdb",
+			"f4d545214cf9"
+		],
+		"src/core/section/read.ts": [
+			"02e7020cdc36",
+			"02fa27c5ceb3",
+			"0ab3cbfffb9f",
+			"119fc77a74dd",
+			"12fc9d8b372d",
+			"1414680e02fa",
+			"1c5422ccb5b3",
+			"2019664dd453",
+			"230934f0e051",
+			"2395d0eb30c8",
+			"23a5935dace9",
+			"253825c97d49",
+			"275f27542b32",
+			"2a84e645aabf",
+			"2c6d20c5fd84",
+			"3a8652da1d3d",
+			"3b8cdc281c16",
+			"3bac893fdd2d",
+			"3e686885d5c8",
+			"42000f609e3f",
+			"441963243d6d",
+			"4645cfdae2ac",
+			"4a4ac50c3642",
+			"4b3a0c0a3050",
+			"4cb54b58a36c",
+			"4de76da66af1",
+			"53db64c4cc33",
+			"550796a6bf3d",
+			"57f5ca5fbacb",
+			"5fde72ffa674",
+			"6505eed0d644",
+			"6623c190b301",
+			"6f793e68cfdc",
+			"756db53b53a9",
+			"79aea1ca0d80",
+			"7e78e239b97b",
+			"7eead6831d52",
+			"87be55c7d4db",
+			"8a70f55c58e7",
+			"8d4e9bfc988b",
+			"8f8705f45855",
+			"910b355a9373",
+			"922056ba4ac2",
+			"9489254d005d",
+			"956e0071e7dc",
+			"9ae5bad35b1d",
+			"9bf47d45c416",
+			"9bf47d45c416",
+			"9e3c067bcfe0",
+			"a0e551657d52",
+			"a2015c18d252",
+			"a69d9357262e",
+			"ae89db79ab1e",
+			"b328f3eb7169",
+			"b4a053398fa6",
+			"b6b69064c84f",
+			"bae6da2143a3",
+			"bdcf05434f1a",
+			"c20fbb006666",
+			"c3ef289251f5",
+			"c65a3aa7a5b5",
+			"c744035d7961",
+			"c84906239f21",
+			"cf0876f0e47c",
+			"cf0876f0e47c",
+			"cf0876f0e47c",
+			"d19a52a56c46",
+			"d3c184d49ffc",
+			"d6c73875d6dd",
+			"defea98db568",
+			"e04c67e42d55",
+			"e04c67e42d55",
+			"e2f98b393b4c",
+			"e705027fe041",
+			"ee12914ce9a7",
+			"eeebcf01e600",
+			"f39e9d8128db",
+			"f71e2ae0fa74",
+			"f8d3403b0398",
+			"f974882e9c5c"
+		],
+		"src/core/section/read_facade.ts": [
+			"05fe3afde662",
+			"141b479de216",
+			"17ea4a14ab2a",
+			"263466e90da0",
+			"2c7b72fadf88",
+			"4dfc82d8155b",
+			"623275168e63",
+			"729cb4d4083c",
+			"73144ac824d0",
+			"9105aeb94b2f",
+			"a52632b40811",
+			"b010ace95725",
+			"baa07e3f2355",
+			"d860d3e6853b"
+		],
+		"src/core/section/read_source.ts": [
+			"865e4d38e298",
+			"f3fe22699dba"
+		],
+		"src/core/section/record/create_record.ts": [
+			"36df2b04eea9",
+			"385782ef60bf",
+			"c31794e0fae6",
+			"ce0a285013c4"
+		],
+		"src/core/section/record/delete_door.ts": [
+			"0270a49093da",
+			"0bc8e6d388dc",
+			"3140f3f12b49",
+			"65ef248883d9",
+			"9e98fee06e05",
+			"c615c018365a",
+			"f8d5eb397b91",
+			"f95d5bf6569b"
+		],
+		"src/core/section/record/delete_record.ts": [
+			"0b504fc0f7d2",
+			"18e30a01e872",
+			"3280219d4aca",
+			"375274dcc10e",
+			"409f4980e43e",
+			"543408c13cd6",
+			"55d5ff78f7a8",
+			"60481a07e7f7",
+			"672465d5f732",
+			"70ce4e67a28c",
+			"9151acf1f722",
+			"aabf2b12d536",
+			"c3dee7a85951",
+			"c7efffe79bef",
+			"cd13082a381b",
+			"e793ac15f238",
+			"ec194989795e"
+		],
+		"src/core/section/record/duplicate_record.ts": [
+			"0cbe4fadb7dc",
+			"0f9a4b1131f4",
+			"1a81fc737aba",
+			"2b05bd854c01",
+			"404d4a27ca0d",
+			"4ce78cd8f266",
+			"d65395a08aee",
+			"de2a0548cafb"
+		],
+		"src/core/section/record/external_laws/inverse_search.ts": [
+			"08f625a90506",
+			"259e757cfe97",
+			"6089990881c7",
+			"64833e171ddc",
+			"6c02fe8f9527",
+			"986ef1b38aed",
+			"c20e04bfe460",
+			"f587123bc077"
+		],
+		"src/core/section/record/external_laws/observed_data.ts": [
+			"4c358aff3903",
+			"dec845f26030",
+			"e1e26b8e3013",
+			"f0df3a0b3676"
+		],
+		"src/core/section/record/external_laws/resolvers.ts": [
+			"3dea93c23079",
+			"9a491b17e97d"
+		],
+		"src/core/section/record/external_laws/source_overwrite.ts": [
+			"99b913962fa4",
+			"9abe422894dc",
+			"e9ed50efed80"
+		],
+		"src/core/section/record/external_refresh.ts": [
+			"9a5f8396e7b7"
+		],
+		"src/core/section/record/observer_subscriptions.ts": [
+			"1364cd6dfd0f",
+			"6f7a2f8dcd17",
+			"9bf49503b74c"
+		],
+		"src/core/section/record/observers.ts": [
+			"03c9b5a4ac6d",
+			"0a1a0ac34fcb",
+			"0b7a1231bb25",
+			"0e2f9713217f",
+			"1b6610079661",
+			"29bab79d0556",
+			"3945f1da61e9",
+			"468178c767fc",
+			"66e0eb4d42de",
+			"6922883a05fe",
+			"695488290f32",
+			"6b9c2eda6188",
+			"6f16a10e3e67",
+			"6f4455127fdd",
+			"722582f138b2",
+			"731ecb1cdfc4",
+			"838244b05183",
+			"878292022ee1",
+			"87a472d45cc3",
+			"93a047ffea5c",
+			"a1927b800fc7",
+			"a521155e5fa0",
+			"ad7f2d77775c",
+			"afd2633e9746",
+			"c049a833e9d1",
+			"d5336a5b81ce",
+			"d8607d8282c0",
+			"d999dbde7cce",
+			"dabe9d4ce012",
+			"dec691fee383",
+			"ea500496e5d3",
+			"fa5551793c5e",
+			"fdf07293177f"
+		],
+		"src/core/section/record/record_defaults.ts": [
+			"23f8137c522d",
+			"5828b27ff787",
+			"606f02142557",
+			"60e22e258d8e",
+			"90fc6ae86f83",
+			"925eb88154f2",
+			"c4062758e58c",
+			"d886bdd39d96",
+			"e69ac8823aa3"
+		],
+		"src/core/section/record/resolve_echo.ts": [
+			"d7e447ca11f9",
+			"f683a2507fab"
+		],
+		"src/core/section/record/save_component.ts": [
+			"00a8486f0c42",
+			"0b35275ebaee",
+			"1e6499b94dc0",
+			"2373ffb96f67",
+			"37d648dd6e04",
+			"4fd0b50f9736",
+			"657bc5f52b1b",
+			"6a7aaed7fa91",
+			"6e7582f79189",
+			"7bb166ce5e7b",
+			"87de9d609a33",
+			"8d91a78df73c",
+			"9696ef49ddbf",
+			"a57c817c11b4",
+			"afba4c9d26bd",
+			"afba4c9d26bd",
+			"bb2ddf1baf98",
+			"cc947b3673e6",
+			"d3bcc2af6ef6",
+			"ee16ded9a98d",
+			"f4fc5433c3cc",
+			"ff293eb224e3"
+		],
+		"src/core/section/record/stored_members.ts": [
+			"47282b40638a",
+			"a4f0d88725ea"
+		],
+		"src/core/section/record/temporal.ts": [
+			"5e2f6379f39c",
+			"6ebb706eee90",
+			"6fd54886a47f",
+			"8338e566c191",
+			"8bd5f78279e5",
+			"8fac5e00a76e",
+			"ad3ce4d0ebfb",
+			"e71701651d68"
+		],
+		"src/core/section/record/write_value_gates.ts": [
+			"1c6644fb0946",
+			"8ac5ee447084",
+			"9518b57f26e0",
+			"bd892f40e7c8",
+			"e95ba7a7edeb",
+			"f5bc200cc7ad"
+		],
+		"src/core/section/related_list.ts": [
+			"484a2415c8d3"
+		],
+		"src/core/section_record/locator_targets.ts": [
+			"5d0587f73e35"
+		],
+		"src/core/section_record/machine_name_save.ts": [
+			"c96179501968"
+		],
+		"src/core/section_record/obligation_ledger.ts": [
+			"1c2e1bc15d4e",
+			"281ec4b7f692",
+			"405fdf604665",
+			"4e6d139e9b6f",
+			"6b9bff1c9b68",
+			"71359de69755",
+			"86b342f2f0be"
+		],
+		"src/core/section_record/ontology_projection.ts": [
+			"01c032c55c1a"
+		],
+		"src/core/section_record/record_write.ts": [
+			"0a8b63f0f47a",
+			"13e15bfbaf96",
+			"22d7595bd14c",
+			"24d0d7722c6f",
+			"3206c33b21c9",
+			"386e3b137d4c",
+			"3f48dc72547a",
+			"4359b709030c",
+			"4b2d618a652a",
+			"5ee847120bcb",
+			"64088f738a4f",
+			"76ca76acd7d4",
+			"86b2b156c76f",
+			"8ce1fdfca39c",
+			"961e642bcff9",
+			"9b026b063881",
+			"aa56637f8a02",
+			"ab5c7e560035",
+			"ad0f0729ddea",
+			"bca8a3f34da4",
+			"bd2897304539",
+			"c77426ba0fa7",
+			"dacf50a4e0a8",
+			"e3d78243774b",
+			"e6c4cfff517b"
+		],
+		"src/core/section_record/save_event.ts": [
+			"6e6f942d3574",
+			"c7bcd13bfa16"
+		],
+		"src/core/security/added_relation_locators.ts": [
+			"2c7dea577e38"
+		],
+		"src/core/security/auth.ts": [
+			"09c67b4f0c40",
+			"1358f8007219",
+			"6fc6e744f449",
+			"81e86aad04e8",
+			"8cd2bef560fa",
+			"ddae36b3b1eb"
+		],
+		"src/core/security/frontier_scope.ts": [
+			"1ff185904076",
+			"834fa3f88125",
+			"8dd9faeff955"
+		],
+		"src/core/security/host_component_read.ts": [
+			"043e73f8a703",
+			"09a3fc76c359",
+			"2c151394ef95",
+			"2dddca0779e6",
+			"5754f538952f",
+			"631533342608",
+			"6a8c3db776d1",
+			"74fccb7713aa",
+			"7bd6a0cccc87",
+			"8cdd80c2e5c0",
+			"914105326a86",
+			"a4b7b7f3e910",
+			"b040de83f177",
+			"b25c973f0951",
+			"dd56baca7998",
+			"f3fb6bec59cb",
+			"fe04c1ce79fc"
+		],
+		"src/core/security/legacy_password_migration.ts": [
+			"42e26c500840"
+		],
+		"src/core/security/password_reset.ts": [
+			"9f291ce8f5fc",
+			"fd958b71fc5e"
+		],
+		"src/core/security/permissions.ts": [
+			"1f7f6cd8e6ca",
+			"22828cce54c0",
+			"415c9331ff5f",
+			"a2900ac78e99",
+			"e8a5e09c195d"
+		],
+		"src/core/security/read_floor.ts": [
+			"158494bd7e3e",
+			"2782aec754a3",
+			"33eeae0326f9",
+			"bd738a28bbcb",
+			"c5129e5cb9c2",
+			"ceb6a405cd9e",
+			"eb7f09a5972b"
+		],
+		"src/core/security/revocation.ts": [
+			"218e895b9487",
+			"2970cff77f6d",
+			"b9436bbd89a7",
+			"ee2d3f64fb9e"
+		],
+		"src/core/security/root_password_reset.ts": [
+			"4a871584ca5d",
+			"4af019a23180"
+		],
+		"src/core/security/scope_ledger.ts": [
+			"330b7dd78d6d"
+		],
+		"src/core/security/user_identity.ts": [
+			"1a35c7440849",
+			"1a9ff5986db5",
+			"2dbd44794bc8",
+			"427630c18ef7",
+			"5a5ba6be6567",
+			"6980f9430e95",
+			"70da87757610",
+			"aa9cf1b867c9",
+			"ab7bdbfe3d42",
+			"b17207fc1cb7",
+			"ba80e93d1101",
+			"cee0b4a0b2cf",
+			"d32d3081239b",
+			"de8e712e9f4f"
+		],
+		"src/core/security/write_door.ts": [
+			"cd1cc5a04819",
+			"fc39538a3135"
+		],
+		"src/core/security/writer_chain_scope.ts": [
+			"0c0a1335e2ec",
+			"2a969d1ed10a",
+			"7129dd71d364",
+			"7ae44420d1da",
+			"81637eebc4c4",
+			"8f55256049c1",
+			"95cb6b5fd359",
+			"98c257c567c8",
+			"c4bb13e5569a"
+		],
+		"src/core/test_data/seed.ts": [
+			"5be5bd7a2e71"
+		],
+		"src/core/test_data/test_corpus/ensure.ts": [
+			"79024e8ffd78"
+		],
+		"src/core/test_data/test_tld_materialize.ts": [
+			"be089a431d35"
+		],
+		"src/core/tm_record/frame_as_of.ts": [
+			"17b9847d957c",
+			"2c2a1a2acd38",
+			"33f50e809812",
+			"55e6fc7e2bae",
+			"72aca6127938",
+			"da4cdd3d70ff"
+		],
+		"src/core/tools/import_code_lookup.ts": [
+			"0283da00526f",
+			"0cf0a358450b",
+			"366f813efdc1",
+			"3bae186b7760",
+			"414a31ee9fe0",
+			"6ff299edd1c0",
+			"80bf8cf32126",
+			"88d75d069a9a",
+			"8c95467222ef",
+			"96f07450e3ce",
+			"9a4148956b94",
+			"b39427b9a6e7",
+			"c20802f5cd3c",
+			"cdb3110adaa7",
+			"d0f4e8fd22d6",
+			"e48934e24e4e"
+		],
+		"src/core/tools/import_conform.ts": [
+			"162fdae083e1",
+			"3f910e26a138",
+			"4b7e03191276",
+			"53976f065061",
+			"64ca3d5fab20",
+			"96662d6828e7",
+			"d9152c651af9",
+			"fd9627b14a05"
+		],
+		"src/core/tools/import_execute.ts": [
+			"3ee27749fd4d"
+		],
+		"src/core/tools/import_field_refusal.ts": [
+			"6398d697cda9",
+			"dda526ad5bd6"
+		],
+		"src/core/tools/loader.ts": [
+			"5e69c78c5642"
+		],
+		"src/core/tools/registry.ts": [
+			"0ae99e8fc0de",
+			"28c6fb66a57d",
+			"403cbd91ac8d",
+			"59d7a9daaa24",
+			"a9e9247e15da",
+			"e889e209500d",
+			"e912200abef8",
+			"f3a59b8ead89",
+			"fd7b69537b9a"
+		],
+		"src/core/tools/transcription_asr.ts": [
+			"0755ca18eac1",
+			"2229be30f936",
+			"254ab022a5a4",
+			"288bb504e987",
+			"29ba8639382b",
+			"91a8d613400d",
+			"acf2de1af3d8",
+			"cc14f47d0f17"
+		],
+		"src/core/tools/translation.ts": [
+			"130157b2c694",
+			"16572951ae90",
+			"37444242f577",
+			"4798a1c297e4",
+			"570ef8c7480e",
+			"6178bdda8208",
+			"7f8f45036d4e",
+			"8d239b8033bd",
+			"90b8514381aa",
+			"99d5933069bf",
+			"b17c4e1bb4f1",
+			"d8433a0efca6",
+			"fb5809291610"
+		],
+		"src/core/ts_object/node_repository.ts": [
+			"bde6bc518860"
+		],
+		"src/core/ts_object/term_resolver.ts": [
+			"dc5fc0d3d238"
+		],
+		"src/core/ts_object/ts_api.ts": [
+			"790513bafbf9",
+			"d796eb1a3944",
+			"e034478cd3e0"
+		],
+		"src/core/ts_object/ts_object.ts": [
+			"67509c861378",
+			"7fa35c8d8e33",
+			"91b1fb54ec37",
+			"defa709bd831",
+			"ef2a47da8dba"
+		],
+		"src/core/update/boot_confirm.ts": [
+			"33e7be7376e6"
+		],
+		"src/core/update/code_restore.ts": [
+			"13e9608afcc2",
+			"e8762bf993af",
+			"eabea2ebbb8f"
+		],
+		"src/core/update/code_update.ts": [
+			"83d58dc110f3"
+		],
+		"src/core/update/engine.ts": [
+			"2504b938a728",
+			"41f799103976",
+			"888203c26077",
+			"ad12091fac66",
+			"db0cc11d5c52"
+		],
+		"src/core/update/run/boot.ts": [
+			"8370974bff07"
+		],
+		"src/core/update/run/boot_schema_seams.ts": [
+			"46f3aa6d62bb",
+			"a33cf7563f7a",
+			"dc67d0dd2dbe"
+		],
+		"src/core/update/transform/engine.ts": [
+			"5f4e1ceca2a9"
+		],
+		"src/core/update/transform/section_id_restore.ts": [
+			"07ac087ea2bc"
+		],
+		"src/diffusion/api/actions.ts": [
+			"42bcc4061962",
+			"54b4f21af42c",
+			"7900eb917915",
+			"7f56834802ab",
+			"89f16e22f451",
+			"99b0100ca86e"
+		],
+		"src/diffusion/api/info.ts": [
+			"122ff2e85173"
+		],
+		"src/diffusion/export/atoms.ts": [
+			"31fdd56b171c"
+		],
+		"src/diffusion/export/external_prefetch.ts": [
+			"ecb0cdef8f5e",
+			"ecb0cdef8f5e"
+		],
+		"src/diffusion/jobs/pending_retry.ts": [
+			"1cd36a3fabe9",
+			"5589183d088a"
+		],
+		"src/diffusion/plan/cache.ts": [
+			"9fc646b233f1"
+		],
+		"src/diffusion/plan/compile.ts": [
+			"942317b06bce"
+		],
+		"src/diffusion/resolve/external_value.ts": [
+			"ecb0cdef8f5e"
+		],
+		"src/diffusion/runner.ts": [
+			"0220c1a4105b",
+			"1561ed7cc75e",
+			"2030268a602a",
+			"336877291195",
+			"4c1233660bb0",
+			"4c1bc6d2e551",
+			"89837d954bdc",
+			"8ee44ef81ce7",
+			"ab2c121e41e2",
+			"c0def220d344"
+		],
+		"src/server.ts": [
+			"00d96814b3ec",
+			"19b79d927a1e",
+			"1d0fd35431f5",
+			"2014ac4089a1",
+			"25b3994491b3",
+			"2ad103e85951",
+			"3525e100862b",
+			"462317260a15",
+			"480ae0ed9881",
+			"4f7f8d72ea67",
+			"500897f99dad",
+			"500897f99dad",
+			"500897f99dad",
+			"508e90122ee9",
+			"52043635847a",
+			"58d91dd84d86",
+			"5ba652a76c6a",
+			"5caa7c6019f5",
+			"73f213cc4217",
+			"777864c0449d",
+			"7a4d6039a7af",
+			"8099f9cd9263",
+			"84a37e9d75de",
+			"8628b78c9dd9",
+			"88058be45579",
+			"8884df2209c4",
+			"898c69a93c4a",
+			"8cfa39fbf385",
+			"900bd51bdaed",
+			"9192919fd379",
+			"a63a0f02d9c5",
+			"a6c0a7d660ad",
+			"aa86eef3c331",
+			"b7f92aa136e9",
+			"bc0cd0f1c85d",
+			"bf8c076a1469",
+			"c25189aebc2a",
+			"c7590b3d0302",
+			"caea1db7c267",
+			"cdef1244d14c",
+			"ce099baa1fb6",
+			"cebad1962705",
+			"d2fb9eb42534",
+			"d46a01f2f0fa",
+			"da3d3eeef9fe",
+			"e173e9bfb751",
+			"e402daaaf232",
+			"eacaaf802945",
+			"ead39d041aed",
+			"fe2dc1351aa2"
+		],
+		"src/write_process_boot.ts": [
+			"64a9e6b2bde6",
+			"974d78408658",
+			"c03577cf859c",
+			"eff23e6b87de"
+		],
+		"tools/tool_export/server/activity.ts": [
+			"2c327ef606f9"
+		],
+		"tools/tool_import_files/server/index.ts": [
+			"ef8933a55b44",
+			"fef931eafe65"
+		],
+		"tools/tool_import_marc21/server/index.ts": [
+			"fef931eafe65"
+		],
+		"tools/tool_import_rdf/server/rdf_import_plan.ts": [
+			"0a881b974141",
+			"49a5a9001f7f",
+			"8e89cf2a82ea",
+			"a22a24af7557",
+			"ae75875d2078",
+			"b5f5ca903306",
+			"ca603ce09fa4",
+			"cfe8c18028b2"
+		],
+		"tools/tool_import_zotero/server/index.ts": [
+			"1d619496a258"
+		],
+		"tools/tool_media_versions/server/media_versions.ts": [
+			"94f41b597757"
+		],
+		"tools/tool_ontology/server/tool_ontology.ts": [
+			"a4b6c0c316c7",
+			"a51c71203a4c",
+			"f95002f8579c"
+		],
+		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": [
+			"055e5a1394f9"
+		],
+		"tools/tool_posterframe/server/index.ts": [
+			"cc43047facf6",
+			"e2b07b8a0feb",
+			"fbf9b203cbae"
+		],
+		"tools/tool_time_machine/server/bulk_revert.ts": [
+			"61e0b58f0abb"
+		],
+		"tools/tool_time_machine/server/tool_time_machine.ts": [
+			"e63c60c5dbf6"
+		],
+		"tools/tool_update_cache/server/index.ts": [
+			"06a627a8558d",
+			"08cd204561a9",
+			"0a88aa53726a",
+			"1011d4485591",
+			"173883e3b30b",
+			"1d7de9b04f64",
+			"2c0a1c1a68d1",
+			"36e1c7343051",
+			"38b02450d83b",
+			"3f09f6f627a6",
+			"44d574d76baf",
+			"51d34edd30fd",
+			"529fe8da87ef",
+			"56185ed24a5f",
+			"5a31ef5967df",
+			"6d8aa28e589e",
+			"6e56e9f76381",
+			"75b9d993ba19",
+			"7e4f39253402",
+			"88f02de1d264",
+			"895311fc92af",
+			"ad564195a260",
+			"b1e3355cf0cc",
+			"b41a73c16ef3",
+			"bcc547fa5a7f",
+			"c389f316275a",
+			"c4f88d3b7035",
+			"c94cff9487b2",
+			"d9b2d6e227df",
+			"da7b02c0bdd0",
+			"db3460974065",
+			"f6f172734e56",
+			"fbedb2a19443"
+		],
+		"tools/tool_upload/server/index.ts": [
+			"cbdb0a4de5c8"
+		]
+	},
+	"raises": [
+		{
+			"files": [
+				"(freeze: 262 files)"
+			],
+			"reason": "Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q1.2/Q1.5/Q3.2/Q5.7): today's sites predate the gate and are frozen, not excused"
+		}
+	]
+}

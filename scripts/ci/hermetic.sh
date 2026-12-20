@@ -333,6 +333,10 @@ HERMETIC_TRIPWIRES=(
 	test/unit/sw_tombstone_tripwire.test.ts
 	test/unit/date_flat_value_single_source_tripwire.test.ts
 	test/unit/error_throw_ratchet.test.ts
+	test/unit/catch_disposition_census.test.ts
+	test/unit/console_ratchet.test.ts
+	test/unit/lazy_scc_tripwire.test.ts
+	test/unit/json_parse_cast_census.test.ts
 	test/unit/log_section_policy_tripwire.test.ts
 	test/unit/password_cost_tripwire.test.ts
 	test/unit/section_id_int_tripwire.test.ts

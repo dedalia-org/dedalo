@@ -1,19 +1,26 @@
 # CONVENTIONS — error handling, logging, module linking
 
 Codifies two conventions the foundation audit found divergent-by-subsystem
-(S3-36: ~76 silent catch-swallows vs ~35 console calls in 60k LOC; S3-37:
-~368 `await import()` sites with undocumented rationales). New code follows
-this document; existing divergences are burned down opportunistically —
-whoever touches a file brings its catches up to convention in the same
-change.
+(S3-36: silent catch-swallows vs console calls; S3-37: `await import()` sites
+with undocumented rationales). Both are now GATED: every swallow and every
+dynamic import states its disposition / rationale in a form the AST censuses
+read, and the sites that predate the gates are frozen in shrink-only per-file
+baselines (`catch_disposition_census`, `console_ratchet`, `lazy_scc_tripwire`,
+`json_parse_cast_census` — engineering/TRIPWIRES.md). The censuses read the
+ENGINE corpus: `src/**` and `tools/<tool>/server/**`; `scripts/`, `client/`
+and the tests are outside them, and this document is review guidance there. A
+NEW site in the corpus carries a disposition or tag the censuses accept, and
+passes their structural bans, or it does not merge; the guidance marked
+"review guidance, ungated" below is a reviewer's judgement, not a gate. Bringing
+a frozen site up to it when its file is touched is the aspiration, not a gate.
 
 ## 1. Error handling & logging (S3-36)
 
 The operator's question is always: **"no data, or swallowed failure?"** Every
 catch must leave that answerable.
 
-**The default is fail-loud AND TYPED.** Uncovered scope, contract violations
-and impossible states THROW a `DedaloError` carrying a REGISTERED code
+**The default is to PROPAGATE — loud and TYPED.** Uncovered scope, contract
+violations and impossible states THROW a `DedaloError` carrying a REGISTERED code
 (`src/core/errors/registry.ts` — the only place a code may be born; grammar
 `<domain>.<condition>`), with the module and the input in the message and in
 `coordinates`: `throw new DedaloError('engine.uncovered_scope', {message:
@@ -23,8 +30,9 @@ and impossible states THROW a `DedaloError` carrying a REGISTERED code
 `toStructuredErr` / `toStreamFrame`) — no handler, helper or route builds a
 failure body of its own. An untyped `throw new Error` is still loud, and
 `toDedaloError` classifies it as `internal.unexpected`; it is a debt, not a
-convention. The process-level unhandledRejection guard (S1-15) makes escaped
-rejections loud, never fatal. Canon: engineering/ERRORS_SPEC.md.
+convention. A catch that rethrows, or that RETURNS a value carrying the caught
+error, propagates. The process-level unhandledRejection guard (S1-15) makes
+escaped rejections loud, never fatal. Canon: engineering/ERRORS_SPEC.md.
 
 **Write paths never absorb integrity errors** (P3, 2026-08-15 — ERRORS_SPEC
 §8). Between "the client asked to persist X" and COMMIT, every failure — a
@@ -34,18 +42,97 @@ transaction back. A catch on a write path may not turn a throw into a soft
 `{ok:false}`; the write-failure gates (`matrix_write_failure_native`,
 `save_component_failure_native`) hold that mechanically.
 
-**A catch may swallow ONLY when all three hold:**
+**An AUTHORITATIVE reader should not swallow** (review guidance — no gate can
+tell which readers are authoritative; the bans below are what is enforced). A
+reader is authoritative when what it reads is durable state that feeds a write,
+a delete, a prune, a refusal or a report — a stored record, a manifest, a lock,
+a ledger, a directory listing a sweep acts on. When it cannot read, it should
+THROW a `DedaloError` or RETURN a typed `unavailable` outcome CARRYING the
+caught error (a value that carries the error propagates it); it must never
+answer with an empty value its caller would take as "there is nothing" (an
+empty list a prune then acts on is a deletion — that part IS gated, below: a
+swallow may answer only an absence).
 
-1. the operation is best-effort BY ORACLE CONTRACT (PHP logs-and-continues:
-   per-component media refresh on duplicate, save-event listener fan-out,
-   RAG enqueue hooks) — cite the PHP posture in a comment;
-2. the failure is REPORTED — `console.error('[module] what failed', error)`
-   at minimum (`console.warn` for expected-and-degraded, e.g. an optional
-   subsystem not configured). "Silent" is only acceptable for pure
-   PROBE catches (JSON.parse-to-detect, existsSync-style checks) where the
-   catch IS the answer;
-3. the degraded behavior is defined — the comment says what the caller gets
-   instead (empty list, stale cache entry, skipped side effect).
+**Every other swallow has exactly one disposition, from a closed set:**
+
+| Disposition | When | How it is written |
+|---|---|---|
+| **probe** | The catch IS the answer, and what it returns is OUTSIDE the success domain (`null`, `undefined`, a typed miss) — `JSON.parse`-to-detect, a feature probe. A probe that narrows the caught error first (rethrows everything but `ENOENT`) may answer with the domain value that error means. | `// swallow:probe <reason>` in the handler |
+| **cleanup** | A void side effect after the outcome is already decided — removing a temp file, closing a handle, a fire-and-forget promise nobody awaits. | `// swallow:cleanup <reason>` in the handler, or `ignoreRejection(promise)` |
+| **degraded** | An OPTIONAL subsystem failed and the caller goes on without it (RAG enqueue, a cache warm-up, an unconfigured service). | `reportDegraded(subsystem, event, error)` as an UNCONDITIONAL top-level statement of the handler, reached on every path (only a narrowing throw may precede it; a `return`, `break` or `continue` before it skips it) — COUNTED (`degraded_total`, `degraded_<subsystem>_<event>`) and logged; one under an `if` reports only sometimes and is no disposition. `subsystem` / `event` are fixed labels (lower-case words, no digits): coordinates go in the logged error |
+
+`reportDegraded` and `ignoreRejection` live in `src/core/errors/swallow.ts`. The
+reason after `swallow:probe` / `swallow:cleanup` says what the caller gets
+instead; a thin one (`todo`, `later`, under three words) is refused. There is
+no fourth disposition: a catch that only logs, or returns `[]` from a reader
+that feeds a decision, is not "best effort" — it is the swallowed failure this
+section exists to prevent.
+
+**The structural bans.** A `probe` or `degraded` handler answers only an
+ABSENCE — `null`, `undefined`, `void x` — for any error it has not POSITIVELY
+IDENTIFIED. A value is allowed only where a test that reads the error has
+selected that error: behind a guard `if (e.code !== 'ENOENT') throw e;` (or `if
+(!(e instanceof NotFound)) throw e;`), in the branch a positive test selects (`if
+(e instanceof NotFound) return [];`, the else of a negative one), or in a `case`
+of a `switch` on the error. A throw for SOME errors is not enough: `if (e.code
+=== 'EACCES') throw e; return []` still answers `[]` for EIO. A test every
+error passes identifies nothing: `e === undefined`, `typeof e === 'object'`, `e
+instanceof Error`, `'code' in e`, `String(e)`. Each branch of a returned `?:` or
+logical is judged alone: `return strict ? e : []` forwards the error on one
+path and swallows it on the other. An operand that does not read the error may only
+narrow a positive test (`&&`) or widen a negative one (`||`): `!force && e.code
+!== 'ENOENT'` throws nothing when forced. The rule is an ALLOWLIST, because the spellings of an empty are endless:
+`[]`, `{ rows: [], total: 0 }`, `empty()`, `Object.create(null)`,
+`Promise.resolve([])`, `false`, `-0` are all values the caller may act on as
+data, and all are refused. Every value the handler can leave counts: returned
+(every branch of a `?:` or a logical, a sequence's last), returned through a
+name (allowed only when every declaration and assignment of that name in the
+module is an absence — an imported name, a parameter, a loop variable or a
+destructured name never is), assigned in the handler, or left behind by falling
+through to a variable the `try` assigned or filled (`rows.push(…)`, also inside a
+callback: `read().forEach((r) => rows.push(r))`) when that variable is a local or
+parameter of the enclosing function and ever holds a value (a module-level cache
+or queue the `try` fills is state, not an answer). A module-local helper that drops what it is handed (`function emptyOn(e)
+{ return []; }`) is judged as the swallow it is: `return emptyOn(e)` forwards
+nothing, and so does a logging door (`console.*`, `logError` — they write what
+they are handed and answer `void`): `.catch((e) => logError(toDedaloError(e)))`
+is a log-and-swallow. HONEST LIMIT: a value that carries the error counts as forwarding it,
+so an object holding both an empty and the error (`{ rows: [], detail: String(e)
+}`) passes — the shape a typed `unavailable` outcome also has. An unnarrowed
+value is indistinguishable from "nothing there". The ban holds for `probe` AND
+`degraded` alike: an optional subsystem that went away answers
+`null`/`undefined`, never a value its caller could act on. A `cleanup` answers no value at all (only
+`undefined` or `void x` — `.catch(() => void unlink(tmp))`; a bare side-effect
+call only when the `.catch(...)` result is discarded, `p.catch(() =>
+unlink(tmp));`) — a handler that decides what the caller holds is not a cleanup.
+
+A tag or a `reportDegraded()` call belongs to the INNERMOST handler (or nested
+function) that holds it: an annotated inner cleanup never states the outer
+handler's disposition. A handler passed BY REFERENCE (`.catch(ignore)`,
+`.then(ok, onFail)`) is a handler too: a module-local function is judged by its
+body (and tagged there); a failure continuation the enclosing function was
+handed (`.catch(reject)`) forwards; anything else (`.catch(console.error)`, an
+imported handler) swallows. Only a VALUE position carries the error onward —
+`return e.code === 'X' ? [] : null` reads the error to decide, and answers
+`[]` or `null`, never the error.
+
+`catch_disposition_census` enforces the dispositions, the reason grammar and
+these bans; the swallows that predate it are frozen per file, shrink-only, and
+the ZERO_TIER prefixes (request chokepoints, security, tools dispatch, write
+path, DB layer — `scripts/lib/throw_census.ts`) admit no new unannotated one. A
+MOVE is not new: every site carries a fingerprint (the name of the innermost
+declaration enclosing it plus its source text, comments stripped, hashed — so a
+boilerplate `catch { return null; }` copied into another function is a NEW
+site), and a file whose rise is made only of sites that vanished elsewhere is a
+relocation, banked with a reason naming what moved where. A "trade" — a new
+swallow paid for by a fix elsewhere, in another file or the same one — has a
+fingerprint frozen nowhere: it is growth, refused outright in a zero-tier
+prefix. So is a TOUCHED frozen site: editing its handler text, or renaming the
+declaration that encloses it, re-judges it as new — in a zero-tier prefix, give
+it its disposition in the same change (which takes it out of the count). WHICH readers are authoritative is a reviewer's judgement, not the
+gate's: the gate holds the bans for every swallow instead, so an authoritative
+reader that swallows can at best answer `null`. That its caller must then refuse
+to act is review guidance, ungated.
 
 **Log line grammar**: `[subsystem] imperative summary` + the thrown error +
 identifying coordinates (tipo/section_id/job id) — which is what
@@ -53,7 +140,10 @@ identifying coordinates (tipo/section_id/job id) — which is what
 the registry severity, incrementing `errors_total` and `error_<code>`. Prefer
 it to a bare `console.*` on any path that already has a typed error. Request-scale telemetry
 belongs in the structured access log (S2-37, `src/server.ts`), not scattered
-console lines. Never log secrets or full record payloads.
+console lines. Never log secrets or full record payloads. `console.*` calls are
+frozen per file by `console_ratchet` (shrink-only; CLI/TTY entrypoints are its
+only reasoned exemptions): a new one goes through `logError` /
+`reportDegraded`, or waits for the structured logger.
 
 **Outbound subsystems name the counterparty, and only the ORIGIN of it.** The
 external-services subsystem (`src/external/`, engineering/EXTERNAL_SPEC.md)
@@ -74,11 +164,6 @@ request's holds what a cataloguer typed, and neither belongs in a log —
 `originOf()` is the only permitted rendering of a target. `console.warn` for
 degraded-but-expected (`not_found`, `circuit_open`, `disabled`, `timeout`),
 `console.error` for a contract/configuration failure an operator must fix.
-
-**Write paths never absorb integrity errors.** Anything between "the client
-asked to persist X" and COMMIT propagates its failure to the caller — the
-`ok:true`-with-lost-write class (S1-02/S1-04) is the reason this document
-exists.
 
 ## 2. Dynamic imports (S3-37)
 
@@ -116,6 +201,36 @@ comment, or it does not merge:
    (the first-load race, 2026-07-07). Its specifiers are the file tree
    itself — every target is already a legal static member of the core
    graph, so no boundary or SCC edge is added. Do not add a second site.
+
+**The rationale TAG.** A dynamic import states its rationale in a comment the
+`lazy_scc_tripwire` parses:
+
+```ts
+// lazy:boundary core reaches the diffusion facade only lazily (RAG off loads nothing)
+const { publish } = await import('../../diffusion/api/index.ts');
+```
+
+Grammar: `lazy:<rationale> <reason>`, where `<rationale>` is `cycle` (1),
+`boundary` (2), `cold` (3) or `warmup` (4) and `<reason>` is at least three
+words. The tag sits in the run of comments alone on their line directly above
+the statement that holds the `import()`, or on any line of that statement (a
+comment trailing the PREVIOUS statement is that statement's); one tag covers every
+`import()` of its statement. A malformed tag (unknown rationale, no reason) is
+red; `warmup` may appear in `src/server.ts` only. A tag inside a nested
+callback or statement is that owner's: it does not cover an `import()` of the
+enclosing statement. The untagged sites that predate the
+grammar are frozen per file (shrink-only). The same gate computes the strongly
+connected components of the module graph INCLUDING `import()` edges — the
+cycles `import_scc_tripwire` cannot see, because it reads static edges only —
+and holds them to a reasoned, shrink-only allowlist
+(`engineering/lazy_scc_allowlist.json`) — each knot's members AND the set of
+lazy edges inside it, so a new `import()` between two files already in a knot
+is red too: a lazy import may break an evaluation cycle, but it does not
+dissolve the dependency knot. A `lazy:cycle` tag must name a REAL cycle: its
+target must reach the importer through static imports (zero tolerance — a
+`cycle` tag on an edge a static import would not close is a false rationale);
+a `lazy:boundary` tag must cross a subsystem (`src/<area>` or `tools/<tool>`).
+HONEST LIMIT: `cold` is a claim about traffic and cannot be verified.
 
 Anything else — importing dynamically out of habit, or to paper over a
 cycle that indicates wrong layering — is a defect: fix the layering.
