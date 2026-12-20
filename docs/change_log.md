@@ -297,6 +297,12 @@ Merged since the last release; these ship with the next one.
 
     When you click into a field, Dédalo asks the server whether another user is editing it. That answer arrives a moment later. If you had already moved to another field and the first field turned out to be in use, the late answer took the cursor out of the field you were typing in. It also opened a warning about the field you had left, and could later move the cursor back there. Now an answer only acts while its field is still the one you are in. See [events](./core/events.md#activate_component).
 
+- **Time Machine previews show older record notes (frames) exactly as a restore would bring them back.**
+
+    Older data-frame entries (the notes and ratings attached to a value) that do not name the field they belong to were handled one way by the Time Machine preview and another way by the restore. A preview of a deleted or archive-restored record could hide such entries that a restore brings back, and could show today's entry beside the historical one. The preview now shows exactly what a restore would write.
+
+    Wire contract: `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`.
+
 - **Closing an auction or bibliography preview stops its requests to the website.**
 
     A preview that was closed before it finished kept its place in the queue for that website and still sent its request later, which delayed everybody else's previews of the same site.
@@ -3340,7 +3346,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 115 entries"
+??? note "Wire contract — 116 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3457,6 +3463,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-ai-egress-by-address`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
     - `WC-2026-12-20-section-map-empty-role-fallback`
+    - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

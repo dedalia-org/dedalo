@@ -74,7 +74,12 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
-import { rowSlotTipos, type SlotTarget } from '../relations/dataframe_slots.ts';
+import {
+	entriesOfOtherMains,
+	isOwnFrameEntry,
+	rowSlotTipos,
+	type SlotTarget,
+} from '../relations/dataframe_slots.ts';
 import type { LaneLaw } from '../relations/main_lanes.ts';
 import type { EmissionContext, TmAsOf } from '../resolve/component_data.ts';
 import { loadRecordCached } from '../section/record_loader.ts';
@@ -625,10 +630,9 @@ function snapshotFramesOf(row: TimeMachineRow, slot: string, mainTipo: string): 
 	const bag = column === null ? null : snapshot?.[column];
 	const frames = (bag as Record<string, unknown> | null | undefined)?.[slot];
 	if (!Array.isArray(frames)) return [];
-	return frames.filter(
-		(entry) =>
-			(entry as { main_component_tipo?: unknown } | null)?.main_component_tipo === mainTipo,
-	);
+	// THE frame-identity predicate (P2-13): an unstamped legacy frame is the
+	// main's own here exactly as the restore reads it.
+	return frames.filter((entry) => isOwnFrameEntry(entry, mainTipo));
 }
 
 /**
@@ -677,7 +681,13 @@ export async function recordedSlotFrames(
 	return bySlot.size > 0 ? bySlot : null;
 }
 
-/** A slot's live frames that belong to a main other than `mainTipo` (a shared slot stores every main's frames). */
+/**
+ * A slot's live entries that are NOT `mainTipo`'s own frames (a shared slot
+ * stores every main's frames) — exactly what a restore of the main leaves in
+ * place (relations/dataframe_slots.ts entriesOfOtherMains, THE frame-identity
+ * predicate, P2-13): an unstamped legacy frame is the main's own and is
+ * replaced by its history, never shown live beside it.
+ */
 export function liveFramesOfOtherMains(
 	record: MatrixRecord,
 	slot: string,
@@ -685,10 +695,5 @@ export function liveFramesOfOtherMains(
 ): unknown[] {
 	const column = getColumnNameByModel('component_dataframe');
 	const bag = column === null ? null : record.columns[column as MatrixJsonbColumn];
-	const live = (bag as Record<string, unknown> | null | undefined)?.[slot];
-	if (!Array.isArray(live)) return [];
-	return live.filter((entry) => {
-		const owner = (entry as { main_component_tipo?: unknown } | null)?.main_component_tipo;
-		return typeof owner === 'string' && owner !== mainTipo;
-	});
+	return entriesOfOtherMains((bag as Record<string, unknown> | null | undefined)?.[slot], mainTipo);
 }
