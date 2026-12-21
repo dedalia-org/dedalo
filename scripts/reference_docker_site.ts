@@ -54,7 +54,7 @@ export function referenceDockerAnswers(): InstallAnswers {
 const HEADER = [
 	'# Dédalo v7 — reference nginx site of the FULL docker stack. GENERATED: do not edit.',
 	'# bun run scripts/reference_docker_site.ts renders it from the installer’s own renderer',
-	'# (src/core/install/host/stack/files.ts renderDockerSite) — the site `sh install.sh`',
+	'# (src/core/install/host/stack/files.ts renderDockerSite) — the site the installer',
 	'# (docker route) writes as deploy/nginx.docker.generated.conf, over a reference answer',
 	'# set. docker-compose.yml mounts it by default (DEDALO_NGINX_CONF); the installer points',
 	'# that variable at its own render. Operator guide: docs/install/docker.md.',

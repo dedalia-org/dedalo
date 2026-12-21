@@ -64,6 +64,7 @@ import {
 	productImageServices,
 	shippedComposeStacks,
 	trackedComposeFiles,
+	trackedRepoFiles,
 } from '../helpers/deploy_artifact_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -511,11 +512,10 @@ function wideMounts(file: string, text: string): string[] {
 
 describe('P3-20: no service mounts deploy/ or the certificate root wholesale', () => {
 	test('every deployment compose file is judged, or named as not one', () => {
-		const tracked = Bun.spawnSync(['git', 'ls-files'], { cwd: REPO_ROOT })
-			.stdout.toString()
-			.split('\n')
+		const tracked = trackedRepoFiles()
 			.filter((path) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(path))
 			.sort();
+		expect(tracked.length).toBeGreaterThanOrEqual(4);
 		expect(
 			tracked.filter((path) => !DEPLOYMENT_COMPOSE.includes(path) && !(path in NOT_DEPLOYMENT)),
 		).toEqual([]);
