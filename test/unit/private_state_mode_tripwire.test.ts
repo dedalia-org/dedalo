@@ -60,7 +60,7 @@ describe('private state is not world-writable, and /tmp is not raced', () => {
 		expect(Number((umask as string).slice(-1)) & 0o2).toBe(0o2);
 	});
 
-	test('the socket gets its permission explicitly — 0660, never world — and a refusal is not fatal', () => {
+	test('the socket gets its permission explicitly — 0660, never world — and a refusal is not fatal', async () => {
 		// EXECUTED on a scratch file (P2-1, 2026-12-20): the grant is owner + group, so the
 		// proxy reaches the socket through the group the deployment shares with it (systemd
 		// Group=, the container's shared gid), and a local account outside it cannot forge
@@ -70,12 +70,12 @@ describe('private state is not world-writable, and /tmp is not raced', () => {
 		try {
 			const file = join(dir, 'engine.sock');
 			writeFileSync(file, '', { mode: 0o600 });
-			const access = restrictUnixSocket(file, '');
+			const access = await restrictUnixSocket(file, '');
 			expect(statSync(file).mode & 0o777).toBe(0o660);
 			expect(access.problems).toEqual([]);
 			// A platform refusing the chmod still serves: problems, not a throw — and the
 			// socket whose mode is unknown is NOT private (its header is not believed).
-			const refused = restrictUnixSocket(join(dir, 'vanished.sock'), '');
+			const refused = await restrictUnixSocket(join(dir, 'vanished.sock'), '');
 			expect(refused.private).toBe(false);
 			expect(refused.problems.join('\n')).toContain('could not set mode 0660');
 		} finally {

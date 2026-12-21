@@ -985,7 +985,7 @@ async function resolveDevListenerOrRefuse(): Promise<{
 		// refuses; and a socket group that cannot be applied (no such group, or one the engine
 		// is not in) would leave the proxy outside the socket — every request a 502 — refused too.
 		assertTcpProxyDeclared(listener !== null, trustedProxyTransport());
-		assertSocketGroupUsable();
+		await assertSocketGroupUsable();
 		const tls = listener?.tls ? await loadDevListenerTls(listener.tls) : null;
 		return { listener, tls };
 	} catch (error) {
@@ -1022,7 +1022,10 @@ export async function bindSocketListener(
 	serve: ListenerServe,
 	// The restriction + reach measurement — a parameter so the gate can plant a socket
 	// measured REACHABLE and prove its header is then not believed.
-	restrict: (socketPath: string, group: string) => UnixSocketAccess = restrictUnixSocket,
+	restrict: (
+		socketPath: string,
+		group: string,
+	) => UnixSocketAccess | Promise<UnixSocketAccess> = restrictUnixSocket,
 ): Promise<ReturnType<typeof Bun.serve>> {
 	// Believed only once the socket is MEASURED private (restrictUnixSocket below): a request
 	// that lands between the bind and that measurement is attributed to the socket, never to
@@ -1086,7 +1089,7 @@ export async function bindSocketListener(
 	// SERVER_UNIX_SOCKET_GROUP. core/edge/proxy_trust.ts restricts the file, then MEASURES
 	// who can reach it; the header is believed only when nobody else can. Never fatal: a
 	// socket that could not be restricted still serves, unbelieved, and says why.
-	const access = restrict(socketPath, configuredSocketGroup());
+	const access = await restrict(socketPath, configuredSocketGroup());
 	for (const problem of access.problems) console.warn(`[server] socket access: ${problem}`);
 	socketHeaderTrusted = access.private;
 	return server;

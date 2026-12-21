@@ -224,13 +224,13 @@ describe('the unix socket: owner + group, measured', () => {
 					'this account belongs to one group only — the group grant cannot be proven here; run where the account has a second group (CI image and dev machines do)',
 				);
 			}
-			const access = restrictUnixSocket(socketPath, String(other));
+			const access = await restrictUnixSocket(socketPath, String(other));
 			expect(access.problems).toEqual([]);
 			expect(access.private).toBe(true);
 			expect(statSync(socketPath).gid).toBe(other);
-			expect(restrictUnixSocket(socketPath, 'zz_no_such_group_p21').problems.join(' ')).toContain(
-				'names no group',
-			);
+			expect(
+				(await restrictUnixSocket(socketPath, 'zz_no_such_group_p21')).problems.join(' '),
+			).toContain('names no group');
 		} finally {
 			server.stop(true);
 		}
@@ -270,37 +270,37 @@ describe('the unix socket: owner + group, measured', () => {
 });
 
 describe('the group name resolves through the group database', () => {
-	test('name → gid, numeric passes through, unknown is null', () => {
+	test('name → gid, numeric passes through, unknown is null', async () => {
 		const groupFile = join(scratch, 'group');
 		writeFileSync(groupFile, 'wheel:*:0:root\nzz_proxy:x:4711:www\n# a comment\n');
 		const noNss = () => null;
-		expect(resolveGroupId('zz_proxy', groupFile, noNss)).toBe(4711);
-		expect(resolveGroupId('1234', groupFile, noNss)).toBe(1234);
-		expect(resolveGroupId('missing', groupFile, noNss)).toBeNull();
-		expect(resolveGroupId('zz_proxy', join(scratch, 'no_such_file'), noNss)).toBeNull();
+		expect(await resolveGroupId('zz_proxy', groupFile, noNss)).toBe(4711);
+		expect(await resolveGroupId('1234', groupFile, noNss)).toBe(1234);
+		expect(await resolveGroupId('missing', groupFile, noNss)).toBeNull();
+		expect(await resolveGroupId('zz_proxy', join(scratch, 'no_such_file'), noNss)).toBeNull();
 		// a directory-service group (LDAP/sssd) the file does not hold: the name service answers
 		const nss = (name: string) => (name === 'zz_ldap_proxy' ? 5150 : null);
-		expect(resolveGroupId('zz_ldap_proxy', groupFile, nss)).toBe(5150);
+		expect(await resolveGroupId('zz_ldap_proxy', groupFile, nss)).toBe(5150);
 	});
 
-	test('an unappliable SERVER_UNIX_SOCKET_GROUP refuses the boot — the proxy would be locked out', () => {
+	test('an unappliable SERVER_UNIX_SOCKET_GROUP refuses the boot — the proxy would be locked out', async () => {
 		const known = (name: string) => (name === 'zz_proxy' ? 4711 : null);
 		const member = { uid: 1001, groups: [1001, 4711] };
 		const outsider = { uid: 1001, groups: [1001] };
-		expect(socketGroupProblem('', outsider, known)).toBeNull();
-		expect(socketGroupProblem('zz_proxy', member, known)).toBeNull();
-		expect(socketGroupProblem('zz_proxy', outsider, known)).toContain(
+		expect(await socketGroupProblem('', outsider, known)).toBeNull();
+		expect(await socketGroupProblem('zz_proxy', member, known)).toBeNull();
+		expect(await socketGroupProblem('zz_proxy', outsider, known)).toContain(
 			"does not hold the engine's account",
 		);
-		expect(socketGroupProblem('zz_proxy', { uid: 0, groups: [0] }, known)).toBeNull(); // root may
-		expect(socketGroupProblem('zz_nowhere', member, known)).toContain('names no group');
-		expect(() =>
-			withEnvSync({ SERVER_UNIX_SOCKET_GROUP: 'zz_no_such_group_p21' }, () =>
+		expect(await socketGroupProblem('zz_proxy', { uid: 0, groups: [0] }, known)).toBeNull(); // root may
+		expect(await socketGroupProblem('zz_nowhere', member, known)).toContain('names no group');
+		await expect(
+			withEnv({ SERVER_UNIX_SOCKET_GROUP: 'zz_no_such_group_p21' }, () =>
 				assertSocketGroupUsable(),
 			),
-		).toThrow(ProxyDeclarationRefusal);
-		expect(() =>
-			withEnvSync({ SERVER_UNIX_SOCKET_GROUP: '' }, () => assertSocketGroupUsable()),
-		).not.toThrow();
+		).rejects.toThrow(ProxyDeclarationRefusal);
+		await expect(
+			withEnv({ SERVER_UNIX_SOCKET_GROUP: '' }, () => assertSocketGroupUsable()),
+		).resolves.toBeUndefined();
 	});
 });

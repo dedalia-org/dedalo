@@ -29,7 +29,8 @@
  * (proxy_trust_tripwire).
  */
 
-import { chmodSync, chownSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, chownSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { readList, readString } from '../../config/readers.ts';
 import { reportDegraded } from '../errors/swallow.ts';
@@ -52,26 +53,32 @@ export interface UnixSocketAccess {
  * reaches LDAP/sssd groups the file does not hold) when the host has it. `nss` is the
  * name-service lookup (a test plants one).
  */
-export function resolveGroupId(
+export async function resolveGroupId(
 	group: string,
 	groupFile = '/etc/group',
-	nss: (name: string) => number | null = nssGroupId,
-): number | null {
+	nss: (name: string) => number | null | Promise<number | null> = nssGroupId,
+): Promise<number | null> {
 	const trimmed = group.trim();
 	if (/^\d+$/.test(trimmed)) return Number(trimmed);
-	return fileGroupId(trimmed, groupFile) ?? nss(trimmed);
+	return (await fileGroupId(trimmed, groupFile)) ?? (await nss(trimmed));
 }
 
 /** `getent group <name>` → its gid; null without getent, without the group, or past 2 s. */
-function nssGroupId(name: string): number | null {
+async function nssGroupId(name: string): Promise<number | null> {
 	const getent = Bun.which('getent');
 	if (getent === null) return null;
-	const answer = Bun.spawnSync([getent, 'group', name], {
-		stdout: 'pipe',
-		stderr: 'ignore',
-		timeout: 2000,
-	});
-	return answer.exitCode === 0 ? gidOfGroupLine(answer.stdout.toString().trim()) : null;
+	try {
+		const child = Bun.spawn([getent, 'group', name], {
+			stdout: 'pipe',
+			stderr: 'ignore',
+			timeout: 2000,
+		});
+		const [exitCode, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+		return exitCode === 0 ? gidOfGroupLine(stdout.trim()) : null;
+	} catch {
+		// swallow:probe getent could not be started or read — the caller gets null and refuses the name
+		return null;
+	}
 }
 
 function gidOfGroupLine(line: string | undefined): number | null {
@@ -79,10 +86,10 @@ function gidOfGroupLine(line: string | undefined): number | null {
 	return gid !== undefined && /^\d+$/.test(gid) ? Number(gid) : null;
 }
 
-function fileGroupId(trimmed: string, groupFile: string): number | null {
+async function fileGroupId(trimmed: string, groupFile: string): Promise<number | null> {
 	let text: string;
 	try {
-		text = readFileSync(groupFile, 'utf8');
+		text = await readFile(groupFile, 'utf8');
 	} catch {
 		// swallow:probe an unreadable group database — the caller gets null and refuses the name
 		return null;
@@ -97,13 +104,14 @@ function fileGroupId(trimmed: string, groupFile: string): number | null {
  * bind: an unappliable group leaves the proxy outside the socket — every request a 502
  * while the engine's own probes stay green — so it refuses the boot instead.
  */
-export function socketGroupProblem(
+export async function socketGroupProblem(
 	group: string,
 	account: { readonly uid: number; readonly groups: readonly number[] },
-	resolve: (group: string) => number | null = (name) => resolveGroupId(name),
-): string | null {
+	resolve: (group: string) => number | null | Promise<number | null> = (name) =>
+		resolveGroupId(name),
+): Promise<string | null> {
 	if (group.trim() === '') return null;
-	const gid = resolve(group);
+	const gid = await resolve(group);
 	if (gid === null) {
 		return `SERVER_UNIX_SOCKET_GROUP '${group}' names no group on this host (looked up in /etc/group and the name service; a numeric gid is taken as given)`;
 	}
@@ -112,8 +120,10 @@ export function socketGroupProblem(
 }
 
 /** THROWS ProxyDeclarationRefusal when the configured socket group cannot be applied. */
-export function assertSocketGroupUsable(group: string = configuredSocketGroup()): void {
-	const problem = socketGroupProblem(group, {
+export async function assertSocketGroupUsable(
+	group: string = configuredSocketGroup(),
+): Promise<void> {
+	const problem = await socketGroupProblem(group, {
 		uid: process.getuid?.() ?? -1,
 		groups: process.getgroups?.() ?? [],
 	});
@@ -121,8 +131,8 @@ export function assertSocketGroupUsable(group: string = configuredSocketGroup())
 }
 
 /** Hand the socket to the configured group (the owner stays the engine's account). */
-function applySocketGroup(socketPath: string, group: string): string | null {
-	const gid = resolveGroupId(group);
+async function applySocketGroup(socketPath: string, group: string): Promise<string | null> {
+	const gid = await resolveGroupId(group);
 	if (gid === null) return `SERVER_UNIX_SOCKET_GROUP '${group}' names no group on this host`;
 	// A non-root engine may only hand a file to a group it is a member of.
 	const done = fsChange('socket_group_refused', () =>
@@ -170,10 +180,13 @@ export function socketReachableByOthers(
  * when one is set), then MEASURE who can reach it. Never throws: a socket that could not
  * be restricted still serves — its header is simply not believed, and `problems` names why.
  */
-export function restrictUnixSocket(socketPath: string, group: string): UnixSocketAccess {
+export async function restrictUnixSocket(
+	socketPath: string,
+	group: string,
+): Promise<UnixSocketAccess> {
 	const problems: string[] = [];
 	if (group.trim() !== '') {
-		const refused = applySocketGroup(socketPath, group);
+		const refused = await applySocketGroup(socketPath, group);
 		if (refused !== null) problems.push(refused);
 	}
 	if (
