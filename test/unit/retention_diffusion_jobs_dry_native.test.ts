@@ -19,8 +19,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { runRetention } from '../../src/core/retention/registry.ts';
 import '../../src/core/retention/prune.ts';
-import { DIFFUSION_JOBS_TABLE, ensureDiffusionJobTables } from '../../src/diffusion/jobs/schema.ts';
+import { DIFFUSION_JOBS_TABLE } from '../../src/diffusion/jobs/schema.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 
 const TAG = 'p2_21_retention_dry';
 
@@ -49,7 +50,7 @@ describe.if(DB_READY)('P2-21: the diffusion_jobs retention dry run counts', () =
 	let before = 0;
 
 	beforeAll(async () => {
-		await ensureDiffusionJobTables();
+		await ensureDiffusionScratchTables();
 		await sql.unsafe(`DELETE FROM "${DIFFUSION_JOBS_TABLE}" WHERE client_process_id = $1`, [TAG]);
 		before = (await runRetention('diffusion_jobs', { apply: false })).candidates;
 		await plant('completed', '30 days', 1);
