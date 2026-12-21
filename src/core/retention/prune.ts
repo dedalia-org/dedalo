@@ -16,7 +16,7 @@
 import { config } from '../../config/config.ts';
 import { readNumber } from '../../config/readers.ts';
 import { ERROR_REPORTS_TABLE } from '../error_report/store.ts';
-import { type RetentionRunOptions, registerRetention } from './registry.ts';
+import { type RetentionReport, type RetentionRunOptions, registerRetention } from './registry.ts';
 
 /** ms per day — window arithmetic, one place. */
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +25,25 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function cutoffIso(days: number, options: RetentionRunOptions): string {
 	const now = options.now ?? new Date();
 	return new Date(now.getTime() - days * DAY_MS).toISOString();
+}
+
+/**
+ * The diffusion_jobs prune: terminal jobs older than 7 days. The DRY run counts them by the
+ * purge's own predicate (P2-21 — it answered 0 without asking, while apply deleted some).
+ */
+async function pruneTerminalDiffusionJobs(apply: boolean): Promise<RetentionReport> {
+	// Through the diffusion FACADE only — core never reaches into the
+	// subsystem's internals (boundary_seam_tripwire, DIFFUSION_SPEC §2.5).
+	// lazy:boundary core reaches the diffusion facade only lazily, never its internals
+	const jobs = await import('../../diffusion/api/actions.ts');
+	const candidates = apply
+		? (await jobs.purgeTerminalJobs(7 * 24)).purged
+		: await jobs.countPurgeableTerminalJobs(7 * 24);
+	return {
+		candidates,
+		deleted: apply ? candidates : 0,
+		detail: { owner: 'diffusion scheduler' },
+	};
 }
 
 /**
@@ -173,15 +192,7 @@ export function registerRetentionCatalog(): void {
 			kind: 'window',
 			configKey: '(constant: diffusion/jobs/scheduler.ts TERMINAL_PURGE_AFTER_HOURS)',
 			windowDays: () => 7,
-			prune: async (options) => {
-				if (!options.apply)
-					return { candidates: 0, deleted: 0, detail: { owner: 'diffusion scheduler' } };
-				// Through the diffusion FACADE only — core never reaches into the
-				// subsystem's internals (boundary_seam_tripwire, DIFFUSION_SPEC §2.5).
-				const { purgeTerminalJobs } = await import('../../diffusion/api/actions.ts');
-				const { purged } = await purgeTerminalJobs(7 * 24);
-				return { candidates: purged, deleted: purged, detail: { owner: 'diffusion scheduler' } };
-			},
+			prune: (options) => pruneTerminalDiffusionJobs(options.apply),
 		},
 	});
 

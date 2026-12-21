@@ -378,7 +378,7 @@
 		"src/diffusion/resolve/external_value.ts": 1,
 		"src/diffusion/resolve/rdf_graph.ts": 1,
 		"src/diffusion/runner.ts": 7,
-		"src/diffusion/targets/mariadb/db.ts": 4,
+		"src/diffusion/targets/mariadb/db.ts": 3,
 		"src/diffusion/targets/mariadb/delete_record.ts": 1,
 		"src/diffusion/targets/mariadb/lang_sweep.ts": 5,
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": 5,
@@ -453,7 +453,7 @@
 	},
 	"summary": {
 		"files": 448,
-		"total": 1246,
+		"total": 1245,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
@@ -2202,7 +2202,6 @@
 			"d6b3cab0b3bb"
 		],
 		"src/diffusion/targets/mariadb/db.ts": [
-			"b3321c5ec075",
 			"be4c92fd9d55",
 			"f1a61b6c0781",
 			"fa2b58241929"
@@ -2220,8 +2219,8 @@
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": [
 			"2f0deef25b7b",
 			"56795f07eb96",
-			"752ca8cf45f0",
 			"7853a4c33ae7",
+			"86a514c74382",
 			"e30d1299d580"
 		],
 		"src/diffusion/targets/mariadb/sql_generator.ts": [
@@ -2634,6 +2633,12 @@
 				"src/ai/rag/queue.ts"
 			],
 			"reason": "a failed vector-store write is classified, not swallowed: a non-retryable refusal (rag.dimension_mismatch) is thrown to the drain and parked under its code; a refused half is held so the other half still runs (audit P3-22)"
+		},
+		{
+			"files": [
+				"src/diffusion/targets/mariadb/public_tier_reconcile.ts"
+			],
+			"reason": "P2-14: tierRowIds' banked catch (a failed scan read as a value) moved — it now tells too_slow (the server's bound) from unreachable, and the caller REPORTS both in scan.unreachable; never an empty tier"
 		}
 	]
 }

@@ -34,6 +34,7 @@ import { readEnv } from '../../../config/env.ts';
 import { readString } from '../../../config/readers.ts';
 import { suitePoolRefusal } from '../../../config/suite_database.ts';
 import { DedaloError, type ErrorCode } from '../../../core/errors/index.ts';
+import { reportDegraded } from '../../../core/errors/swallow.ts';
 
 /** Rows/mutation results from `.unsafe()` carry MySQL metadata on the array. */
 export interface MariadbExecResult {
@@ -118,6 +119,34 @@ export function isMissingDatabaseError(error: unknown): boolean {
 export function isUnreachableDatabaseError(error: unknown): boolean {
 	const errno = (error as MariadbErrorLike)?.errno;
 	return errno === ERRNO_UNKNOWN_DATABASE || errno === ERRNO_DATABASE_ACCESS_DENIED;
+}
+
+/**
+ * errno 1969 — the server stopped a statement at its `max_statement_time` (P2-14): the
+ * statement is dead on the SERVER and its connection is back in the pool.
+ */
+export const ERRNO_STATEMENT_TIMEOUT = 1969;
+
+/** True when the SERVER ended the statement at its bound (errno 1969): it answered, slowly. */
+export function isStatementTimeoutError(error: unknown): boolean {
+	return (error as MariadbErrorLike)?.errno === ERRNO_STATEMENT_TIMEOUT;
+}
+
+/**
+ * A read bounded ON THE SERVER: `SET STATEMENT max_statement_time=<seconds> FOR <statement>`
+ * (MariaDB 10.1+). The bound an operator probe needs (P2-14): a JS timer raced against a
+ * query only stops WAITING — the query keeps running and keeps its pooled connection
+ * (Bun's MySQL `cancel()` cannot stop a statement already sent), so four slow probes held the
+ * 4-connection pool every publish, delete and rebuild shares. The server ends the statement
+ * and the connection returns. `seconds` is a positive finite number (a decimal is allowed).
+ */
+export function boundedStatement(statement: string, seconds: number): string {
+	if (!Number.isFinite(seconds) || seconds <= 0) {
+		throw new DedaloError('internal.invariant', {
+			message: `boundedStatement: max_statement_time must be a positive number of seconds, got ${seconds}`,
+		});
+	}
+	return `SET STATEMENT max_statement_time=${seconds} FOR ${statement}`;
 }
 
 /** True when `error` is the MariaDB "table missing" class (delete tolerance). */
@@ -253,7 +282,7 @@ const MSG_DATABASE_NOT_READY = 'Database is NOT ready (missing or engine unreach
  * (tests / process shutdown). Holds no request identity: a target database
  * name is install state, never per-user/lang/session.
  */
-const probeStatusMemo = new Map<string, { at: number; status: TargetDatabaseStatus }>();
+const probeStatusMemo = new Map<string, { at: number; status: Promise<TargetDatabaseStatus> }>();
 
 /**
  * A target database's reachability verdict — a NESTED PAYLOAD the maintenance
@@ -283,39 +312,59 @@ export interface TargetDatabaseStatus {
  * verdict so the panel still rendered (:991-996). Memoized per database for
  * PROBE_STATUS_TTL_MS so N accordion panels cost ONE round-trip.
  */
-export async function getTargetDatabaseStatus(database: string): Promise<TargetDatabaseStatus> {
+export async function getTargetDatabaseStatus(
+	database: string,
+	poolOf?: typeof getTargetPool,
+): Promise<TargetDatabaseStatus> {
+	// The literal getTargetPool call stays HERE (target_lock_census exempts this read-only
+	// holder by name); a gate's fake only replaces it. Opened inside the probe's guard.
+	const openPool = (): SQL => (poolOf === undefined ? getTargetPool(database) : poolOf(database));
+	// A gate's pool is never memoized: the memo answers for the REAL target only.
+	if (poolOf !== undefined) return probeTargetDatabaseStatus(openPool);
 	const cached = probeStatusMemo.get(database);
 	if (cached !== undefined && Date.now() - cached.at < PROBE_STATUS_TTL_MS) {
 		return cached.status;
 	}
-	let status: TargetDatabaseStatus;
-	try {
-		const pool = getTargetPool(database);
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		try {
-			await Promise.race([
-				pool.unsafe('SELECT 1', []),
-				new Promise((_resolve, reject) => {
-					timer = setTimeout(
-						() => reject(new Error(`probe timeout after ${PROBE_STATUS_TIMEOUT_MS}ms`)),
-						PROBE_STATUS_TIMEOUT_MS,
-					);
-				}),
-			]);
-		} finally {
-			if (timer !== undefined) clearTimeout(timer);
-		}
-		status = { ok: true, message: MSG_DATABASE_READY };
-	} catch (error) {
-		status = {
-			ok: false,
-			code: 'diffusion.connection_failed',
-			message: MSG_DATABASE_NOT_READY,
-		};
-		console.warn(`[diffusion] target database probe failed [${database}]`, error);
-	}
+	// SINGLE-FLIGHT (P2-14): the memo holds the probe from the moment it starts, so N panel
+	// loads inside the TTL share ONE probe — they never stack one pooled connection each.
+	const status = probeTargetDatabaseStatus(openPool);
 	probeStatusMemo.set(database, { at: Date.now(), status });
 	return status;
+}
+
+/** The one probe behind getTargetDatabaseStatus: the panel's verdict, never a throw. */
+async function probeTargetDatabaseStatus(openPool: () => SQL): Promise<TargetDatabaseStatus> {
+	return (await answersSelectOne(openPool))
+		? { ok: true, message: MSG_DATABASE_READY }
+		: { ok: false, code: 'diffusion.connection_failed', message: MSG_DATABASE_NOT_READY };
+}
+
+/**
+ * `SELECT 1` bounded on the server; true, or null when the target did not answer — an
+ * OBSERVABILITY read (the info panel), so a failure is a counted degraded event, never a
+ * throw into the panel. The server bound ends the statement and frees its connection
+ * (P2-14); the JS ceiling only stops the PANEL waiting for a connection slow to open, and the
+ * single-flight memo above keeps that wait to one per database.
+ */
+async function answersSelectOne(openPool: () => SQL): Promise<true | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			openPool().unsafe(boundedStatement('SELECT 1', PROBE_STATUS_TIMEOUT_MS / 1000), []),
+			new Promise((_resolve, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`probe timeout after ${PROBE_STATUS_TIMEOUT_MS}ms`)),
+					PROBE_STATUS_TIMEOUT_MS,
+				);
+			}),
+		]);
+		return true;
+	} catch (error) {
+		reportDegraded('diffusion', 'target_probe', error);
+		return null;
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
 
 /**

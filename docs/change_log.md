@@ -857,6 +857,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-20-ai-egress-by-address`.
 
+- **Deleting a record can no longer remove a file outside the published-files folder.**
+
+    When a record was deleted, its published per-record file (xml, json, markdown, rdf…) was removed from the folder named by the element's `service_name`, read from the ontology as it stood. Only publishing checked that name, so a `service_name` edited to something like `../../elsewhere` made a record delete remove a file outside the published-files folder. Publishing and deleting now read the name through one check, an invalid name is never turned into a path, and the file to delete must provably sit inside the published-files folder: a folder that is a link leading out of it keeps the delete pending instead of following the link.
+
 - **The projects selector no longer offers projects an account's record allow-list excludes.**
 
     An account's record allow-list (the user field that limits it to chosen records of a section) already hid excluded projects from lists, searches and direct opening. The projects selector of every record still offered them, by name, number and place in the project tree. It now offers only the projects the list allows, and saving a record with an excluded project is refused. Accounts without a list for the projects section are unaffected.
@@ -1909,6 +1913,10 @@ Merged since the last release; these ship with the next one.
     and leaves the update pending, so the watchdog retries on its next check. A rollback that
     is stopped half-way, by a kill or a power cut, is picked up where it stopped by the next run.
 
+- **Pending unpublish work no longer retries forever, and a file removed without being made durable says so.**
+
+    A pending-unpublish record that carries no publication address could never be completed, but it was retried on every pass and never marked: it now records why it is stuck, so it stops counting as fresh work. And when a published file was removed but the folder could not be flushed to disk afterwards, the outcome said "unlink failed"; it now says that the removal happened but was not made durable, and the retry makes it durable before it reports the record unpublished.
+
 - **install.sh gives the checkout owner's dependency install none of root's environment, and completes a half-filled node_modules.**
 
     Run with `sudo` in a checkout that is not root's, `install.sh` installs the installer's
@@ -1922,6 +1930,12 @@ Merged since the last release; these ship with the next one.
     install every time: Bun finishes a half-filled `node_modules` and leaves a whole one as it
     is. An empty
     `--offline-bun` (its variable unset) is refused instead of being replaced by a download.
+
+- **Checking the publication database no longer ties up the connections publishing needs.**
+
+    The public-tier reconcile (and the diffusion info panel) asked each MariaDB publication database a question with a five-second timer on Dédalo's side. When the database was slow, Dédalo stopped waiting but the question kept running on the database, holding one of the few connections that publishing and unpublishing share; each further table and each run started at the same time added another. The time limit is now enforced by the database itself, which ends the question and frees the connection; a table the database cut off is reported by name while the database's other tables are still checked, and a database that does not answer is not asked again for its other tables in the same run; reconcile runs wait for each other; and the info panel's reachability check is shared by panels opened at the same time.
+
+    Wire contract: `WC-2026-12-20-public-tier-scan-too-slow`.
 
 - **Semantic search keeps one index per embedding model even when two model names look alike, refuses vectors of the wrong size with a clear error, and upgrades its database by itself.**
 
@@ -1938,6 +1952,10 @@ Merged since the last release; these ship with the next one.
     Now an unreadable vector database stops the check with `rag.store_unavailable` ("The vector database could not be read") and queues nothing; run it again once the database answers. If only some sections could be read, the Maintenance check reports the others, marks the unreadable ones as skipped, and shows the run as deferred. The report counts only markers that were really written, and lists the ones that failed as `failed`. `rag_drain --reconcile` exits with status 1 when a marker could not be written, as `--reindex` already did. See [semantic search](./administration/ai/rag_cookbook.md).
 
     Wire contract: `WC-2026-12-20-rag-reconcile-store-unavailable`.
+
+- **The retention dry run now counts the finished publication jobs it would delete.**
+
+    For the finished publication jobs, the retention dry run reported no candidates although the real run would delete some. It now counts them with the same rule the real run deletes by.
 
 - **A section map role declared empty now falls back to the main, thesaurus or relation-list value.**
 
@@ -3458,7 +3476,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 123 entries"
+??? note "Wire contract — 124 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3578,6 +3596,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-date-plain-text-explicit-parse`
     - `WC-2026-12-20-note-render-class`
     - `WC-2026-12-20-projects-picker-record-allowlist`
+    - `WC-2026-12-20-public-tier-scan-too-slow`
     - `WC-2026-12-20-rag-partition-registry`
     - `WC-2026-12-20-rag-reconcile-store-unavailable`
     - `WC-2026-12-20-save-order-scoped-slots`

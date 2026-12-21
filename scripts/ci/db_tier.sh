@@ -151,6 +151,7 @@ DB_TIER_TRIPWIRES=(
 	test/unit/reconcile_registry_native.test.ts
 	test/unit/restore_door_native.test.ts
 	test/unit/unpublish_debt_native.test.ts
+	test/unit/diffusion_service_name_native.test.ts
 	test/unit/suite_mariadb_target_native.test.ts
 	test/unit/shard_mariadb_sweep_native.test.ts
 	test/unit/diffusion_frontier_scope_native.test.ts

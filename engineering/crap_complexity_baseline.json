@@ -5,14 +5,14 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1451,
-		"functions": 27352,
+		"files": 1452,
+		"functions": 27379,
 		"functionsOverCap": 1200,
 		"filesOverCap": 412,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7709,
-		"lengthExcess": 19086
+		"complexityExcess": 7704,
+		"lengthExcess": 19077
 	},
 	"ledger": [
 		{
@@ -477,6 +477,14 @@
 			"functionsOverLength": 215,
 			"complexityExcess": 7709,
 			"lengthExcess": 19086
+		},
+		{
+			"generated": "2026-12-20",
+			"functionsOverCap": 1200,
+			"filesOverCap": 412,
+			"functionsOverLength": 215,
+			"complexityExcess": 7704,
+			"lengthExcess": 19077
 		}
 	],
 	"files": {
@@ -605,7 +613,7 @@
 		"src/core/db/matrix_index_policy.ts": 11,
 		"src/core/db/matrix_write.ts": 10,
 		"src/core/db/tx_runtime.ts": 8,
-		"src/core/diffusion_bridge/diffusion_delete.ts": 12,
+		"src/core/diffusion_bridge/diffusion_delete.ts": 11,
 		"src/core/diffusion_bridge/diffusion_graph.ts": 14,
 		"src/core/geoip/download.ts": 9,
 		"src/core/geoip/ensure.ts": 9,
@@ -788,7 +796,7 @@
 		"src/diffusion/parsers/parser_locator.ts": 26,
 		"src/diffusion/parsers/parser_misc.ts": 26,
 		"src/diffusion/parsers/parser_text.ts": 25,
-		"src/diffusion/plan/compile.ts": 42,
+		"src/diffusion/plan/compile.ts": 41,
 		"src/diffusion/plan/global_tables.ts": 14,
 		"src/diffusion/plan/rdf_compile.ts": 44,
 		"src/diffusion/plan/virtual_tree.ts": 25,
@@ -953,7 +961,7 @@
 		"src/core/resolve/relation_list.ts": 191,
 		"src/core/resolve/structure_context.ts": 670,
 		"src/core/resolve/truncate_html.ts": 129,
-		"src/core/retention/prune.ts": 208,
+		"src/core/retention/prune.ts": 200,
 		"src/core/search/builders/builder_json.ts": 105,
 		"src/core/search/builders/builder_string.ts": 191,
 		"src/core/search/conform.ts": 237,
@@ -985,7 +993,7 @@
 		"src/diffusion/export/grid.ts": 503,
 		"src/diffusion/export/selection_cursor.ts": 211,
 		"src/diffusion/parsers/parser_helper.ts": 149,
-		"src/diffusion/plan/compile.ts": 196,
+		"src/diffusion/plan/compile.ts": 195,
 		"src/diffusion/plan/rdf_compile.ts": 137,
 		"src/diffusion/plan/virtual_tree.ts": 198,
 		"src/diffusion/resolve/default_value.ts": 232,
@@ -1016,11 +1024,11 @@
 	"debt": {
 		"complexity": {
 			"1": 242,
-			"2": 192,
+			"2": 193,
 			"3": 145,
 			"4": 113,
 			"5": 81,
-			"6": 68,
+			"6": 67,
 			"7": 55,
 			"8": 40,
 			"9": 29,
@@ -1048,8 +1056,8 @@
 			"32": 3,
 			"33": 2,
 			"34": 1,
-			"35": 1,
-			"36": 2,
+			"35": 2,
+			"36": 1,
 			"37": 1,
 			"38": 2,
 			"39": 2,
@@ -1132,11 +1140,10 @@
 			"86": 2,
 			"91": 2,
 			"93": 1,
-			"96": 1,
+			"95": 1,
 			"98": 1,
-			"100": 2,
+			"100": 3,
 			"101": 1,
-			"108": 1,
 			"109": 1,
 			"110": 1,
 			"111": 1,

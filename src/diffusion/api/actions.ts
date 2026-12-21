@@ -85,7 +85,7 @@ export { PENDING_RETRY_LOCK_KEY } from '../jobs/pending_retry.ts';
  * jobs/queue.ts. The window itself (terminal rows at 7 days) stays owned by the
  * diffusion scheduler; this exports the ABILITY TO RUN it on demand.
  */
-export { purgeTerminalJobs } from '../jobs/queue.ts';
+export { countPurgeableTerminalJobs, purgeTerminalJobs } from '../jobs/queue.ts';
 /**
  * The job elapsed-time formatter, re-exported through the FACADE — ONE
  * definition, in jobs/sse.ts. The diffusion_server_control widget prints a

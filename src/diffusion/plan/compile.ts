@@ -72,6 +72,10 @@ import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { getFlatValueFamily, storesRelationLocators } from '../../core/components/registry.ts';
 import { getPopulatedTlds } from '../../core/db/dd_ontology.ts';
+import {
+	elementServiceName,
+	SERVICE_NAME_GRAMMAR,
+} from '../../core/diffusion_bridge/service_name.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { getModelByTipo } from '../../core/ontology/resolver.ts';
@@ -1187,9 +1191,7 @@ export async function compileElementPlan(
 	}
 
 	// Format + service name from properties->diffusion (validate :482-510).
-	const diffusionProperties = elementNode.properties?.diffusion as
-		| { type?: string; service_name?: string }
-		| undefined;
+	const diffusionProperties = elementNode.properties?.diffusion as { type?: string } | undefined;
 	const format = diffusionProperties?.type ?? '';
 	if (!KNOWN_FORMATS.has(format)) {
 		diagnostics.errors.push(
@@ -1197,7 +1199,8 @@ export async function compileElementPlan(
 				`(expected one of: ${[...KNOWN_FORMATS].join(', ')})`,
 		);
 	}
-	const serviceName = diffusionProperties?.service_name ?? null;
+	// Q5.2: the ONE judge both publish and the delete/reconcile doors read (service_name.ts).
+	const serviceName = elementServiceName(elementNode.properties);
 	const sqlTarget = TABLE_FORMATS.has(format);
 
 	// Target address: MariaDB database for sql/socrata (identifier chokepoint),
@@ -1217,21 +1220,21 @@ export async function compileElementPlan(
 			}
 		}
 	} else if (KNOWN_FORMATS.has(format)) {
-		if (serviceName === null || serviceName === '') {
+		if (serviceName.kind === 'absent') {
 			diagnostics.errors.push(
 				`missing properties->diffusion->service_name (required for ${format} file paths)`,
 			);
-		} else if (!/^[A-Za-z0-9_-]{1,64}$/.test(serviceName)) {
+		} else if (serviceName.kind === 'invalid') {
 			// DIFF-D (2026-07-28 audit): serviceName becomes a filesystem DIRECTORY
 			// segment (writers/files.ts formatTargetDir), so a `../../..`-style label
 			// would escape the diffusion files root on write/unlink. The 'sql' branch
 			// already ran requireSqlIdentifier; the file branch had only an
 			// empty-check. Reject at compile/validate time (loud, before any run).
 			diagnostics.errors.push(
-				`invalid properties->diffusion->service_name ${JSON.stringify(serviceName)} — must match ^[A-Za-z0-9_-]{1,64}$`,
+				`invalid properties->diffusion->service_name ${JSON.stringify(serviceName.raw)} — must match ${SERVICE_NAME_GRAMMAR.source}`,
 			);
 		} else {
-			target = { kind: 'files', serviceName };
+			target = { kind: 'files', serviceName: serviceName.name };
 		}
 	}
 
@@ -1333,7 +1336,7 @@ export async function compileElementPlan(
 		planId: `${elementTipo}:r${currentOntologyRevision()}`,
 		elementTipo,
 		format,
-		serviceName,
+		serviceName: serviceName.kind === 'valid' ? serviceName.name : null,
 		target,
 		sections,
 		recursion: { maxLevels },

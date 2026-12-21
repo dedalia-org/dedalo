@@ -542,6 +542,10 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 		'Every leg drives the real dd1758 ledger, the zzd diffusion ontology and a real record delete on the suite Postgres (describe.if(DB_READY) skips all 5 cases on a closed port)',
 	],
 	[
+		'test/unit/diffusion_service_name_native.test.ts',
+		"Its delete-door legs (D) unlink under withDeleteDoorLock, whose lock is a Postgres advisory transaction lock (target_lock.ts pg_try_advisory_xact_lock) taken on the suite database",
+	],
+	[
 		'test/unit/suite_mariadb_target_native.test.ts',
 		"Its live legs install, start and drive THIS lane's own suite mariadbd (a --skip-networking unix socket under ../private/test_mariadb/<lane>, per-database grants, the marker schema) and read its USER_STATISTICS; the hermetic tier builds no server, while db_tier.sh starts that server before its gates and its EXIT trap stops it",
 	],

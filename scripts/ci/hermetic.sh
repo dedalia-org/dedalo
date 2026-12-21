@@ -347,6 +347,9 @@ HERMETIC_TRIPWIRES=(
 	test/unit/double_cast_census.test.ts
 	test/unit/path_confinement_census.test.ts
 	test/unit/path_confinement_native.test.ts
+	# P2-14 (2026-12-20): only serializedOperatorRun drives scanPublicTier/unpublishGhosts — Babel census
+	#     of the engine tree; DB-free (verified on the closed hermetic DB port, 2 pass / 0 fail).
+	test/unit/public_tier_run_line_tripwire.test.ts
 	test/unit/authoritative_reader_registry.test.ts
 	test/unit/peer_boot_closure_tripwire.test.ts
 	test/unit/pg_quote_tripwire.test.ts

@@ -215,6 +215,12 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 	// tables created, filled (3 + 3 + 4 + 2 rows) and dropped; the API reads them.
 	['test/unit/publication_api_v2_av_fragments_native.test.ts', { rises: ['rows_inserted'] }],
 	[
+		'test/unit/public_tier_bounded_probe_native.test.ts',
+		{
+			none: 'P2-14 (2026-12-20, from the legs — not yet measured in ci:local): the public-tier DRY scan and the info-panel probe read the suite target (zzptb tables never created read as empty; SLEEP-wrapped probes the server bound ends) and write no row',
+		},
+	],
+	[
 		'test/unit/public_tier_shared_table_skip_native.test.ts',
 		{
 			none: 'RCX-056 (2026-11-30, from the leg — not yet measured in ci:local): the public-tier reconcile DRY scan reads the suite targets (a missing zzpts table reads as empty) and writes nothing',

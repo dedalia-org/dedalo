@@ -850,6 +850,11 @@ function requeueConflict(error: unknown, element: string, section: string): unkn
 	});
 }
 
+/** The ONE predicate of a purgeable job row ($1 = age in hours): the purge and its dry count. */
+const PURGEABLE_TERMINAL_JOBS = `state IN ('completed','failed','cancelled')
+			  AND finished_at IS NOT NULL
+			  AND finished_at < now() - make_interval(hours => $1)`;
+
 /**
  * Housekeeping: hard-delete terminal jobs (completed|failed|cancelled) finished
  * before the cutoff. Returns the number of rows removed.
@@ -859,15 +864,26 @@ export async function purgeTerminalJobs(olderThanHours: number): Promise<{ purge
 	const rows = (await sql.unsafe(
 		`WITH deleted AS (
 			DELETE FROM "${DIFFUSION_JOBS_TABLE}"
-			WHERE state IN ('completed','failed','cancelled')
-			  AND finished_at IS NOT NULL
-			  AND finished_at < now() - make_interval(hours => $1)
+			WHERE ${PURGEABLE_TERMINAL_JOBS}
 			RETURNING job_id
 		 )
 		 SELECT count(*)::int AS n FROM deleted`,
 		[olderThanHours],
 	)) as { n: number }[];
 	return { purged: rows[0]?.n ?? 0 };
+}
+
+/**
+ * How many job rows `purgeTerminalJobs(olderThanHours)` WOULD delete — the same predicate,
+ * read, never written: the retention dry run's real count (P2-21; it answered 0 unqueried).
+ */
+export async function countPurgeableTerminalJobs(olderThanHours: number): Promise<number> {
+	await ensureDiffusionJobTables();
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM "${DIFFUSION_JOBS_TABLE}" WHERE ${PURGEABLE_TERMINAL_JOBS}`,
+		[olderThanHours],
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
 }
 
 /**

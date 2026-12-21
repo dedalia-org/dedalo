@@ -237,7 +237,6 @@
 		"src/diffusion/resolve/rdf_graph.ts": 1,
 		"src/diffusion/resolve/resolver.ts": 2,
 		"src/diffusion/runner.ts": 13,
-		"src/diffusion/targets/mariadb/db.ts": 1,
 		"src/diffusion/targets/mariadb/delete_record.ts": 2,
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": 1,
 		"src/diffusion/targets/mediastore/media_copy_apply.ts": 4,
@@ -276,8 +275,8 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 272,
-		"total": 866
+		"files": 271,
+		"total": 865
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": [
@@ -1440,9 +1439,6 @@
 			"aa4526abebc4",
 			"c050b631e325",
 			"d5caa7bddc04"
-		],
-		"src/diffusion/targets/mariadb/db.ts": [
-			"899c8b1bf09e"
 		],
 		"src/diffusion/targets/mariadb/delete_record.ts": [
 			"3fb678491ffa",
