@@ -212,8 +212,12 @@ function validateEntrySchema(
 			problems.push(`${entry.file}: serial_reason must be >= 20 chars`);
 		}
 	}
-	if (entry.kind === 'outcome' && (!entry.chokepoint || entry.chokepoint.trim().length < 3)) {
-		problems.push(`${entry.file}: kind 'outcome' requires chokepoint (>= 3 chars)`);
+	if (entry.kind === 'outcome') {
+		if (!entry.chokepoint || entry.chokepoint.trim().length < 3) {
+			problems.push(`${entry.file}: kind 'outcome' requires chokepoint (>= 3 chars)`);
+		} else if (!existsSync(join(root, entry.chokepoint))) {
+			problems.push(`${entry.file}: chokepoint '${entry.chokepoint}' does not exist on disk`);
+		}
 	}
 	return problems;
 }

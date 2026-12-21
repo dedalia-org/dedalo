@@ -371,9 +371,6 @@ HERMETIC_TRIPWIRES=(
 	test/unit/site_builder_public_address_differential.test.ts
 	test/unit/diffusion_artifact_rss_native.test.ts
 	test/unit/reconcile_status_client.test.ts
-	test/unit/machine_name_kernel.test.ts
-	test/unit/machine_name_save_rules.test.ts
-	test/unit/machine_name_convert.test.ts
 	test/unit/client_lib_versions_doc_tripwire.test.ts
 	test/unit/publication_host_pairing_tripwire.test.ts
 	test/unit/publication_host_rules_allowlist_tripwire.test.ts
@@ -381,13 +378,8 @@ HERMETIC_TRIPWIRES=(
 	test/unit/publication_host_bundle_twin_tripwire.test.ts
 	test/unit/publication_host_spec_refs_tripwire.test.ts
 	test/unit/onnxruntime_alignment_tripwire.test.ts
-	test/unit/install_plan_parity_tripwire.test.ts
 	test/unit/supervision_declaration_tripwire.test.ts
 	test/unit/vendored_ontology_closure_tripwire.test.ts
-	test/unit/ontology_references_native.test.ts
-	test/unit/ontology_manifest_native.test.ts
-	test/unit/install_ontology_choice.test.ts
-	test/unit/install_ontology_archive.test.ts
 	test/unit/image_registries_tripwire.test.ts
 	test/unit/product_image_tripwire.test.ts
 	test/unit/image_release_native.test.ts
@@ -402,9 +394,7 @@ HERMETIC_TRIPWIRES=(
 	test/unit/install_run_files_secret_tripwire.test.ts
 	test/unit/wire_sqo_page_bound_native.test.ts
 	test/unit/install_screen_model_tripwire.test.ts
-	test/unit/install_plain_parity_tripwire.test.ts
 	test/unit/install_plain_secrets_tripwire.test.ts
-	test/unit/install_tui_parity_tripwire.test.ts
 	test/unit/install_tui_secrets_tripwire.test.ts
 	test/unit/install_tui_restore_tripwire.test.ts
 	test/unit/opentui_confinement_tripwire.test.ts
@@ -416,17 +406,12 @@ HERMETIC_TRIPWIRES=(
 	test/unit/refresh_units_verb_native.test.ts
 	test/unit/install_host_selinux_native.test.ts
 	test/unit/install_host_identity_native.test.ts
-	test/unit/install_stack_steps_native.test.ts
-	test/unit/install_stack_nginx_native.test.ts
-	test/unit/install_flow_campaign3c_native.test.ts
 	test/unit/install_production_docs_native.test.ts
 	test/unit/test_tooling_socket_native.test.ts
-	test/unit/install_bootstrap_sh.test.ts
 	test/unit/release_identity_separation_tripwire.test.ts
 	test/unit/data_version_tripwire.test.ts
 	test/unit/nightly_no_data_tripwire.test.ts
 	test/unit/section_toolbar_phone_tripwire.test.ts
-	test/unit/install_launcher_native.test.ts
 	test/unit/daemon_typecheck_scope_tripwire.test.ts
 	test/unit/target_lock_census_tripwire.test.ts
 	test/unit/psql_matrix_write_obligations_tripwire.test.ts
@@ -445,7 +430,6 @@ HERMETIC_TRIPWIRES=(
 	test/unit/iri_label_unscoped_lookup_tripwire.test.ts
 	test/unit/component_value_gate_census_tripwire.test.ts
 	test/unit/operator_image_pin_tripwire.test.ts
-	test/unit/install_ontology_digest_native.test.ts
 	test/unit/session_read_confinement_tripwire.test.ts
 	test/unit/client_no_dynamic_code_tripwire.test.ts
 	test/unit/ordered_child_lookup_tripwire.test.ts

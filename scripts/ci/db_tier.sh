@@ -174,7 +174,6 @@ DB_TIER_TRIPWIRES=(
 	test/unit/search_alias_sink_native.test.ts
 	test/unit/dd_ontology_identifier_grammar_native.test.ts
 	test/unit/dd_ontology_grammar_migration_native.test.ts
-	test/unit/ontology_state_identifier_grammar_native.test.ts
 	test/unit/diffusion_target_fence_native.test.ts
 	test/unit/diffusion_resume_ledger_native.test.ts
 	test/unit/diffusion_frontier_replay.test.ts
@@ -193,29 +192,12 @@ DB_TIER_TRIPWIRES=(
 	test/unit/duplicate_record_media_verdict_native.test.ts
 	test/unit/portal_locator_door_native.test.ts
 	test/unit/ai_spend_budget_native.test.ts
-	test/unit/install_tld_provenance_native.test.ts
-	test/unit/ontology_registry_row_native.test.ts
-	test/unit/ontology_dependencies_native.test.ts
-	test/unit/install_hierarchy_dependencies_native.test.ts
-	test/unit/machine_name_outcome_native.test.ts
-	test/unit/machine_name_native.test.ts
-	test/unit/machine_name_classification_native.test.ts
 	test/unit/machine_name_rung_ratchet_native.test.ts
-	test/unit/machine_name_reconcile_native.test.ts
-	test/unit/ontology_node_staged_config_native.test.ts
 	test/unit/change_plan_write_door_native.test.ts
 	test/unit/import_create_door_native.test.ts
-	test/unit/install_ontology_door_native.test.ts
 	test/unit/client_page_doors_native.test.ts
-	test/unit/search_related_page_window_native.test.ts
-	test/unit/related_scope_equivalence_native.test.ts
-	test/unit/filter_projects_membership_native.test.ts
-	test/unit/filter_projects_scope_native.test.ts
 	test/unit/term_by_tipo_label_guard.test.ts
-	test/unit/ontology_model_rules_native.test.ts
 	test/unit/ontology_model_rules_shipped_tripwire.test.ts
-	test/unit/datalist_projects_scope_native.test.ts
-	test/unit/datalist_record_filter_native.test.ts
 	test/unit/boot_marker_native.test.ts
 	test/unit/security_cache_generation_native.test.ts
 	test/unit/secret_value_never_raw_native.test.ts

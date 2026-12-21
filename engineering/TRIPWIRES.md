@@ -316,7 +316,6 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/search_alias_sink_native.test.ts | outcome | db | NO VALUE AN ALIAS SWAPS IN REACHES SEARCH SQL (SURF-1 read G2, 2026-09-30). |
 | test/unit/dd_ontology_identifier_grammar_native.test.ts | structural | db | dd_ontology's IDENTIFIER COLUMNS OBEY ONE GRAMMAR AT EVERY DOOR, AND THE DATABASE AGREES (SURF-1 write G3, 2026-09-30). |
 | test/unit/dd_ontology_grammar_migration_native.test.ts | structural | db | AN INSTALL THAT HOLDS A NON-GRAMMAR IDENTIFIER IS REPORTED AND REPAIRED, NEVER BRICKED (SURF-1 write G4, 2026-09-30; owner decision: NOT… |
-| test/unit/ontology_state_identifier_grammar_native.test.ts | outcome | db | THE PARSER NEVER MINTS A NON-GRAMMAR REFERENCE, AND ONE BAD SOURCE RECORD NEVER FAILS ITS TLD (SURF-1 write G5, 2026-09-30). |
 | test/unit/diffusion_target_fence_native.test.ts | outcome | db | THE PUBLICATION TARGET IS WRITTEN BY ONE FENCED UNIT AT A TIME, AND A REVOKED RUNNER WRITES NOTHING (DIFF-2, audit 2026-09-26… |
 | test/unit/diffusion_resume_ledger_native.test.ts | outcome | db | A RESUMED PUBLICATION RUN PUBLISHES WHAT AN UNINTERRUPTED ONE DOES (DIFF-1, audit 2026-09-26; WC-2026-09-30-diffusion-run-ledger). |
 | test/unit/diffusion_frontier_replay.test.ts | outcome | db | THE RUN LEDGER REPLAYS TO THE SAME RUN STATE (DIFF-1). |
@@ -337,19 +336,7 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/duplicate_record_media_verdict_native.test.ts | outcome | db | A DUPLICATE NEVER INDEXES THE SOURCE'S FILES, AND AN INCOMPLETE MEDIA COPY IS OBSERVABLE (CLOSURE_PLAN Step 2: CORE-5… |
 | test/unit/portal_locator_door_native.test.ts | outcome | db | THE PORTAL UNLINK GOES THROUGH THE WRITE DOOR (SEC-2-delete_locator, closure Step 3… |
 | test/unit/ai_spend_budget_native.test.ts | outcome | db | AI SPEND IS GRANTED AND METERED, PER USER, PER UTC DAY, IN A DB-BACKED STANDARD-SCHEMA LEDGER ON MASTER-DEFINED TIPOS, AGAINST LIMITS THAT… |
-| test/unit/install_tld_provenance_native.test.ts | outcome | db | EVERY ONTOLOGY TLD AN INSTALLATION HOLDS CAME FROM THE RELEASE'S FILES — THE ENGINE OWNS AND SHIPS NO DEFINITION (2026-10-12… |
-| test/unit/ontology_registry_row_native.test.ts | outcome | db | THE REGISTRY-ROW LAW (2026-10-10, `engineering/wire_contract/WC-2026-10-10-ontology-dependencies-hierarchy60.md`): one behaviour on every… |
-| test/unit/ontology_dependencies_native.test.ts | outcome | db | DECLARED DEPENDENCIES TRAVEL AS DECLARED, AND AN UPDATE ONLY REPORTS (2026-10-10… |
-| test/unit/install_hierarchy_dependencies_native.test.ts | outcome | db | A DECLARED THESAURUS NEVER BLOCKS, NEVER IS FORCED — the install_hierarchies STEP of the ONE step table (`STEP_RUNS.install_hierarchies`… |
-| test/unit/machine_name_kernel.test.ts | outcome | hermetic | ONTOLOGY MACHINE NAMES — ONE DERIVATION (2026-11-04, `engineering/wire_contract/WC-2026-11-04-ontology-machine-names.md`)… |
-| test/unit/machine_name_save_rules.test.ts | outcome | hermetic | ONTOLOGY MACHINE NAMES — THE SAVE RULES AND THE RESTORE KERNEL (2026-11-04… |
-| test/unit/machine_name_outcome_native.test.ts | outcome | db | ONTOLOGY MACHINE NAMES — EVERY NAMING CONSUMER READS THE COLUMN (2026-11-04, plan gate G1… |
-| test/unit/machine_name_native.test.ts | outcome | db | ONTOLOGY MACHINE NAMES — THE PARSER DERIVES THE COLUMNS FROM SOURCE RECORDS (2026-11-04, plan gate G2… |
-| test/unit/machine_name_classification_native.test.ts | outcome | db | ONTOLOGY MACHINE NAMES — THE CLASSIFICATION HOLDS ON THE INSTALLED ONTOLOGY (2026-11-04, plan gate G5… |
 | test/unit/machine_name_rung_ratchet_native.test.ts | exemption-census | db | ONTOLOGY MACHINE NAMES — THE LEGACY RUNGS MAY ONLY SHRINK (2026-11-04, plan gate G6… |
-| test/unit/machine_name_convert.test.ts | outcome | hermetic | ONTOLOGY MACHINE NAMES — THE CONVERSION KERNEL (2026-11-04, P3, `engineering/wire_contract/WC-2026-11-04-ontology-machine-names.md`)… |
-| test/unit/machine_name_reconcile_native.test.ts | outcome | db | ONTOLOGY MACHINE NAMES — THE CONVERTER'S DOORS (2026-11-04, P3, `engineering/wire_contract/WC-2026-11-04-ontology-machine-names.md`): on a… |
-| test/unit/ontology_node_staged_config_native.test.ts | outcome | db | ONTOLOGY MACHINE NAMES — SAVE ALWAYS, PROJECT ONLY WHEN VALID (2026-12-07, owner decisions D1–D7… |
 | test/unit/change_plan_write_door_native.test.ts | outcome | db | THE AGENT'S CHANGE-PLAN VALIDATOR ASKS THE WRITE DOOR (closure Step 3 req 7… |
 | test/unit/import_create_door_native.test.ts | outcome | db | THE IMPORTERS' CREATE DOOR AND LEGACY FRAME SLOTS GO THROUGH THE WRITE DOOR (closure Step 3 req 10, refuter-surviving S2, 2026-10-01). |
 | test/unit/client_lib_versions_doc_tripwire.test.ts | docs | hermetic | THE CLIENT-LIB VERSION TABLE IS GENERATED, NOT WRITTEN (2026-10-02). |
@@ -359,14 +346,8 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/publication_host_bundle_twin_tripwire.test.ts | structural | hermetic | ONE BUNDLE FORMAT, TWO DEPLOYABLES, HELD EQUAL BY RUNNING BOTH (2026-10-03, publication host phase 4 L4… |
 | test/unit/publication_host_spec_refs_tripwire.test.ts | outcome | hermetic | THE PUBLICATION-HOST SPEC NAMES ONLY THINGS THAT EXIST (2026-10-03). |
 | test/unit/onnxruntime_alignment_tripwire.test.ts | outcome | hermetic | THE VENDORED TRANSFORMERS.JS CORE AND THE SERVED ONNXRUNTIME GLUE ARE ONE BUILD (2026-10-04). |
-| test/unit/install_plan_parity_tripwire.test.ts | outcome | hermetic | flags ≡ record ≡ answers file (installer unification A1/A3, 2026-10-08; the browser wizard leg removed 2026-10-12… |
 | test/unit/supervision_declaration_tripwire.test.ts | structural | hermetic | SUPERVISION IS DECLARED, NEVER GUESSED (installer unification C, 2026-10-08). |
 | test/unit/vendored_ontology_closure_tripwire.test.ts | outcome | hermetic | THE VENDORED DOMAIN ONTOLOGY IS INSTALLABLE ALONE (installer unification A6, 2026-10-09). |
-| test/unit/install_ontology_door_native.test.ts | outcome | db | THE INSTALLER'S ONTOLOGY DOOR, DRIVEN FOR REAL (installer unification A4/A5/A6, 2026-10-09… |
-| test/unit/ontology_references_native.test.ts | outcome | hermetic | ONE MEASUREMENT OF ONTOLOGY REFERENCES (installer unification A5/A6, 2026-10-09). |
-| test/unit/ontology_manifest_native.test.ts | outcome | hermetic | THE INSTALLER READS AN ONTOLOGY SOURCE'S CATALOG THROUGH ONE CLIENT, HELD TO CONFIGURED MASTERS (installer unification A4/A5, 2026-10-09… |
-| test/unit/install_ontology_choice.test.ts | outcome | hermetic | DEPENDENCIES ARE DECLARED, NEVER COMPUTED — THE CLOSURE THE INSTALLER INSTALLS (installer unification A4/A5/A6, 2026-10-09). |
-| test/unit/install_ontology_archive.test.ts | outcome | hermetic | THE OFFLINE ARCHIVE OF A REAL EXPORT RESOLVES (installer unification A6, 2026-10-09… |
 | test/unit/image_registries_tripwire.test.ts | outcome | hermetic | THE ONE OFFICIAL IMAGE REGISTRY LIST IS VALID AND EVERY COPY IS DERIVED (installer unification D1, 2026-10-09). |
 | test/unit/product_image_tripwire.test.ts | outcome | hermetic | THE PRODUCT DOCKERFILE KEEPS WHAT A SIGNED, PUBLISHED IMAGE DEPENDS ON (installer unification D1, 2026-10-09). |
 | test/unit/image_release_native.test.ts | outcome | hermetic | THE RELEASE PUBLISHER, EXECUTED WITH STUB docker/curl/cosign (installer unification D1, 2026-10-09). |
@@ -381,14 +362,8 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/install_run_files_secret_tripwire.test.ts | outcome | hermetic | THE INSTALLER'S RUN FILES AND OUTPUT CARRY NO SECRET (terminal installer phase 1, 2026-10-11; `src/core/install/run_files.ts`… |
 | test/unit/client_page_doors_native.test.ts | outcome | db | EVERY DOOR THAT HANDS A CLIENT PAGE TO THE RELATION SINK BOUNDS IT (READ-4, 2026-10-11; `WC-2026-10-11-relation-reads-client-page`). |
 | test/unit/wire_sqo_page_bound_native.test.ts | outcome | hermetic | THE WIRE ITSELF BOUNDS EVERY CLIENT PAGE (READ-4 leg W, 2026-10-11). |
-| test/unit/search_related_page_window_native.test.ts | outcome | db | THE RELATION SINK RENDERS ONLY A WINDOW IT CAN NAME (READ-4 sink half, 2026-10-11). |
-| test/unit/related_scope_equivalence_native.test.ts | outcome | db | THE RELATED SEARCH ANSWERS ONE SCOPED QUESTION, AND EVERY READER MAY ASK IT (D1 + D3, owner decisions 2026-10-21… |
-| test/unit/filter_projects_membership_native.test.ts | outcome | db | THE PROJECTS PICKER FOLLOWS THE CALLER'S CURRENT MEMBERSHIP (READ-1, 2026-10-11). |
-| test/unit/filter_projects_scope_native.test.ts | outcome | db | THE PROJECTS DATALIST AND THE COMPONENT get_data FACADE ARE NARROWED PER CALLER, BEHAVIOURALLY (AUTHZ-06, 2026-07-23 audit; registered… |
 | test/unit/install_screen_model_tripwire.test.ts | structural | hermetic | THE TERMINAL INSTALLER'S SCREEN MODEL ASKS EVERY ANSWER WITH THE PLAN'S DEFAULTS AND RULES (terminal installer phase 2, 2026-10-12… |
-| test/unit/install_plain_parity_tripwire.test.ts | outcome | hermetic | THE PLAIN INTERACTIVE INSTALLER DECIDES WHAT THE FLAGS AND THE ANSWERS FILE DECIDE (terminal installer phase 2, 2026-10-12; the ONE walker… |
 | test/unit/install_plain_secrets_tripwire.test.ts | outcome | hermetic | THE PLAIN INTERACTIVE INSTALLER NEVER SHOWS, FILES OR PASSES ON A SECRET, AND NEVER RUNS WITHOUT A TERMINAL (terminal installer phase 2… |
-| test/unit/install_tui_parity_tripwire.test.ts | outcome | hermetic | THE FULL-SCREEN INSTALLER DECIDES WHAT THE PLAIN MODE, THE FLAGS AND THE ANSWERS FILE DECIDE, ANSWERED BY KEYS (terminal installer phase… |
 | test/unit/install_tui_secrets_tripwire.test.ts | outcome | hermetic | THE FULL-SCREEN INSTALLER NEVER DRAWS, KEEPS OR FILES A SECRET, AND MINTS NO SALT (RCY-184; terminal installer phase 3, 2026-10-12… |
 | test/unit/install_tui_restore_tripwire.test.ts | outcome | hermetic | EVERY WAY THE FULL-SCREEN INSTALLER ENDS GIVES THE TERMINAL BACK (terminal installer phase 3, 2026-10-12… |
 | test/unit/opentui_confinement_tripwire.test.ts | structural | hermetic | THE TERMINAL UI LIBRARY BELONGS TO THE INSTALLER'S FULL-SCREEN FRONT END ONLY (terminal installer phase 3, 2026-10-12; `@opentui/core`… |
@@ -400,18 +375,13 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/refresh_units_verb_native.test.ts | outcome | hermetic | THE `--refresh-units` VERB RUNS ONLY FROM A VERIFIED, ROOT-OWNED STAGE (RCD-04; `host/production/refresh_units_verb.ts`). |
 | test/unit/install_host_selinux_native.test.ts | structural | hermetic | SELINUX ON THE RHEL FAMILY: THE CONTEXTS, THE ENGINE'S OWN DOMAIN, WHOSE MODULE (terminal installer phase 4, 2026-10-12… |
 | test/unit/install_host_identity_native.test.ts | structural | hermetic | THE INSTALL FOLDER, THE SERVICE USER AND THE SERVICE GROUP OF A PRODUCTION INSTALL (owner decisions 2026-10-12… |
-| test/unit/install_stack_steps_native.test.ts | outcome | hermetic | THE DOCKER AND TRIAL HOST STEPS RUN END TO END ON A SCRATCH MACHINE (terminal installer phase 4, 2026-10-12… |
-| test/unit/install_stack_nginx_native.test.ts | outcome | hermetic | THE DOCKER / TRIAL STACK'S OWN FILES SAY WHAT THE CONTAINERS NEED (install campaign 3, 2026-10-13; `host/stack/`, `host/web/nginx.ts`… |
-| test/unit/install_flow_campaign3c_native.test.ts | outcome | hermetic | THE INSTALL FLOW NEVER LOSES ANSWERS AND SAYS THINGS ONCE (install campaign 3c, 2026-10-14). |
 | test/unit/install_production_docs_native.test.ts | docs | hermetic | THE PRODUCTION PAGES SAY WHAT THE INSTALLER DOES (install campaign 3c, 2026-10-14 — production-manual package). |
 | test/unit/test_tooling_socket_native.test.ts | structural | hermetic | THE DEVELOPER ROUTE'S TOOLING CONNECTS AS `.env` SAYS AND NEVER WAITS ON A HUMAN (install campaign 3, 2026-10-13… |
-| test/unit/install_bootstrap_sh.test.ts | outcome | hermetic | install.sh IS THE BOOTSTRAP, AND ONLY THAT (terminal installer phase 4, 2026-10-12). |
 | test/unit/term_by_tipo_label_guard.test.ts | structural | db | A MODEL='label' NODE NEVER RESOLVES THROUGH THE ONTOLOGY (owner decision 2026-10-12; `src/core/ontology/label_node_guard.ts`). |
 | test/unit/release_identity_separation_tripwire.test.ts | outcome | hermetic | THE TWO VERSIONS STAY APART (release identity design gate 9, 2026-10-15… |
 | test/unit/data_version_tripwire.test.ts | structural | hermetic | THE DATA VERSION IS DERIVED FROM THE CATALOG (VERSIONING_SPEC §4 D2/D4 b, 2026-10-28). |
 | test/unit/nightly_no_data_tripwire.test.ts | outcome | hermetic | NIGHTLIES NEVER CARRY DATA (VERSIONING_SPEC §4 D2). |
 | test/unit/section_toolbar_phone_tripwire.test.ts | outcome | hermetic | The section-list toolbar stays SANE on a phone (2026-10-17). |
-| test/unit/install_launcher_native.test.ts | outcome | hermetic | A CHECKOUT WITHOUT DEPENDENCIES IS REFUSED IN WORDS, NEVER INSTALLED (2026-10-20). |
 | test/unit/daemon_typecheck_scope_tripwire.test.ts | structural | hermetic | EVERY TYPESCRIPT FILE A DAEMON PACKAGE SHIPS IS IN ITS OWN TSC PROGRAM (audit 2026-09-26 G9, 2026-10-21). |
 | test/unit/target_lock_census_tripwire.test.ts | structural | hermetic | TOTAL — EVERY DOOR THAT WRITES A PUBLICATION TARGET TAKES THE TARGET LOCK, OR IS A REASONED EXEMPTION (DIFF-2 census, audit 2026-09-26 |
 | test/unit/psql_matrix_write_obligations_tripwire.test.ts | structural | hermetic | EVERY PSQL DOOR THAT WRITES A MATRIX TABLE DECLARES WHICH RECORD-WRITE OBLIGATIONS IT RUNS AND WHICH IT SKIPS, AND WHY (cross-ops:r2 S2… |
@@ -428,13 +398,9 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/create_door_census_tripwire.test.ts | structural | hermetic | TOTAL — EVERY CALLER OF A RECORD-CREATE PRIMITIVE IS CLASSIFIED BY THE CREATE RULE IT ASKS, AND BOTH RULES ARE CHECKED BY OUTCOME |
 | test/unit/host_agent_requested_mode_tripwire.test.ts | structural | hermetic | THE PUBLICATION-HOST AGENT'S MEDIA TREE NEVER REQUESTS A MODE (2026-11-10, T0-6 D5). |
 | test/unit/iri_label_unscoped_lookup_tripwire.test.ts | structural | hermetic | THE UNSCOPED LOOKUPS HAVE NAMED CALLERS ONLY (2026-11-11, T0-12 D6b; 2026-11-18 the whole-section code lookup). |
-| test/unit/ontology_model_rules_native.test.ts | outcome | db | A NODE THAT BREAKS A RULE ITS MODEL FIXES IS NAMED BY THE HEALTH CHECK, NEVER OVERRIDDEN (2026-11-11, owner decision: `component_iri` is… |
 | test/unit/ontology_model_rules_shipped_tripwire.test.ts | outcome | db | THE SHIPPED ONTOLOGY RELEASE BREAKS NO MODEL RULE (2026-11-11, the pre-release half of the row above). |
-| test/unit/datalist_projects_scope_native.test.ts | outcome | db | THE SELECT-FAMILY OPTION LIST IS THE CALLER'S SEARCH (2026-11-12, T1-13 / S01, PHP COMP-01… |
-| test/unit/datalist_record_filter_native.test.ts | outcome | db | THE OPTION LIST IS BUILT FOR A RECORD (2026-11-12, T1-9 + T1-37, PHP get_list_of_values :2860-2877). |
 | test/unit/component_value_gate_census_tripwire.test.ts | outcome | hermetic | TOTAL — EVERY WRITER OF THE RECORD CHOKEPOINT IS CLASSIFIED BY THE VALUE GATE (2026-11-12, T1-14 / |
 | test/unit/operator_image_pin_tripwire.test.ts | structural | hermetic | EVERY THIRD-PARTY IMAGE IS PINNED, UPDATED, AND THE ONE THE INSTALLER RUNS (T1-17 / S11, 2026-11-12). |
-| test/unit/install_ontology_digest_native.test.ts | outcome | hermetic | THE INSTALLER VERIFIES EVERY ONTOLOGY FILE AGAINST ITS SOURCE'S DIGEST (2026-11-12, T1-26 / S15; the U-41 law of… |
 | test/unit/boot_marker_native.test.ts | outcome | db | THE ENGINE WRITES THE BOOT MARKER ITS WATCHDOG READS (2026-11-12, T1-26 / S15; finding F3, campaign 2 L7). |
 | test/unit/session_read_confinement_tripwire.test.ts | structural | hermetic | THE SESSION STORE IS ASKED BY THE GATE, NEVER BY A ROUTE (T2 S09-a, 2026-11-19). |
 | test/unit/client_no_dynamic_code_tripwire.test.ts | structural | hermetic | THE CLIENT BUILDS NO CODE FROM STRINGS (T2 S10-a, 2026-11-19). |

@@ -4093,4 +4093,46 @@ expect(res.ok).toBe(true);`,
 		expect(swapped).toBe('head\n// BEGIN\nnew\n// END\ntail');
 		expect(() => replaceGeneratedRegion('no markers', '// BEGIN', '// END', 'x')).toThrow();
 	});
+
+	test('planted control: validateManifestSchema rejects outcome entries without an existing chokepoint (F2.2)', () => {
+		const base = {
+			generated_targets: TRIPWIRE_MANIFEST.generated_targets,
+			regenerate: TRIPWIRE_MANIFEST.regenerate,
+		};
+		const missing = validateManifestSchema(
+			{
+				...base,
+				entries: [
+					{
+						id: 'ci_workflow_tripwire',
+						file: 'test/unit/ci_workflow_tripwire.test.ts',
+						kind: 'outcome',
+						tier: 'hermetic',
+						invariant: 'Checks CI wiring.',
+						findings: [],
+					},
+				],
+			},
+			repoRoot,
+		);
+		expect(missing.some((msg) => msg.includes('requires chokepoint'))).toBe(true);
+		const nonexistent = validateManifestSchema(
+			{
+				...base,
+				entries: [
+					{
+						id: 'ci_workflow_tripwire',
+						file: 'test/unit/ci_workflow_tripwire.test.ts',
+						kind: 'outcome',
+						tier: 'hermetic',
+						invariant: 'Checks CI wiring.',
+						findings: [],
+						chokepoint: 'src/does/not/exist.ts',
+					},
+				],
+			},
+			repoRoot,
+		);
+		expect(nonexistent.some((msg) => msg.includes('does not exist on disk'))).toBe(true);
+	});
 });
