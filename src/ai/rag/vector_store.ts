@@ -31,8 +31,8 @@
  *
  * In particular do NOT reach for "armed implies repointed, so an armed process
  * cannot reach a real index anyway". `buildRagSqlOptions` below does let the one
- * test key outrank both operator spellings — but `ragSql` is built ONCE at module
- * scope, so a key set AFTER that (a gate may legitimately set one mid-run) leaves
+ * test key outrank both operator spellings — and since Q2.4 the pool is built
+ * lazily on first use (`ragPool()`), while a key set AFTER that first use leaves
  * the pool on the installation's index with the guard ARMED. Writes refuse there;
  * reads do not. The reads are ungated because reads cannot corrupt, not because
  * they cannot arrive.
@@ -102,8 +102,14 @@ export function ragEndpoint(): PgEndpointInput {
 	return { host: config.db.host, port, socket: config.db.socket };
 }
 
-/** The RAG pool (module-level like the matrix pool — holds no request state). */
-export const ragSql = new SQL(buildRagSqlOptions());
+/** Lazily built RAG pool (holds connections only — no request state; ended by closeRagPool). */
+let cachedRagPool: SQL | null = null;
+
+/** Return the shared RAG pool, constructing it lazily on first use (Q2.4). */
+function ragPool(): SQL {
+	if (cachedRagPool === null) cachedRagPool = new SQL(buildRagSqlOptions());
+	return cachedRagPool;
+}
 
 /** A retrieval hit before ACL gating. */
 export interface RagHit {
@@ -121,8 +127,8 @@ export interface RagHit {
 /** Remove every chunk of one record (record deletion hook). */
 export async function deleteRecordChunks(sectionTipo: string, sectionId: number): Promise<void> {
 	// WRITE DOOR (DELETE): the whole of one record's index, in any model.
-	await assertTestRagDatabase(ragSql, 'deleteRecordChunks');
-	await ragSql.unsafe('DELETE FROM rag_embeddings WHERE section_tipo = $1 AND section_id = $2', [
+	await assertTestRagDatabase(ragPool(), 'deleteRecordChunks');
+	await ragPool().unsafe('DELETE FROM rag_embeddings WHERE section_tipo = $1 AND section_id = $2', [
 		sectionTipo,
 		sectionId,
 	]);
@@ -172,7 +178,7 @@ const HNSW_EF_SEARCH_FLOOR = 40;
  * (pgvector ≥ 0.8) keeps scanning until the LIMIT is met in exact distance order.
  */
 export async function runDense<T>(query: BuiltQuery): Promise<T[]> {
-	return ragSql.begin(async (transaction) => {
+	return ragPool().begin(async (transaction) => {
 		const { registry } = await applyDenseScanSettings(transaction, query.limit);
 		if (registry && query.vector !== undefined) {
 			await assertRegisteredDimension(transaction, query.vector);
@@ -323,7 +329,7 @@ export async function lexicalSearch(
 		where += ` AND section_tipo IN (${placeholders})`;
 	}
 	params.push(boundedRowLimit(limit));
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		`SELECT section_tipo, section_id, component_tipo, lang, chunk_index, source_text, chunk_meta,
 			ts_rank(
 				to_tsvector('simple', f_unaccent(COALESCE(source_text, ''))),
@@ -445,10 +451,10 @@ async function stampedSchema(db: Pick<SQL, 'unsafe'>): Promise<string | null> {
  */
 export async function ensureRagSchema(): Promise<void> {
 	// WRITE DOOR (schema DDL).
-	await assertTestRagDatabase(ragSql, 'ensureRagSchema');
-	if ((await stampedSchema(ragSql)) === RAG_SCHEMA_SHA256) return;
+	await assertTestRagDatabase(ragPool(), 'ensureRagSchema');
+	if ((await stampedSchema(ragPool())) === RAG_SCHEMA_SHA256) return;
 	const ddl = await Bun.file(RAG_SCHEMA_FILE).text();
-	await ragSql.begin(async (transaction) => {
+	await ragPool().begin(async (transaction) => {
 		// Bounded: a contended upgrade (another upgrader, or the parent index DDL queued
 		// behind a long writer) fails fast as a retryable write failure, never a stall.
 		await transaction.unsafe(`SET LOCAL lock_timeout = '${RAG_SCHEMA_LOCK_TIMEOUT}'`);
@@ -488,9 +494,9 @@ async function provisionPartition(
 /** Idempotently provision a per-model partition + its typed column & HNSW index. */
 export async function ensureModelPartitionTyped(model: string, dimension: number): Promise<void> {
 	// WRITE DOOR (partition DDL, via the stored procedure).
-	await assertTestRagDatabase(ragSql, 'ensureModelPartitionTyped');
+	await assertTestRagDatabase(ragPool(), 'ensureModelPartitionTyped');
 	await ensureRagSchema();
-	await provisionPartition(ragSql, model, dimension);
+	await provisionPartition(ragPool(), model, dimension);
 }
 
 /**
@@ -503,10 +509,10 @@ export async function upsertEmbeddingRows(rows: EmbeddingRow[]): Promise<void> {
 	// WRITE DOOR (the indexer's flush — upserts plus partition DDL). Asked BEFORE
 	// `begin`, so a refusal costs no transaction and the "nothing was written"
 	// sentence in the message is literally true.
-	await assertTestRagDatabase(ragSql, 'upsertEmbeddingRows');
+	await assertTestRagDatabase(ragPool(), 'upsertEmbeddingRows');
 	await ensureRagSchema();
 	const ensured = new Set<string>();
-	await ragSql.begin(async (transaction) => {
+	await ragPool().begin(async (transaction) => {
 		for (const row of rows) {
 			const key = `${row.model}|${row.dimension}`;
 			if (!ensured.has(key)) {
@@ -535,7 +541,7 @@ export async function diffHashes(
 	// the record converged and never retries. That is invisible until the index
 	// is empty. Model names are NOT a reliable separator: a joint image+text
 	// model (CLIP, jina-clip) is a single name by design.
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		`SELECT component_tipo, lang, chunk_index, source_hash
 		 FROM rag_embeddings
 		 WHERE section_tipo = $1 AND section_id = $2 AND model = $3
@@ -573,8 +579,8 @@ export async function deleteStale(
 ): Promise<number> {
 	// Same reasoning as diffHashes: a prune must never reach across modalities.
 	// WRITE DOOR (DELETE … RETURNING — a delete is a delete however it reports).
-	await assertTestRagDatabase(ragSql, 'deleteStale');
-	const rows = (await ragSql.unsafe(
+	await assertTestRagDatabase(ragPool(), 'deleteStale');
+	const rows = (await ragPool().unsafe(
 		`DELETE FROM rag_embeddings
 		 WHERE section_tipo = $1 AND section_id = $2 AND component_tipo = $3 AND lang = $4
 		   AND model = $5 AND chunk_index >= $6
@@ -599,8 +605,8 @@ export async function deleteRecordModality(
 	modality: string,
 ): Promise<void> {
 	// WRITE DOOR (DELETE).
-	await assertTestRagDatabase(ragSql, 'deleteRecordModality');
-	await ragSql.unsafe(
+	await assertTestRagDatabase(ragPool(), 'deleteRecordModality');
+	await ragPool().unsafe(
 		'DELETE FROM rag_embeddings WHERE section_tipo = $1 AND section_id = $2 AND modality = $3',
 		[locator.sectionTipo, locator.sectionId, modality],
 	);
@@ -672,7 +678,7 @@ export async function getRecordVectors(
 	params.push(currentDataLang());
 	const langParam = params.length;
 	params.push(boundedRowLimit(query.limit));
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		`SELECT chunk_index, component_tipo, chunk_meta, source_text, emb FROM (
 			SELECT chunk_index, component_tipo, chunk_meta, source_text, embedding::text AS emb,
 				(lang IS DISTINCT FROM $${langParam}) AS other_lang,
@@ -805,7 +811,7 @@ export async function lexicalQuery(
 		next += filters.sectionTipos.length;
 	}
 	params.push(boundedRowLimit(limit));
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		`SELECT section_tipo, section_id, component_tipo, lang, chunk_index,
 			source_text, source_kind, modality, egress_class, parent_key, chunk_meta,
 			ts_rank(to_tsvector('simple', f_unaccent(COALESCE(source_text, ''))),
@@ -871,14 +877,19 @@ function parseVectorText(text: string): number[] {
 /** Distinct section_ids with at least one vector in a section (reconcile drift). */
 export async function listSectionIds(sectionTipo: string): Promise<number[]> {
 	// `integer` column — the address arrives typed (WC-2026-08-10-section-id-int-canonical).
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		'SELECT DISTINCT section_id FROM rag_embeddings WHERE section_tipo = $1',
 		[sectionTipo],
 	)) as { section_id: number }[];
 	return rows.map((row) => Number(row.section_id));
 }
 
-/** Close the RAG pool (tests/shutdown). */
+/** Close the RAG pool if it was constructed (tests/shutdown, Q2.4). */
 export async function closeRagPool(): Promise<void> {
-	await ragSql.end();
+	if (cachedRagPool === null) return;
+	const pool = cachedRagPool;
+	cachedRagPool = null;
+	await pool.end();
 }
+
+export const __test = { ragPool };

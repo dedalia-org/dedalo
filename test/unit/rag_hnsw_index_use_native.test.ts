@@ -30,11 +30,14 @@ import {
 	ensureRagSchema,
 	PGVECTOR_ITERATIVE_SCAN_SQL,
 	queryDense,
-	ragSql,
 	upsertEmbeddingRows,
+	__test as vectorStoreTest,
 } from '../../src/ai/rag/vector_store.ts';
+
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+
+const { ragPool } = vectorStoreTest;
 
 const SECTION = 'zzhnsw1';
 const MINORITY = 'zzhnsw2';
@@ -54,9 +57,10 @@ function childOf(model: string): string {
 
 /** The partition the registry holds for a model, or null. */
 async function registeredChild(model: string): Promise<string | null> {
-	const rows = (await ragSql.unsafe('SELECT partition FROM rag_model_partition WHERE model = $1', [
-		model,
-	])) as { partition: string }[];
+	const rows = (await ragPool().unsafe(
+		'SELECT partition FROM rag_model_partition WHERE model = $1',
+		[model],
+	)) as { partition: string }[];
 	return rows[0]?.partition ?? null;
 }
 
@@ -89,7 +93,7 @@ function rowFor(
 }
 
 async function planOf(query: BuiltQuery): Promise<string> {
-	return ragSql.begin(async (transaction) => {
+	return ragPool().begin(async (transaction) => {
 		await transaction.unsafe('SET LOCAL enable_seqscan = off');
 		await transaction.unsafe('SET LOCAL enable_sort = off');
 		const rows = (await transaction.unsafe(
@@ -109,13 +113,13 @@ async function planOf(query: BuiltQuery): Promise<string> {
 async function dropScratchPartitions(): Promise<void> {
 	for (const { model } of CASES) {
 		if ((await registeredChild(model)) !== null) {
-			await ragSql.unsafe('SELECT rag_drop_model_partition($1)', [model]);
+			await ragPool().unsafe('SELECT rag_drop_model_partition($1)', [model]);
 		}
 		// A pre-registry run's slug-named leftover.
-		await ragSql.unsafe(
+		await ragPool().unsafe(
 			`DROP TABLE IF EXISTS "rag_embeddings_${model.toLowerCase().replace(/[^a-z0-9_]+/g, '_')}"`,
 		);
-		const left = (await ragSql.unsafe(
+		const left = (await ragPool().unsafe(
 			`SELECT count(*)::int AS n FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
 			  WHERE i.inhparent = 'rag_embeddings'::regclass
 			    AND pg_get_expr(c.relpartbound, c.oid) = format('FOR VALUES IN (%s)', quote_literal($1::text))`,
@@ -179,7 +183,7 @@ describe('dense queries are answered by the partition HNSW index', () => {
 		expect(plan).toContain(`${childOf(model)}_hnsw_idx`);
 		// Forced through the index, under runDense's own scan settings.
 		const query = buildDenseSearch(model, vector, 5, undefined, [MINORITY]);
-		const viaIndex = (await ragSql.begin(async (transaction) => {
+		const viaIndex = (await ragPool().begin(async (transaction) => {
 			await transaction.unsafe('SET LOCAL enable_seqscan = off');
 			await transaction.unsafe('SET LOCAL enable_sort = off');
 			await applyDenseScanSettings(transaction, query.limit);
@@ -199,7 +203,7 @@ describe('dense queries are answered by the partition HNSW index', () => {
 		// FORCED through the index (seq scans and sorts priced out, runDense's own
 		// scan settings) and the plan asserted in the same transaction — on the
 		// small fixture an unforced planner would answer from a seq scan.
-		const { plan, rows } = await ragSql.begin(async (transaction) => {
+		const { plan, rows } = await ragPool().begin(async (transaction) => {
 			await transaction.unsafe('SET LOCAL enable_seqscan = off');
 			await transaction.unsafe('SET LOCAL enable_sort = off');
 			await applyDenseScanSettings(transaction, query.limit);
@@ -227,7 +231,7 @@ describe('dense queries are answered by the partition HNSW index', () => {
 
 describe('pgvector below 0.8 is refused, never silently short (rag.store_unsupported)', () => {
 	test('the version predicate compares numerically, in real SQL', async () => {
-		const rows = (await ragSql.unsafe(
+		const rows = (await ragPool().unsafe(
 			`SELECT extversion, ${PGVECTOR_ITERATIVE_SCAN_SQL} AS ok
 			FROM (VALUES ('0.7.4'), ('0.8.0'), ('0.8.3'), ('0.10.1'), ('1.0.0')) AS v(extversion)
 			ORDER BY 1`,
@@ -265,7 +269,7 @@ describe('pgvector below 0.8 is refused, never silently short (rag.store_unsuppo
 	test('the REAL statement against a pre-0.8 pg_extension: refused, iterative scan never set', async () => {
 		// The statement reads `pg_extension` unqualified; a temp table of that name
 		// ahead of pg_catalog plays the installed versions, on the real server.
-		const outcome = await ragSql.begin(async (transaction) => {
+		const outcome = await ragPool().begin(async (transaction) => {
 			await transaction.unsafe('SET LOCAL search_path = pg_temp, pg_catalog, public');
 			await transaction.unsafe(
 				// same column types as the catalog's: a statement prepared earlier on
@@ -305,7 +309,7 @@ describe('pgvector below 0.8 is refused, never silently short (rag.store_unsuppo
 	});
 
 	test('the installed pgvector (>= 0.8) gets the iterative scan in the same transaction', async () => {
-		const setting = await ragSql.begin(async (transaction) => {
+		const setting = await ragPool().begin(async (transaction) => {
 			await applyDenseScanSettings(transaction, 10);
 			const rows = (await transaction.unsafe(
 				"SELECT current_setting('hnsw.iterative_scan') AS iterative_scan",

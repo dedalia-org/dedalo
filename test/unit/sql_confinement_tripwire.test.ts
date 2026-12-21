@@ -10,7 +10,8 @@
  *       plus the two sanctioned separate pools (RAG pgvector DB, MariaDB
  *       diffusion target). Everything else uses the exported `sql` proxy /
  *       tx helpers — which is what makes parameterization and pool lifecycle
- *       structurally uniform.
+ *       structurally uniform. Outside `src/core/db/`, no file may construct a
+ *       SQL client at module scope (plan Q2.4).
  *   T2  matrix_* / dd_ontology DML lives in the src/core/db WRITER HOMES — one
  *       per table FAMILY, each pinned to its own family (matrix_write.ts: the
  *       record tables + matrix_updates; time_machine.ts: matrix_time_machine;
@@ -72,6 +73,7 @@ import {
 	getOrderedSubtree,
 	getPropertiesByTipo,
 } from '../../src/core/ontology/resolver.ts';
+import type { AstNode } from '../helpers/ast_walk.ts';
 import {
 	BRAND_MINT_HOME,
 	brandCastsOf,
@@ -132,6 +134,59 @@ const NEW_SQL_ALLOWLIST = new Set<string>([
 	'src/diffusion/targets/mariadb/db.ts', // sanctioned: MariaDB publication target
 ]);
 
+/**
+ * Does `source` construct a Bun SQL client (`new SQL(…)` under any local name
+ * imported from `'bun'`, or `new Bun.SQL(…)`) outside every function body (Q2.4)?
+ */
+function constructsSqlAtModuleScope(source: string): boolean {
+	const parsed = parseSource(source);
+	if (parsed === null) return false;
+	const program = (parsed.program ?? parsed) as AstNode;
+	const sqlNames = new Set<string>();
+	const body = (program.body ?? []) as AstNode[];
+	for (const statement of body) {
+		if (statement.type !== 'ImportDeclaration') continue;
+		if ((statement.source as AstNode | undefined)?.value !== 'bun') continue;
+		for (const binding of (statement.specifiers ?? []) as AstNode[]) {
+			if (binding.type !== 'ImportSpecifier') continue;
+			const imported = binding.imported as AstNode;
+			if (imported.name === 'SQL') sqlNames.add(String((binding.local as AstNode).name));
+		}
+	}
+	const isSqlCallee = (callee: AstNode): boolean =>
+		(callee.type === 'Identifier' && sqlNames.has(String(callee.name))) ||
+		(callee.type === 'MemberExpression' &&
+			(callee.object as AstNode).type === 'Identifier' &&
+			(callee.object as AstNode).name === 'Bun' &&
+			(callee.property as AstNode).type === 'Identifier' &&
+			(callee.property as AstNode).name === 'SQL');
+	let found = false;
+	const visit = (node: unknown, deferred: boolean): void => {
+		if (found) return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, deferred);
+			return;
+		}
+		if (node === null || typeof node !== 'object') return;
+		const ast = node as AstNode;
+		if (!deferred && ast.type === 'NewExpression' && isSqlCallee(ast.callee as AstNode)) {
+			found = true;
+			return;
+		}
+		const inside =
+			deferred ||
+			/^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod)$/.test(
+				ast.type,
+			);
+		for (const [key, child] of Object.entries(ast)) {
+			if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue;
+			if (typeof child === 'object') visit(child, inside);
+		}
+	};
+	visit(program, false);
+	return found;
+}
+
 describe('T1 — Postgres connection ownership', () => {
 	test('`new SQL(` appears only in the sanctioned pool owners', () => {
 		const violations: string[] = [];
@@ -146,6 +201,35 @@ describe('T1 — Postgres connection ownership', () => {
 			violations,
 			`Unsanctioned SQL pool construction. Use the exported proxy/tx helpers from the src/core/db/postgres.ts facade (or, for a genuinely separate datastore, add the file here WITH justification): ${violations.join(', ')}`,
 		).toEqual([]);
+	});
+
+	test('no module-scope new SQL( outside src/core/db/ (Q2.4)', () => {
+		const files = sourceFiles();
+		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
+		const violations = files.filter(
+			(file) => !file.startsWith('src/core/db/') && constructsSqlAtModuleScope(read(file)),
+		);
+		expect(
+			violations,
+			`Module-scope SQL pool construction outside src/core/db/ connects on import instead of lazily on first use (Q2.4): ${violations.join(', ')}`,
+		).toEqual([]);
+		// Positive controls: every module-scope spelling fires.
+		for (const planted of [
+			"import { SQL } from 'bun'; export const c = new SQL({});",
+			"import { SQL as Pg } from 'bun'; const c = new Pg({});",
+			'const c = new Bun.SQL({});',
+		]) {
+			expect({ planted, builds: constructsSqlAtModuleScope(planted) }).toEqual({
+				planted,
+				builds: true,
+			});
+		}
+		// Negative control: constructing inside a function is lazy and permitted.
+		expect(
+			constructsSqlAtModuleScope(
+				"import { SQL } from 'bun'; export function pool() { return new SQL({}); }",
+			),
+		).toBe(false);
 	});
 });
 

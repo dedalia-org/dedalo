@@ -96,6 +96,10 @@ const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
  * it here WITH justification that it carries no request identity.
  */
 const ALLOWLISTED_MODULE_LET = new Set<string>([
+	// Lazy RAG pgvector pool (Q2.4, 2026-12-21): constructed on first RAG access via ragPool(),
+	// holds connections only — no principal, no language, no record; cleared and closed by
+	// closeRagPool().
+	'ai/rag/vector_store.ts:cachedRagPool',
 	// The public-tier reconcile's run line (P2-14, 2026-12-20): the tail promise that serializes
 	// this process's public-tier runs, so concurrent runs never stack MariaDB probes on the target
 	// pools publish and delete share. Holds no data and no identity — only "the run before this

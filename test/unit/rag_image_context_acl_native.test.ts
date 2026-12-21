@@ -38,7 +38,12 @@ import { DeterministicMultimodalProvider } from '../../src/ai/rag/multimodal_emb
 import { ObjectRetrieval } from '../../src/ai/rag/object_retrieval.ts';
 import { aclFilterCandidates, semanticSearch } from '../../src/ai/rag/retrieval.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
-import { deleteRecordChunks, queryDense, ragSql } from '../../src/ai/rag/vector_store.ts';
+import {
+	deleteRecordChunks,
+	queryDense,
+	__test as vectorStoreTest,
+} from '../../src/ai/rag/vector_store.ts';
+
 import {
 	getPermissions,
 	type Principal,
@@ -53,6 +58,8 @@ import {
 	removeReadDoorIdentityFixture,
 } from '../helpers/read_door_identity_fixture.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
+
+const { ragPool } = vectorStoreTest;
 
 process.env.DEDALO_RAG_ENABLED = 'true';
 const PRIOR_EMBEDDING_PROVIDER = process.env.DEDALO_RAG_EMBEDDING_PROVIDER;
@@ -119,7 +126,7 @@ async function sweep(): Promise<void> {
 
 /** The stored chunk_meta of one record's image row. */
 async function storedMeta(sectionId: number): Promise<Record<string, unknown>> {
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		'SELECT chunk_meta FROM rag_embeddings WHERE section_tipo = $1 AND section_id = $2 AND model = $3',
 		[SECTION, sectionId, IMAGE_MODEL],
 	)) as { chunk_meta: unknown }[];
@@ -145,7 +152,7 @@ beforeAll(async () => {
 	}
 	// LEGACY: the shape every image row had before the law — context, no contributors.
 	const { contributors: _dropped, ...legacyMeta } = await storedMeta(LEGACY);
-	await ragSql.unsafe(
+	await ragPool().unsafe(
 		'UPDATE rag_embeddings SET chunk_meta = $4::jsonb WHERE section_tipo = $1 AND section_id = $2 AND model = $3',
 		[SECTION, LEGACY, IMAGE_MODEL, JSON.stringify(legacyMeta)],
 	);
@@ -216,7 +223,7 @@ describe('RCD-08 — image context is gated per contributing role component', ()
 		// As a SEED too: its context would be the hybrid lexical query.
 		expect(await similar(SUPERUSER, LEGACY, 'hybrid')).toEqual([]);
 		// The next index pass rewrites it (img_v3 hash), and then it is served.
-		await ragSql.unsafe(
+		await ragPool().unsafe(
 			'UPDATE rag_embeddings SET source_hash = $4 WHERE section_tipo = $1 AND section_id = $2 AND model = $3',
 			[SECTION, LEGACY, IMAGE_MODEL, 'img_v2-stale'],
 		);

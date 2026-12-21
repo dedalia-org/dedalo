@@ -12,10 +12,12 @@
  */
 
 import { assertTestRagDatabase } from '../../src/ai/rag/test_rag_db.ts';
-import { ensureRagSchema, ragSql } from '../../src/ai/rag/vector_store.ts';
+import { ensureRagSchema, __test as vectorStoreTest } from '../../src/ai/rag/vector_store.ts';
+
+const { ragPool } = vectorStoreTest;
 
 async function partitionOf(model: string): Promise<string | null> {
-	const rows = (await ragSql.unsafe('SELECT rag_partition_of($1) AS partition', [model])) as {
+	const rows = (await ragPool().unsafe('SELECT rag_partition_of($1) AS partition', [model])) as {
 		partition: string | null;
 	}[];
 	return rows[0]?.partition ?? null;
@@ -23,10 +25,10 @@ async function partitionOf(model: string): Promise<string | null> {
 
 /** Drop `model`'s partition (vectors, index, registry row); a model without one is a no-op. */
 export async function dropScratchModelPartition(model: string): Promise<void> {
-	await assertTestRagDatabase(ragSql, 'dropScratchModelPartition');
+	await assertTestRagDatabase(ragPool(), 'dropScratchModelPartition');
 	await ensureRagSchema();
 	if ((await partitionOf(model)) !== null) {
-		await ragSql.unsafe('SELECT rag_drop_model_partition($1)', [model]);
+		await ragPool().unsafe('SELECT rag_drop_model_partition($1)', [model]);
 	}
 	const left = await partitionOf(model);
 	if (left !== null) {

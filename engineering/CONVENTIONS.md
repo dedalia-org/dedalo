@@ -232,8 +232,8 @@ comment, or it does not merge:
    (rationale 4; `core/api/peer_warm_set.ts` `bootWarmPlan`, which states per
    facade when it is planned and why). The AI identify facade is always
    warmed: its get_proposals action has no switch of its own. Its closure holds
-   the vector store module, so until plan Q2.4 (a lazy RAG pool) a RAG-off boot
-   still constructs that SQL client (it opens no connection until a query).
+   the vector store module, which builds its pool lazily via `ragPool()` (Q2.4),
+   so a RAG-off boot constructs no SQL client.
 3. **RARELY-HIT / TOOL-SCALE lazy loading.** Per-action tool handlers and
    cold paths (delete-record media moves loading `node:fs`) defer module
    cost to first use so boot and the hot read path stay lean.

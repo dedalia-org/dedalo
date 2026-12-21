@@ -49,13 +49,16 @@ import {
 	ensureRagSchema,
 	queryDense,
 	RAG_SCHEMA_SHA256,
-	ragSql,
 	upsertEmbeddingRows,
+	__test as vectorStoreTest,
 } from '../../src/ai/rag/vector_store.ts';
+
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
+
+const { ragPool } = vectorStoreTest;
 
 const SECTION = 'zzreg1';
 const MODELS = [
@@ -130,7 +133,7 @@ function row(model: string, dimension: number, sectionId: number): EmbeddingRow 
 async function partitionOf(
 	model: string,
 ): Promise<{ partition: string; dimension: number } | null> {
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		'SELECT partition, dimension FROM rag_model_partition WHERE model = $1',
 		[model],
 	)) as Array<{ partition: string; dimension: number }>;
@@ -138,7 +141,7 @@ async function partitionOf(
 }
 
 async function rowsOf(model: string): Promise<number[]> {
-	const rows = (await ragSql.unsafe(
+	const rows = (await ragPool().unsafe(
 		'SELECT section_id FROM rag_embeddings WHERE model = $1 AND section_tipo = $2 ORDER BY section_id',
 		[model, SECTION],
 	)) as Array<{ section_id: number }>;
@@ -146,7 +149,7 @@ async function rowsOf(model: string): Promise<number[]> {
 }
 
 async function stamp(): Promise<string | null> {
-	const rows = (await ragSql.unsafe('SELECT sha256 FROM rag_schema_meta')) as Array<{
+	const rows = (await ragPool().unsafe('SELECT sha256 FROM rag_schema_meta')) as Array<{
 		sha256: string | null;
 	}>;
 	return rows[0]?.sha256 ?? null;
@@ -158,16 +161,16 @@ async function legacyChild(
 	shape: { indexDimension: number | null; rowDimension: number | null },
 ): Promise<string> {
 	const child = slugChild(model);
-	await ragSql.unsafe(
+	await ragPool().unsafe(
 		`CREATE TABLE "${child}" PARTITION OF rag_embeddings FOR VALUES IN ('${model}')`,
 	);
 	if (shape.indexDimension !== null) {
-		await ragSql.unsafe(
+		await ragPool().unsafe(
 			`CREATE INDEX "${child}_hnsw_idx" ON "${child}" USING hnsw ((embedding::vector(${shape.indexDimension})) vector_cosine_ops)`,
 		);
 	}
 	if (shape.rowDimension !== null) {
-		await ragSql.unsafe(
+		await ragPool().unsafe(
 			`INSERT INTO rag_embeddings (section_tipo, section_id, component_tipo, lang, chunk_index, provider, model, dimension, embedding, source_hash)
 			 VALUES ($1, 5, 'zzregt1', 'lg-nolan', 0, 'zzreg', $2, $3, $4::vector, $5)`,
 			[
@@ -184,7 +187,7 @@ async function legacyChild(
 
 /** Re-apply the schema file now, as an upgrade would (eager adoption runs). */
 async function reapplySchema(): Promise<void> {
-	await ragSql.unsafe('UPDATE rag_schema_meta SET sha256 = NULL');
+	await ragPool().unsafe('UPDATE rag_schema_meta SET sha256 = NULL');
 	await ensureRagSchema();
 }
 
@@ -379,7 +382,7 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 
 		test('two first writes of one fresh model, racing, register it ONCE and both land', async () => {
 			await Promise.all([1, 2, 3, 4].map((id) => upsertEmbeddingRows([row('zzreg-race', 8, id)])));
-			const registered = (await ragSql.unsafe(
+			const registered = (await ragPool().unsafe(
 				'SELECT count(*)::int AS n FROM rag_model_partition WHERE model = $1',
 				['zzreg-race'],
 			)) as { n: number }[];
@@ -403,7 +406,7 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 				code: 'rag.dimension_mismatch',
 			});
 			expect((await queryDense('zzreg-dim', vector(8, 3), 5)).length).toBe(1);
-			await ragSql.unsafe('SELECT rag_drop_model_partition($1)', ['zzreg-dim']);
+			await ragPool().unsafe('SELECT rag_drop_model_partition($1)', ['zzreg-dim']);
 			await upsertEmbeddingRows([row('zzreg-dim', 16, 4)]);
 			expect(await partitionOf('zzreg-dim')).toMatchObject({ dimension: 16 });
 			expect(await rowsOf('zzreg-dim')).toEqual([4]);
@@ -447,8 +450,8 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 				code: 'rag.dimension_mismatch',
 			});
 			expect(await partitionOf('zzreg-lazy')).toBeNull();
-			await ragSql.unsafe('SELECT rag_drop_model_partition($1)', ['zzreg-lazy']);
-			const left = (await ragSql.unsafe('SELECT to_regclass($1) AS child', [child])) as {
+			await ragPool().unsafe('SELECT rag_drop_model_partition($1)', ['zzreg-lazy']);
+			const left = (await ragPool().unsafe('SELECT to_regclass($1) AS child', [child])) as {
 				child: string | null;
 			}[];
 			expect(left[0]?.child).toBeNull();
@@ -457,7 +460,7 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 
 	describe('the upgrade path of an existing install', () => {
 		test('concurrent upgraders all succeed and land on one stamp', async () => {
-			await ragSql.unsafe('UPDATE rag_schema_meta SET sha256 = NULL');
+			await ragPool().unsafe('UPDATE rag_schema_meta SET sha256 = NULL');
 			await Promise.all([ensureRagSchema(), ensureRagSchema(), ensureRagSchema()]);
 			expect(await stamp()).toBe(RAG_SCHEMA_SHA256);
 		});
@@ -469,14 +472,14 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 			expect(registeredBefore?.partition).toMatch(/^rag_embeddings_p\d+$/);
 			// Rebuild the pre-registry shape: no version table, no registry, no resolver or
 			// drop door, the OLD slug provisioner — and a slug partition holding vectors.
-			await ragSql.unsafe('DROP TABLE rag_schema_meta');
-			await ragSql.unsafe('DROP TABLE rag_model_partition');
-			await ragSql.unsafe('DROP FUNCTION rag_partition_of(text)');
-			await ragSql.unsafe('DROP FUNCTION rag_drop_model_partition(text)');
-			await ragSql.unsafe('DROP FUNCTION rag_legacy_partition_dimension(regclass)');
-			await ragSql.unsafe(PRE_REGISTRY_PROVISIONER);
-			await ragSql.unsafe('SELECT rag_create_model_partition($1, $2)', ['zzreg-v1', 8]);
-			await ragSql.unsafe(
+			await ragPool().unsafe('DROP TABLE rag_schema_meta');
+			await ragPool().unsafe('DROP TABLE rag_model_partition');
+			await ragPool().unsafe('DROP FUNCTION rag_partition_of(text)');
+			await ragPool().unsafe('DROP FUNCTION rag_drop_model_partition(text)');
+			await ragPool().unsafe('DROP FUNCTION rag_legacy_partition_dimension(regclass)');
+			await ragPool().unsafe(PRE_REGISTRY_PROVISIONER);
+			await ragPool().unsafe('SELECT rag_create_model_partition($1, $2)', ['zzreg-v1', 8]);
+			await ragPool().unsafe(
 				`INSERT INTO rag_embeddings (section_tipo, section_id, component_tipo, lang, chunk_index, provider, model, dimension, embedding, source_hash)
 				 VALUES ($1, 5, 'zzregt1', 'lg-nolan', 0, 'zzreg', 'zzreg-v1', 8, $2::vector, $3)`,
 				[SECTION, JSON.stringify(vector(8, 5)), '0'.repeat(64)],

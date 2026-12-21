@@ -755,20 +755,21 @@ describe('the kill-switch answers BEFORE the AI peer loads (Q2.3, measured)', ()
 		expect(loaded).toContain('src/ai/api/reconcile.ts');
 	});
 
-	test('the reconcile closure builds no SQL client at module scope; the vector store does (positive control)', () => {
+	test('neither the reconcile closure nor the vector store builds a SQL client at module scope (Q2.4)', () => {
 		for (const file of RECONCILE_AI) {
 			expect({ file, builds: constructsSqlAtModuleScope(file, sources.get(file) ?? '') }).toEqual({
 				file,
 				builds: false,
 			});
 		}
-		// The REAL vector store, the client a RAG-off process must not build (until Q2.4 it does).
+		// Q2.4: vector_store.ts builds its pool lazily inside ragPool(), so a RAG-off process
+		// constructs no SQL client when the always-warmed identify facade loads it.
 		expect(
 			constructsSqlAtModuleScope(
 				'src/ai/rag/vector_store.ts',
 				sources.get('src/ai/rag/vector_store.ts') ?? '',
 			),
-		).toBe(true);
+		).toBe(false);
 		// Every spelling of the constructor; one built inside a function is not module scope.
 		for (const planted of [
 			"import { SQL } from 'bun'; export const c = new SQL({ max: 4 });",
@@ -887,9 +888,9 @@ describe('the boot warm plan (Q2.6): what the warm-up evaluates beside core', ()
 	 * The AI modules an all-switches-off boot evaluates, PINNED (exact; shrink by
 	 * editing, never grow): the always-warmed identify facade's closure, whose
 	 * vision source shares the agent's model catalog and providers and whose
-	 * neighbour vote holds the vector store. Plan Q2.4 (a lazy RAG pool) makes
-	 * evaluating the vector store construct nothing; a module joining this set is
-	 * red until it is reasoned in here.
+	 * neighbour vote holds the vector store. Since Q2.4 (lazy `ragPool()`),
+	 * evaluating the vector store constructs no SQL client; a module joining this
+	 * set is red until it is reasoned in here.
 	 */
 	const RAG_OFF_WARM_AI = [
 		'src/ai/agent/anthropic_provider.ts',

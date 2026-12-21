@@ -46,7 +46,7 @@
 		"src/ai/rag/role_reader.ts": 1,
 		"src/ai/rag/test_rag_db.ts": 9,
 		"src/ai/rag/types.ts": 3,
-		"src/ai/rag/vector_store.ts": 15,
+		"src/ai/rag/vector_store.ts": 14,
 		"src/config/catalog/maintenance.ts": 2,
 		"src/config/catalog/media.ts": 1,
 		"src/config/catalog_types.ts": 1,
@@ -919,7 +919,7 @@
 	},
 	"summary": {
 		"files": 914,
-		"total": 3933
+		"total": 3932
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -1223,7 +1223,6 @@
 			"exports:ensureModelPartitionTyped",
 			"exports:ensureRagSchema",
 			"exports:ragEndpoint",
-			"exports:ragSql",
 			"exports:runDense",
 			"types:BuiltQuery"
 		],

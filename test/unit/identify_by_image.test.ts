@@ -44,7 +44,12 @@ import {
 	type MultimodalEmbeddingProvider,
 } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import type { Candidate, EmbeddingRow } from '../../src/ai/rag/types.ts';
-import { deleteRecordChunks, ragSql, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
+import {
+	deleteRecordChunks,
+	upsertEmbeddingRows,
+	__test as vectorStoreTest,
+} from '../../src/ai/rag/vector_store.ts';
+
 import { config } from '../../src/config/config.ts';
 import { envSnapshot } from '../../src/config/env.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
@@ -65,6 +70,8 @@ import { ProfileError, parseProfile } from '../../src/core/identify/profile.ts';
 import { getSectionMapValue } from '../../src/core/ontology/section_map.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
+
+const { ragPool } = vectorStoreTest;
 
 // The action is behind both switches; the live half needs them ON. (A test file
 // may touch process.env — the config tripwire scans src/, and this is how
@@ -793,7 +800,7 @@ try {
 	console.warn('[identify_by_image] matrix database unavailable — the live gates are SKIPPED');
 }
 try {
-	await ragSql.unsafe('SELECT 1 FROM rag_embeddings LIMIT 1');
+	await ragPool().unsafe('SELECT 1 FROM rag_embeddings LIMIT 1');
 	haveRagDb = true;
 } catch {
 	console.warn(
@@ -918,7 +925,7 @@ describe.if(LIVE)('identify_by_image — the live stack', () => {
 
 	test('nothing is written and nothing is left behind by an identify call', async () => {
 		const countVectors = async (): Promise<number> => {
-			const rows = (await ragSql.unsafe(
+			const rows = (await ragPool().unsafe(
 				'SELECT count(*)::int AS n FROM rag_embeddings WHERE model = $1',
 				[MODEL],
 			)) as { n: number }[];

@@ -13,7 +13,7 @@
 			"kind": "structural",
 			"tier": "db",
 			"invariant": "TOTAL — Tiered SQL confinement (T1–T5,",
-			"findings": ["DEC-09", "GATE-16", "P1-15", "P2-11", "Q5.1", "S2-18", "S2-19"],
+			"findings": ["DEC-09", "GATE-16", "P1-15", "P2-11", "Q2.4", "Q5.1", "S2-18", "S2-19"],
 			"not_hermetic_reason": "The T1/T3/T4 halves are pure source scans, but the T3 behavioural half writes and queries scratch ontology rows in the live matrix Postgres, so the file as a whole cannot go hermetic without splitting the accessor-semantics tests out"
 		},
 		{
@@ -1588,7 +1588,7 @@
 			"kind": "spelling",
 			"tier": "hermetic",
 			"invariant": "The PEERS (`src/ai/`, `src/diffusion/`, `src/external/`) cost nothing at boot: core reaches each only lazily, through its `<peer>/api/`…",
-			"findings": ["P3-24", "Q2.1", "Q2.3", "Q2.6"]
+			"findings": ["P3-24", "Q2.1", "Q2.3", "Q2.4", "Q2.6"]
 		},
 		{
 			"id": "pg_quote_tripwire",

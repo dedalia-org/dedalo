@@ -2779,11 +2779,20 @@ describe('rule 9 — a bun test run without the preload opens no database', () =
 		}
 	}, 60_000);
 
-	test('the side pools refuse unarmed too: the vector store (built at import) and a MariaDB target', () => {
+	test('the side pools refuse unarmed too: the vector store (lazy on first use) and a MariaDB target', () => {
+		const ragIdle = runOutsideRepo(
+			null,
+			FALLBACK_DB,
+			`const { closeRagPool } = await import(${JSON.stringify(join(REPO_ROOT, 'src/ai/rag/vector_store.ts'))}); await closeRagPool(); console.log('IMPORTED LAZILY');`,
+		);
+		expect(ragIdle.out).toContain('IMPORTED LAZILY');
+		expect(ragIdle.out).not.toContain('REFUSING to open vector database');
+		expect(ragIdle.out).not.toContain('CONNECTED TO');
+		expect(ragIdle.exit).toBe(0);
 		const rag = runOutsideRepo(
 			null,
 			FALLBACK_DB,
-			`await import(${JSON.stringify(join(REPO_ROOT, 'src/ai/rag/vector_store.ts'))}); console.log('CONNECTED TO rag');`,
+			`const { __test } = await import(${JSON.stringify(join(REPO_ROOT, 'src/ai/rag/vector_store.ts'))}); __test.ragPool(); console.log('CONNECTED TO rag');`,
 		);
 		expect(rag.out).toContain("REFUSING to open vector database '");
 		expect(rag.out).not.toContain('CONNECTED TO');
