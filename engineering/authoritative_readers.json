@@ -28,6 +28,20 @@
 			"test": "test/unit/temporal_scratch_rmw_native.test.ts",
 			"answer": "throw",
 			"reads": "the staged set a temporal save merges its delta into and writes back: an unreadable or corrupt scratch row is never 'nothing staged', which would replace every staged pick with the client's page (audit P2-10)"
+		},
+		{
+			"door": "src/core/update/status.ts",
+			"export": "readRestorePointListing",
+			"test": "test/unit/restore_points_listing_native.test.ts",
+			"answer": "throw",
+			"reads": "the restore points the restore and delete doors resolve a name against and the retention prune deletes from: an unlistable backup root is never 'none'"
+		},
+		{
+			"door": "src/core/update/status.ts",
+			"export": "readRestorePoints",
+			"test": "test/unit/restore_points_listing_native.test.ts",
+			"answer": "throw",
+			"reads": "the same listing, its points only (code_restore.ts, boot_confirm.ts retention)"
 		}
 	]
 }

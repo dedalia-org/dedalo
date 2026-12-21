@@ -319,6 +319,10 @@ Merged since the last release; these ship with the next one.
 
     When you click into a field, Dédalo asks the server whether another user is editing it. That answer arrives a moment later. If you had already moved to another field and the first field turned out to be in use, the late answer took the cursor out of the field you were typing in. It also opened a warning about the field you had left, and could later move the cursor back there. Now an answer only acts while its field is still the one you are in. See [events](./core/events.md#activate_component).
 
+- **A password reset that succeeded is no longer reported as refused when the confirmation email fails.**
+
+    After resetting a password with an emailed code, Dédalo emails the account owner that the password was changed. If that email could not be sent, the reset was reported as refused (and logged as a refused attempt), although the new password was already in place. The reset now reports success, and its activity record says whether the "password changed" email was sent, could not be sent, or had no address to go to.
+
 - **A staging field (search or tool form) no longer loses picks when two saves overlap, and refuses a save its store could not keep.**
 
     Two saves of the same staging field arriving together each kept their own pick and could
@@ -1917,6 +1921,10 @@ Merged since the last release; these ship with the next one.
 
     A pending-unpublish record that carries no publication address could never be completed, but it was retried on every pass and never marked: it now records why it is stuck, so it stops counting as fresh work. And when a published file was removed but the folder could not be flushed to disk afterwards, the outcome said "unlink failed"; it now says that the removal happened but was not made durable, and the retry makes it durable before it reports the record unpublished.
 
+- **A failed GeoIP download can no longer delete the country database another server just installed.**
+
+    Servers that share one GeoIP folder (several instances, containers on one volume) each download the country database and publish it under one shared name. A download that failed while writing its checksum removed the shared database by name, which could be the good copy another server had just published, and it computed that checksum from the shared file rather than from the bytes it had downloaded. A download now computes the checksum from its own file before publishing anything, and on failure removes only the file it published itself. A download that stops early (size limit, stall) also closes the connection and leaves no timers running.
+
 - **install.sh gives the checkout owner's dependency install none of root's environment, and completes a half-filled node_modules.**
 
     Run with `sudo` in a checkout that is not root's, `install.sh` installs the installer's
@@ -1930,6 +1938,12 @@ Merged since the last release; these ship with the next one.
     install every time: Bun finishes a half-filled `node_modules` and leaves a whole one as it
     is. An empty
     `--offline-bun` (its variable unset) is refused instead of being replaced by a download.
+
+- **After a data restore, media is no longer copied to publication hosts when the media index could not be rebuilt.**
+
+    After a data restore, Dédalo rebuilds the published-media index and then copies it to every copy-mode publication host. The copy ran even when the index rebuild had failed or was postponed, so hosts could receive the pre-restore state. The copy now waits for a completed rebuild: when the rebuild did not complete, the copy only reports what it would do, and the restore report lists it as deferred and still to decide.
+
+    Wire contract: `WC-2026-12-20-post-restore-dependency-deferred`.
 
 - **Checking the publication database no longer ties up the connections publishing needs.**
 
@@ -1952,6 +1966,12 @@ Merged since the last release; these ship with the next one.
     Now an unreadable vector database stops the check with `rag.store_unavailable` ("The vector database could not be read") and queues nothing; run it again once the database answers. If only some sections could be read, the Maintenance check reports the others, marks the unreadable ones as skipped, and shows the run as deferred. The report counts only markers that were really written, and lists the ones that failed as `failed`. `rag_drain --reconcile` exits with status 1 when a marker could not be written, as `--reindex` already did. See [semantic search](./administration/ai/rag_cookbook.md).
 
     Wire contract: `WC-2026-12-20-rag-reconcile-store-unavailable`.
+
+- **One unreadable restore point no longer makes every restore point disappear.**
+
+    The code-update panel, the restore and delete actions and the automatic clean-up all read the list of restore points. If one restore point could not be read, or the backup folder could not be listed, the list came back empty, as if the installation had none. Now an unreadable restore point is left out and named in a new "restore points" line of the panel, the others are still listed, and an unreadable backup folder is reported instead of read as empty.
+
+    Wire contract: `WC-2026-12-20-update-status-restore-points-check`.
 
 - **The retention dry run now counts the finished publication jobs it would delete.**
 
@@ -3476,7 +3496,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 124 entries"
+??? note "Wire contract — 126 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3595,6 +3615,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-dataframe-new-frame-one-save`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
     - `WC-2026-12-20-note-render-class`
+    - `WC-2026-12-20-post-restore-dependency-deferred`
     - `WC-2026-12-20-projects-picker-record-allowlist`
     - `WC-2026-12-20-public-tier-scan-too-slow`
     - `WC-2026-12-20-rag-partition-registry`
@@ -3602,6 +3623,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-save-order-scoped-slots`
     - `WC-2026-12-20-section-map-empty-role-fallback`
     - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
+    - `WC-2026-12-20-update-status-restore-points-check`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

@@ -40,11 +40,16 @@ const REAL_MAILER = { ...realMailerModule };
 /** Every sendMail call the flow makes, captured for code extraction. */
 const sentMails: { to: string; subject: string; bodyText: string }[] = [];
 let mailerResult: { ok: boolean; code?: string; msg: string } = { ok: true, msg: 'OK. Mail sent' };
+/** P2-20: the "your password was changed" notice THROWS (the mailer, or the account read). */
+let noticeThrows = false;
+const NOTICE_SUBJECT = 'Your Dédalo password was changed';
 
 mock.module('../../src/core/mailer/mailer.ts', () => ({
 	...REAL_MAILER,
 	sendMail: async (options: { to: string; subject: string; bodyText: string }) => {
 		sentMails.push({ to: options.to, subject: options.subject, bodyText: options.bodyText });
+		if (noticeThrows && options.subject === NOTICE_SUBJECT)
+			throw new Error('planted notice failure');
 		return { ...mailerResult };
 	},
 }));
@@ -164,6 +169,7 @@ afterAll(async () => {
 afterEach(() => {
 	sentMails.length = 0;
 	mailerResult = { ok: true, msg: 'OK. Mail sent' };
+	noticeThrows = false;
 	resetSessionStoreForTests();
 });
 
@@ -394,6 +400,81 @@ describe('ACTIVITY (2026-12-10) — every request, every refusal, the reset and 
 			sessions_ended: 1,
 		});
 		expect(JSON.stringify([...saves, ...logouts])).not.toContain(NEW_PASSWORD);
+	});
+});
+
+describe('P2-20 — the changed-password notice is isolated from the reset', () => {
+	const ANONYMOUS = -666;
+	const [LOG_IN, SAVE] = [1, 5];
+
+	test('N1 a notice that throws: the reset stands, answers success, and the audit says failed', async () => {
+		const { resetId, code } = await requestCode();
+		const mark = await activityMark();
+		noticeThrows = true;
+		sentMails.length = 0;
+		const confirm = await confirmPasswordReset(resetId, code, NEW_PASSWORD, IP);
+		expect(confirm).toEqual({ msg: 'Your password has been updated. You can now log in.' });
+		// The floor: the notice WAS attempted (and threw).
+		expect(sentMails.map((mail) => mail.subject)).toEqual([NOTICE_SUBJECT]);
+		expect(await Bun.password.verify(NEW_PASSWORD, await storedPasswordHash(scratchUserId))).toBe(
+			true,
+		);
+		const saves = await activityRowsSince(mark, SAVE, scratchUserId, { atLeast: 1 });
+		expect(saves.map((row) => [row.data.action, row.data.notice])).toEqual([
+			['password_reset', 'failed'],
+		]);
+		const denied = (await activityRowsSince(mark, LOG_IN, ANONYMOUS)).filter(
+			(row) => row.data.result === 'reset_denied',
+		);
+		expect(denied).toEqual([]);
+	});
+
+	test('N2 a notice that was sent: the audit says sent', async () => {
+		const { resetId, code } = await requestCode();
+		const mark = await activityMark();
+		await confirmPasswordReset(resetId, code, NEW_PASSWORD, IP);
+		const saves = await activityRowsSince(mark, SAVE, scratchUserId, { atLeast: 1 });
+		expect(saves.map((row) => row.data.notice)).toEqual(['sent']);
+	});
+
+	test('N3 a mailer that refuses the notice: the reset stands, the audit says failed', async () => {
+		const { resetId, code } = await requestCode();
+		const mark = await activityMark();
+		mailerResult = { ok: false, code: 'mail.refused', msg: 'planted refusal' };
+		sentMails.length = 0;
+		const confirm = await confirmPasswordReset(resetId, code, NEW_PASSWORD, IP);
+		expect(confirm).toEqual({ msg: 'Your password has been updated. You can now log in.' });
+		expect(sentMails.map((mail) => mail.subject)).toEqual([NOTICE_SUBJECT]);
+		const saves = await activityRowsSince(mark, SAVE, scratchUserId, { atLeast: 1 });
+		expect(saves.map((row) => row.data.notice)).toEqual(['failed']);
+	});
+
+	test('N4 an account left with no address: the reset stands, the audit says no_address', async () => {
+		const { resetId, code } = await requestCode();
+		// the address goes AFTER the code was sent to it (the account edited in between)
+		await sql.unsafe(
+			`UPDATE matrix_users SET string = string - 'dd134' WHERE section_tipo = $1 AND section_id = $2`,
+			[USERS_SECTION_TIPO, scratchUserId],
+		);
+		try {
+			const mark = await activityMark();
+			sentMails.length = 0;
+			const confirm = await confirmPasswordReset(resetId, code, NEW_PASSWORD, IP);
+			expect(confirm).toEqual({ msg: 'Your password has been updated. You can now log in.' });
+			expect(sentMails).toEqual([]);
+			const saves = await activityRowsSince(mark, SAVE, scratchUserId, { atLeast: 1 });
+			expect(saves.map((row) => row.data.notice)).toEqual(['no_address']);
+		} finally {
+			await sql.unsafe(
+				`UPDATE matrix_users SET string = jsonb_set(string, '{dd134}', $3::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[
+					USERS_SECTION_TIPO,
+					scratchUserId,
+					JSON.stringify([{ id: 1, lang: 'lg-nolan', value: EMAIL }]),
+				],
+			);
+		}
 	});
 });
 

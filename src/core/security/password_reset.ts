@@ -46,7 +46,8 @@
  *   - a refused CONFIRM → 'LOG IN', actor ANONYMOUS_USER_ID, `result:'reset_denied'`
  *     + the refusal code (a code-guessing run is visible like failed logins);
  *   - a successful CONFIRM → 'SAVE' on dd133, actor = the account (it reset its own
- *     password), like root_password_reset's operator row.
+ *     password), like root_password_reset's operator row, with `notice` = what became of
+ *     the "your password was changed" email (sent / no_address / failed — P2-20).
  * The sessions it ends are logged by the revocation seam (revocation.ts).
  * Never the code, never the new password.
  */
@@ -56,6 +57,7 @@ import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { isJsonbStorableText } from '../db/json_codec.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
 import { ARGON2_OPTIONS } from './argon2_params.ts';
 import { LOGIN_ACTIVITY_TIPO, normalizeTiming } from './auth.ts';
@@ -401,24 +403,40 @@ async function resetUserPassword(userId: number, plaintext: string): Promise<boo
 	}
 }
 
-/** Best-effort "your password was changed" notice; failures logged, swallowed. */
-async function sendPasswordChangedNotice(userId: number): Promise<void> {
-	const rows = (await sql.unsafe(
-		`SELECT section_id, string, relation FROM matrix_users
-		 WHERE section_tipo = $1 AND section_id = $2`,
-		[USERS_SECTION_TIPO, userId],
-	)) as UserRow[];
-	const row = rows[0];
-	if (row === undefined) return;
-	const email = userEmail(row);
-	if (email === null) return;
-	const mailResult = await sendMail({
-		to: email,
-		subject: 'Your Dédalo password was changed',
-		bodyText: buildPasswordChangedBody(),
-	});
-	if (!mailResult.ok) {
-		console.error('[password_reset] notice email failed:', mailResult.code ?? 'unknown');
+/** What became of the "your password was changed" notice — recorded in the SAVE row. */
+export type PasswordChangedNotice = 'sent' | 'no_address' | 'failed';
+
+/**
+ * The "your password was changed" notice, AFTER the reset completed (P2-20). It never
+ * throws: the password is already changed, so a failure here (the account read, the mailer)
+ * must not turn the confirm into a refusal — it used to, logging `reset_denied` for a reset
+ * that had happened. Its outcome is the answer, and the audit row records it.
+ */
+async function sendPasswordChangedNotice(userId: number): Promise<PasswordChangedNotice> {
+	return (await attemptPasswordChangedNotice(userId)) ?? 'failed';
+}
+
+/** One attempt at the notice: its outcome, or null when it threw (counted, logged). */
+async function attemptPasswordChangedNotice(userId: number): Promise<PasswordChangedNotice | null> {
+	try {
+		const rows = (await sql.unsafe(
+			`SELECT section_id, string, relation FROM matrix_users
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[USERS_SECTION_TIPO, userId],
+		)) as UserRow[];
+		const email = rows[0] === undefined ? null : userEmail(rows[0]);
+		if (email === null) return 'no_address';
+		const mailResult = await sendMail({
+			to: email,
+			subject: 'Your Dédalo password was changed',
+			bodyText: buildPasswordChangedBody(),
+		});
+		if (mailResult.ok) return 'sent';
+		reportDegraded('password_reset', 'changed_notice', mailResult.code ?? 'unknown');
+		return 'failed';
+	} catch (error) {
+		reportDegraded('password_reset', 'changed_notice', error);
+		return null;
 	}
 }
 
@@ -537,11 +555,14 @@ export async function confirmPasswordReset(
 		});
 		throw error;
 	}
+	// The reset is DONE: the notice cannot change that, only say whether the owner was told.
+	const notice = await sendPasswordChangedNotice(userId);
 	await logResetActivity('SAVE', userId, clientIp, {
 		msg: 'Password reset with an emailed recovery code',
 		action: 'password_reset',
 		section_tipo: USERS_SECTION_TIPO,
 		section_id: userId,
+		notice,
 	});
 	return { msg: 'Your password has been updated. You can now log in.' };
 }
@@ -600,9 +621,8 @@ async function resetPasswordWithCode(
 	// idempotent and covers the case where that write reported ok:false.)
 	revokeAccountAccess(entry.userId, 'password reset', { keepActingSession: false });
 
-	// Notify the account owner so an unauthorized reset is noticed. Best-effort.
-	await sendPasswordChangedNotice(entry.userId);
-
+	// The owner's notice is sent by the caller, AFTER this returns: a failure inside this
+	// function is a refusal, and the notice's never is (P2-20).
 	return entry.userId;
 }
 

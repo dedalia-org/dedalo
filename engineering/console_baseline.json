@@ -189,7 +189,7 @@
 		"src/core/security/auth.ts": 10,
 		"src/core/security/frontier_scope.ts": 1,
 		"src/core/security/maintenance_mode.ts": 1,
-		"src/core/security/password_reset.ts": 13,
+		"src/core/security/password_reset.ts": 12,
 		"src/core/security/recovery_email_change.ts": 2,
 		"src/core/security/revocation.ts": 3,
 		"src/core/security/session_media.ts": 3,
@@ -276,7 +276,7 @@
 	},
 	"summary": {
 		"files": 271,
-		"total": 865
+		"total": 864
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": [
@@ -1187,7 +1187,6 @@
 			"2bc19da1d668",
 			"3a7051f8736f",
 			"5dea1436c73c",
-			"86e25445ae22",
 			"917fe1188023",
 			"a15fa50a83c8",
 			"a680e10c42b7",

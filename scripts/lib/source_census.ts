@@ -2943,7 +2943,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 1245,
+		totalCeiling: 1244,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2965,7 +2965,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		id: 'console_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3's one logger took it to 869.
 		// Lower it when the census shrinks.
-		totalCeiling: 865,
+		totalCeiling: 864,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:

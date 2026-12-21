@@ -360,7 +360,7 @@
 		"src/core/update/run/run_backup.ts": 2,
 		"src/core/update/run/start.ts": 1,
 		"src/core/update/smoke_boot.ts": 3,
-		"src/core/update/status.ts": 16,
+		"src/core/update/status.ts": 15,
 		"src/core/update/transform/definitions.ts": 2,
 		"src/core/update/transform/portalize.ts": 1,
 		"src/core/update/tree_identity.ts": 1,
@@ -453,7 +453,7 @@
 	},
 	"summary": {
 		"files": 448,
-		"total": 1245,
+		"total": 1244,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
@@ -2124,7 +2124,6 @@
 			"b80823c98bff",
 			"b878daa6ff38",
 			"c6ad6997923f",
-			"f062476f1cf9",
 			"fcfd76397705"
 		],
 		"src/core/update/transform/definitions.ts": [

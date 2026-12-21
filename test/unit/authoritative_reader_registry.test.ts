@@ -12,7 +12,7 @@
  * WHAT IS MEASURED (registry completeness, structural):
  *   R1 every entry is well-formed: a repo path for the door and the test, an export name,
  *      `answer` ∈ {throw, unavailable}, a `reads` sentence; (door, export) is unique;
- *   R2 the door module exists and EXPORTS the name (Bun's transpiler scan of the module);
+ *   R2 the door module exists and EXPORTS the name (its AST: own declarations + re-exports);
  *   R3 the test exists, is a `*_native.test.ts` under test/unit/, imports the export from the
  *      door module (Babel AST of the test, the specifier resolved to the door) AND USES it —
  *      the named binding is referenced past its import, or `<ns>.<export>` is read through a
@@ -30,14 +30,21 @@
  * not that the failure it injects is the reader's own fs/DB call — that is the entry's
  * review. Planted fixtures prove each rule reds.
  *
- * HERMETIC: reads the registry and the files it names. Imports nothing from src/.
+ * HERMETIC: reads the registry, the engine corpus (door_census engineServerFiles, floored —
+ * a door is read from it) and the test files it names. Imports nothing from src/.
  */
 
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AstNode, isNameOnly, readsProperty, walkAst } from '../helpers/ast_walk.ts';
-import { parseLinks, parseProgram, resolveSpecifier } from '../helpers/door_census.ts';
+import {
+	ENGINE_SERVER_FLOOR,
+	engineServerFiles,
+	parseLinks,
+	parseProgram,
+	resolveSpecifier,
+} from '../helpers/door_census.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const REGISTRY = 'engineering/authoritative_readers.json';
@@ -51,6 +58,8 @@ const PINNED_READERS: ReadonlySet<string> = new Set([
 	'src/diffusion/targets/mediastore/media_index.ts#hasPubMarker',
 	'src/core/section/record/temporal_store.ts#readTemporalScratch',
 	'src/ai/rag/indexer.ts#readVectorSectionIds',
+	'src/core/update/status.ts#readRestorePointListing',
+	'src/core/update/status.ts#readRestorePoints',
 ]);
 
 interface ReaderEntry {
@@ -67,9 +76,13 @@ interface Tree {
 	read(path: string): string;
 }
 
+/** The engine corpus (src/** + tools/<tool>/server/**, the shared lister): a door is read from it. */
+const ENGINE = engineServerFiles();
+const ENGINE_SOURCES = new Map(ENGINE.map((entry) => [entry.file, entry.source]));
+
 const REPO_TREE: Tree = {
-	exists: (path) => existsSync(join(ROOT, path)),
-	read: (path) => readFileSync(join(ROOT, path), 'utf8'),
+	exists: (path) => ENGINE_SOURCES.has(path) || existsSync(join(ROOT, path)),
+	read: (path) => ENGINE_SOURCES.get(path) ?? readFileSync(join(ROOT, path), 'utf8'),
 };
 
 const REPO_PATH = /^(src|tools|test)\/[A-Za-z0-9_./-]+\.ts$/;
@@ -92,12 +105,31 @@ function shapeFindings(entry: ReaderEntry, index: number): string[] {
 	return findings;
 }
 
-const transpiler = new Bun.Transpiler({ loader: 'ts' });
+/** The names a module exports — its exported declarations and its export lists — from its AST. */
+function exportsOf(file: string, source: string): string[] {
+	const names: string[] = [];
+	for (const statement of parseProgram(file, source).body as AstNode[]) {
+		if (statement.type === 'ExportDefaultDeclaration') names.push('default');
+		if (statement.type !== 'ExportNamedDeclaration') continue;
+		const declaration = statement.declaration as AstNode | null | undefined;
+		const id = declaration?.id as AstNode | undefined;
+		if (id?.type === 'Identifier') names.push(String(id.name));
+		for (const declarator of (declaration?.declarations ?? []) as AstNode[]) {
+			const bound = declarator.id as AstNode;
+			if (bound.type === 'Identifier') names.push(String(bound.name));
+		}
+		for (const specifier of (statement.specifiers ?? []) as AstNode[]) {
+			const exported = specifier.exported as AstNode;
+			names.push(String(exported.name ?? exported.value));
+		}
+	}
+	return names;
+}
 
 /** R2: the door exists and exports the name. */
 function doorFindings(entry: ReaderEntry, tree: Tree): string[] {
 	if (!tree.exists(entry.door)) return [`${entry.door}: door module does not exist`];
-	const exported = transpiler.scan(tree.read(entry.door)).exports;
+	const exported = exportsOf(entry.door, tree.read(entry.door));
 	return exported.includes(entry.export)
 		? []
 		: [`${entry.door}: does not export '${entry.export}'`];
@@ -369,6 +401,8 @@ function loadRegistry(): ReaderEntry[] {
 
 describe('authoritative-reader registry (Q1.3)', () => {
 	test('every listed reader is a real export with a wired *_native fault test', () => {
+		// the engine corpus the doors are read from was walked (a blind walk finds no door)
+		expect(ENGINE.length).toBeGreaterThanOrEqual(ENGINE_SERVER_FLOOR);
 		const entries = loadRegistry();
 		// the floor: the corpus is the banked set, never empty
 		expect(entries.length).toBe(PINNED_READERS.size);
