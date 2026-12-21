@@ -286,6 +286,10 @@ const TOOLING_SCRIPT_PREFIXES = new Set([
 	// deploy/image_registries.sh and the docs/install/docker.md table from
 	// engineering/image_registries.json — repository files only, like `libs`.
 	'registries',
+	// `tripwires:gen` / `tripwires:check` (2026-12-21, plan F2.1 / D2) render
+	// engineering/TRIPWIRES.md, scripts/verify.ts, scripts/ci/hermetic.sh and
+	// scripts/ci/db_tier.sh from engineering/tripwires.json — repository files only, like `registries`.
+	'tripwires',
 	'probe',
 	'publication',
 	'sitebuilder',

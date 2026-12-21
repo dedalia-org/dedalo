@@ -979,7 +979,7 @@
 			"kind": "structural",
 			"tier": "hermetic",
 			"invariant": "The wire-divergence ledger (`engineering/wire_contract/`, ONE FILE PER ENTRY; `engineering/WIRE_CONTRACT.md` is its rules) stays citable…",
-			"findings": ["DEC-12", "WC-006", "WC-016", "WC-070", "WC-082"]
+			"findings": ["DEC-12", "WC-006", "WC-016"]
 		},
 		{
 			"id": "change_log_tripwire",
