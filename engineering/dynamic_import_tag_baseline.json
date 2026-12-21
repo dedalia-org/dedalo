@@ -247,7 +247,7 @@
 		"src/diffusion/plan/compile.ts": 1,
 		"src/diffusion/resolve/external_value.ts": 1,
 		"src/diffusion/runner.ts": 10,
-		"src/server.ts": 46,
+		"src/server.ts": 45,
 		"src/write_process_boot.ts": 4,
 		"tools/tool_export/server/activity.ts": 1,
 		"tools/tool_import_files/server/index.ts": 2,
@@ -265,7 +265,7 @@
 	},
 	"summary": {
 		"files": 260,
-		"total": 1479
+		"total": 1478
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": [
@@ -2164,7 +2164,6 @@
 			"bc0cd0f1c85d",
 			"bf8c076a1469",
 			"c25189aebc2a",
-			"c7590b3d0302",
 			"caea1db7c267",
 			"cdef1244d14c",
 			"ce099baa1fb6",

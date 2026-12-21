@@ -2324,6 +2324,7 @@
 		"src/server.ts": [
 			"028e7f6d59e8",
 			"0346ca72269e",
+			"038310a70eee",
 			"0b5d03c4bd8f",
 			"107614b5b6c5",
 			"1e692f518b47",
@@ -2345,6 +2346,7 @@
 			"975b68d35250",
 			"9bbef4656bb2",
 			"a31995739eb5",
+			"aabd19e486b6",
 			"ac50b501fd25",
 			"adfcb9c03c91",
 			"b13463a22e75",
@@ -2355,8 +2357,6 @@
 			"daa67321925e",
 			"dd9316ffe5bc",
 			"dffd0631506d",
-			"e366e06da5a9",
-			"e366e06da5a9",
 			"e910fb86698e",
 			"ea7c9eda1a6f",
 			"f804c4ad48b9"
@@ -2643,6 +2643,12 @@
 				"src/core/area_maintenance/widgets/publication_api.ts"
 			],
 			"reason": "P2-22: loadPublicationApiDocs' banked handler narrowed to the drafts load alone — a drafts store that cannot be read is answered as the problem {store:'drafts'} and the docs carry paths_from 'drafts_unreadable', never a silent default"
+		},
+		{
+			"files": [
+				"src/server.ts"
+			],
+			"reason": "Q4.1: no new swallow — the dev-media and staged-upload decodeURIComponent probes (catch → the route 404) moved verbatim out of handleRequest's if-chain into serveDevMedia / serveStagedUpload; re-indented, so re-fingerprinted; server.ts count conserved at 38"
 		}
 	]
 }

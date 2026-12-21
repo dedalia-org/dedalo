@@ -189,7 +189,7 @@ const MIXED: ReadonlyMap<string, string> = new Map([
 const DISPLAY_SITES: readonly DisplaySite[] = [
 	{
 		module: 'src/server.ts',
-		fn: 'handleRequest',
+		fn: 'serveHealth',
 		key: 'version',
 		within: /buildHealthPayload\(\{/,
 	},

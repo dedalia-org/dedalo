@@ -6,13 +6,13 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1452,
-		"functions": 27403,
-		"functionsOverCap": 1200,
+		"functions": 27463,
+		"functionsOverCap": 1201,
 		"filesOverCap": 412,
 		"functionsOverLength": 215,
 		"filesOverLength": 118,
-		"complexityExcess": 7704,
-		"lengthExcess": 19077
+		"complexityExcess": 7635,
+		"lengthExcess": 18705
 	},
 	"ledger": [
 		{
@@ -485,6 +485,15 @@
 			"functionsOverLength": 215,
 			"complexityExcess": 7704,
 			"lengthExcess": 19077
+		},
+		{
+			"generated": "2026-12-21",
+			"functionsOverCap": 1201,
+			"filesOverCap": 412,
+			"functionsOverLength": 215,
+			"complexityExcess": 7635,
+			"lengthExcess": 18705,
+			"reason": "Q4.1: server.ts handleRequest (complexity 100, one if-chain over 22 doors) split into the edge table (core/edge/routes.ts) + one handler per door (EDGE_HANDLERS); TWO successors stay over the cap — serveApi 20 (the JSON API door: body cap, parse, structure, schema, dispatch) and serveDevMedia 17 (the dev media fallback, moved verbatim) — so server.ts holds 11 over-cap functions (was 10), its max 100 -> 34, its excess mass 94 -> 14 + 11"
 		}
 	],
 	"files": {
@@ -841,7 +850,7 @@
 		"src/external/search.ts": 15,
 		"src/external/services/zenon.ts": 12,
 		"src/external/transport.ts": 24,
-		"src/server.ts": 100,
+		"src/server.ts": 34,
 		"src/tld/registry.ts": 8,
 		"tools/tool_bibliography_acquisition/server/index.ts": 29,
 		"tools/tool_bibliography_acquisition/server/lib/domain/abstract_langs.ts": 10,
@@ -1033,10 +1042,10 @@
 			"8": 40,
 			"9": 29,
 			"10": 37,
-			"11": 26,
+			"11": 27,
 			"12": 14,
 			"13": 16,
-			"14": 19,
+			"14": 20,
 			"15": 8,
 			"16": 15,
 			"17": 8,
@@ -1068,8 +1077,7 @@
 			"55": 1,
 			"71": 1,
 			"72": 1,
-			"77": 1,
-			"94": 1
+			"77": 1
 		},
 		"lines": {
 			"1": 2,
@@ -1115,7 +1123,7 @@
 			"51": 2,
 			"52": 1,
 			"53": 2,
-			"54": 1,
+			"54": 2,
 			"56": 1,
 			"57": 1,
 			"58": 2,
@@ -1184,7 +1192,6 @@
 			"380": 1,
 			"381": 1,
 			"403": 1,
-			"426": 1,
 			"570": 1,
 			"643": 1,
 			"644": 1,

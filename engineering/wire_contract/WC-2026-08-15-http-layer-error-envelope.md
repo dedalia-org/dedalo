@@ -84,3 +84,12 @@ pre-dispatch refusal (the harvest sent well-formed RQOs to real actions), so
 `adoptErrorEnvelopeV2` / `FROZEN_ERROR_BODIES` in `test/parity/normalize.ts`
 classify nothing from this path — their eight rows are the oracle-era bodies
 listed in `WC-2026-08-15-error-envelope-v2`.
+
+## Addendum 2026-12-20 — the door moved to `src/core/edge/failure.ts` (Q4.1)
+
+`jsonFailureResponse` is gone: the one failure door is `edgeFailureResponse(error,
+requestId, context?)` — the same converter body plus `Retry-After`, so the bodies above
+are unchanged. The non-dispatch doors' hand-rolled `toErrorEnvelope → Response`
+wrappers now call it too. Its headers moved to the edge exit, `finalizeEdgeResponse`
+(the engine header set, `no-store` on every refusal, CORS on the API doors): see
+`WC-2026-12-20-edge-one-exit`.

@@ -188,6 +188,11 @@ describe('/health with the database DOWN (S3-48 db:down branch)', () => {
 			expect(body.ok).toBe(false);
 			expect(body.error?.code).toBe('db.unreachable');
 			expect(typeof body.request_id).toBe('string');
+			// Q4.1: the holding refusal leaves through the edge exit too — the engine
+			// header set and no-store (it bypassed finalizeEdgeResponse at first).
+			expect(refused.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
+			expect(refused.headers.get('X-Frame-Options'), path).not.toBeNull();
+			expect(refused.headers.get('Cache-Control') ?? '', path).toMatch(/\bno-store\b/);
 		}
 		// Still holding: it never exits for a dead database (no exit 75 restart loop).
 		expect(server?.exitCode ?? null).toBeNull();

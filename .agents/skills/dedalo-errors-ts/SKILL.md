@@ -26,7 +26,7 @@ model, the workflows and the traps.
 | `src/core/errors/convert.ts` | THE converter: `toDedaloError` (classification + the poison latch), `toErrorBody`, `toErrorEnvelope`, `ok`, `toStructuredErr`, `toStreamFrame`, `toFailureRecord`. The literal `debug` lives here alone. |
 | `src/core/errors/schema.ts` | `apiEnvelopeSchema` (discriminated union on `ok`), `noticeSchema`, `errorBodySchema`, `ENVELOPE_RESERVED_KEYS`, `ENVELOPE_FORBIDDEN_KEYS` (`result`). |
 | `src/core/api/dispatch.ts` | THE catch for the JSON API: gates + handler in one `try`, `toErrorEnvelope` + `logError` in the `catch`, `csrf_token` appended after. |
-| `src/server.ts` | The HTTP layer's one failure door (`jsonFailureResponse`): malformed body, RQO schema miss, route miss, the `Bun.serve` catch-all. |
+| `src/core/edge/failure.ts` | The HTTP edge's one failure door (`edgeFailureResponse`): malformed body, RQO schema miss, route miss, the `Bun.serve` catch-all, every non-dispatch door's refusal. Headers: `finalizeEdgeResponse` (`src/core/edge/finalize.ts`). |
 | `src/core/tools/dispatch.ts` | Tool gates; `ToolResponse` IS the envelope. |
 | `src/ai/mcp/envelope.ts`, `registry.ts` | The structured-error surface; `runTool` is its one catch. |
 | `client/dedalo/core/common/js/api_error.js` | `ApiError`, `CLIENT_ERROR` (`client.*`), `normalize_api_error` / `_transport_error` / `_stream_error`, `request_failed`, `response_data`, `response_extension`. Pure module — imported by the page, the cache Worker and the Service Worker. |

@@ -288,7 +288,7 @@ The default handler class. Every action is an
 // src/server.ts (essence)
 const rawBody = await request.json();
 const parsedRqo = rqoSchema.safeParse(rawBody);           // validate → one Rqo
-if (!parsedRqo.success) return jsonFailureResponse(                    // → the converter
+if (!parsedRqo.success) return edgeFailureResponse(                    // → the converter
     new DedaloError('request.invalid_rqo', { details: { issue_paths } }), context.requestId);
 
 const apiContext: ApiRequestContext = {

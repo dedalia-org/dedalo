@@ -115,9 +115,10 @@ Every wire failure body comes from one converter, `toErrorEnvelope`
   converts any throw into the envelope v2 refusal
   `{ ok: false, request_id, error: { code, category, message, label_key, retryable } }`,
   sent with the registry's HTTP status (there is no `result` key);
-- the HTTP layer (`jsonFailureResponse` in `src/server.ts`) builds its own
-  refusals — an unparsable body, a route 404, the `Bun.serve` `error` catch-all —
-  through the same converter, so an unhandled throw inside a request answers
+- the HTTP edge (`edgeFailureResponse` in `src/core/edge/failure.ts`) builds its
+  own refusals — an unparsable body, a route 404, the `Bun.serve` `error`
+  catch-all — through the same converter, and every response leaves through
+  `finalizeEdgeResponse` (the engine headers, `no-store`, CORS), so an unhandled throw inside a request answers
   `internal.unexpected` (500) and its detail stays in the server log;
 - audit writes (`src/core/api/handlers/activity_log.ts`) catch and log their own
   failures, so an audit write can never break the user's action;

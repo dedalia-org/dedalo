@@ -252,13 +252,20 @@ route. Consequences:
   `action` + the fresh `csrf_token` + its `session_user_id`).
 - **The poison latch lives in `toDedaloError`** (raw error or anywhere in the
   `cause` chain), not in the catch — tool/MCP/stream conversions latch too.
-- **`src/server.ts`** has one failure door, `jsonFailureResponse(error,
-  requestId)`: malformed JSON → `request.malformed_body`; a body failing
-  `rqoSchema` → `request.invalid_rqo` with `details.issue_paths` (comma-joined
-  zod paths, ≤ 200 chars — never the raw issues); route misses →
+- **The HTTP edge** has one failure door, `edgeFailureResponse(error,
+  requestId, context?)` (`src/core/edge/failure.ts`, since Q4.1 2026-12-20 —
+  it replaced server.ts's `jsonFailureResponse` and the hand-rolled
+  `toErrorEnvelope → Response` wrappers of the non-dispatch doors: tool and
+  client-library assets, the tag endpoint, the model store, the raw /
+  environment / counters / labels views, the map tile proxy, the upload
+  endpoint, code serving): malformed JSON → `request.malformed_body`; a body
+  failing `rqoSchema` → `request.invalid_rqo` with `details.issue_paths`
+  (comma-joined zod paths, ≤ 200 chars — never the raw issues); route misses →
   `resource.not_found`; the Bun.serve `error` catch-all →
   `internal.unexpected`. Every failure Response is `application/json`;
-  `Retry-After` is emitted from `retryAfterMs`. Non-API routes (static, media)
+  `Retry-After` is emitted from `retryAfterMs`. Its headers are the edge
+  exit's job (`finalizeEdgeResponse`, `src/core/edge/finalize.ts`): the engine
+  header set, `no-store`, CORS on the API doors. Non-API routes (static, media)
   keep their semantics; only their 404 body is converter-made.
 - **`src/core/tools/dispatch.ts`** gates throw `request.invalid_options`,
   `tool.invalid_name`, `tool.not_authorized`, `tool.no_server_module`,

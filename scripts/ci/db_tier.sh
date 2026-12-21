@@ -219,6 +219,7 @@ DB_TIER_TRIPWIRES=(
 	test/unit/secret_value_never_raw_native.test.ts
 	test/unit/data_cache_generation_native.test.ts
 	test/unit/scope_records_native.test.ts
+	test/unit/edge_routes_native.test.ts
 )
 
 # ── THE STAGES ARE INDEPENDENT ───────────────────────────────────────────────

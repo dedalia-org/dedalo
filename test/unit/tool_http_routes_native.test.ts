@@ -27,6 +27,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Glob } from 'bun';
 import { config } from '../../src/config/config.ts';
+import { EDGE_ROUTES } from '../../src/core/edge/routes.ts';
 import {
 	assertNoRouteOverlap,
 	type LoadedTool,
@@ -192,8 +193,15 @@ function engineRouteSegments(): Set<string> {
 			segments.add(m[1] as string);
 		}
 	}
-	const server = stripComments(readFileSync(join(srcDir, 'server.ts'), 'utf8'));
-	for (const m of server.matchAll(/'\/dedalo\/([a-z0-9_]+)\//g)) segments.add(m[1] as string);
+	// Every door of the edge table (core/edge/routes.ts — the router's ONLY source of
+	// engine routes since Q4.1), read as data: its exact paths and its prefix.
+	for (const route of EDGE_ROUTES) {
+		const paths = 'exact' in route.match ? [...route.match.exact] : [route.match.prefix];
+		for (const path of paths) {
+			const segment = /^\/dedalo\/([a-z0-9_]+)\//.exec(path)?.[1];
+			if (segment !== undefined) segments.add(segment);
+		}
+	}
 	return segments;
 }
 

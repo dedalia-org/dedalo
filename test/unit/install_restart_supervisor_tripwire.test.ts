@@ -595,11 +595,17 @@ describe('restart supervisor contract', () => {
 		const server = await repoText('src/server.ts');
 		const prefixes = await derivedRoutePrefixes();
 
-		// Everything server.ts routes on: startsWith/endsWith tests and the path Sets.
+		// Everything the router routes on: every door of the edge table (core/edge/routes.ts,
+		// the router's ONE source of routes since Q4.1 — read as data, exact paths and
+		// prefixes) plus any `/dedalo/…` literal server.ts still names (the redirect target).
 		const routed = new Set<string>();
-		for (const m of server.matchAll(/(?:startsWith|endsWith)\('(\/dedalo\/[^']*)'\)/g)) {
-			routed.add(m[1] as string);
+		const { EDGE_ROUTES } = await import('../../src/core/edge/routes.ts');
+		for (const route of EDGE_ROUTES) {
+			const paths = 'exact' in route.match ? [...route.match.exact] : [route.match.prefix];
+			for (const path of paths) if (path.startsWith('/dedalo')) routed.add(path);
 		}
+		// anti-vacuity: the table's /dedalo/ doors are seen (an emptied read is not a pass)
+		expect(routed.size).toBeGreaterThan(15);
 		for (const m of server.matchAll(/'(\/dedalo\/[^']*)'/g)) {
 			routed.add(m[1] as string);
 		}

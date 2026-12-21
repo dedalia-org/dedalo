@@ -21,7 +21,8 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { DedaloError, logError, ok, toErrorEnvelope, wireMessage } from '../../errors/index.ts';
+import { edgeFailureResponse } from '../../edge/failure.ts';
+import { DedaloError, logError, ok, wireMessage } from '../../errors/index.ts';
 import { getModelByTipo } from '../../ontology/resolver.ts';
 import { resolvePrincipal } from '../../security/permissions.ts';
 import type { Session } from '../../security/session_store.ts';
@@ -46,8 +47,7 @@ function json(body: unknown, status = 200): Response {
 
 /** A refusal, converter-made: registry status + the v2 error body. */
 function refusal(error: DedaloError, requestId: string): Response {
-	const converted = toErrorEnvelope(error, { requestId, surface: 'http' });
-	return json(converted.body, converted.status);
+	return edgeFailureResponse(error, requestId, { surface: 'http' });
 }
 
 /**

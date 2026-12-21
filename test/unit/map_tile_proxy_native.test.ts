@@ -2829,6 +2829,22 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 		expect((JSON.parse(await refused.text()) as { request_id: string }).request_id).toBe(
 			'tile-routed',
 		);
+		// Q4.1: the edge exit keeps the absent-tile 404's OWN private, short lifetime (the
+		// browser may remember it; no shared cache may) — never widened, never no-stored.
+		peer.respond = () => new Response('missing', { status: 404 });
+		const absent = await runWithGeoServiceSeams(depsOf(true), () =>
+			handleRequest(
+				new Request(`http://localhost${TILE_PATH}?${stored(1, 'z=6&x=9&y=1')}`, {
+					headers: { cookie: `${SESSION_COOKIE}=${tokenOf('allowed')}` },
+				}),
+				{ requestId: 'tile-routed', startedAt: 0 },
+			),
+		);
+		expect(absent.status).toBe(404);
+		expect(absent.headers.get('cache-control')).toBe('private, max-age=120');
+		expect(absent.headers.get('vary')).toBe('Cookie');
+		expect(absent.headers.get('x-content-type-options')).toBe('nosniff');
+		await absent.body?.cancel();
 		const key = 'http:GET /dedalo/core/api/v1/map_tile';
 		expect(READ_DOOR_POSTURE.get(key)?.posture).toBe('component');
 		expect(READ_DOOR_EXTRA_DOORS.map((door) => door.key)).toContain(key);

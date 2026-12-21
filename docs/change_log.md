@@ -865,6 +865,18 @@ Merged since the last release; these ship with the next one.
 
     When a record was deleted, its published per-record file (xml, json, markdown, rdf…) was removed from the folder named by the element's `service_name`, read from the ontology as it stood. Only publishing checked that name, so a `service_name` edited to something like `../../elsewhere` made a record delete remove a file outside the published-files folder. Publishing and deleting now read the name through one check, an invalid name is never turned into a path, and the file to delete must provably sit inside the published-files folder: a folder that is a link leading out of it keeps the delete pending instead of following the link.
 
+- **Every server answer, refusals included, now carries the security headers and a safe caching rule; API refusals are readable from allowed origins.**
+
+    Each address the server answers used to build its response on its own, so some answers left without the protective headers the rest carry (no content-type sniffing, no framing by other sites, the referrer rule and the page's content security policy): the raw record view, the environment view, the counters page, the media upload and text-tag endpoints, and the map tile proxy. Some refusals (an expired session, a missing file) could also be stored by a shared cache.
+
+    Every answer now leaves through one exit that adds the protective headers where the answer did not set its own stricter ones, applies the address's caching rule, and marks every refusal as never to be stored by a shared cache (a missing map tile may still be remembered by the user's own browser for two minutes, as before). JSON API answers are never stored by a cache, whether or not the caller is signed in.
+
+    On an installation that lists other sites in `DEDALO_CORS_ALLOWED_ORIGINS`, those sites now also receive the early refusals of the API (a request that is too large or not valid JSON) in a form their pages can read, instead of an opaque network error.
+
+    The text-tag image address answers only at `/dedalo/core/component_text_area/tag/`, as the web server configurations already route it.
+
+    Wire contract: `WC-2026-12-20-edge-one-exit`.
+
 - **The projects selector no longer offers projects an account's record allow-list excludes.**
 
     An account's record allow-list (the user field that limits it to chosen records of a section) already hid excluded projects from lists, searches and direct opening. The projects selector of every record still offered them, by name, number and place in the project tree. It now offers only the projects the list allows, and saving a record with an excluded project is refused. Accounts without a list for the projects section are unaffected.
@@ -3508,7 +3520,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 128 entries"
+??? note "Wire contract — 129 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3626,6 +3638,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-client-request-door-outcomes`
     - `WC-2026-12-20-dataframe-new-frame-one-save`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
+    - `WC-2026-12-20-edge-one-exit`
     - `WC-2026-12-20-note-render-class`
     - `WC-2026-12-20-post-restore-dependency-deferred`
     - `WC-2026-12-20-projects-picker-record-allowlist`

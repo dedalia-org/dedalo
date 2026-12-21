@@ -23,7 +23,7 @@
  */
 
 import { ENGINE_RESPONSE_HEADERS } from '../api/static_asset.ts';
-import { toErrorEnvelope } from '../errors/convert.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { codeReleasePath, releaseArchiveNameOf } from './code_manifest.ts';
 
@@ -81,15 +81,7 @@ export async function serveCodeReleaseRequest(
 ): Promise<Response> {
 	// The same opaque miss every route answers (server.ts notFoundResponse):
 	// converter-made `resource.not_found` envelope v2 — never a hand-built body.
-	const notFound = () => {
-		const { status, body } = toErrorEnvelope(new DedaloError('resource.not_found'), {
-			requestId,
-		});
-		return new Response(JSON.stringify(body), {
-			status,
-			headers: { 'Content-Type': 'application/json', ...ENGINE_RESPONSE_HEADERS },
-		});
-	};
+	const notFound = () => edgeFailureResponse(new DedaloError('resource.not_found'), requestId);
 	const target = resolveCodeReleaseFile(pathname, cfg);
 	if (target === null) return notFound();
 	const file = Bun.file(target.path);

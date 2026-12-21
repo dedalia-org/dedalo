@@ -12,7 +12,7 @@
  * 404 like every other admin surface (no existence leak).
  */
 
-import { toErrorEnvelope } from '../errors/convert.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { globalAdminSessionFromCookie } from '../security/session_gate.ts';
 import { getCounters, opsGaugeProviders, requestLatency } from './counter_store.ts';
@@ -87,11 +87,7 @@ export async function handleCountersRequest(
 	const session = await globalAdminSessionFromCookie(request.headers.get('cookie'));
 	if (session === null) {
 		// Converter-made (ERRORS_SPEC §4): the same 404 shape a route miss answers.
-		const converted = toErrorEnvelope(new DedaloError('resource.not_found'), { requestId });
-		return new Response(JSON.stringify(converted.body), {
-			status: converted.status,
-			headers: { 'Content-Type': 'application/json' },
-		});
+		return edgeFailureResponse(new DedaloError('resource.not_found'), requestId);
 	}
 	return new Response(JSON.stringify(await collectOpsCounters(), null, '\t'), {
 		status: 200,

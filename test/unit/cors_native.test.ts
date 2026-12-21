@@ -26,7 +26,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { EDGE_ROUTES } from '../../src/core/edge/routes.ts';
 import {
 	buildCorsPreflightResponse,
 	buildCorsResponseHeaders,
@@ -214,43 +214,37 @@ describe('preflight', () => {
 });
 
 /**
- * The wiring, gated at the SOURCE. Both halves live in `server.ts`, and both are
- * ordering-sensitive in a way no unit of `cors.ts` can catch:
+ * The wiring, ordering-sensitive in a way no unit of `cors.ts` can catch — now read off
+ * the EDGE TABLE (core/edge/routes.ts, plan Q4.1), not off server.ts's spelling:
  *
- *   * the preflight branch must precede every POST branch — the browser sends
- *     OPTIONS first, every API branch below tests for POST, so a preflight
- *     wired after them falls through to the 404 and the real request is never
- *     sent (the feature fails ENTIRELY, while every test above stays green);
- *   * the API response must carry `Allow-Origin` too — a passed preflight only
- *     buys the right to SEND, and the browser discards a response that does not
- *     repeat the header.
- *
- * Booting `handleRequest` here would need a configured box and a DB, and the
- * allowlist is boot-time anyway, so the honest cheap gate is to read the file.
+ *   * the preflight door must precede every POST door of the API — the browser sends
+ *     OPTIONS first, so a preflight wired after them falls through to the 404 and the
+ *     real request is never sent (the feature fails ENTIRELY, while every test above
+ *     stays green);
+ *   * every API door speaks CORS — a passed preflight only buys the right to SEND, and
+ *     the browser discards a response (a refusal included) that does not repeat
+ *     `Allow-Origin`. The finalizer applies it to every response of a `cors` door; the
+ *     OUTCOME (a booted child with an allowed origin, the early refusals included) is
+ *     test/unit/edge_routes_native.test.ts D.
  */
-describe('wiring in server.ts', () => {
-	const source = readFileSync(new URL('../../src/server.ts', import.meta.url), 'utf8');
+describe('wiring: the edge table', () => {
+	const apiDoors = EDGE_ROUTES.filter(
+		(route) => 'exact' in route.match && route.match.exact.has('/api/v1/json'),
+	);
 
-	test('both halves are imported from the one emitter', () => {
-		expect(source).toContain(
-			"import { corsPreflightResponse, corsResponseHeaders } from './core/security/cors.ts';",
+	test('the API doors are the preflight, the upload branch and the JSON API — all speak CORS', () => {
+		expect(apiDoors.map((route) => route.id)).toEqual(['api_preflight', 'api_upload', 'api']);
+		for (const route of apiDoors) expect(route.cors, route.id).toBe(true);
+		// and no other door does: CORS widens who may ASK, so it stays on the API
+		expect(EDGE_ROUTES.filter((route) => route.cors).map((route) => route.id)).toEqual(
+			apiDoors.map((route) => route.id),
 		);
 	});
 
-	test('the preflight branch comes before every POST branch', () => {
-		const preflight = source.indexOf("request.method === 'OPTIONS'");
-		expect(preflight).toBeGreaterThan(-1);
-
-		// A branch is a POST branch when its own condition names POST — read the
-		// condition only (the guard plus the next line), never the prose around it.
-		const postBranches = [...source.matchAll(/API_PATHS\.has\(url\.pathname\)/g)]
-			.map((match) => match.index ?? -1)
-			.filter((index) => source.slice(index, index + 80).includes("request.method === 'POST'"));
-		expect(postBranches.length).toBeGreaterThan(0);
-		for (const index of postBranches) expect(preflight).toBeLessThan(index);
-	});
-
-	test('the API response merges the CORS headers', () => {
-		expect(source).toContain('...corsResponseHeaders(request)');
+	// No ORDER assertion: the router matches by method first, so the OPTIONS-only preflight
+	// can never be shadowed by a POST door whatever their positions; a real overlap is red in
+	// edge_routes_native C, the preflight's answer in its D.
+	test('the preflight door answers OPTIONS only', () => {
+		expect(EDGE_ROUTES.find((route) => route.id === 'api_preflight')?.methods).toEqual(['OPTIONS']);
 	});
 });

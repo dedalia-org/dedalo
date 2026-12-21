@@ -985,6 +985,10 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 		'test/unit/scope_records_native.test.ts',
 		'It builds a zz situation with a projects filter and mints a project-scoped persona, then drives the record doors (record jobs, locks, widget data, activity metric, related references) through dispatch against the suite Postgres, so it cannot run without a live suite Postgres.',
 	],
+	[
+		'test/unit/edge_routes_native.test.ts',
+		"It drives EVERY door of the edge table through the real handleRequest, success AND refusal: /health answers only with a reachable database, the counters and environment views answer a ROOT session minted in the session store and resolved to a live Principal, and the refusals it measures are the doors' own (session, record-scope and ACL gates reading the suite database). A door that cannot reach its data answers a different refusal than the one the gate pins, so with the DB port closed the witness legs prove nothing about the header set each door's real answer carries",
+	],
 ]);
 
 /**

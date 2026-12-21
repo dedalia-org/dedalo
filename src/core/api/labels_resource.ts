@@ -21,7 +21,7 @@
  */
 
 import { isValidLang } from '../../config/lang_code.ts';
-import { toErrorEnvelope } from '../errors/convert.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getLabels, getLabelsVersion, labelsServingLang } from '../labels/catalog.ts';
 import { ENGINE_RESPONSE_HEADERS, MIN_GZIP_BYTES } from './static_asset.ts';
@@ -64,11 +64,7 @@ function isServableLang(requested: string | null): requested is string {
 }
 
 function notFound(requestId: string): Response {
-	const converted = toErrorEnvelope(new DedaloError('resource.not_found'), { requestId });
-	return new Response(JSON.stringify(converted.body), {
-		status: converted.status,
-		headers: { 'Content-Type': 'application/json', ...ENGINE_RESPONSE_HEADERS },
-	});
+	return edgeFailureResponse(new DedaloError('resource.not_found'), requestId);
 }
 
 /** The dictionary bytes, gzipped (and `headers` marked) when the client accepts it and it pays. */

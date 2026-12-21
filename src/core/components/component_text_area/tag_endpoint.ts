@@ -26,7 +26,8 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { DedaloError, logError, toDedaloError, toErrorEnvelope } from '../../errors/index.ts';
+import { edgeFailureResponse } from '../../edge/failure.ts';
+import { DedaloError, logError, toDedaloError } from '../../errors/index.ts';
 import { resolveTagLocatorMediaPath, type TagLocatorAccess } from '../../media/tag_locator.ts';
 import { liveSessionFromCookie } from '../../security/session_gate.ts';
 import { type LocatorTag, parseTagId, safeDecodeTagId } from './tag_grammar.ts';
@@ -70,11 +71,7 @@ function errorResponse(error: DedaloError): Response {
 	// Converter-made body (ERRORS_SPEC §4): this is a STATIC route, so it never
 	// entered the dispatch chokepoint and has no correlation id to reuse — the
 	// envelope gets a fresh one rather than a fake constant.
-	const { status, body } = toErrorEnvelope(error, { requestId: crypto.randomUUID() });
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return edgeFailureResponse(error, crypto.randomUUID());
 }
 
 /** Fail-closed 404 — generic, no existence leak. */

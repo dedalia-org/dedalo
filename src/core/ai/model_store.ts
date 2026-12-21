@@ -59,7 +59,8 @@ import { basename, extname, relative, resolve, sep } from 'node:path';
 import { privateDir } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
 import { staticAssetResponse } from '../api/static_asset.ts';
-import { DedaloError, toErrorEnvelope } from '../errors/index.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
+import { DedaloError } from '../errors/index.ts';
 import { isQuarantinePath, quarantineFile, verifiedDigest } from './model_integrity.ts';
 import { expectedDigest, expectedSize, forgetFile, MANIFEST_FILE } from './model_manifest.ts';
 import { type PinTable, pinForPath, readPinTable } from './model_pins.ts';
@@ -924,11 +925,5 @@ function notFound(): Response {
 	// Converter-made body (ERRORS_SPEC §4): this is a STATIC route, so it never
 	// entered the dispatch chokepoint and has no correlation id to reuse — the
 	// envelope gets a fresh one rather than a fake constant.
-	const { status, body } = toErrorEnvelope(new DedaloError('resource.not_found'), {
-		requestId: crypto.randomUUID(),
-	});
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return edgeFailureResponse(new DedaloError('resource.not_found'), crypto.randomUUID());
 }

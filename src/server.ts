@@ -37,7 +37,7 @@ import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
 import { config, recordOntologyDataIoDefault } from './config/config.ts';
 import { projectRoot, readEnv } from './config/env.ts';
 import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
-import { AI_MODEL_URL_PREFIX, serveModelRequest } from './core/ai/model_store.ts';
+import { serveModelRequest } from './core/ai/model_store.ts';
 import { incrementCounter, registerOpsGauge } from './core/api/counter_store.ts';
 import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
@@ -50,7 +50,7 @@ import {
 	jsonBodyCapFor,
 	readJsonBodyWithin,
 } from './core/api/json_body.ts';
-import { handleLabelsRequest, LABELS_PATHS } from './core/api/labels_resource.ts';
+import { handleLabelsRequest } from './core/api/labels_resource.ts';
 import { handleMapTile } from './core/api/map_tile.ts';
 import { bootWarmPlan } from './core/api/peer_warm_set.ts';
 import { getProcessPoison } from './core/api/process_health.ts';
@@ -65,9 +65,11 @@ import {
 	MIN_GZIP_BYTES,
 	staticAssetResponse,
 } from './core/api/static_asset.ts';
-import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs/serving.ts';
+import { serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
+import { edgeFailureResponse } from './core/edge/failure.ts';
+import { finalizeEdgeResponse } from './core/edge/finalize.ts';
 import {
 	assertSocketGroupUsable,
 	assertTcpProxyDeclared,
@@ -78,6 +80,14 @@ import {
 	restrictUnixSocket,
 	type UnixSocketAccess,
 } from './core/edge/proxy_trust.ts';
+import {
+	type DecliningEdgeRouteId,
+	EDGE_ROUTES,
+	type EdgeRouteId,
+	edgeRouteMatches,
+	MEDIA_URL_PREFIX,
+	UNROUTED_POLICY,
+} from './core/edge/routes.ts';
 import { CLIENT_ROOT, publishClientAtBoot } from './core/install/client_publish.ts';
 import {
 	refuseBootOnNonUtf8Database,
@@ -119,13 +129,12 @@ import {
 import { unixSocketIsLive } from './config/unix_socket.ts';
 import { HIERARCHY_EXPORT_URL_PREFIX } from './core/area_maintenance/widgets/export_hierarchy.ts';
 import { rqoSchema } from './core/concepts/rqo.ts';
-import { toErrorEnvelope } from './core/errors/convert.ts';
 import { DedaloError } from './core/errors/dedalo_error.ts';
 import { HIERARCHY_IMPORT_DIR } from './core/install/paths.ts';
-import { SEED_BUILD_URL_PREFIX, serveSeedBuildFile } from './core/install/seed_build_download.ts';
+import { serveSeedBuildFile } from './core/install/seed_build_download.ts';
 import { isServableOntologyIoFile } from './core/ontology/data_io_import.ts';
 import { HIERARCHY_MANIFEST_FILE } from './core/ontology/hierarchy_manifest_format.ts';
-import { corsPreflightResponse, corsResponseHeaders } from './core/security/cors.ts';
+import { corsPreflightResponse } from './core/security/cors.ts';
 import { resolveInside } from './core/security/path_confinement.ts';
 import {
 	bodyCallerClass,
@@ -153,7 +162,7 @@ import {
 } from './core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from './core/update/build_stamp.ts';
 import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
-import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
+import { serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
 import {
 	confirmBootWhenReachable,
@@ -203,8 +212,6 @@ function MEDIA_TYPE_FOLDERS(): Set<string> {
 		),
 	);
 }
-
-const MEDIA_URL_PREFIX = `/dedalo/${config.mediaDir}/`;
 
 /**
  * Whether THIS request may be answered by the engine's media fallback.
@@ -574,58 +581,24 @@ export function jsonApiResponse(
 }
 
 /**
- * THE HTTP-LAYER FAILURE DOOR (engineering/ERRORS_SPEC.md §4): every failure
- * Response this file builds itself — parse/RQO refusals, route 404s, the
- * Bun.serve `error` catch-all — is converter-made (toErrorEnvelope: registry
- * status, envelope v2, `Content-Type: application/json`). Nothing here hand-
- * builds a body; the detail of an unexpected throw is logged server-side and
- * the wire gets the registry message + request_id, never a raw stack (which
- * can carry SQL / paths — API-01 hardening).
+ * Sanitized 500 for the Bun.serve `error` catch-all — no request context survives to here.
+ * Exported for the edge gate (edge_routes_native): `handleRequest` cannot reach this exit.
  */
-function jsonFailureResponse(error: unknown, requestId: string): Response {
-	const converted = toErrorEnvelope(error, { requestId });
-	const response = jsonResponse(converted.body, converted.status);
-	if (converted.retryAfterMs !== undefined) {
-		response.headers.set('Retry-After', String(Math.ceil(converted.retryAfterMs / 1000)));
-	}
-	return response;
-}
-
-/** Sanitized 500 for the Bun.serve `error` catch-all — no request context survives to here. */
-function jsonErrorResponse(): Response {
-	return jsonFailureResponse(new DedaloError('internal.unexpected'), 'unhandled');
+export function jsonErrorResponse(): Response {
+	return finalizeEdgeResponse(
+		edgeFailureResponse(new DedaloError('internal.unexpected'), 'unhandled'),
+		UNROUTED_POLICY,
+		null,
+	);
 }
 
 /** The route-level 404: `resource.not_found` (no existence leak — one shape for every miss). */
 function notFoundResponse(requestId: string): Response {
-	return jsonFailureResponse(new DedaloError('resource.not_found'), requestId);
+	return edgeFailureResponse(new DedaloError('resource.not_found'), requestId);
 }
 
 /** The application entry point — the only client directory with an index.html. */
 const APP_ENTRY_PATH = '/dedalo/core/page/';
-
-/**
- * Entry-point redirects. The client tree has NO index.html above core/page/, so a
- * user who types the mount point ("/dedalo/") rather than the full page path used
- * to get a bare 404 — the engine's static branch looked for an index.html that
- * cannot exist. The PHP deployment answered these with 301 shims (index.php →
- * core/page/, core/index.php → page/); those files are gone with the engine, so
- * the redirects live here, where they hold for EVERY topology (dev TCP listener,
- * unix socket, whatever proxy is in front) instead of only where a proxy config
- * happens to repeat them. deploy/nginx.conf repeats the two /dedalo paths only
- * because nginx serves the client tree from an alias and they never reach us.
- *
- * 302, not PHP's 301: a permanent redirect is cached by the browser until the
- * user clears it, which pins the mount point of an install that may later move.
- * Matches the `location = /` line already in deploy/nginx.conf.
- */
-const ENTRY_REDIRECT_PATHS: ReadonlySet<string> = new Set([
-	'/',
-	'/dedalo',
-	'/dedalo/',
-	'/dedalo/core',
-	'/dedalo/core/',
-]);
 
 /** 302 to `location`, carrying the baseline security headers like every other response. */
 function redirectResponse(location: string): Response {
@@ -789,41 +762,6 @@ async function serveOntologyIoFile(pathname: string, requestId: string): Promise
 	});
 }
 
-/** The API endpoint paths: the direct one and the copied client's relative path. */
-const API_PATHS: ReadonlySet<string> = new Set([
-	'/api/v1/json',
-	'/dedalo/core/api/v1/json',
-	'/dedalo/core/api/v1/json/',
-]);
-
-/**
- * The raw record data view — a dedicated, hard-locked GET endpoint (admin tool).
- * Distinct from API_PATHS: it does NOT accept an arbitrary RQO. The direct path
- * plus the client-relative twin (matching the API_PATHS pattern). See
- * core/api/raw_view.ts for the gates.
- */
-const RAW_VIEW_PATHS: ReadonlySet<string> = new Set(['/api/v1/raw', '/dedalo/core/api/v1/raw']);
-
-/**
- * The environment diagnostic view — a dedicated, session-gated GET endpoint
- * (developer tool). Replaces the PHP menu link to core/common/js/environment.js.php
- * (which the TS server can't run). Returns the get_environment payload as
- * pretty JSON. See core/api/environment_view.ts.
- */
-const ENVIRONMENT_VIEW_PATHS: ReadonlySet<string> = new Set([
-	'/api/v1/environment',
-	'/dedalo/core/api/v1/environment',
-]);
-
-/**
- * The map tile proxy — a dedicated, session-gated GET that relays ONE tile of a source
- * the request NAMES (a stored source, an ontology default or a built-in id), never a URL.
- * The client-relative path only: the page that asks is the app's own. A READ DOOR
- * (security/read_door.ts READ_DOOR_EXTRA_DOORS classifies this exact path). See
- * core/api/map_tile.ts for the gates.
- */
-const MAP_TILE_PATH = '/dedalo/core/api/v1/map_tile';
-
 /**
  * DB reachability for /health (audit S3-48): a liveness-only probe reported
  * green during a total DB outage. Cached for 5 s so a tight watchdog cadence
@@ -889,12 +827,6 @@ async function healthTestDatabaseFingerprint(): Promise<string | null> {
 		return null;
 	}
 }
-
-/** The admin counters endpoint paths (S2-37; gates live in core/api/counters.ts). */
-const COUNTERS_PATHS: ReadonlySet<string> = new Set([
-	'/api/v1/counters',
-	'/dedalo/core/api/v1/counters',
-]);
 
 /**
  * MEDIA-03 (refined — SECURITY_DECISIONS.md DECISION 2): the safety headers for
@@ -1148,7 +1080,11 @@ export function bindDevListener(
  */
 function holdingResponse(request: Request, context: RequestContext): Response | Promise<Response> {
 	if (new URL(request.url).pathname === '/health') return handleRequest(request, context);
-	return jsonFailureResponse(new DedaloError('db.unreachable'), context.requestId);
+	return finalizeEdgeResponse(
+		edgeFailureResponse(new DedaloError('db.unreachable'), context.requestId),
+		UNROUTED_POLICY,
+		request,
+	);
 }
 
 /**
@@ -1321,534 +1257,477 @@ function sameMediaFile(requested: string, file: string): boolean {
 }
 
 /**
- * Route a request. Kept as a plain function (not inline in Bun.serve) so tests
- * can call it directly without a socket.
+ * The edge handler of each door (core/edge/routes.ts EDGE_ROUTES — the table owns the
+ * methods, the URL match, the precedence and the cache/CORS policy; these own the
+ * answer). Null = the door declines (only a door the table declares `declines`).
+ */
+type EdgeHandler<Answer> = (
+	request: Request,
+	url: URL,
+	context: RequestContext,
+) => Answer | Promise<Answer>;
+
+/** Typed by the table: only a door declared `declines` may answer null. */
+type EdgeHandlers = {
+	readonly [Id in EdgeRouteId]: EdgeHandler<
+		Id extends DecliningEdgeRouteId ? Response | null : Response
+	>;
+};
+
+const EDGE_HANDLERS: EdgeHandlers = {
+	health: (_request, _url, context) => serveHealth(context),
+	counters: (request) => handleCountersRequest(request),
+	dev_media: serveDevMedia,
+	tool_assets: (request, url) => serveToolsRequest(url.pathname, request),
+	raw_view: (request, url) => handleRawView(request, url),
+	environment_view: (request) => handleEnvironmentView(request),
+	map_tile: (request, url, context) => handleMapTile(request, url, context.requestId),
+	labels: (request, url, context) => handleLabelsRequest(request, url, context.requestId),
+	text_area_tag: (request, url) => handleTagRequest(request, url),
+	hierarchy_export: (request, url, context) =>
+		serveHierarchyExportFile(url.pathname, request, context.requestId),
+	seed_build: async (request, url, context) =>
+		(await serveSeedBuildFile(url.pathname, request.headers.get('cookie'))) ??
+		notFoundResponse(context.requestId),
+	ontology_io: (_request, url, context) => serveOntologyIoFile(url.pathname, context.requestId),
+	code_release: (_request, url, context) =>
+		serveCodeReleaseRequest(
+			url.pathname,
+			{ isCodeServer: config.update.isCodeServer, codeFilesDir: config.update.codeFilesDir },
+			context.requestId,
+		),
+	client_lib: (request, url) => serveClientLibRequest(url.pathname, request),
+	ai_model: serveAiModel,
+	entry_redirect: () => redirectResponse(APP_ENTRY_PATH),
+	staged_upload: serveStagedUpload,
+	tool_http: serveToolHttpRoute,
+	client_asset: (request, url, context) =>
+		serveClientAsset(url.pathname, request, context.requestId),
+	api_preflight: (request) => corsPreflightResponse(request),
+	api_upload: serveApiUpload,
+	api: serveApi,
+};
+
+/**
+ * THE HTTP ENTRY (plan Q4.1): the first door of the edge table that matches and answers
+ * wins, and every response — success or refusal, a door's or the route-level 404 —
+ * leaves through `finalizeEdgeResponse` (the engine header set where absent, the door's
+ * cache class, CORS). A plain function (not inline in Bun.serve) so tests call it without
+ * a socket. Gate: test/unit/edge_routes_native.test.ts.
  */
 export async function handleRequest(request: Request, context: RequestContext): Promise<Response> {
 	const url = new URL(request.url);
-
-	// Health probe for the reverse proxy / process manager: liveness AND a
-	// cached DB reachability check (S3-48) — monitoring must go red when the
-	// database is down or the pool is wedged, not just when the process dies.
-	if (url.pathname === '/health') {
-		// Poison latch first (core/api/process_health.ts): a TDZ-poisoned module
-		// graph serves identical failures for the whole process life while the DB
-		// stays reachable — health MUST go red so the watchdog recycles us.
-		const poison = getProcessPoison();
-		if (poison.poisoned) {
-			return jsonResponse(
-				{
-					result: 'error',
-					entity: config.entity,
-					db: 'unchecked',
-					process: 'poisoned',
-					reason: poison.reason,
-					request_id: context.requestId,
-				},
-				503,
-			);
-		}
-		const dbOk = await checkDbHealth();
-		const payload = buildHealthPayload({
-			dbOk,
-			entity: config.entity,
-			// The running engine version (update_code post-restart poll) AND, since
-			// 2026-08-24, the installed archive digest — the only token that moves
-			// across a same-version dev-channel swap. NOT the database name — see
-			// test_db_marker_tripwire's /health rule.
-			version: DEDALO_ENGINE_VERSION,
-			// …and which kind that identity is (stable | prerelease | dev), so
-			// no reader infers it from the string's shape.
-			releaseKind: RELEASE_IDENTITY.kind,
-			installDigest: INSTALLED_DIGEST,
-			requestId: context.requestId,
-			// Dev mode only, and an opaque hash even then (see above).
-			...(DEV_MODE_HEALTH_DB_IDENTITY && dbOk
-				? { testDatabase: await healthTestDatabaseFingerprint() }
-				: {}),
-			// Boot facts (U-01 / U-04): a failed migration run or a database
-			// newer than the code turns the probe red.
-			bootSchema: bootSchemaStateName(),
-			bootSchemaMoved: bootSchemaMoved(),
-			dataVersion: dataVersionState(),
-			// The update run in flight (design §3.5) — red only for an ordered code rollback.
-			updateRun: updateRunFacts(),
-			// Accounts still on a v6 password value (T2 D08-a) — a notice, never red.
-			// Re-counted at most once a minute (boot_state.ts), so it follows the
-			// out-of-process fix without a restart; never asked of a database that is down.
-			legacyPasswordAccounts: dbOk
-				? await currentLegacyPasswordAccounts()
-				: legacyPasswordAccounts(),
-		});
-		return jsonResponse(anonymousHealthView(payload), payload.result === 'ok' ? 200 : 503);
+	for (const route of EDGE_ROUTES) {
+		if (!edgeRouteMatches(route, request.method, url.pathname)) continue;
+		const response = await EDGE_HANDLERS[route.id](request, url, context);
+		if (response !== null) return finalizeEdgeResponse(response, route, request);
 	}
+	return finalizeEdgeResponse(notFoundResponse(context.requestId), UNROUTED_POLICY, request);
+}
 
-	// Operational counters (S2-37) — session-gated, global-admin-only.
-	if (request.method === 'GET' && COUNTERS_PATHS.has(url.pathname)) {
-		return handleCountersRequest(request);
-	}
-
-	// Media files — the ENGINE FALLBACK for a dev listener with no web server in
-	// front (see mediaFallbackAllowed). Still session-gated; when not allowed the
-	// request falls through and 404s. Production serves media from the web server
-	// via the generated rules, never from here.
-	// Prefix FIRST: mediaFallbackAllowed() reads the protection mode, which re-reads
-	// ts_state.json from disk per call (so a widget mode change takes effect with no
-	// restart). Evaluating it before the cheap path test would put a file read on EVERY
-	// GET in the server.
-	if (
-		request.method === 'GET' &&
-		url.pathname.startsWith(MEDIA_URL_PREFIX) &&
-		mediaFallbackAllowed(context)
-	) {
-		if (MEDIA_ROOT === null) {
-			return notFoundResponse(context.requestId);
-		}
-		if (liveSessionFromCookie(request.headers.get('cookie')) === null) {
-			return notFoundResponse(context.requestId); // fail-closed, no existence leak
-		}
-		let mediaPath: string;
-		try {
-			// Strip the '/dedalo/<mediaDir>/' prefix, then decode the file path.
-			mediaPath = decodeURIComponent(url.pathname.slice(MEDIA_URL_PREFIX.length));
-		} catch {
-			return notFoundResponse(context.requestId);
-		}
-		const mediaTarget = mediaFallbackFile(MEDIA_ROOT, mediaPath);
-		if (mediaTarget === null) {
-			return notFoundResponse(context.requestId);
-		}
-		const { file: fullMediaPath, relSegments } = mediaTarget;
-		const mediaFile = Bun.file(fullMediaPath);
-		if (!(await mediaFile.exists())) {
-			return notFoundResponse(context.requestId);
-		}
-		// HTTP Range support (RFC 7233). <video>/<audio> elements stream via Range
-		// requests and browsers like Safari/iOS REFUSE to play a media response that
-		// answers a Range request with a full-body 200 — they require 206 Partial
-		// Content. Serving the whole file (as before) "works" in lenient Chrome on
-		// localhost but breaks playback (and all seeking) elsewhere. Advertise
-		// Accept-Ranges on every response and honour a bytes= range with a 206.
-		const contentType = mediaFile.type || 'application/octet-stream';
-		const totalSize = mediaFile.size;
-		const svgSafetyHeaders = mediaSvgSafetyHeaders(relSegments, contentType);
-		const rangeHeader = request.headers.get('range');
-		if (rangeHeader) {
-			// Only the single "bytes=start-end" form is used by media elements.
-			const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
-			if (match && (match[1] !== '' || match[2] !== '')) {
-				const hasStart = match[1] !== '';
-				let start = hasStart ? Number(match[1]) : 0;
-				let end = match[2] !== '' ? Number(match[2]) : totalSize - 1;
-				// Suffix form "bytes=-N" → the last N bytes.
-				if (!hasStart) {
-					start = Math.max(0, totalSize - Number(match[2]));
-					end = totalSize - 1;
-				}
-				end = Math.min(end, totalSize - 1);
-				if (start > end || start >= totalSize) {
-					return new Response(null, {
-						status: 416, // Range Not Satisfiable
-						headers: { 'Content-Range': `bytes */${totalSize}`, 'Accept-Ranges': 'bytes' },
-					});
-				}
-				return new Response(mediaFile.slice(start, end + 1), {
-					status: 206,
-					headers: {
-						'Content-Type': contentType,
-						'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-						'Content-Length': String(end - start + 1),
-						'Accept-Ranges': 'bytes',
-						...ENGINE_RESPONSE_HEADERS,
-						...svgSafetyHeaders,
-					},
-				});
-			}
-		}
-		return new Response(mediaFile, {
-			headers: {
-				'Content-Type': contentType,
-				'Content-Length': String(totalSize),
-				'Accept-Ranges': 'bytes',
-				...ENGINE_RESPONSE_HEADERS,
-				...svgSafetyHeaders,
+// Health probe for the reverse proxy / process manager: liveness AND a
+// cached DB reachability check (S3-48) — monitoring must go red when the
+// database is down or the pool is wedged, not just when the process dies.
+async function serveHealth(context: RequestContext): Promise<Response> {
+	// Poison latch first (core/api/process_health.ts): a TDZ-poisoned module
+	// graph serves identical failures for the whole process life while the DB
+	// stays reachable — health MUST go red so the watchdog recycles us.
+	const poison = getProcessPoison();
+	if (poison.poisoned) {
+		return jsonResponse(
+			{
+				result: 'error',
+				entity: config.entity,
+				db: 'unchecked',
+				process: 'poisoned',
+				reason: poison.reason,
+				request_id: context.requestId,
 			},
-		});
-	}
-
-	// Tool package assets (served from the repo `tools/` roots, NOT the copied
-	// client tree). Must run BEFORE the generic client handler, which no longer
-	// holds a tools/ subtree.
-	if (request.method === 'GET' && url.pathname.startsWith('/dedalo/tools/')) {
-		const toolsResponse = await serveToolsRequest(url.pathname, request);
-		if (toolsResponse !== null) return toolsResponse;
-	}
-
-	// Raw record data view (admin tool). MUST run before the generic /dedalo/
-	// static handler below, since its client-relative path lives under /dedalo/.
-	if (request.method === 'GET' && RAW_VIEW_PATHS.has(url.pathname)) {
-		return handleRawView(request, url);
-	}
-
-	// Environment diagnostic view (developer tool). Same ordering reason as above.
-	if (request.method === 'GET' && ENVIRONMENT_VIEW_PATHS.has(url.pathname)) {
-		return handleEnvironmentView(request);
-	}
-
-	// Map tile proxy (same-origin, session-gated relay of a named source's tile). Same
-	// ordering reason as the raw view: its path lives under /dedalo/, so it MUST run
-	// before the generic static handler and the tool routes.
-	if (request.method === 'GET' && url.pathname === MAP_TILE_PATH) {
-		return handleMapTile(request, url, context.requestId);
-	}
-
-	// UI-label dictionary — public versioned resource (core/api/labels_resource.ts).
-	// Same ordering reason as above.
-	if ((request.method === 'GET' || request.method === 'HEAD') && LABELS_PATHS.has(url.pathname)) {
-		return handleLabelsRequest(request, url, context.requestId);
-	}
-
-	// component_text_area inline-tag image factory (PHP core/component_text_area/tag/).
-	// The copied client emits one <img src=".../tag/?id=[TAG]"> per inline tag; this
-	// route renders each as an SVG badge (deterministic, immutable-cached) or 302s a
-	// locator tag to its media file. MUST run before the generic /dedalo/ static
-	// handler (the copied client tree has no tag/ directory).
-	if (request.method === 'GET' && url.pathname.endsWith('/core/component_text_area/tag/')) {
-		return handleTagRequest(request, url);
-	}
-
-	// Hierarchy export downloads (admin-session-gated). Same ordering reason as
-	// the ontology route: no client subtree serves this path.
-	if (request.method === 'GET' && url.pathname.startsWith(HIERARCHY_EXPORT_URL_PREFIX)) {
-		return serveHierarchyExportFile(url.pathname, request, context.requestId);
-	}
-
-	// The newest private install-seed build (maintenance-area callers only; 404 otherwise).
-	if (request.method === 'GET' && url.pathname.startsWith(SEED_BUILD_URL_PREFIX)) {
-		return (
-			(await serveSeedBuildFile(url.pathname, request.headers.get('cookie'))) ??
-			notFoundResponse(context.requestId)
+			503,
 		);
 	}
+	const dbOk = await checkDbHealth();
+	const payload = buildHealthPayload({
+		dbOk,
+		entity: config.entity,
+		// The running engine version (update_code post-restart poll) AND, since
+		// 2026-08-24, the installed archive digest — the only token that moves
+		// across a same-version dev-channel swap. NOT the database name — see
+		// test_db_marker_tripwire's /health rule.
+		version: DEDALO_ENGINE_VERSION,
+		// …and which kind that identity is (stable | prerelease | dev), so
+		// no reader infers it from the string's shape.
+		releaseKind: RELEASE_IDENTITY.kind,
+		installDigest: INSTALLED_DIGEST,
+		requestId: context.requestId,
+		// Dev mode only, and an opaque hash even then (see above).
+		...(DEV_MODE_HEALTH_DB_IDENTITY && dbOk
+			? { testDatabase: await healthTestDatabaseFingerprint() }
+			: {}),
+		// Boot facts (U-01 / U-04): a failed migration run or a database
+		// newer than the code turns the probe red.
+		bootSchema: bootSchemaStateName(),
+		bootSchemaMoved: bootSchemaMoved(),
+		dataVersion: dataVersionState(),
+		// The update run in flight (design §3.5) — red only for an ordered code rollback.
+		updateRun: updateRunFacts(),
+		// Accounts still on a v6 password value (T2 D08-a) — a notice, never red.
+		// Re-counted at most once a minute (boot_state.ts), so it follows the
+		// out-of-process fix without a restart; never asked of a database that is down.
+		legacyPasswordAccounts: dbOk ? await currentLegacyPasswordAccounts() : legacyPasswordAccounts(),
+	});
+	return jsonResponse(anonymousHealthView(payload), payload.result === 'ok' ? 200 : 503);
+}
 
-	// Ontology-master snapshot files (fail-closed on IS_AN_ONTOLOGY_SERVER).
-	// MUST run before the generic /dedalo/ static handler (no client subtree).
-	if (request.method === 'GET' && url.pathname.startsWith('/dedalo/install/import/ontology/')) {
-		return serveOntologyIoFile(url.pathname, context.requestId);
+// Media files — the ENGINE FALLBACK for a dev listener with no web server in
+// front (see mediaFallbackAllowed). Still session-gated; when not allowed the
+// request falls through and 404s. Production serves media from the web server
+// via the generated rules, never from here.
+// Prefix FIRST: mediaFallbackAllowed() reads the protection mode, which re-reads
+// ts_state.json from disk per call (so a widget mode change takes effect with no
+// restart). Evaluating it before the cheap path test would put a file read on EVERY
+// GET in the server.
+async function serveDevMedia(
+	request: Request,
+	url: URL,
+	context: RequestContext,
+): Promise<Response | null> {
+	if (!mediaFallbackAllowed(context)) return null;
+	if (MEDIA_ROOT === null) {
+		return notFoundResponse(context.requestId);
 	}
+	if (liveSessionFromCookie(request.headers.get('cookie')) === null) {
+		return notFoundResponse(context.requestId); // fail-closed, no existence leak
+	}
+	let mediaPath: string;
+	try {
+		// Strip the '/dedalo/<mediaDir>/' prefix, then decode the file path.
+		mediaPath = decodeURIComponent(url.pathname.slice(MEDIA_URL_PREFIX.length));
+	} catch {
+		return notFoundResponse(context.requestId);
+	}
+	const mediaTarget = mediaFallbackFile(MEDIA_ROOT, mediaPath);
+	if (mediaTarget === null) {
+		return notFoundResponse(context.requestId);
+	}
+	const { file: fullMediaPath, relSegments } = mediaTarget;
+	const mediaFile = Bun.file(fullMediaPath);
+	if (!(await mediaFile.exists())) {
+		return notFoundResponse(context.requestId);
+	}
+	// HTTP Range support (RFC 7233). <video>/<audio> elements stream via Range
+	// requests and browsers like Safari/iOS REFUSE to play a media response that
+	// answers a Range request with a full-body 200 — they require 206 Partial
+	// Content. Serving the whole file (as before) "works" in lenient Chrome on
+	// localhost but breaks playback (and all seeking) elsewhere. Advertise
+	// Accept-Ranges on every response and honour a bytes= range with a 206.
+	const contentType = mediaFile.type || 'application/octet-stream';
+	const totalSize = mediaFile.size;
+	const svgSafetyHeaders = mediaSvgSafetyHeaders(relSegments, contentType);
+	const rangeHeader = request.headers.get('range');
+	if (rangeHeader) {
+		// Only the single "bytes=start-end" form is used by media elements.
+		const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+		if (match && (match[1] !== '' || match[2] !== '')) {
+			const hasStart = match[1] !== '';
+			let start = hasStart ? Number(match[1]) : 0;
+			let end = match[2] !== '' ? Number(match[2]) : totalSize - 1;
+			// Suffix form "bytes=-N" → the last N bytes.
+			if (!hasStart) {
+				start = Math.max(0, totalSize - Number(match[2]));
+				end = totalSize - 1;
+			}
+			end = Math.min(end, totalSize - 1);
+			if (start > end || start >= totalSize) {
+				return new Response(null, {
+					status: 416, // Range Not Satisfiable
+					headers: { 'Content-Range': `bytes */${totalSize}`, 'Accept-Ranges': 'bytes' },
+				});
+			}
+			return new Response(mediaFile.slice(start, end + 1), {
+				status: 206,
+				headers: {
+					'Content-Type': contentType,
+					'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+					'Content-Length': String(end - start + 1),
+					'Accept-Ranges': 'bytes',
+					...ENGINE_RESPONSE_HEADERS,
+					...svgSafetyHeaders,
+				},
+			});
+		}
+	}
+	return new Response(mediaFile, {
+		headers: {
+			'Content-Type': contentType,
+			'Content-Length': String(totalSize),
+			'Accept-Ranges': 'bytes',
+			...ENGINE_RESPONSE_HEADERS,
+			...svgSafetyHeaders,
+		},
+	});
+}
 
-	// Code-master release archives (fail-closed on IS_A_CODE_SERVER). Same
-	// ordering reason as the ontology route: no client subtree serves this path.
-	if (request.method === 'GET' && url.pathname.startsWith(CODE_RELEASE_URL_PREFIX)) {
-		return serveCodeReleaseRequest(
-			url.pathname,
-			{
-				isCodeServer: config.update.isCodeServer,
-				codeFilesDir: config.update.codeFilesDir,
-			},
+/**
+ * Local AI model weights (in-browser speech recognition / translation), served read-only
+ * from the install's own model store instead of a public model hub — the whole point of
+ * running inference locally.
+ *
+ * SESSION-GATED, FAIL-CLOSED (P1-25 / MODEL-02). This route reached the model store with
+ * NO session read at all while stamping `immutable, max-age=31536000` on GB-scale
+ * artifacts. Weights are for THIS install's cataloguers doing in-browser inference; the
+ * only consumer is a same-origin worker inside the logged-in app, so an anonymous request
+ * is never legitimate. The refusal itself lives in serveModelRequest — the door refuses,
+ * not this one caller — and it is a 404, so nothing leaks about what the store holds.
+ */
+function serveAiModel(request: Request, url: URL): Promise<Response | null> {
+	const modelSession = liveSessionFromCookie(request.headers.get('cookie'));
+	return serveModelRequest(url.pathname, request, modelSession !== null);
+}
+
+// Staged uploads — a user's OWN in-flight files (upload-queue previews +
+// list_uploaded_files thumbnails). Must precede the static branch, which would
+// otherwise look for a client asset at this path and 404.
+//
+// This is deliberately NOT the general media route: that one authenticates a
+// session but not an owner, which is exactly why MEDIA-04 makes it refuse
+// everything under `upload/`. Here the user id comes from the SESSION and the
+// URL only ever supplies <key_dir>[/thumbnail]/<name>, so one user can never
+// address another's staging dir. Fail-closed: no session → 404, no leak.
+async function serveStagedUpload(
+	request: Request,
+	url: URL,
+	context: RequestContext,
+): Promise<Response> {
+	const stagedSession = liveSessionFromCookie(request.headers.get('cookie'));
+	if (stagedSession === null) {
+		return notFoundResponse(context.requestId);
+	}
+	let stagedRel: string;
+	try {
+		stagedRel = decodeURIComponent(url.pathname.slice(STAGED_URL_PREFIX.length));
+	} catch {
+		return notFoundResponse(context.requestId);
+	}
+	const stagedPath = resolveStagedPath(stagedSession.userId, stagedRel);
+	if (stagedPath === null) {
+		return notFoundResponse(context.requestId);
+	}
+	const stagedFile = Bun.file(stagedPath);
+	if (!(await stagedFile.exists())) {
+		return notFoundResponse(context.requestId);
+	}
+	return new Response(stagedFile, {
+		headers: {
+			'Content-Type': stagedFile.type || 'application/octet-stream',
+			// Staging is per-user and short-lived: never let a shared cache hold it.
+			'Cache-Control': 'private, no-store',
+			// The bytes are unverified user uploads; forbid content sniffing and
+			// any active content (an uploaded .svg/.html must not execute here).
+			'X-Content-Type-Options': 'nosniff',
+			'Content-Security-Policy': "default-src 'none'; sandbox",
+			'Content-Disposition': 'inline',
+		},
+	});
+}
+
+/**
+ * TOOL-SERVED ROUTES (ToolServerModule.httpRoutes — e.g. tool_export's built-file
+ * downloads). After every engine door in the table, before the client static tree (a tool
+ * may not claim a client directory — the loader refuses reserved segments). The engine
+ * never names a tool here; a path no tool declared is declined.
+ */
+async function serveToolHttpRoute(
+	request: Request,
+	url: URL,
+	context: RequestContext,
+): Promise<Response | null> {
+	const toolRoute = await toolHttpRouteFor(url.pathname);
+	if (toolRoute === undefined) return null;
+	return (
+		(await toolRoute.handle(request, url.pathname, clientIpFromRequest(request, context))) ??
+		notFoundResponse(context.requestId)
+	);
+}
+
+/**
+ * Media upload: the MULTIPART branch of the API path (PHP dd_utils_api::upload). Runs
+ * before JSON parsing — the body is form-data, not JSON; any other body is declined to
+ * the JSON API door.
+ */
+async function serveApiUpload(request: Request): Promise<Response | null> {
+	if (!(request.headers.get('content-type') ?? '').includes('multipart/form-data')) return null;
+	const uploadSession = liveSessionFromCookie(request.headers.get('cookie'));
+	// Header-only (L9): the vendored client always sends the token in the
+	// X-Dedalo-Csrf-Token header (with a FORM-FIELD fallback in the POST body).
+	// The old url.searchParams('csrf_token') fallback was never used by the
+	// client and would leak the token into access logs / the Referer header.
+	const csrfCandidate = request.headers.get('x-dedalo-csrf-token');
+	// NOTE: this branch bypasses dispatchRqo, so the request-scoped IDENTITY and
+	// LANGUAGE ALS contexts are NOT open here. That is safe today because the
+	// upload path threads the session explicitly and reads no request-scoped
+	// accessor (currentPrincipal/currentSession/current*Lang). Any future
+	// upload-path code that reaches for those must instead thread identity/lang
+	// explicitly, or wrap this call in runWithRequestContext/runWithRequestLangs.
+	// lazy:cold the upload endpoint and its ingest pipeline load on the first multipart upload
+	const { handleMediaUpload } = await import('./core/media/ingest/upload_endpoint.ts');
+	return handleMediaUpload(request, uploadSession, csrfCandidate);
+}
+
+// The API endpoint: parse → validate → dispatch (auth/CSRF/allowlists in dispatch.ts).
+async function serveApi(request: Request, _url: URL, context: RequestContext): Promise<Response> {
+	// The caller CLASS (a read-only probe) picks the body cap (D2 — anonymous
+	// 64 KiB, authenticated 8 MiB), enforced BEFORE the body is buffered whole or
+	// parsed, within a wall-clock deadline (RCX-001, core/api/json_body.ts).
+	const cookieHeader = request.headers.get('cookie') ?? '';
+	const bodyCaller = bodyCallerClass(cookieHeader);
+	let rawBody: unknown;
+	try {
+		rawBody = await readJsonBodyWithin(
+			request,
+			jsonBodyCapFor(API_JSON_BODY_CAPS, bodyCaller),
+			config.ops.apiJsonBodyReadMs,
+		);
+	} catch (error) {
+		return edgeFailureResponse(bodyRefusalFor(error, bodyCaller), context.requestId);
+	}
+	// The session the dispatcher runs as is read HERE, after the body: one revoked
+	// or expired during the upload is not dispatched (712d168dc7 review #1/#2).
+	// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
+	const dispatchSession = dispatchSessionFromCookie(cookieHeader);
+	// E2 — THE STRUCTURAL WALK, BEFORE zod (RCY-021): the body's nodes, depth,
+	// widest array and string bytes are bounded on the parsed JSON, so validation
+	// cost is bounded by the policy, never by what 8 MiB of `[1,1,…]` buys
+	// (core/api/request_budget.ts). Refused typed, before any validation or work.
+	// A session that died while its body uploaded is told to log in again FIRST
+	// (the client's relogin + retry), exactly as the byte cap does (bodyRefusalFor).
+	// An inline file past what a JSON request may carry is refused FIRST, typed and
+	// naming the multipart door (RCY-023, core/api/inline_files.ts) — never the
+	// string budget's or the schema's generic refusal.
+	try {
+		assertInlineFilesFit(rawBody);
+		assertRequestStructure(rawBody);
+	} catch (error) {
+		const refusal =
+			bodyCallerClass(cookieHeader) === 'dead' ? new DedaloError('auth.not_logged') : error;
+		return edgeFailureResponse(refusal, context.requestId);
+	}
+	const parsedRqo = rqoSchema.safeParse(rawBody);
+	if (!parsedRqo.success) {
+		// The zod issues are summarized to their PATHS (a bounded scalar) —
+		// never the raw issue objects, which echo caller input.
+		return edgeFailureResponse(
+			new DedaloError('request.invalid_rqo', {
+				details: { issue_paths: summarizeIssuePaths(parsedRqo.error.issues) },
+			}),
 			context.requestId,
 		);
 	}
 
-	// Third-party client libraries, resolved through the CLIENT_LIBS allowlist to
-	// node_modules/ or vendor/. MUST run before the generic client handler — there
-	// is no client/dedalo/lib/ directory any more, so this is the only way a lib
-	// resolves. See src/core/client_libs/registry.ts.
-	if (request.method === 'GET' && url.pathname.startsWith(CLIENT_LIB_URL_PREFIX)) {
-		const libResponse = await serveClientLibRequest(url.pathname, request);
-		if (libResponse !== null) return libResponse;
-	}
+	const apiContext: ApiRequestContext = {
+		requestId: context.requestId,
+		// Behind the reverse proxy the socket has no peer IP; the client IP comes
+		// from the TRUSTED X-Forwarded-For hop (never the spoofable left-most).
+		clientIp: clientIpFromRequest(request, context),
+		session: dispatchSession.session,
+		sessionToken: dispatchSession.token,
+		// Anonymous language preference (login panel). Allowlisted in dispatch.
+		preauthLang: readCookie(cookieHeader, PREAUTH_LANG_COOKIE) ?? null,
+		// Header first; the body token is the fallback for sendBeacon, which
+		// cannot set headers (beforeunload lock release, page.js).
+		// WC-2026-08-19-rqo-body-csrf-token.
+		csrfCandidate: request.headers.get('x-dedalo-csrf-token') ?? parsedRqo.data.csrf_token ?? null,
+		// The CSRF-exempt gate's input (RCY-314) — see ApiRequestContext.bodyContentType.
+		bodyContentType: request.headers.get('content-type'),
+		// The client went away — see ApiRequestContext.clientSignal (RCY-255).
+		clientSignal: request.signal,
+		// The same precedence, recorded — see ApiRequestContext.csrfSource.
+		csrfSource:
+			request.headers.get('x-dedalo-csrf-token') !== null
+				? 'header'
+				: parsedRqo.data.csrf_token !== undefined && parsedRqo.data.csrf_token !== null
+					? 'body'
+					: null,
+		startedAt: context.startedAt,
+	};
 
-	// Local AI model weights (in-browser speech recognition / translation), served
-	// read-only from the install's own model store instead of a public model hub —
-	// the whole point of running inference locally. Same ordering reason as the
-	// lib route: the client tree has no ai_models/ subtree.
-	//
-	// SESSION-GATED, FAIL-CLOSED (P1-25 / MODEL-02). This route reached the model
-	// store with NO session read at all — the media route beside it reads one —
-	// while stamping `immutable, max-age=31536000` on GB-scale artifacts. The prior
-	// remediation asked for exactly this gate and only the realpath half was done.
-	// Weights are for THIS install's cataloguers doing in-browser inference; the
-	// only consumer is a same-origin worker inside the logged-in app, so an
-	// anonymous request is never legitimate. The refusal itself lives in
-	// serveModelRequest — the door refuses, not this one caller — and it is a 404,
-	// so nothing leaks about what the store holds.
-	if (request.method === 'GET' && url.pathname.startsWith(AI_MODEL_URL_PREFIX)) {
-		const modelSession = liveSessionFromCookie(request.headers.get('cookie'));
-		const modelResponse = await serveModelRequest(url.pathname, request, modelSession !== null);
-		if (modelResponse !== null) return modelResponse;
+	// E2 — ONE work budget per request, carried in ALS: every fan-out over request
+	// input charges it BEFORE the work (chargeRequestBudget), and it holds the
+	// request's memo (memoizedInRequest). Streams opened inside keep it.
+	const outcome = await runWithRequestBudget(new RequestBudget(), () =>
+		dispatchRqo(parsedRqo.data, apiContext),
+	);
+	// A Headers OBJECT, not a Record<string,string>: a login must ship the session
+	// cookie AND the media-auth cookie, and an object key can hold exactly ONE
+	// Set-Cookie value — the second assignment would silently drop the first (either
+	// breaking login outright, or locking every editor out of media). Do NOT "fix"
+	// that by comma-joining: Set-Cookie is the one header that must never be folded
+	// (RFC 6265 §3), and the browser would mangle both.
+	// The engine header set, `no-store` (an API payload may carry record data — L6 — and
+	// is per caller) and CORS are the edge's (core/edge/finalize.ts, the `api` door).
+	const headers = new Headers({ 'Content-Type': 'application/json' });
+	if (outcome.setSessionToken !== undefined) {
+		// HttpOnly + SameSite=Lax + (default) Secure — see sessionCookieHeader.
+		headers.append('Set-Cookie', sessionCookieHeader(outcome.setSessionToken));
+	} else if (outcome.clearSessionCookie === true) {
+		// Logout: expire the cookie so the browser drops it (Max-Age=0). Same
+		// attributes as issuance so the browser matches and overwrites it.
+		headers.append('Set-Cookie', sessionCookieHeader('', { clear: true }));
 	}
-
-	// Entry points → the app (PHP's index.php / core/index.php redirect shims).
-	// Must precede the static branch: '/dedalo/core/' would otherwise look for an
-	// index.html that the client tree does not have, and 404 on the user.
-	if (request.method === 'GET' && ENTRY_REDIRECT_PATHS.has(url.pathname)) {
-		return redirectResponse(APP_ENTRY_PATH);
+	if (outcome.setPreauthLangCookie !== undefined) {
+		headers.append('Set-Cookie', preauthLangCookieHeader(outcome.setPreauthLangCookie));
 	}
-
-	// Staged uploads — a user's OWN in-flight files (upload-queue previews +
-	// list_uploaded_files thumbnails). Must precede the static branch, which would
-	// otherwise look for a client asset at this path and 404.
-	//
-	// This is deliberately NOT the general media route: that one authenticates a
-	// session but not an owner, which is exactly why MEDIA-04 makes it refuse
-	// everything under `upload/`. Here the user id comes from the SESSION and the
-	// URL only ever supplies <key_dir>[/thumbnail]/<name>, so one user can never
-	// address another's staging dir. Fail-closed: no session → 404, no leak.
-	if (request.method === 'GET' && url.pathname.startsWith(STAGED_URL_PREFIX)) {
-		const stagedSession = liveSessionFromCookie(request.headers.get('cookie'));
-		if (stagedSession === null) {
-			return notFoundResponse(context.requestId);
-		}
-		let stagedRel: string;
-		try {
-			stagedRel = decodeURIComponent(url.pathname.slice(STAGED_URL_PREFIX.length));
-		} catch {
-			return notFoundResponse(context.requestId);
-		}
-		const stagedPath = resolveStagedPath(stagedSession.userId, stagedRel);
-		if (stagedPath === null) {
-			return notFoundResponse(context.requestId);
-		}
-		const stagedFile = Bun.file(stagedPath);
-		if (!(await stagedFile.exists())) {
-			return notFoundResponse(context.requestId);
-		}
-		return new Response(stagedFile, {
+	if (outcome.setMediaAuthCookie !== undefined) {
+		headers.append('Set-Cookie', mediaAuthCookieHeader(outcome.setMediaAuthCookie));
+	} else if (outcome.clearMediaAuthCookie === true) {
+		headers.append('Set-Cookie', mediaAuthCookieHeader('', { clear: true }));
+	} else if (apiContext.session !== null) {
+		// WC-051: KEEP THE MEDIA COOKIE ALIVE FOR AS LONG AS THE SESSION IS.
+		//
+		// It used to be minted at login and never again, with a fixed 24h Max-Age
+		// while the session renewed on every request. Any editor logged in longer
+		// than a day kept a working session and lost the cookie — and since the web
+		// server, not this process, gates media, EVERY image/av/pdf/3d silently
+		// 404'd while the app itself looked healthy. The reverse leak was live too:
+		// a cookie minted just before logout stayed a valid media credential for up
+		// to 48h (today+yesterday markers) with no session behind it.
+		//
+		// Re-issuing here ties the two together by construction: same idle window,
+		// refreshed by the same requests, and dropped by the same logout. Only when
+		// the browser's value is actually stale — one string compare against a value
+		// already on the session row, no filesystem read — so the steady state costs
+		// nothing.
+		//
+		// (2026-08-24) The expected value is now THIS SESSION's, not the install's
+		// value for today, which is what makes logout able to revoke it. Two states
+		// need re-keying rather than re-issuing, and both arrive here: a session
+		// created before the media_key column existed (the upgrade path), and one
+		// created while protection was off and later switched on from the widget.
+		// Re-keying lays a marker; it must NEVER call writeRuleFiles() — this is the
+		// authenticated hot path, and a rule-file writer here rewrites the whole gate
+		// under load.
+		// (RCY-420 / E7) …and a session maintenance refuses gets its cookie cleared.
+		appendSessionMediaCookie(headers, apiContext.session, cookieHeader);
+	}
+	// Long-lived streaming responses (diffusion SSE): the handler passed the
+	// dispatch gates and returned a ReadableStream — hand it to the client
+	// raw with its own headers (text/event-stream + anti-buffering). SSE responses
+	// never carry cookies, so this branch keeps its own plain-object headers —
+	// do not "unify" it with the Headers above.
+	if (outcome.stream !== undefined) {
+		return new Response(outcome.stream, {
+			status: outcome.status,
 			headers: {
-				'Content-Type': stagedFile.type || 'application/octet-stream',
-				// Staging is per-user and short-lived: never let a shared cache hold it.
-				'Cache-Control': 'private, no-store',
-				// The bytes are unverified user uploads; forbid content sniffing and
-				// any active content (an uploaded .svg/.html must not execute here).
-				'X-Content-Type-Options': 'nosniff',
-				'Content-Security-Policy': "default-src 'none'; sandbox",
-				'Content-Disposition': 'inline',
+				...ENGINE_RESPONSE_HEADERS,
+				'Cache-Control': 'no-store',
+				...outcome.streamHeaders,
 			},
 		});
 	}
-
-	// Copied-client static assets (Phase 7 seam).
-	// TOOL-SERVED ROUTES (ToolServerModule.httpRoutes — e.g. tool_export's
-	// built-file downloads). AFTER every engine route, so none can be shadowed;
-	// before the client static tree (a tool may not claim a client directory —
-	// the loader refuses reserved segments). The engine never names a tool here.
-	if (request.method === 'GET' && url.pathname.startsWith('/dedalo/')) {
-		const toolRoute = await toolHttpRouteFor(url.pathname);
-		if (toolRoute !== undefined) {
-			return (
-				(await toolRoute.handle(request, url.pathname, clientIpFromRequest(request, context))) ??
-				notFoundResponse(context.requestId)
-			);
-		}
+	if (outcome.retryAfterMs !== undefined) {
+		headers.set('Retry-After', String(Math.ceil(outcome.retryAfterMs / 1000)));
 	}
-
-	if (request.method === 'GET' && url.pathname.startsWith('/dedalo/')) {
-		return serveClientAsset(url.pathname, request, context.requestId);
-	}
-
-	// CORS preflight for the API path. MUST come before every other API branch:
-	// the browser sends OPTIONS (never POST) first, and each branch below tests
-	// for POST, so an unhandled preflight would fall through to the 404 and the
-	// real request would never be sent. Answers only for an allowlisted origin —
-	// null means "not ours", and routing continues as if this block did not exist.
-	// See core/security/cors.ts for why the origin list is the only knob.
-	if (API_PATHS.has(url.pathname) && request.method === 'OPTIONS') {
-		const preflight = corsPreflightResponse(request);
-		if (preflight !== null) return preflight;
-	}
-
-	// Media upload: the MULTIPART branch of the API path (PHP dd_utils_api::upload).
-	// Runs before JSON parsing — the body is form-data, not JSON.
-	if (
-		API_PATHS.has(url.pathname) &&
-		request.method === 'POST' &&
-		(request.headers.get('content-type') ?? '').includes('multipart/form-data')
-	) {
-		const uploadSession = liveSessionFromCookie(request.headers.get('cookie'));
-		// Header-only (L9): the vendored client always sends the token in the
-		// X-Dedalo-Csrf-Token header (with a FORM-FIELD fallback in the POST body).
-		// The old url.searchParams('csrf_token') fallback was never used by the
-		// client and would leak the token into access logs / the Referer header.
-		const csrfCandidate = request.headers.get('x-dedalo-csrf-token');
-		// NOTE: this branch bypasses dispatchRqo, so the request-scoped IDENTITY and
-		// LANGUAGE ALS contexts are NOT open here. That is safe today because the
-		// upload path threads the session explicitly and reads no request-scoped
-		// accessor (currentPrincipal/currentSession/current*Lang). Any future
-		// upload-path code that reaches for those must instead thread identity/lang
-		// explicitly, or wrap this call in runWithRequestContext/runWithRequestLangs.
-		const { handleMediaUpload } = await import('./core/media/ingest/upload_endpoint.ts');
-		return handleMediaUpload(request, uploadSession, csrfCandidate);
-	}
-
-	// The API endpoint: parse → validate → dispatch (auth/CSRF/allowlists in dispatch.ts).
-	if (API_PATHS.has(url.pathname) && request.method === 'POST') {
-		// The caller CLASS (a read-only probe) picks the body cap (D2 — anonymous
-		// 64 KiB, authenticated 8 MiB), enforced BEFORE the body is buffered whole or
-		// parsed, within a wall-clock deadline (RCX-001, core/api/json_body.ts).
-		const cookieHeader = request.headers.get('cookie') ?? '';
-		const bodyCaller = bodyCallerClass(cookieHeader);
-		let rawBody: unknown;
-		try {
-			rawBody = await readJsonBodyWithin(
-				request,
-				jsonBodyCapFor(API_JSON_BODY_CAPS, bodyCaller),
-				config.ops.apiJsonBodyReadMs,
-			);
-		} catch (error) {
-			return jsonFailureResponse(bodyRefusalFor(error, bodyCaller), context.requestId);
-		}
-		// The session the dispatcher runs as is read HERE, after the body: one revoked
-		// or expired during the upload is not dispatched (712d168dc7 review #1/#2).
-		// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
-		const dispatchSession = dispatchSessionFromCookie(cookieHeader);
-		// E2 — THE STRUCTURAL WALK, BEFORE zod (RCY-021): the body's nodes, depth,
-		// widest array and string bytes are bounded on the parsed JSON, so validation
-		// cost is bounded by the policy, never by what 8 MiB of `[1,1,…]` buys
-		// (core/api/request_budget.ts). Refused typed, before any validation or work.
-		// A session that died while its body uploaded is told to log in again FIRST
-		// (the client's relogin + retry), exactly as the byte cap does (bodyRefusalFor).
-		// An inline file past what a JSON request may carry is refused FIRST, typed and
-		// naming the multipart door (RCY-023, core/api/inline_files.ts) — never the
-		// string budget's or the schema's generic refusal.
-		try {
-			assertInlineFilesFit(rawBody);
-			assertRequestStructure(rawBody);
-		} catch (error) {
-			const refusal =
-				bodyCallerClass(cookieHeader) === 'dead' ? new DedaloError('auth.not_logged') : error;
-			return jsonFailureResponse(refusal, context.requestId);
-		}
-		const parsedRqo = rqoSchema.safeParse(rawBody);
-		if (!parsedRqo.success) {
-			// The zod issues are summarized to their PATHS (a bounded scalar) —
-			// never the raw issue objects, which echo caller input.
-			return jsonFailureResponse(
-				new DedaloError('request.invalid_rqo', {
-					details: { issue_paths: summarizeIssuePaths(parsedRqo.error.issues) },
-				}),
-				context.requestId,
-			);
-		}
-
-		const apiContext: ApiRequestContext = {
-			requestId: context.requestId,
-			// Behind the reverse proxy the socket has no peer IP; the client IP comes
-			// from the TRUSTED X-Forwarded-For hop (never the spoofable left-most).
-			clientIp: clientIpFromRequest(request, context),
-			session: dispatchSession.session,
-			sessionToken: dispatchSession.token,
-			// Anonymous language preference (login panel). Allowlisted in dispatch.
-			preauthLang: readCookie(cookieHeader, PREAUTH_LANG_COOKIE) ?? null,
-			// Header first; the body token is the fallback for sendBeacon, which
-			// cannot set headers (beforeunload lock release, page.js).
-			// WC-2026-08-19-rqo-body-csrf-token.
-			csrfCandidate:
-				request.headers.get('x-dedalo-csrf-token') ?? parsedRqo.data.csrf_token ?? null,
-			// The CSRF-exempt gate's input (RCY-314) — see ApiRequestContext.bodyContentType.
-			bodyContentType: request.headers.get('content-type'),
-			// The client went away — see ApiRequestContext.clientSignal (RCY-255).
-			clientSignal: request.signal,
-			// The same precedence, recorded — see ApiRequestContext.csrfSource.
-			csrfSource:
-				request.headers.get('x-dedalo-csrf-token') !== null
-					? 'header'
-					: parsedRqo.data.csrf_token !== undefined && parsedRqo.data.csrf_token !== null
-						? 'body'
-						: null,
-			startedAt: context.startedAt,
-		};
-
-		// E2 — ONE work budget per request, carried in ALS: every fan-out over request
-		// input charges it BEFORE the work (chargeRequestBudget), and it holds the
-		// request's memo (memoizedInRequest). Streams opened inside keep it.
-		const outcome = await runWithRequestBudget(new RequestBudget(), () =>
-			dispatchRqo(parsedRqo.data, apiContext),
-		);
-		// A Headers OBJECT, not a Record<string,string>: a login must ship the session
-		// cookie AND the media-auth cookie, and an object key can hold exactly ONE
-		// Set-Cookie value — the second assignment would silently drop the first (either
-		// breaking login outright, or locking every editor out of media). Do NOT "fix"
-		// that by comma-joining: Set-Cookie is the one header that must never be folded
-		// (RFC 6265 §3), and the browser would mangle both.
-		const headers = new Headers({
-			'Content-Type': 'application/json',
-			...ENGINE_RESPONSE_HEADERS,
-			// A successful preflight only buys the right to SEND the request; the
-			// browser still discards the RESPONSE unless it too carries
-			// Access-Control-Allow-Origin. Both halves or neither.
-			...corsResponseHeaders(request),
-		});
-		// Authenticated API payloads may carry record data — never let a shared
-		// cache store them (L6).
-		if (apiContext.session !== null) {
-			headers.set('Cache-Control', 'no-store');
-		}
-		if (outcome.setSessionToken !== undefined) {
-			// HttpOnly + SameSite=Lax + (default) Secure — see sessionCookieHeader.
-			headers.append('Set-Cookie', sessionCookieHeader(outcome.setSessionToken));
-		} else if (outcome.clearSessionCookie === true) {
-			// Logout: expire the cookie so the browser drops it (Max-Age=0). Same
-			// attributes as issuance so the browser matches and overwrites it.
-			headers.append('Set-Cookie', sessionCookieHeader('', { clear: true }));
-		}
-		if (outcome.setPreauthLangCookie !== undefined) {
-			headers.append('Set-Cookie', preauthLangCookieHeader(outcome.setPreauthLangCookie));
-		}
-		if (outcome.setMediaAuthCookie !== undefined) {
-			headers.append('Set-Cookie', mediaAuthCookieHeader(outcome.setMediaAuthCookie));
-		} else if (outcome.clearMediaAuthCookie === true) {
-			headers.append('Set-Cookie', mediaAuthCookieHeader('', { clear: true }));
-		} else if (apiContext.session !== null) {
-			// WC-051: KEEP THE MEDIA COOKIE ALIVE FOR AS LONG AS THE SESSION IS.
-			//
-			// It used to be minted at login and never again, with a fixed 24h Max-Age
-			// while the session renewed on every request. Any editor logged in longer
-			// than a day kept a working session and lost the cookie — and since the web
-			// server, not this process, gates media, EVERY image/av/pdf/3d silently
-			// 404'd while the app itself looked healthy. The reverse leak was live too:
-			// a cookie minted just before logout stayed a valid media credential for up
-			// to 48h (today+yesterday markers) with no session behind it.
-			//
-			// Re-issuing here ties the two together by construction: same idle window,
-			// refreshed by the same requests, and dropped by the same logout. Only when
-			// the browser's value is actually stale — one string compare against a value
-			// already on the session row, no filesystem read — so the steady state costs
-			// nothing.
-			//
-			// (2026-08-24) The expected value is now THIS SESSION's, not the install's
-			// value for today, which is what makes logout able to revoke it. Two states
-			// need re-keying rather than re-issuing, and both arrive here: a session
-			// created before the media_key column existed (the upgrade path), and one
-			// created while protection was off and later switched on from the widget.
-			// Re-keying lays a marker; it must NEVER call writeRuleFiles() — this is the
-			// authenticated hot path, and a rule-file writer here rewrites the whole gate
-			// under load.
-			// (RCY-420 / E7) …and a session maintenance refuses gets its cookie cleared.
-			appendSessionMediaCookie(headers, apiContext.session, cookieHeader);
-		}
-		// Long-lived streaming responses (diffusion SSE): the handler passed the
-		// dispatch gates and returned a ReadableStream — hand it to the client
-		// raw with its own headers (text/event-stream + anti-buffering). SSE responses
-		// never carry cookies, so this branch keeps its own plain-object headers —
-		// do not "unify" it with the Headers above.
-		if (outcome.stream !== undefined) {
-			return new Response(outcome.stream, {
-				status: outcome.status,
-				headers: {
-					...ENGINE_RESPONSE_HEADERS,
-					'Cache-Control': 'no-store',
-					...outcome.streamHeaders,
-				},
-			});
-		}
-		if (outcome.retryAfterMs !== undefined) {
-			headers.set('Retry-After', String(Math.ceil(outcome.retryAfterMs / 1000)));
-		}
-		return jsonApiResponse(outcome.body, outcome.status, headers, request);
-	}
-
-	return notFoundResponse(context.requestId);
+	return jsonApiResponse(outcome.body, outcome.status, headers, request);
 }
 
 /** `issue_paths` for request.invalid_rqo: comma-joined zod paths, capped at 200 chars. */

@@ -11,7 +11,8 @@
 
 import { extname } from 'node:path';
 import { staticAssetResponse } from '../api/static_asset.ts';
-import { DedaloError, toErrorEnvelope } from '../errors/index.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
+import { DedaloError } from '../errors/index.ts';
 import { resolveToolAssetPath } from './paths.ts';
 
 /**
@@ -51,13 +52,7 @@ const SERVABLE_EXTENSIONS: ReadonlySet<string> = new Set([
  * `'unhandled'` catch-all id.
  */
 function notFound(): Response {
-	const converted = toErrorEnvelope(new DedaloError('resource.not_found'), {
-		requestId: 'static',
-	});
-	return new Response(JSON.stringify(converted.body), {
-		status: converted.status,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return edgeFailureResponse(new DedaloError('resource.not_found'), 'static');
 }
 
 /**

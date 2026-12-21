@@ -19,7 +19,7 @@
  * URL: GET /dedalo/core/api/v1/environment  (+ the direct twin /api/v1/environment)
  */
 
-import { toErrorEnvelope } from '../errors/convert.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { buildEnvironment } from '../resolve/environment.ts';
 import { resolvePrincipal } from '../security/permissions.ts';
@@ -39,11 +39,7 @@ export async function handleEnvironmentView(
 	// unauthenticated). Converter-made, like every other refusal body.
 	const session = liveSessionFromCookie(request.headers.get('cookie'));
 	if (session === null) {
-		const converted = toErrorEnvelope(new DedaloError('resource.not_found'), { requestId });
-		return new Response(JSON.stringify(converted.body), {
-			status: converted.status,
-			headers: { 'Content-Type': 'application/json' },
-		});
+		return edgeFailureResponse(new DedaloError('resource.not_found'), requestId);
 	}
 
 	// Same payload the boot-time get_environment returns to this user.
