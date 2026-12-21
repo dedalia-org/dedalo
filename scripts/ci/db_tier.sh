@@ -104,49 +104,51 @@ bun install --frozen-lockfile --cwd publication/server_api/v2 || pubapi_rc=$?
 # '(' in a section comment silently truncated the hermetic array at 21 of its 41
 # entries for three weeks.
 # ---------------------------------------------------------------------------
+# BEGIN GENERATED — engineering/tripwires.json · regenerate: bun run tripwires:gen
 DB_TIER_TRIPWIRES=(
+	test/unit/sql_confinement_tripwire.test.ts
+	test/unit/edge_routes_native.test.ts
+	test/unit/media_thumb_census_tripwire.test.ts
 	test/unit/concurrency_interleave.test.ts
-	test/unit/account_revocation_native.test.ts
-	test/unit/bulk_process_id_tripwire.test.ts
-	test/unit/client_idempotency_tripwire.test.ts
 	test/unit/client_page_globals_census.test.ts
+	test/unit/remove_sentinel_native.test.ts
+	test/unit/tool_lossless_writeback_tethers_native.test.ts
 	test/unit/consultation_only_sections_tripwire.test.ts
-	test/unit/csv_parser_conformance_native.test.ts
-	test/unit/dbread_role_tripwire.test.ts
-	test/unit/dd128_write_census_tripwire.test.ts
+	test/unit/tm_mode_retired_tripwire.test.ts
+	test/unit/root_user_hidden_tripwire.test.ts
+	test/unit/test3_canonical_fixture.test.ts
+	test/unit/info_widget_registry_tripwire.test.ts
 	test/unit/delete_inverse_lost_update_native.test.ts
 	test/unit/duplicate_record_dataframe_native.test.ts
 	test/unit/dataframe_delete_policy_native.test.ts
-	test/unit/error_taxonomy_tripwire.test.ts
-	test/unit/feature_crawl_tripwire.test.ts
-	test/unit/export_gate_b_native.test.ts
-	test/unit/external_degradation_tripwire.test.ts
-	test/unit/external_egress_tripwire.test.ts
-	test/unit/external_isolation_tripwire.test.ts
-	test/unit/external_search_target_tripwire.test.ts
-	test/unit/external_write_refusal_tripwire.test.ts
-	test/unit/frontier_class_native.test.ts
-	test/unit/info_widget_registry_tripwire.test.ts
+	test/unit/tm_lang_slice_restore_native.test.ts
+	test/unit/csv_parser_conformance_native.test.ts
 	test/unit/ingest_encoding_tripwire.test.ts
-	test/unit/matrix_index_asset_policy_agreement.test.ts
-	test/unit/remove_sentinel_native.test.ts
-	test/unit/marc_identity_native.test.ts
-	test/unit/media_thumb_census_tripwire.test.ts
-	test/unit/root_user_hidden_tripwire.test.ts
+	test/unit/write_lang_provenance_native.test.ts
+	test/unit/bulk_process_id_tripwire.test.ts
+	test/unit/export_gate_b_native.test.ts
 	test/unit/search_path_acl_native.test.ts
-	test/unit/sql_confinement_tripwire.test.ts
+	test/unit/frontier_class_native.test.ts
+	test/unit/client_idempotency_tripwire.test.ts
+	test/unit/matrix_index_asset_policy_agreement.test.ts
 	test/unit/temporal_instance_tripwire.test.ts
-	test/unit/test3_canonical_fixture.test.ts
+	test/unit/tools_cache_invalidation.test.ts
+	test/unit/feature_crawl_tripwire.test.ts
+	test/unit/external_isolation_tripwire.test.ts
+	test/unit/external_egress_tripwire.test.ts
+	test/unit/external_degradation_tripwire.test.ts
+	test/unit/external_write_refusal_tripwire.test.ts
+	test/unit/external_search_target_tripwire.test.ts
+	test/unit/error_taxonomy_tripwire.test.ts
+	test/unit/test_tld_ontology_gate.test.ts
 	test/unit/test_db_marker_tripwire.test.ts
 	test/unit/test_media_root_tripwire.test.ts
 	test/unit/test_rag_db_tripwire.test.ts
-	test/unit/test_tld_ontology_gate.test.ts
-	test/unit/tm_lang_slice_restore_native.test.ts
-	test/unit/tm_mode_retired_tripwire.test.ts
-	test/unit/tools_cache_invalidation.test.ts
-	test/unit/write_lang_provenance_native.test.ts
+	test/unit/dbread_role_tripwire.test.ts
+	test/unit/account_revocation_native.test.ts
+	test/unit/dd128_write_census_tripwire.test.ts
+	test/unit/marc_identity_native.test.ts
 	test/unit/write_obligations_native.test.ts
-	test/unit/tool_lossless_writeback_tethers_native.test.ts
 	test/unit/value_law_agreement_native.test.ts
 	test/unit/reconcile_registry_native.test.ts
 	test/unit/restore_door_native.test.ts
@@ -193,18 +195,17 @@ DB_TIER_TRIPWIRES=(
 	test/unit/ai_spend_budget_native.test.ts
 	test/unit/install_tld_provenance_native.test.ts
 	test/unit/ontology_registry_row_native.test.ts
+	test/unit/ontology_dependencies_native.test.ts
+	test/unit/install_hierarchy_dependencies_native.test.ts
 	test/unit/machine_name_outcome_native.test.ts
 	test/unit/machine_name_native.test.ts
-	test/unit/ontology_node_staged_config_native.test.ts
 	test/unit/machine_name_classification_native.test.ts
 	test/unit/machine_name_rung_ratchet_native.test.ts
 	test/unit/machine_name_reconcile_native.test.ts
-	test/unit/ontology_dependencies_native.test.ts
-	test/unit/install_hierarchy_dependencies_native.test.ts
+	test/unit/ontology_node_staged_config_native.test.ts
 	test/unit/change_plan_write_door_native.test.ts
 	test/unit/import_create_door_native.test.ts
 	test/unit/install_ontology_door_native.test.ts
-	test/unit/boot_marker_native.test.ts
 	test/unit/client_page_doors_native.test.ts
 	test/unit/search_related_page_window_native.test.ts
 	test/unit/related_scope_equivalence_native.test.ts
@@ -215,12 +216,13 @@ DB_TIER_TRIPWIRES=(
 	test/unit/ontology_model_rules_shipped_tripwire.test.ts
 	test/unit/datalist_projects_scope_native.test.ts
 	test/unit/datalist_record_filter_native.test.ts
+	test/unit/boot_marker_native.test.ts
 	test/unit/security_cache_generation_native.test.ts
 	test/unit/secret_value_never_raw_native.test.ts
 	test/unit/data_cache_generation_native.test.ts
 	test/unit/scope_records_native.test.ts
-	test/unit/edge_routes_native.test.ts
 )
+# END GENERATED
 
 # ── THE STAGES ARE INDEPENDENT ───────────────────────────────────────────────
 #

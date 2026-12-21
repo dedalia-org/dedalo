@@ -275,7 +275,12 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		id: 'knip_unused_export_baseline',
 		artifacts: ['engineering/knip_unused_export_baseline.json'],
 		tier: 'hermetic',
-		check: ['scripts/source_census_baseline.ts', 'knip_unused_export_baseline', '--check', '--json'],
+		check: [
+			'scripts/source_census_baseline.ts',
+			'knip_unused_export_baseline',
+			'--check',
+			'--json',
+		],
 		bank: ['scripts/source_census_baseline.ts', 'knip_unused_export_baseline', '--update'],
 		regressionPath:
 			'bun run scripts/source_census_baseline.ts knip_unused_export_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth — delete the export, or move a test-only symbol under `__test`)',
@@ -463,6 +468,13 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		tier: 'manual',
 		reason:
 			'a SOURCE, not a measure: the official image registry list (addresses, signing identity) is a hand decision; the generated copies (deploy/image_registries.sh, the docs/install/docker.md table) derive FROM it via `bun run registries:gen` and are gated by `registries:check` (test/unit/image_registries_tripwire.test.ts) — nothing derives the list itself',
+	},
+	{
+		id: 'tripwires_manifest',
+		artifacts: ['engineering/tripwires.json'],
+		tier: 'manual',
+		reason:
+			'a SOURCE, not a measure: the single tripwire manifest (F2.1 / D2) generates engineering/TRIPWIRES.md, scripts/verify.ts, scripts/ci/hermetic.sh and scripts/ci/db_tier.sh via `bun run tripwires:gen`, gated by `bun run tripwires:check` and test/unit/ci_workflow_tripwire.test.ts — nothing derives the manifest itself',
 	},
 	{
 		id: 'derivation_versions',

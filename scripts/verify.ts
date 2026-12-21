@@ -59,6 +59,7 @@ $.throws(false); // we inspect exit codes ourselves; a red stage is data, not a 
 // invariant backbone; if a tripwire is added, add it here too (ci_workflow_tripwire
 // asserts this array equals that index EXACTLY, so neither can drift alone).
 // ---------------------------------------------------------------------------
+// BEGIN GENERATED — engineering/tripwires.json · regenerate: bun run tripwires:gen
 const TRIPWIRES = [
 	'test/unit/sql_confinement_tripwire.test.ts',
 	'test/unit/postgres_facade_tripwire.test.ts',
@@ -289,7 +290,6 @@ const TRIPWIRES = [
 	'test/unit/client_gate_inventory_tripwire.test.ts',
 	'test/unit/authz_substring_gate_tripwire.test.ts',
 	'test/unit/census_derivation_tripwire.test.ts',
-	// Q9.1–Q9.4 (CODE_QUALITY_PLAN 2026-12-19) — every tracked shell script: shellcheck shrink-only per file/code; live-state mutators drilled or listed; error mode declared; the drill harness's own gate (2026-12-20).
 	'test/unit/shellcheck_tripwire.test.ts',
 	'test/unit/shell_discipline_tripwire.test.ts',
 	'test/unit/shell_drill_native.test.ts',
@@ -373,89 +373,56 @@ const TRIPWIRES = [
 	'test/unit/dd_ontology_identifier_grammar_native.test.ts',
 	'test/unit/dd_ontology_grammar_migration_native.test.ts',
 	'test/unit/ontology_state_identifier_grammar_native.test.ts',
-	// DIFF-1/DIFF-2/DIFF-3/PERF-2 (audit 2026-09-26, 2026-10-01).
 	'test/unit/diffusion_target_fence_native.test.ts',
 	'test/unit/diffusion_resume_ledger_native.test.ts',
 	'test/unit/diffusion_frontier_replay.test.ts',
 	'test/unit/diffusion_attach_scope_native.test.ts',
 	'test/unit/diffusion_artifact_rss_native.test.ts',
 	'test/unit/media_index_reconcile_fence_native.test.ts',
-	// D5 (owner decision 2026-10-21): a deferred scheduled reconcile is re-armed until done.
 	'test/unit/reconcile_scheduler_native.test.ts',
 	'test/unit/reconcile_status_client.test.ts',
-	// WRITE-DOOR / SEC-1 / SEC-2-media / SEC-3 / TOOLS-3 / TOOLS-4 grant half (closure Step 3, 2026-10-01).
 	'test/unit/write_door_native.test.ts',
 	'test/unit/authz_door_matrix_native.test.ts',
 	'test/unit/agent_access_native.test.ts',
 	'test/unit/tool_transcription_gate_native.test.ts',
 	'test/unit/identify_vision_grant_native.test.ts',
 	'test/unit/mcp_record_door_native.test.ts',
-	// CORE-1 / CORE-2 residual / TOOLS-5 / CORE-5 — the obligation ledger + locked media-key transform (closure Step 2, 2026-10-01).
 	'test/unit/obligation_ledger_native.test.ts',
-	// RCD-24 — the obligation ledger's drain is a dd1604 Pending task until it settles (2026-11-28).
 	'test/unit/durable_observer_obligation_native.test.ts',
 	'test/unit/media_files_info_lost_update_native.test.ts',
 	'test/unit/duplicate_record_media_verdict_native.test.ts',
-	// SEC-2-delete_locator — the portal unlink through the write door (closure Step 3, 2026-10-01).
 	'test/unit/portal_locator_door_native.test.ts',
-	// TOOLS-4 budget half — the AI spend ledger (closure Step 3, 2026-10-01).
 	'test/unit/ai_spend_budget_native.test.ts',
-	// 2026-10-12 — every installed ontology TLD came from the release files; boot writes no ontology.
 	'test/unit/install_tld_provenance_native.test.ts',
-	// 2026-10-10 — the registry-row law, declared dependencies (hierarchy60) end to end, a declared thesaurus never forced.
 	'test/unit/ontology_registry_row_native.test.ts',
 	'test/unit/ontology_dependencies_native.test.ts',
 	'test/unit/install_hierarchy_dependencies_native.test.ts',
-	// 2026-11-04 — ontology machine names: the derivation kernel's rungs, flag and classification (WC-2026-11-04-ontology-machine-names).
 	'test/unit/machine_name_kernel.test.ts',
 	'test/unit/machine_name_save_rules.test.ts',
-	// 2026-11-04 — G1: every naming consumer reads dd_ontology.machine_name, never a lang-picked term.
 	'test/unit/machine_name_outcome_native.test.ts',
-	// 2026-11-04 — G2/G5/G6: the parser over source records, the classification of the installed ontology, the legacy-rung ratchet.
 	'test/unit/machine_name_native.test.ts',
 	'test/unit/machine_name_classification_native.test.ts',
 	'test/unit/machine_name_rung_ratchet_native.test.ts',
-	// 2026-11-04 — P3: the conversion kernel's classes (pure) + the converter's doors on the suite DB.
 	'test/unit/machine_name_convert.test.ts',
 	'test/unit/machine_name_reconcile_native.test.ts',
-	// 2026-12-07 — staged machine-name config (D1–D7): user saves stage, the projection holds, strict doors refuse.
 	'test/unit/ontology_node_staged_config_native.test.ts',
-	// Closure Step 3 req 7 — the change-plan validator asks the write door (2026-10-01).
 	'test/unit/change_plan_write_door_native.test.ts',
-	// Closure Step 3 req 10 residual — the importers' create door + legacy frame slots (2026-10-01).
 	'test/unit/import_create_door_native.test.ts',
-	// Plan item 5 — the npm rows of the client-lib versions doc are generated (2026-10-02).
 	'test/unit/client_lib_versions_doc_tripwire.test.ts',
-	// Publication host phase 2 — the engine/agent pairing twin + domain separation (2026-10-03).
 	'test/unit/publication_host_pairing_tripwire.test.ts',
-	// Publication host phase 2 — rules.apply's directive allowlist held to the engine renderers (2026-10-03).
 	'test/unit/publication_host_rules_allowlist_tripwire.test.ts',
-	// Publication host phase 3 — the paired private agent channel has one door (2026-10-03).
 	'test/unit/publication_host_door_tripwire.test.ts',
-	// Publication host phase 4 L4 — engine bundle writer ↔ agent extractBundle twin (2026-10-03).
 	'test/unit/publication_host_bundle_twin_tripwire.test.ts',
-	// Publication host phases 4–6 — the spec names only paths and scripts that exist (2026-10-03).
 	'test/unit/publication_host_spec_refs_tripwire.test.ts',
-	// #125 — the vendored transformers.js core and the onnxruntime-web pin are one build (2026-10-04).
 	'test/unit/onnxruntime_alignment_tripwire.test.ts',
-	// Installer unification A1/A3 — flags, answers record and answers file produce one plan and one .env (2026-10-08).
 	'test/unit/install_plan_parity_tripwire.test.ts',
-	// Installer unification C — every runtime definition that restarts the server declares DEDALO_SUPERVISED (2026-10-08).
 	'test/unit/supervision_declaration_tripwire.test.ts',
-	// Installer unification A6 — the vendored oh.copy.gz is installable alone over the core seed (2026-10-09).
 	'test/unit/vendored_ontology_closure_tripwire.test.ts',
-	// Installer unification A4/A5/A6 — the installer's ontology door, driven on the suite DB (2026-10-09).
 	'test/unit/install_ontology_door_native.test.ts',
-	// Installer unification A5/A6 — one reference classifier + one COPY codec (2026-10-09).
 	'test/unit/ontology_references_native.test.ts',
-	// Installer unification A4/A5 — the manifest client, held to configured masters (2026-10-09).
 	'test/unit/ontology_manifest_native.test.ts',
-	// Installer unification A4/A5 — declared-dependency closure, never computed (2026-10-09).
 	'test/unit/install_ontology_choice.test.ts',
-	// Installer unification A6 — the offline archive of a REAL export resolves; limits count files, not headers (2026-10-09).
 	'test/unit/install_ontology_archive.test.ts',
-	// Installer unification D1–D4 — official images on every provisioned registry, pinned stacks,
-	// the engine-published client, the image updater, its request channel and the host updater (2026-10-09).
 	'test/unit/image_registries_tripwire.test.ts',
 	'test/unit/product_image_tripwire.test.ts',
 	'test/unit/image_release_native.test.ts',
@@ -522,54 +489,35 @@ const TRIPWIRES = [
 	'test/unit/datalist_projects_scope_native.test.ts',
 	'test/unit/datalist_record_filter_native.test.ts',
 	'test/unit/component_value_gate_census_tripwire.test.ts',
-	// T1-17 / S11 — operator images pinned tag@digest, updated by Dependabot, derived by the installer (2026-11-12).
 	'test/unit/operator_image_pin_tripwire.test.ts',
-	// T1-26 / S15 — the installer verifies every ontology file against its source's digest (2026-11-12).
 	'test/unit/install_ontology_digest_native.test.ts',
-	// T1-26 / S15 — the engine writes the boot marker its watchdog's grace reads (2026-11-12).
 	'test/unit/boot_marker_native.test.ts',
-	// T2 S09-a — the session store is asked by the gate, never by a route (2026-11-19).
 	'test/unit/session_read_confinement_tripwire.test.ts',
-	// T2 S10-a — the client builds no code from strings (2026-11-19).
 	'test/unit/client_no_dynamic_code_tripwire.test.ts',
-	// T2 SC-4 — "the first X of model M" is read in sibling order (2026-11-22).
 	'test/unit/ordered_child_lookup_tripwire.test.ts',
 	'test/unit/request_lang_law_tripwire.test.ts',
 	'test/unit/mcp_stdio_surface_tripwire.test.ts',
-	// W4 review 2 #5 — every authorization cache is a SecurityCache, by building module (2026-11-30).
 	'test/unit/security_cache_generation_native.test.ts',
-	// W4 review 2 #5 — no door hands out a secret slice, door set derived (2026-11-30).
 	'test/unit/secret_value_never_raw_native.test.ts',
-	// W5 review 4 #3 — every write-door caller classifies refusals with the ONE classifier (2026-11-30).
 	'test/unit/record_door_classifier_census_native.test.ts',
-	// W8 review2 #1 — documented docs==code sets (RCX-219 / RCX-215), indexed 2026-11-30.
 	'test/unit/no_login_actions_doc_tripwire.test.ts',
 	'test/unit/retired_keys_doc_tripwire.test.ts',
-	// W3 / G2 — every server-tree regex is proven linear, or exempted with a timing proof (2026-12-05).
 	'test/unit/redos_lint_tripwire.test.ts',
-	// W1 / RCX-271 class — every record-write-channel cache memoizes behind the data generation (2026-12-06).
 	'test/unit/data_cache_generation_native.test.ts',
-	// W2 / G1b — every HTTP door's record scope is classified, measured, and judged at runtime (2026-12-06).
 	'test/unit/record_scope_doors_tripwire.test.ts',
 	'test/unit/scope_records_native.test.ts',
-	// W11 / RCX-079 — every explicit-id create site classified; user-input ones ask the headroom under a gated door; confirmations come from the judge (2026-12-06).
 	'test/unit/explicit_id_headroom_census_tripwire.test.ts',
-	// C7a / RCX-245 + RCY-057/183/193/427 — root's media-rules copy, one nginx site policy, the reference Apache site as the installer's render, installer children spawned with an explicit env (2026-12-11).
 	'test/unit/media_rules_copy_native.test.ts',
 	'test/unit/nginx_site_policy_tripwire.test.ts',
 	'test/unit/reference_apache_site_tripwire.test.ts',
-	// P3-19 — the docker stack's default site is the installer's render and reads only what the stack mounts (2026-12-20).
 	'test/unit/reference_docker_site_tripwire.test.ts',
 	'test/unit/install_child_env_tripwire.test.ts',
-	// Z4 / RCZ-220 — a tool reference page's permission claims equal the loaded apiActions (2026-12-16).
 	'test/unit/tool_reference_permission_claims_tripwire.test.ts',
-	// Z8 / RCZ-157 review — one hierarchy6 normaliser in TS and SQL; every reader of the TLD tipo classified (2026-12-17).
 	'test/unit/hierarchy_tld_reader_census_tripwire.test.ts',
-	// Z8 / RCZ-142 — the maintenance lane: root's reserved operator slot, the per-user cap, every maintenance tool action covered (2026-12-18).
 	'test/unit/maintenance_lane_cap_tripwire.test.ts',
-	// Q7.1 + Q7.3 (CODE_QUALITY_PLAN 2026-12-19) — client lifecycle ownership: common.js wires the two scopes; every long-lived client registration classified, unowned shrink-only (2026-12-20).
 	'test/unit/client_lifecycle_census_tripwire.test.ts',
 ];
+// END GENERATED
 
 // ---------------------------------------------------------------------------
 // Args
