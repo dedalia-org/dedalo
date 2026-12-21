@@ -48,7 +48,7 @@ const BUILD_DOOR = 'serve_code.build_version_from_git_master';
  * maintenance admin is shown the readout without the build buttons — never a button the
  * door can only refuse. A projection of the door's own rule; the door still enforces it.
  */
-export function serveCodeCapabilities(principal: Principal): { build_release: boolean } {
+function serveCodeCapabilities(principal: Principal): { build_release: boolean } {
 	return { build_release: passesDoorSuperuserRule(BUILD_DOOR, principal) };
 }
 
@@ -158,3 +158,5 @@ export const widget: WidgetModule = {
 	},
 	getValue: serveCodeGetValue,
 };
+
+export const __test = { serveCodeCapabilities };

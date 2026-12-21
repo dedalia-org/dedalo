@@ -58,7 +58,6 @@ const PINNED_READERS: ReadonlySet<string> = new Set([
 	'src/diffusion/targets/mediastore/media_index.ts#hasPubMarker',
 	'src/core/section/record/temporal_store.ts#readTemporalScratch',
 	'src/ai/rag/indexer.ts#readVectorSectionIds',
-	'src/core/update/status.ts#readRestorePointListing',
 	'src/core/update/status.ts#readRestorePoints',
 ]);
 

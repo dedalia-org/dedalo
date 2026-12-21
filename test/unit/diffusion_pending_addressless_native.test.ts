@@ -18,10 +18,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
-	ADDRESSLESS_ROW_REASON,
 	countOwedUnpublishes,
 	countPendingDiffusion,
 	DIFFUSION_ACTION,
+	__test as diffusionDeleteTest,
 	ensureDiffusionActivityTable,
 	logDiffusionActivity,
 	RETRY_STAMP_KEY,
@@ -58,9 +58,10 @@ describe.if(DB_READY)('P3-6: an addressless pending row is terminal', () => {
 			});
 		rows.addressless = await log(1);
 		rows.healthy = await log(2);
-		await sql.unsafe(`UPDATE "${LEDGER}" SET relation = relation - 'dd1763' WHERE section_id = $1`, [
-			rows.addressless,
-		]);
+		await sql.unsafe(
+			`UPDATE "${LEDGER}" SET relation = relation - 'dd1763' WHERE section_id = $1`,
+			[rows.addressless],
+		);
 		// The floor: both rows are retryable before the pass.
 		expect(await countPendingDiffusion()).toBe(2);
 	}, 60_000);
@@ -76,7 +77,7 @@ describe.if(DB_READY)('P3-6: an addressless pending row is terminal', () => {
 		const first = await retryPendingDiffusion(1);
 		expect(first).toEqual({ total: 1, retried: 0, remaining: 1 });
 		const stamp = await stampOf(rows.addressless);
-		expect(stamp?.terminal).toBe(ADDRESSLESS_ROW_REASON);
+		expect(stamp?.terminal).toBe(diffusionDeleteTest.ADDRESSLESS_ROW_REASON);
 		expect(stamp?.attempts).toBe(1);
 		// The badge drops it; the debt count keeps reporting it.
 		expect(await countPendingDiffusion()).toBe(1);

@@ -21,12 +21,12 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_API_PATHS } from '../../publication/host_agent/src/provision/layout.ts';
 import { readPublicationApiV2Url } from '../../src/config/readers.ts';
-import { loadDefaultDeps } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
 import {
 	hostApiPaths,
 	loadPublicationApiDocs,
 	publicationApiDocs,
 } from '../../src/core/area_maintenance/widgets/publication_api.ts';
+import { loadDefaultDeps } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
 import {
 	proposeDraft,
 	type StoredDraft,
@@ -34,9 +34,9 @@ import {
 } from '../../src/core/publication_host/drafts.ts';
 import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.ts';
 import {
+	loadRegistry,
 	type PublicationHostRecord,
 	type RegistryFile,
-	loadRegistry,
 	registryPath,
 	saveRegistry,
 } from '../../src/core/publication_host/registry.ts';

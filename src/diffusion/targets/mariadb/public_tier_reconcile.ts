@@ -117,7 +117,7 @@ const MARKER_KEY = /^([a-z0-9]+)_([0-9]+)$/i;
  * connection that does not open is given up at {@link TARGET_PROBE_CEILING_MS} and the
  * DATABASE is listed unreachable.
  */
-export const TARGET_PROBE_SECONDS = 5;
+const TARGET_PROBE_SECONDS = 5;
 
 /**
  * The client-side ceiling on one probe's wait, a little above the server bound so a
@@ -127,7 +127,7 @@ export const TARGET_PROBE_SECONDS = 5;
  * its other tables would only queue more connections behind the one that hangs (P2-14). It
  * only stops WAITING; a statement that did start is still ended by the server bound.
  */
-export const TARGET_PROBE_CEILING_MS = (TARGET_PROBE_SECONDS + 2) * 1000;
+const TARGET_PROBE_CEILING_MS = (TARGET_PROBE_SECONDS + 2) * 1000;
 
 /** One probe's answer: the ids, or why the table was not compared. */
 type TierRows = number[] | 'unreachable' | 'too_slow';
@@ -1093,7 +1093,7 @@ async function flushGhostDirectories(
 let operatorRunTail: Promise<void> = Promise.resolve();
 
 /** Run `run` after every run queued before it; its own failure goes to its own caller. */
-export function serializedOperatorRun<T>(run: () => Promise<T>): Promise<T> {
+function serializedOperatorRun<T>(run: () => Promise<T>): Promise<T> {
 	const next = operatorRunTail.then(run);
 	// The line only ORDERS the next run: it waits for this one to settle, either way — the
 	// failure itself goes to the caller of `next`, never into the line.
@@ -1118,3 +1118,5 @@ export function runPublicTierReconcile(options: {
 		};
 	});
 }
+
+export const __test = { TARGET_PROBE_SECONDS, TARGET_PROBE_CEILING_MS, serializedOperatorRun };

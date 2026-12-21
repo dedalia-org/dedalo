@@ -404,7 +404,7 @@ async function resetUserPassword(userId: number, plaintext: string): Promise<boo
 }
 
 /** What became of the "your password was changed" notice — recorded in the SAVE row. */
-export type PasswordChangedNotice = 'sent' | 'no_address' | 'failed';
+type PasswordChangedNotice = 'sent' | 'no_address' | 'failed';
 
 /**
  * The "your password was changed" notice, AFTER the reset completed (P2-20). It never

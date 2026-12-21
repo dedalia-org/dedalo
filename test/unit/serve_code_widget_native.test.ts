@@ -14,6 +14,7 @@
  */
 
 import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { __test as serveCodeTest } from '../../src/core/area_maintenance/widgets/serve_code.ts';
 import { ownershipMark } from '../../src/core/area_maintenance/widgets/support.ts';
 import * as realBuildModule from '../../src/core/update/code_build.ts';
 
@@ -90,12 +91,15 @@ describe('serve_code registration + gate', () => {
 
 describe('P3-11 — the panel is told what its user may do', () => {
 	test('the build capability is the build door superuser rule: root yes, an admin no', async () => {
-		const { serveCodeCapabilities } = await serveCodeModule();
 		const { doorIsSuperusers } = await import('../../src/core/update/door_class.ts');
 		// The floor: the door IS the superuser's (else "admin no" would be a wrong projection).
 		expect(doorIsSuperusers('serve_code.build_version_from_git_master')).toBe(true);
-		expect(serveCodeCapabilities({ userId: -1 } as never)).toEqual({ build_release: true });
-		expect(serveCodeCapabilities({ userId: 5 } as never)).toEqual({ build_release: false });
+		expect(serveCodeTest.serveCodeCapabilities({ userId: -1 } as never)).toEqual({
+			build_release: true,
+		});
+		expect(serveCodeTest.serveCodeCapabilities({ userId: 5 } as never)).toEqual({
+			build_release: false,
+		});
 	});
 });
 

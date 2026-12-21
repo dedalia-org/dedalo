@@ -125,7 +125,7 @@ export function isUnreachableDatabaseError(error: unknown): boolean {
  * errno 1969 — the server stopped a statement at its `max_statement_time` (P2-14): the
  * statement is dead on the SERVER and its connection is back in the pool.
  */
-export const ERRNO_STATEMENT_TIMEOUT = 1969;
+const ERRNO_STATEMENT_TIMEOUT = 1969;
 
 /** True when the SERVER ended the statement at its bound (errno 1969): it answered, slowly. */
 export function isStatementTimeoutError(error: unknown): boolean {

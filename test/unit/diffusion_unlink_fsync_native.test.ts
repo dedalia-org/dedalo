@@ -22,7 +22,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'b
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-	DIRECTORY_FSYNC_FAILED,
+	__test as diffusionDeleteTest,
 	unlinkPublishedFiles,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import * as diffusionMap from '../../src/core/diffusion_bridge/diffusion_map.ts';
@@ -66,7 +66,10 @@ describe('P3-28: a failed directory fsync is its own outcome', () => {
 		const outcome = await unlinkPublishedFiles(ELEMENT, 'xml', SECTION, 7, ROOT);
 		expect(fsync).toHaveBeenCalledWith(dir);
 		expect(existsSync(published)).toBe(false);
-		expect(outcome).toEqual({ kind: 'pending', reason: DIRECTORY_FSYNC_FAILED });
+		expect(outcome).toEqual({
+			kind: 'pending',
+			reason: diffusionDeleteTest.DIRECTORY_FSYNC_FAILED,
+		});
 	});
 
 	test('the retry fsyncs the directory before it confirms', async () => {

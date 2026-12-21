@@ -26,7 +26,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'b
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-	LINK_LEADS_OUT,
+	__test as diffusionDeleteTest,
 	unlinkPublishedFiles,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import * as diffusionMap from '../../src/core/diffusion_bridge/diffusion_map.ts';
@@ -88,10 +88,13 @@ function serviceNameReads(program: AstNode): number[] {
 		const destructured =
 			node.type === 'ObjectPattern' &&
 			(node.properties as AstNode[]).some(
-				(entry) => entry.type === 'ObjectProperty' && (entry.key as AstNode).name === 'service_name',
+				(entry) =>
+					entry.type === 'ObjectProperty' && (entry.key as AstNode).name === 'service_name',
 			);
 		if (read || destructured) {
-			lines.push(((node.loc as { start: { line: number } } | undefined)?.start.line ?? 0) as number);
+			lines.push(
+				((node.loc as { start: { line: number } } | undefined)?.start.line ?? 0) as number,
+			);
 		}
 	});
 	return lines;
@@ -164,7 +167,10 @@ describe('D: the delete door never turns an invalid name into a path', () => {
 		declare('../../escape');
 		const outcome = await unlinkPublishedFiles(ELEMENT, 'xml', SECTION, 7, ROOT);
 		// the JUDGE answered (not the containment behind it)
-		expect(outcome).toMatchObject({ kind: 'terminal', reason: expect.stringContaining('invalid service_name') });
+		expect(outcome).toMatchObject({
+			kind: 'terminal',
+			reason: expect.stringContaining('invalid service_name'),
+		});
 		expect(existsSync(victim)).toBe(true);
 	});
 
@@ -204,7 +210,7 @@ describe('D: the delete door never turns an invalid name into a path', () => {
 			return true;
 		});
 		expect(swapped).toBe(true);
-		expect(outcome).toEqual({ kind: 'pending', reason: LINK_LEADS_OUT });
+		expect(outcome).toEqual({ kind: 'pending', reason: diffusionDeleteTest.LINK_LEADS_OUT });
 		expect(existsSync(victim)).toBe(true);
 	});
 

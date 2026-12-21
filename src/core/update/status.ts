@@ -660,12 +660,12 @@ export async function readRestorePoints(backupRoot: string): Promise<RestorePoin
 }
 
 /** A restore point directory whose facts could not be read — not listed, never acted on. */
-export interface UnreadableRestorePoint {
+interface UnreadableRestorePoint {
 	name: string;
 	error: string;
 }
 
-export interface RestorePointListing {
+interface RestorePointListing {
 	points: RestorePoint[];
 	unreadable: UnreadableRestorePoint[];
 }
@@ -677,7 +677,7 @@ export interface RestorePointListing {
  * doors and the retention prune. One unreadable point is skipped and NAMED in `unreadable`,
  * never allowed to empty the whole list (it used to: one throwing entry returned `[]`).
  */
-export async function readRestorePointListing(backupRoot: string): Promise<RestorePointListing> {
+async function readRestorePointListing(backupRoot: string): Promise<RestorePointListing> {
 	const names = restorePointNamesIn(backupRoot);
 	const settled = await Promise.allSettled(names.map((name) => readRestorePoint(backupRoot, name)));
 	const read: Omit<RestorePoint, 'deletable' | 'deletable_reason'>[] = [];
@@ -730,7 +730,7 @@ function restorePointNamesIn(backupRoot: string): string[] {
  * that says so (state `unknown`): the panel never shows a partial or empty list as if it
  * were the whole one.
  */
-export async function restorePointsForPanel(
+async function restorePointsForPanel(
 	backupRoot: string,
 ): Promise<{ points: RestorePoint[]; check: StatusCheck | null }> {
 	try {
@@ -1787,3 +1787,5 @@ function advertisedOriginCheck(publicBaseUrl: string): StatusCheck {
 		? check('advertised_origin', 'blocked', host)
 		: check('advertised_origin', 'ok', host);
 }
+
+export const __test = { readRestorePointListing, restorePointsForPanel };

@@ -52,6 +52,7 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { readEnv } from '../../config/env.ts';
@@ -564,7 +565,7 @@ function isSameFile(path: string, identity: FileIdentity): boolean {
 async function publishDownload(paths: DownloadPaths): Promise<void> {
 	const { partPath, sidecarPartPath, mmdbPath } = paths;
 	const digest = await sha256File(partPath);
-	writeFileSync(sidecarPartPath, sidecarLine(digest, basename(mmdbPath)));
+	await writeFile(sidecarPartPath, sidecarLine(digest, basename(mmdbPath)));
 	const database = identityOf(partPath);
 	const sidecar = identityOf(sidecarPartPath);
 	renameSync(partPath, mmdbPath);

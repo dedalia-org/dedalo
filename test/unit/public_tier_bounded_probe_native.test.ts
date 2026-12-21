@@ -51,15 +51,15 @@ import {
 	getTargetPool,
 } from '../../src/diffusion/targets/mariadb/db.ts';
 import {
+	__test as reconcileTest,
 	runPublicTierReconcile,
 	scanPublicTier,
-	serializedOperatorRun,
-	TARGET_PROBE_CEILING_MS,
-	TARGET_PROBE_SECONDS,
 	type TargetPoolOf,
 } from '../../src/diffusion/targets/mariadb/public_tier_reconcile.ts';
 import { requireSuiteMariadb, suiteMariadbAdminQuery } from '../helpers/suite_mariadb.ts';
 import { zzdTargetDatabases } from '../helpers/zzd_diffusion_fixture.ts';
+
+const { serializedOperatorRun, TARGET_PROBE_CEILING_MS, TARGET_PROBE_SECONDS } = reconcileTest;
 
 const DOMAIN = 'zzptb bounded probe domain';
 const SECTION = 'zzptb5';

@@ -1272,7 +1272,7 @@ export async function countPendingDiffusion(): Promise<number> {
  * The terminal reason of a pending row whose dd1763 locator names no record (a torn or
  * hand-edited row): no unpublish can ever be addressed from it (P3-6).
  */
-export const ADDRESSLESS_ROW_REASON =
+const ADDRESSLESS_ROW_REASON =
 	'the pending row names no target record (dd1763 section_tipo/section_id missing) — no unpublish can be addressed from it';
 
 /** The most rows one retry pass reads (RCX-204: a caller's limit is clamped, never trusted). */
@@ -2125,11 +2125,11 @@ async function unlinkIfStillOwed(
  * a power cut could bring them back, so the row stays pending — and the retry, finding
  * nothing left to unlink, fsyncs the directory again before it confirms.
  */
-export const DIRECTORY_FSYNC_FAILED =
+const DIRECTORY_FSYNC_FAILED =
 	'published file removed, but the directory fsync failed (durability unconfirmed) — the unpublish stays pending for the retry queue (see log)';
 
 /** The answer of a door whose published-file path is not provably inside the files root. */
-export const LINK_LEADS_OUT =
+const LINK_LEADS_OUT =
 	'the published file is not provably inside the files root (a link leads out) — nothing removed';
 
 /** The answer of a door whose locked re-check found the record not owed any more. */
@@ -2247,3 +2247,5 @@ export async function rebuildMediaIndex(): Promise<RebuildMediaIndexReport> {
 	}
 	return { msg: native.message, errors, markers: native.markers, targets: targets.length };
 }
+
+export const __test = { ADDRESSLESS_ROW_REASON, DIRECTORY_FSYNC_FAILED, LINK_LEADS_OUT };

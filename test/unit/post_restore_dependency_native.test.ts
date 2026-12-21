@@ -27,8 +27,8 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { POST_RESTORE_PLAN, runPostRestore } from '../../src/core/reconcile/post_restore.ts';
-import * as registry from '../../src/core/reconcile/registry.ts';
 import type { ReconcileReport } from '../../src/core/reconcile/registry.ts';
+import * as registry from '../../src/core/reconcile/registry.ts';
 
 const PLAN = [
 	{ name: 'dep', apply: true, why: 'gate' },

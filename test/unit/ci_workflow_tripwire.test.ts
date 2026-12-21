@@ -543,7 +543,7 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 	],
 	[
 		'test/unit/diffusion_service_name_native.test.ts',
-		"Its delete-door legs (D) unlink under withDeleteDoorLock, whose lock is a Postgres advisory transaction lock (target_lock.ts pg_try_advisory_xact_lock) taken on the suite database",
+		'Its delete-door legs (D) unlink under withDeleteDoorLock, whose lock is a Postgres advisory transaction lock (target_lock.ts pg_try_advisory_xact_lock) taken on the suite database',
 	],
 	[
 		'test/unit/suite_mariadb_target_native.test.ts',

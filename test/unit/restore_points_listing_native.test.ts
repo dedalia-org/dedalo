@@ -43,9 +43,8 @@ import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { deleteRestorePoint } from '../../src/core/update/code_restore.ts';
 import {
 	consumerStatus,
-	readRestorePointListing,
 	readRestorePoints,
-	restorePointsForPanel,
+	__test as statusTest,
 } from '../../src/core/update/status.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
@@ -71,7 +70,7 @@ function rootWithOneUnreadable(name: string): string {
 describe('P2-19 — restore points: skip and name, never empty the list', () => {
 	test('L1 one unreadable point is named; the others are still listed', async () => {
 		const root = rootWithOneUnreadable('one_unreadable');
-		const listing = await readRestorePointListing(root);
+		const listing = await statusTest.readRestorePointListing(root);
 		expect(listing.points.map((point) => point.name).sort()).toEqual([
 			'dedalo_alpha',
 			'dedalo_beta',
@@ -86,7 +85,7 @@ describe('P2-19 — restore points: skip and name, never empty the list', () => 
 	});
 
 	test('L2 an absent backup root is an empty listing', async () => {
-		expect(await readRestorePointListing(join(ROOT, 'never_created'))).toEqual({
+		expect(await statusTest.readRestorePointListing(join(ROOT, 'never_created'))).toEqual({
 			points: [],
 			unreadable: [],
 		});
@@ -95,14 +94,14 @@ describe('P2-19 — restore points: skip and name, never empty the list', () => 
 	test('L3 a backup root that cannot be listed throws, through both doors', async () => {
 		const notADirectory = join(ROOT, 'root_is_a_file');
 		writeFileSync(notADirectory, 'x');
-		await expect(readRestorePointListing(notADirectory)).rejects.toMatchObject({
+		await expect(statusTest.readRestorePointListing(notADirectory)).rejects.toMatchObject({
 			code: 'update.failed',
 		});
 		await expect(readRestorePoints(notADirectory)).rejects.toMatchObject({ code: 'update.failed' });
 	});
 
 	test('L4 the panel says what it could not read, and only then', async () => {
-		const partial = await restorePointsForPanel(rootWithOneUnreadable('panel_partial'));
+		const partial = await statusTest.restorePointsForPanel(rootWithOneUnreadable('panel_partial'));
 		expect(partial.points).toHaveLength(2);
 		expect(partial.check?.id).toBe('restore_points');
 		expect(partial.check?.state).toBe('unknown');
@@ -110,13 +109,13 @@ describe('P2-19 — restore points: skip and name, never empty the list', () => 
 
 		const notADirectory = join(ROOT, 'panel_root_is_a_file');
 		writeFileSync(notADirectory, 'x');
-		const unlisted = await restorePointsForPanel(notADirectory);
+		const unlisted = await statusTest.restorePointsForPanel(notADirectory);
 		expect(unlisted.points).toEqual([]);
 		expect(unlisted.check?.state).toBe('unknown');
 
 		const whole = join(ROOT, 'panel_whole');
 		mkdirSync(join(whole, 'dedalo_alpha'), { recursive: true });
-		expect(await restorePointsForPanel(whole)).toMatchObject({ check: null });
+		expect(await statusTest.restorePointsForPanel(whole)).toMatchObject({ check: null });
 
 		// the check the panel receives is LABELLED: its title and its state note, derived from
 		// the check itself, are defined in the master and translated in every catalog
