@@ -671,6 +671,7 @@ describe('Q8.1 LOCAL DOORS: always an envelope', function () {
 				ar_search_section_tipo: ['test3'],
 			});
 			const answer = await service.autocomplete_search();
+			assert.strictEqual(request_failed(answer), true);
 			assert_refused(answer, 'no_search_engine');
 		});
 
@@ -680,6 +681,7 @@ describe('Q8.1 LOCAL DOORS: always an envelope', function () {
 			try {
 				const service = fake_service({ search_engine: 'dedalo', ar_search_section_tipo: [] });
 				const answer = await service.autocomplete_search();
+				assert.strictEqual(request_failed(answer), true);
 				assert_refused(answer, 'no_search_section');
 			} finally {
 				window.alert = original_alert;
