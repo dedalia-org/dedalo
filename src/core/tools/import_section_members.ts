@@ -155,7 +155,7 @@ export async function assertSectionMembers(
 	if (foreign.length === 0) return;
 	const sentences = foreign.map((tipo) => foreignComponentSentence(tipo, sectionTipo));
 	const detail = `${sentences.join('; ')} — nothing was written`;
-	throw new DedaloError('request.invalid_data', {
+	throw new DedaloError('request.invalid', {
 		message: `${door}: import refused: ${detail}`,
 		publicMessage: `Import refused: ${detail}`,
 		coordinates: { section_tipo: sectionTipo, tipo: foreign[0] as string },

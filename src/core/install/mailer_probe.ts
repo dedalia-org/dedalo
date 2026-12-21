@@ -18,6 +18,11 @@
 
 import nodemailer from 'nodemailer';
 import { cleanEmail, isValidEmail } from '../mailer/mailer.ts';
+import {
+	type FailureLogWriter,
+	probeFailureSentence,
+	tempFileFailureLog,
+} from './install_probe_failure.ts';
 
 /** A PROBE ANSWER (see db_probe_plan.ts DbProbeResult): a refused relay is the outcome, not a throw. */
 export interface MailerProbeResult {
@@ -129,6 +134,7 @@ function preflight(
 export async function testMailerConnection(
 	o: Record<string, unknown>,
 	sendTo?: string,
+	failureLog: FailureLogWriter = tempFileFailureLog,
 ): Promise<MailerProbeResult> {
 	const host = String(o.smtp_host ?? '').trim();
 	const checked = preflight(o, host, sendTo);
@@ -136,15 +142,21 @@ export async function testMailerConnection(
 	try {
 		return await handshake(o, host, checked.target);
 	} catch (error) {
-		return transportFailure(error);
+		return transportFailure(error, String(o.smtp_pass ?? ''), failureLog);
 	}
 }
 
 /**
- * Surface the transport error verbatim — the operator needs the relay's reason
- * (wrong port, refused AUTH, TLS mismatch) to fix the form.
+ * The transport failure as the installer's probe sentence (P2-23): the operator
+ * still reads the relay's reason (wrong port, refused AUTH, TLS mismatch) as a
+ * bounded, sanitized, credential-masked summary with the SMTP password redacted,
+ * and the full text goes to the probe's own log file — never the raw text as data.
  */
-function transportFailure(error: unknown): MailerProbeResult {
-	const detail = (error as Error).message ?? String(error);
-	return { ok: false, msg: `SMTP connection failed: ${detail}` };
+function transportFailure(
+	error: unknown,
+	smtpPass: string,
+	failureLog: FailureLogWriter,
+): MailerProbeResult {
+	const sentence = probeFailureSentence('mailer', error, [smtpPass], failureLog);
+	return { ok: false, msg: `SMTP connection failed: ${sentence}` };
 }

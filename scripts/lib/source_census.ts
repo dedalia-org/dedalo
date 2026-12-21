@@ -2942,8 +2942,8 @@ export const CONSOLE_SINK_BUDGET = { references: 5, redirects: 2 } as const;
 export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 1243,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235).
+		totalCeiling: 1235,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2952,10 +2952,10 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		zeroTier: SWALLOW_ZERO_TIER,
 		// Measured at the Phase-B freeze, 2026-12-20. Lower a number when its prefix shrinks.
 		zeroTierCeiling: {
-			'src/core/api/': 36,
+			'src/core/api/': 34,
 			'src/core/security/': 31,
 			'src/core/tools/': 30,
-			'tools/': 139,
+			'tools/': 138,
 			'src/core/section/record/': 13,
 			'src/core/db/': 19,
 			'src/core/concepts/section_id.ts': 0,
@@ -2963,9 +2963,9 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'console_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3's one logger took it to 869.
+		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861.
 		// Lower it when the census shrinks.
-		totalCeiling: 864,
+		totalCeiling: 861,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:
@@ -2985,8 +2985,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'json_parse_cast_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 149,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (149 -> 148).
+		totalCeiling: 148,
 		baseline: 'engineering/json_parse_cast_baseline.json',
 		gate: 'test/unit/json_parse_cast_census.test.ts',
 		counts:
@@ -3019,9 +3019,9 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'knip_unused_export_baseline',
-		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode). Lower it
-		// when the census shrinks.
-		totalCeiling: 3943,
+		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
+		// P2-23 (3943 -> 3933).
+		totalCeiling: 3933,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:

@@ -97,7 +97,7 @@ describe.skipIf(!DB_READY)('tool_import_files membership check is linear in the 
 		} catch (error) {
 			refused = error;
 		}
-		expect(isDedaloError(refused) && refused.code).toBe('request.invalid_data');
+		expect(isDedaloError(refused) && refused.code).toBe('request.invalid');
 		const message = refused instanceof Error ? refused.message : '';
 		expect(message.split(`'${FOREIGN}' is not a component`).length - 1).toBe(1);
 	});

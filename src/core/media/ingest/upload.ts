@@ -76,6 +76,7 @@ import { verifyFileContent } from '../engine/verify_content.ts';
 import { assertMediaMounted, ensureMediaDir } from '../mounted_tree.ts';
 import { requireMediaRoot } from '../path.ts';
 import { MEDIA_FILENAME_GRAMMAR } from '../protection.ts';
+import { wireReason } from '../wire_line.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName, recordStagedDisplayName } from './staged_name_record.ts';
 import {
@@ -1300,6 +1301,29 @@ async function retireArtifactDir(
 }
 
 /**
+ * A chunked join the content verifier refused: the transfer is QUARANTINED, not deleted.
+ * The verifier's own sentence + the quarantine remedy. `uploadId` is client input, so it
+ * rides the LOG message only; the public half names no id.
+ */
+function quarantinedRefusal(
+	parked: string,
+	reason: string,
+	uploadId: string | null | undefined,
+	cause: unknown,
+): DedaloError {
+	console.warn(
+		`[upload] transfer quarantined (not deleted): ${parked} — ${reason}. Release it with delete_uploaded_file + upload_id, or let the 24 h sweep collect it.`,
+	);
+	return new DedaloError('media.upload_rejected', {
+		message: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined${
+			uploadId ? ` as upload_id '${uploadId}'` : ''
+		} and can be released by cancelling it, or is collected by the 24 h sweep`,
+		publicMessage: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep`,
+		cause,
+	});
+}
+
+/**
  * Assemble a chunked upload's parts into the final staged file and RE-VERIFY the
  * whole (SEC-066 + verify_content.ts), then return the staged descriptor. Called
  * by the dd_utils_api.join_chunked_files_uploaded action after the client has
@@ -1404,7 +1428,8 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 		// named exemptions where it is still header-only).
 		verifyFileContent(assembled, extension);
 	} catch (error) {
-		const reason = (error as Error).message;
+		// P2-23: the marker and the refusal carry the error system's sentence; the thrown value is the cause (logged).
+		const reason = wireReason(error);
 		const parked = quarantineAssembled(upDir, assembled, proposal, extension, reason);
 		// The parts are now redundant: assembly completed, and the parked file holds
 		// the same bytes contiguously. Keeping both would double the disk cost of
@@ -1412,17 +1437,7 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 		for (let i = 0; i < totalChunks; i++) {
 			rmSync(resolve(upDir, `${i}.part`), { force: true });
 		}
-		console.warn(
-			`[upload] transfer quarantined (not deleted): ${parked} — ${reason}. Release it with delete_uploaded_file + upload_id, or let the 24 h sweep collect it.`,
-		);
-		// The verifier's own sentence + the quarantine remedy. `uploadId` is client
-		// input, so it rides the LOG message only; the public half names no id.
-		throw new DedaloError('media.upload_rejected', {
-			message: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined${
-				uploadId ? ` as upload_id '${uploadId}'` : ''
-			} and can be released by cancelling it, or is collected by the 24 h sweep`,
-			publicMessage: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep`,
-		});
+		throw quarantinedRefusal(parked, reason, uploadId, error);
 	}
 	const staged = claimStagedName(dir, proposal, assembled);
 	// DOOR 2 (the chunked join). Same reason as the single-shot door above, and

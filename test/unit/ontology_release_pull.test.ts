@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ReportIssue } from '../../src/core/errors/report_issue.ts';
 import {
 	pullOntologyRelease,
 	RELEASE_EXCLUDED_TLDS,
@@ -45,7 +46,7 @@ afterEach(() => {
 
 function deps(
 	dir: string,
-	over: Partial<{ sha: string | undefined; failOn: string }> = {},
+	over: Partial<{ sha: string | undefined; failOn: string; failWith: ReportIssue }> = {},
 ): ReleasePullDeps {
 	const sha = 'sha' in over ? over.sha : 'abc';
 	const manifest: ManifestResult = {
@@ -76,7 +77,11 @@ function deps(
 		download: async (options) => {
 			expect(options.configuredOrigin).toBe('https://master.example');
 			if (options.expectedBasename === over.failOn)
-				return { ok: false, msg: 'Error. sha256 mismatch', errors: ['x'] };
+				return {
+					ok: false,
+					msg: 'Error. sha256 mismatch',
+					errors: [over.failWith ?? 'x'],
+				};
 			const body = options.expectedBasename === 'ontology.json' ? JSON.stringify(info) : 'new';
 			writeFileSync(join(options.targetDir, options.expectedBasename), body);
 			return { ok: true, msg: 'OK', errors: [] };
@@ -207,6 +212,25 @@ describe('pullOntologyRelease', () => {
 		expect(existsSync(join(dir, 'gone.copy.gz'))).toBe(true);
 		expect(await Bun.file(join(dir, 'dd.copy.gz')).text()).toBe('old');
 		expect(readdirSync(join(dir, '..'))).toEqual(['7.0']);
+	});
+
+	test('P2-23: a download problem that is a REPORT ISSUE refuses with its text line, never "[object Object]"', async () => {
+		const issue: ReportIssue = {
+			code: 'internal.unexpected',
+			category: 'internal',
+			message: 'The operation failed unexpectedly',
+			label_key: 'error_internal_unexpected',
+			retryable: false,
+			request_id: 'req-p223',
+			subject: 'zzpull.copy.gz',
+		};
+		const said = await refusal(
+			pullOntologyRelease('m', deps(releaseDir(), { failOn: 'zzpull.copy.gz', failWith: issue })),
+		);
+		expect(said).toContain(
+			'zzpull.copy.gz: Error. sha256 mismatch zzpull.copy.gz: The operation failed unexpectedly (internal.unexpected, request req-p223)',
+		);
+		expect(said).not.toContain('[object Object]');
 	});
 
 	test('a package without a published sha256 refuses before any download', async () => {

@@ -74,6 +74,7 @@
  */
 
 import { sql } from '../../core/db/postgres.ts';
+import { reportFailureText } from '../report_line.ts';
 
 /** What `retryPendingDiffusion` reports back (kept structural, not imported). */
 export interface PendingRetryOutcome {
@@ -233,11 +234,13 @@ export async function retryPendingUnpublishOpportunistically(
 	} catch (error) {
 		// PHP catches Throwable here for exactly this reason: an unreachable
 		// target must never fail a publication run. It must not be INVISIBLE
-		// either — an un-attempted retry is a debt, so it goes to errors[].
+		// either — an un-attempted retry is a debt, so it goes to errors[]: the
+		// registered sentence + code (the job's result.errors[] reaches non-admin
+		// readers); the thrown value goes to the server log (P2-23).
 		return {
 			log: [],
 			errors: [
-				`pending unpublish retry failed: ${error instanceof Error ? error.message : String(error)}`,
+				`pending unpublish retry failed: ${reportFailureText(error, { subsystem: 'diffusion' })}`,
 			],
 		};
 	}

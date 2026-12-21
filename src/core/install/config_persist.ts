@@ -25,7 +25,7 @@ import { resolvePlanCatalog } from './ontology_catalog.ts';
 import type { HierarchyDependency, OntologyCatalog } from './ontology_choice.ts';
 import { installPrivateDir, SAMPLE_ENV_PATH } from './paths.ts';
 import { readPriorEnv } from './prior_env.ts';
-import { refuseInstall } from './refuse.ts';
+import { refuseInstall, refuseInstallOnFailure } from './refuse.ts';
 import { assertStateInPrivateDir } from './state_path_guard.ts';
 
 /**
@@ -272,11 +272,7 @@ export async function persistConfig(
 		// password and the session secret.
 		chmodSync(target, 0o600);
 	} catch (error) {
-		refuseInstall(
-			'install.step_failed',
-			`Failed to write ../private/.env: ${(error as Error).message}`,
-			error,
-		);
+		refuseInstallOnFailure('install.step_failed', 'Failed to write ../private/.env', error);
 	}
 
 	// Drop the key census next to the .env the operator just wrote. Before this, every

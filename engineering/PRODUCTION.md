@@ -797,7 +797,11 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
 - **Counters endpoint**: `GET /api/v1/counters` — session-gated,
   **global-admin only** (404 otherwise). Aggregates request totals/latency,
   slow-request and pool-wait counters, diffusion queue depths + scheduler
-  state, media job headroom, background tool job stats, RSS, uptime.
+  state, media job headroom, background tool job stats, RSS, uptime. A gauge
+  whose source threw answers `{ "error": <report issue> }` — `code`, the
+  registry `message`, `request_id`, `subject` (the gauge) — never the
+  exception's text: find the cause in the log by the request id
+  (WC-2026-12-20-report-issue-entries).
 - **`observers_big_result_refused`** — the PHP-parity >2000-reference freeze
   (set_dato_external computes but refuses the persist above 2000 referencers).
   EXPECTED to tick steadily, not an incident signal: targets permanently above

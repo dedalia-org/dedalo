@@ -1125,6 +1125,42 @@ describe('the actions: root only, the store, the panel rows', () => {
 			'maintenance.action_refused',
 		);
 	});
+	// P2-23: only the BUILDER's refusal is translated (narrowed by class); its paths are named.
+	test('build_kit: a KitBuildError names its paths; any other failure passes through untranslated', async () => {
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const named = await harness({
+				buildKit: async () => {
+					throw new KitBuildError('deps_unpinned', 'kit refused (deps_unpinned): test', [
+						'bun.lock:zz',
+					]);
+				},
+			});
+			await named.actions.save_draft({ name: 'museum_org', draft: v2Draft() }, ROOT);
+			const refused = await errorOf(named.actions.build_kit({ name: 'museum_org' }, ROOT));
+			expect(refused.code).toBe('publication_host_setup.kit_refused');
+			expect(refused.details).toEqual({ reason: 'deps_unpinned' });
+			expect(refused.publicMessage).toContain('(bun.lock:zz)');
+
+			const raw = Object.assign(new Error('zz raw driver text'), { reason: 'deps_unpinned' });
+			const plain = await harness({
+				buildKit: async () => {
+					throw raw;
+				},
+			});
+			// the draft saved above is in the same store
+			let thrown: unknown;
+			try {
+				await plain.actions.build_kit({ name: 'museum_org' }, ROOT);
+			} catch (error) {
+				thrown = error;
+			}
+			// the same value, never a kit_refused built from a `reason` field it happens to carry
+			expect(thrown).toBe(raw);
+		} finally {
+			warn.mockRestore();
+		}
+	});
 });
 
 // ------------------------------------------------------------------------------ 3. the kit

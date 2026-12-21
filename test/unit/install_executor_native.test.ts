@@ -259,10 +259,15 @@ describe('executor — a fresh run', () => {
 				result: 'failed',
 				failedStep: 'install_ontologies',
 			});
-			expect(outcome.message).toContain('ontology import exploded');
+			// P2-23: the outcome and the state file say a fixed sentence; the thrown text is
+			// the log line's (stderr), never theirs
+			expect(outcome.message).toBe(
+				'the run stopped on an unexpected error — the full error is on stderr',
+			);
 			const state = readState(dir);
 			expect(state.steps.install_ontologies?.status).toBe('failed');
-			expect(state.steps.install_ontologies?.error?.message).toContain('ontology import exploded');
+			expect(state.steps.install_ontologies?.error?.message).toBe(outcome.message ?? '');
+			expect(JSON.stringify(state)).not.toContain('ontology import exploded');
 			const at = plan.steps.indexOf('install_ontologies');
 			for (const step of plan.steps.slice(at + 1))
 				expect(state.steps[step]?.status, step).toBe('pending');

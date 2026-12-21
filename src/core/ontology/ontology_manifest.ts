@@ -46,7 +46,7 @@
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { DedaloError } from '../errors/index.ts';
-import { fetchBoundedText } from '../security/ssrf_guard.ts';
+import { fetchBoundedText, outboundFailureReason } from '../security/ssrf_guard.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { isTestFixtureTld } from './core_tlds.ts';
 import {
@@ -279,7 +279,7 @@ function failureReason(serverName: string, error: unknown): string {
 		return `HTTP 403 — the ontology server '${serverName}' refused this request (access code or Dédalo version not accepted)`;
 	}
 	if (typeof status === 'number') return `unreachable (HTTP ${status})`;
-	return `unreachable (${typeof coordinates?.reason === 'string' ? coordinates.reason : 'transport'})`;
+	return `unreachable (${outboundFailureReason(coordinates) ?? 'transport'})`;
 }
 
 /** The envelope's failure message, when it carries a usable one. */

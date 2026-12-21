@@ -17,6 +17,7 @@
 import { isMatrixTable } from '../../db/matrix.ts';
 import { counterFloorExpression, counterTableFor } from '../../db/matrix_write.ts';
 import { sql } from '../../db/postgres.ts';
+import { reportIssue } from '../../errors/report_issue.ts';
 import { ONTOLOGY_LABEL_FALLBACK_LANG, termByTipo } from '../../ontology/labels.ts';
 import {
 	getModelByTipo,
@@ -99,6 +100,27 @@ async function sectionTableName(sectionTipo: string): Promise<string | null> {
 }
 
 /**
+ * The row's line for a measurement that threw (P2-23): the registered sentence and
+ * the request id that finds the thrown value in the server log (reportIssue logs it)
+ * — never the driver's text, which names SQL and internals on the panel.
+ */
+function measureFailureLine(sectionTipo: string, table: string, error: unknown): string {
+	const issue = reportIssue(error, {
+		subsystem: 'counters_status',
+		subject: sectionTipo,
+		code: 'maintenance.action_failed',
+		coordinates: { section_tipo: sectionTipo, table },
+	});
+	const where =
+		issue.request_id === '' ? 'the server log' : `request ${issue.request_id} in the server log`;
+	return (
+		`Counter row with tipo: '${sectionTipo}': could not measure its high-water mark on ` +
+		`table '${table}' (${issue.message}; the cause is in ${where}). ` +
+		'Reported UNVERIFIED, not healthy. Fix ASAP'
+	);
+}
+
+/**
  * The section's live MAX(section_id) and its HIGH-WATER MARK floor.
  *
  * THE COMPARISON VALUE (P0-14): drift is measured against the floor, not against
@@ -145,11 +167,7 @@ async function measureSection(
 		// exist on this install) — the audit row still lists the counter. But it is
 		// NAMED now: a swallowed failure that renders as 0/0 is indistinguishable
 		// from a healthy section, and this widget exists to be trusted.
-		errors.push(
-			`Counter row with tipo: '${sectionTipo}': could not measure its high-water mark on ` +
-				`table '${table}' (${error instanceof Error ? error.message : String(error)}). ` +
-				'Reported UNVERIFIED, not healthy. Fix ASAP',
-		);
+		errors.push(measureFailureLine(sectionTipo, table, error));
 		return { lastSectionId: 0, floorValue: 0 };
 	}
 }

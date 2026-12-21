@@ -28,7 +28,8 @@ import {
 	import_mode_allowed,
 	issue_text,
 	render_columns_mapper,
-	render_file_info
+	render_file_info,
+	report_entry_text
 } from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
 import {
 	render_csv_files_messages,
@@ -544,3 +545,75 @@ describe('TOOL_IMPORT_DEDALO_CSV FAILED LINE: a typed refusal reads its label', 
 	})
 })
 
+
+
+/**
+* A REPORT ISSUE (P2-23): a row whose transaction rolled back keeps its FIXED `msg` and
+* carries `error` — the registered body + request id (src/core/errors/report_issue.ts);
+* a file refused whole is one `errors[]` issue named by the file. The panel prints the
+* label (user's language) and the request id, plus a public refusal's own sentence; the
+* throw's text never reaches the client. RED before: `errors.join` printed
+* '[object Object]' and the row line dropped the cause.
+*/
+describe('TOOL_IMPORT_DEDALO_CSV REPORT ISSUE: label + request id, never the throw', function() {
+
+	const ACTION = 'error_tool_action_failed'
+	const OPTIONS = 'error_request_invalid_options'
+	const saved = {}
+
+	before(function() {
+		for (const key of [ACTION, OPTIONS]) saved[key] = window.get_label[key]
+		window.get_label[ACTION]	= 'Acción fallida'
+		window.get_label[OPTIONS]	= 'Opciones no válidas'
+	})
+	after(function() {
+		for (const key of [ACTION, OPTIONS]) {
+			if (saved[key]===undefined) delete window.get_label[key]
+			else window.get_label[key] = saved[key]
+		}
+	})
+
+	const rolled_back = {
+		row				: 4,
+		section_id		: 9,
+		component_tipo	: '',
+		msg				: 'IGNORED: the row was rolled back',
+		data			: null,
+		error			: {
+			code		: 'tool.action_failed',
+			category	: 'internal',
+			message		: 'The tool action could not be completed',
+			label_key	: ACTION,
+			retryable	: false,
+			request_id	: 'req-1',
+			subject		: 'row 4'
+		}
+	}
+
+	it('a rolled-back row: the fixed msg, then the issue (label, request id)', function() {
+		const text = issue_text(rolled_back)
+		assert.ok(text.startsWith('IGNORED: the row was rolled back — row 4: Acción fallida (request req-1)'), text)
+	})
+
+	it('a row without `error` is unchanged (control)', function() {
+		const {error, ...plain} = rolled_back
+		assert.equal(issue_text(plain), 'IGNORED: the row was rolled back')
+	})
+
+	it('a file refusal keeps its public sentence after the label', function() {
+		const text = report_entry_text({
+			code		: 'request.invalid_options',
+			category	: 'caller',
+			message		: 'No column is mapped for import',
+			label_key	: OPTIONS,
+			retryable	: false,
+			request_id	: 'req-2',
+			subject		: 'a.csv'
+		})
+		assert.equal(text, 'a.csv: Opciones no válidas (request req-2) — No column is mapped for import')
+	})
+
+	it('a sentence entry is printed as is', function() {
+		assert.equal(report_entry_text('Ignored column 2: unknown target'), 'Ignored column 2: unknown target')
+	})
+})

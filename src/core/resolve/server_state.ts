@@ -193,14 +193,19 @@ export function notificationMessage(value: unknown): string | null {
 	return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
-/** The stored state object — or, as a string, why the text is not one. */
-function parseStateText(raw: string): object | string {
+/**
+ * The stored state object — or why the text is not one: an engine sentence, or
+ * the parser's own SyntaxError VALUE (P2-23: carried, never its text as data —
+ * the one consumer, unreadableState, logs it). JSON.parse never yields an Error
+ * instance, so the three cases cannot be confused.
+ */
+function parseStateText(raw: string): object | string | Error {
 	if (raw.trim() === '') return 'the file is empty';
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch (error) {
-		return (error as Error).message;
+		return error as Error;
 	}
 	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
 		return 'the content is not a JSON object';
@@ -218,6 +223,7 @@ export function getServerState(): ServerState {
 	if (text instanceof Error) return unreadableState(path, text.message);
 	const parsed = parseStateText(text);
 	if (typeof parsed === 'string') return unreadableState(path, parsed);
+	if (parsed instanceof Error) return unreadableState(path, parsed.message);
 	lastUnreadableReport = null;
 	// `recovery_mode` is RETIRED (WC-2026-11-12-recovery-mode-retired): a file written
 	// before keeps it, so it is dropped here — the next setServerState rewrites it clean.

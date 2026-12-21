@@ -132,6 +132,7 @@ import type {
 	ProjectedRow,
 } from '../project/lang_ladder.ts';
 import { NOLAN_KEY, projectRecordRows } from '../project/lang_ladder.ts';
+import { reportFailureText } from '../report_line.ts';
 import { columnStorageBytes } from '../targets/mariadb/sql_generator.ts';
 import type { IconographyOptions, SvgTagPathMemo } from './ddo_fns.ts';
 import {
@@ -185,6 +186,10 @@ export interface FieldResolutionError {
 	sectionId: number | string;
 	fieldId: string;
 	columnName: string;
+	/**
+	 * The report sentence — engine-authored (an outage, an rdf cut) or, for a caught
+	 * value, report_line.ts's registered sentence + code: NEVER the thrown text (P2-23).
+	 */
 	message: string;
 }
 
@@ -800,8 +805,16 @@ export async function resolveGate(
 		return { status: (await isRecordPublishable(ctx, record)) ? 'publish' : 'unpublish' };
 	} catch (error) {
 		// Fail-closed (spec §8.5): a gate resolution error NEVER publishes — but it
-		// says so, loudly and once, naming the record it could not decide.
-		const message = error instanceof Error ? error.message : String(error);
+		// says so, loudly and once, naming the record it could not decide. The thrown
+		// value goes to the log; the run report carries the registered sentence (P2-23).
+		const message = reportFailureText(error, {
+			subsystem: 'diffusion',
+			coordinates: {
+				section_tipo: record.section_tipo,
+				section_id: record.section_id,
+				field: PUBLICATION_GATE_ERROR_FIELD,
+			},
+		});
 		console.warn(
 			`[diffusion] publication gate FAILED for ${record.section_tipo}/${record.section_id} — ` +
 				`failing closed (the record will be REMOVED from the public site): ${message}`,
@@ -2789,6 +2802,28 @@ async function resolveHop(
 // ---------------------------------------------------------------------------
 
 /**
+ * A field that threw, as its run-report line. The report reaches any reader of the
+ * section: the thrown value goes to the log (coordinates = the line's record + column),
+ * the line carries the registered sentence (P2-23).
+ */
+function fieldFailure(
+	record: { section_tipo: string; section_id: number | string },
+	field: { id: string; columnName: string },
+	error: unknown,
+): FieldResolutionError {
+	const coordinates = { section_tipo: record.section_tipo, section_id: record.section_id };
+	return {
+		sectionTipo: record.section_tipo,
+		sectionId: record.section_id,
+		fieldId: field.id,
+		columnName: field.columnName,
+		message: reportFailureText(error, {
+			subsystem: 'diffusion',
+			coordinates: { ...coordinates, field: field.id, column: field.columnName },
+		}),
+	};
+}
+/**
  * merge_columns is computed PER PUBLISHED LANGUAGE, not once.
  *
  * The oracle builds this column while SAVING each row, so every row merges its
@@ -2949,13 +2984,7 @@ async function processRecord(
 				fieldOutputMaxBytes: prepared.outputMaxBytes,
 			});
 		} catch (error) {
-			const failure: FieldResolutionError = {
-				sectionTipo: record.section_tipo,
-				sectionId: record.section_id,
-				fieldId: field.id,
-				columnName: field.columnName,
-				message: error instanceof Error ? error.message : String(error),
-			};
+			const failure = fieldFailure(record, field, error);
 			errors.push(failure);
 			failedFields.push(failure);
 			recordIr.fields.set(field.id, { planFieldId: field.id, values: [] });

@@ -41,6 +41,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { processEnvValue, seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { type FirewallFacts, parseUfwStatus } from '../../src/core/install/host/firewall.ts';
 import { unsupportedOsSentence } from '../../src/core/install/host/os_support.ts';
 import { pendingStackFacts, type StackFacts } from '../../src/core/install/host/stack/facts.ts';
@@ -278,12 +279,12 @@ describe('System check screen — "System ready." only when nothing failed', () 
 	test('a probe that ERRORED (no rows): its sentence, never "System ready."', () => {
 		const texts = notices('developer', {
 			ok: false,
-			detail: 'the system probe failed unexpectedly (Error: boom) — full text logged to /tmp/x.log',
+			detail: 'the system probe failed unexpectedly (Error) — full text logged to /tmp/x.log',
 		});
 		expect(texts.some((text) => text.startsWith('System ready'))).toBe(false);
-		expect(texts.some((text) => text.includes('did not complete') && text.includes('boom'))).toBe(
-			true,
-		);
+		expect(
+			texts.some((text) => text.includes('did not complete') && text.includes('/tmp/x.log')),
+		).toBe(true);
 	});
 
 	test('a failed row: the failure summary, never "System ready."', async () => {
@@ -312,12 +313,12 @@ describe('System check screen — "System ready." only when nothing failed', () 
 	});
 });
 
-// ── 4. an unexpected throw: class + short sanitized line + where it was logged ─
+// ── 4. an unexpected throw: class + errno + where it was logged — never its text (P2-23) ─
 
-describe('probe failure sentence — class, summary, the log file', () => {
+describe("probe failure sentence — class, errno, the log file; the text is the log's", () => {
 	const SECRET = 'Zz-ProbeSecret-9931';
 
-	test('class + sanitized, credential-masked, secret-redacted first line + the log path', () => {
+	test('class + the log path; the thrown text (and its secret) only in the log, redacted', () => {
 		const logged: string[] = [];
 		const error = new Error(
 			`Executable not found in $PATH: "psql" \x1b[31mpostgres://dedalo:${SECRET}@db/x\nSECOND LINE stack-ish`,
@@ -326,22 +327,35 @@ describe('probe failure sentence — class, summary, the log file', () => {
 			logged.push(text);
 			return '/tmp/zz-probe.log';
 		});
-		expect(sentence).toContain('the system probe failed unexpectedly (Error: Executable not found');
-		expect(sentence).toContain('postgres://***@db/x');
-		expect(sentence).toContain('full text logged to /tmp/zz-probe.log');
-		expect(sentence).not.toContain(SECRET);
-		expect(sentence).not.toContain('SECOND LINE');
-		expect(sentence).not.toContain('\x1b');
-		// The log holds the WHOLE text (second line included), redacted too.
+		expect(sentence).toBe(
+			'the system probe failed unexpectedly (Error) — full text logged to /tmp/zz-probe.log',
+		);
+		// The log holds the WHOLE text (second line included), redacted and masked.
+		expect(logged.join('')).toContain('Executable not found');
 		expect(logged.join('')).toContain('SECOND LINE');
+		expect(logged.join('')).toContain('postgres://***@db/x');
 		expect(logged.join('')).not.toContain(SECRET);
 	});
 
-	test('a summary is bounded; a log that cannot be written is said so', () => {
-		const sentence = probeFailureSentence('system', new TypeError('x'.repeat(500)), [], () => null);
-		expect(sentence).toContain('(TypeError: ');
-		expect(sentence).toContain('could not be written to a log file');
-		expect(sentence.length).toBeLessThan(300);
+	test('a system error names its errno; a log that cannot be written is said so', () => {
+		const error = Object.assign(new Error("ENOENT: no such file, open '/srv/x/y'"), {
+			code: 'ENOENT',
+		});
+		const sentence = probeFailureSentence('system', error, [], () => null);
+		expect(sentence).toBe(
+			'the system probe failed unexpectedly (Error, ENOENT) — the full text could not be written to a log file (it is on stderr)',
+		);
+		expect(sentence).not.toContain('/srv/x/y');
+	});
+
+	test('a refusal of ours travels as its own vetted sentence', () => {
+		const refusal = new DedaloError('install.invalid_input', {
+			message: 'log side',
+			publicMessage: 'the archive is not a tar file',
+		});
+		expect(probeFailureSentence('catalog', refusal, [], () => null)).toBe(
+			'the archive is not a tar file',
+		);
 	});
 
 	test('the default log: a fresh 0600 file under the temp dir holding the text', () => {

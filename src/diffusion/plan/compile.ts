@@ -25,10 +25,10 @@
  *   save_global_table_data :2477) → SectionPlan.globalTables (global_tables.ts).
  *
  * SECURITY: every database/table/column name that will reach a SQL target
- * goes through requireSqlIdentifier (spec §8.3) AT COMPILE TIME — a violation
- * is a loud PlanCompileError surfaced by `validate`, never a runtime
- * surprise. File-format (rdf/xml/markdown) labels are kept VERBATIM: names
- * like 'nmo:TypeSeriesItem' or 'skos:prefLabel' are XML/RDF identities, not
+ * goes through the requireSqlIdentifier grammar (spec §8.3; sqlIdentifierOf
+ * below) AT COMPILE TIME — a violation is a loud PlanCompileError surfaced by
+ * `validate`, never a runtime surprise. File-format (rdf/xml/markdown) labels
+ * are kept VERBATIM: names like 'nmo:TypeSeriesItem' or 'skos:prefLabel' are XML/RDF identities, not
  * SQL identifiers, and never reach a SQL string.
  *
  * UNINSTALLED ONTOLOGY PACKAGES (spec §4.1): a ddo (or field) tipo whose TLD has
@@ -81,6 +81,7 @@ import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import { getTldFromTipo } from '../../core/ontology/tld.ts';
 import { resolveDataframeSlotTipos } from '../../core/relations/dataframe_slots.ts';
+import { reportFailureText } from '../report_line.ts';
 import { RdfNamespaceTable } from '../resolve/rdf_graph_ir.ts';
 import { secretValuePublicationRefusal } from '../resolve/secret_value_refusal.ts';
 import {
@@ -95,7 +96,7 @@ import {
 	type GlobalTableCarrier,
 	globalTableElementErrors,
 } from './global_tables.ts';
-import { requireSqlIdentifier } from './identifier.ts';
+import { isValidSqlIdentifier, sanitizeSqlName } from './identifier.ts';
 import {
 	compileRdfElement,
 	compileRdfSection,
@@ -194,6 +195,26 @@ export interface CompileOptions {
 	 * field-local failure policy can be pinned without a database.
 	 */
 	resolveModelByTipo?: ModelResolver;
+}
+
+/**
+ * An ontology label as the SQL identifier it publishes under, or the compile
+ * diagnostic saying why it cannot be one. The same sanitizer + grammar as the
+ * requireSqlIdentifier chokepoint (core/db/sql_identifier.ts); the sentence is
+ * AUTHORED HERE and names only the operator's own label — a compile report never
+ * carries a caught exception's text (P2-23).
+ */
+function sqlIdentifierOf(
+	label: string,
+	role: 'database' | 'table' | 'column',
+): { name: string } | { problem: string } {
+	const sanitized = sanitizeSqlName(label);
+	if (isValidSqlIdentifier(sanitized)) return { name: sanitized };
+	return {
+		problem:
+			`Invalid ${role} identifier ${JSON.stringify(label)} (sanitized: ${JSON.stringify(sanitized)}) — ` +
+			'diffusion target names must sanitize to ^[a-z][a-z0-9_]{0,63}$ (fix the ontology node label)',
+	};
 }
 
 /** Operator-facing lines for a plan's field-local degradations (run report). */
@@ -865,12 +886,12 @@ async function compileFieldPlan(
 	// label (XML/RDF names like 'skos:prefLabel' are not SQL identifiers).
 	let columnName = label;
 	if (sqlTarget && !excludeColumn) {
-		try {
-			columnName = requireSqlIdentifier(label, 'column');
-		} catch (error) {
-			diagnostics.errors.push(`field '${fieldTipo}': ${(error as Error).message}`);
+		const identifier = sqlIdentifierOf(label, 'column');
+		if ('problem' in identifier) {
+			diagnostics.errors.push(`field '${fieldTipo}': ${identifier.problem}`);
 			return null;
 		}
+		columnName = identifier.name;
 	}
 
 	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(fieldTipo), sectionTipo);
@@ -1005,11 +1026,9 @@ async function carrierColumnsOf(
 	for (const childTipo of node.directChildrenTipos) {
 		const child = await tree.index.nodeOf(childTipo);
 		if (child === null || child.properties?.exclude_column) continue;
-		try {
-			columns.push(requireSqlIdentifier(nameOrLabelOf(child) ?? '', 'column'));
-		} catch {
-			// an unusable label fails that carrier's own compile, loudly, there
-		}
+		const identifier = sqlIdentifierOf(nameOrLabelOf(child) ?? '', 'column');
+		// an unusable label fails that carrier's own compile, loudly, there
+		if ('name' in identifier) columns.push(identifier.name);
 	}
 	return columns;
 }
@@ -1027,14 +1046,14 @@ async function compileSectionPlan(
 	const label = tableNode.label ?? '';
 	let tableName = label;
 	if (sqlTarget) {
-		try {
-			tableName = requireSqlIdentifier(label, 'table');
-		} catch (error) {
+		const identifier = sqlIdentifierOf(label, 'table');
+		if ('problem' in identifier) {
 			diagnostics.errors.push(
-				`section '${sectionTipo}' (table node '${tableNode.tipo}'): ${(error as Error).message}`,
+				`section '${sectionTipo}' (table node '${tableNode.tipo}'): ${identifier.problem}`,
 			);
 			return null;
 		}
+		tableName = identifier.name;
 	} else if (label === '') {
 		diagnostics.errors.push(
 			`section '${sectionTipo}' (table node '${tableNode.tipo}'): empty table label`,
@@ -1213,11 +1232,9 @@ export async function compileElementPlan(
 				'unable to resolve database name (define a database or database_alias child)',
 			);
 		} else {
-			try {
-				target = { kind: 'table', database: requireSqlIdentifier(databaseLabel, 'database') };
-			} catch (error) {
-				diagnostics.errors.push((error as Error).message);
-			}
+			const identifier = sqlIdentifierOf(databaseLabel, 'database');
+			if ('problem' in identifier) diagnostics.errors.push(identifier.problem);
+			else target = { kind: 'table', database: identifier.name };
 		}
 	} else if (KNOWN_FORMATS.has(format)) {
 		if (serviceName.kind === 'absent') {
@@ -1462,6 +1479,13 @@ export async function validateElementPlan(
 				degradations: error.compileDegradations,
 			};
 		}
-		return { result: null, errors: [String(error)], warnings: [], degradations: [] };
+		// Not a compile verdict (a lookup that threw): the thrown value goes to the log,
+		// the report carries the registered sentence (P2-23).
+		const failure = reportFailureText(error, {
+			subsystem: 'diffusion',
+			code: 'diffusion.plan_compile_failed',
+			coordinates: { element: elementTipo },
+		});
+		return { result: null, errors: [failure], warnings: [], degradations: [] };
 	}
 }

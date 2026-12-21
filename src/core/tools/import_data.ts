@@ -30,6 +30,7 @@ import {
 	getImportConformId,
 } from '../components/registry.ts';
 import type { ErrorCode } from '../errors/index.ts';
+import type { ReportIssue } from '../errors/report_issue.ts';
 import { chargeImport, type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
 import { IMPORT_CONFORM, type ImportConformContext, type JsonCell } from './import_conform.ts';
 
@@ -239,6 +240,12 @@ export interface ConformFailure {
 	code?: ErrorCode;
 	label_key?: string;
 	details?: Record<string, unknown>;
+	/**
+	 * The failure behind a FIXED `msg` (P2-23): the registered body + request id
+	 * (src/core/errors/report_issue.ts) — the thrown value is in the server log,
+	 * never in `msg`. Today: a record whose transaction rolled back.
+	 */
+	error?: ReportIssue;
 }
 
 export interface ConformResult {

@@ -100,8 +100,13 @@ async function report(names: string[]): Promise<Report> {
 }
 
 /** The export was READ: its per-file line is a parse/decode error, never the size sentence. */
-function wasRead(errors: readonly string[], name: string): boolean {
-	return errors.some((e) => e.startsWith(`${name}: `) && !e.includes('too large'));
+/** A batch's report lines that are SENTENCES (an issue entry is an object — P2-23). */
+function sentences(errors: readonly unknown[]): string[] {
+	return errors.filter((e): e is string => typeof e === 'string');
+}
+
+function wasRead(errors: readonly unknown[], name: string): boolean {
+	return sentences(errors).some((e) => e.startsWith(`${name}: `) && !e.includes('too large'));
 }
 
 let teardownConfig: () => Promise<void> = async () => {};
@@ -201,7 +206,7 @@ describe('Zotero import: the batch byte ceiling (RCD-49)', () => {
 		expect(wasRead(budget.errors, 'half_a.json')).toBe(true);
 		// The refusal names the BATCH as the problem — the real ceiling and what
 		// was left — never the remainder as the file's limit with "split it" advice.
-		const overrun = budget.errors.filter((e) => e.startsWith('half_plus.json: '));
+		const overrun = sentences(budget.errors).filter((e) => e.startsWith('half_plus.json: '));
 		expect(overrun).toEqual([
 			`half_plus.json: the Zotero batch is too large to import (this export is ${LIMIT - HALF + 1} bytes; ` +
 				`${LIMIT - HALF} bytes were left of the ${LIMIT / 1024 / 1024} MB limit for one import). ` +
@@ -217,7 +222,7 @@ describe('Zotero import: the batch byte ceiling (RCD-49)', () => {
 			cfg,
 			new Map(),
 		);
-		const grownAlone = alone.errors.filter((e) => e.startsWith('grown.json: '));
+		const grownAlone = sentences(alone.errors).filter((e) => e.startsWith('grown.json: '));
 		expect(grownAlone).toHaveLength(1);
 		expect(grownAlone[0]).toContain('grown.json: the file is too large to import');
 		expect(grownAlone[0]).toContain(`the limit is ${LIMIT / 1024 / 1024} MB`);

@@ -95,6 +95,8 @@ const FOREIGN = `${TLD}1`; // orphan component_input_text
 const FOREIGN_IMAGE = `${TLD}2`; // orphan component_image
 const FOREIGN_PORTAL = `${TLD}3`; // orphan component_portal targeting test3 (on target: only membership refuses it)
 const MEMBERSHIP = 'request.invalid_data';
+/** tool_import_files refuses the whole request through the import refusal family: public (WC-2026-12-20-import-refusals-public). */
+const IMPORT_FILES_MEMBERSHIP = 'request.invalid';
 const sentence = (tipo: string): string => `'${tipo}' is not a component of section '${SECTION}'`;
 
 const RUN = `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
@@ -509,7 +511,7 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 					dataLang: 'lg-eng',
 				});
 			const refusal = await refusalOf(call(FOREIGN));
-			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(refusal.code).toBe(IMPORT_FILES_MEMBERSHIP);
 			expect(refusal.message).toContain(sentence(FOREIGN));
 			expect(await rowText(host)).not.toContain(FOREIGN);
 			await call(CODE);
@@ -597,7 +599,7 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 		for (const [name, options, foreign] of statics) {
 			test(`${name}: the whole request is refused before any record is created`, async () => {
 				const refusal = await refusalOf(importFiles(options));
-				expect(refusal.code).toBe(MEMBERSHIP);
+				expect(refusal.code).toBe(IMPORT_FILES_MEMBERSHIP);
 				expect(refusal.publicMessage).toContain(sentence(foreign));
 				expect(await filesUserRecords()).toHaveLength(0);
 			}, 60000);
@@ -657,7 +659,7 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 					files_data: [{ name: 'f11-a.jpg', file_processor: 'crop_50' }],
 				}),
 			);
-			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(refusal.code).toBe(IMPORT_FILES_MEMBERSHIP);
 			expect(refusal.publicMessage).toContain(sentence(FOREIGN_PORTAL));
 			expect(await filesUserRecords()).toEqual(before);
 		}, 60000);
@@ -678,7 +680,7 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 					files_data: [{ name: 'f12-a.jpg', file_processor: 'crop_50' }],
 				}),
 			);
-			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(refusal.code).toBe(IMPORT_FILES_MEMBERSHIP);
 			expect(refusal.publicMessage).toContain(sentence(FOREIGN_IMAGE));
 			expect(await filesUserRecords()).toEqual(before);
 		}, 60000);
@@ -714,7 +716,7 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 			const refusal = await refusalOf(
 				assertImportedComponentMember(SECTION, FOREIGN, ROOT, 'f14', memo),
 			);
-			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(refusal.code).toBe(IMPORT_FILES_MEMBERSHIP);
 			expect(memo.has(`${SECTION}\u0000${FOREIGN}`)).toBe(false);
 			// The static half seeds it with every pair it proved.
 			const seeded: MemberMemo = new Set();
@@ -762,7 +764,7 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 
 		test('F9: assertPortalTargetWritable refuses a foreign media component; a member passes (control)', async () => {
 			const refusal = await refusalOf(assertPortalTargetWritable(ROOT, SECTION, FOREIGN_IMAGE));
-			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(refusal.code).toBe(IMPORT_FILES_MEMBERSHIP);
 			expect(refusal.message).toContain(sentence(FOREIGN_IMAGE));
 			expect(await assertPortalTargetWritable(ROOT, SECTION, IMAGE)).toBeUndefined();
 		}, 60000);

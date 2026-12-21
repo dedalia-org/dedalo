@@ -23,7 +23,7 @@
 
 import { getComponentModel } from '../components/registry.ts';
 import { acquireNodeLock } from '../db/postgres.ts';
-import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { DedaloError, isDedaloError, wireMessage } from '../errors/index.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../ontology/resolver.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
@@ -149,7 +149,9 @@ async function existingLinked(
 		return await findSectionIdByCode(link.target, link.text, principal);
 	} catch (error) {
 		if (!isDedaloError(error) || error.code !== 'resource.conflict') throw error;
-		return `IGNORED: ${error.publicMessage ?? error.message} — the link was NOT written`;
+		// The lookup's PUBLIC refusal sentence (`resource.conflict` is public) — never
+		// `.message`, the log-only field (P2-23).
+		return `IGNORED: ${wireMessage(error)} — the link was NOT written`;
 	}
 }
 

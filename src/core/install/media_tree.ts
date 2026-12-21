@@ -111,6 +111,7 @@ import {
 	thumbQuality,
 } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { logError } from '../errors/log.ts';
 import {
 	assertTestMediaRoot,
 	mediaRootIsMarked,
@@ -738,12 +739,18 @@ function createEntryDir(entry: MediaTreeEntry, absolute: string): MediaTreeProbl
 		chmodSync(absolute, MEDIA_DIR_MODE);
 		return null;
 	} catch (error) {
+		// The thrown text to the log (P2-23); the problem keeps a fixed sentence + the errno.
+		logError(
+			new DedaloError('install.step_failed', { cause: error, coordinates: { path: absolute } }),
+			{ subsystem: 'media_tree' },
+		);
+		const errno = (error as NodeJS.ErrnoException).code ?? 'unknown error';
 		return {
 			path: entry.path,
 			absolute,
 			kind: 'create_failed',
 			severity: 'error',
-			detail: `could not be created (${entry.reason}): ${(error as Error).message}`,
+			detail: `could not be created (${entry.reason}): ${errno} — the cause is in the server log`,
 		};
 	}
 }

@@ -343,9 +343,16 @@ function draftName(options: Record<string, unknown>): string {
 	return name;
 }
 
-function draftRefusal(error: unknown): unknown {
-	const issues = (error as { issues?: readonly { field: string; message: string }[] }).issues;
-	if ((error as Error | null)?.name !== 'DraftInvalid' || issues === undefined) return error;
+/**
+ * A draft the store's rules refused, as the panel's typed refusal, field by field — the issues
+ * are the engine's own sentences about the caller's draft. NARROWED by class, never by `.name`:
+ * an issue list is read only off the store's own refusal (P2-23); anything else unchanged.
+ */
+async function draftRefusal(error: unknown): Promise<unknown> {
+	// lazy:cold the drafts store loads with the setup deps (loadDefaultSetupDeps), never at boot
+	const { DraftInvalid } = await import('../../publication_host/drafts.ts');
+	if (!(error instanceof DraftInvalid)) return error;
+	const { issues } = error;
 	return new DedaloError('publication_host_setup.draft_invalid', {
 		publicMessage: `Error. The draft was refused:\n${issues.map((issue) => `${issue.field}: ${issue.message}`).join('\n')}`,
 		details: { fields: issues.map((issue) => issue.field).join(',') },
@@ -393,15 +400,21 @@ export const KIT_REASON_SENTENCES: Readonly<Record<string, string>> = Object.fre
 	write_mismatch: 'The kit file on disk is not what was written: build it again.',
 });
 
-function kitFailure(error: unknown): unknown {
-	if ((error as Error | null)?.name !== 'KitBuildError') return error;
-	const reason = (error as { reason: string }).reason;
-	const paths = (error as { paths?: readonly string[] }).paths ?? [];
+/**
+ * A kit builder's refusal as the panel's typed refusal (its registered reason sentence and the
+ * paths it names); anything else unchanged. NARROWED by class, never by `.name`: only the
+ * builder's own `reason` / `paths` fields are read, never another error's (P2-23).
+ */
+async function kitFailure(error: unknown): Promise<unknown> {
+	// lazy:cold the kit builder is loaded only by a root's build_kit, never at boot or on a read
+	const { KitBuildError } = await import('../../publication_host/kit_build.ts');
+	if (!(error instanceof KitBuildError)) return error;
+	const { reason, paths } = error;
 	const named =
 		paths.length === 0
 			? ''
 			: ` (${paths.slice(0, 10).join(', ')}${paths.length > 10 ? ', …' : ''})`;
-	console.warn(`${TAG} build_kit refused: ${(error as Error).message}`);
+	console.warn(`${TAG} build_kit refused: ${error.message}`);
 	return new DedaloError('publication_host_setup.kit_refused', {
 		message: `kit refused: ${reason}`,
 		publicMessage: `Error. ${KIT_REASON_SENTENCES[reason] ?? 'The kit could not be built.'}${named}`,
@@ -579,7 +592,7 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 		// a domain nothing derives from is refused on site.domain, never proposed as empty names
 		proposal = deps.proposeDraft(input, context);
 	} catch (error) {
-		throw draftRefusal(error);
+		throw await draftRefusal(error);
 	}
 	// `target_databases`: what exists, so the form can say which names apply (and that none does).
 	return {
@@ -657,7 +670,7 @@ const saveDraftAction: Action = async (options, principal, loadDeps) => {
 	try {
 		draft = deps.readPanelDraft(options.draft);
 	} catch (error) {
-		throw draftRefusal(error);
+		throw await draftRefusal(error);
 	}
 	const registry = loadContext(deps).registry;
 	let saved: StoredDraft | undefined;
@@ -675,7 +688,7 @@ const saveDraftAction: Action = async (options, principal, loadDeps) => {
 			return { ...current, drafts: [...current.drafts, saved] };
 		});
 	} catch (error) {
-		throw storeFailure(draftRefusal(error));
+		throw storeFailure(await draftRefusal(error));
 	}
 	const stored = saved as StoredDraft;
 	logLine(
@@ -750,8 +763,8 @@ const buildKitAction: Action = async (options, principal, loadDeps) => {
 	const deps = await loadDeps();
 	const stored = requireDraft(loadContext(deps), name);
 	const job = deps.buildKit(name, stored.draft);
-	const kit = await settledWithin(job, deps.answerWithinMs()).catch((error: unknown) => {
-		throw kitFailure(error);
+	const kit = await settledWithin(job, deps.answerWithinMs()).catch(async (error: unknown) => {
+		throw await kitFailure(error);
 	});
 	if (kit === STILL_RUNNING) {
 		void job.catch((error) => console.error(`${TAG} build_kit draft=${name} failed:`, error));

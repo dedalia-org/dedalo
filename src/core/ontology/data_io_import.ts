@@ -51,6 +51,7 @@ import { readEnv } from '../../config/env.ts';
 import { isSecureUpdateSource } from '../../config/readers.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, pgLiteralList, psqlCopyFile } from '../db/pg_quote.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import {
 	connFromConfig,
 	type DbConnDescriptor,
@@ -82,7 +83,8 @@ const IMPORT_TABLE_ALLOWLIST: ReadonlySet<string> = new Set(['matrix_ontology', 
 export interface OntologyIoResponse {
 	ok: boolean;
 	msg: string;
-	errors: string[];
+	/** Fixed sentences, and the ReportIssue of a caught failure (P2-23 — never raw text). */
+	errors: (string | ReportIssue)[];
 	[key: string]: unknown;
 }
 
@@ -151,7 +153,7 @@ export async function checkRemoteServer(
 ): Promise<{
 	data: unknown;
 	msg: string;
-	errors: string[];
+	errors: (string | ReportIssue)[];
 	code: number | null;
 }> {
 	assertTlsVerificationOn();
@@ -190,10 +192,17 @@ export async function checkRemoteServer(
 			code: response.status,
 		};
 	} catch (error) {
+		// The fetch failure's text to the log; the row gets the registered body (P2-23).
 		return {
 			data: false,
-			msg: `Error. Request failed [check_remote_server]: ${(error as Error).message}`,
-			errors: [(error as Error).message],
+			msg: 'Error. Request failed [check_remote_server]',
+			errors: [
+				reportIssue(error, {
+					subsystem: 'ontology_data_io',
+					subject: `check_remote_server ${server.name}`,
+					code: 'maintenance.action_failed',
+				}),
+			],
 			code: null,
 		};
 	}
@@ -352,6 +361,18 @@ async function completedDownloadRefusal(
 }
 
 /**
+ * A download that threw (P2-23): the fetch / stream / fs text to the log, the
+ * ReportIssue naming the file to the response.
+ */
+function downloadIssue(error: unknown, basenameOfFile: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'ontology_data_io',
+		subject: `download ${basenameOfFile}`,
+		code: 'maintenance.action_failed',
+	});
+}
+
+/**
  * Download one ontology file (PHP download_remote_ontology_file, hardened —
  * WC-023 D1/D2/D3/D5): the URL must parse, sit on `configuredOrigin` (the
  * operator-config server origin — remote manifests never choose the network
@@ -472,8 +493,8 @@ export async function downloadRemoteOntologyFile(options: {
 		return response;
 	} catch (error) {
 		rmSync(filePath, { force: true });
-		response.msg = `Error. Request failed [download_remote_ontology_file]: ${(error as Error).message}`;
-		response.errors.push((error as Error).message);
+		response.msg = 'Error. Request failed [download_remote_ontology_file]';
+		response.errors.push(downloadIssue(error, options.expectedBasename));
 		return response;
 	}
 }
@@ -618,17 +639,32 @@ function filePathRefusal(filePath: string): { msg: string; error: string } | nul
 	return { msg: 'Error. Invalid file_path', error: `file_path is not valid: ${filePath}` };
 }
 
+/** A failed psql import (P2-23): psql's own text to the log, the issue naming the file to the report. */
+function psqlImportIssue(stderr: string, filePath: string): ReportIssue {
+	return reportIssue(new Error(`psql import failed: ${stderr.trim()}`), {
+		subsystem: 'ontology_data_io',
+		subject: `psql import failed: ${basename(filePath)}`,
+		code: 'maintenance.action_failed',
+	});
+}
+
 /** The plain `.copy` to load: a `.gz` is gunzipped next to it under caps (`temp`: remove after). */
 async function uncompressedCopyFile(
 	filePath: string,
-): Promise<{ path: string; temp: boolean } | { error: string }> {
+): Promise<{ path: string; temp: boolean } | { error: ReportIssue }> {
 	if (!filePath.endsWith('.gz')) return { path: filePath, temp: false };
 	const path = filePath.slice(0, -'.gz'.length);
 	try {
 		await gunzipWithCaps(filePath, path);
 		return { path, temp: true };
 	} catch (error) {
-		return { error: (error as Error).message };
+		return {
+			error: reportIssue(error, {
+				subsystem: 'ontology_data_io',
+				subject: `decompress failed: ${basename(filePath)}`,
+				code: 'maintenance.action_failed',
+			}),
+		};
 	}
 }
 
@@ -669,7 +705,7 @@ export async function importFromCopyFile(
 	}
 	const source = await uncompressedCopyFile(options.filePath);
 	if ('error' in source) {
-		response.errors.push(`decompress failed: ${source.error}`);
+		response.errors.push(source.error);
 		response.msg = 'Error. Failed to decompress file';
 		return response;
 	}
@@ -744,7 +780,7 @@ export async function importFromCopyFile(
 			args.push('-f', scriptPath);
 			const run = await runPsql(conn, args);
 			if (run.exitCode !== 0) {
-				response.errors.push(`psql import failed: ${run.stderr.trim()}`);
+				response.errors.push(psqlImportIssue(run.stderr, options.filePath));
 				response.msg = 'Error. Failed to copy data from file';
 				return response;
 			}

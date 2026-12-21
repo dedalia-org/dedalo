@@ -630,8 +630,12 @@ describe('identify_by_image — the answer', () => {
 		expect(answer.results).toHaveLength(1);
 		expect(answer.results[0]!.types).toEqual([]);
 		expect(answer.warnings).toHaveLength(1);
-		// The parser's own message travels — the whole point of refusing loudly.
-		expect(answer.warnings[0]).toContain("criterion 'legend' hop 1");
+		// Refused LOUDLY, by the registered sentence (P2-23): this answer reaches
+		// read-level-1 callers, so the parser's verdict goes to the server log only.
+		expect(answer.warnings[0]).toStartWith(
+			"Section 'test3' has a malformed identification profile, so no Type could be resolved for its results: The identification profile is invalid",
+		);
+		expect(JSON.stringify(res.body)).not.toContain("criterion 'legend' hop 1");
 	});
 
 	test('limit is clamped and the query over-fetches to survive the ACL filter', async () => {

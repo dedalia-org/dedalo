@@ -121,7 +121,7 @@ function replacementCharacterSentence(label: string, encoding: IngestEncoding): 
 function assertDecodable(text: string, label: string, encoding: IngestEncoding): void {
 	const refuse = (sentence: string): never => {
 		// Public: the operator's own upload and what is wrong with it.
-		throw new DedaloError('request.invalid_data', {
+		throw new DedaloError('request.invalid', {
 			message: sentence,
 			publicMessage: sentence,
 		});
@@ -206,7 +206,7 @@ export async function readBoundedBytes(
 			const now = (await handle.stat()).size;
 			if (now > maxBytes) throw oversized(label, now, maxBytes);
 			const sentence = `${label}: the file changed while it was being read. Wait until it is completely copied and try again.`;
-			throw new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+			throw new DedaloError('request.invalid', { message: sentence, publicMessage: sentence });
 		}
 		return buffer.subarray(0, read);
 	} finally {

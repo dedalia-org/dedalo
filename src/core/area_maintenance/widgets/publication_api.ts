@@ -43,8 +43,13 @@ import {
 	publicApiUrls,
 	publicUrlOf,
 } from '../../../../publication/host_agent/src/provision/public_urls.ts';
-import { deriveDraft, pairedRecord, type StoredDraft } from '../../publication_host/drafts.ts';
-import type { RegistryFile } from '../../publication_host/registry.ts';
+import {
+	DraftsStoreError,
+	deriveDraft,
+	pairedRecord,
+	type StoredDraft,
+} from '../../publication_host/drafts.ts';
+import { RegistryError, type RegistryFile } from '../../publication_host/registry.ts';
 import type { WidgetModule } from './support.ts';
 
 /**
@@ -168,7 +173,8 @@ export async function loadPublicationApiDocs(): Promise<{
 	try {
 		registry = loadRegistry();
 	} catch (error) {
-		return { docs: [], problem: { store: 'registry', reason: reasonOf(error) } };
+		const reason = error instanceof RegistryError ? error.reason : UNEXPECTED;
+		return { docs: [], problem: { store: 'registry', reason } };
 	}
 	// The drafts only refine the paths: without them every host still gets its default-path
 	// button, marked `drafts_unreadable` (P2-22), and the panel says why. Only the LOAD is
@@ -178,15 +184,19 @@ export async function loadPublicationApiDocs(): Promise<{
 	try {
 		drafts = loadDrafts().drafts;
 	} catch (error) {
-		problem = { store: 'drafts', reason: reasonOf(error) };
+		problem = {
+			store: 'drafts',
+			reason: error instanceof DraftsStoreError ? error.reason : UNEXPECTED,
+		};
 	}
 	return { docs: publicationApiDocs(registry, drafts), problem };
 }
 
-function reasonOf(error: unknown): string {
-	const reason = (error as { reason?: unknown })?.reason;
-	return typeof reason === 'string' ? reason : 'unexpected';
-}
+/**
+ * A store failure that is not the store's own typed refusal: named by this fixed word, never
+ * by a field read off an unknown thrown value (P2-23).
+ */
+const UNEXPECTED = 'unexpected';
 
 /**
  * LEDGER — coverage plan §4.4 D7, KNOWN-OPEN AND UNGATED. NOT an exempt adapter

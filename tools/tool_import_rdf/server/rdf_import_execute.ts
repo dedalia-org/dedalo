@@ -95,7 +95,9 @@ import {
 	withSavepoint,
 	withTransaction,
 } from '../../../src/core/db/postgres.ts';
+import { wireMessage } from '../../../src/core/errors/convert.ts';
 import { DedaloError, isDedaloError, spec } from '../../../src/core/errors/dedalo_error.ts';
+import { reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import {
 	getColumnNameByModel,
@@ -202,7 +204,7 @@ export interface RdfIriReport {
 	written: RdfWrittenEntry[];
 	created: RdfCreatedEntry[];
 	skipped: RdfSkippedEntry[];
-	/** The rollback's cause as log text (never sent: the action converts `failure`). */
+	/** The rollback's cause as the error system's sentence (its thrown value is logged; the action converts `failure`). */
 	error: string | null;
 	/** The rollback's cause itself, present only on a rolled-back IRI (the action types it for the wire). */
 	failure?: unknown;
@@ -1112,7 +1114,8 @@ async function acrossProjects<T>(
 			{ skipProjectsFilter: true },
 		);
 	} catch (error) {
-		if (isDedaloError(error) && error.code === 'resource.conflict') return error.message;
+		// Its PUBLIC refusal sentence (wireMessage) — `.message` is the log's (P2-23).
+		if (isDedaloError(error) && error.code === 'resource.conflict') return wireMessage(error);
 		throw error;
 	}
 }
@@ -1964,12 +1967,17 @@ function newIriRun(
 	};
 }
 
-/** The report of an IRI of which nothing happened, and why. */
+/**
+ * The report of an IRI of which nothing happened, and why. The thrown value goes
+ * to the SERVER LOG here (with the request id) and rides on as `failure`, which
+ * the action types for the wire; `error` is the error system's sentence for it,
+ * never its text (P2-23).
+ */
 function failedReport(report: RdfIriReport, error: unknown): RdfIriReport {
 	report.written = [];
 	report.created = [];
 	report.skipped = [];
-	report.error = error instanceof Error ? error.message : String(error);
+	report.error = reportIssue(error, { subsystem: 'tool_import_rdf', subject: report.iri }).message;
 	report.failure = error;
 	return report;
 }

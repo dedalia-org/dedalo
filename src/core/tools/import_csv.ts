@@ -385,7 +385,7 @@ export function assertCsvHeaderWidth(
 /** The door's refusal: the file name is the caller's own upload and the sentence is
  * the operator's repair instruction — nothing else of the file is disclosed. */
 function refuseCsv(sentence: string): never {
-	throw new DedaloError('request.invalid_data', {
+	throw new DedaloError('request.invalid', {
 		message: sentence,
 		publicMessage: sentence,
 	});

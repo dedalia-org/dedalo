@@ -34,6 +34,7 @@ import { readEnv } from '../../../config/env.ts';
 import { readString } from '../../../config/readers.ts';
 import { suitePoolRefusal } from '../../../config/suite_database.ts';
 import { DedaloError, type ErrorCode } from '../../../core/errors/index.ts';
+import { reportIssue } from '../../../core/errors/report_issue.ts';
 import { reportDegraded } from '../../../core/errors/swallow.ts';
 
 /** Rows/mutation results from `.unsafe()` carry MySQL metadata on the array. */
@@ -405,15 +406,28 @@ export async function probeAdhocMariadbConnection(creds: {
 		await probe.unsafe('SELECT 1', []);
 		return { ok: true, message: `Connected to MariaDB '${creds.database}' — OK` };
 	} catch (error) {
-		const detail = (error as MariadbErrorLike)?.message ?? String(error);
-		return {
-			ok: false,
-			code: 'diffusion.connection_failed',
-			message: `MariaDB connection failed: ${detail}`,
-		};
+		return { ok: false, code: 'diffusion.connection_failed', message: adhocProbeFailure(error) };
 	} finally {
 		await probe.close().catch(() => {});
 	}
+}
+
+/**
+ * The installer's sentence for a failed ad-hoc probe (P2-23). The driver's text
+ * (it can name the host, the socket path, the user) goes to the SERVER LOG with
+ * the request id; the operator reads the registered sentence, the MariaDB errno
+ * (a number — what "Access denied" vs "Unknown database" is told apart by) and
+ * the request id that finds the log line.
+ */
+function adhocProbeFailure(error: unknown): string {
+	const errno = (error as MariadbErrorLike | null)?.errno;
+	const issue = reportIssue(error, {
+		subsystem: 'diffusion',
+		code: 'diffusion.connection_failed',
+	});
+	const driver = typeof errno === 'number' ? ` (MariaDB error ${errno})` : '';
+	const request = issue.request_id === '' ? '' : ` — request ${issue.request_id}`;
+	return `MariaDB connection failed${driver}: ${issue.message}${request}`;
 }
 
 /** Close and drop every cached pool + verdict (tests / process shutdown). */

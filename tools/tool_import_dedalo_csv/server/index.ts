@@ -28,6 +28,7 @@ import type { ImportAppendPolicy } from '../../../src/core/components/types.ts';
 import { AUDIT_TIPOS, BULK_PROCESS_TIPOS } from '../../../src/core/concepts/section.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { sanitizeSegment } from '../../../src/core/media/ingest/add_file.ts';
 import { assertMediaMounted, ensureMediaDir } from '../../../src/core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
@@ -93,6 +94,22 @@ function invalidRequest(message: string): DedaloError {
 	return new DedaloError('request.invalid_options', { message, publicMessage: message });
 }
 
+/** The tool's name — the `[subsystem]` of its report issues' log lines. */
+const TOOL_NAME = 'tool_import_dedalo_csv';
+
+/**
+ * A file refused or failed as a whole, as its `files[].errors` entry: a REPORT
+ * ISSUE (P2-23) naming the file — a typed refusal keeps its code and public
+ * sentence, anything else is `tool.action_failed`; the thrown text is logged.
+ */
+function fileIssue(error: unknown, fileName: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: TOOL_NAME,
+		subject: fileName,
+		code: 'tool.action_failed',
+	});
+}
+
 /**
  * MEDIA_PATH unset. An OPERATOR fact (the import dir hangs off the media root),
  * not a caller one — registry English on the wire, the sentence in the log.
@@ -127,14 +144,15 @@ interface CsvWorkerReply<T> {
 	result?: T;
 	analysis?: T;
 	refusal?: string;
-	error?: string;
+	/** An engine fault: the thrown VALUE (structured clone keeps name, message, stack) — never text. */
+	error?: unknown;
 }
 
 /**
  * Run ONE CSV parse in a fresh worker (audit S3-42): startup is milliseconds
  * against multi-second parses, and no idle thread lingers. The parse charges
  * THE IMPORT CEILING (import_ceiling.ts) with this process's configured bounds;
- * a refusal comes back typed (request.invalid_data, the operator's sentence).
+ * a refusal comes back typed (request.invalid, the operator's public sentence).
  */
 function runCsvWorker<T>(
 	message: {
@@ -151,7 +169,8 @@ function runCsvWorker<T>(
 		worker.onmessage = (event: MessageEvent) => {
 			const reply = event.data as CsvWorkerReply<T>;
 			if (reply.refusal !== undefined) rejectPromise(csvRefusal(reply.refusal));
-			else if (reply.error !== undefined) rejectPromise(new Error(reply.error));
+			// re-raised AS the value: the request's one catch logs it, the wire answers the registered body
+			else if (reply.error !== undefined) rejectPromise(reply.error);
 			else resolvePromise(pick(reply));
 		};
 		worker.onerror = (event: ErrorEvent) => {
@@ -163,7 +182,7 @@ function runCsvWorker<T>(
 
 /** The worker's operator refusal, re-raised typed on this thread. */
 function csvRefusal(sentence: string): DedaloError {
-	return new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+	return new DedaloError('request.invalid', { message: sentence, publicMessage: sentence });
 }
 
 /**
@@ -340,26 +359,80 @@ const AUDIT_TIPO_SET: ReadonlySet<string> = new Set(Object.values(AUDIT_TIPOS));
  * (resolveDataTipo — the alias target for a component_alias). Refused: the section_id record key, the audit tipos, and
  * every model whose registry `importAppend` policy is `{refuse}` (media,
  * single-choice/opaque, derived). A model with no policy at all (not a
- * registered component) is refused with the registry's own sentence — loud,
- * never a silent replace.
+ * registered component) is refused with a fixed sentence and its report issue
+ * (the registry's own text is logged, P2-23) — loud, never a silent replace.
  */
-function appendRefusal(tipo: string, model: string, dataTipo: string = tipo): string | null {
+function appendRefusal(tipo: string, model: string, dataTipo: string = tipo): AppendRefusal | null {
 	if (tipo === 'section_id' || model === 'component_section_id' || model === 'section_id') {
-		return 'the section_id column is the record key; it cannot be appended to';
+		return { reason: 'the section_id column is the record key; it cannot be appended to' };
 	}
 	// BOTH tipos: a component_alias of an audit tipo stores into the audit
 	// tipo's slot (resolveDataTipo), so it is that audit field.
 	const audit = [tipo, dataTipo].find((candidate) => AUDIT_TIPO_SET.has(candidate));
 	if (audit !== undefined) {
-		return `'${audit}' is a record audit field (created/modified by/date); it cannot be appended to`;
+		return {
+			reason: `'${audit}' is a record audit field (created/modified by/date); it cannot be appended to`,
+		};
 	}
-	let policy: ImportAppendPolicy;
+	const policy = registryAppendPolicy(model);
+	if (typeof policy !== 'object') return null;
+	return 'reason' in policy ? policy : { reason: policy.refuse };
+}
+
+/**
+ * Why an append is refused: a fixed sentence, plus — when the refusal is an
+ * engine fault (the registry has no policy for the model) — its REPORT ISSUE
+ * (P2-23: the registry's own text goes to the log, never the report).
+ */
+interface AppendRefusal {
+	readonly reason: string;
+	readonly error?: ReportIssue;
+}
+
+/** The model's registry append policy, or — none registered, an engine fault, logged — its refusal. */
+function registryAppendPolicy(model: string): ImportAppendPolicy | AppendRefusal {
 	try {
-		policy = getImportAppendPolicy(model);
+		return getImportAppendPolicy(model);
 	} catch (error) {
-		return (error as Error).message;
+		return {
+			reason: `'${model}' has no import append policy in the component registry`,
+			error: reportIssue(error, { subsystem: TOOL_NAME, subject: model }),
+		};
 	}
-	return typeof policy === 'object' ? policy.refuse : null;
+}
+
+/** A mapped column's refusal (a DERIVED model in any mode, or a refused append), or null. */
+interface ColumnRefusal extends AppendRefusal {
+	readonly derived: boolean;
+}
+
+/** A mapped column's mode verdict; a refusal's engine fault rides as its report issue. */
+function columnModeReport(
+	column: Omit<ColumnModeReport, 'refused' | 'error'>,
+	refusal: ColumnRefusal | null,
+): ColumnModeReport {
+	const report: ColumnModeReport = { ...column, refused: refusal?.reason ?? null };
+	if (refusal?.error !== undefined) report.error = refusal.error;
+	return report;
+}
+
+/** The refusal line of one column, e.g. `Column 3 ('Title' → test52, component_x): append refused — …`. */
+function columnRefusalLine(report: ColumnModeReport, refusal: ColumnRefusal): string {
+	const what = refusal.derived ? 'refused' : 'append refused';
+	return `Column ${report.index} ('${report.column}' → ${report.tipo}, ${report.model}): ${what} — ${refusal.reason}`;
+}
+
+/** The refusal of a column mapped to `mapTo` (server-resolved `model`, data tipo `dataTipo`), or null. */
+function columnRefusal(
+	mapTo: string,
+	model: string,
+	mode: ImportMode,
+	dataTipo: string,
+): ColumnRefusal | null {
+	if (isDerivedModel(model)) return { reason: derivedRefusal(model), derived: true };
+	if (mode !== 'append') return null;
+	const append = appendRefusal(mapTo, model, dataTipo);
+	return append === null ? null : { ...append, derived: false };
 }
 
 /**
@@ -673,6 +746,8 @@ interface ColumnModeReport {
 	mode: ImportMode;
 	/** Why the append is refused (the whole file is refused with it), or null. */
 	refused: string | null;
+	/** The engine fault behind `refused`, when it is one (a report issue — never its text). */
+	error?: ReportIssue;
 }
 
 /** The resolved column plan + the per-column mode verdicts. */
@@ -781,7 +856,9 @@ async function resolveMappedColumns(
 		// entry (replace — the planner's key — or a refused append).
 		if (entry.model === 'section_id' || entry.model === 'component_section_id') {
 			const reason =
-				mode === 'append' ? (appendRefusal('section_id', 'component_section_id') as string) : null;
+				mode === 'append'
+					? (appendRefusal('section_id', 'component_section_id')?.reason ?? null)
+					: null;
 			if (reason !== null) {
 				refusals.push(`Column ${i} ('${headerCell}'): append refused — ${reason}`);
 			}
@@ -832,16 +909,13 @@ async function resolveMappedColumns(
 		// bytes no read serves (or, for component_relation_children, re-parent
 		// records from a cell). Its append policy's reason says what to import
 		// instead (user decision 2026-09-27: refuse, import the child's parent).
-		const derived = isDerivedModel(model) ? derivedRefusal(model) : null;
-		const refused = derived ?? (mode === 'append' ? appendRefusal(mapTo, model, dataTipo) : null);
-		if (derived !== null) {
-			refusals.push(`Column ${i} ('${headerCell}' → ${mapTo}, ${model}): refused — ${derived}`);
-		} else if (refused !== null) {
-			refusals.push(
-				`Column ${i} ('${headerCell}' → ${mapTo}, ${model}): append refused — ${refused}`,
-			);
-		}
-		modes.push({ index: i, column: headerCell, tipo: mapTo, model, mode, refused });
+		const refusal = columnRefusal(mapTo, model, mode, dataTipo);
+		const report = columnModeReport(
+			{ index: i, column: headerCell, tipo: mapTo, model, mode },
+			refusal,
+		);
+		if (refusal !== null) refusals.push(columnRefusalLine(report, refusal));
+		modes.push(report);
 		const translatable = await getTranslatableByTipo(mapTo);
 		columns.push({
 			tipo: mapTo,
@@ -1088,13 +1162,13 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			});
 		} catch (error) {
 			// EVERY door refusal arrives here — including the structural ones
-			// (assertCsvStructure) and an undecodable upload — and each is reported
-			// with its own sentence, which is the operator's repair instruction.
+			// (assertCsvStructure) and an undecodable upload — and each is reported as the
+			// file's report issue (P2-23): a public refusal keeps its repair sentence.
 			result.push({
 				ok: false,
 				file: fileName,
 				section_tipo: sectionTipo,
-				errors: [(error as Error).message],
+				errors: [fileIssue(error, fileName)],
 				notices: repeatedFileNotice(distinct, 'validated'),
 				failed: [],
 				warnings: [],
@@ -1238,7 +1312,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				updated: [],
 				failed: [],
 				warnings: [],
-				errors: [(error as Error).message],
+				errors: [fileIssue(error, fileName)],
 				// A file refused at the door (unreadable bytes, a shape we cannot map)
 				// never reached a read notice — only the batch's own (a repeated listing).
 				notices: repeatedFileNotice(distinct, 'imported'),

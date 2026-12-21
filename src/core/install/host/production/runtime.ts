@@ -41,6 +41,7 @@
  */
 
 import { unitsRefreshClause } from '../../../../config/units_refresh_command.ts';
+import type { DedaloError } from '../../../errors/dedalo_error.ts';
 import {
 	CURL_HOP_REDIRECTED,
 	curlDownloadHopAnswer,
@@ -49,6 +50,7 @@ import {
 	type DownloadHopVetter,
 	followVettedDownload,
 	isSsrfRefusal,
+	outboundFailureReason,
 	vetDownloadHop,
 } from '../../../security/ssrf_guard.ts';
 import { readBuildInfoOf } from '../../../update/build_stamp.ts';
@@ -191,9 +193,13 @@ export async function downloadBunZip(
 		);
 	} catch (error) {
 		if (!isSsrfRefusal(error)) throw error;
+		// The guard's own text names the address (log-only): the sentence names its REASON
+		// token (SSRF_REFUSAL_KINDS — engine-defined, never the text), the error rides as cause.
+		const reason = outboundFailureReason((error as DedaloError).coordinates) ?? 'refused';
 		hostRefuse(
 			'install.step_failed',
-			`download Bun ${pinOf(ctx)}: a hop was refused by the outbound guard — ${(error as Error).message}; nothing was downloaded from it`,
+			`download Bun ${pinOf(ctx)}: a hop was refused by the outbound guard (${String(reason)}); nothing was downloaded from it`,
+			error,
 		);
 	}
 }

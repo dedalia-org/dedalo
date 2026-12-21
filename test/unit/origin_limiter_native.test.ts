@@ -19,11 +19,12 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { isDedaloError } from '../../src/core/errors/index.ts';
+import { DedaloError, isDedaloError } from '../../src/core/errors/index.ts';
 import {
 	createOriginLimiter,
 	type LimiterDeps,
 	type LimiterRelease,
+	limiterRefusalOf,
 	type OriginLimiter,
 	type OriginLimiterOptions,
 } from '../../src/core/harvest/origin_limiter.ts';
@@ -1068,5 +1069,21 @@ describe('origin limiter — the options are validated', () => {
 			expect((await failureOf(limiter.acquire('a', {}, odd))).code).toBe('internal.invariant');
 		}
 		expect(limiter.tracked()).toBe(0);
+	});
+});
+
+describe('limiterRefusalOf — the token a reader may name (P2-23)', () => {
+	test("a refusal's own reason; any other coordinate value is not named", async () => {
+		const limiter = createOriginLimiter({ ...BASE, maxConcurrent: 1, maxQueue: 0 });
+		const { deps } = fakeClock();
+		const holder = await limiter.acquire('a', deps);
+		const refused = await failureOf(limiter.acquire('a', deps));
+		holder();
+		expect(limiterRefusalOf(refused)).toBe('queue_full');
+		const forged = new DedaloError('rate.limited', {
+			coordinates: { reason: 'password=zz at /srv/zz_private' },
+		});
+		expect(limiterRefusalOf(forged)).toBeUndefined();
+		expect(limiterRefusalOf(new DedaloError('rate.limited', {}))).toBeUndefined();
 	});
 });

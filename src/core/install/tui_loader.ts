@@ -52,7 +52,11 @@ export interface TuiFrontEnd {
 	onClose(hook: () => void): void;
 }
 
-export type FullScreen = { kind: 'tui'; front: TuiFrontEnd } | { kind: 'plain'; reason: string };
+/**
+ * `plain` carries the thrown VALUE: the line the operator reads is composed where it is
+ * written to stderr (`fullScreenFailure`), so the library's text never rides a value (P2-23).
+ */
+export type FullScreen = { kind: 'tui'; front: TuiFrontEnd } | { kind: 'plain'; cause: unknown };
 
 type UiModule = { openTui(options: TuiOptions): Promise<TuiFrontEnd> };
 
@@ -65,7 +69,12 @@ export async function openFullScreen(
 		const ui = await load();
 		return { kind: 'tui', front: await ui.openTui(options) };
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return { kind: 'plain', reason: firstLine(message) || 'the full-screen UI could not start' };
+		return { kind: 'plain', cause: error };
 	}
+}
+
+/** The stderr line's reason for a `plain` fallback: the cause's first line, sanitized. */
+export function fullScreenFailure(cause: unknown): string {
+	const message = cause instanceof Error ? cause.message : String(cause);
+	return firstLine(message) || 'the full-screen UI could not start';
 }

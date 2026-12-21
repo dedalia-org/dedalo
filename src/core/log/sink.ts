@@ -164,7 +164,7 @@ function bridgeConsole(): void {
 
 function restoreConsole(): void {
 	for (const [method, original] of bridgedConsole) {
-		(console as unknown as Record<ConsoleMethod, ConsoleFunction>)[method] = original;
+		console[method] = original;
 	}
 	bridgedConsole.clear();
 }

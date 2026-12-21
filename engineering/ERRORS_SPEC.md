@@ -373,9 +373,23 @@ As text — a terminal step table, a joined `failAction` sentence — an entry i
 `reportEntryText(entry)`; in the browser, `report_issue_text(entry)`
 (`render_api_error.js`): label, subject, request id. The operator finds the
 cause in the server log by the request id. There is no exemption class (Q1.4):
-`error_taxonomy_tripwire` A5/A6 follows a caught value under any name, through
-locals, helpers, parameters and object carriers across relative imports, into
-any property, element, push, return or member assignment, and must measure zero.
+`error_taxonomy_tripwire` A5/A6 follows a caught value (a catch binding or
+pattern, a rejection handler's or an `'error'` listener's parameter) under any
+name — aliases, its `cause` chain, a holder or outer binding it is stored in,
+helpers, parameters and object carriers across relative imports — into any
+property, element, push, storing/sending call (`.set`, `.enqueue`, `new
+Response`, `postMessage`, a constructor that copies the argument into a field…),
+return or member assignment, and must measure zero. Any member of a caught value
+is its text except identity members (`code`, `name`, `status`…) and a read
+narrowed to a class the repo declares (`instanceof`, a type guard, an early
+exit, a parameter every call narrows) — so a typed error's own field (`reason`,
+`verdict`) is read after narrowing to its class, never through a cast or a
+`.name` check. `message`, `stack` and the log-only `coordinates` stay text under
+any narrowing: a reader that names a coordinate's token (a limiter's or the
+outbound guard's `reason`) checks it against its owner's closed set first
+(`limiterRefusalOf`, `outboundFailureReason`). What
+it does not follow is listed, not implied, in ONE place: the census header
+(`scripts/lib/raw_text_flow.ts` → HONEST LIMITS).
 
 ## 5. Non-envelope surfaces (P2 — MCP / streams / external landed 2026-08-15)
 

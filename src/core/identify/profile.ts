@@ -68,9 +68,17 @@ export class ProfileError extends Error {
 	 * interpolated exception. What actually threw (a transport error naming a relation
 	 * or a host) travels as `cause` to the log only.
 	 */
+	/**
+	 * The AUTHORED sentence, typed apart from `message` so a consumer forwards the
+	 * verdict — never "whatever `.message` an Error carries" (P2-23 / Q1.4: a caught
+	 * value's `.message` reaching data is red; this field is the vetted channel).
+	 */
+	readonly verdict: string;
+
 	constructor(message: string, options?: { cause?: unknown }) {
 		super(`identification profile: ${message}`, options);
 		this.name = 'ProfileError';
+		this.verdict = `identification profile: ${message}`;
 	}
 }
 

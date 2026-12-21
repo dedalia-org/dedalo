@@ -35,6 +35,7 @@
 import { isIP } from 'node:net';
 import { readString } from '../../config/readers.ts';
 import { trimEndChars } from '../concepts/linear_text.ts';
+import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
 import {
 	extractRfc6052Ipv4,
 	type PackedCidr,
@@ -46,6 +47,7 @@ import {
 	claimedIpv4s,
 	fetchBoundedText,
 	isPrivateIp,
+	isSsrfRefusal,
 	isTunnelIpv6,
 	packBlocks,
 } from '../security/ssrf_guard.ts';
@@ -396,6 +398,21 @@ function submittedJobId(body: unknown): string | number | null {
 }
 
 /**
+ * A transcriber call that THREW — this engine's and babel's (transcription_asr.ts
+ * imports these from here: the reverse import would close a cycle). Each catch
+ * reports the thrown value at this site (`reportIssue`: the log line, with the
+ * request id) and answers the issue's registered sentence — or, for the SSRF guard's
+ * refusal, the long-published `INVALID_TRANSCRIBER_URL` (the guard's own text names
+ * the address it refused — an oracle). The outcome, which a background poll folds
+ * into its job result, never carries the thrown text (P2-23).
+ */
+export const TRANSCRIBER_FAILURE: ReportIssueSite = {
+	subsystem: 'tool_transcription',
+	code: 'tool.dependency_unavailable',
+};
+export const INVALID_TRANSCRIBER_URL = 'invalid transcriber URL';
+
+/**
  * Submit a job to the on-premise engine: the audio bytes, the language and the
  * model, in one multipart POST. Returns the sidecar's job id as the pid, so the
  * rest of the pipeline (the client poll, the background completion poll, the
@@ -431,7 +448,9 @@ export async function localAsrProvider(req: LocalTranscribeRequest): Promise<Tra
 		if (pid === null) return { ok: false, msg: 'transcriber returned no job id' };
 		return { ok: true, pid, msg: 'ok' };
 	} catch (error) {
-		return { ok: false, msg: (error as Error).message };
+		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
+		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
+		return { ok: false, msg };
 	}
 }
 
@@ -531,7 +550,9 @@ export const localAsrStatusProvider: TranscriberStatusProvider = async (
 					answer.body as { state?: string; segments?: TranscriptionSegment[]; error?: string },
 				);
 	} catch (error) {
-		return { ok: false, msg: (error as Error).message };
+		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
+		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
+		return { ok: false, msg };
 	}
 };
 

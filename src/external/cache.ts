@@ -184,7 +184,7 @@ async function fetchRow(
 		// OUR request is wrong — an unpadded or local id sent to the service,
 		// 2026-09-24 — and the operator must be able to see that. A 404/410 is the
 		// same clean "not there" as a non-matching 200, which is not logged either.
-		if (answered === 400 || answered === 422) logExternalError(error as ExternalServiceError);
+		logRecordRefusal(answered, error);
 		return { row: null, status: 'not_found', storedAt: now };
 	}
 	// The endpoint DELIVERED a record answer: whatever it holds, a 4xx from it is
@@ -219,6 +219,12 @@ async function fetchRow(
  * comes through here).
  */
 const RECORD_ANSWER_STATUSES: ReadonlySet<number> = new Set([400, 404, 410, 422]);
+
+/** A 400/422 record answer is logged: it can mean OUR request is wrong (narrowed, never cast — P2-23). */
+function logRecordRefusal(answered: number, error: unknown): void {
+	if (answered !== 400 && answered !== 422) return;
+	if (error instanceof ExternalServiceError) logExternalError(error);
+}
 
 /** The status when `error` is a record-path answer (RECORD_ANSWER_STATUSES), else null. */
 function recordAnswerStatus(error: unknown): number | null {

@@ -28,6 +28,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { isReportIssue, type ReportIssue } from '../../src/core/errors/report_issue.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { importCeilingLimits, openImportCeiling } from '../../src/core/tools/import_ceiling.ts';
@@ -79,10 +80,24 @@ async function runCsv(action: string, options: Record<string, unknown>): Promise
 interface ValidatedFile {
 	ok: boolean;
 	file: string;
-	errors: string[];
+	errors: (string | ReportIssue)[];
 	notices: string[];
 	rows_total?: number;
 	rows_sampled?: number;
+}
+
+/**
+ * A file refused whole is ONE report issue (P2-23), named by the file: the
+ * parser's refusal keeps its registered code, PUBLIC (`request.invalid`,
+ * WC-2026-12-20-import-refusals-public) — its engine-authored repair sentence, naming
+ * the file, is the issue's message.
+ */
+function expectFileRefusal(file: ValidatedFile | undefined): void {
+	expect(file?.errors).toHaveLength(1);
+	const [issue] = file?.errors ?? [];
+	expect(isReportIssue(issue)).toBe(true);
+	expect(issue).toMatchObject({ code: 'request.invalid', subject: file?.file });
+	expect((issue as { message: string }).message).toContain(String(file?.file));
 }
 
 async function validate(files: Record<string, unknown>[]): Promise<ValidatedFile[]> {
@@ -112,7 +127,7 @@ describe('J — the values inside a json cell', () => {
 		} catch (error) {
 			caught = error;
 		}
-		expect(isDedaloError(caught) && caught.code).toBe('request.invalid_data');
+		expect(isDedaloError(caught) && caught.code).toBe('request.invalid');
 		expect((caught as { publicMessage?: string }).publicMessage).toContain('more than 1000 values');
 	});
 
@@ -125,8 +140,7 @@ describe('J — the values inside a json cell', () => {
 			{ file: 'json_cell.csv', section_tipo: SECTION, ar_columns_map: [KEY_COLUMN, TEXT_COLUMN] },
 		]);
 		expect(file?.ok).toBe(false);
-		expect(file?.errors[0]).toContain(`more than ${LIMITS.maxUnits} values`);
-		expect(file?.errors[0]).toContain('Nothing was imported');
+		expectFileRefusal(file);
 	});
 
 	test('J3 the planner parses each json cell ONCE (wrapped or not)', async () => {
@@ -234,7 +248,7 @@ describe('V — validate_import holds its sample, and a file is read once per re
 			{ file: 'long_ragged.csv', section_tipo: SECTION, ar_columns_map: columnsMap },
 		]);
 		expect(ragged?.ok).toBe(false);
-		expect(ragged?.errors[0]).toContain(`row ${rows + 2} has 3 columns`);
+		expectFileRefusal(ragged);
 	}, 60_000);
 
 	test('V3 a file listed three times is validated once, and imported once — the report says so', async () => {

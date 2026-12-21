@@ -34,6 +34,7 @@ import {
 	withDeleteDoorLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
+import { reportFailureText } from '../../report_line.ts';
 import { applyTableState } from '../mediastore/media_index.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
 
@@ -157,7 +158,15 @@ async function deleteOneTarget(target: SqlDeleteTarget, result: SqlDeleteResult)
 			);
 			confirmed = true;
 		} else {
-			result.errors.push(`${key}: ${error instanceof Error ? error.message : String(error)}`);
+			// The driver's text goes to the log; the line carries the registered sentence
+			// (P2-23 — these lines reach the reconcile report and the delete outcome).
+			const failure = reportFailureText(error, {
+				subsystem: 'diffusion',
+				coordinates: { target: key, stage: 'delete_rows' },
+			});
+			result.errors.push(
+				`${key}: rows not removed — ${failure} — the unpublish stays pending for the retry queue`,
+			);
 		}
 	}
 	if (!confirmed) return;
@@ -174,12 +183,15 @@ async function deleteOneTarget(target: SqlDeleteTarget, result: SqlDeleteResult)
 				target.section_ids,
 			);
 		} catch (error) {
-			console.error(
-				`[media_index] marker withdrawal failed for ${key} (rows deleted; the unpublish stays pending for the retry queue):`,
-				error,
-			);
+			// Rows deleted, markers not: the fs text (paths) goes to the log, once
+			// (reportFailureText); the line carries the registered sentence (P2-23).
+			const failure = reportFailureText(error, {
+				subsystem: 'media_index',
+				code: 'media.action_failed',
+				coordinates: { target: key, stage: 'marker_withdrawal' },
+			});
 			result.errors.push(
-				`${key}: media markers not withdrawn (${error instanceof Error ? error.message : String(error)}) — the unpublish stays pending for the retry queue`,
+				`${key}: media markers not withdrawn — ${failure} — the unpublish stays pending for the retry queue`,
 			);
 			return;
 		}

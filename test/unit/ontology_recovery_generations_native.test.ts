@@ -243,6 +243,12 @@ describe('previousCounts never fails OPEN (S3-13)', () => {
 		const previous = await previousCounts(slot);
 		expect(previous.counts).toBeNull();
 		expect(previous.unreadable).not.toBeNull();
+		// P2-23: the refusal names the path and an engine reason; the parser's own
+		// text (Bun: "JSON Parse error: …") went to the server log, never the line.
+		expect(previous.unreadable).toBe(
+			`${recoveryManifestPath(slot)}: not valid JSON (the cause is in the server log)`,
+		);
+		expect(String(previous.unreadable)).not.toContain('Parse error');
 	});
 });
 
@@ -273,7 +279,10 @@ describe('buildRecoveryVersionFile (judged against the previous manifest)', () =
 		const torn = await buildRecoveryVersionFile(connFromConfig(), slot);
 		expect(torn.ok).toBe(false);
 		expect(
-			torn.errors.some((line) => line.includes('the previous counts manifest cannot be read')),
+			torn.errors.some(
+				(line) =>
+					typeof line === 'string' && line.includes('the previous counts manifest cannot be read'),
+			),
 		).toBe(true);
 		expect(readFileSync(slot).equals(before)).toBe(true);
 		const accepted = await buildRecoveryVersionFile(connFromConfig(), slot, { acceptShrink: true });
@@ -294,7 +303,11 @@ describe('buildRecoveryVersionFile (judged against the previous manifest)', () =
 		expect(shrunk.msg).toBe(
 			'Error. The recovery file was NOT rebuilt: the current ontology looks degraded',
 		);
-		expect(shrunk.errors.some((line) => line.includes('the dd TLD shrank from'))).toBe(true);
+		expect(
+			shrunk.errors.some(
+				(line) => typeof line === 'string' && line.includes('the dd TLD shrank from'),
+			),
+		).toBe(true);
 		expect(readFileSync(slot).equals(before)).toBe(true);
 		expect(recoveryGenerations(slot)).toEqual([]);
 		const slice = await sql.unsafe("SELECT to_regclass('dd_ontology_recovery')::text AS t", []);

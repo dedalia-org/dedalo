@@ -69,6 +69,7 @@ import { DedaloError } from '../../../core/errors/index.ts';
 import { globalTableMapsOfNode, globalTableNamesOf } from '../../plan/global_tables.ts';
 import { escapeSqlIdentifier, requireSqlIdentifier } from '../../plan/identifier.ts';
 import { buildVirtualDiffusionTree, type VirtualDiffusionTree } from '../../plan/virtual_tree.ts';
+import { reportFailureText } from '../../report_line.ts';
 import {
 	getTargetPool,
 	isMissingDatabaseError,
@@ -237,9 +238,14 @@ function withStatementBudget(sql: string, seconds: number): string {
 	return `SET STATEMENT max_statement_time=${Number(seconds)} FOR ${sql}`;
 }
 
-/** Human-readable driver detail (never the raw object into a report string). */
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+/**
+ * A caught failure as report text (P2-23): the registered sentence + code (and,
+ * inside a request, its id). The driver's text — a host, a socket path, a SQL
+ * fragment — goes to the SERVER LOG, never into the dashboard row or the sweep's
+ * errors[].
+ */
+function failureText(error: unknown): string {
+	return reportFailureText(error, { subsystem: 'diffusion' });
 }
 
 /**
@@ -451,7 +457,7 @@ async function auditTable(
 		// statement holds nothing to sweep — the same idempotent tolerance the
 		// delete path applies (delete_record.ts). Anything else is reported.
 		if (!isMissingTableError(error)) {
-			audit.error = errorText(error);
+			audit.error = failureText(error);
 		}
 	}
 	return audit;
@@ -493,7 +499,7 @@ export async function auditPublishedLangs(
 	} catch (error) {
 		// The ontology read failed — say so instead of reporting "no targets",
 		// which would read as a clean bill of health.
-		report.reason = `diffusion map unreadable: ${errorText(error)}`;
+		report.reason = `diffusion map unreadable: ${failureText(error)}`;
 		report.errors.push(report.reason);
 		return report;
 	}
@@ -523,7 +529,7 @@ export async function auditPublishedLangs(
 			discovery = await discoverPublishedTables(database, budget, dependencies);
 		} catch (error) {
 			entry.reachable = !isUnreachableDatabaseError(error);
-			entry.errors.push(errorText(error));
+			entry.errors.push(failureText(error));
 			continue;
 		}
 		entry.unmarked_tables = discovery.unmarked;
@@ -743,7 +749,7 @@ async function sweepOneLang(
 		}
 	} catch (error) {
 		if (!isMissingTableError(error) && !isMissingDatabaseError(error)) {
-			result.errors.push(`${database}.${table} [${lang}]: ${errorText(error)}`);
+			result.errors.push(`${database}.${table} [${lang}]: ${failureText(error)}`);
 		}
 	}
 	if (removed === 0) return;
@@ -763,7 +769,7 @@ async function sweepDatabase(
 	try {
 		discovery = await discoverPublishedTables(database, OPERATOR_AUDIT_BUDGET, dependencies);
 	} catch (error) {
-		result.errors.push(`${database}: ${errorText(error)}`);
+		result.errors.push(`${database}: ${failureText(error)}`);
 		return;
 	}
 	const pool = dependencies.getPool(database);

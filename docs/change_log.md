@@ -893,6 +893,21 @@ Merged since the last release; these ship with the next one.
 
     **Action needed with `TRUSTED_PROXY_TRANSPORT=tcp`:** list your proxy's addresses in the new `TRUSTED_PROXY_ADDRESSES` (addresses or CIDR blocks). The header is believed only from them, and the server refuses to start with `tcp` and no address listed.
 
+- **Failure lines in import, maintenance, update and publication reports no longer show the server's internal error text; they name the item, the error and a request id to find it in the server log.**
+
+    A report that lists what went wrong per item — an import's failed rows and files, a maintenance
+    panel's findings, an update run, a publication job — used to copy the exception's own text into
+    the line: database messages, file paths on the server, answers from remote services. Those lines
+    reached the browser of anyone who could open the report. Each line now names the item, states the
+    failure in the error's registered words (translated in the interface) and carries a request id; the
+    full technical text is in the server log under that request id.
+
+    An import that is refused for a reason you can fix — the file holds more rows than the server reads in
+    one import, it is not UTF-8, a MARC record is malformed, two columns are set to different modes — now
+    shows that sentence and what to do instead of a generic "invalid request data".
+
+    Wire contract: `WC-2026-12-20-report-issue-entries`, `WC-2026-12-20-import-refusals-public`.
+
 - **The engine no longer serves a file that a symbolic link inside the application, a library or the development media folder points to outside it.**
 
     The engine checked that a requested path stayed inside its folder, but for a folder address it checked the folder before adding `index.html`, it checked only the top folder of a third-party library, and the development media route did not follow links at all. A symbolic link placed inside one of these trees could therefore make the engine serve a file from anywhere on the server. Every one of these routes now checks the exact file it is about to send, after following every link, and answers "not found" when that file is outside the tree. A media type folder (for example `image`) that is itself a link to external storage keeps working on the development media route; a link deeper inside it, such as a quality folder pointing at another disk or a file link that changes the file's type, is not followed there and answers "not found". Production media is served by the web server, which this change does not affect. No shipped tree contains such a link; this closes the door before one is added by hand or by an unpacked archive.
@@ -3520,7 +3535,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 129 entries"
+??? note "Wire contract — 131 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3639,6 +3654,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-dataframe-new-frame-one-save`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
     - `WC-2026-12-20-edge-one-exit`
+    - `WC-2026-12-20-import-refusals-public`
     - `WC-2026-12-20-note-render-class`
     - `WC-2026-12-20-post-restore-dependency-deferred`
     - `WC-2026-12-20-projects-picker-record-allowlist`
@@ -3646,6 +3662,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-publication-host-unknown-states`
     - `WC-2026-12-20-rag-partition-registry`
     - `WC-2026-12-20-rag-reconcile-store-unavailable`
+    - `WC-2026-12-20-report-issue-entries`
     - `WC-2026-12-20-save-order-scoped-slots`
     - `WC-2026-12-20-section-map-empty-role-fallback`
     - `WC-2026-12-20-serve-code-capabilities`

@@ -150,10 +150,12 @@ export async function downloadReleaseArchive(options: {
 		return { msg: 'OK. Release downloaded', bytes: total };
 	} catch (error) {
 		rmSync(options.targetPath, { force: true });
+		// a typed refusal rethrows as itself; anything else is refused by a fixed sentence
+		// with the error as its CAUSE (logged) — the transport's text names hosts and paths (P2-23)
 		rethrowOrRefuseUpdate(
 			error,
 			'update.failed',
-			`Error. Release download failed: ${(error as Error).message}`,
+			'Error. Release download failed — the cause is in the server log',
 		);
 	}
 }

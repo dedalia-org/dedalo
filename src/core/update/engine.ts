@@ -91,6 +91,7 @@ import {
 	withUnboundedStatements,
 } from '../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { dataVersionState, refreshDataVersionState } from './boot_state.ts';
 import {
 	catalogKeyOf,
@@ -162,7 +163,22 @@ export interface UpdateRunResponse {
 	ok: boolean;
 	/** PHP: an ARRAY of step messages on success/abort paths. */
 	msg: string[];
-	errors: string[];
+	/** Fixed sentences, and the ReportIssue of a caught step failure (P2-23 — never raw text). */
+	errors: UpdateRunError[];
+}
+
+/** One `errors[]` entry of a run: a fixed sentence, or the issue of a caught failure. */
+type UpdateRunError = string | ReportIssue;
+
+/** A caught step failure (P2-23): the thrown text to the server log, the issue to the report. */
+function updateIssue(error: unknown, subject: string): ReportIssue {
+	return reportIssue(error, { subsystem: 'update', subject, code: 'update.failed' });
+}
+
+/** The msg line of an issue: its subject, the registry sentence, the request that finds the log. */
+function issueLine(issue: ReportIssue): string {
+	const request = issue.request_id === '' ? '' : ` (request ${issue.request_id})`;
+	return `${issue.subject ?? issue.code}: ${issue.message}${request}`;
 }
 
 export interface UpdateEngineSeams {
@@ -209,7 +225,7 @@ export interface UpdateEngineSeams {
 /** One run's accumulated lines (reset for each lock-retry attempt). */
 interface RunLines {
 	msg: string[];
-	errors: string[];
+	errors: UpdateRunError[];
 }
 
 /**
@@ -404,7 +420,9 @@ async function runSqlStep(
 			logPath,
 			`ERROR [SQL_update] ${index + 1}\nThe result is false. Check your query sentence. The update process aborted.`,
 		);
-		lines.msg.push(`Error on SQL_update: ${(error as Error).message}`);
+		const issue = updateIssue(error, `SQL_update ${index + 1}`);
+		lines.msg.push(`Error on ${issueLine(issue)}`);
+		lines.errors.push(issue);
 		throw new UpdateRunRolledBack();
 	}
 	logLine(logPath, 'result: true');
@@ -416,6 +434,8 @@ interface ScriptOutcome {
 	passed: boolean;
 	detail: string;
 	errors: string[];
+	/** The script THREW: its issue (P2-23) — `detail` is then the issue's msg line. */
+	issue?: ReportIssue;
 }
 
 /** The two return shapes a script may use, folded into one. */
@@ -425,8 +445,9 @@ function foldScriptResult(result: Awaited<ReturnType<UpdateScriptFn>>): ScriptOu
 }
 
 /**
- * Invoke one script; a thrown error is a failed outcome carrying the script's
- * own message (PHP parity — the admin report shows it), except an interruption
+ * Invoke one script; a thrown error is a failed outcome carrying its ReportIssue
+ * (P2-23: the thrown text goes to the server log, the report shows the registered
+ * sentence + request id — never the raw message), except an interruption
  * (a lock timeout, a cancel, an abort), which rethrows so the whole unit is
  * retried / rolled back.
  */
@@ -439,8 +460,8 @@ async function invokeScript(
 		return foldScriptResult(await fn({ signal: context.signal }, ...(step.scriptVars ?? [])));
 	} catch (error) {
 		if (isInterruption(error, context)) throw error;
-		const stepMsg = (error as Error).message;
-		return { passed: false, detail: stepMsg, errors: [] };
+		const issue = updateIssue(error, step.scriptId);
+		return { passed: false, detail: issueLine(issue), errors: [], issue };
 	}
 }
 
@@ -468,7 +489,7 @@ async function runScriptStep(
 	}
 	await sql.unsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`, []);
 	lines.msg.push('Error updating Dédalo data', outcome.detail);
-	lines.errors.push(outcome.detail);
+	lines.errors.push(outcome.issue ?? outcome.detail);
 	if (step.stopOnError) {
 		lines.errors.push('unable to run update script');
 		throw new UpdateRunRolledBack();
@@ -562,7 +583,13 @@ async function reconcileAfterCommit(seams: UpdateEngineSeams, logPath: string): 
 	} catch (error) {
 		const reason = (error as Error).message;
 		logLine(logPath, `observer mirror reconcile FAILED (non-fatal): ${reason}`);
-		return `Observer mirror reconcile skipped: ${reason}`;
+		// The update log (a server file) keeps the reason; the msg line carries the issue (P2-23).
+		const issue = reportIssue(error, {
+			subsystem: 'update',
+			subject: 'Observer mirror reconcile skipped',
+			code: 'maintenance.action_failed',
+		});
+		return issueLine(issue);
 	}
 }
 
@@ -629,7 +656,7 @@ async function rolledBack(
 }
 
 /** The ONE failed-run outcome shape (internal — the widget folds it; never a wire body). */
-function failedRun(msg: string[], errors: string[]): UpdateRunResponse {
+function failedRun(msg: string[], errors: UpdateRunError[]): UpdateRunResponse {
 	return { ok: false, msg, errors };
 }
 

@@ -61,6 +61,7 @@ import {
 	ok,
 	toDedaloError,
 } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
@@ -178,13 +179,33 @@ function resolveStagedFile(dir: string, name: string, tmpName: string | null): s
 	return target.startsWith(dir + sep) ? target : null;
 }
 
-/** A staged file: its path, or the per-file error line. */
-function stagedPath(dir: string, name: string, tmpName: string | null): string | { error: string } {
+/**
+ * A per-file / per-attachment report line: an engine sentence, or a REPORT
+ * ISSUE (src/core/errors/report_issue.ts) for a caught failure — never its text.
+ */
+type ReportLine = string | ReportIssue;
+
+/** A staging refusal as an attachment line: the issue already names the archive "not imported". */
+function notImportedLine(error: ReportLine): ReportLine {
+	return typeof error === 'string' ? `${error} — not imported` : error;
+}
+
+/**
+ * A staged file: its path, or the per-file error line. A refusal of the name
+ * itself is a report issue whose subject is `subject` (P2-23: the thrown text
+ * goes to the log).
+ */
+function stagedPath(
+	dir: string,
+	name: string,
+	tmpName: string | null,
+	subject: string = name,
+): string | { error: ReportLine } {
 	let staged: string | null;
 	try {
 		staged = resolveStagedFile(dir, name, tmpName);
 	} catch (error) {
-		return { error: `${name}: ${(error as Error).message}` };
+		return { error: reportIssue(error, { subsystem: TOOL_NAME, subject }) };
 	}
 	if (staged === null) return { error: `${name}: invalid file name` };
 	if (!existsSync(staged)) return { error: `${name}: staged file not found` };
@@ -236,7 +257,7 @@ async function targetKinds(cfg: ZoteroConfig): Promise<Map<string, TargetKind>> 
 /** What reading the batch's exports produced. */
 export interface ReadBatch {
 	mapped: ZoteroMappedRecord[];
-	errors: string[];
+	errors: ReportLine[];
 	/** Items the run refused (the call-number rules), typed — never a file error — and what to warn of. */
 	refusals: RefusalLedger;
 	notices: string[];
@@ -281,7 +302,7 @@ function stagedSize(path: string): number | null {
  * per-file error recorded — an unresolvable / missing file, or one over the
  * ceiling on its own (C51: refused by its size on disk, never opened).
  */
-function stageExport(dir: string, entry: FileEntry, errors: string[]): StagedExport | null {
+function stageExport(dir: string, entry: FileEntry, errors: ReportLine[]): StagedExport | null {
 	const name = displayName(entry);
 	if (!name.toLowerCase().endsWith('.json')) return null;
 	const staged = stagedPath(dir, name, entry.tmp_name ?? null);
@@ -305,7 +326,7 @@ function stageExport(dir: string, entry: FileEntry, errors: string[]): StagedExp
 function stageExports(
 	filesData: readonly FileEntry[],
 	dir: string,
-	errors: string[],
+	errors: ReportLine[],
 ): StagedExport[] {
 	const staged: StagedExport[] = [];
 	for (const entry of filesData) {
@@ -413,7 +434,7 @@ function mapExport(
 
 /** An empty read batch. */
 function emptyBatch(
-	errors: string[] = [],
+	errors: ReportLine[] = [],
 	ceiling: ImportCeiling = openImportCeiling(),
 ): ReadBatch {
 	return {
@@ -436,7 +457,7 @@ export async function readStagedExports(
 	staged: readonly StagedExport[],
 	cfg: ZoteroConfig,
 	kindOf: ReadonlyMap<string, TargetKind>,
-	errors: string[] = [],
+	errors: ReportLine[] = [],
 	/** The batch's import ceiling (a gate passes its own bounds). */
 	ceiling: ImportCeiling = openImportCeiling(),
 ): Promise<ReadBatch> {
@@ -484,7 +505,7 @@ function refuseSharedRecord(items: readonly AddressedItem[], byKey: readonly Map
 			`(${identities.join(', ')}) names ONE record, record ${sectionId}, which holds the key ` +
 			`without its library — it cannot belong to both libraries. Nothing was imported — import ` +
 			`the libraries in separate runs (the first binds the record), or split the record first.`;
-		throw new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+		throw new DedaloError('request.invalid', { message: sentence, publicMessage: sentence });
 	}
 }
 
@@ -533,7 +554,7 @@ async function readBatch(
 	cfg: ZoteroConfig,
 	kindOf: ReadonlyMap<string, TargetKind>,
 ): Promise<ReadBatch> {
-	const errors: string[] = [];
+	const errors: ReportLine[] = [];
 	const staged = stageExports(filesData, dir, errors);
 	assertExportsWithinCeiling(staged);
 	return readStagedExports(staged, cfg, kindOf, errors);
@@ -761,7 +782,7 @@ async function importArchive(
 	scope: AttachmentScope,
 	sectionId: number,
 	archive: string,
-): Promise<string[]> {
+): Promise<ReportLine[]> {
 	const pdfTipo = scope.cfg.pdfTipo;
 	if (pdfTipo === undefined) {
 		return [`${archive}: not imported — the Zotero config 'main' names no 'pdf' component`];
@@ -770,8 +791,8 @@ async function importArchive(
 	if (entry === undefined) {
 		return [`${archive}: not imported — the file was not uploaded with the export`];
 	}
-	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null);
-	if (typeof staged !== 'string') return [`${staged.error} — not imported`];
+	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null, `${archive}: not imported`);
+	if (typeof staged !== 'string') return [notImportedLine(staged.error)];
 	let cover: string | null;
 	let pdf: IngestOutcome;
 	try {
@@ -795,8 +816,8 @@ async function importAttachments(
 	scope: AttachmentScope,
 	mapped: readonly ZoteroMappedRecord[],
 	results: readonly RecordResult[],
-): Promise<string[]> {
-	const lines: string[] = [];
+): Promise<ReportLine[]> {
+	const lines: ReportLine[] = [];
 	for (const { index, sectionId } of results) {
 		const archive = mapped[index]?.archive ?? null;
 		if (archive === null) continue;
@@ -929,7 +950,7 @@ function counted(count: number, what: string): string {
 function reportPayload(
 	report: ImportReport,
 	batch: ReadBatch,
-	run: { items: readonly AddressedItem[]; atId: AddressOutcome; attachments: string[] },
+	run: { items: readonly AddressedItem[]; atId: AddressOutcome; attachments: ReportLine[] },
 ): Record<string, unknown> {
 	const takenOver = run.atId.takenOverAtId.length;
 	const updated = report.updated - takenOver;

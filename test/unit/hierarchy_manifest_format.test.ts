@@ -308,13 +308,21 @@ describe('hierarchy.json reader — refuses loudly, naming the path', () => {
 	});
 
 	test('the text door refuses non-JSON with the same typed code', () => {
-		let code = '';
+		let caught: unknown;
 		try {
 			parseHierarchyManifestText('{ not json');
 		} catch (error) {
-			code = (error as { code: string }).code;
+			caught = error;
 		}
-		expect(code).toBe('install.manifest_invalid');
+		expect((caught as { code: string }).code).toBe('install.manifest_invalid');
+		// P2-23: the installer prints the vetted sentence — the parser's own text rides
+		// the log-only cause, never the public sentence.
+		const refusal = caught as { publicMessage?: string; cause?: unknown };
+		expect(refusal.publicMessage).toBe('hierarchy.json: (root): not valid JSON');
+		expect(refusal.cause).toBeInstanceOf(SyntaxError);
+		expect(JSON.stringify(refusal.publicMessage)).not.toContain(
+			(refusal.cause as SyntaxError).message,
+		);
 	});
 });
 

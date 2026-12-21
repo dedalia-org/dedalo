@@ -41,6 +41,7 @@ import {
 } from '../db/matrix_write.ts';
 import { withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -98,9 +99,10 @@ import type { ImportFileReport, ImportProgressFrame, ImportRowIssue } from './im
  *
  * Throwing is right at THIS door specifically: each row already runs inside one
  * transaction with a catch that rolls it back and records an ImportRowIssue
- * (see the row loop below), so a refusal lands in the operator's report with its
- * message intact and the record is left exactly as it was — instead of a row
- * half-written from the columns that happened to precede the refused one.
+ * (see the row loop below), so a refusal lands in the operator's report as the
+ * row's report issue (its message in the server log, P2-23) and the record is
+ * left exactly as it was — instead of a row half-written from the columns that
+ * happened to precede the refused one.
  */
 async function saveOrRefuse(request: Parameters<typeof saveComponentData>[0]): Promise<SaveResult> {
 	const outcome = await saveComponentData(request);
@@ -235,9 +237,18 @@ function addSkipped(ctx: RowWriteContext, reportTipo: string, count: number): vo
 	if (count > 0) ctx.skipped.set(reportTipo, (ctx.skipped.get(reportTipo) ?? 0) + count);
 }
 
-/** A row-level refusal: thrown inside the row transaction, so the row rolls back. */
+/**
+ * A row-level refusal: thrown inside the row transaction, so the row rolls back. The
+ * sentence is the engine's, naming only what the caller's own file holds (tipos, ids,
+ * modes) — the operator's repair instruction, so a PUBLIC code speaks it
+ * (WC-2026-12-20-import-refusals-public).
+ */
 function rowRefusal(message: string, tipo: string): DedaloError {
-	return new DedaloError('request.invalid_data', { message, coordinates: { tipo } });
+	return new DedaloError('request.invalid', {
+		message,
+		publicMessage: message,
+		coordinates: { tipo },
+	});
 }
 
 /** One frame ready to write: its slot, its pairing (as read from the file), the entry. */
@@ -1577,8 +1588,10 @@ function assertNoDerivedColumn(records: readonly PlannedRecord[], sectionTipo: s
 		.flatMap((record) => record.columns)
 		.find((column) => isDerivedModel(column.model));
 	if (derivedColumn === undefined) return;
-	throw new DedaloError('request.invalid_data', {
-		message: `CSV import refused: column '${derivedColumn.tipo}' (${derivedColumn.model}) is derived — computed, nothing stored to import`,
+	const sentence = `CSV import refused: column '${derivedColumn.tipo}' (${derivedColumn.model}) is derived — computed, nothing stored to import`;
+	throw new DedaloError('request.invalid', {
+		message: sentence,
+		publicMessage: sentence,
 		coordinates: { section_tipo: sectionTipo, tipo: derivedColumn.tipo },
 	});
 }
@@ -1812,11 +1825,19 @@ async function executeCsvRecord(
 		await writeCsvRow(record, ctx, run);
 		settleCommittedRow(record, ctx, run, existing);
 	} catch (error) {
-		// The row's transaction rolled back: the record is exactly as it was.
+		// The row's transaction rolled back: the record is exactly as it was. The
+		// thrown value goes to the log; the row line carries its registered body
+		// (P2-23 — a driver message never reaches the report).
 		run.failed.push({
 			section_id: sectionId,
 			component_tipo: '',
-			msg: `IGNORED: the row was rolled back — ${(error as Error).message}`,
+			msg: 'IGNORED: the row was rolled back',
+			error: reportIssue(error, {
+				subsystem: 'import_csv',
+				subject: `row ${record.row}`,
+				code: 'tool.action_failed',
+				coordinates: { section_tipo: run.request.sectionTipo, section_id: sectionId },
+			}),
 			data: null,
 			row: record.row,
 		});

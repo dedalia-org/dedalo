@@ -20,12 +20,29 @@ describe('install mailer probe', () => {
 	});
 
 	test('unreachable relay (loopback refused port) → {ok:false}, never throws', async () => {
-		const r = await testMailerConnection({
-			smtp_host: '127.0.0.1',
-			smtp_port: 1, // nothing listens here; connect is refused immediately
-			smtp_secure: 'none',
-		});
+		// P2-23: the msg is the probe sentence (class + bounded summary, the password
+		// redacted); the FULL text goes to the probe's log writer, never the msg.
+		const logged: string[] = [];
+		const r = await testMailerConnection(
+			{
+				smtp_host: '127.0.0.1',
+				smtp_port: 1, // nothing listens here; connect is refused immediately
+				smtp_secure: 'none',
+				smtp_user: 'probe-user',
+				smtp_pass: 'Zz-Smtp-Probe-Secret',
+			},
+			undefined,
+			(_what, text) => {
+				logged.push(text);
+				return '/scratch/mailer.log';
+			},
+		);
 		expect(r.ok).toBe(false);
-		expect(r.msg).toStartWith('SMTP connection failed:');
+		expect(r.msg).toStartWith('SMTP connection failed: the mailer probe failed unexpectedly (');
+		expect(r.msg).toEndWith('full text logged to /scratch/mailer.log');
+		expect(r.msg).not.toContain('Zz-Smtp-Probe-Secret');
+		expect(r.msg).not.toContain('\n');
+		expect(logged).toHaveLength(1);
+		expect(logged[0]).not.toContain('Zz-Smtp-Probe-Secret');
 	});
 });

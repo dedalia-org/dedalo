@@ -14,6 +14,7 @@
 
 import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import { globalAdminSessionFromCookie } from '../security/session_gate.ts';
 import { getCounters, opsGaugeProviders, requestLatency } from './counter_store.ts';
 import { getProcessPoison } from './process_health.ts';
@@ -46,7 +47,9 @@ export async function collectOpsCounters(): Promise<Record<string, unknown>> {
 		try {
 			payload[name] = await provider();
 		} catch (error) {
-			payload[name] = { error: (error as Error).message };
+			// The thrown value goes to the log; the payload carries the registered
+			// body + request id (P2-23 — never raw exception text).
+			payload[name] = { error: reportIssue(error, { subsystem: 'counters', subject: name }) };
 		}
 	}
 	try {
@@ -60,13 +63,17 @@ export async function collectOpsCounters(): Promise<Record<string, unknown>> {
 			lanes: mediaJobs.laneDepths(),
 		};
 	} catch (error) {
-		payload.media_jobs = { error: (error as Error).message };
+		payload.media_jobs = {
+			error: reportIssue(error, { subsystem: 'counters', subject: 'media_jobs' }),
+		};
 	}
 	try {
 		const { getBackgroundJobStats } = await import('../tools/background.ts');
 		payload.background_jobs = getBackgroundJobStats();
 	} catch (error) {
-		payload.background_jobs = { error: (error as Error).message };
+		payload.background_jobs = {
+			error: reportIssue(error, { subsystem: 'counters', subject: 'background_jobs' }),
+		};
 	}
 	return payload;
 }

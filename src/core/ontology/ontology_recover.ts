@@ -33,6 +33,7 @@ import type { RecoverySliceSwap } from '../db/dd_ontology.ts';
 import { toDedaloError } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
+import { reportEntryText } from '../errors/report_issue.ts';
 import { connFromConfig, type DbConnDescriptor } from '../install/pg_exec.ts';
 import { resolveRecoveryFilePath } from '../install/runtime_paths.ts';
 import type { ReconcileReport } from '../reconcile/registry.ts';
@@ -132,7 +133,7 @@ async function snapshotPhase(
 	const restored = await restoreAndSwapRecoverySlice(conn, snapshot.file);
 	if (!restored.ok || restored.swap === undefined) {
 		throw new DedaloError('recovery.artifact_unusable', {
-			message: `ontology recover: the recovery file did not restore (${[restored.msg, ...restored.errors].join('; ')}); dd_ontology was not touched`,
+			message: `ontology recover: the recovery file did not restore (${[restored.msg, ...restored.errors.map(reportEntryText)].join('; ')}); dd_ontology was not touched`,
 			coordinates: { phase: 'snapshot', path: snapshot.file },
 		});
 	}

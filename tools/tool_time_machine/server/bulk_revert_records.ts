@@ -114,6 +114,7 @@ import {
 	TM_ROLE,
 } from '../../../src/core/db/time_machine.ts';
 import { isDedaloError, toDedaloError } from '../../../src/core/errors/index.ts';
+import { reportIssue } from '../../../src/core/errors/report_issue.ts';
 import {
 	type AvRecordHold,
 	holdRecordAvComponents,
@@ -448,9 +449,13 @@ async function failedOnTypedRefusal(
  * converter's — kept only when the record's scope verdict had PASSED before the
  * throw (`located`): a throw before or inside the verdict tells the caller
  * nothing but that it failed (owner ruling 2026-11-18, TM Q3).
+ *
+ * P2-23: the thrown value goes to the SERVER LOG here (with the request id), and
+ * `detail` is the error system's sentence for it — the outcome holds no text of
+ * the value, so none can reach an entry whatever the caller does with it.
  */
 function failedOutcomeOf(error: unknown, located: boolean): FailedOutcome {
-	const detail = error instanceof Error ? error.message : String(error);
+	const detail = reportIssue(error, { subsystem: 'tool_time_machine' }).message;
 	return located
 		? { kind: 'failed', detail, located, code: toDedaloError(error).code }
 		: { kind: 'failed', detail, located };

@@ -86,7 +86,10 @@ describe('a publication decision is never silent', () => {
 			expect(result.status).toBe('unpublish');
 			// ...but now DISTINGUISHABLE from a decided unpublish.
 			expect(result.failure).toBeDefined();
-			expect(result.failure).toContain('ontology unreachable');
+			// P2-23: the run report reaches any reader of the section — it carries the
+			// registered sentence + code; the thrown text goes to the log only.
+			expect(result.failure).toBe('An unexpected error occurred (internal.unexpected)');
+			expect(JSON.stringify(result)).not.toContain('ontology unreachable');
 		} finally {
 			console.warn = realWarn;
 		}

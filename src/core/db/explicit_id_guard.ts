@@ -56,8 +56,9 @@ export type LargeRaiseConfirmation = boolean & { readonly [LARGE_RAISE_CONFIRMAT
 
 /**
  * Refuse a USER-SUPPLIED explicit id that would raise the section's counter by
- * more than {@link EXPLICIT_ID_MAX_GAP} (`request.invalid_data`, the current
- * counter and the gap named), unless `confirmedLargeRaise` — the caller's
+ * more than {@link EXPLICIT_ID_MAX_GAP} (`request.invalid`, public — the operator's
+ * repair sentence reaches the import report, WC-2026-12-20-import-refusals-public; the
+ * current counter and the gap are the LOG's: engine state, not the caller's input), unless `confirmedLargeRaise` — the caller's
  * statement that a person confirmed this raise. An id at or below the current
  * counter raises nothing and always passes.
  */
@@ -71,10 +72,11 @@ export async function assertExplicitIdHeadroom(
 	const current = await currentCounterFloor(tableName, sectionTipo);
 	if (sectionId - current <= EXPLICIT_ID_MAX_GAP) return;
 	const sentence = `section_id ${sectionId} would raise the record counter of '${sectionTipo}' from ${current} by ${sectionId - current} (more than ${EXPLICIT_ID_MAX_GAP}); a counter can never be lowered again — confirm the raise to proceed`;
-	throw new DedaloError('request.invalid_data', {
+	throw new DedaloError('request.invalid', {
 		message: `${options.door}: ${sentence}`,
-		// the operator's own sentence for an import report (the door is the log's)
-		publicMessage: sentence,
+		// the operator's own sentence for an import report: the caller's id and the
+		// bound only (the door, the counter and the gap are the log's)
+		publicMessage: `section_id ${sectionId} would raise the record counter of '${sectionTipo}' by more than ${EXPLICIT_ID_MAX_GAP}; a counter can never be lowered again — confirm the raise to proceed`,
 		coordinates: { section_tipo: sectionTipo, door: options.door },
 	});
 }

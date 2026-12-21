@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import { sectionIdAddressSqlPredicate } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { currentRequestId } from '../security/request_context.ts';
 import definitions from './db_pg_definitions.json';
 import { classifyIndex, type LiveIndex, policyForTable } from './matrix_index_policy.ts';
@@ -27,6 +28,7 @@ import {
 	runWithoutStatementTimeout,
 	sql,
 	sqlStateOf,
+	typedMaintenanceLockWait,
 	withTransaction,
 	withUnboundedStatements,
 } from './postgres.ts';
@@ -73,12 +75,30 @@ async function tableExists(table: string): Promise<boolean> {
 	return rows.length > 0;
 }
 
+/**
+ * The report entry of a failed statement (P2-23): the driver's text to the log, the
+ * registered body + request id to the report, naming the statement by its head.
+ */
+function statementIssue(error: unknown, sqlQuery: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'db_assets',
+		subject: statementSubject(sqlQuery),
+		code: 'maintenance.action_failed',
+	});
+}
+
+/** The engine-built statement's first line, bounded — WHICH statement failed. */
+function statementSubject(sqlQuery: string): string {
+	const head = cleanSql(sqlQuery).split('\n', 1)[0] ?? '';
+	return head.length > 120 ? `${head.slice(0, 117)}...` : head;
+}
+
 async function execSql(sqlQuery: string, errors: unknown[]): Promise<boolean> {
 	try {
 		await sql.unsafe(sqlQuery, []);
 		return true;
 	} catch (error) {
-		errors.push((error as Error).message);
+		errors.push(statementIssue(error, sqlQuery));
 		return false;
 	}
 }
@@ -94,7 +114,7 @@ async function execLongSql(sqlQuery: string, errors: unknown[]): Promise<boolean
 		await runWithoutStatementTimeout(sqlQuery);
 		return true;
 	} catch (error) {
-		errors.push((error as Error).message);
+		errors.push(statementIssue(error, sqlQuery));
 		return false;
 	}
 }
@@ -509,7 +529,14 @@ async function backfillSearchStoresUnbounded(onlyStores?: string[]): Promise<Ass
 				}
 			});
 		} catch (error) {
-			response.errors.push(`${store} backfill: ${(error as Error).message}`);
+			// A bounded lock wait keeps its typed code (`db.lock_timeout`) on the issue.
+			response.errors.push(
+				reportIssue(typedMaintenanceLockWait(error), {
+					subsystem: 'db_assets',
+					subject: `${store} backfill`,
+					code: 'maintenance.action_failed',
+				}),
+			);
 			continue;
 		}
 		await execSql(`ANALYZE "${store}"`, response.errors);
@@ -1061,6 +1088,11 @@ export async function pruneMatrixIndexes(
 	return report;
 }
 
+/** One optimize step's failure: the driver's text to the log, the issue to the report (P2-23). */
+function optimizeIssue(error: unknown, subject: string): ReportIssue {
+	return reportIssue(error, { subsystem: 'db_assets', subject, code: 'maintenance.action_failed' });
+}
+
 /**
  * PHP db_tasks::optimize_tables: per validated table, REINDEX TABLE
  * CONCURRENTLY then VACUUM ANALYZE (PHP shells out to psql because these
@@ -1082,16 +1114,17 @@ export async function optimizeTables(
 	ok: boolean;
 	msg: string;
 	errors: unknown[];
-	reindex: Record<string, string>;
-	vacuum: Record<string, string>;
+	/** Per table: the psql command-tag echo, or the ReportIssue of its failure (P2-23). */
+	reindex: Record<string, string | ReportIssue>;
+	vacuum: Record<string, string | ReportIssue>;
 	prune: Record<string, MatrixPruneReport>;
 }> {
 	const response = {
 		ok: false,
 		msg: 'Error. Request failed',
 		errors: [] as unknown[],
-		reindex: {} as Record<string, string>,
-		vacuum: {} as Record<string, string>,
+		reindex: {} as Record<string, string | ReportIssue>,
+		vacuum: {} as Record<string, string | ReportIssue>,
 		prune: {} as Record<string, MatrixPruneReport>,
 	};
 	const validTables: string[] = [];
@@ -1122,7 +1155,7 @@ export async function optimizeTables(
 			const pruned = await pruneMatrixIndexes(table, { dryRun });
 			if (pruned !== null) response.prune[table] = pruned;
 		} catch (error) {
-			response.errors.push(`PRUNE failed for table ${table}: ${(error as Error).message}`);
+			response.errors.push(optimizeIssue(error, `PRUNE failed for table ${table}`));
 		}
 	}
 	for (const table of dryRun ? [] : validTables) {
@@ -1130,8 +1163,9 @@ export async function optimizeTables(
 			await runWithoutStatementTimeout(`REINDEX TABLE CONCURRENTLY "${table}"`);
 			response.reindex[table] = 'REINDEX\n'; // psql command-tag echo, PHP shape
 		} catch (error) {
-			response.reindex[table] = (error as Error).message;
-			response.errors.push(`REINDEX failed for table: ${table}`);
+			const issue = optimizeIssue(error, `REINDEX failed for table: ${table}`);
+			response.reindex[table] = issue;
+			response.errors.push(issue);
 		}
 	}
 	for (const table of dryRun ? [] : validTables) {
@@ -1139,8 +1173,9 @@ export async function optimizeTables(
 			await runWithoutStatementTimeout(`VACUUM ANALYZE "${table}"`);
 			response.vacuum[table] = 'VACUUM\n'; // psql command-tag echo, PHP shape
 		} catch (error) {
-			response.vacuum[table] = (error as Error).message;
-			response.errors.push(`VACUUM failed for table: ${table}`);
+			const issue = optimizeIssue(error, `VACUUM failed for table: ${table}`);
+			response.vacuum[table] = issue;
+			response.errors.push(issue);
 		}
 	}
 	response.ok = true;

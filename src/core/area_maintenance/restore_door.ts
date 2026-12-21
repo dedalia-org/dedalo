@@ -104,7 +104,9 @@
 import { dirname, join } from 'node:path';
 import { envSnapshot } from '../../config/env.ts';
 import { pgIdent, pgLiteral } from '../db/pg_quote.ts';
+import { toDedaloError, wireMessage } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { logError } from '../errors/log.ts';
 import { mkdirDurably, writeFileDurably } from '../files/durable.ts';
 import {
 	connArgs,
@@ -817,20 +819,32 @@ async function committedOrIncomplete(
 	}
 }
 
+/**
+ * The post-swap failure in vetted words (P2-23): its code and the disclosure-laddered
+ * sentence — the message reaches the operator (the CLI prints it, scripts/lib/
+ * restore_report.ts) — and the thrown value itself to the server log, here, because
+ * the CLI path logs nothing else.
+ */
+function postSwapCause(error: unknown): string {
+	const typed = toDedaloError(error);
+	logError(typed, { subsystem: 'recovery' });
+	return `${typed.code}: ${wireMessage(typed)} — the cause is in the server log`;
+}
+
 function restoredIncompleteMessage(
 	door: ResolvedDoor,
 	previous: string | null,
 	stamped: boolean,
 	error: unknown,
 ): string {
-	const cause = error instanceof Error ? error.message : String(error);
+	const cause = postSwapCause(error);
 	const kept =
 		previous === null
 			? 'there was no previous database'
 			: `the previous database is KEPT as '${previous}' (not dropped, whatever --drop-previous said)`;
 	return [
 		`RESTORED, REPORT INCOMPLETE: '${door.names.target}' NOW HOLDS the restored dump; ${kept}.`,
-		`The step after the swap failed: ${cause}. No journal may have been written (${join(door.journalDir, `${door.stamp}.json`)}).`,
+		`The step after the swap failed (${cause}). No journal may have been written (${join(door.journalDir, `${door.stamp}.json`)}).`,
 		stamped ? MAINTENANCE_STAYS_ON : 'maintenance mode was not stamped (a rehearsal)',
 	].join(' ');
 }

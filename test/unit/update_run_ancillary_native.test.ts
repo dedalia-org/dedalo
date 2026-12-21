@@ -42,6 +42,10 @@ import {
 	type RunJournal,
 } from '../../src/core/update/run/journal.ts';
 
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
+
 function item(over: Partial<ImportReportItem>): ImportReportItem {
 	return {
 		name: 'tool_x',
@@ -226,7 +230,15 @@ describe('tools: the REAL importTools report of a failed write fails the phase (
 		expect(failing).not.toBeNull();
 		const failed = report.find((entry) => entry.name === failing);
 		expect(failed).toMatchObject({ writeFailed: true, valid: false });
-		expect(failed?.errors.join(' ')).toContain('registry write failed');
+		// The failed write is a ReportIssue naming the tool; the thrown text is the log's (P2-23).
+		expect(failed?.errors).toContainEqual(
+			expect.objectContaining({
+				subject: `${failing}: registry write failed`,
+				code: 'maintenance.action_failed',
+				request_id: expect.any(String),
+			}),
+		);
+		expect(JSON.stringify(failed?.errors, withoutDebug)).not.toContain('planted: write refused');
 		expect(written.length).toBeGreaterThan(0); // per-tool isolation (S1-07)
 		const phase = await runAncillaryPhase(
 			journalWith([]),

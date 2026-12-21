@@ -35,6 +35,7 @@ import {
 	isUnresolvedRefusal,
 	nat64DiscoveryState,
 	nextNat64Discovery,
+	outboundFailureReason,
 	packBlocks,
 	parseRetryAfterMs,
 	readBytesCapped,
@@ -903,5 +904,19 @@ describe('isLoopbackHost — packed bytes, every spelling', () => {
 		]) {
 			expect(isLoopbackHost(host), host).toBe(false);
 		}
+	});
+});
+
+describe('outboundFailureReason — the token a reader may name (P2-23)', () => {
+	test('every refusal-table key and transport reason is named; anything else is not', () => {
+		for (const reason of Object.keys(SSRF_REFUSAL_KINDS)) {
+			expect(outboundFailureReason({ reason })).toBe(reason);
+		}
+		for (const reason of ['body_cap', 'idle', 'redirect', 'timeout', 'aborted', 'transport']) {
+			expect(outboundFailureReason({ reason, stage: 'body' })).toBe(reason);
+		}
+		expect(outboundFailureReason({ reason: 'connect ECONNREFUSED 10.0.0.7:5432' })).toBeUndefined();
+		expect(outboundFailureReason({ reason: 7 })).toBeUndefined();
+		expect(outboundFailureReason(undefined)).toBeUndefined();
 	});
 });

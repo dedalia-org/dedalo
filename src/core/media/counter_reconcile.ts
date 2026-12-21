@@ -42,6 +42,7 @@ import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { webImageRelDir } from './ingest/upload.ts';
 import { MEDIA_EXTENSION_GRAMMAR, MEDIA_LANG_GRAMMAR, requireMediaRoot } from './path.ts';
 import { mediaTypeFolders } from './type_folders.ts';
+import { wireLine } from './wire_line.ts';
 
 /**
  * A media file name, back to the identity that built it — END-ANCHORED, the exact
@@ -385,9 +386,13 @@ interface ReconcileLists {
 	raised: CounterRaise[];
 }
 
-/** A failure turned into one `skipped` line naming the section — never the run's abort. */
+/**
+ * A failure turned into one `skipped` line naming the section — never the run's
+ * abort. The line carries the error system's sentence; the thrown value (a
+ * driver message, a path) goes to the server log under the same label (P2-23).
+ */
 function skippedLine(sectionTipo: string, error: unknown): string {
-	return `${sectionTipo}: ${error instanceof Error ? error.message : String(error)}`;
+	return wireLine(sectionTipo, error);
 }
 
 /** Judge every witness against its floor; a throw is a `skipped` section, the rest go on. */

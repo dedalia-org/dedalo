@@ -19,6 +19,7 @@ import {
 	engineDenied,
 	failAction,
 	gated,
+	reportEntryText,
 	type WidgetModule,
 	type WidgetResponse,
 } from './support.ts';
@@ -177,7 +178,7 @@ async function updateDataVersionRunOwned(
 		failAction(
 			errors.length === 0
 				? outcome.msg.join('\n')
-				: `${outcome.msg.join('\n')} (${errors.join('; ')})`,
+				: `${outcome.msg.join('\n')} (${errors.map(reportEntryText).join('; ')})`,
 		);
 	}
 	return {

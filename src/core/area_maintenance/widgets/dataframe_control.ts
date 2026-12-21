@@ -7,6 +7,7 @@ import { config } from '../../../config/config.ts';
 import { int4RowIds } from '../../concepts/section_id.ts';
 import { sql, sqlStateOf, withTransaction } from '../../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../errors/index.ts';
+import { reportIssue } from '../../errors/report_issue.ts';
 import { getModelByTipo } from '../../ontology/resolver.ts';
 import {
 	DATAFRAME_DATA_COLUMNS,
@@ -19,7 +20,7 @@ import {
 } from '../../relations/dataframe.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { dataframeScanTestScope } from './dataframe_scan_test_scope.ts';
-import type { WidgetModule, WidgetResponse } from './support.ts';
+import type { ReportEntry, WidgetModule, WidgetResponse } from './support.ts';
 
 /**
  * The scan SEAM (test injection only; production always takes the default).
@@ -505,7 +506,8 @@ interface ScanReport {
 	unresolved_items: string[];
 	orphans_fixed: number;
 	rows_changed: number;
-	errors: string[];
+	/** Fixed sentences, and the ReportIssue of a caught fix failure (P2-23). */
+	errors: ReportEntry[];
 }
 
 /** A stored relation entry as the scan reads it. */
@@ -634,7 +636,14 @@ async function fixRow(
 		report.orphans_fixed += removed;
 		if (removed > 0) report.rows_changed++;
 	} catch (error) {
-		report.errors.push(`${contextRef} | fix failed: ${(error as Error).message}`);
+		// The thrown text to the log; the report names the row + the registered body (P2-23).
+		report.errors.push(
+			reportIssue(error, {
+				subsystem: 'dataframe_control',
+				subject: `${contextRef} | fix failed`,
+				code: 'maintenance.action_failed',
+			}),
+		);
 	}
 }
 

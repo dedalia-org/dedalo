@@ -354,7 +354,11 @@ describe('the other doors on a sql target', () => {
 		expect(outcome.error).toBeUndefined();
 		expect(outcome.value?.deleted).toEqual([]);
 		expect(outcome.value?.errors).toHaveLength(1);
-		expect(String(outcome.value?.errors[0])).toContain('Lock wait timeout');
+		// P2-23: the registered sentence + code on the line; the driver's text in the log only.
+		expect(String(outcome.value?.errors[0])).toContain(
+			`${DATABASE}|${TABLE}: rows not removed — An unexpected error occurred (internal.unexpected)`,
+		);
+		expect(JSON.stringify(outcome.value)).not.toContain('Lock wait timeout');
 		const rows = (await pool().unsafe(`SELECT count(*) AS n FROM \`${TABLE}\``, [])) as {
 			n: number | string;
 		}[];
@@ -374,10 +378,17 @@ describe('the other doors on a sql target', () => {
 		);
 		expect(outcome.error).toBeUndefined();
 		expect(outcome.value?.swept).toEqual([]);
+		// P2-23: the failed chunk is reported as the registered sentence + code; the
+		// driver's 'Lock wait timeout' text goes to the server log only.
 		expect(
-			outcome.value?.errors.some((line) => line.includes('Lock wait timeout')),
+			outcome.value?.errors.some((line) =>
+				line.startsWith(
+					`${DATABASE}.${TABLE} [${PHANTOM_LANG}]: An unexpected error occurred (internal.unexpected`,
+				),
+			),
 			`the sweep's DELETE did not fail on its lock wait: ${JSON.stringify(outcome.value?.errors)}`,
 		).toBe(true);
+		expect(JSON.stringify(outcome.value)).not.toContain('Lock wait timeout');
 		const phantom = (await pool().unsafe(`SELECT count(*) AS n FROM \`${TABLE}\` WHERE lang = ?`, [
 			PHANTOM_LANG,
 		])) as { n: number | string }[];
@@ -397,10 +408,17 @@ describe('the other doors on a sql target', () => {
 				),
 			);
 			expect(outcome.error).toBeUndefined();
+			// P2-23: the table's line carries the registered sentence + code; the
+			// driver's 'Lock wait timeout' text goes to the server log only.
 			expect(
-				(outcome.value?.errors ?? []).some((line) => line.includes('Lock wait timeout')),
+				(outcome.value?.errors ?? []).some((line) =>
+					line.startsWith(
+						`${DATABASE}.${TABLE}: An unexpected error occurred (internal.unexpected`,
+					),
+				),
 				`the rebuild's SELECT did not fail on its lock wait: ${JSON.stringify(outcome.value)}`,
 			).toBe(true);
+			expect(JSON.stringify(outcome.value)).not.toContain('Lock wait timeout');
 		} finally {
 			overrideMediaIndexBaseForTests(null);
 			rmSync(base, { recursive: true, force: true });

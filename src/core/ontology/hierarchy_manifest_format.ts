@@ -137,12 +137,13 @@ export interface HierarchyManifest
 }
 
 /** The refusal every rule of this reader throws. */
-function refuse(path: string, why: string): never {
+function refuse(path: string, why: string, cause?: unknown): never {
 	const sentence = `${HIERARCHY_MANIFEST_FILE}: ${path}: ${why}`;
 	throw new DedaloError('install.manifest_invalid', {
 		message: sentence,
 		publicMessage: sentence,
 		coordinates: { file: HIERARCHY_MANIFEST_FILE, path },
+		cause,
 	});
 }
 
@@ -227,10 +228,13 @@ export function parseHierarchyManifest(raw: unknown): HierarchyManifest {
 	};
 }
 
-/** The rule a refusal names, without the file prefix (`<path>: <why>`). */
+/**
+ * The rule a refusal names, without the file prefix (`<path>: <why>`) — read from
+ * its VETTED sentence (refuse sets publicMessage), never the log-only `message` (P2-23).
+ */
 function refusalRule(error: unknown): string {
 	if (!(error instanceof DedaloError) || error.code !== 'install.manifest_invalid') throw error;
-	return error.message.slice(`${HIERARCHY_MANIFEST_FILE}: `.length);
+	return (error.publicMessage ?? error.spec.message).slice(`${HIERARCHY_MANIFEST_FILE}: `.length);
 }
 
 /**
@@ -274,7 +278,8 @@ export function parseHierarchyManifestText(text: string): HierarchyManifest {
 	try {
 		raw = JSON.parse(text);
 	} catch (error) {
-		refuse('(root)', `not valid JSON (${(error as Error).message})`);
+		// The parser's own text rides the CAUSE (log-only), not the public sentence (P2-23).
+		return refuse('(root)', 'not valid JSON', error);
 	}
 	return parseHierarchyManifest(raw);
 }

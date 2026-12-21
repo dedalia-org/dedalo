@@ -67,6 +67,15 @@ const serverConfig = {
 	],
 };
 
+/**
+ * A report line's label: a sentence as written; a REPORT ISSUE (P2-23) by the item it
+ * names (a malformed record: `<file>: record <n>`, its refusal sentence beside it).
+ */
+function entryLabel(entry: unknown): string {
+	if (typeof entry === 'string') return entry;
+	return String((entry as { subject?: unknown }).subject);
+}
+
 /** A sparse file of `size` NUL bytes. */
 function sparse(name: string, size: number): void {
 	const path = resolve(stagedDir, name);
@@ -131,12 +140,16 @@ describe('MARC21 import: the batch byte ceiling (RCD-23)', () => {
 	test('C a batch of exactly the ceiling is read (the bound is inclusive)', async () => {
 		const res = (await run(['half_a.mrc', 'half_b.mrc'])) as {
 			ok: boolean;
-			data: { errors: string[]; created: number; updated: number };
+			data: { errors: unknown[]; created: number; updated: number };
 		};
 		expect(res.ok).toBe(true);
 		// Read and parsed: each NUL file is one malformed record, reported per file.
-		expect(res.data.errors.some((e) => e.startsWith('half_a.mrc: record 0'))).toBe(true);
-		expect(res.data.errors.some((e) => e.startsWith('half_b.mrc: record 0'))).toBe(true);
+		expect(res.data.errors.some((e) => entryLabel(e).startsWith('half_a.mrc: record 0'))).toBe(
+			true,
+		);
+		expect(res.data.errors.some((e) => entryLabel(e).startsWith('half_b.mrc: record 0'))).toBe(
+			true,
+		);
 		expect(res.data.created + res.data.updated).toBe(0);
 	});
 
@@ -149,16 +162,16 @@ describe('MARC21 import: the batch byte ceiling (RCD-23)', () => {
 	test('E a non-.mrc entry is never read, so it never counts', async () => {
 		const res = (await run(['big.txt', 'small.mrc'])) as {
 			ok: boolean;
-			data: { errors: string[] };
+			data: { errors: unknown[] };
 		};
 		expect(res.ok).toBe(true);
-		expect(res.data.errors.some((e) => e.startsWith('small.mrc: record 0'))).toBe(true);
+		expect(res.data.errors.some((e) => entryLabel(e).startsWith('small.mrc: record 0'))).toBe(true);
 	});
 
 	test('F a missing entry is a per-file error and does not count', async () => {
 		const res = (await run(['absent.mrc', 'half_a.mrc', 'half_b.mrc'])) as {
 			ok: boolean;
-			data: { errors: string[] };
+			data: { errors: unknown[] };
 		};
 		expect(res.ok).toBe(true);
 		expect(res.data.errors).toContain('absent.mrc: staged file not found');
@@ -184,7 +197,7 @@ describe('MARC21 import: the batch byte ceiling (RCD-23)', () => {
 		expect(grownErrors[0]).toContain('grown.mrc: the file is too large to import');
 		// half_a spends HALF; half_plus is LIMIT - HALF + 1 on disk, one byte over
 		// what is left, though it was "measured" small.
-		const budgetErrors: string[] = [];
+		const budgetErrors: Parameters<typeof readMarcBatch>[3] = [];
 		await readMarcBatch(
 			[
 				{ name: 'half_a.mrc', path: at('half_a.mrc'), size: HALF },
@@ -194,9 +207,9 @@ describe('MARC21 import: the batch byte ceiling (RCD-23)', () => {
 			undefined,
 			budgetErrors,
 		);
-		expect(budgetErrors.some((e) => e.startsWith('half_a.mrc: record 0'))).toBe(true);
-		expect(budgetErrors.some((e) => e.startsWith('half_plus.mrc: the file is too large'))).toBe(
-			true,
-		);
+		expect(budgetErrors.some((e) => entryLabel(e).startsWith('half_a.mrc: record 0'))).toBe(true);
+		expect(
+			budgetErrors.some((e) => entryLabel(e).startsWith('half_plus.mrc: the file is too large')),
+		).toBe(true);
 	});
 });

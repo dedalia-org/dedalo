@@ -7,6 +7,16 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import {
+	isReportIssue,
+	type ReportEntry,
+	reportEntryText,
+	reportIssue,
+} from '../../errors/report_issue.ts';
+
+/** The report-entry vocabulary, re-exported for the widgets (one definition: report_issue.ts). */
+export { type ReportEntry, reportEntryText };
+
 import { type ApiEnvelope, ENVELOPE_RESERVED_KEYS } from '../../errors/schema.ts';
 import type { Principal } from '../../security/permissions.ts';
 
@@ -22,8 +32,11 @@ export interface WidgetResponse {
 	data: unknown;
 	/** Operator sentence the maintenance panel prints at top level (`msg`); omit for a plain OK. */
 	msg?: string;
-	/** Non-fatal per-item findings the panel lists at top level (`errors`); omit when empty. */
-	errors?: string[];
+	/**
+	 * Non-fatal per-item findings the panel lists at top level (`errors`); omit when empty.
+	 * A fixed sentence, or a ReportIssue for a caught failure (P2-23 — never raw text).
+	 */
+	errors?: ReportEntry[];
 	/** Other top-level keys this widget owns and the client reads by name (e.g. `root_info`). */
 	extend?: Record<string, unknown>;
 }
@@ -204,13 +217,31 @@ export function failAction(
 export interface SubsystemOutcome {
 	ok: boolean;
 	msg?: string;
-	/** Per-item findings; `unknown[]` because the db-asset writers collect raw values. */
+	/** Per-item findings: fixed sentences and ReportIssues (`unknown[]`: checked per entry). */
 	errors?: unknown[];
 }
 
-/** The outcome's findings as wire strings (absent/!array ⇒ none). */
-function outcomeErrors(outcome: SubsystemOutcome): string[] {
-	return (Array.isArray(outcome.errors) ? outcome.errors : []).map(String);
+/**
+ * One outcome finding as a wire entry: a sentence or an issue passes intact; a stray
+ * caught value (an Error a writer pushed raw) becomes an issue — its text to the log,
+ * never to the wire; anything else is its String form.
+ */
+function wireEntry(entry: unknown): ReportEntry {
+	if (typeof entry === 'string' || isReportIssue(entry)) return entry;
+	if (entry instanceof Error) {
+		return reportIssue(entry, { subsystem: 'maintenance', code: 'maintenance.action_failed' });
+	}
+	return String(entry);
+}
+
+/** A subsystem's findings list as wire entries (see wireEntry). */
+export function wireEntries(entries: readonly unknown[]): ReportEntry[] {
+	return entries.map(wireEntry);
+}
+
+/** The outcome's findings as wire entries (absent/!array ⇒ none). */
+function outcomeErrors(outcome: SubsystemOutcome): ReportEntry[] {
+	return wireEntries(Array.isArray(outcome.errors) ? outcome.errors : []);
 }
 
 /** The outcome's own sentence, or undefined when it carries none. */
@@ -234,10 +265,10 @@ function assertOutcome(outcome: SubsystemOutcome): void {
 function refuseOutcome(
 	sentence: string | undefined,
 	msg: string | undefined,
-	errors: string[],
+	errors: ReportEntry[],
 ): never {
 	const text = sentence ?? msg ?? 'Error. Request failed';
-	failAction(errors.length === 0 ? text : `${text} (${errors.join('; ')})`);
+	failAction(errors.length === 0 ? text : `${text} (${errors.map(reportEntryText).join('; ')})`);
 }
 
 export function fromOutcome(
@@ -274,7 +305,7 @@ export function fromEnvelope(envelope: ApiEnvelope): WidgetResponse {
 	return {
 		data,
 		...(typeof msg === 'string' ? { msg } : {}),
-		...(Array.isArray(errors) && errors.length > 0 ? { errors: errors.map(String) } : {}),
+		...(Array.isArray(errors) && errors.length > 0 ? { errors: wireEntries(errors) } : {}),
 		...envelopeExtension(envelope),
 	};
 }

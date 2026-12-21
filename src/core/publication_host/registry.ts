@@ -140,11 +140,18 @@ export type RegistryErrorReason =
 /** Every failure of this store. The message names a path and a field, never file contents. */
 export class RegistryError extends Error {
 	readonly reason: RegistryErrorReason;
+	/**
+	 * The AUTHORED sentence (the validator's verdict, or a fixed one for a read refusal):
+	 * what a panel may show — typed apart from `message` so no consumer forwards "whatever
+	 * `.message` an Error carries" (P2-23 / Q1.4). A kernel refusal's own text is `cause`.
+	 */
+	readonly detail: string;
 
-	constructor(reason: RegistryErrorReason, detail: string) {
-		super(`publication host registry (${reason}): ${detail}`);
+	constructor(reason: RegistryErrorReason, detail: string, options?: { cause?: unknown }) {
+		super(`publication host registry (${reason}): ${detail}`, options);
 		this.name = 'RegistryError';
 		this.reason = reason;
+		this.detail = detail;
 	}
 }
 
@@ -438,7 +445,10 @@ export function validateRegistry(value: unknown): RegistryFile {
 function asRegistryError(error: unknown, tooLargeAs: RegistryErrorReason): unknown {
 	if (!(error instanceof JsonFileError)) return error;
 	const reason = error.reason === 'too_large' ? tooLargeAs : error.reason;
-	return new RegistryError(reason, error.message);
+	// the kernel's text (a path, an fs error) is the LOG's: the cause, never the detail
+	return new RegistryError(reason, `the registry file could not be read (${reason})`, {
+		cause: error,
+	});
 }
 
 /**

@@ -28,6 +28,7 @@ import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { isReportIssue } from '../../src/core/errors/report_issue.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -89,6 +90,16 @@ function expectSizeSentence(sentence: string | undefined): void {
 	expect(sentence).not.toContain('NUL');
 }
 
+/**
+ * A file refused whole is ONE report issue (P2-23): the size refusal keeps its
+ * code and its public sentence (`message`), named by the file (`subject`).
+ */
+function sizeIssueSentence(entry: unknown): string | undefined {
+	expect(isReportIssue(entry)).toBe(true);
+	expect(entry).toMatchObject({ code: 'media.too_large', subject: BIG });
+	return (entry as { message?: string }).message;
+}
+
 beforeAll(async () => {
 	const resolvedBulkTable = await getMatrixTableFromTipo(BULK_SECTION);
 	expect(resolvedBulkTable).toBeString();
@@ -129,10 +140,10 @@ describe('the CSV size ceiling holds at every door, before the read', () => {
 		const res = await run('validate_import', {
 			files: [{ file: BIG, section_tipo: 'test3', ar_columns_map: [] }],
 		});
-		const data = res.data as { ready: boolean; files: { ok: boolean; errors: string[] }[] };
+		const data = res.data as { ready: boolean; files: { ok: boolean; errors: unknown[] }[] };
 		expect(data.ready).toBe(false);
 		expect(data.files[0]?.ok).toBe(false);
-		expectSizeSentence(data.files[0]?.errors[0]);
+		expectSizeSentence(sizeIssueSentence(data.files[0]?.errors[0]));
 	});
 
 	test('C0 positive control: a dd800 minted as the scratch user IS counted', async () => {
@@ -155,7 +166,7 @@ describe('the CSV size ceiling holds at every door, before the read', () => {
 		expect(report.ok).toBe(false);
 		expect(report.bulk_process_id).toBeNull();
 		expect(report.created).toEqual([]);
-		expectSizeSentence(report.errors[0]);
+		expectSizeSentence(sizeIssueSentence(report.errors[0]));
 		// MEASURED, not inferred from the report: no dd800 run record was minted.
 		expect(await scratchBulkIds()).toEqual(bulkBefore);
 	});

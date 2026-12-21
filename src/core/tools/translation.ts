@@ -13,6 +13,7 @@
 
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError, ok } from '../errors/index.ts';
+import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
 import { stripTags } from '../resolve/html_text.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
@@ -288,12 +289,27 @@ export const babelProvider: TranslationProvider = async (req) => {
 			? { ok: true, text: processed.value, msg: 'ok', rawResult }
 			: { ok: false, msg: processed.msg };
 	} catch (error) {
-		// Keep this door's long-published refusal text: the guard's own message
-		// names the address it refused, which is a probe oracle on the wire.
-		const msg = isSsrfRefusal(error) ? 'invalid translator URL (SSRF)' : (error as Error).message;
+		// The guard's published refusal, or the logged value's registered sentence —
+		// never the thrown text: `msg` reaches the wire (TRANSLATOR_FAILURE).
+		const issue = reportIssue(error, TRANSLATOR_FAILURE);
+		const msg = isSsrfRefusal(error) ? INVALID_TRANSLATOR_URL : issue.message;
 		return { ok: false, msg };
 	}
 };
+
+/**
+ * A translator call that THREW: the catch reports the thrown value at this site
+ * (`reportIssue`: the log line, with the request id) and answers the issue's
+ * registered sentence — the msg rides `translation.provider_failed`'s
+ * `provider_message` to the wire (P2-23). The SSRF guard's refusal keeps this door's
+ * long-published `INVALID_TRANSLATOR_URL`: the guard's own text names the address it
+ * refused, a probe oracle on the wire.
+ */
+const TRANSLATOR_FAILURE: ReportIssueSite = {
+	subsystem: 'translation',
+	code: 'translation.provider_failed',
+};
+const INVALID_TRANSLATOR_URL = 'invalid translator URL (SSRF)';
 
 /** Resolve a translation provider by engine name (PHP translator switch). */
 export function resolveTranslationProvider(engine: string): {

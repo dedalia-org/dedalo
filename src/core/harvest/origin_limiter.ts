@@ -109,6 +109,23 @@ export type LimiterRelease = (backoffMs?: number) => void;
 
 export type LimiterRefusal = 'queue_full' | 'wait_exceeded';
 
+const LIMITER_REFUSALS: ReadonlySet<string> = new Set<LimiterRefusal>([
+	'queue_full',
+	'wait_exceeded',
+]);
+
+/**
+ * A `rate.limited` refusal's REASON, checked against this limiter's own closed set: the
+ * token a reader may put on the wire or a sentence. The coordinates it rides in are log
+ * text (P2-23) — a reason outside the set is not named.
+ */
+export function limiterRefusalOf(error: DedaloError): LimiterRefusal | undefined {
+	const reason = error.coordinates?.reason;
+	return typeof reason === 'string' && LIMITER_REFUSALS.has(reason)
+		? (reason as LimiterRefusal)
+		: undefined;
+}
+
 /** A slot a caller holds before its start: the first phase's result. */
 export interface LimiterSlot {
 	/**

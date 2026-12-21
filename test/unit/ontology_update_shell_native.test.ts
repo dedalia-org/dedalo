@@ -788,11 +788,19 @@ describe('Phase C auto-restore of an empty-before TLD (U-17)', () => {
 			// the restore trigger: zzdb's COPY failed AFTER zzd's committed (staged
 			// order). Red-then-green proof: without U-17 the rows below are
 			// [942500, 942501] — this case was run red against the pre-fix restore.
-			expect(out.errors.join('\n')).toContain('psql import failed');
+			// the failed COPY is a report ISSUE: its subject names it, its text is in the log
+			expect(
+				out.errors.some(
+					(entry) =>
+						typeof entry !== 'string' && entry.subject?.startsWith('psql import failed') === true,
+				),
+			).toBe(true);
 			expect(out.msg).toBe(
 				'Error. Import failed — matrix rows restored; registry and dd_ontology state may be partial',
 			);
-			expect(out.errors.some((line) => line.startsWith('RESTORE FAILED'))).toBe(false);
+			expect(
+				out.errors.some((line) => typeof line === 'string' && line.startsWith('RESTORE FAILED')),
+			).toBe(false);
 			// D9: before U-17 the zero-byte snapshot short-circuited the restore and
 			// 942500/942501 stayed in zzd0 under that very message.
 			expect(await scratchRows()).toEqual([]);

@@ -63,6 +63,7 @@ import { MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/index.ts';
+import { type ReportEntry, reportEntryText } from '../errors/report_issue.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from '../install/pg_exec.ts';
 import { engineOwnsInstall } from '../update/ownership.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
@@ -142,7 +143,7 @@ async function getSimpleSchemaOfSections(): Promise<Record<string, string[]>> {
 /** What importOntologyPackage did; `fatal` names the step that must be rolled back. */
 export interface OntologyPackageImport {
 	messages: string[];
-	errors: string[];
+	errors: ReportEntry[];
 	/** null = imported; 'import' = the COPY failed; 'normalize' = ONT-TLD failed. */
 	fatal: 'import' | 'normalize' | null;
 }
@@ -965,7 +966,7 @@ export interface StagedImportResult {
 	completed: boolean;
 	msg: string | null;
 	messages: string[];
-	errors: string[];
+	errors: ReportEntry[];
 	/** TLDs whose registry record + root node were provisioned (D7 — not snapshot-covered). */
 	provisioned: string[];
 	/** Files whose table slice this call replaced (what a later failure must restore). */
@@ -1047,7 +1048,7 @@ export async function restoreAfterThrow(
 	progress: {
 		mutated: readonly StagedFile[];
 		provisioned: readonly string[];
-		errors: string[];
+		errors: ReportEntry[];
 		/** The import COMPLETED before the throw (a tail step failed). */
 		landed: boolean;
 	},
@@ -1282,7 +1283,7 @@ async function deriveLandedImport(
  */
 export function restoreFailureMessage(
 	provisioned: readonly string[],
-	errors: string[],
+	errors: ReportEntry[],
 	restoreComplete = true,
 ): string {
 	if (provisioned.length > 0) {
@@ -1307,7 +1308,7 @@ export async function restoreSnapshots(
 	files: readonly StagedFile[],
 	recoveryDir: string,
 	conn: DbConnDescriptor,
-	errors: string[],
+	errors: ReportEntry[],
 ): Promise<boolean> {
 	let complete = true;
 	for (const file of files) {
@@ -1336,7 +1337,7 @@ export async function restoreSnapshots(
 		);
 		if (restored.ok !== true) {
 			errors.push(
-				`RESTORE FAILED for ${file.tld}: ${restored.errors.join('; ')} — MANUAL RESTORE REQUIRED from ${snapshot}`,
+				`RESTORE FAILED for ${file.tld}: ${restored.errors.map(reportEntryText).join('; ')} — MANUAL RESTORE REQUIRED from ${snapshot}`,
 			);
 			complete = false;
 		}

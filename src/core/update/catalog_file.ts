@@ -60,6 +60,7 @@ import { join, relative } from 'node:path';
 // without it fails at import — never an empty catalog.
 import SHIPPED_CATALOG from '../../../install/update/catalog.json';
 import { projectRoot } from '../../config/env.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import type {
 	DescriptorViolation,
 	UpdateDescriptor,
@@ -729,11 +730,18 @@ export function loadCatalogFile(dir?: string): ParsedCatalogFile {
 		// the ONE read helper: the file's absence is a parse error here, said below
 		raw = JSON.parse(readCatalogSqlFile('catalog.json', dir) ?? '');
 	} catch (error) {
+		// the read/parse error names server paths: the log's, never the violation's — the
+		// violation carries the logged issue's code (P2-23)
+		const issue = reportIssue(error, { subsystem: 'update', subject: 'catalog.json' });
 		return {
 			descriptors: {},
 			plans: {},
 			violations: [
-				violation('catalog', 'file_unreadable', `install/update/catalog.json: ${String(error)}`),
+				violation(
+					'catalog',
+					'file_unreadable',
+					`install/update/catalog.json: not readable JSON (${issue.code}; the cause is in the server log)`,
+				),
 			],
 		};
 	}

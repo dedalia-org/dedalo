@@ -41,6 +41,7 @@
  */
 
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { isTestFixtureTld } from '../../../src/core/ontology/core_tlds.ts';
 import type { OntologyIoResponse } from '../../../src/core/ontology/data_io.ts';
 import {
@@ -82,12 +83,34 @@ function assertDeveloper(context: ToolActionContext): void {
  * (ERRORS_SPEC §3.0 — the `start`/`environment` precedent): without them the
  * operator is told "it failed" and nothing about which ontology.
  */
-function batchFailed(summary: string, errors: string[], arMsg: string[]): DedaloError {
+function batchFailed(summary: string, errors: readonly BatchError[], arMsg: string[]): DedaloError {
 	return new DedaloError('tool.action_failed', {
 		coordinates: { tool: 'tool_ontology_parser' },
-		message: `${summary} — ${errors.join('; ')}`,
+		message: `${summary} — ${errors.map(batchErrorLogText).join('; ')}`,
 		extend: { errors, ar_msg: arMsg },
 	});
+}
+
+/** One batch failure line: a fixed sentence, or the ReportIssue of a caught failure (P2-23). */
+type BatchError = string | ReportIssue;
+
+/** A batch line for the LOG message: an issue by subject, code and request id (its cause is logged). */
+function batchErrorLogText(entry: BatchError): string {
+	if (typeof entry === 'string') return entry;
+	return `${entry.subject ?? entry.code} [${entry.code}, request ${entry.request_id || '-'}]`;
+}
+
+/**
+ * A thrown export sub-step (a psql/gzip failure): its text to the log, the batch
+ * failure carries its ReportIssue (P2-23 — never the raw message).
+ */
+function exportCrashed(error: unknown, arMsg: string[]): DedaloError {
+	const issue = reportIssue(error, {
+		subsystem: 'tool_ontology_parser',
+		subject: 'export_ontologies',
+		code: 'tool.action_failed',
+	});
+	return batchFailed('Export Ontologies request failed', [issue], arMsg);
 }
 
 /** The selected TLDs from options, coerced to a clean string list. */
@@ -109,7 +132,7 @@ function summarize(
 	outcomes.forEach((outcome, index) => {
 		const tld = tlds[index] ?? outcome.state.tld ?? '?';
 		if (!outcome.ok) errors.push(`${tld}: ${outcome.msg}`);
-		errors.push(...outcome.errors.map((error) => `${tld}: ${error}`));
+		errors.push(...outcome.errors.map((line) => `${tld}: ${line}`));
 		applied += outcome.applied.length;
 		ar_msg.push(
 			`${tld}: ${outcome.msg}${outcome.applied.length ? ` (${outcome.applied.join('; ')})` : ''}`,
@@ -381,7 +404,7 @@ export async function runExportOntologies(
 
 	// The RUNNING report — deliberately NOT envelope-shaped: it is this
 	// function's working state, and only the two exits below reach the wire.
-	const report: { summary: string; errors: string[]; ar_msg: string[] } = {
+	const report: { summary: string; errors: BatchError[]; ar_msg: string[] } = {
 		summary: '',
 		errors: [],
 		ar_msg: [],
@@ -499,12 +522,7 @@ export async function runExportOntologies(
 		// aborts the remaining steps and reports the message. A refusal this
 		// function already typed passes through untouched.
 		if (isDedaloError(error)) throw error;
-		console.error('[tool_ontology_parser] export_ontologies exception:', error);
-		throw batchFailed(
-			'Export Ontologies request failed',
-			[(error as Error).message],
-			report.ar_msg,
-		);
+		throw exportCrashed(error, report.ar_msg);
 	}
 
 	if (report.errors.length > 0) {

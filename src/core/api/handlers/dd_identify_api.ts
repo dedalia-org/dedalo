@@ -109,6 +109,7 @@ import { runWithRecordMemo } from '../../db/record_memo.ts';
 import { ok, wireMessage } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { ErrorCode } from '../../errors/registry.ts';
+import { reportIssue } from '../../errors/report_issue.ts';
 import {
 	DEFAULT_POOL_CAP,
 	findMatches,
@@ -251,11 +252,47 @@ function declineImage(image: { code: ErrorCode; msg: string; maxBytes?: number }
 	});
 }
 
-function decline(code: ErrorCode, publicMessage?: string, cause?: unknown): never {
-	throw new DedaloError(code, {
+/** The refusal a decline throws: the code, its vetted sentence, the thrown value as its cause. */
+function declined(code: ErrorCode, publicMessage?: string, cause?: unknown): DedaloError {
+	return new DedaloError(code, {
 		...(publicMessage === undefined ? {} : { publicMessage }),
 		...(cause === undefined ? {} : { cause }),
 	});
+}
+
+function decline(code: ErrorCode, publicMessage?: string, cause?: unknown): never {
+	throw declined(code, publicMessage, cause);
+}
+
+/** The operator's sentence for a local_only egress refusal: the policy and the way out, never the endpoint. */
+const EGRESS_FORBIDDEN_SENTENCE =
+	"The image provider would send object photographs off this host, but DEDALO_RAG_IMAGE_EGRESS_POLICY is 'local_only': set it to allow_external, or point the image layer at a provider you run yourself.";
+
+/**
+ * A provider that could not be built: under 'local_only' the egress refusal with its
+ * operator sentence, otherwise the provider is unavailable (its registered sentence).
+ * The thrown value is the cause — logged, never the wire's (P2-23).
+ */
+function providerDeclined(policy: string, error: unknown): DedaloError {
+	return policy === 'local_only'
+		? declined('identify.egress_forbidden', EGRESS_FORBIDDEN_SENTENCE, error)
+		: declined('identify.provider_unavailable', undefined, error);
+}
+
+/**
+ * The warning for a section whose identification profile does not parse (P2-23).
+ * This answer reaches read-level-1 callers, so the parser's verdict goes to the
+ * SERVER LOG (with the request id); the warning carries the registered sentence
+ * of `identify.invalid_profile` and the id that finds the log line.
+ */
+function malformedProfileWarning(sectionTipo: string, error: ProfileError): string {
+	const issue = reportIssue(error, {
+		subsystem: 'identify',
+		subject: sectionTipo,
+		code: 'identify.invalid_profile',
+	});
+	const request = issue.request_id === '' ? '' : ` (request ${issue.request_id})`;
+	return `Section '${sectionTipo}' has a malformed identification profile, so no Type could be resolved for its results: ${issue.message}${request}`;
 }
 
 /** Clamp a client-supplied limit to [1, MAX_LIMIT]; anything unusable → the default. */
@@ -352,7 +389,7 @@ export function buildFindMatches(deps: IdentifyApiDeps): ActionHandler {
 				// exact message travels: "criterion 'legend' hop 1 names component
 				// 'x', which does not exist" is the whole point of refusing loudly.
 				if (error instanceof ProfileError)
-					decline('identify.invalid_profile', error.message, error);
+					decline('identify.invalid_profile', error.verdict, error);
 				throw error;
 			}
 			if (profile === null) decline('identify.no_profile');
@@ -939,16 +976,8 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 			try {
 				provider = await deps.buildProvider(cfg);
 			} catch (error) {
-				// buildMultimodalProvider refuses LOUDLY when the configured provider
-				// would send object images off this host under a 'local_only' policy.
-				// That message is written for an operator; it travels verbatim.
-				const message = error instanceof Error ? error.message : String(error);
-				decline(
-					cfg.imageEgressPolicy === 'local_only'
-						? 'identify.egress_forbidden'
-						: 'identify.provider_unavailable',
-					message,
-				);
+				// the thrown value is the decline's cause (logged), never the wire's (P2-23)
+				throw providerDeclined(cfg.imageEgressPolicy, error);
 			}
 
 			// AN EXTERNAL ENCODER IS A SPEND (TOOLS-4): granted by tool_identify, asked
@@ -1055,13 +1084,13 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				try {
 					profile = await deps.loadProfile(sectionTipo);
 				} catch (error) {
-					// A malformed descriptor must not silently become "this section has no
-					// Types" — the whole answer would look complete while one section's
-					// typology quietly dropped out. The image answer still stands, so the
-					// failure rides along as a warning carrying the parser's own message.
+					// A malformed descriptor must not silently become "this section has no Types":
+					// the image answer stands, the failure rides along as a warning (P2-23: the
+					// registered sentence + request id; the parser's verdict is the server log's).
 					if (!(error instanceof ProfileError)) throw error;
-					const message = `Section '${sectionTipo}' has a malformed identification profile, so no Type could be resolved for its results: ${error.message}`;
-					if (!warnings.includes(message)) warnings.push(message);
+					// swallow:probe an identified ProfileError is this section's answer: no profile, its warning listed once
+					const warning = malformedProfileWarning(sectionTipo, error);
+					if (!warnings.includes(warning)) warnings.push(warning);
 				}
 				profileBySection.set(sectionTipo, profile);
 				return profile;
@@ -1626,7 +1655,7 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 				profile = await deps.loadProfile(seed.sectionTipo);
 			} catch (error) {
 				if (error instanceof ProfileError)
-					decline('identify.invalid_profile', error.message, error);
+					decline('identify.invalid_profile', error.verdict, error);
 				throw error;
 			}
 			if (profile === null) decline('identify.no_profile');
@@ -2097,7 +2126,7 @@ export function buildResolveTypeLink(deps: IdentifyTypeLinkDeps): ActionHandler 
 				profile = await deps.loadProfile(sectionTipo);
 			} catch (error) {
 				if (error instanceof ProfileError)
-					decline('identify.invalid_profile', error.message, error);
+					decline('identify.invalid_profile', error.verdict, error);
 				throw error;
 			}
 			if (profile === null) decline('identify.no_profile');

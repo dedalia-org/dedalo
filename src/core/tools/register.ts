@@ -27,6 +27,7 @@ import {
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { invalidateAllToolCaches } from './cache.ts';
 import { getLoadedTool } from './loader.ts';
@@ -59,8 +60,11 @@ export interface ImportReportItem {
 	dir: string;
 	valid: boolean;
 	dryRun: boolean;
-	/** Errors that would block registration (invalid register.json / contract). */
-	errors: string[];
+	/**
+	 * Errors that would block registration (invalid register.json / contract): fixed
+	 * sentences, and the ReportIssue of a caught failure (P2-23 — never raw text).
+	 */
+	errors: (string | ReportIssue)[];
 	/** Non-blocking notes (e.g. no server module). */
 	warnings: string[];
 	/** True when a matching dd1324 registry record already exists. */
@@ -616,6 +620,15 @@ export async function missingServerWarning(
 	return 'no server module, yet its client calls tool_request — the call will be refused';
 }
 
+/** One tool's caught failure (P2-23): the thrown text to the log, the issue to the report. */
+function registerIssue(error: unknown, subject: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'register_tools',
+		subject,
+		code: 'maintenance.action_failed',
+	});
+}
+
 /**
  * Reconcile the tools registry. Dry-run (default) validates every tool and
  * reports whether the dd1324 registry already matches — writing nothing;
@@ -666,7 +679,7 @@ export async function importTools(
 		try {
 			raw = await Bun.file(resolve(dir, 'register.json')).json();
 		} catch (error) {
-			item.errors.push(`Unreadable register.json: ${(error as Error).message}`);
+			item.errors.push(registerIssue(error, `${name}: Unreadable register.json`));
 			report.push(item);
 			continue;
 		}
@@ -687,7 +700,7 @@ export async function importTools(
 		try {
 			record = format === 'authoring' ? await convertAuthoringToV7(raw) : (raw as ToolRecord);
 		} catch (error) {
-			item.errors.push(`Authoring conversion failed: ${(error as Error).message}`);
+			item.errors.push(registerIssue(error, `${name}: Authoring conversion failed`));
 			report.push(item);
 			continue;
 		}
@@ -726,7 +739,7 @@ export async function importTools(
 			} catch (error) {
 				item.valid = false;
 				item.writeFailed = true;
-				item.errors.push(`registry write failed: ${(error as Error).message}`);
+				item.errors.push(registerIssue(error, `${name}: registry write failed`));
 			}
 		}
 

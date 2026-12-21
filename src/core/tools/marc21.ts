@@ -12,6 +12,7 @@
  */
 
 import { DedaloError } from '../errors/index.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 
 const FIELD_TERMINATOR = 0x1e;
 const SUBFIELD_DELIMITER = 0x1f;
@@ -107,7 +108,7 @@ function decodeRecordBytes(bytes: Uint8Array, leader: string): (part: Uint8Array
 	if (!unicode) {
 		for (const byte of bytes) {
 			if (byte >= 0x80) {
-				throw new DedaloError('request.invalid_data', {
+				throw new DedaloError('request.invalid', {
 					message: `MARC record declares a non-Unicode character coding scheme (leader position 09 is '${leader[9] === ' ' ? 'blank, i.e. MARC-8' : leader[9]}') and carries non-ASCII bytes. Convert the file to UTF-8 (MARC-8 → Unicode) and import it again; nothing was read from this record.`,
 					publicMessage:
 						'MARC record is not UTF-8 (leader position 09 does not declare Unicode) and carries non-ASCII bytes. Convert the file to UTF-8 and import it again.',
@@ -119,7 +120,7 @@ function decodeRecordBytes(bytes: Uint8Array, leader: string): (part: Uint8Array
 		try {
 			return unicodeDecoder.decode(part);
 		} catch {
-			throw new DedaloError('request.invalid_data', {
+			throw new DedaloError('request.invalid', {
 				message:
 					'MARC record declares Unicode but is not valid UTF-8. Nothing was read from this record.',
 				publicMessage:
@@ -159,7 +160,7 @@ interface DecodeBudget {
 
 /** The refusal of a record whose directory asks for more than the record holds (RCX-006). */
 function oversizedRecord(what: string): DedaloError {
-	return new DedaloError('request.invalid_data', {
+	return new DedaloError('request.invalid', {
 		message: `MARC record ${what}. Its directory entries overlap or repeat; nothing was read from this record.`,
 		publicMessage: `MARC record ${what} (overlapping or repeated directory entries). Nothing was read from this record.`,
 	});
@@ -185,8 +186,10 @@ function chargeSubfields(budget: DecodeBudget, count: number): void {
 function baseAddressOf(leader: string, recordLength: number): number {
 	const baseAddress = Number.parseInt(leader.slice(12, 17), 10);
 	if (!Number.isFinite(baseAddress) || baseAddress <= 24 || baseAddress > recordLength) {
-		throw new DedaloError('request.invalid_data', {
+		throw new DedaloError('request.invalid', {
 			message: 'MARC leader has an invalid base address of data',
+			publicMessage:
+				'MARC leader has an invalid base address of data. Nothing was read from this record.',
 		});
 	}
 	return baseAddress;
@@ -229,13 +232,16 @@ function readDirectoryEntry(
 /** A record holds at least its 24-byte leader and at most ISO 2709's 99 999 bytes. */
 function assertRecordLength(length: number): void {
 	if (length < 24) {
-		throw new DedaloError('request.invalid_data', {
+		throw new DedaloError('request.invalid', {
 			message: 'MARC record shorter than the 24-byte leader',
+			publicMessage:
+				'MARC record shorter than the 24-byte leader. Nothing was read from this record.',
 		});
 	}
 	if (length > MARC_RECORD_MAX_BYTES) {
-		throw new DedaloError('request.invalid_data', {
+		throw new DedaloError('request.invalid', {
 			message: `MARC record of ${length} bytes, longer than the ${MARC_RECORD_MAX_BYTES} bytes ISO 2709 allows`,
+			publicMessage: `MARC record of ${length} bytes, longer than the ${MARC_RECORD_MAX_BYTES} bytes ISO 2709 allows. Nothing was read from this record.`,
 		});
 	}
 }
@@ -666,10 +672,10 @@ export function applyMarcMap(
 	return { code, fields };
 }
 
-/** Parse a full MARC21 stream into records (skips malformed ones, collecting errors). */
-export function parseMarc(bytes: Uint8Array): { records: MarcRecord[]; errors: string[] } {
+/** Parse a full MARC21 stream into records (skips malformed ones, collecting their report issues). */
+export function parseMarc(bytes: Uint8Array): { records: MarcRecord[]; errors: ReportIssue[] } {
 	const records: MarcRecord[] = [];
-	const errors: string[] = [];
+	const errors: ReportIssue[] = [];
 	let index = -1;
 	for (const raw of iterateMarcRecords(bytes)) {
 		index += 1;
@@ -682,19 +688,20 @@ export function parseMarc(bytes: Uint8Array): { records: MarcRecord[]; errors: s
 /**
  * ONE record parsed, or null with its refusal noted under `label` — a malformed
  * record is skipped, the rest read (parseMarc's rule; the MARC21 tool reads
- * record by record through the same door). The parser's refusals are its own
- * operator sentences (record length, data area, subfields): the one
- * enumerated admin-report site of this file.
+ * record by record through the same door). The refusal is a REPORT ISSUE
+ * (P2-23): `label` is its subject; a malformed record's refusal is PUBLIC
+ * (`request.invalid`), so its engine-authored sentence is the issue's message
+ * (WC-2026-12-20-import-refusals-public), while a fault's text goes to the server log only.
  */
 export function parseMarcRecordOrNote(
 	raw: Uint8Array,
 	label: string,
-	errors: string[],
+	errors: (string | ReportIssue)[],
 ): MarcRecord | null {
 	try {
 		return parseMarcRecord(raw);
 	} catch (error) {
-		errors.push(`${label}: ${(error as Error).message}`);
+		errors.push(reportIssue(error, { subsystem: 'marc21', subject: label }));
 		return null;
 	}
 }

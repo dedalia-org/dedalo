@@ -52,6 +52,7 @@
 import { statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { getToolConfig } from '../../../src/core/tools/config.ts';
@@ -109,6 +110,12 @@ function invalidRequest(message: string): DedaloError {
 
 /** The tool's name — its config key in dd996 / dd1324. */
 const TOOL_NAME = 'tool_import_marc21';
+
+/**
+ * The run's per-file / per-record error list: an engine sentence, or a REPORT
+ * ISSUE (src/core/errors/report_issue.ts) for a caught failure — never its text.
+ */
+type ReportLines = (string | ReportIssue)[];
 
 /** Where an admin fixes the map — named by every config refusal. */
 const CONFIG_HOME = 'the Tools configuration (dd996) / register default (dd1633)';
@@ -426,7 +433,7 @@ function stagedSize(path: string): number | null {
 function stageMarcEntry(
 	dir: string,
 	file: { name?: string; tmp_name?: string | null },
-	errors: string[],
+	errors: ReportLines,
 ): StagedMarcFile | null {
 	const name = decodedClientName(String(file.name ?? ''));
 	if (!name.toLowerCase().endsWith('.mrc')) return null;
@@ -436,7 +443,8 @@ function stageMarcEntry(
 		// tool's client; without one the legacy derivation refuses rather than guess.
 		path = resolveStagedFile(dir, name, file.tmp_name ?? null);
 	} catch (error) {
-		errors.push(`${name}: ${(error as Error).message}`);
+		// The thrown value goes to the log; the list carries its registered body (P2-23).
+		errors.push(reportIssue(error, { subsystem: TOOL_NAME, subject: name }));
 		return null;
 	}
 	if (path === null) {
@@ -455,7 +463,7 @@ function stageMarcEntry(
 function stageMarcBatch(
 	dir: string,
 	filesData: readonly { name?: string; tmp_name?: string | null }[],
-	errors: string[],
+	errors: ReportLines,
 ): StagedMarcFile[] {
 	const staged: StagedMarcFile[] = [];
 	for (const file of filesData) {
@@ -488,7 +496,7 @@ function assertMarcBatchWithinCeiling(staged: readonly StagedMarcFile[]): void {
 async function readStagedMarc(
 	file: StagedMarcFile,
 	budget: number,
-	errors: string[],
+	errors: ReportLines,
 ): Promise<Uint8Array | null> {
 	try {
 		return await readBoundedBytes(file.path, file.name, budget);
@@ -509,7 +517,7 @@ export async function readMarcBatch(
 	staged: readonly StagedMarcFile[],
 	entries: readonly MarcMapEntry[],
 	idSpec: MarcValueSpec | undefined,
-	errors: string[],
+	errors: ReportLines,
 	/** The batch's import ceiling (a gate passes its own bounds). */
 	ceiling: ImportCeiling = openImportCeiling(),
 ): Promise<MarcMappedRecord[]> {
@@ -536,7 +544,7 @@ function mapMarcFile(
 	bytes: Uint8Array,
 	entries: readonly MarcMapEntry[],
 	idSpec: MarcValueSpec | undefined,
-	errors: string[],
+	errors: ReportLines,
 	ceiling: ImportCeiling,
 ): MarcMappedRecord[] {
 	const mapped: MarcMappedRecord[] = [];
@@ -594,7 +602,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// CURRENT user id, so no payload can reach another user's staged uploads.
 	const dir = stagingDir(ctx.userId, String(o.key_dir ?? ''));
 
-	const errors: string[] = [];
+	const errors: ReportLines = [];
 	// Every .mrc entry resolved and MEASURED before a byte is read: a batch over
 	// the ceiling is refused here, having read and written nothing (RCD-23).
 	const staged = stageMarcBatch(dir, filesData, errors);

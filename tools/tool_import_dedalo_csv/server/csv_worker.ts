@@ -47,13 +47,21 @@ self.onmessage = (event: MessageEvent) => {
 			postMessage({ result: parseCsvDetailed(text, delimiter, ceiling, label, { keepRows }) });
 		}
 	} catch (error) {
-		// A typed refusal with an operator sentence (the import ceiling) crosses the
-		// thread boundary AS a refusal: the main thread re-raises it typed, so the
-		// operator reads the sentence, never an engine-fault message.
-		if (isDedaloError(error) && error.publicMessage !== undefined) {
-			postMessage({ refusal: error.publicMessage });
-			return;
-		}
-		postMessage({ error: error instanceof Error ? error.message : String(error) });
+		// The failure crosses the thread boundary: the main thread re-raises it.
+		return postMessage(workerFailure(error));
 	}
 };
+
+/**
+ * A worker failure as its reply. A typed refusal with an operator sentence (the
+ * import ceiling) crosses AS a refusal — the main thread re-raises it typed, so the
+ * operator reads the sentence, never an engine-fault message. An engine fault
+ * crosses AS THE ERROR VALUE (structured clone keeps its name, message and stack),
+ * never as text the worker made of it (P2-23): the request's one catch logs it while
+ * the wire answers the registered body.
+ */
+function workerFailure(error: unknown): { refusal: string } | { error: unknown } {
+	return isDedaloError(error) && error.publicMessage !== undefined
+		? { refusal: error.publicMessage }
+		: { error };
+}

@@ -114,7 +114,6 @@
 		"src/core/media/ingest/staging_quota.ts": 1,
 		"src/core/media/ingest/upload.ts": 6,
 		"src/core/media/jobs.ts": 13,
-		"src/core/media/pdf_ocr.ts": 1,
 		"src/core/media/processing.ts": 8,
 		"src/core/media/protection.ts": 16,
 		"src/core/media/tools/crop_coin_pair.ts": 1,
@@ -237,7 +236,7 @@
 		"src/diffusion/resolve/rdf_graph.ts": 1,
 		"src/diffusion/resolve/resolver.ts": 2,
 		"src/diffusion/runner.ts": 13,
-		"src/diffusion/targets/mariadb/delete_record.ts": 2,
+		"src/diffusion/targets/mariadb/delete_record.ts": 1,
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": 1,
 		"src/diffusion/targets/mediastore/media_copy_apply.ts": 4,
 		"src/diffusion/targets/mediastore/media_copy_worker.ts": 9,
@@ -262,7 +261,7 @@
 		"tools/tool_import_zotero/server/index.ts": 1,
 		"tools/tool_media_versions/server/media_versions.ts": 1,
 		"tools/tool_numisdata_acquisition/server/index.ts": 2,
-		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": 3,
+		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": 2,
 		"tools/tool_propagate_component_data/server/index.ts": 1,
 		"tools/tool_sitebuilder/server/daemon_client.ts": 8,
 		"tools/tool_sitebuilder/server/index.ts": 3,
@@ -275,8 +274,8 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 271,
-		"total": 864
+		"files": 270,
+		"total": 861
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": [
@@ -511,9 +510,9 @@
 			"0fdb7d567fc9"
 		],
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": [
-			"00ca3e381902",
 			"3d5f918e0912",
 			"7164a7098d11",
+			"7802242877be",
 			"7d5fced7e1ee",
 			"b66da311009b",
 			"e96b3d3e914c"
@@ -804,9 +803,9 @@
 		],
 		"src/core/media/ingest/upload.ts": [
 			"104ca4825a4b",
-			"17a8e00a0e0b",
 			"22ca5f84bebf",
 			"274445b3580d",
+			"7fde900add08",
 			"b77afecd38bf",
 			"f26ccc7ee53d"
 		],
@@ -824,9 +823,6 @@
 			"ec5aa4a56f40",
 			"fbcdb7343aa8",
 			"feb1e2af4706"
-		],
-		"src/core/media/pdf_ocr.ts": [
-			"558909482e97"
 		],
 		"src/core/media/processing.ts": [
 			"1e719b7c230c",
@@ -1217,9 +1213,9 @@
 			"a4dcbf0adee2"
 		],
 		"src/core/tools/background.ts": [
-			"418ccdd3131d",
-			"418ccdd3131d",
-			"dff9b356afdb"
+			"dff9b356afdb",
+			"e65093a4bf91",
+			"e65093a4bf91"
 		],
 		"src/core/tools/config.ts": [
 			"3bdaaa2fc4db",
@@ -1440,8 +1436,7 @@
 			"d5caa7bddc04"
 		],
 		"src/diffusion/targets/mariadb/delete_record.ts": [
-			"3fb678491ffa",
-			"9895cd4fab49"
+			"3fb678491ffa"
 		],
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": [
 			"24cb13c065e3"
@@ -1619,8 +1614,7 @@
 		],
 		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": [
 			"0c28b7564bb0",
-			"7b16f8724276",
-			"9f294e6c78c1"
+			"7b16f8724276"
 		],
 		"tools/tool_propagate_component_data/server/index.ts": [
 			"e87cad2b8543"
@@ -1662,7 +1656,7 @@
 		"tools/tool_time_machine/server/tool_time_machine.ts": [
 			"14ef5f66f662",
 			"2584f821de56",
-			"bb001f526840"
+			"2d1f12aa908d"
 		],
 		"tools/tool_transcription/server/index.ts": [
 			"01c2f571f96b",
@@ -1724,6 +1718,15 @@
 				"src/ai/rag/queue.ts"
 			],
 			"reason": "a failed vector-store write is classified, not swallowed: a non-retryable refusal (rag.dimension_mismatch) is thrown to the drain and parked under its code; a refused half is held so the other half still runs (audit P3-22)"
+		},
+		{
+			"files": [
+				"src/core/area_maintenance/widgets/publication_host_setup.ts",
+				"src/core/media/ingest/upload.ts",
+				"src/core/tools/background.ts",
+				"tools/tool_time_machine/server/tool_time_machine.ts"
+			],
+			"reason": "P2-23 moved console lines inside publication_host_setup, upload.ts (quarantinedRefusal helper), background.ts (logTerminalState prints the thrown value whole) and tool_time_machine.ts; count per file is unchanged, only fingerprints moved; pdf_ocr, delete_record and tool_ontology_parser shrink (total 864->861)"
 		}
 	]
 }

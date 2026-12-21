@@ -485,8 +485,10 @@ function storedDuplicateId(
 function fileItemId(id: unknown, dataTipo: string): number {
 	const numeric = Number(id);
 	if (Number.isSafeInteger(numeric) && numeric >= 1) return numeric;
-	throw new DedaloError('request.invalid_data', {
-		message: `a labelled iri item of '${dataTipo}' carries id '${String(id)}', which cannot pair its label frame (an integer >= 1 is required)`,
+	const sentence = `a labelled iri item of '${dataTipo}' carries id '${String(id)}', which cannot pair its label frame (an integer >= 1 is required)`;
+	throw new DedaloError('request.invalid', {
+		message: sentence,
+		publicMessage: sentence,
 		coordinates: { tipo: dataTipo },
 	});
 }

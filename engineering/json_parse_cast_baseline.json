@@ -80,7 +80,7 @@
 		"src/core/update/catalog_file.ts": 1,
 		"src/core/update/code_manifest.ts": 1,
 		"src/core/update/code_manifest_pin.ts": 2,
-		"src/core/update/code_update.ts": 3,
+		"src/core/update/code_update.ts": 2,
 		"src/core/update/image_update_channel.ts": 1,
 		"src/core/update/install_stamp.ts": 1,
 		"src/core/update/publication_manifest.ts": 1,
@@ -108,7 +108,7 @@
 	},
 	"summary": {
 		"files": 103,
-		"total": 149
+		"total": 148
 	},
 	"fingerprints": {
 		"src/ai/agent/loop.ts": [
@@ -383,8 +383,7 @@
 		],
 		"src/core/update/code_update.ts": [
 			"469190625b0c",
-			"8ba631bef2ea",
-			"f4faf82fa165"
+			"8ba631bef2ea"
 		],
 		"src/core/update/image_update_channel.ts": [
 			"97c903f46306"

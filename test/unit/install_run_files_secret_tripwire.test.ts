@@ -282,7 +282,15 @@ describe('install run files — the executor writes and prints no secret (b)', (
 			expect(consoleSeen.length).toBeGreaterThan(10);
 			expect(stateText).toContain('***');
 			expect(printed).toContain('***');
-			expect(stateText).toContain('hierarchy import failed');
+			// P2-23: the thrown text is the run's LOG line (redacted), never the state file's
+			expect(stateText).not.toContain('hierarchy import failed');
+			expect(
+				consoleSeen.some(
+					(line) =>
+						line.includes('run.failed') &&
+						line.includes('hierarchy import failed for user with password ***'),
+				),
+			).toBe(true);
 
 			expect(leaked(planText), 'plan file').toEqual([]);
 			expect(leaked(stateText), 'state file').toEqual([]);

@@ -29,7 +29,7 @@
  * it reads the next (one ceiling per file); a Zotero or MARC21 import resolves
  * the whole batch together (one ceiling per batch).
  *
- * THE REFUSAL is the operator's: `request.invalid_data` with a public sentence
+ * THE REFUSAL is the operator's: `request.invalid` (public disclosure) with a public sentence
  * naming the file, the count and the bound (and the key that raises it) —
  * nothing imported, the file can be split. Refused, never truncated: a cut
  * import would pass for the whole file.
@@ -86,7 +86,7 @@ export function importCeilingExceeded(
 	limit: number,
 ): DedaloError {
 	const sentence = importCeilingSentence(label, what, limit);
-	return new DedaloError('request.invalid_data', {
+	return new DedaloError('request.invalid', {
 		message: sentence,
 		publicMessage: sentence,
 		coordinates: { bound: what, limit },

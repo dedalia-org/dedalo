@@ -23,6 +23,8 @@
  * import action's return value.
  */
 
+import type { ReportIssue } from '../errors/report_issue.ts';
+
 /** One row/column the import rejected (failed) or accepted with a caveat (warning). */
 export interface ImportRowIssue {
 	/** The record the issue belongs to (0 when the row had no usable section_id). */
@@ -43,6 +45,12 @@ export interface ImportRowIssue {
 	code?: string;
 	label_key?: string;
 	details?: Record<string, unknown>;
+	/**
+	 * The failure behind a FIXED `msg` (P2-23): the registered body + request id
+	 * (src/core/errors/report_issue.ts) — the thrown value is in the server log,
+	 * never in `msg`. Today: a row whose transaction rolled back.
+	 */
+	error?: ReportIssue;
 }
 
 /** The outcome of importing ONE file. */
@@ -66,8 +74,12 @@ export interface ImportFileReport {
 	 * the row committed.
 	 */
 	warnings: ImportRowIssue[];
-	/** File-level errors (unreadable CSV, no mapped column, missing section_id column). */
-	errors: string[];
+	/**
+	 * File-level errors (unreadable CSV, no mapped column, missing section_id
+	 * column): an engine sentence, or — a refusal/failure caught for the file — a
+	 * REPORT ISSUE (src/core/errors/report_issue.ts; `subject` = the file name).
+	 */
+	errors: (string | ReportIssue)[];
 	/**
 	 * Operator-facing facts about the READ itself — today: "this file was not
 	 * UTF-8, it was read as windows-1252 and converted" (DATA-09).

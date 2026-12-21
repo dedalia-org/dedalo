@@ -39,6 +39,7 @@ import { projectRoot } from '../../config/env.ts';
 import type { BackupVerdict } from '../area_maintenance/backup.ts';
 import { isRegexWhitespace } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
 import { isLineTerminator, spacedRestStart } from '../install/text_scan.ts';
@@ -163,12 +164,36 @@ function check(
 	return entry;
 }
 
+/** A transport failure's class — its code (`ECONNREFUSED`, `ConnectionRefused`) or name: a token, never its text. */
+function transportFailureClass(error: unknown): string {
+	const code = (error as { code?: unknown } | null)?.code;
+	if (typeof code === 'string' && /^\w{1,40}$/.test(code)) return code;
+	const name = (error as { name?: unknown } | null)?.name;
+	return typeof name === 'string' && /^\w{1,40}$/.test(name) ? name : 'unknown error';
+}
+
+/**
+ * A probe that threw: the thrown value goes to the log with the issue's code and
+ * request id (reportIssue), and the check carries that issue — never the thrown text
+ * (a path, a git stderr line) (P2-23).
+ */
+function probeFailedDetail(error: unknown): string {
+	return `the probe failed (${loggedIssueRef(error)})`;
+}
+
+/** Log a thrown value as an issue; its reference for a check: `<code>[, request <id>]; the cause is in the server log`. */
+function loggedIssueRef(error: unknown): string {
+	const issue = reportIssue(error, { subsystem: 'update' });
+	const request = issue.request_id === '' ? '' : `, request ${issue.request_id}`;
+	return `${issue.code}${request}; the cause is in the server log`;
+}
+
 /** Run a probe that must never take the panel down; any throw becomes `unknown`. */
 function probe(id: string, run: () => StatusCheck): StatusCheck {
 	try {
 		return run();
 	} catch (error) {
-		return check(id, 'unknown', error instanceof Error ? error.message : String(error));
+		return check(id, 'unknown', probeFailedDetail(error));
 	}
 }
 
@@ -177,7 +202,7 @@ async function probeAsync(id: string, run: () => Promise<StatusCheck>): Promise<
 	try {
 		return await run();
 	} catch (error) {
-		return check(id, 'unknown', error instanceof Error ? error.message : String(error));
+		return check(id, 'unknown', probeFailedDetail(error));
 	}
 }
 
@@ -593,14 +618,7 @@ export function rootEntriesCheck(treeRoot: string = projectRoot): {
 			),
 		};
 	} catch (error) {
-		return {
-			entries: [],
-			check: check(
-				'root_entries',
-				'unknown',
-				error instanceof Error ? error.message : 'unreadable',
-			),
-		};
+		return { entries: [], check: check('root_entries', 'unknown', probeFailedDetail(error)) };
 	}
 }
 
@@ -688,7 +706,7 @@ async function readRestorePointListing(backupRoot: string): Promise<RestorePoint
 			return;
 		}
 		const name = names[index] as string;
-		const error = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+		const error = loggedIssueRef(outcome.reason);
 		reportDegraded('update', 'restore_point_unreadable', outcome.reason);
 		unreadable.push({ name, error });
 	});
@@ -743,11 +761,7 @@ async function restorePointsForPanel(
 		reportDegraded('update', 'restore_points_unreadable', error);
 		return {
 			points: [],
-			check: check(
-				'restore_points',
-				'unknown',
-				error instanceof Error ? error.message : 'unreadable',
-			),
+			check: check('restore_points', 'unknown', probeFailedDetail(error)),
 		};
 	}
 }
@@ -1618,8 +1632,13 @@ export async function advertisedUrlReachableCheck(
 	} catch (error) {
 		// Never reached an HTTP server at all: DNS, TLS, refused, timed out. This
 		// is the case `advertised_origin` half-guesses from the hostname alone.
-		const reason = error instanceof Error ? error.message : String(error);
-		return check(id, 'blocked', `the advertised origin did not answer: ${reason}`, url);
+		// the transport's text is the log's; the check names its class (P2-23)
+		return check(
+			id,
+			'blocked',
+			`the advertised origin did not answer (${transportFailureClass(error)}; ${loggedIssueRef(error)})`,
+			url,
+		);
 	}
 
 	if (response.ok || response.status === 206) return check(id, 'ok', undefined, url);

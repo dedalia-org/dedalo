@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import type { Subprocess } from 'bun';
 import { bootstrapMention, routeInstallerCommand } from '../../../config/units_refresh_command.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
+import { emit as logEvent } from '../../log/emit.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
 import {
 	type HostStepId,
@@ -846,9 +847,24 @@ function removeEmptyDir(dir: string): void {
 	}
 }
 
+/**
+ * The operator's sentence for a run that threw (P2-23): a refusal's own vetted
+ * sentence (hostRefuse / refuseInstall set it), else the registry sentence and
+ * the code — the thrown value itself is LOGGED (the structured log, already in this
+ * process through step_loop; the run's sink, redactConsole, redacts it to stderr).
+ */
+function failureMessage(error: unknown): string {
+	if (isDedaloError(error) && error.publicMessage !== undefined) return error.publicMessage;
+	logEvent({ severity: 'error', subsystem: 'install', event: 'host_run.failed', error });
+	const cause = isDedaloError(error)
+		? `${error.spec.message} (${error.code})`
+		: 'an unexpected error';
+	return `${cause} — the full error is on stderr`;
+}
+
 function failedOutcome(ctx: HostRunContext, error: unknown): HostExecutorOutcome {
 	const code = isDedaloError(error) ? error.code : 'install.step_failed';
-	const message = error instanceof Error ? error.message : String(error);
+	const message = failureMessage(error);
 	recordFailure(ctx, code, message);
 	if (ctx.currentStep !== null) emit(ctx, ctx.currentStep, 'failed', { message });
 	closeRun(ctx, 'failed');

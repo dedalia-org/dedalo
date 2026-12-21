@@ -255,7 +255,6 @@
 		"src/core/harvest/harvest.ts": 8,
 		"src/core/harvest/html_selection.ts": 4,
 		"src/core/harvest/interactive_limits.ts": 15,
-		"src/core/harvest/origin_limiter.ts": 1,
 		"src/core/harvest/pacing.ts": 5,
 		"src/core/harvest/refusals.ts": 1,
 		"src/core/harvest/robots.ts": 27,
@@ -350,7 +349,7 @@
 		"src/core/install/host/web/nginx.ts": 4,
 		"src/core/install/install_plan.ts": 29,
 		"src/core/install/install_probe_client.ts": 4,
-		"src/core/install/install_probe_failure.ts": 4,
+		"src/core/install/install_probe_failure.ts": 1,
 		"src/core/install/install_session.ts": 2,
 		"src/core/install/install_validation.ts": 8,
 		"src/core/install/installed_here.ts": 1,
@@ -461,7 +460,6 @@
 		"src/core/media/tools/subtitles.ts": 9,
 		"src/core/media/tools/transcription.ts": 1,
 		"src/core/media/tools/versions.ts": 4,
-		"src/core/media/wire_line.ts": 1,
 		"src/core/ontology/alias.ts": 1,
 		"src/core/ontology/cache_invalidation.ts": 4,
 		"src/core/ontology/cache_origins.ts": 7,
@@ -503,11 +501,11 @@
 		"src/core/publication_host/api_bundles.ts": 12,
 		"src/core/publication_host/bounded_dir.ts": 2,
 		"src/core/publication_host/bundle_writer.ts": 6,
-		"src/core/publication_host/drafts.ts": 23,
+		"src/core/publication_host/drafts.ts": 20,
 		"src/core/publication_host/engine_group.ts": 4,
 		"src/core/publication_host/host_status.ts": 16,
 		"src/core/publication_host/kit.ts": 4,
-		"src/core/publication_host/kit_build.ts": 5,
+		"src/core/publication_host/kit_build.ts": 3,
 		"src/core/publication_host/media_copy_status.ts": 4,
 		"src/core/publication_host/pair_command.ts": 2,
 		"src/core/publication_host/pair_flow.ts": 5,
@@ -920,8 +918,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 916,
-		"total": 3943
+		"files": 914,
+		"total": 3933
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -2564,9 +2562,6 @@
 			"exports:interactiveHolderState",
 			"exports:interactiveState"
 		],
-		"src/core/harvest/origin_limiter.ts": [
-			"types:LimiterRefusal"
-		],
 		"src/core/harvest/pacing.ts": [
 			"exports:MAX_FOREGROUND_WAIT_MS",
 			"exports:MIN_INTERVAL_MS",
@@ -3242,10 +3237,7 @@
 			"types:ProbeSpawn"
 		],
 		"src/core/install/install_probe_failure.ts": [
-			"exports:SUMMARY_MAX",
-			"exports:failureSummary",
-			"exports:maskCredentials",
-			"exports:tempFileFailureLog"
+			"exports:maskCredentials"
 		],
 		"src/core/install/install_session.ts": [
 			"exports:REVIEW_WRITE_COMMAND",
@@ -3938,9 +3930,6 @@
 			"exports:rebuildDerivedTiersAfterMasterDelete",
 			"exports:resolveMasterFingerprint"
 		],
-		"src/core/media/wire_line.ts": [
-			"exports:wireReason"
-		],
 		"src/core/ontology/alias.ts": [
 			"exports:clearAliasCaches"
 		],
@@ -4230,8 +4219,6 @@
 			"exports:DRAFTS_VERSION",
 			"exports:DRAFT_FIELDS",
 			"exports:DRAFT_HEREDOC_END",
-			"exports:DraftInvalid",
-			"exports:DraftsStoreError",
 			"exports:ONE_MACHINE_DRAFT_DIR",
 			"exports:draftEntity",
 			"exports:draftJson",
@@ -4245,8 +4232,7 @@
 			"exports:sameMachine",
 			"exports:standInDeclaration",
 			"exports:validateDraftsFile",
-			"types:DraftField",
-			"types:DraftsErrorReason"
+			"types:DraftField"
 		],
 		"src/core/publication_host/engine_group.ts": [
 			"exports:groupIsTheWayIn",
@@ -4281,9 +4267,7 @@
 		"src/core/publication_host/kit_build.ts": [
 			"exports:KITS_DIR",
 			"exports:KIT_JUDGE_TIMEOUT_MS",
-			"exports:KIT_UNRELEASED_DIGEST_DOMAIN",
-			"exports:KitBuildError",
-			"types:KitBuildReason"
+			"exports:KIT_UNRELEASED_DIGEST_DOMAIN"
 		],
 		"src/core/publication_host/media_copy_status.ts": [
 			"exports:COPY_MODE_WITHDRAWN",

@@ -13,6 +13,6 @@ export type HostRefusalCode =
 	| 'install.step_failed';
 
 /** Refuse with `detail` — the operator reads this sentence (never raw exception text). */
-export function hostRefuse(code: HostRefusalCode, detail: string): never {
-	throw new DedaloError(code, { message: detail, publicMessage: detail });
+export function hostRefuse(code: HostRefusalCode, detail: string, cause?: unknown): never {
+	throw new DedaloError(code, { message: detail, publicMessage: detail, cause });
 }

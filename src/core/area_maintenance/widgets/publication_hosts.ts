@@ -830,7 +830,7 @@ function registryField<T>(validate: () => T, prefix: string): T {
 	try {
 		return validate();
 	} catch (error) {
-		if (error instanceof RegistryError) refuseAction(`${prefix}${error.message}.`);
+		if (error instanceof RegistryError) refuseAction(`${prefix}${error.detail}.`);
 		throw error;
 	}
 }

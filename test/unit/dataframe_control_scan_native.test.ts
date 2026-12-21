@@ -46,7 +46,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { dataframeControlScan } from '../../src/core/area_maintenance/widgets/dataframe_control.ts';
 import { MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { isErrorCode } from '../../src/core/errors/registry.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
 
 /** Private scratch clone — the ONLY table this file writes to. */
 const TABLE = 'matrix_ts_test_dfscan';
@@ -155,7 +160,8 @@ type ScanResult = {
 		batches: number;
 	}[];
 	uncovered: string[];
-	errors: string[];
+	/** Fixed sentences, and the ReportIssue of a caught fix failure (P2-23). */
+	errors: (string | { subject?: string; code?: string; request_id?: unknown })[];
 };
 
 async function scan(
@@ -579,7 +585,16 @@ describe('dataframeControlScan — fix mode', () => {
 			fixed: 0,
 		});
 		expect(result.errors).toHaveLength(1);
-		expect(result.errors[0] ?? '').toContain(`${TABLE} ${SECTION_TIPO}_900001 | fix failed:`);
+		// The failed row is named; the thrown text goes to the log, the report carries the
+		// registered body + request id (P2-23 — never raw exception text).
+		const issue = result.errors[0] as Exclude<(typeof result.errors)[number], string>;
+		expect(typeof issue).toBe('object');
+		expect(issue.subject).toBe(`${TABLE} ${SECTION_TIPO}_900001 | fix failed`);
+		expect(isErrorCode(issue.code), String(issue.code)).toBe(true);
+		expect(typeof issue.request_id).toBe('string');
+		expect(JSON.stringify(result.errors, withoutDebug)).not.toContain(
+			'Refusing unknown matrix table',
+		);
 		expect(await readRelation(900001)).toEqual(before);
 	});
 });

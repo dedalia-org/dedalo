@@ -44,6 +44,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { pgLiteral, pgLiteralList } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { isReportIssue, reportEntryText } from '../errors/report_issue.ts';
 import { CORE_ONTOLOGY_TLDS } from '../ontology/core_tlds.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { SEED_DUMP_PATH } from './paths.ts';
@@ -56,7 +57,7 @@ import {
 	runPsql,
 	runPsqlScript,
 } from './pg_exec.ts';
-import { refuseInstall } from './refuse.ts';
+import { refuseInstall, refuseInstallOnFailure } from './refuse.ts';
 
 /** The seed restore's application_name — what a resume looks for on the server. */
 export const SEED_APP_NAME = 'dedalo_install_seed';
@@ -117,6 +118,7 @@ async function targetIsEmpty(conn: DbConnDescriptor): Promise<boolean> {
 /** One returned (never thrown) store error as text. */
 function errorText(error: unknown): string {
 	if (typeof error === 'string') return error;
+	if (isReportIssue(error)) return reportEntryText(error);
 	return error instanceof Error ? error.message : JSON.stringify(error);
 }
 
@@ -224,11 +226,7 @@ export async function restoreSeed(
 				{ mode: 0o600, flag: 'wx' },
 			);
 		} catch (error) {
-			refuseInstall(
-				'install.step_failed',
-				`Cannot read/decompress seed: ${(error as Error).message}`,
-				error,
-			);
+			refuseInstallOnFailure('install.step_failed', 'Cannot read/decompress seed', error);
 		}
 		const restore = await runPsql(
 			connection,

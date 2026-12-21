@@ -35,6 +35,7 @@ import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { isReportIssue } from '../../src/core/errors/report_issue.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
@@ -697,9 +698,14 @@ describe('a mid-record failure leaves NO half-written record', () => {
 				),
 		);
 		rememberBulkProcess(report.bulkProcessId);
-		expect(report.failed.map((entry) => entry.msg).join('\n')).toContain(
-			'the record was not written',
+		expect(report.failed.map((entry) => entry.msg)).toContain(
+			'IGNORED: the record was not written',
 		);
+		// P2-23: the rollback's cause rides the line as its report issue, never in `msg`.
+		const rolledBack = report.failed.find(
+			(entry) => entry.msg === 'IGNORED: the record was not written',
+		);
+		expect(isReportIssue(rolledBack?.error)).toBe(true);
 
 		const table = (await getMatrixTableFromTipo(SECTION)) ?? TABLE;
 		const record = await readMatrixRecord(table, SECTION, ROLLBACK_ID);

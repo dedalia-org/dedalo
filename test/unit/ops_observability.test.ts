@@ -316,7 +316,16 @@ describe('admin counters endpoint (S2-37, fail-closed)', () => {
 		});
 		const payload = await collectOpsCounters();
 		expect(payload.ops_test_gauge).toEqual({ answer: 42 });
-		// A broken gauge reports its error — it must never take the endpoint down.
-		expect((payload.ops_test_broken_gauge as { error: string }).error).toBe('subsystem down');
+		// A broken gauge reports its error — it must never take the endpoint down. The
+		// report carries the registered body + request id, never the thrown text (P2-23);
+		// the replacer drops the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a
+		// developer's opt-in ladder, never production).
+		const broken = (payload.ops_test_broken_gauge as { error: Record<string, unknown> }).error;
+		expect(broken.code).toBe('internal.unexpected');
+		expect(broken.subject).toBe('ops_test_broken_gauge');
+		expect(typeof broken.request_id).toBe('string');
+		expect(
+			JSON.stringify(payload, (key, value) => (key === 'debug' ? undefined : value)),
+		).not.toContain('subsystem down');
 	});
 });

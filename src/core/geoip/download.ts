@@ -132,7 +132,12 @@ export function quarantineCountryDb(mmdbPath: string): string | null {
 export interface GeoipDownloadResult {
 	ok: boolean;
 	mmdbPath?: string;
-	error?: string;
+	/**
+	 * Why it failed: the thrown VALUE (or an engine sentence when nothing threw) —
+	 * for the consumer's LOG only (ensure.ts warns with it), never its text as data
+	 * (P2-23).
+	 */
+	error?: unknown;
 }
 
 /**
@@ -469,7 +474,7 @@ export async function downloadCountryDb(
 	try {
 		assertTlsVerificationOn();
 	} catch (error) {
-		return { ok: false, error: (error as Error).message };
+		return { ok: false, error };
 	}
 
 	const paths = downloadPaths(dir, deps.scratchToken);
@@ -484,11 +489,12 @@ export async function downloadCountryDb(
 	try {
 		mkdirSync(dir, { recursive: true });
 	} catch (error) {
-		return { ok: false, error: `cannot create geoip dir: ${(error as Error).message}` };
+		// The fs error names the directory itself (`EACCES: …, mkdir '<dir>'`) in the log.
+		return { ok: false, error };
 	}
 	sweepStaleScratch(dir);
 
-	let lastError = 'no candidate URL';
+	let lastError: unknown = 'no candidate URL';
 	for (const url of urls) {
 		const attempt = await attemptCandidate(url, paths, pinToDbip, fetchFile, decompress);
 		if (attempt.ok) return { ok: true, mmdbPath };
@@ -514,7 +520,7 @@ async function attemptCandidate(
 	pinToDbip: boolean,
 	fetchFile: (url: string, destPath: string, pinToDbip: boolean) => Promise<number>,
 	decompress: (srcPath: string, destPath: string) => Promise<number>,
-): Promise<{ ok: true } | { ok: false; error: string; notFound: boolean }> {
+): Promise<{ ok: true } | { ok: false; error: unknown; notFound: boolean }> {
 	const { gzPath, partPath, sidecarPartPath } = paths;
 	try {
 		await fetchFile(url, gzPath, pinToDbip);
@@ -528,7 +534,7 @@ async function attemptCandidate(
 		safeRemove(sidecarPartPath);
 		return {
 			ok: false,
-			error: (error as Error).message,
+			error,
 			notFound: (error as { notFound?: boolean }).notFound === true,
 		};
 	}

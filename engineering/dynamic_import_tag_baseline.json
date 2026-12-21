@@ -1060,7 +1060,7 @@
 			"f0a7ebb98a63"
 		],
 		"src/core/install/tui_loader.ts": [
-			"39b0ec0fe745"
+			"10326aeb70fa"
 		],
 		"src/core/media/component_emit.ts": [
 			"0b4eeaf5cbc6",
@@ -2285,6 +2285,12 @@
 				"src/server.ts"
 			],
 			"reason": "counter-store repoint: server.ts boot gauge/counter imports moved from lazy counters.ts loads to one static counter_store.ts import, which rewrote the enclosing boot statements' text; sites unchanged, count conserved or lower"
+		},
+		{
+			"files": [
+				"src/core/install/tui_loader.ts"
+			],
+			"reason": "P2-23 tui_loader.ts fullScreenFailure keeps the thrown value as a cause instead of its text; the one untagged dynamic import there moved, count unchanged at 1 (total 1478 unchanged)"
 		}
 	]
 }

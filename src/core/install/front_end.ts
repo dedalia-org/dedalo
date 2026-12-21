@@ -316,7 +316,9 @@ export function writeAnswersFile(path: string, answers: InstallAnswers): string 
 	try {
 		writeFileAtomic(target, `${JSON.stringify(answersFileOf(answers), null, 2)}\n`);
 	} catch (error) {
-		return `--write-answers: ${path}: ${(error as Error).message}`;
+		// The operator's line keeps the path + errno, never the thrown text (P2-23).
+		const errno = (error as NodeJS.ErrnoException).code ?? 'unknown error';
+		return `--write-answers: ${path}: could not be written (${errno})`;
 	}
 	return null;
 }

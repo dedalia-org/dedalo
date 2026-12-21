@@ -89,6 +89,7 @@ import {
 	holdRecordAvComponents,
 } from '../../../src/core/media/av_component_claim.ts';
 import { restoreDeletedSectionMediaFiles } from '../../../src/core/media/file_ops.ts';
+import { wireReason } from '../../../src/core/media/wire_line.ts';
 import {
 	effectiveSaveLang,
 	getColumnNameByModel,
@@ -620,12 +621,14 @@ export async function restoreSectionMedia(
 		}
 		return outcome.errors;
 	} catch (error) {
-		// Never fail a landed restore on the file half — say it loudly instead.
-		const message = error instanceof Error ? error.message : String(error);
+		// Never fail a landed restore on the file half — say it loudly instead: the
+		// thrown value (an fs error names a path) to the log, the error system's
+		// sentence to the caller's report (P2-23).
 		console.error(
-			`[tool_time_machine] media restore for ${sectionTipo}/${sectionId} FAILED: ${message}`,
+			`[tool_time_machine] media restore for ${sectionTipo}/${sectionId} FAILED:`,
+			error,
 		);
-		return [message];
+		return [`media restore failed: ${wireReason(error)}`];
 	}
 }
 

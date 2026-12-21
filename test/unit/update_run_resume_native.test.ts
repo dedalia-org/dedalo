@@ -480,7 +480,12 @@ describe('failure exits', () => {
 			outcome: 'skipped',
 			evidence: { not_run: true },
 		});
-		expect(String(journal.note)).toContain('ENOSPC');
+		// P2-23: the journal names the failure and points at the log — the thrown
+		// text (ENOSPC on the sentinel) went to the server log, never the journal.
+		expect(String(journal.note)).toContain(
+			'the code sentinel could not be set to needs_restore (the needs-restore flip failed (see the server log))',
+		);
+		expect(JSON.stringify(journal)).not.toContain('ENOSPC');
 		expect(w.rolledBack).toBe(1);
 	});
 

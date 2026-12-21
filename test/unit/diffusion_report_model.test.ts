@@ -287,6 +287,29 @@ describe('errors', () => {
 		expect(model.issues.groups[0].ids).toEqual(['test6099:1204', 'test6099:1207']);
 	});
 
+	test('caught failures arrive as the registered sentence + code and still group by column (P2-23)', () => {
+		// src/diffusion/report_line.ts: the runner's `<tipo>:<id> <column>: <message>`
+		// line carries the registry sentence + code, never the thrown text — so the
+		// same failure on many records is ONE group (a raw driver message varied).
+		const vetted =
+			'An unexpected error occurred (internal.unexpected) — row SKIPPED (field could not be resolved; previous publication kept; retried by the next run)';
+		const model = build_report_model(
+			chunk({
+				state: 'completed',
+				result: {
+					ok: true,
+					msg: 'Partial',
+					errors: [`test6099:1204 title: ${vetted}`, `test6099:1207 title: ${vetted}`],
+				},
+			}),
+			{},
+		);
+		expect(model.issues.groups).toHaveLength(1);
+		expect(model.issues.groups[0].text).toBe(`title: ${vetted}`);
+		expect(model.issues.groups[0].count).toBe(2);
+		expect(model.issues.groups[0].ids).toEqual(['test6099:1204', 'test6099:1207']);
+	});
+
 	test('job-level errors stay distinguishable from run errors', () => {
 		const model = build_report_model(
 			chunk({

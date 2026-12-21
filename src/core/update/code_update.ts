@@ -1981,26 +1981,32 @@ async function runRetiredEnvRenameEntry(
 		child.exited,
 	]);
 	const parsed = parseRetiredEnvRenameReport(stdout, exitCode);
-	if (typeof parsed === 'string') {
+	if ('failure' in parsed) {
 		return refuseUpdate(
 			'update.refused',
 			'Error. The new release could not check the configuration for retired keys — nothing was swapped',
-			new Error(`retired-key rename: ${parsed}\n${stderr.trim()}`),
+			new Error(`retired-key rename: ${parsed.failure}\n${stderr.trim()}`, { cause: parsed.cause }),
 		);
 	}
-	return parsed;
+	return parsed.report;
 }
 
-/** The entry's last stdout line as its report, or why it is not one. */
+/**
+ * The entry's last stdout line as its report, or why it is not one: an engine
+ * sentence plus, for a parse failure, the parser's error VALUE as the refusal's
+ * log-only cause (P2-23: never its text as data).
+ */
 function parseRetiredEnvRenameReport(
 	stdout: string,
 	exitCode: number,
-): RetiredEnvRenameReport | string {
-	if (exitCode !== 0) return `exit ${exitCode}`;
+): { report: RetiredEnvRenameReport } | { failure: string; cause?: unknown } {
+	if (exitCode !== 0) return { failure: `exit ${exitCode}` };
 	try {
-		return JSON.parse(stdout.trim().split('\n').pop() ?? '') ?? 'no report';
+		const report: unknown = JSON.parse(stdout.trim().split('\n').pop() ?? '');
+		if (report === null || typeof report !== 'object') return { failure: 'no report' };
+		return { report: report as RetiredEnvRenameReport };
 	} catch (error) {
-		return errorText(error);
+		return { failure: 'the last stdout line is not JSON', cause: error };
 	}
 }
 

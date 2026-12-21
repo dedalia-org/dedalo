@@ -291,7 +291,9 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 			expect(report.created).toEqual([]);
 			expect(report.updated).toEqual([]);
 			expect(report.rows_total).toBe(keyless + blanks);
-			const skippedLines = report.errors.filter((line) => /^Row \d+: SKIPPED/.test(line));
+			const skippedLines = report.errors.filter(
+				(line) => typeof line === 'string' && /^Row \d+: SKIPPED/.test(line),
+			);
 			expect(skippedLines).toHaveLength(CSV_REPORT_ROW_LINES_MAX);
 			// the FIRST rows are listed, in file order (row 2 is the first data row)
 			expect(skippedLines[0]).toStartWith('Row 2: SKIPPED');

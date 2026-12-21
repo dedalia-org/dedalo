@@ -39,6 +39,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { isErrorCode } from '../../src/core/errors/registry.ts';
 import { connFromConfig, type DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
 import { restoreSnapshots, snapshotTableRows } from '../../src/core/ontology/ontology_update.ts';
 import {
@@ -50,12 +51,31 @@ import {
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { startPowerLossModel } from '../helpers/power_loss_model.ts';
 
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
+
 const TIPO_A = 'zzt04';
 const TIPO_B = 'zzt04b';
 const IDS = [904001, 904002, 904003];
 
 let workDir = '';
 let conn: DbConnDescriptor;
+
+/**
+ * The report holds the ReportIssue of a caught failure of `subject` (P2-23): it names the
+ * step, carries a registered code and a request id — the thrown / stderr text is the
+ * log's, so `raw` (a fragment of it) appears nowhere in the report.
+ */
+function expectIssue(errors: readonly unknown[], subject: string, raw: string): void {
+	const issue = errors.find(
+		(entry) => typeof entry === 'object' && (entry as { subject?: unknown }).subject === subject,
+	) as Record<string, unknown> | undefined;
+	expect(issue, JSON.stringify(errors)).toBeDefined();
+	expect(isErrorCode(issue?.code), String(issue?.code)).toBe(true);
+	expect(typeof issue?.request_id).toBe('string');
+	expect(JSON.stringify(errors, withoutDebug)).not.toContain(raw);
+}
 /** Read-only scratch dirs (the failing-sink injection); made writable again before the sweep. */
 const readOnlyDirs: string[] = [];
 
@@ -166,7 +186,7 @@ describe('buildRecoveryVersionFile', () => {
 
 		expect(response.ok).toBe(false);
 		expect(response.msg).toBe('Error. pg_dump failed building the recovery file');
-		expect(response.errors[0]?.startsWith('pg_dump failed:')).toBe(true);
+		expectIssue(response.errors, 'pg_dump', 'does not exist');
 		expect(response.file_size).toBeUndefined();
 
 		// D9 FIXED 2026-08-09 (.part + rename): the dump streams to `<out>.part`
@@ -285,7 +305,7 @@ describe('buildRecoveryVersionFile', () => {
 
 		expect(response.ok).toBe(false);
 		expect(response.msg).toBe('Error. Request failed [build_recovery_version_file]');
-		expect(response.errors.some((line) => line.includes('EACCES'))).toBe(true);
+		expectIssue(response.errors, 'build_recovery_version_file', 'EACCES');
 		expect(response.file_size).toBeUndefined();
 		expect(readFileSync(outFile)).toEqual(previous);
 		expect(readdirSync(dir)).toEqual(['slot.sql.gz']);
@@ -408,7 +428,7 @@ describe('restoreDdOntologyRecoveryFromFile', () => {
 
 		expect(response.ok).toBe(false);
 		expect(response.msg).toBe('Error. Request failed [restore_dd_ontology_recovery_from_file]');
-		expect(response.errors[0]?.startsWith('psql restore failed:')).toBe(true);
+		expectIssue(response.errors, 'psql restore', 'syntax error');
 		expect(existsSync(outFile.slice(0, -'.gz'.length))).toBe(false);
 	}, 60_000);
 
@@ -420,7 +440,8 @@ describe('restoreDdOntologyRecoveryFromFile', () => {
 		expect(response.ok).toBe(false);
 		expect(response.msg).toBe('Error. Request failed [restore_dd_ontology_recovery_from_file]');
 		expect(response.errors.length).toBe(1);
-		expect(response.errors[0]?.startsWith('psql restore failed:')).toBe(false);
+		// the gunzip step's own issue, not psql's
+		expectIssue(response.errors, 'restore_dd_ontology_recovery_from_file', 'incorrect header');
 		expect(existsSync(outFile.slice(0, -'.gz'.length))).toBe(false);
 	}, 60_000);
 });

@@ -133,6 +133,37 @@ const ADDRESS_REFUSAL_REASONS: ReadonlySet<string> = new Set(
 		.map(([reason]) => reason),
 );
 
+/** The transport's own `security.outbound_failed` reasons, beside the refusal table's keys. */
+type TransportFailureReason =
+	| 'body_cap'
+	| 'idle'
+	| 'redirect'
+	| 'timeout'
+	| 'aborted'
+	| 'transport';
+
+const OUTBOUND_FAILURE_REASONS: ReadonlySet<string> = new Set<string>([
+	...Object.keys(SSRF_REFUSAL_KINDS),
+	...([
+		'body_cap',
+		'idle',
+		'redirect',
+		'timeout',
+		'aborted',
+		'transport',
+	] satisfies TransportFailureReason[]),
+]);
+
+/**
+ * A door failure's REASON token, checked against this guard's closed set (the refusal
+ * table and the transport's own): what a reader may name on an operator sentence. The
+ * coordinates it rides in are log text (P2-23) — a reason outside the set is not named.
+ */
+export function outboundFailureReason(coordinates: unknown): string | undefined {
+	const reason = (coordinates as { reason?: unknown } | null | undefined)?.reason;
+	return typeof reason === 'string' && OUTBOUND_FAILURE_REASONS.has(reason) ? reason : undefined;
+}
+
 /** True when an error is this guard refusing an ADDRESS (see SSRF_REFUSAL_KINDS). */
 export function isAddressRefusal(error: unknown): boolean {
 	if (!isSsrfRefusal(error)) return false;
@@ -1295,7 +1326,10 @@ interface HopBudget {
 }
 
 /** Why a hop gave up: our deadline, the job being stopped, or the network. */
-function hopFailureReason(deadline: AbortSignal, job: AbortSignal | undefined): string {
+function hopFailureReason(
+	deadline: AbortSignal,
+	job: AbortSignal | undefined,
+): TransportFailureReason {
 	if (deadline.aborted) return 'timeout';
 	return job?.aborted === true ? 'aborted' : 'transport';
 }

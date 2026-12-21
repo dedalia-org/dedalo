@@ -70,6 +70,7 @@ import type {
 } from '../../../external/api/index.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import { type ApiNotice, DedaloError, isDedaloError, ok, specOf } from '../../errors/index.ts';
+import { type LimiterRefusal, limiterRefusalOf } from '../../harvest/origin_limiter.ts';
 import {
 	getModelByTipo,
 	getNode,
@@ -363,7 +364,7 @@ export async function searchFailed(
 		return await searchDegraded(requestId, error.service, error.kind);
 	}
 	if (isDedaloError(error) && error.code === 'rate.limited') {
-		return await searchBusy(requestId, service, error.coordinates?.reason);
+		return await searchBusy(requestId, service, limiterRefusalOf(error));
 	}
 	throw error;
 }
@@ -374,14 +375,18 @@ export async function searchFailed(
  * record path's `unavailable` status chip. Not logged per request: the door counts it
  * (`external_line_refusals`) — a full line refuses many callers at once.
  */
-async function searchBusy(requestId: string, service: string, reason: unknown): Promise<ApiResult> {
+async function searchBusy(
+	requestId: string,
+	service: string,
+	reason: LimiterRefusal | undefined,
+): Promise<ApiResult> {
 	const { externalSourceStatus } = await import('../../components/component_external/value.ts');
 	const spec = specOf('rate.limited');
 	const notice: ApiNotice = {
 		code: 'rate.limited',
 		label_key: spec.label_key,
 		retryable: spec.retryable,
-		details: { service, ...(typeof reason === 'string' ? { reason } : {}) },
+		details: { service, ...(reason === undefined ? {} : { reason }) },
 	};
 	const status = externalSourceStatus(service, 'unavailable');
 	return {

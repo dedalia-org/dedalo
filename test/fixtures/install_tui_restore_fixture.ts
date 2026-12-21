@@ -26,7 +26,11 @@
 import { writeFileSync } from 'node:fs';
 import { executeInstall } from '../../src/core/install/executor.ts';
 import { runInteractiveInstall } from '../../src/core/install/install_session.ts';
-import { openFullScreen, type TuiFrontEnd } from '../../src/core/install/tui_loader.ts';
+import {
+	fullScreenFailure,
+	openFullScreen,
+	type TuiFrontEnd,
+} from '../../src/core/install/tui_loader.ts';
 import { fakeHost, fakePlan, fakeTable } from '../helpers/install_fake_executor.ts';
 import { fakeProbes, thesaurusOffer } from '../helpers/install_plain_script.ts';
 
@@ -39,7 +43,7 @@ const opened = await openFullScreen({
 	version: '7.0.0-fixture',
 });
 if (opened.kind !== 'tui') {
-	process.stderr.write(`fixture: no UI (${opened.reason})\n`);
+	process.stderr.write(`fixture: no UI (${fullScreenFailure(opened.cause)})\n`);
 	process.exit(3);
 }
 const front: TuiFrontEnd = opened.front;

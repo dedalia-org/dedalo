@@ -169,6 +169,7 @@ import {
 } from '../../src/core/install/run_files_core.ts';
 import { ALREADY_COMPLETE_LINE } from '../../src/core/install/step_loop.ts';
 import { doneSummary } from '../../src/core/install/ui/screens/done.ts';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { BUILD_INFO_PATH } from '../../src/core/update/release_identity.ts';
 import {
 	asService,
@@ -3931,5 +3932,44 @@ describe('owner ruling E4: the Apache instance backend, through the installer', 
 		expect(outcome.message).toBeNull();
 		const nginx = await freshOn(UBUNTU_NGINX_LE, { files: new Map([[LIMIT, '0\n']]) });
 		expect(nginx.outcome.message).toBeNull();
+	});
+});
+
+describe('P2-23: a run that THROWS says a vetted sentence, never the thrown text', () => {
+	test('a plain Error from a command: the outcome names the failure and stderr — the raw words reach neither the outcome nor the state file', async () => {
+		const host = scratchHost(UBUNTU_NGINX_LE);
+		const { planFile } = productionPlan(UBUNTU_NGINX_LE);
+		const raw = 'planted EIO at /srv/secret-internal-path';
+		let thrown = false;
+		const logged: LogRecord[] = [];
+		const restore = setLogSink(() => (record) => {
+			logged.push(record);
+		});
+		try {
+			const { outcome } = await runHost(host, freshRequest(planFile), {
+				wrapRunner: (runner) => ({
+					run: async (request) => {
+						if (!thrown && request.argv.join(' ').includes('useradd')) {
+							thrown = true;
+							throw new Error(raw);
+						}
+						return runner.run(request);
+					},
+				}),
+			});
+			expect(thrown).toBe(true);
+			expect(outcome.exitCode).toBe(1);
+			expect(outcome.message).toBe('an unexpected error — the full error is on stderr');
+			expect(JSON.stringify(outcome)).not.toContain(raw);
+			const state = readFileSync(join(host.root, RUN_DIR, STATE_FILE), 'utf8');
+			expect(state).not.toContain(raw);
+			// the thrown value itself went to the run's log: the line's error, which the run's
+			// sink (redactConsole) hands on as its redacted stack text
+			expect(
+				logged.some((record) => record.kind === 'event' && String(record.error).includes(raw)),
+			).toBe(true);
+		} finally {
+			restore();
+		}
 	});
 });

@@ -39,7 +39,7 @@ import {
 	type NeighbourHit,
 } from '../../src/ai/identify/cluster.ts';
 import type { AccessFilter } from '../../src/core/identify/match.ts';
-import { parseProfile } from '../../src/core/identify/profile.ts';
+import { ProfileError, parseProfile } from '../../src/core/identify/profile.ts';
 import type { CriterionValue, IdentificationProfile } from '../../src/core/identify/types.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { markProcessesDir } from '../helpers/test_media_root.ts';
@@ -397,7 +397,7 @@ describe('clusterRecords — the threshold is the boundary, and it is echoed', (
 		expect(report.clusters.length).toBe(1);
 	});
 
-	test('a MALFORMED profile is a note carrying its message, not a destroyed run', async () => {
+	test('a MALFORMED profile is a note carrying the registered sentence, not a destroyed run', async () => {
 		const report = await clusterRecords({
 			sectionTipos: ['test3'],
 			principal: ADMIN,
@@ -406,11 +406,36 @@ describe('clusterRecords — the threshold is the boundary, and it is echoed', (
 			ports: portsFor({ '1-2': 0.95 }),
 			filterAccessible: allowAll,
 			loadProfile: async () => {
-				throw new Error('identification profile: unknown key ‘weigth’');
+				throw new ProfileError('unknown key ‘weigth’');
 			},
 		});
-		expect(report.notes.join(' ')).toContain('weigth');
+		// P2-23: the parser's verdict goes to the server log; the note names the
+		// section and carries identify.invalid_profile's sentence.
+		expect(report.notes).toHaveLength(1);
+		expect(report.notes[0]).toStartWith(
+			"section 'test3' has an unusable identification profile (The identification profile is invalid",
+		);
+		expect(JSON.stringify(report)).not.toContain('weigth');
 		expect(report.clusters.length).toBe(1); // the image leg still answered
+	});
+
+	test('a profile READ that throws is a note with the generic sentence, never the text', async () => {
+		const report = await clusterRecords({
+			sectionTipos: ['test3'],
+			principal: ADMIN,
+			records: [rec(1), rec(2)],
+			imageThreshold: 0.9,
+			ports: portsFor({ '1-2': 0.95 }),
+			filterAccessible: allowAll,
+			loadProfile: async () => {
+				throw new Error('connect ECONNREFUSED /srv/private/pg.sock');
+			},
+		});
+		expect(report.notes[0]).toStartWith(
+			"section 'test3' has an unusable identification profile (An unexpected error occurred",
+		);
+		expect(JSON.stringify(report)).not.toContain('/srv/private');
+		expect(report.clusters.length).toBe(1);
 	});
 });
 

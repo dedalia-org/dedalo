@@ -115,7 +115,8 @@ describe('explicit ids and the record counter (RCX-079)', () => {
 			await refusal(() =>
 				assertExplicitIdHeadroom(TABLE, SECTION, current + EXPLICIT_ID_MAX_GAP + 1, { door }),
 			),
-		).toBe('request.invalid_data');
+			// public since WC-2026-12-20-import-refusals-public (the operator's repair sentence)
+		).toBe('request.invalid');
 		expect(
 			await refusal(() =>
 				assertExplicitIdHeadroom(TABLE, SECTION, current + EXPLICIT_ID_MAX_GAP, { door }),

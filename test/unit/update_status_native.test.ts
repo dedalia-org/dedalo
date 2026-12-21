@@ -36,6 +36,7 @@ import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { projectRoot } from '../../src/config/env.ts';
 import { WRITABLE_ROOTS_MANIFEST_FORMAT } from '../../src/config/writable_roots.ts';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';
 import { detectDeploymentChannel } from '../../src/core/update/channel.ts';
@@ -803,12 +804,33 @@ describe('the advertised release URL is probed, and the failure NAMES the layer'
 		expect(check.detail).not.toContain('not routing');
 	});
 
-	test('no answer at all blames the origin, and reports why', async () => {
-		const { impl } = fakeFetch(new Error('getaddrinfo ENOTFOUND example.test'));
-		const check = await advertisedUrlReachableCheck(RELEASES, impl);
-		expect(check.state).toBe('blocked');
-		expect(check.detail).toContain('did not answer');
-		expect(check.detail).toContain('ENOTFOUND');
+	test('no answer at all blames the origin, and reports why — its code, never its text (P2-23)', async () => {
+		const RAW = 'getaddrinfo ENOTFOUND example.test via /srv/private/resolv.conf';
+		const logged: LogRecord[] = [];
+		const restore = setLogSink(() => (record) => {
+			logged.push(record);
+		});
+		try {
+			const coded = fakeFetch(Object.assign(new Error(RAW), { code: 'ENOTFOUND' }));
+			const check = await advertisedUrlReachableCheck(RELEASES, coded.impl);
+			expect(check.state).toBe('blocked');
+			expect(check.detail).toContain('did not answer (ENOTFOUND;');
+			expect(check.detail).not.toContain('/srv/private');
+			// no code: the error's class names it
+			const bare = fakeFetch(new TypeError(RAW));
+			const named = await advertisedUrlReachableCheck(RELEASES, bare.impl);
+			expect(named.detail).toContain('did not answer (TypeError;');
+			expect(named.detail).not.toContain('getaddrinfo');
+			// the check names the logged issue; the operator keeps the text in the server log
+			// (reportIssue's line carries the thrown value as its typed issue's cause)
+			expect(named.detail).toContain('internal.unexpected');
+			const causes = logged.flatMap((record) =>
+				record.kind === 'event' ? [(record.error as { cause?: unknown } | undefined)?.cause] : [],
+			);
+			expect(causes.some((cause) => cause instanceof Error && cause.message === RAW)).toBe(true);
+		} finally {
+			restore();
+		}
 	});
 
 	test('nothing published is UNKNOWN, never a false green', async () => {

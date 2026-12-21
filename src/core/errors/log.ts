@@ -24,6 +24,20 @@ export interface LogErrorContext {
 	/** The `[subsystem]` tag; defaults to the code's domain. */
 	readonly subsystem?: string;
 	readonly requestId?: string;
+	/**
+	 * The REPORTING site's own k=v fields, beside the error's coordinates (a report issue's
+	 * item: its record, column, subject) — a background run has no request id, so these
+	 * are what match a report line to its log line. Log-only, sanitized like coordinates.
+	 */
+	readonly fields?: Readonly<Record<string, string | number>>;
+}
+
+/** The line's k=v fields: the error's coordinates, then the reporting site's. */
+function lineFields(
+	error: DedaloError,
+	ctx: LogErrorContext,
+): Readonly<Record<string, string | number>> | undefined {
+	return ctx.fields === undefined ? error.coordinates : { ...error.coordinates, ...ctx.fields };
 }
 
 /** `[<subsystem>] <code> k=v … [req <id>]` — the line logError emits, every value sanitized. */
@@ -32,7 +46,7 @@ export function formatErrorLine(error: DedaloError, ctx: LogErrorContext = {}): 
 		severity: error.spec.severity,
 		subsystem: ctx.subsystem ?? (error.code.split('.')[0] as string),
 		event: error.code,
-		fields: error.coordinates,
+		fields: lineFields(error, ctx),
 		requestId: ctx.requestId,
 	});
 }
@@ -45,7 +59,7 @@ export function logError(error: DedaloError, ctx: LogErrorContext = {}): void {
 		severity,
 		subsystem: ctx.subsystem ?? (error.code.split('.')[0] as string),
 		event: error.code,
-		fields: error.coordinates,
+		fields: lineFields(error, ctx),
 		requestId: ctx.requestId,
 		// `info` is traffic (an expired session), not a fault: the line only, no stack.
 		error: severity === 'info' ? undefined : error,

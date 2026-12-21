@@ -97,6 +97,7 @@ import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import type { PublicationPlan } from '../../plan/types.ts';
+import { reportFailureText } from '../../report_line.ts';
 import { applyTableState, markerStoreBase } from '../mediastore/media_index.ts';
 import {
 	boundedStatement,
@@ -914,9 +915,13 @@ export function ghostRecheck(
 	return async (sectionTipo, ids, ghost) => {
 		const override = await overrideOf(sectionTipo, ghostTargetMatch(ghost));
 		if (isUnjudgeable(override)) {
-			// fail closed (RCZ-178): stillGhosts reports the group in `failed`, removes nothing
+			// fail closed (RCZ-178): stillGhosts reports the group in `failed`, removes nothing.
+			// An engine-authored sentence naming the element: the public message of a public
+			// code, so the report line (reportFailureText) carries it.
+			const sentence = `element ${override.unjudgeable} does not compile — its table-level override cannot be read`;
 			throw new DedaloError('diffusion.plan_compile_failed', {
-				message: `element ${override.unjudgeable} does not compile — its table-level override cannot be read`,
+				message: sentence,
+				publicMessage: sentence,
 			});
 		}
 		return recordPublicationVerdicts(sectionTipo, ids, override);
@@ -955,8 +960,13 @@ async function stillGhosts(
 				if (ghostReason(verdicts.get(ghost.section_id)) !== null) kept.push(ghost);
 			}
 		} catch (error) {
+			// The thrown value goes to the log; the report line carries the registered sentence (P2-23).
+			const failure = reportFailureText(error, {
+				subsystem: 'public_tier',
+				coordinates: { target: first.target, section_tipo: first.section_tipo, stage: 'recheck' },
+			});
 			outcome.failed.push(
-				`${first.store} ${first.target} ${first.section_tipo}: verdict re-check failed — ${group.length} ghost(s) left (${error instanceof Error ? error.message : String(error)})`,
+				`${first.store} ${first.target} ${first.section_tipo}: verdict re-check failed — ${group.length} ghost(s) left (${failure})`,
 			);
 		}
 	}
@@ -1028,8 +1038,18 @@ async function unpublishOneGhost(
 			outcome.removed++;
 		}
 	} catch (error) {
+		// fs/driver text (paths) goes to the log; the line carries the registered sentence (P2-23).
+		const failure = reportFailureText(error, {
+			subsystem: 'public_tier',
+			coordinates: {
+				target: ghost.target,
+				section_tipo: ghost.section_tipo,
+				section_id: ghost.section_id,
+				stage: 'unpublish_ghost',
+			},
+		});
 		outcome.failed.push(
-			`${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: ${error instanceof Error ? error.message : String(error)}`,
+			`${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: ${failure}`,
 		);
 	}
 }
@@ -1078,9 +1098,12 @@ async function flushGhostDirectories(
 		try {
 			await syncPathAsync(dir, true);
 		} catch (error) {
-			outcome.failed.push(
-				`file ghosts: directory fsync ${dir}: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			// The fs text goes to the log; the line names the directory and the registered sentence (P2-23).
+			const failure = reportFailureText(error, {
+				subsystem: 'public_tier',
+				coordinates: { dir, stage: 'directory_fsync' },
+			});
+			outcome.failed.push(`file ghosts: directory fsync ${dir}: ${failure}`);
 		}
 	}
 }

@@ -846,6 +846,16 @@ export function routeDefaults(
 }
 
 /**
+ * The reader's refusal as the plan prints it (P2-23): its own vetted sentence
+ * (hierarchy_manifest_format.ts refuse sets one on every rule), else the registry
+ * sentence and code — the log-only `message` never reaches the plan's `errors`. No log
+ * line here: this module stays config-free (run_files_core → install_probe_failure).
+ */
+function manifestRefusalSentence(error: DedaloError): string {
+	return error.publicMessage ?? `${error.spec.message} (${error.code})`;
+}
+
+/**
  * The vendored thesaurus offer (every non-core hierarchy.json entry), or `[]`
  * plus the reader's refusal sentence in `errors` — the plan REPORTS a missing
  * or invalid manifest (the CLI prints it, --plan exits 1) instead of throwing
@@ -855,8 +865,9 @@ export function offeredThesauri(errors: string[]): HierarchyMeta[] {
 	try {
 		return offeredHierarchies();
 	} catch (error) {
+		// swallow:probe the reader's refusal IS the answer — its sentence lands in `errors`, the plan prints it
 		if (!(error instanceof DedaloError)) throw error;
-		const sentence = error.publicMessage ?? error.message;
+		const sentence = manifestRefusalSentence(error);
 		if (!errors.includes(sentence)) errors.push(sentence);
 		return [];
 	}

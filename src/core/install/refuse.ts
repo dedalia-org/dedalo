@@ -13,6 +13,7 @@
  */
 
 import { DedaloError, type ErrorCode } from '../errors/index.ts';
+import { emit } from '../log/emit.ts';
 
 /**
  * Refuse one install step with a caller-readable sentence.
@@ -23,4 +24,24 @@ import { DedaloError, type ErrorCode } from '../errors/index.ts';
  */
 export function refuseInstall(code: ErrorCode, detail: string, cause?: unknown): never {
 	throw new DedaloError(code, { message: detail, publicMessage: detail, cause });
+}
+
+/**
+ * Refuse a step that a machine-side failure stopped (an fs write, a decompress): the
+ * operator reads `<sentence> (<errno or error class>) — the full error is on stderr`,
+ * and the thrown value is LOGGED whole (the structured log; the installer's sink redacts
+ * it to stderr) — never its text inside the refusal, which also lands in the run's state
+ * file (P2-23).
+ */
+export function refuseInstallOnFailure(code: ErrorCode, sentence: string, error: unknown): never {
+	emit({ severity: 'error', subsystem: 'install', event: 'step.failed', error });
+	refuseInstall(code, `${sentence} (${failureLabel(error)}) — the full error is on stderr`, error);
+}
+
+/** An errno code (`ENOSPC`), else the error's class name — a token, never its text. */
+function failureLabel(error: unknown): string {
+	const code = (error as { code?: unknown } | null)?.code;
+	if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) return code;
+	const name = (error as { name?: unknown } | null)?.name;
+	return typeof name === 'string' && /^\w+$/.test(name) ? name : 'unknown error';
 }

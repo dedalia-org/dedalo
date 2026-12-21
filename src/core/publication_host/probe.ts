@@ -94,6 +94,7 @@ import {
 	type GuardedFetchOptions,
 	isAddressRefusal,
 	isSsrfRefusal,
+	outboundFailureReason,
 	type PinnedHopDeps,
 	refusedRedirectLocation,
 } from '../security/ssrf_guard.ts';
@@ -463,7 +464,7 @@ function probeOptions(deps: ProbeDeps): GuardedFetchOptions {
  * guard's reason code is named as a fact; its message (which names the address) is not.
  */
 function addressDetail(error: unknown): string {
-	const reason = String((error as DedaloError).coordinates?.reason ?? 'address');
+	const reason = outboundFailureReason((error as DedaloError).coordinates) ?? 'address';
 	return `not a public host (${reason}): a private address, or a name that does not resolve to a public one`;
 }
 
@@ -472,7 +473,7 @@ function answerOfOutbound(coordinates: Readonly<Record<string, string | number>>
 	if (coordinates.reason === 'body_cap') return { status: 200 };
 	if (typeof coordinates.status === 'number') return { status: coordinates.status };
 	return {
-		unknown: `the public URL did not answer (${String(coordinates.reason ?? 'transport')})`,
+		unknown: `the public URL did not answer (${outboundFailureReason(coordinates) ?? 'transport'})`,
 	};
 }
 

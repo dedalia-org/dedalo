@@ -14,6 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { packIpv6 } from '../../src/core/security/ip_address.ts';
 import {
 	nat64DiscoveryState,
@@ -266,6 +267,46 @@ describe('localAsrProvider', () => {
 
 		expect(result.ok).toBe(false);
 		expect(result.msg).toContain('DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS');
+	});
+
+	test('P2-23: a THROWN failure answers the registered sentence; its text is the log line', async () => {
+		// The outcome rides the background poll's job result and the tool's failure:
+		// the raw text (a path, a host) belongs to the log only.
+		setExemption('true');
+		const raw = 'EACCES: permission denied, open /srv/private/audio.wav';
+		const logged: LogRecord[] = [];
+		const restoreSink = setLogSink(() => (record) => {
+			logged.push(record);
+		});
+		try {
+			const result = await localAsrProvider({
+				uri: 'http://192.168.1.20:9000/',
+				key: '',
+				engine: 'local_whisper',
+				quality: 'large-v3',
+				audioUrl: '',
+				audioPath: '/media/av/audio_tr/x.wav',
+				langTld2: 'es',
+				userId: 7,
+				entityName: 'myentity',
+				readFile: async () => {
+					throw new Error(raw);
+				},
+			});
+			expect(result).toEqual({
+				ok: false,
+				msg: 'A service this tool depends on is unavailable',
+			});
+			// the thrown value reached the log, as the cause of the site's typed issue
+			const causes = logged.flatMap((record) =>
+				record.kind === 'event' && record.line.includes('tool_transcription')
+					? [(record.error as { cause?: unknown } | undefined)?.cause]
+					: [],
+			);
+			expect(causes.some((cause) => cause instanceof Error && cause.message === raw)).toBe(true);
+		} finally {
+			restoreSink();
+		}
 	});
 });
 

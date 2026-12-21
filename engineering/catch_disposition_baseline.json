@@ -48,7 +48,7 @@
 		"src/core/api/handlers/dd_core_api/save.ts": 3,
 		"src/core/api/handlers/dd_core_api/start.ts": 2,
 		"src/core/api/handlers/dd_external_api.ts": 1,
-		"src/core/api/handlers/dd_identify_api.ts": 5,
+		"src/core/api/handlers/dd_identify_api.ts": 3,
 		"src/core/api/handlers/dd_mcp_api.ts": 4,
 		"src/core/api/handlers/dd_utils_api.ts": 1,
 		"src/core/api/handlers/media_action_context.ts": 1,
@@ -72,7 +72,7 @@
 		"src/core/area_maintenance/widgets/export_hierarchy.ts": 5,
 		"src/core/area_maintenance/widgets/media_control.ts": 2,
 		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": 1,
-		"src/core/area_maintenance/widgets/publication_api.ts": 4,
+		"src/core/area_maintenance/widgets/publication_api.ts": 2,
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": 5,
 		"src/core/area_maintenance/widgets/publication_hosts.ts": 9,
 		"src/core/area_maintenance/widgets/reconcile_status.ts": 1,
@@ -165,7 +165,7 @@
 		"src/core/install/host/tls_files.ts": 2,
 		"src/core/install/host/tls_trust.ts": 1,
 		"src/core/install/init_test.ts": 1,
-		"src/core/install/install_plan.ts": 2,
+		"src/core/install/install_plan.ts": 1,
 		"src/core/install/install_probe.ts": 1,
 		"src/core/install/install_probe_client.ts": 3,
 		"src/core/install/install_probe_failure.ts": 1,
@@ -233,7 +233,6 @@
 		"src/core/media/url_version.ts": 2,
 		"src/core/ontology/cache_invalidation.ts": 1,
 		"src/core/ontology/data_io_import.ts": 4,
-		"src/core/ontology/hierarchy_manifest_format.ts": 1,
 		"src/core/ontology/identifier_grammar.ts": 1,
 		"src/core/ontology/machine_name_reconcile.ts": 2,
 		"src/core/ontology/model_section.ts": 1,
@@ -372,7 +371,6 @@
 		"src/diffusion/export/ndjson_stream.ts": 1,
 		"src/diffusion/export/selection_cursor.ts": 2,
 		"src/diffusion/jobs/scheduler.ts": 6,
-		"src/diffusion/plan/compile.ts": 1,
 		"src/diffusion/plan/virtual_tree.ts": 1,
 		"src/diffusion/project/global_table.ts": 1,
 		"src/diffusion/resolve/external_value.ts": 1,
@@ -413,7 +411,6 @@
 		"tools/tool_export/server/spool_reader.ts": 5,
 		"tools/tool_export/server/writers/index.ts": 1,
 		"tools/tool_export/server/writers/media_zip.ts": 9,
-		"tools/tool_import_dedalo_csv/server/csv_worker.ts": 1,
 		"tools/tool_import_files/server/index.ts": 6,
 		"tools/tool_import_marc21/server/index.ts": 3,
 		"tools/tool_import_rdf/server/rdf_import_execute.ts": 1,
@@ -452,13 +449,13 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 448,
-		"total": 1243,
+		"files": 445,
+		"total": 1235,
 		"zero_tier": {
-			"src/core/api/": 36,
+			"src/core/api/": 34,
 			"src/core/security/": 31,
 			"src/core/tools/": 30,
-			"tools/": 139,
+			"tools/": 138,
 			"src/core/section/record/": 13,
 			"src/core/db/": 19,
 			"src/core/concepts/section_id.ts": 0
@@ -677,10 +674,8 @@
 		],
 		"src/core/api/handlers/dd_identify_api.ts": [
 			"3fcdec1588f6",
-			"40f2a1da14ae",
 			"63a92b949f2e",
-			"63ba33ea311c",
-			"f46085fa4ce1"
+			"63ba33ea311c"
 		],
 		"src/core/api/handlers/dd_mcp_api.ts": [
 			"17e81c3c6553",
@@ -803,10 +798,8 @@
 			"edc5b69fbc80"
 		],
 		"src/core/area_maintenance/widgets/publication_api.ts": [
-			"2ce5f8dd840c",
 			"ae80548389e9",
-			"b4102e2d1780",
-			"e2b247afd3fb"
+			"b4102e2d1780"
 		],
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": [
 			"62166c95bad5",
@@ -1008,9 +1001,9 @@
 			"e9992e675a3b"
 		],
 		"src/core/install/config_persist.ts": [
+			"4111bc493015",
 			"4da4334005df",
-			"504a5e6353b5",
-			"562296516184"
+			"504a5e6353b5"
 		],
 		"src/core/install/copy_section_ids.ts": [
 			"4a33e9aa64ed"
@@ -1020,8 +1013,8 @@
 			"9f3fef38ae74"
 		],
 		"src/core/install/db_restore.ts": [
-			"5f832d41d43c",
-			"ebbcf75ef63b"
+			"ebbcf75ef63b",
+			"ff10b20680b2"
 		],
 		"src/core/install/dev_listener_check.ts": [
 			"f9fbb23d0eac"
@@ -1132,7 +1125,7 @@
 			"ec5bfce4f370"
 		],
 		"src/core/install/host/production/runtime.ts": [
-			"ec8c001e5392"
+			"c2e1478e3ec6"
 		],
 		"src/core/install/host/production/tls.ts": [
 			"b8f33801e9e7"
@@ -1188,7 +1181,6 @@
 			"8a2268084da3"
 		],
 		"src/core/install/install_plan.ts": [
-			"93ec375e5399",
 			"f0a76a8b0f58"
 		],
 		"src/core/install/install_probe.ts": [
@@ -1219,7 +1211,7 @@
 			"fa6742858c4c"
 		],
 		"src/core/install/ontology_archive.ts": [
-			"86d508ed3178"
+			"645093b969cb"
 		],
 		"src/core/install/ontology_catalog.ts": [
 			"9b6e6b5b9cf2"
@@ -1491,8 +1483,8 @@
 			"ab4819bdbe25"
 		],
 		"src/core/media/rich_text_image_reconcile.ts": [
-			"10c4256a35a3",
 			"13e4f25bc42c",
+			"bc41096b5b1b",
 			"df010cd4820b",
 			"eddda6e9d5b2",
 			"eeaae702f1a9",
@@ -1549,9 +1541,6 @@
 			"5b690d09407d",
 			"6c024503a74b",
 			"cdf5e01d444a"
-		],
-		"src/core/ontology/hierarchy_manifest_format.ts": [
-			"0916d792be88"
 		],
 		"src/core/ontology/identifier_grammar.ts": [
 			"230fa5dc19b1"
@@ -1986,7 +1975,7 @@
 			"8509b60864d8"
 		],
 		"src/core/update/code_download.ts": [
-			"85c5ed160966",
+			"2b8f7508793b",
 			"caa976c70569"
 		],
 		"src/core/update/code_files_dir.ts": [
@@ -2175,9 +2164,6 @@
 			"bef9f4d3a674",
 			"bfba0010e3e2"
 		],
-		"src/diffusion/plan/compile.ts": [
-			"73ea1c8f27f6"
-		],
 		"src/diffusion/plan/virtual_tree.ts": [
 			"4b5ec7efdb73"
 		],
@@ -2205,13 +2191,13 @@
 			"fa2b58241929"
 		],
 		"src/diffusion/targets/mariadb/delete_record.ts": [
-			"018ecf6dfe8c"
+			"6af83d1c59f9"
 		],
 		"src/diffusion/targets/mariadb/lang_sweep.ts": [
-			"2dbfcc28e4d6",
 			"52aeff06a5ec",
+			"a8918201b1cb",
 			"c2f863150a68",
-			"d124a3094537",
+			"c46decea449e",
 			"fb9283101e48"
 		],
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": [
@@ -2258,10 +2244,10 @@
 			"13a4e0be23a5",
 			"1fb31b4ca5ca",
 			"667570e6ad9e",
-			"75f50179fb87",
 			"92db16f4f1dd",
 			"af3014ec536d",
 			"b3eaf5c5625e",
+			"bcaf11edd4a1",
 			"bf7493cc3e6f",
 			"ca372ad3ae95"
 		],
@@ -2301,9 +2287,9 @@
 		"src/external/cache.ts": [
 			"2528dd4be1f5",
 			"3f4465be997f",
-			"66ae4f9b290b",
 			"a9b914b9a2dc",
-			"b8b847bb8e92"
+			"b8b847bb8e92",
+			"d2b90e687d11"
 		],
 		"src/external/errors.ts": [
 			"375a02f58ae6",
@@ -2457,9 +2443,6 @@
 			"b45b349c1daf",
 			"cf50b83d9dbb",
 			"f1502ff858e6"
-		],
-		"tools/tool_import_dedalo_csv/server/csv_worker.ts": [
-			"e2326326fbcf"
 		],
 		"tools/tool_import_files/server/index.ts": [
 			"52c30916e206",
@@ -2649,6 +2632,21 @@
 				"src/server.ts"
 			],
 			"reason": "Q4.1: no new swallow — the dev-media and staged-upload decodeURIComponent probes (catch → the route 404) moved verbatim out of handleRequest's if-chain into serveDevMedia / serveStagedUpload; re-indented, so re-fingerprinted; server.ts count conserved at 38"
+		},
+		{
+			"files": [
+				"src/core/install/config_persist.ts",
+				"src/core/install/db_restore.ts",
+				"src/core/install/host/production/runtime.ts",
+				"src/core/install/ontology_archive.ts",
+				"src/core/media/rich_text_image_reconcile.ts",
+				"src/core/update/code_download.ts",
+				"src/diffusion/targets/mariadb/delete_record.ts",
+				"src/diffusion/targets/mariadb/lang_sweep.ts",
+				"src/diffusion/targets/mediastore/media_index.ts",
+				"src/external/cache.ts"
+			],
+			"reason": "P2-23 rewrote the failure answer inside these catches (reportIssue, a cause instead of a message, refuseInstallOnFailure, a class narrowing instead of a cast read or a .name check): config_persist, db_restore, runtime, ontology_archive, rich_text_image_reconcile, code_download, delete_record, lang_sweep, media_index, external/cache — same count per file, only fingerprints moved; dd_identify_api, publication_api, install_plan, hierarchy_manifest_format, compile and csv_worker shrink (total 1243->1235)"
 		}
 	]
 }

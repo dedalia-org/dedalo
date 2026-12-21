@@ -334,13 +334,17 @@ async function stepOnce(
 	return { outcome: await failRun(effects, settled, failureNote(entry, result)) };
 }
 
-/** The needs-restore flip's error, or null when it landed. */
+/**
+ * The needs-restore flip's failure as the journal's sentence (journal.ts
+ * failureSentence: the raw text to the server log, never the journal — P2-23),
+ * or null when it landed.
+ */
 async function flipFailure(effects: RunEffects, journal: RunJournal): Promise<string | null> {
 	try {
 		await effects.markNeedsRestore(journal);
 		return null;
 	} catch (error) {
-		return error instanceof Error ? error.message : String(error);
+		return failureSentence('the needs-restore flip failed', error);
 	}
 }
 
