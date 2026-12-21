@@ -26,7 +26,7 @@
  *   - client_context.js        — current-record context sent with each turn
  *   - conversation_store.js    — localStorage thread persistence (v2)
  *   - chat_render.js           — message bubble rendering and Markdown display
- *   - markdown.js              — lightweight Markdown → HTML converter for chat output
+ *                                (via core/common/js/utils/markdown.js)
  *
  * @module tool_assistant
  */

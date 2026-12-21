@@ -3361,6 +3361,12 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The chat and site-builder markdown renderer is now one shared client module.**
+
+    `tool_assistant` and `tool_sitebuilder` previously shipped identical copies of `markdown.js`. Both tools now import `client/dedalo/core/common/js/utils/markdown.js` (`/dedalo/core/common/js/utils/markdown.js` in the `dedalo_files` manifest), and the per-tool copies are removed. HTML output and runtime behavior are unchanged.
+
+    Wire contract: `WC-2026-12-21-shared-client-markdown`.
+
 - **A request that waits for a busy website gives up after 30 seconds.**
 
     Dédalo asks one website one thing at a time, so a tool request could wait in line for minutes behind somebody else's. A request whose caller is waiting for the answer is now refused with `rate.limited` after 30 seconds in line, or at once when the website itself asked for a longer pause, and nothing is sent to the website. Work that runs in the background, as the auction and bibliography previews do in the application, still waits for its turn without a limit.
@@ -3542,7 +3548,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 131 entries"
+??? note "Wire contract — 132 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3675,6 +3681,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-serve-code-capabilities`
     - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
     - `WC-2026-12-20-update-status-restore-points-check`
+    - `WC-2026-12-21-shared-client-markdown`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

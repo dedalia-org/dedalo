@@ -4,7 +4,7 @@
 
 
 // import
-	import { markdown } from './markdown.js'
+	import { markdown } from '../../../core/common/js/utils/markdown.js'
 	import { t } from './tool_labels.js'
 
 

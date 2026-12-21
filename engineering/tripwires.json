@@ -1603,8 +1603,8 @@
 			"file": "test/unit/dead_module_tripwire.test.ts",
 			"kind": "structural",
 			"tier": "hermetic",
-			"invariant": "EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT (2026-12-20, plan Q6.1/Q6.2, audit P3-25/P3-27).",
-			"findings": ["P3-25", "P3-27", "Q6.1", "Q6.2"]
+			"invariant": "EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT; NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**/js` (2026-12-20, plan Q6.1/Q6.2/Q6.4, audit P3-25/P3-27).",
+			"findings": ["P3-25", "P3-27", "Q6.1", "Q6.2", "Q6.4"]
 		},
 		{
 			"id": "knip_unused_export_census",

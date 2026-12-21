@@ -7,8 +7,8 @@
  * Two render sinks the 2026-12-19 audit found still building markup from text
  * the page does not own (P3-2, P3-10).
  *
- *  - P3-2 — the chat/site-builder MARKDOWN renderer (tool_assistant and
- *    tool_sitebuilder ship the same file). Its NUL sentinels were restored INTO a
+ *  - P3-2 — the shared chat/site-builder MARKDOWN renderer
+ *    (`core/common/js/utils/markdown.js`, Q6.4). Its NUL sentinels were restored INTO a
  *    link href: `[a](https://x/`y`)` emitted `href="https://x/<code class="…`, the
  *    first quote of the renderer's own markup closing the attribute; a bold/italic
  *    pass wrote `<strong>` into it too; a source NUL forged a sentinel.
@@ -28,8 +28,7 @@ import {
 	group_records_by_field,
 	render_grouper_block,
 } from '../../../core/section/js/view_graph_list_section.js';
-import { markdown as assistant_markdown } from '../../../tools/tool_assistant/js/markdown.js';
-import { markdown as sitebuilder_markdown } from '../../../tools/tool_sitebuilder/js/markdown.js';
+import { markdown } from '../../../core/common/js/utils/markdown.js';
 
 // the rendered markdown, parsed the way its callers insert it (innerHTML)
 const parse = (renderer, src) => {
@@ -39,64 +38,87 @@ const parse = (renderer, src) => {
 };
 
 describe('CLIENT RENDER RESIDUALS', () => {
-	for (const [name, renderer] of [
-		['tool_assistant', assistant_markdown],
-		['tool_sitebuilder', sitebuilder_markdown],
-	]) {
-		describe(`P3-2 markdown sentinels (${name})`, () => {
-			it('a link whose URL holds inline code is no link: the code never lands in an href', () => {
-				const host = parse(renderer, 'see [a](https://x.org/`y`) ok');
-				assert.equal(host.querySelector('a'), null, 'no anchor was emitted');
-				const code = host.querySelector('code');
-				assert.ok(code, 'the inline code still renders');
-				assert.equal(code.textContent, 'y');
-				for (const el of host.querySelectorAll('*')) {
-					for (const attr of el.attributes) {
-						assert.notInclude(attr.value, '<', `no markup inside ${el.localName}[${attr.name}]`);
-					}
+	describe('P3-2 / Q6.4 shared markdown renderer', () => {
+		it('a link whose URL holds inline code is no link: the code never lands in an href', () => {
+			const host = parse(markdown, 'see [a](https://x.org/`y`) ok');
+			assert.equal(host.querySelector('a'), null, 'no anchor was emitted');
+			const code = host.querySelector('code');
+			assert.ok(code, 'the inline code still renders');
+			assert.equal(code.textContent, 'y');
+			for (const el of host.querySelectorAll('*')) {
+				for (const attr of el.attributes) {
+					assert.notInclude(attr.value, '<', `no markup inside ${el.localName}[${attr.name}]`);
 				}
-			});
-
-			it('bold/italic markers inside a URL stay characters of the href', () => {
-				const host = parse(renderer, '[a](https://x.org/**b**) and [c](https://x.org/*d*)');
-				const hrefs = [...host.querySelectorAll('a')].map((a) => a.getAttribute('href'));
-				assert.deepEqual(hrefs, ['https://x.org/**b**', 'https://x.org/*d*']);
-				assert.equal(host.querySelector('strong'), null);
-				assert.equal(host.querySelector('em'), null);
-			});
-
-			it('a NUL in the source cannot forge a sentinel', () => {
-				const host = parse(renderer, 'x \u0000INLINECODE0\u0000 `c` \u0000URL0\u0000');
-				assert.equal(host.querySelectorAll('code').length, 1, 'only the real inline code');
-				assert.include(host.textContent, 'INLINECODE0', 'the forged token reads as text');
-			});
-
-			it('a quote in a URL stays inside the attribute', () => {
-				const host = parse(renderer, '[l](https://e.org/?a=1&b="2"onmouseover=x)');
-				const a = host.querySelector('a');
-				assert.ok(a, 'the link renders');
-				assert.equal(a.getAttribute('href'), 'https://e.org/?a=1&b="2"onmouseover=x');
-				assert.equal(a.getAttribute('onmouseover'), null);
-				assert.deepEqual([...a.attributes].map((attr) => attr.name).sort(), [
-					'href',
-					'rel',
-					'target',
-				]);
-			});
-
-			it('CONTROL: a plain link, code and emphasis render', () => {
-				const host = parse(renderer, '**b** [t](https://a.b/c) `k`');
-				assert.equal(host.querySelector('a')?.getAttribute('href'), 'https://a.b/c');
-				assert.equal(host.querySelector('a')?.textContent, 't');
-				assert.equal(host.querySelector('strong')?.textContent, 'b');
-				assert.equal(host.querySelector('code')?.textContent, 'k');
-			});
+			}
 		});
-	}
 
-	it('P3-2: both tools ship the same renderer output', () => {
-		const src = '# h\n\n- [a](https://x.org/`y`)\n- **b** `c`\n\n```js\nq<\n```';
-		assert.equal(assistant_markdown.render(src), sitebuilder_markdown.render(src));
+		it('bold/italic markers inside a URL stay characters of the href', () => {
+			const host = parse(markdown, '[a](https://x.org/**b**) and [c](https://x.org/*d*)');
+			const hrefs = [...host.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+			assert.deepEqual(hrefs, ['https://x.org/**b**', 'https://x.org/*d*']);
+			assert.equal(host.querySelector('strong'), null);
+			assert.equal(host.querySelector('em'), null);
+		});
+
+		it('a NUL in the source cannot forge a sentinel', () => {
+			const host = parse(markdown, 'x \u0000INLINECODE0\u0000 `c` \u0000URL0\u0000');
+			assert.equal(host.querySelectorAll('code').length, 1, 'only the real inline code');
+			assert.include(host.textContent, 'INLINECODE0', 'the forged token reads as text');
+		});
+
+		it('a quote in a URL stays inside the attribute', () => {
+			const host = parse(markdown, '[l](https://e.org/?a=1&b="2"onmouseover=x)');
+			const a = host.querySelector('a');
+			assert.ok(a, 'the link renders');
+			assert.equal(a.getAttribute('href'), 'https://e.org/?a=1&b="2"onmouseover=x');
+			assert.equal(a.getAttribute('onmouseover'), null);
+			assert.deepEqual([...a.attributes].map((attr) => attr.name).sort(), [
+				'href',
+				'rel',
+				'target',
+			]);
+		});
+
+		it('CONTROL: a plain link, code and emphasis render', () => {
+			const host = parse(markdown, '**b** [t](https://a.b/c) `k`');
+			assert.equal(host.querySelector('a')?.getAttribute('href'), 'https://a.b/c');
+			assert.equal(host.querySelector('a')?.textContent, 't');
+			assert.equal(host.querySelector('strong')?.textContent, 'b');
+			assert.equal(host.querySelector('code')?.textContent, 'k');
+		});
+
+		it('refuses javascript: links', () => {
+			const host = parse(markdown, '[click](javascript:alert(1))');
+			assert.equal(host.querySelector('a'), null, 'no anchor for javascript: URL');
+			assert.include(host.textContent, 'javascript:alert(1)');
+		});
+
+		it('refuses data: links', () => {
+			const host = parse(markdown, '[click](data:text/html,<script>alert(1)</script>)');
+			assert.equal(host.querySelector('a'), null, 'no anchor for data: URL');
+			assert.equal(host.querySelector('script'), null, 'no script element emitted');
+		});
+
+		it('escapes raw HTML in plain text', () => {
+			const host = parse(markdown, 'hello <img src=x onerror=alert(1)> & <b>tag</b>');
+			assert.equal(host.querySelector('img'), null, 'no img element emitted');
+			assert.equal(host.querySelector('b'), null, 'no raw b element emitted');
+			assert.equal(host.textContent, 'hello <img src=x onerror=alert(1)> & <b>tag</b>');
+		});
+
+		it('escapes raw HTML inside fenced code blocks', () => {
+			const host = parse(markdown, '```html\n<script>alert(1)</script>\n```');
+			const code = host.querySelector('pre code');
+			assert.ok(code, 'fenced code block renders');
+			assert.equal(host.querySelector('script'), null, 'no script element emitted');
+			assert.equal(code.textContent, '<script>alert(1)</script>\n');
+		});
+
+		it('returns empty string for empty or non-string input', () => {
+			assert.equal(markdown.render(''), '');
+			assert.equal(markdown.render(null), '');
+			assert.equal(markdown.render(undefined), '');
+		});
 	});
 
 	describe('P3-10 graph list groups', () => {

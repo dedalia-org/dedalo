@@ -5,8 +5,8 @@
 
 /**
  * MARKDOWN
- * Tiny self-contained markdown renderer used by tool_assistant's chat UI
- * to convert AI-generated markdown responses into safe HTML.
+ * Tiny self-contained markdown renderer shared by tool_assistant and
+ * tool_sitebuilder to convert AI-generated markdown responses into safe HTML.
  *
  * Handles the subset of markdown that appears in LLM chat output:
  * - Fenced code blocks (``` ... ```) with optional language label
@@ -25,7 +25,7 @@
  * code spans.
  *
  * Usage:
- *   import { markdown } from './markdown.js'
+ *   import { markdown } from '../../../core/common/js/utils/markdown.js'
  *   el.innerHTML = markdown.render(llm_response_text)
  *
  * @module markdown

@@ -187,7 +187,7 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/authoritative_reader_registry.test.ts | outcome | hermetic | An AUTHORITATIVE reader is listed with the fault-injection test that proves it (2026-12-20, plan… |
 | test/unit/peer_boot_closure_tripwire.test.ts | spelling | hermetic | The PEERS (`src/ai/`, `src/diffusion/`, `src/external/`) cost nothing at boot: core reaches each only lazily, through its `<peer>/api/`… |
 | test/unit/pg_quote_tripwire.test.ts | spelling | hermetic | POSTGRES SQL TEXT IS QUOTED IN ONE PLACE (2026-12-20, plan Q5.6, audit P3-27). |
-| test/unit/dead_module_tripwire.test.ts | structural | hermetic | EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT (2026-12-20, plan Q6.1/Q6.2, audit P3-25/P3-27). |
+| test/unit/dead_module_tripwire.test.ts | structural | hermetic | EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT; NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**/js` (2026-12-20, plan Q6.1/Q6.2/Q6.4, audit P3-25/P3-27). |
 | test/unit/knip_unused_export_census.test.ts | structural | hermetic | EVERY PRODUCTION EXPORT IS REACHED BY PRODUCTION CODE (2026-12-20, plan Q6.3, audit P3-25). |
 | test/unit/error_taxonomy_tripwire.test.ts | structural | db | TOTALITY — The closed error vocabulary and the ONE-PRODUCER LAW hold across the whole tree (2026-08-15, P1 exit of the error-taxonomy |
 | test/unit/client_error_contract_tripwire.test.ts | structural | hermetic | TOTAL — Client half of envelope v2 (ERRORS_SPEC §3-4; scripts/client_compat_census.ts): one transport and outcome checks. |

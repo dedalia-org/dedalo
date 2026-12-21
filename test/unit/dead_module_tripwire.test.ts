@@ -48,10 +48,12 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { TOOL_NAME_PATTERN } from '../../src/core/tools/loader.ts';
+import { browserSources } from '../helpers/browser_corpus.ts';
 import { trackedRepoFiles } from '../helpers/deploy_artifact_corpus.ts';
 import {
 	ENGINE_SERVER_FLOOR,
@@ -622,5 +624,96 @@ describe('dead module tripwire (Q6.1): every module of src/, tools/, scripts/ is
 			['package.json', JSON.stringify({ scripts: { f: 'bun scripts/fix.ts' } })],
 		]);
 		expect(judgeLiveness(reached, [row]).stale).toEqual(['scripts/fix.ts']);
+	});
+});
+
+/**
+ * Q6.4 — NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**\/js`.
+ * Copies of a first-party browser helper drift silently (security fixes land in
+ * one copy and miss the other). Vendored duplicates require an allowlist entry
+ * keyed by sorted pair/group (`a | b`) with a stated reason.
+ */
+const VENDORED_DUPLICATE_ALLOWLIST: Readonly<Record<string, string>> = {};
+
+interface ByteDuplicateReport {
+	readonly duplicates: readonly string[];
+	readonly staleAllowlist: readonly string[];
+}
+
+function findByteDuplicateFiles(
+	files: ReadonlyMap<string, string | Buffer>,
+	allowlist: Readonly<Record<string, string>>,
+): ByteDuplicateReport {
+	const byHash = new Map<string, string[]>();
+	for (const [path, content] of files) {
+		const buf = typeof content === 'string' ? Buffer.from(content) : content;
+		if (buf.length === 0) continue;
+		const hash = createHash('sha256').update(buf).digest('hex');
+		const list = byHash.get(hash);
+		if (list) list.push(path);
+		else byHash.set(hash, [path]);
+	}
+	const foundGroups = new Set<string>();
+	const duplicates: string[] = [];
+	for (const group of byHash.values()) {
+		if (group.length < 2) continue;
+		const key = [...group].sort().join(' | ');
+		foundGroups.add(key);
+		if (!(key in allowlist)) duplicates.push(key);
+	}
+	duplicates.sort();
+	const staleAllowlist = Object.keys(allowlist)
+		.filter((key) => !foundGroups.has(key))
+		.sort();
+	return { duplicates, staleAllowlist };
+}
+
+describe('Q6.4 — no byte-duplicate JS modules under client/ + tools/**/js', () => {
+	test('no unallowlisted byte-duplicate browser JS files exist', () => {
+		const paths = browserSources();
+		expect(paths.length).toBeGreaterThan(600);
+		const contents = new Map<string, Buffer>();
+		for (const rel of paths) {
+			contents.set(rel, readFileSync(join(REPO_ROOT, rel)));
+		}
+		expect(findByteDuplicateFiles(contents, VENDORED_DUPLICATE_ALLOWLIST)).toEqual({
+			duplicates: [],
+			staleAllowlist: [],
+		});
+	});
+
+	test('planted controls: duplicate pair, unique file, allowlisted pair, stale allowlist', () => {
+		const dup = new Map([
+			['tools/tool_a/js/helper.js', 'export const x = 1;\n'],
+			['tools/tool_b/js/helper.js', 'export const x = 1;\n'],
+			['client/dedalo/unique.js', 'export const y = 2;\n'],
+		]);
+		expect(findByteDuplicateFiles(dup, {})).toEqual({
+			duplicates: ['tools/tool_a/js/helper.js | tools/tool_b/js/helper.js'],
+			staleAllowlist: [],
+		});
+		expect(
+			findByteDuplicateFiles(dup, {
+				'tools/tool_a/js/helper.js | tools/tool_b/js/helper.js': 'vendored copy reason',
+			}),
+		).toEqual({ duplicates: [], staleAllowlist: [] });
+		const uniqueOnly = new Map([
+			['tools/tool_a/js/helper.js', 'export const x = 1;\n'],
+			['tools/tool_b/js/helper.js', 'export const x = 2;\n'],
+			['client/dedalo/empty_a.js', ''],
+			['client/dedalo/empty_b.js', ''],
+		]);
+		expect(findByteDuplicateFiles(uniqueOnly, {})).toEqual({
+			duplicates: [],
+			staleAllowlist: [],
+		});
+		expect(
+			findByteDuplicateFiles(uniqueOnly, {
+				'tools/tool_a/js/helper.js | tools/tool_b/js/helper.js': 'stale allowlist entry',
+			}),
+		).toEqual({
+			duplicates: [],
+			staleAllowlist: ['tools/tool_a/js/helper.js | tools/tool_b/js/helper.js'],
+		});
 	});
 });

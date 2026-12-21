@@ -7,9 +7,8 @@
 // imports
 	import { builder_stream } from './builder_stream.js'
 	// markdown.render: the module's ONE export is the `markdown` namespace object
-	// (markdown.js has never exported a bare `render_markdown`, so the old named
-	// import was a hard ES-module load error that took the whole controller down).
-	import { markdown } from './markdown.js'
+	// (shared core/common/js/utils/markdown.js; never exported a bare `render_markdown`).
+	import { markdown } from '../../../core/common/js/utils/markdown.js'
 	import { request_failed, response_data } from '../../../core/common/js/api_error.js'
 	import { handle_api_error } from '../../../core/common/js/error_dispatch.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
