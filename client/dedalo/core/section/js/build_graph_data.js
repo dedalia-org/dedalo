@@ -204,7 +204,7 @@ export const build_section_maps = function(datum) {
 * @returns {string} Comma-separated, HTML-stripped text parts, or an empty
 *   string when no displayable text is found
 */
-const extract_text = function(entries) {
+export const extract_text = function(entries) {
 
 	if (entries===null || entries===undefined) {
 		return ''

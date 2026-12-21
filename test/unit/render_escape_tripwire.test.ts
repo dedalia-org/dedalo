@@ -1179,7 +1179,8 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/search/js/render_search.js': 3,
 	'client/dedalo/core/section/js/render_open_list_with_direct_relations.js': 2,
 	'client/dedalo/core/section/js/view_default_list_section.js': 1,
-	'client/dedalo/core/section/js/view_graph_list_section.js': 2,
+	// 2→1 2026-12-20 (P3-10): the graph group label renders as text_content
+	'client/dedalo/core/section/js/view_graph_list_section.js': 1,
 	'client/dedalo/core/section/js/view_graph_solved_section.js': 1,
 	'client/dedalo/core/section_group/js/render_section_group.js': 1,
 	'client/dedalo/core/section_record/js/view_mini_section_record.js': 1,

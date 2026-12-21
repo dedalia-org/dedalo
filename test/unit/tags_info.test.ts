@@ -59,6 +59,7 @@ const TERM_SECTION = 'zzti9'; // a section the term resolver can label
 const TERM_MAP = 'zzti10'; // its section_map (thesaurus.term → TERM_NAME)
 const TERM_NAME = 'zzti11';
 const TERM_SURNAME = 'zzti12';
+const NOTE_AMOUNT = 'zzti13'; // ddo id 'amount', type text, on a component_number
 const LANG = 'lg-spa';
 
 /**
@@ -88,6 +89,27 @@ const TAGS_SITUATION = situation({
 					[NOTE_SECTION]: [
 						{ id: 'title', type: 'text', section_tipo: NOTE_SECTION, component_tipo: NOTE_TITLE },
 						{ id: 'body', type: 'text', section_tipo: NOTE_SECTION, component_tipo: NOTE_BODY },
+						// P3-1: a text ddo whose component is PLAIN text (a config may point
+						// `body` at one) — its class must say so, or the client renders markup
+						{ id: 'plain', type: 'text', section_tipo: NOTE_SECTION, component_tipo: NOTE_TITLE },
+						// a NON-text, non-html class travels as the descriptor names it
+						{ id: 'amount', type: 'text', section_tipo: NOTE_SECTION, component_tipo: NOTE_AMOUNT },
+						// a ddo whose tipo names NO ontology node (no model): escaped by default
+						{ id: 'unmodeled', type: 'text', section_tipo: NOTE_SECTION, component_tipo: 'zzti98' },
+						// a ddo whose node is no registered COMPONENT (a section): escaped too
+						{
+							id: 'not_a_component',
+							type: 'text',
+							section_tipo: NOTE_SECTION,
+							component_tipo: NOTE_SECTION,
+						},
+						// a ddo id spelling a key the note owns never replaces it
+						{
+							id: 'render_class',
+							type: 'text',
+							section_tipo: NOTE_SECTION,
+							component_tipo: NOTE_TITLE,
+						},
 						{
 							id: 'publishable',
 							type: 'bool',
@@ -102,6 +124,7 @@ const TAGS_SITUATION = situation({
 		{ tipo: NOTE_TITLE, model: 'component_input_text', parent: NOTE_SECTION },
 		{ tipo: NOTE_BODY, model: 'component_text_area', parent: NOTE_SECTION },
 		{ tipo: NOTE_PUBLICATION, model: 'component_check_box', parent: NOTE_SECTION },
+		{ tipo: NOTE_AMOUNT, model: 'component_number', parent: NOTE_SECTION },
 		{ tipo: TERM_SECTION, model: 'section', parent: 'dd14' },
 		{ tipo: TERM_NAME, model: 'component_input_text', parent: TERM_SECTION },
 		{ tipo: TERM_SURNAME, model: 'component_input_text', parent: TERM_SECTION },
@@ -267,6 +290,24 @@ describe('buildTagsInfo — annotations', () => {
 		expect(note.body).toEqual(['El cuerpo de la nota.']);
 		// A bool ddo is a real boolean (publication section_id '1' = publishable).
 		expect(note.publishable).toBe(true);
+	});
+
+	// P3-1 (WC-2026-12-20-note-render-class): the client renders each text ddo
+	// by the class of the component it reads — markup ONLY for rich text.
+	test('every text ddo carries its component render class; a reserved id is skipped', async () => {
+		const { tags_info } = await buildTagsInfo(['note'], host(), LANG, undefined);
+		const note = (tags_info.tags_notes ?? [])[0] as NoteElement;
+		expect(note.render_class).toEqual({
+			title: 'text',
+			body: 'html',
+			plain: 'text',
+			// the full value set is the render facet's ('text' | 'html' | 'url' | 'number')
+			amount: 'number',
+			// the escape-by-default branch: no model, and a model that is no component
+			unmodeled: 'text',
+			not_a_component: 'text',
+		});
+		expect(note.plain).toEqual(['Primera nota']);
 	});
 
 	test('a malformed mark payload is skipped, not fatal', async () => {

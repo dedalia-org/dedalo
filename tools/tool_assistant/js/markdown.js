@@ -30,6 +30,13 @@
  *
  * @module markdown
  */
+
+// the sentinel delimiter (see SENTINEL INTEGRITY): a constant, so no regex
+// literal spells a control character
+const NUL = String.fromCharCode(0)
+// a parked href (step 4), restored last (step 7)
+const URL_SENTINEL = new RegExp(NUL + 'URL(\\d+)' + NUL, 'g')
+
 export const markdown = {
 
 
@@ -53,18 +60,31 @@ export const markdown = {
 	 *   6. Sentinels are restored in reverse extraction order to splice the
 	 *      pre-built HTML back in without further escaping.
 	 *
-	 * @param {string} src - Raw markdown text, typically an LLM chat response.
+	 * SENTINEL INTEGRITY (P3-2). A sentinel is renderer-owned: only this function
+	 * may produce one, and none may ever land inside an attribute.
+	 *   - A NUL in the SOURCE is replaced by U+FFFD before anything runs, so a
+	 *     text cannot forge a sentinel (the escape pass leaves NUL untouched).
+	 *   - A link URL may not contain a NUL: an inline-code sentinel inside
+	 *     `[x](https://a/`b`)` would otherwise be restored as `<code …>` markup
+	 *     INSIDE the href. Such a text is not a link (it renders as text).
+	 *   - The href itself is parked behind its own sentinel until step 7, so the
+	 *     bold/italic passes cannot write `<strong>`/`<em>` into it either.
+	 *
+	 * @param {string} source - Raw markdown text, typically an LLM chat response.
 	 * @returns {string} Safe HTML string ready for innerHTML assignment.
-	 *   Returns empty string when src is absent or not a non-empty string.
+	 *   Returns empty string when source is absent or not a non-empty string.
 	 */
-	render: function(src) {
+	render: function(source) {
 
-		if (typeof src !== 'string' || src.length === 0) return ''
+		if (typeof source !== 'string' || source.length === 0) return ''
+
+		// 0. a source NUL can never become a sentinel (see SENTINEL INTEGRITY)
+			const src = source.replaceAll(NUL, '\uFFFD')
 
 		// 1. extract fenced code blocks first (so their contents are not parsed)
-			// The \u0000 (NUL) character is chosen as a sentinel delimiter because it
-			// cannot appear in valid markdown text or in any _escape() output, making
-			// false-positive sentinel matches impossible during restore (step 7).
+			// The \u0000 (NUL) character is the sentinel delimiter: step 0 removed every
+			// NUL of the source and _escape() never emits one, so during restore
+			// (step 7) a sentinel can only be one this function wrote.
 			const code_blocks = []
 			let text = src.replace(
 				/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g,
@@ -98,11 +118,21 @@ export const markdown = {
 
 		// 4. links [text](url)
 			// Only http/https URLs are matched, preventing javascript: or data: injection.
-			// The label text is already HTML-escaped from step 2.
+			// The label text is already HTML-escaped from step 2, and so is the URL
+			// (its quotes are entities: it cannot leave the attribute).
+			// (!) A URL holding a NUL holds a sentinel (step 0 removed every source
+			// NUL): it is no link. The href is parked behind an URL sentinel until
+			// step 7, out of reach of the inline passes below.
+			const urls = []
 			text = text.replace(
 				/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
 				function(_m, label, url) {
-					return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>'
+					if (url.includes(NUL)) {
+						return _m
+					}
+					const idx = urls.length
+					urls.push(url)
+					return '<a href="\u0000URL' + idx + '\u0000" target="_blank" rel="noopener noreferrer">' + label + '</a>'
 				}
 			)
 
@@ -132,6 +162,11 @@ export const markdown = {
 			})
 			html = html.replace(/\u0000CODEBLOCK(\d+)\u0000/g, function(_m, idx) {
 				return code_blocks[parseInt(idx, 10)] || ''
+			})
+			// the hrefs last: a URL holds no sentinel (step 4), so nothing restored
+			// above can reach an attribute
+			html = html.replace(URL_SENTINEL, function(_m, idx) {
+				return urls[parseInt(idx, 10)] || ''
 			})
 
 		return html

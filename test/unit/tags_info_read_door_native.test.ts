@@ -136,6 +136,8 @@ const NOTE_IN = {
 	title: ['note in scope'],
 	body: ['note in scope body'],
 	publishable: true,
+	// WC-2026-12-20-note-render-class: how each field renders (body is rich text)
+	render_class: { title: 'text', body: 'html' },
 };
 const INDEX_ELEMENT = { data: TAGS_INDEX_LOCATOR, label: 'input text content of one' };
 

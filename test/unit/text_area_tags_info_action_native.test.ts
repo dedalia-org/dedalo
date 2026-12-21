@@ -380,6 +380,8 @@ describe('get_tags_info — the lang of the transcription', () => {
 				title: [],
 				body: [],
 				publishable: false,
+				// WC-2026-12-20-note-render-class: resolved from the ddo models, record or not
+				render_class: { title: 'text', body: 'html' },
 			},
 		]);
 	});

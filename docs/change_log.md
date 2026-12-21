@@ -40,6 +40,16 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A link in an assistant or site-builder message can no longer carry the message's own formatting into its address.**
+
+    The assistant chat and the site builder turn markdown into HTML. A link whose address held inline code, bold or italic markers (`[a](https://x/`y`)`), or a forged internal placeholder, got the renderer's own markup written into the `href` attribute, which closed the attribute early. Such a link now renders as plain text, a formatting marker inside an address stays literal, and a stray NUL character in the source is shown as a replacement character instead of being treated as a placeholder.
+
+- **Printed transcriptions render a note as rich text only when its field is a rich-text field.**
+
+    The transcription print view showed every note body as HTML, so a note section whose body field is plain text could put markup into the printed page. The server now says, field by field, whether a note's field is rich text; the print view renders markup only for those and shows everything else as text.
+
+    Wire contract: `WC-2026-12-20-note-render-class`.
+
 - **The Default view of the transcription print tool shows people's names and note titles as text, whatever characters they contain.**
 
     A name or a note title that contained HTML code was inserted into the printed page as code: a name could add links, forms or redirections to the page of every user who opened the view. Names and note titles are now always shown as they were typed. A mark stored inside an HTML attribute stays there, and a person or note mark that cannot be read no longer leaves the view empty.
@@ -285,6 +295,10 @@ Merged since the last release; these ship with the next one.
     A date typed as text with a two-character comparison and a negative (BC) year, such as `>=-200` or `<=-200`, was not recognised and the date condition was silently left out, so the search returned unfiltered results. It now filters. A date comparison that cannot be read (for example `>=1936-13`, a month that does not exist) is now refused with a message instead of being ignored or narrowed to the year; this applies to the Time Machine date filter too. Text that is no date at all — an inventory number typed into the quick search, `==2004`, or `>5 items` — still adds no date condition, so the other fields' matches are kept.
 
     Wire contract: `WC-2026-12-20-date-plain-text-explicit-parse`.
+
+- **The graph list view groups records by the value of the grouping field again, and shows the group name as text.**
+
+    The graph list view grouped records by a field the server does not send, so every record fell into one group named "undefined", and that name went into the page as markup. Records are now grouped by the text of the grouping field, each group shows only its own records, a record that is not in the list is left out, and the group name is always shown as text.
 
 - **A value derived from other fields is no longer left stale when one of its updates fails during a save.**
 
@@ -3436,7 +3450,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 120 entries"
+??? note "Wire contract — 121 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3552,6 +3566,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-transcription-save-job-handle`
     - `WC-2026-12-20-ai-egress-by-address`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
+    - `WC-2026-12-20-note-render-class`
     - `WC-2026-12-20-projects-picker-record-allowlist`
     - `WC-2026-12-20-rag-partition-registry`
     - `WC-2026-12-20-rag-reconcile-store-unavailable`

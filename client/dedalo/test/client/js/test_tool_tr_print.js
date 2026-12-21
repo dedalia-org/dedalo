@@ -152,11 +152,14 @@ describe('TOOL_TR_PRINT CLIENT TEST', function() {
 		const NOTE		= `[note-a-1-1-data:${payload(note)}:data]`
 
 		// the view in the page, as the tool shows it
-		const show_default = (raw_data, {full_name='Ana', title='A title', body='A body'}={}) => {
+		// the note as the server sends it: each text field with the render class of the
+		// component its ddo reads (tags_info.ts noteRenderClass) — rich-text body, plain title
+		const RICH_BODY = {title: 'text', body: 'html'}
+		const show_default = (raw_data, {full_name='Ana', title='A title', body='A body', render_class=RICH_BODY}={}) => {
 			const host = document.createElement('div')
 			host.append(...render_default({
 				ar_raw_data				: [{value: raw_data}],
-				tags_info				: {tags_index: [], tags_notes: [null, {data: note, title: [title], body: [body]}]},
+				tags_info				: {tags_index: [], tags_notes: [null, {data: note, title: [title], body: [body], ...(render_class ? {render_class} : {})}]},
 				transcription_component	: {
 					context	: {render_class: 'html'},
 					data	: {tags_persons: [{data: person, full_name}]}
@@ -179,6 +182,28 @@ describe('TOOL_TR_PRINT CLIENT TEST', function() {
 				assert.deepEqual([...node.querySelectorAll('*')].map(el => el.localName), ['em'], 'only the body\'s own element')
 			})
 		}
+
+		// P3-1: the body is markup ONLY when the server says its component is rich text
+		// (sanitized on save). A ddo map pointing `body` at a plain-text component, or a
+		// note with no class map, renders the stored text AS TEXT.
+		const hostile_body = '<img src=x onerror="window.__p31=1">'
+		for (const [label, render_class] of [
+			['a plain-text body', {title: 'text', body: 'text'}],
+			['a note without a render class map', null],
+			['an unknown class', {title: 'text', body: 'markup'}]
+		]) {
+			it(`${label} is read as text, never as markup`, function() {
+				const host = show_default(`<p>hello ${NOTE}</p>`, {body: hostile_body, render_class})
+				const node = host.querySelector('.note')
+				assert.equal(node.querySelector('img'), null, 'no element came out of the body')
+				assert.equal(node.textContent, ` [A title. ${hostile_body}] `)
+			})
+		}
+
+		it('CONTROL: a rich-text body keeps its markup', function() {
+			const host = show_default(`<p>hello ${NOTE}</p>`, {body: 'see <em>this</em>'})
+			assert.deepEqual([...host.querySelectorAll('.note *')].map(el => el.localName), ['em'])
+		})
 
 		it('a name that reads like a mark stays a name', function() {
 			const host = show_default(`<p>${PERSON} hello</p>`, {full_name: `Ana ${NOTE}`})
