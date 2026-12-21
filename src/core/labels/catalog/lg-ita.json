@@ -171,6 +171,7 @@
 	"error_client_http_status": "Il server ha restituito uno stato HTTP imprevisto",
 	"error_client_network": "Impossibile raggiungere il server; controlla la connessione",
 	"error_client_offline": "Sei offline; le modifiche non possono essere salvate finché la connessione non torna",
+	"error_client_refused": "La modifica non è stata inviata",
 	"error_client_render_failed": "Non è stato possibile costruire questa parte della pagina; ricarica la pagina",
 	"error_client_timeout": "Il server ha impiegato troppo tempo a rispondere",
 	"error_client_worker": "Un processo in background non è riuscito; ricarica la pagina",

@@ -171,6 +171,7 @@
 	"error_client_http_status": "서버가 예기치 않은 HTTP 상태로 응답했습니다",
 	"error_client_network": "서버에 연결할 수 없습니다. 연결 상태를 확인하세요",
 	"error_client_offline": "오프라인 상태입니다. 연결이 복구될 때까지 변경 사항을 저장할 수 없습니다",
+	"error_client_refused": "변경 사항이 전송되지 않았습니다",
 	"error_client_render_failed": "페이지의 이 부분을 만들 수 없습니다. 페이지를 새로 고치세요",
 	"error_client_timeout": "서버 응답 시간이 너무 오래 걸렸습니다",
 	"error_client_worker": "백그라운드 작업자가 실패했습니다. 페이지를 새로 고치세요",

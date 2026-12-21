@@ -21,7 +21,7 @@
 	// render() builds one). They were referenced without being imported until
 	// 2026-09-04 (P2-25 / DEAD-07 gate): the branch threw ReferenceError instead
 	// of rendering the error panel it promises.
-	import {ApiError, CLIENT_ERROR, is_api_error, request_failed, response_data} from '../../common/js/api_error.js'
+	import {ApiError, CLIENT_ERROR, is_api_error, request_failed, response_data, sent_nothing} from '../../common/js/api_error.js'
 	import {handle_api_error, is_page_identity_revoked} from '../../common/js/error_dispatch.js'
 	import {render_error_panel, render_build_failure, error_text, error_debug_suffix} from '../../common/js/render_api_error.js'
 
@@ -806,7 +806,9 @@ common.prototype.refresh = async function(options={}) {
 		const render_level			= options.render_level ?? 'content' // string full|content
 		const destroy				= options.destroy ?? true
 		const refresh_id_base_lang	= options.refresh_id_base_lang ?? false
-		const tmp_api_response		= options.tmp_api_response ?? null
+		// a door's LOCAL outcome (a skip, a client.refused — Q8.1) carries no datum:
+		// never an echo, the build re-reads (the door's old `false` did the same)
+		const tmp_api_response		= sent_nothing(options.tmp_api_response) ? null : (options.tmp_api_response ?? null)
 
 	// loading css add
 		// const nodes_lenght = self.node.length
@@ -4184,11 +4186,11 @@ export const build_autoload = async function(self, {recovery_retry=false}={}) {
 	// debug last server error. Only for development
 		if(SHOW_DEVELOPER===true || SHOW_DEBUG===true) {
 			if (request_failed(api_response)) {
-				console.error(`${self.model} build api_response failed [${api_response.error.code}]:`, JSON.parse( JSON.stringify(api_response) ) );
+				console.error(`${self.model} build api_response failed [${self.build_error.code}]:`, JSON.parse( JSON.stringify(api_response) ) );
 			}else{
 				console.log(`${self.model} build api_response:`, JSON.parse( JSON.stringify(api_response) ) );
 			}
-			if (api_response && api_response.dedalo_last_error) {
+			if (api_response?.dedalo_last_error) {
 				console.error('SERVER: api_response.dedalo_last_error:', api_response.dedalo_last_error);
 				// // notification.
 				// // Fires a notification event that is listened by page and rendered in bubbles_notification_container

@@ -325,6 +325,15 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'unowned / probe_reds: bun run scripts/client_lifecycle_baseline.ts --allow-regression --reason "<why>" (recorded in the artifact growth_log); zero_tolerance: none — own the registration (lifecycle.js scope) or reason it in PAGE_LIFETIME',
 	},
 	{
+		id: 'client_outcome_baseline',
+		artifacts: ['engineering/client_outcome_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/client_outcome_baseline.ts', '--check', '--json'],
+		bank: ['scripts/client_outcome_baseline.ts'],
+		regressionPath:
+			'none — there is no growth path: judge the door answer through request_failed / request_skipped / handle_api_error, build an outcome with api_error.js (client_failure / client_refusal / client_skipped / client_success)',
+	},
+	{
 		id: 'client_gate_inventory',
 		artifacts: ['engineering/client_gate_inventory.json'],
 		tier: 'hermetic',

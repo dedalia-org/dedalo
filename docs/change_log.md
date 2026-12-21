@@ -278,6 +278,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A save the browser refuses or skips is no longer reported as done, and a refused frame or preset leaves no half-made record behind.**
+
+    Several places in the browser treated a save that was never sent (already saving, a malformed change, nothing to save) as a success. Adding a frame (dataframe) whose link was refused opened the editor on a frame record linked to nothing, and left that record behind. Saving a print layout, an export preset or a search preset could report success with some of its fields missing. The autocomplete could remember an empty result that no server had given.
+
+    Now every save answers clearly whether it was stored, refused or skipped. A new frame is created and linked in one step on the server, so a refused link creates no record, opens no editor and says why it was refused. A refused preset field deletes the new preset. A failed delete is reported. The browser also no longer accepts an error page (a non-2xx answer) as a successful reply because of what its body says.
+
+    Wire contract: `WC-2026-12-20-client-request-door-outcomes`, `WC-2026-12-20-dataframe-new-frame-one-save`.
+
 - **Closing a tool now stops what it started, and a closed tool no longer slows the page.**
 
     Some tools and editors left work running after you closed them or after they redrew. Over a long session this made the page slower and kept memory in use. Now each one stops what it started:
@@ -3450,7 +3458,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 121 entries"
+??? note "Wire contract — 123 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3565,6 +3573,8 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-rag-compare-scope-option`
     - `WC-2026-12-18-transcription-save-job-handle`
     - `WC-2026-12-20-ai-egress-by-address`
+    - `WC-2026-12-20-client-request-door-outcomes`
+    - `WC-2026-12-20-dataframe-new-frame-one-save`
     - `WC-2026-12-20-date-plain-text-explicit-parse`
     - `WC-2026-12-20-note-render-class`
     - `WC-2026-12-20-projects-picker-record-allowlist`

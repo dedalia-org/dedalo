@@ -398,7 +398,7 @@ export type ToolAddNewElementAccess = Readonly<{
 	membership: 'target_sections';
 }>;
 
-export type AddNewElementAccess =
+type AddNewElementAccess =
 	| {
 			readonly mode: 'create';
 			readonly principal?: Principal | null;
@@ -512,50 +512,62 @@ async function assertDeclaredTargetSection(
  * The create rule runs FIRST: a target the caller may not create in answers the
  * permission refusal whatever the portal declares.
  */
+interface ApplyAddNewElementOptions {
+	/**
+	 * Skip the HOST record read that seeds the new target's project filter.
+	 * Set by the TEMPORAL door (section/record/temporal.ts): a temporal
+	 * instance addresses no record, so there is no host to inherit from and
+	 * `sectionId` is a sentinel — reading it would read a stranger's record.
+	 * The filter then falls through to the default project locator below,
+	 * which is the same fallback a host with an empty filter already takes.
+	 */
+	skipHostFilterRead?: boolean;
+	/**
+	 * Who creates, and which membership the door asks of the target (see the
+	 * header). Absent = `{ mode: 'create', membership: 'target_sections' }`
+	 * with the request-scope principal — the STRICTER membership, so a door
+	 * that forgets to state it can only be refused more, never less.
+	 */
+	access?: AddNewElementAccess;
+	/**
+	 * The dd800 run the SAVE belongs to (saveComponentData's
+	 * `bulkProcessId`): the new target record is born INTO it (a run BIRTH
+	 * marker), so a bulk revert of the run deletes it like the host's other
+	 * creations — it never stays behind as an orphan.
+	 */
+	bulkProcessId?: number | null;
+	/**
+	 * The data lang of the SAVE (saveComponentData's effective lang): what a
+	 * TRANSLATABLE relation stamps on the new link, exactly as its insert
+	 * does. Absent = the request's data lang.
+	 */
+	lang?: string;
+	/**
+	 * The host is a TEMPORAL instance (section/record/temporal.ts): its
+	 * `sectionId` is a sentinel, never a record, so a link to the new record
+	 * can never be an autoreference (RCZ-103 — a self-targeting portal's
+	 * fresh id colliding with the sentinel was refused AFTER the create).
+	 */
+	temporalHost?: boolean;
+	/**
+	 * The save's DATAFRAME pairing (saveComponentData's `dataframePairing`,
+	 * from source.caller_dataframe): the link to the new record IS a frame —
+	 * normalized like every frame insert (forced dd490, id_key and
+	 * main_component_tipo stamped by the server), capped per main item, in the
+	 * SAME transaction as the create. A refused pairing therefore creates
+	 * nothing (P1-3, WC-2026-12-20-dataframe-new-frame-one-save). Absent for
+	 * every other host.
+	 */
+	pairing?: DataframePairing | null;
+}
+
 export async function applyAddNewElement(
 	items: unknown[],
 	targetSectionTipo: string,
 	componentTipo: string,
 	sectionTipo: string,
 	sectionId: number,
-	options?: {
-		/**
-		 * Skip the HOST record read that seeds the new target's project filter.
-		 * Set by the TEMPORAL door (section/record/temporal.ts): a temporal
-		 * instance addresses no record, so there is no host to inherit from and
-		 * `sectionId` is a sentinel — reading it would read a stranger's record.
-		 * The filter then falls through to the default project locator below,
-		 * which is the same fallback a host with an empty filter already takes.
-		 */
-		skipHostFilterRead?: boolean;
-		/**
-		 * Who creates, and which membership the door asks of the target (see the
-		 * header). Absent = `{ mode: 'create', membership: 'target_sections' }`
-		 * with the request-scope principal — the STRICTER membership, so a door
-		 * that forgets to state it can only be refused more, never less.
-		 */
-		access?: AddNewElementAccess;
-		/**
-		 * The dd800 run the SAVE belongs to (saveComponentData's
-		 * `bulkProcessId`): the new target record is born INTO it (a run BIRTH
-		 * marker), so a bulk revert of the run deletes it like the host's other
-		 * creations — it never stays behind as an orphan.
-		 */
-		bulkProcessId?: number | null;
-		/**
-		 * The data lang of the SAVE (saveComponentData's effective lang): what a
-		 * TRANSLATABLE relation stamps on the new link, exactly as its insert
-		 * does. Absent = the request's data lang.
-		 */
-		lang?: string;
-		/**
-		 * The host is a TEMPORAL instance (section/record/temporal.ts): its
-		 * `sectionId` is a sentinel, never a record, so a link to the new record
-		 * can never be an autoreference (RCZ-103 — a self-targeting portal's
-		 * fresh id colliding with the sentinel was refused AFTER the create).
-		 */
-		temporalHost?: boolean;
-	},
+	options?: ApplyAddNewElementOptions,
 ): Promise<{ items: unknown[]; sectionId: number } | null> {
 	if (targetSectionTipo === '') return null;
 	const access: AddNewElementAccess = options?.access ?? {
@@ -575,7 +587,12 @@ export async function applyAddNewElement(
 	const link = await addNewElementLinkLaw(
 		items,
 		{ targetSectionTipo, componentTipo, sectionTipo, sectionId },
-		{ principal, lang: options?.lang, temporalHost: options?.temporalHost === true },
+		{
+			principal,
+			lang: options?.lang,
+			temporalHost: options?.temporalHost === true,
+			pairing: options?.pairing ?? null,
+		},
 	);
 
 	// ONE insert carries the host's project filter (PHP passes it as
@@ -688,7 +705,7 @@ async function addedTargetFilter(
 async function addNewElementLinkLaw(
 	items: unknown[],
 	where: AddNewElementSite,
-	options: { principal: Principal; lang: string | undefined; temporalHost: boolean },
+	options: AddNewElementLinkOptions,
 ): Promise<{ withLinkTo: (newSectionId: number) => Promise<unknown[]> }> {
 	const context = await addNewElementInsertContext(items, where, options);
 	const monovalue = isMonovalueModel(context.model);
@@ -718,6 +735,15 @@ async function addNewElementLinkLaw(
 	};
 }
 
+/** Who links, in which lang, from which host kind, under which frame pairing. */
+interface AddNewElementLinkOptions {
+	principal: Principal;
+	lang: string | undefined;
+	temporalHost: boolean;
+	/** A dataframe save's pairing (applyAddNewElement `options.pairing`), else null. */
+	pairing: DataframePairing | null;
+}
+
 /** Where an add_new_element links: the host component and the target it creates in. */
 interface AddNewElementSite {
 	targetSectionTipo: string;
@@ -730,7 +756,7 @@ interface AddNewElementSite {
 async function addNewElementInsertContext(
 	items: unknown[],
 	where: AddNewElementSite,
-	options: { principal: Principal; lang: string | undefined; temporalHost: boolean },
+	options: AddNewElementLinkOptions,
 ): Promise<RelationInsertContext> {
 	const { getModelByTipo, getTranslatableByTipo } = await import('../ontology/resolver.ts');
 	const { currentDataLang } = await import('../resolve/request_lang.ts');
@@ -745,6 +771,7 @@ async function addNewElementInsertContext(
 		principal: options.principal,
 		attributedUserId: options.principal.userId,
 		...(options.temporalHost ? { hostIsTemporal: true } : {}),
+		...(options.pairing !== null ? { pairing: options.pairing } : {}),
 	};
 }
 

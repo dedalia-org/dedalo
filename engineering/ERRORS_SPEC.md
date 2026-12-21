@@ -298,6 +298,78 @@ throw new DedaloError('request.invalid_options', { publicMessage: 'options.limit
 `master.json`, sorted); if it replaces an old token, add the token to
 `LEGACY_TOKEN_MAP`; throw it. Nothing in dispatch/server changes.
 
+### 4.1 The client's side of the law (P2-26, Q8.1 — 2026-12-20)
+
+**Status decides, the body does not.** The client transport
+(`api_transport.js` → `normalize_api_error`) reads a non-2xx answer as a
+failure (`client.http_status` unless the body is a v2 failure envelope with
+its own code), whatever the body says; a 2xx answer is a success ONLY when its
+body is an object with `ok === true` — anything else is `client.bad_response`.
+`data_manager` builds no success from a body that failed either test. A
+STATIC ASSET (a bare JSON file such as `lang.json`) is no API answer: it is read
+with a plain `fetch`, never through `data_manager`.
+
+**The client's request doors ALWAYS answer an envelope.** `component_common`
+`save` / `change_value`, `component_dataframe.create_new_section`, the
+autocomplete's `autocomplete_search` and the record assembly
+(`record_assembly.js`) answer exactly one of:
+
+| outcome | shape | judged by |
+|---|---|---|
+| server failure | the failure envelope | `request_failed` |
+| local refusal (nothing sent, something wrong: identity revoked, already saving, a malformed `changed_data`, an unnamed remove, a pinned unknown outcome, no search engine) | `{ok:false, error}`, code `client.refused`, `details.reason` | `request_failed` |
+| skip (nothing sent, nothing wrong: nothing to save, unchanged, superseded, a cancelled remove dialog, an empty query) | `{ok:true, data:null}` + a non-enumerable `Symbol.for('dedalo.request_skipped')` marker | `request_skipped` / `skip_reason` |
+| success | the server's envelope | neither |
+
+The bespoke `false` / `{result:false}` / `{ok:false}` a door used to return is
+gone: `request_failed(false)` is false, so every such exit read as a SUCCESS
+(P1-3: a refused dataframe pairing opened the editor on an orphan record —
+now ONE save, `add_new_element` with `caller_dataframe`, creates the frame
+record and its pairing in one server transaction;
+P2-25: preset field saves were never judged; P2-27: the autocomplete cached
+what no server answered). The ONE client producer of these shapes is
+`api_error.js` (`client_failure` / `client_refusal` / `client_skipped` /
+`client_success`), the mirror of `convert.ts`. A record the client creates and
+then fills (`record_assembly.js`) is deleted again when a fill is refused or
+throws, and its fields drop the edits they still hold (`drop_unsaved_edit`); a
+failed rollback is named on the answer (`assembly_partial`).
+
+Gates: `client_error_contract_tripwire` rules 6 (a door's answer is judged
+only through the judges — the census's one door list (`DOOR_METHODS` /
+`DOOR_RECEIVER_METHODS` / `DOOR_FUNCTIONS`, `scripts/lib/client_outcome_census.ts`),
+followed through a binding, a fallback-chain init, a
+destructuring or an inline `await`) and 7 (no `ok:`/`result:` literal outside
+`api_error.js`), frozen shrink-only in `engineering/client_outcome_baseline.json`
+with no growth path; the browser suites `test_api_error` (the status law) and
+`test_client_local_doors` (the four outcomes per door, the rollbacks).
+
+### 4.2 Report entries — a caught failure inside an `ok:true` payload (P2-23, 2026-12-20)
+
+An admin or job report (an import's `failed[]` / `files[].errors`, a maintenance
+widget's `errors[]`, a diffusion job's lines, an update run) lists per-item
+failures inside a SUCCESSFUL answer, so no ladder runs on them. The law is that
+**raw exception text never becomes data**: an entry is one of
+
+- a **fixed sentence** the engine wrote (no caught value in it);
+- a **ReportIssue** (`src/core/errors/report_issue.ts`): `reportIssue(error,
+  { subsystem, subject?, code? })` converts the caught value through the ONE
+  converter (`toErrorBody`: code, registry/public sentence, label_key, filtered
+  details — never the `debug` block, since an issue is stored data that outlives
+  the switch), adds the request's `request_id` and an engine-authored `subject`
+  (which item), and LOGS the original with that request id. `ReportEntry =
+  string | ReportIssue`;
+- a diffusion **line** (`src/diffusion/report_line.ts` `reportFailureText`):
+  `<registered sentence> (<code>[, request <id>])`, where the job-result shape is
+  a string list.
+
+As text — a terminal step table, a joined `failAction` sentence — an entry is
+`reportEntryText(entry)`; in the browser, `report_issue_text(entry)`
+(`render_api_error.js`): label, subject, request id. The operator finds the
+cause in the server log by the request id. There is no exemption class (Q1.4):
+`error_taxonomy_tripwire` A5/A6 follows a caught value under any name, through
+locals, helpers, parameters and object carriers across relative imports, into
+any property, element, push, return or member assignment, and must measure zero.
+
 ## 5. Non-envelope surfaces (P2 — MCP / streams / external landed 2026-08-15)
 
 Surfaces whose wire is not the JSON envelope, all fed by the SAME converter
@@ -440,9 +512,9 @@ tripwired or deleted"). Rows in `engineering/TRIPWIRES.md` + `scripts/verify.ts`
 | `test/unit/error_registry_native.test.ts` | the REGISTRY is coherent: grammar, every code has a `master.json` label, label `{params}` ≡ `details_keys`, status↔category (named exemptions), `external.<kind>` totality + retryable/label agreement with the component state map, every former MCP HINT key mapped and hinted, LEGACY_TOKEN_MAP targets exist |
 | `test/unit/error_envelope_native.test.ts`, `error_converter_native.test.ts` | the envelope shapes and the converter's disclosure ladder (publicMessage only for `public`, details filtered to `details_keys`, `debug` only under the flag, poison latch inside `toDedaloError`); a failure body is exactly `{ok, request_id, error}`, `result` refused on both shapes (`ENVELOPE_FORBIDDEN_KEYS`), a `msg`/`errors` extension on success parses, `extend:{result}` cannot smuggle it in |
 | `test/unit/dispatch_error_native.test.ts` | the chokepoint: registry status, `ok:false ⇒ non-2xx`, Retry-After, csrf_token on both outcomes, a NON-envelope handler body refused as `internal.unexpected`, server.ts's three doors |
-| `test/unit/error_taxonomy_tripwire.test.ts` | the TREE only speaks through the registry: (A) zero builder calls / `result:false` literals ANYWHERE (src/core/errors/ included) and no `result:` key written by convert.ts / stray `debug` keys / builtin `instanceof` outside convert.ts+process_health.ts / raw exception text on a wire key in the 8 former passthrough files; (B) shrink-only ratchets on hand-built `ok:false` failure literals and prose `errors:[…]`; (C) every code referenced or `reason`ed (a `reason` only on a code referenced nowhere, C1c), every client code string resolves; (D) runtime: every registered `(class,action)` converts a throw; (E) anti-vacuity |
+| `test/unit/error_taxonomy_tripwire.test.ts` | the TREE only speaks through the registry: (A) zero builder calls / `result:false` literals ANYWHERE (src/core/errors/ included) and no `result:` key written by convert.ts / stray `debug` keys / builtin `instanceof` outside convert.ts+process_health.ts / no raw exception text flowing into data (A5/A6: the AST dataflow census `scripts/lib/raw_text_flow.ts`, zero, §4.2); (B) shrink-only ratchets on hand-built `ok:false` failure literals and prose `errors:[…]`; (C) every code referenced or `reason`ed (a `reason` only on a code referenced nowhere, C1c), every client code string resolves; (D) runtime: every registered `(class,action)` converts a throw; (E) anti-vacuity |
 | `test/unit/error_throw_ratchet.test.ts` | untyped `throw new Error(` per file may only shrink (`engineering/error_throw_baseline.json`); ZERO_TIER dirs are at 0 (`ZERO_TIER_ENFORCED = true`, P3 exit) |
-| `test/unit/client_error_contract_tripwire.test.ts` | the client half: one transport (`api_transport.fetch_api`, no status allowlist), no fourth fetch wrapper, the compat-read census at ZERO (no baseline — `scripts/lib/client_compat_census.ts` + `NON_ENVELOPE_READS` exemptions, each live and reasoned), and the server compat block ABSENT (no `ERROR_ENVELOPE_COMPAT`, no `result:` written by convert.ts, `result` in `ENVELOPE_FORBIDDEN_KEYS`) — P4 landed 2026-08-16 |
+| `test/unit/client_error_contract_tripwire.test.ts` | the client half: one transport (`api_transport.fetch_api`, no status allowlist), no fourth fetch wrapper, the compat-read census at ZERO (no baseline — `scripts/lib/client_compat_census.ts` + `NON_ENVELOPE_READS` exemptions, each live and reasoned), and the server compat block ABSENT (no `ERROR_ENVELOPE_COMPAT`, no `result:` written by convert.ts, `result` in `ENVELOPE_FORBIDDEN_KEYS`) — P4 landed 2026-08-16; rules 6/7 (§4.1, 2026-12-20): door answers judged only through the judges, `api_error.js` the one outcome producer — shrink-only, no growth path (`engineering/client_outcome_baseline.json`) |
 | `test/parity/error_envelope_transform.test.ts` | the fixture-side transform: total over the 8 frozen `result:false` bodies, and it REFUSES a TS-shaped body (`ok` present) — fixture-side only |
 | `test/unit/authorization_denial_native.test.ts`, `session_not_logged_contract.test.ts`, `csrf_handshake.test.ts`, `security_fail_closed.test.ts`, `no_install_surface_tripwire.test.ts` | the named refusals (`perm.denied` + environment extension on `start`, `auth.not_logged`, `auth.csrf_failed` + fresh token; no session-less action outside the frozen pre-auth list, the removed install actions `request.unknown_action`) — and response.ts's export set (`streamResult` only) |
 | `test/unit/labels_tripwire.test.ts` | every `label_key` ships in `master.json` (the code and its label land in one commit) |

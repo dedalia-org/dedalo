@@ -47,6 +47,22 @@
  *     convert.ts and `compatFields` from schema.ts (P4). Both branches are
  *     real tests keyed on the baseline, not dead code.
  *
+ *  6. A DOOR'S ANSWER IS JUDGED THROUGH THE JUDGES (Q8.2, 2026-12-20) — an
+ *     awaited request door (the ONE list: DOOR_METHODS / DOOR_RECEIVER_METHODS /
+ *     DOOR_FUNCTIONS in scripts/lib/client_outcome_census.ts) ALWAYS answers an envelope (Q8.1:
+ *     failure / `client.refused` / skip / success), and its binding may be
+ *     judged only through `request_failed` / `request_skipped` /
+ *     `handle_api_error` (or read through `response_data` /
+ *     `response_extension`). A hand judgement (`=== false`, `!x`, `if (x)`,
+ *     `x.ok`, `x.result`) is how a refusal read as a success (P1-3, P2-25,
+ *     P2-27). Binding-aware AST census: scripts/lib/client_outcome_census.ts.
+ *  7. NO BESPOKE OUTCOME SHAPE — no `ok:` / `result:` key in a client object
+ *     literal outside the one producer, api_error.js (client_failure /
+ *     client_refusal / client_skipped / client_success).
+ *     Rules 6 and 7 are frozen SHRINK-ONLY per file and per identity in
+ *     engineering/client_outcome_baseline.json, whose writer
+ *     (scripts/client_outcome_baseline.ts) has NO growth path.
+ *
  * ── ONE IMPLEMENTATION OF THE COUNT ──────────────────────────────────────────
  * This gate computes nothing: it imports the census through the generator
  * (scripts/client_compat_baseline.ts), so the number it enforces is, by
@@ -85,9 +101,17 @@
 
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { Glob } from 'bun';
+import {
+	buildBaseline as buildOutcomeBaseline,
+	computeDrift as computeOutcomeDrift,
+	type OutcomeBaseline,
+	updateDecision as outcomeUpdateDecision,
+	readPreviousBaseline as readPreviousOutcomeBaseline,
+} from '../../scripts/client_outcome_baseline.ts';
 import {
 	byPath,
 	COMPAT_READ,
@@ -98,6 +122,12 @@ import {
 	SCAN_ROOTS,
 	summarize,
 } from '../../scripts/lib/client_compat_census.ts';
+import {
+	measureFile as measureOutcomes,
+	BASELINE_PATH as OUTCOME_BASELINE_PATH,
+	OUTCOME_PRODUCER,
+	census as outcomeCensus,
+} from '../../scripts/lib/client_outcome_census.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 // ---------------------------------------------------------------------------
@@ -738,5 +768,191 @@ describe('client error contract — auth.maintenance is a toast, never a relogin
 		};
 		expect(policy.resolve_error_policy('auth.maintenance').action).toBe('toast');
 		expect(policy.resolve_error_policy('auth.not_logged').action).toBe('relogin');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Rules 6 + 7 (Q8.2): door answers judged through the judges; one outcome producer.
+// ---------------------------------------------------------------------------
+
+describe('client error contract — rules 6/7: door answers are judged through the judges; api_error.js is the one outcome producer', () => {
+	const measured = outcomeCensus();
+	const frozen = readPreviousOutcomeBaseline(join(REPO_ROOT, OUTCOME_BASELINE_PATH));
+
+	test('the census measures the client tree (anti-vacuity floor)', () => {
+		expect(measured.length, 'first-party client files').toBeGreaterThan(600);
+		const bindings = measured.reduce((sum, file) => sum + file.bindings, 0);
+		expect(bindings, 'awaited door bindings followed').toBeGreaterThan(150);
+	});
+
+	test('the frozen baseline equals the measurement: no growth, no unbanked shrink', () => {
+		expect(frozen.kind).toBe('ok');
+		if (frozen.kind !== 'ok') return;
+		const drift = computeOutcomeDrift(frozen.baseline, buildOutcomeBaseline(measured));
+		expect(
+			drift.regressions,
+			'GROWTH — judge the door answer through request_failed / request_skipped / handle_api_error; ' +
+				'build an outcome with api_error.js (there is no flag that banks this)',
+		).toEqual([]);
+		expect(
+			drift.improvements,
+			'SHRINK not banked — run: bun run scripts/client_outcome_baseline.ts',
+		).toEqual([]);
+	});
+
+	test('rule 6 planted: every hand judgement of a door binding is flagged; the judges are not', () => {
+		const source = [
+			'async function a(self) {',
+			'	const answer = await self.save([])',
+			'	if (answer === false) return',
+			'	if (!answer) return',
+			'	if (answer.ok) return',
+			'	if (answer.result) return',
+			'	if (answer.error.code) return',
+			'}',
+			'async function b(self) {',
+			'	const answer = await self.change_value({})',
+			'	if (request_failed(answer) || request_skipped(answer)) return handle_api_error(answer.error)',
+			'	return response_data(answer)',
+			'}',
+			'async function c() {',
+			'	const response = await data_manager.request({body: {}})',
+			'	return response ? 1 : 0',
+			'}',
+		].join('\n');
+		const outcome = measureOutcomes('client/dedalo/core/planted.js', source);
+		expect(outcome.bindings).toBe(3);
+		expect(outcome.judged_by_hand.map((site) => `${site.line} ${site.name} ${site.how}`)).toEqual([
+			'3 answer compare',
+			'4 answer not',
+			'5 answer .ok',
+			'6 answer .result',
+			'7 answer .error',
+			'16 response test',
+		]);
+	});
+
+	test('rule 6 planted: a fallback-chain init, a destructured answer and an inline await are followed too', () => {
+		const source = [
+			'async function d(self) {',
+			'	const answer = self.tmp || await data_manager.request({})',
+			'	if (!answer) return',
+			'	const other = self.flag ? null : await self.autocomplete_search({})',
+			'	return other.data',
+			'}',
+			'async function e(self) {',
+			'	const {ok, data, notices} = await self.save([])',
+			'	if ((await self.change_value({})) === false) return',
+			'	if (!(await assemble_record({}))) return',
+			'	const value = (await request_once("k", {})).result',
+			'	const kept = self.cache || (await self.save([]))',
+			'	return request_failed(kept) ? null : response_data(kept)',
+			'}',
+		].join('\n');
+		const outcome = measureOutcomes('client/dedalo/core/planted.js', source);
+		// the three bindings (answer, other, kept) and the one destructured answer
+		expect(outcome.bindings).toBe(4);
+		expect(outcome.judged_by_hand.map((site) => `${site.line} ${site.name} ${site.how}`)).toEqual([
+			'3 answer not',
+			'5 other .data',
+			'8 ok {ok}',
+			'8 data {data}',
+			'9 change_value compare',
+			'10 assemble_record not',
+			'11 request_once .result',
+		]);
+	});
+
+	test('rule 6 planted: a destructure of the binding, Boolean(), in, instanceof and switch are hand judgements', () => {
+		const source = [
+			'async function f(self) {',
+			'	const answer = await self.save([])',
+			'	const {ok, data: payload, notices} = answer',
+			'	if (Boolean(answer)) return',
+			"	if ('error' in answer) return",
+			'	if (answer instanceof Object) return',
+			'	switch (answer) { case false: return }',
+			'	if (x instanceof answer) return',
+			'	return keep(answer, "error" in other)',
+			'}',
+		].join('\n');
+		const outcome = measureOutcomes('client/dedalo/core/planted.js', source);
+		expect(outcome.bindings).toBe(1);
+		expect(outcome.judged_by_hand.map((site) => `${site.line} ${site.name} ${site.how}`)).toEqual([
+			'3 answer {ok,data}',
+			'4 answer test',
+			'5 answer compare',
+			'6 answer compare',
+			'7 answer test',
+		]);
+	});
+
+	test('rule 7 planted: an ok:/result: literal is a second producer; api_error.js alone is excused', () => {
+		const source =
+			'const refuse = () => ({ok: false, error: null}); const old = {result: false}; const fine = {data: 1}';
+		const flagged = measureOutcomes('client/dedalo/core/planted.js', source).outcome_keys.map(
+			(site) => site.how,
+		);
+		expect(flagged).toEqual(['key:ok', 'key:result']);
+		expect(measureOutcomes(OUTCOME_PRODUCER, source).outcome_keys).toEqual([]);
+	});
+
+	test('the writer refuses growth, an absent and an unreadable artifact — and banks a shrink', () => {
+		const base: OutcomeBaseline = {
+			_comment: '',
+			rule6: { 'a.js': { 'x not': 1 } },
+			rule7: { 'b.js': { 'ok key:ok': 2 } },
+		};
+		const grown: OutcomeBaseline = {
+			...base,
+			rule6: { 'a.js': { 'x not': 1 }, 'c.js': { 'y test': 1 } },
+		};
+		const swapped: OutcomeBaseline = {
+			...base,
+			rule7: { 'b.js': { 'ok key:ok': 1, 'result key:result': 1 } },
+		};
+		const shrunk: OutcomeBaseline = { ...base, rule7: { 'b.js': { 'ok key:ok': 1 } } };
+		const ok = { kind: 'ok', baseline: base } as const;
+
+		expect(outcomeUpdateDecision(ok, grown).kind).toBe('refuse');
+		// a count-preserving SWAP is growth: identity, not totals
+		expect(outcomeUpdateDecision(ok, swapped).kind).toBe('refuse');
+		expect(outcomeUpdateDecision({ kind: 'absent' }, shrunk).kind).toBe('refuse');
+		expect(outcomeUpdateDecision(ok, shrunk).kind).toBe('write');
+
+		// a REAL conflicted file through the real reader
+		const dir = mkdtempSync(join(tmpdir(), 'client_outcome_'));
+		try {
+			const conflicted = join(dir, 'baseline.json');
+			writeFileSync(
+				conflicted,
+				'<<<<<<< HEAD\n{"rule6":{},"rule7":{}}\n=======\n{}\n>>>>>>> other\n',
+			);
+			const read = readPreviousOutcomeBaseline(conflicted);
+			expect(read.kind).toBe('unparseable');
+			expect(outcomeUpdateDecision(read, shrunk).kind).toBe('refuse');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('the writer, run for real over a baseline the tree exceeds, exits 1 and writes nothing', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'client_outcome_'));
+		try {
+			const scratch = join(dir, 'baseline.json');
+			const empty = `${JSON.stringify({ _comment: '', rule6: {}, rule7: {} })}\n`;
+			writeFileSync(scratch, empty);
+			const run = Bun.spawnSync(
+				['bun', 'run', 'scripts/client_outcome_baseline.ts', '--baseline', scratch],
+				{
+					cwd: REPO_ROOT,
+				},
+			);
+			expect(run.exitCode).toBe(1);
+			expect(run.stderr.toString()).toContain('REFUSED');
+			expect(readFileSync(scratch, 'utf8')).toBe(empty);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

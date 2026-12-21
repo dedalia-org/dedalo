@@ -4,7 +4,6 @@
 
 
 
-import {data_manager} from '../../js/data_manager.js'
 import {event_manager} from '../../js/event_manager.js'
 import {get_instance} from '../../js/instances.js'
 
@@ -1481,6 +1480,14 @@ export function time_unit_auto(total_ms) {
 
 
 /**
+* JSON_LANGS_TIMEOUT_MS
+* The bound of one lang.json read (a static asset: no retry, the next call re-fetches).
+*/
+export const JSON_LANGS_TIMEOUT_MS = 5000
+
+
+
+/**
 * GET_JSON_LANGS
 * Fetches the Dédalo language registry from core/common/js/lang.json and
 * caches the result as window['json_langs'] for subsequent synchronous access.
@@ -1525,11 +1532,18 @@ export const get_json_langs = function () {
 	// no retry. On anything unusable the singleton is released and null is
 	// returned, so the next call re-fetches. Callers must treat null as "not
 	// available" — they all guard the value with `|| []` before reading it.
-		_json_langs_promise = data_manager.request({
-			url		: DEDALO_CORE_URL + '/common/js/lang.json',
-			method	: 'GET',
-			cache	: 'force-cache' // force use cache because the file do not changes
+	// (!) A STATIC ASSET, not an API answer: a plain fetch, never data_manager —
+	// whose envelope judge (P2-26: 2xx AND ok:true, else client.bad_response)
+	// would read this bare array as an unreadable answer and toast it.
+		_json_langs_promise = fetch(DEDALO_CORE_URL + '/common/js/lang.json', {
+			method		: 'GET',
+			credentials	: 'same-origin',
+			cache		: 'force-cache', // force use cache because the file do not changes
+			// bounded: a stalled answer would pin the in-flight singleton (and every
+			// caller joined to it) forever; aborted, it releases like any failure
+			signal		: AbortSignal.timeout(JSON_LANGS_TIMEOUT_MS)
 		})
+		.then(response => (response.ok ? response.json() : null))
 		.then(json_langs => {
 			if (!Array.isArray(json_langs) || json_langs.length<1) {
 				dd_console('[get_json_langs] Unable to load lang.json', 'ERROR', json_langs)

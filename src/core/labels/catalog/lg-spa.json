@@ -171,6 +171,7 @@
 	"error_client_http_status": "El servidor respondió con un estado HTTP inesperado",
 	"error_client_network": "No se pudo contactar con el servidor; compruebe su conexión",
 	"error_client_offline": "Está sin conexión; no se pueden guardar los cambios hasta que vuelva la conexión",
+	"error_client_refused": "El cambio no se ha enviado",
 	"error_client_render_failed": "No se pudo construir esta parte de la página; recargue la página",
 	"error_client_timeout": "El servidor tardó demasiado en responder",
 	"error_client_worker": "Falló un proceso en segundo plano; recargue la página",

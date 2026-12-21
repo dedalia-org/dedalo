@@ -67,6 +67,7 @@
 	import {
 		ApiError,
 		CLIENT_ERROR,
+		client_failure,
 		normalize_api_error,
 		normalize_transport_error,
 		response_data
@@ -159,20 +160,6 @@ Object.defineProperty(data_manager, 'health_url', {
 export const check_server_health = async () => {
 	return check_health(data_manager.health_url)
 }//end check_server_health
-
-
-
-/**
-* CLIENT_FAILURE
-* Builds the envelope `request` resolves when the call could not even be sent
-* (bad URL, unserialisable body): v2 shape + the ApiError under `error`.
-* @param {ApiError} api_error
-* @returns {Object}
-*/
-const client_failure = (api_error) => ({
-	ok		: false,
-	error	: api_error
-})
 
 
 
@@ -271,7 +258,7 @@ data_manager.request = async function(options) {
 	// published, not toasted: client.aborted is silent by policy, and the reload
 	// already asked for is the user's answer.
 	if (refused_by_page_identity(options?.body)) {
-		return {ok:false, error: page_identity_error(options?.body)}
+		return client_failure(page_identity_error(options?.body))
 	}
 
 	// coalescing key. ONLY a request the caller explicitly declared cacheable
@@ -750,7 +737,7 @@ const execute_request = async function(options) {
 	// being stamped. A body we could not stamp (a caller that pre-serialized its
 	// own JSON string) is sent AT MOST ONCE, because a blind resend of an
 	// unrecognisable write is exactly the defect. A request with NO body at all is
-	// exempt: a bodyless GET of a static asset (util.js lang.json) duplicates
+	// exempt: a bodyless GET (a read) duplicates
 	// nothing on the server, and killing its retry would break a legitimate
 	// recovery on a flaky link for no gain.
 	const effective_retries = (retries > 1 && !idempotency_key && body!==null && body!==undefined)
@@ -940,7 +927,7 @@ const execute_request = async function(options) {
 			token_refused = true
 			if (!is_login_door_body(body)) {
 				if (end_wait) end_wait()
-				return {ok:false, error: page_identity_error(body)}
+				return client_failure(page_identity_error(body))
 			}
 		}else{
 			if (typeof window !== 'undefined' && window.page_globals) {
@@ -1003,10 +990,14 @@ const execute_request = async function(options) {
 	// failure
 	if (api_error) {
 
-		// envelope: the server's own body when there is one, else synthesised
-		const envelope = (json && typeof json === 'object' && !Array.isArray(json))
+		// envelope: the server's own FAILURE body when there is one (its named
+		// failure extension keys ride on it), else synthesised. A transport-class
+		// failure (client.http_status / bad_response: a non-2xx whose body is no
+		// failure envelope, a 2xx without ok:true — P2-26) keeps NONE of that body:
+		// a foreign answer's `data` / `msg` would otherwise read as a payload.
+		const envelope = (api_error.transport !== true && json && typeof json === 'object' && !Array.isArray(json))
 			? json
-			: {ok:false}
+			: client_failure(api_error)
 		envelope.ok		= false
 		envelope.error	= api_error
 

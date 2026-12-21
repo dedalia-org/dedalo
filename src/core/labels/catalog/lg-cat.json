@@ -171,6 +171,7 @@
 	"error_client_http_status": "El servidor ha respost amb un estat HTTP inesperat",
 	"error_client_network": "No s'ha pogut contactar amb el servidor; comproveu la connexió",
 	"error_client_offline": "Esteu fora de línia; no es poden desar els canvis fins que torni la connexió",
+	"error_client_refused": "El canvi no s'ha enviat",
 	"error_client_render_failed": "No s'ha pogut construir aquesta part de la pàgina; torneu a carregar la pàgina",
 	"error_client_timeout": "El servidor ha trigat massa a respondre",
 	"error_client_worker": "Ha fallat un procés en segon pla; torneu a carregar la pàgina",

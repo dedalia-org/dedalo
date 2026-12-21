@@ -25,7 +25,7 @@
  * on benign seeded texts the scan equals the old regex VERBATIM (the oracle).
  */
 
-import {ApiError} from '../../../core/common/js/api_error.js'
+import {ApiError, client_refusal, client_skipped} from '../../../core/common/js/api_error.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {dispose_instance_scopes, renew_render_scope} from '../../../core/common/js/lifecycle.js'
@@ -247,7 +247,8 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 
 		// RCZ-244: change_value RESOLVES with a refusal
 		it('save_transcription rejects when the server refuses, or nothing was attempted', async function() {
-			for (const answer of [{ok: false, error: new ApiError({code: 'perm.denied', source: 'server', message: 'no write'})}, false]) {
+			// Q8.1: nothing attempted is a skip or a client.refused envelope, never `false`
+			for (const answer of [{ok: false, error: new ApiError({code: 'perm.denied', source: 'server', message: 'no write'})}, client_skipped('unchanged'), client_refusal('busy', 'already saving')]) {
 				const { instance } = make('lg-spa', [])
 				instance.transcription_component.change_value = async () => answer
 				let error = null

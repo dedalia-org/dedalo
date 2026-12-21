@@ -74,7 +74,7 @@
 // imports
 	import {clone, get_json_langs, is_equal} from '../../../core/common/js/utils/index.js'
 	import {create_shared_resource} from '../../../core/common/js/lifecycle.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
+	import {request_failed, request_skipped} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {escape_html, render_value} from '../../../core/common/js/utils/render_escape.js'
 	import {tr} from '../../../core/common/js/tr.js'
@@ -1649,21 +1649,23 @@ const get_source_text = function(source_component) {
 * SAVE_LANDED
 * Whether a component_common save() answer means the translated entry IS STORED.
 * save() never rejects, so its answer is the only evidence:
-*  - an envelope: stored unless request_failed (the server refused or the
-*    transport failed — both resolve a failure envelope);
-*  - `false`: save() sent nothing. That is a success only when the value was
-*    ALREADY stored — the no-change exit, decided by the same comparison save()
-*    makes (the entry against db_data's entry of the same id). Every other
-*    `false` (page identity revoked, already saving, superseded) wrote nothing.
+*  - a failure envelope: not stored (the server refused, the transport failed,
+*    or save() refused to send — page identity revoked, already saving: Q8.1
+*    `client.refused`);
+*  - a SKIP (request_skipped): save() sent nothing. That is a success only when
+*    the value was ALREADY stored — the no-change exit, decided by the same
+*    comparison save() makes (the entry against db_data's entry of the same id);
+*    a superseded edit wrote nothing;
+*  - any other envelope: stored.
 * Measures the outcome, never which internal exit save() took.
 * @param {Object} target_component - the instance that was saved
-* @param {Object|boolean} save_response - what save() resolved
+* @param {Object} save_response - what save() resolved (always an envelope)
 * @param {Object} entry - the entry that was sent ({id?, value})
 * @return {boolean}
 */
 const save_landed = function(target_component, save_response, entry) {
 
-	if (save_response===false || save_response===undefined || save_response===null) {
+	if (!save_response || request_skipped(save_response)) {
 		const entry_id = entry?.id
 		if (entry_id===undefined || entry_id===null) {
 			return false
@@ -2174,8 +2176,9 @@ export const translate_component_browser = async function(options) {
 				value	: entry
 			}
 			// THE OUTCOME IS WHAT THE SAVE ANSWERED (T1-P01). component_common's
-			// save() never rejects: a failed save RESOLVES its failure envelope and
-			// every pre-wire refusal resolves `false`. The failed edit is NOT restored
+			// save() never rejects: a failed save RESOLVES its failure envelope, a
+			// pre-wire refusal resolves `client.refused`, a skip resolves the skip
+			// marker (Q8.1). The failed edit is NOT restored
 			// here: save() already registered it as unsaved data.
 			Promise.resolve()
 			.then(function(){

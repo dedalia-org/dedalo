@@ -171,6 +171,7 @@
 	"error_client_http_status": "أجاب الخادم بحالة HTTP غير متوقعة",
 	"error_client_network": "تعذّر الوصول إلى الخادم؛ تحقّق من اتصالك",
 	"error_client_offline": "أنت غير متصل؛ لا يمكن حفظ التغييرات حتى يعود الاتصال",
+	"error_client_refused": "لم يُرسَل التغيير",
 	"error_client_render_failed": "تعذّر إنشاء هذا الجزء من الصفحة؛ أعد تحميل الصفحة",
 	"error_client_timeout": "استغرق الخادم وقتًا طويلًا للإجابة",
 	"error_client_worker": "فشلت عملية في الخلفية؛ أعد تحميل الصفحة",

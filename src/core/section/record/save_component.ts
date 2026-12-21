@@ -2676,10 +2676,10 @@ async function applySaveComponentData(
 						principal: request.principal ?? currentPrincipal(),
 						membership: 'target_sections',
 					},
-					// the new target is born into the save's run (bulk revert removes it)
+					// new target: bulk revert (run), link lang (RCY-045), dataframe pairing (P1-3)
 					bulkProcessId: request.bulkProcessId,
-					// a translatable relation's link carries the save's lang (RCY-045)
 					lang: effectiveLang,
+					pairing: dataframePairing,
 				},
 			);
 			if (outcome === null) {

@@ -445,7 +445,10 @@ const api_error_from = function(api_response, status, raw_text) {
 
 	const ok		= status >= 200 && status < 300
 	const api_error	= normalize_api_error({ok:ok, status:status, statusText:''}, api_response)
-	if (api_error) {
+	// a coded failure (an envelope's, or the status's) is returned as is; a 2xx
+	// that is no success envelope is the same client.bad_response, built below
+	// with the body's own text so the curator sees what answered
+	if (api_error && api_error.code !== CLIENT_ERROR.BAD_RESPONSE) {
 		return api_error
 	}
 	// A body that is not our JSON is usually a proxy/gateway HTML error page.

@@ -171,6 +171,7 @@
 	"error_client_http_status": "サーバーから予期しない HTTP ステータスが返されました",
 	"error_client_network": "サーバーに接続できません。接続を確認してください",
 	"error_client_offline": "オフラインです。接続が回復するまで変更を保存できません",
+	"error_client_refused": "変更は送信されませんでした",
 	"error_client_render_failed": "ページのこの部分を作成できませんでした。ページを再読み込みしてください",
 	"error_client_timeout": "サーバーの応答に時間がかかりすぎました",
 	"error_client_worker": "バックグラウンドワーカーが失敗しました。ページを再読み込みしてください",

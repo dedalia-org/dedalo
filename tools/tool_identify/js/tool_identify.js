@@ -81,7 +81,7 @@
 	// accessor, and every decline this tool stores — decided by the server or by
 	// the client itself — is an ApiError, so the render reads ONE shape and
 	// dispatches on ONE field (`code`).
-	import {ApiError, CLIENT_ERROR, is_api_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {ApiError, CLIENT_ERROR, is_api_error, request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
 	// get_instance: the client's ONE component instance factory. Accepting a
 	// proposal writes through a real component instance, never a bespoke call.
 	import {get_instance} from '../../../core/common/js/instances.js'
@@ -749,8 +749,8 @@ tool_identify.prototype.accept_proposal = async function(proposal) {
 				refresh			: true
 			})
 
-			// false = the change was cancelled or skipped by the component
-			if (api_response===false || !api_response || request_failed(api_response)) {
+			// refused, failed, or cancelled/skipped by the component (Q8.1)
+			if (request_failed(api_response) || request_skipped(api_response)) {
 				return false
 			}
 
@@ -1130,7 +1130,7 @@ tool_identify.prototype.name_type_record = async function(label_component, secti
 			refresh	: false
 		})
 
-		return !(api_response===false || !api_response || request_failed(api_response))
+		return !(request_failed(api_response) || request_skipped(api_response))
 
 	} catch (error) {
 		console.error('Error on tool_identify name_type_record:', error);

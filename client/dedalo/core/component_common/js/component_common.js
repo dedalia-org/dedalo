@@ -76,7 +76,7 @@
 	import { set_context_vars, create_source, declared_properties_of, same_occurrence_on_merge, root_caller_chains } from '../../common/js/common.js'
 	import { events_subscription } from './events_subscription.js'
 	import { ui } from '../../common/js/ui.js'
-	import {request_failed, is_api_error, normalize_transport_error, response_data} from '../../common/js/api_error.js'
+	import {request_failed, is_api_error, normalize_transport_error, response_data, client_failure, client_refusal, client_skipped} from '../../common/js/api_error.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
 	import { CURRENT_PASSWORD_REQUIRED } from '../../common/js/error_policy.js'
 	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable, never_stored } from '../../common/js/unknown_outcome.js'
@@ -497,14 +497,12 @@ const do_build = async (self, autoload) => {
 					body : rqo
 				})
 
-				// server: wrong response
-				if (!api_response) {
-					return false
-				}
 				// server: a failure envelope rejects with its own ApiError (its code tells
-				// a gone tipo from a transport/server failure), not a TypeError on datum
-				if (api_response.ok===false) {
-					throw api_response.error || new Error('component build: failure envelope without error')
+				// a gone tipo from a transport/server failure), not a TypeError on datum.
+				// data_manager ALWAYS answers an envelope (P2-26: a non-2xx or a body
+				// without ok:true is a failure), so request_failed is the whole judge.
+				if (request_failed(api_response)) {
+					throw api_response.error
 				}
 				// server: bad build component context
 				const datum = response_data(api_response)
@@ -764,8 +762,19 @@ export const init_events_subscription = function(self) {
 *
 * @param {Array} [new_changed_data] - ChangedDataItem array. Falls back to
 *   self.data.changed_data when omitted.
-* @returns {Promise<Object|boolean>} The raw api_response object on completion;
-*   false when the save was skipped (concurrent, invalid data, or no-change).
+* @returns {Promise<Object>} ALWAYS an envelope (Q8.1 — api_error.js THE LOCAL
+*   DOORS' OUTCOME), judged through request_failed / request_skipped:
+*   - the server's answer (success or failure);
+*   - a LOCAL REFUSAL, nothing sent (`client.refused`, details.reason):
+*     'identity_revoked' (the page identity changed on re-login), 'busy' (a save
+*     of this instance is on the wire), 'invalid_changed_data' (not an array),
+*     'unnamed_remove' (a remove without an item id), 'unknown_outcome_pending'
+*     (an earlier save's outcome is unknown and cannot be replayed);
+*   - SKIPPED, nothing sent and nothing wrong (request_skipped): 'nothing_to_save',
+*     'unchanged' (every update equals the baseline), 'superseded' (a newer
+*     pending edit of the same target covers it).
+*   It used to answer `false` for a skip AND a refusal alike, so `=== false`
+*   read a server refusal (an envelope) as success (P1-3, P2-25).
 *   Always a Promise (also on the two synchronous pre-guard exits).
 */
 component_common.prototype.save = function(new_changed_data) {
@@ -795,7 +804,7 @@ component_common.prototype.save = function(new_changed_data) {
 			api_response	: null,
 			msg				: msg
 		})
-		return Promise.resolve(false)
+		return Promise.resolve(client_refusal('identity_revoked', msg))
 	}
 
 	// set save status to prevent save orders overlapping
@@ -804,7 +813,7 @@ component_common.prototype.save = function(new_changed_data) {
 	// real save (still on the wire) had finished.
 	if (self.saving) {
 		console.warn(`${self.model} is already saving data. Stop saving to prevent double action.`);
-		return Promise.resolve(false)
+		return Promise.resolve(client_refusal('busy', `${self.model} is already saving data`))
 	}
 	self.saving = true
 
@@ -859,12 +868,17 @@ const run_save = async function(self, new_changed_data, own) {
 		let changed_data = with_failed_changed_data(self, new_changed_data || self.data.changed_data)
 
 	// check changed_data format
+		// nothing to send is a SKIP; something that is not a changed_data array is
+		// a REFUSAL (a caller bug: it must not read as "saved")
 		if (!changed_data || !Array.isArray(changed_data) || changed_data.length < 1) {
 			if(SHOW_DEBUG===true) {
 				console.warn("Invalid changed_data [stop save]:", changed_data)
 				console.trace()
 			}
 			const msg = "Ignored save. changed_data is undefined or empty!"
+			const outcome = (changed_data && !Array.isArray(changed_data))
+				? client_refusal('invalid_changed_data', 'Ignored save. changed_data is not an array')
+				: client_skipped('nothing_to_save')
 
 			// dispatch event save (with error msg to notify observers)
 				event_manager.publish('save', {
@@ -876,7 +890,7 @@ const run_save = async function(self, new_changed_data, own) {
 			// update save status
 			self.saving = false
 
-			return false
+			return outcome
 		}
 
 	// remove target guard (DATA-06, 2026-08-30) — THE WIRE DOOR.
@@ -921,7 +935,7 @@ const run_save = async function(self, new_changed_data, own) {
 			// update save status
 			self.saving = false
 
-			return false
+			return client_refusal('unnamed_remove', msg)
 		}
 
 	// Optimization: check if data has actually changed (only for action='update' items)
@@ -960,7 +974,7 @@ const run_save = async function(self, new_changed_data, own) {
 				set_before_unload(false)
 
 				self.saving = false
-				return false
+				return client_skipped('unchanged')
 			}
 		}
 
@@ -988,7 +1002,7 @@ const run_save = async function(self, new_changed_data, own) {
 				msg				: msg
 			})
 			self.saving = false
-			return false
+			return client_skipped('superseded')
 		}
 
 	// UI: remove previous status classes and add 'saving'
@@ -1057,11 +1071,7 @@ const run_save = async function(self, new_changed_data, own) {
 				// A rejection here never reached the server (the transport resolves
 				// its own failures into an envelope). Return the SAME failure
 				// envelope shape the transport does, with a typed ApiError.
-				return {
-					ok		: false,
-					result	: false, // COMPAT v1 (REMOVAL: census 0)
-					error	: normalize_transport_error(error)
-				}
+				return client_failure(normalize_transport_error(error))
 			}
 		}
 
@@ -1470,7 +1480,7 @@ const replay_unknown_save = async function(self, new_changed_data, own) {
 				msg				: msg
 			})
 			self.saving = false
-			return false
+			return client_refusal('unknown_outcome_pending', msg)
 		}
 
 	// 3. replay
@@ -2590,7 +2600,11 @@ component_common.prototype.update_data_value = function(changed_data_item) {
 *    sets its own before the outer one resolves). A queued call does not set
 *    it: change_value_pool.length already says it is pending (settle()).
 *
-* @returns {Promise<Object|boolean>} The api_response on success; false when cancelled or skipped
+* @returns {Promise<Object>} ALWAYS an envelope (Q8.1), judged through
+*   request_failed / request_skipped: save()'s outcome, or — nothing sent —
+*   a refusal (`client.refused`: 'invalid_changed_data', 'unnamed_remove',
+*   'refused_item') or a skip ('cancelled': the user declined the remove
+*   dialog). A queued call resolves with its own run's envelope.
 */
 component_common.prototype.change_value = function(options) {
 
@@ -2625,9 +2639,14 @@ component_common.prototype.change_value = function(options) {
 			const build_autoload		= typeof options.build_autoload!=='undefined' ? options.build_autoload : false
 			const custom_remove_dialog	= options.remove_dialog // undefined|function|bool
 
-		// check changed_data valid format
+		// check changed_data valid format: a refusal, never a throw — the door
+		// ALWAYS resolves to an envelope (Q8.1)
 			if (!Array.isArray(changed_data)) {
-				throw `Exception: changed_data is not as expected (array). ` + typeof changed_data;
+				console.error(`[component_common] change_value: changed_data is not an array (${typeof changed_data})`)
+				// an exit before the try below: hand the queue on, or a call queued
+				// behind this (drained) one would wait forever
+				drain_change_value_pool(self)
+				return client_refusal('invalid_changed_data', 'changed_data is not an array')
 			}
 
 		// remove dialog. Check the remove dialog (default or sent by caller) user confirmation prevents remove accidentally
@@ -2667,7 +2686,9 @@ component_common.prototype.change_value = function(options) {
 
 				const remove_result = remove_dialog()
 				if ( remove_result===false ) {
-					return false
+					// the user said no: nothing sent, nothing wrong
+					drain_change_value_pool(self)
+					return client_skipped('cancelled')
 				}
 			}
 
@@ -2706,7 +2727,7 @@ component_common.prototype.change_value = function(options) {
 					if (candidate && candidate.action==='remove' && is_unresolved_id(candidate.id) && !names_record_locator(self, candidate)) {
 						// Same refusal the applier would raise, raised BEFORE anything moved.
 						self.update_data_value(candidate)
-						return false
+						return client_refusal('unnamed_remove', 'A remove without an item id was refused')
 					}
 				}
 				for (let i = 0; i < changed_data_length; i++) {
@@ -2718,7 +2739,7 @@ component_common.prototype.change_value = function(options) {
 						// a matching pre-flight. Stop before applying more, and say so.
 						console.error('[component_common] change_value: update_data_value refused item ' + i +
 							' after the pre-flight passed — a refusal was added without extending the pre-flight.')
-						return false
+						return client_refusal('refused_item', 'update_data_value refused item ' + i)
 					}
 				}
 
@@ -2844,9 +2865,7 @@ component_common.prototype.change_value = function(options) {
 				self.changing = false
 
 			// exec queue one by one
-				if(self.change_value_pool.length > 0) {
-					(self.change_value_pool.shift())();
-				}
+				drain_change_value_pool(self)
 		}
 		}//end run_change_value
 		const run = run_change_value()
@@ -2875,39 +2894,53 @@ component_common.prototype.change_value = function(options) {
 
 
 /**
+* DRAIN_CHANGE_VALUE_POOL
+* Runs the next queued change_value call, if any. EVERY exit of a running
+* change_value hands the queue on (the try/finally of the body, and each early
+* exit before it): a queued caller's promise settles only when its call is
+* drained (function_queue), so an exit that skipped this left it pending.
+* @param {Object} self - the component instance
+* @returns {void}
+*/
+const drain_change_value_pool = function(self) {
+	if (self.change_value_pool.length > 0) {
+		(self.change_value_pool.shift())();
+	}
+}//end drain_change_value_pool
+
+
+
+/**
 * FUNCTION_QUEUE
-* Defers a function call by wrapping it in a closure and pushing it onto a pool
-* array. Used by change_value() to serialise concurrent value-change calls:
-* when self.changing === true the new call is queued here and the running
-* call drains it (pool.shift()()) in its finally block.
+* Defers a function call by pushing a closure onto a pool array. Used by
+* change_value() to serialise concurrent value-change calls: when
+* self.changing === true the new call is queued here and the running call drains
+* it (pool.shift()()) in its finally block.
 *
-* (!) The queued caller does NOT get the change_value result. The wrapper
-* returned here is what change_value resolves its Promise with, and
-* `wrap_function` DISCARDS fn's return value — so a deferred caller resolves
-* with a Function, never the api_response. `await`ing a queued change_value
-* therefore says nothing about whether the save happened (a caller testing
-* `api_response.result` on it is testing a property of a Function: undefined).
-* Pre-existing behaviour, stated here so the comment stops asserting the
-* opposite; changing it is a separate contract edit.
+* Resolves with the DEFERRED CALL'S OWN answer once it is drained and settled —
+* for change_value, its envelope (Q8.1: the door ALWAYS resolves to one). It used
+* to resolve with the wrapper Function itself (the wrapper discarded fn's
+* return), so awaiting a queued change_value said nothing about whether its save
+* happened: a caller judging it read a Function. A throw of the deferred call
+* rejects the queued caller's promise, as it would have rejected a direct call.
 *
 * @param {Object} context - The `this` context to bind when the function executes (usually the component instance)
-* @param {Array} pool - The queue array to push the wrapped call onto
+* @param {Array} pool - The queue array to push the deferred call onto
 * @param {Function} fn - The function to defer (e.g. self.change_value)
 * @param {Object} options - The single argument to pass when fn is eventually called
-* @returns {Function} The wrapped deferred call (also added to pool)
+* @returns {Promise<*>} fn's own answer, once drained
 */
 const function_queue = function(context, pool, fn, options) {
 
-	const wrap_function = function(fn, context, params) {
-		return function() {
-			fn.apply(context, params);
-		};
-	}
-	const fun = wrap_function(fn, context, [options]);
-
-	pool.push( fun )
-
-	return fun
+	return new Promise(function(resolve, reject) {
+		pool.push(function() {
+			try {
+				Promise.resolve(fn.apply(context, [options])).then(resolve, reject)
+			} catch (error) {
+				reject(error)
+			}
+		})
+	})
 }//end function_queue
 
 

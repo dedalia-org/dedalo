@@ -46,6 +46,7 @@
 	import {request_once, is_earlier_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
+	import {assemble_record} from '../../../core/common/js/record_assembly.js'
 
 	// monotonic counter → unique id_variant for fresh (uncached) layout-list reads
 	let query_counter = 0
@@ -261,8 +262,8 @@ export const load_layout = async function(options) {
 *     target_section_tipo, owner_user_id, visibility). The blob is the single
 *     source of truth for these — no separate child components are used.
 *  2. POST action:'create' to obtain a new section_id from the API.
-*  3. get_instance dd625 for the new section_id, build it, then call
-*     cmp.save([{action:'insert', id:null, value: layout}]) to write the blob.
+*  3. assemble_record writes the blob (dd625 insert) and judges its answer:
+*     a refused save deletes the new record (P2-25) and this answers false.
 *  4. Return the new section_id so the caller can immediately set it as the
 *     active template (self.current_layout_section_id in render_tool_print.js).
 *
@@ -275,7 +276,7 @@ export const load_layout = async function(options) {
 * @param {string} options.name   - Human-readable template name
 * @param {Object} options.layout - The v2 document-flow layout blob to persist
 * @returns {Promise<string|boolean|null>} The new section_id string, false on API
-*   error, or null when the answer is the EARLIER attempt's record (RCY-288: this
+*   error or a refused blob (the record rolled back), or null when the answer is the EARLIER attempt's record (RCY-288: this
 *   gesture created nothing and the notice already said so — the caller shows no
 *   error of its own)
 */
@@ -322,15 +323,20 @@ export const create_new_layout = async function(options) {
 	// save ONLY the layout blob (dd625) — it carries all metadata.
 	// Unlike create_new_export_preset, there are no parallel component saves
 	// because dd25 only stores dd625 (single blob, no separate name/owner fields).
-		const cmp = await get_instance({
-			tipo			: LAYOUT_COMPONENT_JSON_TIPO,
-			model			: 'component_json',
+	// Its answer is judged (P2-25): a refused blob rolls the record back, so the
+	// picker never lists a template with no layout.
+		const assembled = await assemble_record({
 			section_tipo	: LAYOUTS_SECTION_TIPO,
 			section_id		: new_section_id,
-			mode			: 'edit'
+			fields			: [{
+				tipo			: LAYOUT_COMPONENT_JSON_TIPO,
+				model			: 'component_json',
+				changed_data	: [{ action:'insert', id:null, value: layout }]
+			}]
 		})
-		await cmp.build(true)
-		await cmp.save([{ action:'insert', id:null, value: layout }])
+		if (request_failed(assembled)) {
+			return false
+		}
 
 
 	return new_section_id

@@ -171,6 +171,7 @@
 	"error_client_http_status": "服务器返回了意外的 HTTP 状态",
 	"error_client_network": "无法连接服务器；请检查您的网络连接",
 	"error_client_offline": "您已离线；在连接恢复之前无法保存更改",
+	"error_client_refused": "更改未发送",
 	"error_client_render_failed": "无法构建页面的这一部分；请重新加载页面",
 	"error_client_timeout": "服务器响应时间过长",
 	"error_client_worker": "后台工作进程失败；请重新加载页面",

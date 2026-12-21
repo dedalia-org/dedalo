@@ -14,7 +14,7 @@
 * Algorithm (one attempt):
 *   fetch never throws on status → read the body text ONCE → parse JSON when the
 *   content-type says JSON (or the text looks like JSON) → normalize_api_error.
-*   Success returns {json, api_error:null, response}. Failure decides
+*   Success (a 2xx AND `ok===true`, both) returns {json, api_error:null, response}. Failure decides
 *   `should_retry` from `api_error.retryable` and the `Retry-After` header
 *   (honoured over the backoff) — NEVER from a status list — and, once out of
 *   attempts, returns {json, api_error, response} (response null when the
@@ -30,9 +30,7 @@
 // imports
 	import {
 		normalize_api_error,
-		normalize_transport_error,
-		ApiError,
-		CLIENT_ERROR
+		normalize_transport_error
 	} from './api_error.js'
 
 
@@ -226,11 +224,10 @@ export const fetch_api = async (url, init = {}, options = {}) => {
 			const {json, read_error}	= await parse_body(response)
 			// aborted while the body was still arriving: an abort, not an unreadable answer
 			if (read_error && controller.signal.aborted) throw read_error
-			let api_error	= normalize_api_error(response, json)
-			if (!api_error && json===null) {
-				// a 2xx that is not JSON is not an answer the client can use
-				api_error = new ApiError({code: CLIENT_ERROR.BAD_RESPONSE, status: response.status, transport:true, source:'transport', details:{status: response.status}})
-			}
+			// success = a 2xx AND `ok===true` (P2-26): a non-2xx is a failure whatever
+			// its body, a 2xx without a success envelope (no JSON, a bare object) is
+			// client.bad_response — both decided by the ONE normaliser
+			const api_error	= normalize_api_error(response, json)
 			last = {json, api_error, response}
 			if (!api_error) return last
 			// should_retry: the answer says so, or the server named a wait

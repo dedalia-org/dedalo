@@ -171,6 +171,7 @@
 	"error_client_http_status": "Le serveur a renvoyé un statut HTTP inattendu",
 	"error_client_network": "Le serveur est injoignable ; vérifiez votre connexion",
 	"error_client_offline": "Vous êtes hors ligne ; les modifications ne peuvent pas être enregistrées avant le retour de la connexion",
+	"error_client_refused": "La modification n'a pas été envoyée",
 	"error_client_render_failed": "Cette partie de la page n'a pas pu être construite ; rechargez la page",
 	"error_client_timeout": "Le serveur a mis trop de temps à répondre",
 	"error_client_worker": "Un processus d'arrière-plan a échoué ; rechargez la page",

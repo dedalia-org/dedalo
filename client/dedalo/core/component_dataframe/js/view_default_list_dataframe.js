@@ -8,6 +8,7 @@
 	import {ui} from '../../common/js/ui.js'
 	import { render_value } from '../../common/js/utils/render_escape.js'
 	import {get_instance} from '../../common/js/instances.js'
+	import {request_failed, request_skipped} from '../../common/js/api_error.js'
 	import {same_section_id} from '../../common/js/utils/index.js'
 	import {is_time_machine_view} from '../../component_common/js/events_subscription.js'
 
@@ -182,11 +183,11 @@ const get_content_data = function(self) {
 *        to open the most-recent frame section in a modal.
 *
 *   2. **button_new** — a hidden "add" icon button.  On click it calls
-*      `self.create_new_section()` (inherited from `component_dataframe.js`).
-*      If that method returns `false` (meaning pending main-component changes were
-*      flushed first — the save-then-attach rule), the modal is suppressed because
-*      the component will re-render with fresh pairing keys.  Otherwise the new
-*      frame section is immediately opened via `open_target_section()`.
+*      `attach_new_frame()`: `self.create_new_section()` (inherited from
+*      `component_dataframe.js`), then the modal ONLY on a stored pairing. A skip
+*      (pending main-component changes flushed first — the save-then-attach
+*      rule; the earlier attempt's record) or a failure (the pairing refused:
+*      the new record was rolled back, P1-3) opens nothing.
 *
 * Rating colour theming:
 *   When entries exist AND the request_config's hide.ddo_map contains a ddo with
@@ -322,26 +323,38 @@ const render_content_value = function(options) {
 		})
 		button_new.addEventListener('click', function (e) {
 			e.stopPropagation()
-
-			self.create_new_section({
-				data : data
-			})
-			.then(function(response) {
-
-				// aborted attach (save-then-attach flushed pending caller
-				// changes and re-rendered): do not open the modal
-				if (response===false) {
-					return
-				}
-
-				// open modal
-				open_target_section(self)
-			})
+			attach_new_frame(self, data)
 		})
 
 
 	return content_value
 }//end render_content_value
+
+
+
+/**
+* ATTACH_NEW_FRAME
+* The add button's gesture: create + pair a frame record, then open it — only
+* when the pairing was STORED (Q8.1: create_new_section always answers an
+* envelope). Before 2026-12-20 only `false` was refused, so a refused pairing
+* opened the editor on an unpaired record (P1-3).
+* @param {Object} self - The `component_dataframe` instance
+* @param {Object} data - the pairing keys (create_new_section options.data)
+* @returns {Promise<boolean>} whether the editor was opened
+*/
+export const attach_new_frame = async function(self, data) {
+
+	const response = await self.create_new_section({
+		data : data
+	})
+	if (request_failed(response) || request_skipped(response)) {
+		return false
+	}
+
+	await open_target_section(self)
+
+	return true
+}//end attach_new_frame
 
 
 
@@ -386,14 +399,18 @@ const render_content_value = function(options) {
 *      rating colour and label reflect any edits made inside the modal.
 *
 * @param {Object} self - The `component_dataframe` instance.
-*   self.data.entries must be non-empty (caller's responsibility; this function
-*   does not guard against an empty entries array).
+*   With no entry there is no frame to open: nothing happens (P1-3).
 * @returns {Promise<void>}
 */
 const open_target_section = async function (self) {
 
 	// last_value. Get the last value of the portal to open the new section
-		const last_value	= self.data.entries[self.data.entries.length-1]
+		const entries		= self.data?.entries || []
+		if (entries.length < 1) {
+			console.warn('open_target_section: no frame to open', self.tipo)
+			return
+		}
+		const last_value	= entries[entries.length-1]
 		const section_tipo	= last_value.section_tipo
 		const section_id	= last_value.section_id
 

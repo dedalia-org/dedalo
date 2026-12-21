@@ -24,6 +24,7 @@
 
 
 
+	import {request_failed, request_skipped} from '../../common/js/api_error.js'
 // imports
 	import {get_instance} from '../../common/js/instances.js'
 
@@ -156,7 +157,8 @@ export const save_active_style = async function(id) {
 	// keep the page's copy current (a later sync must not revert it)
 	page_globals.ui_preferences = value
 
-	return response!==false
+	// stored = the server said so (a refused save is an envelope, never `false`: Q8.1)
+	return !request_failed(response) && !request_skipped(response)
 }//end save_active_style
 
 

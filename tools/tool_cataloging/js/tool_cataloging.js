@@ -6,7 +6,7 @@
 
 // import
 	import {attach_picker} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
+	import {request_failed, request_skipped} from '../../../core/common/js/api_error.js'
 	import {common} from '../../../core/common/js/common.js'
 	import {outcome_unknown} from '../../../core/common/js/error_dispatch.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
@@ -251,8 +251,8 @@ tool_cataloging.prototype.init = async function(options) {
 				})
 				// not linked: the save said why; the term it was for is empty (RCZ-228).
 				// A lost answer says neither: the server is asked what became of it
-				if (!response || request_failed(response)) {
-					const linked = outcome_unknown(response?.error)
+				if (request_failed(response) || request_skipped(response)) {
+					const linked = outcome_unknown(response.error)
 						? await holds_link(component, locator)
 						: false
 					if (linked!==true) {

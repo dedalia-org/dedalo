@@ -94,7 +94,7 @@
 * latched and sends nothing; a build that must fetch is refused.
 */
 
-import {ApiError} from '../../../core/common/js/api_error.js'
+import {ApiError, request_failed} from '../../../core/common/js/api_error.js'
 import {build_autoload} from '../../../core/common/js/common.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 // namespace import ON PURPOSE: a missing door must fail the cases that need it,
@@ -403,7 +403,10 @@ describe('RELOGIN_IDENTITY — a queued action never resumes as another user', f
 			} finally {
 				event_manager.unsubscribe(token)
 			}
-			assert.strictEqual(blocked, false, 'save() refuses while the page identity is revoked')
+			// Q8.1: a local refusal is an envelope, client.refused + its reason
+			assert.isTrue(request_failed(blocked), 'save() refuses while the page identity is revoked')
+			assert.strictEqual(blocked.error.code, 'client.refused')
+			assert.strictEqual(blocked.error.details?.reason, 'identity_revoked')
 			assert.strictEqual(s.saves, 1, 'and sends no request')
 			// observers waiting on this save are told it will not land
 			assert.strictEqual(published.length, 1, 'the refused save publishes \'save\' exactly once')

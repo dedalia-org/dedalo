@@ -51,6 +51,7 @@
 * class.tool_lang.php    — PHP server-side tool controller
 */
 
+	import {request_failed, request_skipped} from '../../../core/common/js/api_error.js'
 // imports
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {when_in_viewport} from '../../../core/common/js/events.js'
@@ -426,9 +427,9 @@ const get_content_data_edit = async function(self) {
 						value	: entry
 					}))
 					const response = await target_component.save(changed_data)
-					// false = skipped (concurrent / invalid / no change); ok:false =
-					// refused (save() already surfaced the error to the user)
-					if (!response || response.ok===false) {
+					// skipped (no change, superseded) or refused/failed (save() already
+					// surfaced a server error to the user) — Q8.1
+					if (request_failed(response) || request_skipped(response)) {
 						console.warn('copy_to_target: not saved', response)
 						return
 					}

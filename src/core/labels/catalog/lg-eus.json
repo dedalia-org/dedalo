@@ -171,6 +171,7 @@
 	"error_client_http_status": "Zerbitzariak ustekabeko HTTP egoera batekin erantzun du",
 	"error_client_network": "Ezin izan da zerbitzariarekin konektatu; egiaztatu zure konexioa",
 	"error_client_offline": "Lineaz kanpo zaude; ezin dira aldaketak gorde konexioa itzuli arte",
+	"error_client_refused": "Aldaketa ez da bidali",
 	"error_client_render_failed": "Ezin izan da orriaren zati hau eraiki; kargatu berriro orria",
 	"error_client_timeout": "Zerbitzariak gehiegi behar izan du erantzuteko",
 	"error_client_worker": "Atzeko planoko prozesu batek huts egin du; kargatu berriro orria",

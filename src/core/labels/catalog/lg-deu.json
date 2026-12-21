@@ -171,6 +171,7 @@
 	"error_client_http_status": "Der Server hat mit einem unerwarteten HTTP-Status geantwortet",
 	"error_client_network": "Der Server war nicht erreichbar; prüfen Sie Ihre Verbindung",
 	"error_client_offline": "Sie sind offline; Änderungen können erst gespeichert werden, wenn die Verbindung wiederhergestellt ist",
+	"error_client_refused": "Die Änderung wurde nicht gesendet",
 	"error_client_render_failed": "Dieser Teil der Seite konnte nicht aufgebaut werden; laden Sie die Seite neu",
 	"error_client_timeout": "Der Server hat zu lange für die Antwort gebraucht",
 	"error_client_worker": "Ein Hintergrundprozess ist fehlgeschlagen; laden Sie die Seite neu",

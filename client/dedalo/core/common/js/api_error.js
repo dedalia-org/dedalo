@@ -48,6 +48,7 @@ export const CLIENT_ERROR = Object.freeze({
 	WORKER: 'client.worker', // a Worker / Service Worker channel failed
 	OFFLINE: 'client.offline', // navigator.onLine === false before we even tried
 	RENDER_FAILED: 'client.render_failed', // a render callback THREW (no request involved): the node the user waited for cannot be built
+	REFUSED: 'client.refused', // a local write door refused to SEND (details.reason): nothing reached the wire — Q8.1
 });
 
 /**
@@ -64,6 +65,7 @@ export const CLIENT_ERROR_LABEL_KEY = Object.freeze({
 	[CLIENT_ERROR.WORKER]: 'error_client_worker',
 	[CLIENT_ERROR.OFFLINE]: 'error_client_offline',
 	[CLIENT_ERROR.RENDER_FAILED]: 'error_client_render_failed',
+	[CLIENT_ERROR.REFUSED]: 'error_client_refused',
 });
 
 /**
@@ -80,6 +82,7 @@ const CLIENT_ERROR_MESSAGE = Object.freeze({
 	[CLIENT_ERROR.WORKER]: 'A background worker failed',
 	[CLIENT_ERROR.OFFLINE]: 'You are offline',
 	[CLIENT_ERROR.RENDER_FAILED]: 'This part of the page could not be built',
+	[CLIENT_ERROR.REFUSED]: 'The change was not sent',
 });
 
 // The transport class is retryable when the SAME request may succeed a moment
@@ -208,8 +211,18 @@ export const is_api_error = (value) => {
  * Order — the FIRST branch that recognises the body wins:
  *   1. v2 `body.ok===false && body.error?.code`         → copy the fields verbatim
  *   2. `body.ok===false` and nothing else               → 'server.unspecified'
- *   3. `response && !response.ok` and no parseable body → client.http_status
- *   4. null
+ *   3. `response` is non-2xx, WHATEVER the body says     → client.http_status
+ *   4. `response` is 2xx but the body is no success
+ *      envelope (`ok!==true`: a bare object, an array,
+ *      a scalar, nothing)                               → client.bad_response
+ *   5. null — a 2xx `{ok:true, …}` (or a stream frame, which has no response)
+ *
+ * (!) P2-26 (2026-12-19 audit): success is TWO facts, both required — a 2xx
+ * status AND `ok===true`. Branch 3 used to fire only for a body that was not
+ * an object, so a 500 answering `{}` / `{data:…}` (a proxy's JSON page, a
+ * foreign service) was returned as a SUCCESS. The status is read independently
+ * of the body's shape: `ok:false ⇒ status ∉ 2xx` is the server's law, and the
+ * client no longer trusts a body to excuse a failed status.
  *
  * @param {Response|{ok,status,statusText}|null} response - the fetch Response (or a lookalike); null when none
  * @param {*} body - the parsed JSON body; null/undefined when unparseable
@@ -270,8 +283,9 @@ export const normalize_api_error = (response, body, ctx = {}) => {
 		});
 	}
 
-	// 3. non-2xx with no envelope at all (proxy error page, empty body)
-	if (response && response.ok === false && !is_object) {
+	// 3. a non-2xx is never a success, whatever its body says (proxy error
+	// page, empty body, a JSON object that is no failure envelope)
+	if (response && !is_2xx(response, status)) {
 		return new ApiError({
 			code: CLIENT_ERROR.HTTP_STATUS,
 			status: status,
@@ -286,9 +300,37 @@ export const normalize_api_error = (response, body, ctx = {}) => {
 		});
 	}
 
-	// 4. success
+	// 4. a 2xx that is no success envelope is not an answer the client can use
+	if (response && !(is_object && body.ok === true)) {
+		return new ApiError({
+			code: CLIENT_ERROR.BAD_RESPONSE,
+			status: status,
+			details: { status: status },
+			transport: true,
+			source: 'transport',
+			raw: body ?? null,
+		});
+	}
+
+	// 5. success
 	return null;
 }; //end normalize_api_error
+
+/**
+ * IS_2XX
+ * The response's status class, read from the response alone: its boolean `ok`
+ * (a fetch Response, or a lookalike that states it), else the status number.
+ * A response stating neither is not a 2xx — success is never assumed.
+ * @param {Response|{ok,status}} response
+ * @param {number|null} status - the integer status already read off it
+ * @return bool
+ */
+const is_2xx = (response, status) => {
+	if (typeof response.ok === 'boolean') {
+		return response.ok;
+	}
+	return status !== null && status >= 200 && status < 300;
+}; //end is_2xx
 
 /**
  * NORMALIZE_TRANSPORT_ERROR
@@ -436,6 +478,118 @@ export const response_data = (api_response) => api_response?.data;
  */
 export const response_extension = (api_response, key) =>
 	request_failed(api_response) ? undefined : api_response?.[key];
+
+/**
+ * ─── THE LOCAL DOORS' OUTCOME (Q8.1) ─────────────────────────────────────────
+ * A client WRITE DOOR (`component_common.save`, `change_value`,
+ * `component_dataframe.create_new_section`) ALWAYS resolves to an envelope —
+ * the same three outcomes the transport answers with, read through the same
+ * readers:
+ *
+ *   failure   `{ok:false, error: ApiError}` — from the server, or a LOCAL
+ *             refusal (`client_refusal`: `client.refused`, `details.reason`):
+ *             nothing was sent. `request_failed` → true.
+ *   skipped   `{ok:true, data:null}` + the skip marker (`client_skipped`):
+ *             nothing was sent and nothing was wrong (no change, superseded,
+ *             cancelled by the user). `request_skipped` → true.
+ *   success   the server's `{ok:true, data}`.
+ *
+ * Before Q8.1 the doors answered `false` for "skipped" AND for a refusal, an
+ * envelope otherwise, and a caller testing `=== false` read a server refusal
+ * (an envelope: truthy) as a success — P1-3's frame modal on an unsaved
+ * pairing, P2-25's half-saved presets. The bespoke shapes (`{result:false}`,
+ * `{ok:false}` built by hand) are gone with it: THIS module is the one client
+ * producer of the outcome shape (client_error_contract_tripwire rule 7), the
+ * mirror of the server's one converter.
+ *
+ * The skip marker is a registered Symbol, never a JSON key: no server body
+ * can spell it, so `request_skipped` can never read an answer as a skip.
+ */
+const SKIPPED = Symbol.for('dedalo.request_skipped');
+
+/**
+ * CLIENT_FAILURE
+ * The failure envelope of a failure the CLIENT minted (no server body).
+ * @param {ApiError} api_error
+ * @return {{ok:false, error:ApiError}}
+ */
+export const client_failure = (api_error) => ({ ok: false, error: api_error });
+
+/**
+ * CLIENT_SUCCESS
+ * The success envelope of an outcome the CLIENT composed (a cache replay, an
+ * assembled record): envelope v2's shape, so every judge reads it like a
+ * server answer. The one producer, as `client_failure` is for failures.
+ * @param {*} data
+ * @return {{ok:true, data:*}}
+ */
+export const client_success = (data) => ({ ok: true, data: data });
+
+/**
+ * CLIENT_REFUSAL
+ * A local door refused to send: `client.refused`, the reason machine-readable
+ * under `details.reason`, the sentence (English, logs) as `message`.
+ * @param {string} reason - snake_case, e.g. 'identity_revoked', 'unnamed_remove'
+ * @param {string} [message]
+ * @return {{ok:false, error:ApiError}}
+ */
+export const client_refusal = (reason, message) =>
+	client_failure(
+		new ApiError({
+			code: CLIENT_ERROR.REFUSED,
+			message: message,
+			details: { reason: reason },
+			retryable: false,
+			transport: false,
+			source: 'client',
+		}),
+	);
+
+/**
+ * CLIENT_SKIPPED
+ * A door that sent nothing and had nothing to report as wrong.
+ * @param {string} reason - snake_case, e.g. 'unchanged', 'superseded', 'cancelled'
+ * @return {{ok:true, data:null}} carrying the skip marker
+ */
+export const client_skipped = (reason) => {
+	const envelope = { ok: true, data: null };
+	Object.defineProperty(envelope, SKIPPED, { value: String(reason), enumerable: false });
+	return envelope;
+};
+
+/**
+ * REQUEST_SKIPPED
+ * Did this door send nothing (and fail at nothing)? A failure is never a skip.
+ * @param {Object} api_response
+ * @return bool
+ */
+export const request_skipped = (api_response) =>
+	!!api_response &&
+	typeof api_response === 'object' &&
+	!request_failed(api_response) &&
+	typeof api_response[SKIPPED] === 'string';
+
+/**
+ * SKIP_REASON
+ * Why a door skipped, or null when it did not.
+ * @param {Object} api_response
+ * @return string|null
+ */
+export const skip_reason = (api_response) =>
+	request_skipped(api_response) ? api_response[SKIPPED] : null;
+
+/**
+ * SENT_NOTHING
+ * Is this a door's LOCAL outcome — a skip or a `client.refused` — with no
+ * server answer behind it? Such an envelope carries no datum: it is never an
+ * echo to build from (common.refresh `tmp_api_response`, which a door's
+ * `false` used to skip by being falsy).
+ * @param {Object} api_response
+ * @return bool
+ */
+export const sent_nothing = (api_response) =>
+	request_skipped(api_response) ||
+	(request_failed(api_response) && api_response.error.code === CLIENT_ERROR.REFUSED);
 
 /**
  * CLIENT_ERROR_MESSAGE_FOR

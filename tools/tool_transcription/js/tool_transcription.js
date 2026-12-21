@@ -72,7 +72,7 @@
 	import { data_manager } from '../../../core/common/js/data_manager.js'
 	import { event_manager } from '../../../core/common/js/event_manager.js'
 	import { refused_by_page_identity } from '../../../core/common/js/error_dispatch.js'
-	import { request_failed, response_data } from '../../../core/common/js/api_error.js'
+	import { request_failed, request_skipped, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { common, create_source, rebuild_component_in_lang } from '../../../core/common/js/common.js'
 	import { has_pending_edit } from '../../../core/component_common/js/component_common.js'
@@ -1655,8 +1655,8 @@ tool_transcription.prototype.save_transcription = async function( html, lang ) {
 		})],
 		refresh : true
 	})
-	if (!response || request_failed(response)) {
-		throw new Error( error_text(response?.error) || 'The transcription was not saved.' )
+	if (request_failed(response) || request_skipped(response)) {
+		throw new Error( error_text(response.error) || 'The transcription was not saved.' )
 	}
 
 	return response

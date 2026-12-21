@@ -33,7 +33,7 @@
 	// the ONE label-key resolver for an external source_status. Shared with
 	// component_external so a state never gets two different words.
 	import {source_status_label} from '../../../component_external/js/external_render.js'
-	import {request_failed, response_data} from '../../../common/js/api_error.js'
+	import {client_success, request_failed, request_skipped, response_data} from '../../../common/js/api_error.js'
 
 
 
@@ -796,7 +796,7 @@ export const execute_search_render = async function(self, options) {
 		// cached (see the cache-write guard below), so it carries no notice.
 			const cached = q.length ? self.search_cache.get(q) : undefined
 			const api_response = cached
-				? { ok : true, data : cached, result : cached }
+				? client_success(cached)
 				: await self.autocomplete_search({signal})
 
 		// a newer search superseded this one: drop the stale response
@@ -809,7 +809,7 @@ export const execute_search_render = async function(self, options) {
 		// dead (or CSP-blocked) external source was indistinguishable from a
 		// search that found nothing. The notice reads the typed state the engine
 		// sends and renders its LABEL KEY.
-			if (!api_response || request_failed(api_response)) {
+			if (request_failed(api_response)) {
 				await render_datalist(self, null)
 				render_search_notice(self, api_response)
 				return
@@ -828,7 +828,13 @@ export const execute_search_render = async function(self, options) {
 				|| (!!api_response.source_status && api_response.source_status.state !== 'ok')
 		// A Map, never a plain object keyed by the typed query: q is user text, and
 		// q='__proto__' would re-parent a `{}` cache (CodeQL alert 8105).
-			if (!degraded && !self.search_cache.has(q) && self.search_cache.size < 100) {
+		// NEVER CACHE WHAT NO SERVER ANSWERED (P2-27): a skip (nothing sent) or
+		// an answer with no payload would pin an empty list to `q`.
+			const cacheable = !degraded
+				&& !request_skipped(api_response)
+				&& response_data(api_response)!==undefined
+				&& response_data(api_response)!==null
+			if (cacheable && !self.search_cache.has(q) && self.search_cache.size < 100) {
 				self.search_cache.set(q, response_data(api_response))
 			}
 
@@ -893,7 +899,8 @@ export const run_search = async function(self) {
 			return
 		}
 
-		const result = (api_response && !request_failed(api_response))
+		// autocomplete_search ALWAYS answers an envelope (Q8.1)
+		const result = !request_failed(api_response)
 			? response_data(api_response)
 			: null
 
