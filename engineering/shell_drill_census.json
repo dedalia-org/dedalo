@@ -5,7 +5,6 @@
 		"deploy/dedalo-image-lib.sh": "a sourced library: its env-file rewrite and its stale-lock takeover run inside the image-update drill, but no injected case targets those two renames yet",
 		"deploy/dedalo-image-updater.sh": "installs systemd unit files by copying each beside its final name and renaming it in; image_updater_host_native executes it without injecting a failure at that rename",
 		"deploy/dedalo-media-rules.sh": "places each rendered rule file beside the live one and renames it in; its gate drives the refusals but injects no failure at the rename itself",
-		"deploy/dedalo-tls-rotate.sh": "P3-18 is open in the P-fix lane: the key and the certificate are renamed separately, so a kill between them leaves a mixed pair; the drill lands with the atomic pair swap",
 		"deploy/dedalo-tree-backup.sh": "promotes a complete work copy to its generation name and flips the latest link; its gates execute it without an injected failure at those renames",
 		"publication/host_agent/deploy/install.sh": "its renames install root-owned files (fapolicyd rules, the undo copy, the staged source); init_install_sh drives its library functions, but not those renames under an injected failure"
 	},

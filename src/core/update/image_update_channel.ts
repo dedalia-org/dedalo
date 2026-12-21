@@ -176,6 +176,9 @@ export const OUTCOME_DETAILS = [
 	// the new image could not render the full stack's nginx site from the install record,
 	// the site failed `nginx -t`, or nginx could not be recreated with it (RCZ-030)
 	'site_render_failed',
+	// a stack's key and certificate kept as plain files in deploy/certs could not be moved
+	// into deploy/certs/served, which nginx mounts — refused before anything changed (P3-18)
+	'cert_migration_failed',
 ] as const;
 
 /**

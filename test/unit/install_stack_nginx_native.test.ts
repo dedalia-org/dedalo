@@ -351,7 +351,7 @@ function servicesOf(text: string): Record<string, Record<string, unknown>> {
 
 /** Is a volume entry one of the certificate mounts the trial does without? */
 function certificateVolume(entry: string): boolean {
-	return /^(letsencrypt|certbot_www):|^\.\/deploy\/certs:/.test(entry);
+	return /^(letsencrypt|certbot_www):|^\.\/deploy\/certs\/served:/.test(entry);
 }
 
 describe('the trial publishes plain HTTP only (C3-22)', () => {
@@ -517,10 +517,10 @@ describe('the abort names the images it keeps (C3-52)', () => {
 });
 
 /** The deploy/certs mkdirs among every planned stack step's commands. */
-function certDirMakes(ctx: HostPlanCtx): number {
+function certDirMakes(ctx: HostPlanCtx, dir: string = CERT_DIR): number {
 	return (ctx.plan.steps as StackHostStepId[])
 		.flatMap((step) => STACK_HOST_STEPS[step].commands(ctx))
-		.filter((command) => command.kind === 'mkdir' && command.path.endsWith(`/${CERT_DIR}`)).length;
+		.filter((command) => command.kind === 'mkdir' && command.path.endsWith(`/${dir}`)).length;
 }
 
 describe('route- and source-specific steps (C3-48)', () => {
@@ -528,6 +528,19 @@ describe('route- and source-specific steps (C3-48)', () => {
 		expect(certDirMakes(stackPlanCtx(TRIAL))).toBe(0);
 		for (const raw of DOCKER_PLANS)
 			expect([raw.tls_mode, certDirMakes(stackPlanCtx(raw))]).toEqual([raw.tls_mode, 1]);
+	});
+
+	test('deploy/certs/served — the one directory nginx mounts (P3-20) — made with it, 0755, so compose never makes it as root', () => {
+		const served = `${CERT_DIR}/served`;
+		expect(certDirMakes(stackPlanCtx(TRIAL), served)).toBe(0);
+		for (const raw of DOCKER_PLANS) {
+			const ctx = stackPlanCtx(raw);
+			expect([raw.tls_mode, certDirMakes(ctx, served)]).toEqual([raw.tls_mode, 1]);
+			const made = (ctx.plan.steps as StackHostStepId[])
+				.flatMap((step) => STACK_HOST_STEPS[step].commands(ctx))
+				.find((command) => command.kind === 'mkdir' && command.path.endsWith(`/${served}`));
+			expect(made?.kind === 'mkdir' ? made.mode : null).toBe(0o755);
+		}
 	});
 
 	test('the image step says pull and verify, pull from your registry, or build here', () => {

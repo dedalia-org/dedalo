@@ -33,6 +33,20 @@
  *     obligation is REMEMBERED: the next run, though it has nothing to renew,
  *     retries the reload and stays exit 3 until it works; arguments that would
  *     half-work are refused before anything changes.
+ *  E. THE SERVED PAIR IS ONE GENERATION BEHIND ONE LINK (P3-18): the key and the
+ *     certificate live in `served/gen-*`, reached through the relative link
+ *     `served/current`, and only ONE rename changes what is served. Drilled with
+ *     injected faults (test/helpers/shell_drill.ts): the post-switch verification
+ *     failing flips `current` back (the served set and its links byte-identical,
+ *     nothing pruned); a kill between staging and the switch serves the old pair
+ *     and the next run sweeps the never-served generation; a kill right after the
+ *     switch serves the new pair and the next run reloads it (the obligation was
+ *     written first); a full disk while staging changes nothing served. Retention:
+ *     `current` and `previous` survive, older generations go only after a
+ *     verified publication. A FLAT install (files, before 2026-12-20) migrates —
+ *     killed at each step, the next run completes it, the served bytes never
+ *     change, a mismatched pair is refused. The served names' modes (key 0600, or
+ *     0640 to the remembered --key-group; certificate 0644; directories 0755).
  *
  * Run against every distinct openssl on the machine (on macOS that is
  * Homebrew's OpenSSL AND the system LibreSSL, which docker hosts use — the
@@ -41,18 +55,28 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratchDir } from '../helpers/scratch_dir.ts';
-import { ShellDrill } from '../helpers/shell_drill.ts';
+import {
+	enospc,
+	expectOldOrNewSet,
+	failNth,
+	killAfter,
+	ShellDrill,
+	snapshotSet,
+} from '../helpers/shell_drill.ts';
 
 const SCRATCH = scratchDir('tls_local_ca');
 mkdirSync(SCRATCH, { recursive: true });
@@ -100,6 +124,10 @@ type Run = { code: number | null; out: string; err: string };
 function lane(openssl: string) {
 	const env = { ...process.env, PATH: `${dirname(openssl)}:/usr/bin:/bin` };
 	const rotate = (args: string[], withStubs = false): Run => {
+		// The drill's bin is shared by every lane and comes first on PATH with stubs: an
+		// `openssl` another lane's E legs wrapped would answer here. Each stubbed run pins
+		// this lane's own (a re-wrap rewrites the wrapper only — armed injections stay).
+		if (withStubs) DRILL.wrap('openssl', openssl);
 		const run = DRILL.run(args, {
 			inheritEnv: true,
 			stubs: withStubs,
@@ -130,26 +158,76 @@ function certDate(line: string): number {
 	);
 }
 
-/** Every file below `dir` (relative paths), staging dirs included. */
+/**
+ * Every entry below `dir` (relative paths), staging dirs included: `x/` a directory,
+ * `x@` a symbolic link (never followed — a generation is listed once, under its name).
+ */
 function walk(dir: string, prefix = ''): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-		entry.isDirectory()
-			? [`${prefix}${entry.name}/`, ...walk(join(dir, entry.name), `${prefix}${entry.name}/`)]
-			: [`${prefix}${entry.name}`],
+		entry.isSymbolicLink()
+			? [`${prefix}${entry.name}@`]
+			: entry.isDirectory()
+				? [`${prefix}${entry.name}/`, ...walk(join(dir, entry.name), `${prefix}${entry.name}/`)]
+				: [`${prefix}${entry.name}`],
 	);
+}
+
+/** The walk with every generation's name written `gen-*` (its stamp and pid vary). */
+function layout(dir: string): string[] {
+	return walk(dir)
+		.map((name) => name.replace(/(^|\/)gen-[^/]+/, '$1gen-*'))
+		.sort();
+}
+
+/** The generations in `served/` (directories named gen-*), sorted. */
+function generations(dir: string): string[] {
+	const served = join(dir, 'served');
+	if (!existsSync(served)) return [];
+	return readdirSync(served, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory() && entry.name.startsWith('gen-'))
+		.map((entry) => entry.name)
+		.sort();
+}
+
+/** Backdate every generation (and the staging/partial leftovers) an hour: a killed run's age. */
+function age(dir: string): void {
+	const hourAgo = new Date(Date.now() - 3_600_000);
+	for (const name of walk(dir))
+		if (/(^|\/)(gen-[^/]+|\.gen-[^/]+\.partial|\.dedalo-tls\.[^/]+)\/$/.test(name))
+			utimesSync(join(dir, name), hourAgo, hourAgo);
 }
 
 function octal(path: string): string {
 	return (statSync(path).mode & 0o777).toString(8);
 }
 
+/** Every file's content and every link's target (`-> x`) below `dir`. */
 function snapshot(dir: string): Record<string, string> {
 	return Object.fromEntries(
 		walk(dir)
 			.filter((name) => !name.endsWith('/'))
-			.map((name) => [name, readFileSync(join(dir, name), 'utf-8')]),
+			.map((name) =>
+				name.endsWith('@')
+					? [name, `-> ${readlinkSync(join(dir, name.slice(0, -1)))}`]
+					: [name, readFileSync(join(dir, name), 'utf-8')],
+			),
 	);
 }
+
+/** The snapshot without the issuing serial (a renewal advances it before it publishes). */
+function servedSnapshot(dir: string): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(snapshot(dir)).filter(([name]) => name !== 'dedalo-issuing-ca.srl'),
+	);
+}
+
+/** What a web server reads: the four served names, through their links. */
+const SERVED_NAMES = [
+	'privkey.pem',
+	'fullchain.pem',
+	'served/privkey.pem',
+	'served/fullchain.pem',
+] as const;
 
 if (OPENSSLS.length === 0) {
 	test('THE LOCAL-CA DRILL IS SKIPPED: openssl is not on PATH', () => {
@@ -269,30 +347,61 @@ for (const openssl of OPENSSLS) {
 			]);
 			expect({ code: run.code, err: run.err }).toEqual({ code: 0, err: '' });
 
-			// The files, and nothing else (no staging residue, no root key).
-			expect(walk(dir).sort()).toEqual([
+			// The files, and nothing else (no staging residue, no root key): the authority at
+			// the top, the served pair ONE generation behind ONE relative link (P3-18).
+			expect(layout(dir)).toEqual([
 				'dedalo-issuing-ca.key',
 				'dedalo-issuing-ca.pem',
 				'dedalo-issuing-ca.srl',
 				'dedalo-local-ca.names',
 				'dedalo-local-ca.pem',
-				'fullchain.pem',
-				'privkey.pem',
+				'fullchain.pem@',
+				'privkey.pem@',
+				'served/',
+				'served/current@',
+				'served/fullchain.pem@',
+				'served/gen-*/',
+				'served/gen-*/fullchain.pem',
+				'served/gen-*/privkey.pem',
+				'served/privkey.pem@',
 			]);
-			const privateKeys = walk(dir).filter((name) =>
-				readFileSync(join(dir, name), 'utf-8').includes('PRIVATE KEY'),
+			const gen = generations(dir)[0] as string;
+			expect({
+				current: readlinkSync(join(dir, 'served/current')),
+				key: readlinkSync(join(dir, 'served/privkey.pem')),
+				chain: readlinkSync(join(dir, 'served/fullchain.pem')),
+				topKey: readlinkSync(join(dir, 'privkey.pem')),
+				topChain: readlinkSync(join(dir, 'fullchain.pem')),
+			}).toEqual({
+				current: gen,
+				key: 'current/privkey.pem',
+				chain: 'current/fullchain.pem',
+				topKey: 'served/privkey.pem',
+				topChain: 'served/fullchain.pem',
+			});
+			const privateKeys = walk(dir).filter(
+				(name) =>
+					!/[/@]$/.test(name) && readFileSync(join(dir, name), 'utf-8').includes('PRIVATE KEY'),
 			);
-			expect(privateKeys.sort()).toEqual(['dedalo-issuing-ca.key', 'privkey.pem']);
-			for (const name of ['dedalo-issuing-ca.key', 'privkey.pem', 'dedalo-issuing-ca.srl']) {
+			expect(privateKeys.sort()).toEqual(['dedalo-issuing-ca.key', `served/${gen}/privkey.pem`]);
+			// The served NAMES, through their links — what a web server opens.
+			for (const name of [
+				'dedalo-issuing-ca.key',
+				...SERVED_NAMES.filter((n) => n.includes('privkey')),
+				'dedalo-issuing-ca.srl',
+			]) {
 				expect({ name, mode: octal(join(dir, name)) }).toEqual({ name, mode: '600' });
 			}
 			for (const name of [
 				'dedalo-local-ca.pem',
 				'dedalo-issuing-ca.pem',
-				'fullchain.pem',
+				...SERVED_NAMES.filter((n) => n.includes('fullchain')),
 				'dedalo-local-ca.names',
 			]) {
 				expect({ name, mode: octal(join(dir, name)) }).toEqual({ name, mode: '644' });
+			}
+			for (const name of ['served', `served/${gen}`]) {
+				expect({ name, mode: octal(join(dir, name)) }).toEqual({ name, mode: '755' });
 			}
 			// Lower-cased, deduplicated, in the order given — what a renewal re-issues for.
 			expect(readFileSync(join(dir, 'dedalo-local-ca.names'), 'utf-8')).toBe(
@@ -677,6 +786,321 @@ for (const openssl of OPENSSLS) {
 			}
 			expect(snapshot(dir)).toEqual(before);
 			expect(readFileSync(STUB_LOG, 'utf-8')).toBe('');
+		});
+
+		// ── E. THE SERVED PAIR: one generation, one link (P3-18) ──────────────────────
+		const lane = OPENSSLS.indexOf(openssl);
+		const served = () => snapshotSet(dir, SERVED_NAMES);
+		const current = () => readlinkSync(join(dir, 'served/current'));
+		/** The served set a generation would deliver (the key names its key, the chain names its chain). */
+		const setOf = (gen: string): Record<string, string> =>
+			Object.fromEntries(
+				SERVED_NAMES.map((name) => [
+					name,
+					readFileSync(
+						join(
+							dir,
+							'served',
+							gen,
+							name.endsWith('privkey.pem') ? 'privkey.pem' : 'fullchain.pem',
+						),
+						'latin1',
+					),
+				]),
+			);
+		const renew = (...extra: string[]) => rotate(['--mode', 'renew', '--dir', dir, ...extra], true);
+
+		test('E. the post-switch verification fails: `current` flips back; nothing served, linked or pruned changes', () => {
+			DRILL.wrap('openssl', openssl);
+			age(dir);
+			const before = servedSnapshot(dir);
+			const id = `postverify_${lane}`;
+			// The verification THROUGH THE SERVED NAME is the only openssl call that reads it.
+			DRILL.inject(failNth('openssl', { id, match: { argv: 'served/fullchain\\.pem' } }));
+			const run = renew('--force', '--no-reload');
+			expect(DRILL.fired(id)).toBe(true);
+			expect(run.code).toBe(1);
+			expect(run.err).toContain('the previous pair is served again');
+			// Every file, every link (current AND previous), every older generation: as before.
+			expect(servedSnapshot(dir)).toEqual(before);
+		});
+
+		test('E. killed between staging and the switch: the old pair is served; the next run sweeps the never-served generation', () => {
+			DRILL.wrap('mv');
+			const old = served();
+			const was = current();
+			const before = generations(dir);
+			const id = `kill_staged_${lane}`;
+			DRILL.inject(killAfter('mv', { id, match: { lastArg: '*/served/gen-*' } }));
+			renew('--force', '--no-reload');
+			expect(DRILL.fired(id)).toBe(true);
+			const stale = generations(dir).filter((gen) => !before.includes(gen));
+			expect(stale.length).toBe(1);
+			expect(expectOldOrNewSet(served(), { old, new: setOf(stale[0] as string) })).toBe('old');
+			expect(current()).toBe(was);
+
+			age(dir);
+			const next = renew('--no-reload');
+			expect(next.code).toBe(0);
+			expect(next.err).toContain(
+				`Removed a generation left by an interrupted run: ${join(dir, 'served', stale[0] as string)}`,
+			);
+			expect(generations(dir)).toEqual(before);
+			expect(served()).toEqual(old);
+			expect(walk(dir).filter((name) => /(^|\/)\./.test(name))).toEqual([]);
+		});
+
+		test('E. killed right after the switch: the new pair is served, and the next run reloads it', () => {
+			DRILL.wrap('mv');
+			const old = served();
+			const before = generations(dir);
+			const pending = join(dir, '.dedalo-reload-pending');
+			const systemd = ['--reload', 'systemd', '--unit', 'nginx'];
+			writeFileSync(join(STUBS, 'active'), '');
+			writeFileSync(STUB_LOG, '');
+			const id = `kill_switched_${lane}`;
+			DRILL.inject(killAfter('mv', { id, match: { lastArg: '*/served/current' } }));
+			renew('--force', ...systemd);
+			expect(DRILL.fired(id)).toBe(true);
+			const [fresh] = generations(dir).filter((gen) => !before.includes(gen));
+			expect(current()).toBe(fresh as string);
+			expect(expectOldOrNewSet(served(), { old, new: setOf(fresh as string) })).toBe('new');
+			// The obligation was written before the switch; the kill came before the reload.
+			expect(existsSync(pending)).toBe(true);
+			expect(readFileSync(STUB_LOG, 'utf-8')).not.toContain('systemctl reload');
+
+			const next = renew(...systemd);
+			expect(next.code).toBe(0);
+			expect(readFileSync(STUB_LOG, 'utf-8')).toContain('systemctl reload nginx');
+			expect(existsSync(pending)).toBe(false);
+			rmSync(join(STUBS, 'active'));
+		});
+
+		test('E. a full disk while staging the generation changes nothing served', () => {
+			DRILL.wrap('cp');
+			const before = servedSnapshot(dir);
+			const id = `enospc_${lane}`;
+			DRILL.inject(enospc('cp', { id, match: { lastArg: '*.partial/fullchain.pem' } }));
+			const run = renew('--force', '--no-reload');
+			expect(DRILL.fired(id)).toBe(true);
+			expect(run.code).not.toBe(0);
+			// No half-written generation, no staging: the served set and everything else as before.
+			expect(servedSnapshot(dir)).toEqual(before);
+		});
+
+		test('E. retention: `current` and `previous` survive, older generations go only after a verified publication', () => {
+			const was = current();
+			expect(generations(dir).length).toBeGreaterThanOrEqual(3);
+			age(dir);
+			const run = renew('--force', '--no-reload');
+			// (the staging an earlier leg's kill left, now aged, is swept and said — nothing else)
+			const said = run.err.split('\n').filter((line) => line !== '');
+			expect({
+				code: run.code,
+				other: said.filter((line) => !line.startsWith('Removed a staging directory')),
+			}).toEqual({ code: 0, other: [] });
+			const now = current();
+			expect(now).not.toBe(was);
+			expect(readlinkSync(join(dir, 'served/previous'))).toBe(was);
+			expect(generations(dir)).toEqual([was, now].sort());
+		});
+
+		test('E. --key-group: the served key 0640 to that group from its generation on, kept by the runs that omit the flag', () => {
+			const chgrpLog = join(STUBS, 'chgrp.log');
+			writeFileSync(chgrpLog, '');
+			// Stubbed (the job's uid may name no group): the gate sees which file is given
+			// which group; the mode is the real chmod's.
+			DRILL.stub('chgrp', `#!/bin/sh\necho "$*" >> '${chgrpLog}'\n`);
+			expect(renew('--force', '--no-reload', '--key-group', 'dedalo').code).toBe(0);
+			const first = current();
+			expect(readFileSync(chgrpLog, 'utf-8')).toBe(
+				`dedalo ${join(dir, 'served', `.${first}.partial`, 'privkey.pem')}\n`,
+			);
+			expect(octal(join(dir, 'served/privkey.pem'))).toBe('640');
+			expect(octal(join(dir, 'privkey.pem'))).toBe('640');
+			writeFileSync(chgrpLog, '');
+			expect(renew('--force', '--no-reload').code).toBe(0);
+			expect(readFileSync(chgrpLog, 'utf-8')).toContain(
+				`dedalo ${join(dir, 'served', `.${current()}.partial`)}`,
+			);
+			expect(octal(join(dir, 'served/privkey.pem'))).toBe('640');
+			// Back to root-only for the legs after this one.
+			rmSync(join(dir, 'dedalo-key-group'));
+			expect(renew('--force', '--no-reload').code).toBe(0);
+			expect(octal(join(dir, 'served/privkey.pem'))).toBe('600');
+		});
+
+		/** A FLAT install (before 2026-12-20): this lane's authority, the served pair as files. */
+		const flatInstall = (name: string, key: string): string => {
+			const flat = join(SCRATCH, `${name}_${lane}`);
+			mkdirSync(flat, { recursive: true });
+			for (const file of [
+				'dedalo-local-ca.pem',
+				'dedalo-local-ca.names',
+				'dedalo-issuing-ca.pem',
+				'dedalo-issuing-ca.key',
+				'dedalo-issuing-ca.srl',
+				'fullchain.pem',
+			])
+				copyFileSync(join(dir, file), join(flat, file));
+			copyFileSync(key, join(flat, 'privkey.pem'));
+			return flat;
+		};
+
+		test('E. a FLAT install migrates: killed at each step, the next run completes it, the served bytes never change', () => {
+			DRILL.wrap('mv');
+			const flat = flatInstall('flat', join(dir, 'privkey.pem'));
+			const pair = {
+				key: readFileSync(join(flat, 'privkey.pem'), 'latin1'),
+				chain: readFileSync(join(flat, 'fullchain.pem'), 'latin1'),
+			};
+			const delivered = (names: readonly string[]) => snapshotSet(flat, names);
+			const want = (names: readonly string[]) =>
+				Object.fromEntries(
+					names.map((name) => [name, name.endsWith('privkey.pem') ? pair.key : pair.chain]),
+				);
+			const isLink = (name: string) => walk(flat).includes(`${name}@`);
+			const resume = () => rotate(['--mode', 'renew', '--dir', flat, '--no-reload'], true);
+
+			// 1. Killed right after the generation is switched in: the names are still the files.
+			const switched = `migrate_switch_${lane}`;
+			DRILL.inject(killAfter('mv', { id: switched, match: { lastArg: '*/served/current' } }));
+			resume();
+			expect(DRILL.fired(switched)).toBe(true);
+			expect({ key: isLink('privkey.pem'), chain: isLink('fullchain.pem') }).toEqual({
+				key: false,
+				chain: false,
+			});
+			expect(delivered(SERVED_NAMES)).toEqual(want(SERVED_NAMES));
+
+			// 2. Resumed, killed after the first name became a link: one link, one file, one pair.
+			const renamed = `migrate_name_${lane}`;
+			DRILL.inject(
+				killAfter('mv', { id: renamed, match: { lastArg: `*/flat_${lane}/privkey.pem` } }),
+			);
+			resume();
+			expect(DRILL.fired(renamed)).toBe(true);
+			expect({ key: isLink('privkey.pem'), chain: isLink('fullchain.pem') }).toEqual({
+				key: true,
+				chain: false,
+			});
+			expect(delivered(SERVED_NAMES)).toEqual(want(SERVED_NAMES));
+
+			// 3. Resumed: complete — both names links, ONE generation, the key root-only.
+			const done = resume();
+			expect({ code: done.code, err: done.err }).toEqual({ code: 0, err: '' });
+			expect(layout(flat).filter((name) => /(privkey|fullchain)\.pem|served/.test(name))).toEqual([
+				'fullchain.pem@',
+				'privkey.pem@',
+				'served/',
+				'served/current@',
+				'served/fullchain.pem@',
+				'served/gen-*/',
+				'served/gen-*/fullchain.pem',
+				'served/gen-*/privkey.pem',
+				'served/privkey.pem@',
+			]);
+			expect(delivered(SERVED_NAMES)).toEqual(want(SERVED_NAMES));
+			expect(octal(join(flat, 'served/privkey.pem'))).toBe('600');
+
+			// 4. Idempotent: the next run changes nothing.
+			const settled = snapshot(flat);
+			expect(resume().code).toBe(0);
+			expect(snapshot(flat)).toEqual(settled);
+		});
+
+		test('E. a flat install that ALSO publishes in the same run (renew --force; existing): two generations, the new pair served, the migrated one previous', () => {
+			// The migration and the publication after it are two publications of ONE run: a
+			// name per run would nest the second inside the first, and its rollback would
+			// remove the generation being served (review P3-18 S1).
+			const keyOf = (path: string) => ssl(['pkey', '-in', path, '-pubout']).out;
+			const certKeyOf = (path: string) => ssl(['x509', '-in', path, '-noout', '-pubkey']).out;
+			for (const variant of ['renew', 'existing'] as const) {
+				const flat = flatInstall(`flat_twice_${variant}`, join(dir, 'privkey.pem'));
+				const migrated = readFileSync(join(flat, 'fullchain.pem'), 'latin1');
+				let args = ['--mode', 'renew', '--force', '--dir', flat, '--no-reload'];
+				let wantChain: string | null = null;
+				if (variant === 'existing') {
+					const work = join(SCRATCH, `existing_pair_${lane}`);
+					mkdirSync(work, { recursive: true });
+					const [key, cert] = [join(work, 'key.pem'), join(work, 'cert.pem')];
+					const minted = ssl([
+						...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert],
+						...['-days', '30', '-subj', '/CN=dedalo.test'],
+					]);
+					expect(minted.code, minted.err).toBe(0);
+					args = ['--mode', 'existing', '--cert', cert, '--key', key, '--dir', flat, '--no-reload'];
+					wantChain = readFileSync(cert, 'latin1');
+				}
+				const run = rotate(args, true);
+				expect({ variant, code: run.code, err: run.err }).toEqual({ variant, code: 0, err: '' });
+				const now = readlinkSync(join(flat, 'served/current'));
+				const before = readlinkSync(join(flat, 'served/previous'));
+				expect([now, before].sort()).toEqual(generations(flat));
+				expect(now).not.toBe(before);
+				// `previous` is the migrated pair, byte for byte; the served pair is the NEW one
+				expect(readFileSync(join(flat, 'served', before, 'fullchain.pem'), 'latin1')).toBe(
+					migrated,
+				);
+				const chain = readFileSync(join(flat, 'served/fullchain.pem'), 'latin1');
+				expect(chain).not.toBe(migrated);
+				if (wantChain !== null) expect(chain).toBe(wantChain);
+				expect(certKeyOf(join(flat, 'fullchain.pem'))).toBe(keyOf(join(flat, 'privkey.pem')));
+			}
+		});
+
+		test("E. a YOUNG generation or partial (a concurrent run's) is never swept; aged, it is", () => {
+			const flat = flatInstall('young', join(dir, 'privkey.pem'));
+			expect(rotate(['--mode', 'renew', '--dir', flat, '--no-reload'], true).code).toBe(0);
+			const young = join(flat, 'served', 'gen-9999-12-31T000000Z-1-1');
+			const partial = join(flat, 'served', '.gen-9999-12-31T000000Z-1-2.partial');
+			mkdirSync(young);
+			writeFileSync(join(young, 'privkey.pem'), 'staged');
+			mkdirSync(partial);
+			// every run's sweep of the unserved, and the retention sweep after a publication
+			expect(rotate(['--mode', 'renew', '--dir', flat, '--no-reload'], true).code).toBe(0);
+			expect(rotate(['--mode', 'renew', '--force', '--dir', flat, '--no-reload'], true).code).toBe(
+				0,
+			);
+			expect({ young: existsSync(young), partial: existsSync(partial) }).toEqual({
+				young: true,
+				partial: true,
+			});
+			age(flat);
+			expect(rotate(['--mode', 'renew', '--dir', flat, '--no-reload'], true).code).toBe(0);
+			expect({ young: existsSync(young), partial: existsSync(partial) }).toEqual({
+				young: false,
+				partial: false,
+			});
+		});
+
+		test("E. one run at a time: a live holder's lock refuses with nothing changed; a dead holder's is taken over", () => {
+			const flat = flatInstall('locked', join(dir, 'privkey.pem'));
+			const lock = join(flat, '.dedalo-tls-lock');
+			symlinkSync(String(process.pid), lock);
+			const before = snapshot(flat);
+			const refused = rotate(['--mode', 'renew', '--force', '--dir', flat, '--no-reload'], true);
+			expect(refused.code).toBe(1);
+			expect(refused.err).toContain(`Another run (pid ${process.pid})`);
+			expect(snapshot(flat)).toEqual(before);
+			rmSync(lock);
+			// a pid that ran and is gone (a SIGKILLed holder)
+			const gone = Bun.spawnSync(['/bin/sh', '-c', 'exit 0']).pid;
+			symlinkSync(String(gone), lock);
+			const taken = rotate(['--mode', 'renew', '--force', '--dir', flat, '--no-reload'], true);
+			expect({ code: taken.code, err: taken.err }).toEqual({ code: 0, err: '' });
+			expect(generations(flat).length).toBe(2);
+			// the run's own lock goes with it
+			expect(readdirSync(flat)).not.toContain('.dedalo-tls-lock');
+		});
+
+		test("E. a flat pair whose key is not the certificate's is refused — nothing moved", () => {
+			const bad = flatInstall('flat_mismatch', join(dir, 'dedalo-issuing-ca.key'));
+			const before = snapshot(bad);
+			const run = rotate(['--mode', 'renew', '--dir', bad, '--no-reload'], true);
+			expect(run.code).toBe(1);
+			expect(run.err).toContain('is not the key of');
+			expect(snapshot(bad)).toEqual(before);
 		});
 	});
 }

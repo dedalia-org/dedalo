@@ -11,6 +11,7 @@ import { requestOf, succeeded } from '../execute.ts';
 import { remember } from '../production/common.ts';
 import type { RunRequest, RunResult } from '../runner.ts';
 import type { StackCreated } from '../state_types.ts';
+import { SERVED_DIR } from '../tls_served.ts';
 import { stackFactsOf } from './facts.ts';
 import { CERT_DIR, ENV_FILE } from './layout.ts';
 
@@ -39,19 +40,31 @@ export function inCheckout(ctx: HostPlanCtx, relative: string): string {
 }
 
 /**
- * deploy/certs, the operator's, 0700 (private keys live there; both stack files
- * bind-mount it, and compose would create a missing one as root).
+ * deploy/certs, the operator's, 0700 (the local CA's signing key lives there), and
+ * deploy/certs/served, 0755 — the ONE directory of it nginx mounts (P3-20: the served
+ * pair, published by deploy/dedalo-tls-rotate.sh; compose would create a missing bind
+ * source as root).
  */
-export function certDirCommand(ctx: HostPlanCtx): HostCommand {
+export function certDirCommands(ctx: HostPlanCtx): HostCommand[] {
 	const facts = stackFactsOf(ctx);
-	return {
-		kind: 'mkdir',
-		path: inCheckout(ctx, CERT_DIR),
-		mode: 0o700,
-		owner: facts.user,
-		group: facts.group,
-		label: 'the certificate directory nginx mounts',
-	};
+	return [
+		{
+			kind: 'mkdir',
+			path: inCheckout(ctx, CERT_DIR),
+			mode: 0o700,
+			owner: facts.user,
+			group: facts.group,
+			label: 'the certificate directory',
+		},
+		{
+			kind: 'mkdir',
+			path: inCheckout(ctx, `${CERT_DIR}/${SERVED_DIR}`),
+			mode: 0o755,
+			owner: facts.user,
+			group: facts.group,
+			label: 'the served certificate directory nginx mounts',
+		},
+	];
 }
 
 /** Record the volumes of `names` that did not exist before this install (the facts say which did). */

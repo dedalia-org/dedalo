@@ -691,6 +691,33 @@ check_with_engine() {
 	finish refused version_refused 'the running engine could not check this version (an image older than its update channel?). If it predates it, re-run with --skip-version-check'
 }
 
+# --- 4c. the served certificate's layout (P3-18, 2026-12-20) ----------------------
+# The shipped stack files mount deploy/certs/served into nginx, never deploy/certs: a stack
+# installed before then keeps its key and certificate as FILES in deploy/certs, which the
+# new mount does not reach — the next recreation of nginx would start it with no
+# certificate. So before anything changes, THIS tree's generator moves a flat pair into
+# a generation: the same bytes, nothing issued, nothing reloaded. It is safe under the
+# OLD stack file too — the top-level names become RELATIVE links inside deploy/certs, so
+# the old mount resolves them the same way, and a rollback serves exactly what it did.
+# A flat pair the generator refuses (a key that is not the certificate's) is a refusal
+# with nothing changed, never an nginx left to fail later.
+CERTS_DIR='deploy/certs'
+certs_flat() {
+	[ -f "$CERTS_DIR/fullchain.pem" ] && [ ! -L "$CERTS_DIR/fullchain.pem" ]
+}
+migrate_certs() {
+	certs_flat || return 0
+	if [ "$CHECK_ONLY" = 'true' ]; then
+		say "check: would move the key and certificate in $(pwd)/$CERTS_DIR into $CERTS_DIR/served (same bytes)"
+		return 0
+	fi
+	bash deploy/dedalo-tls-rotate.sh --mode migrate --dir "$CERTS_DIR" --no-reload --quiet ||
+		finish refused cert_migration_failed "the key and certificate in $(pwd)/$CERTS_DIR could not be moved into $CERTS_DIR/served, which is what nginx mounts — nothing changed; fix what the line above names, or run: bash deploy/dedalo-tls-rotate.sh --mode migrate --dir $CERTS_DIR"
+	! certs_flat ||
+		finish refused cert_migration_failed "$(pwd)/$CERTS_DIR still holds its key and certificate as plain files after the move — nothing changed"
+	say "moved the key and certificate in $CERTS_DIR into $CERTS_DIR/served (same bytes)"
+}
+
 # --- 4b. the stack file's third-party service pins (C25) --------------------------
 
 # The services queued for 7b: one "<service> <running image> <pinned image>" line each.
@@ -1440,6 +1467,7 @@ main() {
 	check_version
 	check_with_engine
 	check_service_pins
+	migrate_certs
 	if [ "$CHECK_ONLY" = 'true' ]; then
 		check_image
 		say_service_pins 'check: would also reconcile'

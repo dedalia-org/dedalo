@@ -703,6 +703,9 @@ HERMETIC_TRIPWIRES=(
 	test/unit/media_rules_copy_native.test.ts
 	test/unit/nginx_site_policy_tripwire.test.ts
 	test/unit/reference_apache_site_tripwire.test.ts
+	# P3-19 (2026-12-20): the docker stack's default site — compose YAML + the renderer, DB-free
+	#     (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=59999).
+	test/unit/reference_docker_site_tripwire.test.ts
 	test/unit/install_child_env_tripwire.test.ts
 	# Z4 / RCZ-220 (2026-12-16): tool reference permission claims vs the loaded apiActions —
 	#     docs + the tool loader only (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=1, 2 pass / 0 fail).

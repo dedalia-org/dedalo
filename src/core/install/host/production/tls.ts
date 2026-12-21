@@ -57,6 +57,7 @@ import { hostRefuse } from '../refuse.ts';
 import { dropinPath, SYSTEMD_DIR, tlsRenewDropin, tlsRenewUnit } from '../systemd/render.ts';
 import { authorityConflict, authorityFile } from '../tls_authority.ts';
 import { checkCertificateFiles, type TlsFileVerdict } from '../tls_files.ts';
+import { servedPair } from '../tls_served.ts';
 import { chainTrustVerdict, SYSTEM_CA_BUNDLES } from '../tls_trust.ts';
 import { siteNames } from '../web/site.ts';
 import { keyGroup } from './address_claims.ts';
@@ -245,21 +246,37 @@ function keyAccessOk(ctx: HostCtx, key: ReturnType<HostCtx['fs']['stat']>): bool
 	return key.group === group && (key.mode & 0o777) === 0o640;
 }
 
-/** The local CA in place: its files (the key's access), the renewal drop-in, the timer enabled. */
+/**
+ * The SERVED pair of the certificate directory — the generation `served/current` names
+ * (host/tls_served.ts: one link, confined), never the top-level names, which are links
+ * (HostFs.stat is an lstat: a link reads 0777) — and its key's access.
+ */
+function servedPairChecks(ctx: HostCtx): [boolean, string][] {
+	const dir = ctx.paths.tlsDir;
+	const pair = servedPair(ctx.fs, dir);
+	const key = pair === null ? null : ctx.fs.stat(pair.key);
+	const group = keyGroup(ctx);
+	return [
+		[
+			pair !== null,
+			`no served key and certificate in ${dir}/served (served/current → a generation)`,
+		],
+		[
+			keyAccessOk(ctx, key),
+			`${pair?.key ?? `${dir}/privkey.pem`} is missing or not ${group === null ? 'root-only' : `root:${group} 0640`}`,
+		],
+	];
+}
+
+/** The local CA in place: its files, the served pair, the renewal drop-in, the timer enabled. */
 async function localCaVerify(ctx: HostCtx) {
 	const dir = ctx.paths.tlsDir;
-	const key = ctx.fs.stat(`${dir}/privkey.pem`);
-	const group = keyGroup(ctx);
 	const write = tlsRenewWrite(ctx);
 	const timer = tlsRenewUnit(ctx.paths.instance, 'timer');
 	return verdictOf(
 		[
 			[ctx.fs.exists(localCaFile(ctx)), `${localCaFile(ctx)} missing`],
-			[ctx.fs.exists(`${dir}/fullchain.pem`), `${dir}/fullchain.pem missing`],
-			[
-				keyAccessOk(ctx, key),
-				`${dir}/privkey.pem is missing or not ${group === null ? 'root-only' : `root:${group} 0640`}`,
-			],
+			...servedPairChecks(ctx),
 			[ctx.fs.readText(write.path) === write.content, `${write.path} differs from its render`],
 			[
 				await probeOk(ctx, probe(ctx, 'systemctl', ['is-enabled', timer], 'renewal timer')),
@@ -495,3 +512,6 @@ export const host_tls: HostStepDefinition = {
 		return `certificate ${ctx.created.cert_name} deleted (the renewal timer is shared: kept)`;
 	},
 };
+
+/** For the gates (engineering/CONVENTIONS.md §3): the served-pair checks over a real layout. */
+export const __test = { servedPairChecks };

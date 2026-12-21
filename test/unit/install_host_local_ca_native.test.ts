@@ -41,10 +41,13 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { X509Certificate } from 'node:crypto';
 import {
 	chmodSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
+	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -54,12 +57,18 @@ import { join } from 'node:path';
 import type {
 	ExecCommand,
 	HostCommand,
+	HostCtx,
 	HostPlanCtx,
 } from '../../src/core/install/host/contract.ts';
+import { hostFs } from '../../src/core/install/host/fs.ts';
 import { desiredPackages } from '../../src/core/install/host/production/packages.ts';
 import { publicProbes } from '../../src/core/install/host/production/public_probe.ts';
 import { fcontextRules } from '../../src/core/install/host/production/selinux.ts';
-import { tlsCommands, tlsRenewWrite } from '../../src/core/install/host/production/tls.ts';
+import {
+	__test as productionTls,
+	tlsCommands,
+	tlsRenewWrite,
+} from '../../src/core/install/host/production/tls.ts';
 import { certificatePaths, siteText } from '../../src/core/install/host/production/web.ts';
 import {
 	ROOT_RUN_SCRIPTS,
@@ -324,7 +333,10 @@ describe('B. the commands the plan renders, executed (real openssl, systemctl st
 
 	const variant = LOCAL_CA_VARIANTS[0] as (typeof LOCAL_CA_VARIANTS)[number];
 	const ctx = productionPlanCtx(variant);
-	const dir = join(SCRATCH, 'issue', 'tls');
+	// The certificate directory at its HOST path under a scratch root, so the step's own
+	// verify reads it through a HostFs over that root (the served-pair leg below).
+	const hostRoot = join(SCRATCH, 'issue');
+	const dir = join(hostRoot, TLS_DIR);
 	mkdirSync(dir, { recursive: true });
 
 	test('the issue: keys 0600, certificates 0644, the leaf names every address and verifies; nothing outside the list does', () => {
@@ -347,6 +359,7 @@ describe('B. the commands the plan renders, executed (real openssl, systemctl st
 			'dedalo-local-ca.pem': '644',
 			'fullchain.pem': '644',
 			'privkey.pem': '600',
+			served: '755',
 		});
 		const leaf = new X509Certificate(readFileSync(join(dir, 'fullchain.pem')));
 		const san = leaf.subjectAltName ?? '';
@@ -360,6 +373,41 @@ describe('B. the commands the plan renders, executed (real openssl, systemctl st
 		for (const name of NAMES) expect(verifies(dir, rogueLeaf(dir, name, out)), name).toBe(true);
 		for (const other of ['bank.example.com', 'example.org', '192.168.1.21'])
 			expect(verifies(dir, rogueLeaf(dir, other, out)), other).toBe(false);
+	});
+
+	test("host_tls's verify reads the generator's SERVED pair — the generation, never a link", () => {
+		// The issue above left the real layout: top-level names → served/… → current → gen.
+		for (const name of ['privkey.pem', 'fullchain.pem']) {
+			expect(lstatSync(join(dir, name)).isSymbolicLink()).toBe(true);
+		}
+		const generation = readlinkSync(join(dir, 'served', 'current'));
+		const genKey = `${TLS_DIR}/served/${generation}/privkey.pem`;
+		const owners = join(SCRATCH, 'issue.owners.json');
+		const checksOf = (): [boolean, string][] =>
+			productionTls.servedPairChecks({
+				...ctx,
+				fs: hostFs(hostRoot, owners),
+			} as unknown as HostCtx);
+		// The generation's key, root-owned (the scratch root records owners in a sidecar).
+		writeFileSync(owners, JSON.stringify({ [genKey]: 'root:root' }));
+		expect(checksOf().filter(([ok]) => !ok)).toEqual([]);
+		// Controls: a key owned by another account, a key others can read, a dangling
+		// `current` — each a failure the verify names.
+		writeFileSync(owners, JSON.stringify({ [genKey]: 'operator:operator' }));
+		expect(checksOf().some(([ok]) => !ok)).toBe(true);
+		writeFileSync(owners, JSON.stringify({ [genKey]: 'root:root' }));
+		const real = join(dir, 'served', generation, 'privkey.pem');
+		chmodSync(real, 0o644);
+		expect(
+			checksOf()
+				.map(([ok, why]) => (ok ? '' : why))
+				.join(''),
+		).toContain(genKey);
+		chmodSync(real, 0o600);
+		renameSync(join(dir, 'served', generation), join(dir, 'served', `${generation}.moved`));
+		expect(checksOf()[0]?.[0]).toBe(false);
+		renameSync(join(dir, 'served', `${generation}.moved`), join(dir, 'served', generation));
+		expect(checksOf().filter(([ok]) => !ok)).toEqual([]);
 	});
 
 	const services = [...new Set(LOCAL_CA_VARIANTS.map((item) => productionPlanCtx(item)))].map(

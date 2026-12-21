@@ -43,11 +43,14 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
+	chmodSync,
 	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readlinkSync,
 	realpathSync,
 	rmSync,
 	statSync,
@@ -3476,5 +3479,111 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(script).toContain(`SITE_RECORD='${STACK_RUN_DIR}'`);
 		expect(script).toContain(`"$SITE_RECORD/${PLAN_FILE}"`);
 		expect(script).toContain(`"$SITE_RECORD/${STATE_FILE}"`);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// 4c. The served certificate's layout (P3-18): the shipped stacks mount deploy/certs/served,
+// so a stack installed before then (the pair as FILES in deploy/certs) is moved into a
+// generation by THIS tree's generator before anything changes — or refused.
+// ---------------------------------------------------------------------------
+
+describe("the served certificate's layout", () => {
+	/** A self-signed pair (or, `mismatched`, a certificate with another key) as flat files. */
+	const flatCerts = (stack: Stack, mismatched = false): { key: string; cert: string } => {
+		const certs = join(stack.dir, 'deploy', 'certs');
+		mkdirSync(certs, { recursive: true });
+		copyFileSync(
+			join(REPO_ROOT, 'deploy', 'dedalo-tls-rotate.sh'),
+			join(stack.dir, 'deploy', 'dedalo-tls-rotate.sh'),
+		);
+		const openssl = (...args: string[]): void => {
+			const run = Bun.spawnSync(['openssl', ...args], { cwd: certs });
+			if (run.exitCode !== 0) throw new Error(`openssl ${args[0]}: ${run.stderr.toString()}`);
+		};
+		openssl(
+			...['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes'],
+			...[
+				'-keyout',
+				'privkey.pem',
+				'-out',
+				'fullchain.pem',
+				'-days',
+				'30',
+				'-subj',
+				'/CN=dedalo.test',
+			],
+		);
+		if (mismatched) {
+			openssl(
+				'genpkey',
+				'-algorithm',
+				'EC',
+				'-pkeyopt',
+				'ec_paramgen_curve:P-256',
+				'-out',
+				'privkey.pem',
+			);
+		}
+		chmodSync(join(certs, 'privkey.pem'), 0o600);
+		return {
+			key: readFileSync(join(certs, 'privkey.pem'), 'utf8'),
+			cert: readFileSync(join(certs, 'fullchain.pem'), 'utf8'),
+		};
+	};
+	const certsOf = (stack: Stack): string => join(stack.dir, 'deploy', 'certs');
+
+	test('a flat pair is moved into a generation BEFORE the backup — same bytes, then green', () => {
+		const stack = makeStack();
+		const before = flatCerts(stack);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+		const certs = certsOf(stack);
+		// the generation is what `current` names, and the served names reach the SAME bytes
+		const generation = readlinkSync(join(certs, 'served', 'current'));
+		expect(generation).toMatch(/^gen-/);
+		expect(lstatSync(join(certs, 'served', generation)).isDirectory()).toBe(true);
+		expect(readFileSync(join(certs, 'served', 'privkey.pem'), 'utf8')).toBe(before.key);
+		expect(readFileSync(join(certs, 'served', 'fullchain.pem'), 'utf8')).toBe(before.cert);
+		// the top-level names are RELATIVE links inside deploy/certs (what an OLD mount reads)
+		for (const name of ['privkey.pem', 'fullchain.pem']) {
+			expect(lstatSync(join(certs, name)).isSymbolicLink()).toBe(true);
+			expect(readlinkSync(join(certs, name))).toBe(`served/${name}`);
+		}
+		expect(readFileSync(join(certs, 'fullchain.pem'), 'utf8')).toBe(before.cert);
+		expect(result.stdout + result.stderr).toContain('into deploy/certs/served');
+		expectStackHygiene(stack, result);
+	});
+
+	test('a flat pair the generator refuses: refused/cert_migration_failed, nothing changed', () => {
+		const stack = makeStack();
+		const before = flatCerts(stack, true);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'refused', detail: 'cert_migration_failed' });
+		expect(result.code).not.toBe(0);
+		expect(result.env).toBe(stack.envBefore);
+		// no backup, no tag, no pull, no recreation
+		expect(at(result.calls, /^docker (tag|pull)|exec -T backup| up /)).toBe(-1);
+		const certs = certsOf(stack);
+		for (const [name, bytes] of [
+			['privkey.pem', before.key],
+			['fullchain.pem', before.cert],
+		] as const) {
+			expect(lstatSync(join(certs, name)).isFile()).toBe(true);
+			expect(readFileSync(join(certs, name), 'utf8')).toBe(bytes);
+		}
+		expect(existsSync(join(certs, 'served', 'current'))).toBe(false);
+		expectStackHygiene(stack, result);
+	});
+
+	test('--check names the move and makes none', () => {
+		const stack = makeStack();
+		flatCerts(stack);
+		const result = runUpdate(stack, ['--version', '7.0.1', '--check']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stdout + result.stderr).toContain('would move the key and certificate');
+		expect(lstatSync(join(certsOf(stack), 'fullchain.pem')).isFile()).toBe(true);
+		expect(existsSync(join(certsOf(stack), 'served'))).toBe(false);
 	});
 });

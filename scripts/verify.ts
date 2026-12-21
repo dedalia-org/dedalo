@@ -558,6 +558,8 @@ const TRIPWIRES = [
 	'test/unit/media_rules_copy_native.test.ts',
 	'test/unit/nginx_site_policy_tripwire.test.ts',
 	'test/unit/reference_apache_site_tripwire.test.ts',
+	// P3-19 — the docker stack's default site is the installer's render and reads only what the stack mounts (2026-12-20).
+	'test/unit/reference_docker_site_tripwire.test.ts',
 	'test/unit/install_child_env_tripwire.test.ts',
 	// Z4 / RCZ-220 — a tool reference page's permission claims equal the loaded apiActions (2026-12-16).
 	'test/unit/tool_reference_permission_claims_tripwire.test.ts',

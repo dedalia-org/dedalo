@@ -2698,6 +2698,59 @@ deploy/dedalo-tls-rotate.sh --mode renew [--force] [--renew-days 30]
 deploy/dedalo-tls-rotate.sh --mode existing --cert /path/fullchain.pem --key /path/privkey.pem
 ```
 
+**The served pair is one generation behind one link (P3-18, 2026-12-20).** The
+key and the certificate used to be renamed into place separately. A kill, a full
+disk or a failed rename between the two left nginx holding a key that does not
+match its certificate. Now every pair is written into
+`<cert dir>/served/gen-<stamp>-<pid>-<n>/` (`<n>` counts the run's publications:
+a flat install's migration and the renewal after it are two, and never share a
+name; key 0600, or 0640 to the
+`--key-group`; certificate 0644; directory 0755) and fsynced. Then the relative
+link `served/current` is switched to it in ONE rename (`mv -T`/`mv -h` over a
+temporary link), which is the only change to live state. The served names
+`served/{privkey,fullchain}.pem` resolve through `current`, and the top-level
+`<cert dir>/{privkey,fullchain}.pem` are links to them. Because the link is
+relative, it resolves the same on the host and inside the nginx container,
+which mounts `served/` only (P3-20).
+
+After the switch, the pair is verified THROUGH the served names (same bytes,
+and the key belongs to the certificate). On a mismatch the script switches
+`current` back and exits non-zero. `previous` is kept. Older generations,
+abandoned `.partial` staging directories and stray `*.next.*` links are pruned
+only after a verified switch, and only if they are more than 10 minutes old.
+
+A run killed before the switch leaves the old pair served, and the next run
+sweeps the unnamed generation. A run killed after the switch but before the
+reload leaves `reload-pending`, and the next run reloads.
+
+ONE run at a time per directory: a run holds `<cert dir>/.dedalo-tls-lock` (a
+link naming its pid, made in one step) from before its first change to its exit.
+Overlapping runs (the renewal timer and an operator's rotation) would each switch
+`current` and roll back onto the other's generation. A live holder is a refusal
+that changes nothing; the lock of a dead pid (SIGKILL, power loss) is taken over.
+A failed verify switches back only from this run's own generation, only onto one
+that still exists, and removes only its own generation.
+
+A flat install (the two names as files) is migrated by the next run of any mode,
+as a sequence that is safe at every step: the pair becomes a generation first,
+and each flat file is replaced by its link only once the served names deliver
+its bytes. A flat pair that does not match is refused, never served.
+`--mode migrate` does only that (nothing issued, nothing reloaded). The docker
+route runs it where a pre-served stack meets the new mount: the image updater
+before anything else (step 4c, `cert_migration_failed` when it refuses — the old
+mount reads the migrated layout identically, so it is safe before the update),
+and the installer's `stack_tls` on a re-run (its probes judge the served names).
+
+The installers read the pair by following exactly the one link, confined to the
+certificate directory (`src/core/install/host/tls_served.ts`, `resolveInside`).
+Their undo removes the generations and the links. Drills:
+`tls_local_ca_native` E (failed verify, SIGKILL before and after the switch,
+ENOSPC while staging, retention, the key group, the flat migration, a flat
+install publishing twice in one run, the age guard, the lock),
+`tls_served_native` (the docker `stack_tls` step executed: argv, resume, verify,
+undo), `install_host_local_ca_native` (the native verify over the real layout),
+`image_update_script_native` (step 4c).
+
 **The authority is name-constrained (2026-10-16), and its root key does not
 survive the issue.** Before, the CA was a single unconstrained self-signed root
 whose key sat next to the site certificate: every workstation trusts it, so a

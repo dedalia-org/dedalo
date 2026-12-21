@@ -399,7 +399,10 @@ function scanRetention(text: string): RetentionScan {
 		if (
 			/dedalo-tree-backup\.sh/.test(line) &&
 			!/^\s*(ExecStart=)?[^ ]*dedalo-tree-backup\.sh\s*$/.test(line) &&
-			!/\bcp\b|\bchmod\b|\binstall\b/.test(line)
+			!/\bcp\b|\bchmod\b|\binstall\b/.test(line) &&
+			// A compose bind mount of the script (`- ./deploy/<script>:<container path>[:ro]`,
+			// P3-20: the backup service mounts its exact scripts) names it; it runs nothing.
+			!/^\s*-\s+\S*dedalo-tree-backup\.sh:\/\S*$/.test(line)
 		) {
 			treeBackups.push({ line, at: i + 1 });
 		}
@@ -636,6 +639,17 @@ describe('deploy_env_contract_tripwire', () => {
 			keeplessTreeBackups(s).map((at) => `${s.file}:${at}`),
 		);
 		expect(offenders).toEqual([]);
+	});
+
+	test('G. control — a compose bind mount of the script is no invocation; a call on the next line still is', () => {
+		const scanned = scanRetention(
+			[
+				'      - ./deploy/dedalo-tree-backup.sh:/opt/dedalo/master_dedalo/deploy/dedalo-tree-backup.sh:ro',
+				'"$$D/dedalo-tree-backup.sh" --label media --src /srv/dedalo/media --dest /backups/media',
+			].join('\n'),
+		);
+		expect(scanned.treeBackups.map((t) => t.at)).toEqual([2]);
+		expect(keeplessTreeBackups(scanned)).toEqual([2]);
 	});
 
 	test('G. every dedalo-db-backup.sh invocation prunes its dump series (--keep, RCX-086)', () => {

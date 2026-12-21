@@ -17,11 +17,17 @@
  *    and certificate are already there — and REFUSED when that authority
  *    cannot serve the answered addresses (stackAuthorityConflict);
  *  - files: the institution's fullchain + key, CHECKED by stack_preflight
- *    (address, expiry, key), COPIED into deploy/certs (key 0600) — a later
- *    `compose up` cannot break on a path that moved.
+ *    (address, expiry, key), COPIED into deploy/certs by the same generator
+ *    (`--mode existing`) — a later `compose up` cannot break on a path that
+ *    moved, and a re-run with new files switches the PAIR in one step.
+ *
+ * THE SERVED PAIR IS ONE GENERATION BEHIND ONE LINK (P3-18, 2026-12-20): the
+ * generator publishes key + certificate as `deploy/certs/served/gen-*` behind the
+ * relative link `served/current` (host/tls_served.ts), and nginx mounts
+ * `deploy/certs/served` ALONE — never the authority's keys beside it (P3-20).
  *
  * --abort removes only what this install created: the copied/generated files,
- * the Let's Encrypt volumes it created.
+ * the served generations and links, the Let's Encrypt volumes it created.
  */
 
 import { resolve } from 'node:path';
@@ -31,8 +37,9 @@ import { probeOk, ran, remember, verdictOf } from '../production/common.ts';
 import { hostRefuse } from '../refuse.ts';
 import { authorityConflict } from '../tls_authority.ts';
 import { checkCertificateFiles } from '../tls_files.ts';
+import { SERVED_DIR, servedPair, servedTree } from '../tls_served.ts';
 import { siteNames } from '../web/site.ts';
-import { certDirCommand, inCheckout, rememberNewVolumes, stackCreated } from './common.ts';
+import { certDirCommands, inCheckout, rememberNewVolumes, stackCreated } from './common.ts';
 import { dockerCommand, dockerProbe, stackExec } from './compose.ts';
 import { STACK_BINARIES, stackFactsOf } from './facts.ts';
 import { certbotImage } from './images.ts';
@@ -46,11 +53,39 @@ import {
 } from './layout.ts';
 
 /** The certificate files in deploy/certs (host paths). */
+/** The SERVED names (deploy/certs/served/…, through `current`): what nginx mounts. */
 function certFiles(ctx: HostPlanCtx): { fullchain: string; key: string } {
 	return {
-		fullchain: inCheckout(ctx, `${CERT_DIR}/fullchain.pem`),
-		key: inCheckout(ctx, `${CERT_DIR}/privkey.pem`),
+		fullchain: inCheckout(ctx, `${CERT_DIR}/${SERVED_DIR}/fullchain.pem`),
+		key: inCheckout(ctx, `${CERT_DIR}/${SERVED_DIR}/privkey.pem`),
 	};
+}
+
+/**
+ * A stack installed before 2026-12-20 keeps the pair as FILES in deploy/certs, which nginx
+ * no longer mounts: the generator's `--mode migrate` moves it into a generation first
+ * (same bytes, nothing reissued — a resumed local-CA install must never get a new
+ * authority for it). Skipped when the top-level name is no regular file (nothing flat).
+ */
+function migrateCommand(ctx: HostPlanCtx): HostCommand {
+	const flat = inCheckout(ctx, `${CERT_DIR}/fullchain.pem`);
+	return stackExec(
+		ctx,
+		[
+			STACK_BINARIES.bash,
+			inCheckout(ctx, 'deploy/dedalo-tls-rotate.sh'),
+			...['--mode', 'migrate', '--dir', inCheckout(ctx, CERT_DIR), '--no-reload', '--quiet'],
+		],
+		'move a key and certificate kept as plain files into the served directory',
+		{
+			unless: stackExec(
+				ctx,
+				[STACK_BINARIES.bash, '-c', '[ ! -f "$1" ] || [ -L "$1" ]', 'flat-pair', flat],
+				'no key and certificate kept as plain files',
+				{ mutates: false },
+			),
+		},
+	);
 }
 
 /** Let's Encrypt: certbot standalone on the host's port 80, into the stack's volumes. */
@@ -93,7 +128,8 @@ function letsEncryptCommands(ctx: HostPlanCtx): HostCommand[] {
 function localCaCommands(ctx: HostPlanCtx): HostCommand[] {
 	const files = certFiles(ctx);
 	return [
-		certDirCommand(ctx),
+		...certDirCommands(ctx),
+		migrateCommand(ctx),
 		stackExec(
 			ctx,
 			[
@@ -145,25 +181,45 @@ export function stackAuthorityConflict(ctx: HostCtx): string | null {
 	);
 }
 
-/** One `install -m <mode> <from> <to>` (none when the answer already IS the destination). */
-function copyCommand(ctx: HostPlanCtx, from: string, to: string, mode: string): HostCommand[] {
-	if (resolve(from) === resolve(to)) return [];
-	return [
-		stackExec(
-			ctx,
-			[STACK_BINARIES.install, '-m', mode, from, to],
-			`copy ${from} to ${to} (${mode})`,
-		),
-	];
-}
-
-/** The institution's files, copied in. */
+/**
+ * The institution's files, published by the generator (`--mode existing`: the key checked
+ * against the certificate, the pair switched in as ONE generation). Skipped when what is
+ * served already IS the answered pair (a resume) — compared by content in bash itself
+ * (`$(<file)`), so no second binary is trusted.
+ */
 function fileCommands(ctx: HostPlanCtx): HostCommand[] {
 	const files = certFiles(ctx);
+	const { tls_cert_path: cert, tls_key_path: key } = ctx.answers;
 	return [
-		certDirCommand(ctx),
-		...copyCommand(ctx, ctx.answers.tls_cert_path, files.fullchain, '0644'),
-		...copyCommand(ctx, ctx.answers.tls_key_path, files.key, '0600'),
+		...certDirCommands(ctx),
+		migrateCommand(ctx),
+		stackExec(
+			ctx,
+			[
+				STACK_BINARIES.bash,
+				inCheckout(ctx, 'deploy/dedalo-tls-rotate.sh'),
+				...['--mode', 'existing', '--cert', resolve(cert), '--key', resolve(key)],
+				...['--dir', inCheckout(ctx, CERT_DIR), '--no-reload', '--quiet'],
+			],
+			`install the certificate ${cert} and its key ${key} as the served pair`,
+			{
+				unless: stackExec(
+					ctx,
+					[
+						STACK_BINARIES.bash,
+						'-c',
+						'[ -s "$2" ] && [ -s "$4" ] && [ "$(<"$1")" = "$(<"$2")" ] && [ "$(<"$3")" = "$(<"$4")" ]',
+						'served-pair',
+						resolve(cert),
+						files.fullchain,
+						resolve(key),
+						files.key,
+					],
+					'the served pair is already these files',
+					{ mutates: false },
+				),
+			},
+		),
 	];
 }
 
@@ -195,18 +251,27 @@ async function letsEncryptIssued(ctx: HostCtx): Promise<boolean> {
 	);
 }
 
-/** deploy/certs holds a certificate and its key (files mode: still the checked pair). */
+/**
+ * deploy/certs serves a certificate and its key (files mode: still the checked pair) —
+ * judged on the FILES the served names reach (host/tls_served.ts: one link, confined).
+ */
 function filesInPlace(ctx: HostCtx): [boolean, string][] {
-	const files = certFiles(ctx);
-	const key = ctx.fs.stat(files.key);
+	const dir = inCheckout(ctx, CERT_DIR);
+	// nginx mounts deploy/certs/served only: a flat pair is no served pair here.
+	const pair = servedPair(ctx.fs, dir, { flat: false });
+	if (pair === null) {
+		return [
+			[false, `no served key and certificate in ${dir} (${SERVED_DIR}/current → a generation)`],
+		];
+	}
+	const key = ctx.fs.stat(pair.key);
 	const checks: [boolean, string][] = [
-		[ctx.fs.exists(files.fullchain), `${files.fullchain} is missing`],
-		[key !== null && (key.mode & 0o077) === 0, `${files.key} is missing or readable by others`],
+		[key !== null && (key.mode & 0o077) === 0, `${pair.key} is readable by others`],
 	];
 	if (ctx.answers.tls_mode !== 'files') return checks;
 	const verdict = checkCertificateFiles(
-		ctx.fs.readText(files.fullchain),
-		ctx.fs.readText(files.key),
+		ctx.fs.readText(pair.fullchain),
+		ctx.fs.readText(pair.key),
 		ctx.answers.server_name,
 		ctx.now(),
 	);
@@ -244,19 +309,39 @@ function tlsIntent(ctx: HostCtx): void {
 	]
 		.map((name) => inCheckout(ctx, `${CERT_DIR}/${name}`))
 		.concat(inCheckout(ctx, LOCAL_CA_FILE));
+	// The served names and the top-level names the generator links to them (relative links
+	// a pre-served stack's paths still read), each removed by the undo when this install made it.
 	const candidates = [
 		inCheckout(ctx, CERT_DIR),
+		inCheckout(ctx, `${CERT_DIR}/${SERVED_DIR}`),
 		files.fullchain,
 		files.key,
+		inCheckout(ctx, `${CERT_DIR}/fullchain.pem`),
+		inCheckout(ctx, `${CERT_DIR}/privkey.pem`),
 		...(ctx.answers.tls_mode === 'local_ca' ? local : []),
 	];
 	for (const path of candidates) if (!ctx.fs.exists(path)) remember(created.certs, path);
 }
 
-/** Remove the files this install created, then deploy/certs when it created it and it is empty. */
+/**
+ * Remove the files this install created — the served generations and links with
+ * deploy/certs/served when it created that — then deploy/certs when it created it and it
+ * is empty.
+ */
+function removeServedTree(ctx: HostCtx, dir: string, served: string): void {
+	for (const path of servedTree(ctx.fs, dir)) {
+		const stat = ctx.fs.stat(path);
+		if (stat?.isDirectory === true && !stat.isSymlink) ctx.fs.rmdirIfEmpty(path);
+		else ctx.fs.remove(path);
+	}
+	ctx.fs.rmdirIfEmpty(served);
+}
+
 function removeCertFiles(ctx: HostCtx, paths: readonly string[]): void {
 	const dir = inCheckout(ctx, CERT_DIR);
-	for (const path of paths) if (path !== dir) ctx.fs.remove(path);
+	const served = `${dir}/${SERVED_DIR}`;
+	for (const path of paths) if (path !== dir && path !== served) ctx.fs.remove(path);
+	if (paths.includes(served)) removeServedTree(ctx, dir, served);
 	if (paths.includes(dir)) ctx.fs.rmdirIfEmpty(dir);
 }
 
