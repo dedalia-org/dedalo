@@ -1661,7 +1661,7 @@ const UNBRANDED_TABLE_HOLES_BANK: Readonly<Record<string, number>> = {
 	'src/diffusion/jobs/target_fence.ts': 1,
 	'src/diffusion/targets/mariadb/delete_record.ts': 1,
 	'src/diffusion/targets/mariadb/lang_sweep.ts': 2,
-	'src/diffusion/targets/mariadb/public_tier_reconcile.ts': 3,
+	'src/diffusion/targets/mariadb/public_tier_reconcile.ts': 2,
 	'src/diffusion/targets/mariadb/sql_generator.ts': 9,
 	'src/diffusion/targets/mediastore/media_index.ts': 1,
 };

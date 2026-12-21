@@ -574,12 +574,8 @@ export async function getOwnedJobById(
 	jobId: string,
 	ownerUserId: number,
 ): Promise<DiffusionJobRow | null> {
-	await ensureDiffusionJobTables();
-	const rows = (await sql.unsafe(
-		`SELECT ${JOB_COLUMNS} FROM "${DIFFUSION_JOBS_TABLE}" WHERE job_id = $1 AND owner_user_id = $2::int`,
-		[jobId, ownerUserId],
-	)) as unknown;
-	return normalizeJobRows(rows)[0] ?? null;
+	const job = await getJobById(jobId);
+	return job !== null && job.owner_user_id === ownerUserId ? job : null;
 }
 
 /**

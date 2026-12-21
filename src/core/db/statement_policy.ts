@@ -29,6 +29,9 @@ import {
 	stripLeadingSqlComments,
 	stripSqlLiterals,
 } from './sql_lexer.ts';
+import { sqlStateOf } from './sql_state.ts';
+
+export { sqlStateOf } from './sql_state.ts';
 
 /** SQLSTATE query_canceled — a statement_timeout, a pg_cancel_backend, … */
 const QUERY_CANCELED = '57014';
@@ -99,31 +102,6 @@ export function typedMaintenanceLockWait(error: unknown): unknown {
 		cause: error,
 		coordinates: { lane: 'maintenance', lock_timeout: MAINTENANCE_LOCK_TIMEOUT },
 	});
-}
-
-/**
- * The SQLSTATE of a driver error, or undefined. Bun's PostgresError carries it
- * in `errno` (`code` is Bun's own ERR_POSTGRES_*); a wrapping error (a typed
- * DedaloError) keeps the original as `cause`, so the chain is walked.
- */
-export function sqlStateOf(error: unknown): string | undefined {
-	let current: unknown = error;
-	for (let depth = 0; depth < 5; depth++) {
-		const state = ownSqlState(current);
-		if (state !== undefined) return state;
-		current = (current as { cause?: unknown } | null | undefined)?.cause;
-	}
-	return undefined;
-}
-
-/** The SQLSTATE on this error object itself (not its cause). */
-function ownSqlState(value: unknown): string | undefined {
-	if (value === null || typeof value !== 'object') return undefined;
-	const { errno, code } = value as { errno?: unknown; code?: unknown };
-	return [errno, code].find(
-		(candidate): candidate is string =>
-			typeof candidate === 'string' && /^[0-9A-Z]{5}$/.test(candidate),
-	);
 }
 
 /**

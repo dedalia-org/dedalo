@@ -49,7 +49,7 @@ import {
 } from '../../config/pg_transport.ts';
 import { readString } from '../../config/readers.ts';
 import { suitePoolRefusal } from '../../config/suite_database.ts';
-import { sqlStateOf } from '../../core/db/statement_policy.ts';
+import { sqlStateOf } from '../../core/db/sql_state.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { currentDataLang } from '../../core/resolve/request_lang.ts';
 import { boundedRowLimit } from '../bounds.ts';

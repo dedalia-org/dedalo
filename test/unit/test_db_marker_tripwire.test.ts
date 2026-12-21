@@ -273,6 +273,8 @@ const EXEMPT_WRITERS_COUNT = 27;
 const EXEMPT_DB_WRITERS: Readonly<Record<string, string>> = {
 	'src/core/test_data/test_database_marker.ts':
 		'THE GUARD ITSELF — it is the only writer of the marker row, and a guard that guarded itself could never be written the first time.',
+	'test/helpers/matrix_table_brand_census.ts':
+		'WRITES NO DATA — a STATIC AST analyser (the table-identifier brand census shared by sql_confinement_tripwire Q5.1): it reads source text and holds no database connection. Its `TABLE_POSITION` regex NAMES the SQL keyword (`TRUNCATE`) it looks for in other files, which is what the seam scan matches.',
 	'test/helpers/matrix_writer_closure.ts':
 		'WRITES NO DATA — a STATIC analyser (the write-path census shared by write_obligations and tool_lossless_writeback): it reads source text and holds no database connection. Its `PSQL_MATRIX_DML` regex NAMES the SQL keywords (`TRUNCATE`, `INSERT INTO`…) it looks for in other files, which is what the seam scan matches.',
 	'test/helpers/observer_reconcile_poison_preload.ts':
@@ -280,7 +282,7 @@ const EXEMPT_DB_WRITERS: Readonly<Record<string, string>> = {
 	'test/helpers/suite_mariadb.ts':
 		"ITS SQL RUNS ON THE SUITE'S OWN MARIADB, never Postgres: the CREATE/DROP TABLE and INSERT INTO text is provisioning and scratch-table DDL sent to a server this file started and marked (`.dedalo_test_mariadb`, the `dedalo_test_mariadb_marker` rows), over a unix socket with --skip-networking. It holds no Postgres connection; its own law is test/unit/suite_mariadb_target_native.test.ts (PUB-05).",
 };
-const EXEMPT_DB_WRITERS_COUNT = 4;
+const EXEMPT_DB_WRITERS_COUNT = 5;
 
 /**
  * What the db-exempt files (but the marker module, the table's one writer) MAY reach
