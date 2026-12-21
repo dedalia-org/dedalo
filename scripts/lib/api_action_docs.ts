@@ -140,6 +140,65 @@ export function registryClaimLines(prose: string): string[] {
 	return [...touched].sort((x, y) => x - y).map((i) => lines[i] as string);
 }
 
+/** The system page whose class table and `dd_core_api` tables the gate also holds to the registry. */
+export const SYSTEM_API_PAGE = 'docs/core/system/api.md';
+
+/** The body of the section a heading opens, up to the next heading of the same or a higher level. */
+export function sectionBody(page: string, heading: string): string {
+	const start = page.indexOf(`${heading}\n`);
+	if (start < 0) return '';
+	const level = (heading.match(/^#+/) as RegExpMatchArray)[0].length;
+	const rest = page.slice(start + heading.length + 1);
+	const next = rest.search(new RegExp(`^#{1,${level}} `, 'm'));
+	return next < 0 ? rest : rest.slice(0, next);
+}
+
+/** The rows of a two-column `| \`key\` | text |` markdown table, in page order. */
+export function keyedRows(section: string): Array<{ key: string; text: string }> {
+	return [...section.matchAll(/^\| `([^`]+)` \| (.*) \|$/gm)].map((match) => ({
+		key: match[1] as string,
+		text: match[2] as string,
+	}));
+}
+
+/**
+ * Names in prose shaped like an action: a code span holding a bare lower-case word or a
+ * `snake_case` name, and — outside code spans and link targets — any bare `snake_case`
+ * word. Registered or not, so a stale list of removed names is caught too; a path, a dotted
+ * property or a link anchor is not action-shaped. HONEST LIMIT: a single plain word
+ * ("read", "save") outside a code span is prose, not a list, and is not judged.
+ */
+export function actionShapedSpans(text: string): string[] {
+	const spans = [...text.matchAll(/`([^`]+)`/g)]
+		.map((match) => match[1] as string)
+		.filter((span) => /^[a-z][a-z0-9_]*$/.test(span));
+	const prose = text.replace(/`[^`]*`/g, ' ').replace(/\]\([^)]*\)/g, '] ');
+	const bare = [...prose.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)].map((match) => match[0]);
+	return [...spans, ...bare];
+}
+
+/**
+ * The body lines of every markdown table in a section that the keyed-row reader does NOT
+ * read (header and `| --- |` separator rows excluded) — so a row written with an unquoted key
+ * or a trailing space is reported instead of silently skipped.
+ */
+export function unreadTableRows(section: string): string[] {
+	const lines = section.split('\n');
+	const unread: string[] = [];
+	lines.forEach((line, index) => {
+		if (!line.startsWith('|')) return;
+		if (/^\|[\s|:-]+\|?\s*$/.test(line)) return; // separator
+		if (/^\|[\s|:-]+\|?\s*$/.test(lines[index + 1] ?? '')) return; // header (above a separator)
+		if (!/^\| `([^`]+)` \| (.*) \|$/.test(line)) unread.push(line);
+	});
+	return unread;
+}
+
+/** A row text that states a session or CSRF rule — the rule lives in the generated index only. */
+export function statesGateRule(text: string): boolean {
+	return /\b(?:no-login|csrf|exempt)\b/i.test(text);
+}
+
 const TABLE_ROW = /^\| `([^`]+)` \| `([^`]+)` \|/;
 
 /** The `(dd_api, action)` pairs a page's generated table documents, in page order. */

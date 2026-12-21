@@ -118,25 +118,29 @@ handler bodies live in `src/core/api/handlers/<class>.ts`.
 ### The registered handler classes
 
 `dispatchRqo()` accepts only these `dd_api` values — the top-level keys of
-`ACTION_REGISTRY`. They are the client wire contract.
+`ACTION_REGISTRY`. They are the client wire contract. This table names each
+class's concern. Every action of every class is listed, with its session and CSRF
+rule, in the [action index](../../api/dedalo_api_v1.md#api-classes-and-actions-from-the-action-registry),
+which is generated from the registry. Both lists are gated against it
+(`test/unit/api_action_docs_tripwire.test.ts`).
 
 | `dd_api` key | Concern |
 | --- | --- |
-| `dd_core_api` | The core data lifecycle: `start`, `read`, `read_raw`, `create`, `duplicate`, `delete`, `save`, `count`, the element/section contexts, `get_section_terms`, `get_indexation_grid`, `get_environment`. |
-| `dd_utils_api` | Utilities: `login`, `quit`, `change_lang`, locks, uploads, `get_system_info`, `get_login_context`, `get_record_info` (a record's created / modified / published metadata — [inspector](../ui/inspector.md)), the SQO→SQL dev console, and the update-server surfaces. |
-| `dd_tools_api` | `user_tools` and `tool_request` (per-tool action dispatch). |
-| `dd_ts_api` | Tree operations: `get_node_data`, `get_children_data`, `add_child`, `update_parent_data`, `save_order`. |
-| `dd_area_maintenance_api` | The maintenance widgets: `widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files` — admin-gated inside the dispatcher. |
-| `dd_diffusion_api` | The diffusion engine: `diffuse`, `validate`, `get_process_status`, `list_processes`, `cancel_process`, `get_diffusion_info`, `get_engine_advisory`, `retry_pending_deletions`, `rebuild_media_index`. |
-| `dd_component_portal_api` | `delete_locator` (bulk locator removal). |
-| `dd_component_text_area_api` | Transcription tags: `get_tags_info` (resolve a text's marks into the records they point at), `delete_tag` (remove one tag's marks from every language of the text). |
-| `dd_component_av_api` | `create_posterframe`, `delete_posterframe`, `get_media_streams`. |
-| `dd_component_3d_api` | `move_file_to_dir`, `delete_posterframe`. |
-| `dd_component_info` | `get_widget_data`. |
-| `dd_rag_api` | Retrieval: `semantic_search`, `retrieve`, `get_agent_context`, `similar_to`, `ask`, `embed_groups`, `similar_objects`, `search_by_text_image`, `characterize_object` (retrieval actions accept a `group` facet). ACL-gated inside the handlers. |
-| `dd_identify_api` | Object identification: `find_matches` (the records sharing a seed's identifying features, with the per-criterion breakdown), `identify_by_image`, `get_proposals`, `resolve_type_link`. Needs a `properties.identify` profile on the section; declines cleanly without one. All four are READS, ACL-gated inside the engine. |
-| `dd_external_api` | `search` — a third-party catalogue searched THROUGH the engine, so the request passes the host allowlist, the SSRF guard, the breaker and the byte cap. The client names only its own component and the query. |
-| `dd_mcp_api` | The in-process agent bridge: `mcp_proxy`, `agent_models`, `agent_chat`, `agent_chat_stream`, `agent_apply`. **Fail-closed** — every action refuses unless the agent HTTP surface is explicitly enabled. |
+| `dd_core_api` | The core data lifecycle: boot, read, create, duplicate, delete, save and count, the element and section contexts, terms and the environment. Each action is described [below](#dd_core_api-the-core-data-lifecycle). |
+| `dd_utils_api` | Utilities: login and logout, the interface language, component locks, uploads, system and record information (a record's created / modified / published metadata — [inspector](../ui/inspector.md)), password recovery, the SQO→SQL developer console, and the update-server surfaces. |
+| `dd_tools_api` | The user's tool list and per-tool action dispatch. |
+| `dd_ts_api` | Thesaurus and ontology tree operations: node and children data, adding a child, moving a node, saving the order. |
+| `dd_area_maintenance_api` | The maintenance widgets — admin-gated inside the dispatcher. |
+| `dd_diffusion_api` | The diffusion engine: publish, validate, process status and cancellation, engine information, pending deletions, the media index. |
+| `dd_component_portal_api` | Bulk locator removal. |
+| `dd_component_text_area_api` | Transcription tags: resolving a text's marks into the records they point at, removing one tag's marks from every language of the text, and Time Machine notes. |
+| `dd_component_av_api` | Posterframes and media streams. |
+| `dd_component_3d_api` | 3D file moves and posterframes. |
+| `dd_component_info` | Widget data. |
+| `dd_rag_api` | Retrieval: semantic and similarity search, agent context, questions answered over the corpus, object characterization (retrieval actions accept a group facet). ACL-gated inside the handlers. |
+| `dd_identify_api` | Object identification: the records sharing a seed's identifying features (with the per-criterion breakdown), matching by image, proposals and type links. Needs a `properties.identify` profile on the section; declines cleanly without one. All are READS, ACL-gated inside the engine. |
+| `dd_external_api` | A third-party catalogue searched THROUGH the engine, so the request passes the host allowlist, the SSRF guard, the breaker and the byte cap. The client names only its own component and the query. |
+| `dd_mcp_api` | The in-process agent bridge: the MCP proxy, the model list, agent chat (plain and streamed) and applying an agent's proposal. **Fail-closed** — every action refuses unless the agent HTTP surface is explicitly enabled. |
 
 ## Request lifecycle
 
@@ -258,7 +262,14 @@ The default handler class. Every action is an
 | `get_section_elements_context` | The edit-mode search-filter panel's element list; permissions always enforced server-side. |
 | `get_section_terms` | Batch-resolve the labels of a set of locators. The batch size is capped and truncated loudly past the cap. |
 | `get_indexation_grid` | Build the tag-indexation grid for a record. Requires `section_tipo`, `section_id` and `tipo`. |
-| `get_environment` | The full client environment / bootstrap payload. No-login and CSRF-exempt. |
+| `get_environment` | The full client environment / bootstrap payload. Who may call it is in the [action index](../../api/dedalo_api_v1.md#api-classes-and-actions-from-the-action-registry). |
+
+### Area dashboard and activity
+
+| action | purpose |
+| --- | --- |
+| `get_activity_metric` | The activity series of an area dashboard for a wider range than the 30 days its read carries inline (`options.area_tipo`, `options.range_days` — one of the allowed ranges). Gated as the dashboard read: read permission on the area. |
+| `get_ip_country` | The country of an IP address (`options.ip`) for the Activity IP list, resolved locally and offline against the DB-IP Country Lite database (`src/core/geoip`). `country_code` is `null` for private, reserved or unresolved addresses. |
 
 ## How it fits with the rest of Dédalo
 

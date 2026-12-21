@@ -17,7 +17,13 @@
  *      action(s)" the drifted lists used, matched on the words alone, so no
  *      markdown or HTML between them — nor a line break — hides it);
  *   4. controls: the renderer's session/CSRF cells for all four set combinations, and the
- *      both-ways reader on a planted page with one row missing and one invented.
+ *      both-ways reader on a planted page with one row missing and one invented;
+ *   5. `docs/core/system/api.md` (the same defect, a second page): its handler-class table
+ *      names exactly the registered classes, both ways, and its concern cells name no
+ *      action-shaped word (a code-span name, or a bare `snake_case` word — the actions live in
+ *      the generated index it links to); its `dd_core_api` section documents exactly the
+ *      registered `dd_core_api` actions, both ways, once each, and states no session/CSRF rule
+ *      (that is the index's); a table row neither reader can read is red, never skipped.
  *
  * THE CELLS READ THE DISPATCHER: the session cell is `NO_LOGIN_ACTIONS` (gate 2's set); the
  * CSRF cell is `runsWithoutCsrfToken` asked for both kinds of caller — the predicate gate 0
@@ -29,7 +35,7 @@
  * action, logged in without a token, is refused exactly where the predicate checks, and every
  * one of them, anonymous with a form body, is refused at gate 0.
  *
- * HERMETIC: imports the dispatcher module (no request, no DB query) and reads one page.
+ * HERMETIC: imports the dispatcher module (no request, no DB query) and reads two pages.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -39,12 +45,18 @@ import {
 	API_ACTION_DOCS_PAGE,
 	API_ACTIONS_BEGIN,
 	API_ACTIONS_END,
+	actionShapedSpans,
 	documentedPairs,
 	generatedRegion,
+	keyedRows,
 	pairsMissingFrom,
 	proseOutsideRegion,
 	registryClaimLines,
 	renderApiActionTable,
+	SYSTEM_API_PAGE,
+	sectionBody,
+	statesGateRule,
+	unreadTableRows,
 } from '../../scripts/lib/api_action_docs.ts';
 import {
 	CSRF_EXEMPT_ACTIONS,
@@ -99,6 +111,72 @@ describe('the API action index is the registry', () => {
 		expect(tokenFreeLoggedIn.sort()).toEqual(
 			keys.filter((key) => CSRF_EXEMPT_ACTIONS.has(key)).sort(),
 		);
+	});
+});
+
+const SYSTEM_PAGE = readFileSync(join(REPO_ROOT, SYSTEM_API_PAGE), 'utf8');
+const CLASS_HEADING = '### The registered handler classes';
+const CORE_HEADING = '## `dd_core_api` — the core data lifecycle';
+
+/** A `dd_core_api` action row: every keyed row of the section's tables (its subsections included). */
+function coreActionsDocumented(page: string): string[] {
+	return keyedRows(sectionBody(page, CORE_HEADING)).map((row) => row.key);
+}
+
+describe(`${SYSTEM_API_PAGE} names the registry, never a copy of its action lists`, () => {
+	const registeredClasses = [...new Set(REGISTERED.map((pair) => pair.apiClass))];
+
+	test('the class table names exactly the registered classes, both ways', () => {
+		const rows = keyedRows(sectionBody(SYSTEM_PAGE, CLASS_HEADING));
+		expect(rows.length).toBeGreaterThan(10);
+		const documented = rows.map((row) => row.key);
+		expect({ missing: registeredClasses.filter((c) => !documented.includes(c)), fix: FIX }).toEqual(
+			{
+				missing: [],
+				fix: FIX,
+			},
+		);
+		expect(documented.filter((c) => !registeredClasses.includes(c))).toEqual([]);
+		expect(documented.length).toBe(registeredClasses.length);
+	});
+
+	test('the class table lists no actions (its concerns are prose; the index is linked)', () => {
+		const rows = keyedRows(sectionBody(SYSTEM_PAGE, CLASS_HEADING));
+		expect(rows.length).toBeGreaterThan(10);
+		expect(unreadTableRows(sectionBody(SYSTEM_PAGE, CLASS_HEADING))).toEqual([]);
+		const offenders = rows.flatMap((row) =>
+			actionShapedSpans(row.text).map((span) => `${row.key}: ${span}`),
+		);
+		expect(offenders).toEqual([]);
+		expect(sectionBody(SYSTEM_PAGE, CLASS_HEADING)).toContain(
+			'../../api/dedalo_api_v1.md#api-classes-and-actions-from-the-action-registry',
+		);
+	});
+
+	test('the dd_core_api section documents exactly the registered dd_core_api actions, both ways, once each', () => {
+		const registered = REGISTERED.filter((pair) => pair.apiClass === 'dd_core_api').map(
+			(pair) => pair.action,
+		);
+		const section = sectionBody(SYSTEM_PAGE, CORE_HEADING);
+		expect(unreadTableRows(section)).toEqual([]);
+		const documented = coreActionsDocumented(SYSTEM_PAGE);
+		expect(documented.length).toBeGreaterThan(10);
+		expect({ undocumented: registered.filter((a) => !documented.includes(a)) }).toEqual({
+			undocumented: [],
+		});
+		expect({ unregistered: documented.filter((a) => !registered.includes(a)) }).toEqual({
+			unregistered: [],
+		});
+		expect({ twice: documented.filter((a, i) => documented.indexOf(a) !== i) }).toEqual({
+			twice: [],
+		});
+		expect(documented.length).toBe(registered.length);
+	});
+
+	test('no dd_core_api row states a session or CSRF rule (the generated index owns it)', () => {
+		const rows = keyedRows(sectionBody(SYSTEM_PAGE, CORE_HEADING));
+		expect(rows.length).toBeGreaterThan(10);
+		expect(rows.filter((row) => statesGateRule(row.text)).map((row) => row.key)).toEqual([]);
 	});
 });
 
@@ -195,6 +273,40 @@ describe('controls (the renderer and the reader are not blind)', () => {
 			'the registered\\',
 			'- > actions: `quit`',
 		]);
+	});
+
+	test('the system-page readers: a section stops at its own level, rows and action spans are seen', () => {
+		const page = [
+			'## A',
+			'### The registered handler classes',
+			'| `dd_x_api` | Reads: `read`, `get_x`, and `src/core/x.ts` / `properties.x`, [see](#a_b-c). |',
+			'| `dd_z_api` | Plain list: tool_request and user_tools. |',
+			'| dd_w_api | an unquoted key |',
+			'| `dd_v_api` | a trailing space | ',
+			'| `dd_y_api` | Prose only. |',
+			'## `dd_core_api` — the core data lifecycle',
+			'| `start` | boot |',
+			'### Sub',
+			'| `read` | read |',
+			'## Next',
+			'| `ghost` | outside the section |',
+		].join('\n');
+		const classes = keyedRows(sectionBody(page, CLASS_HEADING));
+		expect(classes.map((row) => row.key)).toEqual(['dd_x_api', 'dd_z_api', 'dd_y_api']);
+		expect(classes.flatMap((row) => actionShapedSpans(row.text))).toEqual([
+			'read',
+			'get_x',
+			'tool_request',
+			'user_tools',
+		]);
+		expect(unreadTableRows(sectionBody(page, CLASS_HEADING))).toEqual([
+			'| dd_w_api | an unquoted key |',
+			'| `dd_v_api` | a trailing space | ',
+		]);
+		expect(statesGateRule('No-login and CSRF-exempt.')).toBe(true);
+		expect(statesGateRule('Not logged in → the login element context')).toBe(false);
+		expect(coreActionsDocumented(page)).toEqual(['start', 'read']);
+		expect(sectionBody(page, '## Missing')).toBe('');
 	});
 
 	test('the both-ways reader names a missing row and an invented one', () => {
