@@ -52,7 +52,7 @@
 *     public_url  : string|null,  // the host's public origin; null → no button
 *     v2_docs_url : string|null,  // <origin><v2 path>/docs
 *     v1_docs_url : string|null,  // <origin><v1 path>/docu/ui/; null → the host serves no v1 (or unknown)
-*     paths_from  : 'draft'|'default' // API paths derived from the paired panel draft, or the agent defaults
+*     paths_from  : 'draft'|'default'|'drafts_unreadable' // API paths from the paired panel draft, the agent defaults, or the defaults because the drafts are unreadable
 *   }>,
 *   publication_api_docs_problem : {store:'registry'|'drafts', reason:string}|null, // unreadable store
 *   publication_api_v2_url : string|null, // DEDALO_PUBLICATION_API_V2_URL override (absolute http(s)); null → no override button
@@ -161,7 +161,11 @@ export const render_publication_api_docs = function(value, parent) {
 			})
 			continue
 		}
-		const assumed = host.paths_from === 'default' ? ' (default path)' : ''
+		const assumed = host.paths_from === 'default'
+			? ' (default path)'
+			: host.paths_from === 'drafts_unreadable'
+				? ' (default path: drafts unreadable)'
+				: ''
 		add_button(`Open API v2 docs ${host.name} ${host.public_url}${assumed}`, host.v2_docs_url)
 		if (host.v1_docs_url) {
 			const lang = (typeof page_globals!=='undefined' && page_globals.dedalo_application_lang)

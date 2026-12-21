@@ -29,7 +29,10 @@ import {
  * response surface the build form reports into.
  *
  * Widget value shape (serve_code.ts getValue):
- *   { is_a_code_server: boolean, code_server: Object|null }
+ *   { is_a_code_server: boolean, code_server: Object|null,
+ *     capabilities: { build_release: boolean } }
+ * `capabilities.build_release` false (the build door is the superuser's): the
+ * build rows show what is on disk with no BUILD button (P3-11).
  * `code_server` is null on the development entity when it is not a code server:
  * the panel then says which key makes it one, and offers no build.
  */
@@ -117,10 +120,12 @@ const get_content_data_edit = (self) => {
 		while (content_data_body.firstChild) {
 			content_data_body.removeChild(content_data_body.firstChild);
 		}
+		// a principal the build door would refuse gets no button (server capability, P3-11)
+		const may_build = (self.value || value).capabilities?.build_release === true;
 		render_code_server_status(
 			content_data_body,
 			code_server,
-			make_builder_mounter(self, body_response, code_server, refresh_code_server),
+			may_build ? make_builder_mounter(self, body_response, code_server, refresh_code_server) : null,
 			build_mark,
 			details_open,
 		);

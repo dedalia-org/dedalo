@@ -1951,6 +1951,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-20-public-tier-scan-too-slow`.
 
+- **The publication hosts panel no longer gives install advice it cannot back up when its own files are unreadable.**
+
+    When the publication host registry could not be read, every saved draft was shown as "awaiting installation" with the one-machine install block, although some of them may already be installed and paired. They are now shown as unknown, without install advice. And when the saved drafts could not be read, each host's public API addresses were labelled as the defaults of a host with no draft; they now say that the drafts could not be read, so the host's own paths are not known.
+
+    Wire contract: `WC-2026-12-20-publication-host-unknown-states`.
+
 - **Semantic search keeps one index per embedding model even when two model names look alike, refuses vectors of the wrong size with a clear error, and upgrades its database by itself.**
 
     Before, the vector database named each embedding model's storage after a simplified form of the model name. Two models whose names differed only in punctuation or case (for example `A.b` and `a_b`) collided: the second could never store vectors. If an embedding service started answering vectors of a different size for the same model, every write and search for it failed with a database error, and the index queue retried the same records forever.
@@ -1992,6 +1998,12 @@ Merged since the last release; these ship with the next one.
     the table, so the fix is made in the ontology.
 
     Wire contract: `WC-2026-10-28-section-definition-defects`.
+
+- **The code-server panel no longer shows the release build buttons to administrators who cannot use them.**
+
+    Building a release is reserved to the root user, but every maintenance administrator saw the build buttons and was refused on click. The server now tells the panel what the user may do, and other administrators see the release readout without the buttons.
+
+    Wire contract: `WC-2026-12-20-serve-code-capabilities`.
 
 - **The container watchdog no longer stops an engine that restarted in place and is still starting.**
 
@@ -3496,7 +3508,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 126 entries"
+??? note "Wire contract — 128 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3618,10 +3630,12 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-post-restore-dependency-deferred`
     - `WC-2026-12-20-projects-picker-record-allowlist`
     - `WC-2026-12-20-public-tier-scan-too-slow`
+    - `WC-2026-12-20-publication-host-unknown-states`
     - `WC-2026-12-20-rag-partition-registry`
     - `WC-2026-12-20-rag-reconcile-store-unavailable`
     - `WC-2026-12-20-save-order-scoped-slots`
     - `WC-2026-12-20-section-map-empty-role-fallback`
+    - `WC-2026-12-20-serve-code-capabilities`
     - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
     - `WC-2026-12-20-update-status-restore-points-check`
 

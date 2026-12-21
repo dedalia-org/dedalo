@@ -127,6 +127,13 @@ type IdentityUse =
 	| { count: number; kind: 'disclosure' | 'door_rule'; reason: string };
 
 const IDENTITY_USES: Readonly<Record<string, IdentityUse>> = {
+	'src/core/update/door_class.ts: return !doorIsSuperusers(what) || principal.userId === SUPERUSER_ID;':
+		{
+			count: 1,
+			kind: 'door_rule',
+			reason:
+				'passesDoorSuperuserRule: the same rule projected as a panel capability (serve_code capabilities.build_release, P3-11) — refuses nothing; enterDoor still enforces',
+		},
 	'src/core/update/door_class.ts: if (principal.userId !== SUPERUSER_ID) {': {
 		count: 1,
 		kind: 'door_rule',

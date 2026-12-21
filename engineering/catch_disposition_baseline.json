@@ -74,7 +74,7 @@
 		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": 1,
 		"src/core/area_maintenance/widgets/publication_api.ts": 4,
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": 5,
-		"src/core/area_maintenance/widgets/publication_hosts.ts": 10,
+		"src/core/area_maintenance/widgets/publication_hosts.ts": 9,
 		"src/core/area_maintenance/widgets/reconcile_status.ts": 1,
 		"src/core/area_maintenance/widgets/registry.ts": 1,
 		"src/core/area_maintenance/widgets/sequences_status.ts": 2,
@@ -453,7 +453,7 @@
 	},
 	"summary": {
 		"files": 448,
-		"total": 1244,
+		"total": 1243,
 		"zero_tier": {
 			"src/core/api/": 36,
 			"src/core/security/": 31,
@@ -804,9 +804,9 @@
 		],
 		"src/core/area_maintenance/widgets/publication_api.ts": [
 			"2ce5f8dd840c",
-			"31479feef2f0",
 			"ae80548389e9",
-			"b4102e2d1780"
+			"b4102e2d1780",
+			"e2b247afd3fb"
 		],
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": [
 			"62166c95bad5",
@@ -824,8 +824,7 @@
 			"c8fec4f133d4",
 			"caa3f1123e79",
 			"e49f1c234cfa",
-			"e6657b8318a2",
-			"f8d95636b184"
+			"e6657b8318a2"
 		],
 		"src/core/area_maintenance/widgets/reconcile_status.ts": [
 			"bae6d38023ec"
@@ -2638,6 +2637,12 @@
 				"src/diffusion/targets/mariadb/public_tier_reconcile.ts"
 			],
 			"reason": "P2-14: tierRowIds' banked catch (a failed scan read as a value) moved — it now tells too_slow (the server's bound) from unreachable, and the caller REPORTS both in scan.unreachable; never an empty tier"
+		},
+		{
+			"files": [
+				"src/core/area_maintenance/widgets/publication_api.ts"
+			],
+			"reason": "P2-22: loadPublicationApiDocs' banked handler narrowed to the drafts load alone — a drafts store that cannot be read is answered as the problem {store:'drafts'} and the docs carry paths_from 'drafts_unreadable', never a silent default"
 		}
 	]
 }

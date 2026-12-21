@@ -24,7 +24,9 @@
  */
 
 import { config } from '../../../config/config.ts';
+import type { Principal } from '../../security/permissions.ts';
 import type { CodeBuildChannel } from '../../update/code_build.ts';
+import { passesDoorSuperuserRule } from '../../update/door_class.ts';
 import {
 	engineDenied,
 	fromEnvelope,
@@ -38,15 +40,32 @@ export function servesCode(): boolean {
 	return config.update.isCodeServer === true || config.entity === 'development';
 }
 
-async function serveCodeGetValue(): Promise<WidgetResponse> {
+/** The build door — its key in door_class.ts and in this widget's apiActions. */
+const BUILD_DOOR = 'serve_code.build_version_from_git_master';
+
+/**
+ * What THIS principal may do on the panel (P3-11): the build door is the superuser's, so a
+ * maintenance admin is shown the readout without the build buttons — never a button the
+ * door can only refuse. A projection of the door's own rule; the door still enforces it.
+ */
+export function serveCodeCapabilities(principal: Principal): { build_release: boolean } {
+	return { build_release: passesDoorSuperuserRule(BUILD_DOOR, principal) };
+}
+
+async function serveCodeGetValue(
+	_options: Record<string, unknown>,
+	principal: Principal,
+): Promise<WidgetResponse> {
+	const capabilities = serveCodeCapabilities(principal);
 	if (config.update.isCodeServer !== true) {
-		return { data: { is_a_code_server: false, code_server: null } };
+		return { data: { is_a_code_server: false, code_server: null, capabilities } };
 	}
 	const { codeServerStatus } = await import('../../update/status.ts');
 	const { publicOrigin } = await import('../../resolve/public_origin.ts');
 	return {
 		data: {
 			is_a_code_server: true,
+			capabilities,
 			// The self-probe is composed HERE, not inside codeServerStatus: that
 			// function is synchronous filesystem work and stays that way, while
 			// this one check has to go out over the network. It is appended to
@@ -132,11 +151,8 @@ export const widget: WidgetModule = {
 	apiActions: {
 		// Ownership-gated (UPDATE_PROCESS Phase 4): closed = frozen engine_denied.
 		build_version_from_git_master: gated(
-			'serve_code.build_version_from_git_master',
-			engineDenied(
-				'serve_code.build_version_from_git_master',
-				'it packages the PHP code tree from its git checkout',
-			),
+			BUILD_DOOR,
+			engineDenied(BUILD_DOOR, 'it packages the PHP code tree from its git checkout'),
 			buildVersionOwned,
 		),
 	},

@@ -499,6 +499,16 @@ export function doorIsSuperusers(what: string): boolean {
 }
 
 /**
+ * Whether `principal` passes the door's SUPERUSER rule — the CAPABILITY a panel projects to
+ * hide a control its user would only be refused by (P3-11). A projection, never the
+ * enforcement: enterDoor (and the handler) still refuse; the other preconditions of a
+ * destructive door (maintenance mode, the backup) are not judged here.
+ */
+export function passesDoorSuperuserRule(what: string, principal: Principal): boolean {
+	return !doorIsSuperusers(what) || principal.userId === SUPERUSER_ID;
+}
+
+/**
  * A HANDLER's own superuser rule — defence in depth behind enterDoor, and the
  * ONE form a maintenance handler may write it in (RCY-399). It refuses with the
  * door's own code, and it throws `internal.invariant` when the door is not

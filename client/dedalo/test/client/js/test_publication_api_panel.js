@@ -13,6 +13,7 @@
  */
 
 import { publication_api } from '../../../core/area_maintenance/widgets/publication_api/js/publication_api.js';
+import { render_publication_api_docs } from '../../../core/area_maintenance/widgets/publication_api/js/render_publication_api.js';
 
 const container = document.getElementById('content');
 const mounted = [];
@@ -128,6 +129,34 @@ describe('PUBLICATION SERVER API PANEL — facts in words, never a JSON dump', f
 		const node = await render(make_value({ dedalo_diffusion_domain: '<img src=x onerror=alert(1)>' }));
 		assert.equal(node.querySelector('img'), null);
 		assert.equal(facts(node)['Diffusion domain'], '<img src=x onerror=alert(1)>');
+	});
+
+	// P2-22 (WC-2026-12-20-publication-host-unknown-states): a docs button whose path is a
+	// default only because the drafts could not be read says so, distinct from "no draft paired"
+	it('a docs button on default paths says whether the drafts were unreadable', function () {
+		const host = (name, paths_from) => ({
+			name,
+			public_url: `https://${name}.example.test`,
+			v2_docs_url: `https://${name}.example.test/v2/docs`,
+			v1_docs_url: null,
+			paths_from,
+		});
+		const parent = document.createElement('div');
+		const buttons = render_publication_api_docs(
+			make_value({
+				publication_api_docs: [
+					host('drafted', 'draft'),
+					host('defaulted', 'default'),
+					host('unread', 'drafts_unreadable'),
+				],
+			}),
+			parent,
+		);
+		const texts = buttons.map((button) => button.textContent);
+		assert.lengthOf(texts, 3, 'one v2 button per host');
+		assert.notInclude(texts[0], '(default path', 'a paired draft path is a fact');
+		assert.include(texts[1], '(default path)');
+		assert.include(texts[2], '(default path: drafts unreadable)');
 	});
 });
 

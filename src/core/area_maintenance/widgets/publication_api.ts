@@ -82,8 +82,12 @@ export interface PublicationApiDocsEntry {
 	v2_docs_url: string | null;
 	/** `<origin><v1 path>/docu/ui/`, null when the host serves no v1 or has no public_url. */
 	v1_docs_url: string | null;
-	/** Where the paths come from: the paired panel draft, or the agent's defaults. */
-	paths_from: 'draft' | 'default';
+	/**
+	 * Where the paths come from: the paired panel draft, the agent's defaults (no panel draft
+	 * is paired), or `drafts_unreadable` (P2-22) — the defaults because the drafts store could
+	 * not be read, so a paired draft's own paths are NOT known.
+	 */
+	paths_from: 'draft' | 'default' | 'drafts_unreadable';
 	/**
 	 * EVERY address init's last screen fetches for this host (WC-2026-11-28 addendum
 	 * 2026-11-29), in init's order; [] without a public_url.
@@ -108,8 +112,9 @@ export interface HostApiPaths {
 export function hostApiPaths(
 	host: RegistryFile['hosts'][number],
 	registry: RegistryFile,
-	drafts: readonly StoredDraft[],
+	drafts: readonly StoredDraft[] | null,
 ): HostApiPaths {
+	if (drafts === null) return { v1: null, v2: DEFAULT_API_PATHS.v2, from: 'drafts_unreadable' };
 	const stored = drafts.find((candidate) => pairedRecord(candidate, registry)?.name === host.name);
 	if (stored !== undefined) {
 		const derived = deriveDraft(stored.draft);
@@ -123,10 +128,10 @@ export function hostApiPaths(
 	return { v1: null, v2: DEFAULT_API_PATHS.v2, from: 'default' };
 }
 
-/** Pure: the docs launchers of every paired host, in registry order. */
+/** Pure: the docs launchers of every paired host, in registry order (drafts null: unreadable). */
 export function publicationApiDocs(
 	registry: RegistryFile,
-	drafts: readonly StoredDraft[],
+	drafts: readonly StoredDraft[] | null,
 	pathsOf: typeof hostApiPaths = hostApiPaths,
 ): PublicationApiDocsEntry[] {
 	return registry.hosts.map((host) => {
@@ -165,16 +170,17 @@ export async function loadPublicationApiDocs(): Promise<{
 	} catch (error) {
 		return { docs: [], problem: { store: 'registry', reason: reasonOf(error) } };
 	}
+	// The drafts only refine the paths: without them every host still gets its default-path
+	// button, marked `drafts_unreadable` (P2-22), and the panel says why. Only the LOAD is
+	// guarded — a fault computing the docs is not a drafts problem.
+	let drafts: StoredDraft[] | null = null;
+	let problem: PublicationApiDocsProblem | null = null;
 	try {
-		return { docs: publicationApiDocs(registry, loadDrafts().drafts), problem: null };
+		drafts = loadDrafts().drafts;
 	} catch (error) {
-		// The drafts only refine the paths: without them every host still gets its
-		// default-path button, and the panel says why the paths are defaults.
-		return {
-			docs: publicationApiDocs(registry, []),
-			problem: { store: 'drafts', reason: reasonOf(error) },
-		};
+		problem = { store: 'drafts', reason: reasonOf(error) };
 	}
+	return { docs: publicationApiDocs(registry, drafts), problem };
 }
 
 function reasonOf(error: unknown): string {

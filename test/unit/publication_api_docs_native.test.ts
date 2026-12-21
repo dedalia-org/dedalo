@@ -21,6 +21,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_API_PATHS } from '../../publication/host_agent/src/provision/layout.ts';
 import { readPublicationApiV2Url } from '../../src/config/readers.ts';
+import { loadDefaultDeps } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
 import {
 	hostApiPaths,
 	loadPublicationApiDocs,
@@ -35,6 +36,7 @@ import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.t
 import {
 	type PublicationHostRecord,
 	type RegistryFile,
+	loadRegistry,
 	registryPath,
 	saveRegistry,
 } from '../../src/core/publication_host/registry.ts';
@@ -237,7 +239,7 @@ describe('loadPublicationApiDocs (the stores)', () => {
 		});
 	});
 
-	test('unreadable drafts → default-path buttons + the drafts problem', async () => {
+	test('unreadable drafts → default-path buttons + the drafts problem, said as drafts_unreadable (P2-22)', async () => {
 		const { record } = pairedDraftSituation();
 		saveRegistry({ version: 1, hosts: [record] });
 		writeFileSync(join(scratch.base, 'publication_host_drafts.json'), '{', { mode: 0o600 });
@@ -247,8 +249,24 @@ describe('loadPublicationApiDocs (the stores)', () => {
 		expect(docs[0]).toMatchObject({
 			v2_docs_url: 'https://archive.example.org/dedalo/publication/server_api/v2/docs',
 			v1_docs_url: null,
-			paths_from: 'default',
+			paths_from: 'drafts_unreadable',
 		});
+	});
+
+	test('P2-22 the panel rows door: unreadable drafts are drafts_unreadable, never "no draft paired"', async () => {
+		const { record } = pairedDraftSituation();
+		saveRegistry({ version: 1, hosts: [record] });
+		writeFileSync(join(scratch.base, 'publication_host_drafts.json'), '{', { mode: 0o600 });
+		const deps = await loadDefaultDeps();
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const docs = deps.publicApiDocs(loadRegistry());
+			expect(docs.map((entry) => [entry.name, entry.paths_from, entry.v1_docs_url])).toEqual([
+				[record.name, 'drafts_unreadable', null],
+			]);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });
 

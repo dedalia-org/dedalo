@@ -15,7 +15,7 @@ import { fact_row, section } from '../../update_code/js/render_update_status.js'
  * operator never guesses a path. Server row shape
  * (WC-2026-11-28-publication-api-docs-from-pairing, addendum 2026-11-29):
  *   public_api: { urls: Array<{id, api, url, kind, loaded_by}>,
- *                 paths_from: 'draft' | 'default' } | null
+ *                 paths_from: 'draft' | 'default' | 'drafts_unreadable' } | null
  * Each address is labelled by its id (`publication_hosts_api_url_<id, dots as
  * underscores>`, runtime-built keys: every id has one in the catalogs), its
  * URL a link set as TEXT and only for an http(s) address (SEC-XSS: operator
@@ -65,6 +65,16 @@ const default_paths_row = (readout) =>
 		false,
 	);
 
+/** The paths are the defaults because the drafts could not be read — not a known fact (P2-22). */
+const unreadable_drafts_row = (readout) =>
+	fact_row(
+		readout,
+		get_label.publication_hosts_public_api_paths || 'Paths',
+		get_label.publication_hosts_public_api_drafts_unreadable ||
+			'the default paths: the drafts could not be read, so a paired draft\'s own paths are not known',
+		false,
+	);
+
 /** The row's entries that carry an id (an older or malformed value shows none of the rest). */
 const entries_of = (public_api) =>
 	(Array.isArray(public_api?.urls) ? public_api.urls : []).filter(
@@ -85,6 +95,7 @@ export const render_public_api = (card, public_api) => {
 	readout.classList.add('public_api_urls');
 	for (const entry of entries) address_row(readout, entry);
 	if (public_api.paths_from === 'default') default_paths_row(readout);
+	if (public_api.paths_from === 'drafts_unreadable') unreadable_drafts_row(readout);
 	return readout;
 }; //end render_public_api
 

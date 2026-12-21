@@ -1829,6 +1829,35 @@ describe('SERVE_CODE panel (published release, blocks, builds; the rest under De
 		}
 	});
 
+	// P3-11 (WC-2026-12-20-serve-code-capabilities): the build buttons follow the server's
+	// capability — the rows are the same for everyone, the action only for whom the door admits
+	it('build buttons only for a principal the build door admits; the rows for everyone', async () => {
+		const value = (build_release) => ({
+			is_a_code_server: true,
+			capabilities: { build_release },
+			code_server: code_server([{ id: 'git_dir', state: 'ok' }], []),
+		});
+		const admitted = await render(value(true));
+		const refused = await render(value(false));
+		try {
+			assert.strictEqual(admitted.querySelectorAll('.build_row').length, 3);
+			assert.strictEqual(
+				admitted.querySelectorAll('.build_row .build_button').length,
+				3,
+				'one build button per row when the door admits',
+			);
+			assert.strictEqual(refused.querySelectorAll('.build_row').length, 3, 'the rows stay');
+			assert.strictEqual(
+				refused.querySelectorAll('.build_button').length,
+				0,
+				'no build button the door would refuse',
+			);
+		} finally {
+			admitted.remove();
+			refused.remove();
+		}
+	});
+
 	it('nothing published says so, in words', async () => {
 		const content_data = await render({
 			is_a_code_server: true,

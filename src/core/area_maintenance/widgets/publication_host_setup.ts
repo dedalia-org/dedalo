@@ -444,7 +444,11 @@ export interface DraftRow {
 	name: string;
 	created_at: string;
 	draft: PanelDraft;
-	state: 'awaiting' | 'paired';
+	/**
+	 * `unknown` (P2-22): the host registry could not be read, so whether this draft is
+	 * paired is not known — never shown as awaiting, and no install advice is given.
+	 */
+	state: 'awaiting' | 'paired' | 'unknown';
 	paired_as: string | null;
 	kit: Omit<PanelKit, 'file'> | null;
 	/**
@@ -482,14 +486,15 @@ export async function draftRows(
 		file.drafts.map(async (stored): Promise<DraftRow> => {
 			const paired = registry === null ? null : deps.pairedRecord(stored, registry);
 			const kit = await deps.cachedKit(stored.name, stored.draft).catch(() => null);
+			const state = registry === null ? 'unknown' : paired === null ? 'awaiting' : 'paired';
 			return {
 				name: stored.name,
 				created_at: stored.created_at,
 				draft: stored.draft,
-				state: paired === null ? 'awaiting' : 'paired',
+				state,
 				paired_as: paired?.name ?? null,
 				kit: kitSummary(kit),
-				install: rowInstall(deps, stored, paired === null, source),
+				install: rowInstall(deps, stored, state === 'awaiting', source),
 			};
 		}),
 	);
