@@ -1,3 +1,4 @@
+import { isJsonObject } from '../concepts/guards.ts';
 /**
  * The SAVE GATE of a component_geolocation value — the one door every write of
  * the component passes (section/record/save_component.ts → item_gates.ts), so
@@ -114,7 +115,7 @@
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import { adoptStoredItemIds } from '../concepts/item_value.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { type Checked, fail, isRecord, pass } from './checked.ts';
+import { type Checked, fail, pass } from './checked.ts';
 import { GEO_SIBLING_KEYS, hasNoLegendContent } from './geo_entry_keys.ts';
 import {
 	isEmptyLegend,
@@ -192,7 +193,7 @@ function withoutId(source: object): Entry {
 function rememberSources(known: StoredSiblings, entry: Entry): void {
 	const sources = Array.isArray(entry.sources) ? entry.sources : [];
 	for (const source of sources) {
-		if (!isRecord(source) || !isStoredId(source.id)) continue;
+		if (!isJsonObject(source) || !isStoredId(source.id)) continue;
 		known.sources.set(source.id, {
 			text: canonicalJson(source),
 			content: canonicalJson(withoutId(source)),
@@ -204,7 +205,7 @@ function rememberSources(known: StoredSiblings, entry: Entry): void {
 function storedLayerTexts(stored: readonly unknown[]): ReadonlySet<string> {
 	const texts = new Set<string>();
 	for (const entry of stored) {
-		if (!isRecord(entry) || !Array.isArray(entry.lib_data)) continue;
+		if (!isJsonObject(entry) || !Array.isArray(entry.lib_data)) continue;
 		for (const layer of entry.lib_data) texts.add(canonicalJson(layer));
 	}
 	return texts;
@@ -221,9 +222,9 @@ function storedSiblings(stored: readonly unknown[]): StoredSiblings {
 		},
 	};
 	for (const entry of stored) {
-		if (!isRecord(entry)) continue;
+		if (!isJsonObject(entry)) continue;
 		rememberSources(known, entry);
-		if (isRecord(entry.legend)) known.legends.add(canonicalJson(entry.legend));
+		if (isJsonObject(entry.legend)) known.legends.add(canonicalJson(entry.legend));
 	}
 	return known;
 }
@@ -245,7 +246,7 @@ export function storedSourceIds(stored: readonly unknown[]): number[] {
 
 /** The stored id `item` keeps (and now holds), or null when it keeps none. */
 function claimOne(item: unknown, run: GateRun): number | null {
-	if (!isRecord(item) || !isStoredId(item.id)) return null;
+	if (!isJsonObject(item) || !isStoredId(item.id)) return null;
 	if (!run.known.sources.has(item.id) || run.claimed.has(item.id)) return null;
 	run.claimed.add(item.id);
 	return item.id;
@@ -283,7 +284,7 @@ function settleKept(source: Entry, id: number, where: string, run: GateRun): Che
 
 /** A source that keeps no id: adopted by content when a stored one equals it, else new. */
 function settleOther(item: unknown, where: string, run: GateRun): Checked<Entry> {
-	if (isRecord(item)) {
+	if (isJsonObject(item)) {
 		// As written first: a source equal to a stored one needs no judging, however
 		// the rules have moved since that one was stored (the trust-unchanged law).
 		const content = withoutId(item);
@@ -307,7 +308,7 @@ function settleSource(
 	where: string,
 	run: GateRun,
 ): Checked<Entry> {
-	return kept !== null && isRecord(item)
+	return kept !== null && isJsonObject(item)
 		? settleKept(item, kept, where, run)
 		: settleOther(item, where, run);
 }
@@ -363,7 +364,7 @@ function isLayerId(id: unknown): boolean {
 
 /** A layer step 5 refuses: not an object, or an odd id — unless stored byte-identical. */
 function isRefusedLayer(layer: unknown, known: StoredSiblings): boolean {
-	if (isRecord(layer) && isLayerId(layer.layer_id)) return false;
+	if (isJsonObject(layer) && isLayerId(layer.layer_id)) return false;
 	return !known.layerTexts().has(canonicalJson(layer));
 }
 
@@ -397,7 +398,7 @@ function gateEntry(entry: Entry, kept: readonly (number | null)[], run: GateRun)
  * reach the caller's objects. Anything that is not an entry passes through.
  */
 function ownedItem(item: unknown): unknown {
-	if (!isRecord(item)) return item;
+	if (!isJsonObject(item)) return item;
 	const owned: Entry = { ...item };
 	for (const key of GEO_SIBLING_KEYS) {
 		if (key in owned) owned[key] = structuredClone(owned[key]);
@@ -408,7 +409,7 @@ function ownedItem(item: unknown): unknown {
 /** Whether `legend` is one that says something — what the legend count counts (any shape). */
 function carriesLegend(legend: unknown): boolean {
 	if (legend === undefined || legend === null) return false;
-	return !(isRecord(legend) && hasNoLegendContent(legend));
+	return !(isJsonObject(legend) && hasNoLegendContent(legend));
 }
 
 /** The sum of `count` over the entries. */
@@ -480,7 +481,7 @@ export async function gateGeoEntries(
 ): Promise<unknown[]> {
 	const owned = items.map(ownedItem);
 	const run: GateRun = { known: storedSiblings(stored), claimed: new Set(), pending: [] };
-	const verdict = judgeValue(owned.filter(isRecord), run);
+	const verdict = judgeValue(owned.filter(isJsonObject), run);
 	if (!verdict.ok) {
 		throw new DedaloError('request.invalid_data', {
 			message: `component_geolocation: ${verdict.reason}`,

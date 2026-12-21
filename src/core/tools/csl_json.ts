@@ -22,6 +22,8 @@
  */
 
 /** One CSL item, as decoded. */
+import { isJsonObject } from '../concepts/guards.ts';
+
 export type CslItem = Record<string, unknown>;
 
 /** The CSL name variables (CSL 1.0.2 Appendix IV, "Name Variables"). */
@@ -67,10 +69,6 @@ export const CSL_DATE_VARIABLES: ReadonlySet<string> = new Set([
 /** The parsed export: its items, or why the file is not a CSL-JSON export. */
 export type CslParse = { items: CslItem[]; error: null } | { items: []; error: string };
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /**
  * Read a CSL-JSON export. The top level must be an ARRAY whose every element is
  * an item OBJECT; anything else is not a Zotero CSL-JSON export and the whole
@@ -91,7 +89,7 @@ export function parseCslJson(text: string): CslParse {
 				'not a CSL-JSON export: the top level must be a list of items (Zotero: Export → "CSL JSON")',
 		};
 	}
-	const bad = decoded.findIndex((item) => !isPlainObject(item));
+	const bad = decoded.findIndex((item) => !isJsonObject(item));
 	if (bad !== -1) {
 		return { items: [], error: `not a CSL-JSON export: item #${bad + 1} is not an object` };
 	}
@@ -116,7 +114,7 @@ export function cslScalar(value: unknown): string | null {
  * keep PHP's stray space. A name with neither is null (nothing to store).
  */
 function cslName(name: unknown): string | null {
-	if (!isPlainObject(name)) return null;
+	if (!isJsonObject(name)) return null;
 	const literal = namePart(name.literal);
 	if (literal !== '') return literal;
 	const full = `${namePart(name.given)} ${namePart(name.family)}`.trim();
@@ -222,13 +220,13 @@ function applyEnd(
 export function cslDate(value: unknown, rangeAllowed: boolean): CslDateOutcome | CslRefusal {
 	const year = datePart(value);
 	if (year !== null) return { item: { start: { year } }, notices: [] };
-	if (!isPlainObject(value) || !Array.isArray(value['date-parts'])) return textDateRefusal(value);
+	if (!isJsonObject(value) || !Array.isArray(value['date-parts'])) return textDateRefusal(value);
 	return datePartsDate(value, rangeAllowed);
 }
 
 /** A date without `date-parts`: refused, naming its text when it has one. */
 function textDateRefusal(value: unknown): CslRefusal {
-	const text = isPlainObject(value) ? cslScalar(value.raw ?? value.literal) : null;
+	const text = isJsonObject(value) ? cslScalar(value.raw ?? value.literal) : null;
 	const named = text === null ? '' : `'${text}' `;
 	return {
 		refusal: `the date ${named}has no "date-parts" — a text date cannot be stored as a date`,

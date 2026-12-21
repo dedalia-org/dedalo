@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * TEMPORAL instances — a tool's throwaway editable clone (WC-059).
  *
@@ -216,9 +217,7 @@ export function applyTemporalLiteralChanges(
 	}
 
 	// Objects only — PHP's set_data_lang accepts nothing else and drops the rest.
-	const items = entries
-		.filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
-		.map((item) => ({ ...item }));
+	const items = entries.filter(isObjectLike).map((item) => ({ ...item }));
 
 	// Lang stamp: a sliced component FORCE-corrects every item's lang (PHP
 	// set_data_lang clone-stamps the slice); a merely translatable one fills a

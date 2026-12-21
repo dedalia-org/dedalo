@@ -17,6 +17,7 @@
  *  - `finish_reason: "stop"` on turns that DID emit tool calls.
  */
 
+import { isObjectLike } from '../../core/concepts/guards.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import {
 	chargeStreamBytes,
@@ -152,10 +153,10 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 				} catch {
 					continue; // tolerate partial/garbage frames from lax servers
 				}
-				if (!isObject(chunk)) continue;
+				if (!isObjectLike(chunk)) continue;
 				const choice = firstChoice(chunk);
 				if (choice !== null) {
-					const delta = isObject(choice.delta) ? choice.delta : undefined;
+					const delta = isObjectLike(choice.delta) ? choice.delta : undefined;
 					if (delta !== undefined) {
 						if (typeof delta.content === 'string' && delta.content !== '') {
 							text += delta.content;
@@ -251,10 +252,10 @@ function badAgentResponse(): DedaloError {
 
 /** Parse a NON-streaming chat-completions response into an agent turn. */
 export function parseChatCompletion(decoded: unknown): AgentAssistantTurn {
-	if (!isObject(decoded)) throw badAgentResponse();
+	if (!isObjectLike(decoded)) throw badAgentResponse();
 	const choice = firstChoice(decoded);
 	if (choice === null) throw badAgentResponse();
-	const message = isObject(choice.message) ? choice.message : {};
+	const message = isObjectLike(choice.message) ? choice.message : {};
 	const text = typeof message.content === 'string' ? message.content : '';
 	const acc = new ToolCallAccumulator();
 	if (Array.isArray(message.tool_calls)) {
@@ -306,7 +307,7 @@ class ToolCallAccumulator {
 	addFragments(fragments: unknown[], onStart: (name: string) => void): void {
 		for (let i = 0; i < fragments.length; i++) {
 			const fragment = fragments[i];
-			if (!isObject(fragment)) continue;
+			if (!isObjectLike(fragment)) continue;
 			const index = typeof fragment.index === 'number' ? fragment.index : i;
 			let slot = this.byIndex.get(index);
 			if (slot === undefined) {
@@ -314,7 +315,7 @@ class ToolCallAccumulator {
 				this.byIndex.set(index, slot);
 			}
 			if (typeof fragment.id === 'string' && fragment.id !== '') slot.id = fragment.id;
-			const fn = isObject(fragment.function) ? fragment.function : undefined;
+			const fn = isObjectLike(fragment.function) ? fragment.function : undefined;
 			if (fn !== undefined) {
 				if (typeof fn.name === 'string' && fn.name !== '') {
 					slot.name += fn.name;
@@ -325,7 +326,7 @@ class ToolCallAccumulator {
 				}
 				// Quirk: `arguments` may be a ready-made object instead of a string.
 				if (typeof fn.arguments === 'string') slot.args += fn.arguments;
-				else if (isObject(fn.arguments)) slot.args = JSON.stringify(fn.arguments);
+				else if (isObjectLike(fn.arguments)) slot.args = JSON.stringify(fn.arguments);
 			}
 		}
 	}
@@ -339,7 +340,7 @@ class ToolCallAccumulator {
 			let input: Record<string, unknown>;
 			try {
 				const parsed: unknown = slot.args === '' ? {} : JSON.parse(slot.args);
-				input = isObject(parsed) ? parsed : { raw: slot.args };
+				input = isObjectLike(parsed) ? parsed : { raw: slot.args };
 			} catch {
 				input = { raw: slot.args };
 			}
@@ -349,13 +350,9 @@ class ToolCallAccumulator {
 	}
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
-}
-
 function firstChoice(decoded: Record<string, unknown>): Record<string, unknown> | null {
 	const choices = decoded.choices;
-	if (Array.isArray(choices) && choices.length > 0 && isObject(choices[0])) {
+	if (Array.isArray(choices) && choices.length > 0 && isObjectLike(choices[0])) {
 		return choices[0];
 	}
 	return null;
@@ -363,7 +360,7 @@ function firstChoice(decoded: Record<string, unknown>): Record<string, unknown> 
 
 function extractUsage(decoded: Record<string, unknown>): AgentTurnUsage | undefined {
 	const usage = decoded.usage;
-	if (!isObject(usage)) return undefined;
+	if (!isObjectLike(usage)) return undefined;
 	const out: AgentTurnUsage = {};
 	const inTok = usage.prompt_tokens ?? usage.input_tokens;
 	const outTok = usage.completion_tokens ?? usage.output_tokens;

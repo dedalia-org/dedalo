@@ -41,6 +41,7 @@ import { join, resolve, sep } from 'node:path';
 import { comparableHost } from '../../../publication/host_agent/src/provision/layout.ts';
 import { privateDir } from '../../config/env.ts';
 import { isTestProcess } from '../../config/suite_database.ts';
+import { expectJsonObject, isJsonObject } from '../concepts/guards.ts';
 import {
 	JsonFileError,
 	readPrivateJsonTextSync,
@@ -228,22 +229,18 @@ function shapeError(where: string, what: string): RegistryError {
 	return new RegistryError('invalid_shape', `${where} ${what}`);
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function exactKeys(
 	value: unknown,
 	keys: readonly string[],
 	where: string,
 ): Record<string, unknown> {
-	if (!isPlainObject(value)) throw shapeError(where, 'must be an object');
-	const found = Object.keys(value).sort().join(', ');
+	const obj = expectJsonObject(value, () => shapeError(where, 'must be an object'));
+	const found = Object.keys(obj).sort().join(', ');
 	const expected = [...keys].sort().join(', ');
 	if (found !== expected) {
 		throw shapeError(where, `must have exactly the keys [${expected}], found [${found}]`);
 	}
-	return value;
+	return obj;
 }
 
 function matching(value: unknown, pattern: RegExp, where: string): string {
@@ -303,7 +300,7 @@ function validateUnixAddress(value: unknown, where: string): PublicationHostAddr
 }
 
 function validateAddress(value: unknown, where: string): PublicationHostAddress {
-	const kind = isPlainObject(value) ? value.kind : undefined;
+	const kind = isJsonObject(value) ? value.kind : undefined;
 	if (kind === 'tls') return validateTlsAddress(value, where);
 	if (kind === 'unix') return validateUnixAddress(value, where);
 	throw shapeError(`${where}.kind`, "must be 'tls' or 'unix'");

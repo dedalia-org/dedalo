@@ -1,3 +1,4 @@
+import { isJsonObject } from '../../../../concepts/guards.ts';
 /**
  * GENERIC calculation PROCESS FUNCTION registry — the fns the ontology files
  * under `/calculation/formulas.ts` (PHP core/widgets/calculation/formulas.php).
@@ -35,7 +36,6 @@ import {
 	type CalculationFn,
 	type CalculationOutput,
 	isPhpEmpty,
-	isPlainObject,
 	phpRound,
 	refuseInput,
 	total,
@@ -75,7 +75,7 @@ interface DateSum {
 
 /** Fold one non-empty date input into the running sum (formulas.php:114-227). */
 function foldDate(sum: DateSum, varName: string, value: unknown): void {
-	if (!isPlainObject(value)) {
+	if (!isJsonObject(value)) {
 		refuseInput('summarize', varName, "a date (set the input's options.format 'dd_date')");
 	}
 	const date = dateFields(value);

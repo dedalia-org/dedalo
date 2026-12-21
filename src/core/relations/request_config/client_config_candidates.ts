@@ -23,6 +23,7 @@
  * deep clones — a judged config is mutated downstream.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
@@ -50,14 +51,10 @@ const toolEntryIndexCache = createOntologyCache<
 >();
 
 /** A plain (non-array) object. */
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** Fold one ddo_map entry into the index when it names a tipo and declares properties. */
 function indexEntry(index: ToolEntryIndex, toolName: string, entry: unknown): void {
-	if (!isPlainObject(entry)) return;
-	if (typeof entry.tipo !== 'string' || !isPlainObject(entry.properties)) return;
+	if (!isJsonObject(entry)) return;
+	if (typeof entry.tipo !== 'string' || !isJsonObject(entry.properties)) return;
 	const list = index.get(entry.tipo) ?? [];
 	list.push({ toolName, properties: entry.properties });
 	index.set(entry.tipo, list);
@@ -73,9 +70,9 @@ function indexDdoMap(index: ToolEntryIndex, toolName: string, ddoMap: unknown): 
 async function indexOntologyBags(index: ToolEntryIndex): Promise<void> {
 	for (const node of await getNodesWithProperty('tool_config')) {
 		const bag = node.properties.tool_config;
-		if (!isPlainObject(bag)) continue;
+		if (!isJsonObject(bag)) continue;
 		for (const [toolName, config] of Object.entries(bag)) {
-			indexDdoMap(index, toolName, isPlainObject(config) ? config.ddo_map : undefined);
+			indexDdoMap(index, toolName, isJsonObject(config) ? config.ddo_map : undefined);
 		}
 	}
 }
@@ -133,5 +130,5 @@ export async function toolEntryCandidates(
 export async function ownCandidate(tipo: string): Promise<Record<string, unknown>> {
 	const { getEffectivePropertiesByTipo } = await import('../../ontology/alias.ts');
 	const own = await getEffectivePropertiesByTipo(tipo);
-	return isPlainObject(own) ? structuredClone(own) : {};
+	return isJsonObject(own) ? structuredClone(own) : {};
 }

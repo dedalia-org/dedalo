@@ -51,6 +51,7 @@
 
 import { statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
@@ -163,10 +164,6 @@ export interface MarcConfig {
 
 type Refuse = (why: string) => never;
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** A refusal naming the entry (`#index` + its `info`) and the config home. */
 function entryRefusal(where: string): Refuse {
 	return (why) => {
@@ -199,7 +196,7 @@ function parseConditional(
 ): { subfield: string; value: string } | undefined {
 	const cond = raw.marc21_conditional;
 	if (cond === undefined) return undefined;
-	if (!isPlainObject(cond) || typeof cond.subfield !== 'string' || typeof cond.value !== 'string') {
+	if (!isJsonObject(cond) || typeof cond.subfield !== 'string' || typeof cond.value !== 'string') {
 		return refuse(`'marc21_conditional' must be {"subfield": "<code>", "value": "<text>"}`);
 	}
 	if (typeof raw.field !== 'string' || raw.field_multiple === true) {
@@ -247,7 +244,7 @@ function parseDataTable(
 ): Record<string, unknown[]> | undefined {
 	const table = raw[key];
 	if (table === undefined) return undefined;
-	if (!isPlainObject(table) || !Object.values(table).every(Array.isArray)) {
+	if (!isJsonObject(table) || !Object.values(table).every(Array.isArray)) {
 		return refuse(`'${key}' must be an object whose every value is a list (the stored data)`);
 	}
 	return table as Record<string, unknown[]>;
@@ -280,9 +277,9 @@ function parseTransforms(raw: Record<string, unknown>, refuse: Refuse): Partial<
 
 /** One `config.map` entry → a validated binding, or a refusal naming it. */
 function parseMapEntry(raw: unknown, index: number): MarcMapEntry {
-	const info = isPlainObject(raw) && typeof raw.info === 'string' ? ` ('${raw.info}')` : '';
+	const info = isJsonObject(raw) && typeof raw.info === 'string' ? ` ('${raw.info}')` : '';
 	const refuse = entryRefusal(`map entry #${index}${info}`);
-	if (!isPlainObject(raw)) return refuse('an entry must be an object');
+	if (!isJsonObject(raw)) return refuse('an entry must be an object');
 	const unknown = Object.keys(raw).filter((key) => !MAP_ENTRY_KEYS.has(key));
 	if (unknown.length > 0) refuse(`unknown key(s) ${unknown.map((k) => `'${k}'`).join(', ')}`);
 	optionalString(raw, 'info', refuse);
@@ -300,7 +297,7 @@ function parseMapEntry(raw: unknown, index: number): MarcMapEntry {
 
 /** The `id` entry's ddo_map code component (PHP `reset($id_item->ddo_map)`). */
 function parseIdTarget(map: readonly unknown[]): ImportCodeTarget | undefined {
-	const idEntry = map.find((entry) => isPlainObject(entry) && entry.name === 'id') as
+	const idEntry = map.find((entry) => isJsonObject(entry) && entry.name === 'id') as
 		| { ddo_map?: unknown }
 		| undefined;
 	const ddo = Array.isArray(idEntry?.ddo_map)
@@ -316,11 +313,11 @@ function parseIdSpec(main: unknown): MarcValueSpec | undefined {
 	if (main === undefined) return undefined;
 	const refuse = entryRefusal(`'main'`);
 	if (!Array.isArray(main)) return refuse(`'main' must be a list`);
-	const idEntry = main.find((e) => isPlainObject(e) && e.name === 'field_to_section_id') as
+	const idEntry = main.find((e) => isJsonObject(e) && e.name === 'field_to_section_id') as
 		| { value?: unknown }
 		| undefined;
 	if (idEntry === undefined) return undefined;
-	if (!isPlainObject(idEntry.value)) {
+	if (!isJsonObject(idEntry.value)) {
 		return refuse(`'field_to_section_id' needs a 'value' {"field": …, "subfield": …}`);
 	}
 	return parseSpec(idEntry.value, entryRefusal(`main 'field_to_section_id'`));
@@ -353,7 +350,7 @@ export function parseMarcConfig(config: Record<string, unknown>): MarcConfig {
 
 /** The client `tool_config.ddo_map` (the Values form's fields) — the only client config read. */
 function clientDdoMap(toolConfig: unknown): FormDdo[] {
-	const ddoMap = isPlainObject(toolConfig) ? toolConfig.ddo_map : undefined;
+	const ddoMap = isJsonObject(toolConfig) ? toolConfig.ddo_map : undefined;
 	return Array.isArray(ddoMap) ? (ddoMap as FormDdo[]) : [];
 }
 

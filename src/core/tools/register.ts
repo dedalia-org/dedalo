@@ -20,6 +20,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { isJsonObject } from '../concepts/guards.ts';
 import { assertMatrixTable } from '../db/matrix.ts';
 import {
 	insertMatrixRecordWithCounter,
@@ -364,7 +365,7 @@ export function validateRegister(record: ToolRecord, basename: string): string[]
  */
 export function validateOpenAs(record: ToolRecord, toolName: string): string[] {
 	const properties = getItems(record, TIPO.PROPERTIES)?.[0]?.value;
-	if (!isPlainObject(properties) || !('open_as' in properties)) return [];
+	if (!isJsonObject(properties) || !('open_as' in properties)) return [];
 	const openAs = properties.open_as;
 	if (!(TOOL_OPEN_AS_VALUES as readonly unknown[]).includes(openAs)) {
 		return [
@@ -375,10 +376,6 @@ export function validateOpenAs(record: ToolRecord, toolName: string): string[] {
 }
 
 /** A plain (non-null, non-array) object. */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** open_as 'attach' placement: a component button, never an inspector one. */
 function attachPlacementErrors(record: ToolRecord, toolName: string): string[] {
 	const errors: string[] = [];

@@ -18,11 +18,12 @@
 
 import { canonicalEquals } from './canonical_json.ts';
 import { addTimeToDateItem } from './dd_date_time.ts';
+import { isJsonObject } from './guards.ts';
 
 type ItemObject = Record<string, unknown>;
 
 function isItemObject(value: unknown): value is ItemObject {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
+	return isJsonObject(value);
 }
 
 /** Whether an item names no id — the same test as the save door's id safety net. */

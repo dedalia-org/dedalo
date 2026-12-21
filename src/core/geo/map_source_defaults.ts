@@ -1,3 +1,4 @@
+import { isJsonObject } from '../concepts/guards.ts';
 /**
  * The ONTOLOGY DEFAULT map sources of a component_geolocation node —
  * `properties.map_sources` (WC-2026-11-06-geolocation-map-sources-legend).
@@ -44,7 +45,7 @@
  */
 
 import { getPropertiesByTipo } from '../ontology/resolver.ts';
-import { type Checked, checkPlainText, fail, isRecord, pass } from './checked.ts';
+import { type Checked, checkPlainText, fail, pass } from './checked.ts';
 import { isCspHost } from './direct_tile_hosts.ts';
 import { type MapSourceBody, validateMapSource } from './map_source.ts';
 
@@ -108,7 +109,7 @@ function splitDefault(
 	delivery: MapSourceDelivery;
 	rest: Record<string, unknown>;
 }> {
-	if (!isRecord(raw)) return fail(`${where}: must be an object`);
+	if (!isJsonObject(raw)) return fail(`${where}: must be an object`);
 	const { id: rawId, label, delivery: rawDelivery, ...rest } = raw;
 	const checkedId = checkDefaultId(rawId, where);
 	if (!checkedId.ok) return checkedId;
@@ -171,7 +172,7 @@ function parseOne(raw: unknown, index: number): Checked<MapSourceDefault> {
 
 /** The `id` of a raw entry when it is a string (for a rejection's label). */
 function rawIdOf(entry: unknown): string | undefined {
-	return isRecord(entry) && typeof entry.id === 'string' ? entry.id : undefined;
+	return isJsonObject(entry) && typeof entry.id === 'string' ? entry.id : undefined;
 }
 
 /** Parse one entry and file it under `defaults` or `rejected` (a repeated name is rejected). */
@@ -213,7 +214,7 @@ function parseList(raw: readonly unknown[]): MapSourceDefaults {
 
 /** `properties.map_sources` of a node's properties, parsed. Absent key = no defaults, no rejection. */
 export function parseMapSourceDefaults(properties: unknown): MapSourceDefaults {
-	const raw = isRecord(properties) ? properties.map_sources : undefined;
+	const raw = isJsonObject(properties) ? properties.map_sources : undefined;
 	if (raw === undefined || raw === null) return { defaults: [], rejected: [] };
 	if (Array.isArray(raw)) return parseList(raw);
 	return { defaults: [], rejected: [{ index: -1, reason: 'map_sources: must be an array' }] };

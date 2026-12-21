@@ -29,6 +29,7 @@ import {
 	getComponentModel,
 	getImportConformId,
 } from '../components/registry.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import type { ErrorCode } from '../errors/index.ts';
 import type { ReportIssue } from '../errors/report_issue.ts';
 import { chargeImport, type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
@@ -192,12 +193,10 @@ export function unwrapDedaloData(importValue: string): UnwrapResult {
  * set_data_lang) — a flat merged save loses translations.
  */
 export function groupItemsByLang(result: unknown, componentLang: string): Map<string, unknown[]> {
-	const isObject = (value: unknown): value is Record<string, unknown> =>
-		value !== null && typeof value === 'object' && !Array.isArray(value);
 	const groups = new Map<string, unknown[]>();
 	if (result === null || result === undefined) return groups;
 
-	if (isObject(result)) {
+	if (isJsonObject(result)) {
 		for (const [lang, value] of Object.entries(result)) {
 			if (!lang.startsWith('lg-')) continue;
 			groups.set(lang, Array.isArray(value) ? value : [value]);
@@ -207,7 +206,7 @@ export function groupItemsByLang(result: unknown, componentLang: string): Map<st
 
 	const items = Array.isArray(result) ? result : [result];
 	const hasItemLangs = items.some(
-		(item) => isObject(item) && typeof item.lang === 'string' && item.lang !== '',
+		(item) => isJsonObject(item) && typeof item.lang === 'string' && item.lang !== '',
 	);
 	if (!hasItemLangs) {
 		groups.set(componentLang, items);
@@ -215,7 +214,7 @@ export function groupItemsByLang(result: unknown, componentLang: string): Map<st
 	}
 	for (const item of items) {
 		const lang =
-			isObject(item) && typeof item.lang === 'string' && item.lang !== ''
+			isJsonObject(item) && typeof item.lang === 'string' && item.lang !== ''
 				? item.lang
 				: componentLang;
 		const group = groups.get(lang);

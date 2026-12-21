@@ -3,8 +3,8 @@
 	"engine_version": "7.0.0",
 	"seed": {
 		"file": "install/db/dedalo_install.pgsql.gz",
-		"bytes": 1822871,
-		"sha256": "880f975d31db46100a778543a0f337c3aa980b490e2cb4776bedb665183bba2b",
+		"bytes": 1822868,
+		"sha256": "63c16b9b8a73f9d71fc6652be5976435111da9a6c456e0eaab326677792b328c",
 		"content_sha256": "ddffee9e1dae2f8e3d1a6fec528fa721944326778fe8069e49f297bd371025b7",
 		"pg_dump_version": "18.4 (Homebrew)"
 	},
@@ -46,7 +46,7 @@
 		"src/core/db/db_pg_definitions.json": "7a8dc8a891bbff8360004ee17befd2314afe2d448556f1cbe42e23adb3114739"
 	},
 	"code_closure": {
-		"digest": "0c6c48b906016375ebc083bbe7785a289666ef0cd16fd6e2a81650c72b6e7d72",
+		"digest": "a18239560b0bad69859220ca88f8d8372093865a739f9b7a834feb1b0481b782",
 		"files": [
 			"client/dedalo/core/component_password/js/password_policy.js",
 			"client/dedalo/core/component_text_area/js/tag_label.js",
@@ -203,6 +203,7 @@
 			"src/core/concepts/emit_row.ts",
 			"src/core/concepts/geo_coordinate.ts",
 			"src/core/concepts/governing_ddo.ts",
+			"src/core/concepts/guards.ts",
 			"src/core/concepts/item_value.ts",
 			"src/core/concepts/lang_region.ts",
 			"src/core/concepts/linear_text.ts",
@@ -239,6 +240,7 @@
 			"src/core/db/record_memo.ts",
 			"src/core/db/sql_identifier.ts",
 			"src/core/db/sql_lexer.ts",
+			"src/core/db/sql_state.ts",
 			"src/core/db/statement_policy.ts",
 			"src/core/db/time_machine.ts",
 			"src/core/db/tx_runtime.ts",
@@ -249,6 +251,7 @@
 			"src/core/diffusion_bridge/publication_flag.ts",
 			"src/core/diffusion_bridge/published_files.ts",
 			"src/core/diffusion_bridge/record_verdict.ts",
+			"src/core/diffusion_bridge/service_name.ts",
 			"src/core/diffusion_bridge/target_lock.ts",
 			"src/core/errors/convert.ts",
 			"src/core/errors/dedalo_error.ts",
@@ -257,6 +260,7 @@
 			"src/core/errors/log.ts",
 			"src/core/errors/outcome.ts",
 			"src/core/errors/registry.ts",
+			"src/core/errors/report_issue.ts",
 			"src/core/errors/schema.ts",
 			"src/core/errors/swallow.ts",
 			"src/core/files/atomic_json.ts",
@@ -560,6 +564,7 @@
 			"src/core/security/maintenance_gate.ts",
 			"src/core/security/password_hash.ts",
 			"src/core/security/password_policy.ts",
+			"src/core/security/path_confinement.ts",
 			"src/core/security/permissions.ts",
 			"src/core/security/read_door.ts",
 			"src/core/security/read_floor.ts",
@@ -632,6 +637,7 @@
 			"src/diffusion/plan/rdf_compile.ts",
 			"src/diffusion/plan/source_table_owners.ts",
 			"src/diffusion/plan/virtual_tree.ts",
+			"src/diffusion/report_line.ts",
 			"src/diffusion/resolve/default_value.ts",
 			"src/diffusion/resolve/geo_coordinate.ts",
 			"src/diffusion/resolve/php_strip_tags.ts",

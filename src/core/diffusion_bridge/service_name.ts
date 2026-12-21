@@ -18,6 +18,8 @@
  */
 
 /** The service-name grammar: one safe directory segment. */
+import { isJsonObject } from '../concepts/guards.ts';
+
 export const SERVICE_NAME_GRAMMAR = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** What an element declares as its service name. */
@@ -41,10 +43,6 @@ export function elementServiceName(properties: unknown): ServiceNameVerdict {
 
 /** `properties.diffusion.service_name` as stored, whatever it is (undefined when not an object path). */
 function rawServiceName(properties: unknown): unknown {
-	if (!isObject(properties) || !isObject(properties.diffusion)) return undefined;
+	if (!isJsonObject(properties) || !isJsonObject(properties.diffusion)) return undefined;
 	return properties.diffusion.service_name;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

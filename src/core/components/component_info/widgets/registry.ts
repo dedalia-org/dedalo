@@ -40,6 +40,7 @@
  * non-empty input (WC-2026-11-12-calculation-widget-port).
  */
 
+import { isJsonObject } from '../../../concepts/guards.ts';
 import { getNode } from '../../../ontology/resolver.ts';
 import { calculation } from './calculation/calculation.ts';
 import { user_activity } from './dd/user_activity.ts';
@@ -139,13 +140,9 @@ export interface InfoWidgetOutput {
  * computeInfoWidgetsParsed stamps them for the publication door).
  */
 export function infoItemMatchesOutput(item: unknown, ipoKey: number, outputId: string): boolean {
-	if (!isPlainItem(item)) return false;
+	if (!isJsonObject(item)) return false;
 	if (item.key !== undefined && item.key !== ipoKey) return false;
 	return item.id === outputId || item.widget_id === outputId;
-}
-
-function isPlainItem(item: unknown): item is Record<string, unknown> {
-	return item !== null && typeof item === 'object' && !Array.isArray(item);
 }
 
 /** The component's ontology-declared widgets, or null when it declares none. */
@@ -297,7 +294,7 @@ export async function computeInfoWidgetsParsed(
 
 /** One parsed item with `widget` (+ `key`, single-block widgets) filled in when missing. */
 function stampWidgetItem(item: WidgetItem, widgetName: string, blocks: number): WidgetItem {
-	if (!isPlainItem(item)) return item;
+	if (!isJsonObject(item)) return item;
 	const stamped: Record<string, unknown> = { ...item };
 	if (typeof stamped.widget !== 'string') stamped.widget = widgetName;
 	if (stamped.key === undefined && blocks === 1) stamped.key = 0;

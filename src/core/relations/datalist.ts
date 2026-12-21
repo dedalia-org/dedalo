@@ -53,6 +53,7 @@ import type { FilterRecordsDatalistItem } from '../api/handlers/filter_records_d
 import { memoizedForOwner } from '../api/request_budget.ts';
 import { getComponentModel } from '../components/registry.ts';
 import type { DatalistSourceId } from '../components/types.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
@@ -412,7 +413,7 @@ function collectFilterPaths(node: unknown, paths: unknown[][]): void {
 		for (const child of node) collectFilterPaths(child, paths);
 		return;
 	}
-	if (!isPlainObject(node)) return;
+	if (!isJsonObject(node)) return;
 	if (Array.isArray(node.path)) paths.push(node.path);
 	for (const child of filterChildren(node)) collectFilterPaths(child, paths);
 }
@@ -497,7 +498,7 @@ async function hopReach(
 
 /** A path step's section and component; null when it names no section. */
 function pathStep(step: unknown): PathStep | null {
-	if (!isPlainObject(step)) return null;
+	if (!isJsonObject(step)) return null;
 	const { section_tipo: section, component_tipo: component } = step;
 	if (typeof section !== 'string' || section === '') return null;
 	return { section, component: typeof component === 'string' ? component : undefined };
@@ -666,7 +667,7 @@ async function refuseUnsupersededDynamicFilter(
 	builtFixedFilter: unknown[] | undefined,
 ): Promise<void> {
 	const live = (await getNode(componentTipo))?.properties;
-	if (!isPlainObject(live) || !('filtered_by_search_dynamic' in live)) return;
+	if (!isJsonObject(live) || !('filtered_by_search_dynamic' in live)) return;
 	if (hasSupersedingFilter(live, builtFixedFilter)) return;
 	throw new DedaloError('ontology.invalid_node', {
 		message:
@@ -686,18 +687,18 @@ function hasSupersedingFilter(
 	return (
 		(Array.isArray(builtFixedFilter) && builtFixedFilter.length > 0) ||
 		declaresFixedFilter(live) ||
-		isPlainObject(live.filtered_by_search)
+		isJsonObject(live.filtered_by_search)
 	);
 }
 
 /** Whether a node's live `source.request_config[*].sqo.fixed_filter` names any group. */
 function declaresFixedFilter(properties: Record<string, unknown>): boolean {
 	const source = properties.source;
-	const configs = isPlainObject(source) ? source.request_config : undefined;
+	const configs = isJsonObject(source) ? source.request_config : undefined;
 	if (!Array.isArray(configs)) return false;
 	return configs.some((entry) => {
-		const sqo = isPlainObject(entry) ? entry.sqo : undefined;
-		const fixedFilter = isPlainObject(sqo) ? sqo.fixed_filter : undefined;
+		const sqo = isJsonObject(entry) ? entry.sqo : undefined;
+		const fixedFilter = isJsonObject(sqo) ? sqo.fixed_filter : undefined;
 		return Array.isArray(fixedFilter) && fixedFilter.length > 0;
 	});
 }
@@ -716,17 +717,13 @@ function optionFilterGroup(
 ): Record<string, unknown> | undefined {
 	if (Array.isArray(fixedFilter) && fixedFilter.length > 0) {
 		const first = fixedFilter[0];
-		if (isPlainObject(first)) return first;
+		if (isJsonObject(first)) return first;
 		console.error(`getDatalist '${componentTipo}': ignored fixed filter, bad format`);
 		return undefined;
 	}
 	const filteredBySearch = (componentProperties as { filtered_by_search?: unknown } | null)
 		?.filtered_by_search;
-	return isPlainObject(filteredBySearch) ? structuredClone(filteredBySearch) : undefined;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
+	return isJsonObject(filteredBySearch) ? structuredClone(filteredBySearch) : undefined;
 }
 
 /**
@@ -748,7 +745,7 @@ function collectPathPairs(node: unknown, floor: Set<string>): void {
 		for (const child of node) collectPathPairs(child, floor);
 		return;
 	}
-	if (!isPlainObject(node)) return;
+	if (!isJsonObject(node)) return;
 	for (const step of Array.isArray(node.path) ? node.path : []) {
 		const { section_tipo: sectionTipo, component_tipo: componentTipo } = (step ?? {}) as {
 			section_tipo?: unknown;
@@ -1109,7 +1106,7 @@ async function restrictedStoredLocators(
 
 /** The (section_tipo, INT section_id) address of a stored value, or null when it has none. */
 function storedAddressOf(stored: unknown): { section_tipo: string; section_id: number } | null {
-	if (!isPlainObject(stored) || typeof stored.section_tipo !== 'string') return null;
+	if (!isJsonObject(stored) || typeof stored.section_tipo !== 'string') return null;
 	const sectionId = Number(stored.section_id);
 	if (!Number.isInteger(sectionId)) return null;
 	return { section_tipo: stored.section_tipo, section_id: sectionId };

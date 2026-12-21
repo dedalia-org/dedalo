@@ -36,6 +36,7 @@
 import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { isJsonObject } from '../concepts/guards.ts';
 import {
 	JsonFileError,
 	readPrivateJsonText,
@@ -355,13 +356,9 @@ function parseJson(text: string, path: string): unknown {
 	}
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** An object with EXACTLY these keys: a hand edit that adds a field is refused, not ignored. */
 function hasExactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-	return isRecord(value) && Object.keys(value).sort().join(',') === keys.join(',');
+	return isJsonObject(value) && Object.keys(value).sort().join(',') === keys.join(',');
 }
 
 function isHostRuntime(value: unknown): value is HostRuntime {

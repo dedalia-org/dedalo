@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * Component SAVE — the TS re-expression of dd_core_api::save (type
  * 'component') + component_common::update_data_value/save (write path,
@@ -1774,9 +1775,7 @@ function replaceLiteralItems(
 			typeof item === 'object' &&
 			(item as { lang?: unknown }).lang === effectiveLang,
 	);
-	const stamped = rawItems
-		.filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
-		.map((item) => ({ ...item, lang: effectiveLang }));
+	const stamped = rawItems.filter(isObjectLike).map((item) => ({ ...item, lang: effectiveLang }));
 	return [...otherLangs, ...adoptStoredItemIds(stamped, ownLang)];
 }
 
@@ -1796,10 +1795,7 @@ async function replaceRelationItems(
 	context: Omit<RelationInsertContext, 'existingItems' | 'storedItems'>,
 ): Promise<unknown[]> {
 	// PHP wraps a scalar into {value}, which then fails the locator law
-	const elements = rawItems.filter(
-		(element): element is Record<string, unknown> =>
-			element !== null && typeof element === 'object',
-	);
+	const elements = rawItems.filter(isObjectLike);
 	// ONE batch (RCZ-004, class K1): each element judged against the ones accepted
 	// before it, as the per-element door did — with the dedup / re-persist / cap
 	// indexed once, not rebuilt per element (O(m²) for one set_data of m locators)

@@ -73,6 +73,7 @@
  * resolver-cache read.
  */
 
+import { isObjectLike } from '../../concepts/guards.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import { DedaloError } from '../../errors/index.ts';
 import { engineOf } from './engine_select.ts';
@@ -241,7 +242,7 @@ function collectItemSlots<D extends ChainDdo>(
 
 /** A config item as far as the walk cares: a non-null object. */
 function isConfigItem(item: unknown): item is InjectableConfigItem {
-	return item !== null && typeof item === 'object';
+	return isObjectLike(item);
 }
 
 /**

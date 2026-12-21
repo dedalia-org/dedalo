@@ -79,6 +79,7 @@
 
 import { resolve } from 'node:path';
 import { bootstrapMention, PUBLICATION_HOST_FLAG } from '../../config/units_refresh_command.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DevCertificatePlan, devCertificatePlan } from './dev_certificate.ts';
 import { type DevListenerPlan, devListenerPlan, devListenerWarnings } from './dev_listener.ts';
@@ -2485,16 +2486,12 @@ export function answersFromAnswersFile(json: unknown): {
 }
 
 /** Is `value` a plain JSON object (not null, not an array)? */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** The envelope's `answers` object, or the refusal sentence. */
 function answersOfEnvelope(json: unknown): Record<string, unknown> | string {
-	if (!isPlainObject(json) || json.schema !== ANSWERS_FILE_SCHEMA) {
+	if (!isJsonObject(json) || json.schema !== ANSWERS_FILE_SCHEMA) {
 		return `answers file: schema must be ${ANSWERS_FILE_SCHEMA}`;
 	}
-	return isPlainObject(json.answers) ? json.answers : 'answers file: answers must be an object';
+	return isJsonObject(json.answers) ? json.answers : 'answers file: answers must be an object';
 }
 
 /** Why an answers-file key is refused (a secret, an unknown key), or null. */

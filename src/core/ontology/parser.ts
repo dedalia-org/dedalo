@@ -43,6 +43,7 @@
  */
 
 import { incrementCounter } from '../api/counter_store.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
 import {
 	type DdOntologyNode,
@@ -188,10 +189,6 @@ export async function getOverwriteLocator(
 }
 
 /** True for a plain JSON object (not null, not an array). */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** The properties one record STATES; `undefined` = the component is empty. */
 interface PropertySet {
 	/** ontology18's keys (a non-object value states nothing). */
@@ -205,7 +202,7 @@ async function readPropertySet(record: MatrixRecord | null): Promise<PropertySet
 		((await getComponentItems(record, tipo))?.[0] as { value?: unknown } | undefined)?.value;
 	const keys = await firstValue(ONTOLOGY_PROPERTIES);
 	return {
-		keys: isPlainObject(keys) ? { ...keys } : {},
+		keys: isJsonObject(keys) ? { ...keys } : {},
 		css: await firstValue(ONTOLOGY_CSS),
 		source: await firstValue(ONTOLOGY_SOURCE),
 	};

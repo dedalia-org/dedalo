@@ -52,14 +52,18 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { expectJsonObject, isJsonObject, isObjectLike } from '../../src/core/concepts/guards.ts';
 import { TOOL_NAME_PATTERN } from '../../src/core/tools/loader.ts';
+import type { AstNode } from '../helpers/ast_walk.ts';
 import { browserSources } from '../helpers/browser_corpus.ts';
 import { trackedRepoFiles } from '../helpers/deploy_artifact_corpus.ts';
 import {
 	ENGINE_SERVER_FLOOR,
+	engineServerFiles,
 	engineTreeFiles,
 	exemption,
 	type PlantedCase,
+	parseModule,
 	plantedMismatches,
 	REPO_ROOT,
 	referenceGraph,
@@ -715,5 +719,274 @@ describe('Q6.4 — no byte-duplicate JS modules under client/ + tools/**/js', ()
 			duplicates: [],
 			staleAllowlist: ['tools/tool_a/js/helper.js | tools/tool_b/js/helper.js'],
 		});
+	});
+});
+
+/**
+ * Q5.8 — OBJECT GUARDS: ONE LEAF (`src/core/concepts/guards.ts`), ZERO
+ * BODY-EQUIVALENT DUPLICATES ACROSS `src/` AND `tools/*\/server/`.
+ * Matches any function declaration, function expression, or arrow function
+ * (under ANY name) whose single-expression body is an `&&`-conjunction (any
+ * order) of `typeof p === 'object'` (or `==`), a null/truthy check (`p !== null`,
+ * `p != null`, bare `p`, or `Boolean(p)`), and an optional `!Array.isArray(p)`
+ * on its sole identifier parameter `p`.
+ */
+const GUARDS_HOME = 'src/core/concepts/guards.ts';
+
+function isIdentNamed(node: AstNode | null | undefined, name: string): boolean {
+	return node?.type === 'Identifier' && node.name === name;
+}
+
+function isTypeofObjectCheck(node: AstNode, param: string): boolean {
+	if (node.type !== 'BinaryExpression' || (node.operator !== '===' && node.operator !== '==')) {
+		return false;
+	}
+	const left = node.left as AstNode;
+	const right = node.right as AstNode;
+	const side = (a: AstNode, b: AstNode): boolean =>
+		a.type === 'UnaryExpression' &&
+		a.operator === 'typeof' &&
+		isIdentNamed(a.argument as AstNode, param) &&
+		b.type === 'StringLiteral' &&
+		b.value === 'object';
+	return side(left, right) || side(right, left);
+}
+
+function isNotNullCheck(node: AstNode, param: string): boolean {
+	if (node.type === 'BinaryExpression' && (node.operator === '!==' || node.operator === '!=')) {
+		const left = node.left as AstNode;
+		const right = node.right as AstNode;
+		return (
+			(isIdentNamed(left, param) && right.type === 'NullLiteral') ||
+			(left.type === 'NullLiteral' && isIdentNamed(right, param))
+		);
+	}
+	if (isIdentNamed(node, param)) return true;
+	const args = node.arguments as AstNode[] | undefined;
+	return (
+		node.type === 'CallExpression' &&
+		isIdentNamed(node.callee as AstNode, 'Boolean') &&
+		args?.length === 1 &&
+		isIdentNamed(args[0], param)
+	);
+}
+
+function isNotArrayCheck(node: AstNode, param: string): boolean {
+	if (node.type !== 'UnaryExpression' || node.operator !== '!') return false;
+	const call = node.argument as AstNode | undefined;
+	if (call?.type !== 'CallExpression') return false;
+	const callee = call.callee as AstNode | undefined;
+	const args = call.arguments as AstNode[] | undefined;
+	return (
+		callee?.type === 'MemberExpression' &&
+		isIdentNamed(callee.object as AstNode, 'Array') &&
+		isIdentNamed(callee.property as AstNode, 'isArray') &&
+		args?.length === 1 &&
+		isIdentNamed(args[0], param)
+	);
+}
+
+function unwrapGuardExpr(node: AstNode): AstNode {
+	let cur = node;
+	while (
+		cur.type === 'ParenthesizedExpression' ||
+		cur.type === 'TSAsExpression' ||
+		cur.type === 'TSSatisfiesExpression'
+	) {
+		cur = cur.expression as AstNode;
+	}
+	return cur;
+}
+
+function flattenAndConjuncts(node: AstNode, out: AstNode[] = []): AstNode[] {
+	const unwrapped = unwrapGuardExpr(node);
+	if (unwrapped.type === 'LogicalExpression' && unwrapped.operator === '&&') {
+		flattenAndConjuncts(unwrapped.left as AstNode, out);
+		flattenAndConjuncts(unwrapped.right as AstNode, out);
+	} else {
+		out.push(unwrapped);
+	}
+	return out;
+}
+
+function classifyObjectGuardBody(expr: AstNode | null | undefined, param: string): string | null {
+	if (!expr) return null;
+	const parts = flattenAndConjuncts(expr);
+	if (parts.length < 2 || parts.length > 3) return null;
+	let hasTypeof = false;
+	let hasNotNull = false;
+	let hasNotArray = false;
+	for (const part of parts) {
+		if (isTypeofObjectCheck(part, param)) hasTypeof = true;
+		else if (isNotNullCheck(part, param)) hasNotNull = true;
+		else if (isNotArrayCheck(part, param)) hasNotArray = true;
+		else return null;
+	}
+	if (!hasTypeof || !hasNotNull) return null;
+	return hasNotArray ? 'isJsonObject' : 'isObjectLike';
+}
+
+function singleReturnExpression(body: AstNode | null | undefined): AstNode | null {
+	if (!body) return null;
+	if (body.type !== 'BlockStatement') return body;
+	const stmts = (body.body ?? []) as AstNode[];
+	if (stmts.length === 1 && stmts[0]?.type === 'ReturnStatement') {
+		return (stmts[0].argument as AstNode | null | undefined) ?? null;
+	}
+	return null;
+}
+
+function findObjectGuardDuplicates(sources: ReadonlyMap<string, string>): string[] {
+	const offenders: string[] = [];
+	for (const [file, source] of sources) {
+		if (file === GUARDS_HOME) continue;
+		const parsed = parseModule(file, source);
+		const program = (parsed.program ?? parsed) as AstNode;
+		const visit = (node: unknown, label?: string): void => {
+			if (Array.isArray(node)) {
+				for (const item of node) visit(item);
+				return;
+			}
+			if (node === null || typeof node !== 'object') return;
+			const ast = node as AstNode;
+			const params = ast.params as AstNode[] | undefined;
+			if (
+				(ast.type === 'FunctionDeclaration' ||
+					ast.type === 'FunctionExpression' ||
+					ast.type === 'ArrowFunctionExpression') &&
+				params?.length === 1 &&
+				params[0]?.type === 'Identifier'
+			) {
+				const paramName = String(params[0].name);
+				const expr = singleReturnExpression(ast.body as AstNode | undefined);
+				const sem = classifyObjectGuardBody(expr, paramName);
+				if (sem !== null) {
+					const loc = ast.loc as { start: { line: number } } | undefined;
+					const fnName =
+						label ?? String((ast.id as AstNode | null | undefined)?.name ?? '<anonymous>');
+					offenders.push(`${file}:${loc?.start.line ?? '?'} ${fnName} (${sem})`);
+				}
+			}
+			if (
+				ast.type === 'VariableDeclarator' &&
+				ast.id &&
+				(ast.id as AstNode).type === 'Identifier'
+			) {
+				const init = ast.init as AstNode | null | undefined;
+				if (init?.type === 'ArrowFunctionExpression' || init?.type === 'FunctionExpression') {
+					visit(init, String((ast.id as AstNode).name));
+					return;
+				}
+			}
+			for (const [key, value] of Object.entries(ast)) {
+				if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue;
+				if (typeof value === 'object') visit(value);
+			}
+		};
+		visit(program);
+	}
+	return offenders.sort();
+}
+
+describe('Q5.8 — object guards: one leaf (src/core/concepts/guards.ts), zero body-equivalent duplicates', () => {
+	test('truth table: isJsonObject, isObjectLike, and expectJsonObject', () => {
+		const plain = { a: 1 };
+		const nullProto = Object.create(null) as Record<string, unknown>;
+		const arr = [1, 2];
+		const fn = () => 1;
+		expect(isJsonObject(plain)).toBe(true);
+		expect(isJsonObject(nullProto)).toBe(true);
+		expect(isJsonObject(arr)).toBe(false);
+		expect(isJsonObject(null)).toBe(false);
+		expect(isJsonObject(undefined)).toBe(false);
+		expect(isJsonObject('x')).toBe(false);
+		expect(isJsonObject(1)).toBe(false);
+		expect(isJsonObject(true)).toBe(false);
+		expect(isJsonObject(fn)).toBe(false);
+
+		expect(isObjectLike(plain)).toBe(true);
+		expect(isObjectLike(nullProto)).toBe(true);
+		expect(isObjectLike(arr)).toBe(true);
+		expect(isObjectLike(null)).toBe(false);
+		expect(isObjectLike(undefined)).toBe(false);
+		expect(isObjectLike('x')).toBe(false);
+		expect(isObjectLike(1)).toBe(false);
+		expect(isObjectLike(true)).toBe(false);
+		expect(isObjectLike(fn)).toBe(false);
+
+		expect(expectJsonObject(plain)).toBe(plain);
+		expect(() => expectJsonObject(arr, 'payload')).toThrow(TypeError);
+		expect(() => expectJsonObject(null, 'payload')).toThrow('payload: expected a JSON object');
+		class CustomErr extends Error {}
+		expect(() => expectJsonObject([], () => new CustomErr('nope'))).toThrow(CustomErr);
+	});
+
+	test('no body-equivalent duplicate object guard exists outside src/core/concepts/guards.ts', () => {
+		const corpus = engineServerFiles();
+		expect(corpus.length).toBeGreaterThan(ENGINE_SERVER_FLOOR);
+		const map = new Map(corpus.map((entry) => [entry.file, entry.source]));
+		expect(findObjectGuardDuplicates(map)).toEqual([]);
+	});
+
+	test('planted controls: every guard spelling is caught; delegating and extra checks stay clean', () => {
+		const cases: PlantedCase[] = [
+			{
+				name: 'isPlainObject function declaration',
+				files: {
+					'src/core/a.ts':
+						"function isPlainObject(v: unknown) { return v !== null && typeof v === 'object' && !Array.isArray(v); }",
+				},
+				expect: 'red',
+			},
+			{
+				name: 'isRecord with reordered conjuncts',
+				files: {
+					'src/core/b.ts':
+						"function isRecord(v: unknown) { return !Array.isArray(v) && typeof v === 'object' && v !== null; }",
+				},
+				expect: 'red',
+			},
+			{
+				name: 'arbitrary name arrow function',
+				files: {
+					'src/core/c.ts':
+						"const checkThing = (x: unknown) => typeof x === 'object' && x !== null && !Array.isArray(x);",
+				},
+				expect: 'red',
+			},
+			{
+				name: 'truthy check object_like',
+				files: {
+					'src/core/d.ts': "const check = (x: unknown) => x && typeof x === 'object';",
+				},
+				expect: 'red',
+			},
+			{
+				name: 'delegating wrapper stays clean',
+				files: {
+					'src/core/e.ts':
+						"import { isJsonObject } from './concepts/guards.ts'; function isItem(x: unknown) { return isJsonObject(x); }",
+				},
+				expect: 'clean',
+			},
+			{
+				name: 'extra property check stays clean',
+				files: {
+					'src/core/f.ts':
+						"function hasId(x: unknown) { return x !== null && typeof x === 'object' && 'id' in x; }",
+				},
+				expect: 'clean',
+			},
+			{
+				name: 'canonical leaf itself stays clean',
+				files: {
+					[GUARDS_HOME]:
+						"export function isJsonObject(v: unknown) { return v !== null && typeof v === 'object' && !Array.isArray(v); }",
+				},
+				expect: 'clean',
+			},
+		];
+		expect(cases.length).toBeGreaterThanOrEqual(7);
+		expect(plantedMismatches(cases, findObjectGuardDuplicates)).toEqual([]);
 	});
 });

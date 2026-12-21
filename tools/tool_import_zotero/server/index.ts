@@ -54,6 +54,7 @@
 import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { basename, resolve, sep } from 'node:path';
 import { getComponentModel } from '../../../src/core/components/registry.ts';
+import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import {
 	DedaloError,
 	isDedaloError,
@@ -143,10 +144,6 @@ function invalidRequest(message: string): DedaloError {
 	return new DedaloError('request.invalid_options', { message, publicMessage: message });
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** One `files_data` entry as the client posts it. */
 interface FileEntry {
 	name?: string;
@@ -165,7 +162,7 @@ function displayName(entry: FileEntry): string {
 
 /** The client `tool_config.ddo_map` (the Values form's fields) — the only client config read. */
 function clientDdoMap(toolConfig: unknown): FormDdo[] {
-	const ddoMap = isPlainObject(toolConfig) ? toolConfig.ddo_map : undefined;
+	const ddoMap = isJsonObject(toolConfig) ? toolConfig.ddo_map : undefined;
 	return Array.isArray(ddoMap) ? (ddoMap as FormDdo[]) : [];
 }
 

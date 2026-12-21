@@ -35,6 +35,7 @@
 
 import { incrementCounter } from '../../../api/counter_store.ts';
 import { LOCATOR_TAG_TYPES } from '../../../components/component_text_area/tag_grammar.ts';
+import { isJsonObject } from '../../../concepts/guards.ts';
 import { isValidTipo } from '../../../concepts/ontology.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
 import {
@@ -84,10 +85,6 @@ function refused(
 	return { kind: 'refused', observerTipo, reason, detail, counters };
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** `component_to_search` as PHP reads it: the first entry of an array, or the scalar. */
 function firstComponentToSearch(raw: unknown): string | undefined {
 	const first = Array.isArray(raw) ? raw[0] : raw;
@@ -101,7 +98,7 @@ function firstComponentToSearch(raw: unknown): string | undefined {
  */
 function performOptions(params: unknown): Record<string, unknown> {
 	const options = Array.isArray(params) ? params[0] : params;
-	return isPlainObject(options) ? options : {};
+	return isJsonObject(options) ? options : {};
 }
 
 /**
@@ -126,7 +123,7 @@ function isLocatorTagType(tag: unknown): tag is string {
 /** The FIRST `set_observed_data` ddo (PHP's loop `return`s after it), when it names a tipo. */
 function firstObservedDdo(raw: unknown): Record<string, unknown> | undefined {
 	const first = Array.isArray(raw) ? raw[0] : undefined;
-	return isPlainObject(first) && typeof first.tipo === 'string' && first.tipo !== ''
+	return isJsonObject(first) && typeof first.tipo === 'string' && first.tipo !== ''
 		? first
 		: undefined;
 }
@@ -157,7 +154,7 @@ function classifyObservedData(observerTipo: string, raw: unknown): ExternalLaw {
 	const perform = first.perform;
 	// PHP's no-`perform` branch: the ddo's own get_data(), copied verbatim.
 	if (perform === undefined) return law('copy', []);
-	const fn = isPlainObject(perform) ? perform.function : undefined;
+	const fn = isJsonObject(perform) ? perform.function : undefined;
 	if (!isObservedDataFunction(fn)) {
 		return refused(
 			observerTipo,
@@ -182,7 +179,7 @@ function classifySourceOverwrite(
 	source: Record<string, unknown>,
 ): ExternalLaw {
 	const overwrite = source.source_overwrite;
-	const dataFromField = isPlainObject(overwrite) ? overwrite.data_from_field : undefined;
+	const dataFromField = isJsonObject(overwrite) ? overwrite.data_from_field : undefined;
 	if (typeof dataFromField !== 'string' || dataFromField === '') {
 		return refused(
 			observerTipo,
@@ -323,7 +320,7 @@ export function resolveExternalLaw(node: ClassifiableNode | null, tipo?: string)
 		);
 	}
 	const source = (node.properties as { source?: unknown } | null)?.source;
-	if (!isPlainObject(source)) {
+	if (!isJsonObject(source)) {
 		return refused(
 			observerTipo,
 			'source_not_object',

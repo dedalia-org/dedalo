@@ -1,3 +1,4 @@
+import { isObjectLike } from '../concepts/guards.ts';
 /**
  * THE SUBDATUM READ FLOOR OF A SEARCH (closure Step 3, SEC-1;
  * WC-2026-09-30-search-root-step-acl).
@@ -487,9 +488,7 @@ function declaredSqos(properties: unknown): object[] {
 	const config = (properties as { source?: { request_config?: unknown } } | null)?.source
 		?.request_config;
 	if (!Array.isArray(config)) return [];
-	return config
-		.map((item) => (item as { sqo?: unknown } | null)?.sqo)
-		.filter((sqo): sqo is object => sqo !== null && typeof sqo === 'object');
+	return config.map((item) => (item as { sqo?: unknown } | null)?.sqo).filter(isObjectLike);
 }
 
 /** Every `{section_tipo, component_tipo}` step of every `path` array under `value`. */

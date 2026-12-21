@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * RESOLVE-ONLY relation save: the shared core of every save-shaped request that
  * must NOT persist.
@@ -91,7 +92,7 @@ export function currentChipsFromPayload(payload: {
 		: Array.isArray(payload.value)
 			? (payload.value as Record<string, unknown>[])
 			: [];
-	return raw.filter((chip) => chip !== null && typeof chip === 'object');
+	return raw.filter(isObjectLike);
 }
 
 /**

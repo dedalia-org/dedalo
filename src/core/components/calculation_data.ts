@@ -32,6 +32,7 @@
  */
 
 import { type DdDate, ddDateToUnixSeconds } from '../concepts/dd_date_time.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
@@ -86,10 +87,6 @@ function invalidNode(message: string, coordinates: Record<string, string | numbe
 	return new DedaloError('ontology.invalid_node', { message, coordinates });
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** PHP isset() on a selected key: absent and null both count as not set. */
 const NOT_SET: ReadonlySet<unknown> = new Set([undefined, null]);
 
@@ -98,7 +95,7 @@ const EMPTY_SCALARS: ReadonlySet<unknown> = new Set([undefined, null, false, 0])
 
 /** A string option of an input's `options`, or the fallback. */
 function stringOption(options: unknown, key: string, fallback: string): string {
-	const value = isPlainObject(options) ? options[key] : undefined;
+	const value = isJsonObject(options) ? options[key] : undefined;
 	return typeof value === 'string' ? value : fallback;
 }
 
@@ -129,14 +126,14 @@ function dateFields(part: Record<string, unknown>): DdDate {
 
 /** Unix seconds of a stored date part; a part without a year has no instant (PHP crashed in setDate) → 0. */
 function datePartSeconds(part: unknown): number {
-	if (!isPlainObject(part) || typeof part.year !== 'number') return 0;
+	if (!isJsonObject(part) || typeof part.year !== 'number') return 0;
 	return ddDateToUnixSeconds(dateFields(part));
 }
 
 /** A CLONE of the first item's part tagged for summarize (never the read item). */
 function taggedDatePart(part: unknown, select: string): CalculationDdDate {
 	return {
-		...(isPlainObject(part) ? part : {}),
+		...(isJsonObject(part) ? part : {}),
 		format: select === 'period' ? 'period' : 'date',
 	};
 }
@@ -145,7 +142,7 @@ const dateData: CalculationDataFn = async ({ tipo, sectionTipo, sectionId, optio
 	const select = stringOption(options, 'select', 'start');
 	const format = stringOption(options, 'format', 'unix_timestamp');
 	const items = await readWidgetComponentData(sectionTipo, sectionId, tipo);
-	const parts = items.map((item) => (isPlainObject(item) ? item[select] : undefined));
+	const parts = items.map((item) => (isJsonObject(item) ? item[select] : undefined));
 	// PHP: format dd_date answers the FIRST item's part (only one expected).
 	if (format === 'dd_date' && parts.length > 0) {
 		return NOT_SET.has(parts[0]) ? false : taggedDatePart(parts[0], select);
@@ -183,13 +180,13 @@ const infoData: CalculationDataFn = async ({ tipo, sectionTipo, sectionId, optio
 		[];
 	// PHP isset(): present and not null.
 	return items
-		.map((item) => (isPlainObject(item) ? item[select] : undefined))
+		.map((item) => (isJsonObject(item) ? item[select] : undefined))
 		.filter((value) => !NOT_SET.has(value));
 };
 
 /** A walked leaf element as a formula value: an item's `value`, a locator verbatim. */
 function leafValue(element: unknown): unknown {
-	if (isPlainObject(element) && 'value' in element && typeof element.section_tipo !== 'string') {
+	if (isJsonObject(element) && 'value' in element && typeof element.section_tipo !== 'string') {
 		return element.value;
 	}
 	return element;
@@ -246,7 +243,7 @@ function relationWalkMap(
 	tipo: string,
 	sectionTipo: string,
 ): { map: WalkDdo[]; start: WalkDdo; leaf: WalkDdo | undefined } {
-	const ddoMap = isPlainObject(options) ? options.ddo_map : undefined;
+	const ddoMap = isJsonObject(options) ? options.ddo_map : undefined;
 	if (!Array.isArray(ddoMap) || ddoMap.length === 0) {
 		throw invalidNode(`calculation relation input ${tipo} declares no options.ddo_map`, { tipo });
 	}

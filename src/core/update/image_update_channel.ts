@@ -56,6 +56,7 @@ import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, unlinkSync } fr
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { privateDir, processEnvValue } from '../../config/env.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { isRepositoryReference } from './image_registries.ts';
 import { INSTALL_CHANNELS, type InstallChannel } from './install_stamp.ts';
 import { identityOfImageTag, parseReleaseVersion } from './release_identity.ts';
@@ -262,13 +263,9 @@ const isHostTag: Rule = (value) =>
 const isDigest: Rule = matching(DIGEST_RE);
 const isRepository: Rule = (value) => isRepositoryReference(value);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** A CLOSED shape: exactly these keys, each satisfying its rule. */
 function matchesShape(raw: unknown, rules: Readonly<Record<string, Rule>>): boolean {
-	if (!isRecord(raw)) return false;
+	if (!isJsonObject(raw)) return false;
 	const keys = Object.keys(rules);
 	if (Object.keys(raw).some((key) => !keys.includes(key))) return false;
 	return keys.every((key) => (rules[key] as Rule)(raw[key]));
@@ -297,7 +294,7 @@ const OUTCOME_SKEW: Skew = Object.freeze({
  * came, for the closed shape to refuse.
  */
 function withoutSkew(raw: unknown, skew: Skew): unknown {
-	if (!isRecord(raw)) return raw;
+	if (!isJsonObject(raw)) return raw;
 	const read = { ...raw };
 	for (const [key, { known, neutral }] of Object.entries(skew)) {
 		const value = read[key];

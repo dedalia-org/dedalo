@@ -36,6 +36,7 @@ import {
 } from '../components/component_number/number_format.ts';
 import type { ImportConformId } from '../components/types.ts';
 import { hasCoordinate, isCoordinateInRange, toCoordinate } from '../concepts/geo_coordinate.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { trimMatchText } from '../concepts/match_text.ts';
 import {
 	canonicalizeStoredSectionId,
@@ -232,10 +233,6 @@ async function scalarIdOutsideRange(
 	return outsideRecordRange(stored, `the section_id '${stored}' in this cell`);
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** PHP's gettype() names, for the messages that embed them. */
 function phpType(value: unknown): string {
 	if (value === null) return 'NULL';
@@ -278,7 +275,7 @@ function firstKey(value: Record<string, unknown>): string {
 
 /** Whether an object is lang-keyed ({"lg-eng":[…], …}). */
 function isLangKeyed(value: unknown): value is Record<string, unknown> {
-	return isObject(value) && firstKey(value).startsWith('lg-');
+	return isJsonObject(value) && firstKey(value).startsWith('lg-');
 }
 
 /** PHP empty(): '' and '0' are both empty — callers add the '0' exception where PHP does. */
@@ -385,7 +382,7 @@ const conformDate: ImportConformFn = async (value, json, ctx) => {
 	if (json.isJson) {
 		const decoded = json.decoded;
 		const picked =
-			isObject(decoded) && decoded[ctx.lang] !== undefined ? decoded[ctx.lang] : decoded;
+			isJsonObject(decoded) && decoded[ctx.lang] !== undefined ? decoded[ctx.lang] : decoded;
 		return validateDateItems(picked, ctx, value);
 	}
 
@@ -420,7 +417,7 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 
 	const ddErrors: string[] = [];
 	for (const item of items) {
-		if (!isObject(item)) {
+		if (!isJsonObject(item)) {
 			return fail(
 				ctx,
 				`IGNORED: malformed data, expected date object and get: ${phpType(item)}`,
@@ -430,7 +427,7 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 		for (const bound of ['start', 'end'] as const) {
 			const date = item[bound];
 			if (date === null || date === undefined) continue;
-			if (!isObject(date)) continue;
+			if (!isJsonObject(date)) continue;
 			ddErrors.push(...ddDateErrors(date as DdDate));
 		}
 	}
@@ -496,7 +493,7 @@ function castNumericString(text: string): unknown {
 function numberItems(items: unknown[]): { items: unknown[]; bad: unknown } {
 	const out: unknown[] = [];
 	for (const raw of items) {
-		const item = isObject(raw) ? { ...raw } : { value: raw };
+		const item = isJsonObject(raw) ? { ...raw } : { value: raw };
 		const cast = castNumberValue(item.value);
 		if (cast === UNREADABLE) return { items: [], bad: item.value };
 		if (cast !== undefined) item.value = cast;
@@ -523,7 +520,7 @@ async function numberFormatFor(
 
 /** Does any item carry a finite number `value` (one the format law must shape)? */
 function hasFiniteNumber(items: unknown[]): boolean {
-	return items.some((item) => isObject(item) && Number.isFinite(item.value));
+	return items.some((item) => isJsonObject(item) && Number.isFinite(item.value));
 }
 
 const conformNumber: ImportConformFn = async (value, json, ctx) => {
@@ -552,7 +549,7 @@ const conformNumber: ImportConformFn = async (value, json, ctx) => {
 			const group = decoded[firstKey(decoded)];
 			return conformed(Array.isArray(group) ? group : [group]);
 		}
-		if (isObject(decoded)) {
+		if (isJsonObject(decoded)) {
 			if ('value' in decoded) return conformed([decoded]);
 			return fail(ctx, `IGNORED: object without value property ${asText(value)}`, value);
 		}
@@ -586,7 +583,7 @@ function textItem(item: Record<string, unknown>): Record<string, unknown> {
 
 const conformEmail: ImportConformFn = async (value, json, ctx) => {
 	const normalize = (items: unknown[]): unknown[] =>
-		items.map((item) => textItem(isObject(item) && 'value' in item ? item : { value: item }));
+		items.map((item) => textItem(isJsonObject(item) && 'value' in item ? item : { value: item }));
 
 	if (json.isJson) {
 		const decoded = json.decoded;
@@ -595,7 +592,7 @@ const conformEmail: ImportConformFn = async (value, json, ctx) => {
 			const group = decoded[firstKey(decoded)];
 			return ok(normalize(Array.isArray(group) ? group : [group]));
 		}
-		if (isObject(decoded)) {
+		if (isJsonObject(decoded)) {
 			if ('value' in decoded) return ok([decoded]);
 			return fail(ctx, `IGNORED: object without value property ${asText(value)}`, value);
 		}
@@ -685,11 +682,11 @@ function conformGeoLibData(source: Record<string, unknown>): {
 		return { lib_data: null, error: 'lib_data must be an array of layers' };
 	}
 	for (const layer of source.lib_data) {
-		const data = isObject(layer) ? (layer.layer_data as Record<string, unknown>) : null;
+		const data = isJsonObject(layer) ? (layer.layer_data as Record<string, unknown>) : null;
 		if (
-			!isObject(layer) ||
+			!isJsonObject(layer) ||
 			layer.layer_id === undefined ||
-			!isObject(data) ||
+			!isJsonObject(data) ||
 			data.type !== 'FeatureCollection' ||
 			!Array.isArray(data.features)
 		) {
@@ -782,14 +779,14 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 		}
 
 		// A bare GeoJSON FeatureCollection: the map centre is the first Point.
-		if (isObject(decoded) && decoded.type === 'FeatureCollection') {
+		if (isJsonObject(decoded) && decoded.type === 'FeatureCollection') {
 			const features = decoded.features;
 			if (!Array.isArray(features)) {
 				return fail(ctx, 'IGNORED: FeatureCollection without features array', value);
 			}
 			let centre: [number, number] | null = null;
 			for (const feature of features) {
-				if (!isObject(feature)) continue;
+				if (!isJsonObject(feature)) continue;
 				const geometry = feature.geometry as Record<string, unknown> | undefined;
 				const coords = geometry?.coordinates;
 				if (geometry?.type === 'Point' && Array.isArray(coords) && coords.length >= 2) {
@@ -805,8 +802,8 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 				);
 			}
 			for (const feature of features) {
-				if (!isObject(feature)) continue;
-				const properties = isObject(feature.properties) ? feature.properties : {};
+				if (!isJsonObject(feature)) continue;
+				const properties = isJsonObject(feature.properties) ? feature.properties : {};
 				if (properties.layer_id === undefined) properties.layer_id = 1;
 				feature.properties = properties;
 			}
@@ -820,11 +817,11 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 			return ok([item]);
 		}
 
-		const items = Array.isArray(decoded) ? decoded : isObject(decoded) ? [decoded] : null;
+		const items = Array.isArray(decoded) ? decoded : isJsonObject(decoded) ? [decoded] : null;
 		if (items === null) return fail(ctx, 'IGNORED: unrecognized geolocation data', value);
 		const conformed: GeoItem[] = [];
 		for (const source of items) {
-			if (!isObject(source)) {
+			if (!isJsonObject(source)) {
 				return fail(
 					ctx,
 					`IGNORED: malformed data. Expected object item and get: ${phpType(source)}`,
@@ -879,7 +876,7 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
  */
 function normalizeInputTextItems(items: unknown[]): unknown[] {
 	return items.map((item) => {
-		if (!isObject(item)) return textItem({ value: item });
+		if (!isJsonObject(item)) return textItem({ value: item });
 		if (!('value' in item) && !('section_id' in item)) return { value: item };
 		return textItem(item);
 	});
@@ -897,7 +894,7 @@ const conformInputText: ImportConformFn = async (value, json, ctx) => {
 			}
 			return ok(out);
 		}
-		if (isObject(decoded)) return ok(normalizeInputTextItems([decoded]));
+		if (isJsonObject(decoded)) return ok(normalizeInputTextItems([decoded]));
 		return ok(null);
 	}
 
@@ -952,7 +949,7 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 	const normalizeMixed = (items: unknown[]): unknown[] => {
 		const out: unknown[] = [];
 		for (const item of items) {
-			if (isObject(item)) out.push(normalizeTextAreaItem(item));
+			if (isJsonObject(item)) out.push(normalizeTextAreaItem(item));
 			else out.push(...normalizeTextAreaItems([item]));
 		}
 		return out;
@@ -968,7 +965,7 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 			}
 			return ok(out);
 		}
-		if (isObject(decoded)) return ok([normalizeTextAreaItem(decoded)]);
+		if (isJsonObject(decoded)) return ok([normalizeTextAreaItem(decoded)]);
 		return ok(null);
 	}
 
@@ -995,7 +992,7 @@ const conformJson: ImportConformFn = async (value, json, ctx) => {
 			return fail(ctx, 'IGNORED: dedalo_data wrapper must contain an array of items', value);
 		}
 		for (const item of json.decoded) {
-			if (!isObject(item) || !('value' in item)) {
+			if (!isJsonObject(item) || !('value' in item)) {
 				return fail(ctx, 'IGNORED: dedalo_data items must be objects with a value property', value);
 			}
 		}
@@ -1005,14 +1002,14 @@ const conformJson: ImportConformFn = async (value, json, ctx) => {
 	if (json.isJson) {
 		const decoded = json.decoded;
 		// Legacy lang-keyed export: exactly one lg-* key holding a non-empty array.
-		if (isObject(decoded)) {
+		if (isJsonObject(decoded)) {
 			const keys = Object.keys(decoded);
 			const only = keys[0];
 			if (keys.length === 1 && only?.startsWith('lg-')) {
 				const group = decoded[only];
 				if (Array.isArray(group) && group.length > 0) {
 					return ok(
-						group.map((item) => (isObject(item) && 'value' in item ? item : { value: item })),
+						group.map((item) => (isJsonObject(item) && 'value' in item ? item : { value: item })),
 					);
 				}
 			}
@@ -1169,7 +1166,7 @@ const conformRelation: ImportConformFn = async (value, json, ctx) => {
 	const locators: Record<string, unknown>[] = [];
 	for (const item of items) {
 		if (
-			!isObject(item) ||
+			!isJsonObject(item) ||
 			item.section_tipo === undefined ||
 			item.section_tipo === null ||
 			item.section_tipo === '' ||
@@ -1538,7 +1535,7 @@ function conformJsonIriItem(
 	fieldsSeparator: string,
 	ctx: ImportConformContext,
 ): ConformedIriItem {
-	if (isObject(item)) return conformIriObject(item, value);
+	if (isJsonObject(item)) return conformIriObject(item, value);
 	if (typeof item === 'string') return conformIriRecord(item, fieldsSeparator, ctx);
 	return { item: null, label: null, error: null };
 }

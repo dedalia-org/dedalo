@@ -27,6 +27,7 @@
  */
 
 import { z } from 'zod';
+import { isJsonObject } from './guards.ts';
 
 /**
  * A section id as it appears in STORED matrix JSON. Canonical form is an INT
@@ -148,7 +149,7 @@ export function compareLocators(
 	properties: readonly string[] = [],
 	excludeProperties: readonly string[] = [],
 ): boolean {
-	if (!isLocatorObject(locatorA) || !isLocatorObject(locatorB)) return false;
+	if (!isJsonObject(locatorA) || !isJsonObject(locatorB)) return false;
 	return compareLocatorRecords(
 		locatorA as Record<string, unknown>,
 		locatorB as Record<string, unknown>,
@@ -191,10 +192,6 @@ function compareLocatorRecords(
 }
 
 /** Whether a value can be a locator at all (a non-null object, not an array). */
-function isLocatorObject(value: unknown): boolean {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /**
  * Membership test in a locator array (PHP locator::in_array_locator,
  * class.locator.php:1031): KEY-BASED — builds the lookup key for the needle

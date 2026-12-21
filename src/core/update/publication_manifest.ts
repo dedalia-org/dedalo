@@ -54,6 +54,7 @@ import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { isJsonObject } from '../concepts/guards.ts';
 import { INSTALL_STAMP_PATH, parseInstallStamp } from './install_stamp.ts';
 import { refuseUpdate } from './refuse.ts';
 
@@ -112,10 +113,6 @@ interface TreeListing {
 
 function isSha256(value: unknown): value is string {
 	return typeof value === 'string' && SHA256_RE.test(value);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isSafeSegment(segment: string): boolean {
@@ -292,10 +289,10 @@ function parseJsonOrNull(content: string): unknown {
 /** THE validator. ANY malformed shape → null: a manifest is evidence, never partially trusted. */
 export function parsePublicationManifest(content: string): PublicationManifest | null {
 	const raw = parseJsonOrNull(content);
-	if (!isPlainRecord(raw) || raw.version !== 1) return null;
+	if (!isJsonObject(raw) || raw.version !== 1) return null;
 	const digest = raw.digest;
 	const files = raw.files;
-	if (!isSha256(digest) || !isPlainRecord(files) || !hasManifestEntries(files)) return null;
+	if (!isSha256(digest) || !isJsonObject(files) || !hasManifestEntries(files)) return null;
 	return { version: 1, digest, files: { ...files } };
 }
 

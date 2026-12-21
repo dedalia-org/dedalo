@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * request_config EXPLICIT parser — how a relation component declares its target
  * resolution (spec §3.6), read from ontology properties.source.request_config.
@@ -572,7 +573,7 @@ export interface ProcessedDdo {
  */
 export function isSourceArraySectionTipo(raw: unknown): boolean {
 	if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return true;
-	return Array.isArray(raw) && raw.some((entry) => entry !== null && typeof entry === 'object');
+	return Array.isArray(raw) && raw.some(isObjectLike);
 }
 
 /**

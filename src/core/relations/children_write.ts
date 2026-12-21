@@ -1,3 +1,4 @@
+import { isObjectLike } from '../concepts/guards.ts';
 /**
  * COMPONENT_RELATION_CHILDREN WRITE-THROUGH (RELATIONS_SPEC.md §6.3 addendum
  * 2026-10-02; PHP class.component_relation_children.php set_data :230 /
@@ -453,11 +454,7 @@ async function storedItems(
 	const record = await readRow(host, child);
 	const bag = record?.columns[column] as Record<string, unknown> | null | undefined;
 	const value = bag?.[tipo];
-	return Array.isArray(value)
-		? value.filter(
-				(item): item is Record<string, unknown> => item !== null && typeof item === 'object',
-			)
-		: [];
+	return Array.isArray(value) ? value.filter(isObjectLike) : [];
 }
 
 /** Does this stored parent link point at the host record? (the read's own predicate) */

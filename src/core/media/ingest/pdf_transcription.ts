@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * PDF TRANSCRIPTION — the text a PDF carries, written into the component_text_area
  * its component_pdf names in the ontology `relations` (T0-11; PHP
@@ -566,9 +567,7 @@ export async function transcribeStoredPdf(
 	input: StoredPdfTranscriptionInput,
 ): Promise<PdfTranscriptionOutcome> {
 	const spec = mediaTypeOf('component_pdf');
-	const objects = input.items.filter(
-		(item): item is Record<string, unknown> => item !== null && typeof item === 'object',
-	);
+	const objects = input.items.filter(isObjectLike);
 	const dataLang = currentDataLang();
 	const item =
 		objects.find((entry) => entry.lang === dataLang) ??

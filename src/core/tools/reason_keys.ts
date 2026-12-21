@@ -69,6 +69,7 @@
  * Gate: test/unit/tool_reason_keys_tripwire.test.ts.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import {
 	type ApiErrorBody,
 	DedaloError,
@@ -162,10 +163,6 @@ function echoed(value: unknown): string {
 }
 
 /** A non-null, non-array object. */
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** Why a declared fallback sentence is not acceptable, or null. */
 function sentenceProblem(key: string, sentence: unknown): string | null {
 	const where = `tool.reasonKeys.${echoed(key)}`;
@@ -198,7 +195,7 @@ function declaredEntryProblem(key: string, sentence: unknown): string | null {
 export function reasonKeysDeclarationProblem(module: ToolServerModule): string | null {
 	const declared: unknown = module.reasonKeys;
 	if (declared === undefined) return null;
-	if (!isPlainRecord(declared)) {
+	if (!isJsonObject(declared)) {
 		return 'tool.reasonKeys must be an object mapping each reason key to its fallback sentence';
 	}
 	for (const [key, sentence] of Object.entries(declared)) {

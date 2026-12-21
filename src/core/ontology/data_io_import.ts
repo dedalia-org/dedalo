@@ -49,6 +49,7 @@ import { isOntologyIoFileName } from '../../config/catalog/maintenance.ts';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { isSecureUpdateSource } from '../../config/readers.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, pgLiteralList, psqlCopyFile } from '../db/pg_quote.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
@@ -272,21 +273,18 @@ export function isServableOntologyIoFile(name: string): boolean {
 	return isOntologyIoFileName(name) && !isTestFixtureFile(name);
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-	value !== null && typeof value === 'object' && !Array.isArray(value);
-
 /** Is this `active_ontologies` entry the suite's `test` fixture? */
 const isFixtureEntry = (entry: unknown): boolean =>
-	isPlainObject(entry) && isTestFixtureTld(String(entry.tld ?? ''));
+	isJsonObject(entry) && isTestFixtureTld(String(entry.tld ?? ''));
 
 /** ontology.json minus the suite fixture's `active_ontologies` entry and digest. */
 function withoutTestFixture(info: unknown): unknown {
-	if (!isPlainObject(info)) return info;
+	if (!isJsonObject(info)) return info;
 	const out = { ...info };
 	if (Array.isArray(out.active_ontologies)) {
 		out.active_ontologies = out.active_ontologies.filter((entry) => !isFixtureEntry(entry));
 	}
-	if (isPlainObject(out.files_sha256)) {
+	if (isJsonObject(out.files_sha256)) {
 		out.files_sha256 = Object.fromEntries(
 			Object.entries(out.files_sha256).filter(([name]) => !isTestFixtureFile(name)),
 		);

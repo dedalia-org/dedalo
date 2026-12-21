@@ -29,6 +29,7 @@
  * Gate: test/unit/preset_judged_at_use_native.test.ts.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import type { Principal } from '../../security/permissions.ts';
 
 /** The ddo-map slots of a request_config item (explicit.ts parseBlock: show, search, choose, hide). */
@@ -38,10 +39,6 @@ const DDO_SLOTS = ['show', 'search', 'choose', 'hide'] as const;
 const NOT_APPLIED = Symbol('preset not applied');
 
 type Judged<T> = T | typeof NOT_APPLIED;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /**
  * The preset's request_config items as the APPLYING user may use them, or null
@@ -68,11 +65,11 @@ async function judgeItem(
 	owner: string,
 	principal: Principal,
 ): Promise<Judged<unknown>> {
-	if (!isRecord(item)) return item;
+	if (!isJsonObject(item)) return item;
 	const out: Record<string, unknown> = { ...item };
 	for (const slot of DDO_SLOTS) {
 		const value = item[slot];
-		if (isRecord(value)) out[slot] = await judgeSlot(value, owner, principal);
+		if (isJsonObject(value)) out[slot] = await judgeSlot(value, owner, principal);
 	}
 	if (item.sqo === undefined) return out;
 	const sqo = await judgeSqo(item.sqo, owner, principal);
@@ -103,13 +100,13 @@ async function readableDdoMap(
 ): Promise<unknown[]> {
 	const refused = new Set<string>();
 	for (const ddo of ddoMap) {
-		if (!(await ddoReadable(ddo, owner, principal)) && isRecord(ddo)) {
+		if (!(await ddoReadable(ddo, owner, principal)) && isJsonObject(ddo)) {
 			refused.add(String(ddo.tipo));
 		}
 	}
 	const dropped = withDescendants(ddoMap, refused);
 	return ddoMap.filter(
-		(ddo) => isRecord(ddo) && typeof ddo.tipo === 'string' && !dropped.has(ddo.tipo),
+		(ddo) => isJsonObject(ddo) && typeof ddo.tipo === 'string' && !dropped.has(ddo.tipo),
 	);
 }
 
@@ -127,7 +124,7 @@ function withDescendants(ddoMap: readonly unknown[], refused: Set<string>): Set<
 function parentIndex(ddoMap: readonly unknown[]): Map<string, string | undefined> {
 	const index = new Map<string, string | undefined>();
 	for (const ddo of ddoMap) {
-		if (!isRecord(ddo) || typeof ddo.tipo !== 'string') continue;
+		if (!isJsonObject(ddo) || typeof ddo.tipo !== 'string') continue;
 		index.set(ddo.tipo, typeof ddo.parent === 'string' ? ddo.parent : undefined);
 	}
 	return index;
@@ -151,7 +148,7 @@ function reachesRefused(
 
 /** May the user read this ddo's component at EVERY section it names? */
 async function ddoReadable(ddo: unknown, owner: string, principal: Principal): Promise<boolean> {
-	if (!isRecord(ddo) || typeof ddo.tipo !== 'string') return false;
+	if (!isJsonObject(ddo) || typeof ddo.tipo !== 'string') return false;
 	return componentReadableAt(principal, namedSections(ddo.section_tipo, owner), ddo.tipo);
 }
 
@@ -181,7 +178,7 @@ async function judgeSqo(
 	owner: string,
 	principal: Principal,
 ): Promise<Judged<unknown>> {
-	if (!isRecord(sqo)) return sqo;
+	if (!isJsonObject(sqo)) return sqo;
 	const { section_tipo: declared, ...rest } = sqo;
 	if (!(await filterNamesReadable(rest, owner, principal))) return NOT_APPLIED;
 	if (declared === undefined) return { ...sqo };
@@ -222,7 +219,7 @@ function componentPairs(
 			for (const entry of node) visit(entry);
 			return;
 		}
-		if (!isRecord(node)) return;
+		if (!isJsonObject(node)) return;
 		if (typeof node.component_tipo === 'string') {
 			const [sectionTipo] = namedSections(node.section_tipo, owner);
 			pairs.push({ sectionTipo, componentTipo: node.component_tipo });
@@ -237,9 +234,9 @@ function componentPairs(
 function descriptorValues(fixedFilter: unknown, source: string): Record<string, unknown>[] {
 	if (!Array.isArray(fixedFilter)) return [];
 	return fixedFilter
-		.filter((descriptor) => isRecord(descriptor) && descriptor.source === source)
+		.filter((descriptor) => isJsonObject(descriptor) && descriptor.source === source)
 		.flatMap((descriptor) => (Array.isArray(descriptor.value) ? descriptor.value : []))
-		.filter(isRecord);
+		.filter(isJsonObject);
 }
 
 /**
@@ -264,7 +261,9 @@ function ddoMapPairs(
 ): { sectionTipo: unknown; componentTipo: string }[] {
 	if (!Array.isArray(ddoMap)) return [];
 	return ddoMap
-		.filter((ddo): ddo is Record<string, unknown> => isRecord(ddo) && typeof ddo.tipo === 'string')
+		.filter(
+			(ddo): ddo is Record<string, unknown> => isJsonObject(ddo) && typeof ddo.tipo === 'string',
+		)
 		.map((ddo) => ({
 			sectionTipo: namedSections(ddo.section_tipo, owner)[0],
 			componentTipo: ddo.tipo as string,
@@ -325,7 +324,7 @@ async function judgeSectionEntry(
 function isSectionSource(
 	entry: unknown,
 ): entry is Record<string, unknown> & { source: 'section'; value: unknown[] } {
-	return isRecord(entry) && entry.source === 'section' && Array.isArray(entry.value);
+	return isJsonObject(entry) && entry.source === 'section' && Array.isArray(entry.value);
 }
 
 /** The names (strings) the user may read, in order. */

@@ -23,6 +23,7 @@
  * dbTimestamp shape); the client formats them for display.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { AUDIT_TIPOS } from '../../concepts/section.ts';
 import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
 import { readPublicationHistory } from '../../diffusion_bridge/publication_history.ts';
@@ -108,20 +109,16 @@ interface RawEvent {
 	userId: number | null;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function firstItem(column: unknown, tipo: string): Record<string, unknown> | null {
-	if (!isObject(column)) return null;
+	if (!isJsonObject(column)) return null;
 	const list = column[tipo];
 	const first = Array.isArray(list) ? list[0] : undefined;
-	return isObject(first) ? first : null;
+	return isJsonObject(first) ? first : null;
 }
 
 function auditDate(column: unknown, tipo: string): string | null {
 	const start = firstItem(column, tipo)?.start;
-	return isObject(start) ? ddDateToDbTimestamp(start) : null;
+	return isJsonObject(start) ? ddDateToDbTimestamp(start) : null;
 }
 
 function auditUser(column: unknown, tipo: string): number | null {
@@ -144,7 +141,7 @@ export function auditEventsFromColumns(
 	created: RawEvent | null;
 	modified: RawEvent | null;
 } {
-	const data = isObject(columns.data) ? columns.data : {};
+	const data = isJsonObject(columns.data) ? columns.data : {};
 	const twinDate =
 		typeof data.created_date === 'string' && data.created_date !== '' ? data.created_date : null;
 	const created = auditEvent(columns, readable, {

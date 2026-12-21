@@ -41,6 +41,7 @@ import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSy
 import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { canonicalJson } from '../concepts/canonical_json.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import type { DdOntologyRow } from '../db/dd_ontology.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -414,7 +415,7 @@ export function addressesOf(columns: {
 /** The addresses of one relation-bearing column: `{ <component tipo>: [item, …] }`. */
 function addressesOfColumn(column: unknown): ArchiveAddress[] {
 	const out: ArchiveAddress[] = [];
-	if (!isPlainObject(column)) return out;
+	if (!isJsonObject(column)) return out;
 	for (const items of Object.values(column)) {
 		if (!Array.isArray(items)) continue;
 		for (const item of items) {
@@ -425,13 +426,9 @@ function addressesOfColumn(column: unknown): ArchiveAddress[] {
 	return out;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** An item is an address when it carries a non-empty `section_tipo` and an integer `section_id`. */
 function asAddress(item: unknown): ArchiveAddress | null {
-	if (!isPlainObject(item)) return null;
+	if (!isJsonObject(item)) return null;
 	const { section_tipo, section_id } = item;
 	if (typeof section_tipo !== 'string' || section_tipo === '') return null;
 	const id = integerOf(section_id);

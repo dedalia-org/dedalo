@@ -73,6 +73,7 @@
  * posture is `component` and names this gate.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	frontierRefusalNotice,
@@ -236,7 +237,7 @@ export async function projectAuthorizedColumns(
 	if (scope.principal === undefined) return await redactStoredColumns(columns);
 	const out: Record<string, unknown> = {};
 	for (const [column, value] of Object.entries(columns)) {
-		out[column] = isComponentMap(value)
+		out[column] = isJsonObject(value)
 			? await projectComponentMap(scope, record, value)
 			: (value ?? null);
 	}
@@ -244,10 +245,6 @@ export async function projectAuthorizedColumns(
 }
 
 /** A jsonb column that IS a `{ [componentTipo]: value }` map — the only shape projected. */
-function isComponentMap(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** The keys of one component map the caller may read on the row's own section. */
 async function projectComponentMap(
 	scope: ReadDoorScope,

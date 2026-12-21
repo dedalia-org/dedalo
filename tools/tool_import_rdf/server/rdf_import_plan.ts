@@ -71,6 +71,7 @@
 
 import { config } from '../../../src/config/config.ts';
 import type { DdDate } from '../../../src/core/concepts/dd_date_time.ts';
+import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import { DedaloError } from '../../../src/core/errors/index.ts';
 import { nameOrLabelOf } from '../../../src/core/ontology/labels.ts';
 import { PHP_NUMERIC } from '../../../src/core/section/record/value_shape.ts';
@@ -391,12 +392,8 @@ const GEO_ZOOM = 20;
 // Snapshot loading
 // ---------------------------------------------------------------------------
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function asRecord(value: unknown): Readonly<Record<string, unknown>> {
-	return isRecord(value) ? value : {};
+	return isJsonObject(value) ? value : {};
 }
 
 function asString(value: unknown): string | null {
@@ -833,7 +830,7 @@ function ddoSteps(raw: unknown): RdfDdoStep[] {
 	if (!Array.isArray(raw)) return [];
 	return raw.filter(
 		(step): step is RdfDdoStep =>
-			isRecord(step) &&
+			isJsonObject(step) &&
 			asString(step.section_tipo) !== null &&
 			asString(step.component_tipo) !== null &&
 			asString(step.parent) !== null,
@@ -915,16 +912,16 @@ function leafOps(walk: Walk, node: RdfOntologyNode, frame: Frame): void {
 
 function processOps(walk: Walk, leaf: Leaf): void {
 	const { process } = leaf;
-	if (isRecord(process.date)) {
+	if (isJsonObject(process.date)) {
 		dateOps(walk, leaf, process.date);
 		return;
 	}
 	const geo = process.geo_tag ?? process.geo_map;
-	if (isRecord(geo)) {
+	if (isJsonObject(geo)) {
 		geoOps(walk, leaf, geo);
 		return;
 	}
-	if (isRecord(process.split)) {
+	if (isJsonObject(process.split)) {
 		splitOps(walk, leaf, process.split);
 		return;
 	}
@@ -987,7 +984,7 @@ export function dataMapValue(
 /** `raw` through the leaf's data_map (source `$base_uri` = the subject), or `raw` unchanged. */
 function mappedValue(leaf: Leaf, raw: string): string | null {
 	const map = leaf.process.data_map;
-	if (!isRecord(map)) return raw;
+	if (!isJsonObject(map)) return raw;
 	const source = leaf.process.source === '$base_uri' ? leaf.frame.subject : raw;
 	return dataMapValue(map, source);
 }

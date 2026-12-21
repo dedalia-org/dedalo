@@ -206,6 +206,7 @@
 
 import { chargeRequestBudget, memoizedInRequest } from '../../api/request_budget.ts';
 import type { Ddo } from '../../concepts/ddo.ts';
+import { isObjectLike } from '../../concepts/guards.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import {
 	CLIENT_MAX_LIMIT,
@@ -331,10 +332,6 @@ function isDirectChildParent(
 }
 
 /** A non-null object (arrays included) — a JSON value that can carry keys. */
-function isObjectLike(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object';
-}
-
 /** A value the client actually sent (PHP `isset`: neither absent nor null). */
 function isPresent(value: unknown): boolean {
 	return value !== undefined && value !== null;

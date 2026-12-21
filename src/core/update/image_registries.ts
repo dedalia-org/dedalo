@@ -29,6 +29,7 @@
 import { join } from 'node:path';
 import BUNDLED_IMAGE_REGISTRIES from '../../../engineering/image_registries.json';
 import { projectRoot } from '../../config/env.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 
 export type ImageRegistryRole = 'primary' | 'mirror';
@@ -136,10 +137,6 @@ function ghcrOwnerOf(repository: string | null): string | null {
 	return repository.split('/')[1] ?? null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function nonEmptyText(value: unknown): value is string {
 	return typeof value === 'string' && value.trim() !== '';
 }
@@ -164,7 +161,7 @@ function missingKeys(
 }
 
 function validateSigning(raw: unknown): string[] {
-	if (!isRecord(raw)) return ['signing: must be an object {issuer, identity_regexp}'];
+	if (!isJsonObject(raw)) return ['signing: must be an object {issuer, identity_regexp}'];
 	const problems = [
 		...unknownKeys('signing', raw, ['issuer', 'identity_regexp']),
 		...missingKeys('signing', raw, ['issuer', 'identity_regexp']),
@@ -189,7 +186,7 @@ function identityProblems(value: unknown): string[] {
 }
 
 function validateCi(raw: unknown, registries: readonly unknown[]): string[] {
-	if (!isRecord(raw)) return ['ci: must be an object {staging_repository}'];
+	if (!isJsonObject(raw)) return ['ci: must be an object {staging_repository}'];
 	const problems = [
 		...unknownKeys('ci', raw, ['staging_repository']),
 		...missingKeys('ci', raw, ['staging_repository']),
@@ -200,7 +197,8 @@ function validateCi(raw: unknown, registries: readonly unknown[]): string[] {
 		return [...problems, 'ci.staging_repository: must be a ghcr.io/<owner>/<name> repository'];
 	const tokenOwners = registries
 		.filter(
-			(entry) => isRecord(entry) && isRecord(entry.auth) && entry.auth.kind === 'github_token',
+			(entry) =>
+				isJsonObject(entry) && isJsonObject(entry.auth) && entry.auth.kind === 'github_token',
 		)
 		.map((entry) => ghcrOwnerOf((entry as { repository: string | null }).repository));
 	if (tokenOwners.some((tokenOwner) => tokenOwner !== owner))
@@ -244,7 +242,7 @@ function unprovisionedProblems(where: string, entry: Record<string, unknown>): s
 
 function authProblems(where: string, entry: Record<string, unknown>): string[] {
 	const auth = entry.auth;
-	if (!isRecord(auth)) return [`${where}.auth: must be an object`];
+	if (!isJsonObject(auth)) return [`${where}.auth: must be an object`];
 	if (auth.kind === 'github_token') {
 		const problems = unknownKeys(`${where}.auth`, auth, ['kind']);
 		return ghcrOwnerOf(entry.repository as string | null) === null
@@ -278,7 +276,7 @@ const ENTRY_FIELD_RULES: readonly [string, (entry: Record<string, unknown>) => b
 
 function entryProblems(raw: unknown, index: number): string[] {
 	const where = `registries[${index}]`;
-	if (!isRecord(raw)) return [`${where}: must be an object`];
+	if (!isJsonObject(raw)) return [`${where}: must be an object`];
 	return [
 		...unknownKeys(where, raw, ENTRY_KEYS),
 		...missingKeys(where, raw, ENTRY_KEYS),
@@ -302,7 +300,7 @@ function duplicates(values: readonly unknown[]): string[] {
 }
 
 function secretNamesOf(entry: unknown): string[] {
-	if (!isRecord(entry) || !isRecord(entry.auth) || entry.auth.kind !== 'secret') return [];
+	if (!isJsonObject(entry) || !isJsonObject(entry.auth) || entry.auth.kind !== 'secret') return [];
 	return [entry.auth.username_secret, entry.auth.password_secret].filter(
 		(name): name is string => typeof name === 'string',
 	);
@@ -310,7 +308,7 @@ function secretNamesOf(entry: unknown): string[] {
 
 /** Cross-entry rules: unique ids, unique repositories, unique secrets, exactly one primary. */
 function listProblems(registries: readonly unknown[]): string[] {
-	const entries = registries.filter(isRecord);
+	const entries = registries.filter(isJsonObject);
 	const repositories = entries
 		.map((entry) => entry.repository)
 		.filter((repository): repository is string => typeof repository === 'string')
@@ -338,7 +336,7 @@ function registriesProblems(raw: unknown): string[] {
  * valid. Never throws: a malformed list is a list of problems.
  */
 export function validateImageRegistries(raw: unknown): string[] {
-	if (!isRecord(raw)) return ['the registry list must be a JSON object'];
+	if (!isJsonObject(raw)) return ['the registry list must be a JSON object'];
 	const registries = Array.isArray(raw.registries) ? raw.registries : [];
 	return [
 		...unknownKeys('top level', raw, ['$comment', ...TOP_KEYS]),

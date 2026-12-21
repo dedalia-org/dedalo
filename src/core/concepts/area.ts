@@ -37,6 +37,7 @@
  * favor of isAreaModel() / areaBehaviorOf() so the taxonomy has ONE home.
  */
 
+import { isJsonObject } from './guards.ts';
 import { canonicalizeStoredSectionId, isSectionId } from './section_id.ts';
 
 /** How an area model resolves its `read` payload. */
@@ -290,7 +291,7 @@ export interface PickerCaller {
  * counting zero for it would hand back a too-generous capacity.
  */
 export function parsePickerCaller(raw: unknown): PickerCaller | null {
-	if (!isPlainObject(raw)) return null;
+	if (!isJsonObject(raw)) return null;
 	if (!PICKER_CALLER_STRING_FIELDS.every((field) => isNonEmptyString(raw[field]))) return null;
 	const sectionId = canonicalizeStoredSectionId(raw.section_id);
 	if (!isSectionId(sectionId)) return null;
@@ -303,10 +304,6 @@ export function parsePickerCaller(raw: unknown): PickerCaller | null {
 
 /** The caller fields that must be non-empty strings — the address's two names. */
 const PICKER_CALLER_STRING_FIELDS = ['tipo', 'section_tipo'] as const;
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isNonEmptyString(value: unknown): value is string {
 	return typeof value === 'string' && value !== '';

@@ -126,6 +126,7 @@
 
 import { config } from '../../../config/config.ts';
 import { incrementCounter } from '../../api/counter_store.ts';
+import { isJsonObject } from '../../concepts/guards.ts';
 import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../../concepts/media.ts';
 import { isConsultationOnlySection, TM_NOTES_SECTION_TIPO } from '../../concepts/section.ts';
 import { isConvertibleSectionIdString, isSectionId } from '../../concepts/section_id.ts';
@@ -1045,10 +1046,6 @@ function isRasterLayer(layer: unknown): layer is Record<string, unknown> {
 }
 
 /** A plain JSON object (not null, not an array). */
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** One layer-0 element with its `href`/`xlink:href` (whichever it carries) set to `url`. */
 function withElementHref(element: unknown, url: string): unknown {
 	if (!isJsonObject(element) || element.element !== 'image' || !isJsonObject(element.attr)) {

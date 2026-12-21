@@ -157,6 +157,7 @@
 
 import { config } from '../../../config/config.ts';
 import { incrementCounter } from '../../api/counter_store.ts';
+import { isObjectLike } from '../../concepts/guards.ts';
 import { getTransactionMemo, isInTransaction, registerCommitAction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
@@ -438,7 +439,7 @@ export function entryServerBlock(
  * a host section — the recompute searches it)? `false` is the written-out
  * terminal no-op, absence is the relay/set_dato_external territory. */
 export function isSqoFilter(filter: unknown): filter is Record<string, unknown> {
-	return typeof filter === 'object' && filter !== null;
+	return isObjectLike(filter);
 }
 
 /** The section named by an SQO-filter entry's first clause's first path step

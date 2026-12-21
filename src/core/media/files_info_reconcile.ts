@@ -55,6 +55,7 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { isObjectLike } from '../concepts/guards.ts';
 import { type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
 import { MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
@@ -198,10 +199,6 @@ function cloneSignatureId(name: string, identityBase: Omit<MediaIdentity, 'lang'
 }
 
 /** A stored item that is an object (anything else is carried through untouched). */
-function isObjectItem(raw: unknown): raw is object {
-	return raw !== null && typeof raw === 'object';
-}
-
 /** One component's adjudication: the items to write and what kind of change it is. */
 interface Adjudication {
 	changed: boolean;
@@ -235,7 +232,7 @@ function adjudicate(
 	let storedChanged = 0;
 	let freshChanged = 0;
 	const newItems = stored.map((raw, index) => {
-		if (!isObjectItem(raw)) return raw;
+		if (!isObjectLike(raw)) return raw;
 		scanned++;
 		const storedIndex = existingIndex((raw as Record<string, unknown>).files_info);
 		const freshItem = refreshed[index] as Record<string, unknown>;

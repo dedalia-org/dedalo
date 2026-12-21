@@ -17,6 +17,7 @@
  * NOT the environment payload — PHP does not put tool config in plain_vars.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { sql } from '../db/postgres.ts';
 import { TIPO, TOOLS_CONFIG_SECTION_TIPO, TOOLS_REGISTER_SECTION_TIPO } from './ontology_map.ts';
 
@@ -268,10 +269,6 @@ function overrideEntriesOf(config: ConfigObject | null): unknown {
 }
 
 /** True when a ddo_map item is a ddo OBJECT (enrichToolConfig reads its keys). */
-function isDdoItem(item: unknown): boolean {
-	return item !== null && typeof item === 'object' && !Array.isArray(item);
-}
-
 /**
  * True when an override entry has the shape the stamp needs — down to every
  * ddo_map item: a null/scalar item would crash the element's context build
@@ -286,7 +283,7 @@ function isOverrideEntry(
 		typeof candidate.tipo === 'string' &&
 		typeof candidate.section_tipo === 'string' &&
 		Array.isArray(candidate.ddo_map) &&
-		candidate.ddo_map.every(isDdoItem)
+		candidate.ddo_map.every(isJsonObject)
 	);
 }
 

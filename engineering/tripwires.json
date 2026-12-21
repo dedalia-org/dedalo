@@ -199,8 +199,8 @@
 			"file": "test/unit/import_scc_tripwire.test.ts",
 			"kind": "outcome",
 			"tier": "hermetic",
-			"invariant": "No static value-import SCC of size >1 (S2-20; allowlist empty)",
-			"findings": ["S2-20"],
+			"invariant": "No static value-import SCC of size >1 (S2-20; allowlist empty); src/core/concepts/guards.ts is a zero-import leaf (Q5.8)",
+			"findings": ["Q5.8", "S2-20"],
 			"chokepoint": "src/server.ts"
 		},
 		{
@@ -1603,8 +1603,8 @@
 			"file": "test/unit/dead_module_tripwire.test.ts",
 			"kind": "structural",
 			"tier": "hermetic",
-			"invariant": "EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT; NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**/js` (2026-12-20, plan Q6.1/Q6.2/Q6.4, audit P3-25/P3-27).",
-			"findings": ["P3-25", "P3-27", "Q6.1", "Q6.2", "Q6.4"]
+			"invariant": "EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT; NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**/js`; ONE OBJECT-GUARD LEAF (`src/core/concepts/guards.ts`) (2026-12-20, plan Q5.8/Q6.1/Q6.2/Q6.4, audit P3-25/P3-27).",
+			"findings": ["P3-25", "P3-27", "Q5.8", "Q6.1", "Q6.2", "Q6.4"]
 		},
 		{
 			"id": "knip_unused_export_census",

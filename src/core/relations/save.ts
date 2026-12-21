@@ -35,6 +35,7 @@
  */
 
 import { getComponentModel, isLangSlicedKey, isMonovalueModel } from '../components/registry.ts';
+import { isObjectLike } from '../concepts/guards.ts';
 import { compareLocators, isLocatorInArray } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -1513,7 +1514,7 @@ function duplicateReason(
  * key are NOT identity: a re-persist legitimately rewrites them.
  */
 export function sameRelationLink(a: unknown, b: unknown, translatable: boolean): boolean {
-	if (!isRecord(a) || !isRecord(b)) return false;
+	if (!isObjectLike(a) || !isObjectLike(b)) return false;
 	if (isDataframeEntry(a) || isDataframeEntry(b)) return dataframeEntriesEqual(a, b);
 	return (
 		compareLocators(a as never, b as never, ['section_tipo', 'section_id']) &&
@@ -1545,7 +1546,7 @@ export class RelationLinkIndex {
 	}
 
 	add(item: unknown): void {
-		if (!isRecord(item)) return;
+		if (!isObjectLike(item)) return;
 		const key = relationLinkKey(item, this.translatable);
 		const bucket = this.#buckets.get(key);
 		if (bucket === undefined) this.#buckets.set(key, [item]);
@@ -1554,7 +1555,7 @@ export class RelationLinkIndex {
 
 	/** The FIRST indexed item sameRelationLink calls equal to `candidate`, if any. */
 	find(candidate: unknown): Record<string, unknown> | undefined {
-		if (!isRecord(candidate)) return undefined;
+		if (!isObjectLike(candidate)) return undefined;
 		return this.#buckets
 			.get(relationLinkKey(candidate, this.translatable))
 			?.find((item) => sameRelationLink(item, candidate, this.translatable));
@@ -1610,7 +1611,7 @@ class CapScopeCounts {
 
 	add(item: unknown): void {
 		this.#all += 1;
-		if (!isRecord(item)) return;
+		if (!isObjectLike(item)) return;
 		const key = capScopeKey(item.main_component_tipo, item.id_key);
 		this.#byScope.set(key, (this.#byScope.get(key) ?? 0) + 1);
 	}
@@ -1643,10 +1644,6 @@ const LINK_SCALARS_TRANSLATABLE = [...LINK_SCALARS, 'lang'] as const;
 
 function linkScalar(raw: unknown): string {
 	return isAbsent(raw) ? '' : String(raw);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object';
 }
 
 /**

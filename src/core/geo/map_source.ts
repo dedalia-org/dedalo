@@ -1,3 +1,4 @@
+import { isJsonObject } from '../concepts/guards.ts';
 /**
  * A MAP SOURCE — one entry of `sources` on a component_geolocation entry
  * (WC-2026-11-06-geolocation-map-sources-legend): the description of a tile
@@ -44,7 +45,6 @@ import {
 	checkPlainText,
 	checkPositiveInteger,
 	fail,
-	isRecord,
 	pass,
 	strayKey,
 } from './checked.ts';
@@ -154,7 +154,7 @@ function checkTransparent(raw: unknown, where: string): Checked<boolean> {
 
 /** The six WMS values. `styles` and `transparent` default; the other four are required. */
 function checkWmsParams(raw: unknown, where: string): Checked<WmsParams> {
-	if (!isRecord(raw)) return fail(`${where}: must be an object`);
+	if (!isJsonObject(raw)) return fail(`${where}: must be an object`);
 	const stray = strayKey(raw, WMS_PARAM_KEYS);
 	if (stray !== null) return fail(`${where}: unknown key ${JSON.stringify(stray).slice(0, 60)}`);
 	const parts = allOk([
@@ -198,7 +198,7 @@ function zoomRange(
 /** `{}` or `{min_zoom?, max_zoom?}`; an absent `params` is `{}`. */
 function checkXyzParams(raw: unknown, where: string): Checked<XyzParams> {
 	if (raw === undefined || raw === null) return pass({});
-	if (!isRecord(raw)) return fail(`${where}: must be an object`);
+	if (!isJsonObject(raw)) return fail(`${where}: must be an object`);
 	const stray = strayKey(raw, XYZ_PARAM_KEYS);
 	if (stray !== null) return fail(`${where}: unknown key ${JSON.stringify(stray).slice(0, 60)}`);
 	const bounds = allOk([
@@ -218,7 +218,7 @@ function checkSourceFrame(
 	raw: unknown,
 	where: string,
 ): Checked<{ source: Record<string, unknown>; type: MapSourceType }> {
-	if (!isRecord(raw)) return fail(`${where}: must be an object`);
+	if (!isJsonObject(raw)) return fail(`${where}: must be an object`);
 	const stray = strayKey(raw, SOURCE_KEYS);
 	if (stray !== null) return fail(`${where}: unknown key ${JSON.stringify(stray).slice(0, 60)}`);
 	const type = oneOf(MAP_SOURCE_TYPES, raw.type, `${where}.type`);
@@ -313,6 +313,6 @@ function servedSource(source: Record<string, unknown>): Record<string, unknown> 
  */
 export function servedMapSources(stored: unknown): Record<string, unknown>[] | null {
 	if (!Array.isArray(stored)) return null;
-	const served = stored.filter(isRecord).map(servedSource);
+	const served = stored.filter(isJsonObject).map(servedSource);
 	return served.length === 0 ? null : served;
 }

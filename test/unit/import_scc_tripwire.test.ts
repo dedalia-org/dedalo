@@ -33,6 +33,9 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import type { AstNode } from '../helpers/ast_walk.ts';
+import { walkAst } from '../helpers/ast_walk.ts';
+import { parseModule } from '../helpers/door_census.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 
@@ -132,6 +135,27 @@ function findSccs(graph: Map<string, Set<string>>): string[][] {
 	return sccs;
 }
 
+function moduleImportDeps(file: string, source: string): string[] {
+	const parsed = parseModule(file, source);
+	const program = (parsed.program ?? parsed) as AstNode;
+	const deps: string[] = [];
+	walkAst(program, [], (node: AstNode) => {
+		if (node.type === 'ImportDeclaration') {
+			deps.push(`import ${(node.source as AstNode).value}`);
+		} else if (
+			(node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') &&
+			node.source
+		) {
+			deps.push(`re-export ${(node.source as AstNode).value}`);
+		} else if (node.type === 'ImportExpression') {
+			deps.push('dynamic import()');
+		} else if (node.type === 'CallExpression' && (node.callee as AstNode).type === 'Import') {
+			deps.push('dynamic import()');
+		}
+	});
+	return deps;
+}
+
 describe('static-import SCC tripwire (S2-20)', () => {
 	const sccs = findSccs(buildGraph()).map((component) =>
 		component.map((f) => f.slice(ROOT.length + 1)).sort(),
@@ -154,5 +178,18 @@ describe('static-import SCC tripwire (S2-20)', () => {
 		const present = new Set(sccs.map((component) => component.join(' | ')));
 		const stale = [...ALLOWLISTED_SCCS].filter((signature) => !present.has(signature));
 		expect(stale).toEqual([]);
+	});
+
+	test('src/core/concepts/guards.ts is a strict zero-import leaf (Q5.8)', () => {
+		const guardsPath = 'src/core/concepts/guards.ts';
+		const guardsSource = readFileSync(join(ROOT, guardsPath), 'utf8');
+		expect(moduleImportDeps('probe.ts', "import { x } from './x.ts';")).toEqual(['import ./x.ts']);
+		expect(moduleImportDeps('probe.ts', "export { x } from './x.ts';")).toEqual([
+			're-export ./x.ts',
+		]);
+		expect(moduleImportDeps('probe.ts', "const m = import('./x.ts'); void m;")).toEqual([
+			'dynamic import()',
+		]);
+		expect(moduleImportDeps(guardsPath, guardsSource)).toEqual([]);
 	});
 });

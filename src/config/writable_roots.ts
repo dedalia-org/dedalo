@@ -34,6 +34,7 @@
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
+import { isJsonObject } from '../core/concepts/guards.ts';
 import { INSTANCE_PATTERN } from '../core/install/instance_name.ts';
 import { RUNTIME_PATH_CENSUS } from '../core/install/runtime_paths.ts';
 import { projectRoot, readEnv } from './env.ts';
@@ -142,15 +143,11 @@ export function parseWritableRootsManifest(text: string): WritableRootsManifest 
 /** The manifest's `planned` map ({} when absent — a pre-RCD-33 manifest), or null when it is not one. */
 function parsePlanned(value: unknown): Record<string, string> | null {
 	if (value === undefined) return {};
-	if (!isPlainObject(value)) return null;
+	if (!isJsonObject(value)) return null;
 	const entries = Object.entries(value);
 	return entries.every(([, path]) => isAbsolutePath(path))
 		? Object.fromEntries(entries as [string, string][])
 		: null;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isAbsolutePath(value: unknown): value is string {

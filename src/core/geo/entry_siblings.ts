@@ -1,3 +1,4 @@
+import { isJsonObject } from '../concepts/guards.ts';
 /**
  * The SHAPE check of an entry's sibling keys — `sources` and `legend` — for the
  * doors that hold a value before it has a record: the CSV/JSON import conform
@@ -15,7 +16,7 @@
  * the same bytes as one that omits it.
  */
 
-import { type Checked, isRecord, pass } from './checked.ts';
+import { type Checked, pass } from './checked.ts';
 import { isEmptyLegend, type MapLegend, servedMapLegend, validateMapLegend } from './map_legend.ts';
 import { type MapSourceBody, servedMapSources, validateMapSources } from './map_source.ts';
 
@@ -76,7 +77,7 @@ export function hasEntrySiblings(siblings: EntrySiblings): boolean {
  * overwhelming case costs one property lookup. Never mutates its argument.
  */
 export function servedGeoEntry(entry: unknown, mode: string): unknown {
-	if (!isRecord(entry) || !('sources' in entry || 'legend' in entry)) return entry;
+	if (!isJsonObject(entry) || !('sources' in entry || 'legend' in entry)) return entry;
 	const { sources, legend, ...served } = entry;
 	return mode === 'list' ? served : withServedMapDefinition(served, sources, legend);
 }

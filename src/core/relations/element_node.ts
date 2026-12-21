@@ -109,6 +109,7 @@
 import { SELF_SENTINEL } from '../concepts/ddo.ts';
 import { configOwnerOf, type EmitRow } from '../concepts/emit_row.ts';
 import { type GoverningDdo, isGoverningDdo } from '../concepts/governing_ddo.ts';
+import { isObjectLike } from '../concepts/guards.ts';
 import type { StoredSectionId } from '../concepts/locator.ts';
 import type { ApiNotice } from '../errors/schema.ts';
 import type { Principal } from '../security/permissions.ts';
@@ -281,15 +282,11 @@ function withGoverningLimit(
 	if (limit === null) return [...config];
 	return config.map((item) => {
 		const sqo = item.sqo;
-		return { ...item, sqo: { ...(isPlainObject(sqo) ? sqo : {}), limit } } as InjectableConfigItem;
+		return { ...item, sqo: { ...(isObjectLike(sqo) ? sqo : {}), limit } } as InjectableConfigItem;
 	});
 }
 
 /** A non-null object (an sqo / show / sqo_config block). */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object';
-}
-
 /** Every walkable ddo of one slot block's ddo_map. */
 function slotDdos(block: unknown): (Record<string, unknown> & { tipo: string })[] {
 	const map = (block as { ddo_map?: unknown } | null | undefined)?.ddo_map;
@@ -362,7 +359,7 @@ function dataChildDdo(ownerTipo: string, child: GoverningDdo): GoverningDdo {
 	const governing: [string, unknown, boolean][] = [
 		['view', child.view, typeof child.view === 'string'],
 		['parent_grouper', child.parent_grouper, typeof child.parent_grouper === 'string'],
-		['properties', child.properties, isPlainObject(child.properties)],
+		['properties', child.properties, isObjectLike(child.properties)],
 	];
 	for (const [name, value, valid] of governing) {
 		if (valid) ddo[name] = value;

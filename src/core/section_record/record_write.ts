@@ -205,6 +205,7 @@
 
 import { incrementCounter } from '../api/counter_store.ts';
 import { canonicalEquals, canonicalJson } from '../concepts/canonical_json.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { ACTIVITY_SECTION_TIPO, AUDIT_TIPOS } from '../concepts/section.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../db/matrix.ts';
@@ -739,7 +740,7 @@ function derivedItemAddress(item: unknown): string {
 
 /** One stored item vs the item written at its address, the save path's own rewrites set aside. */
 function sameDerivedItem(stored: unknown, written: unknown): boolean {
-	if (!isPlainItem(stored) || !isPlainItem(written))
+	if (!isJsonObject(stored) || !isJsonObject(written))
 		return canonicalJson(stored) === canonicalJson(written);
 	const project = (item: Record<string, unknown>) => {
 		const projected: Record<string, unknown> = { ...item };
@@ -753,10 +754,6 @@ function sameDerivedItem(stored: unknown, written: unknown): boolean {
 		return canonicalJson(projected);
 	};
 	return project(stored) === project(written);
-}
-
-function isPlainItem(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** §3k — the typed refusal of a hand write that changes a covered slot's items (counted). */

@@ -27,7 +27,7 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/boundary_seam_tripwire.test.ts | structural | hermetic | core→diffusion seam grows facade-only (S3-02) — scans non-diffusion src/ AND tools/ (a tool's server module is a peer of core); tools… |
 | test/unit/coex_tag_tripwire.test.ts | structural | hermetic | POST-CUTOVER form (2026-07-11): the live COEX inventory stays EMPTY forever — no `COEX` tag in src/ or tools/, because the PHP engine is… |
 | test/unit/descriptor_completeness_tripwire.test.ts | outcome | hermetic | Component descriptors declare required facets (S2-26) |
-| test/unit/import_scc_tripwire.test.ts | outcome | hermetic | No static value-import SCC of size >1 (S2-20; allowlist empty) |
+| test/unit/import_scc_tripwire.test.ts | outcome | hermetic | No static value-import SCC of size >1 (S2-20; allowlist empty); src/core/concepts/guards.ts is a zero-import leaf (Q5.8) |
 | test/unit/ws_a_tripwires.test.ts | structural | hermetic | TOTAL — json_codec at jsonb binds — COLUMN-shaped (GATE-18, P1-15): every placeholder ($n or `${…}`) that feeds a MATRIX_JSONB_COLUMNS… |
 | test/unit/client_serving.test.ts | outcome | hermetic | client/ serving contract SINCE THE CUTOVER: SELF-CONSISTENCY — assets serve byte-identical to the TS-owned `client/` tree on disk at the… |
 | test/unit/client_libs_tripwire.test.ts | structural | hermetic | Third-party client libs (2026-07-12): every `lib/…` URL the client/tools source references resolves 200 with real bytes, and every… |
@@ -187,7 +187,7 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/authoritative_reader_registry.test.ts | outcome | hermetic | An AUTHORITATIVE reader is listed with the fault-injection test that proves it (2026-12-20, plan… |
 | test/unit/peer_boot_closure_tripwire.test.ts | spelling | hermetic | The PEERS (`src/ai/`, `src/diffusion/`, `src/external/`) cost nothing at boot: core reaches each only lazily, through its `<peer>/api/`… |
 | test/unit/pg_quote_tripwire.test.ts | spelling | hermetic | POSTGRES SQL TEXT IS QUOTED IN ONE PLACE (2026-12-20, plan Q5.6, audit P3-27). |
-| test/unit/dead_module_tripwire.test.ts | structural | hermetic | EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT; NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**/js` (2026-12-20, plan Q6.1/Q6.2/Q6.4, audit P3-25/P3-27). |
+| test/unit/dead_module_tripwire.test.ts | structural | hermetic | EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT; NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**/js`; ONE OBJECT-GUARD LEAF (`src/core/concepts/guards.ts`) (2026-12-20, plan Q5.8/Q6.1/Q6.2/Q6.4, audit P3-25/P3-27). |
 | test/unit/knip_unused_export_census.test.ts | structural | hermetic | EVERY PRODUCTION EXPORT IS REACHED BY PRODUCTION CODE (2026-12-20, plan Q6.3, audit P3-25). |
 | test/unit/error_taxonomy_tripwire.test.ts | structural | db | TOTALITY — The closed error vocabulary and the ONE-PRODUCER LAW hold across the whole tree (2026-08-15, P1 exit of the error-taxonomy |
 | test/unit/client_error_contract_tripwire.test.ts | structural | hermetic | TOTAL — Client half of envelope v2 (ERRORS_SPEC §3-4; scripts/client_compat_census.ts): one transport and outcome checks. |

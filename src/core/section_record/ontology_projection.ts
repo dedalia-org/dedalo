@@ -110,6 +110,7 @@
  * accessor, the parser and the pure tld rules.
  */
 
+import { isObjectLike } from '../concepts/guards.ts';
 import {
 	type DdOntologyNode,
 	deleteDdOntologyNode,
@@ -471,19 +472,15 @@ function toleratedKind(error: unknown): 'refused' | 'held' | null {
 	return null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object';
-}
-
 /** The ontology42 items of an override's relation image ([] when there are none). */
 function overrideItems(relationImage: unknown): unknown[] {
-	const items = isRecord(relationImage) ? relationImage[ONTOLOGY_OVERWRITE] : undefined;
+	const items = isObjectLike(relationImage) ? relationImage[ONTOLOGY_OVERWRITE] : undefined;
 	return Array.isArray(items) ? items : [];
 }
 
 /** The governed record one ontology42 locator addresses, or null. */
 function overrideTarget(item: unknown): OntologyNodeAddress | null {
-	if (!isRecord(item)) return null;
+	if (!isObjectLike(item)) return null;
 	const { section_tipo: sectionTipo, section_id: sectionId } = item;
 	const idShaped = typeof sectionId === 'number' || typeof sectionId === 'string';
 	return typeof sectionTipo === 'string' && idShaped

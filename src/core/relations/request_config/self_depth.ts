@@ -54,6 +54,7 @@
  * answers "is this ddo refused, and with which notice".
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import { specOf } from '../../errors/registry.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
@@ -102,7 +103,7 @@ const SELF_ONLY: SelfSplit = { namesSelf: true, rest: null };
 
 /** A source-array entry: a plain object (`{source, value}`), not a string or a list. */
 function isSourceEntry(entry: unknown): entry is { source?: unknown; value?: unknown } {
-	return entry !== null && typeof entry === 'object' && !Array.isArray(entry);
+	return isJsonObject(entry);
 }
 
 /**

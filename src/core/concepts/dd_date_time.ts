@@ -10,6 +10,8 @@
  */
 
 /** Sparse dd_date fields (PHP core/common/class.dd_date.php — nulls omitted). */
+import { isObjectLike } from './guards.ts';
+
 export interface DdDate {
 	year?: number;
 	month?: number;
@@ -78,16 +80,12 @@ export function withDedaloTime(date: DdDate): DdDate {
  * without it a stored date can't be ordered or range-filtered.
  */
 export function addTimeToDateItem(item: unknown): void {
-	if (!isObject(item)) return;
+	if (!isObjectLike(item)) return;
 	const container = item as { period?: DdDate | null; start?: DdDate | null; end?: DdDate | null };
 	for (const date of [container.period, container.start, container.end]) {
-		if (isDate(date) && isObject(date)) stampTime(date);
+		if (isDate(date) && isObjectLike(date)) stampTime(date);
 	}
 	if ((item as DdDate).hour !== undefined) stampTime(item as DdDate);
-}
-
-function isObject(value: unknown): value is object {
-	return value !== null && typeof value === 'object';
 }
 
 function isDate(value: DdDate | null | undefined): value is DdDate {
@@ -128,7 +126,7 @@ export function ddDateRefusal(date: Readonly<Record<string, unknown>>): string |
 export function ddDateItemRefusal(item: Readonly<Record<string, unknown>>): string | null {
 	for (const key of ['period', 'start', 'end'] as const) {
 		const container = item[key];
-		if (!isObject(container)) continue;
+		if (!isObjectLike(container)) continue;
 		const why = ddDateRefusal(container as Record<string, unknown>);
 		if (why !== null) return `'${key}': ${why}`;
 	}
