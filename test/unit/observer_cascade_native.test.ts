@@ -92,10 +92,10 @@ import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { recordTimeMachine } from '../../src/core/db/time_machine.ts';
 import * as related from '../../src/core/relations/related.ts';
 import { dbTimestamp } from '../../src/core/section/record/create_record.ts';
+import { MAX_CASCADE_DEPTH } from '../../src/core/section/record/observer_limits.ts';
 import {
 	type CascadeGuard,
 	emitCascadeHop,
-	MAX_CASCADE_DEPTH,
 	propagateToObservers,
 	recomputeMirrorAndHop,
 	resaveObserverThroughSaveRules,

@@ -108,10 +108,10 @@ import { buildOrderPath } from '../../src/core/search/order_path.ts';
 import { readComponentData } from '../../src/core/section/read.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
+import { MAX_CASCADE_DEPTH } from '../../src/core/section/record/observer_limits.ts';
 import { getObserverSubscriptions } from '../../src/core/section/record/observer_subscriptions.ts';
 import {
 	type CascadeGuard,
-	MAX_CASCADE_DEPTH,
 	propagateToObservers,
 	recomputeExternalRelation,
 	resaveObserverThroughSaveRules,

@@ -52,11 +52,9 @@ import { timeMachineHighWater } from '../../src/core/db/time_machine.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
+import { MAX_CASCADE_DEPTH } from '../../src/core/section/record/observer_limits.ts';
 import { getObserverSubscriptions } from '../../src/core/section/record/observer_subscriptions.ts';
-import {
-	applyRefreshDataClear,
-	MAX_CASCADE_DEPTH,
-} from '../../src/core/section/record/observers.ts';
+import { applyRefreshDataClear } from '../../src/core/section/record/observers.ts';
 import {
 	isObservedChangeOrigin,
 	OBSERVED_CHANGE_ORIGINS,

@@ -541,17 +541,13 @@
 				"src/core/section/record/observers.ts -> src/core/components/component_info/widgets/registry.ts",
 				"src/core/section/record/observers.ts -> src/core/components/component_info/widgets/widget_common.ts",
 				"src/core/section/record/observers.ts -> src/core/components/registry.ts",
-				"src/core/section/record/observers.ts -> src/core/ontology/resolver.ts",
 				"src/core/section/record/observers.ts -> src/core/relations/dataframe_slots.ts",
 				"src/core/section/record/observers.ts -> src/core/relations/related.ts",
 				"src/core/section/record/observers.ts -> src/core/relations/save.ts",
 				"src/core/section/record/observers.ts -> src/core/search/search_statement.ts",
 				"src/core/section/record/observers.ts -> src/core/search/sql_assembler.ts",
 				"src/core/section/record/observers.ts -> src/core/section/record/external_laws/classify.ts",
-				"src/core/section/record/observers.ts -> src/core/section/record/external_laws/inverse_search.ts",
-				"src/core/section/record/observers.ts -> src/core/section/record/external_laws/merge.ts",
 				"src/core/section/record/observers.ts -> src/core/section/record/external_laws/resolvers.ts",
-				"src/core/section/record/observers.ts -> src/core/section_record/index.ts",
 				"src/core/section/record/observers.ts -> src/core/section_record/obligation_ledger.ts",
 				"src/core/section/record/record_defaults.ts -> src/core/components/registry.ts",
 				"src/core/section/record/record_defaults.ts -> src/core/ontology/resolver.ts",
@@ -586,7 +582,6 @@
 				"src/core/section_record/record_write.ts -> src/core/relations/save.ts",
 				"src/core/section_record/record_write.ts -> src/core/section/record/declared_components.ts",
 				"src/core/section_record/record_write.ts -> src/core/section/record/external_laws/classify.ts",
-				"src/core/section_record/record_write.ts -> src/core/section/record/observers.ts",
 				"src/core/section_record/record_write.ts -> src/core/security/recovery_email_change.ts",
 				"src/core/section_record/record_write.ts -> src/core/security/revocation.ts",
 				"src/core/section_record/record_write.ts -> src/core/security/root_password_guard.ts",
@@ -664,7 +659,7 @@
 	"summary": {
 		"components": 4,
 		"members": 259,
-		"lazy_edges": 374
+		"lazy_edges": 369
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",

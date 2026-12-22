@@ -107,6 +107,7 @@ import {
 	type RequestLangs,
 	runWithRequestLangs,
 } from '../resolve/request_lang.ts';
+import { MAX_CASCADE_DEPTH } from '../section/record/observer_limits.ts';
 import type { CascadeGuard } from '../section/record/observers.ts';
 import type { Principal } from '../security/permissions.ts';
 import { currentPrincipal, runWithRequestContext } from '../security/request_context.ts';
@@ -460,8 +461,7 @@ function isVerbatimDeclaration(observed: LedgerObserved): boolean {
 }
 
 /** A fresh root guard (the propagation's own root shape, one chain label). */
-async function rootGuard(label: string): Promise<CascadeGuard> {
-	const { MAX_CASCADE_DEPTH } = await import('../section/record/observers.ts');
+function rootGuard(label: string): CascadeGuard {
 	return {
 		depth: 0,
 		maxDepth: MAX_CASCADE_DEPTH,
@@ -490,7 +490,7 @@ async function transactionGuard(): Promise<CascadeGuard> {
 	const memo = getTransactionMemo();
 	const existing = memo?.get(LEDGER_GUARD) as CascadeGuard | undefined;
 	if (existing !== undefined) return existing;
-	const guard = await rootGuard('ledger:transaction');
+	const guard = rootGuard('ledger:transaction');
 	memo?.set(LEDGER_GUARD, guard);
 	return guard;
 }
@@ -559,10 +559,7 @@ export async function enqueueObservedChange(
 		if (!(await spilledPastBudget(entry))) await queueInTransaction(entry);
 		return;
 	}
-	const guard = markEntry(
-		entry,
-		await rootGuard(`ledger:${target.sectionTipo}/${target.sectionId}`),
-	);
+	const guard = markEntry(entry, rootGuard(`ledger:${target.sectionTipo}/${target.sectionId}`));
 	if (!owesPropagation(entry)) return;
 	await settleEntry(entry, guard, { ...(await persistInline(entry)), attempts: 1 });
 }
@@ -1317,7 +1314,7 @@ async function replayPage(
 
 /** A replay's guard (CascadeGuard.replay: the refresh_data clear is TM-guarded). */
 async function replayGuard(group: string): Promise<CascadeGuard> {
-	const guard = await rootGuard(`ledger:replay:${group}`);
+	const guard = rootGuard(`ledger:replay:${group}`);
 	guard.replay = { sinceTmId: 0 };
 	return guard;
 }
@@ -1613,7 +1610,7 @@ export async function deferObserverRecomputes(
 	// A recompute writes no slot of its record before it runs: nothing to mark.
 	spill.marked = true;
 	incrementCounter('observers_recompute_deferred', targets.length);
-	const guard = await rootGuard(`ledger:deferred:${String(spill.group)}`);
+	const guard = rootGuard(`ledger:deferred:${String(spill.group)}`);
 	await handDeferredGroup(guard, spill, actor);
 	return spilledRange(spill);
 }

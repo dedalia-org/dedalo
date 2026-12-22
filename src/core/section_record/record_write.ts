@@ -225,6 +225,10 @@ import { machineNameScope } from '../ontology/machine_name_rules.ts';
 import { componentDeclaresOrder, sortByDeclaredOrder } from '../relations/order_locators.ts';
 import type { RelationSearchLaw } from '../relations/save.ts';
 import { auditDateItem, auditUserLocator } from '../section/record/create_record.ts';
+import {
+	coveredExternalObserverOrder,
+	isCoveredExternalObserverTipo,
+} from '../section/record/external_laws/resolvers.ts';
 import type { AfterCredentialWrite } from '../security/recovery_email_change.ts';
 import {
 	assertAddedLocatorTargetsLive,
@@ -578,10 +582,9 @@ interface KeyWriteMode {
 
 /** The COVERED OBSERVER slots among a savePath's relation keys (a restored past derivation). */
 async function coveredSlotKeys(savePath: readonly SavePathItem[]): Promise<string[]> {
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
 	const slots: string[] = [];
 	for (const item of savePath) {
-		if (item.column === 'relation' && (await isCoveredObserverTipo(item.key))) {
+		if (item.column === 'relation' && (await isCoveredExternalObserverTipo(item.key))) {
 			slots.push(item.key);
 		}
 	}
@@ -641,13 +644,12 @@ async function assertGuardedKeys(
 	door: string,
 	befores: ReadonlyMap<string, unknown[]>,
 ): Promise<void> {
-	const { coveredObserverOrder } = await import('../section/record/observers.ts');
 	for (const item of savePath) {
 		if (!isGuardedRelationItem(item, guarded)) continue;
 		const before =
 			befores.get(keySlot(item.column, item.key)) ?? (await lockedKeyImage(target, item, door));
 		// A guarded key IS covered; a law that stopped classifying mid-request reads as the strict order.
-		const order = (await coveredObserverOrder(item.key)) ?? 'desired';
+		const order = (await coveredExternalObserverOrder(item.key)) ?? 'desired';
 		if (coveredSlotWriteKept(before, asItems(item.value), order)) continue;
 		throw derivedSlotRefusal(target, item.key, door);
 	}
@@ -782,8 +784,7 @@ export async function assertNotCoveredSlot(
 	door: string,
 ): Promise<void> {
 	if (column !== 'relation') return;
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
-	if (await isCoveredObserverTipo(tipo)) throw derivedSlotRefusal(target, tipo, door);
+	if (await isCoveredExternalObserverTipo(tipo)) throw derivedSlotRefusal(target, tipo, door);
 }
 
 /**
@@ -2089,10 +2090,9 @@ async function coveredSlotsOf(
 	relation: Record<string, unknown>,
 	extra: Record<string, unknown> = {},
 ): Promise<string[]> {
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
 	const covered: string[] = [];
 	for (const tipo of new Set([...Object.keys(relation), ...Object.keys(extra)])) {
-		if (await isCoveredObserverTipo(tipo)) covered.push(tipo);
+		if (await isCoveredExternalObserverTipo(tipo)) covered.push(tipo);
 	}
 	return covered;
 }
@@ -2532,10 +2532,9 @@ export async function prepareBirthColumns(
  */
 async function declaredCoveredSlots(sectionTipo: string): Promise<string[]> {
 	const { declaredSectionComponents } = await import('../section/record/declared_components.ts');
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
 	const slots: string[] = [];
 	for (const component of await declaredSectionComponents(sectionTipo)) {
-		if (await isCoveredObserverTipo(component.tipo)) slots.push(component.tipo);
+		if (await isCoveredExternalObserverTipo(component.tipo)) slots.push(component.tipo);
 	}
 	return slots;
 }

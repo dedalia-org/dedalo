@@ -45,9 +45,9 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { MAX_CASCADE_DEPTH } from '../../src/core/section/record/observer_limits.ts';
 import {
 	type CascadeGuard,
-	MAX_CASCADE_DEPTH,
 	recomputeMirrorAndHop,
 	refreshExternalMirror,
 } from '../../src/core/section/record/observers.ts';

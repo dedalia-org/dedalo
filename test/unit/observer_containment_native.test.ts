@@ -22,9 +22,9 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { MAX_CASCADE_DEPTH } from '../../src/core/section/record/observer_limits.ts';
 import {
 	type CascadeGuard,
-	MAX_CASCADE_DEPTH,
 	propagateToObservers,
 } from '../../src/core/section/record/observers.ts';
 

@@ -123,20 +123,27 @@ import { mayDeclareOrder } from '../../relations/order_locators.ts';
 // type-only: erased at build (no relations↔section value cycle).
 import type { RelatedClassMemo } from '../../relations/related.ts';
 // static: section_record/index.ts reaches this module through no static import (lazy_scc leg C)
-import { applyKeySaveRules, persistObserverResaveKeys } from '../../section_record/index.ts';
+import {
+	applyKeySaveRules,
+	hiIndexDisagrees,
+	persistObserverMirrorKeys,
+	persistObserverResaveKeys,
+	persistRefreshedMirrorKeys,
+	removedLocators,
+} from '../../section_record/index.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { dbTimestamp } from './create_record.ts';
-// external_laws/: the law registry (classify / resolvers / compute) is reached
-// ONLY by dynamic import on the compute path. Static imports from it are
-// type-only, except types.ts — an import-free leaf (constants + types), the one
-// module of the directory this file may import by value (no cycle can form
-// through it; import_scc_tripwire guards the rest).
-import type { ObservableTarget } from './external_laws/inverse_search.ts';
+// external_laws/: inverse_search.ts and merge.ts are already re-exported below
+// (no static cycle back); the remaining law modules (classify / resolvers) are
+// reached by dynamic import below, except types.ts (import-free leaf).
+import { equivalenceClassesMoved, type ObservableTarget } from './external_laws/inverse_search.ts';
+import { mergeMirror } from './external_laws/merge.ts';
 import {
 	EXTERNAL_REFERENCES_FREEZE,
 	type ExternalLawRefusalReason,
 	type StoredLocator,
 } from './external_laws/types.ts';
+import { MAX_CASCADE_DEPTH } from './observer_limits.ts';
 import {
 	entryServerBlock,
 	getObserverSubscriptions,
@@ -363,10 +370,6 @@ function generationsOf(guard: CascadeGuard): CascadeGenerations {
 	guard.generations ??= { seq: 0, recomputedAt: new Map(), emittedAt: new Map() };
 	return guard.generations;
 }
-
-/** The depth ceiling — a backstop over a measured depth-≤2 graph. Exported
- * for the depth-budget gate in observer_cascade_native.test.ts. */
-export const MAX_CASCADE_DEPTH = 8;
 
 /**
  * Mark a hop visited (and its emission generation) for the cascade — and hand
@@ -1141,7 +1144,6 @@ async function recomputeEdgeTargets(
 	};
 	await pass({ classes });
 	if (classes.size === 0) return;
-	const { equivalenceClassesMoved } = await import('./external_laws/inverse_search.ts');
 	if (!(await equivalenceClassesMoved(classes))) return;
 	incrementCounter('observers_equivalence_class_moved');
 	// Not truth any more: the earlier recomputes read a class that moved.
@@ -1370,7 +1372,6 @@ async function hostsObserver(observerTipo: string, sectionTipo: string): Promise
  * registration (see collectExternalSeed).
  */
 async function isInfoObserverModel(observerTipo: string): Promise<boolean> {
-	const { getModelByTipo } = await import('../../ontology/resolver.ts');
 	const { getComponentModel } = await import('../../components/registry.ts');
 	const observerModel = await getModelByTipo(observerTipo);
 	if (observerModel === null) return false;
@@ -1964,17 +1965,6 @@ export async function isCoveredObserverTipo(tipo: string): Promise<boolean> {
 }
 
 /**
- * The same predicate, answering the covered law's MERGE ORDER ('stored' |
- * 'desired') or null when not covered — the record-write chokepoint's
- * derived-slot judge (§3k) reads it: a hand reorder survives only a 'stored'
- * law's recompute.
- */
-export async function coveredObserverOrder(tipo: string): Promise<'stored' | 'desired' | null> {
-	const { coveredExternalObserverOrder } = await import('./external_laws/resolvers.ts');
-	return coveredExternalObserverOrder(tipo);
-}
-
-/**
  * component_info observer recompute (PHP update_observer_data for a
  * use_db_data=false compute component — oracle-verified on scratch twins
  * 2026-07-10): resolve the target records, recompute the widgets per target,
@@ -2462,7 +2452,6 @@ export async function recomputeExternalRelation(
 		return { ...unchanged, targetNotHost: true };
 	}
 
-	const { mergeMirror } = await import('./external_laws/merge.ts');
 	const valueLaw = externalValueLawOf(law);
 	// The recompute law over one consistent snapshot, in PIECES so the
 	// degraded-value rule below decides what persists. The LAW reads the target
@@ -2482,7 +2471,6 @@ export async function recomputeExternalRelation(
 	// it drifted forever. So `merged` passes the same rules first — the compare
 	// then measures what a write would actually store
 	// (WC-2026-08-02-observer-relay-writes-nothing, addendum 2026-10-31).
-	const { applyKeySaveRules } = await import('../../section_record/index.ts');
 	const ruleTarget = { table, sectionTipo: targetSection, sectionId: targetId };
 	const asStored = async (value: unknown[]): Promise<unknown[]> =>
 		(await applyKeySaveRules(ruleTarget, observerTipo, value)) as unknown[];
@@ -2604,7 +2592,6 @@ export async function recomputeExternalRelation(
 			) {
 				return {};
 			}
-			const { persistObserverMirrorKeys } = await import('../../section_record/index.ts');
 			await persistObserverMirrorKeys(
 				{ table, sectionTipo: targetSection, sectionId: targetId },
 				[{ column: 'relation', key: observerTipo, value: existing }],
@@ -2712,9 +2699,6 @@ export async function recomputeExternalRelation(
 			};
 		}
 
-		const { persistObserverMirrorKeys, persistRefreshedMirrorKeys } = await import(
-			'../../section_record/index.ts'
-		);
 		const { removeDataframeDataById } = await import('../../relations/save.ts');
 		const target = { table, sectionTipo: targetSection, sectionId: targetId };
 		// The observer write tail (auditedObserverWrite — shared with the default
@@ -2747,7 +2731,6 @@ export async function recomputeExternalRelation(
 		});
 		// `after` = the full-law target (see the return contract). When drops
 		// were withheld the record actually holds existing+additions entries.
-		const { removedLocators } = await import('../../section_record/index.ts');
 		return {
 			changed: true,
 			before: existing.length,
@@ -2880,6 +2863,5 @@ async function legacyIndexDisagrees(
 	existing: readonly unknown[],
 	storedIndex: unknown,
 ): Promise<boolean> {
-	const { hiIndexDisagrees } = await import('../../section_record/index.ts');
 	return hiIndexDisagrees(observerTipo, existing, storedIndex);
 }
