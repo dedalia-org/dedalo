@@ -22,7 +22,9 @@
  * is serialised here is what the client receives (RCX-118).
  */
 
-import type { ApiError } from '../errors';
+import { MAX_RESULT_BYTES_PER_REQUEST } from '../constants';
+import { type ApiError, ResponseTooLargeError } from '../errors';
+import { insideRequestBudget } from '../security/request-budget';
 
 /**
  * Note the header precedence: the caller's headers are spread LAST, so a route can
@@ -31,7 +33,18 @@ import type { ApiError } from '../errors';
  * language was requested.
  */
 export function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(data), {
+  const serialized = JSON.stringify(data);
+  if (
+    status >= 200 &&
+    status < 300 &&
+    insideRequestBudget() &&
+    Buffer.byteLength(serialized, 'utf8') > MAX_RESULT_BYTES_PER_REQUEST
+  ) {
+    throw new ResponseTooLargeError(
+      `This response exceeds the maximum allowed size (${MAX_RESULT_BYTES_PER_REQUEST} UTF-8 bytes). Select fewer columns (fields) or reduce the page size (limit).`,
+    );
+  }
+  return new Response(serialized, {
     status,
     headers: { 'Content-Type': 'application/json', ...headers },
   });

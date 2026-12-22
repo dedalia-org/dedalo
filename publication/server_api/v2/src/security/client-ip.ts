@@ -14,7 +14,22 @@
  * one global limit shared by the whole internet.
  */
 
+import { isIP } from 'node:net';
 import { trustProxy, trustedProxyHops } from '../config';
+
+const MAX_IP_LENGTH = 64;
+
+function isValidIpToken(raw: string): boolean {
+  if (raw.length === 0 || raw.length > MAX_IP_LENGTH) return false;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x21 || code >= 0x7f) return false;
+  }
+  const stripped = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+  const zoneIdx = stripped.indexOf('%');
+  const bare = zoneIdx === -1 ? stripped : stripped.slice(0, zoneIdx);
+  return isIP(bare) !== 0;
+}
 
 const socketIps = new WeakMap<Request, string>();
 
@@ -83,5 +98,8 @@ export function clientIp(
   const index = chain.length - Math.max(1, hops);
   if (index < 0) return socket;
 
-  return chain[index] ?? socket;
+  const candidate = chain[index] ?? '';
+  // SEC7-049: accept only valid IP literals from X-Forwarded-For so oversized or
+  // spoofed tokens can never enter the rate-limiter map or forge log lines.
+  return isValidIpToken(candidate) ? candidate : socket;
 }

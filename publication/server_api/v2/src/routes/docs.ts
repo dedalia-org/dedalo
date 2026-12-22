@@ -29,8 +29,11 @@
  * problem+json. Documentation assets are not part of the data wire contract.
  */
 
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { config } from '../config';
 import { stripBasePath } from '../utils/base-path';
 import { binary, html, json, yaml } from '../utils/response';
@@ -126,28 +129,99 @@ function getPackagePath(packageName: string): string {
  *   subdirectory (e.g. `dist/browser/`), but no segment of it may come
  *   unfiltered from the URL.
  */
-function serveStaticFile(packageName: string, filename: string): Response {
-  // Second, independent traversal guard. extractAssetFilename already refused
-  // `..` from the URL, but callers compose onto its result, so this function
-  // does not assume the string it was handed is the one the URL produced.
+const gzipAsync = promisify(gzip);
+
+/** Strict per-renderer static asset allowlists (SEC7-045). No source maps, LICENSE, package.json, or index.html. */
+const SWAGGER_ALLOWED_ASSETS: ReadonlyMap<string, string> = new Map([
+  ['swagger-ui.css', 'swagger-ui.css'],
+  ['swagger-ui-bundle.js', 'swagger-ui-bundle.js'],
+  ['swagger-ui-standalone-preset.js', 'swagger-ui-standalone-preset.js'],
+]);
+
+const SCALAR_ALLOWED_ASSETS: ReadonlyMap<string, string> = new Map([
+  ['style.css', 'dist/style.css'],
+  ['standalone.js', 'dist/browser/standalone.js'],
+]);
+
+interface CachedStaticAsset {
+  readonly bytes: Uint8Array;
+  readonly gzipBytes: Uint8Array;
+  readonly etag: string;
+  readonly mimeType: string;
+}
+
+const staticAssetCache = new Map<string, Promise<CachedStaticAsset>>();
+
+function methodNotAllowedAssets(): Response {
+  return new Response(JSON.stringify({ error: 'Method not allowed', status: 405 }), {
+    status: 405,
+    headers: { 'Content-Type': 'application/json', Allow: 'GET, HEAD' },
+  });
+}
+
+function loadStaticAsset(packageName: string, relativePath: string, filename: string): Promise<CachedStaticAsset> {
+  const key = `${packageName}:${relativePath}`;
+  let cached = staticAssetCache.get(key);
+  if (cached === undefined) {
+    cached = (async () => {
+      const packageRoot = getPackagePath(packageName);
+      const filePath = join(packageRoot, relativePath);
+      const buf = await readFile(filePath);
+      const bytes = new Uint8Array(buf);
+      const gzipBytes = new Uint8Array(await gzipAsync(bytes));
+      const etag = `W/"${Bun.hash(bytes).toString(16)}"`;
+      return { bytes, gzipBytes, etag, mimeType: getMimeType(filename) };
+    })();
+    cached.catch(() => {
+      staticAssetCache.delete(key);
+    });
+    staticAssetCache.set(key, cached);
+  }
+  return cached;
+}
+
+async function serveAllowlistedAsset(
+  req: Request,
+  packageName: string,
+  allowlist: ReadonlyMap<string, string>,
+  filename: string,
+): Promise<Response> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return methodNotAllowedAssets();
+  }
   if (filename.includes('..')) {
     return json({ error: 'Invalid asset path', status: 400 }, 400);
   }
-
+  const relativePath = allowlist.get(filename);
+  if (relativePath === undefined) {
+    return json({ error: 'Asset not found', file: filename, status: 404 }, 404);
+  }
   try {
-    const packageRoot = getPackagePath(packageName);
-    const filePath = join(packageRoot, filename);
-
-    if (!existsSync(filePath)) {
+    const asset = await loadStaticAsset(packageName, relativePath, filename);
+    const headers: Record<string, string> = {
+      'Content-Type': asset.mimeType,
+      'Cache-Control': 'public, max-age=3600',
+      ETag: asset.etag,
+      Vary: 'Accept-Encoding',
+    };
+    const ifNoneMatch = req.headers.get('if-none-match');
+    if (ifNoneMatch) {
+      const norm = (t: string) => t.trim().replace(/^W\//, '');
+      if (ifNoneMatch.trim() === '*' || ifNoneMatch.split(',').some(t => norm(t) === norm(asset.etag))) {
+        return new Response(null, { status: 304, headers });
+      }
+    }
+    const useGzip = (req.headers.get('accept-encoding') ?? '').includes('gzip');
+    if (useGzip) headers['Content-Encoding'] = 'gzip';
+    if (req.method === 'HEAD') {
+      return new Response(null, { status: 200, headers });
+    }
+    const body = useGzip ? asset.gzipBytes : asset.bytes;
+    return new Response(body, { status: 200, headers });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return json({ error: 'Asset not found', file: filename, status: 404 }, 404);
     }
-
-    const content = readFileSync(filePath);
-    const mimeType = getMimeType(filename);
-    // binary() marks assets no-cache; they are also not a cacheable Content-Type
-    // for the ETag layer, so a `bun install` upgrade cannot serve a stale bundle.
-    return binary(content, mimeType);
-  } catch (error) {
     return json({ error: 'Failed to load asset', file: filename, status: 500 }, 500);
   }
 }
@@ -573,7 +647,7 @@ export async function handleSwaggerAssets(req: Request): Promise<Response> {
   const url = new URL(req.url);
   try {
     const filename = extractAssetFilename(url.pathname, '/docs/swagger/');
-    return underDocsPolicy(serveStaticFile('swagger-ui-dist', filename));
+    return underDocsPolicy(await serveAllowlistedAsset(req, 'swagger-ui-dist', SWAGGER_ALLOWED_ASSETS, filename));
   } catch {
     return json({ error: 'Invalid asset path', status: 400 }, 400);
   }
@@ -595,15 +669,7 @@ export async function handleScalarAssets(req: Request): Promise<Response> {
   const url = new URL(req.url);
   try {
     const filename = extractAssetFilename(url.pathname, '/docs/scalar/');
-
-    if (filename === 'style.css') {
-      return underDocsPolicy(serveStaticFile('@scalar/api-reference', 'dist/style.css'));
-    }
-    if (filename === 'standalone.js') {
-      return underDocsPolicy(serveStaticFile('@scalar/api-reference', 'dist/browser/standalone.js'));
-    }
-
-    return underDocsPolicy(serveStaticFile('@scalar/api-reference', `dist/browser/${filename}`));
+    return underDocsPolicy(await serveAllowlistedAsset(req, '@scalar/api-reference', SCALAR_ALLOWED_ASSETS, filename));
   } catch {
     return json({ error: 'Invalid asset path', status: 400 }, 400);
   }

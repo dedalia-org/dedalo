@@ -19,7 +19,7 @@
  */
 
 import { z } from 'zod';
-import { DEFAULT_LIMIT, DEFAULT_OFFSET, MAX_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_BATCH_QUERIES } from './constants';
+import { DEFAULT_LIMIT, DEFAULT_OFFSET, MAX_LIMIT, MAX_OFFSET, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_BATCH_QUERIES } from './constants';
 
 // A query string has no booleans — everything arrives as text — so the usual spellings are
 // mapped by hand. Note that an empty value counts as FALSE, so a bare `?count` (which
@@ -62,7 +62,7 @@ const langSchema = z.string().regex(/^lg-[a-z]{2,5}$/, 'Expected lg-xx format');
 
 // limit=0 is allowed: count-only requests skip the data query
 export const boundedLimit = z.coerce.number().int().min(0).max(MAX_LIMIT);
-export const boundedOffset = z.coerce.number().int().min(0);
+export const boundedOffset = z.coerce.number().int().min(0).max(MAX_OFFSET);
 // A section_id is a positive integer key, never a float and never negative.
 export const boundedSectionId = z.coerce.number().int().positive();
 // The excerpt bounds: each term becomes a regex scan and each occurrence copies a window
@@ -91,7 +91,7 @@ const offsetSchema = boundedOffset.default(DEFAULT_OFFSET);
  */
 export const mcpBounded = {
   limit: boundedLimit.optional().describe(`Maximum number of results (default: ${DEFAULT_LIMIT}, max: ${MAX_LIMIT}; a larger value is refused)`),
-  offset: boundedOffset.optional().describe('Number of results to skip (default: 0)'),
+  offset: boundedOffset.optional().describe(`Number of results to skip (default: 0, max: ${MAX_OFFSET})`),
   section_id: boundedSectionId.describe('Record section_id (a positive integer)'),
   max_characters: boundedMaxCharacters.optional().describe(`Maximum characters per fragment (default: ${DEFAULT_MAX_CHARACTERS}, 10-5000)`),
   max_occurrences: boundedMaxOccurrences.optional().describe(`Maximum fragments per term (default: ${DEFAULT_MAX_OCCURRENCES}, 1-10)`),

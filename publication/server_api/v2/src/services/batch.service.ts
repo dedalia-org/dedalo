@@ -14,6 +14,7 @@
  * thing this file must catch is the pre-dispatch validation it does itself.
  */
 
+import { config } from '../config';
 import type { BatchResponse, BatchResult } from '../db/types';
 import { TimeoutError, ValidationError } from '../errors';
 import { handleError } from '../middleware/error-handler';
@@ -123,43 +124,61 @@ const deadlineProblem = (routed: string): Response =>
  * (middleware/timeout.ts) — that race used to fire first and answer an envelope 504 that
  * threw the siblings' data away.
  */
+/** Maximum concurrent sub-queries executed per /batch request (SEC7-048). */
+export function batchConcurrencyLimit(): number {
+  return Math.max(1, Math.min(2, config.DB_POOL_MAX - 2));
+}
+
 export async function executeBatch(request: BatchRequest): Promise<BatchResponse> {
-  const results: BatchResult[] = await Promise.all(
-    request.queries.map(async (query: BatchQuery): Promise<BatchResult> => {
-      try {
-        const routed = routedBatchPath(query.path);
+  const results = new Array<BatchResult>(request.queries.length);
+  const concurrency = Math.min(batchConcurrencyLimit(), request.queries.length);
+  let nextIndex = 0;
 
-        // Raced against what is left of the request deadline (RCZ-185): past it, this
-        // sub-query is an inline 504 and its siblings keep their data.
-        const res = await untilRequestDeadline(
-          dispatchRouted('GET', routed, buildQueryString(query.params)),
-          () => deadlineProblem(routed),
-        );
-        const body = await res.json().catch(() => undefined);
+  async function runOne(index: number): Promise<void> {
+    const query = request.queries[index];
+    try {
+      const routed = routedBatchPath(query.path);
 
-        // The status is the inner route's, verbatim: a 404 for one unknown table sits next
-        // to its siblings' 200s. `data` holds the route's COMPLETE envelope, so a record
-        // list appears nested as `data.data` with its own `pagination`.
-        if (res.ok) {
-          return { id: query.id, status: res.status, data: body };
-        }
-        return { id: query.id, status: res.status, problem: body };
-      } catch (error) {
-        // routedBatchPath failures: surface as an inline problem.
-        // Hand-built here because these never reached `dispatch`, which is what normally
-        // renders an error as problem+json. Anything else is a genuine server fault and is
-        // re-thrown to fail the whole batch — isolating a bug would only hide it.
-        if (error instanceof ValidationError) {
-          return {
-            id: query.id,
+      // Raced against what is left of the request deadline (RCZ-185): past it, this
+      // sub-query is an inline 504 and its siblings keep their data.
+      const res = await untilRequestDeadline(
+        dispatchRouted('GET', routed, buildQueryString(query.params)),
+        () => deadlineProblem(routed),
+      );
+      const body = await res.json().catch(() => undefined);
+
+      if (res.ok) {
+        results[index] = { id: query.id, status: res.status, data: body };
+      } else {
+        results[index] = { id: query.id, status: res.status, problem: body };
+      }
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        results[index] = {
+          id: query.id,
+          status: error.status,
+          problem: {
+            ...error.extensions,
+            type: error.type,
+            title: error.title,
             status: error.status,
-            problem: { ...error.extensions, type: error.type, title: error.title, status: error.status, detail: error.detail },
-          };
-        }
+            detail: error.detail,
+          },
+        };
+      } else {
         throw error;
       }
-    }),
-  );
+    }
+  }
 
+  async function worker(): Promise<void> {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= request.queries.length) return;
+      await runOne(index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
   return { results };
 }

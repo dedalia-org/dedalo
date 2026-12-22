@@ -23,7 +23,26 @@
  * cost of a query language a client cannot use to construct an arbitrary predicate.
  */
 
+import { MAX_FILTERS, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SORT_CLAUSES } from '../constants';
 import { ValidationError } from '../errors';
+
+function countLikeWildcards(pattern: string): number {
+  let count = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern.charCodeAt(i);
+    if (ch === 37 || ch === 95) count++; // '%' or '_'
+  }
+  return count;
+}
+
+export function assertLikeBounded(pattern: string, label = 'LIKE filter'): void {
+  if (pattern.length > MAX_LIKE_LENGTH) {
+    throw new ValidationError(`${label} exceeds max length of ${MAX_LIKE_LENGTH} characters`);
+  }
+  if (countLikeWildcards(pattern) > MAX_LIKE_WILDCARDS) {
+    throw new ValidationError(`${label} exceeds max ${MAX_LIKE_WILDCARDS} wildcards (% or _)`);
+  }
+}
 
 export const VALID_OPERATORS = new Set(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'like', 'in', 'not_in', 'is_null', 'is_not_null']);
 
@@ -72,6 +91,9 @@ export function parseFilterParams(searchParams: URLSearchParams): FilterConditio
     // not slip through as "not a filter", hence the bare `filter` case is caught too.
     if (key !== 'filter' && !key.startsWith('filter[')) continue;
 
+    if (conditions.length >= MAX_FILTERS) {
+      throw new ValidationError(`Too many filter conditions (max ${MAX_FILTERS})`);
+    }
     const match = FILTER_KEY_RE.exec(key);
     if (!match) {
       throw new ValidationError(`Malformed filter parameter: "${key}". Expected filter[field]=value or filter[field][op]=value`);
@@ -102,8 +124,15 @@ export function parseFilterParams(searchParams: URLSearchParams): FilterConditio
       if (values.length === 0) {
         throw new ValidationError(`Filter "${key}" requires at least one pipe-separated value`);
       }
+      if (values.length > MAX_IN_VALUES) {
+        throw new ValidationError(`Filter "${key}" exceeds max ${MAX_IN_VALUES} values`);
+      }
       conditions.push({ field, operator, values });
       continue;
+    }
+
+    if (operator === 'like') {
+      assertLikeBounded(value, `Filter "${key}"`);
     }
 
     // Single-operand operators keep the value verbatim — no trim. A trailing space
@@ -125,16 +154,20 @@ export function parseFilterParams(searchParams: URLSearchParams): FilterConditio
  * than a validation error.
  */
 export function parseSort(sort: string): OrderClause[] {
+  const parts = sort.split(',').map(p => p.trim()).filter(Boolean);
+  if (parts.length > MAX_SORT_CLAUSES) {
+    throw new ValidationError(`Too many sort clauses (max ${MAX_SORT_CLAUSES})`);
+  }
   const clauses: OrderClause[] = [];
+  const seen = new Set<string>();
 
-  // Empty segments are dropped rather than rejected, so a trailing comma or a
-  // stray space in a hand-built URL is not an error. A bare "-" leaves an empty
-  // field name, which the identifier check then refuses.
-  for (const part of sort.split(',').map(p => p.trim()).filter(Boolean)) {
+  for (const part of parts) {
     const direction = part.startsWith('-') ? 'DESC' : 'ASC';
     const field = part.startsWith('-') ? part.slice(1).trim() : part;
 
     validateIdentifier(field, 'sort field');
+    if (seen.has(field)) continue;
+    seen.add(field);
     clauses.push({ field, direction });
   }
 
@@ -167,6 +200,9 @@ function rangeOperand(value: string | number | null): string | number | null {
  * caller here is what would turn a future refactor into an injection.
  */
 export function buildWhere(conditions: FilterCondition[]): { sql: string; params: (string | number | null)[] } {
+  if (conditions.length > MAX_FILTERS) {
+    throw new ValidationError(`Too many filter conditions (max ${MAX_FILTERS})`);
+  }
   const clauses: string[] = [];
   const params: (string | number | null)[] = [];
 
@@ -204,14 +240,21 @@ export function buildWhere(conditions: FilterCondition[]): { sql: string; params
         params.push(rangeOperand(values[0]));
         break;
       case 'like':
+        assertLikeBounded(String(values[0] ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} LIKE ?`);
         params.push(values[0]);
         break;
       case 'in':
+        if (values.length > MAX_IN_VALUES) {
+          throw new ValidationError(`Filter on "${field}" exceeds max ${MAX_IN_VALUES} values`);
+        }
         clauses.push(`${quoted} IN (${values.map(() => '?').join(',')})`);
         params.push(...values);
         break;
       case 'not_in':
+        if (values.length > MAX_IN_VALUES) {
+          throw new ValidationError(`Filter on "${field}" exceeds max ${MAX_IN_VALUES} values`);
+        }
         clauses.push(`${quoted} NOT IN (${values.map(() => '?').join(',')})`);
         params.push(...values);
         break;

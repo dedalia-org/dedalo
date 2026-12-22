@@ -293,11 +293,17 @@ async function probeResult(
   );
 }
 
-async function runBounded(pool: SQL, sql: string, params: unknown[], limitMs: number | null): Promise<DbRow[]> {
+async function runBounded(pool: SQL, sql: string, params: unknown[], _limitMs: number | null): Promise<DbRow[]> {
+  // SEC7-048/013: reserve the pooled connection FIRST, then compute remaining
+  // max_statement_time so queued statements never run past the request deadline.
+  const conn = await pool.reserve();
   try {
-    return (await pool.unsafe(boundStatementSql(sql, limitMs), params)) as DbRow[];
+    const limitMs = liveStatementBound();
+    return (await conn.unsafe(boundStatementSql(sql, limitMs), params)) as DbRow[];
   } catch (error) {
     throw mapStatementError(error);
+  } finally {
+    conn.release();
   }
 }
 
