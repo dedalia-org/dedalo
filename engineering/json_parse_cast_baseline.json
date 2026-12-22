@@ -62,7 +62,7 @@
 		"src/core/publication_host/api_bundles.ts": 1,
 		"src/core/publication_host/drafts.ts": 1,
 		"src/core/publication_host/kit.ts": 1,
-		"src/core/publication_host/kit_build.ts": 2,
+		"src/core/publication_host/kit_build.ts": 1,
 		"src/core/publication_host/registry.ts": 1,
 		"src/core/publication_host/runtime.ts": 1,
 		"src/core/resolve/server_state.ts": 1,
@@ -108,7 +108,7 @@
 	},
 	"summary": {
 		"files": 103,
-		"total": 148
+		"total": 147
 	},
 	"fingerprints": {
 		"src/ai/agent/loop.ts": ["af87924edb16"],
@@ -181,7 +181,7 @@
 		"src/core/publication_host/api_bundles.ts": ["b6debdcb07b1"],
 		"src/core/publication_host/drafts.ts": ["1f53239aa44b"],
 		"src/core/publication_host/kit.ts": ["bcbf7c3d62d0"],
-		"src/core/publication_host/kit_build.ts": ["97c903f46306", "9d274fe3bfdf"],
+		"src/core/publication_host/kit_build.ts": ["9d274fe3bfdf"],
 		"src/core/publication_host/registry.ts": ["ae1c1591d631"],
 		"src/core/publication_host/runtime.ts": ["7bbd9c8974cc"],
 		"src/core/resolve/server_state.ts": ["386aa0f274f8"],

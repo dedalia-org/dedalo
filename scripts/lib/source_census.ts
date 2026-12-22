@@ -2942,8 +2942,8 @@ export const CONSOLE_SINK_BUDGET = { references: 5, redirects: 2 } as const;
 export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232).
-		totalCeiling: 1232,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232), Wave 5 (1232 -> 1194).
+		totalCeiling: 1194,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2955,7 +2955,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 			'src/core/api/': 34,
 			'src/core/security/': 31,
 			'src/core/tools/': 30,
-			'tools/': 138,
+			'tools/': 117,
 			'src/core/section/record/': 13,
 			'src/core/db/': 19,
 			'src/core/concepts/section_id.ts': 0,
@@ -2963,9 +2963,9 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'console_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861.
+		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837.
 		// Lower it when the census shrinks.
-		totalCeiling: 861,
+		totalCeiling: 837,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:
@@ -2985,8 +2985,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'json_parse_cast_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (149 -> 148).
-		totalCeiling: 148,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (149 -> 148), Wave 5 (148 -> 147).
+		totalCeiling: 147,
 		baseline: 'engineering/json_parse_cast_baseline.json',
 		gate: 'test/unit/json_parse_cast_census.test.ts',
 		counts:
@@ -2995,8 +2995,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'double_cast_baseline',
-		// Measured at the Q3.4 freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 173,
+		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170). Lower it when the census shrinks.
+		totalCeiling: 170,
 		baseline: 'engineering/double_cast_baseline.json',
 		gate: 'test/unit/double_cast_census.test.ts',
 		counts:
@@ -3020,8 +3020,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'knip_unused_export_baseline',
 		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
-		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932: ragSql -> private lazy ragPool()).
-		totalCeiling: 3932,
+		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927).
+		totalCeiling: 3927,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:

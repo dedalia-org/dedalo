@@ -42,7 +42,7 @@
 		"src/ai/rag/multimodal_embedding_provider.ts": 5,
 		"src/ai/rag/queue.ts": 1,
 		"src/ai/rag/reconcile.ts": 3,
-		"src/ai/rag/retrieval.ts": 3,
+		"src/ai/rag/retrieval.ts": 2,
 		"src/ai/rag/role_reader.ts": 1,
 		"src/ai/rag/test_rag_db.ts": 9,
 		"src/ai/rag/types.ts": 3,
@@ -59,7 +59,6 @@
 		"src/config/php_defines.ts": 1,
 		"src/config/readers.ts": 5,
 		"src/config/render.ts": 4,
-		"src/config/suite_database.ts": 1,
 		"src/config/tcp_listener.ts": 3,
 		"src/config/tipo_code.ts": 1,
 		"src/config/units_refresh_command.ts": 2,
@@ -89,7 +88,7 @@
 		"src/core/api/request_budget.ts": 1,
 		"src/core/api/static_asset.ts": 10,
 		"src/core/archive/extract.ts": 1,
-		"src/core/archive/manifest.ts": 2,
+		"src/core/archive/manifest.ts": 1,
 		"src/core/archive/restore.ts": 4,
 		"src/core/archive/skipped_references.ts": 4,
 		"src/core/area/color.ts": 1,
@@ -648,7 +647,7 @@
 		"src/core/security/filter_records.ts": 2,
 		"src/core/security/frontier_scope.ts": 3,
 		"src/core/security/html_sanitize.ts": 10,
-		"src/core/security/legacy_password.ts": 2,
+		"src/core/security/legacy_password.ts": 1,
 		"src/core/security/legacy_password_migration.ts": 7,
 		"src/core/security/password_hash.ts": 4,
 		"src/core/security/password_policy.ts": 2,
@@ -692,7 +691,7 @@
 		"src/core/tm_record/tm_note_create.ts": 2,
 		"src/core/tm_record/tm_record.ts": 2,
 		"src/core/tools/babel.ts": 5,
-		"src/core/tools/background.ts": 2,
+		"src/core/tools/background.ts": 1,
 		"src/core/tools/config.ts": 1,
 		"src/core/tools/csl_json.ts": 2,
 		"src/core/tools/import_ceiling.ts": 2,
@@ -918,8 +917,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 914,
-		"total": 3932
+		"files": 913,
+		"total": 3927
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -1159,8 +1158,7 @@
 		],
 		"src/ai/rag/retrieval.ts": [
 			"exports:contributorComponentTipos",
-			"exports:contributorGatedPairs",
-			"exports:contributorSectionTipos"
+			"exports:contributorGatedPairs"
 		],
 		"src/ai/rag/role_reader.ts": ["exports:spanOfDateItems"],
 		"src/ai/rag/test_rag_db.ts": [
@@ -1255,7 +1253,6 @@
 			"exports:markdownLinksToText",
 			"exports:renderDefault"
 		],
-		"src/config/suite_database.ts": ["exports:currentSuiteDatabaseEnv"],
 		"src/config/tcp_listener.ts": [
 			"exports:DEV_TLS_EXPIRY_WARNING_DAYS",
 			"exports:DEV_TLS_RENEW_COMMAND",
@@ -1399,7 +1396,7 @@
 			"exports:deriveUpdateMasterOrigins"
 		],
 		"src/core/archive/extract.ts": ["exports:ARCHIVE_FILE_MODE"],
-		"src/core/archive/manifest.ts": ["exports:invalidArchive", "exports:readArchiveRecords"],
+		"src/core/archive/manifest.ts": ["exports:readArchiveRecords"],
 		"src/core/archive/restore.ts": [
 			"exports:ARCHIVE_RESTORE_KIND",
 			"exports:RESTORE_CHUNK_ROWS",
@@ -4623,10 +4620,7 @@
 			"exports:mapRichTextLeaves",
 			"exports:sanitizeRichTextChanges"
 		],
-		"src/core/security/legacy_password.ts": [
-			"exports:decryptLegacyPassword",
-			"exports:encryptLegacyPasswordForTest"
-		],
+		"src/core/security/legacy_password.ts": ["exports:encryptLegacyPasswordForTest"],
 		"src/core/security/legacy_password_migration.ts": [
 			"exports:LEGACY_CONVERSION_ACTION",
 			"exports:LEGACY_CONVERSION_IDS_PER_ENTRY",
@@ -4827,7 +4821,7 @@
 			"exports:sanitizeBabelResult",
 			"exports:stripTagsAllowing"
 		],
-		"src/core/tools/background.ts": ["exports:admitMaintenanceLane", "exports:resetBackgroundJobs"],
+		"src/core/tools/background.ts": ["exports:resetBackgroundJobs"],
 		"src/core/tools/config.ts": ["exports:getToolClientConfig"],
 		"src/core/tools/csl_json.ts": ["exports:cslZoteroKey", "types:CslDdDate"],
 		"src/core/tools/import_ceiling.ts": [

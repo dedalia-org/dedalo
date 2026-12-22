@@ -65,7 +65,7 @@
 		"src/core/section/record/missing_default_check.ts": 1,
 		"src/core/section/record/record_defaults.ts": 1,
 		"src/core/section/record/resolve_echo.ts": 1,
-		"src/core/section/record/save_component.ts": 3,
+		"src/core/section/record/save_component.ts": 1,
 		"src/core/section/record/wiped_filter_reconcile.ts": 3,
 		"src/core/section_record/obligation_ledger.ts": 1,
 		"src/core/section_record/pending_task_store.ts": 1,
@@ -93,12 +93,11 @@
 		"src/diffusion/runner.ts": 1,
 		"src/diffusion/targets/mediastore/media_copy_apply.ts": 1,
 		"src/server.ts": 2,
-		"tools/tool_export/server/spool_reader.ts": 1,
-		"tools/tool_export/server/writers/media_zip.ts": 1
+		"tools/tool_export/server/spool_reader.ts": 1
 	},
 	"summary": {
-		"files": 93,
-		"total": 173,
+		"files": 92,
+		"total": 170,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -213,7 +212,7 @@
 		"src/core/section/record/missing_default_check.ts": ["103873bd9963"],
 		"src/core/section/record/record_defaults.ts": ["2e388ea33b21"],
 		"src/core/section/record/resolve_echo.ts": ["d23202a158c8"],
-		"src/core/section/record/save_component.ts": ["9c66ba80b0de", "ad0086b3ab40", "edd210068101"],
+		"src/core/section/record/save_component.ts": ["edd210068101"],
 		"src/core/section/record/wiped_filter_reconcile.ts": [
 			"103873bd9963",
 			"3d94070e1789",
@@ -257,8 +256,7 @@
 		"src/diffusion/runner.ts": ["b1a24a46fe10"],
 		"src/diffusion/targets/mediastore/media_copy_apply.ts": ["a545d35f45be"],
 		"src/server.ts": ["1ef9d9c875de", "d3d301072e6d"],
-		"tools/tool_export/server/spool_reader.ts": ["7a660a31422d"],
-		"tools/tool_export/server/writers/media_zip.ts": ["efa1f96d1be9"]
+		"tools/tool_export/server/spool_reader.ts": ["7a660a31422d"]
 	},
 	"raises": [
 		{
