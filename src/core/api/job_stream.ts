@@ -24,6 +24,7 @@
  */
 
 import type { Rqo } from '../concepts/rqo.ts';
+import { DedaloError, toStreamFrame } from '../errors/index.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { JOB_ID_PATTERN, type JobRecord, type JobStatusFrame, mediaJobs } from '../media/jobs.ts';
 import { getServerState } from '../resolve/server_state.ts';
@@ -103,134 +104,152 @@ function notFoundFrame(jobId: string, reason: string): Record<string, unknown> {
 const KEEPALIVE_MS = 15000;
 
 /**
- * dd_utils_api::get_job_events — subscribe to one job's frames and push them.
- *
- * Contract: POST `{dd_api:'dd_utils_api', action:'get_job_events',
- * options:{job_id}}` → an SSE stream of `JobStatusFrame` (the same frame shape
- * the poll wire emits, so the client's read_stream is unchanged) with `job_id`
- * added. The stream ENDS on the first frame whose `is_running` is false, which
- * is the frame that carries the job's return value in `data` — for an import,
- * the full report.
+ * How long ONE stream lives (SEC7-070). A job may run for hours and nothing in-process
+ * proves a dropped socket fires `cancel()`, so a stream is handed over, never held for the
+ * whole run. The diffusion follow stream's law (FOLLOW_STREAM_MAX_MS): the last frame is
+ * the job's current one with `reconnect: true`, and the client subscribes again.
  */
 const MAX_STREAM_LIFETIME_MS = 15 * 60 * 1000;
 
+/** Why a stream may no longer be served to its caller. */
+type StreamRefusal = 'auth.not_logged' | 'auth.maintenance';
+
+/** Re-asked before EVERY push (SEC7-070): the caller's right to the stream, or its refusal. */
 function createSessionValidator(
 	principal: Principal,
-	startedAt: number,
 	sessionToken: string | null,
-	clientSignal?: AbortSignal,
-): () => Promise<boolean> {
-	return async (): Promise<boolean> => {
-		if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS) return false;
-		if (clientSignal?.aborted === true) return false;
-		if (sessionToken === null) return true;
-		if (!isSessionActiveForUser(sessionToken, principal.userId)) return false;
-		if (getServerState().maintenance_mode === true && principal.userId !== -1) return false;
-		return true;
+): () => StreamRefusal | null {
+	return () => {
+		if (sessionToken === null) return null;
+		if (!isSessionActiveForUser(sessionToken, principal.userId)) return 'auth.not_logged';
+		if (getServerState().maintenance_mode === true && principal.userId !== -1) {
+			return 'auth.maintenance';
+		}
+		return null;
 	};
 }
 
-interface StreamResources {
-	unsubscribe: (() => void) | null;
-	keepalive: ReturnType<typeof setInterval> | null;
-	lifetimeTimer: ReturnType<typeof setTimeout> | null;
-}
-
-function clearStreamResources(resources: StreamResources): void {
-	resources.unsubscribe?.();
-	if (resources.keepalive !== null) clearInterval(resources.keepalive);
-	if (resources.lifetimeTimer !== null) clearTimeout(resources.lifetimeTimer);
-}
-
-function attachJobStream(
-	controller: ReadableStreamDefaultController<Uint8Array>,
-	jobId: string,
-	startedAt: number,
-	sessionStillValid: () => Promise<boolean>,
-	resources: StreamResources,
-	clientSignal?: AbortSignal,
-): () => void {
-	const withId = (frame: JobStatusFrame): Record<string, unknown> => ({
+/**
+ * The last frame of a stream its caller lost the right to: the typed error, and NOTHING of
+ * the job (its data may be another session's by now). `is_running: false` ends the FOLLOWING;
+ * the error says why, and the client answers it (the relogin overlay, for a dead session).
+ */
+function refusalFrame(jobId: string, code: StreamRefusal): Record<string, unknown> {
+	const frame = toStreamFrame(new DedaloError(code));
+	return {
 		...frame,
 		job_id: jobId,
-	});
+		data: { msg: frame.error.message },
+		errors: [frame.error.message],
+		total_time: 0,
+	};
+}
+
+/** One subscription's inputs (attachJobStream). */
+interface JobStreamPlan {
+	readonly jobId: string;
+	/** null = served; a code = the stream ends on that refusal. */
+	readonly sessionRefusal: () => StreamRefusal | null;
+	readonly lifetimeMs: number;
+	readonly clientSignal: AbortSignal | undefined;
+}
+
+/**
+ * The push side of one stream: `push` writes a frame (or ends, when the client is gone),
+ * `end` runs the teardown and closes, once.
+ */
+function streamSink(
+	controller: ReadableStreamDefaultController<Uint8Array>,
+	teardown: () => void,
+): { push: (frame: Record<string, unknown>) => void; end: () => void; ended: () => boolean } {
 	let closed = false;
-	const onAbort = (): void => close();
-	const close = (): void => {
+	const end = (): void => {
 		if (closed) return;
 		closed = true;
-		clientSignal?.removeEventListener('abort', onAbort);
-		clearStreamResources(resources);
+		teardown();
 		try {
 			controller.close();
 		} catch {
 			// swallow:cleanup stream controller already closed or errored
 		}
 	};
-	clientSignal?.addEventListener('abort', onAbort, { once: true });
-	resources.lifetimeTimer = setTimeout(close, MAX_STREAM_LIFETIME_MS);
-	resources.lifetimeTimer.unref?.();
-	const send = (frame: JobStatusFrame): void => {
+	const push = (frame: Record<string, unknown>): void => {
 		if (closed) return;
-		if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS || clientSignal?.aborted === true) {
-			close();
+		try {
+			controller.enqueue(encodeSseChunk(frame));
+		} catch {
+			// swallow:cleanup client went away mid-enqueue; end stops further pushes
+			end();
+		}
+	};
+	return { push, end, ended: () => closed };
+}
+
+/**
+ * The frame one wake-up sends and whether the stream ends on it: the refusal of a caller
+ * who lost the right, the job's terminal frame, the hand-over at the lifetime limit
+ * (`reconnect: true`), or an ordinary progress frame.
+ */
+function nextStreamFrame(
+	plan: JobStreamPlan,
+	frame: JobStatusFrame,
+	atLifetime: boolean,
+): { frame: Record<string, unknown>; last: boolean } {
+	const refusal = plan.sessionRefusal();
+	if (refusal !== null) return { frame: refusalFrame(plan.jobId, refusal), last: true };
+	const sent = { ...frame, job_id: plan.jobId };
+	if (frame.is_running !== true) return { frame: sent, last: true };
+	if (atLifetime) return { frame: { ...sent, reconnect: true }, last: true };
+	return { frame: sent, last: false };
+}
+
+/** Subscribe `controller` to the job; answers the teardown the stream's cancel() runs. */
+function attachJobStream(
+	controller: ReadableStreamDefaultController<Uint8Array>,
+	plan: JobStreamPlan,
+): () => void {
+	const { jobId, clientSignal } = plan;
+	const timers: { keepalive?: Timer; lifetime?: Timer } = {};
+	let unsubscribe: (() => void) | null = null;
+	const teardown = (): void => {
+		clientSignal?.removeEventListener('abort', sink.end);
+		unsubscribe?.();
+		clearInterval(timers.keepalive);
+		clearTimeout(timers.lifetime);
+	};
+	const sink = streamSink(controller, teardown);
+
+	/** One wake-up. A frame-less job (evicted) ends the stream; a failed check fails closed. */
+	const wake = (frame: JobStatusFrame | null, atLifetime = false): void => {
+		if (sink.ended()) return;
+		if (frame === null) {
+			sink.end();
 			return;
 		}
 		try {
-			controller.enqueue(encodeSseChunk(withId(frame)));
-		} catch {
-			// swallow:cleanup client went away mid-enqueue; close stops further pushes
-			close();
-			return;
+			const next = nextStreamFrame(plan, frame, atLifetime);
+			sink.push(next.frame);
+			if (next.last) sink.end();
+		} catch (error) {
+			reportDegraded('job_stream', 'session_check_failed', error);
+			sink.end();
 		}
-		if (frame.is_running !== true) close();
 	};
 
-	let sendChain: Promise<void> = Promise.resolve();
-	const checkAndSend = (resolveFrame: () => JobStatusFrame | null) => {
-		sendChain = sendChain
-			.then(() => sessionStillValid())
-			.then((valid) => {
-				if (closed) return;
-				if (!valid) {
-					close();
-					return;
-				}
-				const frame = resolveFrame();
-				if (frame === null) {
-					close();
-					return;
-				}
-				send(frame);
-			})
-			.catch((error) => {
-				reportDegraded('job_stream', 'session_check_failed', error);
-				close();
-			});
-	};
+	clientSignal?.addEventListener('abort', sink.end, { once: true });
+	timers.lifetime = setTimeout(() => wake(mediaJobs.frame(jobId), true), plan.lifetimeMs);
+	timers.lifetime.unref();
+	timers.keepalive = setInterval(() => wake(mediaJobs.frame(jobId)), KEEPALIVE_MS);
+	timers.keepalive.unref();
+	unsubscribe = mediaJobs.subscribe(jobId, (frame) => wake(frame));
 
-	resources.unsubscribe = mediaJobs.subscribe(jobId, (frame) => {
-		checkAndSend(() => frame);
-	});
-
-	// The state as of NOW, before any further change — the client must not wait
-	// for the next publish to see that the job is alive.
-	const first = mediaJobs.frame(jobId);
-	if (first !== null) send(first);
-
-	// The job may have finished in the window between the status() read above
-	// and subscribe() — that terminal commit had no subscriber to wake. Re-read
-	// and close on it rather than hanging until the keepalive notices.
-	const afterSubscribe = mediaJobs.frame(jobId);
-	if (afterSubscribe !== null && afterSubscribe.is_running !== true) send(afterSubscribe);
-
-	resources.keepalive = setInterval(() => {
-		checkAndSend(() => mediaJobs.frame(jobId));
-	}, KEEPALIVE_MS);
-	if (typeof (resources.keepalive as { unref?: () => void }).unref === 'function') {
-		(resources.keepalive as { unref: () => void }).unref();
-	}
-	return close;
+	// The state as of NOW, read AFTER subscribing: the client must not wait for the next
+	// publish to see that the job is alive, and a job that ended before the subscription
+	// (a terminal commit with no subscriber to wake) ends the stream here.
+	wake(mediaJobs.frame(jobId));
+	// a client gone before the listener was attached fires no event
+	if (clientSignal?.aborted === true) sink.end();
+	return sink.end;
 }
 
 function resolveStreamJob(
@@ -255,46 +274,44 @@ function resolveStreamJob(
 	return { jobId };
 }
 
+/**
+ * dd_utils_api::get_job_events — subscribe to one job's frames and push them.
+ *
+ * Contract: POST `{dd_api:'dd_utils_api', action:'get_job_events',
+ * options:{job_id}}` → an SSE stream of `JobStatusFrame` (the same frame shape
+ * the poll wire emits, so the client's read_stream is unchanged) with `job_id`
+ * added. The stream ENDS on the first frame whose `is_running` is false, which
+ * is the frame that carries the job's return value in `data` — for an import,
+ * the full report. A stream that reaches its own lifetime ends on a frame still
+ * running with `reconnect: true`: the job goes on, ask again with the same id
+ * (WC-2026-12-22-job-events-reconnect-frame).
+ */
 export function getJobEvents(
 	rqo: Rqo,
 	principal: Principal,
-	options?: { sessionToken?: string | null; clientSignal?: AbortSignal },
+	options: {
+		sessionToken?: string | null;
+		clientSignal?: AbortSignal;
+		/** Test seam: the stream's own lifetime (MAX_STREAM_LIFETIME_MS). */
+		lifetimeMs?: number;
+	} = {},
 ): ApiResult {
 	const resolved = resolveStreamJob(rqo, principal);
 	if ('terminal' in resolved) return resolved.terminal;
-	const { jobId } = resolved;
-
-	const startedAt = Date.now();
-	const sessionToken = options?.sessionToken ?? null;
-	const clientSignal = options?.clientSignal;
-	const sessionStillValid = createSessionValidator(
-		principal,
-		startedAt,
-		sessionToken,
-		clientSignal,
-	);
-
-	const resources: StreamResources = { unsubscribe: null, keepalive: null, lifetimeTimer: null };
+	const plan: JobStreamPlan = {
+		jobId: resolved.jobId,
+		sessionRefusal: createSessionValidator(principal, options.sessionToken ?? null),
+		lifetimeMs: options.lifetimeMs ?? MAX_STREAM_LIFETIME_MS,
+		clientSignal: options.clientSignal,
+	};
 	let teardown: (() => void) | null = null;
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
-			teardown = attachJobStream(
-				controller,
-				jobId,
-				startedAt,
-				sessionStillValid,
-				resources,
-				clientSignal,
-			);
+			teardown = attachJobStream(controller, plan);
 		},
 		cancel() {
-			if (teardown !== null) {
-				teardown();
-			} else {
-				clearStreamResources(resources);
-			}
+			teardown?.();
 		},
 	});
-
 	return streamResult(stream, { ...SSE_HEADERS });
 }

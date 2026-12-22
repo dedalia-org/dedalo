@@ -1019,9 +1019,13 @@ describe('C — the client census (TOTAL over client/ and tools/**/js)', () => {
 		// all of client/, browser-suite files included (test_error_stream.js was
 		// already counted), so the population genuinely grew; no production
 		// streaming site was added.
+		// 2026-12-22: 20 → 19 streaming sites. The ONE that left is
+		// render_tool_import_dedalo_csv.js's own `request_stream` on get_job_events: the
+		// CSV import is followed by job_follow.js (already counted), which reconnects
+		// (WC-2026-12-22-job-events-reconnect-frame), so the population genuinely shrank.
 		expect(sites.length).toBeGreaterThanOrEqual(240);
 		expect(requests.length).toBeGreaterThanOrEqual(220);
-		expect(sites.length - requests.length).toBe(20);
+		expect(sites.length - requests.length).toBe(19);
 		// the finding's own headline sites are in the corpus, at the default
 		expect(
 			requests.some((s) => s.file.endsWith('section/js/section.js') && s.retries === null),

@@ -400,7 +400,7 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 	},
 	{
 		file: 'tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js',
-		pattern: literal('sse_response.errors'),
+		pattern: literal('frame.errors'),
 		reason: FRAME_REASON,
 	},
 	{

@@ -25,6 +25,7 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {create_transfer} from '../../../core/services/service_upload/js/upload_transport.js'
 import * as render_module from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
 import {
+	follow_import_job,
 	import_mode_allowed,
 	issue_text,
 	render_columns_mapper,
@@ -498,6 +499,85 @@ describe('TOOL_IMPORT_DEDALO_CSV READ ERRORS (real server answer)', function() {
 })
 
 // @license-end
+
+
+
+/**
+* FOLLOWING AN IMPORT (WC-2026-12-22-job-events-reconnect-frame). An import longer than
+* one stream lives: before, the button unlocked at the stream's close with no report, and
+* a second click imported the same file again. The button unlocks ONLY when the job ended.
+*/
+describe('TOOL_IMPORT_DEDALO_CSV FOLLOWS ITS IMPORT TO THE END', function() {
+
+	const run = async (scripts) => {
+		const original = data_manager.request_stream
+		let opened = 0
+		data_manager.request_stream = async () => {
+			const frames = scripts[opened++]
+			if (!frames) {
+				throw new Error('no stream')
+			}
+			return new ReadableStream({
+				start : (controller) => {
+					for (const frame of frames) {
+						controller.enqueue(new TextEncoder().encode(`data:\n${JSON.stringify(frame)}\n\n`))
+					}
+					controller.close()
+				}
+			})
+		}
+		const self = new tool_import_dedalo_csv()
+		self.get_tool_label = () => null
+		const result_container = document.createElement('div')
+		self.csv_files_list = [{name: 'a.csv', section_tipo: 'test3', result_container}]
+		const button_submit				= document.createElement('button')
+		const process_info_container	= document.createElement('div')
+		try {
+			follow_import_job({self, job_id: 'test_import_1', button_submit, process_info_container})
+			await new Promise(resolve => setTimeout(resolve, 100))
+		} finally {
+			data_manager.request_stream = original
+		}
+		return {
+			opened,
+			locked	: button_submit.classList.contains('loading'),
+			report	: result_container.textContent,
+			error	: process_info_container.querySelector('.error')?.textContent ?? null
+		}
+	}
+	const handed_over	= {is_running: true, reconnect: true, data: {phase: 'importing', row: 5, rows_total: 10}}
+	const report		= {
+		is_running	: false,
+		errors		: [],
+		total_time	: 12,
+		data		: {ok: true, data: {files: [{
+			file: 'a.csv', section_tipo: 'test3', ok: true, created: [71], updated: [], failed: [],
+			warnings: [], errors: [], rows_total: 10, ms: 12
+		}]}}
+	}
+
+	it('an import longer than one stream shows its report, then unlocks the button', async function() {
+		const outcome = await run([[handed_over], [report]])
+		assert.equal(outcome.opened, 2)
+		assert.include(outcome.report, '71', 'expected the created record in the report')
+		assert.equal(outcome.locked, false)
+		assert.equal(outcome.error, null)
+	})
+
+	it('a lost following says so and keeps the button locked: the import may still write', async function() {
+		for (const scripts of [[[{is_running: true, data: {}}]], []]) {
+			const outcome = await run(scripts)
+			assert.equal(outcome.locked, true)
+			assert.include(outcome.error, 'may still be running')
+		}
+	})
+
+	it('a job that ended in error shows it and unlocks', async function() {
+		const outcome = await run([[{is_running: false, errors: ['job not found'], data: {msg: 'gone'}, total_time: 0}]])
+		assert.equal(outcome.locked, false)
+		assert.include(outcome.error, 'job not found')
+	})
+})
 
 
 

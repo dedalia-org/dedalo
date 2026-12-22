@@ -126,3 +126,19 @@ readable pointing section* (export value/grid_value + interactive reader).
 D3's "PHP repeated them once per locator pass" now holds for the DATA as well: the get_data door
 emits each pool record's related_list cells once (PHP's last pass), not one full pool re-dump per
 locator — WC-2026-11-28-relation-index-pool-dump-linear. Context shape unchanged.
+
+## Addendum 2026-12-22 — the tree badge is a reader too (G1-R2-relations-resolvers-4)
+
+Owner rule: the tree's inverse-relation badge shows every pointer and the total, sections the user
+cannot read included; only content is withheld. SEC7-092 (d2c48914e6) had scoped the count to the
+caller's readable sections and projects, so a term indexed only by hidden records showed no badge
+while its edit form reported them all. `getCountDataGroupBy` (`src/core/ts_object/ts_object.ts`)
+counts unfiltered again: `value` (`U:N`), `count_result.total`, `count_result.totals_group` and the
+`show_data` branch count. The equivalence icons (`component_relation_related`) show on any inverse
+reference, as WC-2026-12-13-related-feed-bounded states; an element that carries the locators
+themselves stays in the caller's record scope (SEC7-093). What a pointer holds stays withheld where
+it is opened (`section/indexation_grid.ts`).
+
+Gates: `tool_export_value_relation_native.test.ts` *the tree badge* (admin and scoped persona, same
+total and groups); `ts_object_related_inverse_icon_native.test.ts` *a caller who cannot read the
+referrers*.

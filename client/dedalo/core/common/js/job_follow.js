@@ -46,6 +46,12 @@ import {resolve_error_policy} from './error_policy.js'
 * data_manager.read_stream), so navigating away aborts it — a followed job never
 * outlives the page that was watching it.
 *
+* ONE FOLLOWING, SEVERAL STREAMS. The server gives each stream a lifetime (15 min,
+* src/core/api/job_stream.ts) and ends it on a frame that is still running and carries
+* `reconnect: true`: the job goes on, subscribe again. That happens HERE, unseen by the
+* caller — `on_done` still means the job ended or its fate is unknown, never "the stream
+* was handed over". A two-hour transcode is eight streams and one `on_done`.
+*
 * (!) THE CONNECTION IS THE RESOURCE. A followed job holds one HTTP connection
 * open for as long as it runs (the server pushes a keepalive frame every 15 s), and
 * a browser grants six per origin over HTTP/1.1. So `cancel()` MUST release the
@@ -92,6 +98,11 @@ export const follow_job = function(job_id, handlers) {
 	// reader covers the streaming phase.
 	const controller	= new AbortController()
 	let reader			= null
+	// The server handed this stream over (`reconnect: true`): its close opens the next one.
+	let handed_over		= false
+	// The next stream is opening. read_stream greets every new stream with a synthetic
+	// 'Preparing data...' frame: on a resumed one it would wipe the caller's progress.
+	let resuming		= false
 
 	// finish: exactly once, whatever path got us here (terminal frame, stream
 	// close, or an error). A double call would re-render a cell twice and, worse,
@@ -135,80 +146,96 @@ export const follow_job = function(job_id, handlers) {
 		controller.abort()
 	}
 
-	data_manager.request_stream({
-		signal : controller.signal,
-		body : {
-			dd_api	: 'dd_utils_api',
-			action	: 'get_job_events',
-			options	: {
-				job_id : job_id
-			}
-		}
-	})
-	.then(function(stream){
+	// connect: open one stream of the job and read it to its close
+	const connect = function() {
 
-		if (!stream || cancelled) {
-			// Cancelled while connecting: the response arrived for a consumer that is
-			// already gone, so the body must be dropped here or the connection stays
-			// open with nobody ever reading it — the abort above races this resolution
-			// and losing that race is precisely how a slot leaks.
-			if (stream && cancelled) {
-				try {
-					stream.cancel('cancelled while connecting')
-				} catch (error) {
-					if (SHOW_DEVELOPER===true) {
-						dd_console('-> follow_job: stream cancel failed', 'DEBUG', error)
+		data_manager.request_stream({
+			signal : controller.signal,
+			body : {
+				dd_api	: 'dd_utils_api',
+				action	: 'get_job_events',
+				options	: {
+					job_id : job_id
+				}
+			}
+		})
+		.then(function(stream){
+
+			if (!stream || cancelled) {
+				// Cancelled while connecting: the response arrived for a consumer that is
+				// already gone, so the body must be dropped here or the connection stays
+				// open with nobody ever reading it — the abort above races this resolution
+				// and losing that race is precisely how a slot leaks.
+				if (stream && cancelled) {
+					try {
+						stream.cancel('cancelled while connecting')
+					} catch (error) {
+						if (SHOW_DEVELOPER===true) {
+							dd_console('-> follow_job: stream cancel failed', 'DEBUG', error)
+						}
 					}
 				}
+				// No stream at all is not "still working": say so, so the caller can
+				// fall back to checking the disk and then give a readable reason.
+				finish(null)
+				return
 			}
-			// No stream at all is not "still working": say so, so the caller can
-			// fall back to checking the disk and then give a readable reason.
-			finish(null)
-			return
-		}
 
-		reader = data_manager.read_stream(
-			stream,
-			function(sse_response){
-				if (cancelled) {
-					return
+			reader = data_manager.read_stream(
+				stream,
+				function(sse_response){
+					if (cancelled || resuming) {
+						return
+					}
+					if (SHOW_DEVELOPER===true) {
+						dd_console('-> follow_job frame:', 'DEBUG', sse_response)
+					}
+					last_frame	= sse_response
+					handed_over	= !!sse_response && sse_response.reconnect===true
+					const frame_error = normalize_stream_error(sse_response)
+					if (frame_error) {
+						stream_error = frame_error
+					}
+					on_frame(sse_response)
+					// The server ends the stream on this frame; finishing here (rather
+					// than only in on_done) means the caller reacts to the TERMINAL
+					// frame, which is the one carrying the job's return value.
+					if (sse_response && sse_response.is_running===false) {
+						finish(sse_response)
+					}
+				},
+				function(){
+					if (handed_over && !cancelled && !finished) {
+						// read_stream already released this reader; the same job, the next stream
+						handed_over		= false
+						reader			= null
+						stream_error	= null
+						resuming		= true
+						connect()
+						return
+					}
+					// Stream closed. If a terminal frame already arrived this is a no-op;
+					// otherwise the job's fate is unknown and the caller is told so.
+					finish(
+						last_frame && last_frame.is_running===false ? last_frame : null,
+						stream_error
+					)
 				}
-				if (SHOW_DEVELOPER===true) {
-					dd_console('-> follow_job frame:', 'DEBUG', sse_response)
-				}
-				last_frame = sse_response
-				const frame_error = normalize_stream_error(sse_response)
-				if (frame_error) {
-					stream_error = frame_error
-				}
-				on_frame(sse_response)
-				// The server ends the stream on this frame; finishing here (rather
-				// than only in on_done) means the caller reacts to the TERMINAL
-				// frame, which is the one carrying the job's return value.
-				if (sse_response && sse_response.is_running===false) {
-					finish(sse_response)
-				}
-			},
-			function(){
-				// Stream closed. If a terminal frame already arrived this is a no-op;
-				// otherwise the job's fate is unknown and the caller is told so.
-				finish(
-					last_frame && last_frame.is_running===false ? last_frame : null,
-					stream_error
-				)
+			)
+			resuming = false
+		})
+		.catch(function(error){
+			// A cancel ABORTS the in-flight fetch, so its rejection is the expected end
+			// of a teardown, not a failure worth a red console line.
+			if (!cancelled) {
+				console.error(`follow_job failed for ${job_id}:`, error)
 			}
-		)
-	})
-	.catch(function(error){
-		// A cancel ABORTS the in-flight fetch, so its rejection is the expected end
-		// of a teardown, not a failure worth a red console line.
-		if (!cancelled) {
-			console.error(`follow_job failed for ${job_id}:`, error)
-		}
-		// request_stream rejects with an ApiError (its @throws): the server's own
-		// code when the answer was an envelope — `auth.not_logged` included.
-		finish(null, is_api_error(error) ? error : normalize_transport_error(error))
-	})
+			// request_stream rejects with an ApiError (its @throws): the server's own
+			// code when the answer was an envelope — `auth.not_logged` included.
+			finish(null, is_api_error(error) ? error : normalize_transport_error(error))
+		})
+	}
+	connect()
 
 	return function cancel() {
 		if (cancelled) {

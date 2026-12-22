@@ -296,6 +296,21 @@ const REL7 = 'zzsubp59';
 const GTHES = 'zzsubp60';
 const GTHES_PARENT = 'zzsubp61';
 const GTHES_CHILDREN = 'zzsubp62';
+/** THES's section_map: which component says a child is a DESCRIPTOR (the tree arrow). */
+const THES_MAP = 'zzsubp63';
+const THES_FLAG = 'zzsubp64';
+/** A thesaurus section the profile holds nothing on and no picker targets, with its own map. */
+const THES_OFF = 'zzsubp65';
+const THES_OFF_MAP = 'zzsubp66';
+const THES_OFF_FLAG = 'zzsubp67';
+/** A descriptor flag set to Yes (dd64/1). */
+const descriptorYes = (tipo: string) => ({
+	id: 1,
+	type: 'dd151',
+	section_tipo: 'dd64',
+	section_id: 1,
+	from_component_tipo: tipo,
+});
 /** The matrix_table node naming matrix_hierarchy (isThesaurusTarget). */
 const MATRIX_HIERARCHY_TABLE = 'dd425';
 
@@ -627,6 +642,28 @@ const S = situation({
 			},
 			order_number: 6,
 		},
+		{ tipo: THES_FLAG, parent: THES, model: 'component_radio_button', order_number: 7 },
+		{
+			tipo: THES_MAP,
+			parent: THES,
+			model: 'section_map',
+			properties: { thesaurus: { is_descriptor: THES_FLAG } },
+			order_number: 8,
+		},
+		{
+			tipo: THES_OFF,
+			parent: 'test1',
+			model: 'section',
+			relations: [{ tipo: MATRIX_HIERARCHY_TABLE }],
+		},
+		{ tipo: THES_OFF_FLAG, parent: THES_OFF, model: 'component_radio_button', order_number: 1 },
+		{
+			tipo: THES_OFF_MAP,
+			parent: THES_OFF,
+			model: 'section_map',
+			properties: { thesaurus: { is_descriptor: THES_OFF_FLAG } },
+			order_number: 2,
+		},
 		{ tipo: LEAF_PARENT, parent: LEAF, model: 'component_relation_parent', order_number: 8 },
 		{
 			tipo: LEAF_CHILDREN,
@@ -794,7 +831,10 @@ const S = situation({
 			section_id: 2,
 			columns: {
 				string: { [TERM]: textValue('term two'), [THES_NOTE]: textValue('zzsubp secret two') },
-				relation: { [THES_PARENT]: [parentLink(THES_PARENT, THES, 1)] },
+				relation: {
+					[THES_PARENT]: [parentLink(THES_PARENT, THES, 1)],
+					[THES_FLAG]: [descriptorYes(THES_FLAG)],
+				},
 			},
 		},
 		{
@@ -820,6 +860,17 @@ const S = situation({
 				// THES/1's child in a section the profile holds nothing on and no
 				// picker targets: pruned from a scoped children page.
 				relation: { [THES_PARENT]: [parentLink(THES_PARENT, THES, 1)] },
+			},
+		},
+		{
+			// THES/2's ONLY child, in a section no picker targets: no arrow for a scoped picker
+			section_tipo: THES_OFF,
+			section_id: 1,
+			columns: {
+				relation: {
+					[THES_PARENT]: [parentLink(THES_PARENT, THES, 2)],
+					[THES_OFF_FLAG]: [descriptorYes(THES_OFF_FLAG)],
+				},
 			},
 		},
 		{
@@ -2259,6 +2310,46 @@ describe('(i) DECIDED: the tree picker reads the ungranted thesaurus ONLY throug
 			).body as { data?: unknown }
 		).data;
 		expect(tsIdsOf(rooted).sort()).toEqual([`${THES}_2`, `${THES2}_1`].sort());
+	});
+
+	// The arrow (SEC7-094 judged the children without the picker's admitted sections:
+	// every node of an ungranted thesaurus said "no children", nothing deeper could be
+	// picked). THES/1's pickable child is THES/2; THES/2's only child is THES_OFF/1, in a
+	// section the profile holds nothing on and no picker targets.
+	for (const action of ['get_node_data', 'get_children_data'] as const) {
+		test(`${action} under the picker scope: a node with a pickable child keeps its arrow`, async () => {
+			const answer = await answerOf(nodeRead(action, pickerCaller(TERM_REF_TREE, PEOPLE_ROOT)));
+			expect(answer.errorCode).toBeNull();
+			const node = (
+				action === 'get_node_data'
+					? answer.data
+					: (answer.data as { ar_children_data: unknown[] }).ar_children_data[0]
+			) as { ts_id: string; has_descriptor_children?: boolean };
+			expect(node.ts_id).toBe(`${THES}_1`);
+			expect(node.has_descriptor_children).toBe(true);
+		});
+	}
+
+	test('under the picker scope a child the caller could NOT open raises no arrow (SEC7-094 stays)', async () => {
+		const page = await answerOf(
+			childrenPage(THES, THES_CHILDREN, pickerCaller(TERM_REF_TREE, PEOPLE_ROOT)),
+		);
+		const [leaf] = (page.data as { ar_children_data: { has_descriptor_children?: boolean }[] })
+			.ar_children_data;
+		expect(leaf?.has_descriptor_children).toBe(false);
+		// Control: root, granted everywhere, sees that child.
+		clearSecurityCaches();
+		const rooted = (
+			(
+				await dispatchRqo(
+					structuredClone(childrenPage(THES, THES_CHILDREN)) as never,
+					contextFor(root) as never,
+				)
+			).body as {
+				data: { ar_children_data: { ts_id: string; has_descriptor_children?: boolean }[] };
+			}
+		).data.ar_children_data.find((node) => node.ts_id === `${THES}_2`);
+		expect(rooted?.has_descriptor_children).toBe(true);
 	});
 
 	test('mode A without a caller on an ungranted parent → perm.denied', async () => {

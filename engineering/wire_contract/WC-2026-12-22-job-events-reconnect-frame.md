@@ -1,0 +1,45 @@
+# WC-2026-12-22-job-events-reconnect-frame — a job stream at its lifetime ends on a `reconnect: true` frame; one its caller lost the right to ends on a typed error
+
+- **Date:** 2026-12-22 (Phase C2 re-audit, G1-R1-api-dispatch-1, a regression of SEC7-070,
+  4e7409a102).
+- **Decision:** the diffusion follow stream's law (RCZ-187, owner ruling 2026-12-18,
+  WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap), applied to its sibling.
+- **Code:** `src/core/api/job_stream.ts` (`nextStreamFrame`, `refusalFrame`),
+  `client/dedalo/core/common/js/job_follow.js` (`follow_job`),
+  `tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js` (`follow_import_job`).
+
+SEC7-070 gave `dd_utils_api::get_job_events` a lifetime (15 min) and re-checks the session before
+every push. Both closed the stream with NO frame, which the client reads as "the server went away":
+a running import unlocked its button without its report (a second click imports the same file
+again), a running transcode was reported lost.
+
+## Shape before → after
+
+| The stream ends because | Before (SEC7-070) | After |
+|---|---|---|
+| the job ended | the terminal frame | unchanged, also when it ends exactly at the lifetime |
+| its lifetime is over | closed, no frame | the job's current frame + `reconnect: true` (`is_running: true`), then the close. Ask `get_job_events` again with the same `job_id` |
+| the session died | closed, no frame | `{job_id, is_running: false, error: {code: 'auth.not_logged', …}, data: {msg}, errors: [msg], total_time: 0}`: nothing of the job |
+| maintenance began (not the superuser) | closed, no frame | the same frame with `auth.maintenance` |
+| the client went away, the job record is gone | closed, no frame | unchanged |
+
+No other frame carries `reconnect`. A dead session at the lifetime limit gets the refusal, never
+the hand-over. `is_running: false` on a refusal ends the FOLLOWING: it says nothing about the job.
+
+## Client
+
+`follow_job` opens the next stream itself; its callers see one following and one `on_done`.
+The CSV import follows through it: the import button unlocks only when the job ended. When the
+following is lost (no terminal frame, or an `auth.*` refusal) the panel says the import may still
+be running and the button stays locked; opening the tool again re-attaches.
+
+## Gates
+
+`test/unit/job_stream.test.ts` (hand-over and resume, dead session mid-stream and at the limit,
+client gone); `test_job_tray.js` (*re-subscribes on a handed-over stream*, *closes WITHOUT the
+hand-over*, *cancelled on the hand-over frame*); `test_tool_import_dedalo_csv.js` (*FOLLOWS ITS
+IMPORT TO THE END*).
+
+## Fixture interaction
+
+None: no frozen fixture carries a job event stream.

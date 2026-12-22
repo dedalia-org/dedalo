@@ -228,6 +228,84 @@ describe('JOB TRAY / LONG-PROCESS MONITORING CLIENT TEST', function() {
 	})
 
 
+	// THE HAND-OVER (WC-2026-12-22-job-events-reconnect-frame): the server ends a stream at
+	// its lifetime on a frame still running with `reconnect: true`. Before, that close read
+	// as the job's end: a running import unlocked its button, a transcode was 'lost'.
+	const with_scripted_streams = async (scripts, body) => {
+		const original	= data_manager.request_stream
+		const asked		= []
+		data_manager.request_stream = async (options) => {
+			asked.push(options.body.options.job_id)
+			const frames = scripts[asked.length - 1]
+			if (!frames) {
+				throw new Error('one stream too many')
+			}
+			return new ReadableStream({
+				start : (controller) => {
+					for (const frame of frames) {
+						controller.enqueue(new TextEncoder().encode(`data:\n${JSON.stringify(frame)}\n\n`))
+					}
+					controller.close()
+				}
+			})
+		}
+		try {
+			await body(asked)
+		} finally {
+			data_manager.request_stream = original
+		}
+	}
+	const HANDED_OVER = {is_running: true, reconnect: true, data: {row: 2}}
+
+	it('follow_job re-subscribes on a handed-over stream and ends ONCE, on the terminal frame', async function() {
+		const terminal = {is_running: false, data: {report: 'done'}, errors: []}
+		await with_scripted_streams([
+			[{is_running: true, data: {row: 1}}, HANDED_OVER],
+			[{is_running: true, data: {row: 3}}, HANDED_OVER],
+			[terminal]
+		], async (asked) => {
+			const before	= page_globals.stream_readers.length
+			const seen		= []
+			const done		= []
+			follow_job('test_job_long', {
+				on_frame	: (frame) => seen.push(frame.data),
+				on_done		: (frame) => done.push(frame)
+			})
+			await new Promise(resolve => setTimeout(resolve, 100))
+
+			assert.deepEqual(asked, ['test_job_long', 'test_job_long', 'test_job_long'], 'expected the same job asked again')
+			assert.deepEqual(done, [terminal], 'expected ONE on_done, with the terminal frame')
+			// read_stream's greeting reaches the caller for the first stream only
+			assert.equal(seen.filter(data => data.msg).length, 1, 'expected no "Preparing data..." over a live progress')
+			assert.deepEqual(seen.filter(data => data.row).map(data => data.row), [1, 2, 3, 2])
+			assert.equal(page_globals.stream_readers.length, before, 'expected every reader released')
+		})
+	})
+
+	it('a stream that closes WITHOUT the hand-over still ends as unknown (null)', async function() {
+		await with_scripted_streams([[HANDED_OVER], [{is_running: true, data: {row: 3}}]], async (asked) => {
+			const done = []
+			follow_job('test_job_dead', {on_done : (frame) => done.push(frame)})
+			await new Promise(resolve => setTimeout(resolve, 100))
+			assert.equal(asked.length, 2)
+			assert.deepEqual(done, [null])
+		})
+	})
+
+	it('a follower cancelled on the hand-over frame opens no further stream', async function() {
+		await with_scripted_streams([[HANDED_OVER]], async (asked) => {
+			const done = []
+			const cancel = follow_job('test_job_left', {
+				on_frame	: (frame) => { if (frame.reconnect) cancel() },
+				on_done		: (frame) => done.push(frame)
+			})
+			await new Promise(resolve => setTimeout(resolve, 100))
+			assert.equal(asked.length, 1)
+			assert.deepEqual(done, [])
+		})
+	})
+
+
 	it('release_stream_reader splices its OWN entry, by identity', async function() {
 
 		// The registry is shared with make_backup, unit_test, the move_* widgets
