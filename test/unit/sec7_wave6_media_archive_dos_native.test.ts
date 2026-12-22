@@ -78,7 +78,7 @@ describe('SEC7-012 — archive and media-root symlink confinement', () => {
 	test('restore.ts copyMedia uses O_NOFOLLOW and fstat regular-file checks', () => {
 		const src = readFileSync('src/core/archive/restore.ts', 'utf8');
 		expect(src).toContain('O_NOFOLLOW');
-		expect(src).toContain('assertInsideMediaRoot(target)');
+		expect(src).toContain('assertInsideMediaRoot(target, mediaRoot)');
 		expect(src).toContain('!st.isFile()');
 	});
 });
