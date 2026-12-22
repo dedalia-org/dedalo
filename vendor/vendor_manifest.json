@@ -114,7 +114,7 @@
 			"version": "pgrabovets/json-view (unversioned bundle)",
 			"upstream": "https://github.com/pgrabovets/json-view",
 			"archive_sha256": null,
-			"tree_sha256": "47eb3f60254a27a1aadc15f993c8568ae13fb39ca36a3b6657459dd529e56062",
+			"tree_sha256": "ff281e08da68bd403dddc522f368b187ecb22dc9ff528bae687bdf60d0bbccc4",
 			"files": 4,
 			"reviewed": "2026-08-28",
 			"note": "Distributed via GitHub/jsDelivr only, never published to npm. The bundle carries no version string, so the tree digest IS the identity of this copy. Reviewed 2026-08-28: no npm advisories can be keyed to it (never published there), no upstream release since the bundle was taken, last upstream commit 2025-12-03. LICENCE (OPS-08, 2026-09-04): the bundle shipped no licence text; LICENSE is the upstream repository's MIT text (pgrabovets/json-view, master). Adding it moved tree_sha256 (3 → 4 files); the bundle bytes are unchanged.",

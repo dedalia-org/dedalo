@@ -124,7 +124,30 @@ function terminalConsole(method: ConsoleMethod): ConsoleFunction {
 	return (...args) => target.apply(console, args);
 }
 
-/** Write a record to the console (an event: its line, then its error for the stack). */
+/**
+ * Strip/escape C0/C1/DEL/ANSI/line-separator control characters from a text-mode
+ * error argument so caller-controlled DedaloError.message cannot forge log lines
+ * or terminal escape sequences (SEC7-019).
+ */
+function sanitizeErrorText(text: string): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally matches C0/C1/DEL/line-sep controls to escape them
+	return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (ch) => {
+		if (ch === '\n') return '\\n';
+		if (ch === '\r') return '\\r';
+		if (ch === '\t') return '\\t';
+		return `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`;
+	});
+}
+
+function formatErrorForConsole(error: unknown): string {
+	if (error instanceof Error) {
+		const raw = error.stack ?? `${error.name}: ${error.message}`;
+		return sanitizeErrorText(raw);
+	}
+	return sanitizeErrorText(typeof error === 'string' ? error : Bun.inspect(error));
+}
+
+/** Write a record to the console (an event: its line, then its sanitized error). */
 export function writeToConsole(record: LogRecord, method?: ConsoleMethod): void {
 	if (record.kind === 'console') {
 		terminalConsole(method ?? record.method)(...record.args);
@@ -132,7 +155,7 @@ export function writeToConsole(record: LogRecord, method?: ConsoleMethod): void 
 	}
 	const write = terminalConsole(method ?? consoleMethodFor(record.severity));
 	if (record.error === undefined) write(record.line);
-	else write(record.line, record.error);
+	else write(record.line, formatErrorForConsole(record.error));
 }
 
 /** The sink when nothing redirected output: the console. */

@@ -391,14 +391,14 @@ map $cookie_dedalo_media_auth $dedalo_auth_key {
 # order and an envelope is also an `.svg`. Getting this order wrong sends every
 # server-generated envelope down the attachment branch and blanks the edit view.
 map $uri $dedalo_svg_disposition {
-	"~^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "";
-	"~\.(?:svg|xml|xsl|xslt)$"  "attachment";
+	"~*^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "";
+	"~*\.(?:svg|xml|xsl|xslt)$"  "attachment";
 	default                    "";
 }
 
 map $uri $dedalo_svg_csp {
-	"~^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'none'; form-action 'none'; base-uri 'none'";
-	"~\.(?:svg|xml|xsl|xslt)$"  "default-src 'none'; sandbox";
+	"~*^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'none'; form-action 'none'; base-uri 'none'";
+	"~*\.(?:svg|xml|xsl|xslt)$"  "default-src 'none'; sandbox";
 	default                    "";
 }
 DEDALO_TEMPLATE

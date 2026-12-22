@@ -1,0 +1,121 @@
+/**
+ * Permanent regression gate for SEC7 Wave 5 (Auth, Edge, Logging, XSS & Media Quarantine):
+ *   - SEC7-006 / SEC7-032: nginx MEDIA-03 maps use `~*` across protection.ts, host_map.ts,
+ *     and deploy templates; Bun fallback quarantines .xml/.xsl/.xslt as well as .svg;
+ *     dispatch.ts reflects csrf_token only on ok:true or auth.csrf_failed.
+ *   - SEC7-018: confirmPasswordReset throttles before assertConfirmable and validates
+ *     password policy before looking up resetId.
+ *   - SEC7-019: log sink sanitizes text-mode error strings (escapes CRLF/ANSI/controls).
+ *   - SEC7-021: get_coins_by_period scopes thesaurus sections and coin locators by principal.
+ *   - SEC7-040: truncateHtml tagTextPairs and word-boundary cut are quote-aware.
+ *   - SEC7-041: tool_transcription assign_speakers sanitizes badge markup via detached <template>.
+ *   - SEC7-060: vendor/json-view escapes HTML in rendered keys/values/types.
+ */
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeToConsole } from '../../src/core/log/sink.ts';
+import { buildNginxMap, TEMPLATE_VERSION } from '../../src/core/media/protection.ts';
+import { tagTextPairs, truncateHtml } from '../../src/core/resolve/truncate_html.ts';
+import { mediaSvgSafetyHeaders } from '../../src/server.ts';
+
+const ROOT = join(import.meta.dir, '..', '..');
+const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
+
+describe('SEC7 Wave 5 — Auth, Edge, Logging, XSS & Media Quarantine', () => {
+	test('SEC7-006/032: MEDIA-03 maps are case-insensitive (~*), TEMPLATE_VERSION >= 9, Bun fallback covers xml/xsl/xslt', () => {
+		expect(TEMPLATE_VERSION).toBeGreaterThanOrEqual(9);
+		const map = buildNginxMap();
+		const regexLines = map.split('\n').filter((l) => l.includes('image/') || l.includes('(?:svg|'));
+		expect(regexLines.length).toBeGreaterThanOrEqual(4);
+		for (const line of regexLines) {
+			expect(line).toContain('"~*');
+		}
+		for (const rel of [
+			'deploy/nginx.simple.conf',
+			'deploy/nginx.simple-tls.conf.tpl',
+			'deploy/dedalo-media-rules.sh',
+			'publication/host_agent/src/rules/host_map.ts',
+		]) {
+			const body = read(rel);
+			expect(body).not.toMatch(/"~\\?\./);
+			expect(body).toContain('"~*');
+		}
+		const xmlHeaders = mediaSvgSafetyHeaders(['doc', '0', 'evil.XML'], 'application/xml');
+		expect(xmlHeaders['Content-Disposition']).toBe('attachment');
+		expect(xmlHeaders['Content-Security-Policy']).toContain('sandbox');
+		const upperSvg = mediaSvgSafetyHeaders(['doc', '0', 'evil.SVG'], 'application/octet-stream');
+		expect(upperSvg['Content-Disposition']).toBe('attachment');
+		expect(upperSvg['Content-Security-Policy']).toContain('sandbox');
+	});
+
+	test('SEC7-006: dispatch.ts reflects csrf_token only on ok:true or auth.csrf_failed', () => {
+		const dispatch = read('src/core/api/dispatch.ts');
+		expect(dispatch).toContain("result.body.ok === true || errCode === 'auth.csrf_failed'");
+	});
+
+	test('SEC7-018: password_reset throttles before assertConfirmable and checks policy before loadPasswordReset', () => {
+		const src = read('src/core/security/password_reset.ts');
+		const policyIdx = src.indexOf('const brokenRule = passwordPolicyFailure(newPassword);');
+		const loadIdx = src.indexOf('const pending = loadPasswordReset(resetId);');
+		expect(policyIdx).toBeGreaterThan(0);
+		expect(loadIdx).toBeGreaterThan(policyIdx);
+		const throttleIdx = src.indexOf("buildThrottleKey('pwreset_verify', resetId, clientIp)");
+		const assertIdx = src.indexOf('assertConfirmable(resetId, newPassword);');
+		expect(throttleIdx).toBeGreaterThan(0);
+		expect(assertIdx).toBeGreaterThan(throttleIdx);
+	});
+
+	test('SEC7-019: writeToConsole escapes CRLF and ANSI sequences in text-mode errors', () => {
+		const captured: unknown[][] = [];
+		const orig = console.error;
+		console.error = (...args: unknown[]) => {
+			captured.push(args);
+		};
+		try {
+			writeToConsole({
+				kind: 'event',
+				severity: 'error',
+				line: '[test] boom',
+				error: new Error('bad\r\nFAKE_LINE\x1b[31mred'),
+			});
+		} finally {
+			console.error = orig;
+		}
+		expect(captured).toHaveLength(1);
+		const errArg = String(captured[0]?.[1] ?? '');
+		expect(errArg).not.toContain('\nFAKE_LINE');
+		expect(errArg).not.toContain('\x1b[');
+		expect(errArg).toContain('\\r\\nFAKE_LINE');
+		expect(errArg).toContain('\\x1b[31m');
+	});
+
+	test('SEC7-021: get_coins_by_period checks principal grants and filters coin locators', () => {
+		const src = read('src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts');
+		expect(src).toContain('getPermissions(principal, tsSection, tsSection)');
+		expect(src).toContain('filterLocatorsInScope(locators, principal, config.usersSectionTipo)');
+	});
+
+	test('SEC7-040: truncateHtml tagTextPairs and word-boundary cut are quote-aware', () => {
+		const pairs = tagTextPairs('<p title="x>y">hello</p>');
+		expect(pairs[0]?.[0]).toBe('<p title="x>y">');
+		const out = truncateHtml(20, '<p title="a>b c">hello world and more text here</p>');
+		expect(out.startsWith('<p title="a>b c">')).toBe(true);
+		expect(out.endsWith('</p>')).toBe(true);
+	});
+
+	test('SEC7-041: tool_transcription assign_speakers avoids raw insertAdjacentHTML', () => {
+		const js = read('tools/tool_transcription/js/tool_transcription.js');
+		expect(js).not.toContain(
+			"badge.insertAdjacentHTML( 'afterbegin', self.transcription_component.tags_to_html(",
+		);
+		expect(js).toContain("document.createElement('template')");
+	});
+
+	test('SEC7-060: vendor/json-view escapes HTML in keys and values', () => {
+		const js = read('vendor/json-view/jsonview.bundle.js');
+		expect(js).toContain('function escapeHtml(raw)');
+		expect(js).toContain('escapeHtml(params.key)');
+		expect(js).toContain('escapeHtml(params.value)');
+	});
+});

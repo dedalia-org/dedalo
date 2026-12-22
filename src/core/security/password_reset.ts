@@ -470,24 +470,24 @@ function tooManyAttempts(): never {
 }
 
 /**
- * Everything a confirm checks BEFORE it spends an attempt: the id's shape, a
- * live entry (an expired one is cleaned up), and the new password against the
- * engine's ONE policy (password_policy.ts) — a weak password is the user's own
- * input problem, not a wrong-code guess; its rule rides as a log-only
- * coordinate, the client renders the label.
+ * Everything a confirm checks BEFORE it spends an attempt: the id's shape, the
+ * new password against the engine's ONE policy (password_policy.ts) — checked
+ * BEFORE loadPasswordReset so an invalid/expired resetId cannot be distinguished
+ * from a live one via `weak_password` (SEC7-018) — and then a live entry (an
+ * expired one is cleaned up).
  */
 function assertConfirmable(resetId: string, newPassword: string): void {
 	if (!isValidResetId(resetId)) invalidOrExpired();
-	const pending = loadPasswordReset(resetId);
-	if (pending === null || pending.expires < Math.floor(Date.now() / 1000)) {
-		deletePasswordReset(resetId);
-		invalidOrExpired();
-	}
 	const brokenRule = passwordPolicyFailure(newPassword);
 	if (brokenRule !== null) {
 		throw new DedaloError('password_reset.weak_password', {
 			coordinates: { rule: brokenRule },
 		});
+	}
+	const pending = loadPasswordReset(resetId);
+	if (pending === null || pending.expires < Math.floor(Date.now() / 1000)) {
+		deletePasswordReset(resetId);
+		invalidOrExpired();
 	}
 }
 
@@ -502,15 +502,9 @@ function assertConfirmable(resetId: string, newPassword: string): void {
 async function verifyReservedCode(
 	resetId: string,
 	code: string,
-	clientIp: string,
+	throttleKey: string,
+	sourceKey: string | null,
 ): Promise<{ entry: PasswordResetEntry; throttleKey: string; sourceKey: string | null }> {
-	const throttleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
-	const sourceKey = sourceThrottleKey('pwreset_verify', clientIp); // null: no address (RCY-161)
-	const reserved = reserveAttempts([
-		{ key: sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
-		{ key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
-	]);
-	if (!reserved) tooManyAttempts();
 	const maxAttempts = readNumber('DEDALO_PWRESET_MAX_ATTEMPTS');
 	const entry = reservePasswordResetAttempt(resetId, maxAttempts);
 	if (entry === null) {
@@ -574,8 +568,25 @@ async function resetPasswordWithCode(
 	newPassword: string,
 	clientIp: string,
 ): Promise<number> {
+	// SEC7-018: throttle BEFORE assertConfirmable so confirm probes cannot bypass
+	// source/id rate limits, and check password policy before loading resetId.
+	const preThrottleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
+	const preSourceKey = sourceThrottleKey('pwreset_verify', clientIp);
+	if (
+		!reserveAttempts([
+			{ key: preSourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
+			{ key: preThrottleKey, max: LOGIN_MAX_ATTEMPTS },
+		])
+	) {
+		tooManyAttempts();
+	}
 	assertConfirmable(resetId, newPassword);
-	const { entry, throttleKey, sourceKey } = await verifyReservedCode(resetId, code, clientIp);
+	const { entry, throttleKey, sourceKey } = await verifyReservedCode(
+		resetId,
+		code,
+		preThrottleKey,
+		preSourceKey,
+	);
 	// The ONE request that consumes the row writes; a match whose entry another
 	// request burnt meanwhile (the cap, a revocation) writes nothing.
 	if (!consumePasswordReset(resetId)) invalidOrExpired();

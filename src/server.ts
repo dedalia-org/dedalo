@@ -871,9 +871,12 @@ export function mediaSvgSafetyHeaders(
 	relSegments: readonly string[],
 	contentType: string,
 ): Record<string, string> {
-	const isSvg = contentType.includes('svg');
-	if (!isSvg) return {};
-	return isImageEnvelopeSvg(relSegments)
+	const fileName = relSegments.at(-1) ?? '';
+	const isSvg = contentType.includes('svg') || /\.svg$/i.test(fileName);
+	const isQuarantinedXml =
+		isSvg || /\.(?:xml|xsl|xslt)$/i.test(fileName) || /\b(?:xml|xslt)\b/i.test(contentType);
+	if (!isQuarantinedXml) return {};
+	return isSvg && isImageEnvelopeSvg(relSegments)
 		? { 'Content-Security-Policy': SVG_ENVELOPE_CSP }
 		: {
 				'Content-Disposition': SVG_QUARANTINE_DISPOSITION,

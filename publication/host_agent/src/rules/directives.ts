@@ -1013,13 +1013,14 @@ function parseMapBody(text: string): ParsedNginxMap {
   if (quarantine === undefined || envelopes.length === 0) {
     refuseAt(quarantine?.line ?? lines[at.i - 1], 'the SVG maps take one or more envelope entries, then the quarantine entry', lastLine);
   }
-  const pins = pinsFor(quarantine.pattern.replace(/^~/, ''), quarantine.value);
+  const pins = pinsFor(quarantine.pattern.replace(/^~\*?/, ''), quarantine.value);
   if (!quarantine.pattern.startsWith('~') || pins === null) {
     refuseAt(quarantine.line, 'the quarantine entry is not an admitted pin set (NGINX_MAP_PINS)', lastLine);
   }
   const seen = new Set<string>();
   for (const entry of envelopes) {
-    const problem = entry.pattern.startsWith('~') ? envelopeProblem(entry.pattern.slice(1)) : 'not a ~regex';
+    const body = entry.pattern.startsWith('~*') ? entry.pattern.slice(2) : entry.pattern.startsWith('~') ? entry.pattern.slice(1) : null;
+    const problem = body !== null ? envelopeProblem(body) : 'not a ~regex';
     if (problem !== null) refuseAt(entry.line, `envelope entry: ${problem}`, lastLine);
     if (entry.value !== '') refuseAt(entry.line, 'an envelope entry\'s disposition value is ""', lastLine);
     if (seen.has(entry.pattern)) refuseAt(entry.line, 'a duplicate envelope entry', lastLine);
@@ -1044,7 +1045,7 @@ function parseMapBody(text: string): ParsedNginxMap {
   if (csp.fallback !== '') refuseAt(lines[at.i - 2], 'the CSP default is ""', lastLine);
   const trailing = lines[at.i];
   if (trailing !== undefined) refuseAt(trailing, 'nothing may follow the three map blocks', lastLine);
-  return Object.freeze({ hash, envelopes: Object.freeze(envelopes.map(entry => entry.pattern.slice(1))), pinsId: pins.id });
+  return Object.freeze({ hash, envelopes: Object.freeze(envelopes.map(entry => entry.pattern.replace(/^~\*?/, ''))), pinsId: pins.id });
 }
 
 /** The map, or the first line it may not carry. Imports nothing (root's renderer re-validates with it). */

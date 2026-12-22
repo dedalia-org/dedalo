@@ -109,7 +109,9 @@ describe('a hostile value yields exactly ONE sanitized line (outcome)', () => {
 		const line = onlyLine(calls);
 		expect(line).toStartWith('[zz_test] internal.invariant tipo=ok\\n');
 		expect(line).toEndWith(' [req r-1]');
-		expect(calls[0]?.args[1]).toBe(error);
+		expect(typeof calls[0]?.args[1]).toBe('string');
+		expect(String(calls[0]?.args[1])).not.toContain('\x1b[');
+		expect(String(calls[0]?.args[1])).toContain('DedaloError');
 	});
 
 	test('logApiAccess: an unknown action and a request shape carrying \\n never write raw text', () => {
@@ -136,7 +138,9 @@ describe('a hostile value yields exactly ONE sanitized line (outcome)', () => {
 		const error = new Error(HOSTILE);
 		const calls = captured(() => reportDegraded('rag', 'enqueue.retry', error));
 		expect(onlyLine(calls)).toBe('[rag] degraded what=enqueue.retry');
-		expect(calls[0]?.args[1]).toBe(error);
+		expect(typeof calls[0]?.args[1]).toBe('string');
+		expect(String(calls[0]?.args[1])).not.toContain('\x1b[');
+		expect(String(calls[0]?.args[1])).toContain('\\n[auth]');
 		expect(getCounters().degraded_rag_enqueue_retry).toBe(1);
 		expect(getCounters().log_event_degraded).toBe(1);
 	});
@@ -372,7 +376,9 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 		const calls = captured(() =>
 			emit({ severity: 'error', subsystem: 'zz_test', event: 'x', error }, 'text'),
 		);
-		expect(calls[0]?.args).toEqual(['[zz_test] x', error]);
+		expect(calls[0]?.args[0]).toBe('[zz_test] x');
+		expect(typeof calls[0]?.args[1]).toBe('string');
+		expect(String(calls[0]?.args[1])).toContain('Error: boom');
 	});
 
 	test('a 100 KB message: the record stays bounded, keeps its cut marker, and still parses', () => {

@@ -1449,7 +1449,12 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
 		// identifier (P3-3 — a newline in an unknown action must not forge a log line).
 		result = failureResult(error, context, apiIdentifier(apiClass, action));
 	}
-	if (context.session !== null && result.body.csrf_token === undefined) {
+	// SEC7-006: reflect csrf_token + session_user_id on success responses and on
+	// the documented auth.csrf_failed retry handshake only — never on arbitrary
+	// failure envelopes.
+	const errCode = (result.body.error as { code?: unknown } | undefined)?.code;
+	const attachCsrf = result.body.ok === true || errCode === 'auth.csrf_failed';
+	if (attachCsrf && context.session !== null && result.body.csrf_token === undefined) {
 		result.body.csrf_token = context.session.csrfToken;
 		result.body.session_user_id = context.session.userId;
 	}

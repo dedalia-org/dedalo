@@ -164,12 +164,36 @@ function runEndCache(text: string, inRun: (char: string) => boolean): (from: num
 	};
 }
 
-/** `text.indexOf('>', from)`, memoised forward (a missing `>` stays missing). */
+/**
+ * Find the unquoted closing `>` starting at `from`, memoised forward (a missing
+ * `>` stays missing). Quote-aware so a `>` inside `'...'` or `"..."` attribute
+ * values never terminates a tag early (SEC7-040).
+ */
+function findTagClose(text: string, from: number): number {
+	let quote = '';
+	for (let i = from; i < text.length; i += 1) {
+		const ch = text.charAt(i);
+		if (quote !== '') {
+			if (ch === quote) quote = '';
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			continue;
+		}
+		if (ch === '>') return i;
+	}
+	return -1;
+}
+
 function nextGreaterThanCache(text: string): (from: number) => number {
 	let found = -2;
+	let searchedFrom = -1;
 	return (from) => {
-		if (found === -1 || (found >= from && found !== -2)) return found;
-		found = text.indexOf('>', from);
+		if (found === -1 && from >= searchedFrom) return -1;
+		if (found >= from && found !== -2 && from >= searchedFrom) return found;
+		searchedFrom = from;
+		found = findTagClose(text, from);
 		return found;
 	};
 }
@@ -368,20 +392,32 @@ export function truncateHtml(
 		if (spacePosition !== -1) {
 			if (considerHtml) {
 				// Map the plain-text space position back to the HTML string.
+				// Quote-aware so `>` inside `'...'` or `"..."` never closes a tag (SEC7-040).
 				let charCount = 0;
 				let htmlPosition = 0;
 				let inTag = false;
+				let quote = '';
 				for (let index = 0; index < truncate.length; index++) {
 					const char = truncate[index];
-					if (char === '<') inTag = true;
-					if (!inTag) {
-						if (charCount === spacePosition) {
-							htmlPosition = index;
-							break;
+					if (inTag) {
+						if (quote !== '') {
+							if (char === quote) quote = '';
+						} else if (char === '"' || char === "'") {
+							quote = char;
+						} else if (char === '>') {
+							inTag = false;
 						}
-						charCount++;
+						continue;
 					}
-					if (char === '>') inTag = false;
+					if (char === '<') {
+						inTag = true;
+						continue;
+					}
+					if (charCount === spacePosition) {
+						htmlPosition = index;
+						break;
+					}
+					charCount++;
 				}
 				if (htmlPosition > 0) {
 					truncate = truncate.slice(0, htmlPosition);

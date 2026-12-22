@@ -745,9 +745,12 @@ describe('media protection: the MEDIA-03 response headers stay in lockstep', () 
 		const body = text.slice(start, text.indexOf('\n}', start));
 		const entries: { pattern: RegExp; value: string }[] = [];
 		for (const line of body.split('\n').slice(1)) {
-			const match = /^\s*"~(.+?)"\s+"(.*)";$/.exec(line);
-			if (match?.[1] !== undefined && match[2] !== undefined) {
-				entries.push({ pattern: new RegExp(match[1]), value: match[2] });
+			const match = /^\s*"~(\*)?(.+?)"\s+"(.*)";$/.exec(line);
+			if (match?.[2] !== undefined && match[3] !== undefined) {
+				entries.push({
+					pattern: new RegExp(match[2], match[1] === '*' ? 'i' : ''),
+					value: match[3],
+				});
 			}
 		}
 		if (entries.length === 0) throw new Error(`the ${variable} map compiled to no entries`);

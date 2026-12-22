@@ -1957,7 +1957,24 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 				parent			: row_node
 			})
 			badge.title = `${row.count} ×`
-			badge.insertAdjacentHTML( 'afterbegin', self.transcription_component.tags_to_html( row.tag ) )
+			// SEC7-041: parse tags_to_html output inside a detached <template> and keep
+			// only safe <img> badge elements (never raw HTML from attribute-extracted tags).
+			const tag_tpl = document.createElement('template')
+			tag_tpl.innerHTML = self.transcription_component.tags_to_html( row.tag ) || ''
+			const tag_img = tag_tpl.content.querySelector('img')
+			if (tag_img) {
+				const safe_img = document.createElement('img')
+				for (const attr of ['src', 'class', 'alt', 'title', 'data-tag', 'data-state']) {
+					const val = tag_img.getAttribute(attr)
+					if (val !== null) {
+						if (attr === 'src' && !/^(?:\/|\.{1,2}\/|https?:)/i.test(val)) continue
+						safe_img.setAttribute(attr, val)
+					}
+				}
+				badge.appendChild(safe_img)
+			} else {
+				badge.textContent = row.tag
+			}
 
 			for (const idx of row.indexes) {
 				const seconds = seconds_at( idx )
