@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { buildContributorEgressPolicy, buildEgressPolicy } from '../../src/ai/rag/ask_config.ts';
 import { type EmbedSourceDeps, resolveEmbedDocs } from '../../src/ai/rag/embed_source.ts';
 import { GROUP_META_VERSION } from '../../src/ai/rag/indexer.ts';
-import { contributorSectionTipos, contributorTargetRecords } from '../../src/ai/rag/retrieval.ts';
+import { contributorSectionTipos, __test as retrievalTest } from '../../src/ai/rag/retrieval.ts';
 import { TM_NOTES_SECTION_TIPO } from '../../src/core/concepts/section.ts';
 import { buildDataItem } from '../../src/core/resolve/component_data.ts';
 import { frontierRecordAllowed } from '../../src/core/security/frontier_scope.ts';
@@ -88,11 +88,11 @@ describe('SEC7 Wave 4 — AI, RAG, Agent & MCP hardening', () => {
 				targetRecords: [{ sectionTipo: 'test200', sectionId: 77 }],
 			},
 		]);
-		expect(contributorTargetRecords({ contributors: docs[0]?.contributors })).toEqual([
-			{ sectionTipo: 'test200', sectionId: 77 },
-		]);
+		expect(retrievalTest.contributorTargetRecords({ contributors: docs[0]?.contributors })).toEqual(
+			[{ sectionTipo: 'test200', sectionId: 77 }],
+		);
 		expect(
-			contributorTargetRecords({
+			retrievalTest.contributorTargetRecords({
 				contributors: [{ componentTipo: 'test101', sectionTipos: ['test200'], gated: [] }],
 			}),
 		).toBeNull();

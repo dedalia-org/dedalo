@@ -561,24 +561,12 @@ function mapMarcFile(
 	return mapped;
 }
 
-async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
-	const o = ctx.options;
-	const sectionTipo = String(o.section_tipo ?? '');
-	if (o.files_data !== undefined && !Array.isArray(o.files_data)) {
-		throw invalidRequest('files_data must be an array');
-	}
-	const filesData = (o.files_data ?? []) as { name?: string; tmp_name?: string | null }[];
-	if (sectionTipo === '' || filesData.length === 0) {
-		throw invalidRequest('Missing section_tipo or files_data');
-	}
-	// The map is the SERVER's (dd996 over dd1633, per key) — never the client's.
-	const { entries, idSpec, idTarget } = parseMarcConfig(await getToolConfig(TOOL_NAME));
-	// THE CONFIG DECIDES HOW AN IDENTIFIER RESOLVES — never the value's shape
-	// (audit DATA-08). A config that says "match records by 907$a" but never says
-	// WHERE that code is stored cannot be honoured: the only two answers left are
-	// "create a duplicate for every record" and "use the control number as a
-	// section_id", and the second is the defect this refusal exists to end. So the
-	// run stops here, before a single file is read, naming what to author.
+/** Validate that the MARC21 config's identifier spec matches a code component in `sectionTipo`. */
+function assertMarcIdConfig(
+	sectionTipo: string,
+	idSpec: ReturnType<typeof parseMarcConfig>['idSpec'],
+	idTarget: ReturnType<typeof parseMarcConfig>['idTarget'],
+): void {
 	if (idSpec !== undefined && idTarget === undefined) {
 		throw invalidRequest(
 			`The marc21 config reads the record identifier from ${marcSpecLabel(idSpec)} ` +
@@ -594,6 +582,22 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				`another names an unrelated record; fix the ddo_map.`,
 		);
 	}
+}
+
+async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
+	const o = ctx.options;
+	const sectionTipo = String(o.section_tipo ?? '');
+	if (o.files_data !== undefined && !Array.isArray(o.files_data)) {
+		throw invalidRequest('files_data must be an array');
+	}
+	const filesData = (o.files_data ?? []) as { name?: string; tmp_name?: string | null }[];
+	if (sectionTipo === '' || filesData.length === 0) {
+		throw invalidRequest('Missing section_tipo or files_data');
+	}
+	// The map is the SERVER's (dd996 over dd1633, per key) — never the client's.
+	const { entries, idSpec, idTarget } = parseMarcConfig(await getToolConfig(TOOL_NAME));
+	// THE CONFIG DECIDES HOW AN IDENTIFIER RESOLVES — never the value's shape (audit DATA-08).
+	assertMarcIdConfig(sectionTipo, idSpec, idTarget);
 
 	// The Values form, read ONCE before any file is read or any record written: a
 	// refused form field (another section) writes nothing at all.

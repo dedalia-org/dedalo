@@ -42,6 +42,7 @@ import {
 	readValueOrThrow,
 	specOf,
 } from '../../core/errors/index.ts';
+import { reportDegraded } from '../../core/errors/swallow.ts';
 import { getTermByTipo } from '../../core/ontology/resolver.ts';
 import {
 	CLOSED_EGRESS_POLICY,
@@ -683,6 +684,19 @@ export async function readVectorSectionIds(
  * (SEC7-029) so listing a real section on the never-egress list also blocks
  * every virtual sibling inheriting its section_map.
  */
+async function tryResolveRealSection(
+	ontology: OntologyPort,
+	section: string,
+): Promise<string | null> {
+	try {
+		return (await ontology.getRealSectionTipo?.(section)) ?? null;
+	} catch (error) {
+		// Unavailable ontology in pure unit tests: keep exact tipo.
+		reportDegraded('rag', 'indexer.resolve_real_section', error);
+		return null;
+	}
+}
+
 async function expandWithRealSections(
 	sections: Iterable<string>,
 	ontology: OntologyPort,
@@ -691,12 +705,8 @@ async function expandWithRealSections(
 	const out = new Set<string>(sections);
 	if (!needed || ontology.getRealSectionTipo === undefined) return out;
 	for (const section of [...out]) {
-		try {
-			const real = await ontology.getRealSectionTipo(section);
-			if (real !== null && real !== '' && real !== section) out.add(real);
-		} catch {
-			// Unavailable ontology in pure unit tests: keep exact tipo.
-		}
+		const real = await tryResolveRealSection(ontology, section);
+		if (real !== null && real !== '' && real !== section) out.add(real);
 	}
 	return out;
 }

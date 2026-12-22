@@ -73,6 +73,8 @@ import {
 	supersedeOwedUnpublishesOnPublish,
 } from '../core/diffusion_bridge/diffusion_delete.ts';
 import { DedaloError, isDedaloError, logError, toErrorBody } from '../core/errors/index.ts';
+import { reportDegraded } from '../core/errors/swallow.ts';
+import { emit } from '../core/log/emit.ts';
 import { resolveLivePrincipal } from '../core/security/live_principal.ts';
 import { getPermissions, resolvePrincipal } from '../core/security/permissions.ts';
 import {
@@ -451,6 +453,29 @@ async function writeRemovalLedger(ledger: RemovalLedger): Promise<void> {
  * show it public again; a duplicate 'published' row is accepted (owner,
  * 2026-12-13).
  */
+async function tryReplayLedgersUnderFence(
+	ledgers: readonly TargetLedger[],
+	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
+	stillPresent: (sectionTipo: string, sectionIds: number[]) => Promise<Set<string>>,
+): Promise<{ acquired: boolean } | null> {
+	try {
+		return await fence(async () => {
+			for (const ledger of ledgers) {
+				if (ledger.kind === 'removal') {
+					await writeRemovalLedger(ledger);
+					continue;
+				}
+				const present = await stillPresent(ledger.sectionTipo, ledger.published);
+				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
+				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
+			}
+		});
+	} catch (error) {
+		reportDegraded('diffusion.runner', 'target_ledger_replay_failed', error);
+		return null;
+	}
+}
+
 export async function replayTargetLedgers(
 	ledgers: readonly TargetLedger[],
 	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
@@ -463,29 +488,21 @@ export async function replayTargetLedgers(
 	const confirmed = removals.reduce((sum, ledger) => sum + ledger.confirmed.length, 0);
 	const published = publications.reduce((sum, ledger) => sum + ledger.published.length, 0);
 	const lost = `a failed unit's target ledger was NOT replayed (${pending} pending, ${confirmed} confirmed, ${published} published)`;
-	try {
-		const outcome = await fence(async () => {
-			for (const ledger of ledgers) {
-				if (ledger.kind === 'removal') {
-					await writeRemovalLedger(ledger);
-					continue;
-				}
-				const present = await stillPresent(ledger.sectionTipo, ledger.published);
-				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
-				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
-			}
+	const outcome = await tryReplayLedgersUnderFence(ledgers, fence, stillPresent);
+	if (outcome === null) {
+		return { replayed: false, error: `${lost}: replay failed` };
+	}
+	if (!outcome.acquired) {
+		const msg = `${lost}: the target fence was not acquired`;
+		emit({
+			severity: 'error',
+			subsystem: 'diffusion.runner',
+			event: 'target_ledger_replay_skipped',
+			fields: { msg },
 		});
-		if (!outcome.acquired) {
-			const msg = `${lost}: the target fence was not acquired`;
-			console.error(`[diffusion runner] ${msg}`);
-			return { replayed: false, error: msg };
-		}
-		return { replayed: true };
-	} catch (error) {
-		const msg = `${lost}: replay failed`;
-		console.error(`[diffusion runner] ${lost}:`, error);
 		return { replayed: false, error: msg };
 	}
+	return { replayed: true };
 }
 
 /**
@@ -531,6 +548,75 @@ export async function removeOrLedgerDebt(
 			`${section.sectionTipo} ${removal.unconfirmed.sectionIds.length} record(s) not fully unpublished: ${removal.unconfirmed.reason} — ledgered pending for the retry queue`,
 		);
 	await writeTargetLedger(ledger);
+}
+
+/**
+ * DIFF-01 / SEC7-001 / SEC7-051: re-derive the enqueuing principal at execution
+ * time and re-verify live section grant + global-admin status for
+ * skip_publication_state_check.
+ */
+async function resolveAuthorizedOwner(job: DiffusionJobRow): Promise<{
+	ownerPrincipal: Awaited<ReturnType<typeof resolvePrincipal>> | undefined;
+	skipPublicationStateCheck: boolean;
+}> {
+	const options = job.spec.options as { skip_publication_state_check?: unknown };
+	const ownerId = job.owner_user_id;
+	const ownerPrincipal =
+		ownerId === -1
+			? await resolvePrincipal(-1)
+			: ownerId > 0
+				? await resolveLivePrincipal(ownerId, 'diffusion.runner')
+				: undefined;
+	if (ownerPrincipal !== undefined) {
+		const primaryGrant = await getPermissions(
+			ownerPrincipal,
+			job.spec.section_tipo,
+			job.spec.section_tipo,
+		);
+		if (primaryGrant < 1) {
+			throw new DedaloError('perm.denied', {
+				message: `diffusion.runner: owner ${ownerId} no longer holds read grant on ${job.spec.section_tipo}`,
+				coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
+			});
+		}
+		if (options.skip_publication_state_check === true && !ownerPrincipal.isGlobalAdmin) {
+			throw new DedaloError('perm.denied', {
+				message: `diffusion.runner: owner ${ownerId} is no longer global admin; refusing skip_publication_state_check`,
+				coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
+			});
+		}
+	}
+	return {
+		ownerPrincipal,
+		skipPublicationStateCheck:
+			options.skip_publication_state_check === true &&
+			(ownerPrincipal === undefined || ownerPrincipal.isGlobalAdmin),
+	};
+}
+
+/** Finish a publication run with its consolidated artifacts and final job record. */
+async function finalizeClosedRun(
+	lease: JobLease,
+	plan: { target: { kind: string }; format: string },
+	summary: WriterRunSummary,
+	errors: string[],
+): Promise<void> {
+	const allErrors = [...errors, ...summary.errors];
+	const { tables, fileResultFields } =
+		plan.target.kind === 'files'
+			? await consolidatedFileResults(summary.tables, plan.format)
+			: { tables: summary.tables, fileResultFields: {} };
+	await clearRunLedger(lease);
+	await finishJob(lease, 'completed', {
+		ok: true,
+		msg:
+			allErrors.length === 0
+				? 'OK. Request done'
+				: `Partial success: ${allErrors.length} error(s) — see errors`,
+		tables,
+		errors: persistedErrorLines(errors, summary.errors),
+		...fileResultFields,
+	});
 }
 
 /** The real publication pipeline. */
@@ -677,46 +763,8 @@ async function runPublicationJob(
 			return;
 		}
 
-		const options = job.spec.options as {
-			levels?: unknown;
-			skip_publication_state_check?: unknown;
-		};
-		// DIFF-01: re-derive the enqueuing principal so the primary selection honors
-		// their projects filter (a non-admin publishes only in-scope records). Only
-		// a concrete user (real id, or superuser -1 = unscoped) is resolved; a
-		// system/unknown owner (id <= 0 and not -1) stays unscoped as before.
-		const ownerId = job.owner_user_id;
-		const ownerPrincipal =
-			ownerId === -1
-				? await resolvePrincipal(-1)
-				: ownerId > 0
-					? await resolveLivePrincipal(ownerId, 'diffusion.runner')
-					: undefined;
-		// SEC7-001 / SEC7-051: re-verify live section grant AND global-admin
-		// status for skip_publication_state_check at execution time — a demoted,
-		// revoked, or deactivated owner must never run a queued/requeued job.
-		if (ownerPrincipal !== undefined) {
-			const primaryGrant = await getPermissions(
-				ownerPrincipal,
-				job.spec.section_tipo,
-				job.spec.section_tipo,
-			);
-			if (primaryGrant < 1) {
-				throw new DedaloError('perm.denied', {
-					message: `diffusion.runner: owner ${ownerId} no longer holds read grant on ${job.spec.section_tipo}`,
-					coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
-				});
-			}
-			if (options.skip_publication_state_check === true && !ownerPrincipal.isGlobalAdmin) {
-				throw new DedaloError('perm.denied', {
-					message: `diffusion.runner: owner ${ownerId} is no longer global admin; refusing skip_publication_state_check`,
-					coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
-				});
-			}
-		}
-		const skipPublicationStateCheck =
-			options.skip_publication_state_check === true &&
-			(ownerPrincipal === undefined || ownerPrincipal.isGlobalAdmin);
+		const options = job.spec.options as { levels?: unknown };
+		const { ownerPrincipal, skipPublicationStateCheck } = await resolveAuthorizedOwner(job);
 		const batches = resolvePublication(plan, {
 			sectionTipo: job.spec.section_tipo,
 			// Sanitized at enqueue (sanitizeClientSqo) — stored as plain jsonb,
@@ -994,33 +1042,7 @@ async function runPublicationJob(
 				},
 			};
 			const summary = await session.close(context);
-			const allErrors = [...errors, ...summary.errors];
-
-			// File runs: writers append consolidated artifacts as prefixed
-			// zero-count table entries (see writers/rdf.ts CONSOLIDATED_* docs) —
-			// lift them into the client result fields the final SSE chunk renders
-			// (consolidated_files / diffusion_data, old engine index.ts:529-563;
-			// projected by jobs/sse.ts progressDataFromJob finish-parity).
-			const { tables, fileResultFields } =
-				plan.target.kind === 'files'
-					? await consolidatedFileResults(summary.tables, plan.format)
-					: { tables: summary.tables, fileResultFields: {} };
-
-			// The ledger ends with the run (fenced: before the terminal transition).
-			await clearRunLedger(lease);
-			// A completed job is a SUCCESS record even with per-record diagnostic
-			// lines: `ok:true` + `errors` (the report model reads `errors.length`
-			// for its "partial" verdict); a FAILURE record is `ok:false` + `error`.
-			await finishJob(lease, 'completed', {
-				ok: true,
-				msg:
-					allErrors.length === 0
-						? 'OK. Request done'
-						: `Partial success: ${allErrors.length} error(s) — see errors`,
-				tables,
-				errors: persistedErrorLines(errors, summary.errors),
-				...fileResultFields,
-			});
+			await finalizeClosedRun(lease, plan, summary, errors);
 		});
 		if (!closed.acquired) await finishCancelled();
 	} catch (error) {

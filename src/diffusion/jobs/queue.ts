@@ -793,6 +793,28 @@ const ADMIN_REQUEUE_ATTEMPT_BUDGET = 3;
  * 23505 — refused as the same retryable `diffusion.target_busy` (409) enqueue
  * answers for that conflict, never a raw unique violation (internal.unexpected).
  */
+/**
+ * SEC7-051: a job carrying skip_publication_state_check may only be requeued
+ * while its owner is still active AND global admin (never reviving a demoted
+ * or deactivated admin's bypass flag).
+ */
+async function assertRequeueOwnerAllowed(
+	jobId: string,
+	ownerUserId: number,
+	skipCheck: boolean | null,
+): Promise<void> {
+	if (skipCheck !== true) return;
+	const owner =
+		ownerUserId === -1
+			? await resolvePrincipal(-1)
+			: await resolveLivePrincipal(ownerUserId, 'diffusion.requeue');
+	if (owner.isGlobalAdmin) return;
+	throw new DedaloError('perm.denied', {
+		message: `requeue: job ${jobId} requests skip_publication_state_check, but owner ${ownerUserId} is no longer global admin`,
+		coordinates: { job_id: jobId, user_id: ownerUserId },
+	});
+}
+
 export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow | null> {
 	await ensureDiffusionJobTables();
 	const eligible = (await sql.unsafe(
@@ -821,21 +843,7 @@ export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow
 		});
 	}
 	await assertPublishableElement(target.element);
-	// SEC7-051: a job carrying skip_publication_state_check may only be requeued
-	// while its owner is still active AND global admin (never reviving a demoted
-	// or deactivated admin's bypass flag).
-	if (target.skip_check === true) {
-		const owner =
-			target.owner_user_id === -1
-				? await resolvePrincipal(-1)
-				: await resolveLivePrincipal(target.owner_user_id, 'diffusion.requeue');
-		if (!owner.isGlobalAdmin) {
-			throw new DedaloError('perm.denied', {
-				message: `requeue: job ${jobId} requests skip_publication_state_check, but owner ${target.owner_user_id} is no longer global admin`,
-				coordinates: { job_id: jobId, user_id: target.owner_user_id },
-			});
-		}
-	}
+	await assertRequeueOwnerAllowed(jobId, target.owner_user_id, target.skip_check);
 	let rows: unknown;
 	try {
 		rows = await sql.unsafe(

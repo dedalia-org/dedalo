@@ -93,7 +93,7 @@ export interface GatedPair {
 }
 
 /** A linked/child record whose text was deep-resolved into a group chunk (SEC7-026/028). */
-export interface TargetRecordRef {
+interface TargetRecordRef {
 	sectionTipo: string;
 	sectionId: number;
 }
@@ -468,6 +468,53 @@ function parsePositiveRecordId(raw: unknown): number | null {
  * their resolved term CHILD items (pushed by the relation resolver's recursion)
  * carry the strings and ARE harvested.
  */
+/** Harvest plain-text leaf strings from one emitted item's entries. */
+function harvestEntryTexts(entries: unknown[]): string[] {
+	const texts: string[] = [];
+	for (const entry of entries) {
+		const value = (entry as { value?: unknown } | null)?.value;
+		if (typeof value !== 'string' || value === '') continue;
+		const text = htmlToPlainText(value);
+		if (text !== '') texts.push(text);
+	}
+	return texts;
+}
+
+/** Record an emitted nested (section, component) pair when it is not the host's own top component. */
+function recordEmittedPair(
+	item: DataItem,
+	sectionTipo: string,
+	hostSectionTipo: string,
+	topComponentTipo: string,
+	pairSeen: Set<string>,
+	emittedPairs: GatedPair[],
+): void {
+	if (typeof item.tipo !== 'string' || item.tipo === '') return;
+	if (sectionTipo === hostSectionTipo && item.tipo === topComponentTipo) return;
+	const pairKey = `${sectionTipo}|${item.tipo}`;
+	if (pairSeen.has(pairKey)) return;
+	pairSeen.add(pairKey);
+	emittedPairs.push({ sectionTipo, componentTipo: item.tipo });
+}
+
+/** Record a deep-resolved non-host target record locator. */
+function recordTargetRef(
+	item: DataItem,
+	sectionTipo: string,
+	hostSectionTipo: string,
+	hostSectionId: number,
+	targetSeen: Set<string>,
+	targetRecords: TargetRecordRef[],
+): void {
+	const recId = parsePositiveRecordId(item.section_id);
+	if (recId === null) return;
+	if (sectionTipo === hostSectionTipo && recId === hostSectionId) return;
+	const targetKey = `${sectionTipo}|${recId}`;
+	if (targetSeen.has(targetKey)) return;
+	targetSeen.add(targetKey);
+	targetRecords.push({ sectionTipo, sectionId: recId });
+}
+
 function harvestLeafText(
 	items: (SectionsEnvelope | DataItem)[],
 	hostSectionTipo: string,
@@ -489,44 +536,31 @@ function harvestLeafText(
 		if ((item as SectionsEnvelope).typo === 'sections') continue;
 		const dataItem = item as DataItem;
 		if (!Array.isArray(dataItem.entries)) continue;
-		let contributed = false;
-		for (const entry of dataItem.entries) {
-			const value = (entry as { value?: unknown } | null)?.value;
-			if (typeof value === 'string' && value !== '') {
-				const text = htmlToPlainText(value);
-				if (text !== '') {
-					parts.push(text);
-					contributed = true;
-				}
-			}
-		}
-		if (!contributed) continue;
+		const itemTexts = harvestEntryTexts(dataItem.entries);
+		if (itemTexts.length === 0) continue;
+		parts.push(...itemTexts);
 		const sectionTipo =
 			typeof dataItem.section_tipo === 'string' && dataItem.section_tipo !== ''
 				? dataItem.section_tipo
 				: null;
-		if (sectionTipo !== null) {
-			sections.add(sectionTipo);
-			if (
-				typeof dataItem.tipo === 'string' &&
-				dataItem.tipo !== '' &&
-				(sectionTipo !== hostSectionTipo || dataItem.tipo !== topComponentTipo)
-			) {
-				const pairKey = `${sectionTipo}|${dataItem.tipo}`;
-				if (!pairSeen.has(pairKey)) {
-					pairSeen.add(pairKey);
-					emittedPairs.push({ sectionTipo, componentTipo: dataItem.tipo });
-				}
-			}
-			const recId = parsePositiveRecordId(dataItem.section_id);
-			if (recId !== null && (sectionTipo !== hostSectionTipo || recId !== hostSectionId)) {
-				const targetKey = `${sectionTipo}|${recId}`;
-				if (!targetSeen.has(targetKey)) {
-					targetSeen.add(targetKey);
-					targetRecords.push({ sectionTipo, sectionId: recId });
-				}
-			}
-		}
+		if (sectionTipo === null) continue;
+		sections.add(sectionTipo);
+		recordEmittedPair(
+			dataItem,
+			sectionTipo,
+			hostSectionTipo,
+			topComponentTipo,
+			pairSeen,
+			emittedPairs,
+		);
+		recordTargetRef(
+			dataItem,
+			sectionTipo,
+			hostSectionTipo,
+			hostSectionId,
+			targetSeen,
+			targetRecords,
+		);
 	}
 	return { text: parts.join('\n'), sectionTipos: [...sections], emittedPairs, targetRecords };
 }

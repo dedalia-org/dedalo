@@ -80,14 +80,11 @@ export const MAX_BATCH_PDFS = 50;
 export const MAX_BATCH_PDF_BYTES = 200 * 1024 * 1024;
 
 function isOjsArticlePdfUrl(rawUrl: string): boolean {
-	try {
-		const parsed = new URL(rawUrl);
-		if (parsed.protocol !== 'https:') return false;
-		const path = parsed.pathname.toLowerCase();
-		return path.includes('/article/download/') || path.includes('/article/view/');
-	} catch {
-		return false;
-	}
+	if (!URL.canParse(rawUrl)) return false;
+	const parsed = new URL(rawUrl);
+	if (parsed.protocol !== 'https:') return false;
+	const path = parsed.pathname.toLowerCase();
+	return path.includes('/article/download/') || path.includes('/article/view/');
 }
 
 /**

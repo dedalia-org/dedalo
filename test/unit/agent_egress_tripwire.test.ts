@@ -23,7 +23,7 @@ import { describe, expect, test } from 'bun:test';
 import {
 	EGRESS_GATED_READ_TOOLS,
 	EGRESS_STRUCTURE_EXEMPT,
-	filterEgressHits,
+	__test as egressTest,
 	gateAgentToolCall,
 } from '../../src/ai/agent/egress.ts';
 import { AGENT_TOOLS } from '../../src/ai/agent/loop.ts';
@@ -95,7 +95,7 @@ describe('agent egress tripwire (mechanical classification of every read tool)',
 	});
 
 	test('the loop-local RAG tools are covered by the per-hit filter', async () => {
-		const { allowed, removed } = await filterEgressHits(RESTRICT_ALL, [
+		const { allowed, removed } = await egressTest.filterEgressHits(RESTRICT_ALL, [
 			{ section_tipo: 'test6813', section_id: 1 },
 		]);
 		expect(allowed).toEqual([]);
@@ -107,7 +107,7 @@ describe('agent egress tripwire (mechanical classification of every read tool)',
 		const policy = async (sectionTipo: string) =>
 			sectionTipo === 'test6813' ? ('public' as const) : ('restricted' as const);
 		const egress = { external: true, policy };
-		const { allowed, removed } = await filterEgressHits(egress, [
+		const { allowed, removed } = await egressTest.filterEgressHits(egress, [
 			// group chunk whose deep-resolved text came from the forbidden test6099
 			{
 				section_tipo: 'test6813',
@@ -129,7 +129,7 @@ describe('agent egress tripwire (mechanical classification of every read tool)',
 
 	test('FAIL-CLOSED: a rag: group chunk with NO contributor metadata is dropped', async () => {
 		const egress = { external: true, policy: async () => 'public' as const };
-		const { allowed, removed } = await filterEgressHits(egress, [
+		const { allowed, removed } = await egressTest.filterEgressHits(egress, [
 			{ section_tipo: 'test6813', section_id: 1, component_tipo: 'rag:card', contributors: [] },
 			// non-group chunk (image path / pre-group) with no contributors passes on host alone
 			{ section_tipo: 'test6813', section_id: 2, component_tipo: 'test6835' },

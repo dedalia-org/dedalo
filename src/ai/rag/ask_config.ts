@@ -12,6 +12,7 @@
 
 import { readEnv } from '../../config/env.ts';
 import { readList } from '../../config/readers.ts';
+import { reportDegraded } from '../../core/errors/swallow.ts';
 import { getSectionRealTipo } from '../../core/ontology/resolver.ts';
 import {
 	type EndpointEgress,
@@ -142,8 +143,9 @@ async function sectionWithReal(
 		if (real !== null && real !== '' && real !== sectionTipo) {
 			return [sectionTipo, real];
 		}
-	} catch {
+	} catch (error) {
 		// Pure no-DB unit test or unavailable ontology: fall back to exact tipo.
+		reportDegraded('rag', 'egress.resolve_real_section', error);
 	}
 	return [sectionTipo];
 }

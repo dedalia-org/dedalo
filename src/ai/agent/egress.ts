@@ -231,7 +231,7 @@ export async function gateAgentToolResult(
  * Post-execution per-hit filter for search-hit-shaped results (semantic
  * search): restricted hits are dropped BEFORE they enter the model context.
  */
-export async function filterEgressHits<
+async function filterEgressHits<
 	T extends {
 		section_tipo: string;
 		section_id: number;
@@ -278,3 +278,5 @@ export async function hitIsPublic(
 	}
 	return true;
 }
+
+export const __test = { filterEgressHits };

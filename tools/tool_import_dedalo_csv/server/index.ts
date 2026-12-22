@@ -165,7 +165,9 @@ export const CSV_WORKER_TIMEOUT_MS = 30_000;
 let activeCsvWorkersGlobal = 0;
 const activeCsvWorkersByUser = new Map<number, number>();
 
-function acquireCsvWorkerSlot(userId: number): () => void {
+type ReleaseCsvWorkerSlot = () => void;
+
+function acquireCsvWorkerSlot(userId: number): ReleaseCsvWorkerSlot {
 	const userActive = activeCsvWorkersByUser.get(userId) ?? 0;
 	if (userActive >= MAX_CSV_WORKERS_PER_USER || activeCsvWorkersGlobal >= MAX_CSV_WORKERS_GLOBAL) {
 		throw new DedaloError('rate.limited', {
@@ -1170,6 +1172,63 @@ async function resolveColumnLabels(
  */
 const VALIDATE_SAMPLE_ROWS = 20;
 
+/** Build the per-file error entry when validate_import fails before reporting a plan. */
+function failedValidateReport(
+	fileName: string,
+	sectionTipo: string,
+	error: unknown,
+	distinct: DistinctImportFile,
+): Record<string, unknown> {
+	return {
+		ok: false,
+		file: fileName,
+		section_tipo: sectionTipo,
+		errors: [fileIssue(error, fileName)],
+		notices: repeatedFileNotice(distinct, 'validated'),
+		failed: [],
+		warnings: [],
+		columns: [],
+	};
+}
+
+/** Collect truncated sample conform errors and row-key issues from a validation plan. */
+function collectValidationIssues(plan: Awaited<ReturnType<typeof planCsvImport>>): {
+	failed: ImportRowIssue[];
+	warnings: unknown[];
+} {
+	const issues = plan.flatMap((record) =>
+		record.columns.flatMap((column) =>
+			column.conform.errors.map((error) => ({
+				...error,
+				msg:
+					typeof error.msg === 'string' && error.msg.length > 256
+						? `${error.msg.slice(0, 253)}...`
+						: error.msg,
+				data:
+					typeof error.data === 'string' && error.data.length > 256
+						? `${error.data.slice(0, 253)}...`
+						: error.data,
+				row: record.row,
+			})),
+		),
+	);
+	const warnings = plan.flatMap((record) =>
+		record.columns.flatMap((column) =>
+			column.conform.warnings.map((warning) => ({ ...warning, row: record.row })),
+		),
+	);
+	const keyIssues: ImportRowIssue[] = plan
+		.filter((record) => record.keyError !== null)
+		.map((record) => ({
+			section_id: 0,
+			component_tipo: '',
+			msg: `the row would be SKIPPED — ${record.keyError}`,
+			data: null,
+			row: record.row,
+		}));
+	return { failed: [...issues, ...keyIssues], warnings };
+}
+
 async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 	const files = Array.isArray(ctx.options.files) ? (ctx.options.files as CsvImportFile[]) : [];
 	if (files.length === 0) throw invalidRequest('Missing files');
@@ -1183,9 +1242,6 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 		try {
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
-			// Only the rows the sample needs cross from the worker (RCY-018 follow-up):
-			// the worker still reads and judges the WHOLE file (structure, the import
-			// ceiling, the row count), so the preflight refuses what the import would.
 			const { rows, notices, rowsTotal, planCeiling } = await readCsvRows(
 				ctx.userId,
 				fileName,
@@ -1194,19 +1250,15 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			notices.push(...repeatedFileNotice(distinct, 'validated'));
 			const header = rows[0] as string[];
-
 			const errors: string[] = [];
 			const columnsMap = Array.isArray(current.ar_columns_map)
 				? (current.ar_columns_map as (CsvColumnMapEntry | null)[])
 				: [];
 			const { columns, modes, refusals } = await resolveMappedColumns(header, columnsMap, errors);
-			// A refused append is a FILE refusal at import time — report it as one.
 			errors.push(...refusals);
 
-			// Every mapped target must be a component of THIS section (PHP verify_csv_map).
 			const foreign = await foreignColumnTipos(columns, sectionTipo, ctx.principal);
 			errors.push(...(await foreignColumnErrors(columns, sectionTipo, ctx.principal, foreign)));
-
 			const mapped = columns.filter(
 				(column) => column !== null && column.model !== 'component_section_id',
 			);
@@ -1215,59 +1267,15 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				errors.push('The CSV has no section_id column — rows cannot be matched to records');
 			}
 
-			// Dry-run the conform over a sample: this is what catches a wrong date order
-			// or a decimal separator, which no map check can see.
-			// A column the map check REFUSED (foreign to the section) is not conformed:
-			// the import would refuse the file, and its model is the caller's pick
-			// (RCZ-008). The sample plan charges the file's ceiling.
 			const sample = rows.slice(1, 1 + VALIDATE_SAMPLE_ROWS);
 			const planColumns = columns.map((column) =>
 				column !== null && foreign.has(column.tipo) ? null : column,
 			);
 			const plan = await planCsvImport(sample, planColumns, sectionTipo, 2, planCeiling);
-			// Frame membership (RCX-235) over the sampled rows — what import_files refuses whole.
 			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
-			const issues = plan.flatMap((record) =>
-				record.columns.flatMap((column) =>
-					column.conform.errors.map((error) => ({
-						...error,
-						msg:
-							typeof error.msg === 'string' && error.msg.length > 256
-								? `${error.msg.slice(0, 253)}...`
-								: error.msg,
-						data:
-							typeof error.data === 'string' && error.data.length > 256
-								? `${error.data.slice(0, 253)}...`
-								: error.data,
-						row: record.row,
-					})),
-				),
-			);
-			const sampleWarnings = plan.flatMap((record) =>
-				record.columns.flatMap((column) =>
-					column.conform.warnings.map((warning) => ({ ...warning, row: record.row })),
-				),
-			);
-			// The KEY the planner could not read (DATA-22). The import SKIPS such a
-			// row, so a preflight that ignores it validates a file that will write
-			// nothing — the blindness this door existed to remove.
-			const keyIssues: ImportRowIssue[] = plan
-				.filter((record) => record.keyError !== null)
-				.map((record) => ({
-					section_id: 0,
-					component_tipo: '',
-					msg: `the row would be SKIPPED — ${record.keyError}`,
-					data: null,
-					row: record.row,
-				}));
+			const { failed, warnings } = collectValidationIssues(plan);
 
-			const failed = [...issues, ...keyIssues];
 			result.push({
-				// The encoding notice is REPORTED, never a verdict: a file we converted
-				// is importable, and the operator has to be told what we did with it —
-				// blocking the run instead would only hide the conversion behind a retry.
-				// It rides `notices`, not `errors`: those two words mean different
-				// things to the panel and to a caller reading `ok`.
 				ok: errors.length === 0 && failed.length === 0,
 				file: fileName,
 				section_tipo: sectionTipo,
@@ -1276,28 +1284,13 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				errors,
 				notices,
 				failed,
-				warnings: sampleWarnings,
-				// Per imported column: its write mode and, for an append, the refusal.
+				warnings,
 				columns: modes,
 			});
 		} catch (error) {
-			// EVERY door refusal arrives here — including the structural ones
-			// (assertCsvStructure) and an undecodable upload — and each is reported as the
-			// file's report issue (P2-23): a public refusal keeps its repair sentence.
-			result.push({
-				ok: false,
-				file: fileName,
-				section_tipo: sectionTipo,
-				errors: [fileIssue(error, fileName)],
-				notices: repeatedFileNotice(distinct, 'validated'),
-				failed: [],
-				warnings: [],
-				columns: [],
-			});
+			result.push(failedValidateReport(fileName, sectionTipo, error, distinct));
 		}
 	}
-	// A validation REPORT is a successful answer whatever it says: `ready` is the
-	// verdict, `files` the per-file detail the panel renders.
 	const ready = result.every((file) => file.ok === true);
 	return ok(
 		{
@@ -1309,6 +1302,30 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 		},
 		{ requestId: toolRequestId(ctx) },
 	);
+}
+
+/** Build the per-file error report entry when reading/importing a CSV file throws. */
+function failedCsvFileReport(
+	fileName: string,
+	sectionTipo: string,
+	bulkProcessId: number | null,
+	error: unknown,
+	distinct: DistinctImportFile,
+): ImportFileReport {
+	return {
+		ok: false,
+		file: fileName,
+		section_tipo: sectionTipo,
+		bulk_process_id: bulkProcessId,
+		created: [],
+		updated: [],
+		failed: [],
+		warnings: [],
+		errors: [fileIssue(error, fileName)],
+		notices: repeatedFileNotice(distinct, 'imported'),
+		rows_total: 0,
+		ms: 0,
+	};
 }
 
 /**
@@ -1428,22 +1445,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			report.push(fileReport);
 		} catch (error) {
-			report.push({
-				ok: false,
-				file: fileName,
-				section_tipo: sectionTipo,
-				bulk_process_id: bulkProcessId,
-				created: [],
-				updated: [],
-				failed: [],
-				warnings: [],
-				errors: [fileIssue(error, fileName)],
-				// A file refused at the door (unreadable bytes, a shape we cannot map)
-				// never reached a read notice — only the batch's own (a repeated listing).
-				notices: repeatedFileNotice(distinct, 'imported'),
-				rows_total: 0,
-				ms: 0,
-			});
+			report.push(failedCsvFileReport(fileName, sectionTipo, bulkProcessId, error, distinct));
 		}
 	}
 

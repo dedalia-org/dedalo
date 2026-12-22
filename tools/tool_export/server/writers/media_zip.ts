@@ -641,11 +641,16 @@ export async function archiveDiskFileCancellable(
 	throwIfCancelled(signal);
 	const entry = await zip.openEntry(name, options);
 	if (typeof pathOrHandle === 'string') {
-		for await (const chunk of Bun.file(
-			pathOrHandle,
-		).stream() as unknown as AsyncIterable<Uint8Array>) {
-			throwIfCancelled(signal);
-			await entry.write(chunk);
+		const reader = Bun.file(pathOrHandle).stream().getReader();
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				throwIfCancelled(signal);
+				await entry.write(value);
+			}
+		} finally {
+			reader.releaseLock();
 		}
 	} else {
 		const chunkBuf = Buffer.allocUnsafe(64 * 1024);
@@ -662,12 +667,8 @@ export async function archiveDiskFileCancellable(
 	return entry.close();
 }
 
-export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
-	const { spool, manifest, options } = input;
-	throwIfCancelled(signal);
-
-	const cols = await spool.readCols();
-	// Captured spool: the manifest records what the walk READ (row_media.ts).
+/** Classify a spool's media columns and capture mode for mediaZipWriter. */
+function resolveMediaZipPlan(cols: Map<number, SpoolColLine>, manifest: ExportManifest) {
 	const capturedModels = Array.isArray(manifest.media_models)
 		? manifest.media_models.filter(
 				(model): model is string => typeof model === 'string' && isMediaModel(model),
@@ -676,25 +677,57 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 	const allMediaCols = [...cols.values()]
 		.filter((col) => typeof col.model === 'string' && isMediaModel(col.model))
 		.sort((a, b) => a.i - b.i);
-	// The columns read from their CELLS: every media-model column of an
-	// uncaptured spool (the old reading); only the DIRECT ones of a captured one
-	// — the rest of its media comes from the sidecar.
 	const mediaCols: SpoolColLine[] =
 		capturedModels === null ? allMediaCols : allMediaCols.filter(isDirectMediaColumn);
 	const directOrdinals = new Set(mediaCols.map((col) => col.i));
-	const qualities = resolveMediaZipQualities(
-		[...mediaCols.map((col) => col.model as string), ...(capturedModels ?? [])],
-		options,
-	);
-	const principal: Principal = await resolvePrincipal(Number(manifest.user_id));
 	const dataFormat = String(
 		(manifest.meta as { data_format?: unknown } | null)?.data_format ??
 			(manifest.options as { data_format?: unknown } | null)?.data_format ??
 			'',
 	);
-	const isRaw = dataFormat === 'dedalo_raw';
-	const singleSection = singleSelectionSection(manifest);
-	const readsSidecar = capturedModels !== null && capturedModels.length > 0;
+	return {
+		capturedModels,
+		mediaCols,
+		directOrdinals,
+		isRaw: dataFormat === 'dedalo_raw',
+		singleSection: singleSelectionSection(manifest),
+		readsSidecar: capturedModels !== null && capturedModels.length > 0,
+	};
+}
+
+/** Stream info.txt into the ZIP archive from the in-memory downloaded list and on-disk failure log. */
+async function writeMediaZipInfoEntry(
+	zip: ZipStreamWriter,
+	qualities: Map<string, { spec: MediaTypeSpec; quality: string }>,
+	downloaded: string[],
+	failures: FailureLog,
+): Promise<void> {
+	const qualityLine = [...qualities.entries()]
+		.map(([model, { quality }]) => `${model}: ${quality}`)
+		.join(', ');
+	const info = await zip.openEntry(MEDIA_ZIP_INFO_NAME);
+	await info.write(
+		`Qualities: ${qualityLine === '' ? '(no media columns)' : qualityLine}\n` +
+			`Downloaded files: ${JSON.stringify(downloaded, null, 2)}\n` +
+			'Failed files: ',
+	);
+	for await (const chunk of failures.prettyChunks()) await info.write(chunk);
+	await info.write('\n');
+	await info.close();
+}
+
+export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
+	const { spool, manifest, options } = input;
+	throwIfCancelled(signal);
+
+	const cols = await spool.readCols();
+	const { capturedModels, mediaCols, directOrdinals, isRaw, singleSection, readsSidecar } =
+		resolveMediaZipPlan(cols, manifest);
+	const qualities = resolveMediaZipQualities(
+		[...mediaCols.map((col) => col.model as string), ...(capturedModels ?? [])],
+		options,
+	);
+	const principal: Principal = await resolvePrincipal(Number(manifest.user_id));
 	const rootReal = mediaCols.length > 0 || readsSidecar ? await realMediaRoot() : '';
 
 	// the ZIP64 gate seam (options.zip64Limits) is the spreadsheets' one reader,
@@ -1112,19 +1145,7 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			}
 		}
 		throwIfCancelled(signal);
-		const qualityLine = [...qualities.entries()]
-			.map(([model, { quality }]) => `${model}: ${quality}`)
-			.join(', ');
-		// info.txt STREAMED: the failure list comes back from disk in chunks.
-		const info = await zip.openEntry(MEDIA_ZIP_INFO_NAME);
-		await info.write(
-			`Qualities: ${qualityLine === '' ? '(no media columns)' : qualityLine}\n` +
-				`Downloaded files: ${JSON.stringify(downloaded, null, 2)}\n` +
-				'Failed files: ',
-		);
-		for await (const chunk of failures.prettyChunks()) await info.write(chunk);
-		await info.write('\n');
-		await info.close();
+		await writeMediaZipInfoEntry(zip, qualities, downloaded, failures);
 		const result = await zip.finish();
 		return { bytes: result.bytes, rows: files };
 	} catch (error) {

@@ -44,6 +44,7 @@
 import { toDedaloError, toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { logError } from '../../core/errors/log.ts';
+import { reportDegraded } from '../../core/errors/swallow.ts';
 import { getSectionRealTipo } from '../../core/ontology/resolver.ts';
 import { refusedUnderMaintenance } from '../../core/security/maintenance_gate.ts';
 import type { Principal } from '../../core/security/permissions.ts';
@@ -444,12 +445,8 @@ async function gateAgentRagTool(
 		} else {
 			const expanded = new Set<string>(scope ?? []);
 			for (const sec of [...expanded]) {
-				try {
-					const real = await getSectionRealTipo(sec);
-					if (real !== null && real !== '' && real !== sec) expanded.add(real);
-				} catch {
-					// Unavailable ontology in pure unit tests: keep exact tipo.
-				}
+				const real = await tryResolveRealSection(sec);
+				if (real !== null && real !== '' && real !== sec) expanded.add(real);
 			}
 			const verdict = egressDecision({
 				egress: embedProvider.egress,
@@ -468,6 +465,110 @@ async function gateAgentRagTool(
 	return { ok: true };
 }
 
+/** Pre-limit external-egress filter for RAG candidates (SEC7-027). */
+function buildExternalEgressFilter(egress: AgentEgressOptions | undefined) {
+	if (egress?.external !== true) return undefined;
+	return (candidate: {
+		sectionTipo: string;
+		sectionId: number;
+		componentTipo: string;
+		chunkMeta: Record<string, unknown> | null;
+	}) =>
+		hitIsPublic(egress, {
+			section_tipo: candidate.sectionTipo,
+			section_id: candidate.sectionId,
+			component_tipo: candidate.componentTipo,
+			contributors: contributorSectionTipos(candidate.chunkMeta),
+		});
+}
+
+function clampRagLimit(raw: unknown, fallback: number, max: number): number {
+	const requested = Number(raw ?? fallback);
+	return Number.isFinite(requested) ? Math.min(Math.max(requested, 1), max) : fallback;
+}
+
+async function executeSemanticSearch(
+	principal: Principal,
+	input: Record<string, unknown>,
+	toolUseId: string,
+	egress?: AgentEgressOptions,
+	meter?: AgentTurnMeter,
+): Promise<AgentToolResult> {
+	const name = 'dedalo_semantic_search';
+	try {
+		const query = String((input as { query: unknown }).query ?? '');
+		// Clamp like the registry search tools do (dd_rag_api MAX_TOP_K parity):
+		// an injected `limit` would otherwise drive hybridCandidates' over-fetch
+		// (limit*4) unbounded.
+		const limit = clampRagLimit((input as { limit?: unknown }).limit, 10, 50);
+		const { scope, group } = readRagToolArgs(input);
+		const gate = await gateAgentRagTool(name, scope, egress);
+		if (!('ok' in gate)) return { ...gate, tool_use_id: toolUseId };
+		await meter?.chargeEmbed?.(name);
+		const extraFilter = buildExternalEgressFilter(egress);
+		const hits = await semanticSearch(principal, query, limit, scope, group, extraFilter);
+		const payload = egress?.external === true ? { hits } : hits;
+		return { tool_use_id: toolUseId, content: JSON.stringify(payload), is_error: false };
+	} catch (error) {
+		return failedToolResult(toolUseId, name, error);
+	}
+}
+
+async function executeRetrievePassages(
+	principal: Principal,
+	input: Record<string, unknown>,
+	toolUseId: string,
+	egress?: AgentEgressOptions,
+	meter?: AgentTurnMeter,
+): Promise<AgentToolResult> {
+	const name = 'dedalo_retrieve_passages';
+	try {
+		const query = String((input as { query: unknown }).query ?? '');
+		// Small default/cap: passages are chunk-sized (~450 tokens) and every
+		// tool result is re-carried through up to MAX_ITERATIONS resends.
+		const limit = clampRagLimit((input as { limit?: unknown }).limit, 8, 20);
+		const { scope, group } = readRagToolArgs(input);
+		const gate = await gateAgentRagTool(name, scope, egress);
+		if (!('ok' in gate)) return { ...gate, tool_use_id: toolUseId };
+		await meter?.chargeEmbed?.(name);
+		const extraFilter = buildExternalEgressFilter(egress);
+		// Over-fetch then dedupe: the indexer writes one doc per (group, LANG),
+		// so the same chunk appears once per language at adjacent ranks — a
+		// limit-N list would otherwise fill with copies of one passage.
+		const raw = await retrievePassages(
+			principal,
+			query,
+			Math.min(limit * 3, 50),
+			scope,
+			group,
+			extraFilter,
+		);
+		const seen = new Set<string>();
+		const passages = [];
+		for (const passage of raw) {
+			const key = `${passage.section_tipo}|${passage.section_id}|${passage.chunk_index}`;
+			if (seen.has(key)) continue; // keep the best-scored lang copy (rank order)
+			seen.add(key);
+			passages.push(passage);
+			if (passages.length >= limit) break;
+		}
+		const payload = egress?.external === true ? { passages } : passages;
+		return { tool_use_id: toolUseId, content: JSON.stringify(payload), is_error: false };
+	} catch (error) {
+		return failedToolResult(toolUseId, name, error);
+	}
+}
+
+/** Resolve a virtual section's real backing section; returns null when ontology is unavailable. */
+async function tryResolveRealSection(sectionTipo: string): Promise<string | null> {
+	try {
+		return await getSectionRealTipo(sectionTipo);
+	} catch (error) {
+		reportDegraded('agent', 'egress.resolve_real_section', error);
+		return null;
+	}
+}
+
 /** Execute one READ tool call under the principal. Errors become is_error results. */
 async function executeTool(
 	principal: Principal,
@@ -478,103 +579,10 @@ async function executeTool(
 	meter?: AgentTurnMeter,
 ): Promise<AgentToolResult> {
 	if (name === 'dedalo_semantic_search') {
-		try {
-			const query = String((input as { query: unknown }).query ?? '');
-			// Clamp like the registry search tools do (dd_rag_api MAX_TOP_K parity):
-			// an injected `limit` would otherwise drive hybridCandidates' over-fetch
-			// (limit*4) unbounded.
-			const requested = Number((input as { limit?: unknown }).limit ?? 10);
-			const limit = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), 50) : 10;
-			const { scope, group } = readRagToolArgs(input);
-			const gate = await gateAgentRagTool(name, scope, egress);
-			if (!('ok' in gate)) return { ...gate, tool_use_id: toolUseId };
-			await meter?.chargeEmbed?.(name);
-			const extraFilter =
-				egress?.external === true
-					? (candidate: {
-							sectionTipo: string;
-							sectionId: number;
-							componentTipo: string;
-							chunkMeta: Record<string, unknown> | null;
-						}) =>
-							hitIsPublic(egress, {
-								section_tipo: candidate.sectionTipo,
-								section_id: candidate.sectionId,
-								component_tipo: candidate.componentTipo,
-								contributors: contributorSectionTipos(candidate.chunkMeta),
-							})
-					: undefined;
-			const hits = await semanticSearch(principal, query, limit, scope, group, extraFilter);
-			if (egress?.external === true) {
-				return {
-					tool_use_id: toolUseId,
-					content: JSON.stringify({ hits }),
-					is_error: false,
-				};
-			}
-			return { tool_use_id: toolUseId, content: JSON.stringify(hits), is_error: false };
-		} catch (error) {
-			return failedToolResult(toolUseId, name, error);
-		}
+		return executeSemanticSearch(principal, input, toolUseId, egress, meter);
 	}
-
 	if (name === 'dedalo_retrieve_passages') {
-		try {
-			const query = String((input as { query: unknown }).query ?? '');
-			// Small default/cap: passages are chunk-sized (~450 tokens) and every
-			// tool result is re-carried through up to MAX_ITERATIONS resends.
-			const requested = Number((input as { limit?: unknown }).limit ?? 8);
-			const limit = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), 20) : 8;
-			const { scope, group } = readRagToolArgs(input);
-			const gate = await gateAgentRagTool(name, scope, egress);
-			if (!('ok' in gate)) return { ...gate, tool_use_id: toolUseId };
-			await meter?.chargeEmbed?.(name);
-			const extraFilter =
-				egress?.external === true
-					? (candidate: {
-							sectionTipo: string;
-							sectionId: number;
-							componentTipo: string;
-							chunkMeta: Record<string, unknown> | null;
-						}) =>
-							hitIsPublic(egress, {
-								section_tipo: candidate.sectionTipo,
-								section_id: candidate.sectionId,
-								component_tipo: candidate.componentTipo,
-								contributors: contributorSectionTipos(candidate.chunkMeta),
-							})
-					: undefined;
-			// Over-fetch then dedupe: the indexer writes one doc per (group, LANG),
-			// so the same chunk appears once per language at adjacent ranks — a
-			// limit-N list would otherwise fill with copies of one passage.
-			const raw = await retrievePassages(
-				principal,
-				query,
-				Math.min(limit * 3, 50),
-				scope,
-				group,
-				extraFilter,
-			);
-			const seen = new Set<string>();
-			const passages = [];
-			for (const passage of raw) {
-				const key = `${passage.section_tipo}|${passage.section_id}|${passage.chunk_index}`;
-				if (seen.has(key)) continue; // keep the best-scored lang copy (rank order)
-				seen.add(key);
-				passages.push(passage);
-				if (passages.length >= limit) break;
-			}
-			if (egress?.external === true) {
-				return {
-					tool_use_id: toolUseId,
-					content: JSON.stringify({ passages }),
-					is_error: false,
-				};
-			}
-			return { tool_use_id: toolUseId, content: JSON.stringify(passages), is_error: false };
-		} catch (error) {
-			return failedToolResult(toolUseId, name, error);
-		}
+		return executeRetrievePassages(principal, input, toolUseId, egress, meter);
 	}
 
 	const spec = getToolSpec(name);
@@ -650,6 +658,71 @@ export interface AgentRunResult {
 	history: AgentHistoryEntry[];
 }
 
+function accumulateUsage(usage: AgentTurnUsage, turnUsage?: AgentTurnUsage): void {
+	if (turnUsage === undefined) return;
+	for (const key of AGENT_USAGE_KEYS) {
+		const value = turnUsage[key];
+		if (typeof value === 'number') usage[key] = (usage[key] ?? 0) + value;
+	}
+}
+
+/** Build ready-to-resend history; external runs seal the assistant answer (egress_door.ts). */
+function buildAgentHistory(
+	prior: readonly AgentHistoryEntry[],
+	questionText: string,
+	answer: string,
+	userId: number,
+	egress: AgentEgressOptions | undefined,
+): AgentHistoryEntry[] {
+	return [
+		...prior,
+		{ role: 'user', text: questionText },
+		egress?.external === true
+			? { role: 'assistant', text: answer, seal: sealAnswer(userId, answer) }
+			: { role: 'assistant', text: answer },
+	];
+}
+
+function makeRefusedResult(
+	egress: AgentEgressOptions | undefined,
+	toolUseId: string,
+	error: unknown,
+): AgentToolResult {
+	return toolResult(egress, {
+		tool_use_id: toolUseId,
+		content: JSON.stringify(toStructuredErr(error)),
+		is_error: true,
+	});
+}
+
+async function runSingleToolUse(
+	principal: Principal,
+	options: AgentRunOptions,
+	use: { id: string; name: string; input: Record<string, unknown> },
+): Promise<AgentToolResult> {
+	const egress = options.egress;
+	options.onEvent?.({
+		type: 'tool_use',
+		id: use.id,
+		name: use.name,
+		summary: summarizeToolArgs(use.input),
+	});
+	const result = refusedUnderMaintenance(principal.userId)
+		? makeRefusedResult(egress, use.id, new DedaloError('auth.maintenance'))
+		: toolResult(
+				egress,
+				await executeTool(principal, use.name, use.input, use.id, egress, options.meter),
+			);
+	options.onEvent?.({
+		type: 'tool_result',
+		id: use.id,
+		name: use.name,
+		ok: !result.is_error,
+		...(result.is_error ? { code: extractErrorCode(result.content) } : {}),
+	});
+	return result;
+}
+
 /**
  * Run the agent loop: question → model turn → execute requested tools under
  * the principal → feed results back → repeat until the model stops (or, in
@@ -690,63 +763,18 @@ export async function runAgent(
 		});
 
 	const usage: AgentTurnUsage = {};
-	const addUsage = (turnUsage?: AgentTurnUsage) => {
-		if (turnUsage === undefined) return;
-		for (const key of AGENT_USAGE_KEYS) {
-			const value = turnUsage[key];
-			if (typeof value === 'number') usage[key] = (usage[key] ?? 0) + value;
-		}
-	};
-	// An EXTERNAL run's answer is sealed for this user: its inputs were all
-	// judged, so the next external turn may resend it (egress_door.ts).
-	const historyOut = (answer: string): AgentHistoryEntry[] => [
-		...(options.history ?? []),
-		{ role: 'user', text: questionText },
-		egress?.external === true
-			? { role: 'assistant', text: answer, seal: sealAnswer(principal.userId, answer) }
-			: { role: 'assistant', text: answer },
-	];
-
-	const runOne = async (use: {
-		id: string;
-		name: string;
-		input: Record<string, unknown>;
-	}): Promise<AgentToolResult> => {
-		options.onEvent?.({
-			type: 'tool_use',
-			id: use.id,
-			name: use.name,
-			summary: summarizeToolArgs(use.input),
-		});
-		const result = refusedUnderMaintenance(principal.userId)
-			? refusedResult(use.id, new DedaloError('auth.maintenance'))
-			: toolResult(
-					egress,
-					await executeTool(principal, use.name, use.input, use.id, egress, options.meter),
-				);
-		options.onEvent?.({
-			type: 'tool_result',
-			id: use.id,
-			name: use.name,
-			ok: !result.is_error,
-			...(result.is_error ? { code: extractErrorCode(result.content) } : {}),
-		});
-		return result;
-	};
-
-	/** A result the loop itself decides (a refusal): the structured error, nothing ran. */
-	const refusedResult = (toolUseId: string, error: unknown): AgentToolResult =>
-		toolResult(egress, {
-			tool_use_id: toolUseId,
-			content: JSON.stringify(toStructuredErr(error)),
-			is_error: true,
-		});
+	const historyOut = (answer: string) =>
+		buildAgentHistory(options.history ?? [], questionText, answer, principal.userId, egress);
+	const refusedResult = (toolUseId: string, error: unknown) =>
+		makeRefusedResult(egress, toolUseId, error);
+	const runOne = (use: { id: string; name: string; input: Record<string, unknown> }) =>
+		runSingleToolUse(principal, options, use);
 
 	for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
 		options.onEvent?.({ type: 'iteration', n: iteration + 1, max: MAX_ITERATIONS });
 		const request = judgeTurnRequest(egress, { system, tools, transcript });
 		const turn = await meteredTurn(provider, request, options.meter, options.onEvent);
-		addUsage(turn.usage);
+		accumulateUsage(usage, turn.usage);
 		transcript.push(assistantEntry(egress, turn));
 
 		if (turn.stop_reason !== 'tool_use' || turn.tool_uses.length === 0) {
