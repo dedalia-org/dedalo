@@ -97,6 +97,16 @@
  *      found clean — idempotent by construction. Benign content is a fixed
  *      point of the first pass: one pass, byte-identical, as before.
  *
+ *   7. THE COST IS LINEAR (G1-R6-security-core-1, 2026-12-22). The rewriter
+ *      searches its open elements for every end tag and an element's attributes
+ *      for every edit, so `<b>`×n + `</i>`×n or one tag with n attributes cost
+ *      O(n²) — 47 s of the whole process for a 272 KB save. A value past
+ *      REWRITER_MARKUP_LIMIT `<`, or with an element past
+ *      REWRITER_ATTRIBUTE_LIMIT attributes, takes {@link sanitizeByScan}: the
+ *      same rules over the linear scan of html_scan.ts, and the SAME bytes. The
+ *      scan only proposes; the rewriter's tokenizer confirms the result before
+ *      it is returned.
+ *
  * THE SCHEME CHECK DECODES. HTMLRewriter hands attribute values back RAW —
  * character references NOT resolved — while a browser resolves them before the
  * URL parser sees the value. `decodeForSchemeCheck` resolves every numeric
@@ -122,6 +132,16 @@
  */
 
 import { escapeHtml } from './html_escape.ts';
+import {
+	dataStateChunks,
+	type ElementFate,
+	exceedsMarkupLimit,
+	firstValues,
+	REWRITER_MARKUP_LIMIT,
+	type RewriteRules,
+	rewriteByScan,
+	scanBoundaries,
+} from './html_scan.ts';
 
 /**
  * Elements removed WITH their content (they execute, embed, or re-parse it).
@@ -245,28 +265,25 @@ function isDangerousUrl(normalized: string, attributeName: string): boolean {
 	return !RASTER_DATA_URL.test(normalized);
 }
 
-/** The tag of the end-of-input probe (see {@link endsInDataState}). */
-const EOF_PROBE_TAG = 'dedalo-eof-probe';
-
 /**
  * True when `html` ends in the tokenizer's DATA state — nothing left open. A
- * probe element carrying a per-call nonce is appended: only in the data state
- * does its `<` open a tag of its own; inside an open tag, attribute value,
- * comment, doctype or raw-text element it is swallowed and never fires. The
- * nonce makes the probe unforgeable by the content itself.
+ * probe comment carrying a per-call nonce is appended: only in the data state
+ * does its `<` open a comment of its own; inside an open tag, attribute value,
+ * comment, doctype or raw-text element it is swallowed and never read as that
+ * comment. The nonce makes the probe unforgeable by the content itself. A
+ * comment, not an element: with no element handler the rewriter keeps no stack
+ * of open elements, so the probe is linear whatever the markup.
  */
 function endsInDataState(html: string): boolean {
 	const nonce = crypto.randomUUID();
 	let seen = false;
 	new HTMLRewriter()
-		.on('*', {
-			element(element) {
-				if (element.tagName === EOF_PROBE_TAG && element.getAttribute('data-nonce') === nonce) {
-					seen = true;
-				}
+		.onDocument({
+			comments(comment) {
+				if (comment.text === nonce) seen = true;
 			},
 		})
-		.transform(`${html}<${EOF_PROBE_TAG} data-nonce="${nonce}">`);
+		.transform(`${html}<!--${nonce}-->`);
 	return seen;
 }
 
@@ -459,10 +476,13 @@ export function dataStateBoundaries(html: string): number[] {
  * Passes: 1 + 16 + 1 + 4 = 22 at most (23 with the rewriter pass of the same
  * rule-6 iteration), independent of the tail's length.
  */
-export function closeAtDataState(html: string): string {
+export function closeAtDataState(
+	html: string,
+	boundariesOf: (html: string) => readonly number[] = dataStateBoundaries,
+): string {
 	let out = html;
 	if (!endsInDataState(out)) {
-		out = exactCut(html) ?? boundedCut(html, dataStateBoundaries(html)) ?? escapeHtml(html);
+		out = exactCut(html) ?? boundedCut(html, boundariesOf(html)) ?? escapeHtml(html);
 	}
 	return out.endsWith('<') ? `${out.slice(0, -1)}&lt;` : out;
 }
@@ -511,33 +531,42 @@ export function boundedCut(html: string, boundaries: readonly number[]): string 
  * A name that occurs once keeps its original bytes unless it is rewritten.
  */
 function judgeAttributes(element: HTMLRewriterTypes.Element): void {
-	// A COPY of the attribute list: it is mutated while walked. Names come back
-	// lowercased, so `href` and `HREF` are one name, as in a browser.
-	const occurrences = new Map<string, number>();
-	for (const [name] of [...element.attributes]) {
-		occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
+	// The list is read ONCE: asking the element for each name searches the list
+	// again. Names come back lowercased, so `href` and `HREF` are one name, as in
+	// a browser.
+	for (const [name, { count, value }] of firstValues(element.attributes)) {
+		judgeAttributeName(element, name, count, value);
 	}
-	for (const [name, count] of occurrences) judgeAttributeName(element, name, count);
 }
 
-/** {@link judgeAttributes} for ONE name occurring `count` times. */
-function judgeAttributeName(element: HTMLRewriterTypes.Element, name: string, count: number): void {
-	if (/^on/i.test(name)) {
+/** {@link judgeAttributes} for ONE name occurring `count` times, first with the value `first`. */
+function judgeAttributeName(
+	element: HTMLRewriterTypes.Element,
+	name: string,
+	count: number,
+	first: string,
+): void {
+	const judged = attributeVerdict(name, first);
+	if (count > 1 || judged === null) {
 		removeEveryOccurrence(element, name, count);
-		return;
+		if (judged !== null) setIfEmittable(element, name, judged);
+	} else if (judged !== first) {
+		element.setAttribute(name, judged);
 	}
-	const first = element.getAttribute(name) ?? '';
-	const judged = judgedAttributeValue(name, first);
-	if (count === 1) {
-		if (judged !== first) element.setAttribute(name, judged);
-		return;
-	}
-	removeEveryOccurrence(element, name, count);
+}
+
+/** Set a name again after its occurrences were removed; one the rewriter cannot emit stays removed. */
+function setIfEmittable(element: HTMLRewriterTypes.Element, name: string, judged: string): void {
 	try {
 		element.setAttribute(name, judged);
 	} catch {
 		// swallow:cleanup unemittable attribute name stays removed after strip
 	}
+}
+
+/** Rule 3 on one attribute: the value to store, or null when the attribute goes (`on*`). */
+function attributeVerdict(name: string, value: string): string | null {
+	return /^on/i.test(name) ? null : judgedAttributeValue(name, value);
 }
 
 /** Rule 3's verdict on one attribute value: a dangerous URL becomes `#`. */
@@ -561,11 +590,24 @@ function removeEveryOccurrence(
  */
 export const SANITIZE_PASS_LIMIT = 4;
 
-/** ONE pass of rules 1–4 (the rewriter), built per call. */
-function rewriteOnce(input: string): string {
+/** Rules 1 and 2 as one lookup. */
+function fateOf(name: string): ElementFate {
+	const tag = name.toLowerCase();
+	if (REMOVE_WITH_CONTENT.has(tag)) return 'remove';
+	return REMOVE_TAG_KEEP_CONTENT.has(tag) ? 'unwrap' : 'keep';
+}
+
+const SANITIZE_RULES: RewriteRules = { fateOf, judge: attributeVerdict };
+
+/** An element with more attributes than this is left to {@link sanitizeByScan}. */
+const REWRITER_ATTRIBUTE_LIMIT = 64;
+
+/** ONE pass of rules 1–4 (the rewriter), built per call; null = an element past the attribute limit. */
+function rewriteOnce(input: string): string | null {
+	let tooManyAttributes = false;
 	// Built per call: a rewriter is stateful, and a module-level one would be
 	// shared by concurrent requests.
-	return new HTMLRewriter()
+	const output = new HTMLRewriter()
 		.onDocument({
 			comments(comment) {
 				comment.remove();
@@ -573,18 +615,91 @@ function rewriteOnce(input: string): string {
 		})
 		.on('*', {
 			element(element) {
-				const tag = element.tagName.toLowerCase();
-				if (REMOVE_WITH_CONTENT.has(tag)) {
+				const fate = fateOf(element.tagName);
+				if (fate === 'remove') {
 					element.remove();
 					return;
 				}
-				if (REMOVE_TAG_KEEP_CONTENT.has(tag)) {
-					element.removeAndKeepContent();
-				}
-				judgeAttributes(element);
+				if (fate === 'unwrap') element.removeAndKeepContent();
+				if ([...element.attributes].length > REWRITER_ATTRIBUTE_LIMIT) tooManyAttributes = true;
+				else judgeAttributes(element);
 			},
 		})
 		.transform(input);
+	return tooManyAttributes ? null : output;
+}
+
+/** True when rules 1–4 would change this element. Never edits it, so it is linear in its attributes. */
+function needsChange(element: HTMLRewriterTypes.Element): boolean {
+	if (fateOf(element.tagName) !== 'keep') return true;
+	for (const [name, { count, value }] of firstValues(element.attributes)) {
+		if (count > 1 || attributeVerdict(name, value) !== value) return true;
+	}
+	return false;
+}
+
+/** One chunk of {@link tokenizerFindsNothing}: clean, and read to its end in the data state. */
+function chunkIsClean(chunk: string): boolean {
+	const nonce = crypto.randomUUID();
+	let probes = 0;
+	let clean = true;
+	new HTMLRewriter()
+		.onDocument({
+			comments(comment) {
+				if (comment.text === nonce) probes++;
+				else clean = false;
+			},
+		})
+		.on('*', {
+			element(element) {
+				if (needsChange(element)) clean = false;
+			},
+		})
+		.transform(`${chunk}<!--${nonce}-->`);
+	return clean && probes === 1;
+}
+
+/**
+ * True when the REWRITER'S OWN TOKENIZER reads `html` and finds nothing rules
+ * 1–5 would change — the proof {@link sanitizeByScan} needs before it returns
+ * bytes that html_scan.ts proposed.
+ *
+ * Read in chunks, so the open-element stack stays short. That loses nothing: a
+ * chunk is accepted only when it ends in the data state and holds no element of
+ * rules 1–2 (hence no svg/math and no raw-text element), so the next chunk
+ * starts in the state the whole value would be in there; and with no such
+ * element, which end tag closes what has no effect on any rule. The offsets are
+ * the scan's proposals; a wrong one fails its chunk.
+ */
+function tokenizerFindsNothing(html: string): boolean {
+	return dataStateChunks(html).every(chunkIsClean);
+}
+
+/** The rewriter reads UTF-8, where a lone surrogate is U+FFFD. */
+function wellFormed(text: string): string {
+	return text.replace(/\p{Surrogate}/gu, '\uFFFD');
+}
+
+/** The rewriter answers decoded UTF-8: the decoder drops one leading byte-order mark. */
+function withoutByteOrderMark(text: string): string {
+	return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+/**
+ * {@link sanitizeRichText} for a value whose markup would cost the rewriter
+ * O(n²): the same rules, the same cut and the same fixed point, computed by the
+ * linear scan — and returned only when {@link tokenizerFindsNothing}. If the
+ * scan and the tokenizer ever disagree, the value is ESCAPED whole.
+ */
+function sanitizeByScan(input: string): string {
+	let current = input;
+	for (let pass = 0; pass < SANITIZE_PASS_LIMIT; pass++) {
+		const rewritten = withoutByteOrderMark(rewriteByScan(wellFormed(current), SANITIZE_RULES));
+		const next = closeAtDataState(rewritten, scanBoundaries);
+		if (next === current) return tokenizerFindsNothing(current) ? current : escapeHtml(current);
+		current = next;
+	}
+	return escapeHtml(current);
 }
 
 /**
@@ -611,13 +726,22 @@ function rewriteOnce(input: string): string {
  * real text) → the last pass's output is ESCAPED whole: visible text, never
  * markup, never silently dropped — and itself a fixed point. Idempotence
  * (`s(s(x)) === s(x)`) follows by construction.
+ *
+ * `markupLimit` is a parameter so the gate can send any value down the linear
+ * path (rule 7) and compare; every caller takes the default.
  */
-export function sanitizeRichText(input: string): string {
+export function sanitizeRichText(input: string, markupLimit = REWRITER_MARKUP_LIMIT): string {
 	if (typeof input !== 'string' || input === '') return input;
+	return exceedsMarkupLimit(input, markupLimit) ? sanitizeByScan(input) : sanitizeByRewriter(input);
+}
 
+/** Rules 1–6 by the rewriter alone (a short value). */
+function sanitizeByRewriter(input: string): string {
 	let current = input;
 	for (let pass = 0; pass < SANITIZE_PASS_LIMIT; pass++) {
-		const next = closeAtDataState(rewriteOnce(current));
+		const rewritten = rewriteOnce(current);
+		if (rewritten === null) return sanitizeByScan(input);
+		const next = closeAtDataState(rewritten);
 		if (next === current) return current;
 		current = next;
 	}

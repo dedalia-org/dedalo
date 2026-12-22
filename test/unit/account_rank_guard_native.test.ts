@@ -21,6 +21,9 @@
  *   D. the SET — every account transition and every dd128 authorization input is in
  *      it (a census against the two sets it is built from).
  *
+ *   F. the DELETE — the manager can neither delete nor empty the account of an admin or a
+ *      developer (perm.denied, the record and its sessions intact); a plain account goes.
+ *
  * Generic `test` TLD rule: the identities are the shared authz door fixture's
  * (installed and swept here); dd128/dd132/dd133 are seed-shipped, no `test` twin.
  */
@@ -307,5 +310,74 @@ describe('E — per component: every credential and authority component of an ou
 			]);
 			expect([tipo, await asManager(judge(tipo, AUTHZ_CONTROL_USER_ID))]).toEqual([tipo, null]);
 		}
+	});
+});
+
+describe('F — the whole account: an outranking account is neither deleted nor emptied', () => {
+	const deleteRqo = (userId: number, mode: string) => ({
+		action: 'delete',
+		dd_api: 'dd_core_api',
+		source: { section_tipo: USERS, section_id: userId, delete_mode: mode },
+		options: { delete_mode: mode },
+	});
+	async function rowOf(userId: number): Promise<string | null> {
+		const rows = (await sql.unsafe(
+			'SELECT row_to_json(u)::text AS row FROM matrix_users u WHERE section_tipo = $1 AND section_id = $2',
+			[USERS, userId],
+		)) as { row: string }[];
+		return rows[0]?.row ?? null;
+	}
+
+	for (const [persona, id] of [
+		['global admin', AUTHZ_DD128_ADMIN_USER_ID],
+		['developer', AUTHZ_DEVELOPER_USER_ID],
+	] as const) {
+		for (const mode of ['delete_record', 'delete_data']) {
+			test(`${mode} of a ${persona} by the manager: perm.denied, record and session intact`, async () => {
+				clearAuthzDoorCaches();
+				const before = await rowOf(id);
+				expect(before).not.toBeNull();
+				const victim = createSession(id, `${RUN_TAG}_victim`, false);
+				expect(await dispatchAs(managerSession, deleteRqo(id, mode))).toBe('perm.denied');
+				expect(await rowOf(id)).toBe(before);
+				expect(getSession(victim)).not.toBeNull();
+			});
+		}
+	}
+
+	test('one outranking target refuses the whole call before any target is touched', async () => {
+		const principal = await resolvePrincipal(AUTHZ_USER_MANAGER_USER_ID);
+		const plain = await rowOf(AUTHZ_CONTROL_USER_ID);
+		const { deleteRecordsThroughDoor } = await import(
+			'../../src/core/section/record/delete_door.ts'
+		);
+		const code = await asManager(() =>
+			deleteRecordsThroughDoor({
+				principal,
+				sectionTipo: USERS,
+				targets: [AUTHZ_CONTROL_USER_ID, AUTHZ_DD128_ADMIN_USER_ID],
+				mode: 'delete_record',
+				deleteWithChildren: false,
+				clientIp: '127.0.0.1',
+				revocationReason: 'rank guard gate',
+			}),
+		);
+		expect(code).toBe('perm.denied');
+		expect(await rowOf(AUTHZ_CONTROL_USER_ID)).toBe(plain);
+	});
+
+	test('control: the same manager deletes a plain account', async () => {
+		const row = await rowOf(AUTHZ_CONTROL_USER_ID);
+		expect(row).not.toBeNull();
+		expect(
+			await dispatchAs(managerSession, deleteRqo(AUTHZ_CONTROL_USER_ID, 'delete_record')),
+		).toBeNull();
+		expect(await rowOf(AUTHZ_CONTROL_USER_ID)).toBeNull();
+		// the fixture's strict sweep owns this row: put it back as it was
+		await sql.unsafe(
+			'INSERT INTO matrix_users SELECT * FROM json_populate_record(NULL::matrix_users, $1::text::json)',
+			[row],
+		);
+		clearPrincipalCache();
 	});
 });

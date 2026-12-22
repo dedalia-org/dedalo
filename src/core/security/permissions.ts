@@ -1531,7 +1531,8 @@ async function capByRank(
  *
  * Asked at the LEVEL (this function — every record-addressed door, the form shows the
  * field read-only) AND at the record-write chokepoint (recovery_email_change.ts
- * judgeAccountCredentialWrite — the whole-record and import doors that ask no pair).
+ * judgeAccountCredentialWrite — the whole-record and import doors that ask no pair)
+ * AND, for the whole account, at the record-delete door (accountOutranksWriter).
  * Gate: test/unit/account_rank_guard_native.test.ts.
  */
 export const RANK_GUARDED_COMPONENTS: ReadonlySet<string> = new Set([
@@ -1556,24 +1557,35 @@ export async function targetOutranksWriter(
 	componentTipo: string,
 	sectionId: number | string | null | undefined,
 ): Promise<boolean> {
-	const targetId = rankGuardedTarget(principal, sectionTipo, componentTipo, sectionId);
+	if (!RANK_GUARDED_COMPONENTS.has(componentTipo)) return false;
+	return accountOutranksWriter(principal, sectionTipo, sectionId);
+}
+
+/**
+ * The rule without a component: does dd128/`sectionId` outrank the writer? What
+ * a door that acts on the WHOLE account asks (section/record/delete_door.ts).
+ */
+export async function accountOutranksWriter(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number | string | null | undefined,
+): Promise<boolean> {
+	const targetId = rankGuardedTarget(principal, sectionTipo, sectionId);
 	if (targetId === null) return false;
 	return accountRank(await resolvePrincipal(targetId)) > accountRank(principal);
 }
 
 /**
  * The OTHER account a rank-guarded write addresses, or null when the rule cannot
- * apply: another section or component, a global-admin writer (the top rank), no
+ * apply: another section, a global-admin writer (the top rank), no
  * integer id, or the writer's own record.
  */
 function rankGuardedTarget(
 	principal: Principal,
 	sectionTipo: string,
-	componentTipo: string,
 	sectionId: number | string | null | undefined,
 ): number | null {
-	if (sectionTipo !== USERS_SECTION || !RANK_GUARDED_COMPONENTS.has(componentTipo)) return null;
-	if (principal.isGlobalAdmin) return null;
+	if (sectionTipo !== USERS_SECTION || principal.isGlobalAdmin) return null;
 	const targetId = integerRecordId(sectionId);
 	return targetId === principal.userId ? null : targetId;
 }

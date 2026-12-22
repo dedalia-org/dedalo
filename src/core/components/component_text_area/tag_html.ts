@@ -41,6 +41,7 @@ import {
 	SVG_SHAPE,
 } from '../../resolve/tr_marks.ts';
 import { escapeHtml } from '../../security/html_escape.ts';
+import { dataStateChunks, exceedsMarkupLimit } from '../../security/html_scan.ts';
 
 /** A tag-embedded svg locator ({'section_tipo':…} with single quotes). */
 export type SvgTagLocator = TagLocator;
@@ -788,13 +789,55 @@ const FOREIGN_ROOTS = 'svg, math';
  * stored (entities not decoded); tags, attribute values, comments and raw-text
  * bodies pass through byte for byte. Without a `<` the whole string is text.
  * ONE door for every mark renderer that writes HTML into stored HTML (RCY-024).
+ *
+ * LINEAR (G1-R6-security-core-1): the rewriter searches its open elements for
+ * every end tag, so one stored value of unclosed elements and stray end tags
+ * held the process at every read. A value past REWRITER_MARKUP_LIMIT is read in
+ * chunks cut at data-state offsets; a chunk the tokenizer does not end in that
+ * state (never seen) withholds the marks of the whole value.
  */
 export function mapDataText(html: string, render: (text: string) => string): string {
 	if (!html.includes('<')) return render(html);
+	return exceedsMarkupLimit(html)
+		? mapChunks(html, dataStateChunks(html), render)
+		: mapChunk(html, '', render).output;
+}
+
+/** {@link mapDataText} over a long value, cut into `chunks`. */
+function mapChunks(html: string, chunks: string[], render: (text: string) => string): string {
+	const mapped: string[] = [];
+	for (const [i, chunk] of chunks.entries()) {
+		// the last chunk may end anywhere, as the whole value may
+		const probe = i < chunks.length - 1 ? `<!--${crypto.randomUUID()}-->` : '';
+		// the decoder drops a leading byte-order mark: right for the value's own
+		// first byte, wrong for a later chunk's, which is therefore never first
+		const guard = i > 0 ? '<!---->' : '';
+		const { output, end } = mapChunk(guard + chunk, probe, render);
+		mapped.push(output.slice(guard.length));
+		if (end === 'open') return html;
+		if (end === 'withheld') return [...mapped, ...chunks.slice(i + 1)].join('');
+	}
+	return mapped.join('');
+}
+
+/** How a chunk ended: in the data state, with something open, or past a foreign root (all after it is withheld). */
+type ChunkEnd = 'data' | 'open' | 'withheld';
+
+/**
+ * {@link mapDataText} over one chunk that starts in the data state. `probe` is a
+ * nonce comment appended to it, read as that comment only in the data state; ''
+ * asks nothing.
+ */
+function mapChunk(
+	html: string,
+	probe: string,
+	render: (text: string) => string,
+): { output: string; end: ChunkEnd } {
 	let rawDepth = 0;
 	let foreign = false;
 	let pending = '';
-	return new HTMLRewriter()
+	let ended = probe === '';
+	const output = new HTMLRewriter()
 		.on(FOREIGN_ROOTS, {
 			element() {
 				// From here to the end NOTHING is data: inside foreign content the
@@ -820,6 +863,11 @@ export function mapDataText(html: string, render: (text: string) => string): str
 			},
 		})
 		.onDocument({
+			comments(comment) {
+				if (`<!--${comment.text}-->` !== probe) return;
+				ended = true;
+				comment.remove();
+			},
 			text(chunk) {
 				if (foreign || rawDepth > 0) return;
 				// A text node may arrive in several chunks: gather it whole (a mark
@@ -834,7 +882,10 @@ export function mapDataText(html: string, render: (text: string) => string): str
 				chunk.replace(render(whole), { html: true });
 			},
 		})
-		.transform(html);
+		.transform(html + probe);
+	// foreign content may have read the probe as text
+	if (foreign) return { output: output.replace(probe, ''), end: 'withheld' };
+	return { output, end: ended ? 'data' : 'open' };
 }
 
 /** The data-state text runs of `html` (mapDataText's), in document order. */
