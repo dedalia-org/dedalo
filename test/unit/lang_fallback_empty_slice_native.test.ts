@@ -313,7 +313,7 @@ const ddinfoOf = (items: Item[], tipo: string, sectionId: number): Item[] =>
 describe('doors: a cleared translation shows the fallback', () => {
 	beforeAll(async () => {
 		await assertTestDatabase('lang_fallback_empty_slice_native');
-		expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 		expect(await getTranslatableByTipo(INPUT_TEXT)).toBe(true);
 		expect(await getTranslatableByTipo(TEXT_AREA)).toBe(true);
 		recordId = await createSectionRecord(SECTION, -1);
@@ -579,7 +579,7 @@ describe('T2-SL-4: an all-empty literal value is stored as absent', () => {
 	beforeAll(async () => {
 		await assertTestDatabase('lang_fallback_empty_slice_native');
 		await ensureSituation(COLLAPSE_SITUATION);
-		expect(await getMatrixTableFromTipo(ZSECTION)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(ZSECTION)).toBe(TABLE);
 	}, 60_000);
 
 	afterAll(async () => {

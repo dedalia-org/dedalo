@@ -112,7 +112,7 @@ async function saveInto(componentTipo: string, value: string): Promise<void> {
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TEST_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TEST_TABLE);
 	await cleanScratchRecord(SECTION, RECORD_ID, TEST_TABLE);
 	// A save never creates a record (WC-2026-11-10-save-never-creates): the gate builds it.
 	await createSectionRecord(SECTION, -1, new Date(), RECORD_ID);

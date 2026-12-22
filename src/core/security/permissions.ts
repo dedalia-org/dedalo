@@ -38,6 +38,8 @@ import { readMatrixRecord } from '../db/matrix.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { readTimeMachineRow } from '../db/time_machine.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { THESAURUS_SECTION } from '../ontology/ontology_tipos.ts';
 import {
@@ -189,7 +191,7 @@ async function readUserRelationTargetId(
 		'SELECT relation->$2 AS items FROM matrix_users WHERE section_tipo = $1 AND section_id = $3 LIMIT 1',
 		[USERS_SECTION, componentTipo, userId],
 	)) as { items: { section_id?: string | number }[] | null }[];
-	const first = rows[0]?.items?.[0];
+	const first = Array.isArray(rows[0]?.items) ? rows[0].items[0] : undefined;
 	if (first === undefined || first.section_id === undefined) return null;
 	return Number(first.section_id);
 }
@@ -757,7 +759,10 @@ async function aliasTargetGrant(
 	tipo: string,
 ): Promise<PermissionGrant | null> {
 	const { resolveAliasTargetTipo } = await import('../ontology/alias.ts');
-	const aliasTarget = await resolveAliasTargetTipo(tipo).catch(() => null);
+	const aliasTarget = await resolveAliasTargetTipo(tipo).catch((error: unknown) => {
+		reportDegraded('permissions', 'alias_target_failed', error);
+		return null;
+	});
 	if (aliasTarget === null) return null;
 	const grant = await getPermissionGrant(principal, parentTipo, aliasTarget);
 	// A RULE on the target is contained on the ALIAS too (C2 review): a rule
@@ -825,7 +830,10 @@ async function containedRule(
  */
 async function aliasTargetIsForeign(parentTipo: string, tipo: string): Promise<boolean> {
 	const { resolveAliasTargetTipo } = await import('../ontology/alias.ts');
-	const target = await resolveAliasTargetTipo(tipo).catch(() => null);
+	const target = await resolveAliasTargetTipo(tipo).catch((error: unknown) => {
+		reportDegraded('permissions', 'alias_target_failed', error);
+		return null;
+	});
 	if (target === null || target === tipo) return false;
 	return !(await ownElement(parentTipo, target));
 }
@@ -989,6 +997,13 @@ export function metadataComponentTipos(): readonly string[] {
  * relations/save.ts refuseProjectOutsideMembership). Census-gated:
  * user_self_record_permissions.test.ts derives the dd128 constants of src/core/security/.
  */
+const SELF_RESTRICTION_ALWAYS_READ_ONLY: ReadonlySet<string> = new Set([
+	'dd478',
+	'dd692',
+	'dd693',
+	'dd694',
+	'dd695',
+]);
 const SELF_ELEVATION_GUARDED: ReadonlySet<string> = new Set([
 	PROFILE_SELECT_COMPONENT,
 	DEVELOPER_COMPONENT,
@@ -1079,6 +1094,10 @@ function ownUserRecordReadOnly(principal: Principal, tipo: string): boolean {
 	// Order matters: the security-administrator downgrade is UNCONDITIONAL in
 	// PHP — a global admin may not raise their own global-admin flag either.
 	if (tipo === GLOBAL_ADMIN_COMPONENT) return true;
+	// SEC7-020: per-user restrictions (dd478 record allow-list and dd692..dd695
+	// AI spend caps) are unconditionally read-only on an actor's own record so
+	// a restricted global admin cannot clear or widen their own restrictions.
+	if (SELF_RESTRICTION_ALWAYS_READ_ONLY.has(tipo)) return true;
 	if (SELF_ELEVATION_GUARDED.has(tipo) && principal.isGlobalAdmin === false) return true;
 	// ROOT'S OWN PASSWORD IS READ-ONLY (S07-Q1, owner ruling 2026-11-27 —
 	// WC-2026-11-27-root-account-operator). No application door writes it (the
@@ -1309,7 +1328,10 @@ function tmNoteFacts(noteId: number): Promise<TmNoteFacts> {
 	if (tmNoteFactsCache.size >= TM_NOTE_FACTS_MAX_ENTRIES) tmNoteFactsCache.clear();
 	storeEntry(tmNoteFactsCache, noteId, pending);
 	// A failed read is not an answer: drop it.
-	pending.catch(() => dropTmNoteFactsEntry(noteId, pending));
+	pending.catch(() => {
+		// swallow:cleanup drop failed note facts read from cache
+		dropTmNoteFactsEntry(noteId, pending);
+	});
 	return pending;
 }
 
@@ -1451,22 +1473,25 @@ export async function getRecordComponentPermission(
 	componentTipo: string,
 	sectionId: number | string | null | undefined,
 ): Promise<number> {
+	// SEC7-096: resolve component_alias -> target before own-record downgrades,
+	// SELF_RESTRICTION_ALWAYS_READ_ONLY, fixed-slot checks, and rank caps.
+	const effectiveTipo = await resolveDataTipo(componentTipo);
 	const ownRecordLevel = resolveOwnUserRecordPermission(
 		principal,
 		sectionTipo,
-		componentTipo,
+		effectiveTipo,
 		sectionId,
 	);
 	if (ownRecordLevel !== null) return ownRecordLevel;
 	// A TM note's component: max(profile grant, TM path) — the section tipo
 	// itself (a section-level question) stays the matrix's.
-	if (sectionTipo === TM_NOTES_SECTION_TIPO && componentTipo !== TM_NOTES_SECTION_TIPO) {
-		return tmNoteComponentLevel(principal, componentTipo, sectionId);
+	if (sectionTipo === TM_NOTES_SECTION_TIPO && effectiveTipo !== TM_NOTES_SECTION_TIPO) {
+		return tmNoteComponentLevel(principal, effectiveTipo, sectionId);
 	}
 	// The IRI label frame (and any fixed dataframe slot): never lowers its main.
-	if (isFixedDataframeSlot(componentTipo)) return FIXED_FRAME_OWN_LEVEL;
-	const level = await matrixLevelWithOwnFloor(principal, sectionTipo, componentTipo, sectionId);
-	return capByRank(level, principal, sectionTipo, componentTipo, sectionId);
+	if (isFixedDataframeSlot(effectiveTipo)) return FIXED_FRAME_OWN_LEVEL;
+	const level = await matrixLevelWithOwnFloor(principal, sectionTipo, effectiveTipo, sectionId);
+	return capByRank(level, principal, sectionTipo, effectiveTipo, sectionId);
 }
 
 /** A write level (≥ 2) capped at read when the target account outranks the writer (RCZ-023). */
@@ -1631,6 +1656,7 @@ export async function resolveComponentContextPermission(
 				sectionTipo,
 				'permissions.component_context.search',
 			).catch((error: unknown) => {
+				// swallow:probe section_id refusal maps to absent and falls through to matrix
 				if (isErrorInDomain(error, 'section_id')) return { kind: 'absent' } as const;
 				throw error;
 			});

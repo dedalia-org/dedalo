@@ -115,7 +115,7 @@ function cleanup(): Promise<void> {
 describe('component save round-trip (Phase 5d gate)', () => {
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
-		expect(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
 		await cleanup();
 		await createScratchRecord(TEST_SECTION_TIPO, TEST_SECTION_ID, SEED_COLUMNS, {
 			table: TEST_TABLE,

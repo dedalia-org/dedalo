@@ -45,6 +45,14 @@ import {check_unsaved_data, is_replayable, UNKNOWN_SAVE_REPLAY_WINDOW_MS} from '
 import {data_manager, request_activity} from '../../../core/common/js/data_manager.js'
 import {request_once, has_create_hold, clear_create_holds, settle_pending, SETTLE_DELAYS_MS} from '../../../core/common/js/unknown_outcome.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
+import {CLIENT_ERROR, request_failed} from '../../../core/common/js/api_error.js'
+
+// Q8.1: a save that refuses to send answers `client.refused` (no longer `false`)
+const assert_refused = (answer, reason) => {
+	assert.isTrue(request_failed(answer), 'a refused save is a failure envelope')
+	assert.strictEqual(answer.error.code, CLIENT_ERROR.REFUSED)
+	assert.strictEqual(answer.error.details?.reason, reason)
+}
 
 
 
@@ -540,7 +548,7 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 		await with_saves(() => envelope(409, refusal('idempotency.outcome_unknown')), async (instance, saves) => {
 			await instance.save([insert_item('A')])
 			const second = await instance.save([insert_item('B')])
-			assert.isFalse(second)
+			assert_refused(second, 'unknown_outcome_pending')
 			assert.strictEqual(saves.length, 1, 'the insert went to the wire ONCE')
 			assert.isFalse(is_replayable(instance.unknown_outcome_save))
 			assert.isTrue(instance.failed_changed_data.length >= 2, 'both edits are kept, unsaved')
@@ -755,7 +763,7 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 			assert.isFalse(is_replayable(a.unknown_outcome_save))
 
 			const third = await a.save()
-			assert.isFalse(third)
+			assert_refused(third, 'unknown_outcome_pending')
 			assert.strictEqual(saves.length, 2, 'the partly superseded save is never replayed verbatim')
 		})
 	})
@@ -774,7 +782,7 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 			assert.strictEqual(saves[1].body.idempotency_generation, GENERATION)
 			assert.isFalse(is_replayable(instance.unknown_outcome_save), 'pinned: reload and check the record')
 			const third = await instance.save([insert_item('B')])
-			assert.isFalse(third)
+			assert_refused(third, 'unknown_outcome_pending')
 			assert.strictEqual(saves.length, 2, 'nothing more went to the wire')
 			assert.isTrue(instance.failed_changed_data.length >= 2, 'both edits are kept, unsaved')
 		})

@@ -26,7 +26,11 @@ import {
 	qualityIsEmbeddable,
 	resolveExistingSource,
 } from '../../src/ai/rag/image_source.ts';
-import { endpointIsLocal } from '../../src/ai/rag/multimodal_config.ts';
+import { classifyEndpoint, staysOnPremises } from '../../src/core/security/endpoint_class.ts';
+
+/** The image egress gate's question, asked of the one judge (plan Q5.4). */
+const endpointIsLocal = (endpoint: string): boolean => staysOnPremises(classifyEndpoint(endpoint));
+
 import { isSettledRefusal } from '../../src/ai/rag/read_failure.ts';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -165,7 +169,7 @@ describe('imageSourceHash', () => {
 	});
 });
 
-describe('endpointIsLocal (the image egress gate)', () => {
+describe('the endpoint judge (the image egress gate)', () => {
 	test('treats loopback and private networks as on-premises', () => {
 		for (const endpoint of [
 			'http://127.0.0.1:11434/api',

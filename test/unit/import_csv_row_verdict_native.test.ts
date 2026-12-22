@@ -234,8 +234,13 @@ describe('RCX-231: the modified stamp follows what the row WROTE', () => {
 			);
 			expect(report.ok).toBe(false);
 			expect(report.bulk_process_id).toBeNull();
-			expect(report.errors.join(' ')).toContain(`'${MODIFIED_DATE}', which is not a component`);
-			expect(report.errors.join(' ')).toContain(`'${MODIFIED_BY}', which is not a component`);
+			// The file refusal is ONE report issue (P2-23): the door's typed, public
+			// refusal keeps its code and its sentence (`message`).
+			expect(report.errors).toHaveLength(1);
+			expect(report.errors[0]).toMatchObject({ code: 'request.invalid_options' });
+			const refusal = JSON.stringify(report.errors);
+			expect(refusal).toContain(`'${MODIFIED_DATE}', which is not a component`);
+			expect(refusal).toContain(`'${MODIFIED_BY}', which is not a component`);
 			expect(await modifiedOf(record)).toEqual(before);
 		},
 		SLOW,

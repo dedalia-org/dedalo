@@ -184,7 +184,11 @@ describe('a chunked unpublish is all or nothing', () => {
 		}
 		expect(outcome.deleted, 'a target was confirmed although one of its chunks failed').toEqual([]);
 		expect(outcome.errors).toHaveLength(1);
-		expect(String(outcome.errors[0])).toContain('Lock wait timeout');
+		// P2-23: the registered sentence + code on the line; the driver's text in the log only.
+		expect(String(outcome.errors[0])).toContain(
+			`${DATABASE}|${ATOMIC_TABLE}: rows not removed — An unexpected error occurred (internal.unexpected)`,
+		);
+		expect(JSON.stringify(outcome)).not.toContain('Lock wait timeout');
 		expect(
 			await rowCount(ATOMIC_TABLE),
 			'the chunks before the failing one committed: the unpublish left a half-removed target',

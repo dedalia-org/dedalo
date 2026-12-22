@@ -283,8 +283,9 @@ function rewriteItem(
 	return { ...(item as Record<string, unknown>), section_id: id };
 }
 
-/** True when the column text names a skipped section at all (the cheap pre-check). */
+/** True when the column text names a skipped section (or contains JSON unicode escapes — SEC7-130). */
 function mentionsSkipped(text: string, refs: SkippedReferences): boolean {
+	if (refs.sections.size > 0 && text.includes('\\u')) return true;
 	for (const section of refs.sections) if (text.includes(`"${section}"`)) return true;
 	return false;
 }

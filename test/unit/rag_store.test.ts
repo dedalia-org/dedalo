@@ -5,9 +5,9 @@ import {
 	deleteStale,
 	diffHashes,
 	listSectionIds,
-	ragSql,
 	upsertEmbeddingRows,
 } from '../../src/ai/rag/vector_store.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 
 /**
  * Store I/O against the REAL dedalo7_rag pgvector DB. Adapted from
@@ -51,7 +51,7 @@ function row(
 afterAll(async () => {
 	// Drop the throwaway partition; do NOT close the shared ragSql pool (other rag
 	// test files in the same process use it — left to process teardown).
-	await ragSql.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${TEST_MODEL}"`).catch(() => {});
+	await dropScratchModelPartition(TEST_MODEL);
 });
 
 describe('vector store (dedalo7_rag pgvector)', () => {

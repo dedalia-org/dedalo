@@ -97,15 +97,41 @@ import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import type { PublicationPlan } from '../../plan/types.ts';
+import { reportFailureText } from '../../report_line.ts';
 import { applyTableState, markerStoreBase } from '../mediastore/media_index.ts';
-import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
+import {
+	boundedStatement,
+	getTargetPool,
+	isMissingDatabaseError,
+	isMissingTableError,
+	isStatementTimeoutError,
+} from './db.ts';
 import { executeSqlDeleteTargets } from './delete_record.ts';
 
 /** Marker keys are `<tipo>_<id>` — the store's own grammar (media_index.ts). */
 const MARKER_KEY = /^([a-z0-9]+)_([0-9]+)$/i;
 
-/** How long a MariaDB target may take to answer before it is reported unreachable. */
-const TARGET_PROBE_TIMEOUT_MS = 5000;
+/**
+ * How long ONE probe statement may run on a MariaDB target (its `max_statement_time`, seconds)
+ * before the SERVER ends it (errno 1969): that TABLE is listed as not compared, and the
+ * database's other tables still are. The bound covers the statement, not the connect: a
+ * connection that does not open is given up at {@link TARGET_PROBE_CEILING_MS} and the
+ * DATABASE is listed unreachable.
+ */
+const TARGET_PROBE_SECONDS = 5;
+
+/**
+ * The client-side ceiling on one probe's wait, a little above the server bound so a
+ * statement the server ends answers first. It counts EVERYTHING before the answer — waiting
+ * for a pool connection, the connect, the statement — so its verdict is "the target did not
+ * answer in time", and the database is listed unreachable for the rest of the scan: probing
+ * its other tables would only queue more connections behind the one that hangs (P2-14). It
+ * only stops WAITING; a statement that did start is still ended by the server bound.
+ */
+const TARGET_PROBE_CEILING_MS = (TARGET_PROBE_SECONDS + 2) * 1000;
+
+/** One probe's answer: the ids, or why the table was not compared. */
+type TierRows = number[] | 'unreachable' | 'too_slow';
 
 export interface PublicTierGhost {
 	store: 'marker' | 'mariadb' | 'file';
@@ -133,8 +159,10 @@ export interface PublicTierScan {
 	ghosts: PublicTierGhost[];
 	missing: PublicTierMissing[];
 	/**
-	 * Stores that did not answer and were not compared: MariaDB databases by name, and the
-	 * `media marker store` / `published files` of a media volume that is not mounted.
+	 * Stores that did not answer and were not compared: MariaDB databases by name, a
+	 * `db|table (scan exceeded Ns)` whose scan the server ended at the probe bound (the
+	 * database answered; its other tables are compared), and the `media marker store` /
+	 * `published files` of a media volume that is not mounted.
 	 */
 	unreachable: string[];
 	/**
@@ -274,50 +302,84 @@ async function readdirQuiet(dir: string): Promise<string[]> {
 }
 
 /**
- * `SELECT DISTINCT section_id` of one target table, or null when the target
- * does not answer. With `globalOf`, the table is a GLOBAL table: only the keys
- * of that section are read and parsed back to its section ids.
+ * `SELECT DISTINCT section_id` of one target table; `'too_slow'` when the server ended the
+ * scan at its bound, `'unreachable'` when the target did not answer. With `globalOf`, the
+ * table is a GLOBAL table: only the keys of that section are read and parsed back to its
+ * section ids.
  */
 async function tierRowIds(
 	database: string,
 	table: string,
 	globalOf: string | undefined,
 	poolOf: TargetPoolOf | undefined,
-): Promise<number[] | null> {
+): Promise<TierRows> {
 	// The literal getTargetPool call stays HERE (target_lock_census exempts this
 	// read-only holder by name); a gate's fake only replaces it.
 	const pool = poolOf === undefined ? getTargetPool(database) : poolOf(database);
+	try {
+		return tierIdsOf(await withProbeCeiling(tierQuery(pool, table, globalOf)), globalOf);
+	} catch (error) {
+		return tierFailure(error);
+	}
+}
+
+/**
+ * The scan statement, bounded by the SERVER (P2-14: `max_statement_time` ends the statement
+ * and its connection returns to the pool — a JS timer raced alone only stopped waiting: the
+ * query kept its connection, and four slow probes held the pool publish and delete share).
+ */
+function tierQuery(
+	pool: ReturnType<TargetPoolOf>,
+	table: string,
+	globalOf: string | undefined,
+): Promise<unknown> {
+	const select = `SELECT DISTINCT section_id FROM ${escapeSqlIdentifier(table)}`;
+	if (globalOf === undefined)
+		return pool.unsafe(boundedStatement(select, TARGET_PROBE_SECONDS), []);
+	return pool.unsafe(boundedStatement(`${select} WHERE section_id LIKE ?`, TARGET_PROBE_SECONDS), [
+		globalRowKeyLikePattern(globalOf),
+	]);
+}
+
+/**
+ * The client ceiling over a server-bound probe: a target that never answers at all (a
+ * connect that hangs) is not waited on forever. The server's own bound fires first.
+ */
+async function withProbeCeiling<T>(query: Promise<T>): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeout = new Promise<never>((_, reject) => {
+	const ceiling = new Promise<never>((_resolve, reject) => {
 		timer = setTimeout(
-			() =>
-				reject(new Error(`target '${database}' did not answer in ${TARGET_PROBE_TIMEOUT_MS}ms`)),
-			TARGET_PROBE_TIMEOUT_MS,
+			() => reject(new Error(`no answer within ${TARGET_PROBE_CEILING_MS}ms`)),
+			TARGET_PROBE_CEILING_MS,
 		);
 	});
 	try {
-		const query =
-			globalOf === undefined
-				? pool.unsafe(`SELECT DISTINCT section_id FROM ${escapeSqlIdentifier(table)}`, [])
-				: pool.unsafe(
-						`SELECT DISTINCT section_id FROM ${escapeSqlIdentifier(table)} WHERE section_id LIKE ?`,
-						[globalRowKeyLikePattern(globalOf)],
-					);
-		const rows = (await Promise.race([query, timeout])) as { section_id: unknown }[];
-		if (globalOf !== undefined) {
-			return rows
-				.map((row) => parseGlobalRowKey(String(row.section_id), globalOf))
-				.filter((id): id is number => id !== null);
-		}
-		return rows.map((row) => Number(row.section_id)).filter((id) => Number.isSafeInteger(id));
-	} catch (error) {
-		// Missing table/database = nothing published there (the delete executor's
-		// own errno posture); anything else = the target is unreachable.
-		if (isMissingTableError(error) || isMissingDatabaseError(error)) return [];
-		return null;
+		return await Promise.race([query, ceiling]);
 	} finally {
-		if (timer !== undefined) clearTimeout(timer);
+		clearTimeout(timer);
 	}
+}
+
+/** The section ids of the scanned rows (a GLOBAL table's keys parsed back to its section). */
+function tierIdsOf(rows: unknown, globalOf: string | undefined): number[] {
+	const list = rows as { section_id: unknown }[];
+	if (globalOf !== undefined) {
+		return list
+			.map((row) => parseGlobalRowKey(String(row.section_id), globalOf))
+			.filter((id): id is number => id !== null);
+	}
+	return list.map((row) => Number(row.section_id)).filter((id) => Number.isSafeInteger(id));
+}
+
+/**
+ * What a failed scan means. Missing table/database = nothing published there (the delete
+ * executor's own errno posture). The server ending the scan at its bound = THIS table was
+ * not compared, the database answered. Anything else = the target is unreachable — the
+ * caller REPORTS it (`scan.unreachable`), never reads it as an empty tier.
+ */
+function tierFailure(error: unknown): TierRows {
+	if (isMissingTableError(error) || isMissingDatabaseError(error)) return [];
+	return isStatementTimeoutError(error) ? 'too_slow' : 'unreachable';
 }
 
 /** The ghost classification of a verdict, or null when the record belongs in the tier. */
@@ -692,6 +754,28 @@ function globalWrittenProbe(
 	};
 }
 
+/** One scanned table's rows the matrix does not back, as ghosts of that table. */
+function pushTableGhosts(
+	scan: PublicTierScan,
+	table: { key: string; sectionTipo: string; global: boolean },
+	ids: readonly number[],
+	verdicts: Map<number, MatrixVerdict>,
+): void {
+	for (const id of ids) {
+		const reason = ghostReason(verdicts.get(id));
+		if (reason === null) continue;
+		const ghost: PublicTierGhost = {
+			store: 'mariadb',
+			target: table.key,
+			section_tipo: table.sectionTipo,
+			section_id: id,
+			reason,
+		};
+		if (table.global) ghost.global = true;
+		scan.ghosts.push(ghost);
+	}
+}
+
 /** One MariaDB table of a section compared against the matrix (ghosts + missing). */
 async function scanSqlTable(
 	scan: PublicTierScan,
@@ -710,38 +794,31 @@ async function scanSqlTable(
 ): Promise<void> {
 	const { database, table, sectionTipo } = input;
 	const key = `${database}|${table}`;
+	// Already listed unreachable in this scan: probing its next table would only hold
+	// another connection for another bound (P2-14).
+	if (input.probedDatabases.get(database) === false) return;
 	const ids = await tierRowIds(
 		database,
 		table,
 		input.global ? sectionTipo : undefined,
 		input.poolOf,
 	);
-	if (ids === null) {
-		if (input.probedDatabases.get(database) !== false) {
-			input.probedDatabases.set(database, false);
-			scan.unreachable.push(database);
-		}
+	if (ids === 'too_slow') {
+		// The database answered: only this table goes uncompared — its siblings are scanned.
+		scan.unreachable.push(`${key} (scan exceeded ${TARGET_PROBE_SECONDS}s)`);
+		return;
+	}
+	if (ids === 'unreachable') {
+		input.probedDatabases.set(database, false);
+		scan.unreachable.push(database);
 		return;
 	}
 	input.probedDatabases.set(database, true);
 	scan.examined.mariadb_rows += ids.length;
 	const verdicts = await input.verdictOf(sectionTipo, ids);
-	const held = new Set<number>();
-	for (const id of ids) {
-		held.add(id);
-		const reason = ghostReason(verdicts.get(id));
-		if (reason === null) continue;
-		const ghost: PublicTierGhost = {
-			store: 'mariadb',
-			target: key,
-			section_tipo: sectionTipo,
-			section_id: id,
-			reason,
-		};
-		if (input.global) ghost.global = true;
-		scan.ghosts.push(ghost);
-	}
+	pushTableGhosts(scan, { key, sectionTipo, global: input.global }, ids, verdicts);
 	if (!input.reportMissing) return;
+	const held = new Set(ids);
 	for (const id of await input.publishableOf()) {
 		if (!held.has(id))
 			scan.missing.push({ target: key, section_tipo: sectionTipo, section_id: id });
@@ -838,9 +915,13 @@ export function ghostRecheck(
 	return async (sectionTipo, ids, ghost) => {
 		const override = await overrideOf(sectionTipo, ghostTargetMatch(ghost));
 		if (isUnjudgeable(override)) {
-			// fail closed (RCZ-178): stillGhosts reports the group in `failed`, removes nothing
+			// fail closed (RCZ-178): stillGhosts reports the group in `failed`, removes nothing.
+			// An engine-authored sentence naming the element: the public message of a public
+			// code, so the report line (reportFailureText) carries it.
+			const sentence = `element ${override.unjudgeable} does not compile — its table-level override cannot be read`;
 			throw new DedaloError('diffusion.plan_compile_failed', {
-				message: `element ${override.unjudgeable} does not compile — its table-level override cannot be read`,
+				message: sentence,
+				publicMessage: sentence,
 			});
 		}
 		return recordPublicationVerdicts(sectionTipo, ids, override);
@@ -879,8 +960,13 @@ async function stillGhosts(
 				if (ghostReason(verdicts.get(ghost.section_id)) !== null) kept.push(ghost);
 			}
 		} catch (error) {
+			// The thrown value goes to the log; the report line carries the registered sentence (P2-23).
+			const failure = reportFailureText(error, {
+				subsystem: 'public_tier',
+				coordinates: { target: first.target, section_tipo: first.section_tipo, stage: 'recheck' },
+			});
 			outcome.failed.push(
-				`${first.store} ${first.target} ${first.section_tipo}: verdict re-check failed — ${group.length} ghost(s) left (${error instanceof Error ? error.message : String(error)})`,
+				`${first.store} ${first.target} ${first.section_tipo}: verdict re-check failed — ${group.length} ghost(s) left (${failure})`,
 			);
 		}
 	}
@@ -952,8 +1038,18 @@ async function unpublishOneGhost(
 			outcome.removed++;
 		}
 	} catch (error) {
+		// fs/driver text (paths) goes to the log; the line carries the registered sentence (P2-23).
+		const failure = reportFailureText(error, {
+			subsystem: 'public_tier',
+			coordinates: {
+				target: ghost.target,
+				section_tipo: ghost.section_tipo,
+				section_id: ghost.section_id,
+				stage: 'unpublish_ghost',
+			},
+		});
 		outcome.failed.push(
-			`${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: ${error instanceof Error ? error.message : String(error)}`,
+			`${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: ${failure}`,
 		);
 	}
 }
@@ -1002,25 +1098,48 @@ async function flushGhostDirectories(
 		try {
 			await syncPathAsync(dir, true);
 		} catch (error) {
-			outcome.failed.push(
-				`file ghosts: directory fsync ${dir}: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			// The fs text goes to the log; the line names the directory and the registered sentence (P2-23).
+			const failure = reportFailureText(error, {
+				subsystem: 'public_tier',
+				coordinates: { dir, stage: 'directory_fsync' },
+			});
+			outcome.failed.push(`file ghosts: directory fsync ${dir}: ${failure}`);
 		}
 	}
 }
 
-/** The registry-shaped run (dry by default). */
-export async function runPublicTierReconcile(options: {
+/**
+ * The tail of this process's public-tier run line (P2-14): runs are SERIALIZED, so the boot
+ * scheduler, the interval and an operator's button never probe the targets at once — each
+ * probe holds one connection of a target pool publish and delete share.
+ */
+let operatorRunTail: Promise<void> = Promise.resolve();
+
+/** Run `run` after every run queued before it; its own failure goes to its own caller. */
+function serializedOperatorRun<T>(run: () => Promise<T>): Promise<T> {
+	const next = operatorRunTail.then(run);
+	// The line only ORDERS the next run: it waits for this one to settle, either way — the
+	// failure itself goes to the caller of `next`, never into the line.
+	operatorRunTail = Promise.allSettled([next]).then(() => undefined);
+	return next;
+}
+
+/** The registry-shaped run (dry by default), one at a time per process. */
+export function runPublicTierReconcile(options: {
 	apply: boolean;
 	scope?: readonly string[];
 }): Promise<ReconcileReport> {
-	const scan = await scanPublicTier(options.scope);
-	const drift = scan.ghosts.length + scan.missing.length;
-	if (!options.apply) return { drift, applied: 0, detail: { ...scan } };
-	const applied = await unpublishGhosts(scan.ghosts);
-	return {
-		drift,
-		applied: applied.removed,
-		detail: { ...scan, apply: applied },
-	};
+	return serializedOperatorRun(async () => {
+		const scan = await scanPublicTier(options.scope);
+		const drift = scan.ghosts.length + scan.missing.length;
+		if (!options.apply) return { drift, applied: 0, detail: { ...scan } };
+		const applied = await unpublishGhosts(scan.ghosts);
+		return {
+			drift,
+			applied: applied.removed,
+			detail: { ...scan, apply: applied },
+		};
+	});
 }
+
+export const __test = { TARGET_PROBE_SECONDS, TARGET_PROBE_CEILING_MS, serializedOperatorRun };

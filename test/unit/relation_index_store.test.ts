@@ -140,7 +140,7 @@ beforeAll(async () => {
 	expect(await storeReady()).toBe(true);
 	await ensureSituation(S);
 	const resolved = await getMatrixTableFromTipo(OWNER_A);
-	expect(resolved).toBe('matrix_test'); // the test24 relation, proven not assumed
+	expect<unknown>(resolved).toBe('matrix_test'); // the test24 relation, proven not assumed
 	TABLE = resolved as string;
 }, 60000);
 

@@ -31,6 +31,11 @@
  *      add an entry instead of doing the work.
  *   5. a repo path in code font exists; an intended absence is an exact, reasoned row of
  *      NAMED_FILES_ABSENT.
+ *   6. every relative link in a TRACKED ROOT-LEVEL markdown file (README.md, SECURITY.md,
+ *      AGENTS.md…) resolves to a real repo path (P3-26: README linked the settings
+ *      reference at a path it had left). Root files are read on the git host, not built by
+ *      mkdocs, so a link may name any repo path; fragments are not judged — the host's
+ *      slugger is not mkdocs's (HONEST LIMIT).
  *
  * WHY A RAW SUBSTRING, NOT `\bphp\b`: no English word contains the letters p-h-p, so the
  * raw substring is false-positive-free — while the word-boundary form would sail past
@@ -46,10 +51,11 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { Glob } from 'bun';
 import { excludedDocsPatterns, isExcluded } from '../../scripts/lib/docs_paths.ts';
+import { trackedPaths } from '../../scripts/lib/shell_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const DOCS_DIR = join(REPO_ROOT, 'docs');
@@ -258,6 +264,66 @@ const WHY_NO_REWRITE_PATH =
 	'rewrite/ is INTERNAL PROCESS and gitignored — it is not on a clone, so these links are dead for every reader. The port is done; a manual reader has no business in an internal ledger. Delete the pointer, or inline the fact it carried.';
 const WHY_LINKS_RESOLVE =
 	'Broken or escaping links fail `mkdocs build --strict`. Repo paths outside docs/ (engineering/, src/, scripts/) must be named in `code font` as PLAIN TEXT, never linked — engineering/ deliberately keeps its PHP references, so linking the manual into it would re-import PHP through the back door.';
+
+const WHY_ROOT_LINKS_RESOLVE =
+	'A root-level markdown file (README.md, SECURITY.md, AGENTS.md…) is the first thing a reader of the repository opens, on the git host. A relative link in it must name a path the repository holds — fix the target, never this gate.';
+
+/** Root-level markdown files the repository tracks (a symlink is its target's alias, read once). */
+function rootMarkdownFiles(): string[] {
+	return trackedPaths(REPO_ROOT)
+		.filter((path) => !path.includes('/') && path.endsWith('.md'))
+		.filter(
+			(path) =>
+				existsSync(join(REPO_ROOT, path)) && !lstatSync(join(REPO_ROOT, path)).isSymbolicLink(),
+		)
+		.sort();
+}
+
+/**
+ * Does a root-relative link path name something the repository TRACKS — a tracked file, or a
+ * directory holding one? Not the disk: a gitignored or local-only target exists here and on
+ * no clone. A path that leaves the repository (`../x`, `/x`) names nothing in it.
+ */
+function trackedTarget(tracked: ReadonlySet<string>, path: string): boolean {
+	if (path.startsWith('/')) return false;
+	const normalized = posix.normalize(path).replace(/\/+$/, '');
+	if (normalized === '.' || normalized === '..' || normalized.startsWith('../')) return false;
+	if (tracked.has(normalized)) return true;
+	const prefix = `${normalized}/`;
+	for (const file of tracked) if (file.startsWith(prefix)) return true;
+	return false;
+}
+
+/**
+ * The relative links of one root-level markdown text: `{ raw, ok }` per link, `ok` when the
+ * path part names something `exists` accepts (a malformed `%` escape names nothing).
+ * Schemes, pure anchors and template variables are not links into the repository; code is
+ * blanked first (stripCode), like the docs legs.
+ */
+function rootLinks(
+	text: string,
+	exists: (path: string) => boolean,
+): { raw: string; ok: boolean }[] {
+	const links: { raw: string; ok: boolean }[] = [];
+	for (const match of stripCode(text).matchAll(MD_LINK)) {
+		const raw = (match[1] ?? '').trim().split(/\s+/)[0] ?? '';
+		if (raw === '' || /^([a-z][a-z0-9+.-]*:|#|\{)/i.test(raw)) continue;
+		const encoded = raw.split('#')[0] ?? '';
+		if (encoded === '') continue;
+		let path: string;
+		try {
+			path = decodeURIComponent(encoded);
+		} catch {
+			links.push({ raw, ok: false });
+			continue;
+		}
+		links.push({ raw, ok: exists(path) });
+	}
+	return links;
+}
+
+/** Root links must keep resolving: README alone holds over this many (anti-vacuity). */
+const ROOT_LINK_FLOOR = 10;
 
 /**
  * RCX-218: the REMOVED API envelope (`result` / `msg` / `errors`, HTTP 200 + `result:false`)
@@ -560,6 +626,56 @@ describe('docs current-engine tripwire', () => {
 			}
 		}
 		expect(offenders, `${WHY_LINKS_RESOLVE}\n${offenders.join('\n')}`).toEqual([]);
+	});
+
+	test('every relative link in a root-level markdown file resolves (P3-26)', () => {
+		const offenders: string[] = [];
+		let resolved = 0;
+		const files = rootMarkdownFiles();
+		expect(files).toContain('README.md');
+		const tracked = new Set(trackedPaths(REPO_ROOT));
+		const exists = (path: string) => trackedTarget(tracked, path);
+		for (const file of files) {
+			const text = readFileSync(join(REPO_ROOT, file), 'utf8');
+			for (const link of rootLinks(text, exists)) {
+				if (link.ok) resolved++;
+				else offenders.push(`${file} → ${link.raw}  (target does not exist)`);
+			}
+		}
+		expect(offenders, `${WHY_ROOT_LINKS_RESOLVE}\n${offenders.join('\n')}`).toEqual([]);
+		expect(resolved).toBeGreaterThanOrEqual(ROOT_LINK_FLOOR);
+	});
+
+	test('the root-link reader sees a dead link and skips what is not one (controls)', () => {
+		const planted = [
+			'[gone](docs/config/config.md) and [here](docs/here.md#part) and [dir](engineering/)',
+			'[web](https://dedalo.dev/docs/) [mail](mailto:x@y.z) [top](#install) [tpl]({{ url }})',
+			'`[in code](nope.md)` and',
+			'```',
+			'[fenced](also_nope.md)',
+			'```',
+		].join('\n');
+		const known = new Set(['docs/here.md', 'engineering/']);
+		expect(rootLinks(planted, (path) => known.has(path))).toEqual([
+			{ raw: 'docs/config/config.md', ok: false },
+			{ raw: 'docs/here.md#part', ok: true },
+			{ raw: 'engineering/', ok: true },
+		]);
+		expect(rootLinks('[bad](docs/%zz.md)', () => true)).toEqual([
+			{ raw: 'docs/%zz.md', ok: false },
+		]);
+	});
+
+	test('a root link resolves against what the repository TRACKS (controls)', () => {
+		const tracked = new Set(['README.md', 'docs/a.md', 'engineering/wire_contract/x.md']);
+		expect(trackedTarget(tracked, 'docs/a.md')).toBe(true);
+		expect(trackedTarget(tracked, './docs/a.md')).toBe(true);
+		expect(trackedTarget(tracked, 'engineering/wire_contract/')).toBe(true);
+		expect(trackedTarget(tracked, 'engineering/wire')).toBe(false); // a prefix, not a directory
+		expect(trackedTarget(tracked, 'docs/untracked_local.md')).toBe(false); // on disk is not enough
+		expect(trackedTarget(tracked, '../outside.md')).toBe(false);
+		expect(trackedTarget(tracked, 'docs/../../outside.md')).toBe(false);
+		expect(trackedTarget(tracked, '/etc/passwd')).toBe(false);
 	});
 
 	test('every #fragment in an internal link names a heading the built site really has', () => {

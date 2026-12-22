@@ -15,7 +15,9 @@
  */
 
 import { config } from '../../config/config.ts';
-import { incrementCounter, observeRequest } from './counters.ts';
+import { emit, type LogEvent } from '../log/emit.ts';
+import { actionIdentifier } from '../log/sanitize.ts';
+import { incrementCounter, observeRequest } from './counter_store.ts';
 
 export interface AccessLogEntry {
 	requestId: string;
@@ -36,34 +38,65 @@ export interface AccessLogEntry {
 	error_category?: string;
 }
 
+/**
+ * `class::action` as a log may print it: each half only when it IS an identifier
+ * (log/sanitize.ts actionIdentifier, P3-3) — an unauthenticated caller chooses both, and
+ * the unknown-action refusal reaches this line before any gate has vetted them.
+ */
+export function apiIdentifier(apiClass: unknown, action: unknown): string {
+	return `${actionIdentifier(apiClass)}::${actionIdentifier(action)}`;
+}
+
+/**
+ * The access line as an event — ALWAYS rendered as JSON (a documented machine contract,
+ * PRODUCTION.md §5): `{ts, severity, subsystem:"api", event:"access", request_id, type:
+ * "access", user_id, api, status, ms, error_code?, error_category?}`. Pure, so the gate pins
+ * the exact key set without the boot-frozen flag (structured_log_native).
+ */
+export function accessLogEvent(
+	entry: AccessLogEntry,
+	api = apiIdentifier(entry.apiClass, entry.action),
+	ms = Math.round(entry.ms * 10) / 10,
+): LogEvent {
+	return {
+		severity: 'info',
+		subsystem: 'api',
+		event: 'access',
+		requestId: entry.requestId,
+		fields: {
+			type: 'access',
+			user_id: entry.userId,
+			api,
+			status: entry.status,
+			ms,
+			error_code: entry.error_code,
+			error_category: entry.error_category,
+		},
+	};
+}
+
 /** Log one finished API request (call unconditionally; flags are checked here). */
 export function logApiAccess(entry: AccessLogEntry): void {
 	const ms = Math.round(entry.ms * 10) / 10;
-	const api = `${entry.apiClass}::${entry.action}`;
+	const api = apiIdentifier(entry.apiClass, entry.action);
 	observeRequest(entry.status, ms);
-	if (config.ops.accessLog) {
-		// One parseable JSON object per line — the documented log contract.
-		console.log(
-			JSON.stringify({
-				ts: new Date().toISOString(),
-				type: 'access',
-				request_id: entry.requestId,
-				user_id: entry.userId,
-				api,
-				status: entry.status,
-				ms,
-				// undefined on success → JSON.stringify drops the keys (no branch).
-				error_code: entry.error_code,
-				error_category: entry.error_category,
-			}),
-		);
-	}
+	// One parseable JSON object per line — the documented log contract (PRODUCTION.md §5).
+	if (config.ops.accessLog) emit(accessLogEvent(entry, api, ms), 'json');
 	if (config.ops.slowRequestMs > 0 && ms >= config.ops.slowRequestMs) {
 		incrementCounter('requests_slow');
-		const detail = entry.detail !== undefined && entry.detail !== '' ? ` ${entry.detail}` : '';
-		console.warn(
-			`[slow-request] ${api} took ${ms}ms (threshold ${config.ops.slowRequestMs}ms) ` +
-				`[req ${entry.requestId}, user ${entry.userId ?? 'anon'}]${detail}`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'slow-request',
+			event: 'request.slow',
+			requestId: entry.requestId,
+			fields: {
+				api,
+				ms,
+				threshold_ms: config.ops.slowRequestMs,
+				user: entry.userId ?? 'anon',
+				// The request shape — caller-chosen text, so a FIELD: escaped and capped.
+				detail: entry.detail === '' ? undefined : entry.detail,
+			},
+		});
 	}
 }

@@ -26,8 +26,11 @@ import {
 	render_error_toast,
 	render_error_inline,
 	render_error_panel,
-	render_error_modal
+	render_error_modal,
+	report_issue_text
 } from '../../../core/common/js/render_api_error.js'
+import {server_unreachable_title} from '../../../core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js'
+import {_render_msg_lines} from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js'
 import {ApiError, CLIENT_ERROR} from '../../../core/common/js/api_error.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {render_stream} from '../../../core/common/js/render_common.js'
@@ -388,6 +391,58 @@ describe('RENDER_API_ERROR — surfaces render text, never HTML', function() {
 			assert.equal(panel.querySelector('h1').textContent, `Value ${XSS} refused`)
 			assert.equal(panel.querySelectorAll('img').length, 1, 'only the logo')
 		})
+	})
+})
+
+
+
+
+
+/**
+* REPORT_ISSUE_TEXT (P2-23) — a report entry is a sentence or a REPORT ISSUE (the
+* registered body + request_id + subject). The line is label-first with the request
+* id last; a surface that maps its list through it never prints "[object Object]".
+*/
+describe('RENDER_API_ERROR — report_issue_text and the surfaces that list report entries', function() {
+
+	const ISSUE = {
+		code			: 'maintenance.action_failed',
+		category		: 'internal',
+		message			: 'The maintenance action failed',
+		label_key		: 'error_test_report_issue',
+		retryable		: false,
+		request_id		: 'req-p223',
+		subject			: 'matrix_zz backfill'
+	}
+
+	it('a sentence prints as written; null/undefined is empty', function() {
+		assert.equal(report_issue_text('Backup directory writable: no'), 'Backup directory writable: no')
+		assert.equal(report_issue_text(null), '')
+		assert.equal(report_issue_text(undefined), '')
+	})
+
+	it('an issue: subject, the LABEL first, the request id last', async function() {
+		await with_label('error_test_report_issue', 'La acción de mantenimiento falló', async () => {
+			assert.equal(report_issue_text(ISSUE), 'matrix_zz backfill: La acción de mantenimiento falló (request req-p223)')
+		})
+		// no label: the registry sentence; no subject, no request id: the sentence alone
+		assert.equal(report_issue_text({...ISSUE, subject: undefined, request_id: ''}), 'The maintenance action failed')
+	})
+
+	it('update_ontology: an unreachable server lists its issues as text lines', function() {
+		const title = server_unreachable_title({msg: 'Error. Request failed', errors: ['a sentence', ISSUE]})
+		assert.include(title, 'Error. Request failed — a sentence — matrix_zz backfill: ')
+		assert.include(title, '(request req-p223)')
+		assert.notInclude(title, '[object Object]')
+	})
+
+	it('tool_ontology_parser: a message line that is an issue renders as TEXT', function() {
+		const target = document.createElement('div')
+		_render_msg_lines(target, ['Error. Request failed', {...ISSUE, subject: XSS}])
+		assert.include(target.textContent, `${XSS}: `)
+		assert.include(target.textContent, '(request req-p223)')
+		assert.notInclude(target.textContent, '[object Object]')
+		assert.equal(target.querySelectorAll('img').length, 0, 'markup in a subject is text')
 	})
 })
 

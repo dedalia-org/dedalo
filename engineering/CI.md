@@ -44,8 +44,8 @@ by a hosted one (`tier_wiring_tripwire` leg B).
 | `.github/workflows/nightly.yml` | cron 04:17 UTC daily + dispatch | hosted ubuntu | the TIME-BASED checks the push gate defers: `scripts/ci/audit.ts --force --require-network` with the vendor calendar ON; `image_pin` (`bun run ci:image:pin --check`: the lock is the latest published build); `cosign_pin` (`bun run ci:cosign:pin --check`: `ci/cosign.json` is set and is the latest stable cosign); `full_gate` (environment `gitdedalo-nightly`): fetches **gitdedalo/master** with a read-only deploy key + pinned host key and runs the FULL gate on it — `bun run ci:local --docker --hermetic --db --instance --ref <sha>` — see *The nightly full gate*; `report` keeps one `ci-nightly` issue open/updated/closed (a red full gate is a problem naming the gitdedalo sha and each red stage; absent secrets are a warning) |
 | `.github/workflows/ci-image.yml` | push master/v7 touching the image definition + weekly cron (cache OFF) + dispatch | hosted ubuntu-24.04 amd64 + arm64 (native, no QEMU) | builds `ci/Dockerfile`, smoke-tests the exact bytes, pushes `ghcr.io/dedalia-org/dedalo-ci` (`fp-<fingerprint>`, `<YYYYMMDD>`, `latest`) as a multi-arch manifest list |
 | `.github/workflows/image-release.yml` | push of a release tag (stable or prerelease) + dispatch (`release` of an existing tag; no dev channel) — never PR or schedule | hosted ubuntu-24.04 amd64 + arm64 (native); `publish` bound to the `image-release` environment | the PRODUCT image (`Dockerfile`): `plan` (refuses a release commit without a successful push run of ci.yml AND db.yml — the full gate) → per-arch `build` from a `git archive` of the release commit + smoke test → `publish` (one index in staging, immutability, cosign keyless sign in staging, then per provisioned registry of `engineering/image_registries.json` a digest-preserving copy + a signature AT that registry's digest, same-digest + `cosign verify` check, record) — see *The product image* |
-| `.github/workflows/security.yml` | PR + push master + weekly cron + dispatch | hosted ubuntu | secret scan (gitleaks, digest-pinned image): working tree every run, FULL HISTORY weekly |
-| `.github/workflows/codeql.yml` | PR + push master + weekly cron | hosted ubuntu | CodeQL dataflow SAST (javascript-typescript, `build-mode: none`) → Security tab |
+| `.github/workflows/security.yml` | PR + push master/v7 + weekly cron + dispatch | hosted ubuntu | secret scan (gitleaks, digest-pinned image): working tree every run, FULL HISTORY weekly |
+| `.github/workflows/codeql.yml` | PR + push master/v7 + weekly cron | hosted ubuntu | CodeQL dataflow SAST (javascript-typescript, `build-mode: none`) → Security tab |
 | `.github/workflows/docs.yml` | PR + push master, both narrowed to `docs/**`/`mkdocs.yml` | hosted ubuntu | the mkdocs manual build (not a tier: legs F/G do not bind it) |
 | `.gitlab-ci.yml` | MR + default-branch push (GitLab mirror) | GitLab shared runners, in the CI image (digest-pinned, uid 1001) | hermetic tier only — the SAME `scripts/ci/hermetic.sh` |
 | *— PRIVATE MIRROR ONLY (inert on the public repo) —* | | | |
@@ -1259,6 +1259,17 @@ naming them: the gate is what keeps every reference inside the environment-bound
   allowlist carries that triage.
 - **CodeQL** (`codeql.yml`): `security-extended`, vendored/generated paths excluded in
   `.github/codeql/codeql-config.yml`. Advisory; output is the Security tab.
+- **Both scanners run on every branch `ci.yml` builds and never cancel a scheduled run**
+  (P3-21, 2026-12-20): `ci.yml`'s concurrency shape — a pull request grouped by ref
+  (a superseded run cancelled), a push by its sha, every other run (the weekly cron,
+  a dispatch) by its own run id and never cancelled. Grouped by ref with
+  `cancel-in-progress: true`, a push to master cut the weekly full-history scan
+  short. Rule 21 of `ci_workflow_tripwire` evaluates each scheduled workflow's real
+  `concurrency` expressions per event: no other run may share a scheduled run's group,
+  cancelling or not — GitHub replaces a PENDING run of a group when a newer one queues.
+  `ci-image.yml` (one publisher) and `nightly.yml` (one reporter) serialize with their
+  scheduled run on purpose: named exemptions with their reason, never ones that cancel.
+  It also holds the scanners' push branches to `ci.yml`'s.
 - **GitLab is deliberately asymmetric**: its own SAST (Semgrep) and Secret Detection
   templates. What must not differ across platforms is the repo's OWN gate — hence one
   `hermetic.sh`.

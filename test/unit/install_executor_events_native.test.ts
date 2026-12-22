@@ -26,6 +26,7 @@ import { type ExecutorIo, executeInstall } from '../../src/core/install/executor
 import type { InstallStepId } from '../../src/core/install/install_plan.ts';
 import type { StepEvent } from '../../src/core/install/run_events.ts';
 import { type InstallState, STATE_FILE } from '../../src/core/install/run_files.ts';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { fakeHost, fakePlan, fakeTable, withPrivateDir } from '../helpers/install_fake_executor.ts';
 
 const privateRoot = mkdtempSync(join(tmpdir(), 'dedalo_executor_events_'));
@@ -92,29 +93,45 @@ describe('executor step events', () => {
 		});
 	});
 
-	test('a failing step emits failed with the REDACTED message', async () => {
+	test('a failing step emits failed with a fixed sentence; the thrown text is the LOG line, REDACTED (P2-23)', async () => {
 		await withPrivateDir(scratch(), async () => {
 			const secrets = { root_password: ROOT_PW, db_password: DB_SECRET };
 			const { plan, planFile } = fakePlan({ db_password: DB_SECRET });
 			const { io, events, lines } = eventIo();
-			const outcome = await executeInstall({ mode: 'fresh', planFile, plan, secrets }, io, {
-				table: fakeTable([], {
-					install_ontologies: {
-						run: async () => {
-							throw new Error(`connect failed for password ${DB_SECRET}`);
-						},
-					},
-				}),
-				host: fakeHost().host,
+			const logged: LogRecord[] = [];
+			const restore = setLogSink(() => (record) => {
+				logged.push(record);
 			});
+			let outcome: Awaited<ReturnType<typeof executeInstall>>;
+			try {
+				outcome = await executeInstall({ mode: 'fresh', planFile, plan, secrets }, io, {
+					table: fakeTable([], {
+						install_ontologies: {
+							run: async () => {
+								throw new Error(`connect failed for password ${DB_SECRET}`);
+							},
+						},
+					}),
+					host: fakeHost().host,
+				});
+			} finally {
+				restore();
+			}
 			expect(outcome.result).toBe('failed');
 			const failed = events.find((event) => event.phase === 'failed');
 			expect(failed?.step).toBe('install_ontologies');
-			expect(failed?.message).toContain('connect failed for password');
-			expect(JSON.stringify(events)).not.toContain(DB_SECRET);
+			expect(failed?.message).toBe(
+				'the run stopped on an unexpected error — the full error is on stderr',
+			);
+			expect(JSON.stringify(events)).not.toContain('connect failed');
 			expect(lines.join('\n')).not.toContain(DB_SECRET);
-			// Anti-vacuity: the secret WAS in what the step threw.
-			expect(failed?.message).toContain('***');
+			// The thrown text reached the log through the run's redacting sink — and the secret
+			// WAS in it (anti-vacuity), masked there.
+			const logText = logged
+				.map((record) => (record.kind === 'event' ? `${record.line} ${String(record.error)}` : ''))
+				.join('\n');
+			expect(logText).toContain('connect failed for password ***');
+			expect(logText).not.toContain(DB_SECRET);
 		});
 	});
 

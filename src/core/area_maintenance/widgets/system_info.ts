@@ -8,7 +8,8 @@
  */
 
 import { sql } from '../../db/postgres.ts';
-import type { WidgetModule, WidgetResponse } from './support.ts';
+import { type ReportIssue, reportIssue } from '../../errors/report_issue.ts';
+import type { ReportEntry, WidgetModule, WidgetResponse } from './support.ts';
 
 /** Human GB from a byte count (2 decimals), matching the PHP panel style. */
 function bytesToGb(bytes: number): string {
@@ -42,6 +43,33 @@ export function compareSemver(a: string, b: string): number {
 	return 0;
 }
 
+/** One prerequisite row; `error`: the ReportIssue of a check that threw (P2-23 — `info` stays a fixed sentence). */
+interface Requirement {
+	name: string;
+	value: boolean | string | null;
+	info: string;
+	error?: ReportIssue;
+}
+
+/** A check that threw (P2-23): its text to the log, the registered body + request id to the panel. */
+function checkIssue(error: unknown, subject: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'system_info',
+		subject,
+		code: 'maintenance.action_failed',
+	});
+}
+
+/** The backup-directory row of a check that threw: a fixed sentence + its issue. */
+function backupDirUnwritable(error: unknown): Requirement {
+	return {
+		name: 'Backup directory writable',
+		value: false,
+		info: 'The backup directory is missing or not writable by the service user',
+		error: checkIssue(error, 'Backup directory writable'),
+	};
+}
+
 /**
  * COVERAGE-EXEMPT (coverage plan §5.1; reason registered in
  * engineering/crap_coverage_exempt.json): an os/probe projection whose every
@@ -52,7 +80,7 @@ export function compareSemver(a: string, b: string): number {
  */
 async function systemInfoGetValue(): Promise<WidgetResponse> {
 	const os = await import('node:os');
-	const errors: string[] = [];
+	const errors: ReportEntry[] = [];
 
 	// --- system_list: OS / hardware overview (labels mirror the PHP Linfo panel) ---
 	const system_list: { name: string; value: unknown }[] = [];
@@ -88,7 +116,7 @@ async function systemInfoGetValue(): Promise<WidgetResponse> {
 	system_list.push({ name: 'engine', value: `bun ${Bun.version}` });
 
 	// --- requeriments_list: Bun-native prerequisite checks ---
-	const requeriments_list: { name: string; value: boolean | string | null; info: string }[] = [];
+	const requeriments_list: Requirement[] = [];
 
 	// The actually-verified runtime floor (audit S2-36): postgres.ts, the Bun.sql
 	// mariadb adapter and the jsonb param conventions are verified against 1.4.5
@@ -111,7 +139,7 @@ async function systemInfoGetValue(): Promise<WidgetResponse> {
 		await sql.unsafe('SELECT 1', []);
 		dbOk = true;
 	} catch (error) {
-		errors.push(`Database connection failed: ${(error as Error).message}`);
+		errors.push(checkIssue(error, 'Database connection failed'));
 	}
 	requeriments_list.push({
 		name: 'Database reachable',
@@ -126,11 +154,7 @@ async function systemInfoGetValue(): Promise<WidgetResponse> {
 		accessSync(dir, constants.W_OK);
 		requeriments_list.push({ name: 'Backup directory writable', value: true, info: dir });
 	} catch (error) {
-		requeriments_list.push({
-			name: 'Backup directory writable',
-			value: false,
-			info: (error as Error).message,
-		});
+		requeriments_list.push(backupDirUnwritable(error));
 	}
 
 	return { data: { requeriments_list, system_list, errors } };

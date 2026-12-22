@@ -116,7 +116,7 @@ describe('tool_lossless_writeback — the server cells, EXECUTED (behaviour, not
 		await assertTestDatabase('tool_lossless_writeback_tethers');
 		await ensureSituation(SITUATION);
 		bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
-		expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	}, 60_000);
 
 	afterAll(async () => {

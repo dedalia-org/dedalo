@@ -153,7 +153,9 @@ describe('S2-07 — jsonb parameter binds are ::text::jsonb (json_codec owns enc
 // is red whatever the cast (a bound scalar turned into a JSON scalar is the
 // double-encode shape by construction). Placeholders inside quoted SQL
 // strings (`'{${tipo}}'`) and quoted identifiers (`"${column}"`) are not
-// binds; SQL comments are stripped from the literal first.
+// binds, nor is a hole that IS a pg_quote call (`${pgLiteral(x)}`,
+// `${pgLiteralList(xs)}`, `${pgIdent(x)}` — src/core/db/pg_quote.ts writes
+// quoted SQL text, never a bind); SQL comments are stripped from the literal first.
 //
 // A `${…}` hole in column position (`${column}`, `${sql('data')}`) counts as
 // a jsonb column — the scanner cannot read the name, so it does not guess. A
@@ -169,7 +171,7 @@ describe('S2-07 — jsonb parameter binds are ::text::jsonb (json_codec owns enc
 // there mis-compares, it does not corrupt).
 // ---------------------------------------------------------------------------
 
-const PLACEHOLDER = String.raw`(?:\$\$\{[^}]*\}|\$\d+|\$\{[^}]*\})`;
+const PLACEHOLDER = String.raw`(?:\$\$\{[^}]*\}|\$\d+|\$\{(?!\s*pg(?:Literal|LiteralList|Ident)\()[^}]*\})`;
 /** One `::type` step: an optional `schema.`, the name, an optional `[]`. */
 const CAST_STEP = String.raw`::\s*(?:[a-z_]\w*\s*\.\s*)?[a-z_]\w*(?:\s*\[\s*\])?`;
 const CAST_CHAIN = String.raw`((?:\s*${CAST_STEP})*)`;
@@ -429,6 +431,11 @@ function expressionBinds(shape: string, column: string, expression: string): Col
 			found = expression.slice(index, holeEnd(expression, index));
 		if (found === null) {
 			index++;
+			continue;
+		}
+		// A pg_quote call writes quoted SQL text (a literal / an identifier), not a bind.
+		if (/^\$\{\s*pg(?:Literal|LiteralList|Ident)\(/.test(found)) {
+			index += found.length;
 			continue;
 		}
 		const before = expression.slice(0, index);
@@ -700,6 +707,16 @@ describe('GATE-18 — COLUMN-shaped jsonb binds: every placeholder feeding a mat
 		expect(
 			bad('UPDATE matrix_test SET data = $1::text::jsonb -- was $2\n WHERE section_id = $2'),
 		).toEqual([]); // a placeholder inside a comment is not a bind
+		expect(
+			bad(
+				"UPDATE matrix_test SET data = jsonb_set(data, '{x}', ${pgLiteral(item)}::jsonb) WHERE section_id = $1",
+			),
+		).toEqual([]); // a pg_quote literal is SQL text, not a bind
+		expect(
+			bad(
+				"UPDATE matrix_test SET data = jsonb_set(data, '{x}', ${item}::jsonb) WHERE section_id = $1",
+			),
+		).toEqual(['SET for data']); // …while any other hole there still is one
 		expect(bad('${verb} matrix_test SET data = $1 WHERE section_id = $2')).toEqual([
 			'SET for data',
 		]);
@@ -895,9 +912,11 @@ describe('GATE-18 — COLUMN-shaped jsonb binds: every placeholder feeding a mat
  * gate, then delete the entry.
  */
 const INLINE_SECTION_ID_MATCH_RATCHET = new Set<string>([
-	// WS-C S2-25: dispatch.ts's comment-level echoes of the client matcher moved
-	// with the extracted handler bodies (comments only — no inline matcher code).
-	'src/core/api/handlers/dd_core_api.ts',
+	// WS-C S2-25 → plan Q3.7: moved with get_indexation_grid out of dd_core_api.ts
+	// (the entry relocated, it did not grow): the source-term check compares the
+	// CANONICAL grid locators (canonicalGridLocators — section_id a typed number),
+	// so the loose-numeric '05'/5 case cannot arise there.
+	'src/core/api/handlers/dd_core_api/get_indexation_grid.ts',
 	'src/core/section/read_facade.ts',
 	'src/core/area/tree.ts',
 	'src/core/ontology/parser.ts',

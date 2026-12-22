@@ -62,7 +62,7 @@
 # guessing the wrong one backs up an empty directory while reporting success.
 #
 # Exit 0 only when a complete new generation exists under its final name.
-set -u
+set -u # no -e: every failure is judged at its site through fail, so the lock and the work copy are settled first
 
 DEST=''
 LABEL=''
@@ -232,6 +232,7 @@ STAMP=$(date '+%Y-%m-%d_%H%M%S')
 # The generations, split at THIS run's clock (RCZ-268, the rule RCY-361 gave the
 # database dumps). Stamps compare as strings: fixed width, most significant first;
 # LC_ALL=C so a locale's collation cannot reorder them.
+# shellcheck disable=SC2010 # only names of the fixed stamp grammar pass the grep, so no odd name reaches a caller
 generations() { ls -1 "$DEST" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$' | LC_ALL=C sort; }
 generations_until_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") <= (now "")'; }
 generations_after_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") > (now "")'; }
@@ -314,7 +315,7 @@ if [ "$count" -gt "$KEEP" ]; then
 		[ -n "$old" ] || continue
 		[ "$old" = "$STAMP" ] && continue
 		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: retention: removing generation $old (keeping $KEEP)"
-		rm -rf "$DEST/$old"
+		rm -rf "${DEST:?}/$old"
 	done
 fi
 

@@ -27,35 +27,28 @@
  *        section_id catch sites key on `isErrorInDomain(e, 'section_id')` —
  *        SectionIdRefused, ERRORS_SPEC §2.1 — a builtin-class check is a
  *        vocabulary the registry does not own);
- *     A5 no file in the WHOLE corpus assigns raw exception text (`error.message`
- *        / `String(error)` / `(error as Error).message` / `err.message`) to a
- *        WIRE key (`msg:` / `errors:` / `publicMessage:`) — the raw text is
- *        `cause` (log-only) or the `message` override of a DedaloError
- *        (Error.message, never the wire). TOTAL census (was the 8 files the P1
- *        plan named — SEC-17 fell through that list); the sites that remain
- *        are ENUMERATED in RAW_ON_WIRE_EXEMPTIONS, each with a count and a
- *        reason, shrink-only (regression AND staleness are red). Anti-vacuity:
- *        the dispatch handler modules (derived from dispatch.ts's
- *        `./handlers/*` imports) and every `tools/*\/server/index.ts` (the
- *        loader's contract) are asserted IN the corpus, so the surfaces the
- *        wire actually goes through can never fall out of the scan;
- *     A6 no raw exception text KEYED into a payload (`<key>: …error.message…`
- *        / `${error}`, any key — `message:` / `cause:` are log-only ONLY inside
- *        an Error constructor call, tracked across its lines; a `{ok:false,
- *        message: raw}` RESULT object is a payload) or PUSHED into a list
- *        (`.push(…error.message…)`) — the ok:true half of the ladder (SEC-18:
- *        `toErrorBody` filters `error`, nothing filters `data`). Per LINE on
- *        the code view, skipping `console.` / `throw` / `new <X>Error(` lines
- *        (log, typed throw). A DedaloError's `.message` is its LOG field and
- *        counts like any raw read (its wire sentence is `wireMessage()`); no
- *        "deliberate arm" is blanked. The measured leak class is ENUMERATED
- *        in RAW_KEYED_EXEMPTIONS with a closed reason vocabulary
- *        (RAW_KEYED_REASONS), shrink-only: it is a RATCHET on a burn-down —
- *        the admin-gated report surfaces (ontology import/export, the
- *        maintenance widgets, the tool_import_* per-file reports, the update
- *        engine) still carry raw text, and each entry says which class it is;
- *        the two SEC-16/SEC-18 doors (bulk_revert.ts, vision.ts) are at 0 and
- *        NOT exempt;
+ *     A5/A6 (Q1.4, P2-23 decision 1) no RAW EXCEPTION TEXT flows into data
+ *        — an AST dataflow census (scripts/lib/raw_text_flow.ts), not a
+ *        spelling: a caught value under ANY name (a `catch` binding, a
+ *        rejection handler's parameter, a parameter a caught value is PASSED
+ *        to — directly or inside an object, across relative imports), read as
+ *        text (`.message` / `.stack` / `String()` / a template / `+` /
+ *        `.toString()` / a helper that returns a parameter's text, derived),
+ *        carried through locals, templates and string methods, landing in an
+ *        object property, an array element, a push, a return or a member
+ *        assignment. Its two honest homes are not sinks: the LOG (any call of
+ *        `console.*`, `process.stdout|stderr.write`, or an exported function
+ *        of the logger modules — derived from their source) and a TYPED THROW
+ *        (a `throw`; an Error constructor's positional arguments and its
+ *        log-only `message` / `cause` / `coordinates` — `details` is the wire;
+ *        an Error's own `message` / `stack` / `cause` fields). TOTAL and ZERO:
+ *        no exemption map, no reason class — a report entry carries a
+ *        registered body + request id (`reportIssue`), a vetted sentence, or
+ *        a code, and the thrown value goes to the log. Anti-vacuity: the
+ *        census sees the whole corpus, the wire surfaces (dispatch handler
+ *        modules + every `tools/*\/server/index.ts`) and the doors the rule was
+ *        written for (SEC-16 bulk_revert, SEC-18 vision, SEC-17 upload), and
+ *        planted offenders (E) fire under every spelling and route;
  *  B. SOURCE RATCHETS (shrink-only, frozen per file here, staleness = red):
  *     B1 hand-built failure literals: an `ok: false` object literal carrying
  *        `msg:` / `errors:` / `error:` within 3 lines. The tree still holds
@@ -102,6 +95,13 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Glob } from 'bun';
+import {
+	LOG_DOOR_MODULES,
+	logDoorNames,
+	parseSource,
+	rawTextCensus,
+	type ScopeCount,
+} from '../../scripts/lib/raw_text_flow.ts';
 import { actionTableFor, dispatchRqo, listRegisteredActions } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -113,7 +113,14 @@ import {
 } from '../../src/core/errors/registry.ts';
 import { apiEnvelopeSchema } from '../../src/core/errors/schema.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { type AstNode, literalSpecifier, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import {
+	ENGINE_SERVER_FLOOR,
+	engineServerFiles,
+	lineOf,
+	parseModule,
+} from '../helpers/door_census.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
@@ -132,6 +139,8 @@ interface SourceFile {
 	readonly code: string;
 	/** comments stripped AND string contents blanked (for token counting) */
 	readonly tokens: string;
+	/** the file as written (the AST census parses it) */
+	readonly source: string;
 }
 
 function isScanned(match: string): boolean {
@@ -157,6 +166,7 @@ function loadCorpus(): SourceFile[] {
 				path,
 				code: stripComments(raw),
 				tokens: stripComments(raw, { blankStrings: true }),
+				source: raw,
 			});
 		}
 	}
@@ -211,6 +221,64 @@ const countReasonKeyWrites = (file: Pick<SourceFile, 'code' | 'tokens'>): number
 /** The one tree allowed to write it: a tool's server module. */
 const REASON_KEY_HOME = /^tools\/tool_[a-z0-9_]+\/server\//;
 
+/**
+ * A8 (Q4.5) — `toErrorEnvelope` is the ONE wire-failure converter and may only be
+ * called from the two chokepoints (`src/core/edge/failure.ts`, `src/core/api/dispatch.ts`),
+ * plus its definition (`src/core/errors/convert.ts`) and barrel re-export
+ * (`src/core/errors/index.ts`). AST-verified over `engineServerFiles()`.
+ */
+const TO_ERROR_ENVELOPE_ALLOWED: ReadonlySet<string> = new Set([
+	'src/core/errors/convert.ts',
+	'src/core/errors/index.ts',
+	'src/core/edge/failure.ts',
+	'src/core/api/dispatch.ts',
+]);
+
+function toErrorEnvelopeSites(file: string, source: string): string[] {
+	if (!source.includes('toErrorEnvelope')) return [];
+	const { program } = parseModule(file, source);
+	const sites: string[] = [];
+	walkAst(program, [], (node, ancestors) => {
+		const line = lineOf(node);
+		const parent = ancestors[ancestors.length - 1];
+		if (node.type === 'ImportSpecifier') {
+			if (parent?.importKind === 'type' || node.importKind === 'type') return;
+			if (nameOf(node.imported) === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} import`);
+			}
+			return;
+		}
+		if (node.type === 'ExportSpecifier') {
+			if (parent?.exportKind === 'type' || node.exportKind === 'type') return;
+			if (nameOf(node.local) === 'toErrorEnvelope' || nameOf(node.exported) === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} reexport`);
+			}
+			return;
+		}
+		if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') {
+			const callee = node.callee as AstNode | undefined;
+			if (callee?.type === 'Identifier' && callee.name === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} call`);
+			}
+			return;
+		}
+		if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+			const prop = node.computed ? literalSpecifier(node.property) : nameOf(node.property);
+			if (prop === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} member`);
+			}
+			return;
+		}
+		if (node.type === 'ObjectProperty' && parent?.type === 'ObjectPattern') {
+			const key = node.computed ? literalSpecifier(node.key) : nameOf(node.key);
+			if (key === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} destructure`);
+			}
+		}
+	});
+	return sites;
+}
+
 /** A4 — a builtin-class check where a registry domain belongs. */
 const BUILTIN_INSTANCEOF = /instanceof\s+(TypeError|RangeError|ReferenceError)\b/g;
 const countBuiltinInstanceof = (tokens: string): number =>
@@ -218,187 +286,64 @@ const countBuiltinInstanceof = (tokens: string): number =>
 const BUILTIN_INSTANCEOF_OWNERS = ['src/core/errors/convert.ts', 'src/core/api/process_health.ts'];
 
 /**
- * A5/A6 — ONE spelling of "raw exception text": the message of a caught
- * exception or its String() form. Deliberately NOT narrowed away from
- * `parsed.error.message` (a zod validator's sentence about the caller's own
- * input): the matcher stays one spelling of the invariant, and the entries
- * below say why such a sentence is deliberate.
+ * A5/A6 — the raw-text dataflow census over the whole corpus, measured ONCE. Each
+ * entry: the file's sites (line + sink). Read from the raw source (comments kept: the
+ * parser drops them; line numbers stay the editor's).
  */
-const RAW_EXCEPTION_TEXT =
-	/\b(?:error|err)\.message\b|String\(\s*(?:error|err)\s*\)|\((?:error|err) as Error\)\.message|\$\{\s*(?:error|err)\s*\}/;
-/** A5 — a raw exception text assigned to a WIRE key. */
-const RAW_ON_WIRE_KEY = new RegExp(
-	`\\b(msg|errors|publicMessage)\\s*:\\s*[^,\\n]*?(?:${RAW_EXCEPTION_TEXT.source})`,
-	'g',
-);
-const countRawOnWire = (code: string): number => (code.match(RAW_ON_WIRE_KEY) ?? []).length;
+const RAW_TEXT_SCOPES = new Map<string, ScopeCount>();
 
 /**
- * A5 — the sites that still put raw exception text on a wire key, ENUMERATED.
- * Count per file + the reason the text is there. Shrink-only: a file above its
- * count is a regression, a file below it is a stale entry (lower it in the same
- * commit), a file absent here is capped at 0. Measured 2026-09-03.
+ * The repo trees the corpus imports typed errors from (`publication/`, `install/`): read for
+ * their CLASS DECLARATIONS only — a read narrowed to one of those classes is trusted like a
+ * corpus class's (measured 591 files on 2026-12-21; the floor proves the glob saw them).
  */
-const RAW_ON_WIRE_EXEMPTIONS: Readonly<Record<string, { count: number; reason: string }>> = {
-	'src/ai/agent/change_plan.ts': {
-		count: 1,
-		reason:
-			"zod's `parsed.error.message` is the validator's sentence about the CALLER'S OWN plan document, not a caught exception; publicMessage under a public-disclosure code",
-	},
-	'src/ai/mcp/registry.ts': {
-		count: 1,
-		reason:
-			"zod's `parsed.error.message` describes the MCP caller's own tool input against the declared schema; publicMessage under a public-disclosure code",
-	},
-	'src/core/ontology/data_io_import.ts': {
-		count: 2,
-		reason:
-			'developer-only ontology import report (`msg` / `errors[]` of the ontology data_io widget); burn-down owned by the ontology pass',
-	},
-	'src/core/tools/import_csv_execute.ts': {
-		count: 1,
-		reason:
-			'per-row admin import report (`msg` of an IGNORED row): the importer is level-3 gated; burn-down owned by the import pass',
-	},
-	'src/core/tools/import_execute.ts': {
-		count: 1,
-		reason:
-			'per-record admin import report (`msg` of an IGNORED record): the importer is level-3 gated; burn-down owned by the import pass',
-	},
-	'src/core/tools/transcription_local_asr.ts': {
-		count: 2,
-		reason:
-			'internal `{ok:false, msg}` provider outcome shape of the local ASR runner (B1-ratcheted), mapped to a typed throw by its caller',
-	},
-	'src/diffusion/plan/compile.ts': {
-		count: 1,
-		reason:
-			'diffusion plan diagnostics (`errors[]` of a compile report) read by the admin diffusion area; burn-down owned by the diffusion pass',
-	},
-	'tools/tool_import_dedalo_csv/server/index.ts': {
-		count: 2,
-		reason:
-			'admin import tool per-file report (`errors[]`), level-3 gated; burn-down owned by the import pass',
-	},
-};
-
-/**
- * A6 — raw exception text KEYED into a payload or PUSHED into a list, per line.
- * `key` is the LAST line/`{`/`,`-anchored `<identifier>:` before the raw
- * expression on that line — so prose like `bulk_revert: … failed:` inside a
- * template is never a key, and `{ a: 1, message: error.message }` resolves to
- * `message`. `message:` / `cause:` are log-only ONLY inside an Error
- * constructor call (`new <X>Error(` / `super(`, tracked across its lines by
- * paren depth): a `{ ok: false, message: raw }` RESULT object is a payload a
- * caller forwards — vision.ts's model resolver did exactly that (SEC-18) and
- * a blanket `message:` exemption made it invisible. There is NO "deliberate
- * arm": `instanceof DedaloError ? error.message : …` reads the LOG-ONLY field
- * of a DedaloError (dedalo_error.ts — `message` "never the wire"; a provider
- * constructor names its api_key_env there), so it counts like any raw read;
- * the wire sentence of a DedaloError is `wireMessage()`. Returns one hit per
- * LINE (a line is a site).
- */
-const RAW_KEYED_LOG_ONLY_KEYS = new Set(['message', 'cause']);
-const RAW_KEYED_SKIP_LINE = /console\.|\bthrow\b|new [A-Za-z_$][\w$]*Error\(/;
-/** Where an Error constructor's fields begin: its `message`/`cause` are the log's. */
-const RAW_KEYED_ERROR_CTOR = /new [A-Za-z_$][\w$]*Error\(|\bsuper\(/;
-const RAW_KEYED_ANCHORED_KEY = /(?:^|[{,])\s*([A-Za-z_$][\w$]*)\s*:/g;
-const parenBalance = (text: string): number =>
-	(text.match(/\(/g) ?? []).length - (text.match(/\)/g) ?? []).length;
-function rawKeyedLines(code: string): string[] {
-	const hits: string[] = [];
-	/** >0 while inside an Error constructor call opened on an earlier line. */
-	let ctorDepth = 0;
-	for (const raw of code.split('\n')) {
-		const inCtor = ctorDepth > 0;
-		const opened = RAW_KEYED_ERROR_CTOR.exec(raw);
-		if (inCtor) ctorDepth = Math.max(0, ctorDepth + parenBalance(raw));
-		else if (opened !== null) ctorDepth = Math.max(0, parenBalance(raw.slice(opened.index)));
-		const line = raw;
-		const at = RAW_EXCEPTION_TEXT.exec(line);
-		if (at === null || RAW_KEYED_SKIP_LINE.test(line)) continue;
-		const prefix = line.slice(0, at.index);
-		let key: string | null = null;
-		for (const anchored of prefix.matchAll(RAW_KEYED_ANCHORED_KEY)) key = anchored[1] ?? null;
-		if (key !== null) {
-			if (!(inCtor && RAW_KEYED_LOG_ONLY_KEYS.has(key))) hits.push(line.trim());
-		} else if (/\.push\(/.test(prefix)) {
-			hits.push(line.trim());
+function loadClassFiles(): { path: string; source: string }[] {
+	const files: { path: string; source: string }[] = [];
+	for (const dir of ['publication', 'install']) {
+		for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
+			if (!isScanned(match)) continue;
+			const path = `${dir}/${match.split('\\').join('/')}`;
+			files.push({ path, source: readFileSync(join(REPO_ROOT, path), 'utf8') });
 		}
 	}
-	return hits;
+	return files;
 }
-const countRawKeyed = (code: string): number => rawKeyedLines(code).length;
+const CLASS_FILES = loadClassFiles();
+const CLASS_FILE_FLOOR = 300;
 
-/** A6 — the closed reason vocabulary: every entry names exactly one class. */
-const RAW_KEYED_REASONS = {
-	/** an admin/developer-gated REPORT surface (maintenance widget, ontology
-	 *  data_io, install probe, import tool per-file report) — the burn-down */
-	admin_report: 'admin_report',
-	/** an INTERNAL outcome shape (`{ok:false,…}`, a job record, a worker
-	 *  message) consumed in-process, mapped by its consumer — not a wire body */
-	internal_outcome: 'internal_outcome',
-	/** a validator's (zod) sentence about the caller's OWN input */
-	validator_sentence: 'validator_sentence',
-	/** a CLI/operator-facing line (installer notes, update log) that a
-	 *  multi-line log statement keeps on the raw line */
-	multiline_log_line: 'multiline_log_line',
-} as const;
-type RawKeyedReason = (typeof RAW_KEYED_REASONS)[keyof typeof RAW_KEYED_REASONS];
+const RAW_TEXT = rawTextCensus(
+	CORPUS.map((file) => ({ path: file.path, source: file.source })),
+	RAW_TEXT_SCOPES,
+	CLASS_FILES,
+);
 
 /**
- * A6 — the measured leak class, ENUMERATED (2026-09-03), shrink-only. This is a
- * RATCHET on a burn-down, not a closure: every `admin_report` entry is a
- * surface where an admin still reads raw Postgres/fs text inside an ok:true
- * payload. Lower an entry when you convert a site; never raise one. The reason
- * classifies the SURFACE the file's hits ride. Two hits (hierarchy_import,
- * tool_ontology_parser: `.map((error) => `${tld}: ${error}`)` over a list of
- * SENTENCES) are the one-family `${error}` spelling meeting a string named
- * `error`, not an exception — accepted rather than teaching the matcher to
- * parse bindings; they ride the same surfaces as their files' other hits.
+ * The caught scopes the census ANALYSED, corpus-wide (measured 1311 on 2026-12-21), and the
+ * catch clauses it found (958, in 376 files): floors far below them, so a source the
+ * census stops recognising, or a clause counter that stops counting, goes red here.
  */
-const RAW_KEYED_EXEMPTIONS: Readonly<Record<string, { count: number; reason: RawKeyedReason }>> = {
-	'src/ai/agent/change_plan.ts': { count: 1, reason: 'validator_sentence' },
-	'src/ai/mcp/registry.ts': { count: 1, reason: 'validator_sentence' },
-	'src/ai/mcp/tools/search.ts': { count: 1, reason: 'validator_sentence' },
-	'src/core/api/counters.ts': { count: 3, reason: 'admin_report' },
-	'src/core/area_maintenance/widgets/database_info.ts': { count: 2, reason: 'admin_report' },
-	'src/core/area_maintenance/widgets/dataframe_control.ts': {
-		count: 1,
-		reason: 'admin_report',
-	},
-	'src/core/area_maintenance/widgets/system_info.ts': { count: 2, reason: 'admin_report' },
-	'src/core/db/db_assets.ts': { count: 4, reason: 'admin_report' },
-	'src/core/geoip/download.ts': { count: 3, reason: 'internal_outcome' },
-	'src/core/install/directories.ts': { count: 1, reason: 'multiline_log_line' },
-	'src/core/install/media_tree.ts': { count: 1, reason: 'admin_report' },
-	'src/core/ontology/data_io.ts': { count: 2, reason: 'admin_report' },
-	'src/core/ontology/data_io_import.ts': { count: 4, reason: 'admin_report' },
-	'src/core/ontology/recovery_file.ts': { count: 3, reason: 'admin_report' },
-	'src/core/tools/import_csv_execute.ts': { count: 1, reason: 'admin_report' },
-	'src/core/tools/import_execute.ts': { count: 1, reason: 'admin_report' },
-	'src/core/tools/marc21.ts': { count: 1, reason: 'admin_report' },
-	'src/core/tools/register.ts': { count: 3, reason: 'admin_report' },
-	'src/core/tools/transcription_local_asr.ts': { count: 2, reason: 'internal_outcome' },
-	'src/core/update/engine.ts': { count: 1, reason: 'admin_report' },
-	'src/diffusion/plan/compile.ts': { count: 3, reason: 'admin_report' },
-	'src/diffusion/resolve/resolver.ts': { count: 1, reason: 'admin_report' },
-	'src/diffusion/targets/mariadb/delete_record.ts': { count: 1, reason: 'admin_report' },
-	'tools/tool_import_dedalo_csv/server/csv_worker.ts': {
-		count: 1,
-		reason: 'internal_outcome',
-	},
-	'tools/tool_import_dedalo_csv/server/index.ts': { count: 2, reason: 'admin_report' },
-	'tools/tool_import_marc21/server/index.ts': { count: 1, reason: 'admin_report' },
-	'tools/tool_import_zotero/server/index.ts': { count: 1, reason: 'admin_report' },
-	'tools/tool_ontology_parser/server/tool_ontology_parser.ts': { count: 1, reason: 'admin_report' },
-};
+const RAW_TEXT_SCOPE_FLOOR = 1000;
+const CATCH_CLAUSE_FLOOR = { clauses: 800, files: 300 };
 
-/** The two doors the SEC-16 / SEC-18 fix closed: at 0 by construction, never exempt. */
-const RAW_KEYED_CLOSED_DOORS = [
+/** A `catch (binding)` clause in the code (never `.catch(…)`: a handler may be a reference). */
+const CATCH_CLAUSE = /(?<![.\w$])catch\s*\(\s*[A-Za-z_$({]/;
+
+/** The doors the rule was written for (SEC-16 / SEC-17 / SEC-18): in the census, at 0. */
+const RAW_TEXT_DOORS = [
 	'tools/tool_time_machine/server/bulk_revert.ts',
+	'tools/tool_time_machine/server/bulk_revert_records.ts',
 	'src/ai/identify/vision.ts',
+	'src/core/media/ingest/upload.ts',
+	'src/core/media/ingest/upload_endpoint.ts',
+	'src/core/api/handlers/dd_identify_api.ts',
 ];
+
+/** The census's sites as `path:line sink` lines (the red's own evidence). */
+function rawTextLines(census: typeof RAW_TEXT): string[] {
+	return [...census].flatMap(([path, sites]) =>
+		sites.map((site) => `${path}:${site.line} ${site.sink}`),
+	);
+}
 
 /**
  * The surfaces the wire actually goes through — derived, so a new handler or
@@ -455,13 +400,13 @@ function countProseErrors(code: string): number {
  * is capped at 0. Lower an entry when you convert a site; never raise one.
  */
 const FAILURE_LITERAL_BASELINE: Readonly<Record<string, number>> = {
-	'src/core/ai/model_fetch.ts': 1,
+	'src/core/model_store/model_fetch.ts': 1,
 	'src/core/api/handlers/dd_identify_api.ts': 5,
 	'src/core/api/handlers/dd_utils_api.ts': 5,
 	'src/core/area_maintenance/backup.ts': 1,
 	'src/core/area_maintenance/user_stats.ts': 1,
 	'src/core/db/db_assets.ts': 2,
-	'src/core/geoip/download.ts': 6,
+	'src/core/geoip/download.ts': 3,
 	'src/core/install/hierarchy_activate.ts': 1,
 	'src/core/install/hierarchy_import.ts': 2,
 	'src/core/install/mailer_probe.ts': 2,
@@ -480,7 +425,7 @@ const FAILURE_LITERAL_BASELINE: Readonly<Record<string, number>> = {
 	'src/core/tools/babel.ts': 2,
 	'src/core/tools/security.ts': 3,
 	'src/core/tools/transcription_asr.ts': 5,
-	'src/core/tools/transcription_local_asr.ts': 6,
+	'src/core/tools/transcription_local_asr.ts': 4,
 	'src/core/tools/translation.ts': 5,
 	'src/core/update/code_build_plan.ts': 2,
 	'src/core/update/engine.ts': 2,
@@ -622,6 +567,14 @@ describe('error_taxonomy_tripwire — corpus', () => {
 		expect(paths.has('src/core/errors/registry.ts')).toBe(true);
 		expect(paths.has('src/core/tools/dispatch.ts')).toBe(true);
 	});
+
+	test('positive controls: measure() and the raw-text census read the whole corpus', () => {
+		// a counter that counts every file sees every file measure() visits (all but src/core/errors/)
+		const visited = CORPUS.filter((file) => !inErrorsDir(file.path)).length;
+		expect(Object.keys(measure(() => 1)).length).toBeGreaterThanOrEqual(visited);
+		// the AST census judged every corpus file (A5/A6's zero is over this many)
+		expect(RAW_TEXT.size).toBeGreaterThanOrEqual(CORPUS_FLOOR);
+	});
 });
 
 describe('A. source laws (zero)', () => {
@@ -706,90 +659,94 @@ describe('A. source laws (zero)', () => {
 		expect(sectionId?.tokens).toContain('new SectionIdRefused(');
 	});
 
-	test('A5 — TOTAL: no file puts raw exception text on a wire key, except the enumerated (reasoned, shrink-only) sites', () => {
-		const measured = measure((file) => countRawOnWire(file.code));
-		const baseline: Record<string, number> = {};
-		for (const [path, entry] of Object.entries(RAW_ON_WIRE_EXEMPTIONS))
-			baseline[path] = entry.count;
-		const drift = driftAgainst(measured, baseline);
-		expect(
-			drift.regressions,
-			`RAW EXCEPTION TEXT ON A WIRE KEY. The raw text is \`cause\` (log-only) or a DedaloError's \`message\` override; the wire carries a DELIBERATE sentence (SEC-17: fs messages embed absolute paths). Measured:\n${JSON.stringify(measured, null, 1)}`,
-		).toEqual([]);
-		expect(
-			drift.stale,
-			'STALE EXEMPTION: a file shrank — lower its entry in RAW_ON_WIRE_EXEMPTIONS in the same commit',
-		).toEqual([]);
-		// every exemption is a real sentence, and names a file the scan saw
-		for (const [path, entry] of Object.entries(RAW_ON_WIRE_EXEMPTIONS)) {
-			expect(entry.reason.length, path).toBeGreaterThan(40);
-			expect(entry.count, path).toBeGreaterThan(0);
-			expect(
-				CORPUS.some((file) => file.path === path),
-				`${path}: exemption names no file`,
-			).toBe(true);
+	test('A8 — `toErrorEnvelope` is imported/called only by edge/failure.ts and api/dispatch.ts (plus errors/convert.ts + errors/index.ts)', () => {
+		const files = engineServerFiles();
+		expect(files.length).toBeGreaterThanOrEqual(ENGINE_SERVER_FLOOR);
+		const byFile = new Map(files.map((entry) => [entry.file, entry.source]));
+		for (const allowed of TO_ERROR_ENVELOPE_ALLOWED) {
+			expect(byFile.has(allowed), `${allowed} missing from engineServerFiles()`).toBe(true);
 		}
+		// Non-vacuous: the definition, barrel re-export and both chokepoints are seen by the scanner.
+		expect(byFile.get('src/core/errors/convert.ts')).toContain('export function toErrorEnvelope(');
+		for (const caller of [
+			'src/core/errors/index.ts',
+			'src/core/edge/failure.ts',
+			'src/core/api/dispatch.ts',
+		]) {
+			expect(
+				toErrorEnvelopeSites(caller, byFile.get(caller) ?? '').length,
+				`${caller} should reference toErrorEnvelope`,
+			).toBeGreaterThan(0);
+		}
+		const offenders: string[] = [];
+		for (const entry of files) {
+			if (TO_ERROR_ENVELOPE_ALLOWED.has(entry.file)) continue;
+			offenders.push(...toErrorEnvelopeSites(entry.file, entry.source));
+		}
+		expect(
+			offenders,
+			'toErrorEnvelope may only be called from src/core/edge/failure.ts or src/core/api/dispatch.ts — throw a DedaloError or call edgeFailureResponse instead',
+		).toEqual([]);
 	});
 
-	test('A5/A6 anti-vacuity — the wire surfaces (dispatch handlers + tool entry modules) are IN the census', () => {
+	test('A5/A6 — TOTAL: no raw exception text flows into data (AST dataflow census, zero, no exemption)', () => {
+		expect(
+			rawTextLines(RAW_TEXT),
+			'RAW EXCEPTION TEXT IN DATA. The thrown value goes to the LOG (logError / reportIssue log it with the request id); the data carries a registered body (`reportIssue(error, { subsystem, subject, code })`), a vetted sentence (wireMessage) or a code. A local that is only logged later: carry the ERROR value, never its text.',
+		).toEqual([]);
+	});
+
+	test('A5/A6 anti-vacuity — the census saw the corpus, the wire surfaces, the log doors and the doors it was written for', () => {
+		expect(RAW_TEXT.size).toBe(CORPUS.length);
 		const surfaces = wireSurfaceFiles();
 		const handlers = surfaces.filter((path) => path.startsWith('src/core/api/handlers/'));
 		const tools = surfaces.filter((path) => path.startsWith('tools/'));
 		expect(handlers.length).toBeGreaterThanOrEqual(WIRE_SURFACE_FLOOR.handlers);
 		expect(tools.length).toBeGreaterThanOrEqual(WIRE_SURFACE_FLOOR.tools);
-		const paths = new Set(CORPUS.map((file) => file.path));
-		for (const path of surfaces)
-			expect(paths.has(path), `${path} fell out of the corpus`).toBe(true);
-		// the whole surface is measured by BOTH counters, and exempt only by an entry
-		for (const path of surfaces) {
-			const file = CORPUS.find((entry) => entry.path === path);
+		for (const path of [...surfaces, ...RAW_TEXT_DOORS, ...LOG_DOOR_MODULES]) {
+			expect(RAW_TEXT.has(path), `${path} fell out of the census`).toBe(true);
+		}
+		// the log doors are DERIVED from the logger modules' exports (the writers): each has one
+		for (const path of LOG_DOOR_MODULES) {
+			const source = CORPUS.find((file) => file.path === path)?.source ?? '';
 			expect(
-				countRawOnWire(file?.code ?? '') <= (RAW_ON_WIRE_EXEMPTIONS[path]?.count ?? 0),
-				path,
-			).toBe(true);
-			expect(
-				countRawKeyed(file?.code ?? '') <= (RAW_KEYED_EXEMPTIONS[path]?.count ?? 0),
-				path,
-			).toBe(true);
+				logDoorNames(parseSource(path, source)).size,
+				`${path} has no log door`,
+			).toBeGreaterThan(0);
 		}
 	});
 
-	test('A6 — no raw exception text KEYED into a payload or PUSHED into a list, except the enumerated (reasoned, shrink-only) sites', () => {
-		const measured = measure((file) => countRawKeyed(file.code));
-		const baseline: Record<string, number> = {};
-		for (const [path, entry] of Object.entries(RAW_KEYED_EXEMPTIONS)) baseline[path] = entry.count;
-		const drift = driftAgainst(measured, baseline);
-		const detail = (path: string): string =>
-			rawKeyedLines(CORPUS.find((file) => file.path === path)?.code ?? '').join('\n    ');
-		expect(
-			drift.regressions,
-			`RAW EXCEPTION TEXT IN A PAYLOAD (SEC-18: nothing filters \`data\` on an ok:true body). Put the text in the log (with the request id) and a CODE or a deliberate sentence on the wire.\n${drift.regressions.map((line) => `${line}\n    ${detail(line.slice(0, line.indexOf(':')))}`).join('\n')}`,
-		).toEqual([]);
-		expect(
-			drift.stale,
-			'STALE EXEMPTION: a file shrank — lower its entry in RAW_KEYED_EXEMPTIONS in the same commit',
-		).toEqual([]);
-		const vocabulary = new Set<string>(Object.values(RAW_KEYED_REASONS));
-		for (const [path, entry] of Object.entries(RAW_KEYED_EXEMPTIONS)) {
-			expect(vocabulary.has(entry.reason), `${path}: reason outside the closed vocabulary`).toBe(
-				true,
-			);
-			expect(entry.count, path).toBeGreaterThan(0);
+	test(`A5/A6 anti-vacuity — the census ANALYSED the sources: every door and every catch clause opens a scope (≥ ${RAW_TEXT_SCOPE_FLOOR} corpus-wide)`, () => {
+		expect(CLASS_FILES.length).toBeGreaterThanOrEqual(CLASS_FILE_FLOOR);
+		const counts = [...RAW_TEXT_SCOPES.values()];
+		const total = counts.reduce((sum, count) => sum + count.scopes, 0);
+		expect(total).toBeGreaterThanOrEqual(RAW_TEXT_SCOPE_FLOOR);
+		for (const path of RAW_TEXT_DOORS)
 			expect(
-				CORPUS.some((file) => file.path === path),
-				`${path}: exemption names no file`,
-			).toBe(true);
-		}
-		// the two doors this rule was written for are closed, and stay unexempt
-		for (const path of RAW_KEYED_CLOSED_DOORS) {
-			expect(Object.hasOwn(RAW_KEYED_EXEMPTIONS, path), `${path} may not be exempted`).toBe(false);
-			expect(
-				CORPUS.some((file) => file.path === path),
-				path,
-			).toBe(true);
-		}
-		// the ratchet is non-vacuous: it holds a measured leak class
-		expect(Object.keys(RAW_KEYED_EXEMPTIONS).length).toBeGreaterThan(10);
+				RAW_TEXT_SCOPES.get(path)?.scopes ?? 0,
+				`${path} opens no caught scope`,
+			).toBeGreaterThan(0);
+		// PER CLAUSE: every bound catch clause of every file opened its own scope
+		const skipped = [...RAW_TEXT_SCOPES]
+			.filter(([, count]) => count.catchClauseScopes < count.catchClauses)
+			.map(([path, count]) => `${path}: ${count.catchClauseScopes}/${count.catchClauses}`);
+		expect(skipped, 'a catch clause the census opened no scope for').toEqual([]);
+		const withClause = counts.filter((count) => count.catchClauses > 0).length;
+		expect(counts.reduce((sum, count) => sum + count.catchClauses, 0)).toBeGreaterThanOrEqual(
+			CATCH_CLAUSE_FLOOR.clauses,
+		);
+		expect(withClause).toBeGreaterThanOrEqual(CATCH_CLAUSE_FLOOR.files);
+		// the clause counter agrees with the text: a file whose code spells a catch clause has one
+		const uncounted = CORPUS.filter(
+			(file) =>
+				CATCH_CLAUSE.test(file.tokens) && (RAW_TEXT_SCOPES.get(file.path)?.catchClauses ?? 0) === 0,
+		).map((file) => file.path);
+		expect(uncounted, 'a file with a catch clause the census counted none in').toEqual([]);
+		// the formatters are NOT doors: what they return is data
+		const emit = CORPUS.find((file) => file.path === 'src/core/log/emit.ts')?.source ?? '';
+		const doors = logDoorNames(parseSource('src/core/log/emit.ts', emit));
+		expect(doors.has('emit')).toBe(true);
+		expect(doors.has('renderLine')).toBe(false);
 	});
 });
 
@@ -854,7 +811,7 @@ describe('C. vocabulary totality', () => {
 		// The registry row names its raisers; a new door that mints the code (its
 		// own budget) must be added here AND to that note, never silently.
 		const RAISERS = [
-			'src/core/db/postgres.ts',
+			'src/core/db/statement_policy.ts',
 			'src/core/search/relation_targets.ts',
 			'src/core/search/search_statement.ts',
 			'src/diffusion/export/selection_cursor.ts',
@@ -1015,94 +972,448 @@ describe('E. anti-vacuity — every matcher fires on a synthetic offender', () =
 		expect(countBuiltinInstanceof('if (error instanceof TypeError) return null;')).toBe(1);
 		expect(countBuiltinInstanceof('if (error instanceof DedaloError) return null;')).toBe(0);
 	});
-	test('A5 raw on wire key', () => {
-		expect(countRawOnWire('return { msg: error.message };')).toBe(1);
-		expect(countRawOnWire('errors: [String(error)],')).toBe(1);
-		expect(countRawOnWire('publicMessage: (error as Error).message,')).toBe(1);
-		expect(countRawOnWire('publicMessage: `upload failed: ${err.message}`,')).toBe(1);
-		// the DedaloError LOG-only override is not a wire key
-		expect(countRawOnWire('new DedaloError(code, { message: error.message })')).toBe(0);
-		// the TOTAL census: an offender planted in a file no list ever named is a regression
-		const planted = { 'src/zz/never_listed.ts': 1 };
-		expect(driftAgainst(planted, { 'src/zz/other.ts': 1 }).regressions).toEqual([
-			'src/zz/never_listed.ts: 1 > 0',
+	test('A8 toErrorEnvelope AST caller gate (planted positive controls)', () => {
+		const check = (source: string) => toErrorEnvelopeSites('src/zz/probe.ts', source);
+		expect(check("import { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([
+			'src/zz/probe.ts:1 import',
 		]);
+		expect(check("import { toErrorEnvelope as wrap } from '../core/errors/convert.ts';")).toEqual([
+			'src/zz/probe.ts:1 import',
+		]);
+		expect(check("export { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([
+			'src/zz/probe.ts:1 reexport',
+		]);
+		expect(check('const r = toErrorEnvelope(err, { requestId });')).toEqual([
+			'src/zz/probe.ts:1 call',
+		]);
+		expect(check('const r = errs.toErrorEnvelope(err, { requestId });')).toEqual([
+			'src/zz/probe.ts:1 member',
+		]);
+		expect(check("const r = errs['toErrorEnvelope'](err, { requestId });")).toEqual([
+			'src/zz/probe.ts:1 member',
+		]);
+		expect(
+			check("const { toErrorEnvelope: fn } = await import('../core/errors/convert.ts');"),
+		).toEqual(['src/zz/probe.ts:1 destructure']);
+		// Ignored: comments, string literals, type-only imports/re-exports.
+		expect(check('// toErrorEnvelope(err, ctx)')).toEqual([]);
+		expect(check("const note = 'use toErrorEnvelope';")).toEqual([]);
+		expect(check("import type { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([]);
+		expect(check("export type { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([]);
 	});
-	test('A6 raw keyed / pushed', () => {
-		// the offenders: keyed under any payload key, or pushed into a list
-		expect(
-			countRawKeyed("detail: `model '${id}' did not answer: ${(error as Error).message}`,"),
-		).toBe(1);
-		expect(
-			countRawKeyed(
-				'errors.push(`${row.section_tipo}#${row.section_id}: ${(error as Error).message}`);',
-			),
-		).toBe(1);
-		expect(countRawKeyed('return { ok: false, error: String(error) };')).toBe(1);
-		expect(countRawKeyed('payload[name] = { error: err.message };')).toBe(1);
-		// there is no "deliberate arm": a DedaloError's `.message` is its LOG field
-		// (its wire sentence is `wireMessage()`), so both arms are raw reads
-		expect(
-			countRawKeyed('detail: error instanceof DedaloError ? error.message : String(error),'),
-		).toBe(1);
-		expect(countRawKeyed('detail: error instanceof DedaloError ? error.message : GENERIC,')).toBe(
-			1,
-		);
-		expect(
-			countRawKeyed('detail: error instanceof DedaloError ? wireMessage(error) : GENERIC,'),
-		).toBe(0);
-		// the template-coercion spelling is the same raw text
-		expect(countRawKeyed('detail: `model did not answer; the log records why: ${error}`,')).toBe(1);
-		// the four safe shapes: log line, typed throw, an Error CONSTRUCTOR's log-only fields, a local read
-		expect(countRawKeyed('console.warn(`[x] failed: ${error.message}`);')).toBe(0);
-		expect(countRawKeyed('throw new Error(`wrapped: ${error.message}`);')).toBe(0);
-		expect(countRawKeyed('new DedaloError(code, { message: error.message, cause: error })')).toBe(
-			0,
-		);
-		// …across the constructor's lines, by paren depth, and closed again after it
-		expect(
-			countRawKeyed(
-				[
-					"throw new DedaloError('x', {",
-					'\tmessage: `bulk_revert: createRevertBulkProcess failed: ${error.message}`,',
-					'\tcause: error,',
-					'});',
-					'const outcome = { ok: false, message: error.message };',
-				].join('\n'),
-			),
-		).toBe(1);
-		expect(
-			countRawKeyed(
-				[
-					'class X extends DedaloError { constructor(e: unknown) {',
-					"\tsuper('x', {",
-					'\t\tmessage: String(e) + String(error),',
-					'\t});',
-				].join('\n'),
-			),
-		).toBe(0);
-		expect(countRawKeyed('const text = error.message;')).toBe(0);
-		// `message:` OUTSIDE an Error constructor is a payload key like any other —
-		// the `{ ok:false, message: raw }` RESULT object vision.ts forwarded (SEC-18)
-		expect(
-			countRawKeyed(
-				'return { ok: false, message: `no usable vision model: ${(error as Error).message}` };',
-			),
-		).toBe(1);
-		expect(countRawKeyed('{ code, cause: error, message: String(error) }')).toBe(1);
-		expect(
-			countRawKeyed('\tmessage: `bulk_revert: createRevertBulkProcess failed: ${error.message}`,'),
-		).toBe(1);
-		// prose with a colon inside a template is not a key; the anchored key wins
-		expect(countRawKeyed('{ a: 1, message: `x: y: ${error.message}` }')).toBe(1);
-		expect(countRawKeyed('{ message: 1, detail: `x: ${error.message}` }')).toBe(1);
-		// one hit per LINE, even with two raw spellings on it
-		expect(
-			countRawKeyed(
-				'errors.push(`${key}: ${error instanceof Error ? error.message : String(error)}`);',
-			),
-		).toBe(1);
-		// the derivation of the wire surfaces is a real parse
+	/** One planted module, its census (the log module beside it, so `logError` is a door). */
+	const PLANT_LOG = {
+		path: 'src/core/errors/log.ts',
+		source: 'export function logError(e: unknown, o: unknown) {}',
+	};
+	/** A log module with a WRITER (`emit`) and a FORMATTER (`renderLine`, returns its text). */
+	const PLANT_EMIT = {
+		path: 'src/core/log/emit.ts',
+		source:
+			'export function renderLine(event: { message: string }): string { return `[x] ${event.message}`; }\nexport function emit(event: unknown): void { write(renderLine(event as never)); }',
+	};
+	const plant = (source: string, extra: { path: string; source: string }[] = []) =>
+		(
+			rawTextCensus([{ path: 'src/zz/a.ts', source }, PLANT_LOG, PLANT_EMIT, ...extra]).get(
+				'src/zz/a.ts',
+			) ?? []
+		).map((site) => site.sink);
+	const red: [string, string, string[]][] = [
+		['any name', 'try { x() } catch (oops) { return { msg: oops.message }; }', ['property']],
+		['stack', 'try { x() } catch (e) { out.push(e.stack); }', ['push']],
+		['String', 'try { x() } catch (e) { return [String(e)]; }', ['element']],
+		['template', 'try { x() } catch (e) { report.detail = `failed: ${e}`; }', ['assign']],
+		['concat', "try { x() } catch (e) { return { m: 'x ' + e }; }", ['property']],
+		['toString', 'try { x() } catch (e) { return { m: e.toString() }; }', ['property']],
+		[
+			'as Error',
+			'try { x() } catch (e) { return { m: (e as Error).message.slice(0, 80) }; }',
+			['property'],
+		],
+		[
+			'local',
+			'try { x() } catch (e) { const text = e instanceof Error ? e.message : String(e); errors.push(text); }',
+			['push'],
+		],
+		[
+			'after catch',
+			'function f() { let note = ""; try { x() } catch (e) { note = e.message; } return { note }; }',
+			['property'],
+		],
+		['rejection handler', 'const r = p.catch((e) => e.message);', ['return']],
+		['then rejection', 'p.then(ok, (e) => { list.push(`${e}`); });', ['push']],
+		[
+			'local helper',
+			'function textOf(v: unknown) { return v instanceof Error ? v.message : String(v); } try { x() } catch (e) { return { m: textOf(e) }; }',
+			['property'],
+		],
+		[
+			'param flow',
+			'function report(list: string[], err: unknown) { list.push(String(err)); } try { x() } catch (e) { report(out, e); }',
+			['push'],
+		],
+		[
+			'carrier',
+			'function report(input: { error: unknown }) { const { error } = input; out.push({ msg: `${error}` }); } try { x() } catch (e) { report({ error: e }); }',
+			['property'],
+		],
+		[
+			'carrier member',
+			'function report(input: { error: unknown }) { out.push({ msg: String(input.error) }); } try { x() } catch (e) { report({ error: e }); }',
+			['property'],
+		],
+		[
+			'destructured param',
+			'function report({ error }: { error: unknown }) { return { msg: String(error) }; } try { x() } catch (e) { report({ error: e }); }',
+			['property'],
+		],
+		[
+			'raw TEXT passed to a refusal helper whose parameter becomes a publicMessage',
+			"function refuse(detail: string): never { throw new DedaloError('request.invalid', { message: detail, publicMessage: detail }); } try { x() } catch (e) { refuse(`not readable JSON (${(e as Error).message})`); }",
+			['property'],
+		],
+		[
+			'raw text through a TEXT helper (a mask/first-line transform of its parameter)',
+			"function mask(text: string) { return text.replace(/secret/g, '***').trim(); } try { x() } catch (e) { return { line: mask(String(e)) }; }",
+			['property'],
+		],
+		[
+			"an ELEMENT of raw text through a first-line helper (`split()[0] ?? ''`)",
+			"function firstLine(text: string) { return text.split('\\n')[0] ?? ''; } try { x() } catch (e) { return { reason: firstLine(String(e)) }; }",
+			['property'],
+		],
+		[
+			'Bun.inspect prints the error whole',
+			'try { x() } catch (e) { return { detail: Bun.inspect(e) }; }',
+			['property'],
+		],
+		[
+			'publicMessage is the wire (a public code speaks it)',
+			"try { x() } catch (e) { throw new DedaloError('request.invalid', { message: e.message, publicMessage: e.message }); }",
+			['property'],
+		],
+		[
+			'publicMessage through a text local, in a refusal built by a helper',
+			"function refuse(s: string) { return s; } try { x() } catch (e) { const why = String(e); throw new DedaloError('request.invalid', { publicMessage: `CSV refused: ${why}` }); }",
+			['property'],
+		],
+		[
+			'details is the wire',
+			"try { x() } catch (e) { throwLater(new DedaloError('c', { details: { why: e.message } })); }",
+			['property'],
+		],
+		[
+			'an ALIAS of the value',
+			'try { x() } catch (e) { const err = e as Error; out.push(err.message); }',
+			['push'],
+		],
+		[
+			'the value NORMALISED to an Error',
+			'try { x() } catch (e) { const err = e instanceof Error ? e : new Error(String(e)); return { msg: err.message }; }',
+			['property'],
+		],
+		[
+			'a DESTRUCTURED catch parameter',
+			'try { x() } catch ({ message }) { return { msg: message }; }',
+			['property'],
+		],
+		[
+			'the value assigned to an OUTER binding, read as text after the catch',
+			'function f() { let failure: unknown; try { x() } catch (e) { failure = e; } return { msg: String(failure) }; }',
+			['property'],
+		],
+		[
+			'a retry loop keeps the LAST error and reports its message',
+			'async function f(us: string[]) { let lastError: unknown; for (const u of us) { try { await g(u); return { ok: true }; } catch (e) { lastError = e as Error; } } return { ok: false, error: (lastError as Error).message }; }',
+			['property'],
+		],
+		[
+			'a DRIVER field of an unknown value (`detail` — row values) is text',
+			'try { x() } catch (e) { return { why: (e as { detail?: string }).detail }; }',
+			['property'],
+		],
+		[
+			'a field read under a NAME check (`.name ===`), not a class narrowing',
+			"try { x() } catch (e) { if ((e as Error).name === 'KitBuildError') return { r: (e as { reason: string }).reason }; throw e; }",
+			['property'],
+		],
+		[
+			'a field read under instanceof a class the corpus does NOT declare (a driver error)',
+			'try { x() } catch (e) { if (e instanceof PgError) return { why: e.detail }; throw e; }',
+			['property'],
+		],
+		[
+			'raw text WRAPPED into a corpus class that copies its argument into a field',
+			'class VError extends Error { verdict: string; constructor(m: string) { super(m); this.verdict = `profile: ${m}`; } } try { x() } catch (e) { throw new VError((e as Error).message); }',
+			['field'],
+		],
+		[
+			'raw text into a PARAMETER PROPERTY of a corpus class',
+			'class Refused { constructor(readonly reason: string) {} } try { x() } catch (e) { return new Refused(String(e)); }',
+			['field'],
+		],
+		[
+			'a copying construction under THROW, whatever the class is called',
+			'class Refused { constructor(readonly key: string) {} } try { x() } catch (e) { throw new Refused(String(e)); }',
+			['field'],
+		],
+		[
+			'an INHERITED copying constructor (a subclass without its own)',
+			'class Base { constructor(readonly why: string) {} } class Sub extends Base {} try { x() } catch (e) { return new Sub(String(e)); }',
+			['field'],
+		],
+		[
+			'a parameter typed as the class but given a CAST, not a narrowing',
+			"class Held extends Error { reason = 'held'; } function said(error: Held) { return { reason: error.reason }; } try { x() } catch (e) { return said(e as Held); }",
+			['property'],
+		],
+		[
+			'a catch binding that SHADOWS an outer narrowed name',
+			"class Held extends Error { reason = 'held'; } function f(e: unknown) { if (e instanceof Held) { try { x() } catch (e) { return { reason: e.reason }; } } }",
+			['property'],
+		],
+		[
+			'a DESTRUCTURED field (not message/stack) in the body',
+			'try { x() } catch (e) { const { detail } = e as { detail: string }; return { detail }; }',
+			['property'],
+		],
+		[
+			'a DESTRUCTURED field in the catch clause',
+			'try { x() } catch ({ detail }) { return { detail }; }',
+			['property'],
+		],
+		[
+			'a member of the LOG-ONLY coordinates, under narrowing',
+			'try { x() } catch (e) { if (isDedaloError(e)) return { why: e.coordinates?.why }; throw e; }',
+			['property'],
+		],
+		[
+			'the log-only coordinates handed to a parameter, read there',
+			'function line(c: unknown) { return { why: (c as { why?: string }).why }; } try { x() } catch (e) { if (isDedaloError(e)) return line(e.coordinates); throw e; }',
+			['property'],
+		],
+		[
+			'the narrowing in the WRONG branch (`if (e instanceof X) throw; else read`)',
+			"class Held extends Error { reason = 'held'; } try { x() } catch (e) { if (e instanceof Held) { throw e; } else { return { reason: e.reason }; } }",
+			['property'],
+		],
+		[
+			'a field read as the `||` operand (no narrowing)',
+			"class Held extends Error { reason = 'held'; } try { x() } catch (e) { return e instanceof Held || { reason: e.reason }; }",
+			['property'],
+		],
+		[
+			'a type guard over ANOTHER name',
+			'try { x() } catch (e) { const other = e; if (isDedaloError(other)) return { label: e.publicMessage }; throw e; }',
+			['property'],
+		],
+		[
+			'a `typeof` test to STRING (text stays text)',
+			"try { x() } catch (e) { const v = (e as { extra?: unknown }).extra; return typeof v === 'string' ? { v } : null; }",
+			['property'],
+		],
+		[
+			'membership of a set that is NOT a module constant (a parameter)',
+			'function f(allowed: Set<string>) { try { x() } catch (e) { const r = (e as { reason?: string }).reason; return r !== undefined && allowed.has(r) ? { r } : null; } }',
+			['property'],
+		],
+		[
+			'a member path tested to STRING',
+			"try { x() } catch (e) { const c = (e as { coordinates?: { status?: unknown } }).coordinates; return { s: typeof c?.status === 'string' ? c.status : null }; }",
+			['property'],
+		],
+		[
+			'an ARRAY field of an unknown value through `map` / `join`',
+			"try { x() } catch (e) { const issues = (e as { issues: { message: string }[] }).issues; return { msg: issues.map((i) => i.message).join('\\n') }; }",
+			['property'],
+		],
+		[
+			'a spread WIRE key (`details`) of an error construction',
+			"try { x() } catch (e) { const d = new DedaloError('c', { message: 'x', ...(ok ? {} : { details: { why: String(e) } }) }); fail(d); }",
+			['property'],
+		],
+		[
+			'a destructure in the body',
+			'try { x() } catch (e) { const { message } = e as Error; out.push(message); }',
+			['push'],
+		],
+		[
+			'a member STORE then its read',
+			'function f() { const watch = { error: null as unknown }; try { x() } catch (e) { watch.error = e; } return { msg: String(watch.error) }; }',
+			['property'],
+		],
+		[
+			'the CAUSE chain',
+			'try { x() } catch (e) { return { msg: (e as Error).cause?.message }; }',
+			['property'],
+		],
+		[
+			'an error LISTENER',
+			"stream.on('error', (err) => { state.lines.push(err.message); });",
+			['push'],
+		],
+		['a Map.set', 'try { x() } catch (e) { report.set(id, e.message); }', ['call']],
+		['a Response body', 'try { x() } catch (e) { return new Response(e.message); }', ['call']],
+		[
+			'a stream frame',
+			'try { x() } catch (e) { controller.enqueue(`data: ${e.message}`); }',
+			['call'],
+		],
+		[
+			'a worker message',
+			'try { x() } catch (e) { postMessage({ error: e.message }); }',
+			['property'],
+		],
+		[
+			'raw TEXT carried in an object into a refusal helper that speaks it',
+			"function refuse(o: { detail: string }): never { throw new DedaloError('request.invalid', { publicMessage: `refused: ${o.detail}` }); } try { x() } catch (e) { throw refuse({ detail: (e as Error).message }); }",
+			['property'],
+		],
+		[
+			'a log module FORMATTER is data, not a door',
+			"import { renderLine } from '../core/log/emit.ts'; try { x() } catch (e) { return { detail: renderLine({ message: e.message }) }; }",
+			['property'],
+		],
+	];
+	for (const [name, source, sinks] of red)
+		test(`A5/A6 plant RED — ${name}`, () => expect(plant(source) as string[]).toEqual(sinks));
+	const green: [string, string][] = [
+		[
+			'an AUTHORED verdict field (typed apart from .message)',
+			"class ProfileError extends Error { verdict = 'fixed'; } try { x() } catch (e) { if (e instanceof ProfileError) return { warning: e.verdict }; throw e; }",
+		],
+		[
+			'a text helper fed a FIXED sentence',
+			"function mask(text: string) { return text.trim(); } try { x() } catch (e) { return { line: mask('could not read the file') }; }",
+		],
+		['console', 'try { x() } catch (e) { console.warn(`[x] ${e.message}`); }'],
+		[
+			'log door',
+			"import { logError } from '../core/errors/log.ts'; try { x() } catch (e) { logError(e, { m: e.message }); }",
+		],
+		['throw', 'try { x() } catch (e) { throw new Error(`wrapped: ${e.message}`); }'],
+		[
+			'dedalo log fields',
+			"try { x() } catch (e) { const d = new DedaloError('c', { message: e.message, cause: e, coordinates: { step: String(e) } }); fail(d); }",
+		],
+		[
+			'error own field',
+			'try { x() } catch (e) { const copy = new Error("x"); copy.stack = e.stack; keep(copy); }',
+		],
+		['not caught', 'const parsed = schema.safeParse(v); return { msg: parsed.error.message };'],
+		['comparison', "try { x() } catch (e) { return { retry: e.message === 'busy' }; }"],
+		['length', 'try { x() } catch (e) { return { n: e.message.length }; }'],
+		['bare value', 'try { x() } catch (e) { return { error: e }; }'],
+		[
+			'label helper',
+			"function line(label: string, v: unknown) { console.error(`${label}: ${String(v)}`); return `${label}: done`; } try { x() } catch (e) { out.push(line('cover', e)); }",
+		],
+		['includes', "try { x() } catch (e) { return { busy: e.message.includes('busy') }; }"],
+		[
+			'a log module WRITER is a door',
+			"import { emit } from '../core/log/emit.ts'; try { x() } catch (e) { emit({ message: e.message }); }",
+		],
+		[
+			'an alias that is only logged',
+			'try { x() } catch (e) { const err = e as Error; console.error(err.message); }',
+		],
+		[
+			'a corpus class field, read under instanceof',
+			"class Held extends Error { detail = 'held'; } try { x() } catch (e) { if (e instanceof Held) return { detail: e.detail }; throw e; }",
+		],
+		[
+			'a corpus class field, read after an early-exit guard (`a || !(e instanceof X)`)',
+			"class Held extends Error { reason = 'held'; } function f(stamped: boolean) { try { x() } catch (e) { if (!stamped || !(e instanceof Held)) throw e; return { reason: e.reason }; } }",
+		],
+		[
+			'a corpus class field, read under a corpus TYPE GUARD',
+			"class Held extends Error { reason = 'held'; } function isHeld(v: unknown): v is Held { return v instanceof Held; } try { x() } catch (e) { return isHeld(e) ? { reason: e.reason } : null; }",
+		],
+		[
+			'a corpus class field, read through a parameter every call passes a NARROWED value',
+			"class Held extends Error { reason = 'held'; } function said(error: Held) { return { reason: error.reason }; } try { x() } catch (e) { if (e instanceof Held) return said(e); throw e; }",
+		],
+		[
+			'the narrowing in the else branch of a DENIAL',
+			"class Held extends Error { reason = 'held'; } try { x() } catch (e) { if (!(e instanceof Held)) { throw e; } else { return { reason: e.reason }; } }",
+		],
+		[
+			'a field read as the `&&` operand after the test',
+			"class Held extends Error { reason = 'held'; } try { x() } catch (e) { return e instanceof Held && { reason: e.reason }; }",
+		],
+		[
+			'a DedaloError field under the isDedaloError guard',
+			'try { x() } catch (e) { if (isDedaloError(e)) return { label: e.publicMessage }; throw e; }',
+		],
+		[
+			'a DESTRUCTURE of a narrowed value',
+			"class Held extends Error { reason = 'held'; } try { x() } catch (e) { if (!(e instanceof Held)) throw e; const { reason } = e; return { reason }; }",
+		],
+		[
+			'an inherited constructor that hands its argument ONLY to super',
+			'class Base extends Error { constructor(m: string) { super(m); } } class Sub extends Base {} try { x() } catch (e) { throw new Sub(String(e)); }',
+		],
+		[
+			'a `typeof` test to NUMBER (a number is not text)',
+			"try { x() } catch (e) { const v = (e as { extra?: unknown }).extra; return typeof v === 'number' ? { v } : null; }",
+		],
+		[
+			"membership of the module's own CLOSED set",
+			"const REASONS: ReadonlySet<string> = new Set(['busy']); try { x() } catch (e) { const r = (e as { reason?: string }).reason; return r !== undefined && REASONS.has(r) ? { r } : null; }",
+		],
+		[
+			'a member path tested to NUMBER',
+			"try { x() } catch (e) { const c = (e as { coordinates?: { status?: unknown } }).coordinates; return { s: typeof c?.status === 'number' ? c.status : null }; }",
+		],
+		[
+			'an ARRAY field of a NARROWED value through `map` / `join`',
+			"class Refusal extends Error { issues: string[] = []; } try { x() } catch (e) { if (!(e instanceof Refusal)) throw e; return { msg: e.issues.map((i) => i.trim()).join(',') }; }",
+		],
+		[
+			'a spread LOG key (`coordinates`) of an error construction',
+			"try { x() } catch (e) { const d = new DedaloError('c', { message: 'x', ...(ok ? {} : { coordinates: { why: String(e) } }) }); fail(d); }",
+		],
+		[
+			'an IDENTITY member of an unknown value (code, name, status)',
+			'try { x() } catch (e) { return { code: (e as { code?: string }).code, kind: (e as Error).name }; }',
+		],
+		[
+			'a corpus class whose constructor hands its argument ONLY to super (the log)',
+			'class Wrap extends Error { constructor(m: string) { super(m); } } try { x() } catch (e) { throw new Wrap(String(e)); }',
+		],
+	];
+	for (const [name, source] of green)
+		test(`A5/A6 plant GREEN — ${name}`, () => expect(plant(source)).toEqual([]));
+	test('A5/A6 plant — a class declared in a CLASS FILE (publication/, install/) is trusted; undeclared is not', () => {
+		const source =
+			"import { LayoutError } from '../../publication/zz_layout.ts'; try { x() } catch (e) { if (e instanceof LayoutError) return { field: e.field }; throw e; }";
+		const layout = {
+			path: 'publication/zz_layout.ts',
+			source: "export class LayoutError extends Error { field = 'zzerrtax'; }",
+		};
+		const census = (classFiles: { path: string; source: string }[]) =>
+			(
+				rawTextCensus([{ path: 'src/zz/a.ts', source }, PLANT_LOG], undefined, classFiles).get(
+					'src/zz/a.ts',
+				) ?? []
+			).map((site) => site.sink);
+		expect(census([layout])).toEqual([]);
+		expect(census([])).toEqual(['property']);
+	});
+
+	test('A5/A6 plant — a helper and a parameter across a relative import', () => {
+		const helper = {
+			path: 'src/zz/text.ts',
+			source:
+				'export function errorText(v: unknown): string { return v instanceof Error ? v.message : String(v); }\nexport function note(list: string[], v: unknown) { list.push(`${v}`); }',
+		};
+		const src =
+			"import { errorText as t, note } from './text.ts';\ntry { x() } catch (e) { out.push({ m: t(e) }); }\ntry { y() } catch (f) { note(out, f); }";
+		const census = rawTextCensus([{ path: 'src/zz/a.ts', source: src }, helper, PLANT_LOG]);
+		expect(census.get('src/zz/a.ts')?.map((s) => s.sink)).toEqual(['property']);
+		expect(census.get('src/zz/text.ts')?.map((s) => s.sink)).toEqual(['push']);
+	});
+	test('A5/A6 plant — the derivation of the wire surfaces is a real parse', () => {
 		expect(wireSurfaceFiles()).toContain('src/core/api/handlers/dd_tools_api.ts');
 		expect(wireSurfaceFiles()).toContain('tools/tool_time_machine/server/index.ts');
 	});

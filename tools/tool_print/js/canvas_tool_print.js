@@ -18,6 +18,8 @@
 * offset on mousedown, listen on document, clear on mouseup).
 */
 
+	import {event_manager} from '../../../core/common/js/event_manager.js'
+	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {is_relation_model, column_key} from './render_box_tool_print.js'
 	import {make_editor_ctx, layout_flow} from './flow_engine.js'
@@ -272,6 +274,16 @@ export const reseat_ids = function(self) {
 	*   use defaults only)
 	* @returns {Object} { width_mm: {number}, height_mm: {number} }
 	*/
+	/**
+	* CLAMP_PAGE_MM (SEC7-167)
+	* Coerce and bound physical page dimensions (mm) to finite positive numbers
+	* so stored dd625 layout blobs cannot inject CSS into `@media print { @page ... }`.
+	*/
+	export const clamp_page_mm = function(val, fallback) {
+		const n = Number(val)
+		return (Number.isFinite(n) && n >= 10 && n <= 5000) ? n : fallback
+	}
+
 	export const page_dims = function(self, page) {
 
 		const defaults	= self.layout.page_defaults
@@ -280,8 +292,10 @@ export const reseat_ids = function(self) {
 		const format	= PAGE_FORMATS[size] || { width_mm: defaults.width_mm, height_mm: defaults.height_mm }
 		const orient	= ov.orientation || defaults.orientation
 
-		const w = (size==='custom') ? (ov.width_mm || defaults.width_mm) : format.width_mm
-		const h = (size==='custom') ? (ov.height_mm || defaults.height_mm) : format.height_mm
+		const raw_w = (size==='custom') ? (ov.width_mm || defaults.width_mm) : format.width_mm
+		const raw_h = (size==='custom') ? (ov.height_mm || defaults.height_mm) : format.height_mm
+		const w = clamp_page_mm(raw_w, 210)
+		const h = clamp_page_mm(raw_h, 297)
 
 		return (orient==='landscape')
 			? { width_mm: h, height_mm: w }
@@ -1423,7 +1437,7 @@ const wire_flow_keys = function(self) {
 		delete_selection(self)
 	}
 	self._flow_key_handler = handler
-	document.addEventListener('keydown', handler)
+	instance_scope(self, event_manager).listen(document, 'keydown', handler)
 }//end wire_flow_keys
 
 

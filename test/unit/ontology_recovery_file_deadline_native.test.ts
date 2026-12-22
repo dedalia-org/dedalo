@@ -86,7 +86,9 @@ describe('the recovery file children run under a deadline', () => {
 		}
 		expect(Date.now() - started).toBeLessThan(15_000);
 		expect(killed.ok).toBe(false);
-		expect(killed.errors.some((line) => line.includes('deadline'))).toBe(true);
+		expect(
+			killed.errors.some((line) => typeof line === 'string' && line.includes('deadline')),
+		).toBe(true);
 		expect(readFileSync(outFile).equals(previous)).toBe(true);
 		expect(readdirSync(dir)).toEqual(['slot.sql.gz']);
 		expect(await sliceTable()).toBeNull();
@@ -111,7 +113,9 @@ describe('the recovery file children run under a deadline', () => {
 
 		const killed = await restoreDdOntologyRecoveryFromFile(conn, source, { deadlineMs: 1 });
 		expect(killed.ok).toBe(false);
-		expect(killed.errors.some((line) => line.includes('deadline'))).toBe(true);
+		expect(
+			killed.errors.some((line) => typeof line === 'string' && line.includes('deadline')),
+		).toBe(true);
 
 		const next = await restoreDdOntologyRecoveryFromFile(conn, source);
 		expect(next.errors).toEqual([]);

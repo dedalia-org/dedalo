@@ -342,7 +342,19 @@ export function buildSubtitlesText(options: BuildSubtitlesOptions): BuildSubtitl
 		}
 	}
 
-	const maxCharLine = options.maxCharLine;
+	const rawMaxCharLine = Number(options.maxCharLine);
+	// SEC7-142: bound maxCharLine to [10, 1000] to prevent ~35x WebVTT amplification and invalid truncateText args.
+	if (
+		!Number.isFinite(rawMaxCharLine) ||
+		!Number.isInteger(rawMaxCharLine) ||
+		rawMaxCharLine < 10 ||
+		rawMaxCharLine > 1000
+	) {
+		response.msg =
+			' Unable build_subtitles_text. maxCharLine must be an integer between 10 and 1000.';
+		return response;
+	}
+	const maxCharLine = rawMaxCharLine;
 	const clean = cleanTextForSubtitles(options.sourceText);
 	const ctx: SubtitleContext = {
 		maxCharLine,

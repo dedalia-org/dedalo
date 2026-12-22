@@ -1,8 +1,7 @@
 /**
- * In-process operational counters + the admin counters endpoint (audit S2-37).
- *
- * A tiny process-lifetime counter registry (no persistence, no cardinality —
- * plain named integers) plus GET /api/v1/counters, which aggregates the gauges
+ * The admin counters endpoint (audit S2-37): GET /api/v1/counters, over the
+ * leaf counter store (counter_store.ts — plain named integers, the request
+ * latency aggregate, the registered gauges). It aggregates the gauges
  * that already exist piecemeal across subsystems: diffusion queue depths, the
  * media job manager's headroom, background tool jobs, request totals/latency
  * from the access-log path, and the DB-pool saturation counter (fed by the db
@@ -13,67 +12,20 @@
  * 404 like every other admin surface (no existence leak).
  */
 
-import { toErrorEnvelope } from '../errors/convert.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportIssue } from '../errors/report_issue.ts';
+import { globalAdminSessionFromCookie } from '../security/session_gate.ts';
+import { getCounters, opsGaugeProviders, requestLatency } from './counter_store.ts';
 import { getProcessPoison } from './process_health.ts';
 
-const counters = new Map<string, number>();
-
-/**
- * Named gauge providers, registered at BOOT by the subsystems that own them
- * (the cache_invalidation inversion pattern): core/api must not import
- * src/diffusion — the diffusion boundary tripwire allows exactly two seams —
- * so startServer's diffusion boot chain registers the diffusion gauge here.
- */
-type GaugeProvider = () => Promise<Record<string, unknown>> | Record<string, unknown>;
-const gaugeProviders = new Map<string, GaugeProvider>();
-
-export function registerOpsGauge(name: string, provider: GaugeProvider): void {
-	gaugeProviders.set(name, provider);
-}
-
-/** Request latency aggregate (count/total/max — enough for "is it slow now"). */
-const latency = { count: 0, totalMs: 0, maxMs: 0 };
-
-export function incrementCounter(name: string, by = 1): void {
-	counters.set(name, (counters.get(name) ?? 0) + by);
-}
-
-/** Feed one finished request into the aggregates (called by access_log.ts). */
-export function observeRequest(status: number, ms: number): void {
-	incrementCounter('requests_total');
-	if (status >= 500) incrementCounter('requests_5xx');
-	else if (status >= 400) incrementCounter('requests_4xx');
-	latency.count += 1;
-	latency.totalMs += ms;
-	if (ms > latency.maxMs) latency.maxMs = ms;
-}
-
-/**
- * DB pool saturation hook (S2-32): the db layer calls this whenever a query
- * had to WAIT for a pooled connection. Exposed here so postgres.ts (WS-A's
- * file) can wire it with a one-line import.
- */
-export function recordPoolWait(waitedMs: number): void {
-	incrementCounter('db_pool_waits');
-	incrementCounter('db_pool_wait_ms_total', Math.round(waitedMs));
-}
-
-/** Snapshot of the plain counters (tests + endpoint). */
-export function getCounters(): Record<string, number> {
-	return Object.fromEntries(counters.entries());
-}
-
-/** Reset (tests only). */
-export function resetCountersForTests(): void {
-	counters.clear();
-	latency.count = 0;
-	latency.totalMs = 0;
-	latency.maxMs = 0;
-}
+// The store this endpoint reads lives in counter_store.ts, the import-free leaf. This
+// module re-exports none of it: a module that COUNTS imports the leaf, never the
+// endpoint (ops_observability.test.ts pins both — no re-export, and who loads this file).
 
 /** The full aggregated payload served by the endpoint. */
 export async function collectOpsCounters(): Promise<Record<string, unknown>> {
+	const latency = requestLatency();
 	const payload: Record<string, unknown> = {
 		ts: new Date().toISOString(),
 		pid: process.pid,
@@ -91,11 +43,13 @@ export async function collectOpsCounters(): Promise<Record<string, unknown>> {
 	};
 	// Each gauge source is best-effort: a broken subsystem must not take the
 	// diagnostics endpoint down with it (that is when it is needed most).
-	for (const [name, provider] of gaugeProviders) {
+	for (const [name, provider] of opsGaugeProviders()) {
 		try {
 			payload[name] = await provider();
 		} catch (error) {
-			payload[name] = { error: (error as Error).message };
+			// The thrown value goes to the log; the payload carries the registered
+			// body + request id (P2-23 — never raw exception text).
+			payload[name] = { error: reportIssue(error, { subsystem: 'counters', subject: name }) };
 		}
 	}
 	try {
@@ -109,13 +63,17 @@ export async function collectOpsCounters(): Promise<Record<string, unknown>> {
 			lanes: mediaJobs.laneDepths(),
 		};
 	} catch (error) {
-		payload.media_jobs = { error: (error as Error).message };
+		payload.media_jobs = {
+			error: reportIssue(error, { subsystem: 'counters', subject: 'media_jobs' }),
+		};
 	}
 	try {
 		const { getBackgroundJobStats } = await import('../tools/background.ts');
 		payload.background_jobs = getBackgroundJobStats();
 	} catch (error) {
-		payload.background_jobs = { error: (error as Error).message };
+		payload.background_jobs = {
+			error: reportIssue(error, { subsystem: 'counters', subject: 'background_jobs' }),
+		};
 	}
 	return payload;
 }
@@ -133,20 +91,10 @@ export async function handleCountersRequest(
 ): Promise<Response> {
 	// The Principal, resolved for THIS request — never the login-time session stamp
 	// (SEC-14: a demoted admin kept these counters for the session TTL).
-	// Dynamic import, CONVENTIONS §2 rationale 1 (cycle-breaking at a chokepoint):
-	// this module is the metrics LEAF that db/postgres.ts itself imports
-	// (recordPoolWait), and the gate resolves the Principal THROUGH postgres — a
-	// static edge here would fuse the leaf into the DB component (import_scc_tripwire).
-	// Same posture as the gauge providers above (media/jobs, tools/background).
-	const { globalAdminSessionFromCookie } = await import('../security/session_gate.ts');
 	const session = await globalAdminSessionFromCookie(request.headers.get('cookie'));
 	if (session === null) {
 		// Converter-made (ERRORS_SPEC §4): the same 404 shape a route miss answers.
-		const converted = toErrorEnvelope(new DedaloError('resource.not_found'), { requestId });
-		return new Response(JSON.stringify(converted.body), {
-			status: converted.status,
-			headers: { 'Content-Type': 'application/json' },
-		});
+		return edgeFailureResponse(new DedaloError('resource.not_found'), requestId);
 	}
 	return new Response(JSON.stringify(await collectOpsCounters(), null, '\t'), {
 		status: 200,

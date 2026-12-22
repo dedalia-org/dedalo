@@ -7,6 +7,8 @@
 // import
 	import {clone, dd_console, get_json_langs} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {event_manager} from '../../../core/common/js/event_manager.js'
+	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {request_failed} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {common, create_source, rebuild_component_in_lang} from '../../../core/common/js/common.js'
@@ -327,7 +329,9 @@ tool_lang.prototype.automatic_translation_browser = async function(options) {
 			streaming_overlay			: self.streaming_overlay,
 			streaming_overlay_content	: self.streaming_overlay_content,
 			json_langs					: self.json_langs,
-			get_label					: (key, ...args) => self.get_tool_label(key, ...args)
+			get_label					: (key, ...args) => self.get_tool_label(key, ...args),
+			// the tool holds the shared worker until its destroy (P2-24)
+			owner_scope					: instance_scope(self, event_manager)
 		})
 }//end automatic_translation_browser
 

@@ -153,8 +153,11 @@ export function parseOaiSeries(xml: string, seriesIdentifier: string): Extracted
 function absoluteUrl(href: string | undefined, baseUrl: string): string | null {
 	if (!href) return null;
 	try {
-		return new URL(href, baseUrl).toString();
+		// SEC7-154: restrict extracted galley/download URLs to http:/https: only.
+		const parsed = new URL(href, baseUrl);
+		return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
 	} catch {
+		// swallow:probe invalid relative or base URL yields null
 		return null;
 	}
 }

@@ -11,7 +11,8 @@
 
 import { extname } from 'node:path';
 import { staticAssetResponse } from '../api/static_asset.ts';
-import { DedaloError, toErrorEnvelope } from '../errors/index.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
+import { DedaloError } from '../errors/index.ts';
 import { resolveToolAssetPath } from './paths.ts';
 
 /**
@@ -51,13 +52,7 @@ const SERVABLE_EXTENSIONS: ReadonlySet<string> = new Set([
  * `'unhandled'` catch-all id.
  */
 function notFound(): Response {
-	const converted = toErrorEnvelope(new DedaloError('resource.not_found'), {
-		requestId: 'static',
-	});
-	return new Response(JSON.stringify(converted.body), {
-		status: converted.status,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return edgeFailureResponse(new DedaloError('resource.not_found'), 'static');
 }
 
 /**
@@ -71,12 +66,8 @@ export async function serveToolsRequest(
 ): Promise<Response | null> {
 	if (!pathname.startsWith('/dedalo/tools/')) return null;
 
-	let decoded: string;
-	try {
-		decoded = decodeURIComponent(pathname);
-	} catch {
-		return notFound();
-	}
+	const decoded = decodeToolPathname(pathname);
+	if (decoded === null) return notFound();
 	const rest = decoded.slice('/dedalo/tools/'.length);
 	const segments = rest.split('/');
 	const first = segments[0];
@@ -90,4 +81,14 @@ export async function serveToolsRequest(
 	if (fullPath === null) return notFound();
 	if (!SERVABLE_EXTENSIONS.has(extname(fullPath).toLowerCase())) return notFound();
 	return (await staticAssetResponse(fullPath, request)) ?? notFound();
+}
+
+function decodeToolPathname(pathname: string): string | null {
+	try {
+		return decodeURIComponent(pathname);
+	} catch (error) {
+		// swallow:probe malformed percent-encoding maps to null for 404
+		if (!(error instanceof URIError)) throw error;
+		return null;
+	}
 }

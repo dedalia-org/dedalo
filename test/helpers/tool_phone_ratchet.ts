@@ -122,7 +122,7 @@ export type ToolPhoneProbe =
 
 /**
  * The AI capability the run PINS instead of borrowing it from the machine
- * (src/ai/capabilities.ts: tool_assistant is offered only with
+ * (src/ai/api/capabilities.ts: tool_assistant is offered only with
  * DEDALO_AGENT_HTTP_ENABLED=true AND a non-empty model catalog). A developer's
  * ../private/.env with a local model offered the assistant and the CI image's
  * did not, so the same probe was green on one and red on the other.
@@ -384,7 +384,7 @@ export const NOT_YET_PHONE: Record<
 
 /**
  * Tools the deployment HIDES by an AI capability flag that no configuration
- * can raise (src/ai/capabilities.ts aiCapabilities — a hard-coded false), so
+ * can raise (src/ai/api/capabilities.ts aiCapabilities — a hard-coded false), so
  * no door offers them on the suite or anywhere else. Not a phone verdict: the
  * tool is not reachable. `probe` is the case it had when it was offered; the
  * harness runs it and the expected outcome is a POSITIVE observation: the live

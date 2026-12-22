@@ -441,7 +441,8 @@ describe('failure exits', () => {
 			expect(resumed?.journal.state).toBe('ROLLED_BACK_CODE');
 			expect(w.needsRestore).toEqual([]);
 			expect(w.rolledBack).toBe(1);
-			expect(w.maintenance).toBe(false);
+			// SEC7-221: maintenance stays ON during ROLLED_BACK_CODE until the rolled-back tree boots and confirms.
+			expect(w.maintenance).toBe(true);
 		});
 	}
 
@@ -480,7 +481,12 @@ describe('failure exits', () => {
 			outcome: 'skipped',
 			evidence: { not_run: true },
 		});
-		expect(String(journal.note)).toContain('ENOSPC');
+		// P2-23: the journal names the failure and points at the log — the thrown
+		// text (ENOSPC on the sentinel) went to the server log, never the journal.
+		expect(String(journal.note)).toContain(
+			'the code sentinel could not be set to needs_restore (the needs-restore flip failed (see the server log))',
+		);
+		expect(JSON.stringify(journal)).not.toContain('ENOSPC');
 		expect(w.rolledBack).toBe(1);
 	});
 
@@ -658,7 +664,8 @@ describe('review 2026-10-30: the confirm, the rollback restart, the shutdown, th
 			w.rolledBack++;
 		};
 		await resumeUpdateRun(effects);
-		expect(seenAtRollback).toEqual([false]);
+		// SEC7-221: maintenance stays ON before rollbackCode restart (no unmaintained half-rolled-back window).
+		expect(seenAtRollback).toEqual([true]);
 		expect((await journalOf(w)).state).toBe('ROLLED_BACK_CODE');
 	});
 

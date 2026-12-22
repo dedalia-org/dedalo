@@ -109,7 +109,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { type FileHandle, open, realpath, stat, unlink } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { type FileHandle, lstat, open, realpath, unlink } from 'node:fs/promises';
 import { basename, join, posix, sep } from 'node:path';
 import {
 	assertValidQuality,
@@ -231,13 +232,18 @@ function rememberBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number):
  * `properties.image_id` rename may hold anything) is REFUSED as 'invalid_path'
  * in info.txt — one odd name never aborts the whole archive.
  */
+function normalizeZipEntryNameOrNull(name: string): string | null {
+	try {
+		return normalizeZipEntryName(name);
+	} catch {
+		// swallow:probe unsafe zip entry name returns null
+		return null;
+	}
+}
+
 export function isArchivableEntryName(name: string): boolean {
 	if (name === '' || name.includes('\\') || name.includes('/')) return false;
-	try {
-		return normalizeZipEntryName(name) === name;
-	} catch {
-		return false;
-	}
+	return normalizeZipEntryNameOrNull(name) === name;
 }
 /** Buffered bytes of the failure log before a write to its temp file. */
 const FAILURE_LOG_FLUSH_BYTES = 64 * 1024;
@@ -456,6 +462,15 @@ function truncate(text: string): string {
  * The candidate texts of one cell (URLs, or raw files_info paths); `unreadable`
  * is the cell's text when it could not be read at all.
  */
+function parseJsonOrSentinel(value: string): unknown {
+	try {
+		return JSON.parse(value) as unknown;
+	} catch {
+		// swallow:probe malformed raw json returns undefined
+		return undefined;
+	}
+}
+
 function cellCandidates(
 	value: unknown,
 	isRaw: boolean,
@@ -472,12 +487,8 @@ function cellCandidates(
 		return { candidates, unreadable: null };
 	}
 	// dedalo_raw: the pre-encoded {"dedalo_data": <data>} (or {dato, dataframe})
-	let parsed: unknown;
-	try {
-		parsed = typeof value === 'string' ? JSON.parse(value) : value;
-	} catch {
-		return { candidates: [], unreadable: text };
-	}
+	const parsed = typeof value === 'string' ? parseJsonOrSentinel(value) : value;
+	if (parsed === undefined) return { candidates: [], unreadable: text };
 	let data = (parsed as { dedalo_data?: unknown } | null)?.dedalo_data ?? null;
 	if (data !== null && !Array.isArray(data) && typeof data === 'object') {
 		data = (data as { dato?: unknown }).dato ?? null;
@@ -524,16 +535,21 @@ export function withoutQueryOrFragment(candidate: string): string {
 	return candidate;
 }
 
+function decodeUriOrNull(path: string): string | null {
+	try {
+		return decodeURI(path);
+	} catch {
+		// swallow:probe non-percent-encoded path yields null
+		return null;
+	}
+}
+
 /** The path part of a candidate (query / fragment dropped) and its decoded twin. */
 function candidatePaths(candidate: string): string[] {
 	const path = withoutQueryOrFragment(candidate);
 	const paths = [path];
-	try {
-		const decoded = decodeURI(path);
-		if (decoded !== path) paths.push(decoded);
-	} catch {
-		/* not percent-encoded — keep the raw path only */
-	}
+	const decoded = decodeUriOrNull(path);
+	if (decoded !== null && decoded !== path) paths.push(decoded);
 	return paths;
 }
 
@@ -582,14 +598,19 @@ export async function legacyColumnMayHoldMedia(col: SpoolColLine): Promise<boole
 	return exportPathMayReachMedia(path);
 }
 
+async function realpathOrNull(path: string): Promise<string | null> {
+	try {
+		return await realpath(path);
+	} catch {
+		// swallow:probe missing or unresolvable path yields null
+		return null;
+	}
+}
+
 /** The media root, realpath'd (the symlink check compares real paths). */
 async function realMediaRoot(): Promise<string> {
 	const root = requireMediaRoot();
-	try {
-		return await realpath(root);
-	} catch {
-		return root;
-	}
+	return (await realpathOrNull(root)) ?? root;
 }
 
 /** Extensions no archived name may carry: what the web server denies to everyone. */
@@ -633,26 +654,41 @@ export function singleSelectionSection(
 export async function archiveDiskFileCancellable(
 	zip: ZipStreamWriter,
 	name: string,
-	path: string,
+	pathOrHandle: string | FileHandle,
 	options: ZipEntryOptions,
 	signal: AbortSignal | undefined,
 ): Promise<ZipEntryInfo> {
 	throwIfCancelled(signal);
 	const entry = await zip.openEntry(name, options);
-	for await (const chunk of Bun.file(path).stream() as unknown as AsyncIterable<Uint8Array>) {
-		throwIfCancelled(signal);
-		await entry.write(chunk);
+	if (typeof pathOrHandle === 'string') {
+		const reader = Bun.file(pathOrHandle).stream().getReader();
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				throwIfCancelled(signal);
+				await entry.write(value);
+			}
+		} finally {
+			reader.releaseLock();
+		}
+	} else {
+		const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+		let position = 0;
+		for (;;) {
+			throwIfCancelled(signal);
+			const { bytesRead } = await pathOrHandle.read(chunkBuf, 0, chunkBuf.length, position);
+			if (bytesRead === 0) break;
+			position += bytesRead;
+			await entry.write(chunkBuf.subarray(0, bytesRead));
+		}
 	}
 	throwIfCancelled(signal);
 	return entry.close();
 }
 
-export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
-	const { spool, manifest, options } = input;
-	throwIfCancelled(signal);
-
-	const cols = await spool.readCols();
-	// Captured spool: the manifest records what the walk READ (row_media.ts).
+/** Classify a spool's media columns and capture mode for mediaZipWriter. */
+function resolveMediaZipPlan(cols: Map<number, SpoolColLine>, manifest: ExportManifest) {
 	const capturedModels = Array.isArray(manifest.media_models)
 		? manifest.media_models.filter(
 				(model): model is string => typeof model === 'string' && isMediaModel(model),
@@ -661,25 +697,57 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 	const allMediaCols = [...cols.values()]
 		.filter((col) => typeof col.model === 'string' && isMediaModel(col.model))
 		.sort((a, b) => a.i - b.i);
-	// The columns read from their CELLS: every media-model column of an
-	// uncaptured spool (the old reading); only the DIRECT ones of a captured one
-	// — the rest of its media comes from the sidecar.
 	const mediaCols: SpoolColLine[] =
 		capturedModels === null ? allMediaCols : allMediaCols.filter(isDirectMediaColumn);
 	const directOrdinals = new Set(mediaCols.map((col) => col.i));
-	const qualities = resolveMediaZipQualities(
-		[...mediaCols.map((col) => col.model as string), ...(capturedModels ?? [])],
-		options,
-	);
-	const principal: Principal = await resolvePrincipal(Number(manifest.user_id));
 	const dataFormat = String(
 		(manifest.meta as { data_format?: unknown } | null)?.data_format ??
 			(manifest.options as { data_format?: unknown } | null)?.data_format ??
 			'',
 	);
-	const isRaw = dataFormat === 'dedalo_raw';
-	const singleSection = singleSelectionSection(manifest);
-	const readsSidecar = capturedModels !== null && capturedModels.length > 0;
+	return {
+		capturedModels,
+		mediaCols,
+		directOrdinals,
+		isRaw: dataFormat === 'dedalo_raw',
+		singleSection: singleSelectionSection(manifest),
+		readsSidecar: capturedModels !== null && capturedModels.length > 0,
+	};
+}
+
+/** Stream info.txt into the ZIP archive from the in-memory downloaded list and on-disk failure log. */
+async function writeMediaZipInfoEntry(
+	zip: ZipStreamWriter,
+	qualities: Map<string, { spec: MediaTypeSpec; quality: string }>,
+	downloaded: string[],
+	failures: FailureLog,
+): Promise<void> {
+	const qualityLine = [...qualities.entries()]
+		.map(([model, { quality }]) => `${model}: ${quality}`)
+		.join(', ');
+	const info = await zip.openEntry(MEDIA_ZIP_INFO_NAME);
+	await info.write(
+		`Qualities: ${qualityLine === '' ? '(no media columns)' : qualityLine}\n` +
+			`Downloaded files: ${JSON.stringify(downloaded, null, 2)}\n` +
+			'Failed files: ',
+	);
+	for await (const chunk of failures.prettyChunks()) await info.write(chunk);
+	await info.write('\n');
+	await info.close();
+}
+
+export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
+	const { spool, manifest, options } = input;
+	throwIfCancelled(signal);
+
+	const cols = await spool.readCols();
+	const { capturedModels, mediaCols, directOrdinals, isRaw, singleSection, readsSidecar } =
+		resolveMediaZipPlan(cols, manifest);
+	const qualities = resolveMediaZipQualities(
+		[...mediaCols.map((col) => col.model as string), ...(capturedModels ?? [])],
+		options,
+	);
+	const principal: Principal = await resolvePrincipal(Number(manifest.user_id));
 	const rootReal = mediaCols.length > 0 || readsSidecar ? await realMediaRoot() : '';
 
 	// the ZIP64 gate seam (options.zip64Limits) is the spreadsheets' one reader,
@@ -814,17 +882,16 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 				opts,
 			);
 		} catch (error) {
-			if (isDedaloError(error) && error.code.startsWith('media.')) return null;
+			if (isDedaloError(error) && error.code.startsWith('media.')) {
+				// swallow:probe invalid media location returns null
+				return null;
+			}
 			throw error;
 		}
 		const absoluteDir = location.absolutePath.slice(0, location.absolutePath.lastIndexOf(sep));
 		let realDir = realDirs.get(absoluteDir);
 		if (realDir === undefined) {
-			try {
-				realDir = await realpath(absoluteDir);
-			} catch {
-				realDir = absoluteDir;
-			}
+			realDir = (await realpathOrNull(absoluteDir)) ?? absoluteDir;
 			rememberBounded(realDirs, absoluteDir, realDir, MEDIA_ZIP_MEMO_MAX);
 		}
 		return { relativeDir: location.relativeDir, realDir: realDir.split(sep).join('/') };
@@ -840,11 +907,15 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 		relativeDir: string,
 		relative: string,
 	): Promise<boolean> => {
-		if (posix.dirname(relative) !== relativeDir) return false;
+		// SEC7-037: compare folder names case-insensitively to match case-insensitive
+		// filesystems (APFS/SMB/CIFS).
+		if (posix.dirname(relative).toLowerCase() !== relativeDir.toLowerCase()) return false;
 		const name = posix.basename(relative);
 		if (name === '' || name.startsWith('.') || isDeniedMediaFileName(name)) return false;
-		const parsed = parseMediaFileName(name);
-		if (parsed === null || addressKey(parsed) === addressKey(address)) return true;
+		const parsed = parseMediaFileName(name.toLowerCase());
+		if (parsed === null || addressKey(parsed).toLowerCase() === addressKey(address).toLowerCase()) {
+			return true;
+		}
 		let isMedia = mediaComponents.get(parsed.componentTipo);
 		if (isMedia === undefined) {
 			const parsedModel = await getModelByTipo(parsed.componentTipo);
@@ -945,54 +1016,80 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			absolute = absoluteFromRelative(relative);
 		} catch (error) {
 			if (isDedaloError(error) && error.code === 'media.invalid_path') {
-				await fail(relative, 'invalid_path');
+				await fail(relative, 'invalid_path'); // swallow:probe invalid stored path recorded as failed candidate
 				return;
 			}
 			throw error;
 		}
+		// SEC7-037: refuse same-bucket symlinks and re-check canonical ownership post-realpath.
 		let real: string;
 		try {
+			const linkInfo = await lstat(absolute);
+			if (linkInfo.isSymbolicLink()) {
+				await fail(relative, 'invalid_path');
+				return;
+			}
 			real = await realpath(absolute);
 		} catch {
-			await fail(relative, 'missing_file');
+			await fail(relative, 'missing_file'); // swallow:probe unresolvable media file recorded as missing
 			return;
 		}
+		const realPosix = real.split(sep).join('/');
 		if (
 			!real.startsWith(rootReal + sep) ||
-			posix.dirname(real.split(sep).join('/')) !== ownDir.realDir
+			posix.dirname(realPosix).toLowerCase() !== ownDir.realDir.toLowerCase() ||
+			!(await isRecordOwnName(
+				authorized,
+				ownDir.relativeDir,
+				`${ownDir.relativeDir}/${posix.basename(realPosix)}`,
+			))
 		) {
 			await fail(relative, 'invalid_path');
 			return;
 		}
+		let handle: FileHandle;
 		let size: number;
 		try {
-			const info = await stat(real);
+			handle = await open(
+				real,
+				fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+			);
+			const info = await handle.stat();
 			if (!info.isFile()) {
+				await handle.close();
 				await fail(relative, 'missing_file');
 				return;
 			}
 			size = info.size;
 		} catch {
-			await fail(relative, 'missing_file');
+			await fail(relative, 'missing_file'); // swallow:probe unreadable media file recorded as missing
 			return;
 		}
-		if (archivedFiles.has(real)) return;
+		if (archivedFiles.has(real)) {
+			await handle.close();
+			return;
+		}
 		const entryName = posix.basename(relative);
 		if (!isArchivableEntryName(entryName)) {
+			await handle.close();
 			await fail(relative, 'invalid_path');
 			return;
 		}
 		archivedFiles.add(real);
 
-		const stored = await archiveDiskFileCancellable(
-			zip,
-			entryName,
-			real,
-			{ method: 'store', sizeHint: size },
-			signal,
-		);
-		downloaded.push(stored.name);
-		files++;
+		try {
+			const stored = await archiveDiskFileCancellable(
+				zip,
+				entryName,
+				handle,
+				{ method: 'store', sizeHint: size },
+				signal,
+			);
+			downloaded.push(stored.name);
+			files++;
+		} finally {
+			await handle.close();
+		}
 	};
 
 	/** The distinct sidecar addresses seen — a bounded window (see MEMORY). */
@@ -1067,19 +1164,7 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			}
 		}
 		throwIfCancelled(signal);
-		const qualityLine = [...qualities.entries()]
-			.map(([model, { quality }]) => `${model}: ${quality}`)
-			.join(', ');
-		// info.txt STREAMED: the failure list comes back from disk in chunks.
-		const info = await zip.openEntry(MEDIA_ZIP_INFO_NAME);
-		await info.write(
-			`Qualities: ${qualityLine === '' ? '(no media columns)' : qualityLine}\n` +
-				`Downloaded files: ${JSON.stringify(downloaded, null, 2)}\n` +
-				'Failed files: ',
-		);
-		for await (const chunk of failures.prettyChunks()) await info.write(chunk);
-		await info.write('\n');
-		await info.close();
+		await writeMediaZipInfoEntry(zip, qualities, downloaded, failures);
 		const result = await zip.finish();
 		return { bytes: result.bytes, rows: files };
 	} catch (error) {

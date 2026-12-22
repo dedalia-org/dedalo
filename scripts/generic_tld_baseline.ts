@@ -36,8 +36,9 @@
  * HERMETIC: tracked-source reads only; no DB, no network, no clock.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { baselineOrNull, readBaselineFile } from './lib/baseline_file.ts';
 import {
 	classifyCount,
 	emitRatchetCheck,
@@ -101,28 +102,39 @@ export function buildBaseline(results: readonly FileTldRefs[]): TldBaseline {
  * Read the baseline. THROWS loudly if it is missing or malformed — a missing
  * baseline must fail the gate, never silently become "no constraints".
  */
-export function loadBaseline(): TldBaseline {
-	const path = join(REPO_ROOT, BASELINE_PATH);
-	let raw: string;
-	try {
-		raw = readFileSync(path, 'utf8');
-	} catch (error) {
+export function loadBaseline(path: string = join(REPO_ROOT, BASELINE_PATH)): TldBaseline {
+	const read = existingBaseline(path);
+	if (read === null) {
 		throw new Error(
-			`generic_tld_baseline: ${BASELINE_PATH} is missing or unreadable — the ratchet cannot run without it. Regenerate with: ${FIX_COMMAND}. (${String(error)})`,
+			`generic_tld_baseline: ${BASELINE_PATH} is missing — the ratchet cannot run without it. Regenerate with: ${FIX_COMMAND}.`,
 		);
 	}
-	let parsed: TldBaseline;
-	try {
-		parsed = JSON.parse(raw) as TldBaseline;
-	} catch (error) {
-		throw new Error(`generic_tld_baseline: ${BASELINE_PATH} is not valid JSON: ${String(error)}`);
-	}
+	return read;
+}
+
+/**
+ * The baseline, or null when ABSENT (the first run). A corrupt file THROWS (P3-17): read as
+ * absent, the write path's growth guard would stand down and launder the growth.
+ */
+export function existingBaseline(
+	path: string = join(REPO_ROOT, BASELINE_PATH),
+): TldBaseline | null {
+	return baselineOrNull(
+		readBaselineFile(path, `generic_tld_baseline: ${BASELINE_PATH}`, validTldBaseline),
+	);
+}
+
+/** The baseline's shape check (readBaselineFile turns a throw here into CORRUPT). */
+function validTldBaseline(raw: unknown): TldBaseline {
+	const parsed = raw as TldBaseline;
 	if (
+		parsed === null ||
+		typeof parsed !== 'object' ||
 		typeof parsed.files !== 'object' ||
 		parsed.files === null ||
 		typeof parsed.summary !== 'object'
 	) {
-		throw new Error(`generic_tld_baseline: ${BASELINE_PATH} lacks files/summary`);
+		throw new Error('lacks files/summary');
 	}
 	return parsed;
 }
@@ -247,12 +259,7 @@ if (import.meta.main) {
 	}
 
 	// default: (re)write
-	let existing: TldBaseline | null = null;
-	try {
-		existing = loadBaseline();
-	} catch {
-		existing = null;
-	}
+	const existing = existingBaseline();
 	if (existing !== null && !args.has('--allow-regression')) {
 		const drift = computeDrift(results, existing);
 		if (drift.regressions.length > 0) {

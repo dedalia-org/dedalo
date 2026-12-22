@@ -308,7 +308,7 @@ beforeAll(async () => {
 	await sweepSideTables();
 	expect(await dropSituation(SITUATION)).toBe(0);
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	superuser = await resolvePrincipal(ROOT);
 	expect(superuser.isGlobalAdmin).toBe(true);
 	await scoped.install([

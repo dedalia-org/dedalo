@@ -90,6 +90,14 @@ function sourceFiles(dirs: readonly string[], extension: string): string[] {
 // 1. The decoder itself: convert or refuse, never substitute.
 // ---------------------------------------------------------------------------
 
+/** A report entry's text: a sentence as written; a REPORT ISSUE (P2-23) by the public sentence it speaks. */
+function entryText(entry: unknown): string {
+	if (typeof entry === 'string') return entry;
+	const issue = entry as { code?: unknown; message?: unknown };
+	expect(issue.code).toBe('request.invalid');
+	return String(issue.message);
+}
+
 describe('decodeIngestBytes — convert or refuse, never U+FFFD', () => {
 	const cp1252 = new Uint8Array([
 		0x52, 0x69, 0x70, 0x6f, 0x6c, 0x6c, 0xe8, 0x73, 0x3b, 0x4d, 0x6f, 0x6e, 0x65, 0x64, 0x61, 0x20,
@@ -369,7 +377,7 @@ describe('MARC21 door: the leader decides the encoding, or the record is refused
 		const bytes = marcRecord(' ', CP1252_VALUE);
 		const { records, errors } = parseMarc(bytes);
 		expect(records).toEqual([]);
-		expect(errors.join(' ')).toContain('non-Unicode');
+		expect(errors.map(entryText).join(' ')).toContain('not UTF-8');
 	});
 
 	test('leader/09 = blank + pure ASCII: unchanged, still imports', () => {
@@ -383,7 +391,7 @@ describe('MARC21 door: the leader decides the encoding, or the record is refused
 		const bytes = marcRecord('a', CP1252_VALUE);
 		const { records, errors } = parseMarc(bytes);
 		expect(records).toEqual([]);
-		expect(errors.join(' ')).toContain('not valid UTF-8');
+		expect(errors.map(entryText).join(' ')).toContain('not valid UTF-8');
 	});
 });
 
@@ -452,7 +460,7 @@ describe('the report contract carries the notice channel', () => {
 		expect(start).toBeGreaterThan(-1);
 		const body = source.slice(start, source.indexOf('}', start));
 		// Positive control: the slice really is the report body.
-		expect(body).toContain('errors: string[];');
+		expect(body).toContain('errors: (string | ReportIssue)[];');
 		expect(body).toContain('notices: string[];');
 	});
 });

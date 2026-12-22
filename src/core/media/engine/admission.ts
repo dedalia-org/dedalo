@@ -52,6 +52,7 @@ const AV_KEYS = 'DEDALO_MEDIA_AV_CONCURRENCY / DEDALO_MEDIA_AV_QUEUE_SECONDS';
 export class ConverterAdmission {
 	private readonly limit: number;
 	private readonly queueMs: number;
+	private readonly maxQueued: number;
 	private readonly keys: string;
 	private inFlight = 0;
 	private highWater = 0;
@@ -59,6 +60,7 @@ export class ConverterAdmission {
 		readonly grant: () => void;
 		readonly refuse: (error: Error) => void;
 		readonly timer: ReturnType<typeof setTimeout>;
+		readonly cleanup?: () => void;
 	}[] = [];
 
 	/**
@@ -67,9 +69,10 @@ export class ConverterAdmission {
 	 * pools (images and AV) and naming the image ones in an ffmpeg refusal would
 	 * send them to the wrong parameter.
 	 */
-	constructor(limit: number, queueSeconds: number, keys = CONVERT_KEYS) {
+	constructor(limit: number, queueSeconds: number, keys = CONVERT_KEYS, maxQueued?: number) {
 		this.limit = Math.max(1, Math.trunc(limit));
 		this.queueMs = Math.max(1, Math.trunc(queueSeconds)) * 1000;
+		this.maxQueued = maxQueued ?? Math.max(16, this.limit * 8);
 		this.keys = keys;
 	}
 
@@ -100,8 +103,8 @@ export class ConverterAdmission {
 	 * `label` names the converter in the refusal's log sentence (never on the
 	 * wire — `rate.limited` discloses to the operator only).
 	 */
-	async run<T>(label: string, work: () => Promise<T>): Promise<T> {
-		await this.acquire(label);
+	async run<T>(label: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+		await this.acquire(label, signal);
 		try {
 			return await work();
 		} finally {
@@ -109,21 +112,52 @@ export class ConverterAdmission {
 		}
 	}
 
-	private acquire(label: string): Promise<void> {
+	private acquire(label: string, signal?: AbortSignal): Promise<void> {
+		if (signal?.aborted) {
+			return Promise.reject(
+				signal.reason instanceof Error ? signal.reason : new Error('converter admission aborted'),
+			);
+		}
 		if (this.inFlight < this.limit) {
 			this.take();
 			return Promise.resolve();
 		}
+		// SEC7-015: bound waiter queue depth so burst requests cannot exhaust event-loop lanes/memory.
+		if (this.waiting.length >= this.maxQueued) {
+			return Promise.reject(
+				new DedaloError('rate.limited', {
+					message: `media converter admission: ${label} queue full (${String(this.waiting.length)}/${String(this.maxQueued)} waiting for ${String(this.limit)} permits, ${this.keys})`,
+				}),
+			);
+		}
 		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const cleanup = (): void => {
+				clearTimeout(waiter.timer);
+				signal?.removeEventListener('abort', onAbort);
+			};
+			const onAbort = (): void => {
+				if (settled) return;
+				waiter.refuse(
+					signal?.reason instanceof Error
+						? signal.reason
+						: new Error('converter admission aborted'),
+				);
+			};
 			const waiter = {
+				cleanup,
 				grant: () => {
-					clearTimeout(waiter.timer);
+					if (settled) return;
+					settled = true;
+					cleanup();
 					this.drop(waiter);
 					this.take();
 					resolve();
 				},
 				refuse: (error: Error) => {
-					clearTimeout(waiter.timer);
+					if (settled) return;
+					settled = true;
+					cleanup();
 					this.drop(waiter);
 					reject(error);
 				},
@@ -138,6 +172,7 @@ export class ConverterAdmission {
 			// The timer must never keep the process alive: a waiter is request work,
 			// and a pending refusal is not a reason to postpone a shutdown.
 			(waiter.timer as { unref?: () => void }).unref?.();
+			if (signal !== undefined) signal.addEventListener('abort', onAbort, { once: true });
 			this.waiting.push(waiter);
 		});
 	}
@@ -212,8 +247,12 @@ export function avAdmission(): ConverterAdmission {
  * itself, so a caller composing two conversions (rasterize, then encode) holds
  * one permit at a time.
  */
-export async function withConverterSlot<T>(label: string, work: () => Promise<T>): Promise<T> {
-	return converterAdmission().run(label, work);
+export async function withConverterSlot<T>(
+	label: string,
+	work: () => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T> {
+	return converterAdmission().run(label, work, signal);
 }
 
 /**
@@ -239,6 +278,10 @@ export async function withConverterSlot<T>(label: string, work: () => Promise<T>
  *
  * As with the converter door: never nest one inside another.
  */
-export async function withAvSlot<T>(label: string, work: () => Promise<T>): Promise<T> {
-	return avAdmission().run(label, work);
+export async function withAvSlot<T>(
+	label: string,
+	work: () => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T> {
+	return avAdmission().run(label, work, signal);
 }

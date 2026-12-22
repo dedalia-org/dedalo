@@ -27,3 +27,14 @@
   `src/core/tools/large_raise_confirm.ts`; same WC, addendum). Every explicit-id create site is
   censused (`test/unit/explicit_id_headroom_census_tripwire.test.ts`).
 - **Gate reconciliation:** no fixture holds an id above the ceiling; no fixture change.
+
+## Addendum 2026-12-20 — the refusal is `request.invalid` (public); the counter and the gap move to the log
+
+The headroom refusal (`assertExplicitIdHeadroom`) now throws `request.invalid` (`caller`, 400,
+`public`, label `error_request_invalid`) instead of `request.invalid_data`. Its `publicMessage` —
+the envelope's and an import report issue's `message` — names the caller's `section_id`, the
+section tipo and the bound (`EXPLICIT_ID_MAX_GAP`), and that a counter is never lowered; the
+current counter and the gap are engine state, not the caller's input, so they are on the log
+line only. Every door that reaches it answers the same: the CSV / Zotero / files imports and
+`ontology_write.ensureMatrixRecord`. Canon: WC-2026-12-20-import-refusals-public (P2-23, ruling A).
+No fixture change.

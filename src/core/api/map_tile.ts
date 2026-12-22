@@ -123,7 +123,7 @@
  * Gate: test/unit/map_tile_proxy_native.test.ts.
  */
 
-import { toErrorEnvelope } from '../errors/convert.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { formatErrorLine } from '../errors/log.ts';
 import { termsFor } from '../geo/tile_proxy/builtin_sources.ts';
@@ -157,12 +157,12 @@ import { buildUpstream, type UpstreamRequest } from '../geo/tile_proxy/upstream_
 import { geoServiceSeams, interactiveSeamDeps } from '../geo_services/geo_seams.ts';
 import { type InteractiveDeps, interactiveFetch } from '../harvest/harvest.ts';
 import { sessionPrincipalFromCookie } from '../security/session_gate.ts';
-import { incrementCounter } from './counters.ts';
-import { SECURITY_HEADERS } from './static_asset.ts';
+import { incrementCounter } from './counter_store.ts';
+import { ENGINE_RESPONSE_HEADERS } from './static_asset.ts';
 
 /** The response headers of a relayed tile, over the app's own security headers. */
 const TILE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
-	...SECURITY_HEADERS,
+	...ENGINE_RESPONSE_HEADERS,
 	'Content-Security-Policy': "default-src 'none'; sandbox",
 	'Cross-Origin-Resource-Policy': 'same-origin',
 	'Referrer-Policy': 'no-referrer',
@@ -189,17 +189,13 @@ function refuse(
 	requestId: string,
 	extraHeaders: Readonly<Record<string, string>> = {},
 ): Response {
-	const converted = toErrorEnvelope(error, { requestId });
-	const headers: Record<string, string> = {
-		'Content-Type': 'application/json',
-		'Cache-Control': 'no-store',
-		'X-Content-Type-Options': 'nosniff',
-		...extraHeaders,
-	};
-	if (converted.retryAfterMs !== undefined) {
-		headers['Retry-After'] = String(Math.ceil(converted.retryAfterMs / 1000));
-	}
-	return new Response(JSON.stringify(converted.body), { status: converted.status, headers });
+	const response = edgeFailureResponse(error, requestId);
+	// Kept on the door's own answer: its gate drives `handleMapTile` directly, and a
+	// refusal must never be stored whoever relays it (the edge forces the same).
+	response.headers.set('Cache-Control', 'no-store');
+	response.headers.set('X-Content-Type-Options', 'nosniff');
+	for (const [name, value] of Object.entries(extraHeaders)) response.headers.set(name, value);
+	return response;
 }
 
 /** THE refusal for "no such source for you": unknown, forbidden, not a geolocation, out of scope. */

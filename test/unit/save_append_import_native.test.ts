@@ -327,6 +327,10 @@ describe('appendImport — portal (relation items)', () => {
 		const newId = bag[3]?.id;
 		expect(typeof newId).toBe('number');
 		expect([1, 2, 3]).not.toContain(newId as number);
+		// item-id law C (P3-29) absorbs the ids a save NAMES — but not an append's:
+		// 10 / 11 are FILE ids the merge strips, so the counter never reaches them
+		// (absorbed, the fresh id would be 12, and every later id would skip 4..11)
+		expect(newId as number).toBeLessThan(10);
 
 		expect(result.appendSkipped).toBe(1);
 		expect(result.appendedIdMap).toBeInstanceOf(Map);

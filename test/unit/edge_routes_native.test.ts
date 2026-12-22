@@ -1,0 +1,538 @@
+/**
+ * THE EDGE (plan Q4.1; register P2-2, P3-4) — every door `handleRequest` answers, measured
+ * on what leaves it, never on how server.ts spells it:
+ *
+ *  A. EVERY DOOR of the table, through the REAL `handleRequest`: the engine header set
+ *     (nosniff, frame, referrer, CSP) is on the response, and its Cache-Control is the
+ *     door's class — `no-store` on every refusal and every `no-store` door's success,
+ *     never `no-store` on a `revalidate` door's success. The witness map is typed
+ *     complete over the table's ids (a door added without a witness does not compile),
+ *     and every door has a SUCCESS witness or a named reason in OK_EXEMPT (a refusal
+ *     alone cannot measure a class: every refusal is no-store). The process-level 500
+ *     (`jsonErrorResponse`) is measured here; the holding listener's 503 in
+ *     ops_health_db_down (it needs a booted server that cannot read its database). Red before Q4.1: the raw/environment
+ *     views, the counters, the upload and tag endpoints and the tile proxy answered
+ *     without the header set, and their refusals without `no-store` (P2-2).
+ *  B. A DOOR'S OWN STRICTER VALUE WINS: the finalizer fills headers where ABSENT — a
+ *     handler's own CSP and its own `no-store`-bearing Cache-Control survive; on a
+ *     REFUSAL a shared-cacheable value does not, a `private` one does (the tile proxy's
+ *     absent-tile 404 — its routed outcome is map_tile_proxy_native's).
+ *  C. PRECEDENCE is declared, not commented: every overlap of an earlier door with a
+ *     later one is in the later one's `yieldsTo`, and every `yieldsTo` names an earlier
+ *     door it really overlaps (`edgePrecedenceProblems` — planted violations go red).
+ *  D. CORS on EVERY response of the API doors (P3-4): the body-cap, structure and
+ *     malformed-JSON refusals (each asserted by its error code) carry
+ *     `Access-Control-Allow-Origin` for an allowed
+ *     origin. The allowlist is read once at boot, so this leg boots a child with one
+ *     configured (the serve_ontology_widget pattern); red before Q4.1 (those refusals
+ *     were built before the CORS headers were attached).
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { resolve } from 'node:path';
+import { config } from '../../src/config/config.ts';
+import { HIERARCHY_EXPORT_URL_PREFIX } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
+import { CLIENT_LIB_URL_PREFIX } from '../../src/core/client_libs/serving.ts';
+import { finalizeEdgeResponse, __test as finalizeTest } from '../../src/core/edge/finalize.ts';
+import {
+	EDGE_ROUTES,
+	type EdgeRoute,
+	type EdgeRouteId,
+	edgeRouteMatches,
+	__test as routesTest,
+	UNROUTED_POLICY,
+} from '../../src/core/edge/routes.ts';
+import { SEED_BUILD_URL_PREFIX } from '../../src/core/install/seed_build_download.ts';
+import { STAGED_URL_PREFIX } from '../../src/core/media/ingest/staged_files.ts';
+import { AI_MODEL_URL_PREFIX } from '../../src/core/model_store/model_store.ts';
+import {
+	createSession,
+	destroySession,
+	SESSION_COOKIE,
+} from '../../src/core/security/session_store.ts';
+import { toolHttpRouteFor } from '../../src/core/tools/loader.ts';
+import { CODE_RELEASE_URL_PREFIX } from '../../src/core/update/code_serving.ts';
+import { createRequestContext, handleRequest, jsonErrorResponse } from '../../src/server.ts';
+import { EXPORT_ARTIFACT_URL_PREFIX } from '../../tools/tool_export/server/download.ts';
+import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
+
+const { cacheControlFor } = finalizeTest;
+const { EDGE_ROUTE_IDS, MAP_TILE_PATH, edgePrecedenceProblems } = routesTest;
+
+const ROOT = resolve(import.meta.dir, '../..');
+
+const tokens: string[] = [];
+function rootCookie(): string {
+	const token = createSession(-1, 'root', true);
+	tokens.push(token);
+	return `${SESSION_COOKIE}=${token}`;
+}
+// A record this gate BUILDS (the raw view's success witness): a scratch test3 row, swept after.
+const RAW_SCRATCH_ID = 990412;
+beforeAll(async () => {
+	await createScratchRecord('test3', RAW_SCRATCH_ID);
+});
+afterAll(async () => {
+	for (const token of tokens) destroySession(token);
+	await cleanScratchRecord('test3', RAW_SCRATCH_ID);
+});
+
+function request(path: string, init: RequestInit & { cookie?: string } = {}): Request {
+	const headers = new Headers(init.headers);
+	if (init.cookie !== undefined) headers.set('cookie', init.cookie);
+	return new Request(`http://localhost${path}`, { ...init, headers });
+}
+
+/** One request a door must answer, and what kind of answer it is. */
+interface Witness {
+	readonly name: string;
+	readonly make: () => Request;
+	/** `ok` = a 2xx/3xx is expected; `refusal` = a ≥ 400. */
+	readonly kind: 'ok' | 'refusal';
+}
+
+const tagUrl = (id: string) => `/dedalo/core/component_text_area/tag/?id=${encodeURIComponent(id)}`;
+
+/** Every door, at least one witness each — typed complete over the table's ids. */
+const WITNESSES: Record<EdgeRouteId, readonly Witness[]> = {
+	health: [{ name: 'liveness', make: () => request('/health'), kind: 'ok' }],
+	counters: [
+		{ name: 'anonymous', make: () => request('/api/v1/counters'), kind: 'refusal' },
+		{ name: 'root', make: () => request('/api/v1/counters', { cookie: rootCookie() }), kind: 'ok' },
+	],
+	dev_media: [
+		{
+			name: 'anonymous media file',
+			make: () => request(`/dedalo/${config.mediaDir}/image/zz_edge/none.jpg`),
+			kind: 'refusal',
+		},
+	],
+	tool_assets: [
+		{
+			name: 'a tool stylesheet',
+			make: () => request('/dedalo/tools/tool_lang/css/tool_lang.css'),
+			kind: 'ok',
+		},
+		{
+			name: 'a missing tool file',
+			make: () => request('/dedalo/tools/tool_lang/css/zz_none.css'),
+			kind: 'refusal',
+		},
+	],
+	raw_view: [
+		{
+			name: 'anonymous',
+			make: () => request('/api/v1/raw?section_tipo=test3&section_id=1'),
+			kind: 'refusal',
+		},
+		{
+			name: 'root, a record this gate built',
+			make: () =>
+				request(`/api/v1/raw?section_tipo=test3&section_id=${RAW_SCRATCH_ID}`, {
+					cookie: rootCookie(),
+				}),
+			kind: 'ok',
+		},
+	],
+	environment_view: [
+		{ name: 'anonymous', make: () => request('/api/v1/environment'), kind: 'refusal' },
+		{
+			name: 'root',
+			make: () => request('/api/v1/environment', { cookie: rootCookie() }),
+			kind: 'ok',
+		},
+	],
+	map_tile: [
+		{
+			name: 'anonymous',
+			make: () => request(`${MAP_TILE_PATH}?source=zz&z=1&x=1&y=1`),
+			kind: 'refusal',
+		},
+	],
+	labels: [{ name: 'the catalog', make: () => request('/api/v1/labels?lang=lg-eng'), kind: 'ok' }],
+	text_area_tag: [
+		{ name: 'a malformed tag id', make: () => request(tagUrl('zz-not-a-tag')), kind: 'refusal' },
+	],
+	hierarchy_export: [
+		{
+			name: 'anonymous',
+			make: () => request(`${HIERARCHY_EXPORT_URL_PREFIX}zz1.copy.gz`),
+			kind: 'refusal',
+		},
+	],
+	seed_build: [
+		{ name: 'anonymous', make: () => request(`${SEED_BUILD_URL_PREFIX}zz.gz`), kind: 'refusal' },
+	],
+	ontology_io: [
+		{
+			name: 'a missing file',
+			make: () => request('/dedalo/install/import/ontology/zz_none.json'),
+			kind: 'refusal',
+		},
+	],
+	code_release: [
+		{
+			name: 'a missing release',
+			make: () => request(`${CODE_RELEASE_URL_PREFIX}zz_none`),
+			kind: 'refusal',
+		},
+	],
+	client_lib: [
+		{
+			name: 'an unlisted library',
+			make: () => request(`${CLIENT_LIB_URL_PREFIX}zz_none/x.js`),
+			kind: 'refusal',
+		},
+	],
+	ai_model: [
+		{
+			name: 'anonymous',
+			make: () => request(`${AI_MODEL_URL_PREFIX}zz/config.json`),
+			kind: 'refusal',
+		},
+	],
+	entry_redirect: [{ name: 'the root', make: () => request('/'), kind: 'ok' }],
+	staged_upload: [
+		{ name: 'anonymous', make: () => request(`${STAGED_URL_PREFIX}zz/x.jpg`), kind: 'refusal' },
+	],
+	tool_http: [
+		{
+			// A DECLARED tool route (tool_export's artifact download): the tool's own refusal,
+			// not a decline handed on to client_asset (asserted below: toolHttpRouteFor).
+			name: 'a declared tool route, no such artifact',
+			make: () => request(`${EXPORT_ARTIFACT_URL_PREFIX}zz_edge_none`),
+			kind: 'refusal',
+		},
+	],
+	client_asset: [
+		{ name: 'the application page', make: () => request('/dedalo/core/page/'), kind: 'ok' },
+		{
+			name: 'a missing client file',
+			make: () => request('/dedalo/core/zz_none.js'),
+			kind: 'refusal',
+		},
+	],
+	api_preflight: [
+		{
+			// Declines without an allowed Origin (none is configured in-process): the
+			// preflight's own ANSWER is measured in D, which boots an allowlist.
+			name: 'no Origin (declines → the route 404)',
+			make: () => request('/api/v1/json', { method: 'OPTIONS' }),
+			kind: 'refusal',
+		},
+	],
+	api_upload: [
+		{
+			name: 'anonymous multipart',
+			make: () => {
+				const form = new FormData();
+				form.append('file', new Blob(['x']), 'x.txt');
+				return request('/api/v1/json', { method: 'POST', body: form });
+			},
+			kind: 'refusal',
+		},
+	],
+	api: [
+		{
+			name: 'anonymous get_login_context',
+			make: () =>
+				request('/api/v1/json', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: '{"action":"get_login_context","dd_api":"dd_utils_api","source":{},"options":{}}',
+				}),
+			kind: 'ok',
+		},
+		{
+			name: 'malformed JSON',
+			make: () =>
+				request('/api/v1/json', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: '{not json',
+				}),
+			kind: 'refusal',
+		},
+	],
+};
+
+/**
+ * The doors with no SUCCESS witness, each with why. A refusal is no-store whatever the
+ * door's class, so these doors' classes are measured only where a success is named.
+ */
+const OK_EXEMPT: Partial<Record<EdgeRouteId, string>> = {
+	dev_media: 'a media file under the suite root plus a live session: media_serving.test.ts',
+	map_tile:
+		"needs a configured geo source and a stubbed provider: map_tile_proxy_native's routed leg",
+	text_area_tag:
+		"a tag the principal may read on a built record: non_dispatch_session_gate_native's",
+	hierarchy_export: 'a built hierarchy dump on disk: export_hierarchy_export_native',
+	seed_build: 'a compiled seed artifact on disk: seed_build_download_native',
+	ontology_io: 'a staged ontology file on disk: ontology_io_dir_default_native',
+	code_release: 'a signed release on disk: code_serving.test.ts',
+	client_lib: 'a vendored library built on disk: client_libs_tripwire',
+	ai_model: 'a downloaded model on disk and a session: ai_model_store.test.ts',
+	staged_upload: "a staged upload under the session's user: media_upload.test.ts",
+	tool_http: "a built export artifact owned by the session: export_artifact_download_native's",
+	api_preflight: 'needs a booted CORS allowlist: measured in D',
+	api_upload: 'an authorized multipart upload: media_upload_endpoint.test.ts',
+};
+
+const HEADER_SET = [
+	'X-Content-Type-Options',
+	'X-Frame-Options',
+	'Referrer-Policy',
+	'Content-Security-Policy',
+];
+
+function expectEdgeShape(route: EdgeRoute | null, witness: string, response: Response): void {
+	for (const name of HEADER_SET) {
+		expect(response.headers.get(name), `${witness}: ${name}`).not.toBeNull();
+	}
+	expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+	const cache = response.headers.get('Cache-Control') ?? '';
+	if (response.status >= 400 || route === null || route.cache === 'no-store') {
+		expect(cache, `${witness}: a refusal / no-store door`).toMatch(/\bno-store\b/);
+		return;
+	}
+	expect(cache, `${witness}: a ${route.cache} door names its policy`).not.toBe('');
+	// A revalidate door's success is storable: no-store there is a class broken.
+	if (route.cache === 'revalidate') expect(cache, witness).not.toMatch(/\bno-store\b/);
+}
+
+/** The door that answers: the first matching one whose answer is not a decline. */
+function firstMatch(method: string, pathname: string): EdgeRoute | null {
+	return EDGE_ROUTES.find((route) => edgeRouteMatches(route, method, pathname)) ?? null;
+}
+
+describe('A. every door, success and refusal, leaves with the header set and its cache class', () => {
+	test('the witness map covers every door of the table', () => {
+		expect(Object.keys(WITNESSES).sort()).toEqual([...EDGE_ROUTE_IDS].sort());
+		expect(EDGE_ROUTES.map((route) => route.id)).toEqual([...EDGE_ROUTE_IDS]);
+	});
+
+	test('every door has a success witness XOR a named exemption', () => {
+		const problems: string[] = [];
+		for (const id of EDGE_ROUTE_IDS) {
+			const hasOk = WITNESSES[id].some((witness) => witness.kind === 'ok');
+			const exempt = OK_EXEMPT[id] !== undefined;
+			if (hasOk === exempt)
+				problems.push(`${id}: ${hasOk ? 'stale exemption' : 'no success witness'}`);
+		}
+		expect(problems).toEqual([]);
+	});
+
+	test('the tool_http witness is a declared tool route (the tool answers, nothing declines)', async () => {
+		expect(await toolHttpRouteFor(`${EXPORT_ARTIFACT_URL_PREFIX}zz_edge_none`)).toBeDefined();
+	});
+
+	for (const route of EDGE_ROUTES) {
+		for (const witness of WITNESSES[route.id]) {
+			test(`${route.id} — ${witness.name}`, async () => {
+				const made = witness.make();
+				const pathname = new URL(made.url).pathname;
+				expect(
+					edgeRouteMatches(route, made.method, pathname),
+					'the witness reaches this door',
+				).toBe(true);
+				const response = await handleRequest(made, createRequestContext({ devListener: true }));
+				if (witness.kind === 'ok')
+					expect(response.status, `${route.id}: ${witness.name}`).toBeLessThan(400);
+				else expect(response.status, `${route.id}: ${witness.name}`).toBeGreaterThanOrEqual(400);
+				// A declining door hands the request on: judge it by the door that matched first
+				// only when that door answered — the class asserted is the strictest that applies.
+				expectEdgeShape(
+					response.status >= 400 ? null : route,
+					`${route.id}: ${witness.name}`,
+					response,
+				);
+				await response.body?.cancel();
+			}, 30000);
+		}
+	}
+
+	test('the route-level 404 (no door) is finalized too', async () => {
+		const response = await handleRequest(request('/zz_edge_nowhere'), createRequestContext({}));
+		expect(response.status).toBe(404);
+		expect(firstMatch('GET', '/zz_edge_nowhere')).toBeNull();
+		expectEdgeShape(null, 'unrouted', response);
+	});
+
+	test('the process-level 500 (Bun.serve error hook) is finalized too', async () => {
+		const response = jsonErrorResponse();
+		expect(response.status).toBe(500);
+		expectEdgeShape(null, 'process 500', response);
+		expect(((await response.json()) as { error?: { code?: string } }).error?.code).toBe(
+			'internal.unexpected',
+		);
+	});
+});
+
+describe('B. the finalizer fills, never widens', () => {
+	test("a door's own CSP and its own no-store survive; refusals never keep a cacheable value", () => {
+		const own = new Response('x', {
+			headers: {
+				'Content-Security-Policy': "default-src 'none'; sandbox",
+				'Cache-Control': 'private, no-store',
+			},
+		});
+		finalizeEdgeResponse(own, { cache: 'handler', cors: false }, null);
+		expect(own.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+		expect(own.headers.get('Cache-Control')).toBe('private, no-store');
+		expect(own.headers.get('X-Frame-Options')).toBe('SAMEORIGIN');
+
+		const refusal = new Response('x', {
+			status: 404,
+			headers: { 'Cache-Control': 'public, max-age=86400' },
+		});
+		finalizeEdgeResponse(refusal, { cache: 'handler', cors: false }, null);
+		expect(refusal.headers.get('Cache-Control')).toBe('no-store');
+	});
+
+	test("a refusal's own PRIVATE lifetime survives (the browser alone may keep it), except on a no-store door", () => {
+		const remembered = new Headers({ 'Cache-Control': 'private, max-age=120' });
+		expect(cacheControlFor('handler', 404, remembered)).toBe('private, max-age=120');
+		expect(cacheControlFor('revalidate', 404, remembered)).toBe('private, max-age=120');
+		expect(cacheControlFor('no-store', 404, remembered)).toBe('no-store');
+		expect(cacheControlFor('no-store', 200, remembered)).toBe('no-store');
+		const shared = new Headers({ 'Cache-Control': 'public, max-age=120' });
+		expect(cacheControlFor('handler', 404, shared)).toBe('no-store');
+	});
+
+	test('the cache classes at their boundaries', () => {
+		const none = new Headers();
+		const long = new Headers({ 'Cache-Control': 'public, max-age=31536000, immutable' });
+		expect(cacheControlFor('revalidate', 200, none)).toBe('no-cache');
+		expect(cacheControlFor('revalidate', 200, long)).toBe('public, max-age=31536000, immutable');
+		expect(cacheControlFor('handler', 200, none)).toBe('no-store'); // fail closed
+		expect(cacheControlFor('handler', 200, long)).toBe('public, max-age=31536000, immutable');
+		expect(cacheControlFor('no-store', 200, long)).toBe('no-store'); // forced
+		expect(cacheControlFor('revalidate', 304, none)).toBe('no-cache');
+		expect(cacheControlFor('revalidate', 400, long)).toBe('no-store');
+		expect(UNROUTED_POLICY).toEqual({ cache: 'no-store', cors: false });
+	});
+});
+
+describe('C. precedence is declared and equals the computed overlaps', () => {
+	test('the shipped table has no undeclared overlap and no stale declaration', () => {
+		expect(edgePrecedenceProblems(EDGE_ROUTES)).toEqual([]);
+	});
+
+	test('planted: an undeclared overlap, a stale yieldsTo and a forward yieldsTo are each named', () => {
+		const door = (
+			id: EdgeRouteId,
+			match: EdgeRoute['match'],
+			yieldsTo: EdgeRouteId[] = [],
+		): EdgeRoute => ({
+			id,
+			methods: ['GET'],
+			match,
+			cache: 'no-store',
+			cors: false,
+			declines: false,
+			yieldsTo,
+			what: 'planted',
+		});
+		expect(
+			edgePrecedenceProblems([door('labels', { prefix: '/a/' }), door('api', { prefix: '/a/b/' })]),
+		).toEqual(['api overlaps the earlier labels but does not declare it in yieldsTo']);
+		expect(
+			edgePrecedenceProblems([
+				door('labels', { prefix: '/a/' }),
+				door('api', { prefix: '/b/' }, ['labels']),
+			]),
+		).toEqual(['api declares yieldsTo labels, which is not an earlier door it overlaps']);
+		expect(
+			edgePrecedenceProblems([
+				door('labels', { prefix: '/a/' }, ['api']),
+				door('api', { prefix: '/a/' }, ['labels']),
+			]),
+		).toEqual(['labels declares yieldsTo api, which is not an earlier door it overlaps']);
+		// an exact path under a prefix overlaps; different methods never do
+		expect(
+			edgePrecedenceProblems([
+				door('labels', { prefix: '/a/' }),
+				door('api', { exact: new Set(['/a/x']) }),
+			]),
+		).toHaveLength(1);
+		expect(
+			edgePrecedenceProblems([
+				door('labels', { prefix: '/a/' }),
+				{ ...door('api', { prefix: '/a/' }), methods: ['POST'] },
+			]),
+		).toEqual([]);
+	});
+});
+
+/** Boot a child with an allowed origin and answer what the API's refusals carry. */
+const CORS_PROBE = `
+const { handleRequest, createRequestContext } = await import('./src/server.ts');
+const origin = 'https://client.example.org';
+const post = (body, headers = {}) => new Request('http://localhost/api/v1/json', {
+	method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers }, body });
+const cases = {
+	malformed: post('{not json'),
+	structure: post('['.repeat(200) + ']'.repeat(200)),
+	body_cap: post('{"dd_api":"dd_utils_api","action":"login","options":[' + '{},'.repeat(40000) + '{}]}'),
+	preflight: new Request('http://localhost/api/v1/json', { method: 'OPTIONS',
+		headers: { Origin: origin, 'Access-Control-Request-Method': 'POST' } }),
+};
+const out = {};
+for (const [name, req] of Object.entries(cases)) {
+	const res = await handleRequest(req, createRequestContext({}));
+	const body = await res.clone().json().catch(() => null);
+	out[name] = { code: body?.error?.code ?? null, status: res.status, allow: res.headers.get('Access-Control-Allow-Origin'),
+		credentials: res.headers.get('Access-Control-Allow-Credentials'), vary: res.headers.get('Vary'),
+		nosniff: res.headers.get('X-Content-Type-Options'), cache: res.headers.get('Cache-Control') };
+	await res.body?.cancel();
+}
+console.log(JSON.stringify(out));
+process.exit(0);
+`;
+
+describe('D. CORS on every response of the API doors (P3-4)', () => {
+	test('the early refusals carry Access-Control-Allow-Origin for an allowed origin', () => {
+		const child = Bun.spawnSync(['bun', '-e', CORS_PROBE], {
+			cwd: ROOT,
+			env: {
+				...process.env,
+				DEDALO_CORS_ALLOWED_ORIGINS: '["https://client.example.org"]',
+			} as Record<string, string>,
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		const last = child.stdout.toString().trim().split('\n').pop() ?? '';
+		expect(last.startsWith('{'), child.stderr.toString().slice(-2000)).toBe(true);
+		const out = JSON.parse(last) as Record<
+			string,
+			{
+				code: string | null;
+				status: number;
+				allow: string | null;
+				credentials: string | null;
+				vary: string | null;
+				nosniff: string | null;
+				cache: string | null;
+			}
+		>;
+		const codes: Record<string, string> = {
+			malformed: 'request.malformed_body',
+			structure: 'request.budget_exceeded',
+			body_cap: 'request.body_too_large',
+		};
+		for (const [name, code] of Object.entries(codes)) {
+			const answer = out[name];
+			expect(answer?.code, `${name}: the refusal measured is the one named`).toBe(code);
+			expect(answer?.status, name).toBeGreaterThanOrEqual(400);
+			expect(answer?.allow, `${name}: a cross-origin client can read the typed failure`).toBe(
+				'https://client.example.org',
+			);
+			expect(answer?.credentials, name).toBeNull();
+			expect(answer?.vary ?? '', name).toMatch(/\bOrigin\b/i);
+			expect(answer?.nosniff, name).toBe('nosniff');
+			expect(answer?.cache, name).toMatch(/\bno-store\b/);
+		}
+		expect(out.preflight?.status).toBeLessThan(300);
+		expect(out.preflight?.allow).toBe('https://client.example.org');
+	}, 60000);
+});

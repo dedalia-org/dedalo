@@ -20,13 +20,13 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { curlFetch, downloadModel, plainFetch } from '../../src/core/ai/model_fetch.ts';
-import type { PinTable } from '../../src/core/ai/model_pins.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { HostCtx } from '../../src/core/install/host/contract.ts';
 import { osRowById } from '../../src/core/install/host/os_support.ts';
 import { downloadBunZip } from '../../src/core/install/host/production/runtime.ts';
 import type { RunRequest, RunResult } from '../../src/core/install/host/runner.ts';
+import { curlFetch, downloadModel, plainFetch } from '../../src/core/model_store/model_fetch.ts';
+import type { PinTable } from '../../src/core/model_store/model_pins.ts';
 import {
 	type AddressLookup,
 	DOWNLOAD_MAX_REDIRECTS,

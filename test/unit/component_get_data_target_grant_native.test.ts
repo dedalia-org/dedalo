@@ -2,7 +2,7 @@
  * THE HOST-COMPONENT READ — a component's OWN get_data of one host record is
  * gated as a read of the HOST and SERVED as the host read embeds it
  * (WC-2026-11-09-component-get-data-host-gate; security/host_component_read.ts,
- * called from api/handlers/dd_core_api.ts gateReadTargets at the read AND the
+ * called from api/handlers/core_read_gates.ts gateReadTargets at the read AND the
  * count door).
  *
  * THE BUG (reproduced live). A user who reads + edits a host record and its

@@ -1270,6 +1270,18 @@ export interface BoundedInverseWindow extends BoundedInverseBreakdown {
  *    of the hub's index rows, the RCY-158 residue).
  * `ownerCap` is the downward-only TEST SEAM of findInverseReferenceLocators.
  */
+function validateHubOffset(raw: number | undefined, ownerCap: number): number {
+	if (raw === undefined) return 0;
+	if (!Number.isFinite(raw) || !Number.isSafeInteger(raw) || raw < 0 || raw > ownerCap) {
+		throw new DedaloError('request.invalid_options', {
+			message: `inverse reference offset (${String(raw)}) must be a safe integer in [0, ${ownerCap}]`,
+			publicMessage: 'Invalid or out-of-range offset',
+			coordinates: { offset: String(raw), max_offset: ownerCap },
+		});
+	}
+	return raw;
+}
+
 export async function findInverseReferenceWindowBounded(
 	locator: RelatedLocatorFilter,
 	window: {
@@ -1284,7 +1296,7 @@ export async function findInverseReferenceWindowBounded(
 	const ownerCap = resolveBreakdownOwnerCap([locator], window.ownerCap);
 	const limit = hubWindowLimit(window.limit);
 	const place: HubWindowPlace = {
-		offset: window.offset ?? 0,
+		offset: validateHubOffset(window.offset, ownerCap),
 		sectionTipos: window.sectionTipos ?? 'all',
 	};
 	// the probe is narrowed like the page: a hub elsewhere is no hub for this window
@@ -1440,7 +1452,8 @@ async function hubPage(
 	place: HubWindowPlace = WHOLE_HUB,
 ): Promise<InverseReferenceLocatorHit[]> {
 	const window = Math.max(1, Math.floor(limit));
-	const offset = Math.max(0, Math.floor(place.offset));
+	const cap = resolveBreakdownOwnerCap([locator]);
+	const offset = validateHubOffset(place.offset, cap);
 	// every owner holds at least one matching locator: the first offset + window
 	// rows are among the first offset + window owners
 	const owners = await hubPageOwners(locator, offset + window, place.sectionTipos);

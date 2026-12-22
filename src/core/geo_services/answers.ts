@@ -30,6 +30,7 @@
  * prolog but sends UTF-8 bytes; the other providers send UTF-8.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { type GeoErrorCode, geoError } from './errors.ts';
 import {
 	GEO_ORIGINS,
@@ -54,24 +55,20 @@ export type GeoServiceResult =
 			readonly attribution: string;
 	  };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** The shape tests, one per `JsonShape`. */
 const SHAPE_CHECKS: Readonly<Record<JsonShape, (data: unknown) => boolean>> = Object.freeze({
 	array: (data) => Array.isArray(data),
-	object: (data) => isRecord(data),
+	object: (data) => isJsonObject(data),
 	features: (data) =>
-		isRecord(data) && data.type === 'FeatureCollection' && Array.isArray(data.features),
-	results: (data) => isRecord(data) && Array.isArray(data.results),
+		isJsonObject(data) && data.type === 'FeatureCollection' && Array.isArray(data.features),
+	results: (data) => isJsonObject(data) && Array.isArray(data.results),
 });
 
 /** The "nothing there" tests, one per `JsonNotFound`. */
 const NOT_FOUND_CHECKS: Readonly<Record<JsonNotFound, (data: unknown) => boolean>> = Object.freeze({
 	empty_features: (data) =>
-		isRecord(data) && Array.isArray(data.features) && data.features.length === 0,
-	error_key: (data) => isRecord(data) && Object.hasOwn(data, 'error'),
+		isJsonObject(data) && Array.isArray(data.features) && data.features.length === 0,
+	error_key: (data) => isJsonObject(data) && Object.hasOwn(data, 'error'),
 });
 
 /** An exception report, WMS or OWS, whatever its namespace prefix. */

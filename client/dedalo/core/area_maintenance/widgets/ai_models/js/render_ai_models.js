@@ -42,7 +42,7 @@
 *     total_bytes     : number   // bytes on disk for the whole store
 *   }
 *
-* The five states, exactly as the server means them (src/core/ai/model_store.ts):
+* The five states, exactly as the server means them (src/core/model_store/model_store.ts):
 *   ready       every required file present, and its size matches what was
 *               recorded when it was downloaded.
 *   unverified  present and plausible, but never size-checked — the NORMAL state

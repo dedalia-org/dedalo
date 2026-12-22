@@ -881,7 +881,9 @@ export const render_text_process_options = function(self, content_data) {
 *        Matches by {section_tipo, section_id, component_tipo}.
 *        Output: <span class="note"> [TITLE. BODY] </span>
 *        note_title is built by joining note.title[] with ' | '.
-*        The title is plain text (escaped); the body is rich text, sanitized on save.
+*        Each field renders by note.render_class[<field>] (the class of the component
+*        its ddo reads, set by the server): 'html' (rich text, sanitized on save)
+*        passes, anything else — or no class — is escaped.
 *
 *      LANG replacement
 *        Pattern: 'lang' — $6 in the replacement string = language label
@@ -1088,9 +1090,13 @@ export const render_default = function(self) {
 						return ''
 					}
 
-					// the title is a plain text field; the body is rich text, sanitized on save
-					const note_title	= escape_html([note.title ?? ''].flat().join(' | '))
-					const note_body		= render_value([note.body ?? ''].flat().join(' '), 'html')
+					// each field by the class of the component it reads (the server's
+					// note.render_class, P3-1): markup ONLY for rich text, which is
+					// sanitized on save; a ddo map pointing `body` at a plain-text field,
+					// or a note without the map, renders ESCAPED (render_value's default)
+					const render_class	= note.render_class || {}
+					const note_title	= render_value([note.title ?? ''].flat().join(' | '), render_class.title)
+					const note_body		= render_value([note.body ?? ''].flat().join(' '), render_class.body)
 
 					return '<span class="note"> ['+ [note_title, note_body].filter(Boolean).join('. ') +'] </span>'
 				}

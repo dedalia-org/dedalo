@@ -154,14 +154,19 @@ function terminalOutcome(job: BackgroundJob): { text: string; failed: boolean } 
 	return { text: `finished: ${outcome}`, failed };
 }
 
-/** Journal one terminal transition (audit S2-16: terminal states must be observable). */
-function logTerminalState(job: BackgroundJob, logDetail?: string): void {
+/**
+ * Journal one terminal transition (audit S2-16: terminal states must be observable). A
+ * job that threw passes the thrown VALUE: the log prints it whole (message, stack, cause)
+ * — it is never made text that could ride anything else (P2-23).
+ */
+function logTerminalState(job: BackgroundJob, thrown?: unknown): void {
 	const duration = job.startedAt !== undefined ? `${Date.now() - job.startedAt}ms` : '?ms';
 	const identity = `${job.tool}::${job.action} (job ${job.id}, user ${job.userId ?? '?'}, ${duration})`;
-	const { text, failed } = terminalOutcome(
-		logDetail === undefined ? job : { ...job, error: logDetail },
-	);
-	(failed ? console.error : console.log)(`[background jobs] ${identity} ${text}`);
+	const { text, failed } = terminalOutcome(job);
+	const line = `[background jobs] ${identity} ${text}`;
+	const write = failed ? console.error : console.log;
+	if (thrown === undefined) write(line);
+	else write(line, thrown);
 	// Bounded map (S3-62): evict the terminal record (with its full ToolResponse
 	// payload) after the polling grace period.
 	const evictionTimer = setTimeout(() => jobs.delete(job.id), TERMINAL_EVICT_AFTER_MS);
@@ -199,7 +204,9 @@ export function runAdmission(
 		// Never leave the hook's own rejection unhandled.
 		(returned as Promise<unknown>).then(
 			() => undefined,
-			() => undefined,
+			() => {
+				// swallow:cleanup discard rejection from disallowed async admit hook before throwing
+			},
 		);
 		throw new DedaloError('internal.invariant', {
 			message: 'admit hook returned a promise — admission is synchronous by contract',
@@ -355,9 +362,8 @@ export function scheduleBackground(
 				// LOG-ONLY (ERRORS_SPEC §2.2). Rethrowing the CONVERTED error keeps
 				// recordFailure's raw-text arm (error_taxonomy A6) for the AV workers
 				// it exists for — no handler of this executor reaches it. The log
-				// lines (here and the lane's) keep the full original message.
+				// lines (here and the lane's) print the original error whole.
 				const typed = toDedaloError(error);
-				const logMessage = error instanceof Error ? error.message : String(error);
 				job.error = wireMessage(typed);
 				// The user's STOP surfaced as a throw (the handler's cooperative
 				// abort) is the same event the lane records as 'stopped' — not a
@@ -365,7 +371,7 @@ export function scheduleBackground(
 				// the two job wires agree. A deadline / shutdown abort stays 'error'
 				// (an operator limit or a dying process is not the user's choice).
 				if (jobAbortInfo(signal)?.cause === 'stop') job.status = 'stopped';
-				logTerminalState(job, logMessage);
+				logTerminalState(job, error);
 				throw typed;
 			}
 		},

@@ -13,6 +13,7 @@
 	} from '../../common/js/utils/index.js'
 	import {when_in_dom,dd_request_idle_callback,set_tool_event} from '../../common/js/events.js'
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {instance_scope, render_scope_of} from '../../common/js/lifecycle.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {get_instance, get_all_instances} from '../../common/js/instances.js'
 	import '../../common/js/dd-modal.js'
@@ -400,7 +401,7 @@ export const ui = {
 					const component_label = ui.create_dom_element({
 						element_type	: 'div',
 						class_name		: 'label',
-						inner_html		: label
+						text_content	: label
 					})
 					fragment.appendChild(component_label)
 					wrapper.label = component_label
@@ -2490,10 +2491,19 @@ export const ui = {
 			return null
 		}
 
+		// the shortcut is owned like the button it clicks (P2-24). A CONTENT pass builds
+		// inside content_data, which its next pass replaces: that pass owns it. A FULL
+		// pass may build a wrapper-level button (a list section's buttons bar) that every
+		// later content pass — paginate, search — keeps: the instance owns it, and a
+		// button replaced by the next full pass lets go at its next key (set_tool_event).
+		const owner = (self.render_level==='content')
+			? render_scope_of(self, event_manager)
+			: instance_scope(self, event_manager)
 		for (const tool_event of tool_context.properties?.events || []) {
 			set_tool_event({
 				tool_event	: tool_event,
-				tool_button	: tool_button
+				tool_button	: tool_button,
+				scope		: owner
 			})
 		}
 

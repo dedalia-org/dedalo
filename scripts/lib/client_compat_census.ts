@@ -173,7 +173,7 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 	},
 	{
 		file: 'client/dedalo/core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js',
-		pattern: /\bcurrent_server\.(?:result|msg)\b/g,
+		pattern: /\bcurrent_server\.(?:result|msg|errors)\b/g,
 		reason:
 			"One row of the widget payload's `servers[]`: the probe writes `msg`/`errors`/`response_code`/`result` per server (src/core/area_maintenance/widgets/update_ontology.ts).",
 	},

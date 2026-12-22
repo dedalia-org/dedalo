@@ -29,7 +29,7 @@
  * it reads the next (one ceiling per file); a Zotero or MARC21 import resolves
  * the whole batch together (one ceiling per batch).
  *
- * THE REFUSAL is the operator's: `request.invalid_data` with a public sentence
+ * THE REFUSAL is the operator's: `request.invalid` (public disclosure) with a public sentence
  * naming the file, the count and the bound (and the key that raises it) —
  * nothing imported, the file can be split. Refused, never truncated: a cut
  * import would pass for the whole file.
@@ -86,7 +86,7 @@ export function importCeilingExceeded(
 	limit: number,
 ): DedaloError {
 	const sentence = importCeilingSentence(label, what, limit);
-	return new DedaloError('request.invalid_data', {
+	return new DedaloError('request.invalid', {
 		message: sentence,
 		publicMessage: sentence,
 		coordinates: { bound: what, limit },
@@ -179,9 +179,16 @@ function skipBareScalar(text: string, from: number): number {
 	return at;
 }
 
+const JSON_MAX_NESTING_DEPTH = 64;
+
+export const __test = { JSON_MAX_NESTING_DEPTH };
+
 function isScalarEnd(kind: number): boolean {
 	return kind === JsonChar.Delimiter || kind === JsonChar.Close;
 }
+
+/** Maximum JSON nesting depth enforced before JSON.parse (SEC7-150, matches SERVER_REQUEST_MAX_DEPTH). */
+/** Guard JSON nesting depth (SEC7-150). */
 
 /** One step per character class; each returns the index the scan resumes at. */
 const JSON_STEPS: readonly ((scan: JsonScan, at: number) => number)[] = [
@@ -189,6 +196,12 @@ const JSON_STEPS: readonly ((scan: JsonScan, at: number) => number)[] = [
 	(scan, at) => {
 		noteValue(scan);
 		scan.depth += 1;
+		if (scan.depth > JSON_MAX_NESTING_DEPTH) {
+			throw new DedaloError('request.invalid_data', {
+				message: `${scan.label}: JSON nesting depth exceeds ${JSON_MAX_NESTING_DEPTH}`,
+				publicMessage: `JSON nesting depth exceeds maximum (${JSON_MAX_NESTING_DEPTH})`,
+			});
+		}
 		return at + 1;
 	},
 	(scan, at) => {

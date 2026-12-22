@@ -51,7 +51,10 @@
 
 import { statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { getToolConfig } from '../../../src/core/tools/config.ts';
@@ -110,6 +113,12 @@ function invalidRequest(message: string): DedaloError {
 /** The tool's name — its config key in dd996 / dd1324. */
 const TOOL_NAME = 'tool_import_marc21';
 
+/**
+ * The run's per-file / per-record error list: an engine sentence, or a REPORT
+ * ISSUE (src/core/errors/report_issue.ts) for a caught failure — never its text.
+ */
+type ReportLines = (string | ReportIssue)[];
+
 /** Where an admin fixes the map — named by every config refusal. */
 const CONFIG_HOME = 'the Tools configuration (dd996) / register default (dd1633)';
 
@@ -156,10 +165,6 @@ export interface MarcConfig {
 
 type Refuse = (why: string) => never;
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** A refusal naming the entry (`#index` + its `info`) and the config home. */
 function entryRefusal(where: string): Refuse {
 	return (why) => {
@@ -192,7 +197,7 @@ function parseConditional(
 ): { subfield: string; value: string } | undefined {
 	const cond = raw.marc21_conditional;
 	if (cond === undefined) return undefined;
-	if (!isPlainObject(cond) || typeof cond.subfield !== 'string' || typeof cond.value !== 'string') {
+	if (!isJsonObject(cond) || typeof cond.subfield !== 'string' || typeof cond.value !== 'string') {
 		return refuse(`'marc21_conditional' must be {"subfield": "<code>", "value": "<text>"}`);
 	}
 	if (typeof raw.field !== 'string' || raw.field_multiple === true) {
@@ -240,7 +245,7 @@ function parseDataTable(
 ): Record<string, unknown[]> | undefined {
 	const table = raw[key];
 	if (table === undefined) return undefined;
-	if (!isPlainObject(table) || !Object.values(table).every(Array.isArray)) {
+	if (!isJsonObject(table) || !Object.values(table).every(Array.isArray)) {
 		return refuse(`'${key}' must be an object whose every value is a list (the stored data)`);
 	}
 	return table as Record<string, unknown[]>;
@@ -273,9 +278,9 @@ function parseTransforms(raw: Record<string, unknown>, refuse: Refuse): Partial<
 
 /** One `config.map` entry → a validated binding, or a refusal naming it. */
 function parseMapEntry(raw: unknown, index: number): MarcMapEntry {
-	const info = isPlainObject(raw) && typeof raw.info === 'string' ? ` ('${raw.info}')` : '';
+	const info = isJsonObject(raw) && typeof raw.info === 'string' ? ` ('${raw.info}')` : '';
 	const refuse = entryRefusal(`map entry #${index}${info}`);
-	if (!isPlainObject(raw)) return refuse('an entry must be an object');
+	if (!isJsonObject(raw)) return refuse('an entry must be an object');
 	const unknown = Object.keys(raw).filter((key) => !MAP_ENTRY_KEYS.has(key));
 	if (unknown.length > 0) refuse(`unknown key(s) ${unknown.map((k) => `'${k}'`).join(', ')}`);
 	optionalString(raw, 'info', refuse);
@@ -293,7 +298,7 @@ function parseMapEntry(raw: unknown, index: number): MarcMapEntry {
 
 /** The `id` entry's ddo_map code component (PHP `reset($id_item->ddo_map)`). */
 function parseIdTarget(map: readonly unknown[]): ImportCodeTarget | undefined {
-	const idEntry = map.find((entry) => isPlainObject(entry) && entry.name === 'id') as
+	const idEntry = map.find((entry) => isJsonObject(entry) && entry.name === 'id') as
 		| { ddo_map?: unknown }
 		| undefined;
 	const ddo = Array.isArray(idEntry?.ddo_map)
@@ -309,11 +314,11 @@ function parseIdSpec(main: unknown): MarcValueSpec | undefined {
 	if (main === undefined) return undefined;
 	const refuse = entryRefusal(`'main'`);
 	if (!Array.isArray(main)) return refuse(`'main' must be a list`);
-	const idEntry = main.find((e) => isPlainObject(e) && e.name === 'field_to_section_id') as
+	const idEntry = main.find((e) => isJsonObject(e) && e.name === 'field_to_section_id') as
 		| { value?: unknown }
 		| undefined;
 	if (idEntry === undefined) return undefined;
-	if (!isPlainObject(idEntry.value)) {
+	if (!isJsonObject(idEntry.value)) {
 		return refuse(`'field_to_section_id' needs a 'value' {"field": …, "subfield": …}`);
 	}
 	return parseSpec(idEntry.value, entryRefusal(`main 'field_to_section_id'`));
@@ -346,7 +351,7 @@ export function parseMarcConfig(config: Record<string, unknown>): MarcConfig {
 
 /** The client `tool_config.ddo_map` (the Values form's fields) — the only client config read. */
 function clientDdoMap(toolConfig: unknown): FormDdo[] {
-	const ddoMap = isPlainObject(toolConfig) ? toolConfig.ddo_map : undefined;
+	const ddoMap = isJsonObject(toolConfig) ? toolConfig.ddo_map : undefined;
 	return Array.isArray(ddoMap) ? (ddoMap as FormDdo[]) : [];
 }
 
@@ -400,13 +405,18 @@ export interface StagedMarcFile {
 	size: number;
 }
 
+function decodeUriComponentOrNull(raw: string): string | null {
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		// swallow:probe malformed percent encoding returns null
+		return null;
+	}
+}
+
 /** The client URI-encodes the display name (JSON/HTTP safety); a bare '%' is not an escape. */
 function decodedClientName(rawName: string): string {
-	try {
-		return decodeURIComponent(rawName);
-	} catch {
-		return rawName;
-	}
+	return decodeUriComponentOrNull(rawName) ?? rawName;
 }
 
 /** The staged file's size on disk, or null when it is not there. */
@@ -414,6 +424,7 @@ function stagedSize(path: string): number | null {
 	try {
 		return statSync(path).size;
 	} catch {
+		// swallow:probe missing staged file yields null size
 		return null;
 	}
 }
@@ -426,7 +437,7 @@ function stagedSize(path: string): number | null {
 function stageMarcEntry(
 	dir: string,
 	file: { name?: string; tmp_name?: string | null },
-	errors: string[],
+	errors: ReportLines,
 ): StagedMarcFile | null {
 	const name = decodedClientName(String(file.name ?? ''));
 	if (!name.toLowerCase().endsWith('.mrc')) return null;
@@ -436,7 +447,8 @@ function stageMarcEntry(
 		// tool's client; without one the legacy derivation refuses rather than guess.
 		path = resolveStagedFile(dir, name, file.tmp_name ?? null);
 	} catch (error) {
-		errors.push(`${name}: ${(error as Error).message}`);
+		// The thrown value goes to the log; the list carries its registered body (P2-23).
+		errors.push(reportIssue(error, { subsystem: TOOL_NAME, subject: name }));
 		return null;
 	}
 	if (path === null) {
@@ -451,12 +463,18 @@ function stageMarcEntry(
 	return { name, path, size };
 }
 
+/** Maximum number of entries accepted in options.files_data per request (SEC7-038). */
+const MAX_MARC_FILES_DATA = 64;
+
 /** Every `.mrc` entry of the batch, resolved and measured — nothing read yet. */
 function stageMarcBatch(
 	dir: string,
 	filesData: readonly { name?: string; tmp_name?: string | null }[],
-	errors: string[],
+	errors: ReportLines,
 ): StagedMarcFile[] {
+	if (filesData.length > MAX_MARC_FILES_DATA) {
+		throw invalidRequest(`Too many files in files_data (max ${MAX_MARC_FILES_DATA})`);
+	}
 	const staged: StagedMarcFile[] = [];
 	for (const file of filesData) {
 		const entry = stageMarcEntry(dir, file, errors);
@@ -488,7 +506,7 @@ function assertMarcBatchWithinCeiling(staged: readonly StagedMarcFile[]): void {
 async function readStagedMarc(
 	file: StagedMarcFile,
 	budget: number,
-	errors: string[],
+	errors: ReportLines,
 ): Promise<Uint8Array | null> {
 	try {
 		return await readBoundedBytes(file.path, file.name, budget);
@@ -509,7 +527,7 @@ export async function readMarcBatch(
 	staged: readonly StagedMarcFile[],
 	entries: readonly MarcMapEntry[],
 	idSpec: MarcValueSpec | undefined,
-	errors: string[],
+	errors: ReportLines,
 	/** The batch's import ceiling (a gate passes its own bounds). */
 	ceiling: ImportCeiling = openImportCeiling(),
 ): Promise<MarcMappedRecord[]> {
@@ -536,7 +554,7 @@ function mapMarcFile(
 	bytes: Uint8Array,
 	entries: readonly MarcMapEntry[],
 	idSpec: MarcValueSpec | undefined,
-	errors: string[],
+	errors: ReportLines,
 	ceiling: ImportCeiling,
 ): MarcMappedRecord[] {
 	const mapped: MarcMappedRecord[] = [];
@@ -550,21 +568,12 @@ function mapMarcFile(
 	return mapped;
 }
 
-async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
-	const o = ctx.options;
-	const sectionTipo = String(o.section_tipo ?? '');
-	const filesData = (o.files_data ?? []) as { name?: string; tmp_name?: string | null }[];
-	if (sectionTipo === '' || filesData.length === 0) {
-		throw invalidRequest('Missing section_tipo or files_data');
-	}
-	// The map is the SERVER's (dd996 over dd1633, per key) — never the client's.
-	const { entries, idSpec, idTarget } = parseMarcConfig(await getToolConfig(TOOL_NAME));
-	// THE CONFIG DECIDES HOW AN IDENTIFIER RESOLVES — never the value's shape
-	// (audit DATA-08). A config that says "match records by 907$a" but never says
-	// WHERE that code is stored cannot be honoured: the only two answers left are
-	// "create a duplicate for every record" and "use the control number as a
-	// section_id", and the second is the defect this refusal exists to end. So the
-	// run stops here, before a single file is read, naming what to author.
+/** Validate that the MARC21 config's identifier spec matches a code component in `sectionTipo`. */
+function assertMarcIdConfig(
+	sectionTipo: string,
+	idSpec: ReturnType<typeof parseMarcConfig>['idSpec'],
+	idTarget: ReturnType<typeof parseMarcConfig>['idTarget'],
+): void {
 	if (idSpec !== undefined && idTarget === undefined) {
 		throw invalidRequest(
 			`The marc21 config reads the record identifier from ${marcSpecLabel(idSpec)} ` +
@@ -580,6 +589,22 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				`another names an unrelated record; fix the ddo_map.`,
 		);
 	}
+}
+
+async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
+	const o = ctx.options;
+	const sectionTipo = String(o.section_tipo ?? '');
+	if (o.files_data !== undefined && !Array.isArray(o.files_data)) {
+		throw invalidRequest('files_data must be an array');
+	}
+	const filesData = (o.files_data ?? []) as { name?: string; tmp_name?: string | null }[];
+	if (sectionTipo === '' || filesData.length === 0) {
+		throw invalidRequest('Missing section_tipo or files_data');
+	}
+	// The map is the SERVER's (dd996 over dd1633, per key) — never the client's.
+	const { entries, idSpec, idTarget } = parseMarcConfig(await getToolConfig(TOOL_NAME));
+	// THE CONFIG DECIDES HOW AN IDENTIFIER RESOLVES — never the value's shape (audit DATA-08).
+	assertMarcIdConfig(sectionTipo, idSpec, idTarget);
 
 	// The Values form, read ONCE before any file is read or any record written: a
 	// refused form field (another section) writes nothing at all.
@@ -594,7 +619,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// CURRENT user id, so no payload can reach another user's staged uploads.
 	const dir = stagingDir(ctx.userId, String(o.key_dir ?? ''));
 
-	const errors: string[] = [];
+	const errors: ReportLines = [];
 	// Every .mrc entry resolved and MEASURED before a byte is read: a batch over
 	// the ceiling is refused here, having read and written nothing (RCD-23).
 	const staged = stageMarcBatch(dir, filesData, errors);
@@ -620,7 +645,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			await clearTemporalScratch(ctx.userId, 'tool_import_marc21');
 		} catch (error) {
-			console.warn('[tool_import_marc21] scratch clear failed:', (error as Error).message);
+			reportDegraded('tool_import_marc21', 'scratch_clear_failed', error);
 		}
 	}
 	// A per-file failure never fails the batch: the summary and both failure

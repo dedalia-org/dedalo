@@ -143,7 +143,7 @@ export const component_select = function(){
 * fails, the component is left empty (the local model is emptied to match) and
 * the function returns false — the previous value is gone. Merging both changes
 * into ONE rqo is not done here because the save handler's echo branch keys on
-* `changed_data[0].action` (src/core/api/handlers/dd_core_api.ts) and would stop
+* `changed_data[0].action` (src/core/api/handlers/dd_core_api/save.ts) and would stop
 * seeing the add.
 *
 * Default project assignment (based on user privileges) is handled server-side.

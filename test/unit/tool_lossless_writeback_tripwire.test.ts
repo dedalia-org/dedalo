@@ -387,6 +387,13 @@ else {
 					? { path: join(ROOT, 'client', 'dedalo', 'core', 'common', 'js', 'api_error.js') }
 					: undefined,
 			);
+			// The run's owner (P2-24): lifecycle.js is import-free too, so the REAL one is
+			// loaded — the same module the leg's own owner scope comes from.
+			build.onResolve({ filter: /core\/common\/js\/lifecycle\.js$/ }, (args) =>
+				importerIsToolLang(args.importer)
+					? { path: join(ROOT, 'client', 'dedalo', 'core', 'common', 'js', 'lifecycle.js') }
+					: undefined,
+			);
 			build.onResolve({ filter: /core\/common\/js\/render_api_error\.js$/ }, (args) =>
 				importerIsToolLang(args.importer)
 					? { path: 'render-api-error-stub', namespace: 'tool-lang-error-stub' }
@@ -399,6 +406,7 @@ else {
 			// The ONE escaper (C26, render_escape_tripwire): browser_translation.js renders
 			// its streaming overlay through render_value. It pulls util.js (DOM), so the
 			// stub answers the text as given — this leg judges the SAVE, never the overlay.
+			// escape_html is the token-restore escaper (P1-2): the real body, which is pure.
 			build.onResolve({ filter: /core\/common\/js\/utils\/render_escape\.js$/ }, (args) =>
 				importerIsToolLang(args.importer)
 					? { path: 'render-escape-stub', namespace: 'tool-lang-escape-stub' }
@@ -407,6 +415,7 @@ else {
 			build.onLoad({ filter: /.*/, namespace: 'tool-lang-escape-stub' }, () => ({
 				contents:
 					"export const render_value = (value) => String(value ?? '');\n" +
+					"export const escape_html = (value) => (value === null || value === undefined ? '' : String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;'));\n" +
 					"export const render_join = (values, separator) => (values ?? []).map((v) => String(v ?? '')).join(separator ?? '');\n",
 				loader: 'js',
 			}));
@@ -433,6 +442,8 @@ else {
 					'export const markdown_to_html = (markdown) => String(markdown);\n' +
 					"export const segment_markdown = (markdown) => String(markdown).split(/(?=<p>)/).filter(Boolean).map((text) => ({ text, sep: '' }));\n" +
 					'export const marks_in_text_nodes = (html, extract) => extract(String(html)).map((item) => item.mark);\n' +
+					// the text-node matcher (P1-2) walks a DOM; tags stripped is its text here
+					"export const text_node_matches = (html, pattern) => [...String(html).replace(/<[^>]*>/g, ' ').matchAll(pattern)].map((m) => m[0]);\n" +
 					// block_runner.js's own (browser_translation.js imports its BLOCK_ERROR_CODES)
 					'export const conform_emphasis = (source, output) => output;\n' +
 					'export const conform_delimiters = (source, output) => ({ text: output, deleted: [], excess: [] });\n' +
@@ -540,13 +551,17 @@ else {
 			const created: StubWorker[] = [];
 			globals.document = { createElement: () => fakeNode() };
 			globals.Worker = StubWorker;
+			// the run's owner: the tool's instance scope in the client (P2-24). The run holds
+			// the shared worker through it; the finally lets go of it.
+			const { create_scope } = await import('../../client/dedalo/core/common/js/lifecycle.js');
+			const owner = create_scope({ label: 'lossless_writeback' }) as { dispose: () => unknown };
 			try {
 				const { translate_component_browser, dispose_browser_worker } = await import(
 					'../../tools/tool_lang/js/browser_translation.js'
 				);
-				// the worker is a MODULE-LEVEL singleton (it caches the ~1.5 GB model), so a
-				// second run in this file would reuse the first run's stub and never construct
-				// one. dispose_browser_worker is the tool's own way of dropping it.
+				// the worker is SHARED across tools (it caches the ~1.5 GB model), so a second
+				// run in this file would reuse the first run's stub and never construct one.
+				// dispose_browser_worker is the fatal-reset door that drops it.
 				dispose_browser_worker();
 				const saves: unknown[] = [];
 				/** The target component: its live `data` (what the operator sees), the stored baseline, save and refresh. */
@@ -587,6 +602,7 @@ else {
 					// (tools_common/js/tool_common.js get_tool_label), which is what makes the
 					// English literals fire.
 					get_label: () => null,
+					owner_scope: owner,
 				});
 				// the orchestrator awaits get_json_langs before it builds the worker
 				await new Promise((done) => setTimeout(done, 20));
@@ -609,6 +625,7 @@ else {
 				);
 				return { saves, target, status, rejected, resolved };
 			} finally {
+				owner.dispose();
 				globals.document = savedDocument;
 				globals.Worker = savedWorker;
 			}
@@ -769,9 +786,14 @@ else {
 	 * saves. On other models it does not — `component_json.prototype.set_value` only stages
 	 * the value — which is what the `no-persist` verdict is for.
 	 *
+	 * `assemble_record(` is the core helper that saves a CREATED record's fields and rolls
+	 * the record back on a refused one (client/dedalo/core/common/js/record_assembly.js,
+	 * P2-25): a tool that assembles through it writes component values exactly as a
+	 * `.save(` would, so it is a door here — its saves live in core, outside the tool corpus.
+	 *
 	 * The SERVER doors are not listed: they are DERIVED (the writer closure, below).
 	 */
-	const CLIENT_DOORS = ['.save(', '.change_value(', '.set_value('];
+	const CLIENT_DOORS = ['.save(', '.change_value(', '.set_value(', 'assemble_record('];
 
 	/**
 	 * One (action, door) cell. The verdict lives HERE, never on the row: a new door on a
@@ -1469,20 +1491,19 @@ else {
 		// --- NEW RECORD -------------------------------------------------------
 		'tools/tool_export/js/export_user_presets.js :: create_new_export_preset': {
 			doors: {
-				'.save(': {
+				'assemble_record(': {
 					verdict: 'new-record',
-					sites: 3,
 					reason:
-						'three inserts (section tipo, owner, config blob) into the preset record this same function has just created. There is no prior value on that record for the write to replace.',
+						'three inserts (section tipo, owner, config blob) into the preset record this same function has just created, through record_assembly (P2-25: every answer judged, the record rolled back on a refusal). There is no prior value on that record for the write to replace.',
 				},
 			},
 		},
 		'tools/tool_print/js/print_layout_presets.js :: create_new_layout': {
 			doors: {
-				'.save(': {
+				'assemble_record(': {
 					verdict: 'new-record',
 					reason:
-						'writes the layout blob into the dd25 record created a few lines above (action:insert on a component of a brand-new section_id). Nothing stored is replaced.',
+						'writes the layout blob into the dd25 record created a few lines above (action:insert on a component of a brand-new section_id), through record_assembly (P2-25: judged, rolled back on a refusal). Nothing stored is replaced.',
 				},
 			},
 		},
@@ -1882,11 +1903,6 @@ else {
 			sites: 4,
 			reason:
 				'every site runs INSIDE page.evaluate: a browser-side import of a SERVED client URL (/dedalo/core/common/js/instances.js, tools_common/js/tool_common.js) in headless Chrome — not a server module, no matrix writer (same shape as tool_viewport_check).',
-		},
-		'scripts/update_probe_ui_proof.ts': {
-			sites: 1,
-			reason:
-				'inside page.evaluate: the browser imports the SERVED update_code_phases.js by URL to prove the served bytes — client code in headless Chrome, no matrix writer.',
 		},
 	};
 
@@ -2457,17 +2473,23 @@ else {
 			// A door token that matches nothing shrinks the census to silence. Each one is
 			// checked against the module that DEFINES it. (Server doors are derived from
 			// matrix_write.ts's exports and cannot be misspelled.)
-			expect(CLIENT_DOORS.length).toBe(3);
+			expect(CLIENT_DOORS.length).toBe(4);
 			const componentCommon = readFileSync(
 				join(ROOT, 'client/dedalo/core/component_common/js/component_common.js'),
 				'utf8',
 			);
+			const recordAssembly = readFileSync(
+				join(ROOT, 'client/dedalo/core/common/js/record_assembly.js'),
+				'utf8',
+			);
 			for (const door of CLIENT_DOORS) {
-				const name = door.slice(1, -1);
-				expect(
-					componentCommon.includes(`component_common.prototype.${name} =`),
-					`${door} is not a component_common write door any more`,
-				).toBe(true);
+				// a method door ('.save(') is a component_common prototype method; a function
+				// door ('assemble_record(') is the record_assembly export that saves through it
+				const name = door.replace(/^\./, '').slice(0, -1);
+				const defined = door.startsWith('.')
+					? componentCommon.includes(`component_common.prototype.${name} =`)
+					: recordAssembly.includes(`export const ${name} =`) && /\.save\(/.test(recordAssembly);
+				expect(defined, `${door} is not a client write door any more`).toBe(true);
 			}
 		});
 

@@ -23,6 +23,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { statePathOf } from '../resolve/server_state.ts';
+import { probeFailureSentence } from './install_probe_failure.ts';
 import {
 	type InstallState,
 	installRunDir,
@@ -76,7 +77,9 @@ export function engineInstalledHere(): string[] {
 	try {
 		state = readStateFile();
 	} catch (error) {
-		return [(error as Error).message, ...sealed];
+		// The record's refusal is its own vetted sentence (run_files_core runFileRefusal);
+		// anything else, the probe sentence — the raw text to its log file (P2-23).
+		return [probeFailureSentence('install record', error), ...sealed];
 	}
 	if (state === null || state.outcome === 'in_progress') return sealed;
 	const dir = installRunDir();

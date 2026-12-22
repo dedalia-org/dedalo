@@ -140,12 +140,13 @@ describe('resolveEmbedDocs', () => {
 		// the deep target dd810 (its MAIN locator entries contribute no text) —
 		// the host itself is egress-checked separately as the passage's section.
 		expect(spa!.contributors).toEqual([
-			{ componentTipo: 'test140', sectionTipos: [SECTION], gated: [] },
+			{ componentTipo: 'test140', sectionTipos: [SECTION], gated: [], targetRecords: [] },
 			// the DECLARED nested dd812 @ dd810 is recorded for the retrieval ACL (RCY-087)
 			{
 				componentTipo: 'test138',
 				sectionTipos: ['dd810'],
 				gated: [{ sectionTipo: 'dd810', componentTipo: 'dd812' }],
+				targetRecords: [{ sectionTipo: 'dd810', sectionId: 7 }],
 			},
 		]);
 	});
@@ -209,7 +210,7 @@ describe('resolveEmbedDocs', () => {
 		expect(docs.map((d) => d.lang)).toEqual(['lg-spa']);
 		expect(docs[0]!.text).toBe('## Título\nSolo español');
 		expect(docs[0]!.contributors).toEqual([
-			{ componentTipo: 'test140', sectionTipos: [SECTION], gated: [] },
+			{ componentTipo: 'test140', sectionTipos: [SECTION], gated: [], targetRecords: [] },
 		]);
 	});
 

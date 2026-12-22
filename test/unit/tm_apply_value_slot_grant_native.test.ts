@@ -166,7 +166,7 @@ async function applyAsReader(id: number, tm: number) {
 beforeAll(async () => {
 	await assertTestDatabase('tm_apply_value_slot_grant_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(MAIN)).toEqual([SLOT]);
 	await installAclIdentityFixture();
 }, 60_000);

@@ -24,7 +24,7 @@
 // imports (module Service Worker — registered with {type:'module'} by login.js
 // run_service_worker; the shared transport is what data_manager.js and
 // worker_cache.js use too, so there is no third copy of the request algorithm)
-	import {response_data} from './common/js/api_error.js'
+	import {client_failure, response_data} from './common/js/api_error.js'
 	import {fetch_api} from './common/js/api_transport.js'
 
 
@@ -54,7 +54,7 @@ const api_request = async (options) => {
 	)
 	if (api_error) {
 		console.error('[sw] API request failed:', api_error.code, api_error.message, api_error)
-		return {ok:false, error:api_error}
+		return client_failure(api_error)
 	}
 	return json
 }//end api_request

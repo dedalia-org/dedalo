@@ -579,10 +579,10 @@ describe('RCX-097 review: an unjudgeable section is held drift', () => {
 	 * (which asks the same resolver) is untouched.
 	 */
 	async function withUnjudgeableScratch(body: () => Promise<void>): Promise<void> {
-		const realResolve = resolverModule.getMatrixTableFromTipo;
+		const realResolve = resolverModule.findRecordTable;
 		const realReconcile = counterReconcileModule.reconcileCountersWithMedia;
 		let armed = false;
-		const resolveSpy = spyOn(resolverModule, 'getMatrixTableFromTipo').mockImplementation(
+		const resolveSpy = spyOn(resolverModule, 'findRecordTable').mockImplementation(
 			async (tipo: string) => {
 				if (armed && tipo === TIPO) throw new Error('zz injected judge failure');
 				return realResolve(tipo);
@@ -646,10 +646,10 @@ describe('RCX-097 review: an unjudgeable section is held drift', () => {
 
 	test('a section no longer countable at APPLY writes nothing and is never counted applied (own scratch root)', async () => {
 		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
-		const realResolve = resolverModule.getMatrixTableFromTipo;
+		const realResolve = resolverModule.findRecordTable;
 		let calls = 0;
 		// Call 1 (judge) resolves the real table; call 2 (apply) finds none.
-		const spy = spyOn(resolverModule, 'getMatrixTableFromTipo').mockImplementation(
+		const spy = spyOn(resolverModule, 'findRecordTable').mockImplementation(
 			async (tipo: string) => {
 				if (tipo === TIPO && ++calls >= 2) return null;
 				return realResolve(tipo);

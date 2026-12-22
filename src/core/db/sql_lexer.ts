@@ -23,7 +23,7 @@
  * statement executes NOW.
  */
 
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 
 /** How a `"…"` quoted identifier is rendered in the stripped text. */
 export type QuotedIdentifierMode =

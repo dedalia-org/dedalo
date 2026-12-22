@@ -28,6 +28,7 @@
  * must not, itself, mark the record modified-now.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { AUDIT_TIPOS } from '../../concepts/section.ts';
 import { readMatrixRecord } from '../../db/matrix.ts';
 import { updateMatrixRecord } from '../../db/matrix_write.ts';
@@ -40,10 +41,6 @@ export interface RecordMetadataPatch {
 	createdDate?: string;
 	/** The users-section id of the record's author. */
 	createdByUserId?: number;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** A dd_date {year, month, day, …} → the 'YYYY-MM-DD HH:MM:SS' the `data` column stores. */
@@ -66,8 +63,8 @@ export function ddDateToDbTimestamp(date: Record<string, unknown>): string | nul
  */
 export function metadataPatchFromAuditValue(tipo: string, value: unknown): RecordMetadataPatch {
 	const first = Array.isArray(value) ? value[0] : undefined;
-	if (!isObject(first)) return {};
-	if (tipo === AUDIT_TIPOS.createdDate && isObject(first.start)) {
+	if (!isJsonObject(first)) return {};
+	if (tipo === AUDIT_TIPOS.createdDate && isJsonObject(first.start)) {
 		const stamp = ddDateToDbTimestamp(first.start);
 		return stamp === null ? {} : { createdDate: stamp };
 	}

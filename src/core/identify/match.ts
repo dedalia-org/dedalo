@@ -45,10 +45,11 @@
  */
 
 import { buildLocatorLookupKey, type Locator } from '../concepts/locator.ts';
+import type { SqoFilterNode } from '../concepts/sqo.ts';
 import { runWithRecordMemo } from '../db/record_memo.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildSearchSql } from '../search/sql_assembler.ts';
-import type { Principal } from '../security/permissions.ts';
+import { getPermissions, type Principal } from '../security/permissions.ts';
 import { scopeRecordHits } from '../security/record_scope.ts';
 import { type ComponentGrant, criterionReadableOn } from './component_access.ts';
 import { criteriaToFilter, criterionToSqoLeaf } from './criteria.ts';
@@ -395,27 +396,33 @@ async function findPool(
 	principal: Principal,
 ): Promise<CandidateRecord[]> {
 	const required = profile.criteria.filter((criterion) => criterion.required);
-	const anyOf = identifyingCriteria(profile)
+	const anyOf: SqoFilterNode[] = identifyingCriteria(profile)
 		.map((criterion) => {
 			const value = seedValues.get(criterion.id);
 			return value === undefined || value === null ? null : criterionToSqoLeaf(criterion, value);
 		})
-		.filter((leaf): leaf is object => leaf !== null);
+		.filter((leaf): leaf is SqoFilterNode => leaf !== null);
 
 	// Nothing to search on: the seed records none of its identifying features.
 	if (anyOf.length === 0) return [];
 
 	const requiredFilter = criteriaToFilter(required, seedValues);
-	const filter =
+	const filter: SqoFilterNode =
 		requiredFilter === null ? { $or: anyOf } : { $and: [requiredFilter, { $or: anyOf }] };
 
+	// SEC7-129: narrow profile.sectionTipos to sections this principal may read before SQL pool search.
+	const readableSections: string[] = [];
+	for (const st of profile.sectionTipos) {
+		if ((await getPermissions(principal, st, st)) >= 1) readableSections.push(st);
+	}
+	if (readableSections.length === 0) return [];
 	const pool = await buildSearchSql(
 		{
-			section_tipo: profile.sectionTipos,
+			section_tipo: readableSections,
 			limit: poolCap,
 			offset: 0,
 			filter,
-		} as never,
+		},
 		// The projects filter runs ONLY when the assembler is given a principal.
 		// Omitting the options object (as this did) silently made every pool an
 		// unscoped internal search — the cap was the only thing bounding it.
@@ -722,10 +729,10 @@ async function matchWithinReadScope(input: MatchInput): Promise<MatchReport> {
 		(candidate) =>
 			!(candidate.sectionTipo === seed.sectionTipo && candidate.sectionId === seed.sectionId),
 	);
-	// `moreAvailable` stays a statement about the CAP, measured before the ACL:
-	// it means "the cap stopped us", not "there are more you may see".
-	const moreAvailable = pool.length > poolCap;
-	const readable = await filterAccessible(principal, pool.slice(0, poolCap));
+	// SEC7-129: compute moreAvailable after ACL filtering so it never leaks ungranted pool size.
+	const allReadable = await filterAccessible(principal, pool);
+	const moreAvailable = allReadable.length > poolCap;
+	const readable = allReadable.slice(0, poolCap);
 	const scored: MatchResult[] = [];
 	for (const candidate of readable) {
 		const result = await scoreCandidate(

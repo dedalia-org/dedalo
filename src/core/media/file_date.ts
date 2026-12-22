@@ -36,6 +36,7 @@ import { dirname } from 'node:path';
 import { config } from '../../config/config.ts';
 import { identifyAvailable, runIdentify } from './engine/binaries.ts';
 import { probeFormat } from './engine/ffmpeg.ts';
+import { sceneToken } from './engine/scene.ts';
 import { runBinary } from './engine/spawn.ts';
 
 export {
@@ -227,15 +228,17 @@ async function imageDate(filePath: string): Promise<DdDate | null> {
 	// `runIdentify` (engine/binaries.ts), never a bare spawn: this reads a file the
 	// user just uploaded, and ImageMagick picks its coder from the CONTENT, so the
 	// hardened policy.xml has to be loaded here exactly as it is for a conversion.
+	// SEC7-033: `-ping` and representative scene avoid full multi-scene pixel decodes twice per image import.
+	const target = sceneToken(filePath, 'representative');
 	const exif = (
 		await runIdentify(
-			['-quiet', '-format', '%[EXIF:DateTimeOriginal]', filePath],
+			['-ping', '-quiet', '-format', '%[EXIF:DateTimeOriginal]', target],
 			dirname(filePath),
 		)
 	).stdout.trim();
 	if (exif !== '') return parseIdentifyDateTimeOriginal(exif);
 	const modify = (
-		await runIdentify(['-quiet', '-format', '%[date:modify]', filePath], dirname(filePath))
+		await runIdentify(['-ping', '-quiet', '-format', '%[date:modify]', target], dirname(filePath))
 	).stdout.trim();
 	if (modify !== '') return parseIdentifyDateModify(modify);
 	return null;

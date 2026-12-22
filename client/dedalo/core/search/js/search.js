@@ -1042,6 +1042,11 @@ search.prototype.get_component_instance = async function(options) {
 			// 	mode			: 'search',
 			// 	permissions		: 2
 			// }
+		// SEC7-163: reject untrusted drag-and-drop or shared preset models before dynamic import().
+			if (typeof model !== 'string' || !/^component_[a-z0-9_]+$/.test(model)) {
+				console.error('Ignored search component, invalid model identifier:', model, component_tipo)
+				return null
+			}
 		// instance
 			const component_options = {
 				key				: key,

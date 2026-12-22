@@ -20,12 +20,18 @@
 import { segments_to_html as segmentsToHtml } from '../../../tools/tool_transcription/transcribers/lib/paragraphs.js';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import type { Principal } from '../security/permissions.ts';
 // The ONE transcript formatter, shared verbatim with the browser engine (plain
 // ESM, no build step — see segmentsToTcText).
 import { fetchGuardedText, isSsrfRefusal } from '../security/ssrf_guard.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
-import { localAsrProvider, localAsrStatusProvider } from './transcription_local_asr.ts';
+import {
+	INVALID_TRANSCRIBER_URL,
+	localAsrProvider,
+	localAsrStatusProvider,
+	TRANSCRIBER_FAILURE,
+} from './transcription_local_asr.ts';
 
 /**
  * The engine name of the institution's own on-premise recognition box. One
@@ -114,9 +120,10 @@ export const babelTranscriberProvider: TranscriberProvider = async (req) => {
 		}
 		return { ok: true, pid, msg: 'ok' };
 	} catch (error) {
-		// The guard's own text names the address it refused — an oracle on the
-		// wire, and not the `msg` this door has always published.
-		const msg = isSsrfRefusal(error) ? 'invalid transcriber URL' : (error as Error).message;
+		// The guard's refusal keeps its published sentence; any other thrown value
+		// goes to the log, its outcome carries the registered sentence (P2-23).
+		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
+		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
 		return { ok: false, msg };
 	}
 };
@@ -311,9 +318,9 @@ export const babelTranscriberStatusProvider: TranscriberStatusProvider = async (
 		const body = JSON.parse(rawBody) as { result?: unknown };
 		return body.result ?? null;
 	} catch (error) {
-		// The guard's own text names the address it refused — an oracle on the
-		// wire, and not the `msg` this door has always published.
-		const msg = isSsrfRefusal(error) ? 'invalid transcriber URL' : (error as Error).message;
+		// Same as the submit: the guard's sentence, or the logged value's registered one.
+		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
+		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
 		return { ok: false, msg };
 	}
 };

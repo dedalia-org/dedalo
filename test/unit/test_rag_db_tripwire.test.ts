@@ -130,7 +130,7 @@ import {
 	testRagGuardArmed,
 	writeTestRagDatabaseMarker,
 } from '../../src/ai/rag/test_rag_db.ts';
-import { deleteRecordChunks, ragSql } from '../../src/ai/rag/vector_store.ts';
+import { deleteRecordChunks, __test as vectorStoreTest } from '../../src/ai/rag/vector_store.ts';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { NEW_IN_V7 } from '../../src/config/migration_map.ts';
 import { readString } from '../../src/config/readers.ts';
@@ -142,6 +142,8 @@ import {
 	writePathSourceFiles,
 	writePathSources,
 } from '../helpers/write_path_corpus.ts';
+
+const { ragPool } = vectorStoreTest;
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (file: string): string => readFileSync(join(REPO_ROOT, file), 'utf-8');
@@ -330,13 +332,17 @@ function lineOf(source: string, index: number): number {
  * about what the function DOES, never "it looked safe". STALENESS IS FAILURE.
  */
 const EXEMPT_DOORS: Readonly<Record<string, string>> = {
-	// One entry: every OTHER function of the store that carries a statement asks
-	// the guard first. The map stays
+	// Every OTHER function of the store that carries a statement asks the guard
+	// first. The map stays
 	// because the alternative to an exemption WITH a reason is an exemption in
 	// someone's head. `deleteRecord` is not listed — it carries no statement at
 	// all (it is one call to `deleteRecordChunks`), so the classifier never
 	// classifies it as a door and an entry here would be stale on arrival; the
 	// delegation is asserted on its own below.
+	provisionPartition:
+		'A HELPER (audit P3-22): the one rag_create_model_partition call, its dimension refusal typed. ' +
+		'Reached only from ensureModelPartitionTyped and upsertEmbeddingRows, each of which asks the guard ' +
+		"under its OWN name first; it runs on the caller's transaction, which the guard does not take.",
 	runDense:
 		'READ-ONLY (RCX-158): opens a transaction only so two set_config(…, true) calls — ' +
 		'hnsw.ef_search and hnsw.iterative_scan — are LOCAL to the one dense SELECT it runs; ' +
@@ -365,10 +371,9 @@ describe('rule 1 — the write-door inventory is derived', () => {
 		).toContain('UPSERT_ROW_SQL');
 		const names = WRITE_DOORS.map((fn) => fn.name);
 		for (const door of [
-			'ensureModelPartition',
-			'replaceRecordChunks',
 			'deleteRecordChunks',
-			'ensureModelPartitionTyped',
+			'ensureRagSchema',
+			'provisionPartition',
 			'upsertEmbeddingRows',
 			'deleteStale',
 			'deleteRecordModality',
@@ -460,7 +465,7 @@ describe('rule 1 — the write-door inventory is derived', () => {
 		}
 		expect(
 			offenders,
-			`These vector-store functions write without asking '${TEST_RAG_MARKER_TABLE}' first. Call await assertTestRagDatabase(ragSql, '<door>') before the statement, or add an entry to EXEMPT_DOORS saying what the function does instead: ${offenders.join(', ')}`,
+			`These vector-store functions write without asking '${TEST_RAG_MARKER_TABLE}' first. Call await assertTestRagDatabase(ragPool(), '<door>') before the statement, or add an entry to EXEMPT_DOORS saying what the function does instead: ${offenders.join(', ')}`,
 		).toEqual([]);
 	});
 
@@ -515,11 +520,13 @@ describe('rule 1 — the write-door inventory is derived', () => {
 			(file) =>
 				file !== VECTOR_STORE &&
 				file !== GUARD_MODULE &&
-				/import\s*(?:type\s*)?\{[^}]*\bragSql\b[^}]*\}/.test(stripComments(read(file))),
+				/import\s*(?:type\s*)?\{[^}]*\b(?:ragSql|ragPool|__test)\b[^}]*\}\s*from\s*['"][^'"]*vector_store(?:\.ts)?['"]/.test(
+					stripComments(read(file)),
+				),
 		);
 		expect(
 			holders,
-			`Only ${VECTOR_STORE} may hold the RAG pool — a module that imports \`ragSql\` writes outside every door this gate derives: ${holders.join(', ')}`,
+			`Only ${VECTOR_STORE} may hold the RAG pool — a module that imports \`ragSql\`, \`ragPool\`, or \`__test\` from vector_store writes outside every door this gate derives: ${holders.join(', ')}`,
 		).toEqual([]);
 	});
 });
@@ -873,7 +880,7 @@ describe('rule 4 — this run is armed, on a marked vector database', () => {
 		// Not "the key is set" and not "the options object says so": the pool is
 		// built once at import from `buildRagSqlOptions()`, and the only proof
 		// that the seam actually moved it is the connection's own answer.
-		const rows = (await ragSql.unsafe('SELECT current_database() AS live', [])) as {
+		const rows = (await ragPool().unsafe('SELECT current_database() AS live', [])) as {
 			live: string;
 		}[];
 		const seam = testRagDatabaseName();
@@ -883,7 +890,7 @@ describe('rule 4 — this run is armed, on a marked vector database', () => {
 
 	test('that database carries the marker, and a REAL write door completes on it', async () => {
 		expect(
-			await ragDatabaseIsMarked(ragSql),
+			await ragDatabaseIsMarked(ragPool()),
 			`the suite vector database carries no '${TEST_RAG_MARKER_TABLE}' row — build it with 'bun run test:db:setup'`,
 		).toBe(true);
 		// The positive direction on a REAL door of the store: it passes the guard

@@ -66,7 +66,11 @@ import { currentRequestContext } from './request_context.ts';
  *    relation_core.ts expandPortalLocator; an ordinary portal is not record-scoped
  *    by this rule and is not checked);
  *  - a frame bag read from a SIBLING section's record (relation_core.ts
- *    frameBagRecord, RCZ-026): another record's dataframe entries.
+ *    frameBagRecord, RCZ-026): another record's dataframe entries;
+ *  - an OPTION LIST enumerated outside the assembler (Q5.9, P2-4): the projects
+ *    picker/datalist and list value (filter_projects.ts getUserAuthorizedProjects)
+ *    — every dd153 label/id it offers. Every record-option shape is classified in
+ *    record_scope_doors.ts OPTION_EMITTER_POSTURE.
  */
 export const SCOPE_CHECKED_EMITTERS = [
 	'ts_object.buildNodeData',
@@ -76,10 +80,27 @@ export const SCOPE_CHECKED_EMITTERS = [
 	'relation_index.emitRelatedListChildren',
 	'relation_core.expandPortalLocator',
 	'relation_core.frameBagRecord',
+	'filter_projects.authorized_projects',
 ] as const;
 
 /** One of {@link SCOPE_CHECKED_EMITTERS}. */
 export type ScopeCheckedEmitter = (typeof SCOPE_CHECKED_EMITTERS)[number];
+
+/**
+ * The checked emitters whose predicate is NOT scopeRecords — they admit for
+ * themselves ({@link admitForEmitter}) and are judged ONLY against that own
+ * admission: a record another door's scopeRecords admitted in the same request
+ * never admits it here (the projects picker offers MEMBERSHIP ∩ dd478, which a
+ * readable dd153 record is not). Closed.
+ */
+export const OWN_JUDGE_EMITTERS = ['filter_projects.authorized_projects'] as const;
+
+/** One of {@link OWN_JUDGE_EMITTERS}. */
+export type OwnJudgeEmitter = (typeof OWN_JUDGE_EMITTERS)[number];
+
+function isOwnJudgeEmitter(door: ScopeCheckedEmitter): door is OwnJudgeEmitter {
+	return (OWN_JUDGE_EMITTERS as readonly string[]).includes(door);
+}
 
 /** The per-request ledger the dispatch door creates (mutable on purpose — see the header). */
 export interface RecordScopeLedger {
@@ -93,6 +114,12 @@ export interface RecordScopeLedger {
 	recordless?: string;
 	/** Section tipo → the ids the predicate admitted (filled only while armed). */
 	readonly admitted: Map<string, Set<number>>;
+	/**
+	 * Own-judge emitter → section tipo → the ids THAT emitter's own predicate
+	 * admitted ({@link admitForEmitter}; filled only while armed, created on first
+	 * use). Read by that emitter's check alone — never by another emitter's.
+	 */
+	emitterAdmitted?: Map<string, Map<string, Set<number>>>;
 	/**
 	 * The request's principal is a global admin bound by their OWN dd478 list
 	 * (RCZ-296, the RCY-163 class): judged like any scoped principal. Set by the
@@ -154,6 +181,31 @@ export function admitRecords(sectionTipo: string, sectionIds: Iterable<unknown>)
 	for (const id of sectionIds) ids.add(Number(id));
 }
 
+/**
+ * An OWN-JUDGE emitter ({@link OWN_JUDGE_EMITTERS}) admits for ITSELF: its judge,
+ * written apart from the code that builds the list, records what it admits here,
+ * and only `door`'s check reads it. The ids never reach the shared `admitted`
+ * set, so they pre-admit nothing to an emitter that needs scopeRecords; and the
+ * shared set admits nothing to `door`. Recorded only while armed.
+ */
+export function admitForEmitter(
+	door: OwnJudgeEmitter,
+	sectionTipo: string,
+	sectionIds: Iterable<unknown>,
+): void {
+	const ledger = currentLedger();
+	if (ledger === undefined || !scopeGuardArmed()) return;
+	ledger.emitterAdmitted ??= new Map();
+	let bySection = ledger.emitterAdmitted.get(door);
+	if (bySection === undefined) {
+		bySection = new Map();
+		ledger.emitterAdmitted.set(door, bySection);
+	}
+	const ids = bySection.get(sectionTipo) ?? new Set<number>();
+	bySection.set(sectionTipo, ids);
+	for (const id of sectionIds) ids.add(Number(id));
+}
+
 /** Rows carrying `section_tipo` + `section_id` (an assembler result) — admitted pairwise. */
 export function admitRecordRows(rows: readonly unknown[]): void {
 	if (currentLedger() === undefined || !scopeGuardArmed()) return;
@@ -208,7 +260,8 @@ export async function isRestrictedAdmin(
 
 /**
  * THE EMITTER CHECK: refuse to emit `sectionTipo/sectionId` unless the one
- * predicate admitted it in this request. `door` names the emitter for the
+ * predicate admitted it in this request (for an own-judge emitter: its own
+ * judge did — {@link admitForEmitter}, and nothing else counts). `door` names the emitter for the
  * operator line. Inert outside a judged request (header).
  */
 export function assertEmissionScoped(
@@ -218,11 +271,27 @@ export function assertEmissionScoped(
 ): void {
 	const ledger = judgedRequest();
 	if (ledger === null) return;
-	if (ledger.admitted.get(sectionTipo)?.has(Number(sectionId)) === true) return;
+	if (admittedFor(ledger, door, sectionTipo, Number(sectionId))) return;
 	throw new DedaloError('internal.invariant', {
 		message: `${door}: emitted ${sectionTipo}/${Number(sectionId)} without the record-scope predicate admitting it (security/record_scope.ts scopeRecords)`,
 		coordinates: { door, section_tipo: sectionTipo, section_id: Number(sectionId) },
 	});
+}
+
+/**
+ * Did `door`'s predicate admit the record? An own-judge emitter reads ONLY its own
+ * admission ({@link admitForEmitter}); every other emitter the shared one.
+ */
+function admittedFor(
+	ledger: RecordScopeLedger,
+	door: ScopeCheckedEmitter,
+	sectionTipo: string,
+	sectionId: number,
+): boolean {
+	const admitted = isOwnJudgeEmitter(door)
+		? ledger.emitterAdmitted?.get(door)?.get(sectionTipo)
+		: ledger.admitted.get(sectionTipo);
+	return admitted?.has(sectionId) === true;
 }
 
 /**

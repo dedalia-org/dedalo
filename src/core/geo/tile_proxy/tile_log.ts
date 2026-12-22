@@ -27,7 +27,7 @@
  * first); `clearTileLogForTests` empties it for gate isolation. The clock is a parameter.
  */
 
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 
 /** A distinct line is written at most once in this long. */
 const WINDOW_MS = 60_000;

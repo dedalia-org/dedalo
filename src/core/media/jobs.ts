@@ -61,16 +61,17 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
-import { readFile, stat, unlink } from 'node:fs/promises';
+import { readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { runDetachedFromTransaction } from '../db/postgres.ts';
 import { toDedaloError, toStructuredErr, wireMessage } from '../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
 import type { ApiErrorBody } from '../errors/schema.ts';
+import { emit } from '../log/emit.ts';
 import {
 	currentApplicationLang,
 	currentDataLang,
@@ -112,6 +113,16 @@ import {
 	TEST_PROCESSES_MARKER,
 	testProcessesDirFor,
 } from './test_media_root.ts';
+
+function isPersistedJobRecord(value: unknown): value is JobRecord {
+	return (
+		typeof value === 'object' &&
+		value !== null &&
+		!Array.isArray(value) &&
+		typeof (value as { id?: unknown }).id === 'string' &&
+		Array.isArray((value as { errors?: unknown }).errors)
+	);
+}
 
 /** A job's lifecycle status. */
 export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'interrupted' | 'stopped';
@@ -323,13 +334,19 @@ const RESERVED_OPERATOR_SLOTS: Record<JobLane, number> = {
  *                  user can stop it.
  */
 const DEFAULT_LANE_DEADLINES_MS: Record<JobLane, number> = {
-	media: 0,
+	media: 6 * 60 * 60 * 1000,
 	transcription: 4 * 60 * 60 * 1000,
 	rag: 60 * 60 * 1000,
 	maintenance: 6 * 60 * 60 * 1000,
 	export: 0,
 	export_file: 0,
 };
+
+/** Per-user and total queue depth caps for the media lane (SEC7-035). */
+const MAX_MEDIA_JOBS_PER_USER = 8;
+const MAX_MEDIA_QUEUE_DEPTH = 32;
+
+export const __test = { MAX_MEDIA_JOBS_PER_USER, MAX_MEDIA_QUEUE_DEPTH };
 
 /** Read a lane budget from its operator key, falling back to the shipped default. */
 function laneBudgetFromEnv(key: string, lane: JobLane): number {
@@ -821,6 +838,33 @@ export function jobFilePath(id: string): string {
  * in-memory registry is authoritative, and a listing that cannot be taken must
  * degrade the discovery, never break the request asking for it.
  */
+function tryReaddirSync(dir: string): string[] | null {
+	try {
+		return readdirSync(dir);
+	} catch {
+		// swallow:probe unreadable processes directory returns null
+		return null;
+	}
+}
+
+async function tryReaddirAsync(dir: string): Promise<string[] | null> {
+	try {
+		return await readdir(dir);
+	} catch {
+		// swallow:probe unreadable processes directory returns null
+		return null;
+	}
+}
+
+async function tryStatMtimeAsync(file: string): Promise<number | null> {
+	try {
+		return (await stat(file)).mtimeMs;
+	} catch {
+		// swallow:probe missing job pfile returns null
+		return null;
+	}
+}
+
 function persistedJobIds(): string[] {
 	const dir = processesDir();
 	const now = Date.now();
@@ -831,17 +875,35 @@ function persistedJobIds(): string[] {
 	if (mirrorScan !== null && mirrorScan.dir === dir && now - mirrorScan.at < MIRROR_SCAN_TTL_MS) {
 		return mirrorScan.ids;
 	}
-	let names: string[];
-	try {
-		names = readdirSync(dir);
-	} catch {
-		return [];
-	}
+	const names = tryReaddirSync(dir);
+	if (names === null) return [];
 	const ids = names
 		.filter((name) => name.endsWith('.json'))
 		.map((name) => name.slice(0, -'.json'.length));
 	mirrorScan = { dir, at: now, ids };
 	return ids;
+}
+
+/** Async sibling of {@link persistedJobIds} (SEC7-139: avoids sync readdirSync on request paths). */
+async function persistedJobIdsAsync(): Promise<string[]> {
+	const dir = processesDir();
+	const now = Date.now();
+	if (mirrorScan !== null && mirrorScan.dir === dir && now - mirrorScan.at < MIRROR_SCAN_TTL_MS) {
+		return mirrorScan.ids;
+	}
+	const names = await tryReaddirAsync(dir);
+	if (names === null) return [];
+	const ids = names
+		.filter((name) => name.endsWith('.json'))
+		.map((name) => name.slice(0, -'.json'.length));
+	mirrorScan = { dir, at: now, ids };
+	return ids;
+}
+
+/** Async sibling of {@link pfileTouchedSince} (SEC7-139). */
+async function pfileTouchedSinceAsync(id: string, since: number): Promise<boolean> {
+	const mtimeMs = await tryStatMtimeAsync(jobFilePath(id));
+	return mtimeMs !== null && mtimeMs >= since;
 }
 
 /** Whether a job's pfile was written or beaten at or after `since` (wall ms). */
@@ -1952,6 +2014,21 @@ export class MediaJobManager {
 		);
 	}
 
+	private seedRegistryRecords(): Map<string, JobRecord> {
+		const records = new Map<string, JobRecord>();
+		for (const record of this.registry.values()) records.set(record.id, record);
+		return records;
+	}
+
+	private recordLoadedOrMissing(
+		records: Map<string, JobRecord>,
+		id: string,
+		record: JobRecord | null,
+	): void {
+		if (record !== null) records.set(record.id, record);
+		else this.pfileRecordPrefix.set(id, '');
+	}
+
 	/**
 	 * Every job this process knows about: the in-memory registry FIRST, then the
 	 * pfile mirror for ids the registry has evicted or never owned (a previous
@@ -1962,61 +2039,77 @@ export class MediaJobManager {
 	 * The directory scan is bounded by the 30-day pfile retention the boot sweep
 	 * enforces. It runs on a tray load and a widget open, not per frame.
 	 */
-	private allKnownRecords(keep: (id: string) => boolean = () => true): JobRecord[] {
-		const records = new Map<string, JobRecord>();
-		for (const record of this.registry.values()) records.set(record.id, record);
-		for (const id of persistedJobIds()) {
+	private allKnownRecords(
+		keep: (id: string) => boolean = () => true,
+		listedIds?: readonly string[],
+	): JobRecord[] {
+		const records = this.seedRegistryRecords();
+		for (const id of listedIds ?? persistedJobIds()) {
 			if (records.has(id) || !keep(id)) continue;
-			const record = this.status(id);
-			if (record !== null) records.set(id, record);
+			this.recordLoadedOrMissing(records, id, this.status(id));
 		}
 		return [...records.values()];
 	}
 
-	/**
-	 * Jobs touching a record — the answer tool_media_versions needs to render a
-	 * tier as "being built" instead of as an empty cell. Terminal jobs are
-	 * included: an `error`/`interrupted` tier must stay readable, because
-	 * reverting it to blank is exactly the "never built" lie this whole path
-	 * exists to remove.
-	 */
+	/** Async sibling of {@link allKnownRecords} (SEC7-139: avoids sync fs on request paths). */
+	private async allKnownRecordsAsync(
+		keep: (id: string) => boolean | Promise<boolean> = () => true,
+		listedIds?: readonly string[],
+	): Promise<JobRecord[]> {
+		const records = this.seedRegistryRecords();
+		const ids = listedIds ?? (await persistedJobIdsAsync());
+		for (const id of ids) {
+			if (records.has(id) || !(await keep(id))) continue;
+			this.recordLoadedOrMissing(records, id, await this.statusAsync(id));
+		}
+		return [...records.values()];
+	}
+
 	jobsForRecord(sectionTipo: string, sectionId: number): JobRecord[] {
 		const prefix = recordKeyPrefix(sectionTipo, sectionId);
 		const index = this.pfileRecordPrefix;
-		// BOUNDED BY RECORD (RCZ-136, the RCY-294 class): a pfile already known to name
-		// another record — or no target — is never opened again.
 		const keep = (id: string): boolean => {
 			const known = index.get(id);
 			return known === undefined || known === prefix;
 		};
-		const records = this.allKnownRecords(keep);
+		const listed = persistedJobIds();
+		const records = this.allKnownRecords(keep, listed);
 		for (const record of records) {
 			index.set(record.id, record.target === undefined ? '' : recordPrefixOfTarget(record.target));
 		}
-		this.pruneRecordIndex();
+		this.pruneRecordIndex(listed);
+		return records.filter((record) =>
+			record.target === undefined ? false : jobTargetKey(record.target).startsWith(prefix),
+		);
+	}
+
+	/** Async sibling of {@link jobsForRecord} (SEC7-139: single async readdir, cached corrupt pfiles). */
+	async jobsForRecordAsync(sectionTipo: string, sectionId: number): Promise<JobRecord[]> {
+		const prefix = recordKeyPrefix(sectionTipo, sectionId);
+		const index = this.pfileRecordPrefix;
+		const keep = (id: string): boolean => {
+			const known = index.get(id);
+			return known === undefined || known === prefix;
+		};
+		const listed = await persistedJobIdsAsync();
+		const records = await this.allKnownRecordsAsync(keep, listed);
+		for (const record of records) {
+			index.set(record.id, record.target === undefined ? '' : recordPrefixOfTarget(record.target));
+		}
+		this.pruneRecordIndex(listed);
 		return records.filter((record) =>
 			record.target === undefined ? false : jobTargetKey(record.target).startsWith(prefix),
 		);
 	}
 
 	/** Forget index entries whose pfile left the listing (pruned or expired). */
-	private pruneRecordIndex(): void {
-		const listed = new Set(persistedJobIds());
+	private pruneRecordIndex(listedIds?: readonly string[]): void {
+		const listed = new Set(listedIds ?? persistedJobIds());
 		for (const id of this.pfileRecordPrefix.keys()) {
 			if (!listed.has(id)) this.pfileRecordPrefix.delete(id);
 		}
 	}
 
-	/**
-	 * A user's own jobs — the media half of the activity tray's read model.
-	 *
-	 * BOUNDED BY OWNER AND RECENCY (RCY-294 / RCX-253): a pfile whose id names
-	 * another owner is never opened (the owner index, {@link jobIdOwner}); with
-	 * `since`, neither is one untouched since then — a live job's pfile is beaten
-	 * every JOB_PFILE_BEAT_MS by its owner, so only a terminal (or dead) one can be
-	 * that old. Before, every activity read parsed every pfile of the 30-day window.
-	 * This process's own jobs come from memory and are always included.
-	 */
 	jobsForUser(userId: number, since?: number): JobRecord[] {
 		const keep = (id: string): boolean => {
 			const owner = jobIdOwner(id);
@@ -2024,6 +2117,16 @@ export class MediaJobManager {
 			return since === undefined || pfileTouchedSince(id, since);
 		};
 		return this.allKnownRecords(keep).filter((record) => record.user_id === userId);
+	}
+
+	/** Async sibling of {@link jobsForUser} (SEC7-139). */
+	async jobsForUserAsync(userId: number, since?: number): Promise<JobRecord[]> {
+		const keep = async (id: string): Promise<boolean> => {
+			const owner = jobIdOwner(id);
+			if (owner !== null && owner !== userId) return false;
+			return since === undefined || (await pfileTouchedSinceAsync(id, since));
+		};
+		return (await this.allKnownRecordsAsync(keep)).filter((record) => record.user_id === userId);
 	}
 
 	/**
@@ -2160,9 +2263,39 @@ export class MediaJobManager {
 	 * omitted would be a lane inferred, and an inferred class is how a new job
 	 * silently spends another kind of work's budget.
 	 */
+	private assertMediaLaneCapacity(meta: JobSubmitMeta): void {
+		if (meta.lane !== 'media' || meta.userId === SUPERUSER_ID) return;
+		if (this.lanes.media.queue.length >= MAX_MEDIA_QUEUE_DEPTH) {
+			throw new DedaloError('rate.limited', {
+				details: { limit: MAX_MEDIA_QUEUE_DEPTH },
+				coordinates: {
+					lane: 'media',
+					reason: 'queue_full',
+					queued: this.lanes.media.queue.length,
+					limit: MAX_MEDIA_QUEUE_DEPTH,
+				},
+			});
+		}
+		if (typeof meta.userId !== 'number') return;
+		const live = this.liveJobCount('media', meta.userId);
+		if (live < MAX_MEDIA_JOBS_PER_USER) return;
+		throw new DedaloError('rate.limited', {
+			details: { limit: MAX_MEDIA_JOBS_PER_USER },
+			coordinates: {
+				lane: 'media',
+				reason: 'per_user_cap',
+				user_id: meta.userId,
+				live,
+				limit: MAX_MEDIA_JOBS_PER_USER,
+			},
+		});
+	}
+
 	submit(kind: string, worker: JobWorker, meta: JobSubmitMeta): JobRecord {
 		assertNotReadOnlyRequest('MediaJobManager.submit');
 		assertMaintenanceOwner(kind, meta);
+		// SEC7-035: bound media lane queue depth and per-user live jobs for non-superusers.
+		this.assertMediaLaneCapacity(meta);
 		// The id first (a refused submit spends one counter value, nothing else),
 		// so the component lock is taken under the job's own name. Then, before
 		// anything is registered: a refusal here leaves no trace.
@@ -2502,6 +2635,35 @@ export class MediaJobManager {
 			callback(record);
 		} catch (error) {
 			console.error(`[media jobs] onTerminal callback of job ${record.id} threw`, error);
+		}
+	}
+
+	/** Async sibling of {@link status} (SEC7-139: avoids sync fs on request paths). */
+	async statusAsync(id: string): Promise<JobRecord | null> {
+		if (!isJobId(id)) return null;
+		const record = this.registry.get(id);
+		if (record) return record;
+		const file = jobFilePath(id);
+		try {
+			const raw = await readFile(file, 'utf-8');
+			const decoded: unknown = JSON.parse(raw);
+			if (!isPersistedJobRecord(decoded)) return null;
+			const st = await stat(file);
+			if (isStaleLiveRecord(decoded, st.mtimeMs)) {
+				decoded.status = 'interrupted';
+				decoded.errors.push('interrupted: owning server process died (lazy reconcile)');
+				await writeFile(file, JSON.stringify(decoded));
+				emit({
+					severity: 'error',
+					subsystem: 'media.jobs',
+					event: 'lazy_reconcile_interrupted',
+					fields: { job_id: decoded.id, kind: decoded.kind },
+				});
+			}
+			return decoded;
+		} catch {
+			// swallow:probe missing, unreadable, or corrupt job file reads as unknown job
+			return null;
 		}
 	}
 

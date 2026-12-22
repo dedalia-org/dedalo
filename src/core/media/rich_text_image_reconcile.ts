@@ -41,6 +41,7 @@ import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { MATRIX_TABLE_ALLOWLIST, type MatrixRecord, readMatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { effectiveSaveLang, getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry.ts';
 import { filterItemsByLang, readComponentItems } from '../resolve/component_data.ts';
@@ -56,6 +57,7 @@ import {
 } from './ingest/upload.ts';
 import { requireMediaRoot } from './path.ts';
 import { MEDIA_FILENAME_GRAMMAR } from './protection.ts';
+import { wireLine, wireReason } from './wire_line.ts';
 
 const GRAMMAR = new RegExp(`^${MEDIA_FILENAME_GRAMMAR}`);
 
@@ -572,7 +574,9 @@ async function mintCopy(
 		plan.created.push(target);
 		return target;
 	} catch (error) {
-		plan.failure = `copy of '${fileName}' failed: ${(error as Error).message}`;
+		// The report line carries the error system's sentence; the fs text (a path)
+		// goes to the server log under the same label (P2-23).
+		plan.failure = wireLine(`copy of '${fileName}' failed`, error);
 		return null;
 	}
 }
@@ -869,7 +873,8 @@ function legacySuffix(n: number): string {
 
 /**
  * `source` under `target`: a hardlink, or an exclusive copy on a store without
- * hardlinks. Null when it landed; otherwise the errno (or a message) that says why not.
+ * hardlinks. Null when it landed; otherwise the errno (or, with none, the error
+ * system's sentence — the thrown value goes to the server log) that says why not.
  */
 async function linkOrCopy(source: string, target: string): Promise<string | null> {
 	try {
@@ -877,12 +882,18 @@ async function linkOrCopy(source: string, target: string): Promise<string | null
 		return null;
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code ?? '';
-		if (!NO_HARDLINK_ERRNOS.has(code)) return code || (error as Error).message;
+		if (!NO_HARDLINK_ERRNOS.has(code)) return code || unnamedLinkFailure(error);
 		return copyFile(source, target, constants.COPYFILE_EXCL).then(
 			() => null,
 			(copyError: NodeJS.ErrnoException) => copyError.code ?? 'copy failed',
 		);
 	}
+}
+
+/** A link failure with no errno: logged whole, answered as the error system's sentence. */
+function unnamedLinkFailure(error: unknown): string {
+	reportDegraded('media', 'rich_text_images.link', error);
+	return wireReason(error);
 }
 
 /**

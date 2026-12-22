@@ -12,7 +12,7 @@
  */
 
 import { join } from 'node:path';
-import { SECURITY_HEADERS } from '../api/static_asset.ts';
+import { ENGINE_RESPONSE_HEADERS } from '../api/static_asset.ts';
 import { canAccessMaintenanceArea } from '../security/permissions.ts';
 import { sessionPrincipalFromCookie } from '../security/session_gate.ts';
 
@@ -42,7 +42,7 @@ export async function serveSeedBuildFile(
 	if (!(await file.exists())) return null;
 	return new Response(file, {
 		headers: {
-			...SECURITY_HEADERS,
+			...ENGINE_RESPONSE_HEADERS,
 			'Content-Type': contentType,
 			'Content-Disposition': `attachment; filename="${name}"`,
 			'Content-Length': String(file.size),

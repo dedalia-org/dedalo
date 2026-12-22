@@ -58,9 +58,10 @@ function walkDirFiles(root: string, extensions: readonly string[], relBase = '')
 	let entries: import('node:fs').Dirent[];
 	try {
 		entries = readdirSync(relBase === '' ? root : root + relBase, { withFileTypes: true });
-	} catch {
-		// PHP get_dir_files warns and returns [] on a missing directory.
-		return [];
+	} catch (error) {
+		// swallow:probe missing asset directory holds no files
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		throw error;
 	}
 	entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	const files: string[] = [];
@@ -306,14 +307,19 @@ async function computeCssVersion(): Promise<string> {
 	const hash = createHash('sha256');
 	for (const [url, path] of versionedStylesheets()) {
 		hash.update(url).update('\0');
-		try {
-			hash.update(await Bun.file(path).bytes());
-		} catch {
-			hash.update('\0missing');
-		}
+		hash.update((await readStylesheetBytes(path)) ?? '\0missing');
 		hash.update('\n');
 	}
 	return hash.digest('hex').slice(0, 16);
+}
+
+async function readStylesheetBytes(path: string): Promise<Uint8Array | null> {
+	try {
+		return await Bun.file(path).bytes();
+	} catch {
+		// swallow:probe missing stylesheet maps to null for missing sentinel
+		return null;
+	}
 }
 
 /** [url, disk path] of every stylesheet whose URL carries the css version. */
@@ -348,14 +354,19 @@ function clientAssetsSignature(files: readonly DedaloFileEntry[]): string {
 	for (const file of files) {
 		const path = assetDiskPath(file.url);
 		if (path === null) continue;
-		try {
-			const { mtimeMs } = statSync(path);
-			if (mtimeMs > newest) newest = mtimeMs;
-		} catch {
-			// A vanished file just does not contribute; the count below still moves.
-		}
+		const mtimeMs = safeMtimeMs(path);
+		if (mtimeMs !== null && mtimeMs > newest) newest = mtimeMs;
 	}
 	return `${Math.round(newest)}.${files.length}`;
+}
+
+function safeMtimeMs(path: string): number | null {
+	try {
+		return statSync(path).mtimeMs;
+	} catch {
+		// swallow:probe vanished asset file maps to null mtime
+		return null;
+	}
 }
 
 /** Map a manifest URL back to the file on disk (the inverse of the url builders). */

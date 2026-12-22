@@ -163,7 +163,13 @@ describe('PAGINATOR — go-to-page field', function () {
 	beforeEach(async () => {
 		instance = new paginator();
 		instance.init({
-			caller: { id: 'test_go_to_page', model: 'section', status: 'rendered', total: 100, get_total: async () => 100 },
+			caller: {
+				id: 'test_go_to_page',
+				model: 'section',
+				status: 'rendered',
+				total: 100,
+				get_total: async () => 100,
+			},
 			mode: 'edit',
 		});
 		pages = [];
@@ -217,9 +223,9 @@ describe('PAGINATOR — go-to-page field', function () {
 	});
 
 	it('an arrow pressed with a number typed wins: the number is dropped', async () => {
-		node.querySelector('.paginator_next_icon').dispatchEvent(
-			new MouseEvent('mousedown', { bubbles: true }),
-		);
+		node
+			.querySelector('.paginator_next_icon')
+			.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 		input.blur();
 		await settle();
 		assert.deepEqual(pages, []);

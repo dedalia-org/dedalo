@@ -16,11 +16,13 @@
  *     DROPPED every object q, so every date search returned unfiltered results
  *     (no error). (2026-07-17)
  *   - PLAIN-TEXT q — the autocomplete picker sends the typed string to EVERY
- *     search field: a plain string is parsed as `[op]YYYY[-MM[-DD]]`; an
- *     UNPARSEABLE string DROPS the clause (return false), exactly like the live
- *     oracle (probed: date-clause q 'roma' → the clause contributes nothing to
- *     its $and group). Without the drop, an $and of [text-field, date-field]
- *     free-text clauses zeroes out and the picker shows nothing.
+ *     search field: a plain string is parsed as `[op][-]YYYY[-MM[-DD]]`; a
+ *     string that is NOT A DATE DROPS the clause (return false), exactly like
+ *     the live oracle (probed: date-clause q 'roma' → the clause contributes
+ *     nothing to its $and group). Without the drop, an $and of [text-field,
+ *     date-field] free-text clauses zeroes out and the picker shows nothing. A
+ *     string that SPELLS a comparison it cannot be (`>=1936-13`, `=>200`) is
+ *     refused, never dropped (P3-8 — parsePlainTextDate).
  *
  * TABLE ROUTING (PHP dispatch_date_mode_sql): the matrix_time_machine and
  * matrix_activity tables carry a dedicated `timestamp` timestamptz column, and
@@ -214,45 +216,113 @@ const EMPTY_DATE: NormalizedDate = {
 };
 
 /**
- * PHP extract_normalized_date_q plain-text branch: `[op]YYYY[-MM[-DD]]`
- * (trait.search_component_date.php:147-163). Returns op + coarse components, or
- * null when the string is not date-shaped.
+ * The plain-text date grammar, parsed EXPLICITLY in three parts (P3-8):
  *
- * NOT DATE-SHAPED includes a prefix that is no comparison (RCZ-100): the picker
- * sends its typed text to every field, and '#12' (an inventory number), "'98" or
- * '(1936' threw engine.uncovered_scope — the WHOLE picker search failed, every
- * other field's matches lost. Such text drops this clause like any other
- * non-date text. A '-' right before the digits is the year's SIGN (dd_date years
- * are signed: '-200' is 200 BCE, '<-200' before it). An explicit q_operator is a
- * deliberate API request and still refuses loudly (buildDateFragment).
+ *   [op] [sign] YYYY [-MM [-DD]]
+ *
+ * - `op`   — a run of operator characters (`<>=!`), whitespace after it
+ *            tolerated; only one of COMPARISON_OPERATORS makes a date
+ *            comparison (`==`, `!=`, `!!`… are TEXT operators, builder_string).
+ * - `sign` — a '-' right before the digits is the year's SIGN (dd_date years
+ *            are signed: '-200' is 200 BCE, '>=-200' from it on).
+ * - date   — up to 10 year digits, then an optional 1-2 digit month and, only
+ *            inside a month, a 1-2 digit day (PHP nests the day in the month:
+ *            '1936--05' is no date). A trailing '-' after a component is
+ *            tolerated, and so is a lone '0' month or day (the picker searches on
+ *            every keystroke while the operator types '1936-05').
+ *
+ * The old single regex took the op and the sign as ONE `\W{1,2}` capture, so a
+ * two-character operator followed by a sign (`>=-200`, `<=-200`) did not match
+ * and the BCE filter was dropped silently.
+ */
+const PLAIN_TEXT_DATE =
+	/^([<>=!]+)?\s*(-)?([0-9]{1,10})(?:-(?:([0-9]{1,2})(?:-([0-9]{1,2})?)?)?)?$/;
+
+/**
+ * Text that CLAIMS a date comparison: an ORDERING operator (`<`, `>`, `<=`, `>=`),
+ * then nothing but a (signed) run of date characters. Text operators — `=` (the
+ * string builder's 'equal'), `==`, `!=` — and operator-then-words text
+ * (`>5 items`) claim nothing: they are aimed at the picker's OTHER fields
+ * (RCZ-100), so `=2004-15-3` (an exact inventory number) drops here.
+ */
+const COMPARISON_CLAIM = /^[<>]=?\s*-?[0-9][0-9-]*$/;
+
+/**
+ * PHP extract_normalized_date_q plain-text branch (trait.search_component_date.php:147-163),
+ * parsed explicitly (PLAIN_TEXT_DATE). Returns op + coarse components; null when
+ * the text is NOT A DATE; THROWS when the text claims a comparison it cannot be.
+ *
+ * Two kinds of text, decided by whether the text CLAIMS a date comparison
+ * (COMPARISON_CLAIM):
+ *
+ * - NO CLAIM, not a date → null, the clause drops (RCZ-100, owner ruling
+ *   2026-12-17): the picker sends its typed text to every field, so 'roma',
+ *   '#12' (an inventory number), "'98", '(1936', '--200', '==2004' and
+ *   '=2004-15-3' (text operators), '>5 items' and '2004-15-3' (an inventory
+ *   number, not a month 15)
+ *   are free text aimed at OTHER fields and contribute nothing here. A digits-only
+ *   text whose month/day is out of range is not a date either — it no longer
+ *   narrows to its year.
+ * - A CLAIM it cannot honour → `search.invalid_sqo`, loudly, never dropped: a
+ *   month/day out of range (`>=1936-13`), a day without a month (`>=1936--05`),
+ *   a range (`>=1936-1940`). The operator typed a date comparison; dropping it
+ *   would answer an unfiltered result as if it were filtered.
+ *
+ * An explicit q_operator is checked by buildDateFragment, after this parse.
  */
 function parsePlainTextDate(q: string): NormalizedDate | null {
-	const match = /^(\W{1,2})?([0-9]{1,10})-?([0-9]{1,2})?-?([0-9]{1,2})?$/.exec(q.trim());
-	if (match === null) return null;
-	const prefix = comparisonPrefix(match[1]);
-	if (prefix === null) return null;
-	const month = bounded(match[3], 1, 12);
-	// PHP nests the day capture inside the month check — no day without a month.
-	const day = month === null ? null : bounded(match[4], 1, 31);
-	const year = Number.parseInt(match[2] as string, 10);
-	return {
-		...EMPTY_DATE,
-		op: prefix.op,
-		year: prefix.negative ? -year : year,
-		month,
-		day,
-	};
+	const text = q.trim();
+	const match = PLAIN_TEXT_DATE.exec(text);
+	if (match === null) return notADate(text, 'it is not [op][-]YYYY[-MM[-DD]]');
+	const op = match[1] ?? '';
+	if (!COMPARISON_OPERATORS.has(op)) return null;
+	const monthDay = monthAndDay(match[4], match[5]);
+	if (monthDay === null) return notADate(text, 'its month must be 1-12 and its day 1-31');
+	const year = Number.parseInt(match[3] as string, 10);
+	return { ...EMPTY_DATE, op, year: match[2] === '-' ? -year : year, ...monthDay };
+}
+
+/** Text that is no date: null (the clause drops) — unless it CLAIMED a comparison: refused. */
+function notADate(text: string, why: string): null {
+	if (COMPARISON_CLAIM.test(text)) refusePlainTextDate(text, why);
+	return null;
 }
 
 /**
- * The plain-text prefix as a comparison + the year's SIGN (a trailing '-'), or
- * null when it is no comparison (RCZ-100: not date-shaped).
+ * The month and day captures, each absent (null) or in range — null when either
+ * is present but out of range, or when a day stands without a month (a lone '0'
+ * month is a month still being typed: absent, so it carries no day either).
  */
-function comparisonPrefix(raw: string | undefined): { op: string; negative: boolean } | null {
-	let op = (raw ?? '').trim();
-	const negative = op.endsWith('-');
-	if (negative) op = op.slice(0, -1).trim();
-	return COMPARISON_OPERATORS.has(op) ? { op, negative } : null;
+function monthAndDay(
+	rawMonth: string | undefined,
+	rawDay: string | undefined,
+): { month: number | null; day: number | null } | null {
+	const month = optionalComponent(rawMonth, 1, 12);
+	const day = optionalComponent(rawDay, 1, 31);
+	if (month === undefined || day === undefined) return null;
+	if (month === null && day !== null) return null;
+	return { month, day };
+}
+
+/**
+ * An optional numeric capture: absent or a lone '0' (still being typed) → null;
+ * inside `[min, max]` → the number; else undefined.
+ */
+function optionalComponent(
+	raw: string | undefined,
+	min: number,
+	max: number,
+): number | null | undefined {
+	if (raw === undefined || raw === '0') return null;
+	return bounded(raw, min, max) ?? undefined;
+}
+
+/** A plain-text date that claims a comparison it cannot be: refused (P3-8). */
+function refusePlainTextDate(text: string, why: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `date search: ${JSON.stringify(text.slice(0, 40))} claims a date comparison but ${why}`,
+		publicMessage: 'A date comparison must read [op][-]YYYY[-MM[-DD]], e.g. >=-200 or <=1936-05',
+	});
 }
 
 /**
@@ -623,9 +693,10 @@ export function buildDateFragment(
 	// Which container the active mode reads (PHP extract_time_from_q $field).
 	const container = dateMode === 'period' ? 'period' : 'start';
 
-	// Normalize q (object widget value OR plain text). Unparseable / absent q
+	// Normalize q (object widget value OR plain text). Absent / not-a-date q
 	// DROPS the clause — PHP parity; the autocomplete's $and over [text, date]
-	// fields relies on it (the typed word only has to match the text field).
+	// fields relies on it (the typed word only has to match the text field). A
+	// spelled comparison that cannot be parsed has already thrown (P3-8).
 	const date = normalizeDateQ(rawQ, container);
 	if (date === null) return false;
 

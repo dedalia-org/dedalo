@@ -38,6 +38,7 @@ import {
 	type TagRenderOptions,
 	withholdRefusedTagAddresses,
 } from '../../core/components/component_text_area/tag_html.ts';
+import { isJsonObject } from '../../core/concepts/guards.ts';
 import { decodeHtmlEntities } from './default_value.ts';
 import {
 	hasCoordinate,
@@ -236,15 +237,15 @@ function libDataOf(
 
 /** PHP build_geolocation_data(false) feature loop (:1771-1782) + the C15 representative point. */
 function flattenLayerFeatures(layerData: unknown): GeolocationPoint[] {
-	const features = isObject(layerData) ? layerData.features : undefined;
+	const features = isJsonObject(layerData) ? layerData.features : undefined;
 	if (!Array.isArray(features)) return [];
 	const points: GeolocationPoint[] = [];
 	for (const feature of features) {
 		// PHP isset($feature->geometry): present and not null.
-		const geometry = isObject(feature) ? feature.geometry : undefined;
+		const geometry = isJsonObject(feature) ? feature.geometry : undefined;
 		if (geometry === undefined || geometry === null) continue;
-		const type = (isObject(geometry) ? geometry.type : undefined) ?? null;
-		const coordinates = isObject(geometry) ? geometry.coordinates : undefined;
+		const type = (isJsonObject(geometry) ? geometry.type : undefined) ?? null;
+		const coordinates = isJsonObject(geometry) ? geometry.coordinates : undefined;
 		if (type === 'Point') {
 			points.push({
 				type,
@@ -390,10 +391,6 @@ function bboxCentre(positions: LonLat[]): LonLat | null {
 		maxY = Math.max(maxY, y);
 	}
 	return [(minX + maxX) / 2, (minY + maxY) / 2];
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 // ---------------------------------------------------------------------------

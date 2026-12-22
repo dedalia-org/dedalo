@@ -43,6 +43,7 @@
 
 // import
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {render_scope_of} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
 	import {when_in_viewport} from '../../common/js/events.js'
 	import {login} from '../../login/js/login.js'
@@ -237,11 +238,18 @@ view_default_edit_menu.render = async function(self, options) {
 				content_data.classList.remove('compact');
 			}
 		}
-		const resize_observer = new ResizeObserver(() => {
+		const pass = render_scope_of(self, event_manager)
+		pass.add(() => {
+			if (frame_id) {
+				cancelAnimationFrame(frame_id)
+				frame_id = 0
+			}
+		})
+		const resize_observer = pass.observer(new ResizeObserver(() => {
 			if (!frame_id) {
 				frame_id = requestAnimationFrame(update_compact)
 			}
-		});
+		}));
 
 		// fire events when_in_viewport.
 		// The observer is started and the version class applied lazily once the wrapper
@@ -519,7 +527,7 @@ const get_content_data_edit = function(self) {
 
 	// ai_assistant button
 	// Created only when the server reports a configured assistant model
-	// (page_globals.ai_capabilities.assistant, see src/ai/capabilities.ts).
+	// (page_globals.ai_capabilities.assistant, see src/ai/api/capabilities.ts).
 	// A missing key (older server / absent payload) counts as HIDDEN.
 	if (page_globals.ai_capabilities?.assistant === true) {
 		const ai_assistant_button = ui.create_dom_element({
@@ -610,7 +618,17 @@ const get_content_data_edit = function(self) {
 								tool_config	: tool_instance.assistant_config || {},
 								tool_self	: tool_instance
 							})
-							const chat_ui = await assistant_instance.build_chat_ui()
+						// the panel is this menu render's (P2-24): the next render, or the menu's
+						// destroy, ends the chat's document listener, the controller (its
+						// subscriptions, stream, label resolver) and the panel it built
+							const pass		= render_scope_of(self, event_manager)
+							const controller	= assistant_instance
+							const panel		= assistant_container
+							pass.add(() => {
+								controller.destroy()
+								panel.remove()
+							})
+							const chat_ui = await assistant_instance.build_chat_ui(pass)
 							assistant_container.appendChild(chat_ui)
 					}
 				// re-attach / re-parent the container if needed

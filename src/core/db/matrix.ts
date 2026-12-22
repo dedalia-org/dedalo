@@ -95,6 +95,40 @@ export const MATRIX_TABLE_ALLOWLIST: readonly string[] = Object.freeze([
 	'matrix_users',
 ]);
 
+/**
+ * THE TABLE IDENTIFIER BRANDS (plan Q5.1, P2-11; precedent: json_codec.ts
+ * RawJsonText). A table name is an IDENTIFIER — it cannot be bound, so every SQL
+ * site interpolates it. These types say, at compile time, that the name was
+ * PROVEN against the closed set before it reached the statement:
+ *
+ *  - `SectionTableName` — a store a section's records may live in: a matrix
+ *    record table (MATRIX_TABLE_ALLOWLIST) or a section LOG store
+ *    (SECTION_LOG_TABLES: dd15 Time Machine → matrix_time_machine, which the
+ *    search assembler reads with its flat-column contract). What the ontology
+ *    resolver answers (resolver.ts getMatrixTableFromTipo).
+ *  - `MatrixTableName` — a matrix RECORD table (the standard JSONB column
+ *    contract): a SectionTableName that is also allowlisted. What a reader or
+ *    writer of record columns must hold.
+ *
+ * MINTED ONLY HERE, only by a check: assertSectionTable / assertMatrixTable /
+ * isMatrixTable narrow a string to the brand. Nothing else may produce one (no
+ * `as` cast outside this file — gate: sql_confinement_tripwire Q5.1, which also
+ * holds every interpolated table identifier of the corpus to a brand or a
+ * literal, the unbranded rest banked shrink-only).
+ */
+declare const sectionTableBrand: unique symbol;
+declare const matrixTableBrand: unique symbol;
+export type SectionTableName = string & { readonly [sectionTableBrand]: true };
+export type MatrixTableName = SectionTableName & { readonly [matrixTableBrand]: true };
+
+/**
+ * The section LOG stores: tables a section's rows live in that do NOT follow
+ * the record contract (flat audit columns). Frozen like the allowlist; module-
+ * private — read through isSectionTable / assertSectionTable (a NAME test, never
+ * a table list to select from: tm_history_visibility_tripwire classifies it).
+ */
+const SECTION_LOG_TABLES: readonly string[] = Object.freeze(['matrix_time_machine']);
+
 /** A matrix row: structural columns + parsed JSONB + raw text twins for parity. */
 export interface MatrixRecord {
 	id: number;
@@ -106,8 +140,8 @@ export interface MatrixRecord {
 	rawText: Partial<Record<MatrixJsonbColumn, string | null>>;
 }
 
-/** Whether tableName is a known matrix RECORD table (the allowlist, no throw). */
-export function isMatrixTable(tableName: string): boolean {
+/** Whether tableName is a known matrix RECORD table (the allowlist, no throw) — and so branded. */
+export function isMatrixTable(tableName: string): tableName is MatrixTableName {
 	return MATRIX_TABLE_ALLOWLIST.includes(tableName);
 }
 
@@ -139,11 +173,31 @@ export const BULK_WRITABLE_MATRIX_TABLES: readonly string[] = Object.freeze(
 	MATRIX_TABLE_ALLOWLIST.filter((table) => !isCapabilityGuardedTable(table)),
 );
 
-/** Throws unless tableName is a known matrix table (identifier gate). */
-export function assertMatrixTable(tableName: string): void {
+/** Throws unless tableName is a known matrix RECORD table (identifier gate) — the brand's mint. */
+export function assertMatrixTable(tableName: string): asserts tableName is MatrixTableName {
 	if (!MATRIX_TABLE_ALLOWLIST.includes(tableName)) {
 		throw new DedaloError('internal.invariant', {
 			message: `Refusing unknown matrix table '${tableName}' (identifier allowlist, spec §7.6)`,
+			coordinates: { table: tableName },
+		});
+	}
+}
+
+/** Whether tableName is a store a section's records may live in (no throw) — and so branded. */
+export function isSectionTable(tableName: string): tableName is SectionTableName {
+	return MATRIX_TABLE_ALLOWLIST.includes(tableName) || SECTION_LOG_TABLES.includes(tableName);
+}
+
+/**
+ * Throws unless tableName is a store a section's records may live in — a matrix
+ * record table or a section log store (SECTION_LOG_TABLES). The ontology
+ * resolver's mint: a misconfigured `matrix_table` machine name is refused where
+ * it is resolved, never interpolated into a statement.
+ */
+export function assertSectionTable(tableName: string): asserts tableName is SectionTableName {
+	if (!isSectionTable(tableName)) {
+		throw new DedaloError('internal.invariant', {
+			message: `Refusing unknown section table '${tableName}' (not a matrix record table nor a section log store, spec §7.6)`,
 			coordinates: { table: tableName },
 		});
 	}
@@ -196,11 +250,14 @@ export async function foldMatchTexts(texts: readonly string[]): Promise<Map<stri
 	const folds = new Map<string, string>();
 	if (texts.length === 0) return folds;
 	// The set rides as one jsonb array (the driver binds no JS array); the
-	// pattern is bound too — no text reaches the statement.
+	// pattern is bound too — no text reaches the statement. Encoded through THE
+	// codec (P3-7): a text jsonb cannot hold (U+0000, a lone surrogate) is refused
+	// typed (`request.invalid_data`, its path named) before the statement — a raw
+	// JSON.stringify shipped it as an escape Postgres refuses untyped (22P05/22P02).
 	const rows = (await sql.unsafe(
 		`SELECT t.text, ${matchFoldSql('t.text', '$2')} AS folded
 		   FROM jsonb_array_elements_text($1::text::jsonb) AS t(text)`,
-		[JSON.stringify([...new Set(texts)]), MATCH_TRIM_PATTERN],
+		[encodeForJsonb([...new Set(texts)]), MATCH_TRIM_PATTERN],
 	)) as { text: string; folded: string | null }[];
 	for (const row of rows) folds.set(row.text, row.folded ?? '');
 	return folds;
@@ -324,7 +381,7 @@ export type CandidateRowScope = (rows: {
  * every value is bound.
  */
 function basenameCandidateRows(
-	tableName: string,
+	tableName: MatrixTableName,
 	sectionTipo: string,
 	column: MatrixJsonbColumn,
 	componentTipo: string,

@@ -21,7 +21,7 @@
  * scan below stays bounded by MAX_SCAN_CHARS.
  */
 
-import { isRegexWhitespace, trimEndRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { stripTags } from './html_text.ts';
 
 // ---------------------------------------------------------------------------
@@ -164,12 +164,36 @@ function runEndCache(text: string, inRun: (char: string) => boolean): (from: num
 	};
 }
 
-/** `text.indexOf('>', from)`, memoised forward (a missing `>` stays missing). */
+/**
+ * Find the unquoted closing `>` starting at `from`, memoised forward (a missing
+ * `>` stays missing). Quote-aware so a `>` inside `'...'` or `"..."` attribute
+ * values never terminates a tag early (SEC7-040).
+ */
+function findTagClose(text: string, from: number): number {
+	let quote = '';
+	for (let i = from; i < text.length; i += 1) {
+		const ch = text.charAt(i);
+		if (quote !== '') {
+			if (ch === quote) quote = '';
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			continue;
+		}
+		if (ch === '>') return i;
+	}
+	return -1;
+}
+
 function nextGreaterThanCache(text: string): (from: number) => number {
 	let found = -2;
+	let searchedFrom = -1;
 	return (from) => {
-		if (found === -1 || (found >= from && found !== -2)) return found;
-		found = text.indexOf('>', from);
+		if (found === -1 && from >= searchedFrom) return -1;
+		if (found >= from && found !== -2 && from >= searchedFrom) return found;
+		searchedFrom = from;
+		found = findTagClose(text, from);
 		return found;
 	};
 }
@@ -284,6 +308,49 @@ export function* stackTagMatches(text: string): Generator<StackTagMatch> {
 }
 const ENTITY_PATTERN = /&[0-9a-z]{2,8};|&#[0-9]{1,7};|&#x[0-9a-f]{1,6};/gi;
 
+/** Map a plain-text space position back to the HTML string (quote-aware, SEC7-040). */
+function htmlSpacePosition(truncate: string, spacePosition: number): number {
+	let charCount = 0;
+	let inTag = false;
+	let quote = '';
+	for (let index = 0; index < truncate.length; index++) {
+		const char = truncate[index];
+		if (inTag) {
+			if (quote !== '') {
+				if (char === quote) quote = '';
+			} else if (char === '"' || char === "'") {
+				quote = char;
+			} else if (char === '>') {
+				inTag = false;
+			}
+			continue;
+		}
+		if (char === '<') {
+			inTag = true;
+			continue;
+		}
+		if (charCount === spacePosition) return index;
+		charCount++;
+	}
+	return 0;
+}
+
+/** Rebuild the open-tags stack from a shortened HTML prefix. */
+function rebuildOpenTags(truncate: string): string[] {
+	const openTags: string[] = [];
+	for (const match of stackTagMatches(truncate)) {
+		const fullTag = match.tag;
+		if (isVoidElementTag(fullTag) || fullTag.startsWith('<!--')) continue;
+		if (match.openName !== undefined) {
+			openTags.unshift(match.openName.toLowerCase());
+		} else if (match.closeName !== undefined) {
+			const position = openTags.indexOf(match.closeName.toLowerCase());
+			if (position !== -1) openTags.splice(position, 1);
+		}
+	}
+	return openTags;
+}
+
 export function truncateHtml(
 	length: number,
 	text: string,
@@ -367,37 +434,10 @@ export function truncateHtml(
 		const spacePosition = plainTruncate.lastIndexOf(' ');
 		if (spacePosition !== -1) {
 			if (considerHtml) {
-				// Map the plain-text space position back to the HTML string.
-				let charCount = 0;
-				let htmlPosition = 0;
-				let inTag = false;
-				for (let index = 0; index < truncate.length; index++) {
-					const char = truncate[index];
-					if (char === '<') inTag = true;
-					if (!inTag) {
-						if (charCount === spacePosition) {
-							htmlPosition = index;
-							break;
-						}
-						charCount++;
-					}
-					if (char === '>') inTag = false;
-				}
+				const htmlPosition = htmlSpacePosition(truncate, spacePosition);
 				if (htmlPosition > 0) {
 					truncate = truncate.slice(0, htmlPosition);
-					// Rebuild the open-tags stack from the shortened content.
-					openTags = [];
-					for (const match of stackTagMatches(truncate)) {
-						const fullTag = match.tag;
-						const isVoid = isVoidElementTag(fullTag);
-						if (isVoid || fullTag.startsWith('<!--')) continue;
-						if (match.openName !== undefined) {
-							openTags.unshift(match.openName.toLowerCase());
-						} else if (match.closeName !== undefined) {
-							const position = openTags.indexOf(match.closeName.toLowerCase());
-							if (position !== -1) openTags.splice(position, 1);
-						}
-					}
+					openTags = rebuildOpenTags(truncate);
 				}
 			} else {
 				truncate = truncate.slice(0, spacePosition);

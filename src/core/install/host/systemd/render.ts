@@ -31,11 +31,11 @@
  */
 
 import { dirname } from 'node:path';
+import { trimEndChars } from '../../../../config/linear_text.ts';
 import { unitsRefreshCommand as refreshUnitsVerb } from '../../../../config/units_refresh_command.ts';
-import type { PlannedKey } from '../../../../config/writable_roots.ts';
-import { trimEndChars } from '../../../concepts/linear_text.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import { backupDbDir, LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
+import type { PlannedKey } from '../../writable_roots.ts';
 import type { InstancePaths } from '../layout.ts';
 import type { OsRow } from '../os_support.ts';
 import { systemdEnvironment, systemdQuoted } from '../quote.ts';
@@ -374,7 +374,7 @@ export function rollbackDropin(paths: InstancePaths, stamp: string): string {
 		'ExecCondition=',
 		`ExecCondition=${[script, '--check', ...rollbackPaths(paths)].join(' ')}`,
 		'ExecStart=',
-		`ExecStart=${[script, '--no-restart', ...rollbackPaths(paths), '--service', `dedalo-ts@${paths.instance}`, '--socket', paths.socket].join(' ')}`,
+		`ExecStart=${[script, '--no-restart', ...rollbackPaths(paths), '--service', `dedalo-ts@${paths.instance}`, '--socket', systemdQuoted(paths.socket)].join(' ')}`,
 		'',
 	].join('\n');
 }
@@ -388,7 +388,7 @@ export function watchdogDropin(paths: InstancePaths, stamp: string): string {
 		'ExecStart=',
 		`ExecStart=${[
 			`${paths.binDir}/dedalo-ts-watchdog.sh`,
-			...['--socket', paths.socket],
+			...['--socket', systemdQuoted(paths.socket)],
 			...rollbackPaths(paths),
 			...['--service', `dedalo-ts@${i}.service`, '--grace', '900'],
 			...['--restart-unit', `dedalo-ts-restart@${i}.service`],

@@ -310,8 +310,10 @@ describe('(b)(c) the record-delete executor confirms only a durable withdrawal',
 			expect(result.deleted).toEqual([]);
 			expect(result.errors).toHaveLength(1);
 			expect(result.errors[0]).toContain(
-				`${database}|${MISSING_TABLE}: media markers not withdrawn`,
+				`${database}|${MISSING_TABLE}: media markers not withdrawn — The media operation could not be completed (media.action_failed)`,
 			);
+			// P2-23: the fs text (an absolute path) goes to the log, never the report.
+			expect(JSON.stringify(result)).not.toContain(base);
 			expect(nodeFs.existsSync(join(base, 'pub', `${TIPO}_5`))).toBe(true); // still served
 		} finally {
 			error.mockRestore();

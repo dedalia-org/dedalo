@@ -87,7 +87,7 @@ const probed = new Proxy(parsed, {
 async function walkDoor(
 	plan: CsvPlanSource,
 	principal: Principal,
-): Promise<{ errors: string[]; rows_total: number }> {
+): Promise<{ errors: unknown[]; rows_total: number }> {
 	await csvPlanFrameTipos(plan);
 	return executeCsvImport({
 		plan,

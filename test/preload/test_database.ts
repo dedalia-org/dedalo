@@ -45,6 +45,15 @@ import { testDatabaseName } from '../helpers/test_database.ts';
 // RELATIVE '/dedalo/media' URL shape, so the suite must never inherit that key.
 process.env.DEDALO_MEDIA_WEB_BASE = '';
 
+// Pin the LOG POSTURE (P3-3): the structured-log gates read the text form, the access
+// line off, and a slow-request threshold no unit test reaches — never the developer's
+// .env (an operator may run DEDALO_LOG_FORMAT=json or DEDALO_ACCESS_LOG=true). The gates
+// keep their own loud preconditions; the access line WITH the flag on is driven in a
+// child process (structured_log_native).
+process.env.DEDALO_LOG_FORMAT = 'text';
+process.env.DEDALO_ACCESS_LOG = 'false';
+process.env.DEDALO_SLOW_REQUEST_MS = '5000';
+
 // SUITE-OWNED SUBSYSTEMS. The DB, the media root and the session store are already
 // pinned onto suite surfaces; these two were left aimed at whatever ../private/.env
 // configures — i.e. at the DEVELOPER'S INSTALLATION. process.env outranks .env.

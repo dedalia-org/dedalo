@@ -26,13 +26,17 @@ import {
 	loadPublicationApiDocs,
 	publicationApiDocs,
 } from '../../src/core/area_maintenance/widgets/publication_api.ts';
+import { loadDefaultDeps } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
+import * as draftsStore from '../../src/core/publication_host/drafts.ts';
 import {
 	proposeDraft,
 	type StoredDraft,
 	updateDrafts,
 } from '../../src/core/publication_host/drafts.ts';
 import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.ts';
+import * as registryStore from '../../src/core/publication_host/registry.ts';
 import {
+	loadRegistry,
 	type PublicationHostRecord,
 	type RegistryFile,
 	registryPath,
@@ -237,7 +241,38 @@ describe('loadPublicationApiDocs (the stores)', () => {
 		});
 	});
 
-	test('unreadable drafts → default-path buttons + the drafts problem', async () => {
+	// P2-23: a store failure that is not the store's own typed refusal is named by a fixed
+	// word — never by a field of the unknown thrown value (here a driver-ish sentence).
+	const UNTYPED = () => {
+		throw Object.assign(new TypeError('password=zz at /srv/zz_private'), { reason: 'zz_raw' });
+	};
+
+	test('an UNTYPED registry failure is "unexpected", never a field of the thrown value', async () => {
+		const spy = spyOn(registryStore, 'loadRegistry').mockImplementation(UNTYPED);
+		try {
+			expect(await loadPublicationApiDocs()).toEqual({
+				docs: [],
+				problem: { store: 'registry', reason: 'unexpected' },
+			});
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('an UNTYPED drafts failure is "unexpected" (default-path buttons kept)', async () => {
+		const { record } = pairedDraftSituation();
+		saveRegistry({ version: 1, hosts: [record] });
+		const spy = spyOn(draftsStore, 'loadDrafts').mockImplementation(UNTYPED);
+		try {
+			const { docs, problem } = await loadPublicationApiDocs();
+			expect(problem).toEqual({ store: 'drafts', reason: 'unexpected' });
+			expect(docs).toHaveLength(1);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('unreadable drafts → default-path buttons + the drafts problem, said as drafts_unreadable (P2-22)', async () => {
 		const { record } = pairedDraftSituation();
 		saveRegistry({ version: 1, hosts: [record] });
 		writeFileSync(join(scratch.base, 'publication_host_drafts.json'), '{', { mode: 0o600 });
@@ -247,8 +282,24 @@ describe('loadPublicationApiDocs (the stores)', () => {
 		expect(docs[0]).toMatchObject({
 			v2_docs_url: 'https://archive.example.org/dedalo/publication/server_api/v2/docs',
 			v1_docs_url: null,
-			paths_from: 'default',
+			paths_from: 'drafts_unreadable',
 		});
+	});
+
+	test('P2-22 the panel rows door: unreadable drafts are drafts_unreadable, never "no draft paired"', async () => {
+		const { record } = pairedDraftSituation();
+		saveRegistry({ version: 1, hosts: [record] });
+		writeFileSync(join(scratch.base, 'publication_host_drafts.json'), '{', { mode: 0o600 });
+		const deps = await loadDefaultDeps();
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const docs = deps.publicApiDocs(loadRegistry());
+			expect(docs.map((entry) => [entry.name, entry.paths_from, entry.v1_docs_url])).toEqual([
+				[record.name, 'drafts_unreadable', null],
+			]);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });
 

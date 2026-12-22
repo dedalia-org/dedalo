@@ -6,6 +6,7 @@
 
 // imports
 	import {data_manager} from '../../../common/js/data_manager.js'
+	import {client_refusal, client_skipped, client_success} from '../../../common/js/api_error.js'
 	import {clone} from '../../../common/js/utils/index.js'
 	import {common, get_columns_map} from '../../../common/js/common.js'
 	import {view_default_autocomplete} from './view_default_autocomplete.js'
@@ -460,8 +461,10 @@ service_autocomplete.prototype.render = async function(options={}) {
 *
 * @param {Object} [options] - `{signal}`: an AbortSignal handed to the engine's
 *   request; aborting it answers `client.aborted` (silent by policy).
-* @returns {Promise<Object>} A promise resolving to the API response object:
-*   { result: { data: Array } } on success, { result: false } on configuration error
+* @returns {Promise<Object>} ALWAYS an envelope (Q8.1, P2-27): the engine's
+*   answer, or a `client.refused` failure on a configuration error (no engine,
+*   no search section). The retired `{result:false}` read as a SUCCESS to every
+*   caller judging through request_failed.
 */
 service_autocomplete.prototype.autocomplete_search = async function(options={}) {
 
@@ -487,18 +490,14 @@ service_autocomplete.prototype.autocomplete_search = async function(options={}) 
 	// check valid function name (defined in component properties search_engine)
 		if (engine===null || typeof self[engine]!=='function') {
 			console.error('ERROR. Received search_engine function not exists. Review your component properties source->request_config->search_engine :', self.search_engine);
-			return {
-				result: false
-			}
+			return client_refusal('no_search_engine', `search_engine '${self.search_engine}' has no client engine`)
 		}
 
 	// check valid filters_selector
 		if ((self.ar_search_section_tipo?.length || 0)<1) {
 			const label = get_label.select_search_section || 'Select a search section'
 			alert(label);
-			return {
-				result: false
-			}
+			return client_refusal('no_search_section', 'no search section selected')
 		}
 
 	// exec search self.search_engine = dedalo_engine || external_engine, the method that will called
@@ -680,8 +679,9 @@ service_autocomplete.prototype.rebuild_search_query_object = async function(opti
 *
 * @param {Object} [options] - `{signal}`: the caller's AbortSignal for the read.
 * @returns {Promise<Object>} A promise resolving to the API response from data_manager.request:
-*   { result: { context: Array, data: Array }, msg: string }
-*   or { result: { data: [] }, msg: 'Empty result' } when filter_free is empty
+*   { ok:true, data: { context: Array, data: Array } }, a failure envelope,
+*   or a SKIP (client_skipped 'empty_query': nothing sent, data null) when
+*   filter_free is empty — never cached (P2-27)
 */
 service_autocomplete.prototype.dedalo_engine = async function(options={}) {
 
@@ -748,12 +748,7 @@ service_autocomplete.prototype.dedalo_engine = async function(options={}) {
 
 	// empty filter_free values case. Nothing to search
 		if(rqo===null){
-			return {
-				result : {
-					data : []
-				},
-				msg	: 'Empty result'
-			}
+			return client_skipped('empty_query')
 		}
 
 	// const rqo = await options.rqo
@@ -953,19 +948,16 @@ service_autocomplete.prototype.external_engine = async function(options) {
 	// resolve by itself, and it is the one a curator most needs named — an empty
 	// datalist otherwise reads as "the catalogue has nothing".
 		if (q==='') {
-			// The client's own envelope, in the SERVER's shape (envelope v2): the
+			// The client's own envelope, from the ONE client producer (api_error.js),
+			// plus the server's `source_status` extension key (envelope v2): the
 			// caller reads it through response_data() like any other answer.
-			return {
-				ok		: true,
-				data	: {
-					data : []
-				},
+			return Object.assign(client_success({data : []}), {
 				source_status : {
 					state		: 'empty_query',
 					label_key	: 'external_search_empty_query',
 					retryable	: false
 				}
-			}
+			})
 		}
 
 	// debug

@@ -30,7 +30,7 @@
  * new reconcile is a deliberate edit here AND a catalog entry, never a drive-by.
  */
 
-import { registerOpsGauge } from '../api/counters.ts';
+import { registerOpsGauge } from '../api/counter_store.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 
 /**
@@ -184,7 +184,7 @@ export const REGISTERED_NAMES: readonly string[] = [
 
 // Process-lifetime registry state (module_state_tripwire allowlisted): the
 // definitions are boot-stable wiring, the run records are ops visibility — the
-// same lifecycle as core/api/counters.ts gaugeProviders.
+// same lifecycle as core/api/counter_store.ts gaugeProviders.
 const definitions = new Map<string, ReconcileDefinition>();
 const lastRuns = new Map<string, ReconcileRunRecord>();
 // One controller per run IN FLIGHT through runReconcile, added before `run` and

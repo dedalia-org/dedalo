@@ -17,6 +17,9 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Semantic search and the AI tools now decide whether a model is local from its address, and record text no longer reaches an outside embedding service unless you allow it.
+    - The client address is believed only from the reverse proxy — the engine's socket is no longer open to every local account.
+    - The TLS key and certificate are now replaced together, in one step, and the docker stack's nginx mounts only the pair it serves.
     - "Publication host: API v2 listens on its own unix socket; the v2 port is gone."
     - Another website can no longer sign your browser in to someone else's account.
     - Export presets, layout presets and layout templates are private to their owner unless marked public.
@@ -37,6 +40,16 @@ Merged since the last release; these ship with the next one.
 ### For users
 
 #### Security
+
+- **A link in an assistant or site-builder message can no longer carry the message's own formatting into its address.**
+
+    The assistant chat and the site builder turn markdown into HTML. A link whose address held inline code, bold or italic markers (`[a](https://x/`y`)`), or a forged internal placeholder, got the renderer's own markup written into the `href` attribute, which closed the attribute early. Such a link now renders as plain text, a formatting marker inside an address stays literal, and a stray NUL character in the source is shown as a replacement character instead of being treated as a placeholder.
+
+- **Printed transcriptions render a note as rich text only when its field is a rich-text field.**
+
+    The transcription print view showed every note body as HTML, so a note section whose body field is plain text could put markup into the printed page. The server now says, field by field, whether a note's field is rich text; the print view renders markup only for those and shows everything else as text.
+
+    Wire contract: `WC-2026-12-20-note-render-class`.
 
 - **The Default view of the transcription print tool shows people's names and note titles as text, whatever characters they contain.**
 
@@ -295,6 +308,83 @@ Merged since the last release; these ship with the next one.
     - **Moving a thesaurus term.** Tap the move handle of a term, then tap the term it goes under. You can open branches in between. Before, a term could only be dragged with a mouse.
     - **Placing a record on a term.** With the cataloging tool, tapping the text of a term now places the record there. Before, it opened the term's editor.
     - **"Report a problem" tab.** It no longer takes taps meant for the buttons beside it.
+
+- **A save the browser refuses or skips is no longer reported as done, and a refused frame or preset leaves no half-made record behind.**
+
+    Several places in the browser treated a save that was never sent (already saving, a malformed change, nothing to save) as a success. Adding a frame (dataframe) whose link was refused opened the editor on a frame record linked to nothing, and left that record behind. Saving a print layout, an export preset or a search preset could report success with some of its fields missing. The autocomplete could remember an empty result that no server had given.
+
+    Now every save answers clearly whether it was stored, refused or skipped. A new frame is created and linked in one step on the server, so a refused link creates no record, opens no editor and says why it was refused. A refused preset field deletes the new preset. A failed delete is reported. The browser also no longer accepts an error page (a non-2xx answer) as a successful reply because of what its body says.
+
+    Wire contract: `WC-2026-12-20-client-request-door-outcomes`, `WC-2026-12-20-dataframe-new-frame-one-save`.
+
+- **Closing a tool now stops what it started, and a closed tool no longer slows the page.**
+
+    Some tools and editors left work running after you closed them or after they redrew. Over a long session this made the page slower and kept memory in use. Now each one stops what it started:
+
+    - **Transcription.** Closing the tool while a browser transcription is running stops it and deletes the temporary audio copy. The "leave page?" warning no longer stays behind. The check on a model download stops when the panel redraws.
+    - **Translation.** The browser translation model is shared by Translation and Multi-language translation. It is now freed when the last of the two closes, not while the other is still using it. Closing one tool mid-run stops only its own run.
+    - **Assistant.** The chat panel no longer adds a page-wide click handler each time it redraws.
+    - **Tool keyboard shortcuts** end with the button that offers them, so paging through a list keeps them working. Other keys keep their normal browser behaviour.
+    - **Text editor and inspector.** Their size and position watchers end with them.
+
+    See [client lifecycle](./core/client/lifecycle.md).
+
+- **Date searches such as >=-200 or <=-200 (BC years) now filter instead of being ignored.**
+
+    A date typed as text with a two-character comparison and a negative (BC) year, such as `>=-200` or `<=-200`, was not recognised and the date condition was silently left out, so the search returned unfiltered results. It now filters. A date comparison that cannot be read (for example `>=1936-13`, a month that does not exist) is now refused with a message instead of being ignored or narrowed to the year; this applies to the Time Machine date filter too. Text that is no date at all — an inventory number typed into the quick search, `==2004`, or `>5 items` — still adds no date condition, so the other fields' matches are kept.
+
+    Wire contract: `WC-2026-12-20-date-plain-text-explicit-parse`.
+
+- **The graph list view groups records by the value of the grouping field again, and shows the group name as text.**
+
+    The graph list view grouped records by a field the server does not send, so every record fell into one group named "undefined", and that name went into the page as markup. Records are now grouped by the text of the grouping field, each group shows only its own records, a record that is not in the list is left out, and the group name is always shown as text.
+
+- **A value derived from other fields is no longer left stale when one of its updates fails during a save.**
+
+    When a save updates fields that are computed from other records (information widgets, mirrored
+    lists), an update that failed partway still counted as done, so a later step of the same save
+    that needed it again skipped it and the field kept its old value until a manual repair. A failed
+    update now counts as not done: it is logged, and a later step of the same save runs it again.
+
+- **A late "field in use" answer no longer takes the cursor out of the field you moved to.**
+
+    When you click into a field, Dédalo asks the server whether another user is editing it. That answer arrives a moment later. If you had already moved to another field and the first field turned out to be in use, the late answer took the cursor out of the field you were typing in. It also opened a warning about the field you had left, and could later move the cursor back there. Now an answer only acts while its field is still the one you are in. See [events](./core/events.md#activate_component).
+
+- **A password reset that succeeded is no longer reported as refused when the confirmation email fails.**
+
+    After resetting a password with an emailed code, Dédalo emails the account owner that the password was changed. If that email could not be sent, the reset was reported as refused (and logged as a refused attempt), although the new password was already in place. The reset now reports success, and its activity record says whether the "password changed" email was sent, could not be sent, or had no address to go to.
+
+- **A staging field (search or tool form) no longer loses picks when two saves overlap, and refuses a save its store could not keep.**
+
+    Two saves of the same staging field arriving together each kept their own pick and could
+    drop the other one's. The read and the write of the staged set now run as one locked step,
+    so both picks survive. When the field keeps changing while a save is being applied, the save
+    is refused with "The field kept changing while it was being saved. Please try again" and
+    nothing is written.
+
+    When the staged set could not be read, the save used to replace every staged pick with the
+    page the form was showing. When it could not be written, the save still reported success,
+    and the next reload showed the older value. Both cases now refuse the save with an error,
+    and the staged set stays as it was.
+
+    Wire contract: `WC-079`.
+
+- **Time Machine previews show older record notes (frames) exactly as a restore would bring them back.**
+
+    Older data-frame entries (the notes and ratings attached to a value) that do not name the field they belong to were handled one way by the Time Machine preview and another way by the restore. A preview of a deleted or archive-restored record could hide such entries that a restore brings back, and could show today's entry beside the historical one. The preview now shows exactly what a restore would write.
+
+    Wire contract: `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`.
+
+- **An editor can reorder thesaurus terms when some siblings are outside their projects.**
+
+    Reordering the children of a term always failed with "the list of terms is out of date" when
+    one of its siblings belonged to a project the editor cannot see. The order is now checked
+    against the terms the editor sees. The visible terms swap the positions they already hold, and
+    the hidden ones keep theirs. If the visible terms have no distinct positions to swap, the save
+    is refused as outside your project scope and nothing changes; an administrator can reorder that
+    branch.
+
+    Wire contract: `WC-2026-12-20-save-order-scoped-slots`, `WC-2026-11-07-save-order-complete-list`.
 
 - **Closing an auction or bibliography preview stops its requests to the website.**
 
@@ -791,6 +881,71 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **Semantic search and the AI tools now decide whether a model is local from its address, and record text no longer reaches an outside embedding service unless you allow it.** *(action needed)*
+
+    Before, the indexer sent the text of every record to whatever embedding service `DEDALO_RAG_EMBEDDING_ENDPOINT` named, even when a section was on the never-egress list (`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`). And "local" was a label: a question answered by a model on `127.0.0.1` was treated as external and refused, while an image service named only by a vendor URL was treated as local, so identification by photograph skipped its tool permission and its daily limit.
+
+    Now one rule decides, from the endpoint **address**: this machine (`127.0.0.1`, `localhost`, `[::1]`) or a private-network address literal (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`) is local; a public address, a shared carrier address and any DNS name are not. A local model receives everything. An outside one receives record text and photographs only when you opt in, and never those of a section on the never-egress list. The text indexer withholds a document before the call (counted as `rag_index_egress_withheld`, and stated once in the log when every document is withheld), including text resolved into a record from a forbidden section; when a withheld record has CHANGED, its old index entries are removed rather than kept. A local endpoint that forwards to a vendor (a gateway) is declared with `DEDALO_RAG_LLM_EGRESS=external` / `DEDALO_RAG_EMBEDDING_EGRESS=external`, and a redirect from any AI service is a failed call, never followed.
+
+    **Action needed** if your embedding service runs outside your premises, or is named by a DNS name: with the default `DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=false`, no record text is indexed through it. Name a model on your own network by its IP address, or set the key to `true` if your institution allows record text to leave, then re-index (`rag_drain --reindex`). An assistant model declared `"egress": "local"` whose address is not local is now treated as external. See [the configuration reference](./administration/configuration/config.md) and [semantic search](./administration/ai/rag_cookbook.md).
+
+    Wire contract: `WC-2026-12-20-ai-egress-by-address`.
+
+- **Deleting a record can no longer remove a file outside the published-files folder.**
+
+    When a record was deleted, its published per-record file (xml, json, markdown, rdf…) was removed from the folder named by the element's `service_name`, read from the ontology as it stood. Only publishing checked that name, so a `service_name` edited to something like `../../elsewhere` made a record delete remove a file outside the published-files folder. Publishing and deleting now read the name through one check, an invalid name is never turned into a path, and the file to delete must provably sit inside the published-files folder: a folder that is a link leading out of it keeps the delete pending instead of following the link.
+
+- **Every server answer, refusals included, now carries the security headers and a safe caching rule; API refusals are readable from allowed origins.**
+
+    Each address the server answers used to build its response on its own, so some answers left without the protective headers the rest carry (no content-type sniffing, no framing by other sites, the referrer rule and the page's content security policy): the raw record view, the environment view, the counters page, the media upload and text-tag endpoints, and the map tile proxy. Some refusals (an expired session, a missing file) could also be stored by a shared cache.
+
+    Every answer now leaves through one exit that adds the protective headers where the answer did not set its own stricter ones, applies the address's caching rule, and marks every refusal as never to be stored by a shared cache (a missing map tile may still be remembered by the user's own browser for two minutes, as before). JSON API answers are never stored by a cache, whether or not the caller is signed in.
+
+    On an installation that lists other sites in `DEDALO_CORS_ALLOWED_ORIGINS`, those sites now also receive the early refusals of the API (a request that is too large or not valid JSON) in a form their pages can read, instead of an opaque network error.
+
+    The text-tag image address answers only at `/dedalo/core/component_text_area/tag/`, as the web server configurations already route it.
+
+    Wire contract: `WC-2026-12-20-edge-one-exit`.
+
+- **The projects selector no longer offers projects an account's record allow-list excludes.**
+
+    An account's record allow-list (the user field that limits it to chosen records of a section) already hid excluded projects from lists, searches and direct opening. The projects selector of every record still offered them, by name, number and place in the project tree. It now offers only the projects the list allows, and saving a record with an excluded project is refused. Accounts without a list for the projects section are unaffected.
+
+    Wire contract: `WC-2026-12-20-projects-picker-record-allowlist`.
+
+- **The client address is believed only from the reverse proxy — the engine's socket is no longer open to every local account.** *(action needed)*
+
+    The engine takes the client's address from the `X-Forwarded-For` header the reverse proxy sends, and uses it for the per-address login limit and in the activity records. It believed that header from anything that connected to its unix socket, and the socket was open to every account on the server, so any local account could choose its own address. With `TRUSTED_PROXY_TRANSPORT=tcp` it believed it from every TCP peer.
+
+    The socket is now open only to the engine's account and the socket's group (mode `0660`). The installer's services and the container stack already put the web server in that group, so nothing changes for them. If your proxy runs in another group, set `SERVER_UNIX_SOCKET_GROUP`. If the engine finds that any account can still reach the socket, it keeps serving but ignores the header and says so in the start-up log.
+
+    **Action needed on an install set up by hand** (not by the installer or the container stack) whose web server is not in the engine account's group — for example one still using the default socket `/tmp/dedalo_ts.sock`: before updating, add the web server's account to that group, or set `SERVER_UNIX_SOCKET_GROUP` to a group both share. Otherwise every request answers 502 after the update while the engine itself reports healthy. A `SERVER_UNIX_SOCKET_GROUP` that names no group, or a group that does not hold the engine's account, stops the server at start-up with a message saying so.
+
+    **Action needed with `TRUSTED_PROXY_TRANSPORT=tcp`:** list your proxy's addresses in the new `TRUSTED_PROXY_ADDRESSES` (addresses or CIDR blocks). The header is believed only from them, and the server refuses to start with `tcp` and no address listed.
+
+- **Failure lines in import, maintenance, update and publication reports no longer show the server's internal error text; they name the item, the error and a request id to find it in the server log.**
+
+    A report that lists what went wrong per item — an import's failed rows and files, a maintenance
+    panel's findings, an update run, a publication job — used to copy the exception's own text into
+    the line: database messages, file paths on the server, answers from remote services. Those lines
+    reached the browser of anyone who could open the report. Each line now names the item, states the
+    failure in the error's registered words (translated in the interface) and carries a request id; the
+    full technical text is in the server log under that request id.
+
+    An import that is refused for a reason you can fix — the file holds more rows than the server reads in
+    one import, it is not UTF-8, a MARC record is malformed, two columns are set to different modes — now
+    shows that sentence and what to do instead of a generic "invalid request data".
+
+    Wire contract: `WC-2026-12-20-report-issue-entries`, `WC-2026-12-20-import-refusals-public`.
+
+- **The engine no longer serves a file that a symbolic link inside the application, a library or the development media folder points to outside it.**
+
+    The engine checked that a requested path stayed inside its folder, but for a folder address it checked the folder before adding `index.html`, it checked only the top folder of a third-party library, and the development media route did not follow links at all. A symbolic link placed inside one of these trees could therefore make the engine serve a file from anywhere on the server. Every one of these routes now checks the exact file it is about to send, after following every link, and answers "not found" when that file is outside the tree. A media type folder (for example `image`) that is itself a link to external storage keeps working on the development media route; a link deeper inside it, such as a quality folder pointing at another disk or a file link that changes the file's type, is not followed there and answers "not found". Production media is served by the web server, which this change does not affect. No shipped tree contains such a link; this closes the door before one is added by hand or by an unpacked archive.
+
+- **Browser translation no longer turns a mark-shaped string inside an HTML attribute into markup.**
+
+    The in-browser translator of the language tool hides Dédalo marks from the model behind numbered tokens and puts them back afterwards. It used to look for marks in the whole HTML string, attributes included, and put each one back as its raw text. A text value whose attribute held a mark-shaped string with a quote and a tag in it, such as a `title` with a note mark, came back as a live element. That element ran in the translation preview and was saved with the translation. Now only marks that sit in the text are hidden and put back. A mark-shaped string inside an attribute stays part of its tag, and any token found outside the text is put back escaped. Translations of ordinary texts are unchanged.
 
 - **Logins refused during maintenance no longer lock root out of a shared address.**
 
@@ -1566,6 +1721,34 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **Server log lines have one shape, and a client can no longer forge or split one.**
+
+    Every line the server writes now goes through one logger, in one shape:
+    `[subsystem] event key=value … [req <id>]`. Text a client controls (an unknown action
+    name, a request's description, a URL) is escaped and capped, so it can no longer add a
+    fake line to the log or hide in an ANSI escape. A URL is logged as its origin only.
+
+    What changes for you:
+
+    - **New setting `DEDALO_LOG_FORMAT`** (`text`, the default, or `json`). With `json`, each
+      line is one JSON object `{ts, severity, subsystem, event, request_id, …}`, ready for a
+      log collector. An error rides inside the object as
+      `error: {name, code, stack, causes}`, its stack capped at 8192 characters; one record
+      stays under 32 KiB (it is marked `truncated` when it had to shrink).
+    - **The access log** (`DEDALO_ACCESS_LOG=true`) is always JSON and gains `severity`,
+      `subsystem` (`api`) and `event` (`access`). The keys it had before keep their names.
+    - **Slow requests** are logged as `[slow-request] request.slow api=… ms=… threshold_ms=…`.
+    - Subsystem names with spaces are written with `_` (`[diffusion runner]` becomes
+      `[diffusion_runner]`). If you search or alert on log text, check your patterns.
+    - The counters endpoint gains `log_events_total`, `log_<severity>_total` and
+      `log_event_<event>` (`log_event_unlabelled` for an event that is not a fixed name).
+
+- **The TLS key and certificate are now replaced together, in one step, and the docker stack's nginx mounts only the pair it serves.** *(action needed)*
+
+    `deploy/dedalo-tls-rotate.sh` used to rename the new key and the new certificate into place one after the other. A run that stopped between the two left nginx with a key that does not match its certificate, and the site would not start. Each pair is now written as one generation in `served/` under the certificate directory. A single link switch puts it in service, the pair is checked through the served names before nginx reloads, and the previous pair is put back if the check fails. Its next run, in any mode, converts an existing install, without changing what is served. See [Rotating TLS material](./install/docker.md#rotating-tls-material) and [the production guide](./install/production.md).
+
+    On the docker stack, nginx now mounts `deploy/certs/served/` instead of all of `deploy/certs/`, so the local CA's signing key is no longer visible inside the proxy container. The backup service mounts only the three scripts it runs, instead of all of `deploy/`. By default, the stack's proxy configuration is now `deploy/nginx.docker.conf`, which is generated by the installer's own renderer. The old default included rule files from a directory that the stack does not mount. **On an installed stack**, the certificate directory has to be converted once: the image updater does it itself before anything else (it refuses the update with *cert_migration_failed* when the pair cannot be converted), and so does a re-run of the installer. If you update the checkout by hand, or with an image updater from before this change, run `bash deploy/dedalo-tls-rotate.sh --mode migrate --dir deploy/certs` first (same bytes, nothing reissued; the old stack file reads the converted directory the same way), then `ddc up -d --force-recreate nginx backup` so that the containers pick up the new mounts. Two runs of the script never change one directory at the same time. Always put a certificate in with the script (`--mode existing --cert … --key …`), never by copying files.
+
 - **A publication progress window now reconnects every 15 minutes, and one user can have at most 4 open at once.**
 
     Each open publication progress window (the progress bar of a publication, and the maintenance
@@ -1785,6 +1968,106 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
+
+- **An automatic code rollback that cannot land no longer blocks every later one.**
+
+    The rollback service (`dedalo-code-rollback.sh`) marked its update as attempted before it
+    moved a single tree. A restore that then failed — a refused rename, a full disk — left
+    nothing at the install path and a record that stopped every later automatic rollback, so
+    the installation stayed down until someone stepped in.
+
+    The record now says attempted only once the previous version is back. A rollback that
+    fails while it moves the trees puts the failed tree back, keeps the backup whole beside it,
+    and leaves the update pending, so the watchdog retries on its next check. A rollback that
+    is stopped half-way, by a kill or a power cut, is picked up where it stopped by the next run.
+
+- **Pending unpublish work no longer retries forever, and a file removed without being made durable says so.**
+
+    A pending-unpublish record that carries no publication address could never be completed, but it was retried on every pass and never marked: it now records why it is stuck, so it stops counting as fresh work. And when a published file was removed but the folder could not be flushed to disk afterwards, the outcome said "unlink failed"; it now says that the removal happened but was not made durable, and the retry makes it durable before it reports the record unpublished.
+
+- **A failed GeoIP download can no longer delete the country database another server just installed.**
+
+    Servers that share one GeoIP folder (several instances, containers on one volume) each download the country database and publish it under one shared name. A download that failed while writing its checksum removed the shared database by name, which could be the good copy another server had just published, and it computed that checksum from the shared file rather than from the bytes it had downloaded. A download now computes the checksum from its own file before publishing anything, and on failure removes only the file it published itself. A download that stops early (size limit, stall) also closes the connection and leaves no timers running.
+
+- **install.sh gives the checkout owner's dependency install none of root's environment, and completes a half-filled node_modules.**
+
+    Run with `sudo` in a checkout that is not root's, `install.sh` installs the installer's
+    dependencies as the checkout's owner. That install inherited root's whole environment,
+    including any secret exported in the shell it was started from. It now runs under
+    `env -i` and receives a fixed `PATH`, the owner's own `HOME`, the locale, the colour
+    switches, the proxy variables and a CA bundle, and nothing else.
+
+    A `node_modules` left half-filled by an interrupted install was taken as complete, and the
+    installer then failed on a missing module. The bootstrap now runs the frozen dependency
+    install every time: Bun finishes a half-filled `node_modules` and leaves a whole one as it
+    is. An empty
+    `--offline-bun` (its variable unset) is refused instead of being replaced by a download.
+
+- **After a data restore, media is no longer copied to publication hosts when the media index could not be rebuilt.**
+
+    After a data restore, Dédalo rebuilds the published-media index and then copies it to every copy-mode publication host. The copy ran even when the index rebuild had failed or was postponed, so hosts could receive the pre-restore state. The copy now waits for a completed rebuild: when the rebuild did not complete, the copy only reports what it would do, and the restore report lists it as deferred and still to decide.
+
+    Wire contract: `WC-2026-12-20-post-restore-dependency-deferred`.
+
+- **Checking the publication database no longer ties up the connections publishing needs.**
+
+    The public-tier reconcile (and the diffusion info panel) asked each MariaDB publication database a question with a five-second timer on Dédalo's side. When the database was slow, Dédalo stopped waiting but the question kept running on the database, holding one of the few connections that publishing and unpublishing share; each further table and each run started at the same time added another. The time limit is now enforced by the database itself, which ends the question and frees the connection; a table the database cut off is reported by name while the database's other tables are still checked, and a database that does not answer is not asked again for its other tables in the same run; reconcile runs wait for each other; and the info panel's reachability check is shared by panels opened at the same time.
+
+    Wire contract: `WC-2026-12-20-public-tier-scan-too-slow`.
+
+- **The publication hosts panel no longer gives install advice it cannot back up when its own files are unreadable.**
+
+    When the publication host registry could not be read, every saved draft was shown as "awaiting installation" with the one-machine install block, although some of them may already be installed and paired. They are now shown as unknown, without install advice. And when the saved drafts could not be read, each host's public API addresses were labelled as the defaults of a host with no draft; they now say that the drafts could not be read, so the host's own paths are not known.
+
+    Wire contract: `WC-2026-12-20-publication-host-unknown-states`.
+
+- **Semantic search keeps one index per embedding model even when two model names look alike, refuses vectors of the wrong size with a clear error, and upgrades its database by itself.**
+
+    Before, the vector database named each embedding model's storage after a simplified form of the model name. Two models whose names differed only in punctuation or case (for example `A.b` and `a_b`) collided: the second could never store vectors. If an embedding service started answering vectors of a different size for the same model, every write and search for it failed with a database error, and the index queue retried the same records forever.
+
+    Now each model gets its own storage, named from a registry that also records the vector size its index was built for. A model whose vectors change size is refused with `rag.dimension_mismatch` ("The embedding model's vectors do not match the size its index was built for"), both when indexing and when searching. The queue keeps the affected records parked with that code instead of retrying them. To rebuild it, run `SELECT rag_drop_model_partition('<model>')` on the vector database, then re-index. Existing storage is kept under its old name. The vector database also upgrades itself: after an update that changes its schema, the first index write applies it, with no manual step. See [semantic search](./administration/ai/rag_cookbook.md).
+
+    Wire contract: `WC-2026-12-20-rag-partition-registry`.
+
+- **The semantic-index presence check no longer queues a full re-index when the vector database cannot be read, and reports only the corrections it really queued.**
+
+    Before, when the vector database was down, the presence check (`rag_drain --reconcile <section>` and the `rag_index` reconcile in Maintenance) read it as empty: every record of the section looked unindexed, and an apply queued a re-embedding of all of them. It also reported every correction it asked for as queued, even when the queue refused the write.
+
+    Now an unreadable vector database stops the check with `rag.store_unavailable` ("The vector database could not be read") and queues nothing; run it again once the database answers. If only some sections could be read, the Maintenance check reports the others, marks the unreadable ones as skipped, and shows the run as deferred. The report counts only markers that were really written, and lists the ones that failed as `failed`. `rag_drain --reconcile` exits with status 1 when a marker could not be written, as `--reindex` already did. See [semantic search](./administration/ai/rag_cookbook.md).
+
+    Wire contract: `WC-2026-12-20-rag-reconcile-store-unavailable`.
+
+- **One unreadable restore point no longer makes every restore point disappear.**
+
+    The code-update panel, the restore and delete actions and the automatic clean-up all read the list of restore points. If one restore point could not be read, or the backup folder could not be listed, the list came back empty, as if the installation had none. Now an unreadable restore point is left out and named in a new "restore points" line of the panel, the others are still listed, and an unreadable backup folder is reported instead of read as empty.
+
+    Wire contract: `WC-2026-12-20-update-status-restore-points-check`.
+
+- **The retention dry run now counts the finished publication jobs it would delete.**
+
+    For the finished publication jobs, the retention dry run reported no candidates although the real run would delete some. It now counts them with the same rule the real run deletes by.
+
+- **A section map role declared empty now falls back to the main, thesaurus or relation-list value.**
+
+    When a section map declared a role (for example the term of the thesaurus scope) with an empty value, that empty value was used and the main, thesaurus or relation-list value of the same role was never consulted. An empty value now counts as not declared, so the next scope's value is used, as for a role that is absent.
+
+    Wire contract: `WC-2026-12-20-section-map-empty-role-fallback`.
+
+- **A section whose ontology names a table outside this version reports a definition error everywhere.**
+
+    A section that stores its records in a table this version does not use (for example a v6 table
+    the upgrade never migrated) answered a definition error ("An ontology node definition is
+    unusable") only on lists and searches. Opening, saving or counting its records failed with an
+    internal error instead. Every door now gives the same definition error, naming the section and
+    the table, so the fix is made in the ontology.
+
+    Wire contract: `WC-2026-10-28-section-definition-defects`.
+
+- **The code-server panel no longer shows the release build buttons to administrators who cannot use them.**
+
+    Building a release is reserved to the root user, but every maintenance administrator saw the build buttons and was refused on click. The server now tells the panel what the user may do, and other administrators see the release readout without the buttons.
+
+    Wire contract: `WC-2026-12-20-serve-code-capabilities`.
 
 - **The container watchdog no longer stops an engine that restarted in place and is still starting.**
 
@@ -3108,6 +3391,12 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The chat and site-builder markdown renderer is now one shared client module.**
+
+    `tool_assistant` and `tool_sitebuilder` previously shipped identical copies of `markdown.js`. Both tools now import `client/dedalo/core/common/js/utils/markdown.js` (`/dedalo/core/common/js/utils/markdown.js` in the `dedalo_files` manifest), and the per-tool copies are removed. HTML output and runtime behavior are unchanged.
+
+    Wire contract: `WC-2026-12-21-shared-client-markdown`.
+
 - **A request that waits for a busy website gives up after 30 seconds.**
 
     Dédalo asks one website one thing at a time, so a tool request could wait in line for minutes behind somebody else's. A request whose caller is waiting for the answer is now refused with `rate.limited` after 30 seconds in line, or at once when the website itself asked for a longer pause, and nothing is sent to the website. Work that runs in the background, as the auction and bibliography previews do in the application, still waits for its turn without a limit.
@@ -3136,7 +3425,19 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-06-tree-node-record-scope`.
 
+#### Added
+
+- **Client instances and tools now own what they register outside their DOM through a lifetime scope.**
+
+    Before, a listener on `document` or `window`, an interval, a Worker or an observer started by a component or a tool lived on after the instance was destroyed unless the code removed it by hand. Now every instance has `self.scope` (ended on destroy) and `self.render_scope` (ended by the next render pass, a refresh that destroys its dependencies, and on destroy), from `core/common/js/lifecycle.js`: `listen`, `interval`, `timeout`, `worker`, `observer`, `subscribe`, `add`, `is_current`, plus `create_shared_resource` for a refcounted page singleton. Existing `self.events_tokens` code keeps working. The browser test suite now requires that opening, refreshing and destroying any component or tool leaves no listener, interval, Worker, observer or subscription behind. See [Lifetime scopes](./core/client/lifecycle.md#lifetime-scopes-lifecyclejs).
+
 #### Fixed
+
+- **The API reference lists every callable action, with its session and CSRF rule.**
+
+    The action index of the [JSON API reference](./api/dedalo_api_v1.md#api-classes-and-actions-from-the-action-registry) had fallen behind the server: some callable actions were missing, the text-area tag actions (`dd_component_text_area_api`) were said not to exist, and object identification and external-record search had no entry. The index is now generated from the server's own action registry, so it lists every callable action and nothing else, each with whether it needs a session and when its CSRF token is checked.
+
+    The CSRF section of the [RQO reference](./api/rqo.md#security-model-summary) said every action callable without a login is also exempt from the CSRF check. It is not: such an action runs without a token only for a caller with no session, and `change_lang`, for one, checks the token of a logged-in caller. The section now says so. The README's link to the settings reference is fixed too. The [API module page](./core/system/api.md) no longer keeps its own action list for each class: it names each class's concern and links to the generated index, and it now describes the two `dd_core_api` actions it had left out (`get_activity_metric`, `get_ip_country`).
 
 - **“Similar records” searches the sections configured for comparison.**
 
@@ -3277,7 +3578,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 112 entries"
+??? note "Wire contract — 132 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3391,6 +3692,26 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-18-media-write-unmounted-volume`
     - `WC-2026-12-18-rag-compare-scope-option`
     - `WC-2026-12-18-transcription-save-job-handle`
+    - `WC-2026-12-20-ai-egress-by-address`
+    - `WC-2026-12-20-client-request-door-outcomes`
+    - `WC-2026-12-20-dataframe-new-frame-one-save`
+    - `WC-2026-12-20-date-plain-text-explicit-parse`
+    - `WC-2026-12-20-edge-one-exit`
+    - `WC-2026-12-20-import-refusals-public`
+    - `WC-2026-12-20-note-render-class`
+    - `WC-2026-12-20-post-restore-dependency-deferred`
+    - `WC-2026-12-20-projects-picker-record-allowlist`
+    - `WC-2026-12-20-public-tier-scan-too-slow`
+    - `WC-2026-12-20-publication-host-unknown-states`
+    - `WC-2026-12-20-rag-partition-registry`
+    - `WC-2026-12-20-rag-reconcile-store-unavailable`
+    - `WC-2026-12-20-report-issue-entries`
+    - `WC-2026-12-20-save-order-scoped-slots`
+    - `WC-2026-12-20-section-map-empty-role-fallback`
+    - `WC-2026-12-20-serve-code-capabilities`
+    - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
+    - `WC-2026-12-20-update-status-restore-points-check`
+    - `WC-2026-12-21-shared-client-markdown`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

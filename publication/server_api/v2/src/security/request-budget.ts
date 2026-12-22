@@ -248,9 +248,41 @@ function structureBytes(root: object): number {
   return total;
 }
 
+/**
+ * Conservative UTF-8 + JSON-escape byte weight of a string (SEC7-047): counts UTF-8
+ * bytes plus escape overhead (`"` / `\` add 1 byte; C0 control chars `< 0x20` add 5
+ * bytes for `\u00xx`) so `estimateResultBytes` never undercounts 3-byte CJK, 4-byte
+ * emoji, or control-char strings.
+ */
+function jsonEscapedUtf8Bytes(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      if (code === 0x22 || code === 0x5c) bytes += 2;
+      else if (code < 0x20) bytes += 6;
+      else bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      // Surrogate pair (4-byte UTF-8 sequence)
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 /** A leaf's weight; a nested object or array is queued (weighed by its content) instead. */
 function leafBytes(value: unknown, pending: object[]): number {
-  if (typeof value === 'string') return value.length;
+  if (typeof value === 'string') return jsonEscapedUtf8Bytes(value);
   if (value instanceof Uint8Array) return value.byteLength;
   if (typeof value === 'object' && value !== null) {
     pending.push(value);

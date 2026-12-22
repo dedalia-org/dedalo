@@ -16,6 +16,7 @@ import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 
 /** Web base for primary-root tool assets (PHP DEDALO_TOOLS_URL; single-root install). */
 export const TOOLS_URL_BASE = '/dedalo/tools';
@@ -69,16 +70,22 @@ export function safeRealpath(path: string): string | null {
 	try {
 		return realpathSync(path);
 	} catch {
+		// swallow:probe missing or inaccessible path maps to null
 		return null;
 	}
 }
 
 /** True when `path` is an existing directory. */
 function isDirectory(path: string): boolean {
+	return safeStat(path)?.isDirectory() ?? false;
+}
+
+function safeStat(path: string): ReturnType<typeof statSync> | null {
 	try {
-		return statSync(path).isDirectory();
+		return statSync(path);
 	} catch {
-		return false;
+		// swallow:probe missing or inaccessible path maps to null stat
+		return null;
 	}
 }
 
@@ -160,11 +167,12 @@ export function getAdditionalToolsUrlMap(): Record<string, string> {
 	for (const root of getRoots()) {
 		if (root.primary) continue;
 		// Enumerate the tool dirs physically present in this additional root.
-		let entries: string[] = [];
+		let entries: string[];
 		try {
 			entries = readdirSync(root.path).filter((name) => /^tool_[a-z0-9_]+$/.test(name));
-		} catch {
-			entries = [];
+		} catch (error) {
+			reportDegraded('tools', 'additional_root_readdir_failed', error);
+			continue;
 		}
 		for (const name of entries) {
 			// First-root-wins: only map it here if THIS root actually owns the tool.

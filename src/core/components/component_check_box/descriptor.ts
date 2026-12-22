@@ -8,6 +8,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_check_box: ComponentModel = {
 	model: 'component_check_box',
 	column: 'relation',
+	getData: 'option_list', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	importAppend: 'items',
 	defaultRelationType: 'dd151',

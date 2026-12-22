@@ -103,9 +103,17 @@ export function isFrameEntry(entry: unknown): entry is Record<string, unknown> {
 
 /**
  * Whether a frame is `mainTipo`'s OWN (decision D-A): it names the main, or
- * names none (an unstamped legacy frame). A shared slot stores every main's
- * frames; a frame naming ANOTHER main is that main's history, never restored,
+ * names none (an unstamped legacy frame: `main_component_tipo` absent, null or
+ * ''). A shared slot stores every main's frames; a frame naming ANOTHER main
+ * (any other value) is that main's history, never restored, previewed,
  * checked or dropped on this main's behalf.
+ *
+ * THE ONE FRAME-IDENTITY PREDICATE (P2-13): the restore (restoreSlot,
+ * tm_record.ts snapshotSlotFrames), the lane writer (frameStateKey) and the
+ * TM preview — the frame-state graft AND the whole-record row
+ * (tm_record/frame_as_of.ts snapshotFramesOf / liveFramesOfOtherMains) — all
+ * read it, so a legacy frame the restore would bring back is the frame the
+ * preview shows, and one it leaves alone stays live in both.
  */
 export function isOwnFrame(frame: Record<string, unknown>, mainTipo: string): boolean {
 	const main = frame.main_component_tipo;
@@ -172,8 +180,20 @@ export function isStaleItemFrame(
 }
 
 /** A slot entry that is a frame of `mainTipo` (isFrameEntry ∧ isOwnFrame). */
-function isOwnFrameEntry(entry: unknown, mainTipo: string): entry is Record<string, unknown> {
+export function isOwnFrameEntry(
+	entry: unknown,
+	mainTipo: string,
+): entry is Record<string, unknown> {
 	return isFrameEntry(entry) && isOwnFrame(entry, mainTipo);
+}
+
+/**
+ * The entries of a slot value that are NOT `mainTipo`'s own frames — what a
+ * restore of the main leaves in place (restoreSlot), and so what a preview of
+ * the main shows live: other mains' frames and any non-frame entry.
+ */
+export function entriesOfOtherMains(value: unknown, mainTipo: string): unknown[] {
+	return framesOf(value).filter((entry) => !isOwnFrameEntry(entry, mainTipo));
 }
 
 /** The ddo tipos of one request_config block's ddo_map. */

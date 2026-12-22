@@ -79,7 +79,7 @@ async function recordWithItems(): Promise<number> {
 beforeAll(async () => {
 	await assertTestDatabase('media_transform_synchronous_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 }, 60_000);
 
 afterAll(async () => {

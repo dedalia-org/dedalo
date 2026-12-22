@@ -78,8 +78,8 @@ import { mediaJobs } from '../media/jobs.ts';
 import { getEffectivePropertiesByTipo } from '../ontology/alias.ts';
 import { requireReconcileActor } from '../ontology/apply_actor.ts';
 import {
+	findRecordTable,
 	getColumnNameByModel,
-	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNodesWithProperty,
 	listSectionNodes,
@@ -325,7 +325,7 @@ async function storageOf(
 	portal: string,
 	sectionTipo: string,
 ): Promise<{ table: string; column: MatrixJsonbColumn } | null> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	const model = await getModelByTipo(portal);
 	const column = model === null ? null : getColumnNameByModel(model);
 	if (

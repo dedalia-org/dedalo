@@ -3,6 +3,7 @@
 /*eslint no-undef: "error"*/
 
 // imports
+import { create_scope } from '../../../core/common/js/lifecycle.js';
 import { ui } from '../../../core/common/js/ui.js';
 
 /**
@@ -19,9 +20,10 @@ import { ui } from '../../../core/common/js/ui.js';
  *
  * @param {HTMLElement} host - Ancestor of every pane (e.g. the tool's content_data).
  * @param {Array<{key:string,label:string}>} panes - In display order; the first is active.
- * @returns {HTMLElement} The switch nav node.
+ * @param {Object} [scope] - Optional lifecycle.js scope to own the pane MutationObserver.
+ * @returns {HTMLElement} The switch nav node (with `.dispose()` to disconnect manually).
  */
-export const render_pane_switch = function (host, panes) {
+export const render_pane_switch = function (host, panes, scope) {
 	if (!host || !Array.isArray(panes) || panes.length < 2) {
 		throw new Error('render_pane_switch: a host and at least two panes are required');
 	}
@@ -64,8 +66,15 @@ export const render_pane_switch = function (host, panes) {
 	}
 
 	// panes may render after the switch (async tools): re-apply on insertion
-	const observer = new MutationObserver(() => activate(host.dataset.activePane));
+	const observer_scope = create_scope({ label: 'pane_switch' });
+	if (scope && typeof scope.add === 'function') {
+		scope.add(() => observer_scope.dispose());
+	}
+	const observer = observer_scope.observer(
+		new MutationObserver(() => activate(host.dataset.activePane)),
+	);
 	observer.observe(host, { childList: true, subtree: true });
+	nav.dispose = () => observer_scope.dispose();
 
 	activate(panes[0].key);
 

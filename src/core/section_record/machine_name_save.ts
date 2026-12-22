@@ -58,7 +58,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { AUDIT_TIPOS } from '../concepts/section.ts';
 import { readDdOntologyRow, tldHoldsNodes } from '../db/dd_ontology.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../db/matrix.ts';

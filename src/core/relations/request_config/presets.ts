@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * Request-config PRESETS (layout maps) — PHP oracle:
  * core/common/class.request_config_presets.php + common::resolve_preset_properties
@@ -226,7 +227,7 @@ export async function getActiveRequestConfigPresets(): Promise<RequestConfigPres
 				: readComponentItems(record, PRESET_TIPO.requestConfig, models.requestConfig);
 		const rawConfig = (configItems?.[0] as { value?: unknown } | undefined)?.value;
 		const data = Array.isArray(rawConfig)
-			? rawConfig.filter((item) => item !== null && typeof item === 'object')
+			? rawConfig.filter(isObjectLike)
 			: rawConfig !== null && typeof rawConfig === 'object'
 				? [rawConfig]
 				: [];

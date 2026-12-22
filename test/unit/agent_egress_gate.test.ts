@@ -15,7 +15,7 @@ import {
 	type AgentEgressOptions,
 	buildAgentEgressPolicy,
 	collectSectionTipos,
-	filterEgressHits,
+	__test as egressTest,
 	gateAgentToolCall,
 	gateAgentToolResult,
 } from '../../src/ai/agent/egress.ts';
@@ -200,13 +200,13 @@ describe('filterEgressHits (semantic search, post-execution)', () => {
 			external: true,
 			policy: async (sectionTipo) => (sectionTipo === 'secret7' ? 'restricted' : 'public'),
 		};
-		const { allowed, removed } = await filterEgressHits(selective, hits);
+		const { allowed, removed } = await egressTest.filterEgressHits(selective, hits);
 		expect(removed).toBe(1);
 		expect(allowed.map((hit) => hit.section_id)).toEqual([1, 3]);
 	});
 
 	test('local conversations pass everything through untouched', async () => {
-		const { allowed, removed } = await filterEgressHits(LOCAL, hits);
+		const { allowed, removed } = await egressTest.filterEgressHits(LOCAL, hits);
 		expect(removed).toBe(0);
 		expect(allowed).toBe(hits);
 	});

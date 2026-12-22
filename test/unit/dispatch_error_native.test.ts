@@ -22,16 +22,22 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { logApiAccess } from '../../src/core/api/access_log.ts';
-import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { accessLogEvent } from '../../src/core/api/access_log.ts';
+import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { utilsApiActions } from '../../src/core/api/handlers/dd_utils_api.ts';
 import { getProcessPoison, resetProcessPoisonForTests } from '../../src/core/api/process_health.ts';
 import { streamResult } from '../../src/core/api/response.ts';
+import {
+	maybeInjectWriteRefusalFault,
+	WRITE_REFUSAL_FAULT_HEADER,
+	type WriteRefusalSeamEnv,
+} from '../../src/core/api/write_refusal_seam.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { ok } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
 import { apiEnvelopeSchema } from '../../src/core/errors/schema.ts';
+import { renderJson } from '../../src/core/log/emit.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { handleRequest } from '../../src/server.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -161,16 +167,26 @@ describe('registry status + envelope on the dispatch surface', () => {
 		expect(getProcessPoison().poisoned).toBe(true);
 	});
 
-	test('csrf_token is appended for a session on success AND on failure', async () => {
+	test('csrf_token is appended for a session on ok:true and auth.csrf_failed, omitted on other failures', async () => {
 		const context = authedContext();
-		const failed = await withProbe(
+		const denied = await withProbe(
 			'__zz_csrf_fail_probe__',
 			async () => {
 				throw new DedaloError('perm.denied');
 			},
 			(rqo) => dispatchRqo(rqo, context),
 		);
-		expect(failed.body.csrf_token).toBe(context.session?.csrfToken);
+		expect(denied.body.ok).toBe(false);
+		expect('csrf_token' in denied.body).toBe(false);
+		const csrfFailed = await withProbe(
+			'__zz_csrf_mismatch_probe__',
+			async () => {
+				throw new DedaloError('auth.csrf_failed');
+			},
+			(rqo) => dispatchRqo(rqo, context),
+		);
+		expect(csrfFailed.body.ok).toBe(false);
+		expect(csrfFailed.body.csrf_token).toBe(context.session?.csrfToken);
 		const succeeded = await withProbe(
 			'__zz_csrf_ok_probe__',
 			async () => ({ status: 200, body: ok({ fine: true }, { requestId: REQUEST_ID }) }),
@@ -302,45 +318,155 @@ describe('the HTTP door (server.ts)', () => {
 
 describe('the access log carries the error identity', () => {
 	test('error_code / error_category are on the line for ok:false, absent on success', () => {
-		const original = console.log;
-		const lines: string[] = [];
-		console.log = (line: unknown) => {
-			lines.push(String(line));
-		};
-		const previousFlag = process.env.DEDALO_ACCESS_LOG;
-		process.env.DEDALO_ACCESS_LOG = 'true';
+		const base = { requestId: 'r1', userId: null, apiClass: 'dd_utils_api', action: 'x', ms: 1 };
+		const failed = JSON.parse(
+			renderJson(
+				accessLogEvent({
+					...base,
+					status: 403,
+					error_code: 'perm.denied',
+					error_category: 'permission',
+				}),
+			),
+		) as Record<string, unknown>;
+		const succeeded = JSON.parse(renderJson(accessLogEvent({ ...base, status: 200 }))) as Record<
+			string,
+			unknown
+		>;
+		expect(failed.error_code).toBe('perm.denied');
+		expect(failed.error_category).toBe('permission');
+		expect('error_code' in succeeded).toBe(false);
+		expect('error_category' in succeeded).toBe(false);
+	});
+});
+
+describe('suite-only write-refusal fault seam (Q8.3)', () => {
+	const previousFault = process.env.DEDALO_TEST_FAULT_WRITE_REFUSAL;
+	afterEach(() => {
+		if (previousFault === undefined) delete process.env.DEDALO_TEST_FAULT_WRITE_REFUSAL;
+		else process.env.DEDALO_TEST_FAULT_WRITE_REFUSAL = previousFault;
+	});
+
+	async function withCoreActionSwap<T>(
+		action: string,
+		handler: (typeof utilsApiActions)[string],
+		run: () => Promise<T>,
+	): Promise<T> {
+		const table = actionTableFor('dd_core_api');
+		if (table === undefined) throw new Error('missing dd_core_api action table');
+		const original = table[action];
+		table[action] = handler;
 		try {
-			logApiAccess({
-				requestId: 'r1',
-				userId: null,
-				apiClass: 'dd_utils_api',
-				action: 'x',
-				status: 403,
-				ms: 1,
-				error_code: 'perm.denied',
-				error_category: 'permission',
-			});
-			logApiAccess({
-				requestId: 'r2',
-				userId: null,
-				apiClass: 'dd_utils_api',
-				action: 'x',
-				status: 200,
-				ms: 1,
-			});
+			return await run();
 		} finally {
-			console.log = original;
-			if (previousFlag === undefined) delete process.env.DEDALO_ACCESS_LOG;
-			else process.env.DEDALO_ACCESS_LOG = previousFlag;
+			if (original === undefined) delete table[action];
+			else table[action] = original;
 		}
-		const access = lines
-			.filter((line) => line.includes('"type":"access"'))
-			.map((line) => JSON.parse(line) as Record<string, unknown>);
-		// config.ops.accessLog may be frozen at boot; assert only when lines were emitted.
-		if (access.length === 2) {
-			expect(access[0]?.error_code).toBe('perm.denied');
-			expect(access[0]?.error_category).toBe('permission');
-			expect('error_code' in (access[1] ?? {})).toBe(false);
+	}
+
+	test('production guard stays strictly inert outside a test or suite-DB process', () => {
+		const prodEnvs: WriteRefusalSeamEnv[] = [
+			{ testProcess: false, armedDatabase: undefined, seamMode: 'all' },
+			{ testProcess: false, armedDatabase: 'dedalo_prod', seamMode: 'all' },
+			{ testProcess: false, armedDatabase: 'dedalo_prod', seamMode: 'header' },
+			{ testProcess: false, armedDatabase: 'dedalo_mib_v7_test_w4b', seamMode: 'header' },
+		];
+		for (const env of prodEnvs) {
+			expect(() =>
+				maybeInjectWriteRefusalFault('dd_core_api', 'save', '1', true, env),
+			).not.toThrow();
+			expect(() =>
+				maybeInjectWriteRefusalFault('dd_core_api', 'delete', 'all', true, env),
+			).not.toThrow();
 		}
+		// Control: a non-test server explicitly pinned to a canonical `_test` suite DB IS armed.
+		expect(() =>
+			maybeInjectWriteRefusalFault('dd_core_api', 'save', '1', true, {
+				testProcess: false,
+				armedDatabase: 'dedalo_mib_v7_test',
+				seamMode: 'header',
+			}),
+		).toThrow(DedaloError);
+	});
+
+	test('armed suite mode injects ok:false internal.unexpected on write actions and leaves reads untouched', async () => {
+		process.env.DEDALO_TEST_FAULT_WRITE_REFUSAL = 'all';
+		let writeCalls = 0;
+		for (const action of ['save', 'delete', 'duplicate'] as const) {
+			const result = await withCoreActionSwap(
+				action,
+				async () => {
+					writeCalls++;
+					return { status: 200, body: ok({ ran: true }, { requestId: REQUEST_ID }) };
+				},
+				() => dispatchRqo({ dd_api: 'dd_core_api', action } as Rqo, authedContext()),
+			);
+			expect(result.status).toBe(500);
+			const body = result.body as Body;
+			expect(body.ok).toBe(false);
+			expect(body.error?.code).toBe('internal.unexpected');
+			expect(apiEnvelopeSchema.safeParse(body).success).toBe(true);
+		}
+		expect(writeCalls).toBe(0);
+
+		const readResult = await withCoreActionSwap(
+			'read',
+			async () => ({ status: 200, body: ok({ rows: [1] }, { requestId: REQUEST_ID }) }),
+			() => dispatchRqo({ dd_api: 'dd_core_api', action: 'read' } as Rqo, authedContext()),
+		);
+		expect(readResult.status).toBe(200);
+		expect(readResult.body.ok).toBe(true);
+
+		expect(() => maybeInjectWriteRefusalFault('dd_core_api', 'get_data', '1')).not.toThrow();
+		expect(() => maybeInjectWriteRefusalFault('dd_core_api', 'get_context', 'all')).not.toThrow();
+	});
+
+	test('header mode fires only when the fault header matches and stays inert otherwise', async () => {
+		process.env.DEDALO_TEST_FAULT_WRITE_REFUSAL = 'header';
+		const context = authedContext();
+		const httpContext = { requestId: REQUEST_ID, startedAt: 0 };
+		const API = 'http://localhost/dedalo/core/api/v1/json/';
+		const postSave = (headers: Record<string, string>) =>
+			handleRequest(
+				new Request(API, {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						Cookie: `dedalo_ts_session=${context.token}`,
+						'X-Dedalo-Csrf-Token': context.session?.csrfToken ?? '',
+						...headers,
+					},
+					body: JSON.stringify({ dd_api: 'dd_core_api', action: 'save' }),
+				}),
+				httpContext,
+			);
+
+		let handlerCalls = 0;
+		await withCoreActionSwap(
+			'save',
+			async () => {
+				handlerCalls++;
+				return { status: 200, body: ok({ saved: true }, { requestId: REQUEST_ID }) };
+			},
+			async () => {
+				// No header or mismatched header: handler runs normally.
+				expect((await postSave({})).status).toBe(200);
+				expect((await postSave({ [WRITE_REFUSAL_FAULT_HEADER]: '0' })).status).toBe(200);
+				expect(
+					(await postSave({ [WRITE_REFUSAL_FAULT_HEADER]: 'dd_core_api:delete' })).status,
+				).toBe(200);
+				expect(handlerCalls).toBe(3);
+
+				// Matching headers: fault seam refuses before invoking handler.
+				for (const headerVal of ['1', 'all', 'dd_core_api:save']) {
+					const response = await postSave({ [WRITE_REFUSAL_FAULT_HEADER]: headerVal });
+					expect(response.status).toBe(500);
+					const body = (await response.json()) as Body;
+					expect(body.ok).toBe(false);
+					expect(body.error?.code).toBe('internal.unexpected');
+				}
+				expect(handlerCalls).toBe(3);
+			},
+		);
 	});
 });

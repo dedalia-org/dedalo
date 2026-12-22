@@ -80,7 +80,7 @@ const S = situation({
 
 beforeAll(async () => {
 	await ensureSituation(S);
-	expect(await getMatrixTableFromTipo(LOCAL)).toBe('matrix_test');
+	expect<unknown>(await getMatrixTableFromTipo(LOCAL)).toBe('matrix_test');
 });
 
 afterAll(async () => {

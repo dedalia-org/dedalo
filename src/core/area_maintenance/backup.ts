@@ -30,7 +30,9 @@
  */
 
 import {
+	chmodSync,
 	closeSync,
+	constants,
 	existsSync,
 	linkSync,
 	lstatSync,
@@ -50,6 +52,7 @@ import { privateDir } from '../../config/env.ts';
 import { libpqTransportArgs, resolvePgTransport } from '../../config/pg_transport.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { DirectoryBarrier, fsyncDirectory, writeFileDurably } from '../files/durable.ts';
 import { type JobRecord, jobAbortInfo, mediaJobs } from '../media/jobs.ts';
 
@@ -692,6 +695,59 @@ interface DumpOutcome {
  * dump's grammar), `ownerId` is the PRINCIPAL the job belongs to — who may
  * stream it and stop it, and who the record says asked. Default: the same.
  */
+function tryCreateBackupDir(backupDir: string): unknown {
+	try {
+		mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+		// SEC7-228: tighten pre-existing backupDir modes looser than 0o700.
+		const st = statSync(backupDir);
+		if ((st.mode & 0o077) !== 0) {
+			chmodSync(backupDir, 0o700);
+		}
+		return null;
+	} catch (error) {
+		return error;
+	}
+}
+
+function ensureBackupDir(backupDir: string): string | null {
+	const error = tryCreateBackupDir(backupDir);
+	if (error === null) return null;
+	// The OS's words go to the log, never into the payload (SEC-18 / A6).
+	reportDegraded('backup', 'mkdir_failed', error);
+	return 'unable to create the backups folder (see the server log)';
+}
+
+function buildDumpJob(
+	fileName: string,
+	filePath: string,
+	partPath: string,
+	databaseName: string,
+	dbUser: string | undefined,
+	overrides: BackupOverrides,
+): DumpJob {
+	// custom format with blobs (PHP: pg_dump … -F c -b) into the PART; stderr
+	// streams to a sibling .log (PHP writes it to the process file)
+	// The shared transport rule (DB_SOCKET wins) — the route the pool takes.
+	const args = [
+		'-F',
+		'c',
+		'-b',
+		'-f',
+		partPath,
+		...libpqTransportArgs(resolvePgTransport(config.db)),
+	];
+	if (dbUser) args.push('-U', String(dbUser));
+	args.push(databaseName);
+	return {
+		fileName,
+		filePath,
+		partPath,
+		logPath: `${filePath}.log`,
+		command: [overrides.pgDumpBin ?? resolvePgDump(), ...args],
+		overrides,
+	};
+}
+
 export async function initBackupSequence(
 	userId: number,
 	skipTimeRange = true,
@@ -704,12 +760,9 @@ export async function initBackupSequence(
 		errors: [],
 	};
 	const backupDir = resolvePath(overrides.backupDir ?? getBackupDir());
-	try {
-		mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-	} catch (error) {
-		// The OS's words go to the log, never into the payload (SEC-18 / A6).
-		console.error(`[backup] unable to create the backup directory '${backupDir}':`, error);
-		response.errors.push('unable to create the backups folder (see the server log)');
+	const dirError = ensureBackupDir(backupDir);
+	if (dirError !== null) {
+		response.errors.push(dirError);
 		return response;
 	}
 	// RCX-247: earlier runs' kept-aside artifacts go BEFORE this run keeps anything aside.
@@ -781,27 +834,7 @@ export async function initBackupSequence(
 	}
 	partsInFlight.add(partPath);
 
-	// custom format with blobs (PHP: pg_dump … -F c -b) into the PART; stderr
-	// streams to a sibling .log (PHP writes it to the process file)
-	// The shared transport rule (DB_SOCKET wins) — the route the pool takes.
-	const args = [
-		'-F',
-		'c',
-		'-b',
-		'-f',
-		partPath,
-		...libpqTransportArgs(resolvePgTransport(config.db)),
-	];
-	if (db.user) args.push('-U', String(db.user));
-	args.push(databaseName);
-	const dump: DumpJob = {
-		fileName,
-		filePath,
-		partPath,
-		logPath: `${filePath}.log`,
-		command: [overrides.pgDumpBin ?? resolvePgDump(), ...args],
-		overrides,
-	};
+	const dump = buildDumpJob(fileName, filePath, partPath, databaseName, db.user, overrides);
 	let started: StartedDump;
 	try {
 		started = startDumpJob(dump, ownerId);
@@ -889,6 +922,13 @@ function startDumpJob(dump: DumpJob, userId: number): StartedDump {
 			try {
 				let child: ReturnType<typeof Bun.spawn>;
 				try {
+					// SEC7-228: pre-create pg_dump stderr log exclusively with mode 0o600 (O_NOFOLLOW).
+					const logFd = openSync(
+						dump.logPath,
+						constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+						0o600,
+					);
+					closeSync(logFd);
 					child = Bun.spawn(dump.command, {
 						stdout: 'ignore',
 						stderr: Bun.file(dump.logPath),

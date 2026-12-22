@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
+import { reportEntryText } from '../errors/report_issue.ts';
 import { isTestFixtureFile, isTestFixtureTld } from '../ontology/core_tlds.ts';
 import {
 	digestRefusal,
@@ -107,7 +108,7 @@ function originPinnedFetch(
 			targetDir: file.targetDir,
 			...(file.sha256 === undefined ? {} : { expectedSha256: file.sha256 }),
 		});
-		if (!got.ok) refuse(`${file.name}: ${got.msg} ${got.errors.join('; ')}`);
+		if (!got.ok) refuse(`${file.name}: ${got.msg} ${got.errors.map(reportEntryText).join('; ')}`);
 	};
 }
 

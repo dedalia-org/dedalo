@@ -109,7 +109,7 @@ const HEADER = [
 	'# instance’s (docs/install/reverse_proxy.md: the account, the unit, the secret).',
 	'#',
 	'# Modules: ssl headers http2 rewrite proxy proxy_http (a2enmod on Debian/Ubuntu).',
-	'# (http2: `Protocols h2` multiplexes the 36-module client boot graph.)',
+	'# (http2: `Protocols h2` multiplexes the 37-module client boot graph.)',
 	'#',
 	'# Substitutions (search for these):',
 	'#   dedalo.example.org (and its RewriteCond form dedalo\\.example\\.org)   your domain',

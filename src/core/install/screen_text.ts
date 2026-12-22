@@ -305,12 +305,12 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 		'tls_address.tls_cert_path': {
 			label: 'Certificate file',
 			description:
-				"The fullchain PEM (certificate + intermediates), absolute path; copied into the stack's deploy/certs/.",
+				"The fullchain PEM (certificate + intermediates), absolute path; published into the stack's deploy/certs/served/ (deploy/dedalo-tls-rotate.sh).",
 		},
 		'tls_address.tls_key_path': {
 			label: 'Key file',
 			description:
-				"The private key PEM, absolute path; checked against the certificate and copied into the stack's deploy/certs/.",
+				"The private key PEM, absolute path; checked against the certificate and published with it, as one pair, into the stack's deploy/certs/served/.",
 		},
 		tls_key_path: {
 			label: 'Key file',

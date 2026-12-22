@@ -238,8 +238,8 @@ menu.prototype.build = async function(autoload=true) {
 					cache_handler	: cache_handler
 				})
 
-				// server: wrong response
-				if (!api_response) {
+				// server: failure envelope
+				if (request_failed(api_response)) {
 					return false
 				}
 				// server: bad build context

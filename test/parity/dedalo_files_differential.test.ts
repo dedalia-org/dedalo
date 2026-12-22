@@ -84,7 +84,7 @@ function isToolAssistantEntry(entry: ManifestEntry): boolean {
  *    (engineering/IDENTIFY_SPEC.md), TS-native with no PHP twin.
  *  - ai_models maintenance widget
  *    (WC-2026-08-13-maintenance-ai-models-widget) — the display-only panel over
- *    the native local AI model store (src/core/ai/), which has no PHP peer.
+ *    the native local AI model store (src/core/model_store/), which has no PHP peer.
  *  - serve_ontology maintenance widget
  *    (WC-2026-09-28-maintenance-serve-ontology-widget) — the provider-side
  *    readout split out of update_ontology.
@@ -292,6 +292,9 @@ const POST_HARVEST_CLIENT_ADDITIONS: readonly string[] = [
 	// the add_hierarchy widget's thesaurus import block, extracted from the removed
 	// browser installer (WC-2026-10-12-install-surface-removed)
 	'/dedalo/core/area_maintenance/widgets/add_hierarchy/js/render_hierarchies_import.js',
+	// shared markdown renderer deduplicated from tool_assistant and tool_sitebuilder
+	// (WC-2026-12-21-shared-client-markdown, Q6.4)
+	'/dedalo/core/common/js/utils/markdown.js',
 ];
 function isPostHarvestClientAdditionEntry(entry: ManifestEntry): boolean {
 	return POST_HARVEST_CLIENT_ADDITIONS.includes(entry.url);
@@ -495,7 +498,6 @@ describe.if(hasPhpCredentials())('get_dedalo_files differential (S1-19 gate)', (
 			'client_context.js',
 			'conversation_store.js',
 			'index.js',
-			'markdown.js',
 			'render_tool_assistant.js',
 			'tool_assistant.css',
 			'tool_assistant.js',

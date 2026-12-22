@@ -1,5 +1,5 @@
 /**
- * MODEL FETCH — the decision half of src/core/ai/model_fetch.ts.
+ * MODEL FETCH — the decision half of src/core/model_store/model_fetch.ts.
  *
  * Gates path confinement + URL policy (`resolveFetchTarget`), the curl transport
  * flags (`curlArgv`), cache freshness (`isUsableCachedFile`) and the
@@ -23,9 +23,9 @@ import {
 	OPTIONAL_FILES,
 	plainFetch,
 	resolveFetchTarget,
-} from '../../src/core/ai/model_fetch.ts';
-import { expectedDigest, expectedSize } from '../../src/core/ai/model_manifest.ts';
-import type { PinTable } from '../../src/core/ai/model_pins.ts';
+} from '../../src/core/model_store/model_fetch.ts';
+import { expectedDigest, expectedSize } from '../../src/core/model_store/model_manifest.ts';
+import type { PinTable } from '../../src/core/model_store/model_pins.ts';
 import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
 import { scratchFile } from '../helpers/scratch_dir.ts';
 
@@ -388,7 +388,7 @@ describe('downloadModel records completion in the manifest', () => {
 describe('the inline duplicates are GONE from the production file', () => {
 	test('fetchOneFile no longer builds the url, the argv or the cache check itself', async () => {
 		const source = await Bun.file(
-			new URL('../../src/core/ai/model_fetch.ts', import.meta.url),
+			new URL('../../src/core/model_store/model_fetch.ts', import.meta.url),
 		).text();
 		// URL policy: the template literal now lives only in resolveFetchTarget —
 		// and it names the pinned REVISION; `/resolve/main/` appears only in the
@@ -570,7 +570,7 @@ describe('the fallback transport is bounded by silence, not by hope', () => {
 describe('the transport door survives a host without curl', () => {
 	test('a curl-less PATH falls back instead of throwing', async () => {
 		const probe = `
-			const { transport } = await import(${JSON.stringify(join(import.meta.dir, '..', '..', 'src/core/ai/model_fetch.ts'))});
+			const { transport } = await import(${JSON.stringify(join(import.meta.dir, '..', '..', 'src/core/model_store/model_fetch.ts'))});
 			const { loopbackHopVetter } = await import(${JSON.stringify(join(import.meta.dir, '..', 'helpers', 'loopback_download_vetter.ts'))});
 			// THE DOOR ITSELF — transport() is where haveCurl() decides, and a closed
 			// port answers instantly, so this needs no network and no clock.

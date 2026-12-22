@@ -1427,6 +1427,22 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// Thrown when a model's vector partition is registered (the vector-store schema's
+	// partition registry) at a dimension other than the vectors now written to it or
+	// queried against it (src/ai/rag/vector_store.ts provisionPartition, runDense): the
+	// HNSW expression index is cast to ONE dimension, so mixed sizes are unsearchable
+	// (audit P3-22). The drain parks the marker under this code; the operator rebuilds
+	// the model's index (the schema's drop-partition function + re-index). Retrying
+	// the same write cannot succeed.
+	'rag.dimension_mismatch': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_rag_dimension_mismatch',
+		message: "The embedding model's vectors do not match the size its index was built for",
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	// Thrown by every dense query (src/ai/rag/vector_store.ts
 	// applyDenseScanSettings) when the vector database's pgvector predates
 	// hnsw.iterative_scan (0.8): scoped searches would come back short, silently.
@@ -1438,6 +1454,20 @@ export const ERROR_REGISTRY = {
 		severity: 'error',
 		disclosure: 'operator',
 		retryable: false,
+	},
+	// Thrown by the presence reconcile (src/ai/rag/indexer.ts reconcileSection, via
+	// the authoritative reader readVectorSectionIds) when the vector database cannot
+	// be read: before, the read answered [] and every matrix record read as
+	// "missing", queueing a full re-embed (audit P2-9). Retryable: the same sweep
+	// succeeds once the store answers.
+	'rag.store_unavailable': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_rag_store_unavailable',
+		message: 'The vector database could not be read',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: true,
 	},
 	'rag.media_disabled': {
 		category: 'unavailable',
@@ -2312,7 +2342,9 @@ export const ERROR_REGISTRY = {
 	// ── db (PERF-11) ────────────────────────────────────────────────────────
 	// The two database ceilings, typed so a fired bound is a 503 the client can
 	// show — not a 500 `internal.unexpected` indistinguishable from an engine
-	// bug. Raised by core/db/postgres.ts; the numbers (lane, ceiling, pool)
+	// bug. Raised by core/db/statement_policy.ts (db.statement_timeout) and
+	// core/db/pool.ts (db.pool_exhausted), behind the core/db/postgres.ts facade;
+	// the numbers (lane, ceiling, pool)
 	// ride in operator-only `coordinates`.
 	// A 57014 at or past the lane ceiling (DB_STATEMENT_TIMEOUT_MS, or a recorded SET
 	// LOCAL). An operator cancel, an abort cancel and the reserved lane stay raw.

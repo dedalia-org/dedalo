@@ -1,0 +1,3784 @@
+{
+	"generated_targets": [
+		"engineering/TRIPWIRES.md",
+		"scripts/verify.ts",
+		"scripts/ci/hermetic.sh",
+		"scripts/ci/db_tier.sh"
+	],
+	"regenerate": "bun run tripwires:gen",
+	"entries": [
+		{
+			"id": "sql_confinement_tripwire",
+			"file": "test/unit/sql_confinement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTAL — Tiered SQL confinement (T1–T5,",
+			"findings": ["DEC-09", "GATE-16", "P1-15", "P2-11", "Q2.4", "Q5.1", "S2-18", "S2-19"],
+			"not_hermetic_reason": "The T1/T3/T4 halves are pure source scans, but the T3 behavioural half writes and queries scratch ontology rows in the live matrix Postgres, so the file as a whole cannot go hermetic without splitting the accessor-semantics tests out"
+		},
+		{
+			"id": "postgres_facade_tripwire",
+			"file": "test/unit/postgres_facade_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "`src/core/db/postgres.ts` IS A FACADE (2026-12-20, plan Q3.8).",
+			"findings": ["Q3.8"]
+		},
+		{
+			"id": "core_api_action_modules_tripwire",
+			"file": "test/unit/core_api_action_modules_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE MODULE PER dd_core_api ACTION (2026-12-20, plan Q3.7; the WS-C home rule one level down).",
+			"findings": ["Q3.7", "WC-059"]
+		},
+		{
+			"id": "config_env_tripwire",
+			"file": "test/unit/config_env_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "No `process.env.`/`Bun.env`/`import.meta.env` outside src/config/ (2026-07-07 audit: Bun.env + import.meta.env added)",
+			"findings": ["S2-21"],
+			"chokepoint": "src/config/env.ts"
+		},
+		{
+			"id": "config_census_tripwire",
+			"file": "test/unit/config_census_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The config census agrees three ways (2026-07-11): {env keys READ in src/} == {keys `src/config/migration_map.ts` classifies — non-DROPPED…",
+			"findings": ["DEC-12"],
+			"chokepoint": "src/config/catalog/index.ts"
+		},
+		{
+			"id": "config_declaration_tripwire",
+			"file": "test/unit/config_declaration_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The catalog `type` is LOAD-BEARING (2026-08-23): a key's printed `typeLabel` may not contradict its declared `type`, every doc block's…",
+			"findings": ["DEC-12"],
+			"chokepoint": "src/config/catalog/index.ts"
+		},
+		{
+			"id": "config_catalog_purity_tripwire",
+			"file": "test/unit/config_catalog_purity_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE CONFIG CATALOG WRITES NO FILE (2026-12-20, plan Q3.10).",
+			"findings": ["Q3.10"]
+		},
+		{
+			"id": "install_seed_manifest_tripwire",
+			"file": "test/unit/install_seed_manifest_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The committed install seed is the one the COMPILER wrote, from the sources in this checkout (2026-10-09).",
+			"findings": ["P2-18"],
+			"chokepoint": "src/config/env.ts"
+		},
+		{
+			"id": "install_seed_drift_tripwire",
+			"file": "test/unit/install_seed_drift_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The install seed stays coherent and the dead client hierarchy copies stay dead (2026-08-22).",
+			"findings": ["WC-2026-10-10-hierarchy-json-manifest"]
+		},
+		{
+			"id": "ip_address",
+			"file": "test/unit/ip_address.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The address arithmetic of `src/core/security/ip_address.ts` through the live parser the SSRF guard uses (`packAddress` / `packCidr` /…",
+			"findings": ["WC-2026-11-19-error-report-email-transport"],
+			"chokepoint": "src/core/security/ip_address.ts"
+		},
+		{
+			"id": "proxy_trust_tripwire",
+			"file": "test/unit/proxy_trust_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A HEADER IS ONLY AS TRUSTWORTHY AS ITS TRANSPORT (P2-4, 2026-08-24).",
+			"findings": ["P2-4", "RCY-161"]
+		},
+		{
+			"id": "proxy_trust_peer_native",
+			"file": "test/unit/proxy_trust_peer_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"not_hermetic_reason": "The Unix socket group-grant leg proves chgrp against a supplementary group (--group-add 100 on db.yml, RCY-414); hermetic containers run bare uid 1001 / gid 0 on both GitHub and GitLab.",
+			"invariant": "WHO MAY SPEAK X-Forwarded-For (P2-1, 2026-12-20).",
+			"findings": ["P2-1"],
+			"chokepoint": "src/core/edge/proxy_trust.ts"
+		},
+		{
+			"id": "edge_routes_native",
+			"file": "test/unit/edge_routes_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "EVERY HTTP DOOR LEAVES THROUGH ONE EXIT (Q4.1; register P2-2, P3-4; 2026-12-20).",
+			"findings": ["P2-2", "P3-4", "Q4.1"],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "It drives EVERY door of the edge table through the real handleRequest, success AND refusal: /health answers only with a reachable database, the counters and environment views answer a ROOT session minted in the session store and resolved to a live Principal, and the refusals it measures are the doors' own (session, record-scope and ACL gates reading the suite database). A door that cannot reach its data answers a different refusal than the one the gate pins, so with the DB port closed the witness legs prove nothing about the header set each door's real answer carries"
+		},
+		{
+			"id": "password_cost_tripwire",
+			"file": "test/unit/password_cost_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Password cost has ONE definition, and stored hashes CATCH UP to it (P2-7, 2026-08-24).",
+			"findings": ["AUTHZ-03", "P2-7", "RCX-025"]
+		},
+		{
+			"id": "config_docs_tripwire",
+			"file": "test/unit/config_docs_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "TOTAL — The config catalog (`src/config/catalog/`) is the SINGLE source of truth for the operator-facing key census",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "production_doc_defaults_tripwire",
+			"file": "test/unit/production_doc_defaults_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "`engineering/PRODUCTION.md` STATES THE CATALOG'S DEFAULTS (RCD-48, 2026-11-28).",
+			"findings": []
+		},
+		{
+			"id": "module_state_tripwire",
+			"file": "test/unit/module_state_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "No cross-request module state — `let`/`var`, `new (Weak)?Map/Set`, AND self-mutated `const` object/array literals (2026-07-07 audit…",
+			"findings": ["B10", "DEC-12", "DEC-13", "S1-09", "S2-11"]
+		},
+		{
+			"id": "diffusion_boundaries",
+			"file": "test/unit/diffusion_boundaries.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "diffusion→core direction; MariaDB confined to targets/mariadb/",
+			"findings": ["DEC-19", "S2-25"]
+		},
+		{
+			"id": "diffusion_dispatch_gate",
+			"file": "test/unit/diffusion_dispatch_gate.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Job CLAIMING is gated in ONE place (schedulerTick), so `DEDALO_DIFFUSION_SCHEDULER_ENABLED=false` really means \"this process does not…",
+			"findings": [],
+			"chokepoint": "src/core/area_maintenance/widgets/registry.ts"
+		},
+		{
+			"id": "boundary_seam_tripwire",
+			"file": "test/unit/boundary_seam_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "core→diffusion seam grows facade-only (S3-02) — scans non-diffusion src/ AND tools/ (a tool's server module is a peer of core); tools…",
+			"findings": ["DEC-12", "Q2.2", "S2-30", "S3-02"]
+		},
+		{
+			"id": "coex_tag_tripwire",
+			"file": "test/unit/coex_tag_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "POST-CUTOVER form (2026-07-11): the live COEX inventory stays EMPTY forever — no `COEX` tag in src/ or tools/, because the PHP engine is…",
+			"findings": ["DEC-12", "DEC-19", "GATE-29", "P2-19", "S2-05"]
+		},
+		{
+			"id": "descriptor_completeness_tripwire",
+			"file": "test/unit/descriptor_completeness_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Component descriptors declare required facets (S2-26)",
+			"findings": ["DEC-12", "S2-26", "T1-29"],
+			"chokepoint": "src/core/components/registry.ts"
+		},
+		{
+			"id": "import_scc_tripwire",
+			"file": "test/unit/import_scc_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "No static value-import SCC of size >1 (S2-20; allowlist empty); src/core/concepts/guards.ts is a zero-import leaf (Q5.8)",
+			"findings": ["Q5.8", "S2-20"],
+			"chokepoint": "src/server.ts"
+		},
+		{
+			"id": "ws_a_tripwires",
+			"file": "test/unit/ws_a_tripwires.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — json_codec at jsonb binds — COLUMN-shaped (GATE-18, P1-15): every placeholder ($n or `${…}`) that feeds a MATRIX_JSONB_COLUMNS…",
+			"findings": ["DEC-21", "GATE-18", "P1-15", "S1-07", "S1-08", "S2-03", "S2-04", "S2-07"]
+		},
+		{
+			"id": "client_serving",
+			"file": "test/unit/client_serving.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "client/ serving contract SINCE THE CUTOVER: SELF-CONSISTENCY — assets serve byte-identical to the TS-owned `client/` tree on disk at the…",
+			"findings": ["WC-018"],
+			"chokepoint": "src/server.ts"
+		},
+		{
+			"id": "client_libs_tripwire",
+			"file": "test/unit/client_libs_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Third-party client libs (2026-07-12): every `lib/…` URL the client/tools source references resolves 200 with real bytes, and every…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "dependency_integrity_tripwire",
+			"file": "test/unit/dependency_integrity_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every third-party byte this engine installs or serves is pinned by a digest, and there is no third way in (P2-5, 2026-08-24).",
+			"findings": ["CLI-12", "DEC-12", "GATE-52", "OPS-08", "P2-5", "PUB-12"]
+		},
+		{
+			"id": "media_protection_tripwire",
+			"file": "test/unit/media_protection_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Media access control (2026-07-12) keeps its THREE enforcement surfaces in lockstep: the generated Apache rules, the generated nginx rules…",
+			"findings": ["DEC-12", "MEDIA-03", "SEC-088", "WC-2026-08-24-media-svg-response-headers"],
+			"chokepoint": "publication/host_agent/src/media/grammar.ts"
+		},
+		{
+			"id": "media_writer_discipline_tripwire",
+			"file": "test/unit/media_writer_discipline_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A media derivative is produced by ONE shape (2026-08-04, the layered-TIFF import; invariant 7 added 2026-08-09 for the audit-2026-08 B2…",
+			"findings": ["B2", "DEC-12"]
+		},
+		{
+			"id": "media_job_target_tripwire",
+			"file": "test/unit/media_job_target_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY BACKGROUND JOB SAYS WHAT IT IS WORKING ON (2026-08-12, the media-job-visibility change): every `mediaJobs.submit(` call site under…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "ingest_door_tripwire",
+			"file": "test/unit/ingest_door_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE INGEST DOOR (2026-11-22, A1-01 review): no production file (src/, tools/, scripts/, publication/) but…",
+			"findings": []
+		},
+		{
+			"id": "media_alternate_versions_tripwire",
+			"file": "test/unit/media_alternate_versions_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — `DEDALO_*_ALTERNATIVE_EXTENSIONS` is BUILT or VISIBLY NOT OFFERED — never read-and-ignored",
+			"findings": ["DEC-12", "WC-2026-08-07-media-alternate-version-builder"]
+		},
+		{
+			"id": "media_thumb_census_tripwire",
+			"file": "test/unit/media_thumb_census_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "db",
+			"invariant": "TOTAL — THE THUMB/POSTERFRAME CENSUS keeps the five media models CONSISTENT",
+			"findings": ["WC-2026-08-08-media-thumb-handler"],
+			"not_hermetic_reason": "Its assertions are pure path math and source scans (no query is ever issued — the media root is a marked tmpdir), but the dynamic posterframe.ts import drags the postgres pool module (and its DB config requirements) into the closure, which the hermetic criteria disqualify; splitting posterframeAbsolutePath out of the file_ops chain would make this gate hermetic"
+		},
+		{
+			"id": "mcp_write_scope_tripwire",
+			"file": "test/unit/mcp_write_scope_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Every record-addressing MCP write tool asserts `principalCanAccessRecord` before any engine runs (AI-01; iterates…",
+			"findings": [],
+			"chokepoint": "src/ai/mcp/registry.ts"
+		},
+		{
+			"id": "agent_egress_tripwire",
+			"file": "test/unit/agent_egress_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Every READ tool the agent loop can execute is egress-classified — gated by addressed section (record content) or exempt WITH a reason…",
+			"findings": [],
+			"chokepoint": "src/ai/agent/egress.ts"
+		},
+		{
+			"id": "ai_egress_judge_tripwire",
+			"file": "test/unit/ai_egress_judge_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "ONE JUDGE DECIDES WHERE AN AI REQUEST GOES, AND EVERY OUTBOUND AI PROVIDER BUILDER CONSULTS IT (2026-12-20, plan Q5.4; audit P1-1 / P2-7 /…",
+			"findings": ["P1-1", "P2-7", "P2-8", "Q5.4"],
+			"chokepoint": "src/ai/agent/egress_door.ts"
+		},
+		{
+			"id": "matrix_copy_columns_tripwire",
+			"file": "test/unit/matrix_copy_columns_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "`MATRIX_COPY_COLUMNS` (ontology data-IO psql `\\copy` export) = `['section_id','section_tipo', ...MATRIX_JSONB_COLUMNS]` — a new jsonb…",
+			"findings": ["DEC-12"],
+			"chokepoint": "src/core/db/matrix.ts"
+		},
+		{
+			"id": "matrix_counter_monotonic_tripwire",
+			"file": "test/unit/matrix_counter_monotonic_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "TOTAL — No writer in `src/`, `tools/` or `scripts/` LOWERS or DESTROYS a `matrix_counter`/`matrix_counter_dd` row",
+			"findings": []
+		},
+		{
+			"id": "tm_epoch_tripwire",
+			"file": "test/unit/tm_epoch_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every reader of `matrix_time_machine` is narrowed to the record's GENERATION (P0-14 second half): the address alone is not identity, so an…",
+			"findings": []
+		},
+		{
+			"id": "tm_history_visibility_tripwire",
+			"file": "test/unit/tm_history_visibility_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every reader of `matrix_time_machine` that serves HISTORY is narrowed to the VISIBLE rows (`tm_role IS NULL`…",
+			"findings": ["RCZ-280", "WC-2026-09-27-bulk-revert-undo-log"]
+		},
+		{
+			"id": "relogin_identity_tripwire",
+			"file": "test/unit/relogin_identity_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Provenance survives a re-login (P1-19/CLI-09, LEAD-2).",
+			"findings": ["CLI-09", "P1-19", "WC-2026-10-11-session-user-beside-csrf-token"]
+		},
+		{
+			"id": "pdf_extract_symmetry_tripwire",
+			"file": "test/unit/pdf_extract_symmetry_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A PDF extraction reaches the curator as the PDF held it (P1-20/CLI-13, CLIENT-2, WC-2026-10-11-pdf-extractor-render-class): the server…",
+			"findings": ["CLI-13", "P1-20", "WC-2026-10-11-pdf-extractor-render-class"]
+		},
+		{
+			"id": "ssrf_one_guard_tripwire",
+			"file": "test/unit/ssrf_one_guard_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE outbound guard, no NEW door beside it, and WHO HOLDS WHICH DOOR (P1-26/CARRY-10/CARRY-14; the four doors…",
+			"findings": ["P1-26", "RCY-387", "RCZ-279", "RCZ-292", "RCZ-300"]
+		},
+		{
+			"id": "numisdata_acquisition_seam_scope_native",
+			"file": "test/unit/numisdata_acquisition_seam_scope_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE HARVEST TRANSPORT OVERRIDE'S SOURCE — DEFENCE IN DEPTH (2026-12-06, `engineering/OUTBOUND_SPEC.md` §3; review folds ab146cd5f8…",
+			"findings": []
+		},
+		{
+			"id": "harvest_transport_arming_native",
+			"file": "test/unit/harvest_transport_arming_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE HARVEST TRANSPORT OVERRIDE IS A TEST'S, AT RUN TIME (2026-12-06, `engineering/OUTBOUND_SPEC.md` §3…",
+			"findings": []
+		},
+		{
+			"id": "history_lane_law_census_tripwire",
+			"file": "test/unit/history_lane_law_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY HISTORY DOOR CUTS A KEY'S LANES BY THE ONE LIVE LAW (2026-12-06, WC-2026-12-06-translatable-media-lanes; review folds 1d60f9897b S2…",
+			"findings": ["WC-2026-12-06-translatable-media-lanes"]
+		},
+		{
+			"id": "lint_scope_tripwire",
+			"file": "test/unit/lint_scope_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Biome's FILE SCOPE is a written-down decision AND a MEASURED fact (P1-17/GATE-44).",
+			"findings": ["GATE-44", "P1-17"]
+		},
+		{
+			"id": "lint_scope_local_only_untracked_tripwire",
+			"file": "test/unit/lint_scope_local_only_untracked_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Biome's LOCAL-ONLY exclusion group is licensed by a MEASURED fact, not a comment (audit 2026-09-26 W4 cross-ops:r4).",
+			"findings": []
+		},
+		{
+			"id": "compose_invocation_tripwire",
+			"file": "test/unit/compose_invocation_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A TLS install cannot LOSE its TLS (P1-6/OPS-02/OPS-04).",
+			"findings": ["OPS-02", "OPS-04", "P1-6"]
+		},
+		{
+			"id": "gate_vacuity_tripwire",
+			"file": "test/unit/gate_vacuity_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A gate that can pass while asserting NOTHING is not a gate (P2-19/GATE-25..29,32).",
+			"findings": [
+				"GATE-25",
+				"GATE-26",
+				"GATE-27",
+				"GATE-28",
+				"GATE-29",
+				"GATE-32",
+				"P2-19",
+				"P3-14",
+				"P3-17"
+			]
+		},
+		{
+			"id": "batch_scope_tripwire",
+			"file": "test/unit/batch_scope_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A batch action takes its scope from the REQUEST, or refuses (P2-21; TOOLS_SPEC's heaviest heritage-integrity",
+			"findings": ["P2-21", "WC-043", "WC-058"]
+		},
+		{
+			"id": "agent_alias_tripwire",
+			"file": "test/unit/agent_alias_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The agent-tooling aliases are SYMLINKS, not copies (P3-2/GATE-48).",
+			"findings": ["DEC-12", "GATE-48", "P3-2"],
+			"chokepoint": "AGENTS.md"
+		},
+		{
+			"id": "agent_skills_tripwire",
+			"file": "test/unit/agent_skills_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The project skills (`.agents/skills/*/SKILL.md`, the playbooks every coding agent loads before touching the engine) point at things that…",
+			"findings": []
+		},
+		{
+			"id": "agent_workflows_parse_tripwire",
+			"file": "test/unit/agent_workflows_parse_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every committed workflow script (`.agents/workflows/*.js`, the multi-agent workflows such as `review-diff`) PARSES as a workflow script…",
+			"findings": []
+		},
+		{
+			"id": "css_source_tripwire",
+			"file": "test/unit/css_source_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Every committed, browser-served stylesheet has a SOURCE",
+			"findings": ["GATE-50", "P3-2"]
+		},
+		{
+			"id": "maintenance_widget_kit_tripwire",
+			"file": "test/unit/maintenance_widget_kit_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Maintenance widgets speak the ONE widget_kit vocabulary (2026-10-28).",
+			"findings": []
+		},
+		{
+			"id": "engineering_currency_tripwire",
+			"file": "test/unit/engineering_currency_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "`engineering/` describes the system as it IS (P3-2/GATE-47).",
+			"findings": ["GATE-47", "P3-2"]
+		},
+		{
+			"id": "comment_doc_path_tripwire",
+			"file": "test/unit/comment_doc_path_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A path named in a COMMENT must resolve",
+			"findings": ["P3-1"]
+		},
+		{
+			"id": "client_suite_registration_tripwire",
+			"file": "test/unit/client_suite_registration_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Every client test file is REGISTERED, or it never runs",
+			"findings": ["P2-28"],
+			"chokepoint": "scripts/client_test_runner.ts"
+		},
+		{
+			"id": "config_dead_field_tripwire",
+			"file": "test/unit/config_dead_field_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "No DEAD typed config field (P2-27/DEAD-09).",
+			"findings": ["P2-27"]
+		},
+		{
+			"id": "update_waiver_trace_native",
+			"file": "test/unit/update_waiver_trace_native.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "A WAIVED backup leaves a durable trace (P2-16/LIFE-06).",
+			"findings": ["P2-16"]
+		},
+		{
+			"id": "diffusion_publication_gate_native",
+			"file": "test/unit/diffusion_publication_gate_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "A publication decision is NEVER silent (P2-13/PUB-07).",
+			"findings": ["P1-13", "P2-13", "PUB-07", "PUB-08"],
+			"chokepoint": "src/core/db/matrix.ts"
+		},
+		{
+			"id": "alternate_preflight_native",
+			"file": "test/unit/alternate_preflight_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The pre-flight that makes degradation VISIBLE is itself executed (P2-23/GATE-42).",
+			"findings": ["GATE-42", "P2-23"],
+			"chokepoint": "src/core/media/alternate_preflight.ts"
+		},
+		{
+			"id": "concurrency_interleave",
+			"file": "test/unit/concurrency_interleave.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Request isolation across the persistent runtime — six layers, and since 2026-08-31 the ISO-02 regression the 2026-07 remediation…",
+			"findings": ["P2-35", "S1-12", "S1-13"],
+			"chokepoint": "src/core/api/dispatch.ts",
+			"not_hermetic_reason": "Four of its six layers are DB-backed by construction: the resolver reads a real section in two languages, the grid-columns and tools-registry caches are built from real ontology rows, and the ISO-02 core-cache regression (P2-35) resolves a real element through buildStructureContext at two permission levels. The whole file is about what a LONG-LIVED PROCESS holds between requests, and a mocked store holds nothing"
+		},
+		{
+			"id": "seed_definitions_equality_tripwire",
+			"file": "test/unit/seed_definitions_equality_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The SHIPPED SEED equals the DECLARED definitions, both directions (P2-34/UPD-01+UPD-02).",
+			"findings": ["P2-34", "RCZ-080"]
+		},
+		{
+			"id": "wire_field_agreement_tripwire",
+			"file": "test/unit/wire_field_agreement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A field the CLIENT consumes is a field the SERVER emits",
+			"findings": [
+				"DATA-06",
+				"P2-26",
+				"WC-2026-08-31-client-reads-three-fields-the-engine-never-emits",
+				"WC-2026-10-31-transliterate-value-emitted"
+			]
+		},
+		{
+			"id": "ratchet_integrity_tripwire",
+			"file": "test/unit/ratchet_integrity_tripwire.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "Every ratchet refuses its own LAUNDERING (P2-18/GATE-07,19,20,21,22,23).",
+			"findings": ["GATE-06", "GATE-07", "GATE-20", "GATE-22", "GATE-23", "P2-18", "P2-22"]
+		},
+		{
+			"id": "client_store_principal_key_tripwire",
+			"file": "test/unit/client_store_principal_key_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "A browser-local store holding CONTENT or a PERMISSION-FILTERED answer is keyed by the PRINCIPAL and purged at logout (P2-3/CLI-08+CLI-15).",
+			"findings": ["CLI-08", "CLI-15", "P2-3"]
+		},
+		{
+			"id": "client_section_total_census",
+			"file": "test/unit/client_section_total_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A SECTION'S TOTAL IS FORGOTTEN THROUGH ONE DOOR (RCZ-242, 2026-12-18).",
+			"findings": ["RCZ-242"]
+		},
+		{
+			"id": "client_component_lang_census",
+			"file": "test/unit/client_component_lang_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ANOTHER COMPONENT'S LANGUAGE IS CHANGED THROUGH ONE DOOR (RCZ-243/255, 2026-12-18).",
+			"findings": ["RCZ-243"]
+		},
+		{
+			"id": "component_teardown_tripwire",
+			"file": "test/unit/component_teardown_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A rendered view STOPS when it is destroyed",
+			"findings": ["CLI-19", "CLI-27", "P2-2", "P2-31"],
+			"chokepoint": "client/dedalo/core/component_3d/js/viewer/viewer.js"
+		},
+		{
+			"id": "outbound_fetch_tripwire",
+			"file": "test/unit/outbound_fetch_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Every byte the engine fetches is BOUNDED",
+			"findings": ["P1-26"]
+		},
+		{
+			"id": "guarded_text_pin_native",
+			"file": "test/unit/guarded_text_pin_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The single-call door is PINNED (SURF-2, 2026-09-30; `engineering/OUTBOUND_SPEC.md` §1/§6…",
+			"findings": ["PERF-11", "WC-2026-09-30-guarded-text-pinned-typed-transport"],
+			"chokepoint": "src/core/errors/index.ts"
+		},
+		{
+			"id": "strip_comments_tripwire",
+			"file": "test/unit/strip_comments_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "THE SHARED SCANNER'S OWN CONTRACT.",
+			"findings": []
+		},
+		{
+			"id": "private_state_mode_tripwire",
+			"file": "test/unit/private_state_mode_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The installer and the container do not create WORLD-WRITABLE private state, and do not race /tmp (P2-15/OPS-05,06,14).",
+			"findings": ["OPS-05", "OPS-06", "OPS-14", "P2-1", "P2-15"],
+			"chokepoint": "src/core/edge/proxy_trust.ts"
+		},
+		{
+			"id": "wire_disclosure_tripwire",
+			"file": "test/unit/wire_disclosure_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "No RAW EXCEPTION TEXT on the wire, no RECORD COORDINATES the caller may not see, no SILENT debug switch (P2-8 / SEC-16..19).",
+			"findings": [
+				"P2-8",
+				"SEC-16",
+				"SEC-17",
+				"SEC-18",
+				"SEC-19",
+				"WC-2026-09-03-bulk-revert-skipped-typed-entries"
+			]
+		},
+		{
+			"id": "archive_precheck_native",
+			"file": "test/unit/archive_precheck_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "An archive is REFUSED BEFORE it is unpacked, not after (P2-7/DOS-07).",
+			"findings": ["P2-7"],
+			"chokepoint": "src/core/update/code_update.ts"
+		},
+		{
+			"id": "export_download_safety_tripwire",
+			"file": "test/unit/export_download_safety_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "An export download does not TRUNCATE silently and does not EXECUTE (P2-4/CLI-25+CLI-31) — MEASURED ON THE BYTES EVERY WRITER LEAVES ON…",
+			"findings": ["CLI-25", "CLI-31", "P2-4"]
+		},
+		{
+			"id": "url_sink_allowlist_tripwire",
+			"file": "test/unit/url_sink_allowlist_tripwire.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "ONE scheme allowlist for every record-authored URL (P2-6/CARRY-02, XSS-04).",
+			"findings": ["P2-6", "RCX-164"]
+		},
+		{
+			"id": "client_page_globals_census",
+			"file": "test/unit/client_page_globals_census.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "EVERY `page_globals.<key>` THE BROWSER CLIENT READS IS EMITTED OR ASSIGNED (RC deep audit RCX-165, 2026-12-06).",
+			"findings": ["RCX-165"],
+			"not_hermetic_reason": "Its emitted set is the object buildPageGlobals RETURNS, called anonymous and as a real root session (W12 final review #14: the source parse missed conditional spreads) — that call reads the suite database (projects default langs, the error-report grant, the user UI preferences)"
+		},
+		{
+			"id": "client_action_outcome_tripwire",
+			"file": "test/unit/client_action_outcome_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A client action reads its OWN OUTCOME before committing (P2-2/CLI-04).",
+			"findings": ["CLI-04", "CLI-16", "CLI-17", "CLI-18", "P2-2"]
+		},
+		{
+			"id": "component_build_wedge_tripwire",
+			"file": "test/unit/component_build_wedge_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "A component build never WEDGES FOREVER (P2-1/CLI-05).",
+			"findings": ["CLI-05", "P2-1"]
+		},
+		{
+			"id": "stack_ops_policy_tripwire",
+			"file": "test/unit/stack_ops_policy_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — The shipped stacks carry the operational policy the ENGINE assumes",
+			"findings": ["OPS-09", "OPS-10", "OPS-11", "OPS-12", "P2-15", "P2-33", "P3-20"]
+		},
+		{
+			"id": "remove_sentinel_native",
+			"file": "test/unit/remove_sentinel_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "A `remove` names the item it removes (P0-8, WC-2026-08-30-remove-requires-item-id): an id-less `remove` is refused with…",
+			"findings": ["DATA-06", "WC-059", "WC-2026-08-30-remove-requires-item-id"],
+			"not_hermetic_reason": "The refusal it gates is only meaningful against real stored data: it saves a component in several languages through the real save door, then sends an id-less `remove` and asks the DATABASE what survived — the column, the item-id counter in `meta` and the time-machine tail must all be byte-unchanged, and `action:'clear'` must empty every language AND be audited. A mocked store would prove nothing about the wipe this gate exists to prevent"
+		},
+		{
+			"id": "client_relation_move_native",
+			"file": "test/unit/client_relation_move_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A relation editor does not destroy the source before the destination lands (P0-11, CLI-02 + CLI-03): the cross-portal move and the…",
+			"findings": [
+				"CLI-02",
+				"CLI-03",
+				"WC-2026-10-30-section-record-row-box",
+				"WC-2026-10-31-portal-order-model"
+			]
+		},
+		{
+			"id": "tool_lossless_writeback_tripwire",
+			"file": "test/unit/tool_lossless_writeback_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A tool action that writes back over a stored component value is LOSSLESS or CONFIRMED (P0-12, CLI-14 + CLI-24): a transform that drops…",
+			"findings": ["CLI-14", "CLI-24"]
+		},
+		{
+			"id": "tool_lossless_writeback_tethers_native",
+			"file": "test/unit/tool_lossless_writeback_tethers_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The BEHAVIOUR tethers of tool_lossless_writeback_tripwire's SERVER cells, EXECUTED on the suite database (TOOLS-6, audit 2026-09-26): a…",
+			"findings": [],
+			"chokepoint": "src/core/db/matrix.ts",
+			"not_hermetic_reason": "It builds the zzlwt situation on the suite database and runs translateAndWrite, toolTimeMachineBulkRevert and pollTranscriptionCompletion on its records (assertTestDatabase in beforeAll), so without Postgres every case fails in beforeAll"
+		},
+		{
+			"id": "consultation_only_sections_tripwire",
+			"file": "test/unit/consultation_only_sections_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "`CONSULTATION_ONLY_SECTIONS` (Activity dd542, Time Machine dd15, +future) are read-only for EVERY door: `getSectionPermissions` caps at 1…",
+			"findings": ["WC-010", "WC-2026-10-06-consultation-only-no-section-tools"],
+			"chokepoint": "src/core/concepts/section.ts",
+			"not_hermetic_reason": "The engine-guard refusals resolve pre-DB but the readSection end-to-end leg and the ontology-backed permission/structure lookups query the suite Postgres, so the gate cannot run on the hosted tier"
+		},
+		{
+			"id": "tm_mode_retired_tripwire",
+			"file": "test/unit/tm_mode_retired_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The ddo/display mode `'tm'` stays RETIRED (2026-08-14, `WC-2026-08-14-tm-ddo-mode-retired`).",
+			"findings": ["WC-2026-08-14-tm-ddo-mode-retired"],
+			"not_hermetic_reason": "Its final test’s dynamic import pulls the postgres pool module into the closure (no query is ever executed — pickReadSource only selects a function — so splitting that one test out or asserting the wiring from source would make the remainder hermetic), but as written the gate reaches the DB layer"
+		},
+		{
+			"id": "log_section_policy_tripwire",
+			"file": "test/unit/log_section_policy_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "An append-only LOG SECTION's policy is declared ONCE (2026-08-14).",
+			"findings": ["RCZ-269", "WC-044", "WC-045", "WC-053"]
+		},
+		{
+			"id": "root_user_hidden_tripwire",
+			"file": "test/unit/root_user_hidden_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The root user record (dd128, section_id -1) is hidden from every search door — `buildSearchSql` ANDs `section_id > 0` when the main…",
+			"findings": ["SEC-05"],
+			"not_hermetic_reason": "Half the gate is the exemption direction — proving the direct-fetch paths still resolve the seeded root row from the suite database — so it cannot run without live postgres"
+		},
+		{
+			"id": "test3_canonical_fixture",
+			"file": "test/unit/test3_canonical_fixture.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The canonical test3 fixture (src/core/test_data/) is the single verified source of playground test data: complete vs the test3 ontology…",
+			"findings": [],
+			"chokepoint": "src/core/db/matrix.ts",
+			"not_hermetic_reason": "It restores, resets and snapshots the matrix_test table and matrix_counter in the live suite database — it is the DB fixture’s own gate and is meaningless without Postgres"
+		},
+		{
+			"id": "update_ownership_tripwire",
+			"file": "test/unit/update_ownership_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Standalone-ownership classification is TOTAL over the maintenance-widget EXECUTE surface (UPDATE_PROCESS Phase 0): every `apiActions`…",
+			"findings": []
+		},
+		{
+			"id": "release_archive_tripwire",
+			"file": "test/unit/release_archive_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A release archive of this repo is INSTALLABLE: every symlink git tracks (mode 120000) carries an `export-ignore` rule, and `git archive…",
+			"findings": []
+		},
+		{
+			"id": "release_root_entries_tripwire",
+			"file": "test/unit/release_root_entries_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The release ROOT is a decision: the top-level entries a release archive ships (git-tracked roots minus `export-ignore`, read from the…",
+			"findings": []
+		},
+		{
+			"id": "info_widget_registry_tripwire",
+			"file": "test/unit/info_widget_registry_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "component_info widget framework (`widgets/registry.ts` is the ONE dispatch home): every descriptor `path` binds to the client module…",
+			"findings": ["DEC-12"],
+			"not_hermetic_reason": "The ontology-census test queries the shared dd_ontology table for every declared widget_name, so it needs the live matrix Postgres and cannot run on a bare runner"
+		},
+		{
+			"id": "maintenance_widget_get_value_tripwire",
+			"file": "test/unit/maintenance_widget_get_value_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "area_maintenance widget VALUE PATH pairs in BOTH directions: a client widget assigning `<id>.prototype.get_value` has a server module…",
+			"findings": ["WC-071"]
+		},
+		{
+			"id": "install_restart_supervisor_tripwire",
+			"file": "test/unit/install_restart_supervisor_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A planned restart has a SUPERVISOR, and a refused boot has NONE (DEC-19, 2026-07-12; requesters since 2026-10-12: code update and restore…",
+			"findings": ["DEC-19", "WC-2026-10-12-install-surface-removed"]
+		},
+		{
+			"id": "ci_workflow_tripwire",
+			"file": "test/unit/ci_workflow_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "CI wiring invariants (engineering/CI.md): ONE CI image on every host: every job running a tier root (GitHub `container:`, GitLab `image:`…",
+			"findings": ["DEC-12", "GATE-45", "P2-21", "P3-21", "RCZ-297", "T1-17"]
+		},
+		{
+			"id": "local_db_stores_tripwire",
+			"file": "test/unit/local_db_stores_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The client keeps NO state the SERVER owns, and never names an IndexedDB object store the DB does not create (2026-07-13).",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/common/js/data_manager.js"
+		},
+		{
+			"id": "docs_current_engine_tripwire",
+			"file": "test/unit/docs_current_engine_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "The PRODUCT MANUAL (`docs/`) documents the CURRENT engine, and nothing else (2026-07-12 purge).",
+			"findings": ["DEC-12", "P3-26", "RCZ-237"]
+		},
+		{
+			"id": "api_action_docs_tripwire",
+			"file": "test/unit/api_action_docs_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "The API ACTION INDEX of `docs/api/dedalo_api_v1.md` IS the action registry (2026-12-20, P3-26).",
+			"findings": ["P3-26"]
+		},
+		{
+			"id": "docs_versioning_tripwire",
+			"file": "test/unit/docs_versioning_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "The manual is published PER MAJOR at a permanent prefix (`dedalo.dev/docs/v7/`, `/docs/v6/`, `/docs/` → latest), and SEVEN separate pieces…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "docs_manual_install_tripwire",
+			"file": "test/unit/docs_manual_install_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "The HAND INSTALL and the INSTALLER cannot disagree (2026-10-12).",
+			"findings": []
+		},
+		{
+			"id": "docs_locator_shape_tripwire",
+			"file": "test/unit/docs_locator_shape_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "The product manual's SHAPES are the ones the engine actually speaks (2026-08-24).",
+			"findings": ["DEC-12", "WC-2026-08-10-section-id-int-canonical"]
+		},
+		{
+			"id": "docs_account_sql_tripwire",
+			"file": "test/unit/docs_account_sql_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "No page of the manual teaches an ACCOUNT change by SQL (RCX-071, 2026-12-11).",
+			"findings": ["RCX-071"]
+		},
+		{
+			"id": "doc_example_tipo_tripwire",
+			"file": "test/unit/doc_example_tipo_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "Every tipo a fenced example of the manual names is a REAL node of the vendored ontology release, with the model and the section the…",
+			"findings": ["RCY-332", "RCY-340", "RCZ-216", "RCZ-232"]
+		},
+		{
+			"id": "css_build_tripwire",
+			"file": "test/unit/css_build_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The committed CSS still matches the LESS it claims to come from (2026-07-13, when the GUI-app build was replaced by `scripts/build_css.ts`).",
+			"findings": ["DEC-12", "WC-006"]
+		},
+		{
+			"id": "css_token_duplication_tripwire",
+			"file": "test/unit/css_token_duplication_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The `vars_tokens.less` palette is DECLARED ONCE, by the one stylesheet that lands in the document (2026-08-02, the `layout/vars.less` →…",
+			"findings": ["DEC-12"],
+			"chokepoint": "scripts/build_css.ts"
+		},
+		{
+			"id": "css_corpus_tripwire",
+			"file": "test/unit/css_corpus_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The set of served `.css` is DERIVED, not claimed (CSS coherence audit 2026-09, DESIGN §2.0; findings C13/C14).",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "colour_literal_ratchet_tripwire",
+			"file": "test/unit/colour_literal_ratchet_tripwire.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "Colour-literal DRIFT ratchet (CSS coherence audit 2026-09 clause 2.d; C9/C18/S1/S3/S10).",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "breakpoint_record_tripwire",
+			"file": "test/unit/breakpoint_record_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE BREAKPOINT RECORD IS THE ONLY SOURCE OF A WIDTH THRESHOLD, AND EVERY TIER IN IT IS ALIVE (CSS coherence audit 2026-09, clause 2.e…",
+			"findings": ["DEC-12"],
+			"chokepoint": "scripts/build_css.ts"
+		},
+		{
+			"id": "wire_contract_tripwire",
+			"file": "test/unit/wire_contract_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The wire-divergence ledger (`engineering/wire_contract/`, ONE FILE PER ENTRY; `engineering/WIRE_CONTRACT.md` is its rules) stays citable…",
+			"findings": ["DEC-12", "WC-006", "WC-016"]
+		},
+		{
+			"id": "change_log_tripwire",
+			"file": "test/unit/change_log_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The CHANGE LOG (`docs/change_log.md`) is GENERATED from `changes/` (one fragment per reader-visible change + one frozen `release.json` per…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "verify_selector_selftest",
+			"file": "test/unit/verify_selector_selftest.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The NEIGHBOUR SELECTOR of `scripts/verify.ts` selects.",
+			"findings": ["DEC-12", "GATE-04"]
+		},
+		{
+			"id": "delete_inverse_lost_update_native",
+			"file": "test/unit/delete_inverse_lost_update_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "A record DELETE must not silently destroy a locator another curator committed on the record it rewrites (DATA-02).",
+			"findings": ["DATA-02"],
+			"not_hermetic_reason": "Its whole subject is a CROSS-CONNECTION lost update: it opens two Postgres sessions, holds one transaction open on the owner row and polls pg_blocking_pids until the delete is provably waiting on that lock, so there is nothing left of the gate without a live suite database — on a bare runner every case would fail at connect, not skip, and the invariant would be untestable rather than merely unrun"
+		},
+		{
+			"id": "duplicate_record_dataframe_native",
+			"file": "test/unit/duplicate_record_dataframe_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "TOTAL — A duplicate OWNS its dataframe frame targets, or it is REFUSED — it may never SHARE the original's (2026-08-27,",
+			"findings": ["DATA-05", "DEC-14b", "WC-2026-08-27-duplicate-reminted-dataframe-targets"],
+			"chokepoint": "src/core/api/dispatch.ts",
+			"not_hermetic_reason": "It builds a host record, its dataframe frame targets and a non-admin principal through the engine own write path and then duplicates them, asserting what the copied locators POINT AT across matrix tables; every assertion reads rows back out of the suite database, so the gate cannot run on the hosted tier"
+		},
+		{
+			"id": "dataframe_delete_policy_native",
+			"file": "test/unit/dataframe_delete_policy_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The dataframe DELETE POLICY is the SLOT node's, fires on every door a frame locator can leave its slot by, and NEVER removes a frame…",
+			"findings": [
+				"WC-2026-09-06-dataframe-delete-policy-on-slot",
+				"WC-2026-09-29-dataframe-hard-delete-retired"
+			],
+			"chokepoint": "src/core/db/json_codec.ts",
+			"not_hermetic_reason": "It builds a scratch ontology situation (dd_ontology nodes) plus host, frame-target and portal-target records in the suite database, removes frames through the engine own write path on three doors and asserts what happened to the target ROWS and their Time Machine snapshots — including the commit-lane ordering inside a real outer transaction — so there is nothing to run without a live suite database"
+		},
+		{
+			"id": "tm_lang_slice_restore_native",
+			"file": "test/unit/tm_lang_slice_restore_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "**A TIME-MACHINE RESTORE NEVER DELETES A LANGUAGE THE SNAPSHOT DOES NOT CARRY, and the audit row it appends is ONE LANGUAGE — the RESTORED…",
+			"findings": ["DATA-03", "WC-2026-08-27-tm-lang-slice-restore-merge"],
+			"not_hermetic_reason": "It materializes a scratch ontology (zztmlang) and multilingual records through saveComponentData, drives both Time-Machine restore doors and reads matrix_time_machine rows back as stored jsonb text to prove untouched languages survive byte-identical — all of it database state, none of it reachable without the suite Postgres"
+		},
+		{
+			"id": "csv_parser_conformance_native",
+			"file": "test/unit/csv_parser_conformance_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "CSV INGEST READS, IDENTIFIES AND REFUSES AS THE FROZEN ORACLE DID (DATA-04 S1, DATA-21, DATA-22; WC-2026-08-27-csv-ingest-refusals).",
+			"findings": ["DATA-04", "DATA-08", "DATA-21", "DATA-22", "WC-2026-08-27-csv-ingest-refusals"],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "The fixture table is pure, but the duplicate-section_id case and both door-refusal cases drive the real import_files handler against matrix_test — a row must be created, then updated, and read back — so the gate cannot run on a runner with no suite database"
+		},
+		{
+			"id": "ingest_encoding_tripwire",
+			"file": "test/unit/ingest_encoding_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "AN UPLOAD IS CONVERTED OR REFUSED, NEVER SUBSTITUTED — AND A DELIMITED DOWNLOAD CARRIES A BOM (DATA-09; WC-2026-08-27-csv-ingest-refusals).",
+			"findings": [
+				"DATA-09",
+				"WC-2026-08-27-csv-ingest-refusals",
+				"WC-2026-11-13-csv-ingest-size-ceiling"
+			],
+			"not_hermetic_reason": "It drives get_csv_files and import_files end to end with CP1252 bytes and reads the stored value back, so the conversion is proved on the record rather than on the decoder in isolation; without the suite database there is nothing to read back"
+		},
+		{
+			"id": "write_lang_provenance_native",
+			"file": "test/unit/write_lang_provenance_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTAL — The write LANGUAGE is the REQUEST's, and a language the installation does not declare is REFUSED (2026-08-27,",
+			"findings": [
+				"DATA-01",
+				"DATA-23",
+				"DATA-24",
+				"DATA-25",
+				"WC-2026-08-27-write-language-provenance"
+			],
+			"not_hermetic_reason": "Every door in its derived census is exercised by writing a real record under a session data language and reading the stored slice lang back out of the matrix; the refusal cases assert no transaction was opened, which requires a live connection to observe"
+		},
+		{
+			"id": "bulk_process_id_tripwire",
+			"file": "test/unit/bulk_process_id_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "A bulk run is REVERTABLE AS ONE OPERATION or it does not run (2026-08-27, P0-7, audit DATA-20, `WC-2026-08-27-write-language-provenance`).",
+			"findings": [
+				"DATA-01",
+				"DATA-20",
+				"P1-9",
+				"RCX-146",
+				"WC-2026-08-27-write-language-provenance",
+				"WC-2026-12-06-import-files-bulk-run"
+			],
+			"not_hermetic_reason": "It asserts what a bulk executor WROTE — that every Time Machine row carries a non-null bulk_process_id and that a failed dd800 mint leaves no orphan row — which is a statement about database rows and is unobservable without them"
+		},
+		{
+			"id": "export_gate_b_native",
+			"file": "test/unit/export_gate_b_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The export authorization gate FAILS CLOSED, behaviourally (SEC-01 + GATE-24, 2026-08-26 audit…",
+			"findings": ["GATE-24", "SEC-01", "WC-2026-08-28-export-gate-b-refuses-unresolvable-segment"],
+			"chokepoint": "src/core/db/json_codec.ts",
+			"not_hermetic_reason": "It drives the real get_export_grid handler as a principal resolved from dd128/dd234 rows against a record it mints with a dd153 project locator, and asserts what the export actually EMITTED — every refusal and the one authorized cell alike are statements about rows the projects filter selected, unobservable without the suite database"
+		},
+		{
+			"id": "search_path_acl_native",
+			"file": "test/unit/search_path_acl_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "TOTAL — A multi-hop search path carries the caller's RECORD ACL at EVERY hop, not the first (SEC-02,",
+			"findings": [
+				"P1-1",
+				"SEC-02",
+				"SEC-1",
+				"WC-2026-08-28-search-path-acl-every-hop",
+				"WC-2026-09-30-search-root-step-acl"
+			],
+			"chokepoint": "src/core/concepts/section_id.ts",
+			"not_hermetic_reason": "It builds a multi-hop filter as a scoped principal and asserts both the generated SQL per join alias AND a behavioural hit/miss probe against records it writes, so the oracle-closing half cannot be evaluated without a live Postgres"
+		},
+		{
+			"id": "frontier_class_native",
+			"file": "test/unit/frontier_class_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE FRONTIER CLASS (2026-08-28): one behavioural probe over all three frontier surfaces.",
+			"findings": ["S2-40"],
+			"chokepoint": "src/core/concepts/sqo.ts",
+			"not_hermetic_reason": "The class probe writes the hidden record twice, once per sentinel, across all three frontier surfaces and compares the scoped answers byte-for-byte while requiring the admin pair to differ — it is entirely a statement about stored rows"
+		},
+		{
+			"id": "build_context_secret_tripwire",
+			"file": "test/unit/build_context_secret_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — SECRET MATERIAL NEVER TRAVELS WITH THE CODE, BY ANY LANE (2026-08-26 audit, OPS-01 \\u00b7",
+			"findings": ["OPS-01", "P1-5", "RCZ-256"]
+		},
+		{
+			"id": "vendor_advisory_tripwire",
+			"file": "test/unit/vendor_advisory_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A vendored third-party tree may not sit inside a published advisory, and may not go unreviewed past its own window (CLI-26, S1,…",
+			"findings": ["CLI-26", "DEC-12"]
+		},
+		{
+			"id": "client_idempotency_tripwire",
+			"file": "test/unit/client_idempotency_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTAL — A request the transport may RESEND executes ONCE (CLI-01,",
+			"findings": ["CLI-01", "WC-2026-08-28-idempotency-key"],
+			"not_hermetic_reason": "Its structural legs are pure, but the end-to-end leg drives the real create door twice under one idempotency key and asserts the RECORD COUNT is unchanged — the only assertion that proves the server honours the key rather than merely receiving it — so it needs the suite database"
+		},
+		{
+			"id": "palette_axis_parity_tripwire",
+			"file": "test/unit/palette_axis_parity_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY COLOUR TOKEN ON A GLOBAL ROOT HAS A VALUE CHOSEN FOR EVERY PALETTE COMBINATION THE CLIENT CAN SET (CSS coherence audit 2026-09-05…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "hierarchy_single_writer_tripwire",
+			"file": "test/unit/hierarchy_single_writer_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Hierarchy consistency has exactly ONE writer (2026-07-14).",
+			"findings": ["GATE-36", "P2-21"]
+		},
+		{
+			"id": "ontology_single_writer_tripwire",
+			"file": "test/unit/ontology_single_writer_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A TLD's dd_ontology (a projection of matrix_ontology) equals the parse of `matrix_ontology(<tld>0)` while the tld is active — EXCEPT HELD…",
+			"findings": ["WC-2026-10-21-ontology-update-rebuild"]
+		},
+		{
+			"id": "rag_index_scope_tripwire",
+			"file": "test/unit/rag_index_scope_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "RAG index-time resolution runs under the SYSTEM scope (2026-07-22 embed-groups): `embed_source.ts` defines the frozen explicit-superuser…",
+			"findings": []
+		},
+		{
+			"id": "labels_tripwire",
+			"file": "test/unit/labels_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "UI labels are repo files (WC-033, 2026-07-16), TWO ROLES: `src/core/labels/master.json` is the SOURCE OF DEFINITIONS (the complete key set…",
+			"findings": ["WC-033"]
+		},
+		{
+			"id": "matrix_index_asset_policy_agreement",
+			"file": "test/unit/matrix_index_asset_policy_agreement.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The two independent sources of truth about a policy-governed log's indexes AGREE (WC-056, 2026-07-27): `db_pg_definitions.json` `ar_index`…",
+			"findings": ["P2-34", "WC-056"],
+			"chokepoint": "src/core/db/db_pg_definitions.json",
+			"not_hermetic_reason": "By design it creates indexes on and reads pg_get_indexdef from a live Postgres catalog — the signature-not-hand-writable rule cannot be checked without one"
+		},
+		{
+			"id": "temporal_instance_tripwire",
+			"file": "test/unit/temporal_instance_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTALITY — A TEMPORAL instance addresses NO record (WC-059,",
+			"findings": ["WC-059", "WC-079"],
+			"not_hermetic_reason": "Drives the real write door against the suite database’s test3 fixture, including a deliberate canary write to a scratch record, so a live Postgres with the suite fixture is required"
+		},
+		{
+			"id": "client_caller_chain_tripwire",
+			"file": "test/unit/client_caller_chain_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A client ancestor is found by MODEL, never by DEPTH (2026-07-28).",
+			"findings": []
+		},
+		{
+			"id": "tools_cache_invalidation",
+			"file": "test/unit/tools_cache_invalidation.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTALITY — The tools subsystem's caches have ONE drop point, and it is actually REACHED (2026-07-28 tools",
+			"findings": ["DEC-12"],
+			"not_hermetic_reason": "Its reachability and registry-cache tests create, duplicate and delete real records in the suite database to observe cache invalidation end-to-end, so it requires the live matrix Postgres"
+		},
+		{
+			"id": "no_remote_code_tripwire",
+			"file": "test/unit/no_remote_code_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The client and tools load EXECUTABLE CODE only from this install (2026-07-28).",
+			"findings": ["DEC-12", "GATE-54", "P2-5"],
+			"chokepoint": "scripts/vendor_verify.ts"
+		},
+		{
+			"id": "no_install_surface_tripwire",
+			"file": "test/unit/no_install_surface_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "There is NO install surface on the wire, and a box that is not installed REFUSES TO START (2026-10-12…",
+			"findings": ["WC-2026-10-12-install-surface-removed"]
+		},
+		{
+			"id": "xss_csp_tripwire",
+			"file": "test/unit/xss_csp_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The app Content-Security-Policy stays XSS-safe and boot-consistent (XSS-02, 2026-07-28 audit).",
+			"findings": ["MEDIA-03", "WC-2026-08-08-csp-connect-src-update-masters"]
+		},
+		{
+			"id": "error_report_xss_tripwire",
+			"file": "test/unit/error_report_xss_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The files that render UNTRUSTED remote/server text (the `error_reports` maintenance widget, the `tool_error_report` client, and the client…",
+			"findings": ["DEC-12", "GATE-37", "P2-20", "WC-018"]
+		},
+		{
+			"id": "orphaned_unsaved_writers_tripwire",
+			"file": "test/unit/orphaned_unsaved_writers_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The writers of the client's orphaned-unsaved registry (`events.js` — a failed save whose owner left the instance cache…",
+			"findings": ["WC-2026-10-30-section-record-row-box"]
+		},
+		{
+			"id": "security_audit_2026_07_23_tripwire",
+			"file": "test/unit/security_audit_2026_07_23_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The 2026-07-23 audit findings whose behavioural proof needs a bespoke partial-grant profile or a cross-project relation fixture, pinned as…",
+			"findings": ["AUTHZ-05", "MEDIA-05", "WC-2026-12-05-search-references-leaf"]
+		},
+		{
+			"id": "human_write_scope_tripwire",
+			"file": "test/unit/human_write_scope_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "Human-tool write handlers scope-check EVERY record they write (TOOLS-01, 2026-07-28 audit) — the human-registry counterpart of…",
+			"findings": ["WC-2026-09-27-bulk-revert-undo-log"]
+		},
+		{
+			"id": "tool_permission_census_tripwire",
+			"file": "test/unit/tool_permission_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Two rules over tool action authorization.",
+			"findings": ["P2-8"]
+		},
+		{
+			"id": "tool_read_only_action_tripwire",
+			"file": "test/unit/tool_read_only_action_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A tool action that DECLARES `readOnly: true` (`ToolActionSpec.readOnly`, src/core/tools/module.ts) cannot reach one of the ENUMERATED…",
+			"findings": ["CLI-01"]
+		},
+		{
+			"id": "diffusion_scope_tripwire",
+			"file": "test/unit/diffusion_scope_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Diffusion publish/delete LOCKSTEP + server-authoritative publication scope.",
+			"findings": ["P1-12", "PUB-03", "RCX-057"],
+			"chokepoint": "src/core/diffusion_bridge/diffusion_delete.ts"
+		},
+		{
+			"id": "diffusion_queue_stream_tripwire",
+			"file": "test/unit/diffusion_queue_stream_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "The live publication-progress feature keeps its cost, teardown and honesty invariants (WC-067).",
+			"findings": ["DEC-12", "WC-067"]
+		},
+		{
+			"id": "dataframe_scan_coverage_tripwire",
+			"file": "test/unit/dataframe_scan_coverage_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The dd490 dataframe integrity scan may never claim a completeness it did not earn (WC-072).",
+			"findings": ["DEC-12", "WC-071", "WC-072"],
+			"chokepoint": "src/core/area_maintenance/widgets/dataframe_control.ts"
+		},
+		{
+			"id": "tool_header_contract_tripwire",
+			"file": "test/unit/tool_header_contract_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — The unified tool header stays unified (2026-07-31; rebuilt",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "tool_phone_tripwire",
+			"file": "test/unit/tool_phone_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTALITY — Tools are phone-usable by contract, not by accident",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "feature_crawl_tripwire",
+			"file": "test/unit/feature_crawl_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTALITY — Every feature is exercised as every persona, by contract",
+			"findings": ["DEC-12"],
+			"not_hermetic_reason": "Its coverage, journey and baseline legs are pure, but the persona-contrast leg installs the crawl personas (dd128 users, dd234 profiles, dd153 projects, test3 records) and reads their grants and record scope back through getPermissions / principalCanAccessRecord — the guarantee that the crawl oracle never compares admin with admin rests on the real security doors, which do not exist without the suite database"
+		},
+		{
+			"id": "tool_color_contrast_tripwire",
+			"file": "test/unit/tool_color_contrast_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A tool's colour never reaches text unpaired (2026-09-27).",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "external_registry_totality_tripwire",
+			"file": "test/unit/external_registry_totality_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The external-record registry is TOTAL over the installation's ontology (2026-08-05, `src/external/`).",
+			"findings": [],
+			"chokepoint": "src/external/config.ts"
+		},
+		{
+			"id": "external_outbound_tripwire",
+			"file": "test/unit/external_outbound_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "`src/external/**` has exactly ONE outbound door and that door still performs every step of its order (2026-08-05).",
+			"findings": []
+		},
+		{
+			"id": "external_secret_confinement_tripwire",
+			"file": "test/unit/external_secret_confinement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A credential never comes from, and never returns to, the ontology (2026-08-05).",
+			"findings": []
+		},
+		{
+			"id": "external_isolation_tripwire",
+			"file": "test/unit/external_isolation_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "Request isolation inside `src/external` (2026-08-05).",
+			"findings": ["RCY-255"],
+			"not_hermetic_reason": "The behavioural tests run fetchExternalRows against real ontology properties of section test3, so the closure both loads the postgres pool and issues live queries against the suite DB (fetch itself is stubbed, so no network)"
+		},
+		{
+			"id": "external_egress_tripwire",
+			"file": "test/unit/external_egress_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Every external adapter CLASSIFIES what leaves the institution, and the class is true of the request it builds (2026-08-05; the…",
+			"findings": ["WC-2026-08-06-external-search-request"],
+			"chokepoint": "src/core/ontology/cache_invalidation.ts",
+			"not_hermetic_reason": "The adapter-shape tests are pure, but the sentinel-control legs resolve the test3 section’s api_config from dd_ontology through the live Postgres before the stubbed fetch ever runs"
+		},
+		{
+			"id": "external_degradation_tripwire",
+			"file": "test/unit/external_degradation_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTALITY — A `component_external` NEVER emits a silent blank",
+			"findings": ["DEC-12"],
+			"not_hermetic_reason": "The derivation and import-refusal halves read the suite database’s ontology (test TLD nodes) through the postgres-backed resolver, so it needs the live suite DB even though it writes nothing"
+		},
+		{
+			"id": "external_config_narrowing_census",
+			"file": "test/unit/external_config_narrowing_census.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "**TRANSITIONAL RATCHET** — every site that narrows a multi-item `request_config` to ONE item is censused, and none narrows silently…",
+			"findings": [],
+			"chokepoint": "src/core/relations/request_config/engine_select.ts"
+		},
+		{
+			"id": "structure_context_own_census",
+			"file": "test/unit/structure_context_own_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A context is serialised from the element NODE its data was emitted from, or the door SAYS why not (nested-ddo_map W3, 2026-11-03).",
+			"findings": []
+		},
+		{
+			"id": "external_write_refusal_tripwire",
+			"file": "test/unit/external_write_refusal_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Dédalo NEVER writes to an external service, and never writes a remote value into a matrix record or into `dd_ontology` — the only curated…",
+			"findings": ["WC-2026-08-06-external-write-refusal"],
+			"chokepoint": "src/core/components/registry.ts",
+			"not_hermetic_reason": "It performs real matrix reads and a real scratch-record write/save round trip on the marked suite database — a genuine DB-tier gate that cannot run hosted"
+		},
+		{
+			"id": "external_client_render_tripwire",
+			"file": "test/unit/external_client_render_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "The CLIENT half of the external contract: an entry is never parsed as HTML, a degraded source is always visible, and `ui_base_url` has…",
+			"findings": ["WC-2026-08-06-external-client-render", "WC-2026-08-06-external-search-request"]
+		},
+		{
+			"id": "external_search_target_tripwire",
+			"file": "test/unit/external_search_target_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The external SEARCH TARGET is DERIVED correctly, or refused by name (2026-08-06, `WC-2026-08-06-external-search-request`).",
+			"findings": ["WC-2026-08-06-external-search-request"],
+			"chokepoint": "src/core/api/handlers/dd_external_api.ts",
+			"not_hermetic_reason": "The frozen-copy half is credless but the ’real ontology’ describe must resolve the generic test61/test204 callers in the suite database and is deliberately red when it cannot, so the gate as a whole needs postgres"
+		},
+		{
+			"id": "date_flat_value_single_source_tripwire",
+			"file": "test/unit/date_flat_value_single_source_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The engine has exactly ONE implementation of the flat/human date value (2026-08-09, audits/2026-08_oh1_beta §5.6): `dateItemToValue` in…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "crap_complexity_ratchet",
+			"file": "test/unit/crap_complexity_ratchet.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "CYCLOMATIC COMPLEXITY AND FUNCTION LENGTH may only SHRINK, over all of `src/` and every `tools/<tool>/server/` (2026-08-09; widened from…",
+			"findings": ["DEC-12", "Q3.1", "S2-45"]
+		},
+		{
+			"id": "section_id_int_tripwire",
+			"file": "test/unit/section_id_int_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A matrix record address is an INT (2026-08-10, `WC-2026-08-10-section-id-int-canonical`) — two shrink-only ratchets: (a) WRITER SITES…",
+			"findings": ["WC-2026-08-10-section-id-int-canonical"]
+		},
+		{
+			"id": "thesaurus_picker_tripwire",
+			"file": "test/unit/thesaurus_picker_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The thesaurus TERM PICKER has one publisher, one mode writer and one toolbar writer (2026-08-14, the relation `view:\"tree\"` picker…",
+			"findings": ["WC-2026-08-14-thesaurus-picker-caller-declared"]
+		},
+		{
+			"id": "tool_picker_wiring_tripwire",
+			"file": "test/unit/tool_picker_wiring_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The server's tool PICKER-LINK table (`src/core/tools/picker_wiring.ts`) stays married to the tool JS it mirrors (2026-08-17, the…",
+			"findings": ["DEC-12", "WC-2026-08-14-relation-insert-target-validation"]
+		},
+		{
+			"id": "error_throw_ratchet",
+			"file": "test/unit/error_throw_ratchet.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "Untyped `throw new Error(` in `src/` + `tools/` may only SHRINK (2026-08-15, error-taxonomy plan decision 4 \"middle\": every NON-internal…",
+			"findings": ["S2-45"]
+		},
+		{
+			"id": "catch_disposition_census",
+			"file": "test/unit/catch_disposition_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every SWALLOWED failure states its disposition, and the swallows that predate the rule may only shrink (2026-12-20, plan…",
+			"findings": ["DEC-12", "Q1.2"]
+		},
+		{
+			"id": "console_ratchet",
+			"file": "test/unit/console_ratchet.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "`console` use in the engine may only SHRINK, per file (2026-12-20, plan Q1.5; the one structured logger, `src/core/log/`, is P3-3).",
+			"findings": ["P3-3", "Q1.5"]
+		},
+		{
+			"id": "lazy_scc_tripwire",
+			"file": "test/unit/lazy_scc_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The module cycles `await import()` hides are FROZEN, and every dynamic import states its rationale (2026-12-20, plan Q3.2…",
+			"findings": ["Q3.2"]
+		},
+		{
+			"id": "json_parse_cast_census",
+			"file": "test/unit/json_parse_cast_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A parsed document is decoded at the boundary, never ASSERTED to a type; the assertions that predate the rule may only shrink (2026-12-20…",
+			"findings": ["Q5.7"]
+		},
+		{
+			"id": "double_cast_census",
+			"file": "test/unit/double_cast_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A value is never re-typed with the type system switched off; the type-erasing assertions that predate the rule may only shrink, and the…",
+			"findings": ["Q3.4"]
+		},
+		{
+			"id": "path_confinement_census",
+			"file": "test/unit/path_confinement_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "\"Is this path inside that directory?\" has ONE judge, `resolveInside(root, target, { realpath, allowRoot })` in…",
+			"findings": ["P2-3", "Q5.3"]
+		},
+		{
+			"id": "path_confinement_native",
+			"file": "test/unit/path_confinement_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE CONFINEMENT JUDGE'S TRUTH TABLE, on a real tree with real symlinks (2026-12-20, plan Q5.3; register P2-3).",
+			"findings": ["P2-3", "Q5.3"],
+			"chokepoint": "src/core/security/path_confinement.ts"
+		},
+		{
+			"id": "public_tier_run_line_tripwire",
+			"file": "test/unit/public_tier_run_line_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Only the public-tier RUN LINE drives the scan (2026-12-20, P2-14; plan `audits/2026-12-19_inherited_audit/CODE_QUALITY_PLAN.md` Q1.1)…",
+			"findings": ["P2-14", "Q1.1"],
+			"chokepoint": "src/diffusion/targets/mariadb/public_tier_reconcile.ts"
+		},
+		{
+			"id": "authoritative_reader_registry",
+			"file": "test/unit/authoritative_reader_registry.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "An AUTHORITATIVE reader is listed with the fault-injection test that proves it (2026-12-20, plan…",
+			"findings": ["Q1.3"],
+			"chokepoint": "engineering/authoritative_readers.json"
+		},
+		{
+			"id": "peer_boot_closure_tripwire",
+			"file": "test/unit/peer_boot_closure_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "The PEERS (`src/ai/`, `src/diffusion/`, `src/external/`) cost nothing at boot: core reaches each only lazily, through its `<peer>/api/`…",
+			"findings": ["P3-24", "Q2.1", "Q2.3", "Q2.4", "Q2.6"]
+		},
+		{
+			"id": "pg_quote_tripwire",
+			"file": "test/unit/pg_quote_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "POSTGRES SQL TEXT IS QUOTED IN ONE PLACE (2026-12-20, plan Q5.6, audit P3-27).",
+			"findings": ["P3-27", "Q5.6"]
+		},
+		{
+			"id": "dead_module_tripwire",
+			"file": "test/unit/dead_module_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY MODULE OF `src/`, `tools/`, `scripts/` IS REACHABLE FROM SOMETHING THAT RUNS IT; NO BYTE-DUPLICATE JS MODULES UNDER `client/` + `tools/**/js`; ONE OBJECT-GUARD LEAF (`src/core/concepts/guards.ts`) (2026-12-20, plan Q5.8/Q6.1/Q6.2/Q6.4, audit P3-25/P3-27).",
+			"findings": ["P3-25", "P3-27", "Q5.8", "Q6.1", "Q6.2", "Q6.4"]
+		},
+		{
+			"id": "knip_unused_export_census",
+			"file": "test/unit/knip_unused_export_census.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY PRODUCTION EXPORT IS REACHED BY PRODUCTION CODE (2026-12-20, plan Q6.3, audit P3-25).",
+			"findings": ["P3-25", "Q6.3"]
+		},
+		{
+			"id": "error_taxonomy_tripwire",
+			"file": "test/unit/error_taxonomy_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "TOTALITY — The closed error vocabulary and the ONE-PRODUCER LAW hold across the whole tree (2026-08-15, P1 exit of the error-taxonomy",
+			"findings": [
+				"B1",
+				"B2",
+				"P2-23",
+				"Q1.4",
+				"SEC-16",
+				"SEC-17",
+				"SEC-18",
+				"WC-2026-08-16-error-envelope-compat-removal"
+			],
+			"not_hermetic_reason": "Legs A–C and E are pure tracked-source scans, but leg D needs the suite Postgres and would report an explicit SKIP forever on the hosted tier — putting the whole file there would silently drop the runtime-envelope leg, so it belongs on the DB tier (or needs a split)"
+		},
+		{
+			"id": "client_error_contract_tripwire",
+			"file": "test/unit/client_error_contract_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Client half of envelope v2 (ERRORS_SPEC §3-4; scripts/client_compat_census.ts): one transport and outcome checks.",
+			"findings": [
+				"GATE-31",
+				"Q8.1",
+				"Q8.2",
+				"WC-006",
+				"WC-2026-08-12-authorization-denial-token",
+				"WC-2026-08-16-error-envelope-compat-removal"
+			]
+		},
+		{
+			"id": "sw_tombstone_tripwire",
+			"file": "test/unit/sw_tombstone_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The retired service-worker URL stays a TOMBSTONE (2026-10-02).",
+			"findings": []
+		},
+		{
+			"id": "migration_shared_row_tripwire",
+			"file": "test/unit/migration_shared_row_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The TS migration lane touches SHARED rows only as a TAGGED, `@>`-PINNED seed-defect correction (2026-08-16).",
+			"findings": ["GATE-33", "P2-21", "RCX-193"]
+		},
+		{
+			"id": "generic_tld_tripwire",
+			"file": "test/unit/generic_tld_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Tests use the GENERIC `test` TLD and build their situation (AGENTS.md hard rules 2026-08-19): the SET of GATE files binding a…",
+			"findings": ["WC-034"]
+		},
+		{
+			"id": "parity_baseline_tripwire",
+			"file": "test/unit/parity_baseline_tripwire.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "The parity tier's permanent reds are a SHRINK-ONLY baseline keyed per FILE **and per TEST NAME** (2026-08-24), frozen in…",
+			"findings": ["WC-034"]
+		},
+		{
+			"id": "twin_map_tripwire",
+			"file": "test/unit/twin_map_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The DEC-14b twin map is MACHINE-READ and total.",
+			"findings": ["DEC-14b"]
+		},
+		{
+			"id": "mock_isolation_tripwire",
+			"file": "test/unit/mock_isolation_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Mock isolation (`bun test` shares ONE process): the SET of unit files that NARROW a module with `mock.module` (rebuilt 2026-08-22 — the…",
+			"findings": []
+		},
+		{
+			"id": "install_table_write_tripwire",
+			"file": "test/unit/install_table_write_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "No test writes into the INSTALLATION's table: the SET of unit files issuing a raw `INSERT/UPDATE/DELETE ...",
+			"findings": []
+		},
+		{
+			"id": "engine_install_tld_tripwire",
+			"file": "test/unit/engine_install_tld_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "No INSTALLATION's tipo is an ENGINE constant — and TLD-OWNED code names only its OWN TLD (2026-08-22; six legs since 2026-11-13, T1-1…",
+			"findings": ["T1-1"]
+		},
+		{
+			"id": "test_tld_ontology_gate",
+			"file": "test/unit/test_tld_ontology_gate.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The generic `test` TLD has ONE SOURCE OF RECORD (2026-08-19): `src/core/test_data/test_tld_ontology.json`, materialized through the…",
+			"findings": ["RCX-056", "WC-2026-12-12-test-tld-database-names-tipo-derived"],
+			"not_hermetic_reason": "Tiers (c)/(d) are declared DATABASE tiers and query/round-trip dd_ontology and matrix tables on the suite DB; only tiers (a)/(b) are hermetic, so the file as a whole cannot go on the hosted tier without being split"
+		},
+		{
+			"id": "test_db_marker_tripwire",
+			"file": "test/unit/test_db_marker_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The suite CANNOT write to a production database, MECHANICALLY (2026-08-19; AGENTS.md hard rules).",
+			"findings": ["P1-16", "PUB-05", "RCY-390", "RCY-392"],
+			"not_hermetic_reason": "The gate’s core proof is behavioural against the live suite database (delete-marker-in-transaction, real refusals, the retired installer bypass refused), so it is DB-bound by design"
+		},
+		{
+			"id": "test_media_root_tripwire",
+			"file": "test/unit/test_media_root_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The suite CANNOT write into the INSTALLATION's media tree, MECHANICALLY (2026-08-19; the surface `test_db_marker_tripwire` closed the…",
+			"findings": ["DEC-12", "RCZ-175"],
+			"not_hermetic_reason": "Most legs are fs/source scans, but the ensureMediaKit refusal door must reach the suite Postgres for the test-database marker check before its media-root refusal fires, so the gate needs the DB tier (or that one door split out)"
+		},
+		{
+			"id": "predictable_tmp_tripwire",
+			"file": "test/unit/predictable_tmp_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "No gate, script or probe builds a NAMED path under the shared OS temp dir (2026-10-25, CodeQL js/insecure-temporary-file +…",
+			"findings": []
+		},
+		{
+			"id": "html_text_tripwire",
+			"file": "test/unit/html_text_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Regex-shaped tag matching and `&amp;` decoding live in ONE file, `src/core/resolve/html_text.ts` (2026-10-25, CodeQL #7958…",
+			"findings": []
+		},
+		{
+			"id": "core_tool_edge_tripwire",
+			"file": "test/unit/core_tool_edge_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "src/ never names a specific tool (2026-09-24).",
+			"findings": ["DEC-12", "S3-02"]
+		},
+		{
+			"id": "test_rag_db_tripwire",
+			"file": "test/unit/test_rag_db_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The suite CANNOT write into the INSTALLATION's VECTOR database, MECHANICALLY (2026-08-30; audit 2026-08-26 REMEDIATION P1-16) — the third…",
+			"findings": ["DEC-12", "P1-16"],
+			"not_hermetic_reason": "Its core proof is behavioural against TWO live databases: the guard is refused on the real suite matrix database (unmarked for the RAG law) and accepted once the real producer marks it inside a rolled-back transaction, and rule 4 asks the RAG POOL ITSELF for `current_database()` and drives a real write door on it — a vector-store guard proved by source alone would be exactly the kind of unverified claim it exists to replace"
+		},
+		{
+			"id": "test_timeout_tripwire",
+			"file": "test/unit/test_timeout_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The per-test timeout has ONE value and every `bun test` invocation CARRIES it (DEC-12, 2026-08-25).",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "test_baseline_tripwire",
+			"file": "test/unit/test_baseline_tripwire.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "The suite-baseline artifacts in `engineering/test_baseline/` are TRUSTWORTHY WHEN PRESENT (2026-08-25).",
+			"findings": ["P3-16"]
+		},
+		{
+			"id": "scratch_tld_uniqueness_tripwire",
+			"file": "test/unit/scratch_tld_uniqueness_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every `zz*` scratch TLD has exactly ONE owner, and the set that violates that may only SHRINK (2026-08-25).",
+			"findings": []
+		},
+		{
+			"id": "corpus_scope_ownership_tripwire",
+			"file": "test/unit/corpus_scope_ownership_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every `ensureTestCorpus`/`dropTestCorpus` SCOPE has one owning test file, and the violating set may only SHRINK (2026-08-25).",
+			"findings": []
+		},
+		{
+			"id": "runtime_paths_census_tripwire",
+			"file": "test/unit/runtime_paths_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTALITY — Every filesystem path the engine WRITES at runtime is declared in `src/core/install/runtime_paths.ts RUNTIME_PATH_CENSUS`…",
+			"findings": ["DEC-12", "RCY-182"]
+		},
+		{
+			"id": "shard_partition_tripwire",
+			"file": "test/unit/shard_partition_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The Phase 3 shard runner's PLAN is held to its contracts BEFORE a single clone exists (2026-08-25).",
+			"findings": []
+		},
+		{
+			"id": "dbread_role_tripwire",
+			"file": "test/unit/dbread_role_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The SELECT-only suite role `dedalo_test_ro` can LOG IN, can READ, and a write attempted AS THAT ROLE is refused by Postgres itself…",
+			"findings": [],
+			"chokepoint": "src/config/env.ts",
+			"not_hermetic_reason": "Its entire subject is a database object — it connects AS the dedalo_test_ro role and fires zero-row write probes that Postgres must refuse with 42501; without a live suite DB every test skips (empirically verified DB_HOST=127.0.0.1 DB_PORT=1: 5 skip / 0 pass), so on the hermetic tier the gate would be 100% skip, i.e. vacuous — it runs on the DB tier, where test:db:setup step 5b has just ensured the role"
+		},
+		{
+			"id": "account_revocation_native",
+			"file": "test/unit/account_revocation_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "ENDING AN ACCOUNT'S ACCESS ACTUALLY ENDS IT (SEC-07/08/09/14/15).",
+			"findings": [
+				"P1-4",
+				"SEC-07",
+				"SEC-08",
+				"SEC-09",
+				"SEC-14",
+				"SEC-15",
+				"WC-2026-08-28-login-active-account"
+			],
+			"not_hermetic_reason": "Every assertion is about what a REAL write did to real state: it inserts dd128 records through the counter-allocating writer, logs them in, applies each of the five account transitions (and the record delete) through a real door, drives the two SEC-14 raw admin routes through handleRequest / handleCountersRequest against the live Principal, and then asks the session store and the media marker directory what survived — with the DB port closed 35 of its 40 legs are red, and a revocation gate that mocked either surface would prove nothing about the property it exists to hold"
+		},
+		{
+			"id": "dd128_write_census_tripwire",
+			"file": "test/unit/dd128_write_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "EVERY RECORD-WRITE DOOR IS CLASSIFIED, AND EVERY DELETE DOOR REACHES THE REVOCATION SEAM (SEC-03/08, 2026-08-28).",
+			"findings": ["GATE-24", "P1-2", "RCY-044", "SEC-03", "SEC-08"],
+			"not_hermetic_reason": "Its census legs read source and are pure, but the behavioural leg (GATE-24) mints a scratch dd234 profile and a scratch dd128 user, resolves a real principal carrying level 2 on (dd128, dd1725), and drives tool_propagate_component_data at that principal's own record to prove the refusal WORKS — an authorization decision may not rest on a source substring, and none of that exists without the suite database"
+		},
+		{
+			"id": "tier_execution_tripwire",
+			"file": "test/unit/tier_execution_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A TIER SCRIPT MUST ACTUALLY RUN THE ARRAY IT DECLARES (P0-1, 2026-08-29).",
+			"findings": []
+		},
+		{
+			"id": "tier_file_order_tripwire",
+			"file": "test/unit/tier_file_order_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY TIER RUNS ONE SORTED, COMPLETE, `./`-PREFIXED FILE LIST (2026-10-02).",
+			"findings": []
+		},
+		{
+			"id": "tier_assignment_tripwire",
+			"file": "test/unit/tier_assignment_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY TEST FILE HAS AN EXECUTING HOME (P0-1, 2026-08-29) — the gate that makes \"685 of 803 test files run on no CI tier\" impossible to…",
+			"findings": []
+		},
+		{
+			"id": "site_builder_pairing_tripwire",
+			"file": "test/unit/site_builder_pairing_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE ENGINE AND ITS SITE-BUILDER DAEMON PROVE THEY ARE PAIRED BEFORE ANYTHING IS SENT (2026-08-29).",
+			"findings": ["DEC-12"],
+			"chokepoint": "publication/site_builder/src/security/pairing.ts"
+		},
+		{
+			"id": "site_builder_single_source_tripwire",
+			"file": "test/unit/site_builder_single_source_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE FACT IS DERIVED IN ONE PLACE (2026-08-30).",
+			"findings": []
+		},
+		{
+			"id": "operator_commands_tripwire",
+			"file": "test/unit/operator_commands_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "AN OPERATOR PROCEDURE IN THIS REPO IS EXECUTABLE (2026-08-30).",
+			"findings": ["DEC-12", "E2"]
+		},
+		{
+			"id": "backup_restorability_native",
+			"file": "test/unit/backup_restorability_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A BACKUP COUNTS ONLY WHEN IT HAS BEEN PROVEN RESTORABLE (P0-13,",
+			"findings": ["OPS-1", "OPS-2"]
+		},
+		{
+			"id": "deploy_env_contract_tripwire",
+			"file": "test/unit/deploy_env_contract_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — EVERY VARIABLE A SHIPPED UNIT REFERENCES IS A KEY THE INSTALLER WRITES (P0-13, 2026-08-30) — NO GATE COVERED `deploy/` AT ALL…",
+			"findings": []
+		},
+		{
+			"id": "catalog_behaviour_tripwire",
+			"file": "test/unit/catalog_behaviour_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A CATALOG KEY THAT CLAIMS AN ENGINE BEHAVIOUR MUST NAME THE FUNCTION THAT PERFORMS IT, AND THAT FUNCTION MUST HAVE A PRODUCTION CALLER…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "marc_identity_native",
+			"file": "test/unit/marc_identity_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "AN EXTERNAL IDENTIFIER IS NOT A RECORD ADDRESS (P0-9, closes DATA-08, 2026-08-30).",
+			"findings": ["DATA-08", "WC-2026-11-10-save-never-creates"],
+			"not_hermetic_reason": "Its whole point is behavioural: it creates real records carrying a real code component, imports a MARC file whose control number matches, and asserts the row landed on the RIGHT record — plus the destructive control, that a control number equal to another record's section_id does not write to that record. None of that exists without the suite database"
+		},
+		{
+			"id": "oracle_canary",
+			"file": "test/parity/oracle_canary.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Oracle absence is LOUD, never a silent green",
+			"findings": ["DEC-14a", "DEC-14b", "GATE-32", "S2-40"]
+		},
+		{
+			"id": "tier_wiring_tripwire",
+			"file": "test/unit/tier_wiring_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — EVERY GATE IS REACHED BY A WORKFLOW THAT EXECUTES, FIRES ON THE EVENTS WORK LANDS THROUGH, AND CANNOT TOLERATE ITS OWN VERDICT…",
+			"findings": ["GATE-02", "GATE-03", "GATE-14", "GATE-15", "PUB-05"]
+		},
+		{
+			"id": "update_drill_config_tripwire",
+			"file": "test/unit/update_drill_config_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE UPDATE DRILL RUNS WHERE A HOSTED RUNNER PUTS IT: OPERATOR CONFIG FROM CATALOG KEYS, A RELEASE CLONE FROM A DETACHED HEAD (P0-1…",
+			"findings": ["GATE-14"]
+		},
+		{
+			"id": "production_entrypoint_coverage_tripwire",
+			"file": "test/unit/production_entrypoint_coverage_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every PRODUCTION ENTRYPOINT is executed by something in the test tree, and every src/ entrypoint is importable (P2-23 residue, GATE-41).",
+			"findings": ["GATE-41", "P2-23"]
+		},
+		{
+			"id": "rag_drain_cli_native",
+			"file": "test/unit/rag_drain_cli_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "`src/ai/rag/cli/rag_drain.ts` is importable and its two database-free exits are pinned (P2-23 residue).",
+			"findings": ["B1", "GATE-41", "P2-23"],
+			"chokepoint": "src/ai/rag/cli/rag_drain.ts"
+		},
+		{
+			"id": "suite_assertion_floor_tripwire",
+			"file": "test/unit/suite_assertion_floor_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A TEST TIER MAY NOT SILENTLY ASSERT LESS THAN IT DID (P0-2/GATE-09,",
+			"findings": ["GATE-09", "GATE-1", "GATE-26", "RCZ-257"]
+		},
+		{
+			"id": "client_gate_inventory_tripwire",
+			"file": "test/unit/client_gate_inventory_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — THE BROWSER TIER'S VERDICT CANNOT BE GREEN OVER NOTHING",
+			"findings": ["GATE-10", "GATE-11", "GATE-12", "GATE-13"]
+		},
+		{
+			"id": "authz_substring_gate_tripwire",
+			"file": "test/unit/authz_substring_gate_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — An authorization decision may not be gated by a source substring (S-2 clause 4 / P0-15, the SEC-01 lesson): a `test/unit/**` file…",
+			"findings": ["AUTHZ-06", "GATE-24", "P2-19", "SEC-01"]
+		},
+		{
+			"id": "census_derivation_tripwire",
+			"file": "test/unit/census_derivation_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTALITY — A gate that censuses the tree DERIVES its corpus, FLOORS its own walk with a floor that EXECUTES, and takes its ROOTS from a…",
+			"findings": ["GATE-30", "GATE-37", "P2-20"]
+		},
+		{
+			"id": "shellcheck_tripwire",
+			"file": "test/unit/shellcheck_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY TRACKED SHELL SCRIPT IS LINTED, AND ITS FINDINGS ONLY SHRINK (Q9.1, CODE_QUALITY_PLAN 2026-12-19, 2026-12-20).",
+			"findings": ["Q9.1"]
+		},
+		{
+			"id": "shell_discipline_tripwire",
+			"file": "test/unit/shell_discipline_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A SCRIPT THAT REPLACES LIVE STATE HAS A DRILL; EVERY SCRIPT DECLARES ITS ERROR MODE (Q9.3 + Q9.4, 2026-12-20).",
+			"findings": ["Q9.3", "Q9.4"]
+		},
+		{
+			"id": "shell_drill_native",
+			"file": "test/unit/shell_drill_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE SHELL DRILL HARNESS DOES WHAT IT CLAIMS (Q9.2, 2026-12-20).",
+			"findings": ["Q9.2"],
+			"chokepoint": "test/helpers/shell_drill.ts"
+		},
+		{
+			"id": "read_door_acl_tripwire",
+			"file": "test/unit/read_door_acl_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "EVERY record-addressing READ door is classified against the per-component read grant (P1-3 / SEC-04,06,10,11,12,13…",
+			"findings": [
+				"P1-3",
+				"SEC-04",
+				"SEC-06",
+				"SEC-10",
+				"SEC-11",
+				"SEC-12",
+				"SEC-13",
+				"SEC-2",
+				"WC-2026-09-03-read-door-component-acl"
+			],
+			"chokepoint": "src/ai/mcp/registry.ts"
+		},
+		{
+			"id": "action_scope_binding_tripwire",
+			"file": "test/unit/action_scope_binding_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — every tool action's declared authorization names the target the action WRITES: a handler that reads a scope off `options.sqo`…",
+			"findings": ["P1-24"]
+		},
+		{
+			"id": "write_obligations_tripwire",
+			"file": "test/unit/write_obligations_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Every downstream obligation of a record write fires from the chokepoint, never from a call a door remembered (P1-8, audit…",
+			"findings": [
+				"B1",
+				"B2",
+				"B3",
+				"B4",
+				"B5",
+				"B6",
+				"DATA-15",
+				"DATA-28",
+				"DATA-29",
+				"P1-8",
+				"WC-2026-09-30-record-write-obligation-ledger"
+			]
+		},
+		{
+			"id": "value_law_agreement_tripwire",
+			"file": "test/unit/value_law_agreement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE home per value law, tree-wide (P2-17, audit 2026-08-26 DATA-14/26/27/32/33; `WC-2026-09-03-monovalue-insert-replaces`).",
+			"findings": [
+				"DATA-14",
+				"DATA-26",
+				"DATA-27",
+				"DATA-32",
+				"DATA-33",
+				"P2-17",
+				"T1-36",
+				"WC-2026-09-03-monovalue-insert-replaces"
+			]
+		},
+		{
+			"id": "int4_row_id_bind_tripwire",
+			"file": "test/unit/int4_row_id_bind_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY ID BOUND AS `::int` / `::int[]` WENT THROUGH THE INT4 ROW-ID LAW (2026-12-18; `concepts/section_id.ts` `int4RowIds`…",
+			"findings": []
+		},
+		{
+			"id": "reconcile_registry_tripwire",
+			"file": "test/unit/reconcile_registry_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every module that COMPARES TWO STORES is a registered `ReconcileDefinition` (`src/core/reconcile/registry.ts`, assembly `catalog.ts`) with…",
+			"findings": []
+		},
+		{
+			"id": "write_obligations_native",
+			"file": "test/unit/write_obligations_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Behavioural twin of write_obligations_tripwire on the suite DB: builds a `zzwob` scratch TLD (section on matrix_test via test24, text +…",
+			"findings": [
+				"B6",
+				"DATA-15",
+				"DATA-16",
+				"DATA-17",
+				"DATA-18",
+				"DATA-19",
+				"DATA-28",
+				"DATA-29",
+				"P1-8"
+			],
+			"chokepoint": "src/core/api/counter_store.ts",
+			"not_hermetic_reason": "Every case drives a real write door on the suite database (matrix_test rows, matrix_activity rows, matrix_time_machine, the observer recompute's SQL) and is describe.if(DB_READY)-gated, so without Postgres the file is 13 skips and asserts nothing"
+		},
+		{
+			"id": "value_law_agreement_native",
+			"file": "test/unit/value_law_agreement_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The behavioural half on the suite DB, on a `zzvl` situation it builds and sweeps (residue asserted 0): a scratch matrix_table node with…",
+			"findings": ["DATA-14", "DATA-26", "DATA-27", "DATA-32", "DATA-33", "P2-17", "T1-36"],
+			"chokepoint": "src/core/api/dispatch.ts",
+			"not_hermetic_reason": "It builds a zzvl scratch ontology + records on the suite database and drives saveComponentData, dispatchRqo, the derived-store probes and the live relation-index trigger against Postgres"
+		},
+		{
+			"id": "reconcile_registry_native",
+			"file": "test/unit/reconcile_registry_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Each registered `ReconcileDefinition` actually MEASURES its two stores through the registry door (audit 2026-08-26 S-10): `PLANTERS` keys…",
+			"findings": ["P1-12"],
+			"chokepoint": "src/ai/rag/vector_store.ts",
+			"not_hermetic_reason": "Every registered reconcile is run dry against the suite database and suite media root on situations the file builds (zzrc/zzro/zzrh scratch TLDs, the zzot observer seed, the suite RAG database, the .publication marker store), so it needs the suite Postgres and the vector database"
+		},
+		{
+			"id": "restore_door_native",
+			"file": "test/unit/restore_door_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "A RESTORE IS A PROCEDURE THE ENGINE OWNS (S-7, the P0-13 residual): the prose recipe (`pg_restore --clean`, no full read, no stop, no…",
+			"findings": [],
+			"not_hermetic_reason": "It pg_dumps the whole suite database into a real custom-format archive and drives the door against a scratch Postgres database (CREATE/RENAME/DROP DATABASE, pg_restore, a held psql backend, the real reconcile plan through the pool), so without Postgres + pg_dump/pg_restore the describe.if skips 10 of 12 tests loudly and only the plan-totality and identifier-grammar legs run"
+		},
+		{
+			"id": "unpublish_debt_native",
+			"file": "test/unit/unpublish_debt_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A record unpublished/deleted in the matrix is either removed from the public tier or the debt is REPORTED, never silent (audit 2026-08-26…",
+			"findings": ["P1-12", "PUB-02", "PUB-03", "PUB-05"],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "Every leg drives the real dd1758 ledger, the zzd diffusion ontology and a real record delete on the suite Postgres (describe.if(DB_READY) skips all 5 cases on a closed port)"
+		},
+		{
+			"id": "diffusion_service_name_native",
+			"file": "test/unit/diffusion_service_name_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "An element's `properties.diffusion.service_name` is judged ONCE and is never turned into a path unjudged (2026-12-20, P2-15; plan…",
+			"findings": ["P2-15", "Q5.2"],
+			"chokepoint": "src/core/diffusion_bridge/diffusion_delete.ts",
+			"not_hermetic_reason": "Its delete-door legs (D) unlink under withDeleteDoorLock, whose lock is a Postgres advisory transaction lock (target_lock.ts pg_try_advisory_xact_lock) taken on the suite database"
+		},
+		{
+			"id": "suite_mariadb_target_native",
+			"file": "test/unit/suite_mariadb_target_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "Every `bun test` process reaches a MariaDB server the SUITE started and MARKED for this lane, and nothing else (PUB-05, audit 2026-09-26…",
+			"findings": ["PUB-05"],
+			"not_hermetic_reason": "Its live legs install, start and drive THIS lane's own suite mariadbd (a --skip-networking unix socket under ../private/test_mariadb/<lane>, per-database grants, the marker schema) and read its USER_STATISTICS; the hermetic tier builds no server, while db_tier.sh starts that server before its gates and its EXIT trap stops it"
+		},
+		{
+			"id": "shard_mariadb_sweep_native",
+			"file": "test/unit/shard_mariadb_sweep_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The shard runner owns its suite MariaDB lanes (PUB-05, audit 2026-09-26): `bun run test:shard` gives each bin `<template>__shard<N>`, and…",
+			"findings": ["PUB-05"],
+			"not_hermetic_reason": "sweepShardClones enumerates shard clones and their vector twins through psql on the suite Postgres cluster and the vector server before it sweeps the planted suite MariaDB lane roots, so without a live cluster the sweep throws at its first enumeration; its only other executors are the unit stage (one of ~1000 files in one pass) and the MariaDB tier's no-contact batch, which never judges a failed case"
+		},
+		{
+			"id": "diffusion_frontier_scope_native",
+			"file": "test/unit/diffusion_frontier_scope_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The public tier's frontier matches the matrix's publication flag for EVERY record a publication run reaches, and the frontier obeys the…",
+			"findings": ["P1-12", "RCY-242"],
+			"chokepoint": "src/core/db/json_codec.ts",
+			"not_hermetic_reason": "It runs the real resolver over the zzdif domain records and the ACL identity fixture on the suite Postgres (describe.if(DB_READY) skips both cases on a closed port)"
+		},
+		{
+			"id": "diffusion_seed_compiles_native",
+			"file": "test/unit/diffusion_seed_compiles_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Every SHIPPED diffusion element of every dd1190 domain on the suite database compiles through the real compiler (`validateElementPlan`…",
+			"findings": ["P1-13", "P2-13", "PUB-04", "PUB-08"],
+			"chokepoint": "src/core/db/postgres.ts",
+			"not_hermetic_reason": "It compiles the real dd_ontology of the suite database — the ontology index, every dd1190 domain's virtual tree and inspectOntology's drift all read matrix_ontology/dd_ontology, and the migration-recorded check reads dedalo_ts_schema_migrations"
+		},
+		{
+			"id": "diffusion_seed_vocabulary_tripwire",
+			"file": "test/unit/diffusion_seed_vocabulary_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The three shipped copies of the diffusion ontology speak `properties.diffusion.type` ∈ KNOWN_FORMATS and never the retired `class_name`…",
+			"findings": ["P1-13", "PUB-04"],
+			"chokepoint": "scripts/seed_diffusion_type_rewrite.ts"
+		},
+		{
+			"id": "raw_roundtrip_native",
+			"file": "test/unit/raw_roundtrip_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The archive door (`src/core/archive/` extract → restore, `scripts/archive.ts`, format `engineering/ARCHIVE_FORMAT.md`) is a LOSSLESS…",
+			"findings": ["DATA-10", "DATA-13", "P1-10"],
+			"chokepoint": "src/core/archive/extract.ts",
+			"not_hermetic_reason": "Every case builds the zzarc situation on the suite database and restores into it after a real drop; with the port closed all 9 cases SKIP via describe.if(DB_READY)"
+		},
+		{
+			"id": "conform_locator_existence_native",
+			"file": "test/unit/conform_locator_existence_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Every address an archived record stores is accounted for, and the archive restore refuses to re-point heritage links at nothing (audit…",
+			"findings": ["DATA-11", "P1-10"],
+			"chokepoint": "src/core/archive/extract.ts",
+			"not_hermetic_reason": "The gate extracts from and restores into the suite database (a second, outside-only situation plays the destination); with the port closed all 5 cases SKIP via describe.if(DB_READY)"
+		},
+		{
+			"id": "archive_docs_claim_tripwire",
+			"file": "test/unit/archive_docs_claim_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "The manual may not promise a round trip the CSV door cannot deliver, and must point the operator at the door that can (audit 2026-08-26…",
+			"findings": ["DATA-10", "DATA-11", "DATA-13", "P1-10"]
+		},
+		{
+			"id": "production_import_tripwire",
+			"file": "test/unit/production_import_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Every module a production entrypoint imports resolves to a `dependencies` entry of its own package (a devDependency or undeclared…",
+			"findings": ["CLI-26", "GATE-53", "P1-23"]
+		},
+		{
+			"id": "render_escape_tripwire",
+			"file": "test/unit/render_escape_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — ONE escaper at the render boundary (P2-6 / CARRY-01, XSS-03,",
+			"findings": ["CLI-21", "P1-2", "P2-6", "WC-033"]
+		},
+		{
+			"id": "render_class_native",
+			"file": "test/unit/render_class_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The per-model RENDER CLASS is one fact with two consequences (P2-6 / CARRY-01).",
+			"findings": ["P2-6", "WC-2026-09-04-context-render-class"],
+			"chokepoint": "src/core/components/registry.ts",
+			"not_hermetic_reason": "Builds a zz scratch situation (dd_ontology rows + matrix_test records) on the SUITE database and saves through the real saveComponentData, which needs Postgres."
+		},
+		{
+			"id": "site_builder_csp_tripwire",
+			"file": "test/unit/site_builder_csp_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every GENERATED site is served under a Content Security Policy that lets no script run from a record value (P2-6 / CARRY-01 site-builder…",
+			"findings": ["P2-6"]
+		},
+		{
+			"id": "client_limit_zero_tripwire",
+			"file": "test/unit/client_limit_zero_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — The client never asks for an unbounded limit (P2-31 / CLI-29 /",
+			"findings": ["CLI-29", "CLI-30", "DEC-07", "P2-31", "WC-2026-09-04-client-limit-bound"]
+		},
+		{
+			"id": "client_render_budget_native",
+			"file": "test/unit/client_render_budget_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — The browser must not build without bound (P2-31 / CLI-29,",
+			"findings": ["CLI-29", "CLI-30", "DEC-07", "P2-31", "WC-2026-10-30-section-record-row-box"]
+		},
+		{
+			"id": "client_row_dom_tripwire",
+			"file": "test/unit/client_row_dom_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The section/portal ROW DOM keeps the row invariant and none of the removed row spellings comes back (WC-2026-10-30-section-record-row-box).",
+			"findings": ["WC-2026-10-30-section-record-row-box"]
+		},
+		{
+			"id": "client_prototype_contract_tripwire",
+			"file": "test/unit/client_prototype_contract_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A browser symbol that carries PROTOTYPE MEMBERS is declared as a `function`, never an",
+			"findings": []
+		},
+		{
+			"id": "client_dead_reference_tripwire",
+			"file": "test/unit/client_dead_reference_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "client_dead_reference_tripwire — every identifier referenced in client/ + tools/**/js resolves to a binding, an import, or a declared…",
+			"findings": []
+		},
+		{
+			"id": "client_control_naming_tripwire",
+			"file": "test/unit/client_control_naming_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A FIELD IS NAMED BY ITS OWN COMPONENT, AND A PLACEHOLDER IS NOT A NAME (P1-18 /",
+			"findings": ["CLI-10", "DEC-12", "P1-18"]
+		},
+		{
+			"id": "client_a11y_budget_tripwire",
+			"file": "test/unit/client_a11y_budget_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE AXE VERDICT IS PART OF THE CLIENT GATE'S EXIT, AND ITS BUDGET IS SHRINK-ONLY (P1-18 / CLI-10, CLI-11, CLI-22, CLI-23).",
+			"findings": ["CLI-10", "CLI-11", "CLI-22", "CLI-23", "DEC-12", "P1-18"]
+		},
+		{
+			"id": "client_keyboard_activation_tripwire",
+			"file": "test/unit/client_keyboard_activation_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — EVERY POINTER-ACTIVATED ELEMENT IS KEYBOARD-ACTIVABLE, OR ENUMERATED (P1-18 / CLI-10, CLI-11,",
+			"findings": ["CLI-10", "CLI-11", "CLI-22", "DEC-12", "P1-18"]
+		},
+		{
+			"id": "client_map_node_icon_tripwire",
+			"file": "test/unit/client_map_node_icon_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE SYSTEM MAP'S NODE LIST IS STATED TWICE AND BOTH COPIES MUST AGREE.",
+			"findings": ["DEC-12"],
+			"chokepoint": "client/dedalo/core/area_maintenance/js/render_area_maintenance.js"
+		},
+		{
+			"id": "contrast_ratio_tripwire",
+			"file": "test/unit/contrast_ratio_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "EVERY TEXT/BACKGROUND PAIR ANY SERVED STYLESHEET DECLARES MEETS WCAG AA UNDER EVERY ROOT PALETTE IT CAN PAINT IN (P1-18 / CLI-23; widened…",
+			"findings": ["CLI-23", "DEC-12", "P1-18"],
+			"chokepoint": "scripts/build_css.ts"
+		},
+		{
+			"id": "publication_bounds_tripwire",
+			"file": "test/unit/publication_bounds_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Publication API v2 bound- and identity-declaration invariant: no entry layer may declare its own copy of a bounded parameter, and…",
+			"findings": ["P2-12", "PUB-06", "PUB-09"]
+		},
+		{
+			"id": "sitebuilder_path_confinement_tripwire",
+			"file": "test/unit/sitebuilder_path_confinement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Site-builder path + frame discipline (PUB-10,",
+			"findings": ["DEC-12", "PUB-10", "PUB-11"]
+		},
+		{
+			"id": "agent_confinement_tripwire",
+			"file": "test/unit/agent_confinement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "An agent run is a DIFFERENT PRINCIPAL from the daemon — and, since LEAD-1b, from every other SITE: one identity per declared site…",
+			"findings": ["P1-21", "PUB-01"]
+		},
+		{
+			"id": "rqo_scalar_bound_tripwire",
+			"file": "test/unit/rqo_scalar_bound_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Every string an unauthenticated or cheap-to-call door can put into the engine declares a maximum, no door's bound is tighter than…",
+			"findings": ["E2", "RCY-001", "SEC-21"]
+		},
+		{
+			"id": "store_retention_tripwire",
+			"file": "test/unit/store_retention_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — Every append-only store the engine INSERTs into has a stated retention rule wired to a",
+			"findings": ["P2-9", "PUB-14", "RCX-188", "RCY-389", "SEC-20", "SEC-21"]
+		},
+		{
+			"id": "magick_policy_tripwire",
+			"file": "test/unit/magick_policy_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — The media converters run under a resource bound, ImageMagick may not fork a second program to escape it, only so MANY conversions…",
+			"findings": ["DEC-12", "MEDIA-01", "MEDIA-02", "OPS-12"]
+		},
+		{
+			"id": "job_lane_census_tripwire",
+			"file": "test/unit/job_lane_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every piece of background work DECLARES the lane it spends, TOTAL over the tree (PERF-11).",
+			"findings": ["PERF-11"]
+		},
+		{
+			"id": "sync_io_on_request_path_tripwire",
+			"file": "test/unit/sync_io_on_request_path_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — No module reachable from the dispatch table (`src/core/api/dispatch.ts`) or the route table (`src/server.ts`) makes an…",
+			"findings": ["MEDIA-02", "P2-32", "PERF-13"]
+		},
+		{
+			"id": "queue_fence_tripwire",
+			"file": "test/unit/queue_fence_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — EVERY WRITE TO A DIFFUSION JOB ROW CARRIES THE EPOCH, AND THE EPOCH ONLY MOVES FORWARD",
+			"findings": ["PUB-13"]
+		},
+		{
+			"id": "slow_query_scope_native",
+			"file": "test/unit/slow_query_scope_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The slow-query log measures the WHOLE engine, not half of it (OPS-13).",
+			"findings": ["OPS-13"],
+			"chokepoint": "src/core/db/postgres.ts",
+			"not_hermetic_reason": "It drives real statements (pg_sleep) on the pool, inside a transaction and on a reserved connection — in-process and in a spawned child carrying DEDALO_SLOW_QUERY_MS — and reads the resulting slow-query log, so it needs a live Postgres."
+		},
+		{
+			"id": "query_tap_tripwire",
+			"file": "test/unit/query_tap_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "The tap cannot be bypassed or silently defeated (OPS-13 durability).",
+			"findings": ["OPS-13", "Q3.8", "S2-21"]
+		},
+		{
+			"id": "zzscale_corpus_native",
+			"file": "test/unit/zzscale_corpus_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "The museum-scale zz corpus — asserts that zzscale_corpus.ts actually carries every shape the budget gates depend on, measured through the…",
+			"findings": [],
+			"not_hermetic_reason": "Every leg builds 1,220 real matrix_test records through the engine's explicit-id write door and reads them back through getChildren / getChildrenRecursive / findInverseReferenceLocators / the ontology resolver and the trigger-derived matrix_string_search and matrix_relation_index tables, so the gate cannot run without a live suite Postgres carrying the dedalo_test_marker."
+		},
+		{
+			"id": "read_path_record_reuse_tripwire",
+			"file": "test/unit/read_path_record_reuse_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — THE READ PATH READS A ROW ONCE",
+			"findings": ["PERF-06"]
+		},
+		{
+			"id": "search_pattern_escape_tripwire",
+			"file": "test/unit/search_pattern_escape_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A curator's search term is TEXT, never a program — and the escape runs in SQL, on the far side of",
+			"findings": ["DATA-34"]
+		},
+		{
+			"id": "search_statement_chokepoint_tripwire",
+			"file": "test/unit/search_statement_chokepoint_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE EXECUTOR FOR EVERY SEARCH STATEMENT (2026-10-30, WC-2026-10-30-search-referenced-by-leaf).",
+			"findings": ["WC-2026-10-30-search-referenced-by-leaf"]
+		},
+		{
+			"id": "closure_openquestions_tripwire",
+			"file": "test/unit/closure_openquestions_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The 2026-08-26 audit's fourteen open questions stay answered or stay named.",
+			"findings": ["CLI-26"],
+			"chokepoint": "engineering/REWRITE_SPEC.md"
+		},
+		{
+			"id": "client_dashboard_sink_tripwire",
+			"file": "test/unit/client_dashboard_sink_tripwire.test.ts",
+			"kind": "spelling",
+			"tier": "hermetic",
+			"invariant": "The area dashboard renders record data as TEXT, never as markup.",
+			"findings": []
+		},
+		{
+			"id": "client_event_manager_dispatch_tripwire",
+			"file": "test/unit/client_event_manager_dispatch_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "One throwing subscriber does not disarm the rest of the page.",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/common/js/event_manager.js"
+		},
+		{
+			"id": "client_instances_inflight_tripwire",
+			"file": "test/unit/client_instances_inflight_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "`get_instance` builds one instance per key, and always settles.",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/common/js/instances.js"
+		},
+		{
+			"id": "client_local_db_singleton_tripwire",
+			"file": "test/unit/client_local_db_singleton_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "One page, one IndexedDB connection.",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/common/js/data_manager.js"
+		},
+		{
+			"id": "client_read_stream_release_tripwire",
+			"file": "test/unit/client_read_stream_release_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "A finished stream releases its reader and tells its caller — once.",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/common/js/data_manager.js"
+		},
+		{
+			"id": "client_request_coalescing_tripwire",
+			"file": "test/unit/client_request_coalescing_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "Identical concurrent READS share one round trip; nothing else is ever collapsed.",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/common/js/data_manager.js"
+		},
+		{
+			"id": "dataframe_contract_tripwire",
+			"file": "test/unit/dataframe_contract_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The persisted-frame contract is guarded at its SOURCE — the normalizer and the identity predicate in `concepts/subdatum.ts` — plus the…",
+			"findings": ["DEC-12"],
+			"chokepoint": "src/core/concepts/rqo.ts",
+			"not_hermetic_reason": "Its normalizer and identity-predicate legs are pure, but the last describe drives the real dataframe doors against the generic test TLD's sections on the suite database — the frame is written and read back, and the deliberate test6100 target exemption is ASSERTED by asking the ontology what selectability contract that section declares — so with the port closed the behavioural half is red."
+		},
+		{
+			"id": "ontology_property_census_tripwire",
+			"file": "test/unit/ontology_property_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — A `properties` key the engine does not read is ENUMERATED with a reason, or the gate is",
+			"findings": ["P2-27"]
+		},
+		{
+			"id": "zip_encoder_census_tripwire",
+			"file": "test/unit/zip_encoder_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE in-process ZIP encoder: `src/core/files/zip.ts` (the kernel diffusion's `createZip` and tool_export's XLSX/ODS/media ZIP both drive).",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "diffusion_scratch_tables_tripwire",
+			"file": "test/unit/diffusion_scratch_tables_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A gate that names a diffusion scratch table BUILDS it: every `test/**` file importing `activityTable` / `DIFFUSION_JOBS_TABLE` /…",
+			"findings": []
+		},
+		{
+			"id": "baseline_registry_tripwire",
+			"file": "test/unit/baseline_registry_tripwire.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "The bank's REGISTRY (`scripts/baselines_bank.ts`) is TOTAL over the committed ratchet artifacts, measured not listed (2026-09-26).",
+			"findings": []
+		},
+		{
+			"id": "baselines_bank_native",
+			"file": "test/unit/baselines_bank_native.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "`baselines:bank` banks IMPROVEMENTS and nothing else, by OUTCOME (2026-09-26).",
+			"findings": []
+		},
+		{
+			"id": "ci_local_native",
+			"file": "test/unit/ci_local_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "`ci:local --docker` tests THE TREE ON DISK and its `--summary` names the stages the tier scripts actually ran (2026-09-26).",
+			"findings": []
+		},
+		{
+			"id": "pre_push_gate_native",
+			"file": "test/unit/pre_push_gate_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The pre-push gate (`scripts/hooks/pre-push`) and the gated multi-remote push (`scripts/push.ts`) do what their headers say, by OUTCOME…",
+			"findings": [],
+			"chokepoint": "scripts/push.ts"
+		},
+		{
+			"id": "update_channel_native",
+			"file": "test/unit/update_channel_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The code updater's DEPLOYMENT CHANNEL is decided by whether THIS TREE is baked into the product image, never by \"am I in a container\"…",
+			"findings": [],
+			"chokepoint": "src/config/env.ts"
+		},
+		{
+			"id": "audit_trigger_closure_native",
+			"file": "test/unit/audit_trigger_closure_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The push gate's dependency-audit trigger set is DERIVED, not listed (S3, 2026-09-26).",
+			"findings": [],
+			"chokepoint": "scripts/lib/audit_triggers.ts"
+		},
+		{
+			"id": "update_engine_atomic_native",
+			"file": "test/unit/update_engine_atomic_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A data update is ONE atomic, single-flight, unbounded unit (OPS-6, 2026-09-30; mirrors `install/db/migrate.ts`).",
+			"findings": ["OPS-6"],
+			"chokepoint": "src/core/db/postgres.ts",
+			"not_hermetic_reason": "Every leg runs the real data-update engine in ONE transaction on the suite Postgres maintenance pool (scratch dedalo_ts_test_upd_<pid> tables, advisory try-lock, pg_xact_status, pg_cancel_backend/pg_terminate_backend of its own backends), several in a child process with pinned pool sizes, so it cannot run without a live suite Postgres carrying the dedalo_test_marker."
+		},
+		{
+			"id": "update_descriptor_tripwire",
+			"file": "test/unit/update_descriptor_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A data-update descriptor the atomic engine cannot honour is REFUSED at definition time AND before a run's first statement, never…",
+			"findings": ["OPS-6"],
+			"chokepoint": "src/core/db/postgres.ts",
+			"not_hermetic_reason": "Its truth-table half is pure, but every refusal is also asserted as an OUTCOME through updateVersion against the suite Postgres (query-tap count 0, a scratch INSERT that must stay absent), the non-vacuity legs run real steps on the maintenance pool, and the module-load leg loads catalog.ts in a child — with the port closed those legs are red."
+		},
+		{
+			"id": "update_catalog_json_tripwire",
+			"file": "test/unit/update_catalog_json_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The update definition is a FILE, `install/update/catalog.json` + per-release SQL files `install/update/<v>/<name>.sql` (update audit…",
+			"findings": [],
+			"chokepoint": "src/core/update/catalog.ts"
+		},
+		{
+			"id": "migration_content_hash_tripwire",
+			"file": "test/unit/migration_content_hash_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "Every `install/db/migrations` file is FROZEN in `install/db/migrations.lock.json` (update audit 2026-10-29, U-23): its exact sha256, its…",
+			"findings": ["U-23"]
+		},
+		{
+			"id": "statement_ceiling_scope_native",
+			"file": "test/unit/statement_ceiling_scope_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "The statement ceiling is TYPED when it fires, and lifted only by a scope that never mutates a pooled connection (PERF-11, 2026-09-30…",
+			"findings": ["PERF-11", "S2-14", "WC-055"],
+			"chokepoint": "src/core/db/connection_budget.ts",
+			"not_hermetic_reason": "Its lexer and recorder truth tables are pure, but the pool legs drive real 57014s, acquire timeouts, reserved connections, session-state and transaction-control refusals and a shutdown cancel against the suite Postgres, in child processes with pinned DB_STATEMENT_TIMEOUT_MS / pool sizes — they need a live Postgres."
+		},
+		{
+			"id": "maintenance_door_unbounded_native",
+			"file": "test/unit/maintenance_door_unbounded_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "Maintenance runs unbounded; request traffic stays bounded (PERF-11 door wrap, 2026-09-30).",
+			"findings": ["OPS-6", "PERF-11"],
+			"chokepoint": "src/core/area_maintenance/widgets/dataframe_control.ts",
+			"not_hermetic_reason": "A child with a 300 ms ceiling holds a real conflicting lock on the suite Postgres and drives the widget door (backfill_search_stores, move_to_table on a zz* scratch section, the detached data-update job) plus a saturated maintenance pool, so the gate needs a live suite Postgres carrying the dedalo_test_marker."
+		},
+		{
+			"id": "optimize_concurrent_leftover_native",
+			"file": "test/unit/optimize_concurrent_leftover_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "An interrupted concurrent REINDEX leaves nothing behind (2026-09-30).",
+			"findings": [],
+			"chokepoint": "src/core/area_maintenance/widgets/database_info.ts",
+			"not_hermetic_reason": "It builds a scratch table with a deliberately slow index on the suite Postgres, cancels a real REINDEX CONCURRENTLY mid-build and reads pg_index / pg_stat_progress_create_index, so it cannot run without a live Postgres."
+		},
+		{
+			"id": "db_asset_rebuild_atomic_native",
+			"file": "test/unit/db_asset_rebuild_atomic_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A DROP never commits without its ADD (OPS-6/PERF-11 review, 2026-09-30).",
+			"findings": ["OPS-6", "PERF-11"],
+			"chokepoint": "src/core/area_maintenance/widgets/registry.ts",
+			"not_hermetic_reason": "It rebuilds constraints, triggers and indexes on scratch tables of the suite Postgres while holding a real lock on a blocker table, so its legs drive the maintenance pool's 55P03 lock timeout, a concurrent reader and pg_indexes / pg_constraint / pg_trigger reads, and its control runs the real rebuild_db_constraints / rebuild_db_indexes door; it cannot run without a live suite Postgres carrying the dedalo_test_marker."
+		},
+		{
+			"id": "site_builder_public_address_differential",
+			"file": "test/unit/site_builder_public_address_differential.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "TWO CLASSIFIERS, ONE ANSWER (LEAD-1 / SURF-2, registered 2026-09-30).",
+			"findings": [],
+			"chokepoint": "src/core/security/ssrf_guard.ts"
+		},
+		{
+			"id": "alias_target_grammar_native",
+			"file": "test/unit/alias_target_grammar_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "AN ALIAS TARGET IS AN IDENTIFIER (SURF-1 read G1, 2026-09-30; WC-2026-09-30-ontology-identifier-grammar).",
+			"findings": ["WC-020", "WC-2026-09-30-ontology-identifier-grammar"],
+			"chokepoint": "src/core/db/copy_text.ts",
+			"not_hermetic_reason": "It builds its alias situation on the suite Postgres through upsertDdOntologyNode and plants hostile dd_ontology rows inside a sentinel-rolled-back transaction with the six grammar CHECKs dropped, so every leg reads the live resolver against a live dd_ontology; it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "search_alias_sink_native",
+			"file": "test/unit/search_alias_sink_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "NO VALUE AN ALIAS SWAPS IN REACHES SEARCH SQL (SURF-1 read G2, 2026-09-30).",
+			"findings": ["WC-020"],
+			"chokepoint": "src/core/components/registry.ts",
+			"not_hermetic_reason": "It builds one alias per builder family on matrix_test in the suite Postgres, runs real searches through them, and spawns a child bun that searches the same suite database with the alias module mocked, so both the hostile and the sink legs need a live suite Postgres."
+		},
+		{
+			"id": "dd_ontology_identifier_grammar_native",
+			"file": "test/unit/dd_ontology_identifier_grammar_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "dd_ontology's IDENTIFIER COLUMNS OBEY ONE GRAMMAR AT EVERY DOOR, AND THE DATABASE AGREES (SURF-1 write G3, 2026-09-30).",
+			"findings": [],
+			"not_hermetic_reason": "Its truth table is checked against raw INSERTs under the live dd_ontology CHECK constraints and against the write doors with those constraints dropped inside sentinel-rolled-back transactions, and it drives the archive restore plan and the recovery slice, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "dd_ontology_grammar_migration_native",
+			"file": "test/unit/dd_ontology_grammar_migration_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "AN INSTALL THAT HOLDS A NON-GRAMMAR IDENTIFIER IS REPORTED AND REPAIRED, NEVER BRICKED (SURF-1 write G4, 2026-09-30; owner decision: NOT…",
+			"findings": [],
+			"not_hermetic_reason": "It executes migration 0013 and the ontology_identifiers reconcile (DELETE, rebuildOntology, ALTER TABLE VALIDATE CONSTRAINT) against planted dd_ontology and matrix_ontology rows inside sentinel-rolled-back transactions, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "diffusion_target_fence_native",
+			"file": "test/unit/diffusion_target_fence_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE PUBLICATION TARGET IS WRITTEN BY ONE FENCED UNIT AT A TIME, AND A REVOKED RUNNER WRITES NOTHING (DIFF-2, audit 2026-09-26…",
+			"findings": ["DIFF-2", "PUB-13", "WC-2026-09-30-diffusion-target-fence"],
+			"chokepoint": "src/core/area_maintenance/widgets/diffusion_server_control.ts",
+			"not_hermetic_reason": "It holds the publication-target advisory locks from second Postgres sessions, runs the real runner on the suite database's diffusion jobs/dd1758/ledger tables, spawns a runner child on a one- and two-connection pool, and publishes into the lane's suite MariaDB, so it needs a live suite Postgres (and the suite MariaDB the DB tier starts)."
+		},
+		{
+			"id": "diffusion_resume_ledger_native",
+			"file": "test/unit/diffusion_resume_ledger_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A RESUMED PUBLICATION RUN PUBLISHES WHAT AN UNINTERRUPTED ONE DOES (DIFF-1, audit 2026-09-26; WC-2026-09-30-diffusion-run-ledger).",
+			"findings": ["DIFF-1", "DIFF-2", "WC-2026-09-30-diffusion-run-ledger"],
+			"chokepoint": "src/core/db/json_codec.ts",
+			"not_hermetic_reason": "It crashes and resumes real publication runs (in-process and a SIGKILLed runner child) on the suite database's diffusion jobs, dd1758 and run-ledger tables, with test triggers planted on them, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "diffusion_frontier_replay",
+			"file": "test/unit/diffusion_frontier_replay.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE RUN LEDGER REPLAYS TO THE SAME RUN STATE (DIFF-1).",
+			"findings": ["DIFF-1"],
+			"chokepoint": "src/core/db/postgres.ts",
+			"not_hermetic_reason": "Its cut-by-cut resume legs resolve the zzdif publication against the suite database's matrix records and replay a run ledger stored in the suite database's ledger table, and its manifest/paging legs read that table through SQL, so it needs a live suite Postgres."
+		},
+		{
+			"id": "diffusion_attach_scope_native",
+			"file": "test/unit/diffusion_attach_scope_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "ATTACH AND FOLLOW ARE SCOPED TO THE RUN'S OWNER AND ITS SPEC (DIFF-3, audit 2026-09-26; WC-2026-09-30-diffusion-attach-scope).",
+			"findings": ["DIFF-3", "WC-2026-09-30-diffusion-attach-scope"],
+			"chokepoint": "src/core/db/postgres.ts",
+			"not_hermetic_reason": "It enqueues real diffusion jobs on the suite database's jobs table through diffuseAction and resolves the ACL fixture's principals from matrix_users/matrix_profiles, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "diffusion_artifact_rss_native",
+			"file": "test/unit/diffusion_artifact_rss_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "CONSOLIDATED ARTIFACTS ARE BUILT IN BOUNDED MEMORY (PERF-2/DIFF-4, audit 2026-09-26; WC-2026-09-30-diffusion-zip-streamed).",
+			"findings": ["DIFF-4", "PERF-2", "WC-2026-09-30-diffusion-zip-streamed"],
+			"chokepoint": "src/diffusion/writers/files.ts"
+		},
+		{
+			"id": "media_index_reconcile_fence_native",
+			"file": "test/unit/media_index_reconcile_fence_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE MEDIA-INDEX DOORS NEVER UNLINK A MARKER A LIVE BATCH IS WRITING (DIFF-2).",
+			"findings": ["DIFF-2", "WC-2026-10-22-reconcile-deferred-rearm"],
+			"chokepoint": "src/core/db/postgres.ts",
+			"not_hermetic_reason": "It models a runner batch holding the publication-target advisory lock from a second Postgres session while the media-index reconcile and rebuild doors run, so the exclusion it proves exists only on a live suite Postgres."
+		},
+		{
+			"id": "reconcile_scheduler_native",
+			"file": "test/unit/reconcile_scheduler_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A SCHEDULED RECONCILE WHOSE APPLY WAS DEFERRED IS RE-ARMED UNTIL ONE COMPLETES (D5, owner decision 2026-10-21…",
+			"findings": ["DEC-12", "DIFF-2", "WC-2026-10-22-reconcile-deferred-rearm"],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "It defers the scheduled media-index reconcile by holding the publication-target advisory lock from a second Postgres session and asserts the re-armed run heals the marker store once that session releases it (and that arming inside a real transaction is refused), so the deferral it proves exists only on a live suite Postgres."
+		},
+		{
+			"id": "reconcile_status_client",
+			"file": "test/unit/reconcile_status_client.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "WHAT AN OPERATOR READS ON A RECONCILE ROW (D5, `WC-2026-10-22-reconcile-deferred-rearm`).",
+			"findings": [
+				"WC-2026-10-22-reconcile-deferred-rearm",
+				"WC-2026-11-05-reconcile-apply-refused"
+			],
+			"chokepoint": "client/dedalo/core/area_maintenance/widgets/reconcile_status/js/reconcile_status_text.js"
+		},
+		{
+			"id": "write_door_native",
+			"file": "test/unit/write_door_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE WRITE DOOR HAS ONE ORDER (closure Step 3, WRITE-DOOR; `engineering/wire_contract/WC-2026-09-30-write-door.md`).",
+			"findings": ["SEC-05", "WC-2026-09-30-write-door"],
+			"chokepoint": "src/core/errors/convert.ts",
+			"not_hermetic_reason": "It drives the real declarative tool gate and the write-door primitives as principals minted in matrix_users/matrix_profiles/dd153 projects by authz_door_fixture, against records it builds through the engine, so every leg is a statement about stored grants and rows and cannot run without a live suite Postgres."
+		},
+		{
+			"id": "authz_door_matrix_native",
+			"file": "test/unit/authz_door_matrix_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "ONE BEHAVIOURAL MATRIX OVER EVERY AUTHORIZATION DOOR CLOSURE STEP 3 OWNS, the door list DERIVED from the registries (READ_DOOR_POSTURE…",
+			"findings": ["SEC-05"],
+			"chokepoint": "src/ai/mcp/registry.ts",
+			"not_hermetic_reason": "Each cell runs a real door (dispatch handler, tool gate, MCP tool, agent door) as a fixture principal resolved from matrix_users/matrix_profiles against engine-built records and asserts the stored effect, so the matrix cannot be evaluated without a live suite Postgres."
+		},
+		{
+			"id": "agent_access_native",
+			"file": "test/unit/agent_access_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE AGENT DOOR NEEDS THE SWITCH AND THE TOOL GRANT (SEC-3, closure Step 3; `engineering/wire_contract/WC-2026-09-30-agent-tool-grant.md`).",
+			"findings": ["SEC-3", "WC-2026-09-30-agent-tool-grant"],
+			"chokepoint": "src/core/api/dispatch.ts",
+			"not_hermetic_reason": "It logs fixture users into real sessions and drives every dd_mcp_api action through dispatchRqo; the tool grant it tests is a dd1067 locator on a profile row in the suite database, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "tool_transcription_gate_native",
+			"file": "test/unit/tool_transcription_gate_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "TOOL_TRANSCRIPTION'S RECORD DOORS GO THROUGH THE WRITE DOOR, FIRST AND UNCONDITIONALLY (TOOLS-3, closure Step 3…",
+			"findings": ["WC-2026-09-30-transcription-record-tipo"],
+			"chokepoint": "src/core/errors/dedalo_error.ts",
+			"not_hermetic_reason": "It runs tool_transcription's handlers as fixture principals against engine-built test3 records and measures the stored transcript after a mid-poll revocation saved through the engine's own save door, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "identify_vision_grant_native",
+			"file": "test/unit/identify_vision_grant_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A VISION-MODEL SPEND NEEDS THE TOOL GRANT (TOOLS-4 grant half, closure Step 3…",
+			"findings": ["WC-2026-10-01-identify-vision-grant"],
+			"chokepoint": "src/ai/egress_decision.ts",
+			"not_hermetic_reason": "The grant it tests is resolved by getUserTools from the fixture profiles' dd1067 locators in the suite database, and the handlers it drives read engine-built records, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "mcp_record_door_native",
+			"file": "test/unit/mcp_record_door_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE MCP RECORD-LIFECYCLE DOORS REQUIRE THEIR RECORD, AND find_or_create IS AUTHORIZED BEFORE ITS EFFECT AND ATOMIC AFTER IT (closure Step…",
+			"findings": ["WC-2026-09-30-write-door"],
+			"chokepoint": "src/ai/mcp/tools/fields_write.ts",
+			"not_hermetic_reason": "It asserts the section table's row count and its row-id sequence around the MCP delete/duplicate/find_or_create doors, run as fixture principals, so the measure itself is the suite database's stored state."
+		},
+		{
+			"id": "obligation_ledger_native",
+			"file": "test/unit/obligation_ledger_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE OBLIGATION LEDGER BY OUTCOME on the suite DB (CLOSURE_PLAN Step 2: CORE-1 + CORE-2 residual…",
+			"findings": ["B6", "WC-2026-09-30-record-write-obligation-ledger"],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "Every case builds the zzot / zzoh observer fixtures on the suite database, drives a real restore, undelete, bulk revert, create, duplicate or delete door, and reads back the stored mirrors, relation_search and Time Machine rows after COMMIT; the ledger it tests drains through the transaction commit lane, which exists only on a live suite Postgres."
+		},
+		{
+			"id": "durable_observer_obligation_native",
+			"file": "test/unit/durable_observer_obligation_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "DURABLE OBSERVER OBLIGATIONS on the suite DB (RCD-24, `WC-2026-11-28-durable-observer-obligations`): every ledger entry that owes…",
+			"findings": ["RCY-144", "WC-2026-11-28-durable-observer-obligations"],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "Its dd1604 matrix_pending_task rows are written INSIDE suite-Postgres save transactions and read back across rollback and savepoint; leg A crashes a real child process between COMMIT and drain and the boot legs spawn the real server on the suite database to replay them; leg F restores the committed seed into a scratch database and runs the real boot migration lane on it. None of it exists without a live suite Postgres."
+		},
+		{
+			"id": "media_files_info_lost_update_native",
+			"file": "test/unit/media_files_info_lost_update_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "ONE LOCKED MEDIA-KEY WRITER — a files_info refresh never overwrites a concurrent write (CLOSURE_PLAN Step 2: TOOLS-5 + widening…",
+			"findings": ["WC-2026-09-30-media-key-locked-transform"],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "Its legs are two-connection interleaves on the suite database: a second session holds an uncommitted write on the zzmu row while the update_cache and files_info doors run, and the wait is proven by pg_blocking_pids and a real 55P03 lock timeout, so the lost update it gates cannot be reproduced without a live suite Postgres."
+		},
+		{
+			"id": "duplicate_record_media_verdict_native",
+			"file": "test/unit/duplicate_record_media_verdict_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A DUPLICATE NEVER INDEXES THE SOURCE'S FILES, AND AN INCOMPLETE MEDIA COPY IS OBSERVABLE (CLOSURE_PLAN Step 2: CORE-5…",
+			"findings": [
+				"T1-22",
+				"WC-2026-09-30-media-key-locked-transform",
+				"WC-2026-11-12-duplicate-image-svg-envelope"
+			],
+			"chokepoint": "src/config/config.ts",
+			"not_hermetic_reason": "It duplicates zzdm records it creates on the suite database (with the section's own counter, so the clone's id is known in advance) and reads back the clone's stored and Time Machine file_path values beside the files copied under the lane's marked media root, so every case needs the suite Postgres."
+		},
+		{
+			"id": "portal_locator_door_native",
+			"file": "test/unit/portal_locator_door_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE PORTAL UNLINK GOES THROUGH THE WRITE DOOR (SEC-2-delete_locator, closure Step 3…",
+			"findings": ["SEC-2", "WC-2026-10-01-delete-locator-write-door"],
+			"chokepoint": "src/core/db/json_codec.ts",
+			"not_hermetic_reason": "It mints scratch projects, profiles and users through the counter on the suite database, creates the host records it unlinks from, and measures every refusal on the stored portal and slot bytes and the Time Machine row count, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "ai_spend_budget_native",
+			"file": "test/unit/ai_spend_budget_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "AI SPEND IS GRANTED AND METERED, PER USER, PER UTC DAY, IN A DB-BACKED STANDARD-SCHEMA LEDGER ON MASTER-DEFINED TIPOS, AGAINST LIMITS THAT…",
+			"findings": ["WC-2026-10-01-ai-spend-budget", "WC-2026-10-12-ddengine-removed"],
+			"chokepoint": "src/ai/agent/egress_door.ts",
+			"not_hermetic_reason": "It reads the master ontology's ledger and limit nodes from the suite database's dd_ontology, sets per-user and per-profile limits on fixture records, reserves and settles against the ledger section's rows (concurrent reservations racing on its row locks) and drives the metered doors as fixture users resolved from the suite database, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "machine_name_rung_ratchet_native",
+			"file": "test/unit/machine_name_rung_ratchet_native.test.ts",
+			"kind": "exemption-census",
+			"tier": "db",
+			"invariant": "ONTOLOGY MACHINE NAMES — THE LEGACY RUNGS MAY ONLY SHRINK (2026-11-04, plan gate G6…",
+			"findings": ["WC-2026-11-04-ontology-machine-names"],
+			"not_hermetic_reason": "It runs inspectOntology over every installed tld of the suite database and ratchets the legacy machine-name rungs the parse uses, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "change_plan_write_door_native",
+			"file": "test/unit/change_plan_write_door_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE AGENT'S CHANGE-PLAN VALIDATOR ASKS THE WRITE DOOR (closure Step 3 req 7…",
+			"findings": ["WC-2026-10-01-change-plan-write-door"],
+			"chokepoint": "src/ai/agent/change_plan.ts",
+			"not_hermetic_reason": "It installs the authz door fixture's scratch projects, profiles and users on the suite database, creates the record its plans address, and validates every plan through the write door's real permission and scope resolution, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "import_create_door_native",
+			"file": "test/unit/import_create_door_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE IMPORTERS' CREATE DOOR AND LEGACY FRAME SLOTS GO THROUGH THE WRITE DOOR (closure Step 3 req 10, refuter-surviving S2, 2026-10-01).",
+			"findings": [],
+			"chokepoint": "src/core/db/matrix_write.ts",
+			"not_hermetic_reason": "It installs the authz door fixture's scratch projects, profiles and users on the suite database, runs the mapped and CSV importers as those users so they create (or are refused) real test3 records, and measures every refusal on the stored rows and the section's row count, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "client_lib_versions_doc_tripwire",
+			"file": "test/unit/client_lib_versions_doc_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "THE CLIENT-LIB VERSION TABLE IS GENERATED, NOT WRITTEN (2026-10-02).",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "publication_host_pairing_tripwire",
+			"file": "test/unit/publication_host_pairing_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE WORK ENGINE AND ITS PUBLICATION AGENT PROVE THEY ARE PAIRED, AND THAT PROOF IS NEVER A SITE-BUILDER PROOF (2026-10-03…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "publication_host_rules_allowlist_tripwire",
+			"file": "test/unit/publication_host_rules_allowlist_tripwire.test.ts",
+			"kind": "exemption-census",
+			"tier": "hermetic",
+			"invariant": "THE MEDIA INCLUDE ROOT PARSES IS CLOSED, AND THE AGENT'S CLOSED LIST NEVER DRIFTS FROM THE ENGINE'S RENDERERS (2026-10-03, publication…",
+			"findings": ["DEC-12", "RCX-114", "RCY-103"]
+		},
+		{
+			"id": "publication_host_door_tripwire",
+			"file": "test/unit/publication_host_door_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE PAIRED PRIVATE AGENT CHANNEL HAS ONE DOOR, AND IT STAYS SHUT (2026-10-03, `engineering/OUTBOUND_SPEC.md` §2.1…",
+			"findings": []
+		},
+		{
+			"id": "publication_host_bundle_twin_tripwire",
+			"file": "test/unit/publication_host_bundle_twin_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE BUNDLE FORMAT, TWO DEPLOYABLES, HELD EQUAL BY RUNNING BOTH (2026-10-03, publication host phase 4 L4…",
+			"findings": ["DEC-12"]
+		},
+		{
+			"id": "publication_host_spec_refs_tripwire",
+			"file": "test/unit/publication_host_spec_refs_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE PUBLICATION-HOST SPEC NAMES ONLY THINGS THAT EXIST (2026-10-03).",
+			"findings": [],
+			"chokepoint": "engineering/PUBLICATION_HOST_SPEC.md"
+		},
+		{
+			"id": "onnxruntime_alignment_tripwire",
+			"file": "test/unit/onnxruntime_alignment_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE VENDORED TRANSFORMERS.JS CORE AND THE SERVED ONNXRUNTIME GLUE ARE ONE BUILD (2026-10-04).",
+			"findings": ["DEC-12"],
+			"chokepoint": "client/dedalo/test/client/js/ort_smoke_model.js"
+		},
+		{
+			"id": "supervision_declaration_tripwire",
+			"file": "test/unit/supervision_declaration_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "SUPERVISION IS DECLARED, NEVER GUESSED (installer unification C, 2026-10-08).",
+			"findings": []
+		},
+		{
+			"id": "vendored_ontology_closure_tripwire",
+			"file": "test/unit/vendored_ontology_closure_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE VENDORED DOMAIN ONTOLOGY IS INSTALLABLE ALONE (installer unification A6, 2026-10-09).",
+			"findings": [
+				"WC-2026-10-10-hierarchy-json-manifest",
+				"WC-2026-10-10-ontology-dependencies-hierarchy60"
+			],
+			"chokepoint": "src/core/db/copy_text.ts"
+		},
+		{
+			"id": "image_registries_tripwire",
+			"file": "test/unit/image_registries_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE ONE OFFICIAL IMAGE REGISTRY LIST IS VALID AND EVERY COPY IS DERIVED (installer unification D1, 2026-10-09).",
+			"findings": [],
+			"chokepoint": "scripts/image_registries.ts"
+		},
+		{
+			"id": "product_image_tripwire",
+			"file": "test/unit/product_image_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE PRODUCT DOCKERFILE KEEPS WHAT A SIGNED, PUBLISHED IMAGE DEPENDS ON (installer unification D1, 2026-10-09).",
+			"findings": [],
+			"chokepoint": "src/core/update/install_stamp.ts"
+		},
+		{
+			"id": "image_release_native",
+			"file": "test/unit/image_release_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE RELEASE PUBLISHER, EXECUTED WITH STUB docker/curl/cosign (installer unification D1, 2026-10-09).",
+			"findings": [],
+			"chokepoint": "scripts/ci/image_release.ts"
+		},
+		{
+			"id": "image_source_tripwire",
+			"file": "test/unit/image_source_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE STACKS RUN A PINNED IMAGE; BUILDING IS AN OVERRIDE; THE ENGINE PUBLISHES ITS CLIENT (installer unification D2, 2026-10-09).",
+			"findings": []
+		},
+		{
+			"id": "client_publish_native",
+			"file": "test/unit/client_publish_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE ENGINE PUBLISHES ITS OWN CLIENT, ATOMICALLY (installer unification D2, 2026-10-09).",
+			"findings": [],
+			"chokepoint": "src/core/install/client_publish.ts"
+		},
+		{
+			"id": "install_sh_image_source",
+			"file": "test/unit/install_sh_image_source.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "WHERE THE IMAGE COMES FROM — install.sh AND THE SHARED HOST LIBRARY, EXECUTED (installer unification D2, 2026-10-09).",
+			"findings": [],
+			"chokepoint": "src/core/install/host/contract.ts"
+		},
+		{
+			"id": "image_update_script_native",
+			"file": "test/unit/image_update_script_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE CONTAINER CODE UPDATE, EXECUTED WITH STUBS (installer unification D2, 2026-10-09).",
+			"findings": [],
+			"chokepoint": "src/core/install/host/layout.ts"
+		},
+		{
+			"id": "image_update_channel_native",
+			"file": "test/unit/image_update_channel_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE IMAGE-UPDATE CHANNEL CLI, EXECUTED (installer unification D3/D4, 2026-10-09).",
+			"findings": ["RCY-075"],
+			"chokepoint": "scripts/ops/image_update_channel.ts"
+		},
+		{
+			"id": "image_updater_host_native",
+			"file": "test/unit/image_updater_host_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE OPT-IN HOST IMAGE UPDATER, EXECUTED (installer unification D4, 2026-10-09).",
+			"findings": [],
+			"chokepoint": "src/core/update/image_update_channel.ts"
+		},
+		{
+			"id": "image_registries_docs_tripwire",
+			"file": "test/unit/image_registries_docs_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "THE MANUAL'S REGISTRY TABLE AND SIGNATURE CHECK ARE THE LIST'S (installer unification D1, 2026-10-09).",
+			"findings": []
+		},
+		{
+			"id": "install_validation_upfront_tripwire",
+			"file": "test/unit/install_validation_upfront_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE INSTALL PLAN REFUSES EVERY BAD ANSWER BEFORE ANYTHING IS WRITTEN (terminal installer phase 1, 2026-10-11…",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/component_password/js/password_policy.js"
+		},
+		{
+			"id": "install_run_files_secret_tripwire",
+			"file": "test/unit/install_run_files_secret_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE INSTALLER'S RUN FILES AND OUTPUT CARRY NO SECRET (terminal installer phase 1, 2026-10-11; `src/core/install/run_files.ts`…",
+			"findings": ["RCY-184"],
+			"chokepoint": "src/core/errors/dedalo_error.ts"
+		},
+		{
+			"id": "client_page_doors_native",
+			"file": "test/unit/client_page_doors_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "EVERY DOOR THAT HANDS A CLIENT PAGE TO THE RELATION SINK BOUNDS IT (READ-4, 2026-10-11; `WC-2026-10-11-relation-reads-client-page`).",
+			"findings": ["AUTHZ-05", "DEC-07", "WC-2026-10-11-relation-reads-client-page"],
+			"chokepoint": "src/core/api/dispatch.ts",
+			"not_hermetic_reason": "It builds the zzpg situation on the suite database (host, referencing records, reader grants, the projects fixture) and drives the real read / get_relation_list, related_search and get_indexation_grid doors against those rows, counting the served records, the notices and the statements and rows the query tap saw — every assertion is a statement about stored rows, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "wire_sqo_page_bound_native",
+			"file": "test/unit/wire_sqo_page_bound_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE WIRE ITSELF BOUNDS EVERY CLIENT PAGE (READ-4 leg W, 2026-10-11).",
+			"findings": [],
+			"chokepoint": "src/core/api/dispatch.ts"
+		},
+		{
+			"id": "install_screen_model_tripwire",
+			"file": "test/unit/install_screen_model_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE TERMINAL INSTALLER'S SCREEN MODEL ASKS EVERY ANSWER WITH THE PLAN'S DEFAULTS AND RULES (terminal installer phase 2, 2026-10-12…",
+			"findings": ["B1", "B2", "B6", "B8"]
+		},
+		{
+			"id": "install_plain_secrets_tripwire",
+			"file": "test/unit/install_plain_secrets_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE PLAIN INTERACTIVE INSTALLER NEVER SHOWS, FILES OR PASSES ON A SECRET, AND NEVER RUNS WITHOUT A TERMINAL (terminal installer phase 2…",
+			"findings": ["RCY-184"],
+			"chokepoint": "src/core/install/front_end.ts"
+		},
+		{
+			"id": "install_tui_secrets_tripwire",
+			"file": "test/unit/install_tui_secrets_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE FULL-SCREEN INSTALLER NEVER DRAWS, KEEPS OR FILES A SECRET, AND MINTS NO SALT (RCY-184; terminal installer phase 3, 2026-10-12…",
+			"findings": ["RCY-184"],
+			"chokepoint": "src/core/install/display_text.ts"
+		},
+		{
+			"id": "install_tui_restore_tripwire",
+			"file": "test/unit/install_tui_restore_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "EVERY WAY THE FULL-SCREEN INSTALLER ENDS GIVES THE TERMINAL BACK (terminal installer phase 3, 2026-10-12…",
+			"findings": [],
+			"chokepoint": "src/core/install/install_plan.ts"
+		},
+		{
+			"id": "opentui_confinement_tripwire",
+			"file": "test/unit/opentui_confinement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE TERMINAL UI LIBRARY BELONGS TO THE INSTALLER'S FULL-SCREEN FRONT END ONLY (terminal installer phase 3, 2026-10-12; `@opentui/core`…",
+			"findings": []
+		},
+		{
+			"id": "install_host_steps_native",
+			"file": "test/unit/install_host_steps_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "(2026-11-14, C32/C33 review gap — THE SIBLING LAW: a shipped template is upgraded only once every OTHER registered instance runs this…",
+			"findings": ["RCY-184"]
+		},
+		{
+			"id": "install_host_resume_drill",
+			"file": "test/unit/install_host_resume_drill.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE HOST STEPS SURVIVE A KILL BETWEEN ANY TWO OF THEM (terminal installer phase 4, 2026-10-12; `host_executor.ts`, the step loop's fault…",
+			"findings": ["B2"]
+		},
+		{
+			"id": "install_host_render_tripwire",
+			"file": "test/unit/install_host_render_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "(2026-11-13, owner rulings C32/C33 — (i) THE WRITABLE ROOTS UNDER `ProtectSystem=strict`: the EFFECTIVE `dedalo-ts@.service` (every OS…",
+			"findings": ["T1-26"]
+		},
+		{
+			"id": "install_host_privilege_tripwire",
+			"file": "test/unit/install_host_privilege_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE PRODUCTION ROOT PROCESS NEVER LOADS THE ENGINE, NEVER HOLDS A SECRET IN THE OPEN, AND THE ENGINE STEPS RUN AS THE INSTANCE (terminal…",
+			"findings": []
+		},
+		{
+			"id": "operator_sudo_commands_tripwire",
+			"file": "test/unit/operator_sudo_commands_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "NO OPERATOR `sudo` COMMAND RUNS A FILE OF THE INSTANCE DIR AS ROOT (RCD-04, owner ruling 2026-11-28 option 1).",
+			"findings": []
+		},
+		{
+			"id": "refresh_units_verb_native",
+			"file": "test/unit/refresh_units_verb_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE `--refresh-units` VERB RUNS ONLY FROM A VERIFIED, ROOT-OWNED STAGE (RCD-04; `host/production/refresh_units_verb.ts`).",
+			"findings": ["RCX-246"],
+			"chokepoint": "src/core/api/proxy_body_limits.ts"
+		},
+		{
+			"id": "install_host_selinux_native",
+			"file": "test/unit/install_host_selinux_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "SELINUX ON THE RHEL FAMILY: THE CONTEXTS, THE ENGINE'S OWN DOMAIN, WHOSE MODULE (terminal installer phase 4, 2026-10-12…",
+			"findings": ["B13"]
+		},
+		{
+			"id": "install_host_identity_native",
+			"file": "test/unit/install_host_identity_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE INSTALL FOLDER, THE SERVICE USER AND THE SERVICE GROUP OF A PRODUCTION INSTALL (owner decisions 2026-10-12…",
+			"findings": ["B1", "B2", "B3"]
+		},
+		{
+			"id": "install_production_docs_native",
+			"file": "test/unit/install_production_docs_native.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "THE PRODUCTION PAGES SAY WHAT THE INSTALLER DOES (install campaign 3c, 2026-10-14 — production-manual package).",
+			"findings": ["RCY-184"]
+		},
+		{
+			"id": "test_tooling_socket_native",
+			"file": "test/unit/test_tooling_socket_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE DEVELOPER ROUTE'S TOOLING CONNECTS AS `.env` SAYS AND NEVER WAITS ON A HUMAN (install campaign 3, 2026-10-13…",
+			"findings": ["RCY-377"]
+		},
+		{
+			"id": "term_by_tipo_label_guard",
+			"file": "test/unit/term_by_tipo_label_guard.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "A MODEL='label' NODE NEVER RESOLVES THROUGH THE ONTOLOGY (owner decision 2026-10-12; `src/core/ontology/label_node_guard.ts`).",
+			"findings": [],
+			"not_hermetic_reason": "Its outcome legs build the zzlbl scratch TLD on the suite database (a model=label node, a plain one, a reused tipo flipped between models via upsertDdOntologyNode) and drive every guarded term resolver against those dd_ontology rows, so without a live suite Postgres the describe.if(DB_READY) skips all 25 resolver cases and only the census and seam legs run."
+		},
+		{
+			"id": "release_identity_separation_tripwire",
+			"file": "test/unit/release_identity_separation_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE TWO VERSIONS STAY APART (release identity design gate 9, 2026-10-15…",
+			"findings": ["WC-2026-10-15-release-identity-from-tag"],
+			"chokepoint": "client/dedalo/core/common/js/release_identity.js"
+		},
+		{
+			"id": "data_version_tripwire",
+			"file": "test/unit/data_version_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE DATA VERSION IS DERIVED FROM THE CATALOG (VERSIONING_SPEC §4 D2/D4 b, 2026-10-28).",
+			"findings": []
+		},
+		{
+			"id": "nightly_no_data_tripwire",
+			"file": "test/unit/nightly_no_data_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "NIGHTLIES NEVER CARRY DATA (VERSIONING_SPEC §4 D2).",
+			"findings": [],
+			"chokepoint": "src/core/update/catalog.ts"
+		},
+		{
+			"id": "section_toolbar_phone_tripwire",
+			"file": "test/unit/section_toolbar_phone_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "The section-list toolbar stays SANE on a phone (2026-10-17).",
+			"findings": [],
+			"chokepoint": "client/dedalo/core/section/css/section.less"
+		},
+		{
+			"id": "daemon_typecheck_scope_tripwire",
+			"file": "test/unit/daemon_typecheck_scope_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY TYPESCRIPT FILE A DAEMON PACKAGE SHIPS IS IN ITS OWN TSC PROGRAM (audit 2026-09-26 G9, 2026-10-21).",
+			"findings": []
+		},
+		{
+			"id": "target_lock_census_tripwire",
+			"file": "test/unit/target_lock_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — EVERY DOOR THAT WRITES A PUBLICATION TARGET TAKES THE TARGET LOCK, OR IS A REASONED EXEMPTION (DIFF-2 census, audit 2026-09-26",
+			"findings": ["DIFF-2", "S2-1", "WC-2026-09-30-diffusion-target-fence"]
+		},
+		{
+			"id": "psql_matrix_write_obligations_tripwire",
+			"file": "test/unit/psql_matrix_write_obligations_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY PSQL DOOR THAT WRITES A MATRIX TABLE DECLARES WHICH RECORD-WRITE OBLIGATIONS IT RUNS AND WHICH IT SKIPS, AND WHY (cross-ops:r2 S2…",
+			"findings": ["WC-2026-10-21-seed-and-thesaurus-int-clean"]
+		},
+		{
+			"id": "advisory_lock_class_tripwire",
+			"file": "test/unit/advisory_lock_class_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY TWO-INT ADVISORY LOCK NAMES A DECLARED, UNIQUE CLASS (cross-write:r3 S3, 2026-10-22).",
+			"findings": []
+		},
+		{
+			"id": "psql_argv_sql_tripwire",
+			"file": "test/unit/psql_argv_sql_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "SQL REACHES A PSQL CHILD ON ITS STDIN, NEVER IN ITS ARGV (2026-10-23).",
+			"findings": []
+		},
+		{
+			"id": "hermetic_parallel_safety_tripwire",
+			"file": "test/unit/hermetic_parallel_safety_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "A TRIPWIRE IN A PARALLEL HERMETIC WORKER DOES NOT WRITE INTO THE CHECKOUT (2026-10-21).",
+			"findings": [],
+			"chokepoint": "scripts/ci/hermetic.sh"
+		},
+		{
+			"id": "release_manifest_completeness_tripwire",
+			"file": "test/unit/release_manifest_completeness_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "A release makes every install REGENERATE what it derived, and the update run RECONCILES every derived surface (update audit 2026-10-29…",
+			"findings": ["U-30", "U-38"],
+			"chokepoint": "scripts/derivation_versions.ts"
+		},
+		{
+			"id": "update_door_precondition_class_tripwire",
+			"file": "test/unit/update_door_precondition_class_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "EVERY MAINTENANCE DOOR DECLARES ITS PRECONDITION CLASS, AND THE DESTRUCTIVE ONES REFUSE BEFORE THEY ACT (update audit 2026-10-29, design…",
+			"findings": ["RCX-138", "RCX-295", "U-15", "U-25", "U-42"],
+			"chokepoint": "src/core/area_maintenance/widgets/registry.ts",
+			"serial_reason": "Flips the server_state maintenance flag (one file under the private dir that every worker's maintenance gate reads) to prove the destructive doors refuse outside maintenance: a sibling worker would see the install closed mid-run."
+		},
+		{
+			"id": "update_docs_claims_tripwire",
+			"file": "test/unit/update_docs_claims_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "The update manual's checkable claims equal the code (update audit 2026-10-29, U-45, Phase 3.2), OUTCOME-measured over…",
+			"findings": ["T1-25", "U-45"]
+		},
+		{
+			"id": "media_url_version_tripwire",
+			"file": "test/unit/media_url_version_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY MEDIA COMPONENT CACHES THE SAME WAY (2026-10-29, `WC-2026-10-29-posterframe-url-version`).",
+			"findings": [
+				"S3-37",
+				"WC-2026-09-01-ts-object-svg-url",
+				"WC-2026-10-29-posterframe-url-version",
+				"WC-2026-11-19-media-url-version-key"
+			]
+		},
+		{
+			"id": "external_law_registry_tripwire",
+			"file": "test/unit/external_law_registry_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY EXTERNAL MIRROR MAPS TO ONE LAW, EVERY SERVER OBSERVE SHAPE TO ONE RESOLVER (2026-10-30, the external-value law registry…",
+			"findings": ["WC-2026-11-13-observer-refresh-data"]
+		},
+		{
+			"id": "calculation_fn_registry_tripwire",
+			"file": "test/unit/calculation_fn_registry_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY DECLARED CALCULATION WIDGET IS JUDGED THROUGH THE ENGINE'S FULL DISPATCH (T1-1, 2026-11-12; dispatch legs 2026-11-13).",
+			"findings": ["T1-1"]
+		},
+		{
+			"id": "tool_reason_keys_tripwire",
+			"file": "test/unit/tool_reason_keys_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A TOOL'S REFUSAL REASONS ARE A CLOSED, LABELLED, LOUDLY VALIDATED MAP, AND THE SENTENCE BELONGS TO THE DECLARATION (2026-11-06…",
+			"findings": ["B1", "WC-2026-11-06-tool-reason-key"]
+		},
+		{
+			"id": "create_door_census_tripwire",
+			"file": "test/unit/create_door_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "TOTAL — EVERY CALLER OF A RECORD-CREATE PRIMITIVE IS CLASSIFIED BY THE CREATE RULE IT ASKS, AND BOTH RULES ARE CHECKED BY OUTCOME",
+			"findings": ["WC-2026-11-10-add-new-element-create-gate"]
+		},
+		{
+			"id": "host_agent_requested_mode_tripwire",
+			"file": "test/unit/host_agent_requested_mode_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE PUBLICATION-HOST AGENT'S MEDIA TREE NEVER REQUESTS A MODE (2026-11-10, T0-6 D5).",
+			"findings": []
+		},
+		{
+			"id": "iri_label_unscoped_lookup_tripwire",
+			"file": "test/unit/iri_label_unscoped_lookup_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE UNSCOPED LOOKUPS HAVE NAMED CALLERS ONLY (2026-11-11, T0-12 D6b; 2026-11-18 the whole-section code lookup).",
+			"findings": []
+		},
+		{
+			"id": "ontology_model_rules_shipped_tripwire",
+			"file": "test/unit/ontology_model_rules_shipped_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE SHIPPED ONTOLOGY RELEASE BREAKS NO MODEL RULE (2026-11-11, the pre-release half of the row above).",
+			"findings": [],
+			"chokepoint": "src/core/db/copy_text.ts",
+			"not_hermetic_reason": "It resolves every model tipo the vendored release names through the suite database's dd_ontology (the parser's projectModel rule: modelNameOf over readDdOntologyRow) and reads the component_iri / component_input_text model tipos from it, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "component_value_gate_census_tripwire",
+			"file": "test/unit/component_value_gate_census_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "TOTAL — EVERY WRITER OF THE RECORD CHOKEPOINT IS CLASSIFIED BY THE VALUE GATE (2026-11-12, T1-14 /",
+			"findings": [
+				"B1",
+				"B4",
+				"B6",
+				"T1-14",
+				"WC-042",
+				"WC-2026-11-12-translation-write-value-gates",
+				"WC-2026-11-17-tm-restore-value-gates"
+			],
+			"chokepoint": "src/core/section/record/write_value_gates.ts"
+		},
+		{
+			"id": "operator_image_pin_tripwire",
+			"file": "test/unit/operator_image_pin_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY THIRD-PARTY IMAGE IS PINNED, UPDATED, AND THE ONE THE INSTALLER RUNS (T1-17 / S11, 2026-11-12).",
+			"findings": ["T1-17"]
+		},
+		{
+			"id": "boot_marker_native",
+			"file": "test/unit/boot_marker_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE ENGINE WRITES THE BOOT MARKER ITS WATCHDOG READS (2026-11-12, T1-26 / S15; finding F3, campaign 2 L7).",
+			"findings": ["B1", "B2", "B3", "T1-26"],
+			"chokepoint": "src/core/update/boot_marker.ts",
+			"not_hermetic_reason": "It spawns the REAL server (src/server.ts) supervised on a scratch socket and watches the boot marker appear before the socket binds and vanish once /health answers — a boot runs the schema migrations and /health pings the database, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "session_read_confinement_tripwire",
+			"file": "test/unit/session_read_confinement_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE SESSION STORE IS ASKED BY THE GATE, NEVER BY A ROUTE (T2 S09-a, 2026-11-19).",
+			"findings": []
+		},
+		{
+			"id": "client_no_dynamic_code_tripwire",
+			"file": "test/unit/client_no_dynamic_code_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE CLIENT BUILDS NO CODE FROM STRINGS (T2 S10-a, 2026-11-19).",
+			"findings": ["B1", "S3-4", "WC-2026-11-19-window-features-grammar"]
+		},
+		{
+			"id": "ordered_child_lookup_tripwire",
+			"file": "test/unit/ordered_child_lookup_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "\"THE FIRST X OF MODEL M\" IS ANSWERED IN SIBLING ORDER (T2-SC-4, 2026-11-22).",
+			"findings": ["B11", "B9"]
+		},
+		{
+			"id": "request_lang_law_tripwire",
+			"file": "test/unit/request_lang_law_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "REQUEST IDENTITY IS READ FROM THE REQUEST SCOPE; A LANGUAGE IS CONFIGURATION, NEVER A LITERAL (T2 B10 — OX7-1, SL-2, O15-3, THES-06…",
+			"findings": ["B10", "DATA-01"]
+		},
+		{
+			"id": "mcp_stdio_surface_tripwire",
+			"file": "test/unit/mcp_stdio_surface_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE DOOR SETS `surface: 'mcp_stdio'` (RCX-032 review, 2026-11-30): the stand-alone MCP stdio server (`src/ai/mcp/server.ts`), the surface…",
+			"findings": ["RCX-032"]
+		},
+		{
+			"id": "security_cache_generation_native",
+			"file": "test/unit/security_cache_generation_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "EVERY AUTHORIZATION CACHE IS A SecurityCache (RCX-046/047/048; W4 reviews 2026-11-30).",
+			"findings": ["RCX-046"],
+			"not_hermetic_reason": "Its in-transaction leg opens a real withTransaction on the suite Postgres for every security cache, and the runtime census LOADS every src/core/security module (some read the database at load), so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "secret_value_never_raw_native",
+			"file": "test/unit/secret_value_never_raw_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "A SECRET VALUE IS NEVER SERVED RAW (owner ruling D3; RCX-134/136; W4 reviews 2026-11-30; `WC-2026-09-30-password-hash-never-served`).",
+			"findings": ["RCX-134", "RCX-136", "WC-2026-09-30-password-hash-never-served"],
+			"chokepoint": "src/core/api/dispatch.ts",
+			"not_hermetic_reason": "It writes an Argon2 sentinel into the ACL fixture user and a scratch test3 record, then drives read_raw, every export format, the raw GET view and the SQO console against the suite Postgres, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "record_door_classifier_census_native",
+			"file": "test/unit/record_door_classifier_census_native.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE WRITE DOOR'S REFUSAL CLASSIFIER IS ONE (W5 reviews 3 #2/#9/#10, 4 #3/#4, 5 #1/#3/#4, 6 #1/#2; WC-2026-11-30-write-door-membership).",
+			"findings": ["WC-2026-11-30-write-door-membership"]
+		},
+		{
+			"id": "no_login_actions_doc_tripwire",
+			"file": "test/unit/no_login_actions_doc_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "THE DOCUMENTED NO-SESSION ACTIONS ARE THE DISPATCHER'S SET (RCX-219, 2026-11-30): the bullet list after \"`NO_LOGIN_ACTIONS` in…",
+			"findings": ["RCX-219"]
+		},
+		{
+			"id": "retired_keys_doc_tripwire",
+			"file": "test/unit/retired_keys_doc_tripwire.test.ts",
+			"kind": "docs",
+			"tier": "hermetic",
+			"invariant": "THE UPGRADE GUIDE'S RETIRED-KEY TABLE IS `RETIRED_ENV_KEYS` (RCX-215, 2026-11-30): the `\\| Retired key \\| Replacement \\|` table in…",
+			"findings": ["RCX-215"]
+		},
+		{
+			"id": "redos_lint_tripwire",
+			"file": "test/unit/redos_lint_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "NO REGEX IN THE SERVER TREE BACKTRACKS SUPER-LINEARLY UNPROVEN (RC deep audit W3, the G2 class, 2026-12-05).",
+			"findings": ["RCY-375"],
+			"chokepoint": "src/core/install/host/production/address_claims.ts",
+			"serial_reason": "Runs its own worker pool (up to 8 recheck workers): beside a parallel batch it only runs SLOWER — a check that runs out of its 12 s budget is re-checked alone with no budget, so the verdict cannot change — but it would slow its neighbours down."
+		},
+		{
+			"id": "data_cache_generation_native",
+			"file": "test/unit/data_cache_generation_native.test.ts",
+			"kind": "structural",
+			"tier": "db",
+			"invariant": "A RECORD-DERIVED CACHE NEVER MEMOIZES A READ THAT OVERLAPPED A RECORD WRITE (RC deep audit W1, the RCX-271 class, 2026-12-06…",
+			"findings": ["RCX-271", "WC-2026-12-06-data-cache-generation"],
+			"not_hermetic_reason": "Its outcome legs race real reads (hierarchy1, ontology35, dd1244 presets, the dd153 authorized projects) and an in-transaction read against the suite Postgres, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "record_scope_doors_tripwire",
+			"file": "test/unit/record_scope_doors_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY HTTP DOOR'S RECORD SCOPE IS CLASSIFIED AND MEASURED (RC deep audit W2, G1b, 2026-12-06…",
+			"findings": ["P2-4", "Q5.9", "RCY-429", "RCZ-290", "WC-2026-12-06-record-scope-primitive"]
+		},
+		{
+			"id": "scope_records_native",
+			"file": "test/unit/scope_records_native.test.ts",
+			"kind": "outcome",
+			"tier": "db",
+			"invariant": "THE ONE RECORD-SCOPE RULE, ENFORCED AT RUNTIME AND MEASURED PER DOOR (RC deep audit W2, G1b, 2026-12-06).",
+			"findings": [
+				"RCX-004",
+				"RCX-012",
+				"RCX-020",
+				"RCX-034",
+				"RCX-108",
+				"RCX-161",
+				"WC-2026-12-06-record-scope-primitive"
+			],
+			"chokepoint": "src/core/api/dispatch.ts",
+			"not_hermetic_reason": "It builds a zz situation with a projects filter and mints a project-scoped persona, then drives the record doors (record jobs, locks, widget data, activity metric, related references) through dispatch against the suite Postgres, so it cannot run without a live suite Postgres."
+		},
+		{
+			"id": "explicit_id_headroom_census_tripwire",
+			"file": "test/unit/explicit_id_headroom_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY EXPLICIT-ID CREATE SITE IS CLASSIFIED, AND A USER'S ID ASKS THE COUNTER HEADROOM (RCX-079, `WC-2026-11-30-explicit-id-ceiling`…",
+			"findings": [
+				"RCX-079",
+				"WC-2026-11-30-explicit-id-ceiling",
+				"WC-2026-12-06-import-files-matcher-and-ids"
+			]
+		},
+		{
+			"id": "media_rules_copy_native",
+			"file": "test/unit/media_rules_copy_native.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "THE WEB SERVER INCLUDES ONLY ROOT'S OWN COPY OF THE MEDIA RULES (RCX-245, owner ruling 2026-12-10; RCY-058/205/209).",
+			"findings": [
+				"RCX-084",
+				"RCX-245",
+				"RCX-248",
+				"RCY-058",
+				"RCY-186",
+				"RCY-189",
+				"RCY-194",
+				"RCY-205"
+			],
+			"chokepoint": "scripts/media_rules_templates.ts"
+		},
+		{
+			"id": "nginx_site_policy_tripwire",
+			"file": "test/unit/nginx_site_policy_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY NGINX SITE THE PROJECT SHIPS OR RENDERS KEEPS ONE POLICY (RCY-057/187/188/197/427, 2026-12-11).",
+			"findings": ["Q4.3", "RCX-085", "RCY-057", "RCY-188", "RCY-197", "RCY-427"]
+		},
+		{
+			"id": "reference_apache_site_tripwire",
+			"file": "test/unit/reference_apache_site_tripwire.test.ts",
+			"kind": "outcome",
+			"tier": "hermetic",
+			"invariant": "`deploy/apache.conf` IS THE INSTALLER'S RENDER (RCY-193, 2026-12-11).",
+			"findings": ["E4", "RCX-245", "RCY-057", "RCY-193"],
+			"chokepoint": "scripts/reference_apache_site.ts"
+		},
+		{
+			"id": "reference_docker_site_tripwire",
+			"file": "test/unit/reference_docker_site_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "THE DOCKER STACK'S DEFAULT SITE IS THE INSTALLER'S RENDER AND READS ONLY WHAT THE STACK MOUNTS (P3-19, 2026-12-20).",
+			"findings": ["P3-19"]
+		},
+		{
+			"id": "install_child_env_tripwire",
+			"file": "test/unit/install_child_env_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "EVERY INSTALLER CHILD IS SPAWNED WITH AN EXPLICIT ENV (RCY-183, 2026-12-11).",
+			"findings": ["RCY-183"]
+		},
+		{
+			"id": "tool_reference_permission_claims_tripwire",
+			"file": "test/unit/tool_reference_permission_claims_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "A TOOL REFERENCE PAGE STATES THE GATE THE TOOL DECLARES (RCZ-220, 2026-12-16).",
+			"findings": ["RCX-300", "RCZ-220"]
+		},
+		{
+			"id": "hierarchy_tld_reader_census_tripwire",
+			"file": "test/unit/hierarchy_tld_reader_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ONE hierarchy6 NORMALISER, EVERY READER CLASSIFIED (RCZ-157 review, 2026-12-17).",
+			"findings": ["RCZ-157"]
+		},
+		{
+			"id": "maintenance_lane_cap_tripwire",
+			"file": "test/unit/maintenance_lane_cap_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "ROOT'S OPERATIONS NEVER QUEUE BEHIND TOOL WORK, AND NO USER QUEUES A MAINTENANCE BACKLOG THROUGH A TOOL REQUEST (RCZ-142, owner ruling…",
+			"findings": ["RCZ-142"]
+		},
+		{
+			"id": "client_lifecycle_census_tripwire",
+			"file": "test/unit/client_lifecycle_census_tripwire.test.ts",
+			"kind": "structural",
+			"tier": "hermetic",
+			"invariant": "CLIENT LIFECYCLE OWNERSHIP (Q7.1 + Q7.3, CODE_QUALITY_PLAN 2026-12-19).",
+			"findings": ["Q7.1", "Q7.2", "Q7.3"]
+		}
+	]
+}

@@ -29,7 +29,9 @@ import {
 	getComponentModel,
 	getImportConformId,
 } from '../components/registry.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import type { ErrorCode } from '../errors/index.ts';
+import type { ReportIssue } from '../errors/report_issue.ts';
 import { chargeImport, type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
 import { IMPORT_CONFORM, type ImportConformContext, type JsonCell } from './import_conform.ts';
 
@@ -75,7 +77,9 @@ export function decodeCell(value: string): JsonCell {
 	try {
 		const decoded: unknown = JSON.parse(value);
 		return decoded !== null && typeof decoded === 'object' ? { isJson: true, decoded } : NOT_JSON;
-	} catch {
+	} catch (error) {
+		// swallow:probe invalid JSON syntax answers NOT_JSON sentinel
+		if (!(error instanceof SyntaxError)) throw error;
 		return NOT_JSON;
 	}
 }
@@ -191,12 +195,10 @@ export function unwrapDedaloData(importValue: string): UnwrapResult {
  * set_data_lang) — a flat merged save loses translations.
  */
 export function groupItemsByLang(result: unknown, componentLang: string): Map<string, unknown[]> {
-	const isObject = (value: unknown): value is Record<string, unknown> =>
-		value !== null && typeof value === 'object' && !Array.isArray(value);
 	const groups = new Map<string, unknown[]>();
 	if (result === null || result === undefined) return groups;
 
-	if (isObject(result)) {
+	if (isJsonObject(result)) {
 		for (const [lang, value] of Object.entries(result)) {
 			if (!lang.startsWith('lg-')) continue;
 			groups.set(lang, Array.isArray(value) ? value : [value]);
@@ -206,7 +208,7 @@ export function groupItemsByLang(result: unknown, componentLang: string): Map<st
 
 	const items = Array.isArray(result) ? result : [result];
 	const hasItemLangs = items.some(
-		(item) => isObject(item) && typeof item.lang === 'string' && item.lang !== '',
+		(item) => isJsonObject(item) && typeof item.lang === 'string' && item.lang !== '',
 	);
 	if (!hasItemLangs) {
 		groups.set(componentLang, items);
@@ -214,7 +216,7 @@ export function groupItemsByLang(result: unknown, componentLang: string): Map<st
 	}
 	for (const item of items) {
 		const lang =
-			isObject(item) && typeof item.lang === 'string' && item.lang !== ''
+			isJsonObject(item) && typeof item.lang === 'string' && item.lang !== ''
 				? item.lang
 				: componentLang;
 		const group = groups.get(lang);
@@ -239,6 +241,12 @@ export interface ConformFailure {
 	code?: ErrorCode;
 	label_key?: string;
 	details?: Record<string, unknown>;
+	/**
+	 * The failure behind a FIXED `msg` (P2-23): the registered body + request id
+	 * (src/core/errors/report_issue.ts) — the thrown value is in the server log,
+	 * never in `msg`. Today: a record whose transaction rolled back.
+	 */
+	error?: ReportIssue;
 }
 
 export interface ConformResult {

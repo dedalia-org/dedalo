@@ -54,16 +54,25 @@
  * is `host_lock_missing` (run `provision apply`), a holder past 30 s is `host_busy` (503).
  */
 
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, constants as FS, lstatSync, readFileSync } from 'node:fs';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { config } from '../config';
 import { HostActionFailedError, type ReasonCode, RefusedError } from '../errors';
 import { exec } from '../exec';
+import { RULES_STAGING_DIR } from '../instance/roots';
 import { flockIo } from '../provision/flock';
 import { HOST_BASE } from '../provision/layout';
 import { acquireHostLockAsync, LockBusy, type LockHandle, type LockIo } from '../provision/lock';
 import { refuseDirectives, stampedHash } from './directives';
+import {
+  RULES_CANDIDATE_PREFIX,
+  RULES_REQUEST_FILE,
+  RULES_RESULT_FILE,
+  type RulesApplyResult,
+} from './rules_apply_main';
 import { configtestLine, runTxn, type TxnPaths, txnOutput, txnPaths } from './txn';
 
 export { configtestLine, stampedHash };
@@ -118,6 +127,7 @@ export interface RulesDeps {
   readonly uid: number;
   /** lstat facts of a path, never followed; null when absent. The tests model foreign uids here. */
   lstat(path: string): { readonly type: 'file' | 'dir' | 'symlink' | 'other'; readonly uid: number } | null;
+  readonly useOneshot?: boolean;
 }
 
 function lstatFacts(path: string): ReturnType<RulesDeps['lstat']> {
@@ -275,6 +285,57 @@ async function record(
 /** The file mode of the include and its companions (the web server's group reads it). */
 const INCLUDE_MODE = 0o640;
 
+async function stageCandidate(stagingDir: string, server: 'apache' | 'nginx', text: string): Promise<string> {
+  await mkdir(stagingDir, { recursive: true, mode: 0o700 });
+  const target = join(stagingDir, `${RULES_CANDIDATE_PREFIX}.${server}.conf`);
+  const tmp = `${target}.tmp`;
+  await rm(tmp, { force: true });
+  const handle = await open(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+  try {
+    await handle.writeFile(text, 'utf8');
+    await handle.sync();
+  } catch (error) {
+    await handle.close();
+    await rm(tmp, { force: true });
+    throw error;
+  }
+  await handle.close();
+  await rename(tmp, target);
+  return target;
+}
+
+async function writeRequestNonce(stagingDir: string): Promise<string> {
+  const nonce = randomBytes(16).toString('hex');
+  await mkdir(stagingDir, { recursive: true, mode: 0o750 });
+  const target = join(stagingDir, RULES_REQUEST_FILE);
+  const tmp = `${target}.tmp`;
+  await rm(tmp, { force: true });
+  const handle = await open(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o640);
+  try {
+    await handle.writeFile(JSON.stringify({ v: 1, nonce }), 'utf8');
+    await handle.sync();
+  } catch (error) {
+    await handle.close();
+    await rm(tmp, { force: true });
+    throw error;
+  }
+  await handle.close();
+  await rename(tmp, target);
+  return nonce;
+}
+
+function readApplyResult(resultDir: string, fallbackDir: string): RulesApplyResult | null {
+  for (const dir of resultDir === fallbackDir ? [resultDir] : [resultDir, fallbackDir]) {
+    try {
+      const parsed = JSON.parse(readFileSync(join(dir, RULES_RESULT_FILE), 'utf8')) as RulesApplyResult;
+      if (parsed && parsed.v === 1) return parsed;
+    } catch {
+      // absent or unreadable: try fallback
+    }
+  }
+  return null;
+}
+
 async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; reloaded: true }> {
   const refused = refusal(req);
   if (refused) {
@@ -283,7 +344,75 @@ async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; re
   }
 
   const paths = rulesPaths(req.server);
+  const stagingDir = join(config.STATE_ROOT, RULES_STAGING_DIR);
+  const liveDir = config.RULES_DIR ?? join(config.STATE_ROOT, 'rules');
+  const resultDir = join(config.STATE_ROOT, 'rules');
+
+  // Idempotent fast path against root-owned live include (no root spawn needed).
+  if (!existsSync(paths.pending)) {
+    try {
+      if (readFileSync(paths.live, 'utf8') === req.text) {
+        await record(req, 'ok', 'unchanged');
+        return { hash: req.hash, reloaded: true };
+      }
+    } catch {
+      // absent or unreadable: proceed to stage and start root's oneshot
+    }
+  }
+
+  // Production path: stage in agent-owned rules_staging/ and delegate validation + configtest +
+  // reload to root's dedalo-pubhost-rules-<instance>.service oneshot (SEC7-008/042/044).
+  // Under NODE_ENV=test with an injected fake Exec (no systemd), keep exercising runTxn directly.
   const deps = rulesDeps();
+  if (deps.useOneshot ?? config.NODE_ENV !== 'test') {
+    const nonce = await writeRequestNonce(stagingDir);
+    await stageCandidate(stagingDir, req.server, req.text);
+    const start = await exec().startRulesApply();
+    const res = readApplyResult(resultDir, liveDir);
+    if (res === null || res.nonce !== nonce) {
+      await record(req, 'failed', 'reload_failed', { exit: start.code, stale: res !== null });
+      throw new HostActionFailedError(
+        res === null
+          ? `root rules applier did not write a result (exit ${start.code})`
+          : `root rules applier returned a stale result (exit ${start.code})`,
+        'reload_failed',
+      );
+    }
+    if (res.outcome === 'applied' || res.outcome === 'unchanged') {
+      if (start.code !== 0 || res.hash !== req.hash) {
+        await record(req, 'failed', 'reload_failed', { exit: start.code, hash_mismatch: res.hash !== req.hash });
+        throw new HostActionFailedError(
+          `root rules applier reported ${res.outcome} inconsistently (exit ${start.code})`,
+          'reload_failed',
+        );
+      }
+      await record(req, 'ok', res.outcome, res.replaced === undefined ? {} : { replaced: res.replaced });
+      return { hash: req.hash, reloaded: true };
+    }
+    if (res.outcome === 'host_busy' || res.outcome === 'lock_missing') {
+      await record(req, 'failed', 'host_busy', { reason: res.reason });
+      throw new HostActionFailedError(res.detail ?? res.outcome, res.reason === 'host_busy' ? 'host_busy' : 'host_lock_missing');
+    }
+    if (res.outcome === 'refused') {
+      await record(req, 'refused', 'refused', { reason: res.reason });
+      throw new RefusedError(res.detail ?? 'refused by root rules applier', (res.reason ?? 'directive_refused') as ReasonCode);
+    }
+    if (res.outcome === 'configtest_failed') {
+      await record(req, 'failed', 'configtest_failed', { restored: res.restored, configtest: res.configtest });
+      throw new RefusedError(
+        res.detail ?? `${config.WEB_SERVER} configtest refused the include`,
+        'configtest_failed',
+        { restored: res.restored, configtest: res.configtest, configtest_after_restore: res.configtest_after_restore },
+      );
+    }
+    await record(req, 'failed', 'reload_failed', { reload: res.reload, active: res.active });
+    throw new HostActionFailedError(
+      res.detail ?? `reloading ${config.WEB_UNIT} failed`,
+      'reload_failed',
+      { applied_hash: req.hash, reload_pending: true, reload: res.reload },
+    );
+  }
+
   let outcome: Awaited<ReturnType<typeof runTxn>>;
   try {
     outcome = await withHostWebLock(deps, () =>

@@ -76,7 +76,7 @@
 	// the ONE picker module: its channel prefix and its wiring call. Nothing about the
 	// picker (mode, channel name, publisher, selection cap) is re-declared here.
 	import {PICKER_LINK_CHANNEL_PREFIX, attach_picker} from '../../area_thesaurus/js/thesaurus_picker.js'
-	import {response_data, request_failed} from '../../common/js/api_error.js'
+	import {response_data, request_failed, request_skipped} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {max_page_limit} from '../../common/js/sqo_limit.js'
 	import {can_view_sort, can_save_view_order} from '../../component_portal/js/drag_and_drop.js'
@@ -1666,7 +1666,7 @@ const link_records_locked = async function(self, values, options={}) {
 		})
 
 		const saved_datum = response_data(api_response)
-		if (!api_response || !saved_datum) {
+		if (request_failed(api_response) || request_skipped(api_response) || !saved_datum) {
 			console.error('Invalid API response on link_records:', api_response);
 			for (let i = 0; i < accepted.length; i++) {
 				refused.push({locator: accepted[i], reason: 'api_error'})
@@ -1986,7 +1986,7 @@ const add_new_element_locked = async function(self, target_section_tipo) {
 			// by policy (request.invalid_source → '*') the page listener toasted it
 			// synchronously at publish, and this dispatch hits deduped_toast (same
 			// code + text in the dedupe window). Same in component_select.
-				if (api_response?.error) {
+				if (request_failed(api_response)) {
 					await handle_api_error(api_response.error, {wrapper: null})
 				}
 			return false
@@ -2679,7 +2679,7 @@ const sort_by_column_locked = async function(self, column, direction) {
 
 	// view_order. Saved: the stored order is now this order, the view is no
 	// longer temporary. A refused save keeps the temporary view as it was.
-		if (api_response && !request_failed(api_response)) {
+		if (!request_failed(api_response) && !request_skipped(api_response)) {
 			self.view_order = null
 		}
 
@@ -3166,8 +3166,8 @@ const unlink_record_locked = async function(self, locator) {
 			}
 		})
 
-	// the user has selected cancel from delete dialog
-		if (api_response===false || request_failed(api_response)) {
+	// refused, failed, or the user said no to the delete dialog (a skip)
+		if (request_failed(api_response) || request_skipped(api_response)) {
 			console.warn("// unlink_record api_response failed ", api_response);
 			return false
 		}

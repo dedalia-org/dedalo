@@ -69,7 +69,6 @@
  * Gate: test/unit/subdatum_permission_native.test.ts ((h) and (i) describes).
  */
 
-import type { Ddo } from '../concepts/ddo.ts';
 import { isConsultationOnlySection } from '../concepts/section.ts';
 import type { ElementNode } from '../relations/element_registry.ts';
 import { getPermissionGrant, inheritSubdatumPermission, type Principal } from './permissions.ts';
@@ -184,7 +183,7 @@ async function chainedComponentNode(
 	const { ElementNodeRegistry } = await import('../relations/element_registry.ts');
 	const declaredMode = chain.line.mode;
 	return resolveElement({
-		ddo: chain.line as unknown as Ddo,
+		ddo: chain.line,
 		parentNode: chain.parentNode,
 		ownerSectionTipo: request.sectionTipo,
 		mode: typeof declaredMode === 'string' && declaredMode !== '' ? declaredMode : 'list',
@@ -205,9 +204,7 @@ export async function dedaloTargetsOf(node: ElementNode): Promise<string[]> {
 		...new Set(
 			node.effectiveConfig
 				.filter((item) => engineOf(item as never) === 'dedalo')
-				.flatMap((item) =>
-					extractSqoSectionTipos(item as unknown as Parameters<typeof extractSqoSectionTipos>[0]),
-				),
+				.flatMap((item) => extractSqoSectionTipos(item)),
 		),
 	];
 }

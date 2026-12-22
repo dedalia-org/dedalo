@@ -24,7 +24,7 @@
  * component pair, creates in linked sections).
  */
 
-import { trimEndChars } from '../../../src/core/concepts/linear_text.ts';
+import { trimEndChars } from '../../../src/config/linear_text.ts';
 import {
 	type ApiErrorBody,
 	DedaloError,
@@ -38,6 +38,7 @@ import { siteOf } from '../../../src/core/harvest/refusals.ts';
 import { currentJobSignal, runWithJobSignal } from '../../../src/core/media/job_scope.ts';
 import { getModelByTipo, getPropertiesByTipo } from '../../../src/core/ontology/resolver.ts';
 import { getPermissions, type Principal } from '../../../src/core/security/permissions.ts';
+import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -319,12 +320,11 @@ function withDeadline<T>(ms: number, work: () => Promise<T>): Promise<T> {
 	return runWithJobSignal(job === undefined ? deadline : AbortSignal.any([job, deadline]), work);
 }
 
-/** The codes of a request never sent: its turn was too far off, or its address (a redirect's too) is refused. */
-const NEVER_ASKED: ReadonlySet<string> = new Set(['rate.limited', 'security.ssrf_blocked']);
-
 /** No answer about the document: the site is not answering, or the request was never sent. */
 function notNow(error: DedaloError): boolean {
-	return NEVER_ASKED.has(error.code) || siteIsDown(error);
+	return (
+		error.code === 'rate.limited' || error.code === 'security.ssrf_blocked' || siteIsDown(error)
+	);
 }
 
 /** A status that is about the SITE, not the document: a 5xx, a timeout (408), a rate limit (429). */
@@ -460,6 +460,12 @@ async function getRdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const values = rdfValues(ctx.options);
 	const caller = rdfCaller(ctx.options);
 	await assertLocatorWrite(ctx, caller.section_tipo);
+	// SEC7-152: enforce record-scope write authorization on caller.section_id BEFORE any outbound IRI fetch or lock.
+	await authorizeRecordAccess(
+		ctx.principal,
+		{ section_tipo: caller.section_tipo, section_id: caller.section_id },
+		{ door: 'tool_import_rdf.get_rdf_data', mode: 'write', level: 2, sectionFloor: 2 },
+	);
 	const ontologyTipo = await rdfOntologyTipo(ctx.options);
 	// `errors` is the PER-URI refusal list: payload, not a wire failure — so it
 	// rides inside `data`, one `{uri, error}` per URI, `error` the same body a

@@ -374,7 +374,7 @@ const CEILING_FILES = 46;
 // body is spooled to a temp sibling and copied back behind the envelope (memory
 // bounded by one part): open/read/close/unlink on that spool inside the background
 // diffusion run, never a served request. MEASURED: 137.
-// 137 → 138 (2026-11-13, C32): src/config/writable_roots.ts reads the unit's
+// 137 → 138 (2026-11-13, C32): src/core/install/writable_roots.ts reads the unit's
 // writable-roots manifest (a few hundred bytes of JSON) ONCE at boot, before any
 // listener, to refuse a configured path outside ProtectSystem=strict's roots —
 // the same class as install_state.ts; never a served request. MEASURED: 138.
@@ -395,9 +395,9 @@ const CEILING_CALLS = 137;
 
 const EXEMPTIONS: { file: string; reason: string }[] = [
 	{
-		file: 'src/config/catalog/media.ts',
+		file: 'src/config/legacy_dir_default.ts',
 		reason:
-			'reads/writes the install state file (a few hundred bytes of JSON) at config resolution, not per request',
+			'reads the install state file (a few hundred bytes of JSON) at config resolution, not per request (moved out of src/config/catalog/media.ts, plan Q3.10; pure read-only since Q2.8)',
 	},
 	{
 		file: 'src/config/env.ts',
@@ -414,17 +414,17 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 			'reads the install-state JSON and the .env presence ONCE at boot (boot_refusal.ts / startServer) to decide whether the server may start — the fail-closed refusal, before any listener; never per request',
 	},
 	{
-		file: 'src/config/writable_roots.ts',
+		file: 'src/core/install/writable_roots.ts',
 		reason:
 			"reads the service unit's writable-roots manifest (a few hundred bytes of JSON the installer wrote beside the drop-in) ONCE at boot (startServer, owner C32) to refuse a configured path outside ProtectSystem=strict's roots — before any listener; never per request",
 	},
 	{
-		file: 'src/core/ai/model_manifest.ts',
+		file: 'src/core/model_store/model_manifest.ts',
 		reason:
 			'reads and rewrites the small AI model manifest JSON during an operator-driven model download',
 	},
 	{
-		file: 'src/core/ai/model_pins.ts',
+		file: 'src/core/model_store/model_pins.ts',
 		reason: 'parses the repo-owned model pin table ONCE at module load; a fixed committed file',
 	},
 	{
@@ -618,7 +618,8 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 // in-tree ontology release dir to decide whether it holds operator content.
 // 17 → 16 (2026-12-17, Z6 RCZ-046): writers/rdf.ts no longer lists a directory in a loop —
 // its legacy-variant listing moved to the one withdrawal rule (published_files.ts).
-const WALK_CEILING_FILES = 16;
+// 16 → 15 (2026-12-22, Wave 6 Q1.6): dedalo_files.ts no longer walks inside a loop.
+const WALK_CEILING_FILES = 15;
 // 20 → 21: the probe above is the one new walk (its inner per-version-dir
 // listing is the same loop body).
 // 21 → 20 (2026-12-17): the rdf.ts walk above.
@@ -629,11 +630,6 @@ const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 		file: 'src/config/catalog/maintenance.ts',
 		reason:
 			"the ONTOLOGY_DATA_IO_DIR legacy probe lists the in-tree ontology release dir at CONFIG RESOLUTION — once while the catalog builds its default, and the update panel's census read — never per served request; the dir holds one version folder and a handful of release files",
-	},
-	{
-		file: 'src/core/api/dedalo_files.ts',
-		reason:
-			'THE PERF-13 CONVERSION: the client-tree walk and its per-file stat now run ONCE, at boot, into a frozen manifest (prewarmDedaloFilesManifest); a served get_dedalo_files reads the frozen result. Dev mode recomputes per call on purpose — that is where client files change under a running server',
 	},
 	{
 		file: 'src/core/area_maintenance/backup.ts',
@@ -827,7 +823,8 @@ describe('sync I/O on the request path: the census is real', () => {
 		expect(staticOnly.length).toBeLessThan(REACHABLE.length);
 		const staticSet = new Set(staticOnly.map((f) => f.slice(REPO_ROOT.length + 1)));
 		const dynamicOnlyOffenders = [...OFFENDERS.keys()].filter((f) => !staticSet.has(f));
-		expect(dynamicOnlyOffenders.length).toBeGreaterThan(10);
+		// Lowered from >10 to >5 after Wave 1/3 static-import conversions cut dynamic-only offenders to 9.
+		expect(dynamicOnlyOffenders.length).toBeGreaterThan(5);
 	});
 
 	test('the detector really matched something (corpus floor on call sites)', () => {
@@ -1195,6 +1192,11 @@ describe('directory walks on the request path (PERF-13): the second class', () =
 		const manifest = readFileSync(resolve(REPO_ROOT, 'src/core/api/dedalo_files.ts'), 'utf8');
 		expect(manifest).toContain('export function prewarmDedaloFilesManifest(');
 		const server = readFileSync(resolve(REPO_ROOT, 'src/server.ts'), 'utf8');
-		expect(server).toContain('prewarmDedaloFilesManifest()');
+		const phase = readFileSync(
+			resolve(REPO_ROOT, 'src/core/boot/phases/media_and_probes.ts'),
+			'utf8',
+		);
+		expect(server).toContain('startRelationClosureAndManifestPrewarm();');
+		expect(phase).toContain('prewarmDedaloFilesManifest()');
 	});
 });

@@ -9,6 +9,7 @@
  */
 
 import { DedaloError } from '../errors/index.ts';
+import { isValidName } from '../security/name_grammar.ts';
 
 /** PHP pathinfo($path)['filename']: strip directory AND the final extension. */
 export function fileBasename(path: string): string {
@@ -79,7 +80,7 @@ const FILE_PROCESSORS = new Map<string, FileProcessor>();
 
 /** Register a named processor (name must match ^[A-Za-z_][A-Za-z0-9_]{0,63}$). */
 export function registerFileProcessor(name: string, fn: FileProcessor): void {
-	if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) {
+	if (!isValidName('asciiIdent64', name)) {
 		throw new DedaloError('internal.invariant', {
 			message: `invalid processor name: ${name}`,
 		});
@@ -88,6 +89,6 @@ export function registerFileProcessor(name: string, fn: FileProcessor): void {
 }
 
 export function getFileProcessor(name: string): FileProcessor | null {
-	if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) return null;
+	if (!isValidName('asciiIdent64', name)) return null;
 	return FILE_PROCESSORS.get(name) ?? null;
 }

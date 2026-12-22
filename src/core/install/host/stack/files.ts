@@ -29,6 +29,7 @@
  * mounts no certificate (C3-22). --abort removes only what this install wrote.
  */
 
+import type { InstallAnswers } from '../../install_plan.ts';
 import type {
 	HostCommand,
 	HostCtx,
@@ -37,13 +38,14 @@ import type {
 	WriteCommand,
 } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
+import type { InstancePaths } from '../layout.ts';
 import { answersDigest, ran, remember, verdictOf } from '../production/common.ts';
 import { hostRefuse } from '../refuse.ts';
 import { dropinStamp } from '../systemd/render.ts';
 import { DEFAULT_BODY_CAPS } from '../web/body_limits.ts';
 import { renderNginxSite } from '../web/nginx.ts';
 import {
-	certDirCommand,
+	certDirCommands,
 	databasePassword,
 	envFileValue,
 	generatedPassword,
@@ -142,7 +144,7 @@ function letsEncryptOverride(): string[] {
 		'services:',
 		'  nginx:',
 		'    command: >',
-		`      sh -c "addgroup -g 1000 dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; while :; do sleep 6h & wait $\${!}; nginx -s reload; done & exec /docker-entrypoint.sh nginx -g 'daemon off;'"`,
+		`      sh -c "addgroup -g 1000 dedalo 2>/dev/null; adduser -D -H -u 1000 -G dedalo dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media && while :; do sleep 6h & wait $\${!}; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media --require-source && nginx -s reload; done & exec /docker-entrypoint.sh nginx -g 'daemon off;'"`,
 		'    volumes:',
 		`      - letsencrypt:${CONTAINER.letsencrypt}:ro`,
 		`      - certbot_www:${CONTAINER.acmeWebroot}:ro`,
@@ -195,10 +197,28 @@ const REDIRECT = 'return 301 https://$host$request_uri;';
 
 /** The full stack's site: the production renderer, for the container's places. */
 export function renderStackNginx(ctx: HostPlanCtx): string {
-	const { answers } = ctx;
+	return renderDockerSite(ctx.answers, ctx.paths, stampOf(ctx), [
+		stampOf(ctx),
+		"# The full stack's nginx site — WRITTEN BY THE INSTALLER (scripts/install.ts, docker route),",
+		'# mounted by docker-compose.yml through DEDALO_NGINX_CONF in .dedalo.env. Change the answers and',
+		'# re-run the installer rather than editing it: a resume compares it with its own render.',
+	]);
+}
+
+/**
+ * The container site for one answer set, under `header` in place of the renderer's own —
+ * the installer's file AND the reference deploy/nginx.docker.conf
+ * (scripts/reference_docker_site.ts) are this one render (P3-19).
+ */
+export function renderDockerSite(
+	answers: InstallAnswers,
+	paths: InstancePaths,
+	stamp: string,
+	header: readonly string[],
+): string {
 	const site = renderNginxSite({
 		paths: {
-			...ctx.paths,
+			...paths,
 			instance: 'docker',
 			socket: CONTAINER.socket,
 			media: CONTAINER.media,
@@ -208,43 +228,60 @@ export function renderStackNginx(ctx: HostPlanCtx): string {
 			acmeDir: CONTAINER.acmeWebroot,
 		},
 		answers: { ...answers, http_port: '80', https_port: '443' },
-		stamp: stampOf(ctx),
+		stamp,
 		cert: certPathsOf(answers),
 		acme: answers.tls_mode === 'letsencrypt',
 		logDir: '/var/log/nginx',
-		// The engine's own files, mounted read-only (no root copy in a container). Included
-		// in EVERY mode: the engine writes them in every mode (protection.ts writeRuleFiles
-		// — with the gate off, the OFF render: the hardening, no access gate), so the
-		// served-tree allowlist and the deleted/ deny hold with the gate off too.
+		// Validated, root-owned copies rendered by deploy/dedalo-media-rules.sh into
+		// the nginx-only `nginx_rules` volume (/etc/nginx/dedalo/docker) — never the
+		// engine-writable media volume directly (SEC7-009 / SEC7-056). Included in
+		// EVERY mode: the engine writes them in every mode (protection.ts writeRuleFiles
+		// — with the gate off, the OFF render: the hardening, no access gate).
 		mediaRules: {
 			...CONTAINER_MEDIA_RULES,
 			note: [
-				'The media gate: the rules the engine generates into the shared media volume',
-				'(mounted read-only here; the engine writes them at boot, in every mode — off',
-				'is the hardening without the access gate — before nginx starts).',
+				"The media gate: root's validated render of the rules the engine generates",
+				'(deploy/dedalo-media-rules.sh into /etc/nginx/dedalo/docker — never the',
+				'engine-writable media volume itself). Always included.',
 			],
 		},
 		// The engine's .env is inside the private volume, which this installer does not
 		// read: the catalog defaults (body_limits.ts NAMED GAP).
 		bodyCaps: DEFAULT_BODY_CAPS,
 	});
-	return withMapInclude(dockerHeader(ctx, site), CONTAINER_MEDIA_RULES.map).replace(
-		REDIRECT,
-		`return 301 https://$host${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
+	return withDefaultPort80Drop(
+		withMapInclude(withHeader(header, site), CONTAINER_MEDIA_RULES.map).replace(
+			REDIRECT,
+			`return 301 https://${answers.server_name}${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
+		),
 	);
 }
 
-/** The site with the renderer's header (a production site's words) replaced by this stack's. */
-function dockerHeader(ctx: HostPlanCtx, site: string): string {
+/**
+ * SEC7-209: drop unknown Host headers on port 80 before the canonical redirect
+ * (safe on the dedicated docker stack nginx; never added to multi-vhost host nginx).
+ */
+function withDefaultPort80Drop(site: string): string {
 	const lines = site.split('\n');
-	const body = lines.indexOf('');
-	return [
-		stampOf(ctx),
-		"# The full stack's nginx site — WRITTEN BY THE INSTALLER (scripts/install.ts, docker route),",
-		'# mounted by docker-compose.yml through DEDALO_NGINX_CONF in .dedalo.env. Change the answers and',
-		'# re-run the installer rather than editing it: a resume compares it with its own render.',
-		...lines.slice(body),
-	].join('\n');
+	const at = lines.indexOf('server {');
+	if (at < 0) return site;
+	const dropBlock = [
+		'# SEC7-209: drop unknown Host headers on port 80 before the canonical redirect.',
+		'server {',
+		'\tlisten 80 default_server;',
+		'\tlisten [::]:80 default_server;',
+		'\tserver_name _;',
+		'\treturn 444;',
+		'}',
+		'',
+	];
+	return [...lines.slice(0, at), ...dropBlock, ...lines.slice(at)].join('\n');
+}
+
+/** The site with the renderer's header (a production site's words) replaced by `header`. */
+function withHeader(header: readonly string[], site: string): string {
+	const lines = site.split('\n');
+	return [...header, ...lines.slice(lines.indexOf(''))].join('\n');
 }
 
 /**
@@ -269,7 +306,7 @@ function withMapInclude(site: string, map: string): string {
 /** The http-scope lines of the media gate (every mode: the engine writes the map in every mode). */
 function mapLines(map: string): string[] {
 	return [
-		"# THE MEDIA GATE: its http-scope map (generated by the engine at boot) — the server's",
+		"# THE MEDIA GATE: its http-scope map (validated copy from deploy/dedalo-media-rules.sh) — the server's",
 		'# rule file is included in the https server below. Both, in every mode.',
 		`include ${map};`,
 	];
@@ -310,7 +347,7 @@ function envWrite(ctx: HostPlanCtx): WriteCommand {
  * Does this step make deploy/certs? Only on the docker route, and only when
  * stack_tls does not (it makes it for a local CA and the institution's files);
  * Let's Encrypt keeps its certificate in a volume, but docker-compose.yml still
- * bind-mounts the directory, and compose would create a missing one as root.
+ * bind-mounts deploy/certs/served, and compose would create a missing one as root.
  * The trial mounts no certificate (its override), so it gets none (C3-48).
  */
 function makesCertDir(ctx: HostPlanCtx): boolean {
@@ -339,7 +376,7 @@ function otherCommands(ctx: HostPlanCtx): HostCommand[] {
 					),
 				]
 			: []),
-		...(makesCertDir(ctx) ? [certDirCommand(ctx)] : []),
+		...(makesCertDir(ctx) ? certDirCommands(ctx) : []),
 	];
 }
 

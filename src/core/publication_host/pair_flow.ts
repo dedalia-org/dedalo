@@ -51,6 +51,7 @@ import {
 } from '../../../publication/host_agent/src/provision/layout.ts';
 import { parseEnvFile } from '../../config/env.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import { proveHostPairing } from './agent_client.ts';
 import { loadDrafts, pairedRecord, type StoredDraft } from './drafts.ts';
 import { publicationHostFingerprint, publicationHostFingerprintMatches } from './pairing.ts';
@@ -102,8 +103,8 @@ export const FINGERPRINT_PENDING = 'PENDING_SERVICE_TOKEN_NOT_MINTED_RERUN_PROVI
 /** The live-proof staging prefix: the registry's reserved prefix (one spelling). */
 export const STAGING_PREFIX = RESERVED_HOST_PREFIX;
 
-const AGENT_INSTANCE = /^[a-z][a-z0-9_]{1,31}$/;
-const FINGERPRINT_SHAPE = /^[0-9a-f]{64}$/;
+const AGENT_INSTANCE = NAME_GRAMMARS.instanceName;
+const FINGERPRINT_SHAPE = NAME_GRAMMARS.sha256Hex;
 const MIN_TOKEN_LENGTH = 32;
 /** A crashed run's staging copy is swept after an hour (the docs gate reads this line). */
 const STAGING_STALE_MS = 60 * 60 * 1000;
@@ -721,8 +722,10 @@ export function commit(
 				existing,
 				proved.public_url,
 			);
-			wroteSecrets = true;
+			// SEC7-189: mark wroteSecrets only after writeHostSecrets succeeds so pre-write
+			// SecretErrors (bad_mode/bad_owner/bad_token/bad_bundle) do not delete existing evidence.
 			writeHostSecrets(proved.name, token, bundlePem);
+			wroteSecrets = true;
 			return {
 				version: 1,
 				hosts: [...current.hosts.filter((host) => host.name !== proved.name), record],

@@ -99,6 +99,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pgIdent } from '../src/core/db/pg_quote.ts';
 import type { ReleasePlan } from '../src/core/update/catalog_file.ts';
 import type { PhaseResult, RunEffects } from '../src/core/update/run/executor.ts';
 import type { RunJournal } from '../src/core/update/run/journal.ts';
@@ -486,7 +487,7 @@ async function idsOf(e: Engine, table: string): Promise<string[]> {
 function quoteIdent(name: string): string {
 	if (!/^dedalo_ts_test_updfull_[a-z0-9_]+$/.test(name))
 		throw new Error(`not a drill table: ${name}`);
-	return `"${name}"`;
+	return pgIdent(name);
 }
 
 async function recordedMigrations(

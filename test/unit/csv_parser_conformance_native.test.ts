@@ -53,6 +53,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import type { ReportIssue } from '../../src/core/errors/report_issue.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	assertCsvStructure,
@@ -730,13 +731,17 @@ async function importCsv(csv: string): Promise<ImportFileReport> {
 	return report;
 }
 
+function errorTexts(errors: readonly (string | ReportIssue)[]): string {
+	return errors.map((entry) => (typeof entry === 'string' ? entry : entry.message)).join(' ');
+}
+
 describe('the DOOR refuses the file, not merely the validator', () => {
 	// The refusal has to be wired INTO the ingest door: a validator nobody calls
 	// is exactly the shape of defect this remediation exists to remove.
 	test('a ragged file is refused by import_files, and no record is written', async () => {
 		const report = await importCsv(`section_id;${TEXT}\n${REFUSED_ID};a value\n${REFUSED_ID}\n`);
 		expect(report.ok).toBe(false);
-		expect(report.errors.join(' ')).toMatch(/row 3 has 1 columns but the header has 2/);
+		expect(errorTexts(report.errors)).toMatch(/row 3 has 1 columns but the header has 2/);
 		expect(report.created).toEqual([]);
 		const rows = (await sql.unsafe(
 			'SELECT section_id FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
@@ -750,7 +755,7 @@ describe('the DOOR refuses the file, not merely the validator', () => {
 			`section_id;${TEXT}\n${REFUSED_ID};"never closed\n${REFUSED_ID};second\n`,
 		);
 		expect(report.ok).toBe(false);
-		expect(report.errors.join(' ')).toMatch(/opens a quoted field that is never closed/);
+		expect(errorTexts(report.errors)).toMatch(/opens a quoted field that is never closed/);
 		expect(report.created).toEqual([]);
 		const rows = (await sql.unsafe(
 			'SELECT section_id FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
@@ -763,7 +768,7 @@ describe('the DOOR refuses the file, not merely the validator', () => {
 /** The validate_import per-file report (the preflight's answer for one file). */
 interface ValidateFileReport {
 	ok: boolean;
-	errors: string[];
+	errors: (string | ReportIssue)[];
 	notices: string[];
 	failed: { msg: string; row?: number }[];
 	rows_sampled: number;
@@ -816,13 +821,13 @@ describe('validate_import surfaces every refusal the import would make', () => {
 	test("a ragged file is refused by the preflight, with the door's own sentence", async () => {
 		const report = await validateCsv(`section_id;${TEXT}\n1;a value\n2\n`);
 		expect(report.ok).toBe(false);
-		expect(report.errors.join(' ')).toMatch(/row 3 has 1 columns but the header has 2/);
+		expect(errorTexts(report.errors)).toMatch(/row 3 has 1 columns but the header has 2/);
 	});
 
 	test('an unterminated enclosure is refused by the preflight too', async () => {
 		const report = await validateCsv(`section_id;${TEXT}\n1;"never closed\n2;second\n`);
 		expect(report.ok).toBe(false);
-		expect(report.errors.join(' ')).toMatch(/opens a quoted field that is never closed/);
+		expect(errorTexts(report.errors)).toMatch(/opens a quoted field that is never closed/);
 	});
 
 	test('a clean file validates clean — the assertions above are not vacuous', async () => {

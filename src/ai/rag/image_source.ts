@@ -45,7 +45,7 @@ import { unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
-import { trimChars } from '../../core/concepts/linear_text.ts';
+import { trimChars } from '../../config/linear_text.ts';
 import { assertValidQuality, type MediaTypeSpec, mediaTypeOf } from '../../core/concepts/media.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import {

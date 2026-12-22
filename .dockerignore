@@ -70,6 +70,7 @@
 !engineering
 !install
 !install.sh
+!knip.jsonc
 !mkdocs.yml
 !overrides
 !package.json

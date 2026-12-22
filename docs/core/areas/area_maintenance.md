@@ -181,7 +181,7 @@ server applies.
 |---|---|---|
 | `add_hierarchy.install_hierarchies` | reversible_admin | a maintenance admin |
 | `add_hierarchy.reset_hierarchies` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts |
-| `build_database_version.build_install_version` | reversible_admin | a maintenance admin |
+| `build_database_version.build_install_version` | reversible_admin | the superuser |
 | `build_database_version.build_recovery_version_file` | reversible_admin | the superuser |
 | `build_database_version.restore_dd_ontology_recovery_from_file` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts |
 | `build_database_version.seed_preflight` | read | a maintenance admin |
@@ -216,7 +216,7 @@ server applies.
 | `export_hierarchy.export_hierarchy` | reversible_admin | a maintenance admin |
 | `export_hierarchy.export_hierarchy_json` | reversible_admin | a maintenance admin |
 | `export_hierarchy.sync_hierarchy_active_status` | reversible_admin | a maintenance admin |
-| `legacy_passwords.migrate` | reversible_admin | a maintenance admin |
+| `legacy_passwords.migrate` | reversible_admin | the superuser |
 | `make_backup.get_dedalo_backup_files` | read | a maintenance admin |
 | `make_backup.make_psql_backup` | reversible_admin | the superuser |
 | `media_control.get_value` | read | a maintenance admin |

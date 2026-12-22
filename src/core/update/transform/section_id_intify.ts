@@ -42,6 +42,8 @@
  * the driver enforces that discipline.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
+
 export type IntifyFindingClass =
 	| 'external-skip'
 	| 'leading-zero'
@@ -229,7 +231,7 @@ function walk(value: unknown, ctx: IntifyContext, result: IntifyResult): void {
 function walkArray(value: unknown[], ctx: IntifyContext, result: IntifyResult): void {
 	for (let index = value.length - 1; index >= 0; index--) {
 		const element = value[index];
-		if (!isPlainObject(element)) {
+		if (!isJsonObject(element)) {
 			walk(element, ctx, result);
 			continue;
 		}
@@ -244,10 +246,6 @@ function walkArray(value: unknown[], ctx: IntifyContext, result: IntifyResult): 
 			walk(element[key], ctx, result);
 		}
 	}
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** D17: the element goes only when its own section_id class was adjudicated. */

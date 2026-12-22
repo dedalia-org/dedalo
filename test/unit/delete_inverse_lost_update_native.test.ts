@@ -206,7 +206,7 @@ beforeAll(async () => {
 	await ensureSituation(SITUATION);
 
 	// --- structure floor: the situation resolved to what this gate asserts on.
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	const portalModel = await getModelByTipo(PORTAL);
 	expect(portalModel).toBe('component_portal');
 	expect(getColumnNameByModel(portalModel as string)).toBe('relation');
@@ -800,7 +800,7 @@ describe('T1-19 B / C28: births are judged under the locator-target law', () => 
 	}, 30_000);
 
 	test('B3 create-with-values: a dato_default pointing at a DELETED record refuses the birth; it was born linked before', async () => {
-		expect(await getMatrixTableFromTipo(DEFAULTED_SECTION)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(DEFAULTED_SECTION)).toBe(TABLE);
 		// Control (non-vacuity): the default DOES link a born record to the anchor.
 		const linked = await createSectionRecord(DEFAULTED_SECTION, USER_ID);
 		const bornBag = (await sql.unsafe(

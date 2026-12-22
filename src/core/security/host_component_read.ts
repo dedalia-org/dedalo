@@ -80,7 +80,6 @@
  * test/unit/relation_index_context_native.test.ts (the carve-out).
  */
 
-import type { Ddo } from '../concepts/ddo.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
@@ -235,7 +234,7 @@ async function hostRecordId(sectionTipo: string, rawId: unknown): Promise<number
 		);
 		return classified.kind === 'record' && classified.id >= 1 ? classified.id : null;
 	} catch (error) {
-		// Probe catch (CONVENTIONS.md): an unusable id addresses no host record.
+		// swallow:probe unusable section id addresses no host record
 		if (isErrorInDomain(error, 'section_id')) return null;
 		throw error;
 	}
@@ -328,7 +327,7 @@ async function derivedTargetsOf(
 			section_tipo: host.sectionTipo,
 			parent: 'self',
 			mode: host.mode,
-		} as Ddo,
+		},
 		parentNode: chain.parentNode,
 		ownerSectionTipo: host.sectionTipo,
 		ownerSectionId: host.sectionId,

@@ -49,9 +49,13 @@ import {
 	runTier,
 	SHARD_PLAN_LITERAL,
 	SHARD_VERDICT_LITERAL,
+	shardedRunnerFaults,
+	shardedRunReports,
 	shardRunnerEnv,
 	tierArgv,
 } from '../../scripts/lib/tier_run.ts';
+import { makeKey, parseJunitCases } from '../../scripts/test_baseline.ts';
+import { candidateReports, judgeCandidate } from '../../scripts/test_baseline_compare.ts';
 import {
 	SHARD_PLAN_FILE,
 	SHARD_VERDICT_FILE,
@@ -290,6 +294,66 @@ describe('6. the SHARDED measure — same list, disjoint merge, check-only', () 
 			);
 			expect(run.totals.tests).toBe(5);
 			expect(run.files.sort()).toEqual(['./a.test.ts', './b.test.ts']);
+		});
+
+		test('shardedRunnerFaults: the shared judge over every bin; no outcome file is refused (P3-16)', () => {
+			const dir = runDir({ plan: [1, 2], reports: both });
+			const reports = shardedRunReports(dir, 'plant');
+			expect(shardedRunnerFaults(reports)).toEqual([]);
+			// Bin 2's runner saw an error outside any test: the report cannot show it.
+			writeFileSync(
+				join(dir, shardOutcomeFile(2)),
+				JSON.stringify({
+					exitCode: 1,
+					summary: { pass: 3, fail: 0, errors: 1 },
+					unhandled: ['boom'],
+				}),
+			);
+			const faults = shardedRunnerFaults(reports);
+			expect(faults.length).toBeGreaterThan(0);
+			expect(faults[0]).toMatch(/^bin 2: 1 error\(s\) OUTSIDE a named test/);
+			rmSync(join(dir, shardOutcomeFile(2)));
+			expect(() => shardedRunnerFaults(reports)).toThrow(/bin 2 left no/);
+		});
+
+		test('candidateReports: a bare report is UNJUDGED, a faulted shard bin a RUNNER FAULT (P3-16 --compare wiring)', () => {
+			const dir = runDir({ plan: [1, 2], reports: both });
+			const clean = candidateReports([dir]);
+			expect(clean.reports).toHaveLength(2);
+			expect(clean.runnerFaults).toEqual([]);
+			expect(clean.unjudged).toEqual([]);
+			writeFileSync(
+				join(dir, shardOutcomeFile(2)),
+				JSON.stringify({ exitCode: 1, summary: { pass: 3, fail: 0, errors: 1 }, unhandled: [] }),
+			);
+			const faulted = candidateReports([dir]);
+			expect(faulted.runnerFaults.length).toBeGreaterThan(0);
+			expect(faulted.runnerFaults[0]).toMatch(/^bin 2: 1 error\(s\) OUTSIDE a named test/);
+			const bare = join(dir, 'bin1.xml');
+			const unjudged = candidateReports([bare]);
+			expect(unjudged.reports).toEqual([bare]);
+			expect(unjudged.unjudged).toEqual([bare]);
+			const cases = parseJunitCases(both[1]);
+			const expected = {
+				keys: cases.map((c) => makeKey(c.file, c.name)),
+				runs: [
+					{
+						kind: 'fixed' as const,
+						index: 0,
+						seed: null,
+						started: '2026-12-20T00:00:00.000Z',
+						wall_ms: 1,
+						exit_code: 0,
+						statuses: 'pp',
+						durations_ms: [1, 1],
+					},
+				],
+			};
+			const judged = judgeCandidate(expected, new Set(), [bare], dir);
+			expect(judged.result.compared).toBe(2);
+			expect(judged.verdict.equal).toBe(false);
+			expect(judged.verdict.lines).toHaveLength(1);
+			expect(judged.verdict.lines[0]).toMatch(/^NOT JUDGED /);
 		});
 
 		test('no plan = the runner refused before any bin: not a smaller tier, no tier', () => {

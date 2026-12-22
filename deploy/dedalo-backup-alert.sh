@@ -54,7 +54,7 @@
 # the engine cannot start.
 #
 # Usage: dedalo-backup-alert.sh [--mail-conf <file>] <failed unit name>
-set -u
+set -u # no -e: the alarm tries all three channels, and one that fails must not silence the others
 
 MAIL_CONF=''
 if [ "${1:-}" = '--mail-conf' ]; then

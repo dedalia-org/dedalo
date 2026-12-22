@@ -36,7 +36,6 @@ import {
 	chmodSync,
 	closeSync,
 	constants,
-	existsSync,
 	fstatSync,
 	fsyncSync,
 	lstatSync,
@@ -488,9 +487,10 @@ export function writeHostSecrets(name: string, token: string, bundlePem: string 
 	fsyncDirectory(dir);
 }
 
-/** Remove `name`'s secret dir (absent is fine). */
+/** Remove `name`'s secret dir (absent is fine; SEC7-189: refuse symlinked/bad secrets root). */
 export function removeHostSecrets(name: string): void {
+	if (!secretsRootPresent()) return;
 	const dir = hostSecretDir(name);
 	rmSync(dir, { recursive: true, force: true });
-	if (existsSync(secretsRoot())) fsyncDirectory(secretsRoot());
+	fsyncDirectory(secretsRoot());
 }

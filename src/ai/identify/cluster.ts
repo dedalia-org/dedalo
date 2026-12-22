@@ -91,6 +91,7 @@
  */
 
 import { buildLocatorLookupKey, type Locator } from '../../core/concepts/locator.ts';
+import { reportIssue } from '../../core/errors/report_issue.ts';
 import { type ComponentGrant, criterionReadableOn } from '../../core/identify/component_access.ts';
 import {
 	type AccessFilter,
@@ -122,6 +123,7 @@ import type {
 } from '../../core/identify/types.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
+import { isRagEnabled } from '../api/settings.ts';
 import { CLUSTER_NEIGHBOUR_TOP_K_MAX, CLUSTER_POOL_CAP_MAX } from '../bounds.ts';
 import { defaultOntologyPort, RagConfig } from '../rag/config.ts';
 import {
@@ -130,7 +132,6 @@ import {
 	multimodalConfigFromEnv,
 } from '../rag/multimodal_config.ts';
 import { ObjectRetrieval } from '../rag/object_retrieval.ts';
-import { isRagEnabled } from '../rag/rag_enabled.ts';
 import { boundedDiameter } from './graph_diameter.ts';
 
 /* ─────────────────────────────── the vocabulary ─────────────────────────── */
@@ -662,10 +663,7 @@ export async function clusterRecords(input: ClusterInput): Promise<ClusterReport
 			}
 		} catch (error) {
 			profiles.set(tipo, null);
-			const message = error instanceof ProfileError ? error.message : String(error);
-			notes.push(
-				`section '${tipo}' has an unusable identification profile (${message}): no criteria leg for it`,
-			);
+			notes.push(unusableProfileNote(tipo, error));
 		}
 	}
 	const criteriaThresholdOverride = input.criteriaThreshold;
@@ -815,6 +813,22 @@ export async function clusterRecords(input: ClusterInput): Promise<ClusterReport
 		notes,
 		stopped,
 	};
+}
+
+/**
+ * The run's note for a section whose profile could not be loaded (P2-23). The
+ * thrown value — a parser verdict, or whatever the profile read threw — goes to
+ * the SERVER LOG with the request id; the note carries the registered sentence
+ * (`identify.invalid_profile` for a parser verdict) and that id, never the text.
+ */
+function unusableProfileNote(tipo: string, error: unknown): string {
+	const issue = reportIssue(error, {
+		subsystem: 'identify',
+		subject: tipo,
+		...(error instanceof ProfileError ? { code: 'identify.invalid_profile' as const } : {}),
+	});
+	const request = issue.request_id === '' ? '' : `; request ${issue.request_id}`;
+	return `section '${tipo}' has an unusable identification profile (${issue.message}${request}): no criteria leg for it`;
 }
 
 /* ────────────────────────────── group consensus ─────────────────────────── */

@@ -21,7 +21,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { equivalenceClassOf, type RelatedClassMemo } from '../../src/core/relations/related.ts';
@@ -172,8 +172,8 @@ beforeAll(async () => {
 	}
 	await clearResolverCaches();
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
-	expect(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
 	for (const [hub, size, refId] of [
 		[WARM_HUB, SMALL, WARM_REF],
 		[SMALL_HUB, SMALL, SMALL_REF],

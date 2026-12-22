@@ -37,10 +37,6 @@ export function allOk<T extends readonly Checked<unknown>[]>(parts: T): Checked<
 	return pass(parts.map((part) => (part as { value: unknown }).value) as CheckedValues<T>);
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** The first key of `value` that `allowed` does not name, or null. */
 export function strayKey(
 	value: Record<string, unknown>,

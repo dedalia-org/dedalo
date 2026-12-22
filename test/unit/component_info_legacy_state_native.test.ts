@@ -50,7 +50,7 @@
 // which keeps it out of the install-TLD census's `<tld><digits>` token grammar.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { getCounters, resetCountersForTests } from '../../src/core/api/counters.ts';
+import { getCounters, resetCountersForTests } from '../../src/core/api/counter_store.ts';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { isLegacyStateResidue } from '../../src/core/components/component_info/widgets/widget_common.ts';
 import { sql } from '../../src/core/db/postgres.ts';

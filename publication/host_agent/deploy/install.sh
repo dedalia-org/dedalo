@@ -7,6 +7,7 @@ if [ "${1-}" != --lib ] && [ "$(tail -n 1 "$0" 2>/dev/null)" != "$INSTALL_SH_TRA
   printf 'install.sh: %s does not end with its last line (%s): a copy cut short, refused before anything ran — replace it (sh <agent_dir>/deploy/install.sh <instance> --keep, or a run with --source/--kit)\n' "$0" "$INSTALL_SH_TRAILER" >&2
   exit 3
 fi
+set +eu # no -e: a death inside $(…) exits only its subshell, so each such line ends || exit 3 (header); no -u: optional inputs are read as empty strings ([ -z "$KIT" ]), the idiom this file is written in
 # Dédalo publication host — THE ONLY ENTRY POINT of `provision init` (spec §1.1, S3, S7).
 #
 #   sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply|check   (provision apply/check, root's entry: Q8)
@@ -1403,7 +1404,7 @@ source_git_line() {
   _sgl_git='GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -C'
   # shellcheck disable=SC2086 # _sgl_git is a constant list of words (env assignments, git and its flags)
   _sgl_head=$(as_source_owner "$1" $_sgl_git "$2" rev-parse HEAD)
-  # shellcheck disable=SC2086
+  # shellcheck disable=SC2086 # _sgl_git is a constant list of words (env assignments, git and its flags)
   _sgl_dirty=$(as_source_owner "$1" $_sgl_git "$2" status --porcelain | wc -l | tr -d ' ')
   printf '%s\n' "$_sgl_head" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}' || _sgl_head=unknown
   case "$_sgl_dirty" in '' | *[!0-9]*) _sgl_dirty='?' ;; esac

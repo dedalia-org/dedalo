@@ -36,6 +36,7 @@ import {
 } from '../components/component_number/number_format.ts';
 import type { ImportConformId } from '../components/types.ts';
 import { hasCoordinate, isCoordinateInRange, toCoordinate } from '../concepts/geo_coordinate.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { trimMatchText } from '../concepts/match_text.ts';
 import {
 	canonicalizeStoredSectionId,
@@ -136,6 +137,13 @@ interface TypedRefusal {
 	details: Record<string, unknown>;
 }
 
+const MAX_ISSUE_DATA_LENGTH = 256;
+
+function truncateIssueData(data: unknown): unknown {
+	if (typeof data !== 'string' || data.length <= MAX_ISSUE_DATA_LENGTH) return data;
+	return `${data.slice(0, MAX_ISSUE_DATA_LENGTH)}… (${data.length} chars)`;
+}
+
 function issue(
 	ctx: ImportConformContext,
 	msg: string,
@@ -144,7 +152,7 @@ function issue(
 ): ConformFailure {
 	const failure: ConformFailure = {
 		section_id: ctx.sectionId,
-		data,
+		data: truncateIssueData(data),
 		component_tipo: ctx.componentTipo,
 		msg,
 	};
@@ -183,14 +191,29 @@ interface RangeRefusal {
  * path shares it.
  */
 function outsideRecordRange(digits: string, subject: string): RangeRefusal | null {
-	const value = BigInt(digits);
-	const above = value > BigInt(INT4_MAX);
-	if (!above && value >= BigInt(INT4_MIN)) return null;
-	const limit = above ? INT4_MAX : INT4_MIN;
-	const where = above ? 'above the highest' : 'below the lowest';
+	// SEC7-036: compare magnitude in O(n) before calling BigInt() so arbitrary-length
+	// digit strings cannot stall the single-process Bun event loop.
+	const negative = digits.startsWith('-');
+	const unsigned = negative ? digits.slice(1) : digits;
+	let start = 0;
+	while (start < unsigned.length - 1 && unsigned.charCodeAt(start) === 48) start += 1;
+	const trimmed = unsigned.slice(start);
+	const boundStr = negative ? '2147483648' : '2147483647';
+	if (
+		trimmed.length < boundStr.length ||
+		(trimmed.length === boundStr.length && trimmed <= boundStr)
+	) {
+		return null;
+	}
+	const limit = negative ? INT4_MIN : INT4_MAX;
+	const where = negative ? 'below the lowest' : 'above the highest';
+	const shortSubject = subject.length > 96 ? `${subject.slice(0, 93)}...` : subject;
 	return {
-		msg: `IGNORED: ${subject} is ${where} record number (${limit})`,
-		typed: { code: 'section_id.out_of_record_range', details: { value: digits, limit } },
+		msg: `IGNORED: ${shortSubject} is ${where} record number (${limit})`,
+		typed: {
+			code: 'section_id.out_of_record_range',
+			details: { value: digits.slice(0, 64), limit },
+		},
 	};
 }
 
@@ -229,11 +252,8 @@ async function scalarIdOutsideRange(
 	// facade import (S3-02 boundary-seam rule: core→external goes through external/api/)
 	const { isExternalReferenceSection } = await import('../../external/api/index.ts');
 	if (await isExternalReferenceSection(targetSectionTipo)) return null;
-	return outsideRecordRange(stored, `the section_id '${stored}' in this cell`);
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
+	const preview = stored.length > 64 ? `${stored.slice(0, 61)}...` : stored;
+	return outsideRecordRange(stored, `the section_id '${preview}' in this cell`);
 }
 
 /** PHP's gettype() names, for the messages that embed them. */
@@ -278,7 +298,7 @@ function firstKey(value: Record<string, unknown>): string {
 
 /** Whether an object is lang-keyed ({"lg-eng":[…], …}). */
 function isLangKeyed(value: unknown): value is Record<string, unknown> {
-	return isObject(value) && firstKey(value).startsWith('lg-');
+	return isJsonObject(value) && firstKey(value).startsWith('lg-');
 }
 
 /** PHP empty(): '' and '0' are both empty — callers add the '0' exception where PHP does. */
@@ -385,7 +405,7 @@ const conformDate: ImportConformFn = async (value, json, ctx) => {
 	if (json.isJson) {
 		const decoded = json.decoded;
 		const picked =
-			isObject(decoded) && decoded[ctx.lang] !== undefined ? decoded[ctx.lang] : decoded;
+			isJsonObject(decoded) && decoded[ctx.lang] !== undefined ? decoded[ctx.lang] : decoded;
 		return validateDateItems(picked, ctx, value);
 	}
 
@@ -420,7 +440,7 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 
 	const ddErrors: string[] = [];
 	for (const item of items) {
-		if (!isObject(item)) {
+		if (!isJsonObject(item)) {
 			return fail(
 				ctx,
 				`IGNORED: malformed data, expected date object and get: ${phpType(item)}`,
@@ -430,7 +450,7 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 		for (const bound of ['start', 'end'] as const) {
 			const date = item[bound];
 			if (date === null || date === undefined) continue;
-			if (!isObject(date)) continue;
+			if (!isJsonObject(date)) continue;
 			ddErrors.push(...ddDateErrors(date as DdDate));
 		}
 	}
@@ -496,7 +516,7 @@ function castNumericString(text: string): unknown {
 function numberItems(items: unknown[]): { items: unknown[]; bad: unknown } {
 	const out: unknown[] = [];
 	for (const raw of items) {
-		const item = isObject(raw) ? { ...raw } : { value: raw };
+		const item = isJsonObject(raw) ? { ...raw } : { value: raw };
 		const cast = castNumberValue(item.value);
 		if (cast === UNREADABLE) return { items: [], bad: item.value };
 		if (cast !== undefined) item.value = cast;
@@ -523,7 +543,7 @@ async function numberFormatFor(
 
 /** Does any item carry a finite number `value` (one the format law must shape)? */
 function hasFiniteNumber(items: unknown[]): boolean {
-	return items.some((item) => isObject(item) && Number.isFinite(item.value));
+	return items.some((item) => isJsonObject(item) && Number.isFinite(item.value));
 }
 
 const conformNumber: ImportConformFn = async (value, json, ctx) => {
@@ -552,7 +572,7 @@ const conformNumber: ImportConformFn = async (value, json, ctx) => {
 			const group = decoded[firstKey(decoded)];
 			return conformed(Array.isArray(group) ? group : [group]);
 		}
-		if (isObject(decoded)) {
+		if (isJsonObject(decoded)) {
 			if ('value' in decoded) return conformed([decoded]);
 			return fail(ctx, `IGNORED: object without value property ${asText(value)}`, value);
 		}
@@ -586,7 +606,7 @@ function textItem(item: Record<string, unknown>): Record<string, unknown> {
 
 const conformEmail: ImportConformFn = async (value, json, ctx) => {
 	const normalize = (items: unknown[]): unknown[] =>
-		items.map((item) => textItem(isObject(item) && 'value' in item ? item : { value: item }));
+		items.map((item) => textItem(isJsonObject(item) && 'value' in item ? item : { value: item }));
 
 	if (json.isJson) {
 		const decoded = json.decoded;
@@ -595,7 +615,7 @@ const conformEmail: ImportConformFn = async (value, json, ctx) => {
 			const group = decoded[firstKey(decoded)];
 			return ok(normalize(Array.isArray(group) ? group : [group]));
 		}
-		if (isObject(decoded)) {
+		if (isJsonObject(decoded)) {
 			if ('value' in decoded) return ok([decoded]);
 			return fail(ctx, `IGNORED: object without value property ${asText(value)}`, value);
 		}
@@ -685,11 +705,11 @@ function conformGeoLibData(source: Record<string, unknown>): {
 		return { lib_data: null, error: 'lib_data must be an array of layers' };
 	}
 	for (const layer of source.lib_data) {
-		const data = isObject(layer) ? (layer.layer_data as Record<string, unknown>) : null;
+		const data = isJsonObject(layer) ? (layer.layer_data as Record<string, unknown>) : null;
 		if (
-			!isObject(layer) ||
+			!isJsonObject(layer) ||
 			layer.layer_id === undefined ||
-			!isObject(data) ||
+			!isJsonObject(data) ||
 			data.type !== 'FeatureCollection' ||
 			!Array.isArray(data.features)
 		) {
@@ -782,14 +802,14 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 		}
 
 		// A bare GeoJSON FeatureCollection: the map centre is the first Point.
-		if (isObject(decoded) && decoded.type === 'FeatureCollection') {
+		if (isJsonObject(decoded) && decoded.type === 'FeatureCollection') {
 			const features = decoded.features;
 			if (!Array.isArray(features)) {
 				return fail(ctx, 'IGNORED: FeatureCollection without features array', value);
 			}
 			let centre: [number, number] | null = null;
 			for (const feature of features) {
-				if (!isObject(feature)) continue;
+				if (!isJsonObject(feature)) continue;
 				const geometry = feature.geometry as Record<string, unknown> | undefined;
 				const coords = geometry?.coordinates;
 				if (geometry?.type === 'Point' && Array.isArray(coords) && coords.length >= 2) {
@@ -805,8 +825,8 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 				);
 			}
 			for (const feature of features) {
-				if (!isObject(feature)) continue;
-				const properties = isObject(feature.properties) ? feature.properties : {};
+				if (!isJsonObject(feature)) continue;
+				const properties = isJsonObject(feature.properties) ? feature.properties : {};
 				if (properties.layer_id === undefined) properties.layer_id = 1;
 				feature.properties = properties;
 			}
@@ -820,11 +840,11 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 			return ok([item]);
 		}
 
-		const items = Array.isArray(decoded) ? decoded : isObject(decoded) ? [decoded] : null;
+		const items = Array.isArray(decoded) ? decoded : isJsonObject(decoded) ? [decoded] : null;
 		if (items === null) return fail(ctx, 'IGNORED: unrecognized geolocation data', value);
 		const conformed: GeoItem[] = [];
 		for (const source of items) {
-			if (!isObject(source)) {
+			if (!isJsonObject(source)) {
 				return fail(
 					ctx,
 					`IGNORED: malformed data. Expected object item and get: ${phpType(source)}`,
@@ -879,7 +899,7 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
  */
 function normalizeInputTextItems(items: unknown[]): unknown[] {
 	return items.map((item) => {
-		if (!isObject(item)) return textItem({ value: item });
+		if (!isJsonObject(item)) return textItem({ value: item });
 		if (!('value' in item) && !('section_id' in item)) return { value: item };
 		return textItem(item);
 	});
@@ -897,7 +917,7 @@ const conformInputText: ImportConformFn = async (value, json, ctx) => {
 			}
 			return ok(out);
 		}
-		if (isObject(decoded)) return ok(normalizeInputTextItems([decoded]));
+		if (isJsonObject(decoded)) return ok(normalizeInputTextItems([decoded]));
 		return ok(null);
 	}
 
@@ -952,7 +972,7 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 	const normalizeMixed = (items: unknown[]): unknown[] => {
 		const out: unknown[] = [];
 		for (const item of items) {
-			if (isObject(item)) out.push(normalizeTextAreaItem(item));
+			if (isJsonObject(item)) out.push(normalizeTextAreaItem(item));
 			else out.push(...normalizeTextAreaItems([item]));
 		}
 		return out;
@@ -968,7 +988,7 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 			}
 			return ok(out);
 		}
-		if (isObject(decoded)) return ok([normalizeTextAreaItem(decoded)]);
+		if (isJsonObject(decoded)) return ok([normalizeTextAreaItem(decoded)]);
 		return ok(null);
 	}
 
@@ -995,7 +1015,7 @@ const conformJson: ImportConformFn = async (value, json, ctx) => {
 			return fail(ctx, 'IGNORED: dedalo_data wrapper must contain an array of items', value);
 		}
 		for (const item of json.decoded) {
-			if (!isObject(item) || !('value' in item)) {
+			if (!isJsonObject(item) || !('value' in item)) {
 				return fail(ctx, 'IGNORED: dedalo_data items must be objects with a value property', value);
 			}
 		}
@@ -1005,14 +1025,14 @@ const conformJson: ImportConformFn = async (value, json, ctx) => {
 	if (json.isJson) {
 		const decoded = json.decoded;
 		// Legacy lang-keyed export: exactly one lg-* key holding a non-empty array.
-		if (isObject(decoded)) {
+		if (isJsonObject(decoded)) {
 			const keys = Object.keys(decoded);
 			const only = keys[0];
 			if (keys.length === 1 && only?.startsWith('lg-')) {
 				const group = decoded[only];
 				if (Array.isArray(group) && group.length > 0) {
 					return ok(
-						group.map((item) => (isObject(item) && 'value' in item ? item : { value: item })),
+						group.map((item) => (isJsonObject(item) && 'value' in item ? item : { value: item })),
 					);
 				}
 			}
@@ -1040,7 +1060,9 @@ function bareScalarOf(value: string, literal: boolean): unknown {
 	if (!literal && (start.startsWith('[') || start.startsWith('{'))) return value;
 	try {
 		return JSON.parse(value) as unknown;
-	} catch {
+	} catch (error) {
+		// swallow:probe non-JSON scalar syntax stays verbatim string
+		if (!(error instanceof SyntaxError)) throw error;
 		return value;
 	}
 }
@@ -1097,10 +1119,19 @@ async function scalarTargetSectionTipo(
 	value: string,
 	ctx: ImportConformContext,
 ): Promise<string | ConformResult> {
-	const suffix = columnSuffix(ctx.columnName) ?? '';
-	if (suffix !== '') return suffix;
 	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
 	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
+	const suffix = columnSuffix(ctx.columnName) ?? '';
+	if (suffix !== '') {
+		// SEC7-147: validate header suffix against SAFE_TIPO and declared target sections when non-empty.
+		if (!SAFE_TIPO.test(suffix)) {
+			return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
+		}
+		if (targets.length > 0 && !targets.includes(suffix)) {
+			return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
+		}
+		return suffix;
+	}
 	if (targets.length > 1) {
 		return fail(
 			ctx,
@@ -1169,7 +1200,7 @@ const conformRelation: ImportConformFn = async (value, json, ctx) => {
 	const locators: Record<string, unknown>[] = [];
 	for (const item of items) {
 		if (
-			!isObject(item) ||
+			!isJsonObject(item) ||
 			item.section_tipo === undefined ||
 			item.section_tipo === null ||
 			item.section_tipo === '' ||
@@ -1197,6 +1228,7 @@ const conformRelation: ImportConformFn = async (value, json, ctx) => {
 			// (section_id.* — SectionIdRefused) is import data being wrong; anything
 			// else (a malformed api_config, a DB failure) is an ENGINE fault and must
 			// not be laundered into a per-cell error.
+			// swallow:probe section_id refusal maps to per-cell invalid locator error
 			if (isErrorInDomain(error, 'section_id')) return null;
 			throw error;
 		});
@@ -1266,7 +1298,8 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 				issue(
 					ctx,
 					`WARNING: lang ${code} was imported, but it will not be accessible until the project languages include it`,
-					value,
+					// SEC7-143: echo only the offending code, never the full raw CSV cell.
+					code,
 				),
 			);
 		}
@@ -1313,7 +1346,8 @@ function labelRecordId(token: unknown): number | RangeRefusal | null {
 	const text = typeof token === 'number' ? toPlainDigits(token) : token;
 	if (typeof text !== 'string' || !/^[0-9]+$/.test(text.trim())) return null;
 	const digits = text.trim();
-	const outside = outsideRecordRange(digits, `label_id '${digits}'`);
+	const preview = digits.length > 64 ? `${digits.slice(0, 61)}...` : digits;
+	const outside = outsideRecordRange(digits, `label_id '${preview}'`);
 	if (outside !== null) return outside;
 	const id = Number(digits);
 	return id >= 1 ? id : null;
@@ -1538,7 +1572,7 @@ function conformJsonIriItem(
 	fieldsSeparator: string,
 	ctx: ImportConformContext,
 ): ConformedIriItem {
-	if (isObject(item)) return conformIriObject(item, value);
+	if (isJsonObject(item)) return conformIriObject(item, value);
 	if (typeof item === 'string') return conformIriRecord(item, fieldsSeparator, ctx);
 	return { item: null, label: null, error: null };
 }

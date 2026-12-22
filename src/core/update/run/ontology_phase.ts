@@ -26,6 +26,7 @@
 
 import { join } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { isReportIssue, type ReportEntry, reportEntryText } from '../../errors/report_issue.ts';
 import type { ManifestResult } from '../../ontology/ontology_manifest.ts';
 import {
 	fetchOntologyManifest,
@@ -88,7 +89,7 @@ export interface OntologyPhaseDeps {
 	) => Promise<{
 		ok: boolean;
 		msg: string;
-		errors: string[];
+		errors: ReportEntry[];
 		root_info?: unknown;
 		/** What the import removes / re-models (U-14; report only). */
 		census?: unknown;
@@ -259,10 +260,21 @@ function doorDepsOf(deps: ResolvedDeps): { operatorPicked?: boolean } {
 	return deps.source === undefined ? {} : { operatorPicked: true };
 }
 
-/** One failed source, for the run's note: where, and the door's own sentences. */
+/** One failed source, for the run's note: where, and the door's own sentences (an issue as its text line). */
 function failureLine(line: Record<string, unknown>): string {
-	const problems = Array.isArray(line.problems) ? line.problems.map(String) : [];
+	const problems = problemsOf(line).map(reportEntryText);
 	return `${String(line.source)}: ${[line.msg, ...problems].filter(Boolean).join(' — ')}`;
+}
+
+/**
+ * A source line's problems as report entries, read back from the journal: a sentence, or
+ * an issue kept WHOLE (its code and request id are the operator's way to the log line).
+ */
+function problemsOf(line: Record<string, unknown>): ReportEntry[] {
+	if (!Array.isArray(line.problems)) return [];
+	return line.problems.map((problem: unknown) =>
+		typeof problem === 'string' || isReportIssue(problem) ? problem : String(problem),
+	);
 }
 
 type ResolvedDeps = Required<Omit<OntologyPhaseDeps, 'scope' | 'source' | 'sourceOptional'>> &
@@ -335,7 +347,7 @@ export async function runOntologyPhase(
  */
 export function ontologyRunAnswer(journal: RunJournal): {
 	msg: string;
-	errors: string[];
+	errors: ReportEntry[];
 	rootInfo: unknown;
 	/** Every source's import census, flattened (U-14; WC-2026-10-30-ontology-import-census-restore); null when none reported one. */
 	census: unknown[] | null;
@@ -346,9 +358,7 @@ export function ontologyRunAnswer(journal: RunJournal): {
 		: [];
 	return {
 		msg: lines.map((line) => String(line.msg ?? line.skipped ?? '')).join('\n') || 'OK',
-		errors: lines.flatMap((line) =>
-			Array.isArray(line.problems) ? line.problems.map(String) : [],
-		),
+		errors: lines.flatMap(problemsOf),
 		rootInfo: lines.filter((line) => line.root_info !== undefined).at(-1)?.root_info ?? null,
 		census: censusOf(lines),
 	};

@@ -91,6 +91,16 @@ export function dispatchSessionFromCookie(cookieHeader: string | null): {
 }
 
 /**
+ * Whether `token` still names a live session owned by `userId`.
+ * Used by long-lived SSE job streams (`core/api/job_stream.ts`) so they never
+ * import `getSession` from `session_store.ts` directly.
+ */
+export function isSessionActiveForUser(token: string, userId: number): boolean {
+	const live = getSession(token);
+	return live !== null && live.userId === userId;
+}
+
+/**
  * Who is sending an API body, for its byte cap ONLY (RCX-001 / D2): `anonymous`
  * (no session cookie), `live` (the cookie names a live session), or `dead` (it
  * names a revoked/expired/unknown one — the client must be told to log in again,

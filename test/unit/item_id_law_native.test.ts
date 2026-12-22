@@ -18,6 +18,10 @@
  *   F. An id-less update whose VALUE names a stored item addresses that item
  *      (the MCP door's documented shape) — replaced, never appended as a
  *      second item holding one id.
+ *   G. (P3-29) An id-less item of a save is never minted an id a LATER change
+ *      of the same save names: the save's own ids are absorbed before the first
+ *      allocation. Red before: the id-less insert took counter+1, the next
+ *      insert named counter+1, and leg B refused the whole save.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -264,5 +268,35 @@ describe('the item-id law', () => {
 			).ok,
 		).toBe(true);
 		expect((await stored(TEXT, 'string')).items.map((item) => item.id)).toEqual([1, 2, 9]);
+	});
+
+	test('G. the ids a save names are absorbed before it mints one (P3-29)', async () => {
+		await seedHost(); // TEXT: items 1, 2; counter 2
+		const outcome = await save(TEXT, 'lg-spa', [
+			{ action: 'insert', value: { value: 'minted' } },
+			{ action: 'insert', value: { id: 3, value: 'named' } },
+		]);
+		expect(outcome.ok, outcome.message).toBe(true);
+		const after = await stored(TEXT, 'string');
+		const idOf = (value: string) =>
+			after.items.find((item) => (item as { value?: string }).value === value)?.id;
+		expect(idOf('named')).toBe(3);
+		expect(idOf('minted')).toBe(4); // past the named 3 — never re-minted
+		expect(after.count).toBe(4);
+		// set_data: the safety net's allocation for an id-less item skips the ids
+		// the same array names, wherever they sit in it.
+		const reset = await save(TEXT, 'lg-spa', [
+			{
+				action: 'set_data',
+				value: [{ value: 'first' }, { id: 6, value: 'sixth' }],
+			},
+		]);
+		expect(reset.ok, reset.message).toBe(true);
+		const written = (await stored(TEXT, 'string')).items.filter(
+			(item) => item.lang === 'lg-spa' || item.lang === undefined,
+		);
+		const ids = written.map((item) => item.id);
+		expect(new Set(ids).size).toBe(ids.length);
+		expect(written.find((item) => (item as { value?: string }).value === 'first')?.id).toBe(7);
 	});
 });

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, before, assert */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -7,6 +7,8 @@ import {
 	elements
 } from './elements.js'
 import {get_instance} from '../../../core/common/js/instances.js'
+import {lifecycle_probe} from './lifecycle_probe.js'
+import {probe_verdict, unexercised} from './lifecycle_probe_reds.js'
 
 
 
@@ -42,6 +44,12 @@ describe(`COMPONENTS LIFE-CYCLE`, function() {
 
 	this.timeout(5000);
 
+	// the page's lazy singletons (the tooltip) before any baseline (lifecycle_probe.warm)
+	before(async function() {
+		this.timeout(10000)
+		await lifecycle_probe.warm()
+	})
+
 	// iterate all elements
 	for (let i = 0; i < elements.length; i++) {
 
@@ -66,6 +74,15 @@ describe(`COMPONENTS LIFE-CYCLE`, function() {
 			}
 		});
 	}
+
+	// a disclosure whose key no run reaches can never go red: stale, not permanent.
+	// A sibling describe, defined last: mocha runs a suite's own tests BEFORE its
+	// child suites, so an `it` here would run before any component was probed.
+	describe('disclosure coverage', function() {
+		it('every disclosed component red was exercised by this run', function() {
+			assert.deepEqual(unexercised('component:'), [])
+		});
+	});
 });//end describe(`COMPONENTS LIFE-CYCLE`)
 
 
@@ -104,6 +121,10 @@ const LIST_SKIP_LABEL = [
 function life_cycle_test(options, view) {
 
 	let new_instance = null
+	// lifecycle probe snapshot taken before init: destroy must leave the page as
+	// init found it (Q7.2 — global listeners, intervals, workers, live
+	// observers, event_manager subscriptions)
+	let before_init = null
 
 	const tag = `${options.model} [${options.mode}/${view}]`
 
@@ -113,6 +134,7 @@ function life_cycle_test(options, view) {
 
 		it(`INIT ${options.mode}/${view}`, async function() {
 
+			before_init = lifecycle_probe.snapshot()
 			new_instance = await get_instance(options)
 
 			// status and core properties
@@ -216,9 +238,19 @@ function life_cycle_test(options, view) {
 			assert.equal(result.delete_dependencies, true, 'delete_dependencies must succeed');
 			assert.equal(result.delete_self, true, 'delete_self must succeed');
 			assert.equal(new_instance.status, 'destroyed');
-			assert.deepEqual(new_instance.ar_instances, []);
-			assert.deepEqual(new_instance.node, null);
-			assert.deepEqual(new_instance.events_tokens, []);
+
+			// the OUTCOME of destroy: nothing the instance started outlives it.
+			// (The old asserts here — ar_instances/node/events_tokens empty —
+			// were tautological: do_delete_self assigns those unconditionally.)
+			// A pending async step may still settle after destroy; one macrotask
+			// lets it land before the page is measured.
+			await new Promise(resolve => setTimeout(resolve, 0))
+			const delta		= lifecycle_probe.delta(before_init)
+			const verdict	= probe_verdict(
+				`component:${options.model}:${options.mode}/${view}`,
+				lifecycle_probe.growth_kinds(delta)
+			)
+			assert.ok(verdict.ok, verdict.message + ' ' + JSON.stringify(delta))
 		});
 
 	});

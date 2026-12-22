@@ -95,7 +95,7 @@
  * make of its character, so nothing a UTF-8 reading would match is lost.
  */
 
-import { currentJobSignal } from '../media/job_scope.ts';
+import { currentJobSignal, runWithJobSignal } from '../media/job_scope.ts';
 import { isAddressRefusal } from '../security/ssrf_guard.ts';
 import { untilJobStopped } from './abort.ts';
 import { type FollowDeps, followVetted, siteKey } from './follow.ts';
@@ -668,10 +668,32 @@ interface CachedPolicy {
  */
 const robotsPolicies = new Map<string, CachedPolicy>();
 
+/** Maximum distinct origins allowed to fetch robots.txt concurrently (SEC7-017). */
+const ROBOTS_MAX_INFLIGHT = 64;
+
+interface InFlightRobots {
+	readonly controller: AbortController;
+	waiters: number;
+	readonly promise: Promise<RobotsPolicy>;
+}
+
+/** Active in-flight robots.txt loads — tracked separately from the bounded cache so
+ * evicted origins still coalesce and never spawn duplicate detached fetches (SEC7-017). */
+const inFlightRobots = new Map<string, InFlightRobots>();
+
 /** Drop every remembered verdict (tests; an operator-visible reset later). */
 export function clearRobotsCache(): void {
 	robotsPolicies.clear();
+	for (const entry of inFlightRobots.values()) entry.controller.abort();
+	inFlightRobots.clear();
 }
+
+/** Active in-flight robots.txt loads — observability for the gates. */
+function inFlightRobotsCount(): number {
+	return inFlightRobots.size;
+}
+
+export const __test = { ROBOTS_MAX_INFLIGHT, inFlightRobotsCount };
 
 /** Origins with a remembered verdict — observability for the gates. */
 export function cachedRobotsOrigins(): number {
@@ -688,25 +710,37 @@ function robotsHeaders(): Headers {
  * except a redirect the URL rules refused (`redirect_refused`), too many redirects
  * (`allow_all`), and an SSRF-guard address refusal, which is rethrown as itself.
  */
-async function loadPolicy(origin: string, deps?: FollowDeps): Promise<RobotsPolicy> {
+const ROBOTS_CHAIN_TIMEOUT_MS = 20_000;
+
+async function loadPolicy(
+	origin: string,
+	controller: AbortController,
+	deps?: FollowDeps,
+): Promise<RobotsPolicy> {
+	// SEC7-117: bound the whole redirect chain (not only each individual hop).
+	const chainTimer = setTimeout(() => controller.abort(), ROBOTS_CHAIN_TIMEOUT_MS);
 	try {
-		const result = await followVetted(
-			{ url: new URL('/robots.txt', origin), method: 'GET' },
-			{
-				hosts: 'public',
-				headers: robotsHeaders(),
-				maxBytes: ROBOTS_MAX_BYTES,
-				overflow: 'truncate',
-				timeoutMs: ROBOTS_TIMEOUT_MS,
-				detachedFromJob: true,
-				beforeHop: async () => undefined,
-				...(deps === undefined ? {} : { deps }),
-			},
+		const result = await runWithJobSignal(controller.signal, () =>
+			followVetted(
+				{ url: new URL('/robots.txt', origin), method: 'GET' },
+				{
+					hosts: 'public',
+					headers: robotsHeaders(),
+					maxBytes: ROBOTS_MAX_BYTES,
+					overflow: 'truncate',
+					timeoutMs: ROBOTS_TIMEOUT_MS,
+					detachedFromJob: false,
+					beforeHop: async () => undefined,
+					...(deps === undefined ? {} : { deps }),
+				},
+			),
 		);
 		const { status, bytes, truncated } = result.response;
 		return policyFromResponse(status, robotsText(bytes, truncated));
 	} catch (error) {
 		return policyFromFailure(error);
+	} finally {
+		clearTimeout(chainTimer);
 	}
 }
 
@@ -727,21 +761,65 @@ function policyFromFailure(error: unknown): RobotsPolicy {
  * unavailable verdict is kept only for the failure TTL, and a refused origin is
  * not remembered — the refusal is the answer, every time.
  */
-function cachedLoad(origin: string, now: number, deps?: FollowDeps): CachedPolicy {
+function lookupActiveLoad(
+	origin: string,
+	now: number,
+): { entry: CachedPolicy; inflight: InFlightRobots | null } | null {
 	const cached = robotsPolicies.get(origin);
-	if (cached !== undefined && cached.expiresAt > now) return cached;
+	if (cached !== undefined && cached.expiresAt > now) {
+		return { entry: cached, inflight: inFlightRobots.get(origin) ?? null };
+	}
+	const existing = inFlightRobots.get(origin);
+	if (existing !== undefined && !existing.controller.signal.aborted) {
+		return {
+			entry: { expiresAt: now + ROBOTS_TTL_MS, policy: existing.promise, weight: 0 },
+			inflight: existing,
+		};
+	}
+	return null;
+}
+
+function cachedLoad(
+	origin: string,
+	now: number,
+	deps?: FollowDeps,
+): { entry: CachedPolicy; inflight: InFlightRobots | null } {
+	const active = lookupActiveLoad(origin, now);
+	if (active !== null) return active;
+	if (inFlightRobots.size >= ROBOTS_MAX_INFLIGHT) {
+		return {
+			entry: {
+				expiresAt: now + ROBOTS_FAILURE_TTL_MS,
+				policy: Promise.resolve({ kind: 'unavailable' }),
+				weight: 0,
+			},
+			inflight: null,
+		};
+	}
 	robotsPolicies.delete(origin);
 	evictOldestWhile(() => robotsPolicies.size >= ROBOTS_MAX_ORIGINS);
-	const policy = loadPolicy(origin, deps);
+	const controller = new AbortController();
+	const policy = loadPolicy(origin, controller, deps);
+	const inflight: InFlightRobots = { controller, waiters: 0, promise: policy };
+	inFlightRobots.set(origin, inflight);
 	const entry: CachedPolicy = { expiresAt: now + ROBOTS_TTL_MS, policy, weight: 0 };
 	robotsPolicies.set(origin, entry);
 	policy.then(
-		(settled) => settleEntry(entry, settled, now),
+		(settled) => {
+			if (inFlightRobots.get(origin) === inflight) inFlightRobots.delete(origin);
+			if (controller.signal.aborted) {
+				if (robotsPolicies.get(origin) === entry) robotsPolicies.delete(origin);
+				return;
+			}
+			settleEntry(entry, settled, now);
+		},
 		() => {
+			// swallow:cleanup remove rejected robots load from caches; callers receive rejection
+			if (inFlightRobots.get(origin) === inflight) inFlightRobots.delete(origin);
 			if (robotsPolicies.get(origin) === entry) robotsPolicies.delete(origin);
 		},
 	);
-	return entry;
+	return { entry, inflight };
 }
 
 /** A load has settled: shorten a failure's TTL, weigh the rules, keep the cache in budget. */
@@ -772,11 +850,27 @@ export function cachedRobotsWeight(): number {
 }
 
 /**
- * The policy for `url`'s origin, from the cache or freshly read. The shared load
- * ignores any one job's stop signal; THIS caller's wait for it does not.
+ * The policy for `url`'s origin, from the cache or freshly read. One shared load
+ * serves concurrent callers; when the last waiter leaves (aborts or settles), the
+ * underlying fetch is aborted so cancelled callers never leave detached redirect
+ * chains running (SEC7-017).
  */
 export function robotsPolicyFor(url: URL, now: number, deps?: FollowDeps): Promise<RobotsPolicy> {
-	return untilJobStopped(cachedLoad(siteKey(url), now, deps).policy, currentJobSignal(), 'robots');
+	const origin = siteKey(url);
+	const { entry, inflight } = cachedLoad(origin, now, deps);
+	if (inflight === null) return entry.policy;
+	inflight.waiters += 1;
+	let released = false;
+	const release = (): void => {
+		if (released) return;
+		released = true;
+		inflight.waiters -= 1;
+		if (inflight.waiters <= 0) {
+			if (inFlightRobots.get(origin) === inflight) inFlightRobots.delete(origin);
+			inflight.controller.abort();
+		}
+	};
+	return untilJobStopped(entry.policy, currentJobSignal(), 'robots').finally(release);
 }
 
 /** Refuse unless the site's robots.txt allows `url`. Returns the policy (for its delay). */

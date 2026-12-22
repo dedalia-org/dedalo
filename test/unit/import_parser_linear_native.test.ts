@@ -19,6 +19,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { isReportIssue } from '../../src/core/errors/report_issue.ts';
 import {
 	MARC_MAX_SUBFIELDS_PER_RECORD,
 	parseMarc,
@@ -28,6 +29,10 @@ import {
 import { parseRdfGraph } from '../../src/core/tools/rdf_graph.ts';
 import { parseXml, parseXmlAttributes } from '../../src/core/tools/rdf_xml.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
+
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
 
 const FT = '\x1e';
 const SD = '\x1f';
@@ -100,6 +105,21 @@ function decodedLength(record: ReturnType<typeof parseMarcRecord>): number {
 	return total;
 }
 
+/**
+ * A refused MARC record as parseMarc reports it (P2-23): ONE report issue naming
+ * the record, under the PUBLIC refusal code; its engine-authored sentence is the
+ * issue's message (WC-2026-12-20-import-refusals-public); the throw's stack and cause
+ * stay in the server log.
+ */
+function expectRecordRefusal(issue: unknown, sentence: string): void {
+	expect(isReportIssue(issue)).toBe(true);
+	expect(issue).toMatchObject({ code: 'request.invalid', subject: 'record 0' });
+	// the refusal is PUBLIC (WC-2026-12-20-import-refusals-public): its engine-authored
+	// repair sentence is the issue's message; nothing else of the throw rides along
+	expect((issue as { message: string }).message).toContain(sentence);
+	expect(JSON.stringify(issue, withoutDebug)).not.toContain('stack');
+}
+
 describe('RCX-006 MARC21 decode is bounded by the record', () => {
 	test('the audit record (8331 entries over one ~10 KB field) is refused, not decoded 8331×', () => {
 		// 8331 entries are ~100 KB of directory alone: past ISO 2709's 99 999 bytes,
@@ -109,7 +129,10 @@ describe('RCX-006 MARC21 decode is bounded by the record', () => {
 		const { records, errors } = parseMarc(bytes);
 		expect(records).toHaveLength(0);
 		expect(errors).toHaveLength(1);
-		expect(errors[0]).toContain('longer than the 99999 bytes');
+		// P2-23: the refusal is a REPORT ISSUE — the sentence is the parser's throw
+		// (and the log's), never the list's.
+		expect(() => parseMarcRecord(bytes)).toThrow('longer than the 99999 bytes');
+		expectRecordRefusal(errors[0], 'longer than the 99999 bytes');
 	});
 
 	test('the same attack WITHIN the record length is refused by the data-area bound', () => {
@@ -118,7 +141,8 @@ describe('RCX-006 MARC21 decode is bounded by the record', () => {
 		const { records, errors } = parseMarc(bytes);
 		expect(records).toHaveLength(0);
 		expect(errors).toHaveLength(1);
-		expect(errors[0]).toContain('data area');
+		expect(() => parseMarcRecord(bytes)).toThrow('data area');
+		expectRecordRefusal(errors[0], 'data area');
 	});
 
 	test('overlapping-directory parse is linear in the record size', () => {

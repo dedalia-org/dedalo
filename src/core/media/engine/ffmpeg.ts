@@ -23,6 +23,7 @@ import { existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { withTempSibling, writeAtomically } from '../atomic.ts';
 import { assertJobHold } from '../job_scope.ts';
 import { withAvSlot } from './admission.ts';
@@ -681,33 +682,37 @@ export async function applyFaststart(
 			`qt-faststart is not installed at the configured DEDALO_AV_FASTSTART_PATH ('${config.media.binaries.qtFaststart}')`,
 		);
 	} else {
-		const failure = await relocateThrough(
+		const relocated = await relocateThrough(
+			'faststart.qt',
 			file,
 			(scratch) => buildFaststartArgv(binary, file, scratch),
 			spawnOptions,
 			false, // qt-faststart is not ffmpeg: no -progress flag to give it
 		);
-		if (failure === null) return { applied: true, via: 'qt-faststart', error: null };
-		reasons.push(`qt-faststart ${failure}`);
+		if (relocated) return { applied: true, via: 'qt-faststart', error: null };
+		reasons.push('qt-faststart failed');
 	}
 
-	const failure = await relocateThrough(
+	const relocated = await relocateThrough(
+		'faststart.movflags',
 		file,
 		(scratch) => buildMovflagsFaststartArgv(file, scratch, format),
 		spawnOptions,
 	);
-	if (failure === null) return { applied: true, via: 'ffmpeg-movflags', error: null };
-	reasons.push(`ffmpeg -movflags +faststart ${failure}`);
+	if (relocated) return { applied: true, via: 'ffmpeg-movflags', error: null };
+	reasons.push('ffmpeg -movflags +faststart failed');
 	return {
 		applied: false,
 		via: null,
-		error: `faststart could not relocate the moov atom of ${file}: ${reasons.join('; ')}`,
+		error: `faststart could not relocate the moov atom of ${file}: ${reasons.join('; ')} (each route's cause is in the server log)`,
 	};
 }
 
 /**
  * Run ONE moov-relocation route: `file` → a scratch sibling → back over `file`.
- * Returns null on success, else the reason it did not happen.
+ * True when it relocated, undefined when not. A failed route's cause (a spawn's stderr, an fs error
+ * naming the scratch path) goes to the SERVER LOG here, under the route's name —
+ * never into the outcome, which is data (P2-23).
  *
  * The scratch is `atomic.ts`'s (`writeAtomically`), never a name invented here:
  * it keeps the target's extension — the movflags route is ffmpeg, which picks its
@@ -719,20 +724,23 @@ export async function applyFaststart(
  * failure (conform_headers).
  */
 async function relocateThrough(
+	route: 'faststart.qt' | 'faststart.movflags',
 	file: string,
 	argvFor: (scratch: string) => string[],
 	spawnOptions: SpawnOptions,
 	progress = true,
-): Promise<string | null> {
+): Promise<true | undefined> {
 	try {
 		await writeAtomically(file, async (scratch) => {
 			const run = await runProducer(argvFor(scratch), spawnOptions, progress);
 			if (!run.ok) throw new Error(describeSpawnFailure(run));
 			assertProducedFile(scratch, 'faststart');
 		});
-		return null;
+		return true;
 	} catch (error) {
-		return (error as Error).message;
+		// the route rides the event tag; its cause (paths, stderr) is the log's (P2-23)
+		reportDegraded('media', route, error);
+		return undefined;
 	}
 }
 

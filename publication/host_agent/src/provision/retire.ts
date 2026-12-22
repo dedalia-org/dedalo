@@ -31,17 +31,18 @@
  * ZERO-DEPENDENCY: plan.ts imports it (types only from plan.ts: no runtime cycle).
  */
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
+import { PUBLICATION_API_DIR } from '../instance/roots';
 import { RETIRED_SUFFIX } from './exec_contract';
+import { isOurFapolicydRules } from './fapolicyd_rules';
 import { hasDrifted, parseStamp } from './hash';
 import type { AgentLayout } from './layout';
-import { MODES, fapolicydRulesName } from './layout';
-import { PUBLICATION_API_DIR } from '../instance/roots';
-import { isOurFapolicydRules } from './fapolicyd_rules';
+import { fapolicydRulesName, MODES } from './layout';
 import type { Artifact, ArtifactKind } from './render/types';
 
 export const RECORD_NAME = 'provisioned.json';
 /** A tree being removed. Never a `.conf`: no include glob matches it. The exec door's one admitted name. */
 export { RETIRED_SUFFIX };
+
 /** The rollback of a retired FPM pool (plan.ts VALIDATED_BACKUP_SUFFIX, respelled: no runtime cycle). */
 const BACKUP_SUFFIX = '.dedalo-provision.bak';
 
@@ -70,6 +71,7 @@ export type RetirableKind = ArtifactKind | typeof TRUST_KIND | typeof TRUST_UNIT
  * them. RULES_KIND goes when fapolicyd is uninstalled (layout.fapolicyd becomes null).
  */
 export const RETIRABLE_KINDS: Readonly<Partial<Record<RetirableKind, 'fpm' | null>>> = Object.freeze({
+  sudoers: null,
   fpm_pool: 'fpm',
   logrotate: null,
   logrotate_v1: null,

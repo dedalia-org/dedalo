@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../../concepts/guards.ts';
 /**
  * SUB-LAW (b) — SOURCE OVERWRITE (PHP set_data_external "tool cataloging
  * case", frozen class.component_relation_common.php:1849-1888): the mirror is
@@ -48,7 +49,7 @@
  * (numisdata679 ← numisdata77 had no declared edge).
  */
 
-import { incrementCounter } from '../../../api/counters.ts';
+import { incrementCounter } from '../../../api/counter_store.ts';
 import { canonicalizeStoredSectionId } from '../../../concepts/section_id.ts';
 import { sql } from '../../../db/postgres.ts';
 import { getMatrixTableFromTipo, getNode } from '../../../ontology/resolver.ts';
@@ -66,12 +67,7 @@ import { EXTERNAL_LAW_ORDER } from './types.ts';
 
 /** A stored bag value as an array of objects (anything else reads as empty). */
 function bagOf(value: unknown): Record<string, unknown>[] {
-	return Array.isArray(value)
-		? (value.filter((item) => item !== null && typeof item === 'object') as Record<
-				string,
-				unknown
-			>[])
-		: [];
+	return Array.isArray(value) ? (value.filter(isObjectLike) as Record<string, unknown>[]) : [];
 }
 
 /** The record the pointer names, as an integer address — or why it cannot be one. */

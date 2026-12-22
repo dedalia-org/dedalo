@@ -41,16 +41,18 @@ import { join, resolve, sep } from 'node:path';
 import { comparableHost } from '../../../publication/host_agent/src/provision/layout.ts';
 import { privateDir } from '../../config/env.ts';
 import { isTestProcess } from '../../config/suite_database.ts';
+import { expectJsonObject, isJsonObject } from '../concepts/guards.ts';
 import {
 	JsonFileError,
 	readPrivateJsonTextSync,
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import { PUBLICATION_HOSTS_TEST_MARKER } from './test_marker.ts';
 
 /** Registry key of a host. */
-export const HOST_NAME = /^[a-z][a-z0-9_]{1,31}$/;
+export const HOST_NAME = NAME_GRAMMARS.instanceName;
 /**
  * Reserved for the pairing CLI's live-proof staging dirs (scripts/publication_host_pair.ts).
  * No registered host may carry it, so the CLI's stale-staging sweep can never delete a
@@ -58,9 +60,9 @@ export const HOST_NAME = /^[a-z][a-z0-9_]{1,31}$/;
  */
 export const RESERVED_HOST_PREFIX = 'pairing_' as const;
 /** The agent's INSTANCE (publication/host_agent/src/config.ts INSTANCE_PATTERN). */
-const INSTANCE_NAME = /^[a-z][a-z0-9_]{1,31}$/;
+const INSTANCE_NAME = NAME_GRAMMARS.instanceName;
 /** sha256 lowercase hex — what the agent publishes as `instance_fingerprint`. */
-const FINGERPRINT = /^[0-9a-f]{64}$/;
+const FINGERPRINT = NAME_GRAMMARS.sha256Hex;
 /** One RFC 1123 label: letters/digits/hyphens, no hyphen at either end (≤ 63: isDnsName). */
 const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 
@@ -140,11 +142,18 @@ export type RegistryErrorReason =
 /** Every failure of this store. The message names a path and a field, never file contents. */
 export class RegistryError extends Error {
 	readonly reason: RegistryErrorReason;
+	/**
+	 * The AUTHORED sentence (the validator's verdict, or a fixed one for a read refusal):
+	 * what a panel may show — typed apart from `message` so no consumer forwards "whatever
+	 * `.message` an Error carries" (P2-23 / Q1.4). A kernel refusal's own text is `cause`.
+	 */
+	readonly detail: string;
 
-	constructor(reason: RegistryErrorReason, detail: string) {
-		super(`publication host registry (${reason}): ${detail}`);
+	constructor(reason: RegistryErrorReason, detail: string, options?: { cause?: unknown }) {
+		super(`publication host registry (${reason}): ${detail}`, options);
 		this.name = 'RegistryError';
 		this.reason = reason;
+		this.detail = detail;
 	}
 }
 
@@ -221,22 +230,18 @@ function shapeError(where: string, what: string): RegistryError {
 	return new RegistryError('invalid_shape', `${where} ${what}`);
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function exactKeys(
 	value: unknown,
 	keys: readonly string[],
 	where: string,
 ): Record<string, unknown> {
-	if (!isPlainObject(value)) throw shapeError(where, 'must be an object');
-	const found = Object.keys(value).sort().join(', ');
+	const obj = expectJsonObject(value, () => shapeError(where, 'must be an object'));
+	const found = Object.keys(obj).sort().join(', ');
 	const expected = [...keys].sort().join(', ');
 	if (found !== expected) {
 		throw shapeError(where, `must have exactly the keys [${expected}], found [${found}]`);
 	}
-	return value;
+	return obj;
 }
 
 function matching(value: unknown, pattern: RegExp, where: string): string {
@@ -296,7 +301,7 @@ function validateUnixAddress(value: unknown, where: string): PublicationHostAddr
 }
 
 function validateAddress(value: unknown, where: string): PublicationHostAddress {
-	const kind = isPlainObject(value) ? value.kind : undefined;
+	const kind = isJsonObject(value) ? value.kind : undefined;
 	if (kind === 'tls') return validateTlsAddress(value, where);
 	if (kind === 'unix') return validateUnixAddress(value, where);
 	throw shapeError(`${where}.kind`, "must be 'tls' or 'unix'");
@@ -438,7 +443,10 @@ export function validateRegistry(value: unknown): RegistryFile {
 function asRegistryError(error: unknown, tooLargeAs: RegistryErrorReason): unknown {
 	if (!(error instanceof JsonFileError)) return error;
 	const reason = error.reason === 'too_large' ? tooLargeAs : error.reason;
-	return new RegistryError(reason, error.message);
+	// the kernel's text (a path, an fs error) is the LOG's: the cause, never the detail
+	return new RegistryError(reason, `the registry file could not be read (${reason})`, {
+		cause: error,
+	});
 }
 
 /**

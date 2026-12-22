@@ -41,6 +41,7 @@
  */
 
 import { getComponentModel } from '../../components/registry.ts';
+import { isObjectLike } from '../../concepts/guards.ts';
 import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/index.ts';
@@ -98,15 +99,13 @@ const TIPO_KEYS = ['section_tipo', 'component_tipo', 'from_component_tipo', 'typ
 const isTipo = (value: unknown): boolean => typeof value === 'string' && TIPO_RE.test(value);
 const isFilledString = (value: unknown): value is string =>
 	typeof value === 'string' && value.trim() !== '';
-const isObject = (value: unknown): boolean => value !== null && typeof value === 'object';
-
 /** Why a hook's options are malformed, or null. */
 function hookRefusal(o: Record<string, unknown>): string | null {
 	if (o.action !== 'new_only_once') return `unsupported action ${String(o.action)}`;
 	const bad = TIPO_KEYS.find((key) => !isTipo(o[key]));
 	if (bad !== undefined) return `invalid ${bad} ${String(o[bad])}`;
 	if (!isFilledString(o.q)) return 'missing q';
-	return isObject(o.value) ? null : 'missing value';
+	return isObjectLike(o.value) ? null : 'missing value';
 }
 
 /** The hook's options as a validated hook, or the reason it is malformed. */

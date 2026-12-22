@@ -178,26 +178,83 @@ function childEnv(options: SpawnOptions): Record<string, string> {
  * media commands treat some non-zero exits as advisory, keying on output text),
  * and a caller that produces a FILE uses `assertSpawnOk`.
  */
-export async function runBinary(
-	argv: readonly string[],
-	options: SpawnOptions = {},
-): Promise<SpawnResult> {
-	assertSafeArgv(argv);
-	const nice = options.nice ?? true;
-	// `nice -n 19 <binary> <args…>` — nice is a real argv prefix, not a shell string.
-	const finalArgv = nice ? ['nice', '-n', '19', ...argv] : [...argv];
-	const policy = resolveTimeoutPolicy(options);
+/** Active media subprocesses tracked so shutdown and stream errors never orphan children (SEC7-015). */
+const activeMediaSubprocesses = new Set<ReturnType<typeof Bun.spawn>>();
 
-	// Subprocess env passthrough (allowlisted, config_env_tripwire S2-21): media
-	// binaries inherit the whole env, plus any per-call overrides (MAGICK_CONFIGURE_PATH).
-	const env = childEnv(options);
-	const child = Bun.spawn(finalArgv as string[], {
-		stdout: 'pipe',
-		stderr: 'pipe',
-		cwd: options.cwd,
-		env,
-	});
+function tryKillGroup(pid: number): true | null {
+	try {
+		process.kill(-pid, 'SIGKILL');
+		return true;
+	} catch {
+		// swallow:probe process group already exited or runtime lacks pgroup isolation
+		return null;
+	}
+}
 
+function tryKillSubprocess(child: ReturnType<typeof Bun.spawn>): true | null {
+	try {
+		child.kill(9);
+		return true;
+	} catch {
+		// swallow:probe child process already exited before kill
+		return null;
+	}
+}
+
+/** Kill a subprocess and its detached process group (SEC7-134: avoids orphaning ocrmypdf workers). */
+function killProcessGroup(child: ReturnType<typeof Bun.spawn>): true | null {
+	const pid = child.pid;
+	if (typeof pid === 'number' && pid > 0 && tryKillGroup(pid) === true) {
+		return true;
+	}
+	return tryKillSubprocess(child);
+}
+
+/** Force-kill every currently running media subprocess (called during graceful shutdown). */
+export function killActiveMediaSubprocesses(): number {
+	let killed = 0;
+	for (const child of activeMediaSubprocesses) {
+		if (child.exitCode === null && child.signalCode === null && killProcessGroup(child) === true) {
+			killed += 1;
+		}
+	}
+	activeMediaSubprocesses.clear();
+	return killed;
+}
+
+function buildSpawnResult(
+	child: ReturnType<typeof Bun.spawn>,
+	capExpired: boolean,
+	policyKind: TimeoutPolicy['kind'],
+	stdout: string,
+	stderr: string,
+): SpawnResult {
+	// Read the OUTCOME off the child, never the timer flag alone: `child.exited`
+	// resolves 128+n for a signalled process (137 for SIGKILL), which is
+	// indistinguishable from a real exit code, and a cap that expires in the
+	// gap between a clean exit and this line must not turn a good encode into a
+	// failure. `exitCode` is null exactly when a signal ended the process.
+	const exitCode = child.exitCode;
+	const signal = child.signalCode;
+	const timedOut = capExpired && signal !== null;
+	return {
+		exitCode,
+		signal,
+		ok: exitCode === 0 && signal === null,
+		stdout,
+		stderr,
+		timedOut,
+		timeoutKind: timedOut ? policyKind : null,
+	};
+}
+
+function killChildQuietly(child: ReturnType<typeof Bun.spawn>): void {
+	if (child.exitCode === null && child.signalCode === null) {
+		killProcessGroup(child);
+	}
+}
+
+function createWatchdog(child: ReturnType<typeof Bun.spawn>, policy: TimeoutPolicy) {
 	let capExpired = false;
 	let settled = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -210,51 +267,74 @@ export async function runBinary(
 		clearTimeout(timer);
 		timer = setTimeout(() => {
 			capExpired = true;
-			child.kill(9);
+			killProcessGroup(child);
 		}, policy.ms);
 	};
 	arm();
-	const tick = policy.kind === 'idle' ? arm : undefined;
+	return {
+		tick: policy.kind === 'idle' ? arm : undefined,
+		expired: () => capExpired,
+		stop: () => {
+			settled = true;
+			clearTimeout(timer);
+		},
+	};
+}
 
+export async function runBinary(
+	argv: readonly string[],
+	options: SpawnOptions = {},
+): Promise<SpawnResult> {
+	assertSafeArgv(argv);
+	// `nice -n 19 <binary> <args…>` — nice is a real argv prefix, not a shell string.
+	const finalArgv = (options.nice ?? true) ? ['nice', '-n', '19', ...argv] : [...argv];
+	const policy = resolveTimeoutPolicy(options);
+
+	// Subprocess env passthrough (allowlisted, config_env_tripwire S2-21): media
+	// binaries inherit the whole env, plus any per-call overrides (MAGICK_CONFIGURE_PATH).
+	const child = Bun.spawn(
+		finalArgv as string[],
+		{
+			stdout: 'pipe',
+			stderr: 'pipe',
+			cwd: options.cwd,
+			env: childEnv(options),
+			detached: true,
+		} as Parameters<typeof Bun.spawn>[1],
+	);
+	activeMediaSubprocesses.add(child);
+	const watchdog = createWatchdog(child, policy);
 	const stdoutSink = new OutputSink(stdoutCapLimit(options));
 	const stderrSink = new OutputSink(null);
 	try {
-		const onStdoutChunk = options.onStdout;
 		const stdoutPromise = readAll(
 			child.stdout as ReadableStream<Uint8Array>,
 			stdoutSink,
 			(text) => {
-				tick?.();
-				if (text !== '') onStdoutChunk?.(text);
+				watchdog.tick?.();
+				if (text !== '') options.onStdout?.(text);
 			},
-			() => child.kill(9),
+			() => killProcessGroup(child),
 		);
-		const stderrPromise = readAll(child.stderr as ReadableStream<Uint8Array>, stderrSink, tick);
+		const stderrPromise = readAll(
+			child.stderr as ReadableStream<Uint8Array>,
+			stderrSink,
+			watchdog.tick,
+		);
 		await Promise.all([stdoutPromise, stderrPromise]);
 		await child.exited;
 		if (stdoutSink.overflowed) throw outputTooLarge(argv[0] as string, stdoutSink.capBytes);
-		const stdout = stdoutSink.value();
-		const stderr = stderrSink.value();
-		// Read the OUTCOME off the child, never the timer flag alone: `child.exited`
-		// resolves 128+n for a signalled process (137 for SIGKILL), which is
-		// indistinguishable from a real exit code, and a cap that expires in the
-		// gap between a clean exit and this line must not turn a good encode into a
-		// failure. `exitCode` is null exactly when a signal ended the process.
-		const exitCode = child.exitCode;
-		const signal = child.signalCode;
-		const timedOut = capExpired && signal !== null;
-		return {
-			exitCode,
-			signal,
-			ok: exitCode === 0 && signal === null,
-			stdout,
-			stderr,
-			timedOut,
-			timeoutKind: timedOut ? policy.kind : null,
-		};
+		return buildSpawnResult(
+			child,
+			watchdog.expired(),
+			policy.kind,
+			stdoutSink.value(),
+			stderrSink.value(),
+		);
 	} finally {
-		settled = true;
-		clearTimeout(timer);
+		watchdog.stop();
+		activeMediaSubprocesses.delete(child);
+		killChildQuietly(child);
 	}
 }
 

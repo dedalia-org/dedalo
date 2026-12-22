@@ -24,10 +24,18 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join, relative } from 'node:path';
 import {
 	isOntologyIoFileName,
+	ONTOLOGY_DATA_IO_LEGACY,
 	probeOntologyLegacyDir,
 } from '../../src/config/catalog/maintenance.ts';
-import { legacyAwareDefaultDir } from '../../src/config/catalog/media.ts';
-import { privateDir, projectRoot } from '../../src/config/env.ts';
+import { privateDir, projectRoot, readEnv } from '../../src/config/env.ts';
+import { legacyAwareDefaultDir } from '../../src/config/legacy_dir_default.ts';
+import {
+	__test as legacyDirStickyTest,
+	recordOntologyDataIoDefault,
+} from '../../src/core/install/legacy_dir_sticky.ts';
+
+const { recordLegacyAwareDefaultDir } = legacyDirStickyTest;
+
 import { runtimePathsInsideTree } from '../../src/core/install/runtime_paths.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -55,12 +63,14 @@ function plantRelease(): void {
 	}
 }
 
+/** The SHIPPED definition's options (catalog/maintenance.ts), only the dirs pointed at scratch. */
 function callDefault(record = false): string {
-	return legacyAwareDefaultDir(
-		KEY,
+	const ask = record ? recordLegacyAwareDefaultDir : legacyAwareDefaultDir;
+	return ask(
+		ONTOLOGY_DATA_IO_LEGACY.key,
 		[relative(projectRoot, legacyDir)],
 		[relative(privateDir, modernDir)],
-		{ preferPrivateWhenExists: true, probe: probeOntologyLegacyDir, record },
+		ONTOLOGY_DATA_IO_LEGACY.options,
 	);
 }
 
@@ -167,6 +177,48 @@ describe('the default', () => {
 		callDefault(true);
 		mkdirSync(modernDir, { recursive: true });
 		expect(callDefault()).toBe(join(privateDir, relative(privateDir, modernDir)));
+	});
+});
+
+describe('the boot recorder (core/install/legacy_dir_sticky.ts recordOntologyDataIoDefault) — the real doors, not a copy', () => {
+	test('the shipped definition is the ontology one: the private home preferred, the release-aware probe', () => {
+		expect(ONTOLOGY_DATA_IO_LEGACY.key).toBe(KEY);
+		expect(ONTOLOGY_DATA_IO_LEGACY.options.preferPrivateWhenExists).toBe(true);
+		expect(ONTOLOGY_DATA_IO_LEGACY.options.probe).toBe(probeOntologyLegacyDir);
+	});
+
+	/** The shipped definition, only its directories pointed at scratch. */
+	const scratchDefinition = () => ({
+		...ONTOLOGY_DATA_IO_LEGACY,
+		legacyRel: [relative(projectRoot, legacyDir)],
+		privateRel: [relative(privateDir, modernDir)],
+	});
+
+	test('a configured ONTOLOGY_DATA_IO_DIR records nothing (the same scratch situation records when unset)', () => {
+		// No private home on scratch, so a missing guard would derive AND record.
+		process.env.ONTOLOGY_DATA_IO_DIR = join(scratch, 'configured');
+		recordOntologyDataIoDefault(scratchDefinition());
+		expect(existsSync(statePath)).toBe(false); // the unset case below is the positive control
+	});
+
+	// Needs the key unset in ../private/.env too (readEnv layers it over process.env).
+	test.if(
+		(() => {
+			const previous = process.env.ONTOLOGY_DATA_IO_DIR;
+			delete process.env.ONTOLOGY_DATA_IO_DIR;
+			const unset = (readEnv('ONTOLOGY_DATA_IO_DIR') ?? '').trim() === '';
+			if (previous !== undefined) process.env.ONTOLOGY_DATA_IO_DIR = previous;
+			return unset;
+		})(),
+	)('unset: it records, with the shipped options, exactly what the catalog default answers', () => {
+		delete process.env.ONTOLOGY_DATA_IO_DIR;
+		// Release-only legacy dir: the release-aware probe answers modern where the
+		// generic one would answer legacy — so dropped options are caught here.
+		plantRelease();
+		expect(callDefault()).toBe(join(privateDir, relative(privateDir, modernDir)));
+		expect(existsSync(statePath)).toBe(false); // the pure question recorded nothing
+		recordOntologyDataIoDefault(scratchDefinition());
+		expect(stickyRecorded()).toBe('modern');
 	});
 });
 

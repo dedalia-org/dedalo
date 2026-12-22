@@ -133,6 +133,37 @@ const ADDRESS_REFUSAL_REASONS: ReadonlySet<string> = new Set(
 		.map(([reason]) => reason),
 );
 
+/** The transport's own `security.outbound_failed` reasons, beside the refusal table's keys. */
+type TransportFailureReason =
+	| 'body_cap'
+	| 'idle'
+	| 'redirect'
+	| 'timeout'
+	| 'aborted'
+	| 'transport';
+
+const OUTBOUND_FAILURE_REASONS: ReadonlySet<string> = new Set<string>([
+	...Object.keys(SSRF_REFUSAL_KINDS),
+	...([
+		'body_cap',
+		'idle',
+		'redirect',
+		'timeout',
+		'aborted',
+		'transport',
+	] satisfies TransportFailureReason[]),
+]);
+
+/**
+ * A door failure's REASON token, checked against this guard's closed set (the refusal
+ * table and the transport's own): what a reader may name on an operator sentence. The
+ * coordinates it rides in are log text (P2-23) — a reason outside the set is not named.
+ */
+export function outboundFailureReason(coordinates: unknown): string | undefined {
+	const reason = (coordinates as { reason?: unknown } | null | undefined)?.reason;
+	return typeof reason === 'string' && OUTBOUND_FAILURE_REASONS.has(reason) ? reason : undefined;
+}
+
 /** True when an error is this guard refusing an ADDRESS (see SSRF_REFUSAL_KINDS). */
 export function isAddressRefusal(error: unknown): boolean {
 	if (!isSsrfRefusal(error)) return false;
@@ -317,12 +348,17 @@ function nat64PrefixesOf(address: string): PackedCidr[] {
  * tightens.
  */
 async function discoverNat64Prefixes(lookup: AddressLookup): Promise<readonly PackedCidr[]> {
+	return (await probeNat64Prefixes(lookup)) ?? [];
+}
+
+async function probeNat64Prefixes(lookup: AddressLookup): Promise<readonly PackedCidr[] | null> {
 	try {
 		const deadline = AbortSignal.timeout(NAT64_DISCOVERY_TIMEOUT_MS);
 		const records = await untilAborted(lookup(IPV4ONLY_ARPA), deadline);
 		return records.flatMap((record) => nat64PrefixesOf(record.address));
 	} catch {
-		return [];
+		// swallow:probe dns64 discovery failure maps to null
+		return null;
 	}
 }
 
@@ -630,11 +666,16 @@ export async function assertPublicUrl(uri: string, deps: GuardDeps = {}): Promis
 
 /** Convenience boolean form for call sites that only branch. */
 export async function isPublicUrl(uri: string): Promise<boolean> {
+	return (await vetPublicUrlOrNull(uri)) !== null;
+}
+
+async function vetPublicUrlOrNull(uri: string): Promise<true | null> {
 	try {
 		await assertPublicUrl(uri);
 		return true;
 	} catch {
-		return false;
+		// swallow:probe outbound url vetting failure maps to null and fails closed
+		return null;
 	}
 }
 
@@ -791,7 +832,9 @@ export interface CappedRead {
 }
 
 /** A cleanup whose failure is not interesting (the stream is being abandoned). */
-function ignore(): void {}
+function ignore(): void {
+	// swallow:cleanup cancel abandoned response body stream on stop or skip
+}
 
 /** The primitive's body-cap failure (callers with their own type pass `onBreach`). */
 function bodyCapFailure(maxBytes: number): DedaloError {
@@ -1295,7 +1338,10 @@ interface HopBudget {
 }
 
 /** Why a hop gave up: our deadline, the job being stopped, or the network. */
-function hopFailureReason(deadline: AbortSignal, job: AbortSignal | undefined): string {
+function hopFailureReason(
+	deadline: AbortSignal,
+	job: AbortSignal | undefined,
+): TransportFailureReason {
 	if (deadline.aborted) return 'timeout';
 	return job?.aborted === true ? 'aborted' : 'transport';
 }

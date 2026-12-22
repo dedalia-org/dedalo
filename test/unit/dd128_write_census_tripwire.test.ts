@@ -248,10 +248,23 @@ interface CensusRow {
 const CENSUS: Record<string, CensusRow> = {
 	// --- CONSULTS ---------------------------------------------------------
 	// --- DELEGATES (the write door; measured by the matrix, DD128_PROBED) --
-	'src/core/api/handlers/dd_core_api.ts': {
+	// plan Q3.7: dd_core_api.ts became one module per action — the one row became
+	// the three write doors the derivation now finds (delete funnels through the
+	// record-delete door, a write door of its own row).
+	'src/core/api/handlers/dd_core_api/save.ts': {
 		verdict: 'delegates',
 		reason:
-			'the human save door delegates to authorizeRecordAccess (sectionFloor 0, the named exception), duplicate / delete of a named record to authorizeSectionRecord and create to authorizeSectionTarget — the rule is the write door’s pair half; the matrix’s dd_core_api:save DD1725 leg proves it.',
+			'the human save door delegates to authorizeRecordAccess (sectionFloor 0, the named exception) — the rule is the write door’s pair half; the matrix’s dd_core_api:save DD1725 leg proves it.',
+	},
+	'src/core/api/handlers/dd_core_api/create.ts': {
+		verdict: 'section-level',
+		reason:
+			'the human create door: authorizeSectionCreate on the SECTION, then createSectionRecord — a new, empty record; no component pair is in the request, so the per-component rule has nothing to judge.',
+	},
+	'src/core/api/handlers/dd_core_api/duplicate.ts': {
+		verdict: 'section-level',
+		reason:
+			'the human duplicate door: authorizeSectionRecord on the source record (write level) and authorizeRecordCreate on the section (the new-button predicate), then duplicateSectionRecord — a whole-record copy into a NEW record; no caller-supplied component pair exists to downgrade.',
 	},
 	'src/ai/mcp/tools/fields_write.ts': {
 		verdict: 'delegates',
@@ -842,7 +855,7 @@ describe('the dd128 write-door census is TOTAL', () => {
 	test('the derivation actually found doors (the scan is not silently empty)', () => {
 		// Without this, a broken walk() would make every assertion below vacuous.
 		expect(derived.length).toBeGreaterThan(20);
-		expect(derived).toContain('src/core/api/handlers/dd_core_api.ts');
+		expect(derived).toContain('src/core/api/handlers/dd_core_api/save.ts');
 	});
 
 	test('every derived write door has a census row', () => {

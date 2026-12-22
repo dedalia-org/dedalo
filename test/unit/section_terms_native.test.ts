@@ -257,13 +257,13 @@ describe('the term identity (RCZ-034)', () => {
 
 describe('get_section_terms is REWIRED onto normalizeTermLocators', () => {
 	const handlerSource = readFileSync(
-		join(REPO_ROOT, 'src/core/api/handlers/dd_core_api.ts'),
+		join(REPO_ROOT, 'src/core/api/handlers/dd_core_api/get_section_terms.ts'),
 		'utf-8',
 	);
 
 	test('the handler calls the extraction', () => {
 		expect(handlerSource).toMatch(
-			/import \{[^}]*\bnormalizeTermLocators\b[^}]*\} from '\.\/section_terms\.ts';/,
+			/import \{[^}]*\bnormalizeTermLocators\b[^}]*\} from '\.\.\/section_terms\.ts';/,
 		);
 		expect(handlerSource).toContain('normalizeTermLocators(rawLocators)');
 	});
@@ -278,7 +278,10 @@ describe('get_section_terms is REWIRED onto normalizeTermLocators', () => {
 			'SAFE_TIPO.test(sectionTipo)',
 			'batch exceeds cap',
 		]) {
-			expect(handlerSource, `re-inlined into dd_core_api.ts: ${marker}`).not.toContain(marker);
+			expect(
+				handlerSource,
+				`re-inlined into the get_section_terms handler: ${marker}`,
+			).not.toContain(marker);
 		}
 	});
 });

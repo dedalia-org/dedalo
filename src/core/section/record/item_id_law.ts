@@ -32,6 +32,12 @@
  *      id ALONE: its items are not translations, an id names one item across
  *      every language.
  *
+ *   C. (under the row lock, before the first allocation, `namedItemsOf`) the
+ *      ids the SAME save names are absorbed into the counter together with the
+ *      stored ones, so an id-less item of the save can never be minted an id a
+ *      later change of that save names (P3-29: absorbing only the stored value
+ *      before, and the written value after, left that window open).
+ *
  * Refusals are `request.invalid_data` with the component named. Pure.
  */
 
@@ -78,6 +84,19 @@ function itemsOfChange(change: ChangedDataItem): unknown[] {
 	if (change.action === 'set_data') return Array.isArray(change.value) ? change.value : [];
 	if (change.action === 'insert' || change.action === 'update') return [change.value];
 	return [];
+}
+
+/**
+ * LAW C — the items `changedData` WRITES that name an id (insert/update: the
+ * value; set_data: each item), for the counter to absorb before the save mints
+ * anything. Only written values: an update's or a remove's target (`change.id`)
+ * addresses a stored item, which the stored absorb already covers. The ids are
+ * law-A-checked by then (clientItemIdRefusal runs pre-transaction).
+ */
+export function namedItemsOf(changedData: readonly ChangedDataItem[]): unknown[] {
+	return changedData.flatMap((change) =>
+		itemsOfChange(change).filter((item) => !isUnnamed(idOfItem(item))),
+	);
 }
 
 /**

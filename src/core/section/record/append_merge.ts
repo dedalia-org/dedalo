@@ -62,6 +62,7 @@
 import { TAG_WIDTHS } from '../../components/component_text_area/tag_grammar.ts';
 import type { ImportAppendPolicy } from '../../components/types.ts';
 import { canonicalJson } from '../../concepts/canonical_json.ts';
+import { isJsonObject } from '../../concepts/guards.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { TC_PATTERN } from '../../resolve/tr_marks.ts';
 
@@ -205,7 +206,7 @@ export function resolveAppendedIdMap(plan: readonly AppendIdMapEntry[]): Map<str
 // ---------------------------------------------------------------------------
 
 function isObject(value: unknown): value is AppendItem {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
+	return isJsonObject(value);
 }
 
 function isAbsentId(id: unknown): boolean {

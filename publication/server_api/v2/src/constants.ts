@@ -37,6 +37,21 @@ export const DEFAULT_OFFSET = 0;
 // a client that asked for 5000 rows and quietly received 1000 would page through the
 // dataset wrong and never know.
 export const MAX_LIMIT = 1000;
+export const MAX_OFFSET = 100_000;
+
+/** Query DSL complexity bounds shared by REST, /batch, and MCP (SEC7-046, SEC7-175). */
+export const MAX_FILTERS = 25;
+export const MAX_IN_VALUES = 100;
+export const MAX_FILTER_VALUE_LENGTH = 1024;
+export const MAX_LIKE_LENGTH = 256;
+export const MAX_LIKE_WILDCARDS = 6;
+export const MAX_SORT_CLAUSES = 5;
+export const MAX_TIPO_LENGTH = 64;
+export const MAX_REQUEST_SCAN_CHARS = 2_000_000;
+export const MAX_FULLTEXT_TERMS = 20;
+export const MAX_FULLTEXT_WILDCARDS = 6;
+export const MIN_FULLTEXT_PREFIX_LENGTH = 2;
+export const MAX_FULLTEXT_PAREN_DEPTH = 3;
 
 // One /batch request fans out into at most this many sub-queries. It bounds the work a
 // single HTTP request can commission; the rate limiter separately charges the caller for

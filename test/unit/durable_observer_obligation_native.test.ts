@@ -43,7 +43,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import {
 	absorbComponentItemIds,
@@ -1028,6 +1028,7 @@ describe("K: ONE writer, at run time — every matrix_write door refuses matrix_
 			AGE_PRUNABLE_MATRIX_TABLES: 'data', // the prune allowlist
 			counterTableFor: 'pure', // a name derivation
 			counterFloorExpression: 'pure', // an SQL fragment builder (no statement)
+			carryCounterHighWaterMark: 'sql', // SEC7-224: matrix_counter / matrix_counter_dd only (no matrix row write)
 			registerTableWriteCapability: 'pure', // the registration, judged by its own legs
 			appendMatrixUpdateRow: 'sql', // its ONE fixed table, matrix_updates — takes none
 			asRawJsonText: 'reexport', // json_codec's marker

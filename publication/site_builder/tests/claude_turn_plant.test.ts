@@ -151,7 +151,7 @@ describe('P1 — the rendered argv names every configuration source', () => {
     expect(argv[at('--mcp-config') + 1]).toBe('/w/.builder/mcp.json');
     expect(argv[at('--disallowedTools') + 1]).toBe('Bash,WebFetch,WebSearch');
     expect(argv[at('--append-system-prompt') + 1]).toBe('b');
-    expect(argv[at('--resume') + 1]).toBe('r');
+    expect(argv).toContain('--resume=r');
     expect(argv.slice(-2)).toEqual(['--', 'x']);
     // ONE `--`, and every option is before it.
     expect(argv.filter(token => token === '--')).toEqual(['--']);

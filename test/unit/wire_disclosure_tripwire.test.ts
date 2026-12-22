@@ -58,18 +58,15 @@ import { join } from 'node:path';
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
 
-/** The one raw-exception spelling family, shared with error_taxonomy_tripwire A5/A6. */
-const RAW_EXCEPTION_TEXT =
-	/\b(?:error|err)\.message\b|String\(\s*(?:error|err)\s*\)|\((?:error|err) as Error\)\.message|\$\{\s*(?:error|err)\s*\}/;
-/**
- * A DedaloError's `.message` is its LOG field (dedalo_error.ts: "never the
- * wire" — a provider constructor names its api_key_env there); the sentence a
- * door may forward is `wireMessage(error)`. Reading `.message` off a caught
- * DedaloError to put it anywhere but a log line is the SEC-18 leak in its
- * second spelling (vision.ts's model resolver, `declineDetail`, `rejectedUpload`).
+/*
+ * The raw-text SPELLING pins this file used to hold (a regex over these doors' lines, and
+ * the `instanceof DedaloError ? error.message` pattern) are gone: the AST dataflow census
+ * (error_taxonomy_tripwire A5/A6, scripts/lib/raw_text_flow.ts) follows a caught value
+ * under any name through every route into data, over the whole corpus, at zero — and
+ * names these doors (RAW_TEXT_DOORS) so they can never fall out of it. What stays here is
+ * each door's OWN ruling (the typed skip channel, the vetted sentences) and the outcome
+ * legs named above.
  */
-const DEDALO_ERROR_LOG_FIELD =
-	/instanceof DedaloError\s*(?:\)\s*)?(?:\?|return)\s*(?:error|err)\.message/;
 
 /**
  * Two views of a source, same length as it: `code` with every comment blanked,
@@ -218,11 +215,6 @@ describe('no raw exception text reaches the caller', () => {
 			body,
 			'permissions_denied: <coordinates> on the wire enumerates records outside the caller’s scope',
 		).not.toMatch(/permissions_denied/);
-		// No raw exception text is pushed into ANY list in this door.
-		for (const line of body.split('\n')) {
-			if (!/\.push\(/.test(line)) continue;
-			expect(RAW_EXCEPTION_TEXT.test(line), `raw text pushed: ${line.trim()}`).toBe(false);
-		}
 		// The channel is typed: a closed reason vocabulary, with the denial code in it…
 		expect(source).toMatch(/export type BulkRevertSkipReason\s*=/);
 		expect(source).toMatch(/'out_of_scope'/);
@@ -420,10 +412,15 @@ describe('no raw exception text reaches the caller', () => {
 		// group's reportGroupFailure, extracted for the complexity cap): the
 		// helper's body is then held to the same law as an inline catch.
 		const helperBody = (block: string): string => {
-			const call = /^\s*([a-zA-Z_]\w*)\([^;]*\berror\b[^;]*\);/.exec(block);
-			if (call === null || /\bskip\(/.test(block)) return block;
-			const at = source.indexOf(`function ${call[1]}(`);
-			expect(at, `catch delegates to ${call[1]}, not found in the file`).toBeGreaterThan(0);
+			const directCall = /^\s*([a-zA-Z_]\w*)\([^;]*\berror\b[^;]*\);/.exec(block);
+			const outcomeCall =
+				/(\w+)\s*=\s*\{\s*kind:\s*'failed',\s*error\s*\};[\s\S]*?if\s*\(\1\.kind\s*!==\s*'ok'\)\s*\{\s*([a-zA-Z_]\w*)\([^;]*\1\.error/.exec(
+					block,
+				);
+			const name = directCall?.[1] ?? outcomeCall?.[2] ?? null;
+			if (name === null || /\bskip\(/.test(block)) return block;
+			const at = source.indexOf(`function ${name}(`);
+			expect(at, `catch delegates to ${name}, not found in the file`).toBeGreaterThan(0);
 			return source.slice(at, at + 1200);
 		};
 		for (const block of catchBlocks) {
@@ -432,7 +429,7 @@ describe('no raw exception text reaches the caller', () => {
 			expect(handled).not.toMatch(/push\(/);
 			expect(block).not.toMatch(/push\(/);
 		}
-		expect(catchBlocks.some((block) => /'failed',\s*inScope,/.test(block))).toBe(true);
+		expect(catchBlocks.some((block) => /'failed',\s*inScope,/.test(helperBody(block)))).toBe(true);
 	});
 
 	test('vision: a model that fails declines with a DELIBERATE sentence, the exception stays in the log (SEC-18)', () => {
@@ -440,10 +437,6 @@ describe('no raw exception text reaches the caller', () => {
 		const at = source.indexOf("reason: 'model_error'");
 		expect(at).toBeGreaterThan(0);
 		const block = source.slice(at, at + 400);
-		expect(
-			block,
-			'declined.detail reaches an ok:true payload verbatim (dd_identify_api) at read level 1',
-		).not.toMatch(RAW_EXCEPTION_TEXT);
 		expect(block).toMatch(/the server log records why/);
 		// the log line still carries the original
 		expect(source.slice(Math.max(0, at - 800), at)).toMatch(
@@ -458,11 +451,6 @@ describe('no raw exception text reaches the caller', () => {
 		expect(resolver.length).toBeGreaterThan(300);
 		const resolverBody = resolver.slice(0, resolver.indexOf('\n};') + 3);
 		expect(resolverBody).toMatch(/catch \(error\)/);
-		expect(resolverBody).not.toMatch(DEDALO_ERROR_LOG_FIELD);
-		for (const line of resolverBody.split('\n')) {
-			if (/console\./.test(line)) continue;
-			expect(RAW_EXCEPTION_TEXT.test(line), `raw text in the resolver: ${line.trim()}`).toBe(false);
-		}
 		expect(resolverBody).toMatch(
 			/instanceof ModelCatalogError\) return \{ ok: false, message: wireMessage\(error\) \}/,
 		);
@@ -491,10 +479,6 @@ describe('no raw exception text reaches the caller', () => {
 		expect(fn.slice(0, 1800)).toMatch(
 			/error instanceof DedaloError \? wireMessage\(error\) : null/,
 		);
-		expect(
-			fn.slice(0, 1800),
-			'a DedaloError’s .message is the log field (it may name a path); the wire sentence is wireMessage()',
-		).not.toMatch(DEDALO_ERROR_LOG_FIELD);
 		// The original still travels for the log.
 		expect(fn.slice(0, 1800)).toMatch(/cause: error/);
 	});
@@ -511,16 +495,6 @@ describe('no raw exception text reaches the caller', () => {
 		const helper = source.slice(source.indexOf('function declineDetail'));
 		const helperBody = helper.slice(0, helper.indexOf('\n}') + 2);
 		expect(helperBody).toMatch(/if \(error instanceof DedaloError\) return wireMessage\(error\);/);
-		expect(
-			helperBody,
-			'declineDetail forwarded ANY DedaloError’s log-only .message into an ok:true payload',
-		).not.toMatch(DEDALO_ERROR_LOG_FIELD);
-		for (const line of helperBody.split('\n')) {
-			if (/console\./.test(line)) continue;
-			expect(RAW_EXCEPTION_TEXT.test(line), `raw text in declineDetail: ${line.trim()}`).toBe(
-				false,
-			);
-		}
 	});
 
 	test('the switch that collapses the ladder announces itself at boot', () => {
@@ -545,24 +519,11 @@ describe('no raw exception text reaches the caller', () => {
 		expect(server).toMatch(/\[security\] MEDIA_DEV_ROUTE_ENABLED=true/);
 	});
 
-	test('anti-vacuity: every slice found its target, and the raw-text matcher fires', () => {
+	test('anti-vacuity: every slice found its target', () => {
 		expect(read('tools/tool_time_machine/server/bulk_revert.ts')).toContain(
 			'export async function toolTimeMachineBulkRevert',
 		);
 		expect(read('src/ai/identify/vision.ts')).toContain("reason: 'model_error'");
-		expect(RAW_EXCEPTION_TEXT.test('errors.push(`${x}: ${(error as Error).message}`)')).toBe(true);
-		expect(RAW_EXCEPTION_TEXT.test('detail: `did not answer: ${String(error)}`')).toBe(true);
-		expect(RAW_EXCEPTION_TEXT.test('detail: `the server log records why: ${error}`')).toBe(true);
-		expect(RAW_EXCEPTION_TEXT.test('skipped.push({ reason })')).toBe(false);
-		expect(DEDALO_ERROR_LOG_FIELD.test('error instanceof DedaloError ? error.message : null')).toBe(
-			true,
-		);
-		expect(
-			DEDALO_ERROR_LOG_FIELD.test('if (error instanceof DedaloError) return error.message;'),
-		).toBe(true);
-		expect(
-			DEDALO_ERROR_LOG_FIELD.test('error instanceof DedaloError ? wireMessage(error) : null'),
-		).toBe(false);
 		expect(read('src/core/media/ingest/upload_endpoint.ts')).toContain('function rejectedUpload');
 		expect(read('src/core/api/handlers/dd_identify_api.ts')).toContain('declineDetail');
 		expect(read('src/server.ts')).toContain("readEnv('DEDALO_DEBUG_API_ERRORS')");

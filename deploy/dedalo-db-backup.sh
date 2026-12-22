@@ -106,7 +106,7 @@
 #
 # Exit 0 only when a verified artifact exists under its final name (and the
 # series was pruned).
-set -u
+set -u # no -e: every failure is judged at its site (fail, the partial-dump trap) so nothing half-made keeps a final name
 
 DIR=''
 DIR_KEY=''

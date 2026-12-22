@@ -3455,11 +3455,45 @@ If the file already exists at start-up the engine probes it: when a live instanc
 it **refuses to start** rather than quietly steal the running server's socket; a leftover
 file from an unclean stop is removed.
 
+The socket is created with mode `0660`: the engine's account and the socket's group may
+connect, nobody else (`SERVER_UNIX_SOCKET_GROUP`).
+
 ```bash
 SERVER_UNIX_SOCKET="/run/dedalo/dedalo_ts.sock"
 ```
 
 *Default: /tmp/dedalo_ts.sock*
+
+---
+
+### Defining who may connect to the server socket
+
+SERVER_UNIX_SOCKET_GROUP `string (group name or numeric id)` (optional)
+
+The group whose members may connect to the engine's unix socket
+(`SERVER_UNIX_SOCKET`): the group the reverse proxy runs in. The socket is mode `0660`,
+so its owner (the engine) and this group can open it, and no other account on the host.
+
+Empty (**default**): the socket keeps the group it is created with — the service group under
+the installer's systemd unit (the web server is a member of it), the engine account's group in
+the container stack (the proxy container is added to it). Set it only when the proxy runs in
+another group. The group must exist (`/etc/group` or the host's name service — LDAP/sssd —
+or give the numeric gid) and hold the engine's account, unless it runs as root: otherwise the
+server refuses to start, because the proxy could not open the socket.
+
+Who can open the socket matters because the engine believes the `X-Forwarded-For` header
+that arrives over it (`TRUSTED_PROXY_TRANSPORT=socket`). Until 2026-12-20 the socket was
+world-writable: any local account could connect, write its own address into that header,
+escape the per-address login limit and put any address in an audit record. After binding, the
+engine checks who can reach the socket; if any account can (the mode could not be set, or the
+file sits under directories everyone can enter), the header is **not** believed and the
+start-up log says why.
+
+```bash
+SERVER_UNIX_SOCKET_GROUP=www-data
+```
+
+*Default: (empty)*
 
 ---
 
@@ -3475,11 +3509,12 @@ it. It is trustworthy only because a proxy is known to have rewritten it — so 
 on one transport and ignored on the other, and on the other the connection's own peer
 address is used instead.
 
-* `socket` (**default**) — the unix socket (`SERVER_UNIX_SOCKET`), which only the local
-  reverse proxy can open. This is the documented production topology.
-* `tcp` — a proxy really does stand in front of `SERVER_TCP_PORT`. Set this ONLY when
-  that is true: on a port a browser reaches directly, it lets any client choose its own
-  address.
+* `socket` (**default**) — the unix socket (`SERVER_UNIX_SOCKET`), which only the engine's
+  account and the socket's group can open (`SERVER_UNIX_SOCKET_GROUP`). This is the
+  documented production topology. A socket any local account can open is not believed.
+* `tcp` — a proxy really does stand in front of `SERVER_TCP_PORT`. The header is believed
+  only from the peers listed in `TRUSTED_PROXY_ADDRESSES`; with none listed, the server
+  refuses to start.
 * `none` — never read the header. Every request is attributed to its peer address. The
   unix socket has none: there, every request is `local`, which is no address, so the
   per-address login and recovery limits do not apply to it (the per-account ones still do).
@@ -3497,6 +3532,27 @@ TRUSTED_PROXY_TRANSPORT=socket
 ```
 
 *Default: socket*
+
+---
+
+### Defining the reverse proxy in front of the TCP listener
+
+TRUSTED_PROXY_ADDRESSES `array (addresses or CIDR blocks)` (optional)
+
+With `TRUSTED_PROXY_TRANSPORT=tcp` only: the address or addresses of the reverse proxy in
+front of `SERVER_TCP_PORT`. The `X-Forwarded-For` header is believed only on a connection
+that comes from one of them; from any other peer the connection's own address is used. Each
+entry is an address (`127.0.0.1`, `::1`) or a CIDR block (`10.0.0.0/24`). An IPv4 peer
+reported in its IPv6-mapped form (`::ffff:127.0.0.1`) matches its IPv4 entry.
+
+With `tcp` and no entry, or with an entry that is neither an address nor a block, the server
+refuses to start. Ignored for the other transports.
+
+```bash
+TRUSTED_PROXY_ADDRESSES=127.0.0.1,::1
+```
+
+*Default: []*
 
 ---
 
@@ -3700,6 +3756,32 @@ DEDALO_ACCESS_LOG=false
 ```
 
 *Default: false*
+
+---
+
+### Choosing the log line format
+
+DEDALO_LOG_FORMAT `text | json`
+
+How the engine writes its log events — errors, refusals, degraded optional services, slow
+requests — to the service log.
+
+- `text` (the default): one line per event, `[<subsystem>] <event> key=value … [req <id>]`,
+  easy to read at a terminal and with `journalctl`.
+- `json`: one JSON object per line, with `ts`, `severity`, `subsystem`, `event`,
+  `request_id` and the same fields — for a log shipper or `jq`.
+
+Either way, every value a request can influence is made safe before it is written: a line break or
+a terminal control character in it is escaped, so one event is always exactly one line, a long value
+is cut and marked, and a web address is logged as its scheme and host only. The access log
+(`DEDALO_ACCESS_LOG`) is JSON whatever this is set to. Any value other than `text` or `json`
+stops the server at start, naming this key.
+
+```bash
+DEDALO_LOG_FORMAT=text
+```
+
+*Default: text*
 
 ---
 
@@ -5488,6 +5570,29 @@ DEDALO_RAG_EMBEDDING_ENDPOINT="http://127.0.0.1:8085"
 
 ---
 
+### Declaring an embedding service external
+
+DEDALO_RAG_EMBEDDING_EGRESS `string`
+
+Whether the embedding service counts as outside your premises. With the default
+`address`, its **address** decides: this machine (`127.0.0.1`, `localhost`, `[::1]`) or an
+address literal on your private network (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`)
+is local; a public address and any DNS name are external.
+
+Set `external` when the endpoint is local but only FORWARDS the text elsewhere — a gateway on
+this machine that relays to a vendor. The declaration can only make the service external, never
+local. An external service receives record text only under
+`DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT`, and never that of a section on
+`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`. Any other value is treated as `address`.
+
+```bash
+DEDALO_RAG_EMBEDDING_EGRESS="address"
+```
+
+*Default: address*
+
+---
+
 ### Defining the embedding model
 
 DEDALO_RAG_EMBEDDING_MODEL `string`
@@ -5552,6 +5657,39 @@ DEDALO_RAG_ENABLED=true
 
 ---
 
+### Allowing record text to reach external semantic-search models
+
+DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT `bool`
+
+This parameter decides whether the text of your records may be sent to a semantic-search
+model that runs **outside your institution** — the embedding service that indexes record text
+(`DEDALO_RAG_EMBEDDING_ENDPOINT`) and the language model that writes grounded answers
+(`DEDALO_RAG_LLM_ENDPOINT`).
+
+Where a model runs is decided by its endpoint **address**, never by a provider name: a loopback
+address (`127.0.0.1`, `localhost`) or a private-network address literal (`10.x`,
+`172.16–31.x`, `192.168.x`, `fc00::/7`) is on your premises; a public address, a shared
+carrier address, or any DNS name is not — only an address proves where a request goes, so name a
+model on your own network by its IP address.
+
+With the default `false`, a model on your premises receives everything, and an outside model
+receives no record text at all: the indexer withholds every document before the embedding call
+(it is counted as `rag_index_egress_withheld`), and `ask` refuses rather than send a passage.
+A question a user types is the user's own words and always reaches the configured model. Set it
+to `true` to let outside models receive record text, minus whatever you list in
+`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`.
+
+After changing this value, re-index (`rag_drain --reindex`): records withheld earlier are not
+queued again by themselves.
+
+```bash
+DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=false
+```
+
+*Default: false*
+
+---
+
 ### Defining sections forbidden to external providers
 
 DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS `string[]`
@@ -5577,6 +5715,28 @@ DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS=oh1,rsc45
 ```
 
 *Default: (unset)*
+
+---
+
+### Declaring the answering model external
+
+DEDALO_RAG_LLM_EGRESS `string`
+
+Whether the language model that writes grounded answers (`DEDALO_RAG_LLM_ENDPOINT`)
+counts as outside your premises. With the default `address`, its **address** decides, exactly
+as for the embedding service (`DEDALO_RAG_EMBEDDING_EGRESS`): a model on this machine or on a
+private-network address literal is local and may read every passage; a public address or a DNS
+name is external, and passages of restricted sections are withheld from it.
+
+Set `external` when the endpoint is local but forwards the prompt elsewhere (a gateway to a
+vendor). The declaration can only make the model external, never local. Any other value is
+treated as `address`.
+
+```bash
+DEDALO_RAG_LLM_EGRESS="address"
+```
+
+*Default: address*
 
 ---
 

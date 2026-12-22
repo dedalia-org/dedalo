@@ -55,8 +55,8 @@ import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
+import { trimChars, trimEndChars } from '../../config/linear_text.ts';
 import { readMediaAccessMode, readString } from '../../config/readers.ts';
-import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeAllSync } from '../files/durable.ts';
 import { type BoundedDirLister, openBoundedDirLister } from '../publication_host/bounded_dir.ts';
@@ -122,7 +122,9 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // the engine writes — the SVG envelope folder, the av transcription tier and the
 // config-named subtitles / web folders (type_folders.ts) — so a bucket named like one of
 // them under a private tier is no longer served through Rule B's gap.
-export const TEMPLATE_VERSION = 8;
+// 9 (SEC7-006/032): case-insensitive nginx MEDIA-03 map regexes (`~*`) so uppercase
+// .SVG/.XML/.XSL/.XSLT extensions cannot bypass quarantine headers on case-insensitive mounts.
+export const TEMPLATE_VERSION = 9;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;
@@ -1658,14 +1660,14 @@ export function buildNginxMap(): string {
 		'# order and an envelope is also an `.svg`. Getting this order wrong sends every',
 		'# server-generated envelope down the attachment branch and blanks the edit view.',
 		'map $uri $dedalo_svg_disposition {',
-		`\t"~${imageEnvelopePcre()}"  "";`,
-		`\t"~${svgQuarantinePcre()}"  "${SVG_QUARANTINE_DISPOSITION}";`,
+		`\t"~*${imageEnvelopePcre()}"  "";`,
+		`\t"~*${svgQuarantinePcre()}"  "${SVG_QUARANTINE_DISPOSITION}";`,
 		'\tdefault                    "";',
 		'}',
 		'',
 		'map $uri $dedalo_svg_csp {',
-		`\t"~${imageEnvelopePcre()}"  "${SVG_ENVELOPE_CSP}";`,
-		`\t"~${svgQuarantinePcre()}"  "${SVG_QUARANTINE_CSP}";`,
+		`\t"~*${imageEnvelopePcre()}"  "${SVG_ENVELOPE_CSP}";`,
+		`\t"~*${svgQuarantinePcre()}"  "${SVG_QUARANTINE_CSP}";`,
 		'\tdefault                    "";',
 		'}',
 		'',

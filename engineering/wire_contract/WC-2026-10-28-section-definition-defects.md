@@ -26,3 +26,16 @@
   keeps the old relation until the vendored release (`install/import/ontology/`) is refreshed.
   Open: drop the label relations from dd1559 / dd1561 (now ignored by the engine).
 - **Gate reconciliation:** TS-only. No parity fixture lists dd1500 / dd1560 / rsc370.
+
+## Addendum 2026-12-20 — the resolver refuses at the source (P2-11, plan Q5.1)
+
+`getMatrixTableFromTipo` now answers only a name in the closed section-store set (a matrix record
+table, or the section log store `matrix_time_machine` for dd15), branded `SectionTableName`. A
+section whose `matrix_table` names anything else (`matrix_structurations`, `dd_ontology`, a table
+of another subsystem) is refused THERE with this entry's code: `ontology.invalid_node` (503),
+message naming the section and the table — the same answer the assembler gave, now reached by
+every record door (read, write, tree, counters), not only search. Before, a door other than the
+search assembler got the raw name and failed in SQL (`relation … does not exist`, 500) or read a
+non-record table. The doors that CLASSIFY sections (counter audit, restore-day counter reconcile,
+orphan sweep census) read `getSectionTableVerdict` and name or skip such a section instead.
+Gates: `section_definition_defects_native` #3, `machine_name_outcome_native` (P2-11 leg).

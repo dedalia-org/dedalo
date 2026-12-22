@@ -44,7 +44,7 @@ const embed_groups_cache = new Map()
 /**
 * IS_SEMANTIC_ENABLED
 * Server-declared capability (page_globals.ai_capabilities.semantic, built by
-* src/ai/capabilities.ts). True only when the server has a REAL embedding model
+* src/ai/api/capabilities.ts). True only when the server has a REAL embedding model
 * configured (sidecar provider + endpoint) — the deterministic hash fallback is
 * not a model and never counts. A missing key counts as HIDDEN.
 *

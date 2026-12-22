@@ -21,14 +21,18 @@
  * the pointing sections' related_list components are dumped per locator.
  */
 
-import type { Ddo } from '../../concepts/ddo.ts';
 import { configOwnerOf } from '../../concepts/emit_row.ts';
+import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import type { StoredSectionId } from '../../concepts/locator.ts';
 import { clampClientLimit } from '../../concepts/sqo.ts';
 import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { buildDataItem, type DataItem, EmissionContext } from '../../resolve/component_data.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
+import {
+	findInverseReferenceWindowBounded,
+	resolveBreakdownOwnerCap,
+} from '../../search/search_related.ts';
 import type { RelatedListDdo } from '../../section/related_list.ts';
 import { assertEmissionScoped } from '../../security/scope_ledger.ts';
 import { depthBoundNotice, MAX_DDO_DEPTH } from '../element_node.ts';
@@ -211,7 +215,7 @@ async function emitOwnConfigIndexData(
 	await portalResolver.emitDdoItems({
 		...context,
 		record: syntheticRecord,
-		ddo: { ...ddo, limit } as Ddo,
+		ddo: { ...ddo, limit },
 		...(unreadable.size > 0 ? { existenceOnlyTargets: unreadable } : {}),
 		...(await indexRecordWithholding()),
 	});
@@ -223,7 +227,7 @@ async function emitOwnConfigIndexData(
 
 /** Decides the configured index's raw page limit by mode: ddo limit → list-cell limit → list default (list), ddo limit → edit limit (edit). */
 async function ownConfigRawLimit(
-	ddo: Ddo,
+	ddo: GoverningDdo,
 	ddoMode: string,
 	config: RelationIndexConfig,
 ): Promise<number> {
@@ -317,7 +321,7 @@ async function emitRelatedListChildren(
 					section_tipo: pointingSection,
 					parent: ddo.tipo,
 					mode: plan.mode,
-				} as Ddo,
+				},
 				[],
 				targetRecord,
 				{ section_tipo: pointingSection, section_id: recordId },
@@ -825,6 +829,26 @@ async function emitRelationIndexData(
  * 'related_list', row/parent stamped with the TARGET record (row_section_id =
  * target id, parent_tipo = the pointing section tipo).
  */
+/** Clamp a client offset against the bounded hub owner cap (DEC-07/READ-4 + SEC7-024). */
+function boundedHubOffset(offset: number, ownerCap: number): number | null {
+	const safe = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+	return safe > ownerCap ? null : safe;
+}
+
+/** Read a bounded inverse-reference window, returning empty when offset exceeds the owner cap. */
+async function readBoundedIndexWindow(
+	filter: { type: string; section_tipo: string; section_id: StoredSectionId },
+	limit: number,
+	offset: number,
+	sectionTipos: string[] | 'all',
+) {
+	const safeOffset = boundedHubOffset(offset, resolveBreakdownOwnerCap([filter]));
+	if (safeOffset === null) {
+		return { hits: [], total: 0, totalIsLowerBound: false, sections: [] };
+	}
+	return findInverseReferenceWindowBounded(filter, { limit, offset: safeOffset, sectionTipos });
+}
+
 export async function readRelationIndexData(
 	tipo: string,
 	sectionTipo: string,
@@ -842,16 +866,11 @@ export async function readRelationIndexData(
 	 */
 	nodes?: ElementNodeRegistry,
 ): Promise<DataItem[]> {
-	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	const filter = { type: config.relationType, section_tipo: sectionTipo, section_id: sectionId };
 	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
-	const counted = await findInverseReferenceWindowBounded(filter, {
-		limit,
-		offset,
-		sectionTipos: config.targetSections,
-	});
+	const counted = await readBoundedIndexWindow(filter, limit, offset, config.targetSections);
 	const page = counted.hits;
 	if (page.length === 0) return [];
 
@@ -960,7 +979,7 @@ async function readOwnConfigIndexData<Hit extends { section_tipo: string }>(
 		rawText: {},
 	};
 	await portalResolver.emitDdoItems({
-		ddo: { tipo, section_tipo: sectionTipo, mode, limit } as Ddo,
+		ddo: { tipo, section_tipo: sectionTipo, mode, limit },
 		ddoMap: [],
 		record: syntheticRecord,
 		row: { section_tipo: sectionTipo, section_id: Number(sectionId) },
@@ -1092,7 +1111,7 @@ async function emitPoolEntry(
 				section_tipo: entry.sectionTipo,
 				parent: tipo,
 				mode: plan.mode,
-			} as Ddo,
+			},
 			[],
 			targetRecord,
 			{ section_tipo: entry.sectionTipo, section_id: entry.sectionId },

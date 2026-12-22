@@ -82,8 +82,12 @@ import { PINNED_IDENTITY, withInstallerIdentity } from '../helpers/installer_ide
  * RCY-288 — the ONE home of the unknown-outcome replay law) is imported by
  * component_common.js; depth unchanged. Folding it into another boot module
  * to keep 35 would game the count, not shrink the boot.
+ * 36 → 37 by OWNER ruling 2026-12-20: core/common/js/lifecycle.js (Q7.1 —
+ * the ONE home of instance lifetime scopes) is imported by common.js and
+ * instances.js; depth unchanged (5). Same reason as 2026-12-12: a real boot
+ * dependency; folding it into another module would game the count.
  */
-const BOOT_MODULES = 36;
+const BOOT_MODULES = 37;
 /** Discovery levels: serial round-trips before the last module is known. */
 const BOOT_DEPTH = 5;
 /** Subresources the HTML declares besides the module entry. */

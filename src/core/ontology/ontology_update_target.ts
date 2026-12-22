@@ -20,6 +20,7 @@
 
 import { cpSync, statSync } from 'node:fs';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import type { ReportEntry } from '../errors/report_issue.ts';
 import {
 	confinedPath,
 	copySanityCheck,
@@ -187,7 +188,7 @@ export async function stageOntologyFiles(
 	files: readonly OntologyUpdateFile[],
 	target: UpdateTarget,
 	dirs: { ioPath: string; stagingDir: string },
-): Promise<{ staged: StagedFile[]; messages: string[] } | { errors: string[]; msg?: string }> {
+): Promise<{ staged: StagedFile[]; messages: string[] } | { errors: ReportEntry[]; msg?: string }> {
 	const { isLocal, configuredOrigin } = target;
 	const { ioPath, stagingDir } = dirs;
 	const messages: string[] = [];
@@ -253,7 +254,7 @@ async function stageLocalFile(
 	file: OntologyUpdateFile,
 	ioPath: string,
 	gzPath: string,
-): Promise<{ errors: string[]; msg: string } | null> {
+): Promise<{ errors: ReportEntry[]; msg: string } | null> {
 	const expectedBasename = `${file.tld}.copy.gz`;
 	const source = confinedPath(ioPath, expectedBasename);
 	if (source === null || !statSafe(source)) {

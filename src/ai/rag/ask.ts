@@ -232,6 +232,39 @@ function buildContext(passages: RagPassageHit[]): string {
 	return passages.map((p, i) => `\n[source_${i}]\n${p.snippet ?? ''}\n`).join('');
 }
 
+async function hasRestrictedContributor(
+	passage: RagPassageHit,
+	contributorEgress: NonNullable<AskDeps['contributorEgress']>,
+): Promise<boolean> {
+	const contributors = passage.contributors ?? [];
+	// SEC7-123: fail closed on rag: group chunks carrying an empty contributor list.
+	if (contributors.length === 0) {
+		return passage.component_tipo.startsWith('rag:');
+	}
+	for (const contributor of contributors) {
+		if (contributor === passage.section_tipo) continue; // host already checked
+		if ((await contributorEgress(contributor)) === 'restricted') {
+			return true;
+		}
+	}
+	return false;
+}
+
+async function hasRestrictedPassage(fitted: RagPassageHit[], deps: AskDeps): Promise<boolean> {
+	for (const passage of fitted) {
+		if ((await deps.egress(passage.section_tipo, passage.section_id)) === 'restricted') {
+			return true;
+		}
+		if (
+			deps.contributorEgress !== undefined &&
+			(await hasRestrictedContributor(passage, deps.contributorEgress))
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Run the full ask pipeline. A throw is reserved for the LLM transport (the caller
  * maps it to a `generation_failed` envelope); the grounding refusal and every gate
@@ -262,23 +295,7 @@ export async function runAsk(req: AskRequest, deps: AskDeps): Promise<AskResult>
 	//    external generation globally disabled ⇒ 'restricted'). A group chunk's
 	//    CONTRIBUTORS (sections whose deep-resolved text was embedded into it)
 	//    are checked with the same live policy.
-	let hasRestricted = false;
-	for (const passage of fitted) {
-		if ((await deps.egress(passage.section_tipo, passage.section_id)) === 'restricted') {
-			hasRestricted = true;
-			break;
-		}
-		if (deps.contributorEgress !== undefined) {
-			for (const contributor of passage.contributors ?? []) {
-				if (contributor === passage.section_tipo) continue; // host already checked
-				if ((await deps.contributorEgress(contributor)) === 'restricted') {
-					hasRestricted = true;
-					break;
-				}
-			}
-			if (hasRestricted) break;
-		}
-	}
+	const hasRestricted = await hasRestrictedPassage(fitted, deps);
 
 	// 6. provider selection — ENFORCE the egress gate. Restricted content must
 	//    never reach an off-box provider: when `llm` egresses externally and any

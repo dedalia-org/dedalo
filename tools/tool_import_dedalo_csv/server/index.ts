@@ -28,6 +28,7 @@ import type { ImportAppendPolicy } from '../../../src/core/components/types.ts';
 import { AUDIT_TIPOS, BULK_PROCESS_TIPOS } from '../../../src/core/concepts/section.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { sanitizeSegment } from '../../../src/core/media/ingest/add_file.ts';
 import { assertMediaMounted, ensureMediaDir } from '../../../src/core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
@@ -38,6 +39,7 @@ import { isFrameMainOfSlot } from '../../../src/core/relations/dataframe_slots.t
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import { resolveInside } from '../../../src/core/security/path_confinement.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
 import { importCeilingLimits } from '../../../src/core/tools/import_ceiling.ts';
@@ -93,6 +95,22 @@ function invalidRequest(message: string): DedaloError {
 	return new DedaloError('request.invalid_options', { message, publicMessage: message });
 }
 
+/** The tool's name — the `[subsystem]` of its report issues' log lines. */
+const TOOL_NAME = 'tool_import_dedalo_csv';
+
+/**
+ * A file refused or failed as a whole, as its `files[].errors` entry: a REPORT
+ * ISSUE (P2-23) naming the file — a typed refusal keeps its code and public
+ * sentence, anything else is `tool.action_failed`; the thrown text is logged.
+ */
+function fileIssue(error: unknown, fileName: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: TOOL_NAME,
+		subject: fileName,
+		code: 'tool.action_failed',
+	});
+}
+
 /**
  * MEDIA_PATH unset. An OPERATOR fact (the import dir hangs off the media root),
  * not a caller one — registry English on the wire, the sentence in the log.
@@ -127,15 +145,50 @@ interface CsvWorkerReply<T> {
 	result?: T;
 	analysis?: T;
 	refusal?: string;
-	error?: string;
+	/** An engine fault: the thrown VALUE (structured clone keeps name, message, stack) — never text. */
+	error?: unknown;
 }
 
 /**
  * Run ONE CSV parse in a fresh worker (audit S3-42): startup is milliseconds
  * against multi-second parses, and no idle thread lingers. The parse charges
  * THE IMPORT CEILING (import_ceiling.ts) with this process's configured bounds;
- * a refusal comes back typed (request.invalid_data, the operator's sentence).
+ * a refusal comes back typed (request.invalid, the operator's public sentence).
  */
+/** Maximum number of CSV files allowed in a user's import directory and listing (SEC7-039). */
+export const MAX_CSV_IMPORT_FILES = 64;
+/** Cross-request CSV worker concurrency ceilings (SEC7-039). */
+export const MAX_CSV_WORKERS_GLOBAL = 2;
+export const MAX_CSV_WORKERS_PER_USER = 1;
+/** Per-worker parse/analysis wall-clock timeout (SEC7-039). */
+export const CSV_WORKER_TIMEOUT_MS = 30_000;
+
+let activeCsvWorkersGlobal = 0;
+const activeCsvWorkersByUser = new Map<number, number>();
+
+type ReleaseCsvWorkerSlot = () => void;
+
+function acquireCsvWorkerSlot(userId: number): ReleaseCsvWorkerSlot {
+	const userActive = activeCsvWorkersByUser.get(userId) ?? 0;
+	if (userActive >= MAX_CSV_WORKERS_PER_USER || activeCsvWorkersGlobal >= MAX_CSV_WORKERS_GLOBAL) {
+		throw new DedaloError('rate.limited', {
+			message: `tool_import_dedalo_csv: CSV worker concurrency limit reached (global ${activeCsvWorkersGlobal}/${MAX_CSV_WORKERS_GLOBAL}, user ${userActive}/${MAX_CSV_WORKERS_PER_USER})`,
+			coordinates: { tool: TOOL_NAME, user_id: userId },
+		});
+	}
+	activeCsvWorkersGlobal += 1;
+	activeCsvWorkersByUser.set(userId, userActive + 1);
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		activeCsvWorkersGlobal = Math.max(0, activeCsvWorkersGlobal - 1);
+		const cur = (activeCsvWorkersByUser.get(userId) ?? 1) - 1;
+		if (cur <= 0) activeCsvWorkersByUser.delete(userId);
+		else activeCsvWorkersByUser.set(userId, cur);
+	};
+}
+
 function runCsvWorker<T>(
 	message: {
 		text: string;
@@ -145,25 +198,73 @@ function runCsvWorker<T>(
 		keepRows?: number;
 	},
 	pick: (reply: CsvWorkerReply<T>) => T,
+	signal?: AbortSignal,
+	userId?: number,
 ): Promise<T> {
+	if (signal?.aborted) {
+		return Promise.reject(
+			new DedaloError('request.invalid', {
+				message: 'CSV worker cancelled before start',
+				publicMessage: 'The request was cancelled.',
+			}),
+		);
+	}
+	const releaseSlot = userId !== undefined ? acquireCsvWorkerSlot(userId) : () => {};
 	const worker = newCsvWorker();
+	let settled = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let abortHandler: (() => void) | undefined;
 	return new Promise<T>((resolvePromise, rejectPromise) => {
+		abortHandler = (): void => {
+			if (settled) return;
+			settled = true;
+			worker.terminate();
+			rejectPromise(
+				new DedaloError('request.invalid', {
+					message: 'CSV worker aborted by client disconnect',
+					publicMessage: 'The request was cancelled.',
+				}),
+			);
+		};
+		timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			worker.terminate();
+			rejectPromise(
+				new DedaloError('rate.limited', {
+					message: `CSV worker exceeded timeout of ${CSV_WORKER_TIMEOUT_MS}ms`,
+					coordinates: { tool: TOOL_NAME, label: message.label },
+				}),
+			);
+		}, CSV_WORKER_TIMEOUT_MS);
+		timer.unref?.();
+		signal?.addEventListener('abort', abortHandler, { once: true });
 		worker.onmessage = (event: MessageEvent) => {
+			if (settled) return;
+			settled = true;
 			const reply = event.data as CsvWorkerReply<T>;
 			if (reply.refusal !== undefined) rejectPromise(csvRefusal(reply.refusal));
-			else if (reply.error !== undefined) rejectPromise(new Error(reply.error));
+			// re-raised AS the value: the request's one catch logs it, the wire answers the registered body
+			else if (reply.error !== undefined) rejectPromise(reply.error);
 			else resolvePromise(pick(reply));
 		};
 		worker.onerror = (event: ErrorEvent) => {
+			if (settled) return;
+			settled = true;
 			rejectPromise(new Error(String(event.message ?? 'csv worker failed')));
 		};
 		worker.postMessage({ ...message, limits: importCeilingLimits() });
-	}).finally(() => worker.terminate());
+	}).finally(() => {
+		if (timer !== undefined) clearTimeout(timer);
+		if (abortHandler !== undefined) signal?.removeEventListener('abort', abortHandler);
+		releaseSlot();
+		worker.terminate();
+	});
 }
 
 /** The worker's operator refusal, re-raised typed on this thread. */
 function csvRefusal(sentence: string): DedaloError {
-	return new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+	return new DedaloError('request.invalid', { message: sentence, publicMessage: sentence });
 }
 
 /**
@@ -171,10 +272,18 @@ function csvRefusal(sentence: string): DedaloError {
  * the rows), or only the first `keepRows` of them (validate_import's sample: the
  * whole file is still read and judged in the worker, only the prefix crosses).
  */
-function parseCsvOffLoop(text: string, label: string, keepRows?: number): Promise<CsvParseResult> {
+function parseCsvOffLoop(
+	text: string,
+	label: string,
+	keepRows?: number,
+	signal?: AbortSignal,
+	userId?: number,
+): Promise<CsvParseResult> {
 	return runCsvWorker<CsvParseResult>(
 		{ text, label, keepRows },
 		(reply) => reply.result ?? { rows: [], unterminatedEnclosureRow: null },
+		signal,
+		userId,
 	);
 }
 
@@ -187,10 +296,14 @@ function analyzeCsvOffLoop(
 	text: string,
 	label: string,
 	delimiter?: string,
+	signal?: AbortSignal,
+	userId?: number,
 ): Promise<CsvAnalysis | null> {
 	return runCsvWorker<CsvAnalysis | null>(
 		{ text, delimiter, analyze: true, label },
 		(reply) => reply.analysis ?? null,
+		signal,
+		userId,
 	);
 }
 
@@ -214,9 +327,26 @@ function importDir(userId: number): string {
 }
 
 /** Confine a user-supplied file name inside the import dir (no traversal). */
-function safeImportFile(dir: string, fileName: string): string {
+function safeImportFile(dir: string, fileName: string, mustExist = false): string {
+	// SEC7-149: single-segment non-dot .csv basename only (rejects traversal, dotfiles, 'deleted', target===dir).
+	if (
+		fileName === '' ||
+		fileName === '.' ||
+		fileName === '..' ||
+		fileName.startsWith('.') ||
+		fileName.toLowerCase() === 'deleted' ||
+		/[/\\\0]/.test(fileName) ||
+		!fileName.toLowerCase().endsWith('.csv')
+	) {
+		throw invalidRequest('invalid file name');
+	}
 	const target = resolve(dir, fileName);
-	if (target !== dir && !target.startsWith(dir + sep)) throw invalidRequest('invalid file name');
+	if (target === dir || !target.startsWith(dir + sep)) throw invalidRequest('invalid file name');
+	if (mustExist || existsSync(target)) {
+		const real = resolveInside(dir, fileName, { realpath: true });
+		if (real === null || real === dir) throw invalidRequest('invalid file name');
+		return real;
+	}
 	return target;
 }
 
@@ -235,7 +365,10 @@ async function foreignColumnErrors(
 	known?: ReadonlySet<string>,
 ): Promise<string[]> {
 	const mapped = plannedColumnsOf(columns);
-	const foreign = known ?? (await foreignColumnTipos(columns, sectionTipo, principal));
+	let foreign = known;
+	if (foreign === undefined) {
+		foreign = await foreignColumnTipos(columns, sectionTipo, principal);
+	}
 	return mapped
 		.filter((column) => foreign.has(column.tipo))
 		.map(
@@ -340,26 +473,80 @@ const AUDIT_TIPO_SET: ReadonlySet<string> = new Set(Object.values(AUDIT_TIPOS));
  * (resolveDataTipo — the alias target for a component_alias). Refused: the section_id record key, the audit tipos, and
  * every model whose registry `importAppend` policy is `{refuse}` (media,
  * single-choice/opaque, derived). A model with no policy at all (not a
- * registered component) is refused with the registry's own sentence — loud,
- * never a silent replace.
+ * registered component) is refused with a fixed sentence and its report issue
+ * (the registry's own text is logged, P2-23) — loud, never a silent replace.
  */
-function appendRefusal(tipo: string, model: string, dataTipo: string = tipo): string | null {
+function appendRefusal(tipo: string, model: string, dataTipo: string = tipo): AppendRefusal | null {
 	if (tipo === 'section_id' || model === 'component_section_id' || model === 'section_id') {
-		return 'the section_id column is the record key; it cannot be appended to';
+		return { reason: 'the section_id column is the record key; it cannot be appended to' };
 	}
 	// BOTH tipos: a component_alias of an audit tipo stores into the audit
 	// tipo's slot (resolveDataTipo), so it is that audit field.
 	const audit = [tipo, dataTipo].find((candidate) => AUDIT_TIPO_SET.has(candidate));
 	if (audit !== undefined) {
-		return `'${audit}' is a record audit field (created/modified by/date); it cannot be appended to`;
+		return {
+			reason: `'${audit}' is a record audit field (created/modified by/date); it cannot be appended to`,
+		};
 	}
-	let policy: ImportAppendPolicy;
+	const policy = registryAppendPolicy(model);
+	if (typeof policy !== 'object') return null;
+	return 'reason' in policy ? policy : { reason: policy.refuse };
+}
+
+/**
+ * Why an append is refused: a fixed sentence, plus — when the refusal is an
+ * engine fault (the registry has no policy for the model) — its REPORT ISSUE
+ * (P2-23: the registry's own text goes to the log, never the report).
+ */
+interface AppendRefusal {
+	readonly reason: string;
+	readonly error?: ReportIssue;
+}
+
+/** The model's registry append policy, or — none registered, an engine fault, logged — its refusal. */
+function registryAppendPolicy(model: string): ImportAppendPolicy | AppendRefusal {
 	try {
-		policy = getImportAppendPolicy(model);
+		return getImportAppendPolicy(model);
 	} catch (error) {
-		return (error as Error).message;
+		return {
+			reason: `'${model}' has no import append policy in the component registry`,
+			error: reportIssue(error, { subsystem: TOOL_NAME, subject: model }),
+		};
 	}
-	return typeof policy === 'object' ? policy.refuse : null;
+}
+
+/** A mapped column's refusal (a DERIVED model in any mode, or a refused append), or null. */
+interface ColumnRefusal extends AppendRefusal {
+	readonly derived: boolean;
+}
+
+/** A mapped column's mode verdict; a refusal's engine fault rides as its report issue. */
+function columnModeReport(
+	column: Omit<ColumnModeReport, 'refused' | 'error'>,
+	refusal: ColumnRefusal | null,
+): ColumnModeReport {
+	const report: ColumnModeReport = { ...column, refused: refusal?.reason ?? null };
+	if (refusal?.error !== undefined) report.error = refusal.error;
+	return report;
+}
+
+/** The refusal line of one column, e.g. `Column 3 ('Title' → test52, component_x): append refused — …`. */
+function columnRefusalLine(report: ColumnModeReport, refusal: ColumnRefusal): string {
+	const what = refusal.derived ? 'refused' : 'append refused';
+	return `Column ${report.index} ('${report.column}' → ${report.tipo}, ${report.model}): ${what} — ${refusal.reason}`;
+}
+
+/** The refusal of a column mapped to `mapTo` (server-resolved `model`, data tipo `dataTipo`), or null. */
+function columnRefusal(
+	mapTo: string,
+	model: string,
+	mode: ImportMode,
+	dataTipo: string,
+): ColumnRefusal | null {
+	if (isDerivedModel(model)) return { reason: derivedRefusal(model), derived: true };
+	if (mode !== 'append') return null;
+	const append = appendRefusal(mapTo, model, dataTipo);
+	return append === null ? null : { ...append, derived: false };
 }
 
 /**
@@ -514,7 +701,15 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// A conversion is NOT a read error (see the report contract in
 	// import_csv_execute.ts): it travels in its own channel at every door.
 	const notices: string[] = [];
-	for (const name of readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv'))) {
+	const allCsvNames = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv'));
+	if (allCsvNames.length > MAX_CSV_IMPORT_FILES) {
+		notices.push(
+			`Showing the first ${MAX_CSV_IMPORT_FILES} of ${allCsvNames.length} CSV files (limit ${MAX_CSV_IMPORT_FILES}). Delete processed files to list the rest.`,
+		);
+	}
+	const signal = ctx.clientSignal ?? ctx.signal;
+	for (const name of allCsvNames.slice(0, MAX_CSV_IMPORT_FILES)) {
+		if (signal?.aborted) break;
 		try {
 			// DATA-09: decode DELIBERATELY (convert or refuse), never `Bun.file().text()`
 			// — that is a fatal:false UTF-8 decode, and every byte it cannot read becomes
@@ -523,15 +718,20 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// validate_import / import_files, so what previews here will import.
 			const decoded = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
 			if (decoded.notice !== null) notices.push(decoded.notice);
-			const analysis = await analyzeCsvOffLoop(decoded.text, name);
+			const analysis = await analyzeCsvOffLoop(decoded.text, name, undefined, signal, ctx.userId);
 			if (analysis === null) {
 				errors.push(`error reading file: ${name}`);
-				filesInfo.push({ dir, name, read_error: `error reading file: ${name}` });
+				// SEC7-151: return media-root-relative dir, never absolute MEDIA_PATH.
+				filesInfo.push({
+					dir: `import/files/${ctx.userId}`,
+					name,
+					read_error: `error reading file: ${name}`,
+				});
 				continue;
 			}
 			const arColumnsMap = await resolveHeaderColumnMaps(analysis.header, name);
 			filesInfo.push({
-				dir,
+				dir: `import/files/${ctx.userId}`,
 				name,
 				n_records: analysis.n_records,
 				n_columns: analysis.n_columns,
@@ -541,6 +741,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				sample_data_errors: analysis.sample_data_errors,
 			});
 		} catch (error) {
+			if (error instanceof DedaloError && error.code === 'rate.limited') throw error;
 			// The read refusals (readIngestTextFile) are DedaloErrors carrying a vetted
 			// public sentence (oversized, not text, damaged); anything else is a raw
 			// filesystem message — LOGGED (it embeds absolute paths, SEC-17), never on
@@ -563,7 +764,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// be removed from the UI at all. The entry carries no column analysis;
 			// `read_error` is the sentence and the client renders a delete-only card.
 			// WC-2026-11-13-csv-staged-file-read-error-card.
-			filesInfo.push({ dir, name, read_error: sentence });
+			filesInfo.push({ dir: `import/files/${ctx.userId}`, name, read_error: sentence });
 		}
 	}
 	// `errors` is the per-file read problem list — payload, not a failed request
@@ -577,7 +778,7 @@ async function deleteCsvFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	const fileName = String(ctx.options.file_name ?? '');
 	if (fileName === '') throw invalidRequest('Missing file_name');
 	const dir = importDir(ctx.userId);
-	const target = safeImportFile(dir, fileName);
+	const target = safeImportFile(dir, fileName, true);
 	if (!existsSync(target) || !statSync(target).isFile()) {
 		throw new DedaloError('tool.target_not_found', {
 			coordinates: { tool: 'tool_import_dedalo_csv', file: fileName },
@@ -586,7 +787,9 @@ async function deleteCsvFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	}
 	const deletedDir = resolve(dir, 'deleted');
 	ensureMediaDir(deletedDir, { mode: 0o775 });
-	renameSync(target, resolve(deletedDir, `${Date.now()}_${fileName}`));
+	const dest = resolveInside(deletedDir, `${Date.now()}_${fileName}`);
+	if (dest === null || dest === deletedDir) throw invalidRequest('invalid file name');
+	renameSync(target, dest);
 	return ok({ deleted: fileName }, { requestId: toolRequestId(ctx) });
 }
 
@@ -639,6 +842,13 @@ async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse
 	}
 	assertStagedCsvSize(staged, fileName);
 	const dir = importDir(ctx.userId);
+	const existingCsvCount = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv')).length;
+	if (existingCsvCount >= MAX_CSV_IMPORT_FILES) {
+		throw new DedaloError('request.invalid', {
+			message: `tool_import_dedalo_csv: import dir reached max ${MAX_CSV_IMPORT_FILES} CSV files`,
+			publicMessage: `Too many CSV files in your import folder (max ${MAX_CSV_IMPORT_FILES}). Delete processed files first.`,
+		});
+	}
 	renameSync(staged, safeImportFile(dir, fileName));
 	return ok({ file_name: fileName }, { requestId: toolRequestId(ctx) });
 }
@@ -673,6 +883,8 @@ interface ColumnModeReport {
 	mode: ImportMode;
 	/** Why the append is refused (the whole file is refused with it), or null. */
 	refused: string | null;
+	/** The engine fault behind `refused`, when it is one (a report issue — never its text). */
+	error?: ReportIssue;
 }
 
 /** The resolved column plan + the per-column mode verdicts. */
@@ -781,7 +993,9 @@ async function resolveMappedColumns(
 		// entry (replace — the planner's key — or a refused append).
 		if (entry.model === 'section_id' || entry.model === 'component_section_id') {
 			const reason =
-				mode === 'append' ? (appendRefusal('section_id', 'component_section_id') as string) : null;
+				mode === 'append'
+					? (appendRefusal('section_id', 'component_section_id')?.reason ?? null)
+					: null;
 			if (reason !== null) {
 				refusals.push(`Column ${i} ('${headerCell}'): append refused — ${reason}`);
 			}
@@ -832,16 +1046,13 @@ async function resolveMappedColumns(
 		// bytes no read serves (or, for component_relation_children, re-parent
 		// records from a cell). Its append policy's reason says what to import
 		// instead (user decision 2026-09-27: refuse, import the child's parent).
-		const derived = isDerivedModel(model) ? derivedRefusal(model) : null;
-		const refused = derived ?? (mode === 'append' ? appendRefusal(mapTo, model, dataTipo) : null);
-		if (derived !== null) {
-			refusals.push(`Column ${i} ('${headerCell}' → ${mapTo}, ${model}): refused — ${derived}`);
-		} else if (refused !== null) {
-			refusals.push(
-				`Column ${i} ('${headerCell}' → ${mapTo}, ${model}): append refused — ${refused}`,
-			);
-		}
-		modes.push({ index: i, column: headerCell, tipo: mapTo, model, mode, refused });
+		const refusal = columnRefusal(mapTo, model, mode, dataTipo);
+		const report = columnModeReport(
+			{ index: i, column: headerCell, tipo: mapTo, model, mode },
+			refusal,
+		);
+		if (refusal !== null) refusals.push(columnRefusalLine(report, refusal));
+		modes.push(report);
 		const translatable = await getTranslatableByTipo(mapTo);
 		columns.push({
 			tipo: mapTo,
@@ -916,6 +1127,7 @@ async function readCsvRows(
 	fileName: string,
 	/** Keep only this many rows (the header included); absent = all. */
 	keepRows?: number,
+	signal?: AbortSignal,
 ): Promise<{
 	rows: string[][];
 	notices: string[];
@@ -934,7 +1146,7 @@ async function readCsvRows(
 	// whole file and clones the rows it keeps back to this thread (all of them for
 	// import_files; validate_import keeps its sample — keepRows).
 	const decoded = await readIngestTextFile(target, fileName, CSV_INGEST_MAX_BYTES);
-	const parsed = await parseCsvOffLoop(decoded.text, fileName, keepRows);
+	const parsed = await parseCsvOffLoop(decoded.text, fileName, keepRows, signal, userId);
 	assertCsvHeaderWidth(parsed.rows[0] ?? [], fileName);
 	assertCsvStructure(parsed, fileName);
 	const rows = parsed.rows;
@@ -988,6 +1200,63 @@ async function resolveColumnLabels(
  */
 const VALIDATE_SAMPLE_ROWS = 20;
 
+/** Build the per-file error entry when validate_import fails before reporting a plan. */
+function failedValidateReport(
+	fileName: string,
+	sectionTipo: string,
+	error: unknown,
+	distinct: DistinctImportFile,
+): Record<string, unknown> {
+	return {
+		ok: false,
+		file: fileName,
+		section_tipo: sectionTipo,
+		errors: [fileIssue(error, fileName)],
+		notices: repeatedFileNotice(distinct, 'validated'),
+		failed: [],
+		warnings: [],
+		columns: [],
+	};
+}
+
+/** Collect truncated sample conform errors and row-key issues from a validation plan. */
+function collectValidationIssues(plan: Awaited<ReturnType<typeof planCsvImport>>): {
+	failed: ImportRowIssue[];
+	warnings: unknown[];
+} {
+	const issues = plan.flatMap((record) =>
+		record.columns.flatMap((column) =>
+			column.conform.errors.map((error) => ({
+				...error,
+				msg:
+					typeof error.msg === 'string' && error.msg.length > 256
+						? `${error.msg.slice(0, 253)}...`
+						: error.msg,
+				data:
+					typeof error.data === 'string' && error.data.length > 256
+						? `${error.data.slice(0, 253)}...`
+						: error.data,
+				row: record.row,
+			})),
+		),
+	);
+	const warnings = plan.flatMap((record) =>
+		record.columns.flatMap((column) =>
+			column.conform.warnings.map((warning) => ({ ...warning, row: record.row })),
+		),
+	);
+	const keyIssues: ImportRowIssue[] = plan
+		.filter((record) => record.keyError !== null)
+		.map((record) => ({
+			section_id: 0,
+			component_tipo: '',
+			msg: `the row would be SKIPPED — ${record.keyError}`,
+			data: null,
+			row: record.row,
+		}));
+	return { failed: [...issues, ...keyIssues], warnings };
+}
+
 async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 	const files = Array.isArray(ctx.options.files) ? (ctx.options.files as CsvImportFile[]) : [];
 	if (files.length === 0) throw invalidRequest('Missing files');
@@ -1001,29 +1270,23 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 		try {
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
-			// Only the rows the sample needs cross from the worker (RCY-018 follow-up):
-			// the worker still reads and judges the WHOLE file (structure, the import
-			// ceiling, the row count), so the preflight refuses what the import would.
 			const { rows, notices, rowsTotal, planCeiling } = await readCsvRows(
 				ctx.userId,
 				fileName,
 				1 + VALIDATE_SAMPLE_ROWS,
+				ctx.clientSignal ?? ctx.signal,
 			);
 			notices.push(...repeatedFileNotice(distinct, 'validated'));
 			const header = rows[0] as string[];
-
 			const errors: string[] = [];
 			const columnsMap = Array.isArray(current.ar_columns_map)
 				? (current.ar_columns_map as (CsvColumnMapEntry | null)[])
 				: [];
 			const { columns, modes, refusals } = await resolveMappedColumns(header, columnsMap, errors);
-			// A refused append is a FILE refusal at import time — report it as one.
 			errors.push(...refusals);
 
-			// Every mapped target must be a component of THIS section (PHP verify_csv_map).
 			const foreign = await foreignColumnTipos(columns, sectionTipo, ctx.principal);
 			errors.push(...(await foreignColumnErrors(columns, sectionTipo, ctx.principal, foreign)));
-
 			const mapped = columns.filter(
 				(column) => column !== null && column.model !== 'component_section_id',
 			);
@@ -1032,48 +1295,15 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				errors.push('The CSV has no section_id column — rows cannot be matched to records');
 			}
 
-			// Dry-run the conform over a sample: this is what catches a wrong date order
-			// or a decimal separator, which no map check can see.
-			// A column the map check REFUSED (foreign to the section) is not conformed:
-			// the import would refuse the file, and its model is the caller's pick
-			// (RCZ-008). The sample plan charges the file's ceiling.
 			const sample = rows.slice(1, 1 + VALIDATE_SAMPLE_ROWS);
 			const planColumns = columns.map((column) =>
 				column !== null && foreign.has(column.tipo) ? null : column,
 			);
 			const plan = await planCsvImport(sample, planColumns, sectionTipo, 2, planCeiling);
-			// Frame membership (RCX-235) over the sampled rows — what import_files refuses whole.
 			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
-			const issues = plan.flatMap((record) =>
-				record.columns.flatMap((column) =>
-					column.conform.errors.map((error) => ({ ...error, row: record.row })),
-				),
-			);
-			const sampleWarnings = plan.flatMap((record) =>
-				record.columns.flatMap((column) =>
-					column.conform.warnings.map((warning) => ({ ...warning, row: record.row })),
-				),
-			);
-			// The KEY the planner could not read (DATA-22). The import SKIPS such a
-			// row, so a preflight that ignores it validates a file that will write
-			// nothing — the blindness this door existed to remove.
-			const keyIssues: ImportRowIssue[] = plan
-				.filter((record) => record.keyError !== null)
-				.map((record) => ({
-					section_id: 0,
-					component_tipo: '',
-					msg: `the row would be SKIPPED — ${record.keyError}`,
-					data: null,
-					row: record.row,
-				}));
+			const { failed, warnings } = collectValidationIssues(plan);
 
-			const failed = [...issues, ...keyIssues];
 			result.push({
-				// The encoding notice is REPORTED, never a verdict: a file we converted
-				// is importable, and the operator has to be told what we did with it —
-				// blocking the run instead would only hide the conversion behind a retry.
-				// It rides `notices`, not `errors`: those two words mean different
-				// things to the panel and to a caller reading `ok`.
 				ok: errors.length === 0 && failed.length === 0,
 				file: fileName,
 				section_tipo: sectionTipo,
@@ -1082,28 +1312,13 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				errors,
 				notices,
 				failed,
-				warnings: sampleWarnings,
-				// Per imported column: its write mode and, for an append, the refusal.
+				warnings,
 				columns: modes,
 			});
 		} catch (error) {
-			// EVERY door refusal arrives here — including the structural ones
-			// (assertCsvStructure) and an undecodable upload — and each is reported
-			// with its own sentence, which is the operator's repair instruction.
-			result.push({
-				ok: false,
-				file: fileName,
-				section_tipo: sectionTipo,
-				errors: [(error as Error).message],
-				notices: repeatedFileNotice(distinct, 'validated'),
-				failed: [],
-				warnings: [],
-				columns: [],
-			});
+			result.push(failedValidateReport(fileName, sectionTipo, error, distinct));
 		}
 	}
-	// A validation REPORT is a successful answer whatever it says: `ready` is the
-	// verdict, `files` the per-file detail the panel renders.
 	const ready = result.every((file) => file.ok === true);
 	return ok(
 		{
@@ -1115,6 +1330,30 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 		},
 		{ requestId: toolRequestId(ctx) },
 	);
+}
+
+/** Build the per-file error report entry when reading/importing a CSV file throws. */
+function failedCsvFileReport(
+	fileName: string,
+	sectionTipo: string,
+	bulkProcessId: number | null,
+	error: unknown,
+	distinct: DistinctImportFile,
+): ImportFileReport {
+	return {
+		ok: false,
+		file: fileName,
+		section_tipo: sectionTipo,
+		bulk_process_id: bulkProcessId,
+		created: [],
+		updated: [],
+		failed: [],
+		warnings: [],
+		errors: [fileIssue(error, fileName)],
+		notices: repeatedFileNotice(distinct, 'imported'),
+		rows_total: 0,
+		ms: 0,
+	};
 }
 
 /**
@@ -1169,7 +1408,12 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				warnings: 0,
 			} satisfies ImportProgressFrame);
 
-			const { rows, notices, planCeiling } = await readCsvRows(ctx.userId, fileName);
+			const { rows, notices, planCeiling } = await readCsvRows(
+				ctx.userId,
+				fileName,
+				undefined,
+				ctx.clientSignal ?? ctx.signal,
+			);
 			notices.push(...repeatedFileNotice(distinct, 'imported'));
 			const header = rows[0] as string[];
 
@@ -1229,22 +1473,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			report.push(fileReport);
 		} catch (error) {
-			report.push({
-				ok: false,
-				file: fileName,
-				section_tipo: sectionTipo,
-				bulk_process_id: bulkProcessId,
-				created: [],
-				updated: [],
-				failed: [],
-				warnings: [],
-				errors: [(error as Error).message],
-				// A file refused at the door (unreadable bytes, a shape we cannot map)
-				// never reached a read notice — only the batch's own (a repeated listing).
-				notices: repeatedFileNotice(distinct, 'imported'),
-				rows_total: 0,
-				ms: 0,
-			});
+			report.push(failedCsvFileReport(fileName, sectionTipo, bulkProcessId, error, distinct));
 		}
 	}
 

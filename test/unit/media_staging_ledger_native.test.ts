@@ -495,9 +495,10 @@ describe('RCZ-031 the background staging sweeper', () => {
 	});
 
 	test('10. the serving process starts it, once, unconditionally inside the serving-boot guard', () => {
-		// Judged on the AST (comments are not nodes): exactly one startStagingSweeper()
-		// call in server.ts, and between it and the `if (!smokeBoot)` guard only blocks —
-		// no other `if`, conditional, loop, function or `&&`.
+		// Judged on the AST (comments are not nodes): server.ts calls
+		// startUploadStagingSweeper() once, unconditionally inside `if (!smokeBoot)`,
+		// and that phase helper binds startStagingSweeper from staging_gc.ts and calls
+		// it unconditionally.
 		const source = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
 		const program = parse(source, { sourceType: 'module', plugins: ['typescript'] })
 			.program as unknown as AstNode;
@@ -507,7 +508,7 @@ describe('RCZ-031 the background staging sweeper', () => {
 			if (
 				node.type === 'CallExpression' &&
 				callee?.type === 'Identifier' &&
-				callee.name === 'startStagingSweeper'
+				callee.name === 'startUploadStagingSweeper'
 			) {
 				found.push(ancestors);
 			}
@@ -522,8 +523,46 @@ describe('RCZ-031 the background staging sweeper', () => {
 		expect(at, 'an enclosing `if`').toBeGreaterThan(-1);
 		// THEN branch, never `else` (which would run in a smoke boot only)
 		expect(ancestors[at - 1], 'the call is in the guard’s consequent').toBe(guard.consequent);
-		// …and the name is BOUND to staging_gc's export in that very block
-		const block = ancestors[1] as AstNode & { body: AstNode[] };
+		expect(
+			source.slice(guard.test.start, guard.test.end),
+			'the nearest `if` is the serving-boot guard',
+		).toBe('!smokeBoot');
+		const between = ancestors.slice(0, at).map((node) => node.type);
+		expect(
+			between.every(
+				(type) =>
+					type === 'AwaitExpression' || type === 'ExpressionStatement' || type === 'BlockStatement',
+			),
+			`only await/block statements between the call and the guard (got ${between.join(' < ')})`,
+		).toBe(true);
+
+		const phaseSource = readFileSync(
+			join(import.meta.dir, '../../src/core/boot/phases/security_and_hooks.ts'),
+			'utf8',
+		);
+		const phaseProgram = parse(phaseSource, { sourceType: 'module', plugins: ['typescript'] })
+			.program as unknown as AstNode;
+		const phaseCalls: (readonly AstNode[])[] = [];
+		walkAst(phaseProgram, [], (node, nodeAncestors) => {
+			const callee = node.callee as AstNode | undefined;
+			if (
+				node.type === 'CallExpression' &&
+				callee?.type === 'Identifier' &&
+				callee.name === 'startStagingSweeper'
+			) {
+				phaseCalls.push(nodeAncestors);
+			}
+		});
+		expect(phaseCalls).toHaveLength(1);
+		const phaseAncestors = [...(phaseCalls[0] ?? [])].reverse();
+		expect(phaseAncestors[0]?.type, 'the call is a statement of its own').toBe(
+			'ExpressionStatement',
+		);
+		expect(
+			phaseAncestors.some((node) => node.type === 'IfStatement'),
+			'no conditional inside startUploadStagingSweeper',
+		).toBe(false);
+		const block = phaseAncestors[1] as AstNode & { body: AstNode[] };
 		const importsSweeper = block.body.some((statement) => {
 			const declaration = (statement.declarations as AstNode[] | undefined)?.[0];
 			const init = declaration?.init as AstNode | undefined;
@@ -540,19 +579,9 @@ describe('RCZ-031 the background staging sweeper', () => {
 					nameOf(property.key) === 'startStagingSweeper' &&
 					nameOf(property.value) === 'startStagingSweeper',
 			);
-			return specifier === './core/media/ingest/staging_gc.ts' && binds;
+			return specifier === '../../media/ingest/staging_gc.ts' && binds;
 		});
 		expect(importsSweeper, 'startStagingSweeper bound from staging_gc.ts in its block').toBe(true);
-		expect(
-			source.slice(guard.test.start, guard.test.end),
-			'the nearest `if` is the serving-boot guard',
-		).toBe('!smokeBoot');
-		const between = ancestors.slice(0, at).map((node) => node.type);
-		expect(between[0], 'the call is a statement of its own').toBe('ExpressionStatement');
-		expect(
-			between.every((type) => type === 'ExpressionStatement' || type === 'BlockStatement'),
-			`only blocks between the call and the guard (got ${between.join(' < ')})`,
-		).toBe(true);
 	});
 
 	test('11. the upload ROUTE never walks the install (the sweep it used to run is the sweeper’s)', async () => {

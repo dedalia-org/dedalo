@@ -17,6 +17,7 @@ export function parseNumisbidsSaleId(rawUrl: string): string | null {
 		const match = url.pathname.match(/^\/sale\/(\d+)/);
 		return match?.[1] ?? null;
 	} catch {
+		// swallow:probe unparseable URL yields no numisbids sale id
 		return null;
 	}
 }
@@ -36,6 +37,7 @@ export function parseNumisbidsLotUrl(rawUrl: string): { saleId: string; lotNumbe
 		if (saleId === undefined || lotNumber === undefined) return null;
 		return { saleId, lotNumber };
 	} catch {
+		// swallow:probe unparseable URL yields no numisbids lot
 		return null;
 	}
 }

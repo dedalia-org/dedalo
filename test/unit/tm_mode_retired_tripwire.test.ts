@@ -85,7 +85,7 @@ const EXEMPT_SITES: readonly ExemptSite[] = [
 		reason: 'pickReadSource itself — the ROW SOURCE selector, the surviving meaning of the token',
 	},
 	{
-		file: 'src/core/api/handlers/dd_core_api.ts',
+		file: 'src/core/api/handlers/dd_core_api/read.ts',
 		contains: 'rqo.sqo as',
 		reason:
 			'the read-activity skip tests the ROW SOURCE, so a history read never appends a dd542 Activity row',

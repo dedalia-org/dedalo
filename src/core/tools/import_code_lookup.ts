@@ -616,13 +616,13 @@ export interface CodedRecord {
 
 /** The refusal of a batch whose identifiers cannot each name one record. */
 function batchRefusal(sentence: string): DedaloError {
-	return new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+	return new DedaloError('request.invalid', { message: sentence, publicMessage: sentence });
 }
 
 /**
  * The ONE record `codes` (one identifier's spellings) name — each matched
  * EXACTLY in `target` — or null for none. Two spellings held by two different
- * records refuse (`request.invalid_data`): they name none of them. Two holders
+ * records refuse (`request.invalid`): they name none of them. Two holders
  * of one spelling refuse from the lookup itself (`resource.conflict`).
  */
 export async function findSectionIdByCodes(

@@ -25,10 +25,10 @@
  *   save_global_table_data :2477) → SectionPlan.globalTables (global_tables.ts).
  *
  * SECURITY: every database/table/column name that will reach a SQL target
- * goes through requireSqlIdentifier (spec §8.3) AT COMPILE TIME — a violation
- * is a loud PlanCompileError surfaced by `validate`, never a runtime
- * surprise. File-format (rdf/xml/markdown) labels are kept VERBATIM: names
- * like 'nmo:TypeSeriesItem' or 'skos:prefLabel' are XML/RDF identities, not
+ * goes through the requireSqlIdentifier grammar (spec §8.3; sqlIdentifierOf
+ * below) AT COMPILE TIME — a violation is a loud PlanCompileError surfaced by
+ * `validate`, never a runtime surprise. File-format (rdf/xml/markdown) labels
+ * are kept VERBATIM: names like 'nmo:TypeSeriesItem' or 'skos:prefLabel' are XML/RDF identities, not
  * SQL identifiers, and never reach a SQL string.
  *
  * UNINSTALLED ONTOLOGY PACKAGES (spec §4.1): a ddo (or field) tipo whose TLD has
@@ -72,11 +72,16 @@ import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { getFlatValueFamily, storesRelationLocators } from '../../core/components/registry.ts';
 import { getPopulatedTlds } from '../../core/db/dd_ontology.ts';
+import {
+	elementServiceName,
+	SERVICE_NAME_GRAMMAR,
+} from '../../core/diffusion_bridge/service_name.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import { getTldFromTipo } from '../../core/ontology/tld.ts';
 import { resolveDataframeSlotTipos } from '../../core/relations/dataframe_slots.ts';
+import { reportFailureText } from '../report_line.ts';
 import { RdfNamespaceTable } from '../resolve/rdf_graph_ir.ts';
 import { secretValuePublicationRefusal } from '../resolve/secret_value_refusal.ts';
 import {
@@ -91,7 +96,7 @@ import {
 	type GlobalTableCarrier,
 	globalTableElementErrors,
 } from './global_tables.ts';
-import { requireSqlIdentifier } from './identifier.ts';
+import { isValidSqlIdentifier, sanitizeSqlName } from './identifier.ts';
 import {
 	compileRdfElement,
 	compileRdfSection,
@@ -190,6 +195,26 @@ export interface CompileOptions {
 	 * field-local failure policy can be pinned without a database.
 	 */
 	resolveModelByTipo?: ModelResolver;
+}
+
+/**
+ * An ontology label as the SQL identifier it publishes under, or the compile
+ * diagnostic saying why it cannot be one. The same sanitizer + grammar as the
+ * requireSqlIdentifier chokepoint (core/db/sql_identifier.ts); the sentence is
+ * AUTHORED HERE and names only the operator's own label — a compile report never
+ * carries a caught exception's text (P2-23).
+ */
+function sqlIdentifierOf(
+	label: string,
+	role: 'database' | 'table' | 'column',
+): { name: string } | { problem: string } {
+	const sanitized = sanitizeSqlName(label);
+	if (isValidSqlIdentifier(sanitized)) return { name: sanitized };
+	return {
+		problem:
+			`Invalid ${role} identifier ${JSON.stringify(label)} (sanitized: ${JSON.stringify(sanitized)}) — ` +
+			'diffusion target names must sanitize to ^[a-z][a-z0-9_]{0,63}$ (fix the ontology node label)',
+	};
 }
 
 /** Operator-facing lines for a plan's field-local degradations (run report). */
@@ -861,12 +886,12 @@ async function compileFieldPlan(
 	// label (XML/RDF names like 'skos:prefLabel' are not SQL identifiers).
 	let columnName = label;
 	if (sqlTarget && !excludeColumn) {
-		try {
-			columnName = requireSqlIdentifier(label, 'column');
-		} catch (error) {
-			diagnostics.errors.push(`field '${fieldTipo}': ${(error as Error).message}`);
+		const identifier = sqlIdentifierOf(label, 'column');
+		if ('problem' in identifier) {
+			diagnostics.errors.push(`field '${fieldTipo}': ${identifier.problem}`);
 			return null;
 		}
+		columnName = identifier.name;
 	}
 
 	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(fieldTipo), sectionTipo);
@@ -1001,11 +1026,9 @@ async function carrierColumnsOf(
 	for (const childTipo of node.directChildrenTipos) {
 		const child = await tree.index.nodeOf(childTipo);
 		if (child === null || child.properties?.exclude_column) continue;
-		try {
-			columns.push(requireSqlIdentifier(nameOrLabelOf(child) ?? '', 'column'));
-		} catch {
-			// an unusable label fails that carrier's own compile, loudly, there
-		}
+		const identifier = sqlIdentifierOf(nameOrLabelOf(child) ?? '', 'column');
+		// an unusable label fails that carrier's own compile, loudly, there
+		if ('name' in identifier) columns.push(identifier.name);
 	}
 	return columns;
 }
@@ -1023,14 +1046,14 @@ async function compileSectionPlan(
 	const label = tableNode.label ?? '';
 	let tableName = label;
 	if (sqlTarget) {
-		try {
-			tableName = requireSqlIdentifier(label, 'table');
-		} catch (error) {
+		const identifier = sqlIdentifierOf(label, 'table');
+		if ('problem' in identifier) {
 			diagnostics.errors.push(
-				`section '${sectionTipo}' (table node '${tableNode.tipo}'): ${(error as Error).message}`,
+				`section '${sectionTipo}' (table node '${tableNode.tipo}'): ${identifier.problem}`,
 			);
 			return null;
 		}
+		tableName = identifier.name;
 	} else if (label === '') {
 		diagnostics.errors.push(
 			`section '${sectionTipo}' (table node '${tableNode.tipo}'): empty table label`,
@@ -1187,9 +1210,7 @@ export async function compileElementPlan(
 	}
 
 	// Format + service name from properties->diffusion (validate :482-510).
-	const diffusionProperties = elementNode.properties?.diffusion as
-		| { type?: string; service_name?: string }
-		| undefined;
+	const diffusionProperties = elementNode.properties?.diffusion as { type?: string } | undefined;
 	const format = diffusionProperties?.type ?? '';
 	if (!KNOWN_FORMATS.has(format)) {
 		diagnostics.errors.push(
@@ -1197,7 +1218,8 @@ export async function compileElementPlan(
 				`(expected one of: ${[...KNOWN_FORMATS].join(', ')})`,
 		);
 	}
-	const serviceName = diffusionProperties?.service_name ?? null;
+	// Q5.2: the ONE judge both publish and the delete/reconcile doors read (service_name.ts).
+	const serviceName = elementServiceName(elementNode.properties);
 	const sqlTarget = TABLE_FORMATS.has(format);
 
 	// Target address: MariaDB database for sql/socrata (identifier chokepoint),
@@ -1210,28 +1232,26 @@ export async function compileElementPlan(
 				'unable to resolve database name (define a database or database_alias child)',
 			);
 		} else {
-			try {
-				target = { kind: 'table', database: requireSqlIdentifier(databaseLabel, 'database') };
-			} catch (error) {
-				diagnostics.errors.push((error as Error).message);
-			}
+			const identifier = sqlIdentifierOf(databaseLabel, 'database');
+			if ('problem' in identifier) diagnostics.errors.push(identifier.problem);
+			else target = { kind: 'table', database: identifier.name };
 		}
 	} else if (KNOWN_FORMATS.has(format)) {
-		if (serviceName === null || serviceName === '') {
+		if (serviceName.kind === 'absent') {
 			diagnostics.errors.push(
 				`missing properties->diffusion->service_name (required for ${format} file paths)`,
 			);
-		} else if (!/^[A-Za-z0-9_-]{1,64}$/.test(serviceName)) {
+		} else if (serviceName.kind === 'invalid') {
 			// DIFF-D (2026-07-28 audit): serviceName becomes a filesystem DIRECTORY
 			// segment (writers/files.ts formatTargetDir), so a `../../..`-style label
 			// would escape the diffusion files root on write/unlink. The 'sql' branch
 			// already ran requireSqlIdentifier; the file branch had only an
 			// empty-check. Reject at compile/validate time (loud, before any run).
 			diagnostics.errors.push(
-				`invalid properties->diffusion->service_name ${JSON.stringify(serviceName)} — must match ^[A-Za-z0-9_-]{1,64}$`,
+				`invalid properties->diffusion->service_name ${JSON.stringify(serviceName.raw)} — must match ${SERVICE_NAME_GRAMMAR.source}`,
 			);
 		} else {
-			target = { kind: 'files', serviceName };
+			target = { kind: 'files', serviceName: serviceName.name };
 		}
 	}
 
@@ -1333,7 +1353,7 @@ export async function compileElementPlan(
 		planId: `${elementTipo}:r${currentOntologyRevision()}`,
 		elementTipo,
 		format,
-		serviceName,
+		serviceName: serviceName.kind === 'valid' ? serviceName.name : null,
 		target,
 		sections,
 		recursion: { maxLevels },
@@ -1459,6 +1479,13 @@ export async function validateElementPlan(
 				degradations: error.compileDegradations,
 			};
 		}
-		return { result: null, errors: [String(error)], warnings: [], degradations: [] };
+		// Not a compile verdict (a lookup that threw): the thrown value goes to the log,
+		// the report carries the registered sentence (P2-23).
+		const failure = reportFailureText(error, {
+			subsystem: 'diffusion',
+			code: 'diffusion.plan_compile_failed',
+			coordinates: { element: elementTipo },
+		});
+		return { result: null, errors: [failure], warnings: [], degradations: [] };
 	}
 }

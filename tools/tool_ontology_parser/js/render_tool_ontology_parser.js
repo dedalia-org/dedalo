@@ -42,18 +42,20 @@
 	import {filter_ontologies} from './ontologies_filter.js'
 	// the ONE failure test + payload accessor + text resolver (envelope v2)
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {error_text, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {append_linked_text, parse_record_address, render_record_link} from './record_links.js'
 
 // SEC-031: helper to render API messages safely. Splits on `<br>` literals and emits
 // text nodes so api_response.msg / errors / ar_msg cannot inject HTML/script when
 // they include user-supplied filenames, ontology codes, or backend error fragments.
-const _render_msg_lines = (target, lines) => {
+// Exported for its client gate (a report issue renders as its text line).
+export const _render_msg_lines = (target, lines) => {
 	target.replaceChildren()
 	const arr = Array.isArray(lines) ? lines : [String(lines ?? '')]
 	arr.forEach((line, i) => {
 		if (i > 0) target.appendChild(document.createElement('br'))
-		const parts = String(line ?? '').split(/<br\s*\/?>/i)
+		// a line is a sentence or a report issue (label first + request id, P2-23)
+		const parts = report_issue_text(line).split(/<br\s*\/?>/i)
 		parts.forEach((part, j) => {
 			if (j > 0) target.appendChild(document.createElement('br'))
 			if (part.length) target.appendChild(document.createTextNode(part))

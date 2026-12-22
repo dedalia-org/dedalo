@@ -228,7 +228,7 @@ const targetOf = (role: Role): number => mustGet(roleTargets.get(role), role);
 beforeAll(async () => {
 	await assertTestDatabase('tm_two_lanes_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	// STRUCTURE FLOOR: each main declares exactly its slot.
 	for (const main of [L, X, P, N, TP]) {
 		expect(await resolveDataframeSlotTipos(main.tipo)).toEqual([main.slot]);

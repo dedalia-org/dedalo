@@ -52,6 +52,7 @@ import {
 	closeSync,
 	existsSync,
 	fsyncSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
@@ -71,6 +72,7 @@ import {
 	MARKER_PURPOSE,
 	MARKER_SCHEMA,
 	MARKER_TABLE,
+	realLanePath,
 	SUITE_MARIADB_MARKER_FILE,
 	SUITE_MARIADB_PASSWORD,
 	SUITE_MARIADB_USER,
@@ -561,8 +563,8 @@ async function ping(paths: SuiteMariadbPaths, limits = deadlines()): Promise<boo
 function isLaneServer(pid: number, paths: SuiteMariadbPaths): boolean {
 	if (!pidAlive(pid)) return false;
 	const ps = Bun.spawnSync(['ps', '-o', 'command=', '-p', String(pid)], { stdout: 'pipe' });
-	const command = ps.stdout.toString();
-	return command.includes('mariadbd') && command.includes(`--datadir=${paths.datadir}`);
+	const command = ps.stdout.toString().trim();
+	return command.includes('mariadbd') && namesDatadir(command, paths.datadir);
 }
 
 /** How `terminateProcesses` signals, observes and waits — a gate scripts it (leg s). */
@@ -638,6 +640,11 @@ function fenceMs(limits: Deadlines): number {
 
 /** `--datadir=<datadir>` as a whole argument of a process command line. */
 function namesDatadir(command: string, datadir: string): boolean {
+	// Another SPELLING of the same directory is the same datadir (a server a checkout
+	// with a symlinked `../private` started): resolved, it is held by this lane's fence,
+	// stop and refusal like one started here. A spelling with a space is matched literally only.
+	for (const match of command.matchAll(/(?:^|\s)--datadir=(\S+)/g))
+		if (match[1] !== datadir && realLanePath(match[1] as string) === datadir) return true;
 	let at = command.indexOf(`--datadir=${datadir}`);
 	while (at !== -1) {
 		const end = at + `--datadir=${datadir}`.length;
@@ -653,6 +660,11 @@ function namesDatadir(command: string, datadir: string): boolean {
 
 /** Every process (but this one) whose command line names the lane's datadir. */
 function laneProcesses(paths: SuiteMariadbPaths): number[] {
+	return laneCommands(paths).map((entry) => entry.pid);
+}
+
+/** `laneProcesses` with each process's command line. */
+function laneCommands(paths: SuiteMariadbPaths): { pid: number; command: string }[] {
 	const ps = Bun.spawnSync(['ps', '-A', '-ww', '-o', 'pid=,command='], {
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -662,14 +674,37 @@ function laneProcesses(paths: SuiteMariadbPaths): number[] {
 		throw new Error(
 			`suite_mariadb: cannot list processes to fence ${paths.datadir} (ps exit ${ps.exitCode}): ${ps.stderr.toString().trim()}`,
 		);
-	const pids: number[] = [];
+	const entries: { pid: number; command: string }[] = [];
 	for (const line of ps.stdout.toString().split('\n')) {
 		const match = /^\s*(\d+)\s+(.*)$/.exec(line);
 		if (match === null) continue;
 		const pid = Number(match[1]);
-		if (pid !== process.pid && namesDatadir(match[2] as string, paths.datadir)) pids.push(pid);
+		const command = match[2] as string;
+		if (pid !== process.pid && namesDatadir(command, paths.datadir)) entries.push({ pid, command });
 	}
-	return pids;
+	return entries;
+}
+
+/**
+ * NEVER A SECOND SERVER ON ONE DATADIR. A live mariadbd on this lane's datadir that
+ * listens on ANOTHER socket — one started under another spelling of the datadir, before
+ * lane paths were keyed on the real path — is not answering here, so `ensure` would
+ * start a second server beside it, and the two fight over `ibdata1` until one dies. It
+ * is not this process's to kill either (another checkout's lanes may be using it):
+ * REFUSE, naming its pid, its command and the way out. A server without a `--socket=`
+ * (an installer's `--bootstrap`) stays the fence's business. Held by
+ * suite_mariadb_target_native ('one datadir, one server, whatever the spelling').
+ */
+function refuseServerElsewhere(paths: SuiteMariadbPaths): void {
+	for (const { pid, command } of laneCommands(paths)) {
+		if (processGone(pid) || !/(?:^|[\s/])mariadbd(?:\s|$)/.test(command)) continue;
+		const socket = /(?:^|\s)--socket=(\S+)/.exec(command)?.[1];
+		if (socket === undefined || socket === paths.socket) continue;
+		throw new Error(
+			`suite_mariadb: mariadbd pid ${pid} already serves this lane's datadir ${paths.datadir}, on another socket (${socket}) — started as: ${command}\n` +
+				`  Two servers on one datadir fight over ibdata1, so no second one is started. Stop it — \`kill ${pid}\`, or \`bun run scripts/ci/suite_mariadb.ts stop\` from any checkout of this lane — and rerun.`,
+		);
+	}
 }
 
 /**
@@ -750,6 +785,16 @@ async function start(
 	// Alive but not answering (the pid-file server), or in no pid file at all (a stray, an
 	// orphaned installer's bootstrap server): nothing else may hold the datadir we start on.
 	await fenceLane(paths, limits);
+	const sdirStat1 = lstatSync(paths.socketDir);
+	if (
+		!sdirStat1.isDirectory() ||
+		sdirStat1.isSymbolicLink() ||
+		(process.getuid && sdirStat1.uid !== process.getuid())
+	) {
+		throw new Error(
+			`suite_mariadb: socket dir '${paths.socketDir}' is not a real directory owned by current uid`,
+		);
+	}
 	rmSync(paths.socket, { force: true });
 	const args = [
 		'--no-defaults',
@@ -781,6 +826,16 @@ async function start(
 	// 2026-09-30, S3; leg (o)): the fence signals only processes on THIS datadir.
 	const log = tail(paths.errorLog);
 	await fenceLane(paths, limits);
+	const sdirStat2 = lstatSync(paths.socketDir);
+	if (
+		!sdirStat2.isDirectory() ||
+		sdirStat2.isSymbolicLink() ||
+		(process.getuid && sdirStat2.uid !== process.getuid())
+	) {
+		throw new Error(
+			`suite_mariadb: socket dir '${paths.socketDir}' is not a real directory owned by current uid`,
+		);
+	}
 	rmSync(paths.socket, { force: true });
 	throw new Error(
 		`suite_mariadb: mariadbd did not answer within ${limits.startMs / 1000} s:\n${log}`,
@@ -985,6 +1040,17 @@ async function ensureUncached(
 	const release = await acquireSuiteMariadbLock(paths.suiteDb, lockWaitMs(limits));
 	try {
 		mkdirSync(paths.socketDir, { recursive: true, mode: 0o700 });
+		// SEC7-216: refuse symlinked or foreign-owned socketDir before chmod/unlink/start.
+		const socketDirStat = lstatSync(paths.socketDir);
+		if (
+			!socketDirStat.isDirectory() ||
+			socketDirStat.isSymbolicLink() ||
+			(process.getuid && socketDirStat.uid !== process.getuid())
+		) {
+			throw new Error(
+				`suite_mariadb: socket dir '${paths.socketDir}' is not a real directory owned by current uid`,
+			);
+		}
 		chmodSync(paths.socketDir, 0o700);
 		const server = await probeServer(paths, limits);
 		if (server.state === 'refusing')
@@ -992,6 +1058,7 @@ async function ensureUncached(
 				`suite_mariadb: the lane server on ${paths.socket} is ALIVE but refused the client: ${server.error} — not restarted (other processes of the lane may be using it)`,
 			);
 		if (server.state === 'down') {
+			refuseServerElsewhere(paths);
 			if (!existsSync(paths.installedStamp)) await install(paths, bins, limits);
 			await start(paths, bins, limits);
 		}

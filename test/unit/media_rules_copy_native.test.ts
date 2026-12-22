@@ -558,7 +558,7 @@ describe('(4) the host-wide map: the release text, holes only for the hash and t
 			),
 		],
 		['a weakened CSP value', map.replace("script-src 'none'", "script-src 'self'")],
-		['a pathological regex', map.replace('"~\\.(?:svg|xml|xsl|xslt)$"', '"~(a+)+$"')],
+		['a pathological regex', map.replace('"~*\\.(?:svg|xml|xsl|xslt)$"', '"~*(a+)+$"')],
 		['two config-hash lines', map.replace(/(# config-hash: \S+)/, '$1\n$1')],
 		['a prefix that is a regex', map.split('/dedalo/media/image/').join('/dedalo/.*/')],
 		[
@@ -1011,7 +1011,9 @@ exec "$@"
 		const reads = calls.filter((call) => call.startsWith('runuser '));
 		expect(reads.length).toBe(2);
 		for (const call of reads)
-			expect(call).toMatch(/^runuser -u ded_demo -- (timeout 30 )?head -c \d+ -- \S+/);
+			expect(call).toMatch(
+				/^runuser -u ded_demo -- env -i PATH=\/usr\/bin:\/bin LC_ALL=C head -c \d+ -- \S+/,
+			);
 		expect(calls.filter((call) => call.startsWith('stat ')).length).toBe(1);
 		expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
 	});

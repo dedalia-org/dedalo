@@ -536,8 +536,7 @@ function judgeAttributeName(element: HTMLRewriterTypes.Element, name: string, co
 	try {
 		element.setAttribute(name, judged);
 	} catch {
-		// the name is not emittable (`=` and kin): it stays removed — not a
-		// passthrough, the attribute is gone
+		// swallow:cleanup unemittable attribute name stays removed after strip
 	}
 }
 

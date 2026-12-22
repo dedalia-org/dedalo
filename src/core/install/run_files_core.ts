@@ -465,8 +465,12 @@ export function writeStateFile(state: InstallState, dir: string): void {
  * is not in a state this run can take over). The error class only — this module
  * stays config-free.
  */
-function runFileRefusal(detail: string): never {
-	throw new DedaloError('install.state_conflict', { message: detail, publicMessage: detail });
+function runFileRefusal(detail: string, cause?: unknown): never {
+	throw new DedaloError('install.state_conflict', {
+		message: detail,
+		publicMessage: detail,
+		cause,
+	});
 }
 
 /** A run file parsed, or null when absent; a corrupt one throws (never treated as absent). */
@@ -475,7 +479,8 @@ function readJson(path: string): unknown {
 	try {
 		return JSON.parse(readFileSync(path, 'utf8'));
 	} catch (error) {
-		return runFileRefusal(`${path} is not readable JSON (${(error as Error).message})`);
+		// the parser's text rides as the refusal's CAUSE (log-only), never its sentence (P2-23)
+		return runFileRefusal(`${path} is not readable JSON`, error);
 	}
 }
 

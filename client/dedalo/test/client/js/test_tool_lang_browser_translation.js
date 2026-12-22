@@ -40,17 +40,25 @@ import {
 	cancel_browser_translation,
 	dispose_browser_worker,
 	extract_dedalo_marks,
+	extract_text_marks,
+	finish_translation,
+	get_browser_worker,
 	mark_report_lines,
+	prepare_translation,
+	reorder_inverted_pairs,
+	restore_placeholders,
 	translate_component_browser,
 	validate_translation,
 } from '../../../tools/tool_lang/js/browser_translation.js';
 import { BROWSER_MODELS, offered_models } from '../../../tools/tool_lang/js/browser_models.js';
 import { marks_in_text_nodes } from '../../../tools/tool_lang/js/markdown_utils.js';
+import { create_scope } from '../../../core/common/js/lifecycle.js';
 import {
 	append_engine_selector,
 	selected_browser_options,
 } from '../../../tools/tool_lang/js/translator_engine_select.js';
-import { translation_summary } from '../../../tools/tool_lang_multi/js/tool_lang_multi.js';
+import { tool_lang } from '../../../tools/tool_lang/js/tool_lang.js';
+import { tool_lang_multi, translation_summary } from '../../../tools/tool_lang_multi/js/tool_lang_multi.js';
 import { get_tool_label } from '../../../core/tools_common/js/tool_common.js';
 
 // the record's marks, in the exact syntax tr.js matches
@@ -91,6 +99,7 @@ const TEST_MODEL = offered_models(null).find((model) => model.name === 'opus');
 
 /** The browser's own Worker, taken before any case installs a fake. */
 const REAL_WORKER = window.Worker;
+
 
 /** The last FakeWorker constructed, and how many were (a refusal before the run makes none). */
 let last_worker = null;
@@ -174,6 +183,9 @@ const run_translation = async (options = {}) => {
 
 	let resolved = null;
 	let rejected = null;
+	// the harness's tool: it holds the shared worker for this run and lets go after it
+	// (owner_scope, P2-24)
+	const owner = create_scope({ label: 'test_tool_lang_browser_translation' });
 	await translate_component_browser({
 		source_component: { data: { entries: [{ id: 7, value: options.source ?? SOURCE }] } },
 		target_component: target_component,
@@ -186,6 +198,7 @@ const run_translation = async (options = {}) => {
 		streaming_overlay: overlay,
 		streaming_overlay_content: overlay_content,
 		json_langs: JSON_LANGS,
+		owner_scope: owner,
 		// the real resolver answers null for a label this harness has no context for,
 		// which is what makes the driver's English literals fire
 		get_label: options.get_label ?? (() => null),
@@ -197,6 +210,7 @@ const run_translation = async (options = {}) => {
 			rejected = error;
 		},
 	);
+	owner.dispose();
 
 	return {
 		saves,
@@ -1201,6 +1215,9 @@ describe('TOOL_LANG BROWSER TRANSLATION — every Dédalo mark accounted for (A1
 
 		const run = await run_translation();
 
+		// the cancel reaches the worker that runs the translation (the shared worker held
+		// by the tool, P2-24) — a cancel that only set the main-thread flag is not one
+		assert.isTrue(last_worker.cancelled, 'the worker was told to stop');
 		assert.deepEqual(run.saves, [], 'a stopped run never saves');
 		assert.deepEqual(run.resolved, { result: false, msg: 'Translation cancelled' });
 		assert.deepEqual(run.target.data.value, [STORED]);
@@ -1270,6 +1287,269 @@ describe('TOOL_LANG BROWSER TRANSLATION — every Dédalo mark accounted for (A1
 			mark_report_lines(report, () => null).join(' '),
 			'1 marks ended up inside the markup instead of the text',
 		);
+	});
+});
+
+describe('TOOL_LANG BROWSER TRANSLATION — a mark-shaped string inside markup is never restored as markup (P1-2)', function () {
+	// The stored-XSS shape: a note mark in a SINGLE-quoted attribute. Pre-fix it became a token,
+	// Chrome re-serialised the shielded <p> double-quoted, and the raw mark bytes put back into
+	// it closed the attribute — the <img onerror> was parsed by the streaming overlay's innerHTML
+	// and saved. Chrome's own parser and serialiser here (the bun gate runs a parse5 stand-in).
+	const PAYLOAD = '[note-a-1-x-data:"><img src=x onerror=alert(1)>:data]';
+	const ATTACK = `<p title='${PAYLOAD}'>Texto de la nota antigua</p>`;
+	const parsed = (html) => new DOMParser().parseFromString(html, 'text/html').body;
+
+	it('identity run: the saved html and the overlay preview hold no element but the <p>, its title intact', function () {
+		const prepared = prepare_translation(ATTACK);
+		assert.isUndefined(prepared.refused);
+		const { restored_text } = finish_translation(prepared, prepared.md, {});
+		const saved = parsed(restored_text);
+		assert.deepEqual([...saved.querySelectorAll('*')].map((node) => node.localName), ['p'], restored_text);
+		assert.strictEqual(saved.querySelector('p').getAttribute('title'), PAYLOAD);
+		const preview = restore_placeholders(prepared.to_html(prepared.md), prepared.placeholders).text;
+		assert.deepEqual([...parsed(preview).querySelectorAll('*')].map((node) => node.localName), ['p'], preview);
+	});
+
+	it('only a mark in a text node is a token; a token outside one is restored escaped', function () {
+		const text_mark = `[note-n-3--data:{"section_id":"1"}:data]`;
+		assert.deepEqual(extract_text_marks(`<p>${text_mark}uno</p>`).map((item) => item.mark), [text_mark]);
+		assert.deepEqual(extract_text_marks(ATTACK), []);
+		const restored = restore_placeholders('<p title="[[[1]]]">x [[[2]]]y</p>', {
+			'[[[1]]]': '"><img src=x onerror=alert(1)>',
+			'[[[2]]]': '<b>',
+		}).text;
+		const body = parsed(restored);
+		assert.isNull(body.querySelector('img'), restored);
+		assert.isNotNull(body.querySelector('b'), restored);
+		assert.strictEqual(body.querySelector('p').getAttribute('title'), '"><img src=x onerror=alert(1)>');
+	});
+
+	it('reorder_inverted_pairs never moves a mark out of an attribute into the text', function () {
+		const open = '[index-n-1-whale-data:"><img src=x onerror=alert(1)>:data]';
+		const html = `<p>one [/index-n-1-whale-data::data] two <span title='${open}'>three</span></p>`;
+		assert.deepEqual(reorder_inverted_pairs(html), { text: html, reordered: [] });
+	});
+});
+
+describe('TOOL_LANG BROWSER TRANSLATION — the shared worker is HELD by its tools, not global (P2-24)', function () {
+	// Before: one module-level Worker that tool_lang never released on a normal close, and
+	// that tool_lang_multi's destroy terminated even while a tool_lang still used it.
+	let real = null;
+	let built = 0;
+	let terminated = [];
+	beforeEach(() => {
+		real = window.Worker;
+		dispose_browser_worker();
+		built = 0;
+		terminated = [];
+		window.Worker = class CountedWorker {
+			constructor() {
+				built++;
+				this.id = built;
+			}
+			postMessage() {}
+			terminate() {
+				terminated.push(this.id);
+			}
+		};
+	});
+	// every tool scope a leg opens is closed after it, whatever its asserts did: a holder
+	// left open would keep the refcounted worker for the next leg
+	let opened = [];
+	const tool_scope = (label) => {
+		const scope = create_scope({ label });
+		opened.push(scope);
+		return scope;
+	};
+	afterEach(() => {
+		for (const scope of opened) scope.dispose();
+		opened = [];
+		dispose_browser_worker();
+		window.Worker = real;
+	});
+
+	it('two tools share one worker; the first close keeps it, the last close terminates it', function () {
+		const tool_a = tool_scope('tool_lang');
+		const tool_b = tool_scope('tool_lang_multi');
+		const worker = get_browser_worker(tool_a);
+		assert.strictEqual(get_browser_worker(tool_a), worker, 'one hold per tool, however many runs');
+		assert.strictEqual(get_browser_worker(tool_b), worker, 'shared: the model is loaded once');
+		assert.strictEqual(built, 1);
+		tool_b.dispose();
+		assert.deepEqual(terminated, [], "one tool's close never takes the worker from another");
+		tool_a.dispose();
+		assert.deepEqual(terminated, [1], 'the last holder frees the model');
+		assert.isNull(get_browser_worker(tool_a), 'a closed tool gets no worker');
+	});
+
+	it('a fatal-error reset rebuilds the worker for the same holders; a holder is required', function () {
+		const tool = tool_scope('tool_lang');
+		const first = get_browser_worker(tool);
+		dispose_browser_worker();
+		assert.deepEqual(terminated, [1]);
+		const second = get_browser_worker(tool);
+		assert.notStrictEqual(second, first);
+		tool.dispose();
+		assert.deepEqual(terminated, [1, 2]);
+		assert.throws(() => get_browser_worker(), TypeError);
+	});
+
+	// a run of tool A on the shared worker, A's components faked (saves counted)
+	const start_run = (owner, source = SOURCE) => {
+		const saves = [];
+		const target_component = {
+			data: { value: [STORED], entries: [{ id: 7, value: STORED }] },
+			context: { render_class: 'html' },
+			save: (items) => {
+				saves.push(structuredClone(items));
+				return Promise.resolve({ ok: true, data: {} });
+			},
+			refresh: () => Promise.resolve(true),
+		};
+		const run = translate_component_browser({
+			source_component: { data: { entries: [{ id: 7, value: source }] } },
+			target_component,
+			source_lang: 'lg-eng',
+			target_lang: 'lg-spa',
+			model: TEST_MODEL,
+			status_container: document.createElement('div'),
+			streaming_overlay: document.createElement('div'),
+			streaming_overlay_content: document.createElement('div'),
+			json_langs: JSON_LANGS,
+			owner_scope: owner,
+			get_label: () => null,
+		});
+		return { run, saves, target_component };
+	};
+	// waits for the run to reach a state, and FAILS if it never does (a slow run must
+	// not let a leg go on in the wrong order)
+	const until = async (predicate, what = 'the awaited state') => {
+		for (let i = 0; i < 250 && !predicate(); i++) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		assert.isTrue(predicate(), `never reached: ${what}`);
+	};
+
+	it('closing a tool mid-run ends ITS run: the worker is told to stop, nothing is saved, the await ends as a cancel', async function () {
+		// the model never answers: the run is in flight when the tool closes
+		window.Worker = make_fake_worker({ translate: () => new Promise(() => {}) });
+		const tool_a = tool_scope('tool_lang');
+		const tool_b = tool_scope('tool_lang_multi');
+		const worker = get_browser_worker(tool_b); // another open tool holds the worker too
+		const { run, saves, target_component } = start_run(tool_a);
+		await until(() => worker.posted.length > 0);
+		tool_a.dispose();
+		const answer = await run;
+		assert.strictEqual(answer.code, 'owner_ended');
+		assert.isTrue(worker.cancelled, 'the worker is told to stop this run');
+		assert.isNull(worker.onmessage, 'and nothing more reaches the closed tool');
+		assert.deepEqual(saves, []);
+		assert.deepEqual(target_component.data.value, [STORED], "the closed tool's data is its own");
+		assert.strictEqual(get_browser_worker(tool_b), worker, 'the worker stays for the tool still open');
+		tool_b.dispose();
+	});
+
+	// the TOOLS' own wiring (review of P2-24): each holds through its instance scope, and
+	// tool_lang_multi's destroy no longer frees the worker another tool is using
+	it('tool_lang and tool_lang_multi hold the worker through their instance: the multi close keeps it, the last close frees it', async function () {
+		const source = { data: { entries: [{ id: 7, value: SOURCE }] } };
+		const target = () => ({
+			data: { value: [STORED], entries: [{ id: 7, value: STORED }] },
+			context: { render_class: 'html' },
+			save: () => Promise.resolve({ ok: true, data: {} }),
+			refresh: () => Promise.resolve(true),
+		});
+		const lang = new tool_lang();
+		Object.assign(lang, {
+			id: 'zz_tool_lang_hold',
+			main_element: source,
+			target_component: target(),
+			json_langs: JSON_LANGS,
+			get_tool_label: () => null,
+		});
+		const multi = new tool_lang_multi();
+		Object.assign(multi, {
+			id: 'zz_tool_lang_multi_hold',
+			json_langs: JSON_LANGS,
+			status_container: document.createElement('div'),
+			get_tool_label: () => null,
+		});
+		// the counting worker never answers: both runs are in flight while the tools close
+		const lang_run = lang.automatic_translation_browser({
+			source_lang: 'lg-eng',
+			target_lang: 'lg-spa',
+			model: TEST_MODEL,
+			status_container: document.createElement('div'),
+		});
+		await until(() => built === 1, 'tool_lang built the worker');
+		const multi_run = multi.run_browser_translation({
+			source_component: source,
+			target_component: target(),
+			source_lang: 'lg-eng',
+			target_lang: 'lg-spa',
+			model: TEST_MODEL,
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.strictEqual(built, 1, 'the second tool shares the one worker');
+		await multi.destroy();
+		assert.strictEqual((await multi_run).code, 'owner_ended', "the multi's own run ends with it");
+		assert.deepEqual(terminated, [], 'closing tool_lang_multi keeps the worker tool_lang is using');
+		await lang.destroy();
+		assert.strictEqual((await lang_run).code, 'owner_ended');
+		assert.deepEqual(terminated, [1], 'the last tool to close frees the model');
+	});
+
+	it("two tools' runs overlap on the shared worker: closing the first never stops the second", async function () {
+		window.Worker = make_fake_worker({ translate: () => new Promise(() => {}) });
+		const tool_a = tool_scope('tool_lang');
+		const tool_b = tool_scope('tool_lang_multi');
+		const first = start_run(tool_a);
+		const worker = last_worker;
+		await until(() => worker.posted.length > 0);
+		// B starts while A's run is still in flight: the worker now talks to B
+		const second = start_run(tool_b, '<p>Another paragraph to translate.</p>');
+		await until(() => worker.posted.length > 1);
+		tool_a.dispose();
+		assert.strictEqual((await first.run).code, 'owner_ended', "A's await ends");
+		assert.isFalse(worker.cancelled, "A's close does not stop B's run");
+		assert.isFunction(worker.onmessage, 'B still listens');
+		tool_b.dispose();
+		assert.strictEqual((await second.run).code, 'owner_ended');
+	});
+
+	it("a settled run lets go of its tool: closing it later never stops another tool's run", async function () {
+		let hang = false;
+		let asked_while_hanging = 0;
+		// the first run's model answers; the second run's never does
+		window.Worker = make_fake_worker({
+			translate: (text) => {
+				if (!hang) {
+					return Promise.resolve(text);
+				}
+				asked_while_hanging++;
+				return new Promise(() => {});
+			},
+		});
+		const tool_a = tool_scope('tool_lang');
+		const tool_b = tool_scope('tool_lang_multi');
+		const first = start_run(tool_a);
+		await first.run;
+		const worker = last_worker;
+		// what a settled run leaves in its tool's scope: the hold on the worker, nothing more
+		assert.strictEqual(tool_a.size, 1, 'after the run: only the hold on the worker');
+		for (let i = 0; i < 3; i++) {
+			await start_run(tool_a, `<p>Sequential run ${i}.</p>`).run;
+		}
+		assert.strictEqual(tool_a.size, 1, 'N settled runs leave nothing registered');
+		hang = true;
+		const second = start_run(tool_b, '<p>Another paragraph to translate.</p>');
+		await until(() => asked_while_hanging > 0);
+		tool_a.dispose();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.isFalse(worker.cancelled, "A's close does not touch B's run");
+		assert.isFunction(worker.onmessage, 'B still listens');
+		tool_b.dispose();
+		assert.strictEqual((await second.run).code, 'owner_ended');
 	});
 });
 

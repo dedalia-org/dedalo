@@ -13,7 +13,7 @@
  *   dimension()                   → number|null  (discovered after the first success)
  *   model()                       → string
  *   provider()                    → string       (e.g. 'local' | 'external')
- *   isExternal()                  → boolean      (anything other than 'local')
+ *   egress()                      → EndpointEgress (where images go — by ADDRESS)
  *
  * The dimension is DISCOVERED from the response, never hard-coded. A count/dimension
  * mismatch is a SKIP, not a guess: the whole batched call returns [] so the caller
@@ -22,11 +22,13 @@
  * No module-global mutable state: construct one provider and inject it.
  */
 
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { trimEndChars } from '../../config/linear_text.ts';
+import { DEFAULT_MULTIMODAL_MODEL } from '../api/settings.ts';
+import { type EndpointEgress, endpointEgress } from '../egress_decision.ts';
 import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';
 
-/** Default LOCAL joint image+text model id. */
-export const DEFAULT_MULTIMODAL_MODEL = 'clip-ViT-B-32';
+/** Default LOCAL joint image+text model id (declared once, in the AI settings leaf). */
+export { DEFAULT_MULTIMODAL_MODEL };
 
 /** An image given to embedImage(): raw bytes or a base64 string (no data: prefix). */
 export type ImageInput = Uint8Array | string;
@@ -46,8 +48,14 @@ export interface MultimodalEmbeddingProvider {
 	model(): string;
 	/** The provider id (e.g. 'local'). */
 	provider(): string;
-	/** True when the provider is NOT local (egress leaves the host). */
-	isExternal(): boolean;
+	/**
+	 * Where this provider sends what it is given — the endpoint ADDRESS judged by
+	 * egress_decision.endpointEgress (plan Q5.4). The provider id is a tighten-only
+	 * label: anything but 'local' is external, but 'local' — the DEFAULT — never
+	 * makes an off-premises endpoint local (audit P2-8: a vendor URL with the
+	 * default label skipped identify_by_image's tool grant and vision metering).
+	 */
+	egress(): EndpointEgress;
 }
 
 /** Encode an ImageInput to a base64 string (bytes → base64; string is assumed base64). */
@@ -127,15 +135,16 @@ export abstract class BaseMultimodalProvider implements MultimodalEmbeddingProvi
 	provider(): string {
 		return this.providerId;
 	}
-	isExternal(): boolean {
-		return this.providerId !== 'local';
+	/** In-process by default (the deterministic provider transmits nothing). */
+	egress(): EndpointEgress {
+		return endpointEgress('', this.providerId !== 'local');
 	}
 }
 
 export interface SidecarMultimodalConfig {
 	/** Base endpoint of the multimodal sidecar, e.g. 'http://127.0.0.1:8089'. */
 	endpoint: string;
-	/** Provider id (default 'local'). 'local' ⇒ isExternal() is false. */
+	/** Provider id (default 'local'). Anything else declares the provider external (tighten-only). */
 	provider?: string;
 	/** Model id sent to the sidecar. Default 'clip-ViT-B-32'. */
 	model?: string;
@@ -180,6 +189,11 @@ export class SidecarMultimodalProvider extends BaseMultimodalProvider {
 		this.fetchImpl = config.fetchImpl ?? fetch;
 	}
 
+	/** The sidecar's ADDRESS decides; a non-'local' provider id can only tighten it. */
+	override egress(): EndpointEgress {
+		return endpointEgress(this.endpoint, this.providerId !== 'local');
+	}
+
 	protected override async callImage(imagesBase64: string[]): Promise<number[][]> {
 		return this.post('/image', 'images', imagesBase64);
 	}
@@ -199,6 +213,9 @@ export class SidecarMultimodalProvider extends BaseMultimodalProvider {
 				headers,
 				body: JSON.stringify({ model: this.modelId, [field]: items }),
 				signal: controller.signal,
+				// A redirect is a failure (not ok), never followed: the image is judged
+				// for THIS address only (egress_decision, plan Q5.4).
+				redirect: 'manual',
 			});
 			if (!res.ok) return [];
 			// Capped, under the SAME timer (RCY-238): breach/stall → catch → [].

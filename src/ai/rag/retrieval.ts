@@ -33,6 +33,7 @@ import {
 	SIMILAR_SCAN_CONCURRENCY,
 	similarSeedLimit,
 } from '../bounds.ts';
+import { CLOSED_EGRESS_POLICY, egressDecision } from '../egress_decision.ts';
 import { RAG_GROUP_PREFIX } from './config.ts';
 import { getEmbeddingProvider } from './embedding_provider.ts';
 import { collapseToRecords, fuse } from './fusion.ts';
@@ -77,10 +78,19 @@ export function contributorSectionTipos(chunkMeta: Record<string, unknown> | nul
 	if (!Array.isArray(raw)) return [];
 	const out = new Set<string>();
 	for (const entry of raw) {
-		const tipos = (entry as { sectionTipos?: unknown } | null)?.sectionTipos;
-		if (!Array.isArray(tipos)) continue;
-		for (const tipo of tipos) {
-			if (typeof tipo === 'string' && tipo !== '') out.add(tipo);
+		const rec = entry as { sectionTipos?: unknown; gated?: unknown } | null;
+		if (Array.isArray(rec?.sectionTipos)) {
+			for (const tipo of rec.sectionTipos) {
+				if (typeof tipo === 'string' && tipo !== '') out.add(tipo);
+			}
+		}
+		// SEC7-029: mirror indexer.ts docSections — union gated[].sectionTipo so
+		// ask- and agent-side egress checks cannot miss a declared nested section.
+		if (Array.isArray(rec?.gated)) {
+			for (const pair of rec.gated) {
+				const sectionTipo = (pair as { sectionTipo?: unknown } | null)?.sectionTipo;
+				if (typeof sectionTipo === 'string' && sectionTipo !== '') out.add(sectionTipo);
+			}
 		}
 	}
 	return [...out];
@@ -130,6 +140,42 @@ export function contributorGatedPairs(
 	return pairs;
 }
 
+/**
+ * Non-host target records deep-resolved into a GROUP chunk (SEC7-026/028).
+ * Returns `null` when ANY contributor lacks a valid `targetRecords` array
+ * (pre-gmeta_v2 or malformed). Callers fail closed only when the chunk also
+ * carries cross-section contributors, preserving single-section unit fixtures.
+ */
+function contributorTargetRecords(
+	chunkMeta: Record<string, unknown> | null,
+): Array<{ sectionTipo: string; sectionId: number }> | null {
+	const raw = chunkMeta?.contributors;
+	if (!Array.isArray(raw)) return null;
+	const targets: Array<{ sectionTipo: string; sectionId: number }> = [];
+	const seen = new Set<string>();
+	for (const entry of raw) {
+		const list = (entry as { targetRecords?: unknown } | null)?.targetRecords;
+		if (!Array.isArray(list)) return null;
+		for (const item of list) {
+			const { sectionTipo, sectionId } = (item ?? {}) as Record<string, unknown>;
+			if (
+				typeof sectionTipo !== 'string' ||
+				sectionTipo === '' ||
+				typeof sectionId !== 'number' ||
+				!Number.isInteger(sectionId) ||
+				sectionId <= 0
+			) {
+				return null;
+			}
+			const key = `${sectionTipo}|${sectionId}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			targets.push({ sectionTipo, sectionId });
+		}
+	}
+	return targets;
+}
+
 export interface RagSearchHit {
 	section_tipo: string;
 	section_id: number;
@@ -161,79 +207,165 @@ export interface RagPassageHit extends RagSearchHit {
  * schema ACL (per section|component) and the per-record projects ACL. Optionally
  * narrows to a `scope` of section tipos first (a relevance filter, not security).
  */
+/** Check memoized read grant (>= 1) for a (section, component) pair. */
+async function hasSchemaReadGrant(
+	principal: Principal,
+	sectionTipo: string,
+	componentTipo: string,
+	schemaLevel: Map<string, number>,
+): Promise<boolean> {
+	const schemaKey = `${sectionTipo}|${componentTipo}`;
+	let level = schemaLevel.get(schemaKey);
+	if (level === undefined) {
+		level = await getPermissions(principal, sectionTipo, componentTipo);
+		schemaLevel.set(schemaKey, level);
+	}
+	return level >= 1;
+}
+
+/** Check memoized per-record visibility for a principal. */
+async function isMemoizedRecordVisible(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number,
+	recordVisible: Map<string, boolean>,
+): Promise<boolean> {
+	const recordKey = `${sectionTipo}|${sectionId}`;
+	let visible = recordVisible.get(recordKey);
+	if (visible === undefined) {
+		visible = await recordVisibleToPrincipal(principal, sectionTipo, sectionId);
+		recordVisible.set(recordKey, visible);
+	}
+	return visible;
+}
+
+/** Check section + every gate component read grant for one candidate. */
+async function candidateSchemaAdmits(
+	principal: Principal,
+	candidate: Candidate,
+	gateTipos: readonly string[],
+	schemaLevel: Map<string, number>,
+): Promise<boolean> {
+	for (const gateTipo of [candidate.sectionTipo, ...gateTipos]) {
+		if (!(await hasSchemaReadGrant(principal, candidate.sectionTipo, gateTipo, schemaLevel))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** SEC7-005 secondary gap: every contributing section of a group chunk must be readable. */
+async function contributingSectionsAdmit(
+	principal: Principal,
+	candidate: Candidate,
+	schemaLevel: Map<string, number>,
+): Promise<boolean> {
+	for (const secTipo of contributorSectionTipos(candidate.chunkMeta)) {
+		if (secTipo === candidate.sectionTipo) continue;
+		if (!(await hasSchemaReadGrant(principal, secTipo, secTipo, schemaLevel))) return false;
+	}
+	return true;
+}
+
+/**
+ * SEC7-026/028: re-check per-record project ACL + dd478 allow-list on every
+ * deep-resolved non-host target record. A cross-section group chunk lacking
+ * valid targetRecords metadata fails closed.
+ */
+async function targetRecordsAdmit(
+	principal: Principal,
+	candidate: Candidate,
+	recordVisible: Map<string, boolean>,
+): Promise<boolean> {
+	const targets = contributorTargetRecords(candidate.chunkMeta);
+	if (targets === null) {
+		const hasCrossSection = contributorSectionTipos(candidate.chunkMeta).some(
+			(sec) => sec !== candidate.sectionTipo,
+		);
+		return !hasCrossSection;
+	}
+	for (const target of targets) {
+		if (
+			!(await isMemoizedRecordVisible(
+				principal,
+				target.sectionTipo,
+				target.sectionId,
+				recordVisible,
+			))
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+async function candidateAdmitted(
+	principal: Principal,
+	candidate: Candidate,
+	caches: {
+		schemaLevel: Map<string, number>;
+		recordVisible: Map<string, boolean>;
+		nestedDecisions: Map<string, boolean>;
+	},
+	extraFilter?: (candidate: Candidate) => Promise<boolean>,
+): Promise<boolean> {
+	// 1. Schema ACL (RAG-01) + section read grant (P1-3 / SEC-11).
+	const gateTipos = chunkGateTipos(candidate);
+	if (gateTipos === null) return false; // fail closed
+	if (!(await candidateSchemaAdmits(principal, candidate, gateTipos, caches.schemaLevel))) {
+		return false;
+	}
+	// 1b. Declared nested ddos + emitted own-config pairs (RCY-087 / SEC7-028).
+	if (!(await nestedPairsAdmit(principal, candidate, caches.nestedDecisions))) return false;
+	// 1c. Every contributing section of a group chunk must be readable (SEC7-005).
+	const isGroupChunk = candidate.componentTipo.startsWith(RAG_GROUP_PREFIX);
+	if (
+		isGroupChunk &&
+		!(await contributingSectionsAdmit(principal, candidate, caches.schemaLevel))
+	) {
+		return false;
+	}
+	// 2. Per-record projects ACL — principal-scoped existence check.
+	if (
+		!(await isMemoizedRecordVisible(
+			principal,
+			candidate.sectionTipo,
+			candidate.sectionId,
+			caches.recordVisible,
+		))
+	) {
+		return false;
+	}
+	// 2b. Deep-resolved non-host target records (SEC7-026/028).
+	if (isGroupChunk && !(await targetRecordsAdmit(principal, candidate, caches.recordVisible))) {
+		return false;
+	}
+	// 3. Caller-supplied pre-limit filter (SEC7-027: external-egress filtering
+	//    runs BEFORE limit truncation so restricted hits never consume slots).
+	return extraFilter === undefined || (await extraFilter(candidate));
+}
+
 async function aclGate(
 	principal: Principal,
 	candidates: Candidate[],
 	limit: number,
 	scope?: string[],
+	extraFilter?: (candidate: Candidate) => Promise<boolean>,
 ): Promise<Candidate[]> {
 	// THE RAG doors' record-scope decision (security/scope_ledger.ts): every
 	// candidate passes the section + component grants and the record predicate.
 	noteScopeConsulted();
 	const scopeSet = scope && scope.length > 0 ? new Set(scope) : null;
 	const out: Candidate[] = [];
-	const schemaLevel = new Map<string, number>();
-	const recordVisible = new Map<string, boolean>();
-	const nestedDecisions = new Map<string, boolean>();
+	const caches = {
+		schemaLevel: new Map<string, number>(),
+		recordVisible: new Map<string, boolean>(),
+		nestedDecisions: new Map<string, boolean>(),
+	};
 	for (const candidate of candidates) {
 		if (out.length >= limit) break;
 		if (scopeSet !== null && !scopeSet.has(candidate.sectionTipo)) continue;
-		// 1. Schema ACL (RAG-01). A `rag:<group>` chunk is composed at INDEX time
-		//    under the SYSTEM principal (embed_source.ts), so it embeds the text of
-		//    EVERY component in the group's ddo_map — INCLUDING components this role
-		//    holds level 0 on. A section-only gate (the pre-fix behavior) let a
-		//    record-authorized user match, and receive the snippet of, a component
-		//    hidden from their own edit form. So gate a group chunk at COMPONENT
-		//    level, per contributing component — the exact parity of the human
-		//    read's per-ddo ddoIsAuthorized: require the section read grant AND ≥1
-		//    on every host-section component that fed the chunk; drop on any level
-		//    0. Contributors are always written by the indexer for a stored group
-		//    chunk (a doc with no harvested text is never indexed), so an empty set
-		//    is anomalous → fail CLOSED. A per-component (image-path) chunk gates
-		//    its ONE component AND the role components that wrote its context
-		//    (RCD-08) — see chunkGateTipos.
-		const gateTipos = chunkGateTipos(candidate);
-		if (gateTipos === null) continue; // fail closed
-		// EVERY chunk additionally requires the section read grant beside its
-		// components (the human read shows the record only when section ≥ 1).
-		// Until P1-3 (SEC-11, 2026-09-03) only a GROUP chunk did: an image chunk
-		// passed on its media component alone, so a principal granted a media
-		// component but NOT its section still received the record — through
-		// similar_objects / search_by_text_image / identify_by_image with an
-		// omitted scope — while the human read of the same record was refused.
-		const requiredTipos = [candidate.sectionTipo, ...gateTipos];
-		let blocked = false;
-		for (const gateTipo of requiredTipos) {
-			const schemaKey = `${candidate.sectionTipo}|${gateTipo}`;
-			let level = schemaLevel.get(schemaKey);
-			if (level === undefined) {
-				level = await getPermissions(principal, candidate.sectionTipo, gateTipo);
-				schemaLevel.set(schemaKey, level);
-			}
-			if (level < 1) {
-				blocked = true;
-				break;
-			}
-		}
-		if (blocked) continue;
-		// 1b. A group chunk's DECLARED nested ddos, each at its own section
-		//     (RCY-087): the human read gates `{dd812 @ dd810, parent rsc138}` at
-		//     dd810 (ddoIsAuthorized), so a role denied it must not match — nor
-		//     read as a snippet — the target text the group document embeds.
-		if (!(await nestedPairsAdmit(principal, candidate, nestedDecisions))) continue;
-		// 2. Per-record projects ACL — principal-scoped existence check.
-		const recordKey = `${candidate.sectionTipo}|${candidate.sectionId}`;
-		let visible = recordVisible.get(recordKey);
-		if (visible === undefined) {
-			visible = await recordVisibleToPrincipal(
-				principal,
-				candidate.sectionTipo,
-				candidate.sectionId,
-			);
-			recordVisible.set(recordKey, visible);
-		}
-		if (!visible) continue;
-		out.push(candidate);
+		if (await candidateAdmitted(principal, candidate, caches, extraFilter)) out.push(candidate);
 	}
 	return out;
 }
@@ -457,12 +589,26 @@ async function hybridCandidates(
 ): Promise<Candidate[]> {
 	assertRagQueryBound(query);
 	const provider = getEmbeddingProvider();
+	// THE EGRESS DECISION (Q5.4, audit P1-1): the query is the USER's own words, so
+	// it may reach the configured embedder wherever it runs — stated here, where it
+	// leaves, not assumed. Repository text never takes this path (a similarity seed
+	// reuses STORED vectors, similarTo below).
+	const verdict = egressDecision({
+		egress: provider.egress,
+		content: { kind: 'user_input' },
+		policy: CLOSED_EGRESS_POLICY,
+	});
+	if (!verdict.allowed) {
+		throw new DedaloError('internal.invariant', {
+			message: `rag query embedding refused by the egress decision: ${verdict.reason}`,
+		});
+	}
 	const embedded = await provider.embed([query]);
 	const queryEmbedding = assertQueryVector(embedded, provider.dimension);
 	const facetTipo = groupStorageTipo(group);
 	const [dense, lexical] = await Promise.all([
 		denseSearch(provider.model, queryEmbedding, overFetch, facetTipo, scope),
-		lexicalSearch(query, overFetch, facetTipo, scope),
+		lexicalSearch(query, overFetch, facetTipo, scope, provider.model),
 	]);
 	return fuse([dense.map(hitToCandidate), lexical.map(hitToCandidate)]);
 }
@@ -478,10 +624,11 @@ export async function semanticSearch(
 	limit = 10,
 	scope?: string[],
 	group?: string,
+	extraFilter?: (candidate: Candidate) => Promise<boolean>,
 ): Promise<RagSearchHit[]> {
 	const fused = await hybridCandidates(query, Math.max(limit * 4, 20), group, scope);
 	const records = collapseToRecords(fused, 'rrfScore');
-	const gated = await aclGate(principal, records, limit, scope);
+	const gated = await aclGate(principal, records, limit, scope, extraFilter);
 	return gated.map(toSearchHit);
 }
 
@@ -495,9 +642,10 @@ export async function retrievePassages(
 	limit = 10,
 	scope?: string[],
 	group?: string,
+	extraFilter?: (candidate: Candidate) => Promise<boolean>,
 ): Promise<RagPassageHit[]> {
 	const fused = await hybridCandidates(query, Math.max(limit * 4, 20), group, scope);
-	const gated = await aclGate(principal, fused, limit, scope);
+	const gated = await aclGate(principal, fused, limit, scope, extraFilter);
 	return gated.map((candidate) => ({
 		...toSearchHit(candidate), // carries contributors
 		chunk_index: candidate.chunkIndex,
@@ -566,3 +714,5 @@ export async function similarTo(
 	const gated = await aclGate(principal, records, limit, scope);
 	return gated.map(toSearchHit);
 }
+
+export const __test = { contributorTargetRecords };

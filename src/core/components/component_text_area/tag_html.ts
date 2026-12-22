@@ -346,14 +346,12 @@ export async function renderTagsWithResolvedSvg(
  * those the render itself meets (a first pass collects their payloads — one scanner,
  * one precedence), every locator in a payload is asked, one refusal withholds it.
  */
-async function withheldPayloads(
+function collectAddressPayloads(
 	text: string,
 	options: Omit<TagRenderOptions, 'svgUrl'>,
-	reachable: SvgTagReachable,
-): Promise<Set<string>> {
+): { payloads: Set<string>; optionalPayloads: Set<string> } {
 	const payloads = new Set<string>();
-	// No address-family head in the text → no collect pass (every run asks every text).
-	if (!ADDRESS_MARK_HEAD.test(text)) return payloads;
+	const optionalPayloads = new Set<string>();
 	// MARK mode: every address mark is met, reference CLOSES included (their stored
 	// data is the open's — the raw-text door below keeps it, the render drops it).
 	addTagImgOnTheFly(text, {
@@ -361,22 +359,64 @@ async function withheldPayloads(
 		svgUrl: () => null,
 		asMarks: true,
 		onAddressPayload: (payload) => payloads.add(payload),
+		onOptionalAddressPayload: (payload) => optionalPayloads.add(payload),
 	});
+	return { payloads, optionalPayloads };
+}
+
+async function isPayloadReachable(payload: string, reachable: SvgTagReachable): Promise<boolean> {
+	const targets = payloadTargets(payload);
+	// FAILS CLOSED: a non-empty payload naming no readable address (unparseable,
+	// misshapen) cannot be asked, so it is withheld — never published unasked.
+	if (targets === null) return false;
+	for (const target of targets) {
+		if (!(await reachable(target.sectionTipo, target.sectionId))) return false;
+	}
+	return true;
+}
+
+function isLocatorShapedEntry(entry: unknown): boolean {
+	if (typeof entry !== 'object' || entry === null) return false;
+	return 'section_tipo' in entry || 'section_id' in entry;
+}
+
+function optionalLocatorEntries(payload: string): unknown[] {
+	const parsed = parsedPayload(payload);
+	if (parsed === undefined || typeof parsed !== 'object' || parsed === null) return [];
+	const entries = Array.isArray(parsed) ? parsed : [parsed];
+	return entries.filter(isLocatorShapedEntry);
+}
+
+// SEC7-158: inspect optional payload families (draw/geo/page/index/lang) when they carry locator-shaped entries.
+async function shouldWithholdOptionalPayload(
+	payload: string,
+	withheld: ReadonlySet<string>,
+	reachable: SvgTagReachable,
+): Promise<boolean> {
+	if (withheld.has(payload) || payload.trim() === '') return false;
+	for (const entry of optionalLocatorEntries(payload)) {
+		const target = payloadTarget(entry);
+		if (target === null || !(await reachable(target.sectionTipo, target.sectionId))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+async function withheldPayloads(
+	text: string,
+	options: Omit<TagRenderOptions, 'svgUrl'>,
+	reachable: SvgTagReachable,
+): Promise<Set<string>> {
 	const withheld = new Set<string>();
+	// No address-family head in the text → no collect pass (every run asks every text).
+	if (!ADDRESS_MARK_HEAD.test(text)) return withheld;
+	const { payloads, optionalPayloads } = collectAddressPayloads(text, options);
 	for (const payload of payloads) {
-		const targets = payloadTargets(payload);
-		// FAILS CLOSED: a non-empty payload naming no readable address (unparseable,
-		// misshapen) cannot be asked, so it is withheld — never published unasked.
-		if (targets === null) {
-			withheld.add(payload);
-			continue;
-		}
-		for (const target of targets) {
-			if (!(await reachable(target.sectionTipo, target.sectionId))) {
-				withheld.add(payload);
-				break;
-			}
-		}
+		if (!(await isPayloadReachable(payload, reachable))) withheld.add(payload);
+	}
+	for (const payload of optionalPayloads) {
+		if (await shouldWithholdOptionalPayload(payload, withheld, reachable)) withheld.add(payload);
 	}
 	return withheld;
 }
@@ -402,8 +442,8 @@ export async function withholdRefusedTagAddresses(
 	});
 }
 
-/** An address-family mark head (svg, reference in/out, person, note) — withheldPayloads' cheap pre-check. */
-const ADDRESS_MARK_HEAD = /\[\/?(?:svg|reference|person|note)-/;
+/** An address-family mark head (strict + optional locator-carrying families) — withheldPayloads' cheap pre-check. */
+const ADDRESS_MARK_HEAD = /\[\/?(?:svg|reference|person|note|draw|geo|page|index|lang)-/;
 
 /**
  * The record addresses a tag payload names (single-quoted JSON, an object or an
@@ -459,6 +499,8 @@ export interface TagRenderOptions {
 	asMarks?: boolean;
 	/** Each ADDRESS payload the render meets (svg, reference open, person, note) — withheldPayloads' first pass. */
 	onAddressPayload?: (payload: string) => void;
+	/** Each optional payload that may carry locator-shaped objects (draw, geo, page, index, lang). */
+	onOptionalAddressPayload?: (payload: string) => void;
 	/** An address payload of a refused target: rendered `data-data=""`, the tag kept. */
 	withheldPayload?: (payload: string) => boolean;
 	/** PHP $options->tag_url default '../component_text_area/tag'. */
@@ -490,14 +532,18 @@ function escapeAll(...values: (string | undefined)[]): string[] {
 }
 
 /** An index open/close badge (`slash` '' or '/'). */
-function indexImg(match: MarkMatch, tagUrl: string, dataType: string, slash: string): string {
-	const [e2, e3, e4, e6, e7] = escapeAll(
-		match.type,
-		match.state,
-		match.id,
-		match.label,
-		match.payload,
-	);
+function indexImg(
+	match: MarkMatch,
+	tagUrl: string,
+	dataType: string,
+	slash: string,
+	options: TagRenderOptions,
+): string {
+	const payload =
+		match.payload !== undefined && match.payload !== ''
+			? optionalAddressPayload(match.payload, options)
+			: match.payload;
+	const [e2, e3, e4, e6, e7] = escapeAll(match.type, match.state, match.id, match.label, payload);
 	const id = `[${slash}${e2}-${e3}-${e4}-${e6}]`;
 	return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="${dataType}" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }
@@ -505,6 +551,12 @@ function indexImg(match: MarkMatch, tagUrl: string, dataType: string, slash: str
 /** The payload an address-carrying mark renders: '' when its target is withheld (recorded on the collect pass). */
 function addressPayload(payload: string, options: TagRenderOptions): string {
 	options.onAddressPayload?.(payload);
+	return options.withheldPayload?.(payload) === true ? '' : payload;
+}
+
+/** SEC7-158: an optional-locator payload (draw/geo/page/index/lang) — withheld only if locator-shaped and unreachable/malformed. */
+function optionalAddressPayload(payload: string, options: TagRenderOptions): string {
+	options.onOptionalAddressPayload?.(payload);
 	return options.withheldPayload?.(payload) === true ? '' : payload;
 }
 
@@ -517,7 +569,9 @@ function spriteImg(
 ): string {
 	const payload = isAddressSprite(kind)
 		? addressPayload(match.payload ?? '', options)
-		: match.payload;
+		: match.payload !== undefined && match.payload !== ''
+			? optionalAddressPayload(match.payload, options)
+			: match.payload;
 	const [e2, e3, e4, e6, e7] = escapeAll(match.type, match.state, match.id, match.label, payload);
 	const id = `[${e2}-${e3}-${e4}-${e6}]`;
 	return `<img id="${id}" src="${tagUrl}${id}" class="${kind}" data-type="${kind}" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
@@ -584,22 +638,44 @@ function referenceOpen(match: MarkMatch, options: TagRenderOptions): string {
 }
 
 /** Every family in PHP's precedence order: indexIn, indexOut, referenceIn, referenceOut, tc, svg, then the sprites. */
-/** MARK mode: the mark as stored, its payload emptied when it is a withheld ADDRESS. */
-function markText(match: MarkMatch, options: TagRenderOptions, address: boolean): string {
-	if (!address || match.payload === undefined) return match.mark;
-	if (addressPayload(match.payload, options) === match.payload) return match.mark;
-	const tail = `-data:${match.payload}:data]`;
+/** MARK mode: the mark as stored, its payload emptied when it is a withheld address (strict or optional locator). */
+function resolveMarkPayload(
+	payload: string,
+	options: TagRenderOptions,
+	mode: 'strict' | 'optional',
+): string {
+	return mode === 'strict'
+		? addressPayload(payload, options)
+		: optionalAddressPayload(payload, options);
+}
+
+function stripMarkPayload(mark: string, payload: string): string {
+	const tail = `-data:${payload}:data]`;
 	// The grammar ends every data mark so; a mark that does not is dropped, never kept whole.
-	return match.mark.endsWith(tail) ? `${match.mark.slice(0, -tail.length)}-data::data]` : '';
+	return mark.endsWith(tail) ? `${mark.slice(0, -tail.length)}-data::data]` : '';
+}
+
+function markText(
+	match: MarkMatch,
+	options: TagRenderOptions,
+	mode: 'strict' | 'optional' | 'none',
+): string {
+	if (mode === 'none' || match.payload === undefined) return match.mark;
+	if (mode === 'optional' && match.payload === '') return match.mark;
+	const resolved = resolveMarkPayload(match.payload, options, mode);
+	if (resolved === match.payload) return match.mark;
+	return stripMarkPayload(match.mark, match.payload);
 }
 
 /** MARK mode's families: the same shapes in the same precedence, re-emitted as text. */
 function markFamilies(options: TagRenderOptions): FamilyAt[] {
-	const verbatim = (shape: MarkShape) => shapeAt(shape, (match) => markText(match, options, false));
-	const address = (shape: MarkShape) => shapeAt(shape, (match) => markText(match, options, true));
+	const optional = (shape: MarkShape) =>
+		shapeAt(shape, (match) => markText(match, options, 'optional'));
+	const address = (shape: MarkShape) =>
+		shapeAt(shape, (match) => markText(match, options, 'strict'));
 	return [
-		verbatim(INDEX_IN_SHAPE),
-		verbatim(INDEX_OUT_SHAPE),
+		optional(INDEX_IN_SHAPE),
+		optional(INDEX_OUT_SHAPE),
 		address(REFERENCE_IN_SHAPE),
 		address(REFERENCE_OUT_SHAPE),
 		(index, at) => {
@@ -609,7 +685,7 @@ function markFamilies(options: TagRenderOptions): FamilyAt[] {
 		},
 		address(SVG_SHAPE),
 		...SPRITE_FAMILIES.map(([shape, kind]) =>
-			isAddressSprite(kind) ? address(shape) : verbatim(shape),
+			isAddressSprite(kind) ? address(shape) : optional(shape),
 		),
 	];
 }
@@ -619,8 +695,8 @@ function tagFamilies(options: TagRenderOptions): FamilyAt[] {
 	const tagUrl = `${options.tagUrl ?? '../component_text_area/tag'}/?id=`;
 	const svgUrl = options.svgUrl ?? unresolvedSvgUrl;
 	return [
-		shapeAt(INDEX_IN_SHAPE, (match) => indexImg(match, tagUrl, 'indexIn', '')),
-		shapeAt(INDEX_OUT_SHAPE, (match) => indexImg(match, tagUrl, 'indexOut', '/')),
+		shapeAt(INDEX_IN_SHAPE, (match) => indexImg(match, tagUrl, 'indexIn', '', options)),
+		shapeAt(INDEX_OUT_SHAPE, (match) => indexImg(match, tagUrl, 'indexOut', '/', options)),
 		shapeAt(REFERENCE_IN_SHAPE, (match) => referenceOpen(match, options)),
 		shapeAt(REFERENCE_OUT_SHAPE, () => '</reference>'),
 		tcAt(tagUrl),

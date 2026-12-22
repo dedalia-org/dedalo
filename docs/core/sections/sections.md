@@ -7,10 +7,9 @@ section exist?"* — not the one that reads or writes a single record.
 
 > See also: [Sections concept](index.md) · [section](section.md) · [section_record](section_record.md) · [Components](../components/index.md)
 
-There is **no `sections` object to instance**. The *contract* — the envelope
-shape and the SQO-normalization rules — is a pure spec in
-`src/core/concepts/sections.ts`; the actual search → rows → per-record fan-out
-is a set of plain async functions in `src/core/section/read.ts` (`readSection`,
+There is **no `sections` object to instance**. The envelope shape, the
+SQO-normalization rules and the search → rows → per-record fan-out are a set of
+plain async functions in `src/core/section/read.ts` (`readSection`,
 `readSectionRows`, `deriveSectionDdoMap`). A caller just calls the function with
 an `Rqo`.
 
@@ -28,8 +27,8 @@ the distinction crisp:
 | concept | scope | owns | typical job | module home |
 | --- | --- | --- | --- | --- |
 | **`section`** (singular) | one section *type* (one `section_tipo`) | the table abstraction: components, permissions, the shared `relations` array | build a section's context, resolve its children | `src/core/concepts/section.ts`, `src/core/section/context.ts` |
-| **`section_record`** | one record *row* `(section_tipo, section_id)` | the physical per-record I/O (read / save / delete / duplicate) | load, persist or delete a single row in `matrix` | `src/core/concepts/section_record.ts`, `src/core/section_record/`, `src/core/section/record/` |
-| **`sections`** (plural — *this concept*) | the *collection* of records of a `section_tipo` | nothing persistent; it runs a search over the matrix | list the `section_id`s, fetch list data, bulk-delete records matching a query | `src/core/concepts/sections.ts`, `src/core/section/read.ts` |
+| **`section_record`** | one record *row* `(section_tipo, section_id)` | the physical per-record I/O (read / save / delete / duplicate) | load, persist or delete a single row in `matrix` | `src/core/section_record/`, `src/core/section/record/` |
+| **`sections`** (plural — *this concept*) | the *collection* of records of a `section_tipo` | nothing persistent; it runs a search over the matrix | list the `section_id`s, fetch list data, bulk-delete records matching a query | `src/core/section/read.ts` |
 
 In short: `section` is the type, `section_record` is one row, and `sections` is
 "the set of rows". `sections` never touches a column directly — it delegates
@@ -38,28 +37,19 @@ reads to the [search / SQO](../../api/sqo.md) machinery and per-record deletes t
 
 ## The SQO-normalization contract
 
-`src/core/concepts/sections.ts` is the pure-contract home for two rules:
+`readSectionRows()` (`src/core/section/read.ts`) applies two rules:
 
 - **SQO cloning + limit defaulting.** The caller's SQO is never mutated in
-  place. `limit` defaults to `SECTIONS_EDIT_LIMIT = 1` in edit mode, otherwise
-  to `SECTIONS_DEFAULT_LIMIT = 10` unless the caller section's own
-  `request_config` supplies one. `select` is forced to `[]` so the search
-  returns only `(section_tipo, section_id)` — every value resolves later, per
-  record, through the structure-context/subdatum machinery. The engine applies
-  this in `readSectionRows()` (`src/core/section/read.ts`): see the
-  `clientLimitMissing` handling there.
+  place: it is cloned and sanitized first. When the client sends no `limit`,
+  edit mode reads exactly one record; any other mode takes the section's own
+  `request_config` page size, else the global `DEDALO_MAX_ROWS_PER_PAGE`
+  default (`10`). Every value resolves later, per record, through the
+  structure-context/subdatum machinery. See the `clientLimitMissing` handling
+  there.
 - **Envelope shape.** The `data[]` array leads with one envelope item
-  `{typo:'sections', tipo, section_tipo:[], entries:[...]}`
-  (`SECTIONS_ENVELOPE_TYPO = 'sections'`). Each entry is a locator carrying
-  `paginated_key = row_index + sqo.offset`. An empty result still emits this
-  envelope (context only, no crash).
-
-```ts
-// src/core/concepts/sections.ts
-export const SECTIONS_DEFAULT_LIMIT = 10;
-export const SECTIONS_EDIT_LIMIT = 1;
-export const SECTIONS_ENVELOPE_TYPO = 'sections';
-```
+  `{typo:'sections', tipo, section_tipo:[], entries:[...]}`. Each entry is a
+  locator carrying `paginated_key = row_index + sqo.offset`. An empty result
+  still emits this envelope (context only, no crash).
 
 ## The engine — `src/core/section/read.ts`
 
@@ -77,7 +67,7 @@ example.
 
 ## Bulk delete — the `delete` API action
 
-The `delete` action handler (`src/core/api/handlers/dd_core_api.ts`) is the
+The `delete` action handler (`src/core/api/handlers/dd_core_api/delete.ts`) is the
 API's single delete entry point, for both one record and an SQO-matched set:
 
 ```ts
@@ -98,7 +88,7 @@ for (const targetId of targets) {
 Its guarantees, in the order they are enforced:
 
 - **Permissions.** Requires `getSectionPermissions(principal, sectionTipo) >= 2`
-  (`src/core/api/handlers/dd_core_api.ts`); refused otherwise.
+  (`src/core/api/handlers/dd_core_api/delete.ts`); refused otherwise.
 - **Per-record scope gate.** A non-global-admin deleting an explicit
   `section_id` must have that record inside their projects filter
   (`isRecordInScope()`, `src/core/security/record_scope.ts`). Without this, a

@@ -90,3 +90,14 @@ conversion at the chokepoint.
 `adoptErrorEnvelopeV2` / `FROZEN_ERROR_BODIES` (`test/parity/normalize.ts`)
 classify only the eight oracle-era root `result:false` bodies listed in
 `WC-2026-08-15-error-envelope-v2`.
+
+## Addendum 2026-12-20 — the decline and warning sentences are the engine's, never the provider builder's (P2-23)
+
+A provider that cannot be built declines with the same codes, but its wire `message` is no longer
+the builder's own error text: `identify.egress_forbidden` speaks a fixed operator sentence naming
+`DEDALO_RAG_IMAGE_EGRESS_POLICY` (`local_only`) and the way out; `identify.provider_unavailable`
+speaks its registry sentence. The builder's error is the decline's `cause` — logged with the
+request id. A malformed identification profile still declines with its AUTHORED verdict
+(`ProfileError.verdict`, engine text naming the criterion); its in-answer WARNING and the cluster
+NOTE (still sentences) carry the registered sentence and the request id of a report issue
+instead of the parser's text (WC-2026-12-20-report-issue-entries). No fixture change.

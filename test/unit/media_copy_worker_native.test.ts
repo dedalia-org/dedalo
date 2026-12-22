@@ -806,17 +806,23 @@ describe('boot wiring', () => {
 
 	test('server.ts starts it only in a real boot (not smoke), behind the reconcile scheduler gate, stopped by the drain', () => {
 		const text = readFileSync(join(import.meta.dir, '..', '..', 'src', 'server.ts'), 'utf8');
-		const at = text.indexOf('startMediaCopy({');
-		expect(at).toBeGreaterThan(0);
+		const schedulers = readFileSync(
+			join(import.meta.dir, '..', '..', 'src', 'core', 'boot', 'phases', 'schedulers.ts'),
+			'utf8',
+		);
+		const phaseCall = text.indexOf('startReconcileAndMediaCopyAtBoot(');
+		expect(phaseCall).toBeGreaterThan(0);
 		// A box that is not installed never boots this far (install_state_boot), so the
 		// smoke boot is the only skip.
-		const guard = text.lastIndexOf('if (!smokeBoot) {', at);
+		const guard = text.lastIndexOf('if (!smokeBoot) {', phaseCall);
 		expect(guard).toBeGreaterThan(text.indexOf('const shutdownStops'));
-		expect(text.lastIndexOf('} // end if (!smokeBoot)', at)).toBeLessThan(guard);
-		expect(text.indexOf('} // end if (!smokeBoot)', at)).toBeGreaterThan(at);
+		expect(text.lastIndexOf('} // end if (!smokeBoot)', phaseCall)).toBeLessThan(guard);
+		expect(text.indexOf('} // end if (!smokeBoot)', phaseCall)).toBeGreaterThan(phaseCall);
+		const at = schedulers.indexOf('startMediaCopy({');
+		expect(at).toBeGreaterThan(0);
 		expect(
-			text.lastIndexOf("readString('DEDALO_RECONCILE_SCHEDULER_ENABLED') !== 'false'", at),
-		).toBeGreaterThan(guard);
+			schedulers.lastIndexOf("readString('DEDALO_RECONCILE_SCHEDULER_ENABLED') !== 'false'", at),
+		).toBeGreaterThan(-1);
 		expect(text).toContain("await import('./diffusion/api/media_copy.ts')");
 		// The boot worker withdraws at once, outside the lane (withdrawn consent never waits for a put).
 		const facade = readFileSync(

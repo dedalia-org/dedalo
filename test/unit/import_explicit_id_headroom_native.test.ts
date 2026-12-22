@@ -11,7 +11,7 @@
  *
  * THE LAW. Every import door whose explicit id is user input asks
  * `assertExplicitIdHeadroom` before the create: an id more than
- * EXPLICIT_ID_MAX_GAP above the counter is refused (`request.invalid_data`),
+ * EXPLICIT_ID_MAX_GAP above the counter is refused (`request.invalid`, public),
  * nothing is created, the counter is untouched. An id inside the headroom
  * creates as before (the control).
  *
@@ -29,6 +29,7 @@ import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
 import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { importMappedRecords, type MappedRecord } from '../../src/core/tools/import_execute.ts';
@@ -137,6 +138,41 @@ afterAll(async () => {
 	expect(residue[0]?.n).toBe(0);
 });
 
+/**
+ * A failed row refused by the headroom law (P2-23): the row's fixed `msg`, and a REPORT
+ * ISSUE under the PUBLIC refusal code whose sentence names the id and the bound only —
+ * the door, the current counter and the gap are the server log's
+ * (WC-2026-12-20-import-refusals-public).
+ */
+/**
+ * What the server LOG said while `run` ran (the record lines, through the sink seam): the
+ * refusing DOOR is named there, never on the report (P2-23).
+ */
+async function loggedDuring<T>(run: () => Promise<T>): Promise<{ value: T; log: string }> {
+	const lines: string[] = [];
+	const restore = setLogSink((previous) => (record: LogRecord) => {
+		if (record.kind !== 'event') return previous(record);
+		// the line, and the error it carries (text format prints its message + stack apart)
+		lines.push(record.line);
+		if (record.error instanceof Error) lines.push(record.error.message);
+	});
+	try {
+		return { value: await run(), log: lines.join('\n') };
+	} finally {
+		restore();
+	}
+}
+
+function expectHeadroomRefusal(row: unknown): void {
+	const error = (row as { error?: { code?: string; message?: string; request_id?: unknown } })
+		?.error;
+	expect(error?.code).toBe('request.invalid');
+	expect(error?.message).toContain('would raise the record counter');
+	expect(error?.message).toContain(`by more than ${EXPLICIT_ID_MAX_GAP}`);
+	expect(error?.message).not.toContain(' from ');
+	expect(error?.request_id).toBeString();
+}
+
 describe('RCX-079: CSV import keys', () => {
 	test('a key past the headroom (and INT4_MAX) creates nothing and raises nothing', async () => {
 		const before = await currentCounterFloor(TABLE, SECTION);
@@ -144,10 +180,15 @@ describe('RCX-079: CSV import keys', () => {
 			// Registered BEFORE the try: a regression that creates is swept (a raised
 			// counter cannot be undone — a red run here needs `bun run test:db:setup`).
 			created.push(id);
-			const report = await importCsv(`section_id;${TEXT}\n${id};x\n`);
+			const { value: report, log } = await loggedDuring(() =>
+				importCsv(`section_id;${TEXT}\n${id};x\n`),
+			);
 			expect(report.failed.map((row) => row.section_id)).toEqual([id]);
-			// the refusal names THIS door (the census ties the door to this gate)
-			expect(JSON.stringify(report.failed)).toContain('import_csv.create: section_id');
+			expectHeadroomRefusal(report.failed[0]);
+			// the refusal names THIS door in the server log (the census ties the door to
+			// this gate); the report carries the public sentence only
+			expect(log).toContain('import_csv.create: section_id');
+			expect(JSON.stringify(report.failed)).not.toContain('import_csv.create');
 			expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 		}
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
@@ -167,10 +208,12 @@ describe('RCX-079: a mapped import address (the Zotero call-number door)', () =>
 		const before = await currentCounterFloor(TABLE, SECTION);
 		const id = before + EXPLICIT_ID_MAX_GAP + 1;
 		created.push(id);
-		const report = await importAddressed(id);
+		const { value: report, log } = await loggedDuring(() => importAddressed(id));
 		expect(report.createdIds).toHaveLength(0);
 		expect(report.failed.map((row) => row.section_id)).toEqual([id]);
-		expect(report.failed[0]?.msg).toContain('import_execute.address: section_id');
+		expectHeadroomRefusal(report.failed[0]);
+		// the door is the LOG's (P2-23)
+		expect(log).toContain('import_execute.address: section_id');
 		expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
 	});
@@ -184,7 +227,7 @@ describe('RCX-079: a mapped import address (the Zotero call-number door)', () =>
 		for (const principal of [editor, root]) {
 			const report = await importAddressed(id, principal, undefined, true);
 			expect(report.createdIds).toHaveLength(0);
-			expect(report.failed[0]?.msg).toContain('import_execute.address: section_id');
+			expectHeadroomRefusal(report.failed[0]);
 		}
 		expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
@@ -219,11 +262,11 @@ describe('RCX-079: a global admin may confirm a large raise; nobody else', () =>
 		const refused = await importCsv(`section_id;${TEXT}\n${id};x\n`, asEditor, {
 			confirm_large_raise: true,
 		});
-		expect(JSON.stringify(refused.failed)).toContain('would raise the record counter');
+		expectHeadroomRefusal(refused.failed[0]);
 		const truthy = await importCsv(`section_id;${TEXT}\n${id};x\n`, undefined, {
 			confirm_large_raise: 'true',
 		});
-		expect(JSON.stringify(truthy.failed)).toContain('would raise the record counter');
+		expectHeadroomRefusal(truthy.failed[0]);
 		expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
 	});
@@ -244,7 +287,7 @@ describe('RCX-079: a global admin may confirm a large raise; nobody else', () =>
 		created.push(id);
 		const refused = await importAddressed(id, editor, true);
 		expect(refused.createdIds).toHaveLength(0);
-		expect(refused.failed[0]?.msg).toContain('would raise the record counter');
+		expectHeadroomRefusal(refused.failed[0]);
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
 		const admitted = await importAddressed(id, root, true);
 		expect(admitted.createdIds).toEqual([id]);

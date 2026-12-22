@@ -29,7 +29,7 @@
  * test/unit/pg_transport_native.test.ts.
  */
 
-import { trimEndChars } from '../core/concepts/linear_text.ts';
+import { trimEndChars } from './linear_text.ts';
 
 /** The values a connection is described by (a config.db, a posted form, CLI flags). */
 export interface PgEndpointInput {

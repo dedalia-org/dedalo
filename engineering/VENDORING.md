@@ -78,7 +78,7 @@ model-card file, a `config.json` declaring a `model_type`); a file wearing a
 third-party SIGNATURE (a `.min`/`-min` name, a line over 1000 characters, a `/*!`
 banner, a `sourceMappingURL` pointer, a copyright notice naming someone other than
 Dédalo, or being a model artifact at all — a model belongs in the install's model
-store, `src/core/ai/model_store.ts`, never in the code tree; the row's review
+store, `src/core/model_store/model_store.ts`, never in the code tree; the row's review
 found 20 MB of a tokenizer committed under `tools/`) and no first-party MARKER (the AGPL LibreJS tag; a `.css` built from a sibling
 `.less`) must lie under a row's root or be one of the ENUMERATED, shrink-only
 exemptions in that module (each with its reason and licence). Every row's root must

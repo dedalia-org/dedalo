@@ -88,6 +88,7 @@
  *      `currentPrincipal()` — this module also runs from background jobs.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
@@ -254,7 +255,7 @@ async function resolveProfile(
 	if (raw === null || raw === undefined) return { kind: 'none' };
 
 	try {
-		if (!isPlainObject(raw)) {
+		if (!isJsonObject(raw)) {
 			throw new ProfileError(
 				`section '${sectionTipo}' properties.${IDENTIFY_PROPERTY} must be an object`,
 			);
@@ -263,7 +264,7 @@ async function resolveProfile(
 		for (const [index, criterion] of enumerateCriteria(raw.criteria)) {
 			refuseUnknownKeys(criterion, CRITERION_KEYS, `criterion ${index}`);
 		}
-		if (isPlainObject(raw.thresholds)) {
+		if (isJsonObject(raw.thresholds)) {
 			refuseUnknownKeys(raw.thresholds, THRESHOLD_KEYS, 'thresholds');
 		}
 
@@ -294,7 +295,7 @@ async function resolveProfile(
  * two answers a curator most needs told apart.
  */
 function readIdentify(properties: unknown): unknown {
-	if (!isPlainObject(properties)) return null;
+	if (!isJsonObject(properties)) return null;
 	const identify = properties[IDENTIFY_PROPERTY];
 	return identify === undefined ? null : identify;
 }
@@ -367,11 +368,7 @@ function enumerateCriteria(raw: unknown): Array<[number, Record<string, unknown>
 	if (!Array.isArray(raw)) return [];
 	const out: Array<[number, Record<string, unknown>]> = [];
 	raw.forEach((entry, index) => {
-		if (isPlainObject(entry)) out.push([index, entry]);
+		if (isJsonObject(entry)) out.push([index, entry]);
 	});
 	return out;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

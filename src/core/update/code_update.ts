@@ -111,8 +111,7 @@ import {
 	projectRoot,
 	readEnv,
 } from '../../config/env.ts';
-import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
 import { holdFileLock } from '../files/atomic_json.ts';
@@ -121,6 +120,8 @@ import { writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { dirIsWritable } from '../install/dir_probe.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
 import { lineTerminatorFrom, skipWhile } from '../install/text_scan.ts';
+import { parseWritableRootsManifest } from '../install/writable_roots.ts';
+import { isValidName } from '../security/name_grammar.ts';
 import type { Principal } from '../security/permissions.ts';
 import { currentRequestContext } from '../security/request_context.ts';
 import { DEDALO_ENGINE_VERSION, readReleaseIdentityOf } from './build_stamp.ts';
@@ -552,24 +553,56 @@ export async function preValidateArchive(zipPath: string): Promise<string | null
  * brace, because the two catch different things (a lying header vs. a bomb that
  * announces itself).
  */
+async function runZipinfo(args: string[]): Promise<{ text: string; exitCode: number }> {
+	const proc = Bun.spawn(['zipinfo', ...args], { stdout: 'pipe', stderr: 'pipe' });
+	const [text, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+	return { text, exitCode };
+}
+
+/** Parse declared uncompressed size from either a Unix or non-Unix/DOS zipinfo entry line. */
+function parseZipinfoEntrySize(line: string): number | null {
+	// Unix: `-rw-r--r--  3.0 unx      1234 tx stor …`
+	// Non-Unix/DOS: `-rw-a--     2.0 fat      1234 bx defN …` or `0.0 dos      1234 b- stor …`
+	const unixEntry = /^[-dl][rwxsStT-]{9}\s+\S+\s+\S+\s+(\d+)\s/.exec(line);
+	if (unixEntry !== null) return Number(unixEntry[1]);
+	const dosEntry =
+		/^\S+\s+\d+\.\d+\s+(?:fat|dos|ntf|vms|osx|mac|hpfs|os2|atari|amiga|acorn|mvs|tops|tand)\S*\s+(\d+)\s/i.exec(
+			line.trimStart(),
+		);
+	return dosEntry !== null ? Number(dosEntry[1]) : null;
+}
+
 async function scanArchiveModesForSymlinks(zipPath: string): Promise<string | null> {
-	const verbose = Bun.spawn(['zipinfo', zipPath], { stdout: 'pipe', stderr: 'pipe' });
-	const [modeText, exitVerbose] = await Promise.all([
-		new Response(verbose.stdout).text(),
-		verbose.exited,
-	]);
-	if (exitVerbose !== 0) return 'zipinfo could not read the archive modes';
+	const verbose = await runZipinfo([zipPath]);
+	if (verbose.exitCode !== 0) return 'zipinfo could not read the archive modes';
+	// SEC7-220: cross-check entry count and parse both Unix and non-Unix zipinfo entry headers
+	// so DOS/FAT entries (e.g. git archive --format=zip) cannot bypass the pre-extraction size cap.
+	const list = await runZipinfo(['-1', zipPath]);
+	if (list.exitCode !== 0) return 'zipinfo could not list the archive entries';
+	const listedCount = list.text
+		.split('\n')
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0).length;
+	return checkZipinfoModes(verbose.text, listedCount);
+}
+
+/** Validate zipinfo mode lines for symlinks, declared uncompressed size cap, and entry count. */
+function checkZipinfoModes(modeText: string, listedCount: number): string | null {
+	let parsedCount = 0;
 	let declaredTotal = 0;
 	for (const line of modeText.split('\n')) {
 		// entry lines start with the 10-char permission block, e.g. '-rw-r--r--' / 'lrwxrwxrwx'
 		if (/^l[rwxsStT-]{9}\s/.test(line)) return 'archive contains a symlink entry';
-		// `-rw-r--r--  3.0 unx      1234 tx stor …` — mode, version, os, SIZE.
-		const entry = /^[-dl][rwxsStT-]{9}\s+\S+\s+\S+\s+(\d+)\s/.exec(line);
-		if (entry === null) continue;
-		declaredTotal += Number(entry[1]);
+		const entrySize = parseZipinfoEntrySize(line);
+		if (entrySize === null) continue;
+		parsedCount++;
+		declaredTotal += entrySize;
 		if (declaredTotal > MAX_EXTRACTED_TOTAL_BYTES) {
 			return `archive declares more than ${MAX_EXTRACTED_TOTAL_BYTES} uncompressed bytes`;
 		}
+	}
+	if (parsedCount !== listedCount) {
+		return `zipinfo mode/size line count (${parsedCount}) does not match entry count (${listedCount})`;
 	}
 	return null;
 }
@@ -1201,7 +1234,7 @@ function assertReleaseShape(
 	if (walk !== null) {
 		refuseUpdate('update.refused', `Error. ${walk.reason}`);
 	}
-	if (!/^[a-f0-9]{64}$/.test(declaredSha)) {
+	if (!isValidName('sha256Hex', declaredSha)) {
 		refuseUpdate(
 			'request.invalid_options',
 			'Error. Malformed or missing release checksum (sha256 must be 64 hex chars)',
@@ -1981,26 +2014,32 @@ async function runRetiredEnvRenameEntry(
 		child.exited,
 	]);
 	const parsed = parseRetiredEnvRenameReport(stdout, exitCode);
-	if (typeof parsed === 'string') {
+	if ('failure' in parsed) {
 		return refuseUpdate(
 			'update.refused',
 			'Error. The new release could not check the configuration for retired keys — nothing was swapped',
-			new Error(`retired-key rename: ${parsed}\n${stderr.trim()}`),
+			new Error(`retired-key rename: ${parsed.failure}\n${stderr.trim()}`, { cause: parsed.cause }),
 		);
 	}
-	return parsed;
+	return parsed.report;
 }
 
-/** The entry's last stdout line as its report, or why it is not one. */
+/**
+ * The entry's last stdout line as its report, or why it is not one: an engine
+ * sentence plus, for a parse failure, the parser's error VALUE as the refusal's
+ * log-only cause (P2-23: never its text as data).
+ */
 function parseRetiredEnvRenameReport(
 	stdout: string,
 	exitCode: number,
-): RetiredEnvRenameReport | string {
-	if (exitCode !== 0) return `exit ${exitCode}`;
+): { report: RetiredEnvRenameReport } | { failure: string; cause?: unknown } {
+	if (exitCode !== 0) return { failure: `exit ${exitCode}` };
 	try {
-		return JSON.parse(stdout.trim().split('\n').pop() ?? '') ?? 'no report';
+		const report: unknown = JSON.parse(stdout.trim().split('\n').pop() ?? '');
+		if (report === null || typeof report !== 'object') return { failure: 'no report' };
+		return { report: report as RetiredEnvRenameReport };
 	} catch (error) {
-		return errorText(error);
+		return { failure: 'the last stdout line is not JSON', cause: error };
 	}
 }
 

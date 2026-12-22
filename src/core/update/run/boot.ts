@@ -15,6 +15,7 @@
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
+import { emit } from '../../log/emit.ts';
 import { type BootConfirmOutcome, confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import type { DataVersionState } from '../boot_state.ts';
 import { type DriveOutcome, resumeUpdateRun } from './executor.ts';
@@ -23,6 +24,7 @@ import {
 	blockingRun,
 	orderedRollback,
 	type RunJournal,
+	readableInFlightRun,
 	runsTargetTree,
 	thisTree,
 	unclosedRestore,
@@ -67,9 +69,23 @@ export async function readBootRun(
 	const blocking = await blockingRun(root);
 	if (blocking === null) return terminalClaim(root, booted);
 	if (!blocking.ok) {
-		console.error(
-			`[update run] the run journal ${blocking.file} cannot be read (${blocking.reason}) — the boot runs its own migrations; no update can start until a human looks at it`,
-		);
+		emit({
+			severity: 'error',
+			subsystem: 'update_run',
+			event: 'journal_unreadable',
+			fields: { file: blocking.file, reason: blocking.reason },
+		});
+		// SEC7-219: an unreadable sibling journal must never mask a readable active in-flight run.
+		const inFlight = await readableInFlightRun(root);
+		if (inFlight !== null) {
+			const ownsBoot = inFlight.journal.phases.some((phase) => phase.step.kind === 'code');
+			return {
+				journal: inFlight.journal,
+				ownsBoot,
+				restorePending: false,
+				rollbackOrdered: false,
+			};
+		}
 		// RCD-11 review: an unreadable journal must not HIDE a readable unclosed
 		// NEEDS_DB_RESTORE run (blockingRun reports the unreadable one first).
 		return terminalClaim(root, booted);
@@ -146,6 +162,12 @@ const STAND_STILL: Readonly<BootRunDecision> = Object.freeze({
  * first would leave the operator a database neither side can take. `null` (not
  * read) moves nothing either: a boot that did not classify does not migrate.
  */
+function dataVersionBlocksBoot(dataVersion: DataVersionState | null): boolean {
+	return (
+		dataVersion === null || dataVersion.state === 'unreachable' || dataVersion.state === 'ahead'
+	);
+}
+
 export function bootRunDecision(
 	smokeBoot: boolean,
 	bootRun: BootRun | null,
@@ -153,10 +175,23 @@ export function bootRunDecision(
 ): BootRunDecision {
 	// RCX-152: a tree its own run ordered out moves nothing and confirms nothing —
 	// it waits, red, for the supervisor (or a human's `update abort`).
-	if (smokeBoot || bootRun?.rollbackOrdered === true) return { ...STAND_STILL };
-	if (dataVersion === null || dataVersion.state === 'unreachable') return { ...STAND_STILL };
+	if (smokeBoot || bootRun?.rollbackOrdered === true || dataVersionBlocksBoot(dataVersion)) {
+		return { ...STAND_STILL };
+	}
+	// SEC7-057: an unclosed NEEDS_DB_RESTORE run blocks schema/online migrations
+	// and never confirms `needs_restore`; `confirmSentinel` stays true so the
+	// documented code-restore remedy can still confirm (WC-2026-11-28-restore-pending-confirm-scope).
+	if (bootRun?.restorePending === true) {
+		return {
+			bootMigrations: false,
+			onlineMigrations: false,
+			resumeRun: false,
+			confirmSentinel: true,
+			confirmNeedsRestore: false,
+		};
+	}
 	const owns = bootRun?.ownsBoot === true;
-	const inFlight = bootRun !== null && !bootRun.restorePending;
+	const inFlight = bootRun !== null;
 	return {
 		bootMigrations: !owns,
 		onlineMigrations: !owns,

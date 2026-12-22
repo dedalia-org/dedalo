@@ -29,7 +29,13 @@
  */
 
 import { type Ddo, ddoSchema } from '../../core/concepts/ddo.ts';
-import { getModelByTipo, getNode, getTranslatableByTipo } from '../../core/ontology/resolver.ts';
+import { isJsonObject } from '../../core/concepts/guards.ts';
+import {
+	getModelByTipo,
+	getNode,
+	getSectionRealTipo,
+	getTranslatableByTipo,
+} from '../../core/ontology/resolver.ts';
 import { getSectionMap } from '../../core/ontology/section_map.ts';
 
 export interface ChunkConfig {
@@ -98,6 +104,11 @@ export interface OntologyPort {
 	 * production (getSectionMap: own node wins, else the real section's).
 	 */
 	getSectionMapRag(sectionTipo: string): Promise<Record<string, unknown> | null>;
+	/**
+	 * Resolve a virtual section to its real backing section (SEC7-029). Returns
+	 * `sectionTipo` itself or null when not virtual / unavailable.
+	 */
+	getRealSectionTipo?(sectionTipo: string): Promise<string | null>;
 }
 
 export class RagConfig {
@@ -116,7 +127,7 @@ export class RagConfig {
 		try {
 			const props = await this.ontology.getProperties(tipo);
 			const candidate = props?.rag;
-			rag = isPlainObject(candidate) ? candidate : null;
+			rag = isJsonObject(candidate) ? candidate : null;
 		} catch {
 			rag = null;
 		}
@@ -220,7 +231,7 @@ export class RagConfig {
 		let out: RagContext | null = null;
 		const rag = await this.getRag(sectionTipo);
 		const ctx = rag?.context;
-		if (isPlainObject(ctx)) {
+		if (isJsonObject(ctx)) {
 			out = {
 				images: normalizeImages(ctx.images),
 				metadata: normalizeMetadata(ctx.metadata),
@@ -267,7 +278,7 @@ export function defaultOntologyPort(): OntologyPort {
 		async getProperties(tipo) {
 			const node = await getNode(tipo);
 			const props = node?.properties;
-			return isPlainObject(props) ? props : null;
+			return isJsonObject(props) ? props : null;
 		},
 		getModelByTipo,
 		getTranslatable: getTranslatableByTipo,
@@ -275,9 +286,10 @@ export function defaultOntologyPort(): OntologyPort {
 			// getSectionMap is the virtual-aware read: the virtual's OWN section_map
 			// node wins; else the real section's (relations[0].tipo fallback).
 			const map = await getSectionMap(sectionTipo);
-			const rag = isPlainObject(map) ? map.rag : null;
-			return isPlainObject(rag) ? rag : null;
+			const rag = isJsonObject(map) ? map.rag : null;
+			return isJsonObject(rag) ? rag : null;
 		},
+		getRealSectionTipo: getSectionRealTipo,
 	};
 }
 
@@ -288,7 +300,7 @@ export function defaultOntologyPort(): OntologyPort {
  * guarantees it feeds `emitDdoData` unmodified.
  */
 function parseEmbedGroup(raw: unknown, sectionTipo: string): RagEmbedGroup | null {
-	if (!isPlainObject(raw)) {
+	if (!isJsonObject(raw)) {
 		console.error(`rag: non-object embed group in ${sectionTipo} section_map — dropped`);
 		return null;
 	}
@@ -318,7 +330,7 @@ function parseEmbedGroup(raw: unknown, sectionTipo: string): RagEmbedGroup | nul
 	const group: RagEmbedGroup = { id, ddoMap };
 	if (typeof raw.mode === 'string') group.mode = raw.mode;
 	if (typeof raw.strategy === 'string') group.strategy = raw.strategy;
-	if (isPlainObject(raw.chunk)) {
+	if (isJsonObject(raw.chunk)) {
 		const chunk: ChunkConfig = {};
 		if (typeof raw.chunk.max_tokens === 'number') chunk.maxTokens = raw.chunk.max_tokens;
 		if (typeof raw.chunk.min_tokens === 'number') chunk.minTokens = raw.chunk.min_tokens;
@@ -336,7 +348,7 @@ function normalizeImages(raw: unknown): ContextImage[] {
 			if (entry !== '') out.push({ tipo: entry, view: null });
 			continue;
 		}
-		if (isPlainObject(entry)) {
+		if (isJsonObject(entry)) {
 			const tipo = typeof entry.tipo === 'string' ? entry.tipo : '';
 			if (tipo === '') continue;
 			const view = typeof entry.view === 'string' && entry.view !== '' ? entry.view : null;
@@ -348,7 +360,7 @@ function normalizeImages(raw: unknown): ContextImage[] {
 
 /** Normalize context.metadata: {role: componentTipo} keeping only non-empty string tipos. */
 function normalizeMetadata(raw: unknown): Record<string, string> {
-	if (!isPlainObject(raw)) return {};
+	if (!isJsonObject(raw)) return {};
 	const out: Record<string, string> = {};
 	for (const [role, tipo] of Object.entries(raw)) {
 		if (typeof tipo === 'string' && tipo !== '') out[role] = tipo;
@@ -361,8 +373,4 @@ function normalizeCompareScope(raw: unknown): string[] | null {
 	if (!Array.isArray(raw)) return null;
 	const out = raw.filter((x): x is string => typeof x === 'string' && x !== '');
 	return out.length > 0 ? out : null;
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-	return typeof v === 'object' && v !== null && !Array.isArray(v);
 }

@@ -19,7 +19,7 @@ const SECTION = 'dd_rt';
 const GROUP = 'default';
 const STORAGE_TIPO = `rag:${GROUP}`;
 const CONTRIBUTORS: EmbedDoc['contributors'] = [
-	{ componentTipo: 'c_text1', sectionTipos: [SECTION], gated: [] },
+	{ componentTipo: 'c_text1', sectionTipos: [SECTION], gated: [], targetRecords: [] },
 ];
 const TITLE = 'Test Record';
 
@@ -174,6 +174,7 @@ describe('RagIndexer group hash-diff', () => {
 						componentTipo: 'c_text1',
 						sectionTipos: [SECTION],
 						gated: [{ sectionTipo: 'test2', componentTipo: 'test90' }],
+						targetRecords: [],
 					},
 				]),
 		],
@@ -181,7 +182,7 @@ describe('RagIndexer group hash-diff', () => {
 			'contributors fed from another section',
 			(sourceHash: string) =>
 				groupChunkHash(sourceHash, [
-					{ componentTipo: 'c_text1', sectionTipos: ['test2'], gated: [] },
+					{ componentTipo: 'c_text1', sectionTipos: ['test2'], gated: [], targetRecords: [] },
 				]),
 		],
 		[
@@ -319,10 +320,11 @@ describe('RagIndexer group hash-diff', () => {
 			async () => [1, 2], // matrix ids
 			async (loc, op) => {
 				enqueued.push({ id: loc.sectionId, op });
+				return true;
 			},
 		);
 		// matrix-only {1} → index ; vector-only {3} → delete ; {2} in both → nothing
-		expect(out).toEqual({ missing: 1, orphan: 1 });
+		expect(out).toEqual({ missing: 1, orphan: 1, enqueued: 2, failed: 0, firstFailure: null });
 		expect(enqueued).toContainEqual({ id: 1, op: 'index' });
 		expect(enqueued).toContainEqual({ id: 3, op: 'delete' });
 		expect(enqueued.find((e) => e.id === 2)).toBeUndefined();

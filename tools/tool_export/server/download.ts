@@ -41,7 +41,7 @@
  * one. Exactly two segments follow the prefix.
  */
 
-import { SECURITY_HEADERS } from '../../../src/core/api/static_asset.ts';
+import { ENGINE_RESPONSE_HEADERS } from '../../../src/core/api/static_asset.ts';
 import {
 	DedaloError,
 	isDedaloError,
@@ -170,6 +170,7 @@ export async function serveExportArtifact(
 	try {
 		manifest = await store.readManifest(store.jobRef(userId, target.jobId));
 	} catch {
+		// swallow:probe unreadable or missing manifest answers not found
 		return null;
 	}
 	if (manifest.user_id !== userId || manifest.job_id !== target.jobId) return null;
@@ -189,6 +190,7 @@ export async function serveExportArtifact(
 		if (!(await exportToolAuthorized(userId))) return null;
 		if (!(await exportStillReadable(caller.principal, manifest, store))) return null;
 	} catch (error) {
+		// swallow:probe re-check failure fails closed as not found
 		if (!(isDedaloError(error) && error.code.startsWith('perm.'))) {
 			const typed = toDedaloError(error);
 			logError(
@@ -227,7 +229,7 @@ export async function serveExportArtifact(
 	);
 	return new Response(file, {
 		headers: {
-			...SECURITY_HEADERS,
+			...ENGINE_RESPONSE_HEADERS,
 			// Never rendered by the app: an exported HTML opened in place still gets no
 			// script, no subresource and an opaque origin (the media responses' CSP).
 			'Content-Security-Policy': "default-src 'none'; sandbox",

@@ -165,7 +165,7 @@ function legitimateUpdate(sectionId: number, value: string) {
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
 	await cleanAll();
 });
 

@@ -133,6 +133,7 @@ import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
 import { webIncludePath } from './render/web_include';
 import { parseRecord, recordPath, recordWatch } from './retire';
+import { RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_FILES, RULES_APPLIER_VERSION_FILE } from './rules_applier';
 import { isHomeLayout, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
 import { NO_MODULE, SELINUX_MODULE_NAME, SELINUX_MODULE_PRIORITY, selinuxModulePath } from './selinux_module';
@@ -347,6 +348,7 @@ function removeLeftover(io: ProvisionIo, path: string): void {
 
 function removeThroughTemp(io: ProvisionIo, path: string): void {
   const temp = `${path}${TEMP_SUFFIX}`;
+  io.removeTemp(temp);
   io.rename(path, temp);
   io.removeTemp(temp);
 }
@@ -765,7 +767,7 @@ export function lockHostProvision(
   for (const [path, row, gid] of [
     ...missingAncestors.map(dir => [dir, MODES.hostBase, ids.rootGid] as const),
     [layout.host.base, MODES.hostBase, ids.rootGid],
-    [layout.host.locksDir, MODES.hostLocks, ids.pubhostGid],
+    [layout.host.locksDir, MODES.hostLocks, ids.rootGid],
   ] as const) {
     const facts = io.lockIo.lstat(path);
     if (facts === null) {
@@ -1064,8 +1066,9 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     },
     writeTemp(path: string, body: string, mode: number): string {
       safeParent(path);
-      const temp = `${path}${TEMP_SUFFIX}`;
-      rmSync(temp, { force: true });
+      // SEC7-063: random temp prefix + TEMP_SUFFIX + recursive:true cleanup prevents sibling squatting DoS.
+      const temp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}${TEMP_SUFFIX}`;
+      rmSync(temp, { force: true, recursive: true });
       const fd = openSync(temp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
       try {
         writeAllSync(fd, Buffer.from(body, 'utf8'));
@@ -1095,6 +1098,16 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     removeTemp(path: string): void {
       if (!path.endsWith(TEMP_SUFFIX)) throw new Error(`apply: refusing to remove '${path}' — not a provisioner temp file`);
       safeParent(path);
+      try {
+        const st = lstatSync(path);
+        if (!st.isSymbolicLink() && st.isDirectory()) {
+          rmSync(path, { recursive: true, force: true });
+          return;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
       rmSync(path, { force: true });
     },
     appendOnly(path: string): void {
@@ -1485,6 +1498,8 @@ export function observedContentPaths(layout: AgentLayout, artifactPaths: readonl
     ...recordedFiles,
     ...(mapManaged ? [join(layout.host.mapRendererRoot, IDENTITIES_FILE), join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)] : []),
     join(layout.auditRotatorDir, AUDIT_ROTATOR_VERSION_FILE),
+    join(layout.rulesApplierRoot, RULES_APPLIER_CONFIG_FILE),
+    join(layout.rulesApplierDir, RULES_APPLIER_VERSION_FILE),
     join(layout.agentRuntimeDir, AGENT_RUNTIME_VERSION_FILE),
     ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
     selinuxModulePath(layout),
@@ -1529,6 +1544,7 @@ export function observeHost(
     ...extra.filter(dir => dir.hostWide).map(dir => hostDirTemp(dir.path)),
     ...hostLockFiles(layout).map(file => file.path),
     layout.state.marker,
+    join(layout.rulesApplierRoot, RULES_APPLIER_CONFIG_FILE),
     layout.serviceTokenPath,
     layout.state.auditFile,
     ...artifactPaths,
@@ -1629,7 +1645,9 @@ export function observeHost(
   if (mapManaged) {
     contributions = [];
     try {
-      for (const name of readdirSync(layout.host.nginxContribDir).sort()) {
+      const names = readdirSync(layout.host.nginxContribDir).sort();
+      // SEC7-063: cap scanned contrib/ entries in observeHost to prevent unbounded readdir+lstat DoS.
+      for (const name of names.slice(0, 1024)) {
         const found = facts(join(layout.host.nginxContribDir, name), true);
         if (found) contributions.push({ name, type: found.type, uid: found.uid });
       }
@@ -1646,6 +1664,10 @@ export function observeHost(
   const auditRotator: HostState['auditRotator'] = {
     ...observeServing({ root: layout.auditRotatorRoot, link: layout.auditRotatorDir, label: "root's audit rotator copy" }, rootUid).facts,
     ownDigest: ownRendererDigest(layout, AUDIT_ROTATOR_FILES, true),
+  };
+  const rulesApplier: HostState['rulesApplier'] = {
+    ...observeServing({ root: layout.rulesApplierRoot, link: layout.rulesApplierDir, label: "root's rules applier copy" }, rootUid).facts,
+    ownDigest: ownRendererDigest(layout, RULES_APPLIER_FILES, true),
   };
   const agentRuntime = observeAgentRuntime(layout, agentTree, paths, rootUid);
   const isFile = (path: string): boolean => facts(path, true)?.type === 'file';
@@ -1671,6 +1693,7 @@ export function observeHost(
     ...(contributions === undefined ? {} : { contributions }),
     ...(renderer === undefined ? {} : { renderer }),
     auditRotator,
+    rulesApplier,
     agentRuntime,
     ...(hostMap === undefined ? {} : { hostMap }),
     ...(fapolicyd === undefined ? {} : { fapolicyd }),

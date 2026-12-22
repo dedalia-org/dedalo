@@ -6,7 +6,10 @@
 import { config } from '../../../config/config.ts';
 import { readString } from '../../../config/readers.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
+import { pgLiteral } from '../../db/pg_quote.ts';
 import { DedaloError, isDedaloError, ok } from '../../errors/index.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
+import { listStagedFilesAsync } from '../../media/ingest/staged_files.ts';
 import { publicOrigin, publicOriginIsLocal } from '../../resolve/public_origin.ts';
 import {
 	isApplicationLang,
@@ -17,7 +20,7 @@ import { currentNotification } from '../../resolve/server_state.ts';
 import { assertInstalledDataLang } from '../../section/record/save_component.ts';
 import { login } from '../../security/auth.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { ddoIsAuthorized, getPermissions } from '../../security/permissions.ts';
+import { ddoIsAuthorized, getPermissions, resolvePrincipal } from '../../security/permissions.ts';
 import { getSession, setSessionLangs } from '../../security/session_store.ts';
 import { isLoopbackHost } from '../../security/ssrf_guard.ts';
 import { DEDALO_DATA_VERSION, parseVersionString } from '../../update/version.ts';
@@ -34,8 +37,7 @@ export function resolveSqlForDisplay(sql: string, params: readonly unknown[]): s
 	let resolved = sql;
 	for (let i = params.length; i >= 1; i--) {
 		const param = params[i - 1];
-		const literal =
-			typeof param === 'number' ? String(param) : `'${String(param).replace(/'/g, "''")}'`;
+		const literal = typeof param === 'number' ? String(param) : pgLiteral(String(param));
 		resolved = resolved.replaceAll(`$${i}`, literal);
 	}
 	return resolved;
@@ -450,7 +452,10 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// poll wire, kept for the AV transcode + backup consumers.
 		const principal = requirePrincipal(context);
 		const { getJobEvents } = await import('../job_stream.ts');
-		return getJobEvents(rqo, principal);
+		return getJobEvents(rqo, principal, {
+			sessionToken: context.sessionToken,
+			clientSignal: context.clientSignal,
+		});
 	},
 	get_process_status: async (rqo, context) => {
 		// Background-process status SSE stream (PHP dd_utils_api::
@@ -496,7 +501,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const { activityRowFromMediaJob, stampForeignOwnerNames, withholdForeignErrors } = await import(
 			'../activity.ts'
 		);
-		const records = mediaJobs.jobsForRecord(sectionTipo, sectionId);
+		const records = await mediaJobs.jobsForRecordAsync(sectionTipo, sectionId);
 		const rows = records.map(activityRowFromMediaJob);
 		await stampForeignOwnerNames(records, rows, principal.userId);
 		withholdForeignErrors(records, rows, principal.userId);
@@ -808,19 +813,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		if (keyDir === '') {
 			return { status: 200, body: ok([], { requestId: context.requestId }) };
 		}
-		const { listStagedFiles } = await import('../../media/ingest/staged_files.ts');
-		try {
-			return {
-				status: 200,
-				body: ok(listStagedFiles(principal.userId, keyDir), { requestId: context.requestId }),
-			};
-		} catch (error) {
-			// A malformed key_dir (or an unreadable staging root) must not poison
-			// page_globals.api_errors and break the sibling renders — log it and
-			// answer with the empty-but-well-shaped array.
-			console.error('[list_uploaded_files] staging scan failed:', (error as Error).message);
-			return { status: 200, body: ok([], { requestId: context.requestId }) };
-		}
+		const files = await tryListStagedFiles(principal.userId, keyDir);
+		return { status: 200, body: ok(files ?? [], { requestId: context.requestId }) };
 	},
 	delete_uploaded_file: async (rqo, context) => {
 		// The queue renderer's row-removal path fires this for any file that
@@ -1125,15 +1119,24 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			code?: unknown;
 			channel?: unknown;
 		};
+		const isLocalCaller = context.clientIp === 'local' || isLoopbackHost(context.clientIp);
+		// SEC-14 / SEC7-082: never trust session.isGlobalAdmin (login snapshot);
+		// resolve the live Principal when a session is present.
+		let isGlobalAdminCaller = false;
+		if (!isLocalCaller && context.session !== null) {
+			const livePrincipal = await resolvePrincipal(context.session.userId);
+			isGlobalAdminCaller = livePrincipal?.isGlobalAdmin === true;
+		}
 		const auth = authorizeUpdateManifest({
 			isServer: config.ontologyIo.isOntologyServer === true,
 			// ONTOLOGY_SERVERS is the ONLY source of accepted codes (v6 behaviour;
 			// ONTOLOGY_SERVER_CODE is retired). An entry with `tlds` is also a pull
 			// provider; one without is code-only — either way its code is accepted.
 			configuredCodes: config.ontologyIo.servers.map((entry) => entry.code),
-			// The localhost pseudo-code is always honored on a master (the panel's
-			// 'Local files' source posts it to our own API).
-			allowLocalhost: true,
+			// SEC7-082: honor the 'localhost' pseudo-code ONLY for a local/loopback
+			// caller or an authenticated global-admin session — never an unauthenticated
+			// remote request bypassing ONTOLOGY_SERVERS access codes.
+			allowLocalhost: isLocalCaller || isGlobalAdminCaller,
 			presentedCode: options.code,
 			versionRaw: options.version,
 			requiredParts: 2,
@@ -1240,3 +1243,17 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		return { status: 200, body: ok(info, { requestId: context.requestId }) };
 	},
 };
+
+async function tryListStagedFiles(
+	userId: number,
+	keyDir: string,
+): Promise<Awaited<ReturnType<typeof listStagedFilesAsync>> | null> {
+	try {
+		return await listStagedFilesAsync(userId, keyDir);
+	} catch (error) {
+		// A malformed key_dir (or an unreadable staging root) must not poison
+		// page_globals.api_errors and break the sibling renders.
+		reportDegraded('upload', 'staging_scan_failed', error);
+		return null;
+	}
+}

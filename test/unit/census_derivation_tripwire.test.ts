@@ -305,8 +305,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 	'test/unit/config_census_tripwire.test.ts':
 		'DEBT: `envKeysReadInSrc()` is consumed without a floor (the 150 floor is on the catalog, not the scan).',
 	'test/unit/config_env_tripwire.test.ts': 'DEBT: the {src,tools,scripts} glob is never floored.',
-	'test/unit/crap_complexity_ratchet.test.ts':
-		'DEBT: the CRAP scan (`scripts/crap_baseline.ts` over `scripts/lib/complexity.ts`) is never floored — the 200 floor is on the committed baseline JSON, not on the files the scan visited.',
 	'test/unit/date_flat_value_single_source_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/diffusion_boundaries.test.ts': 'DEBT: the src/ boundary glob is never floored.',
@@ -326,7 +324,7 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 };
 
 /** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273). */
-const FLOORLESS_WALK_COUNT = 16;
+const FLOORLESS_WALK_COUNT = 15;
 
 /**
  * GATES THAT CHOOSE A WALK ROOT — by a derivation call of their own, or by the
@@ -402,7 +400,8 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/engine_install_tld_tripwire.test.ts':
 		'ROOTS: `src` `src/tld` `tools`; `src/tld`; `tools` — the generic engine minus the packages (leg 1) and the import edges over src/ + tools/ (leg 3); the package directories under src/tld (legs 2, 5); the tool trees, .ts + .js (leg 6).',
 	'test/unit/engineering_currency_tripwire.test.ts': 'ROOTS: `engineering`.',
-	'test/unit/error_taxonomy_tripwire.test.ts': 'ROOTS: `client/dedalo` `tools`; `src` `tools`.',
+	'test/unit/error_taxonomy_tripwire.test.ts':
+		'ROOTS: `client/dedalo` `tools`; `install` `publication`; `src` `tools`.',
 	'test/unit/external_client_render_tripwire.test.ts':
 		'ROOTS: `client`; `client/dedalo/core/component_external/js`; `client/dedalo/core/services/service_autocomplete/js`.',
 	'test/unit/external_config_narrowing_census.test.ts':
@@ -463,8 +462,6 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/runtime_paths_census_tripwire.test.ts': 'ROOTS: `src`.',
 	'test/unit/section_id_int_tripwire.test.ts': 'ROOTS: `src` `tools`.',
 	'test/unit/seed_definitions_equality_tripwire.test.ts': 'ROOTS: `install/db/migrations` ×2.',
-	'test/unit/ssrf_one_guard_tripwire.test.ts':
-		'ROOTS: `src` `tools`; `scripts` ×2 — the arming opener census and the download hop-vetter census read scripts/ too.',
 	'test/unit/suite_assertion_floor_tripwire.test.ts': 'ROOTS: `test`.',
 	'test/unit/temporal_instance_tripwire.test.ts': 'ROOTS: `client` `src` `tools`.',
 	'test/unit/test_db_marker_tripwire.test.ts':
@@ -498,7 +495,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 };
 
 /** The private-walker baseline's exact size — it only shrinks. */
-const PRIVATE_ROOT_WALKER_CAP = 95;
+const PRIVATE_ROOT_WALKER_CAP = 94;
 
 /**
  * The exact number of walk sites this rule cannot evaluate across the baseline — each written as `[opaque: n]`.
@@ -570,6 +567,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		scope:
 			"the tracked text that could NAME a served stylesheet — `git ls-files` over the whole index (ROOT narrows nothing), narrowed by CSS_REFERENCE_TREES — the build's own SEARCH_DIRS (client/, tools/) plus the three server-side trees that emit or install markup (src/, install/, deploy/).",
 	},
+	'scripts/lib/shell_corpus.ts': {
+		roots: [['.'], ['.']],
+		scope:
+			'every tracked shell script — `git ls-files` over the whole index (ROOT narrows nothing), classified by shebang, a leading `# shellcheck shell=` directive or the `.sh` name; the same walk yields the tracked `*.test.ts` files a drill may live in. Read by shellcheck_baseline.ts, shellcheck_tripwire and shell_discipline_tripwire.',
+	},
 	'test/helpers/shipped_text_corpus.ts': {
 		roots: [['client', 'deploy', 'publication', 'scripts', 'src', 'tools']],
 		scope:
@@ -625,6 +627,14 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		],
 		scope:
 			"the engine's own source roots for gates that census src/ — the whole tree, the API handler layer (every door a request reaches), the media subsystem (every converter spawn), the three read-path trees (relations/resolve/section) and the search fragment builders",
+	},
+	'test/helpers/door_census.ts': {
+		roots: [
+			['scripts', 'src', 'tools'],
+			['scripts', 'src', 'tools'],
+		],
+		scope:
+			"the census toolkit's corpus (CODE_QUALITY_PLAN F1): one recursive walk fed the engine trees ENGINE_TREE_ROOTS (src/, tools/ — engineTreeFiles; engineServerFiles narrows tools/ to tools/<tool>/server/ by path) and scripts/ (scriptTreeFiles); and the `git ls-files` of src/ + tools/ (trackedEngineFiles) and of scripts/ (trackedScriptFiles), files deleted from the working tree subtracted, that proves each walk holds every tracked file (floors ENGINE_SERVER_FLOOR, SCRIPT_TREE_FLOOR). Read by ssrf_one_guard_tripwire and the source-census gates (catch_disposition, console, lazy_scc, json_parse_cast).",
 	},
 	'test/helpers/test_tree_corpus.ts': {
 		roots: [['test']],
@@ -707,13 +717,14 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 			'every *.test.ts gate — the silent-return census, the unfloored-emptiness census, and the corpus size both are witnessed by',
 	},
 	'scripts/lib/complexity.ts': {
-		roots: [['src/core']],
+		roots: [['src', 'tools']],
 		scope:
-			'a parameterized glob lister — the CALLER (scripts/crap_baseline.ts, SCAN_ROOT) names its root and patterns; what it is fed today is written here too',
+			'a parameterized glob lister — the CALLER (scripts/crap_baseline.ts measure/unmeasuredSources) names its roots and the glob prefix that narrows tools/ to each tool server; what it is fed today is written here too',
 	},
 	'scripts/crap_baseline.ts': {
-		roots: [['src/core']],
-		scope: 'the CRAP ratchet driver: SCAN_ROOT, the one root it hands scripts/lib/complexity.ts',
+		roots: [['src', 'tools']],
+		scope:
+			'the CRAP + function-length ratchet driver: all of src/, and tools/ narrowed by TOOL_SERVER_PREFIX to every tools/<tool>/server/ — the two literal roots it hands scripts/lib/complexity.ts',
 	},
 	'scripts/lib/throw_census.ts': {
 		roots: [['src', 'tools']],
@@ -883,6 +894,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		roots: [['src', 'tools'], ['tools'], ['test/unit']],
 		scope:
 			'the server tree the ReDoS lint checks — every `src/**/*.ts` and `tools/*/server/**/*.ts` (REGEX_SCAN_GLOBS) — and every tool registration (`tools/*/register.json`) whose affected_tipos `/regex/` entries run at runtime — and the lint timing-proof files (`test/unit/redos_timing_proofs*_native.test.ts`). Read by redos_lint_tripwire and the tipo_match timing proof.',
+	},
+	'scripts/lib/tripwire_manifest.ts': {
+		roots: [['.']],
+		scope:
+			"the tripwire manifest library (F2.1 / D2): walks NO repo directory itself; reads only the declared manifest and each listed gate file by path. Registered because measureGateSource matches the literal string 'ls-files' in analysed gate ASTs.",
 	},
 };
 

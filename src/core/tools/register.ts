@@ -20,6 +20,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { isJsonObject } from '../concepts/guards.ts';
 import { assertMatrixTable } from '../db/matrix.ts';
 import {
 	insertMatrixRecordWithCounter,
@@ -27,6 +28,8 @@ import {
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { invalidateAllToolCaches } from './cache.ts';
 import { getLoadedTool } from './loader.ts';
@@ -59,8 +62,11 @@ export interface ImportReportItem {
 	dir: string;
 	valid: boolean;
 	dryRun: boolean;
-	/** Errors that would block registration (invalid register.json / contract). */
-	errors: string[];
+	/**
+	 * Errors that would block registration (invalid register.json / contract): fixed
+	 * sentences, and the ReportIssue of a caught failure (P2-23 — never raw text).
+	 */
+	errors: (string | ReportIssue)[];
 	/** Non-blocking notes (e.g. no server module). */
 	warnings: string[];
 	/** True when a matching dd1324 registry record already exists. */
@@ -360,7 +366,7 @@ export function validateRegister(record: ToolRecord, basename: string): string[]
  */
 export function validateOpenAs(record: ToolRecord, toolName: string): string[] {
 	const properties = getItems(record, TIPO.PROPERTIES)?.[0]?.value;
-	if (!isPlainObject(properties) || !('open_as' in properties)) return [];
+	if (!isJsonObject(properties) || !('open_as' in properties)) return [];
 	const openAs = properties.open_as;
 	if (!(TOOL_OPEN_AS_VALUES as readonly unknown[]).includes(openAs)) {
 		return [
@@ -371,10 +377,6 @@ export function validateOpenAs(record: ToolRecord, toolName: string): string[] {
 }
 
 /** A plain (non-null, non-array) object. */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** open_as 'attach' placement: a component button, never an inspector one. */
 function attachPlacementErrors(record: ToolRecord, toolName: string): string[] {
 	const errors: string[] = [];
@@ -544,7 +546,8 @@ export function listToolDirectories(): { name: string; dir: string }[] {
 		let entries: string[];
 		try {
 			entries = readdirSync(root.path);
-		} catch {
+		} catch (error) {
+			reportDegraded('tools', 'register_root_readdir_failed', error);
 			continue;
 		}
 		for (const name of entries) {
@@ -570,6 +573,7 @@ export async function readDeclaredVersion(dir: string): Promise<string | null> {
 	try {
 		raw = await Bun.file(resolve(dir, 'register.json')).json();
 	} catch {
+		// swallow:probe missing or invalid register.json maps to null version
 		return null;
 	}
 	const format = detectFormat(raw);
@@ -588,15 +592,21 @@ async function clientCallsServer(dir: string): Promise<boolean> {
 	let names: string[];
 	try {
 		names = await readdir(js, { recursive: true, encoding: 'utf8' });
-	} catch {
-		return false;
+	} catch (error) {
+		// swallow:probe missing js directory means no client scripts to scan
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw error;
 	}
 	for (const name of names.filter((item) => item.endsWith('.js'))) {
 		// Searched as BYTES (an ASCII name), never decoded: this is no ingest door,
 		// and an implicit text decode is what ingest_encoding_tripwire refuses.
 		const bytes = await Bun.file(resolve(js, name))
 			.bytes()
-			.catch(() => new Uint8Array());
+			.catch((error: unknown) => {
+				reportDegraded('tools', 'client_js_read_failed', error);
+				return null;
+			});
+		if (bytes === null) continue;
 		if (Buffer.from(bytes).includes('tool_request')) return true;
 	}
 	return false;
@@ -614,6 +624,15 @@ export async function missingServerWarning(
 ): Promise<string | null> {
 	if (hasServerModule || !(await clientCallsServer(dir))) return null;
 	return 'no server module, yet its client calls tool_request — the call will be refused';
+}
+
+/** One tool's caught failure (P2-23): the thrown text to the log, the issue to the report. */
+function registerIssue(error: unknown, subject: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'register_tools',
+		subject,
+		code: 'maintenance.action_failed',
+	});
 }
 
 /**
@@ -666,7 +685,7 @@ export async function importTools(
 		try {
 			raw = await Bun.file(resolve(dir, 'register.json')).json();
 		} catch (error) {
-			item.errors.push(`Unreadable register.json: ${(error as Error).message}`);
+			item.errors.push(registerIssue(error, `${name}: Unreadable register.json`));
 			report.push(item);
 			continue;
 		}
@@ -687,7 +706,7 @@ export async function importTools(
 		try {
 			record = format === 'authoring' ? await convertAuthoringToV7(raw) : (raw as ToolRecord);
 		} catch (error) {
-			item.errors.push(`Authoring conversion failed: ${(error as Error).message}`);
+			item.errors.push(registerIssue(error, `${name}: Authoring conversion failed`));
 			report.push(item);
 			continue;
 		}
@@ -726,7 +745,7 @@ export async function importTools(
 			} catch (error) {
 				item.valid = false;
 				item.writeFailed = true;
-				item.errors.push(`registry write failed: ${(error as Error).message}`);
+				item.errors.push(registerIssue(error, `${name}: registry write failed`));
 			}
 		}
 

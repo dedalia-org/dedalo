@@ -34,6 +34,7 @@
  * lives in ./README.md — follow it, do not trust this header alone.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { registerComponentModelFieldsLookup } from '../ontology/resolver.ts';
 import { type LaneLaw, lawOfKey } from '../relations/main_lanes.ts';
@@ -201,6 +202,15 @@ export function getSearchBuilderFamily(model: string): ComponentModel['searchBui
  */
 export function getResolveDataId(model: string): ComponentModel['resolveData'] {
 	return resolveCanonical(model)?.resolveData;
+}
+
+/**
+ * How a direct get_data of a model is answered (descriptor `getData`),
+ * alias-following. Undefined for non-relation models (the literal family) and
+ * unregistered ones.
+ */
+export function getGetDataReadId(model: string): ComponentModel['getData'] {
+	return resolveCanonical(model)?.getData;
 }
 
 /**
@@ -403,16 +413,12 @@ export type RegenerateOutcome =
 const LEGACY_TC = /\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2})_TC\]/g;
 
 /** A stored item that is a plain object (the only shape carrying a `value`). */
-function isItemObject(item: unknown): item is Record<string, unknown> {
-	return item !== null && typeof item === 'object' && !Array.isArray(item);
-}
-
 /** One item through `next`: unchanged, replaced, or null = refused. */
 function mapOneItem(
 	item: unknown,
 	next: (value: string) => { value: unknown } | null,
 ): { readonly item: unknown; readonly changed: boolean } | null {
-	const value = isItemObject(item) ? item.value : undefined;
+	const value = isJsonObject(item) ? item.value : undefined;
 	if (typeof value !== 'string') return { item, changed: false };
 	const mapped = next(value);
 	if (mapped === null) return null;

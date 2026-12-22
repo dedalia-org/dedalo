@@ -60,6 +60,8 @@ import { join, relative } from 'node:path';
 // without it fails at import — never an empty catalog.
 import SHIPPED_CATALOG from '../../../install/update/catalog.json';
 import { projectRoot } from '../../config/env.ts';
+import { isJsonObject } from '../concepts/guards.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import type {
 	DescriptorViolation,
 	UpdateDescriptor,
@@ -162,10 +164,6 @@ function violation(where: string, rule: string, detail: string): DescriptorViola
 	return { rule, code: 'update.refused', detail: `${where}: ${detail}` };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function tripleOf(key: string): number[] {
 	return key.split('.').map(Number);
 }
@@ -232,7 +230,7 @@ function scriptShapeOk(script: Record<string, unknown>): boolean {
 }
 
 function oneScriptViolations(at: string, script: unknown): DescriptorViolation[] {
-	if (!isRecord(script)) return [violation(at, 'data_scripts', 'a script is an object')];
+	if (!isJsonObject(script)) return [violation(at, 'data_scripts', 'a script is an object')];
 	return [
 		...unknownKeys(at, script, SCRIPT_KEYS),
 		...onlyIf(
@@ -335,7 +333,7 @@ function uncoveredViolations(where: string, kind: ReleaseStepKind): DescriptorVi
 }
 
 function stepViolations(where: string, release: string, step: unknown): DescriptorViolation[] {
-	if (!isRecord(step)) return [violation(where, 'step_shape', 'a step is an object')];
+	if (!isJsonObject(step)) return [violation(where, 'step_shape', 'a step is an object')];
 	const kind = String(step.kind);
 	if (!STEP_KINDS.has(kind)) return [violation(where, 'step_kind', `unknown step kind '${kind}'`)];
 	const typed = kind as ReleaseStepKind;
@@ -575,9 +573,11 @@ function descriptorOf(
 /** The release's declared steps, when they are a list of objects (each validated on its own). */
 function declaredSteps(release: unknown): ReleaseStep[] | null {
 	// A non-object release is a `release_shape` violation already: no steps, never a TypeError.
-	if (!isRecord(release)) return null;
+	if (!isJsonObject(release)) return null;
 	const steps = release.steps;
-	return Array.isArray(steps) && steps.every(isRecord) ? (steps as unknown as ReleaseStep[]) : null;
+	return Array.isArray(steps) && steps.every(isJsonObject)
+		? (steps as unknown as ReleaseStep[])
+		: null;
 }
 
 /** steps, when declared, is a non-empty array of steps, each valid on its own. */
@@ -594,7 +594,7 @@ function releaseViolations(
 	release: unknown,
 	compatOf: ReadonlyMap<string, unknown>,
 ): DescriptorViolation[] {
-	if (!isRecord(release)) return [violation(key, 'release_shape', 'a release is an object')];
+	if (!isJsonObject(release)) return [violation(key, 'release_shape', 'a release is an object')];
 	const steps = declaredSteps(release);
 	return [
 		...unknownKeys(key, release, RELEASE_KEYS),
@@ -614,7 +614,7 @@ function headViolations(raw: Record<string, unknown>): DescriptorViolation[] {
 			violation('catalog', 'file_format', `format must be ${CATALOG_FILE_FORMAT}`),
 		),
 		...onlyIf(
-			!isRecord(raw.releases),
+			!isJsonObject(raw.releases),
 			violation('catalog', 'releases_shape', 'releases is an object'),
 		),
 	];
@@ -657,14 +657,14 @@ export function parseCatalogFile(
 	lineStart: readonly number[] = DATA_LINE_START,
 ): ParsedCatalogFile {
 	const empty = { descriptors: {}, plans: {} };
-	if (!isRecord(raw)) {
+	if (!isJsonObject(raw)) {
 		return {
 			...empty,
 			violations: [violation('catalog', 'file_shape', 'the file is a JSON object')],
 		};
 	}
 	const head = headViolations(raw);
-	if (!isRecord(raw.releases)) return { ...empty, violations: head };
+	if (!isJsonObject(raw.releases)) return { ...empty, violations: head };
 	const releases = raw.releases;
 	const keys = Object.keys(releases);
 	const compatOf = new Map(
@@ -729,11 +729,18 @@ export function loadCatalogFile(dir?: string): ParsedCatalogFile {
 		// the ONE read helper: the file's absence is a parse error here, said below
 		raw = JSON.parse(readCatalogSqlFile('catalog.json', dir) ?? '');
 	} catch (error) {
+		// the read/parse error names server paths: the log's, never the violation's — the
+		// violation carries the logged issue's code (P2-23)
+		const issue = reportIssue(error, { subsystem: 'update', subject: 'catalog.json' });
 		return {
 			descriptors: {},
 			plans: {},
 			violations: [
-				violation('catalog', 'file_unreadable', `install/update/catalog.json: ${String(error)}`),
+				violation(
+					'catalog',
+					'file_unreadable',
+					`install/update/catalog.json: not readable JSON (${issue.code}; the cause is in the server log)`,
+				),
 			],
 		};
 	}

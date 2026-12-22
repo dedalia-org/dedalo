@@ -84,6 +84,7 @@ export function urlHostname(rawUrl: string): string | null {
 	try {
 		return new URL(rawUrl).hostname.toLowerCase();
 	} catch {
+		// swallow:probe unparseable URL yields no hostname
 		return null;
 	}
 }

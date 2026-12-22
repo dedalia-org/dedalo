@@ -12,7 +12,12 @@
 // does, the entry stays frozen.
 
 import { describe, expect, test } from 'bun:test';
+import { isReportIssue } from '../../src/core/errors/report_issue.ts';
 import { parseMarc, parseMarcRecord, splitMarcRecords } from '../../src/core/tools/marc21.ts';
+
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
 
 const FT = '\x1e'; // field terminator
 const SD = '\x1f'; // subfield delimiter
@@ -92,10 +97,20 @@ describe('MARC21 parser', () => {
 		expect(errors).toHaveLength(0);
 
 		// Pinned contract: a >=24-byte garbage record survives the splitter and is
-		// REPORTED as exactly one collected leader error (not a throw).
+		// REPORTED as exactly one collected leader error (not a throw) — a REPORT
+		// ISSUE (P2-23): the record named, the PUBLIC refusal code and its engine-authored
+		// repair sentence, the request id (WC-2026-12-20-import-refusals-public).
 		const long = parseMarc(new TextEncoder().encode('x'.repeat(30) + RT));
 		expect(long.records).toHaveLength(0);
 		expect(long.errors).toHaveLength(1);
-		expect(long.errors[0]).toMatch(/invalid base address/);
+		const [issue] = long.errors;
+		expect(isReportIssue(issue)).toBe(true);
+		expect(issue).toMatchObject({
+			code: 'request.invalid',
+			subject: 'record 0',
+			message:
+				'MARC leader has an invalid base address of data. Nothing was read from this record.',
+		});
+		expect(JSON.stringify(issue, withoutDebug)).not.toContain('stack');
 	});
 });

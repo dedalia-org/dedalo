@@ -92,6 +92,8 @@ jobs:
       packages: write
     outputs:
       fingerprint: ${{ steps.fp.outputs.fingerprint }}
+      amd64_digest: ${{ steps.digest.outputs.amd64_digest }}
+      arm64_digest: ${{ steps.digest.outputs.arm64_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -153,9 +155,16 @@ jobs:
           password: ${{ github.token }}
 
       - name: Push the smoke-tested bytes
+        id: digest
         env:
           REF: ${{ env.IMAGE }}:fp-${{ steps.fp.outputs.fingerprint }}-${{ matrix.arch }}
-        run: docker push "$REF"
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          # SEC7-212: capture the pushed digest so merge references immutable digests instead of mutable tags.
+          docker push "$REF"
+          d="$(docker buildx imagetools inspect "$REF" --format '{{ json .Manifest }}' | jq -r .digest)"
+          echo "${ARCH}_digest=$d" >> "$GITHUB_OUTPUT"
 
   merge:
     needs: build
@@ -179,13 +188,21 @@ jobs:
       - name: Publish the multi-arch manifest list
         env:
           FP: ${{ needs.build.outputs.fingerprint }}
+          AMD64_DIGEST: ${{ needs.build.outputs.amd64_digest }}
+          ARM64_DIGEST: ${{ needs.build.outputs.arm64_digest }}
         run: |
           set -euo pipefail
           day="$(date -u +%Y%m%d)"
-          docker buildx imagetools create \
+          # SEC7-212: assemble strictly from smoke-tested digests and capture the created index digest.
+          create_out="$(docker buildx imagetools create \
             -t "$IMAGE:fp-$FP" -t "$IMAGE:$day" -t "$IMAGE:latest" \
-            "$IMAGE:fp-$FP-amd64" "$IMAGE:fp-$FP-arm64"
-          digest="$(docker buildx imagetools inspect "$IMAGE:fp-$FP" --format '{{ json .Manifest }}' | jq -r .digest)"
+            "$IMAGE@$AMD64_DIGEST" "$IMAGE@$ARM64_DIGEST" 2>&1)"
+          printf '%s\n' "$create_out"
+          digest="$(printf '%s\n' "$create_out" | grep -oE 'sha256:[0-9a-f]{64}' | tail -n 1 || true)"
+          if [ -z "$digest" ]; then
+            echo "::error::could not capture created index digest from imagetools create output"
+            exit 1
+          fi
           {
             echo "### dedalo-ci published"
             echo ""

@@ -132,7 +132,7 @@ async function storedItems(
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TEST_SECTION_TIPO)).toBe(TEST_TABLE);
 	for (const sectionId of SCRATCH_IDS) await cleanRecord(sectionId);
 });
 

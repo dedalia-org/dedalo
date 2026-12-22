@@ -73,7 +73,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Glob } from 'bun';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { DATAFRAME_RELATION_TYPE } from '../../src/core/concepts/subdatum.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
@@ -566,7 +566,7 @@ beforeAll(async () => {
 	// failed to pick up `test24` would put the row where nothing reads it and
 	// the degraded-seed gate would assert against an absent bag.
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(DEGRADED_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(DEGRADED_SECTION)).toBe(SCRATCH_TABLE);
 });
 
 afterAll(async () => {

@@ -35,12 +35,13 @@
  */
 
 import { existsSync, linkSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { copyFile } from 'node:fs/promises';
+import { copyFile, rename, rm } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { config } from '../../config/config.ts';
 import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
+import { tempSibling } from './atomic.ts';
 import { AvRecordHold } from './av_component_claim.ts';
 import { assertJobHold } from './job_scope.ts';
 import { ensureMediaDir } from './mounted_tree.ts';
@@ -130,9 +131,13 @@ export function moveToDeleted(
 	ensureMediaDir(deletedDir, { mode: 0o775 });
 	const extSuffix = extension !== '' ? `.${extension}` : '';
 	if (opts.bulkProcessId) {
-		const target = `${deletedDir}/${stem}${extSuffix}`;
-		renameSync(source, assertInsideMediaRoot(target, opts.mediaRoot));
-		return target;
+		// SEC7-138: route bulk delete through moveExclusive to avoid overwriting an existing archive file.
+		return moveExclusive(source, (n) =>
+			assertInsideMediaRoot(
+				`${deletedDir}/${stem}${n === 0 ? '' : `-${n}`}${extSuffix}`,
+				opts.mediaRoot,
+			),
+		);
 	}
 	const stamp = deletedStampHi(opts.now ?? new Date());
 	const base = `${deletedDir}/${stem}_deleted_${stamp}${ownerTag(opts.owner, opts.ofRecordDeletion === true)}`;
@@ -309,7 +314,17 @@ export async function duplicateMediaFiles(
 			});
 		}
 		ensureMediaDir(dirname(to), { mode: 0o775 });
-		await copyFile(from, to);
+		// SEC7-138: copy via temp sibling + atomic rename so live target paths never hold partial bytes.
+		const tmp = tempSibling(to);
+		try {
+			await copyFile(from, tmp);
+			await rename(tmp, to);
+		} catch (error) {
+			await rm(tmp, { force: true }).catch(() => {
+				// swallow:cleanup best-effort temp file removal after failed duplicate
+			});
+			throw error;
+		}
 		created.push(to);
 	}
 	return created;
@@ -872,11 +887,29 @@ function unattributedLine(identity: MediaIdentity, extension: string): string {
  * no-overwrite rule above). Both paths pass the media-root chokepoint.
  */
 function restoreNewest(newest: string, live: string, mediaRoot?: string): string | null {
+	const src = assertInsideMediaRoot(newest, mediaRoot);
 	const target = assertInsideMediaRoot(live, mediaRoot);
-	if (existsSync(target)) return null;
 	ensureMediaDir(dirname(target), { mode: 0o775 });
-	renameSync(assertInsideMediaRoot(newest, mediaRoot), target);
-	return target;
+	// SEC7-138: atomic exclusive create via linkSync + unlinkSync so concurrent uploads are never overwritten.
+	try {
+		linkSync(src, target);
+		try {
+			unlinkSync(src);
+		} catch {
+			// swallow:cleanup best-effort removal of deleted hardlink after restore
+		}
+		return target;
+	} catch (error) {
+		// swallow:probe linkSync errno maps EEXIST/EXDEV to fallback or null
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'EEXIST') return null;
+		if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOSYS' || code === 'ENOTSUP') {
+			if (existsSync(target)) return null;
+			renameSync(src, target);
+			return target;
+		}
+		throw error;
+	}
 }
 
 /** What the duplicate's copy did for ONE media component (duplicateSectionMediaFiles). */
@@ -945,10 +978,27 @@ export async function duplicateSectionMediaFiles(
 					...(await resolveMediaPathOptions(identity.componentTipo, sectionTipo, targetSectionId)),
 					mediaRoot: pathOpts.mediaRoot,
 				};
-				const created = await duplicateMediaFiles(spec, identity, target, {
-					source: pathOpts,
-					target: targetOpts,
-				});
+				const doCopy = async (): Promise<string[]> =>
+					duplicateMediaFiles(spec, identity, target, {
+						source: pathOpts,
+						target: targetOpts,
+					});
+				// SEC7-138: hold AV component locks on source and target during duplicate so transcodes cannot interleave.
+				const created =
+					spec.model === 'component_av'
+						? await withMoverAvHold(
+								identity.sectionTipo,
+								sourceSectionId,
+								{ mediaRoot: options.mediaRoot },
+								async () =>
+									withMoverAvHold(
+										identity.sectionTipo,
+										targetSectionId,
+										{ mediaRoot: options.mediaRoot },
+										doCopy,
+									),
+							)
+						: await doCopy();
 				copy.copiedFiles += created.length;
 				return created;
 			},

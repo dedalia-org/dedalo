@@ -43,17 +43,17 @@ import { HOST_LOCKS_DIR, HOST_MAP_RENDERER_DIR, HOST_NGINX_MAP_DIR } from '../pr
 import { acquireHostLockAsync, LockBusy, type LockHandle, type LockIo } from '../provision/lock';
 import { isMapRefusal, parseNginxMap, SEED_CONTRIBUTION, stampedHash } from './directives';
 import {
-  canonicalRecord,
   type ContribEntry,
+  canonicalRecord,
   HOST_MAP_BINDINGS_FILE,
   HOST_MAP_CONTRIB_DIR,
   HOST_MAP_FILE,
   HOST_MAP_RESULT_FILE,
-  IDENTITIES_FILE,
   type HostMapEntry,
   type HostMapOutcome,
   type HostMapRefusal,
   type HostMapResult,
+  IDENTITIES_FILE,
   MAX_CONTRIBUTION_BYTES,
   ownerProblem,
   parseBindings,
@@ -161,16 +161,35 @@ function readJudged(io: HostMapIo, name: string, path: string, identities: Reado
   return { ...entry, json: parseJson(opened.text) };
 }
 
+const MAX_UNDECLARED_ENTRIES = 4096;
+
 function listContributions(deps: HostMapDeps, identities: Readonly<Record<string, number>>): ContribEntry[] {
   const dir = join(deps.mapDir, HOST_MAP_CONTRIB_DIR);
   const entries: ContribEntry[] = [];
-  for (const name of deps.io.readDir(dir) ?? []) {
+  const rawNames = deps.io.readDir(dir) ?? [];
+  // SEC7-063: scan declared instances first so undeclared floods cannot starve them,
+  // then cap remaining undeclared entries under web.lock to bound lstat work.
+  const declaredSet = new Set(Object.keys(identities).map(name => `${name}.json`));
+  const declared: string[] = [];
+  const undeclared: string[] = [];
+  for (const name of rawNames) {
+    if (declaredSet.has(name)) declared.push(name);
+    else if (undeclared.length < MAX_UNDECLARED_ENTRIES) undeclared.push(name);
+  }
+  for (const name of [...declared, ...undeclared]) {
     const path = join(dir, name);
     const entry: ContribEntry = { name, facts: deps.io.lstat(path) };
     // Opened only when the name/owner passed: a foreign entry is never opened, its bytes never parsed.
     entries.push(ownerProblem(entry, identities) === null ? readJudged(deps.io, name, path, identities) : entry);
   }
   return entries;
+}
+
+function stripLeadingComments(text: string): string {
+  const lines = text.split('\n');
+  let i = 0;
+  while (i < lines.length && (lines[i] as string).trimStart().startsWith('#')) i++;
+  return lines.slice(i).join('\n');
 }
 
 /** Steps 2–5, under the lock. */
@@ -194,7 +213,17 @@ async function renderLocked(deps: HostMapDeps): Promise<HostMapResult> {
   if (isMapRefusal(parsed) || parsed.hash !== hash) {
     throw new Error(`host map: the rendered map fails its own grammar (${isMapRefusal(parsed) ? parsed.why : 'hash'})`);
   }
-  const paths = txnPaths(deps.mapDir, join(deps.mapDir, HOST_MAP_FILE));
+  const mapPath = join(deps.mapDir, HOST_MAP_FILE);
+  const paths = txnPaths(deps.mapDir, mapPath);
+  // SEC7-043: if no reload is pending and the effective map{} body on disk matches the newly
+  // rendered body (ignoring leading `#` comment/hash lines), skip nginx -t and reload so forged
+  // hash rotation cannot DoS reloads.
+  const existingMap = deps.io.lstat(paths.pending) === null ? readText(deps.io, mapPath, ROOT_RECORD_MAX) : null;
+  if (existingMap !== null && stripLeadingComments(existingMap) === stripLeadingComments(text)) {
+    if (plan.bindingsChanged) deps.io.writeAtomic(bindingsPath, canonicalRecord(plan.bindings), HOST_MAP_FILE_MODE);
+    if (plan.dropSeed) deps.io.remove(join(deps.mapDir, HOST_MAP_CONTRIB_DIR, `${SEED_CONTRIBUTION}.json`));
+    return writeResult(deps, 'unchanged', { ...common, host_hash: loadedHash(deps) });
+  }
   const outcome = await runTxn(paths, Buffer.from(text, 'utf8'), deps.exec, {
     fileMode: HOST_MAP_FILE_MODE,
     dirMode: 0o755,

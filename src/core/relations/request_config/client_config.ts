@@ -1,3 +1,4 @@
+import { isJsonObject } from '../../concepts/guards.ts';
 /**
  * THE CLIENT-CONFIG DOOR — `resolveClientConfig(rqo, principal)` (RC deep
  * audit G1, owner ruling D1 2026-11-30; WC-2026-12-05-client-config-door).
@@ -46,7 +47,7 @@
 import { CLIENT_MAX_LIMIT } from '../../concepts/sqo.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { isPlainObject, ownCandidate, toolEntryCandidates } from './client_config_candidates.ts';
+import { ownCandidate, toolEntryCandidates } from './client_config_candidates.ts';
 import type { ParsedRequestConfigItem, RequestConfigContext } from './explicit.ts';
 
 declare const JUDGED: unique symbol;
@@ -152,7 +153,7 @@ function judgeDdo(
 	unused: Record<string, unknown>[],
 	keyPath: string,
 ): Record<string, unknown> {
-	if (!isPlainObject(clientDdo)) refuse(keyPath);
+	if (!isJsonObject(clientDdo)) refuse(keyPath);
 	const index = unused.findIndex(
 		(base) =>
 			base.tipo === clientDdo.tipo &&
@@ -173,14 +174,14 @@ function judgeDdo(
 function judgeDdoMap(clientMap: unknown, baseMap: unknown, keyPath: string): unknown {
 	if (Bun.deepEquals(clientMap, baseMap)) return structuredClone(baseMap);
 	if (!Array.isArray(clientMap)) refuse(keyPath);
-	const unused = (Array.isArray(baseMap) ? baseMap : []).filter(isPlainObject);
+	const unused = (Array.isArray(baseMap) ? baseMap : []).filter(isJsonObject);
 	return clientMap.map((ddo, position) => judgeDdo(ddo, unused, `${keyPath}[${position}]`));
 }
 
 /** `show.sqo_config`: pagination only. */
 function judgeSqoConfig(clientConfig: unknown, baseConfig: unknown, keyPath: string): unknown {
-	if (!isPlainObject(clientConfig)) return requireEqualAndKeep(clientConfig, baseConfig, keyPath);
-	const judged: Record<string, unknown> = isPlainObject(baseConfig)
+	if (!isJsonObject(clientConfig)) return requireEqualAndKeep(clientConfig, baseConfig, keyPath);
+	const judged: Record<string, unknown> = isJsonObject(baseConfig)
 		? structuredClone(baseConfig)
 		: {};
 	for (const [key, value] of Object.entries(clientConfig)) {
@@ -197,8 +198,8 @@ function requireEqualAndKeep(clientValue: unknown, baseValue: unknown, keyPath: 
 
 /** A ddo slot (show / search / choose): its ddo_map and sqo_config judged, the rest echoed. */
 function judgeSlot(clientSlot: unknown, baseSlot: unknown, keyPath: string): unknown {
-	if (!isPlainObject(clientSlot)) return requireEqualAndKeep(clientSlot, baseSlot, keyPath);
-	const judged: Record<string, unknown> = isPlainObject(baseSlot) ? structuredClone(baseSlot) : {};
+	if (!isJsonObject(clientSlot)) return requireEqualAndKeep(clientSlot, baseSlot, keyPath);
+	const judged: Record<string, unknown> = isJsonObject(baseSlot) ? structuredClone(baseSlot) : {};
 	for (const [key, value] of Object.entries(clientSlot)) {
 		const path = `${keyPath}.${key}`;
 		if (key === 'ddo_map') judged[key] = judgeDdoMap(value, judged[key], path);
@@ -321,8 +322,8 @@ async function judgeSqo(
 	context: JudgeContext,
 	keyPath: string,
 ): Promise<unknown> {
-	if (!isPlainObject(clientSqo)) return requireEqualAndKeep(clientSqo, baseSqo, keyPath);
-	const judged: Record<string, unknown> = isPlainObject(baseSqo) ? structuredClone(baseSqo) : {};
+	if (!isJsonObject(clientSqo)) return requireEqualAndKeep(clientSqo, baseSqo, keyPath);
+	const judged: Record<string, unknown> = isJsonObject(baseSqo) ? structuredClone(baseSqo) : {};
 	for (const [key, value] of Object.entries(clientSqo)) {
 		const path = `${keyPath}.${key}`;
 		if (PAGINATION_KEYS.has(key)) judged[key] = clampPagination(value, path);
@@ -340,7 +341,7 @@ async function judgeItem(
 	context: JudgeContext,
 	keyPath: string,
 ): Promise<unknown> {
-	if (!isPlainObject(clientItem) || !isPlainObject(baseItem)) refuse(keyPath);
+	if (!isJsonObject(clientItem) || !isJsonObject(baseItem)) refuse(keyPath);
 	const judged = structuredClone(baseItem);
 	for (const [key, value] of Object.entries(clientItem)) {
 		const path = `${keyPath}.${key}`;
@@ -375,8 +376,8 @@ async function judgeSource(
 	baseSource: unknown,
 	context: JudgeContext,
 ): Promise<unknown> {
-	if (!isPlainObject(clientSource)) return requireEqualAndKeep(clientSource, baseSource, 'source');
-	const judged: Record<string, unknown> = isPlainObject(baseSource)
+	if (!isJsonObject(clientSource)) return requireEqualAndKeep(clientSource, baseSource, 'source');
+	const judged: Record<string, unknown> = isJsonObject(baseSource)
 		? structuredClone(baseSource)
 		: {};
 	for (const [key, value] of Object.entries(clientSource)) {
@@ -445,7 +446,7 @@ function itemTargetsAt(
 	position: number,
 	extract: (item: ParsedRequestConfigItem) => string[],
 ): string[] {
-	const declared = isPlainObject(base.source) ? base.source.request_config : undefined;
+	const declared = isJsonObject(base.source) ? base.source.request_config : undefined;
 	const declaredCount = Array.isArray(declared) ? declared.length : 1;
 	const item = built.length === declaredCount ? built[position] : undefined;
 	return item === undefined ? [] : extract(item);
@@ -470,8 +471,8 @@ async function tryBase(
 
 /** The client's `source.properties`, when it sent any. */
 function clientPropertiesOf(rqo: unknown): unknown {
-	const source = isPlainObject(rqo) ? rqo.source : undefined;
-	return isPlainObject(source) ? source.properties : undefined;
+	const source = isJsonObject(rqo) ? rqo.source : undefined;
+	return isJsonObject(source) ? source.properties : undefined;
 }
 
 function refusedError(target: ClientConfigTarget, keyPath: string): DedaloError {
@@ -522,7 +523,7 @@ export async function resolveClientConfig(
 ): Promise<JudgedConfig | undefined> {
 	const clientProperties = clientPropertiesOf(rqo);
 	if (clientProperties === undefined || clientProperties === null) return undefined;
-	if (!isPlainObject(clientProperties)) throw refusedError(target, 'properties');
+	if (!isJsonObject(clientProperties)) throw refusedError(target, 'properties');
 	return mint(await judgeAgainstBases(clientProperties, target, principal));
 }
 

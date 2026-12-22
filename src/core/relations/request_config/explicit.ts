@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * request_config EXPLICIT parser — how a relation component declares its target
  * resolution (spec §3.6), read from ontology properties.source.request_config.
@@ -25,6 +26,7 @@
 
 import type { PublishedApiConfig } from '../../../external/api/index.ts';
 import { chargeRequestBudget } from '../../api/request_budget.ts';
+import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import { getActiveTlds } from '../../db/dd_ontology.ts';
 import { assertMatrixTable } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
@@ -571,7 +573,7 @@ export interface ProcessedDdo {
  */
 export function isSourceArraySectionTipo(raw: unknown): boolean {
 	if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return true;
-	return Array.isArray(raw) && raw.some((entry) => entry !== null && typeof entry === 'object');
+	return Array.isArray(raw) && raw.some(isObjectLike);
 }
 
 /**
@@ -971,11 +973,17 @@ export interface ParsedRequestConfigItem {
  * extract_section_tipos_from_sqo, trait.request_config_v6.php:666) — the
  * projection every ENGINE-side consumer works with.
  */
-export function extractSqoSectionTipos(item: ParsedRequestConfigItem | undefined): string[] {
+export function extractSqoSectionTipos(item: object | undefined): string[] {
 	// `sqo?.`: a caller-only config (relations/element_node.ts NO OWN CONFIG AT
 	// ALL — a bare portal whose caller's children ARE its config) carries no sqo,
-	// so it names no target section.
-	const entries = item?.sqo?.section_tipo ?? [];
+	// so it names no target section. Typed by what it READS, so a parsed item and
+	// an element node's effective (injectable) config item both pass as they are.
+	const sqo = (item as { readonly sqo?: { readonly section_tipo?: unknown } | null } | undefined)
+		?.sqo;
+	const declared = sqo?.section_tipo ?? [];
+	if (!Array.isArray(declared))
+		throw new TypeError('extractSqoSectionTipos: sqo.section_tipo is not a list');
+	const entries = declared as readonly (string | { readonly tipo?: unknown } | null)[];
 	// Deduped WITHIN this one config item (PHP array_unique at the end of
 	// get_request_config_section_tipo, :2892-95). Cross-CONFIG duplicates are
 	// preserved by the consumers that flatten multi-config elements — PHP
@@ -1096,7 +1104,7 @@ async function resolveGetDdoMap(
 	getDdoMap: unknown,
 	context: RequestConfigContext,
 	admitsExtra: (key: string) => boolean = ontologyColumnExtra,
-): Promise<Record<string, unknown>[]> {
+): Promise<GoverningDdo[]> {
 	if (getDdoMap === false || getDdoMap === null || getDdoMap === undefined) return [];
 	const directive = getDdoMap as { model?: unknown; columns?: unknown[] };
 	if (typeof directive !== 'object' || directive.model !== 'section_map') return [];
@@ -1110,7 +1118,7 @@ async function resolveGetDdoMap(
 	// charges the request budget before it runs (targets × distinct columns).
 	const uniqueColumns = distinctColumns(columns);
 	chargeRequestBudget(targetSections.length * uniqueColumns.length, 'request_config.get_ddo_map');
-	const byTipo = new Map<string, { ddo: Record<string, unknown>; sections: Set<string> }>();
+	const byTipo = new Map<string, { ddo: GoverningDdo; sections: Set<string> }>();
 	for (const currentSection of targetSections) {
 		for (const { path, column } of uniqueColumns) {
 			const value = await getSectionMapValue(currentSection, path[0], path[1]);
@@ -1128,7 +1136,7 @@ async function resolveGetDdoMap(
 			}
 		}
 	}
-	const calculated: Record<string, unknown>[] = [];
+	const calculated: GoverningDdo[] = [];
 	for (const { ddo, sections } of byTipo.values()) {
 		// Dedup merge: a tipo seen under several sections names them all, in order.
 		if (sections.size > 1) ddo.section_tipo = [...sections];
@@ -1168,7 +1176,7 @@ function distinctColumns(columns: readonly unknown[]): DirectiveColumn[] {
 
 /** Add `componentTipo` under `section`: a new ddo (the column's extras applied), or one more section. */
 function mergeGetDdoMapEntry(
-	byTipo: Map<string, { ddo: Record<string, unknown>; sections: Set<string> }>,
+	byTipo: Map<string, { ddo: GoverningDdo; sections: Set<string> }>,
 	componentTipo: string,
 	section: string,
 	column: Record<string, unknown>,
@@ -1180,7 +1188,7 @@ function mergeGetDdoMapEntry(
 		held.sections.add(section);
 		return;
 	}
-	const ddo: Record<string, unknown> = {
+	const ddo: GoverningDdo = {
 		tipo: componentTipo,
 		section_tipo: section,
 		parent: ownerTipo,
@@ -1216,14 +1224,14 @@ function ontologyColumnExtra(key: string): boolean {
  * owner section — the search-panel preset picker names its label column by ROLE
  * ({path:['default','term']}) so the tipo is never hardcoded. Thin wrapper over
  * resolveGetDdoMap with the section as its own single target; returns the raw
- * ddos (the section read maps them to its Ddo shape). Empty when the directive
+ * ddos (the section read maps them to its column shape). Empty when the directive
  * is absent/non-section_map or the role resolves to nothing.
  */
 export async function resolveSectionMapGetDdoMap(
 	ownerTipo: string,
 	ownerSectionTipo: string,
 	directive: unknown,
-): Promise<Record<string, unknown>[]> {
+): Promise<GoverningDdo[]> {
 	// A CALLER-sent directive is CLIENT input (RCY-005): its column extras are the
 	// client's presentation keys only — never tipo / section_tipo / parent (the
 	// identity the server resolved), limit, permissions or properties.

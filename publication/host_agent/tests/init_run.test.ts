@@ -805,7 +805,7 @@ describe('case 1: a fresh host converges; a second run is all right with zero mu
       expect(w.host.lstat(w.layout.bunBin)?.type).toBe('file');
       expect(w.host.lstat(`${w.layout.agentDir}/src/index.ts`)?.type).toBe('file');
       expect(w.host.body(w.layout.declarationPath)).toBe(canonicalDeclaration(expectedDeclaration(w.profile)));
-      expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toMatchObject({ uid: 0, mode: 0o640 });
+      expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toMatchObject({ uid: 0, mode: 0o600 });
       expect(w.host.lstat(join(w.layout.v1!.dirs.shared, 'server_config_api.php'))).toMatchObject({ mode: 0o400 });
       expect(w.host.body(w.profile.vhost)).toContain(`IncludeOptional ${w.layout.instanceDir}/web.apache.conf`);
       // Q12 (owner ruling 2026-12-17): keep_ref kept install.sh and wrote no rerun.env (the paths are the declaration's).
@@ -858,7 +858,7 @@ describe('case 1b: a v2-only draft converges with no PHP anywhere; a second run 
       expect(await init(w, firstRun(w, v2Draft))).toBe(EXIT.OK);
       expect(w.host.body(w.layout.declarationPath)).toBe(canonicalDeclaration(expectedV2Only(w.profile)));
       expect(w.host.users.has('test_v1')).toBe(false);
-      expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toMatchObject({ uid: 0, mode: 0o640 });
+      expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toMatchObject({ uid: 0, mode: 0o600 });
       expect(w.host.lstat(`${w.layout.state.publicationApi}/v1`)).toBeNull();
       expect(w.host.lstat(`${w.profile.fpm.poolDir}/dedalo_test_v1.conf`)).toBeNull();
       expect(w.host.lstat('/var/lib/dedalo_publication_host/test')).toBeNull();
@@ -3769,7 +3769,7 @@ describe('init creates the databases and the read-only account itself, where it 
     expect(v2Env(w)).toContain("DB_SOCKET='/run/mysqld/mysqld.sock'");
     expect(v1Config(w)).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'test_ro');");
     expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${GENERATED}');`);
-    expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toMatchObject({ uid: 0, mode: 0o640 });
+    expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toMatchObject({ uid: 0, mode: 0o600 });
     expect(w.host.lstat(v1Path(w))).toMatchObject({ gid: 0, mode: 0o400 });
     // NEVER shown, logged or journaled: not on the screen, not in a command line, not in the journal, not in the "shown once" lines.
     expect(everywhere(w, prompter)).not.toContain(GENERATED);
@@ -4280,7 +4280,7 @@ describe('init creates the databases and the read-only account itself, where it 
 
     test('MUTATION (review d85c7665e6 F8): a file that reaches MariaDB through ANOTHER socket file does not vouch for an account here — its password is not taken as accepted', async () => {
       const w = await withoutV1();
-      w.host.seedFile(V2_ENV(w), v2Env(w).replace("DB_SOCKET='/run/mysqld/mysqld.sock'", "DB_SOCKET='/var/lib/mysql/mysql.sock'"), 0o640, 0, w.host.groups.get('test_v2') ?? 0);
+      w.host.seedFile(V2_ENV(w), v2Env(w).replace("DB_SOCKET='/run/mysqld/mysqld.sock'", "DB_SOCKET='/var/lib/mysql/mysql.sock'"), 0o600, 0, 0);
       w.prompter = scriptedPrompter({ interactive: false });
       expect(await init(w, firstRun(w, DRAFTED, ['--yes']))).not.toBe(EXIT.OK);
       // Not "accepted" (which would be a plain grant in list 2): the decision.
@@ -4289,7 +4289,7 @@ describe('init creates the databases and the read-only account itself, where it 
       // …and where init is not the administrator, the same file means "asked", never "used".
       const other = await withoutV1();
       other.host.rootLetIn = false;
-      other.host.seedFile(V2_ENV(other), v2Env(other).replace("DB_SOCKET='/run/mysqld/mysqld.sock'", "DB_SOCKET='/var/lib/mysql/mysql.sock'"), 0o640, 0, other.host.groups.get('test_v2') ?? 0);
+      other.host.seedFile(V2_ENV(other), v2Env(other).replace("DB_SOCKET='/run/mysqld/mysqld.sock'", "DB_SOCKET='/var/lib/mysql/mysql.sock'"), 0o600, 0, 0);
       const prompter = scriptedPrompter({ ...operator(other), visible: { [P.v2.user]: 'test_ro' }, secrets: { [P.v2.password]: GENERATED, [P.v1.webUserCode]: WEB_CODE } });
       other.prompter = prompter;
       expect(await init(other, firstRun(other, DRAFTED))).toBe(EXIT.OK);

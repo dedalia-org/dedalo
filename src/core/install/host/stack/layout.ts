@@ -9,7 +9,10 @@
  *                                          renewal service and volumes); the host library
  *                                          adds it to every compose call when it exists
  *   <checkout>/deploy/nginx.docker.generated.conf   the full stack's site (media gate on)
- *   <checkout>/deploy/certs/               the certificate nginx mounts (local CA / own files)
+ *   <checkout>/deploy/certs/               the local CA (0700: its signing key) and
+ *   <checkout>/deploy/certs/served/        the served pair, one generation behind a relative
+ *                                          `current` link (deploy/dedalo-tls-rotate.sh) —
+ *                                          the ONLY directory of it nginx mounts (P3-20)
  *   volumes dedalo_<name>                  compose project `dedalo`
  *
  * The routes: docker = the FULL stack (docker-compose.yml: the engine-enforced
@@ -61,7 +64,7 @@ export const ENV_FILE = '.dedalo.env';
 export const OVERRIDE_FILE = 'compose.override.yaml';
 export const BUILD_OVERRIDE = 'deploy/compose.build.yml';
 export const CERT_DIR = 'deploy/certs';
-/** Where nginx sees deploy/certs (DEDALO_CERT_MOUNT in both stack files). */
+/** Where nginx sees deploy/certs/served (DEDALO_CERT_MOUNT in both stack files). */
 export const CERT_MOUNT = '/etc/dedalo/certs';
 /** The full stack's generated site (deploy/ is the stack files' nginx config directory). */
 export const GENERATED_CONF = 'nginx.docker.generated.conf';
@@ -89,17 +92,15 @@ export const CONTAINER = Object.freeze({
 });
 
 /**
- * The media gate's two nginx rule files AS THE ENGINE WRITES THEM into its
- * media root (src/core/media/protection.ts ruleFilePaths — the names are
- * cross-checked against it by install_stack_nginx_native; this module stays
- * config-free). The full stack's nginx mounts the media volume read-only and
- * includes them where they are: inside its own container, the instance-writable
- * file is the stack's documented design (docs/install/docker.md, problem 3),
- * not the production host's root-owned copies (campaign 3 C3-2).
+ * The media gate's two nginx rule files inside the full stack's nginx container
+ * (SEC7-009 / SEC7-056): validated, root-owned copies rendered by
+ * deploy/dedalo-media-rules.sh into the nginx-only `nginx_rules` volume —
+ * NEVER the engine-writable files in `/srv/dedalo/media/` directly. Mirrors the
+ * bare-metal layout (`/etc/nginx/dedalo/<instance>/`).
  */
 export const CONTAINER_MEDIA_RULES = Object.freeze({
-	server: `${CONTAINER.media}/dedalo_media_protection.nginx.conf`,
-	map: `${CONTAINER.media}/dedalo_media_protection_map.nginx.conf`,
+	server: '/etc/nginx/dedalo/docker/media_protection.conf',
+	map: '/etc/nginx/dedalo/docker/media_protection_map.conf',
 });
 
 /*
@@ -110,7 +111,7 @@ export const CONTAINER_MEDIA_RULES = Object.freeze({
 
 /**
  * The trial nginx's volumes (docker-compose.simple.yml's nginx volumes WITHOUT
- * the certificate ones — the Let's Encrypt volumes and deploy/certs): the trial
+ * the certificate ones — the Let's Encrypt volumes and deploy/certs/served): the trial
  * serves plain HTTP, so its override replaces the list (campaign 3 C3-22). The
  * gate holds it equal to the stack file's list minus those three.
  */

@@ -521,7 +521,9 @@ export async function restateDaemonStateDir(root: string, relative: string): Pro
   const handle = await openNoFollow(target, FS.O_RDONLY | FS.O_DIRECTORY);
   try {
     const stats = await handle.stat();
-    if (stats.uid === process.getuid?.() && (stats.mode & 0o7777) !== DAEMON_STATE_DIR_MODE) {
+    // SEC7-203: refuse foreign-owned daemon state directory instead of silently ignoring it.
+    if (stats.uid !== process.getuid?.()) throw new ForeignOwnerError(target, stats.uid);
+    if ((stats.mode & 0o7777) !== DAEMON_STATE_DIR_MODE) {
       await handle.chmod(DAEMON_STATE_DIR_MODE);
     }
   } finally {
@@ -552,9 +554,15 @@ async function writeThroughHandle(
   mode: number,
   flags: number,
   durable = false,
+  requireOwn = false,
 ): Promise<string> {
   const { target, segments } = segmentsUnder(root, relative);
-  await assertRealChain(root, segments.slice(0, -1));
+  // SEC7-203: enforce owner check on daemon-private chains so writes never land in an agent-replaced .builder/.
+  await assertRealChain(
+    root,
+    segments.slice(0, -1),
+    requireOwn ? PRIVATE_CHAIN_OWNED_FROM : undefined,
+  );
   // NO `O_TRUNC` HERE. Truncation at open time happens BEFORE any question can be asked of
   // the thing opened, so a hard-linked victim would already be empty by the time its link
   // count was read. The file is opened, interrogated, and only then emptied.
@@ -618,7 +626,7 @@ export async function writeFileSharedAtomic(
 
 /** Write one of the DAEMON's own files (0600) inside a tree the agent can write. */
 export async function writeFilePrivate(root: string, relative: string, body: string): Promise<void> {
-  await writeThroughHandle(root, relative, body, PRIVATE_FILE_MODE, 0);
+  await writeThroughHandle(root, relative, body, PRIVATE_FILE_MODE, 0, false, true);
 }
 
 /**
@@ -642,7 +650,7 @@ export async function writeFilePrivateAtomic(
   relative: string,
   body: string,
 ): Promise<void> {
-  const tmp = await writeThroughHandle(root, `${relative}.tmp`, body, PRIVATE_FILE_MODE, 0, true);
+  const tmp = await writeThroughHandle(root, `${relative}.tmp`, body, PRIVATE_FILE_MODE, 0, true, true);
   const target = confinedPath(root, relative);
   await rename(tmp, target);
   await syncDirectory(dirname(target));
@@ -659,7 +667,7 @@ export async function writeFileAgentReadable(
   relative: string,
   body: string,
 ): Promise<string> {
-  return writeThroughHandle(root, relative, body, AGENT_READABLE_FILE_MODE, 0);
+  return writeThroughHandle(root, relative, body, AGENT_READABLE_FILE_MODE, 0, false, true);
 }
 
 /** Append to one of the DAEMON's own files (0600), creating it 0600 if absent. */
@@ -668,7 +676,7 @@ export async function appendFilePrivate(
   relative: string,
   text: string,
 ): Promise<void> {
-  await writeThroughHandle(root, relative, text, PRIVATE_FILE_MODE, FS.O_APPEND);
+  await writeThroughHandle(root, relative, text, PRIVATE_FILE_MODE, FS.O_APPEND, false, true);
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────

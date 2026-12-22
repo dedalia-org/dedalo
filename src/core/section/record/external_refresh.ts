@@ -82,7 +82,7 @@
  * No module-level state.
  */
 
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import type { Rqo } from '../../concepts/rqo.ts';
 import { isTemporalSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
@@ -95,6 +95,8 @@ import {
 	isErrorInDomain,
 	specOf,
 } from '../../errors/index.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
+import { emit } from '../../log/emit.ts';
 import { getNode } from '../../ontology/resolver.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
@@ -203,6 +205,7 @@ async function recordIdOf(rawSectionId: unknown, sectionTipo: string): Promise<n
 		sectionTipo,
 		'rqo.get_data.external_refresh',
 	).catch((error: unknown) => {
+		// swallow:probe malformed wire id answers absent for refresh target
 		if (isErrorInDomain(error, 'section_id')) return { kind: 'absent' } as const;
 		throw error;
 	});
@@ -266,6 +269,7 @@ async function authorizeRefresh(
 			{ mode: 'read', level: 1, sectionFloor: 1, door: EXTERNAL_REFRESH_DOOR },
 		);
 	} catch (error) {
+		// swallow:probe typed access refusal answers null so caller emits notice
 		if (!isDedaloError(error)) throw error;
 		console.warn(`[external_refresh] ${where}: refresh refused (${error.code})`);
 		incrementCounter('observers_external_refresh_refused');
@@ -357,7 +361,11 @@ export async function runExternalRefresh(
 		grant.userId,
 		new Date(),
 		{ lockTimeout },
-	).catch((error: unknown) => busyOrRethrow(error, target, lockTimeout));
+	).catch((error: unknown) => {
+		// swallow:probe lock timeout answers busy while other errors propagate
+		if (!isRefreshLockBusy(error)) throw error;
+		return busyOutcome(target, lockTimeout);
+	});
 	if (outcome === 'busy') return { withheld: 'busy', gone: false };
 	const gone = (outcome as { targetGone?: unknown } | null)?.targetGone === true;
 	return { withheld: withheldReasonOf(outcome), gone };
@@ -393,11 +401,18 @@ async function refreshPreconditionRefusal(
  * back, nothing was written — not a failure, the row is busy (counted, `busy`).
  * Anything else is a failure and is rethrown.
  */
-function busyOrRethrow(error: unknown, target: ExternalRefreshTarget, lockTimeout: string): 'busy' {
-	if (!isRefreshLockBusy(error)) throw error;
-	console.warn(
-		`[external_refresh] ${target.sectionTipo}/${String(target.sectionId)} ${target.componentTipo}: target row locked past ${lockTimeout} — refresh withheld (busy)`,
-	);
+function busyOutcome(target: ExternalRefreshTarget, lockTimeout: string): 'busy' {
+	emit({
+		severity: 'warn',
+		subsystem: 'external_refresh',
+		event: 'refresh_busy',
+		fields: {
+			section_tipo: target.sectionTipo,
+			section_id: target.sectionId,
+			component_tipo: target.componentTipo,
+			lock_timeout: lockTimeout,
+		},
+	});
 	incrementCounter('observers_external_refresh_busy');
 	return 'busy';
 }
@@ -424,27 +439,39 @@ export async function maybeRefreshExternal(
 ): Promise<readonly ApiNotice[]> {
 	if (!externalRefreshRequested(rqo.source)) return [];
 	let where = `${String(rqo.source?.section_tipo)}/${String(rqo.source?.section_id)} ${String(rqo.source?.tipo)}`;
-	try {
-		const target = await externalRefreshTarget(rqo);
-		if (target === null) return [];
-		where = `${target.sectionTipo}/${String(target.sectionId)} ${target.componentTipo}`;
-		// The recompute owns its transaction and must COMMIT before the read:
-		// a caller that already holds one would read its own uncommitted state
-		// and hold the target lock across the read. The read door opens none.
-		if (isInTransaction()) {
-			console.error(`[external_refresh] ${where}: called inside a transaction — refresh skipped`);
+	const attempt = async (): Promise<
+		{ kind: 'ok'; notices: readonly ApiNotice[] } | { kind: 'failed'; error: unknown }
+	> => {
+		try {
+			const target = await externalRefreshTarget(rqo);
+			if (target === null) return { kind: 'ok', notices: [] };
+			where = `${target.sectionTipo}/${String(target.sectionId)} ${target.componentTipo}`;
+			// The recompute owns its transaction and must COMMIT before the read:
+			// a caller that already holds one would read its own uncommitted state
+			// and hold the target lock across the read. The read door opens none.
+			if (isInTransaction()) {
+				emit({
+					severity: 'error',
+					subsystem: 'external_refresh',
+					event: 'refresh_in_tx',
+					fields: { where },
+				});
+				incrementCounter('observers_external_refresh_failed');
+				return { kind: 'ok', notices: [withheldNotice('error')] };
+			}
+			const grant = await authorizeRefresh(principal, target);
+			if (grant === null) return { kind: 'ok', notices: [refusedNotice()] };
+			// The read door's notice vocabulary has no `gone` reason: a record
+			// deleted between the grant and the lock serves as a no-drift read.
+			const { withheld } = await runExternalRefresh(target, grant, EXTERNAL_REFRESH_LOCK_TIMEOUT);
+			return { kind: 'ok', notices: noticesOf(withheld) };
+		} catch (error) {
+			reportDegraded('external_refresh', 'refresh.failed', error);
 			incrementCounter('observers_external_refresh_failed');
-			return [withheldNotice('error')];
+			return { kind: 'failed', error };
 		}
-		const grant = await authorizeRefresh(principal, target);
-		if (grant === null) return [refusedNotice()];
-		// The read door's notice vocabulary has no `gone` reason: a record
-		// deleted between the grant and the lock serves as a no-drift read.
-		const { withheld } = await runExternalRefresh(target, grant, EXTERNAL_REFRESH_LOCK_TIMEOUT);
-		return noticesOf(withheld);
-	} catch (error) {
-		console.error(`[external_refresh] ${where}: refresh failed — the stored data is served`, error);
-		incrementCounter('observers_external_refresh_failed');
-		return [withheldNotice('error')];
-	}
+	};
+	const outcome = await attempt();
+	if (outcome.kind === 'ok') return outcome.notices;
+	return [withheldNotice('error')];
 }

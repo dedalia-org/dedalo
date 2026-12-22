@@ -318,7 +318,7 @@ beforeAll(async () => {
 	// engine uses (ontology child for the revert, request_config for the strip).
 	expect(await resolveDataframeSlotTipos(MAIN)).toEqual([SLOT]);
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 	mkdirSync(csvDir, { recursive: true });
 }, 60_000);

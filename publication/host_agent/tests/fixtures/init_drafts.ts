@@ -392,7 +392,7 @@ export function declaredConverged(layout: AgentLayout, overrides: Partial<Declar
     home: { ...base.home, facts: dir(0, 0o755), layoutDirs: { '.bun': dir(), host_agent: dir(), dedalo: dir() }, traversable: true },
     hostShared: { ...base.hostShared, group: true },
     apiConfig: {
-      v2: { exists: true, uid: 0, gid: 2002, mode: 0o640 },
+      v2: { exists: true, uid: 0, gid: 0, mode: 0o600 },
       v1: { exists: true, uid: 2001, gid: 0, mode: 0o400 },
     },
     plan: [],

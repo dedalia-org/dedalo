@@ -1322,7 +1322,13 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 			control,
 		);
 		expect(refused.created_at_id).toEqual([]);
-		expect(JSON.stringify(refused)).toContain('import_execute.address: section_id');
+		// the headroom refusal is a REPORT ISSUE under the PUBLIC code (P2-23,
+		// WC-2026-12-20-import-refusals-public); the refusing door is the server log's
+		const refusedIssue = (refused.failed as { error?: { code?: string; message?: string } }[])[0]
+			?.error;
+		expect(refusedIssue?.code).toBe('request.invalid');
+		expect(refusedIssue?.message).toContain('would raise the record counter');
+		expect(JSON.stringify(refused)).not.toContain('import_execute.address');
 		expect(await recordsWithKey(key('RAISE'))).toEqual([]);
 		expect(await currentCounterFloor(TABLE, 'test3')).toBe(before);
 		const { report: admitted } = await runEnvelope({
@@ -1904,7 +1910,7 @@ describe('identity: the Zotero key, its full URI, duplicates', () => {
 				]),
 			}),
 		);
-		expect(refusal.code).toBe('request.invalid_data');
+		expect(refusal.code).toBe('request.invalid');
 		expect(refusal.publicMessage).toContain(`'${key('TH')}'`);
 		expect(refusal.publicMessage).toContain('users/1');
 		expect(refusal.publicMessage).toContain('groups/9');
@@ -1987,7 +1993,7 @@ describe('identity: the Zotero key, its full URI, duplicates', () => {
 				]),
 			}),
 		);
-		expect(refusal.code).toBe('request.invalid_data');
+		expect(refusal.code).toBe('request.invalid');
 		expect(refusal.publicMessage).toContain('more than one record of this import');
 		expect(await recordsWithKey(key('D'))).toEqual([]);
 	});

@@ -22,7 +22,7 @@
  *   transliterate_value — lang_versions_emit.ts).
  */
 
-import type { Ddo } from '../concepts/ddo.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { mediaEmitHook } from '../media/component_emit.ts';
 import type { DataItem, EmissionContext } from '../resolve/component_data.ts';
@@ -42,7 +42,7 @@ import type { EmitHookId } from './types.ts';
 /** Everything a hook may need from the emission point (a slice of emitDdoData's state). */
 export interface EmitHookContext {
 	/** The ddo being resolved. */
-	ddo: Ddo;
+	ddo: GoverningDdo;
 	/** The host record. */
 	record: MatrixRecord;
 	/** The host row identity. */

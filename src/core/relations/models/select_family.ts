@@ -31,8 +31,8 @@
  * (emitStoredItemFrames; WC-2026-11-12-select-dataframe-subdatum).
  */
 
-import type { Ddo } from '../../concepts/ddo.ts';
 import { configOwnerOf } from '../../concepts/emit_row.ts';
+import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import { getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
 import { buildDataItem } from '../../resolve/component_data.ts';
@@ -231,7 +231,7 @@ async function emitStoredItemFrames(
 ): Promise<void> {
 	if (!pairsStoredItemFrames(context, storedLocators)) return;
 	const node = await resolveSelectNode(context);
-	const slots = await dataframeSlotsOf(node.children as unknown as Ddo[]);
+	const slots = await dataframeSlotsOf(node.children);
 	const frameScope: EmitScope = { parentNode: node, path: context.scope?.path ?? [] };
 	for (const locator of storedLocators) {
 		for (const slot of slots) {
@@ -287,8 +287,8 @@ async function resolveSelectNode(context: RelationEmitContext): Promise<ElementN
 }
 
 /** The component_dataframe children of a node (PHP `$ddo_dataframes`). */
-async function dataframeSlotsOf(children: readonly Ddo[]): Promise<Ddo[]> {
-	const slots: Ddo[] = [];
+async function dataframeSlotsOf(children: readonly GoverningDdo[]): Promise<GoverningDdo[]> {
+	const slots: GoverningDdo[] = [];
 	for (const child of children) {
 		if ((await getModelByTipo(child.tipo)) === 'component_dataframe') slots.push(child);
 	}

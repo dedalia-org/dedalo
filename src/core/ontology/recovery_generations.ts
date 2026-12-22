@@ -26,6 +26,8 @@ import { existsSync, linkSync, readdirSync, renameSync, rmSync, statSync } from 
 import { copyFile, open, readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { sql } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
+import { logError } from '../errors/log.ts';
 import { tempPathFor } from '../files/temp_path.ts';
 
 /** Previous recovery files kept beside the live slot. */
@@ -65,15 +67,33 @@ export interface PreviousCounts {
 	unreadable: string | null;
 }
 
-/** One manifest's counts, or why it cannot be read. */
-async function readManifest(path: string): Promise<RecoveryCounts | string> {
+/** One manifest's counts — or why it cannot be read, carrying the thrown VALUE (never its text). */
+async function readManifest(
+	path: string,
+): Promise<{ counts: RecoveryCounts } | { problem: string; error?: unknown }> {
 	try {
 		const counts = (JSON.parse(await readFile(path, 'utf8')) as RecoveryManifest).counts;
-		if (counts !== null && typeof counts === 'object' && !Array.isArray(counts)) return counts;
-		return `${path} holds no counts`;
+		if (counts !== null && typeof counts === 'object' && !Array.isArray(counts)) return { counts };
+		return { problem: `${path} holds no counts` };
 	} catch (error) {
-		return `${path}: ${(error as Error).message}`;
+		return { problem: path, error };
 	}
+}
+
+/**
+ * The refusal line's reason for a manifest read that threw (P2-23): the thrown value
+ * to the server log, the line keeps the path and an engine reason (a JSON syntax
+ * error, else the fs errno) — never the exception's text.
+ */
+function unreadableProblem(path: string, error: unknown): string {
+	logError(new DedaloError('maintenance.action_failed', { cause: error, coordinates: { path } }), {
+		subsystem: 'recovery_file',
+	});
+	const reason =
+		error instanceof SyntaxError
+			? 'not valid JSON'
+			: ((error as NodeJS.ErrnoException).code ?? 'unreadable');
+	return `${path}: ${reason} (the cause is in the server log)`;
 }
 
 /**
@@ -93,9 +113,9 @@ export async function previousCounts(slot: string): Promise<PreviousCounts> {
 	const [path] = candidates;
 	if (path === undefined) return { counts: null, unreadable: null };
 	const read = await readManifest(path);
-	return typeof read === 'string'
-		? { counts: null, unreadable: read }
-		: { counts: read, unreadable: null };
+	if ('counts' in read) return { counts: read.counts, unreadable: null };
+	const unreadable = read.error === undefined ? read.problem : unreadableProblem(path, read.error);
+	return { counts: null, unreadable };
 }
 
 /** The refusal line of an unreadable manifest (waived by an accepted shrink), or null. */

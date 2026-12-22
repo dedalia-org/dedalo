@@ -220,9 +220,12 @@ function fresh(raw: Record<string, unknown>) {
 	};
 }
 
-/** A docker command that CHANGES something (pull, build, run, up, down, volume rm, exec writes). */
+/**
+ * A command that CHANGES something: the image builder, the certificate generator (it writes
+ * deploy/certs), and docker's pull, build, run, up, down, volume rm, exec writes.
+ */
 const MUTATING = new RegExp(
-	`^(/bin/bash \\S+/deploy/dedalo-image-build\\.sh |${DOCKER} (pull |build |run --rm -p|volume rm|compose .* (up|down|run --rm --name dedalo-install-engine -T dedalo bun run scripts/install.ts --request-stdin|exec -T dedalo (mkdir|tee|rm))))`,
+	`^(/bin/bash \\S+/deploy/dedalo-(image-build|tls-rotate)\\.sh |${DOCKER} (pull |build |run --rm -p|volume rm|compose .* (up|down|run --rm --name dedalo-install-engine -T dedalo bun run scripts/install.ts --request-stdin|exec -T dedalo (mkdir|tee|rm))))`,
 );
 
 /** Every file under `dir`, as text. */

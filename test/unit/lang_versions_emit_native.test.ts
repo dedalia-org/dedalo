@@ -120,7 +120,7 @@ async function sweep(sectionId: number): Promise<void> {
 
 beforeAll(async () => {
 	await assertTestDatabase('lang_versions_emit_native');
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	// The ontology facts the gate stands on (the suite DB's `test` TLD).
 	expect(await hasLangVersions(TRANSLITERABLE, 'component_input_text')).toBe(true);
 	expect(await hasLangVersions(PLAIN, 'component_input_text')).toBe(false);

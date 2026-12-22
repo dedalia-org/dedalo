@@ -70,6 +70,7 @@
  */
 
 import { canonicalEquals } from '../../concepts/canonical_json.ts';
+import { isJsonObject } from '../../concepts/guards.ts';
 import { DATAFRAME_RELATION_TYPE } from '../../concepts/subdatum.ts';
 // type-only (erased): the ledger's declaration kinds ARE the origins but 'hop'.
 import type { ObservedDeclaration } from '../../section_record/obligation_ledger.ts';
@@ -120,10 +121,6 @@ function refusal(reason: RefreshDataRefusal['reason'], detail: string): RefreshD
 	return { refused: true, reason, detail };
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
  * Parse `perform.params` against the CLOSED grammar (pure). PHP accepted the
  * params as the object or as a one-item array holding it
@@ -140,7 +137,7 @@ export function parseRefreshDataParams(params: unknown): ParsedRefreshData {
 function paramsBody(params: unknown): { actions: unknown } | RefreshDataRefusal {
 	let body = params;
 	if (Array.isArray(body) && body.length === 1) body = body[0];
-	if (!isPlainObject(body)) {
+	if (!isJsonObject(body)) {
 		return refusal(
 			'params_malformed',
 			`perform.params must be an object {actions:[…]} (or a one-item array holding it); got ${describe(params)}`,
@@ -181,7 +178,7 @@ function parseActions(actions: unknown): ParsedRefreshData {
 
 function parseAction(entry: unknown, index: number): RefreshDataAction | RefreshDataRefusal {
 	const at = `actions[${index}]`;
-	if (!isPlainObject(entry)) {
+	if (!isJsonObject(entry)) {
 		return refusal(
 			'actions_malformed',
 			`${at} must be an object {condition, action}; got ${describe(entry)}`,

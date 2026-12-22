@@ -36,6 +36,7 @@
  */
 
 import { getComponentModel } from '../../core/components/registry.ts';
+import { isJsonObject } from '../../core/concepts/guards.ts';
 import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { RDF_PREFIX_PATTERN, type RdfNamespaceTable } from '../resolve/rdf_graph_ir.ts';
 import { secretValuePublicationRefusal } from '../resolve/secret_value_refusal.ts';
@@ -75,10 +76,6 @@ export interface RdfCompileContext {
 
 type Process = Record<string, unknown>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /**
  * Element-level contract: namespaces + service_type. `element` is null when
  * the element is unusable (errors pushed); `namespaces` is returned either
@@ -89,7 +86,7 @@ export function compileRdfElement(
 	properties: Record<string, unknown> | null,
 	errors: string[],
 ): { element: RdfElementPlan | null; namespaces: [string, string][] } {
-	const diffusion = isRecord(properties?.diffusion) ? properties.diffusion : {};
+	const diffusion = isJsonObject(properties?.diffusion) ? properties.diffusion : {};
 	if (properties?.xmlns !== undefined) {
 		errors.push(
 			"rdf element: top-level 'xmlns' is the v6 spelling — declare the namespaces in properties.diffusion.xmlns",
@@ -97,11 +94,11 @@ export function compileRdfElement(
 	}
 	const namespaces: [string, string][] = [];
 	const xmlns = diffusion.xmlns;
-	if (xmlns !== undefined && !isRecord(xmlns)) {
+	if (xmlns !== undefined && !isJsonObject(xmlns)) {
 		errors.push(
 			'rdf element: properties.diffusion.xmlns must be an object {prefix: namespace IRI}',
 		);
-	} else if (isRecord(xmlns)) {
+	} else if (isJsonObject(xmlns)) {
 		for (const [prefix, uri] of Object.entries(xmlns)) {
 			if (!RDF_PREFIX_PATTERN.test(prefix) || typeof uri !== 'string' || uri === '') {
 				errors.push(
@@ -133,7 +130,7 @@ function baseRefOf(
 	where: string,
 	errors: string[],
 ): RdfBaseRef | null {
-	if (!isRecord(raw)) {
+	if (!isJsonObject(raw)) {
 		errors.push(`${where}: process.base_uri_entity is missing or not an object`);
 		return null;
 	}
@@ -164,7 +161,7 @@ async function uriSpecOf(
 	nodeName: string,
 	where: string,
 ): Promise<RdfUriSpec | null> {
-	const process = isRecord(properties?.process) ? properties.process : {};
+	const process = isJsonObject(properties?.process) ? properties.process : {};
 	if (properties?.var_uri !== undefined) {
 		ctx.errors.push(`${where}: top-level 'var_uri' — declare it as process.var_uri`);
 	}
@@ -173,7 +170,7 @@ async function uriSpecOf(
 	const spec: RdfUriSpec = { ...base };
 	const varUri = process.var_uri;
 	if (varUri === undefined) return spec;
-	if (!isRecord(varUri)) {
+	if (!isJsonObject(varUri)) {
 		ctx.errors.push(
 			`${where}: process.var_uri must be an object {name: component tipo, '#': fragment}`,
 		);
@@ -236,7 +233,7 @@ function formatMapOf(
 	raw: unknown,
 	where: string,
 ): Record<string, string> | null {
-	if (!isRecord(raw) || Object.keys(raw).length === 0) {
+	if (!isJsonObject(raw) || Object.keys(raw).length === 0) {
 		ctx.errors.push(`${where}: process.format must be a non-empty object {key: datatype QName}`);
 		return null;
 	}
@@ -261,7 +258,7 @@ function endDdosOf(
 	relationTipos: string[],
 ): { tipo: string; id: string | null }[] {
 	const map: Record<string, unknown>[] = Array.isArray(process.ddo_map)
-		? process.ddo_map.filter(isRecord)
+		? process.ddo_map.filter(isJsonObject)
 		: relationTipos.map((tipo) => ({ tipo }));
 	const parents = new Set(map.map((ddo) => ddo.parent).filter((p) => typeof p === 'string'));
 	return map
@@ -281,7 +278,7 @@ function emptyFormulaOf(
 		);
 		return null;
 	}
-	if (!isRecord(raw) || raw.type !== 'empty' || typeof raw.sentence !== 'string') {
+	if (!isJsonObject(raw) || raw.type !== 'empty' || typeof raw.sentence !== 'string') {
 		errors.push(
 			`${where}: php_formula must be {"type":"empty","sentence":"<cond> ? <then> : <else>"}`,
 		);
@@ -314,9 +311,9 @@ async function addChainField(
 	properties: Record<string, unknown> | null,
 	extra: Partial<FieldPlan> = {},
 ): Promise<boolean> {
-	const process = isRecord(properties?.process) ? properties.process : {};
+	const process = isJsonObject(properties?.process) ? properties.process : {};
 	if (Array.isArray(process.ddo_map)) {
-		for (const ddo of process.ddo_map.filter(isRecord)) {
+		for (const ddo of process.ddo_map.filter(isJsonObject)) {
 			if (typeof ddo.value_fn === 'string') {
 				ctx.warnings.push(`rdf-value-fn:${ddo.value_fn}@${nodeTipo}`);
 			}
@@ -359,7 +356,7 @@ async function compileProperty(
 	const name = nameOrLabelOf(node) ?? '';
 	const where = `rdf property '${nodeTipo}' (${name})`;
 	const properties = node.properties;
-	const process = isRecord(properties?.process) ? properties.process : {};
+	const process = isJsonObject(properties?.process) ? properties.process : {};
 
 	if (node.model === 'rdf') {
 		const related = await ctx.index.relationTipos(nodeTipo);
@@ -508,7 +505,7 @@ export async function compileRdfSection(
 		return null;
 	}
 	const typeUri = expandOrError(ctx, name, where, 'class name');
-	const process = isRecord(classNode.properties?.process) ? classNode.properties.process : {};
+	const process = isJsonObject(classNode.properties?.process) ? classNode.properties.process : {};
 	if (process.type !== 'entity_publication_uri') {
 		ctx.errors.push(
 			`${where}: process.type must be 'entity_publication_uri' (the class subject IRI)`,

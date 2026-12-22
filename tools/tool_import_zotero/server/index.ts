@@ -54,6 +54,7 @@
 import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { basename, resolve, sep } from 'node:path';
 import { getComponentModel } from '../../../src/core/components/registry.ts';
+import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import {
 	DedaloError,
 	isDedaloError,
@@ -61,6 +62,8 @@ import {
 	ok,
 	toDedaloError,
 } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
@@ -142,29 +145,30 @@ function invalidRequest(message: string): DedaloError {
 	return new DedaloError('request.invalid_options', { message, publicMessage: message });
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** One `files_data` entry as the client posts it. */
 interface FileEntry {
 	name?: string;
 	tmp_name?: string | null;
 }
 
-/** The display name: the client URI-encodes it; a bare '%' is not an escape. */
-function displayName(entry: FileEntry): string {
-	const raw = String(entry.name ?? '');
+function decodeUriComponentOrNull(raw: string): string | null {
 	try {
 		return decodeURIComponent(raw);
 	} catch {
-		return raw;
+		// swallow:probe malformed percent encoding returns null
+		return null;
 	}
+}
+
+/** The display name: the client URI-encodes it; a bare '%' is not an escape. */
+function displayName(entry: FileEntry): string {
+	const raw = String(entry.name ?? '');
+	return decodeUriComponentOrNull(raw) ?? raw;
 }
 
 /** The client `tool_config.ddo_map` (the Values form's fields) — the only client config read. */
 function clientDdoMap(toolConfig: unknown): FormDdo[] {
-	const ddoMap = isPlainObject(toolConfig) ? toolConfig.ddo_map : undefined;
+	const ddoMap = isJsonObject(toolConfig) ? toolConfig.ddo_map : undefined;
 	return Array.isArray(ddoMap) ? (ddoMap as FormDdo[]) : [];
 }
 
@@ -178,13 +182,33 @@ function resolveStagedFile(dir: string, name: string, tmpName: string | null): s
 	return target.startsWith(dir + sep) ? target : null;
 }
 
-/** A staged file: its path, or the per-file error line. */
-function stagedPath(dir: string, name: string, tmpName: string | null): string | { error: string } {
+/**
+ * A per-file / per-attachment report line: an engine sentence, or a REPORT
+ * ISSUE (src/core/errors/report_issue.ts) for a caught failure — never its text.
+ */
+type ReportLine = string | ReportIssue;
+
+/** A staging refusal as an attachment line: the issue already names the archive "not imported". */
+function notImportedLine(error: ReportLine): ReportLine {
+	return typeof error === 'string' ? `${error} — not imported` : error;
+}
+
+/**
+ * A staged file: its path, or the per-file error line. A refusal of the name
+ * itself is a report issue whose subject is `subject` (P2-23: the thrown text
+ * goes to the log).
+ */
+function stagedPath(
+	dir: string,
+	name: string,
+	tmpName: string | null,
+	subject: string = name,
+): string | { error: ReportLine } {
 	let staged: string | null;
 	try {
 		staged = resolveStagedFile(dir, name, tmpName);
 	} catch (error) {
-		return { error: `${name}: ${(error as Error).message}` };
+		return { error: reportIssue(error, { subsystem: TOOL_NAME, subject }) };
 	}
 	if (staged === null) return { error: `${name}: invalid file name` };
 	if (!existsSync(staged)) return { error: `${name}: staged file not found` };
@@ -236,7 +260,7 @@ async function targetKinds(cfg: ZoteroConfig): Promise<Map<string, TargetKind>> 
 /** What reading the batch's exports produced. */
 export interface ReadBatch {
 	mapped: ZoteroMappedRecord[];
-	errors: string[];
+	errors: ReportLine[];
 	/** Items the run refused (the call-number rules), typed — never a file error — and what to warn of. */
 	refusals: RefusalLedger;
 	notices: string[];
@@ -272,6 +296,7 @@ function stagedSize(path: string): number | null {
 	try {
 		return statSync(path).size;
 	} catch {
+		// swallow:probe missing staged export yields null size
 		return null;
 	}
 }
@@ -281,7 +306,7 @@ function stagedSize(path: string): number | null {
  * per-file error recorded — an unresolvable / missing file, or one over the
  * ceiling on its own (C51: refused by its size on disk, never opened).
  */
-function stageExport(dir: string, entry: FileEntry, errors: string[]): StagedExport | null {
+function stageExport(dir: string, entry: FileEntry, errors: ReportLine[]): StagedExport | null {
 	const name = displayName(entry);
 	if (!name.toLowerCase().endsWith('.json')) return null;
 	const staged = stagedPath(dir, name, entry.tmp_name ?? null);
@@ -305,7 +330,7 @@ function stageExport(dir: string, entry: FileEntry, errors: string[]): StagedExp
 function stageExports(
 	filesData: readonly FileEntry[],
 	dir: string,
-	errors: string[],
+	errors: ReportLine[],
 ): StagedExport[] {
 	const staged: StagedExport[] = [];
 	for (const entry of filesData) {
@@ -413,7 +438,7 @@ function mapExport(
 
 /** An empty read batch. */
 function emptyBatch(
-	errors: string[] = [],
+	errors: ReportLine[] = [],
 	ceiling: ImportCeiling = openImportCeiling(),
 ): ReadBatch {
 	return {
@@ -436,7 +461,7 @@ export async function readStagedExports(
 	staged: readonly StagedExport[],
 	cfg: ZoteroConfig,
 	kindOf: ReadonlyMap<string, TargetKind>,
-	errors: string[] = [],
+	errors: ReportLine[] = [],
 	/** The batch's import ceiling (a gate passes its own bounds). */
 	ceiling: ImportCeiling = openImportCeiling(),
 ): Promise<ReadBatch> {
@@ -484,7 +509,7 @@ function refuseSharedRecord(items: readonly AddressedItem[], byKey: readonly Map
 			`(${identities.join(', ')}) names ONE record, record ${sectionId}, which holds the key ` +
 			`without its library — it cannot belong to both libraries. Nothing was imported — import ` +
 			`the libraries in separate runs (the first binds the record), or split the record first.`;
-		throw new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+		throw new DedaloError('request.invalid', { message: sentence, publicMessage: sentence });
 	}
 }
 
@@ -533,7 +558,7 @@ async function readBatch(
 	cfg: ZoteroConfig,
 	kindOf: ReadonlyMap<string, TargetKind>,
 ): Promise<ReadBatch> {
-	const errors: string[] = [];
+	const errors: ReportLine[] = [];
 	const staged = stageExports(filesData, dir, errors);
 	assertExportsWithinCeiling(staged);
 	return readStagedExports(staged, cfg, kindOf, errors);
@@ -665,6 +690,7 @@ function fileStamp(path: string | null): string | null {
 		const stat = statSync(path, { bigint: true });
 		return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 	} catch {
+		// swallow:probe missing cover file yields null stamp
 		return null;
 	}
 }
@@ -727,19 +753,22 @@ async function importCover(
 	const tmpName = `zotero_cover_${sectionId}.${cover.split('.').pop()}`;
 	const staged = resolve(scope.dir, tmpName);
 	let copied = false;
+	let result: { kind: 'ok'; warnings: string[] } | { kind: 'failed'; error: unknown };
 	try {
 		const media = await prepareIngest(scope, sectionId, imageTipo);
 		copyFileSync(cover, staged);
 		copied = true;
 		const { warnings } = await ingestPrepared(scope, media, tmpName, `${archive} cover`);
-		return warnings.map((warning) => `${archive} cover: imported, but ${warning}`);
+		result = { kind: 'ok', warnings };
 	} catch (error) {
-		return [attachmentFailure(scope, `${archive} cover`, error)];
+		result = { kind: 'failed', error };
 	} finally {
 		// The ingest moves the staged copy; a failed one leaves it behind. Only OUR
 		// copy is removed — a path the copy never wrote is not this run's.
 		if (copied) rmSync(staged, { force: true });
 	}
+	if (result.kind !== 'ok') return [attachmentFailure(scope, `${archive} cover`, result.error)];
+	return result.warnings.map((warning) => `${archive} cover: imported, but ${warning}`);
 }
 
 /**
@@ -756,12 +785,32 @@ function filesByDisplayName(filesData: readonly FileEntry[]): ReadonlyMap<string
 	return index;
 }
 
+async function ingestArchivePdf(
+	scope: AttachmentScope,
+	sectionId: number,
+	pdfTipo: string,
+	staged: string,
+	archive: string,
+): Promise<
+	{ kind: 'ok'; pdf: IngestOutcome; cover: string | null } | { kind: 'failed'; error: unknown }
+> {
+	try {
+		const media = await prepareIngest(scope, sectionId, pdfTipo);
+		const coverPath = pdfCoverPath(media);
+		const before = fileStamp(coverPath);
+		const pdf = await ingestPrepared(scope, media, basename(staged), archive);
+		return { kind: 'ok', pdf, cover: coverBuiltByIngest(coverPath, before) };
+	} catch (error) {
+		return { kind: 'failed', error };
+	}
+}
+
 /** One record's `archive` PDF (+ its cover), as report lines. */
 async function importArchive(
 	scope: AttachmentScope,
 	sectionId: number,
 	archive: string,
-): Promise<string[]> {
+): Promise<ReportLine[]> {
 	const pdfTipo = scope.cfg.pdfTipo;
 	if (pdfTipo === undefined) {
 		return [`${archive}: not imported — the Zotero config 'main' names no 'pdf' component`];
@@ -770,19 +819,11 @@ async function importArchive(
 	if (entry === undefined) {
 		return [`${archive}: not imported — the file was not uploaded with the export`];
 	}
-	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null);
-	if (typeof staged !== 'string') return [`${staged.error} — not imported`];
-	let cover: string | null;
-	let pdf: IngestOutcome;
-	try {
-		const media = await prepareIngest(scope, sectionId, pdfTipo);
-		const coverPath = pdfCoverPath(media);
-		const before = fileStamp(coverPath);
-		pdf = await ingestPrepared(scope, media, basename(staged), archive);
-		cover = coverBuiltByIngest(coverPath, before);
-	} catch (error) {
-		return [attachmentFailure(scope, archive, error)];
-	}
+	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null, `${archive}: not imported`);
+	if (typeof staged !== 'string') return [notImportedLine(staged.error)];
+	const result = await ingestArchivePdf(scope, sectionId, pdfTipo, staged, archive);
+	if (result.kind !== 'ok') return [attachmentFailure(scope, archive, result.error)];
+	const { pdf, cover } = result;
 	const lines = [
 		...pdf.warnings.map((warning) => `${archive}: imported, but ${warning}`),
 		...pdf.notices.map((notice) => `${archive}: imported — ${notice}`),
@@ -795,8 +836,8 @@ async function importAttachments(
 	scope: AttachmentScope,
 	mapped: readonly ZoteroMappedRecord[],
 	results: readonly RecordResult[],
-): Promise<string[]> {
-	const lines: string[] = [];
+): Promise<ReportLine[]> {
+	const lines: ReportLine[] = [];
 	for (const { index, sectionId } of results) {
 		const archive = mapped[index]?.archive ?? null;
 		if (archive === null) continue;
@@ -830,7 +871,7 @@ async function clearForm(userId: number): Promise<void> {
 		);
 		await clearTemporalScratch(userId, TOOL_NAME);
 	} catch (error) {
-		console.warn(`[${TOOL_NAME}] scratch clear failed:`, (error as Error).message);
+		reportDegraded('tool_import_zotero', 'scratch_clear_failed', error);
 	}
 }
 
@@ -899,6 +940,21 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	});
 }
 
+/** Maximum number of entries accepted in options.files_data per request (SEC7-038). */
+const MAX_ZOTERO_FILES_DATA = 64;
+
+/** Validate and narrow options.files_data within the per-request bound (SEC7-038). */
+function parseZoteroFilesData(raw: unknown): FileEntry[] {
+	if (raw !== undefined && !Array.isArray(raw)) {
+		throw invalidRequest('files_data must be an array');
+	}
+	const filesData = (Array.isArray(raw) ? raw : []) as FileEntry[];
+	if (filesData.length > MAX_ZOTERO_FILES_DATA) {
+		throw invalidRequest(`Too many files in files_data (max ${MAX_ZOTERO_FILES_DATA})`);
+	}
+	return filesData;
+}
+
 /** The request's own options, or the refusal of an empty one. */
 function requestOf(o: Record<string, unknown>): {
 	sectionTipo: string;
@@ -906,7 +962,7 @@ function requestOf(o: Record<string, unknown>): {
 	keyDir: string;
 } {
 	const sectionTipo = String(o.section_tipo ?? '');
-	const filesData = (Array.isArray(o.files_data) ? o.files_data : []) as FileEntry[];
+	const filesData = parseZoteroFilesData(o.files_data);
 	if (sectionTipo === '' || filesData.length === 0) {
 		throw invalidRequest('Missing section_tipo or files_data');
 	}
@@ -929,7 +985,7 @@ function counted(count: number, what: string): string {
 function reportPayload(
 	report: ImportReport,
 	batch: ReadBatch,
-	run: { items: readonly AddressedItem[]; atId: AddressOutcome; attachments: string[] },
+	run: { items: readonly AddressedItem[]; atId: AddressOutcome; attachments: ReportLine[] },
 ): Record<string, unknown> {
 	const takenOver = run.atId.takenOverAtId.length;
 	const updated = report.updated - takenOver;

@@ -22,10 +22,11 @@ import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
-import { trimEndChars } from '../../concepts/linear_text.ts';
+import { trimEndChars } from '../../../config/linear_text.ts';
 import { MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { logError } from '../../errors/log.ts';
 import { fsyncDirectory, writeFileDurably } from '../../files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../files/temp_path.ts';
 import { isCoreHierarchyTld } from '../../install/hierarchy_meta.ts';
@@ -353,7 +354,13 @@ export function exportDirRefusal(dir: string): string | null {
 			return `hierarchy export destination is not a directory: ${dir}`;
 		}
 	} catch (error) {
-		return `hierarchy export directory unreadable: ${(error as Error).message}`;
+		// The thrown text to the log (P2-23); the line keeps the engine-known path + errno.
+		logError(
+			new DedaloError('maintenance.action_failed', { cause: error, coordinates: { path: dir } }),
+			{ subsystem: 'export_hierarchy' },
+		);
+		const errno = (error as NodeJS.ErrnoException).code ?? 'unknown error';
+		return `hierarchy export directory unreadable: ${dir} (${errno} — the cause is in the server log)`;
 	}
 	return null;
 }

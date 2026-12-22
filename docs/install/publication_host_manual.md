@@ -1080,7 +1080,7 @@ decision).
 IncludeOptional /home/museum.org/dedalo/rules/dedalo_media_publication.apache.conf
 
 # Publication API v1, in its OWN PHP-FPM pool (never the site's).
-Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/v1/current
+Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/v1/links/current
 <Directory /home/museum.org/dedalo/publication_api/v1>
     Options FollowSymLinks
     AllowOverride None
@@ -1100,7 +1100,7 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
     </FilesMatch>
 </Directory>
 # The release's json/.htaccess, here (AllowOverride None: no .htaccess is read): <v1>/json/<call> → json/index.php?dedalo_get=<call>.
-<Directory /home/museum.org/dedalo/publication_api/v1/current/json>
+<Directory /home/museum.org/dedalo/publication_api/v1/links/current/json>
     RewriteEngine On
     RewriteBase /dedalo/publication/server_api/v1/json/
     RewriteCond %{REQUEST_FILENAME} !-d
@@ -1108,7 +1108,7 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
     RewriteRule ^(\w+)/?$ index.php?dedalo_get=$1 [QSA,L]
 </Directory>
 # The release's config_api/.htaccess, here: the configuration is never served.
-<Directory /home/museum.org/dedalo/publication_api/v1/current/config_api>
+<Directory /home/museum.org/dedalo/publication_api/v1/links/current/config_api>
     Require all denied
 </Directory>
 

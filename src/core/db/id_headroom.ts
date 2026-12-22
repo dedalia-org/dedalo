@@ -26,6 +26,7 @@
  * Gate: test/unit/id_headroom_native.test.ts.
  */
 
+import { reportDegraded } from '../errors/swallow.ts';
 import { sql } from './postgres.ts';
 
 /** A column at or past this share of its type's ceiling is LOW. */
@@ -158,6 +159,6 @@ export async function warnLowIdHeadroom(): Promise<void> {
 		for (const line of headroom.unreadable) console.warn(`[boot] ID HEADROOM UNKNOWN: ${line}`);
 		if (headroom.status !== 'ok') console.warn(`[boot] ${headroom.detail}`);
 	} catch (error) {
-		console.error('[boot] integer id headroom could not be read:', error);
+		reportDegraded('db', 'id_headroom_read_failed', error);
 	}
 }

@@ -84,11 +84,13 @@ import {
 	type TmCoords,
 } from '../../../src/core/db/time_machine.ts';
 import { DedaloError, type ErrorCode, ok, specOf } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import {
 	type AvRecordHold,
 	holdRecordAvComponents,
 } from '../../../src/core/media/av_component_claim.ts';
 import { restoreDeletedSectionMediaFiles } from '../../../src/core/media/file_ops.ts';
+import { wireReason } from '../../../src/core/media/wire_line.ts';
 import {
 	effectiveSaveLang,
 	getColumnNameByModel,
@@ -376,13 +378,19 @@ export async function restoreSectionRow(
 			target,
 			restoredRelationKeys(columns),
 		);
-		await persistRecordColumns(
+		const writeMode = await persistRecordColumns(
 			target,
 			columns,
 			{ userId },
 			{ actor: userId, keepRootPassword: true, ...(onKept === undefined ? {} : { onKept }) },
 			door,
 		);
+		// SEC7-002 / SEC7-007 / SEC7-011: if a concurrent delete turned this
+		// update into a birth, judgeRestoreTarget MUST run on the restored row
+		// inside the same transaction so an out-of-scope restore rolls back.
+		if (writeMode === 'inserted' && principal !== undefined) {
+			await judgeRestoreTarget(principal, sectionTipo, sectionId);
+		}
 	});
 	return columns;
 }
@@ -438,6 +446,8 @@ export async function restoreAbsentSectionRow(
 	judgeRestoredRow?: () => Promise<void>,
 	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>> | null> {
+	// SEC7-002 / SEC7-011: callers enforce ChangedKeysDoor on the restored image
+	// inside judgeRestoredRow before persistRecordBirth commits the row.
 	const insert = async (refusals?: DedaloError[]) => {
 		const image = await snapshotColumns(snapshot, tmId, sectionTipo, sectionId, refusals);
 		const columns = await gateReplayedColumns(image.columns, refusals);
@@ -620,12 +630,14 @@ export async function restoreSectionMedia(
 		}
 		return outcome.errors;
 	} catch (error) {
-		// Never fail a landed restore on the file half — say it loudly instead.
-		const message = error instanceof Error ? error.message : String(error);
+		// Never fail a landed restore on the file half — say it loudly instead: the
+		// thrown value (an fs error names a path) to the log, the error system's
+		// sentence to the caller's report (P2-23).
 		console.error(
-			`[tool_time_machine] media restore for ${sectionTipo}/${sectionId} FAILED: ${message}`,
+			`[tool_time_machine] media restore for ${sectionTipo}/${sectionId} FAILED:`,
+			error,
 		);
-		return [message];
+		return [`media restore failed: ${wireReason(error)}`];
 	}
 }
 
@@ -700,10 +712,7 @@ function dropRestoredSectionSqo(sectionTipo: string): void {
 	try {
 		dropSessionSqo(session, sectionTipo);
 	} catch (error) {
-		console.error(
-			`[tool_time_machine] drop of the stored SQO of ${sectionTipo} after a restore FAILED (restore kept)`,
-			error,
-		);
+		reportDegraded('tool_time_machine', 'drop_session_sqo_failed', error);
 	}
 }
 

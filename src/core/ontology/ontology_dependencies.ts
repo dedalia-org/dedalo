@@ -34,6 +34,7 @@
  * pure TLD grammar — never config, never the tipo constants module.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { safeTld } from './tld.ts';
 
 /**
@@ -54,10 +55,6 @@ export interface OntologyDependency {
 }
 
 const MAIN_SET: ReadonlySet<string> = new Set(ONTOLOGY_DEPENDENCY_MAINS);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /** The item's tld, trimmed + lowercased, or null when it is not a TLD. */
 function itemTld(item: Record<string, unknown>): string | null {
@@ -81,7 +78,7 @@ function dependencyItem(
 		warnings.push(`'${owner}' declares a dependency ${why} (${JSON.stringify(item)}) — ignored`);
 		return null;
 	};
-	if (!isPlainObject(item)) return drop('that is not an object');
+	if (!isJsonObject(item)) return drop('that is not an object');
 	const tld = itemTld(item);
 	if (tld === null) return drop('whose tld is not a TLD');
 	const main = itemMain(item);
@@ -161,11 +158,11 @@ function admitDependency(
  * Feed it to {@link normalizeOntologyDependencies}.
  */
 export function storedDependenciesValue(misc: unknown): unknown {
-	if (!isPlainObject(misc)) return undefined;
+	if (!isJsonObject(misc)) return undefined;
 	const items = misc[HIERARCHY_DEPENDENCIES];
 	if (!Array.isArray(items) || items.length === 0) return undefined;
 	const first: unknown = items[0];
-	return isPlainObject(first) ? first.value : undefined;
+	return isJsonObject(first) ? first.value : undefined;
 }
 
 /** The stored component_json shape of a declaration (`misc.hierarchy60`). */

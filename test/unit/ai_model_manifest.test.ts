@@ -18,7 +18,7 @@ import {
 	MANIFEST_FILE,
 	readManifest,
 	recordFileComplete,
-} from '../../src/core/ai/model_manifest.ts';
+} from '../../src/core/model_store/model_manifest.ts';
 
 const MODEL = 'onnx-community/whisper-tiny-TEST';
 let store = '';

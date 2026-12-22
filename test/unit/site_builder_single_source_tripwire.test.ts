@@ -460,3 +460,31 @@ describe('B5 — layout.ts is the sole owner of the constants and grammars', () 
 		expect(statSync(join(import.meta.dir, '..', '..', BASELINE_PATH)).isFile()).toBe(true);
 	});
 });
+
+/** P3-17 — the loader's three states, on planted files (never the committed artifact). */
+describe('P3-17: a corrupt baseline is refused, never read as absent', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'p3_17_'));
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	const plant = (name: string, text: string): string => {
+		const path = join(dir, name);
+		writeFileSync(path, text);
+		return path;
+	};
+	test('absent reads as null — the first run, the only state a writer may mint from', () => {
+		expect(readBaseline(join(dir, 'absent.json'))).toBeNull();
+	});
+	test('a file that does not parse is CORRUPT (a conflict marker, a truncated write)', () => {
+		expect(() => readBaseline(plant('truncated.json', '{"files": {'))).toThrow(
+			/CORRUPT \(not valid JSON/,
+		);
+		expect(() => readBaseline(plant('conflict.json', '<<<<<<< HEAD\n{}\n=======\n'))).toThrow(
+			/CORRUPT/,
+		);
+	});
+	test('a file of the wrong shape is CORRUPT', () => {
+		expect(() => readBaseline(plant('shape.json', '[]'))).toThrow(/CORRUPT \(malformed/);
+	});
+	test('control: a well-formed baseline reads', () => {
+		expect(readBaseline(plant('valid.json', '{"facts":{}}'))).not.toBeNull();
+	});
+});

@@ -8,6 +8,7 @@ import {
   PUBLICATION_API_DIR,
   PreflightRefused,
   RULES_DIR,
+  RULES_STAGING_DIR,
   STATE_SUBDIRS,
   STATE_TREE_OWNERSHIP,
   auditAncestryProblem,
@@ -47,8 +48,8 @@ function refusal(fn: () => void): string {
 }
 
 describe('the naming exports', () => {
-  test('roles name the same three strings as STATE_SUBDIRS', () => {
-    expect([PUBLICATION_API_DIR, RULES_DIR, AUDIT_DIR]).toEqual([...STATE_SUBDIRS]);
+  test('roles name the same four strings as STATE_SUBDIRS', () => {
+    expect([PUBLICATION_API_DIR, RULES_DIR, RULES_STAGING_DIR, AUDIT_DIR]).toEqual([...STATE_SUBDIRS]);
     expect(AUDIT_FILE_NAME).toBe('audit.jsonl');
   });
 });
@@ -120,9 +121,9 @@ describe('bootPreflight', () => {
   test('refuses an unwritable child (the EROFS shape) and a symlinked audit trail', async () => {
     expect(UID).not.toBe(0); // the suite never runs as root
     const root = await validRoot('pf_write');
-    chmodSync(join(root, RULES_DIR), 0o555);
+    chmodSync(join(root, RULES_STAGING_DIR), 0o555);
     expect(refusal(() => bootPreflight(cfg(root)))).toContain('not writable');
-    chmodSync(join(root, RULES_DIR), 0o755);
+    chmodSync(join(root, RULES_STAGING_DIR), 0o700);
     symlinkSync('/etc/hosts', join(root, AUDIT_DIR, AUDIT_FILE_NAME));
     expect(refusal(() => bootPreflight(cfg(root)))).toContain('cannot be appended');
   });
@@ -314,21 +315,22 @@ describe('the ownership rule (STATE_TREE_OWNERSHIP), shared with the provisioner
     expect(STATE_TREE_OWNERSHIP).toEqual({
       stateRoot: 'root',
       publicationApi: 'root',
-      rules: 'agent',
+      rules: 'root',
+      rulesStaging: 'agent',
       audit: 'root',
       auditFile: 'agent',
     });
     expect(Object.isFrozen(STATE_TREE_OWNERSHIP)).toBe(true);
   });
 
-  test('root-owned entries are accepted when owned by root; agent-owned rules/ must be the agent', async () => {
+  test('root-owned entries are accepted when owned by root; agent-owned rules_staging/ must be the agent', async () => {
     // rootUid := the test uid stands in for root; uid := another uid plays the agent.
     const root = await validRoot('pf_rootown');
     const message = refusal(() =>
       bootPreflight(cfg(root), { uid: (UID as number) + 1, rootUid: UID as number }),
     );
-    // STATE_ROOT and publication_api passed as root-owned; the first refusal is rules/.
-    expect(message).toContain(`STATE_ROOT/${RULES_DIR}`);
+    // STATE_ROOT, publication_api, and rules passed as root-owned; the first refusal is rules_staging/.
+    expect(message).toContain(`STATE_ROOT/${RULES_STAGING_DIR}`);
     expect(message).toContain('wrong user');
   });
 

@@ -24,16 +24,11 @@
  * this). Never IF EXISTS on a name it did not create.
  */
 
+import { pgIdent, pgLiteral } from '../../../db/pg_quote.ts';
 import type { ExecCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands, requestOf } from '../execute.ts';
-import { sqlLiteral } from '../facts.ts';
 import { hostRefuse } from '../refuse.ts';
 import { probeText, ran, verdictOf } from './common.ts';
-
-/** A SQL identifier, double-quoted. */
-export function sqlIdentifier(name: string): string {
-	return `"${name.replace(/"/g, '""')}"`;
-}
 
 /** psql as `user` (postgres or the instance), over the local socket. */
 function psql(
@@ -79,7 +74,7 @@ function existsProbe(
 	name: string,
 ): ExecCommand {
 	return psql(ctx, 'postgres', 'postgres', {
-		sql: `SELECT 1 / count(*) FROM ${catalog} WHERE ${column} = ${sqlLiteral(name)}`,
+		sql: `SELECT 1 / count(*) FROM ${catalog} WHERE ${column} = ${pgLiteral(name)}`,
 		label: `${name} exists`,
 		mutates: false,
 	});
@@ -91,7 +86,7 @@ export function databaseCommands(ctx: HostPlanCtx): ExecCommand[] {
 	return [
 		{
 			...psql(ctx, 'postgres', 'postgres', {
-				stdin: `CREATE ROLE ${sqlIdentifier(role)} LOGIN;\n`,
+				stdin: `CREATE ROLE ${pgIdent(role)} LOGIN;\n`,
 				label: `create the role ${role} (peer role = the service user: no password)`,
 				mutates: true,
 			}),
@@ -99,14 +94,14 @@ export function databaseCommands(ctx: HostPlanCtx): ExecCommand[] {
 		},
 		{
 			...psql(ctx, 'postgres', 'postgres', {
-				stdin: `CREATE DATABASE ${sqlIdentifier(db)} OWNER ${sqlIdentifier(role)} ENCODING 'UTF8' TEMPLATE template0;\n`,
+				stdin: `CREATE DATABASE ${pgIdent(db)} OWNER ${pgIdent(role)} ENCODING 'UTF8' TEMPLATE template0;\n`,
 				label: `create the database ${db} owned by ${role}`,
 				mutates: true,
 			}),
 			unless: existsProbe(ctx, 'pg_database', 'datname', db),
 		},
 		psql(ctx, 'postgres', 'postgres', {
-			stdin: `REVOKE CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(db)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(db)} TO ${sqlIdentifier(role)};\n`,
+			stdin: `REVOKE CONNECT, TEMPORARY ON DATABASE ${pgIdent(db)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${pgIdent(db)} TO ${pgIdent(role)};\n`,
 			label: `only ${role} may connect to ${db} (PUBLIC's CONNECT and TEMPORARY revoked — another instance's role cannot reach it)`,
 			mutates: true,
 		}),
@@ -115,7 +110,7 @@ export function databaseCommands(ctx: HostPlanCtx): ExecCommand[] {
 
 /** The probe of PUBLIC's reach: `t` when any role may still connect (or make temporary tables). */
 function publicReachProbe(ctx: HostPlanCtx): ExecCommand {
-	const db = sqlLiteral(ctx.answers.db_database);
+	const db = pgLiteral(ctx.answers.db_database);
 	return psql(ctx, 'postgres', 'postgres', {
 		sql: `SELECT has_database_privilege('public', ${db}, 'CONNECT') OR has_database_privilege('public', ${db}, 'TEMPORARY')`,
 		label: 'PUBLIC reaches the database',
@@ -145,7 +140,7 @@ async function databaseChecks(ctx: HostCtx): Promise<[boolean, string][]> {
 	return [
 		[
 			publicReach.trim() === 'f',
-			`PUBLIC may still connect to ${ctx.answers.db_database} (every role of the cluster, another instance's included) — REVOKE CONNECT, TEMPORARY ON DATABASE ${ctx.answers.db_database} FROM PUBLIC`,
+			`PUBLIC may still connect to ${ctx.answers.db_database} (every role of the cluster, including another instance) — REVOKE CONNECT, TEMPORARY ON DATABASE ${pgIdent(ctx.answers.db_database)} FROM PUBLIC`,
 		],
 		[
 			reach.trim() === '1',
@@ -197,11 +192,11 @@ async function undoDatabase(ctx: HostCtx): Promise<string> {
 	const dropped: string[] = [];
 	if (database) {
 		await assertEmpty(ctx);
-		await drop(ctx, `DROP DATABASE ${sqlIdentifier(db)};`, `drop ${db}`);
+		await drop(ctx, `DROP DATABASE ${pgIdent(db)};`, `drop ${db}`);
 		dropped.push(db);
 	}
 	if (roleCreated) {
-		await drop(ctx, `DROP ROLE ${sqlIdentifier(role)};`, `drop ${role}`);
+		await drop(ctx, `DROP ROLE ${pgIdent(role)};`, `drop ${role}`);
 		dropped.push(role);
 	}
 	return `dropped ${dropped.join(' and ')}`;

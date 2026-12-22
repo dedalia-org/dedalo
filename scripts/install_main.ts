@@ -1332,7 +1332,7 @@ async function openTuiFront(): Promise<
 	import('../src/core/install/tui_loader.ts').TuiFrontEnd | null
 > {
 	clearOpenTuiEnv();
-	const { openFullScreen } = await import('../src/core/install/tui_loader.ts');
+	const { fullScreenFailure, openFullScreen } = await import('../src/core/install/tui_loader.ts');
 	const { installerVersionLabel } = await import('../src/core/install/installer_identity.ts');
 	const opened = await openFullScreen({
 		stdin: process.stdin,
@@ -1343,7 +1343,7 @@ async function openTuiFront(): Promise<
 	});
 	if (opened.kind === 'tui') return opened.front;
 	process.stderr.write(
-		`full-screen UI unavailable (${opened.reason}) — continuing in plain mode\n`,
+		`full-screen UI unavailable (${fullScreenFailure(opened.cause)}) — continuing in plain mode\n`,
 	);
 	return null;
 }

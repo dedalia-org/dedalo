@@ -34,7 +34,7 @@ if (isConsultationOnlySection(source.section_tipo) && wireId.kind === 'record') 
 }
 ```
 
-*Source: `src/core/api/handlers/dd_core_api.ts` (`read_raw`, `save`).*
+*Source: `src/core/api/handlers/dd_core_api/read_raw.ts`, `src/core/api/handlers/dd_core_api/save.ts`.*
 
 **What you get.** The dispatcher's one catch converts the throw: HTTP 400 for
 `request.invalid_source`, 403 for `perm.denied`, body
@@ -62,7 +62,7 @@ return {
 };
 ```
 
-*Source: `src/core/api/handlers/dd_core_api.ts`.*
+*Source: `src/core/api/handlers/dd_core_api/read_raw.ts`.*
 
 **What you get.** `{ok:true, request_id, data, notices?, …extend}`. `extend` is spread
 **first**, so an extension key can never overwrite `ok` / `request_id` / `data` /
@@ -210,7 +210,7 @@ const notices = skippedIds.length === 0 ? undefined : [{
 return { status: 200, body: ok(deleted, { requestId: context.requestId, notices }) };
 ```
 
-*Source: `src/core/api/handlers/dd_core_api.ts` (`delete`).*
+*Source: `src/core/api/handlers/dd_core_api/delete.ts`.*
 
 `searchDegraded` in `src/core/api/handlers/dd_external_api.ts` builds the same shape for a
 source that is down — `ok:true`, an empty result set, one `external.<kind>` notice carrying
@@ -499,14 +499,18 @@ Without the flag, the **join key is `request_id`** — top level on both envelop
 on the structured access log line, which carries the error identity only on a failure:
 
 ```json
-{"ts":"…","request_id":"5f2a…","user_id":1,"api":"dd_core_api::save","status":403,"ms":12.4,
+{"ts":"…","severity":"info","subsystem":"api","event":"access","request_id":"5f2a…",
+ "type":"access","user_id":1,"api":"dd_core_api::save","status":403,"ms":12.4,
  "error_code":"perm.denied","error_category":"permission"}
 ```
 
-`logError` prints one line per failure — `[<subsystem>] <code> k=v … [req <id>]`, the
-`k=v` pairs being the throw's `coordinates`. `details` are **never** logged (they may echo
-caller input), and severity `info` prints the line only: an expired session is traffic, not
-a fault. Every failure also bumps `errors_total` and `error_<code with . → _>` in the admin
+`logError` prints one line per failure through the engine's one logger (`emit`,
+`src/core/log/`) — `[<subsystem>] <code> k=v … [req <id>]`, the `k=v` pairs being the
+throw's `coordinates` (one JSON object per line instead with `DEDALO_LOG_FORMAT=json`). A
+subsystem or code outside `[a-z0-9_:.-]` is normalized (`diffusion runner` →
+`diffusion_runner`); every value is escaped and capped, so a coordinate can never split the
+line. `details` are **never** logged (they may echo caller input), and severity `info`
+prints the line only: an expired session is traffic, not a fault. Every failure also bumps `errors_total` and `error_<code with . → _>` in the admin
 counters endpoint (see [metrics](metrics.md)).
 
 **Reading the symptom:**

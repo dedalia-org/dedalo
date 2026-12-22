@@ -97,7 +97,10 @@ async function aliasDataTipo(member: string): Promise<string | null> {
 	try {
 		return await resolveDataTipo(member);
 	} catch (error) {
-		if (error instanceof DedaloError && error.code === 'ontology.invalid_node') return null;
+		if (error instanceof DedaloError && error.code === 'ontology.invalid_node') {
+			// swallow:probe malformed alias node returns null
+			return null;
+		}
 		throw error;
 	}
 }

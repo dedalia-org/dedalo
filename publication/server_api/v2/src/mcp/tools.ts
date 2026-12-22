@@ -37,10 +37,10 @@ import { servedNotices } from '../services/resolve.service';
 import { fulltextSearch, textFragments, avFragments } from '../services/search.service';
 import { listTables, getTable } from '../services/schema.service';
 import { getAvIndexationFragment } from '../services/av-indexation.service';
-import { parseSort } from '../utils/query-params';
+import { assertFilterValueLength, assertLikeBounded, parseSort } from '../utils/query-params';
 import type { FilterCondition } from '../utils/query-params';
 import { ApiError, ValidationError, causeText } from '../errors';
-import { DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
+import { DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_FILTERS, MAX_IN_VALUES, VALID_OPERATORS_HINT } from '../constants';
 import { mcpBounded, withoutBlankValues } from '../validators';
 import { chargeSerialisedFraming } from '../security/request-budget';
 
@@ -169,6 +169,9 @@ function toConditions(filters: unknown): FilterCondition[] {
   if (!Array.isArray(filters)) {
     throw new ValidationError('filters must be an array of {field, op?, value?} objects');
   }
+  if (filters.length > MAX_FILTERS) {
+    throw new ValidationError(`Too many filter conditions (max ${MAX_FILTERS})`);
+  }
 
   return filters.map((raw) => {
     const { field, op = 'eq', value } = raw as { field: string; op?: string; value?: string };
@@ -185,7 +188,16 @@ function toConditions(filters: unknown): FilterCondition[] {
       if (values.length === 0) {
         throw new ValidationError(`Filter on "${field}" requires at least one pipe-separated value`);
       }
+      if (values.length > MAX_IN_VALUES) {
+        throw new ValidationError(`Filter on "${field}" exceeds max ${MAX_IN_VALUES} values`);
+      }
+      for (const item of values) assertFilterValueLength(item, `Filter on "${field}"`);
       return { field, operator, values };
+    }
+    if (operator === 'like') {
+      assertLikeBounded(String(value), `Filter on "${field}"`);
+    } else {
+      assertFilterValueLength(String(value), `Filter on "${field}"`);
     }
     return { field, operator, values: [String(value)] };
   });
@@ -413,8 +425,8 @@ export const tools: ToolDefinition[] = [
     inputSchema: {
       db: dbParam,
       section_id: mcpBounded.section_id,
-      section_tipo: z.string().optional().describe('Section type identifier'),
-      component_tipo: z.string().optional().describe('Component type identifier'),
+      section_tipo: mcpBounded.section_tipo,
+      component_tipo: mcpBounded.component_tipo,
       tag_id: mcpBounded.tag_id,
       tc_in: mcpBounded.tc_in,
       tc_out: mcpBounded.tc_out,

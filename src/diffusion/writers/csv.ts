@@ -33,7 +33,7 @@
  * re-publish to regenerate).
  */
 
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { trimEndChars } from '../../config/linear_text.ts';
 import { neutralizeSpreadsheetFormula } from '../../core/files/spreadsheet_formula.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';

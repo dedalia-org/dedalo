@@ -67,14 +67,14 @@ describe('RAG-01: rag:<group> chunks gate at COMPONENT level', () => {
 		// A group chunk gates via the contributor components, not the bare section.
 		expect(src).toContain('contributorComponentTipos(candidate.chunkMeta)');
 		// Empty contributor set on a group chunk is anomalous → dropped. RCD-08 moved the
-		// rule into chunkGateTipos (null = fail closed, aclGate `continue`s on it). The
+		// rule into chunkGateTipos (null = fail closed; candidateAdmitted returns false on it). The
 		// OUTCOME is gated in rag_image_context_acl_native ("RAG-01: a group chunk with no
 		// contributors fails closed…" — superuser dropped on {} and contributors: []); this
 		// pin only names where the line lives.
 		expect(src).toMatch(
 			/startsWith\(RAG_GROUP_PREFIX\)\)\s*\{\s*return contributors\.length > 0 \? contributors : null;/,
 		);
-		expect(src).toMatch(/if \(gateTipos === null\) continue;/);
+		expect(src).toMatch(/if \(gateTipos === null\) return false;/);
 		// Section read grant is still required beside the components.
 		expect(src).toContain('[candidate.sectionTipo, ...gateTipos]');
 	});
@@ -166,7 +166,7 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 		// (D1): countInverseReferences with the caller's rowScopeFor, for every
 		// principal (the predicate leaves a global admin unscoped). The outcome —
 		// count == paged walk == probe, bounded — is related_scope_equivalence_native.
-		const coreApi = read('src/core/api/handlers/dd_core_api.ts');
+		const coreApi = read('src/core/api/handlers/dd_core_api/count.ts');
 		expect(coreApi).toMatch(
 			/countInverseReferences\(locators[\s\S]{0,160}scope: rowScopeFor\(principal\)/,
 		);
@@ -264,9 +264,9 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 			kind: 'door',
 			why: 'the related-sections tab: emits which sections reference the host record',
 		},
-		'src/core/api/handlers/dd_core_api.ts': {
+		'src/core/api/handlers/dd_core_api/count.ts': {
 			kind: 'door',
-			why: "mode='related' paginator: the total is an existence count — countInverseReferences scoped by rowScopeFor (D1)",
+			why: "mode='related' paginator (the count action): the total is an existence count — countInverseReferences scoped by rowScopeFor (D1)",
 		},
 		'src/core/components/component_inverse/emit.ts': {
 			kind: 'door',

@@ -53,8 +53,10 @@ import { readString } from '../../config/readers.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { publishTempAsync, writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { tempPathFor } from '../files/temp_path.ts';
 import { connFromConfig, runPsqlScript } from '../install/pg_exec.ts';
@@ -103,7 +105,8 @@ const INFO_SECTION_ID = 1;
 export interface OntologyIoResponse {
 	ok: boolean;
 	msg: string;
-	errors: string[];
+	/** Fixed sentences, and the ReportIssue of a caught failure (P2-23 — never raw text). */
+	errors: (string | ReportIssue)[];
 	[key: string]: unknown;
 }
 
@@ -150,9 +153,10 @@ export function setOntologyIoPath(
 		mkdirSync(ioPath, { recursive: true });
 	} catch (error) {
 		console.error(`[ontology_data_io] unable to create IO dir '${ioPath}':`, error);
-		const cause = (error as NodeJS.ErrnoException).code ?? String(error);
+		const cause = (error as NodeJS.ErrnoException).code ?? 'unknown error (see the server log)';
 		return {
-			error: `unable to create the ontology IO directory '${ioPath}': ${cause} (check ONTOLOGY_DATA_IO_DIR is writable by the service user)`,
+			// SEC7-079: keep full ioPath in server logs only; return non-path label to client.
+			error: `unable to create the ontology IO directory (ONTOLOGY_DATA_IO_DIR/${DEDALO_VERSION_MAJOR_MINOR}): ${cause} (check ONTOLOGY_DATA_IO_DIR is writable by the service user)`,
 		};
 	}
 	return ioPath;
@@ -613,7 +617,11 @@ export async function exportOntologyInfo(): Promise<OntologyIoResponse> {
 	} catch (error) {
 		response.msg = 'Error. Impossible to save data in ontology.json file';
 		response.errors.push(
-			`Impossible to save data in ontology.json file: ${(error as Error).message}`,
+			reportIssue(error, {
+				subsystem: 'ontology_data_io',
+				subject: 'Impossible to save data in ontology.json file',
+				code: 'maintenance.action_failed',
+			}),
 		);
 		return response;
 	}
@@ -665,14 +673,20 @@ const defaultCopyRunner: CopyExportRunner = async (script) => {
 	return { exitCode, stderr };
 };
 
+/** Why an export failed, and the thrown value behind it when one threw (log-only). */
+interface ExportFailure {
+	reason: string;
+	cause?: unknown;
+}
+
 /**
  * Read `path` through a full streaming gunzip (bounded memory): a truncated or
  * corrupt gzip — or an empty file — rejects. Returns null when valid, else the
- * reason.
+ * failure.
  */
-async function invalidGzipReason(path: string): Promise<string | null> {
+async function invalidGzip(path: string): Promise<ExportFailure | null> {
 	const { size } = await stat(path);
-	if (size === 0) return 'the output file is empty';
+	if (size === 0) return { reason: 'the output file is empty' };
 	const sink = new Writable({
 		write(_chunk, _encoding, done) {
 			done();
@@ -682,7 +696,8 @@ async function invalidGzipReason(path: string): Promise<string | null> {
 		await pipeline(createReadStream(path), createGunzip(), sink);
 		return null;
 	} catch (error) {
-		return `the output is not a complete gzip stream (${(error as Error).message})`;
+		// the gunzip error rides as the export failure's CAUSE (log-only), never its sentence (P2-23)
+		return { reason: 'the output is not a complete gzip stream', cause: error };
 	}
 }
 
@@ -711,17 +726,18 @@ async function runCopyExport(
 				message: `ontology export: ${copyProgramPathRefusal(temp)}`,
 			});
 		}
-		const copyCommand = `\\copy (${copySelect}) TO PROGRAM '${program}';`;
+		const copyCommand = `\\copy (${copySelect}) TO PROGRAM ${psqlCopyFile(program)};`;
 		const { exitCode, stderr } = await runCopy(copyCommand);
-		const failure =
+		const failure: ExportFailure | null =
 			exitCode !== 0
-				? `psql exited ${exitCode}${stderr !== '' ? `: ${stderr.trim()}` : ''}`
+				? { reason: `psql exited ${exitCode}${stderr !== '' ? `: ${stderr.trim()}` : ''}` }
 				: !existsSync(temp)
-					? 'the output file was not created'
-					: await invalidGzipReason(temp);
+					? { reason: 'the output file was not created' }
+					: await invalidGzip(temp);
 		if (failure !== null) {
 			throw new Error(
-				`Error Processing Request. Export of ${filePath} failed (${failure}); the previous file is kept`,
+				`Error Processing Request. Export of ${filePath} failed (${failure.reason}); the previous file is kept`,
+				{ cause: failure.cause },
 			);
 		}
 		await publishTempAsync(temp, filePath);
@@ -797,7 +813,7 @@ export async function exportToFile(
 		return response;
 	}
 
-	const copySelect = `SELECT ${MATRIX_COPY_COLUMNS.join(', ')} FROM "matrix_ontology" WHERE section_tipo = '${sectionTipo}'`;
+	const copySelect = `SELECT ${MATRIX_COPY_COLUMNS.join(', ')} FROM "matrix_ontology" WHERE section_tipo = ${pgLiteral(sectionTipo)}`;
 	// (!) A failed export THROWS (PHP parity — callers wrap in try/catch); the
 	// previous served file is untouched (U-21, atomic publish).
 	const { stderr } = await runCopyExport(copySelect, filePath, deps.runCopy ?? defaultCopyRunner);
@@ -880,7 +896,8 @@ export async function exportLlmMap(): Promise<OntologyIoResponse> {
 	// SEAM core→ai): the map builder reuses the MCP discovery machinery
 	// (src/ai/mcp/tools/), which must stay OUT of core's static import graph —
 	// an install that never exports ontologies never loads the ai subsystem.
-	const { buildLlmMap } = await import('../../ai/mcp/tools/llm_map.ts');
+	// lazy:boundary core reaches the LLM map builder only through the AI facade
+	const { buildLlmMap } = await import('../../ai/api/llm_map.ts');
 
 	let map: unknown[];
 	let skipped: string[];
@@ -888,7 +905,13 @@ export async function exportLlmMap(): Promise<OntologyIoResponse> {
 		({ map, skipped } = await buildLlmMap());
 	} catch (error) {
 		response.msg = 'Error. Unable to build the LLM map';
-		response.errors.push((error as Error).message);
+		response.errors.push(
+			reportIssue(error, {
+				subsystem: 'ontology_data_io',
+				subject: 'Unable to build the LLM map',
+				code: 'maintenance.action_failed',
+			}),
+		);
 		return response;
 	}
 
@@ -897,7 +920,13 @@ export async function exportLlmMap(): Promise<OntologyIoResponse> {
 		saved = await writeTextFileDurablyAsync(pathFile, JSON.stringify(map, null, 4));
 	} catch (error) {
 		response.msg = 'Error. Unable to save ontology_llm_map.json';
-		response.errors.push(`file_write_failed: ${(error as Error).message}`);
+		response.errors.push(
+			reportIssue(error, {
+				subsystem: 'ontology_data_io',
+				subject: 'file_write_failed: ontology_llm_map.json',
+				code: 'maintenance.action_failed',
+			}),
+		);
 		return response;
 	}
 

@@ -47,7 +47,8 @@
  * candidate sets and the kernel's target precondition.
  */
 
-import { incrementCounter } from '../../../api/counters.ts';
+import { incrementCounter } from '../../../api/counter_store.ts';
+import { isObjectLike } from '../../../concepts/guards.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
@@ -151,10 +152,6 @@ function performOf(fn: unknown): ObserverServerPerform | null {
 	return fn === 'set_dato_external' || fn === 'refresh_data' ? fn : null;
 }
 
-function isSqoObjectFilter(filter: unknown): boolean {
-	return typeof filter === 'object' && filter !== null;
-}
-
 /** The refusal of a perform outside the closed set (named exemption first). */
 function refusedPerform(fn: unknown): ServerShapeRefusal {
 	if (typeof fn === 'string' && Object.hasOwn(SERVER_SHAPE_EXEMPTIONS, fn)) {
@@ -193,7 +190,7 @@ function filterRefusal(
 	resolver: ObserverTargetResolver,
 	filter: unknown,
 ): ServerShapeRefusal | null {
-	if ((resolver === 'self' || resolver === 'self_and_observable') && isSqoObjectFilter(filter)) {
+	if ((resolver === 'self' || resolver === 'self_and_observable') && isObjectLike(filter)) {
 		return {
 			refused: true,
 			reason: 'filter_not_covered',

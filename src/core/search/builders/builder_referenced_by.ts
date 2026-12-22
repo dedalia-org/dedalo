@@ -108,7 +108,8 @@ export function storedLocatorExpansionSql(rowSetSql: string, depth: number): str
 	return (
 		`SELECT ${wrap}.section_tipo, ${wrap}.section_id, ${kv}.key AS from_component_tipo, ` +
 		`${loc}.value ->> 'section_tipo' AS target_section_tipo, ` +
-		`CASE WHEN ${id} ~ '^[0-9]{1,10}$' THEN CASE WHEN ${id}::bigint <= 2147483647 ` +
+		// SEC7-102: canonical DATA-26/T1-36 address grammar (no leading-zero cast, allows negative int4).
+		`CASE WHEN ${id} ~ '^(-?[1-9][0-9]*|0)$' THEN CASE WHEN ${id}::numeric BETWEEN -2147483648 AND 2147483647 ` +
 		`THEN ${id}::int END END AS target_section_id ` +
 		`FROM (${rowSetSql}) AS ${wrap} ` +
 		`CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(${wrap}.relation) = 'object' ` +

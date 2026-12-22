@@ -56,7 +56,11 @@ import { AREA_MAINTENANCE_TIPO } from '../concepts/area.ts';
 import { readMatrixKeyForUpdate, updateMatrixKeysData } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { type LegacyKeyMaterial, rehashLegacyPassword } from './legacy_password.ts';
+import {
+	decryptLegacyPassword,
+	type LegacyKeyMaterial,
+	rehashLegacyPassword,
+} from './legacy_password.ts';
 import { storedPasswordState } from './password_hash.ts';
 
 const USERS_TABLE = 'matrix_users';
@@ -344,7 +348,7 @@ interface BatchOutcome {
 	examined: number;
 }
 
-/** One account: hashed (the plaintext lives only inside rehashLegacyPassword), then — on execute — written. */
+/** One account: on dry-run only decrypt (skip Argon2id burn, SEC7-059); on execute hash and write. */
 async function convertAccount(
 	row: PasswordRow,
 	material: LegacyKeyMaterial,
@@ -352,13 +356,18 @@ async function convertAccount(
 	outcome: BatchOutcome,
 ): Promise<void> {
 	outcome.examined++;
+	if (options.execute !== true) {
+		const plaintext = decryptLegacyPassword(row.password, material);
+		if (plaintext === null) outcome.failed.push(accountRef(row));
+		else outcome.recoverable.push(accountRef(row));
+		return;
+	}
 	const hash = await rehashLegacyPassword(row.password, material);
 	if (hash === null) {
 		outcome.failed.push(accountRef(row));
 		return;
 	}
 	outcome.recoverable.push(accountRef(row));
-	if (options.execute !== true) return;
 	await options.beforeWrite?.(row.section_id);
 	if (await writeHash(row.section_id, row.password, hash)) outcome.converted.push(row.section_id);
 	else outcome.skipped++;

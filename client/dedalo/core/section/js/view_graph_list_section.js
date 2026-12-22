@@ -53,7 +53,8 @@
 	import {get_section_records} from '../../section/js/section.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {get_instance} from '../../common/js/instances.js'
-	import {clone, object_to_url_vars, group_objects_by, same_section_id} from '../../common/js/utils/index.js'
+	import {clone, object_to_url_vars, same_section_id} from '../../common/js/utils/index.js'
+	import {extract_text} from './build_graph_data.js'
 	import {ui} from '../../common/js/ui.js'
 	import {a11y} from '../../common/js/a11y.js'
 	import {create_source, push_browser_history} from '../../common/js/common.js'
@@ -161,22 +162,17 @@ view_graph_list_section.render = async function(self, options) {
 * Grouping algorithm:
 *   1. Reads `group_by` from self.context.properties.view_config (defaults to 'nexus46').
 *   2. Filters self.datum.data to items whose `tipo` matches that key.
-*   3. Uses group_objects_by() to bucket those items by their `value` string.
-*   4. For each group value, collects the matching data.entries locators
-*      (matched by section_id), then calls get_section_records() to build instances.
+*   3. group_records_by_field() buckets them by the TEXT of each DataItem's
+*      `entries` and pairs each with its data.entries locator (by section_id).
+*   4. get_section_records() builds the instances of each group.
 *   5. Accumulates all instances into self.ar_instances.
 *   6. Renders each group as a block via render_grouper_block().
-*
-* Note: entries whose section_id is not represented in self.data.entries are silently
-* skipped because Array.find() returns undefined and that value is pushed into the
-* grouped_value array, causing get_section_records to receive an undefined locator.
-* (!) Potential source of quiet rendering gaps if datum.data and data.entries diverge.
 *
 * @param {Object} self - Fully built section instance; self.ar_instances is mutated.
 * @returns {Promise<HTMLElement>} A <div class="content_data"> containing one grouper
 *   block per group value.
 */
-const get_content_data = async function(self) {
+export const get_content_data = async function(self) {
 
 	// content_data
 		const content_data = document.createElement('div')
@@ -186,30 +182,18 @@ const get_content_data = async function(self) {
 		const order_key = self.context?.properties?.view_config?.group_by || 'nexus46'
 		const data_to_be_grouped = self.datum.data.filter(el => el.tipo === order_key)
 
-		// Produces { "<group_label>": [ {tipo, section_id, value, ...}, ... ], ... }
-		const order_value = group_objects_by(data_to_be_grouped, 'value')
+		const groups = group_records_by_field(data_to_be_grouped, self.data.entries)
 
-		for (const group_label in order_value) {
-
-			const current_group = order_value[group_label]
-
-			const grouped_value = []
-
-			const current_group_length = current_group.length
-			for (let i = 0; i < current_group_length; i++) {
-				const item = current_group[i]
-
-				// Match each datum item back to the ordered entry locator by section_id.
-				const current_entry = self.data.entries.find(el => same_section_id(el.section_id, item.section_id))
-
-				grouped_value.push(current_entry)
-			}
+		for (const {label: group_label, entries: grouped_value} of groups) {
 
 			// ar_section_record. section_record instances (initialized and built)
+			// for THIS group's records: get_section_records reads `entries` (an
+			// unknown `value` option fell back to self.data.entries, so every group
+			// rendered every record — P3-10)
 			const current_instances = await get_section_records({
 				caller	: self,
 				view	: self.view,
-				value	: grouped_value
+				entries	: grouped_value
 			})
 			self.ar_instances.push(...current_instances)
 
@@ -222,6 +206,39 @@ const get_content_data = async function(self) {
 
 	return content_data
 }//end get_content_data
+
+
+
+/**
+* GROUP_RECORDS_BY_FIELD
+* The groups of the graph list (P3-10). A DataItem carries its value in
+* `entries` (there is no `value` field: grouping on it made ONE group labelled
+* "undefined"), so the group label is the TEXT of the item's entries — the
+* graph family's own flattening (build_graph_data.extract_text: `value` →
+* `literal` → `term` → `label`, markup stripped). Each item is paired with the
+* section's own entry locator by section_id; an item whose record the section
+* does not list is left out (a group of undefined locators is not a group).
+* @param {Array<Object>} data_items - the group_by component's DataItems
+* @param {Array<Object>} section_entries - the section's ordered entry locators
+* @returns {Array<{label: string, entries: Array<Object>}>} groups, first-seen order
+*/
+export const group_records_by_field = function(data_items, section_entries) {
+
+	const groups = new Map()
+	for (const item of data_items) {
+		const entry = (section_entries || []).find(el => same_section_id(el.section_id, item.section_id))
+		if (!entry) {
+			continue
+		}
+		const label = extract_text(item.entries)
+		if (!groups.has(label)) {
+			groups.set(label, [])
+		}
+		groups.get(label).push(entry)
+	}
+
+	return [...groups].map(([label, entries]) => ({label, entries}))
+}//end group_records_by_field
 
 
 
@@ -250,7 +267,7 @@ const get_content_data = async function(self) {
 * @returns {Promise<DocumentFragment>} A DocumentFragment containing the fully rendered
 *   grouper_block div.
 */
-const render_grouper_block = async function(self, group_label, ar_section_record) {
+export const render_grouper_block = async function(self, group_label, ar_section_record) {
 
 	const fragment = new DocumentFragment()
 
@@ -260,10 +277,11 @@ const render_grouper_block = async function(self, group_label, ar_section_record
 		parent			: fragment
 	})
 
+	// the label is a record VALUE: text, never markup
 	const group_label_node = ui.create_dom_element({
 		element_type	: 'span',
 		class_name		: 'group_label',
-		inner_html 		: group_label || '',
+		text_content	: group_label || '',
 		parent			: grouper_block
 	})
 
@@ -478,7 +496,7 @@ const get_buttons = function(self) {
 				const button_node	= ui.create_dom_element({
 					element_type	: 'button',
 					class_name		: class_name,
-					inner_html		: current_button.label,
+					text_content	: current_button.label,
 					parent			: other_buttons_block
 				})
 				button_node.addEventListener('click', (e) => {

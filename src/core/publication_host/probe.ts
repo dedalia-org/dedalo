@@ -94,6 +94,7 @@ import {
 	type GuardedFetchOptions,
 	isAddressRefusal,
 	isSsrfRefusal,
+	outboundFailureReason,
 	type PinnedHopDeps,
 	refusedRedirectLocation,
 } from '../security/ssrf_guard.ts';
@@ -463,7 +464,7 @@ function probeOptions(deps: ProbeDeps): GuardedFetchOptions {
  * guard's reason code is named as a fact; its message (which names the address) is not.
  */
 function addressDetail(error: unknown): string {
-	const reason = String((error as DedaloError).coordinates?.reason ?? 'address');
+	const reason = outboundFailureReason((error as DedaloError).coordinates) ?? 'address';
 	return `not a public host (${reason}): a private address, or a name that does not resolve to a public one`;
 }
 
@@ -472,7 +473,7 @@ function answerOfOutbound(coordinates: Readonly<Record<string, string | number>>
 	if (coordinates.reason === 'body_cap') return { status: 200 };
 	if (typeof coordinates.status === 'number') return { status: coordinates.status };
 	return {
-		unknown: `the public URL did not answer (${String(coordinates.reason ?? 'transport')})`,
+		unknown: `the public URL did not answer (${outboundFailureReason(coordinates) ?? 'transport'})`,
 	};
 }
 
@@ -658,18 +659,54 @@ function verdict(published: Answer, unpublished: Answer, at: string): GateProbe 
 const NOT_HELD_DETAIL =
 	'the copy host does not hold the unpublished probe file (a 404 proves absence, not the gate)';
 
-/** The agent's word on copy mode; unreachable → the last PROVEN (stamped) `n/a`, else unknown. */
-async function takesCopy(name: string): Promise<boolean | { unknown: string }> {
+const COPY_STATE_STALE_MS = 24 * 60 * 60 * 1000;
+
+const NETWORK_UNREACHABLE_CODES: ReadonlySet<string> = new Set<string>([
+	'publication_host.unreachable',
+	'publication_host.timeout',
+	'ECONNREFUSED',
+	'ECONNRESET',
+	'ETIMEDOUT',
+	'EHOSTUNREACH',
+	'ENETUNREACH',
+	'ENOENT',
+]);
+
+function isNetworkUnreachableError(error: unknown): boolean {
+	const code = (error as { code?: unknown } | null)?.code;
+	if (typeof code === 'string' && NETWORK_UNREACHABLE_CODES.has(code)) return true;
+	const name = (error as Error | null)?.name;
+	return name === 'TimeoutError' || name === 'AbortError';
+}
+
+function isFreshProvenNotCopy(row: Awaited<ReturnType<typeof loadHostRuntime>>): boolean {
+	const verifiedAt = row?.media_copy.last_verified_at;
+	if (row?.media_copy.state !== 'n/a' || typeof verifiedAt !== 'string') return false;
+	const parsed = Date.parse(verifiedAt);
+	return Number.isFinite(parsed) && Date.now() - parsed <= COPY_STATE_STALE_MS;
+}
+
+async function tryHostMediaMode(
+	name: string,
+): Promise<{ kind: 'ok'; mode: string } | { kind: 'failed'; error: unknown }> {
 	try {
-		return (await hostStatus(name)).media.mode === 'copy';
-	} catch {
-		const row = await loadHostRuntime(name).catch(() => null);
-		const provenNotCopy =
-			row?.media_copy.state === 'n/a' && row.media_copy.last_verified_at !== null;
-		return provenNotCopy
-			? false
-			: { unknown: 'the agent could not be asked whether it copies media' };
+		return { kind: 'ok', mode: (await hostStatus(name)).media.mode };
+	} catch (error) {
+		return { kind: 'failed', error };
 	}
+}
+
+/** The agent's word on copy mode; unreachable/timeout → fresh proven `n/a`, else unknown (SEC7-190). */
+async function takesCopy(name: string): Promise<boolean | { unknown: string }> {
+	const answer = await tryHostMediaMode(name);
+	if (answer.kind === 'ok') return answer.mode === 'copy';
+	if (!isNetworkUnreachableError(answer.error)) {
+		return { unknown: 'the agent refused or failed status verification' };
+	}
+	const row = await loadHostRuntime(name).catch(() => null);
+	return isFreshProvenNotCopy(row)
+		? false
+		: { unknown: 'the agent could not be asked whether it copies media' };
 }
 
 async function manifestHolds(name: string, path: string): Promise<CopyHolding> {

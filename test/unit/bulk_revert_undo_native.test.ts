@@ -503,7 +503,7 @@ beforeAll(async () => {
 	await assertTestDatabase('bulk_revert_undo_native');
 	await ensureSituation(SITUATION);
 	// STRUCTURE FLOOR — the units the revert builds depend on it.
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(MAIN)).toEqual([SLOT]);
 	expect(await resolveDataframeSlotTipos(HMAIN)).toEqual([HSLOT]);
 	expect(await resolveDataframeSlotTipos(SMAIN)).toEqual([SSLOT]);
@@ -3388,7 +3388,7 @@ describe('the undelete of a MISSING row is one transaction, and insert-only', ()
 			`INSERT INTO "${TABLE}" (section_tipo, section_id, string) VALUES ($1, $2, $3::text::jsonb)`,
 			[SECTION, role, JSON.stringify({ [TEXT]: [{ id: 1, lang: 'lg-spa', value: 'squatter' }] })],
 		);
-		expect(table).toBe(TABLE);
+		expect<unknown>(table).toBe(TABLE);
 		const restored = await restoreAbsentSectionRow(
 			decodeTmImage(marker.data, marker.data_absent),
 			marker.id,

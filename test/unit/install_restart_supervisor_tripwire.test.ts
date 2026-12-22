@@ -67,6 +67,14 @@ import type {
 } from '../../src/core/update/boot_state.ts';
 import { RESTART_EXIT_CODE } from '../../src/core/update/restart.ts';
 import { HOST_VARIANTS, productionPlanCtx, REPO_ROOT } from '../helpers/install_host_scratch.ts';
+import {
+	expectOldOrNewSet,
+	failNth,
+	killAfter,
+	ShellDrill,
+	signalAfter,
+	snapshotSet,
+} from '../helpers/shell_drill.ts';
 
 /**
  * The site file the PRODUCTION INSTALLER writes for an instance `site1` — the
@@ -587,11 +595,17 @@ describe('restart supervisor contract', () => {
 		const server = await repoText('src/server.ts');
 		const prefixes = await derivedRoutePrefixes();
 
-		// Everything server.ts routes on: startsWith/endsWith tests and the path Sets.
+		// Everything the router routes on: every door of the edge table (core/edge/routes.ts,
+		// the router's ONE source of routes since Q4.1 — read as data, exact paths and
+		// prefixes) plus any `/dedalo/…` literal server.ts still names (the redirect target).
 		const routed = new Set<string>();
-		for (const m of server.matchAll(/(?:startsWith|endsWith)\('(\/dedalo\/[^']*)'\)/g)) {
-			routed.add(m[1] as string);
+		const { EDGE_ROUTES } = await import('../../src/core/edge/routes.ts');
+		for (const route of EDGE_ROUTES) {
+			const paths = 'exact' in route.match ? [...route.match.exact] : [route.match.prefix];
+			for (const path of paths) if (path.startsWith('/dedalo')) routed.add(path);
 		}
+		// anti-vacuity: the table's /dedalo/ doors are seen (an emptied read is not a pass)
+		expect(routed.size).toBeGreaterThan(15);
 		for (const m of server.matchAll(/'(\/dedalo\/[^']*)'/g)) {
 			routed.add(m[1] as string);
 		}
@@ -946,6 +960,297 @@ describe('restart supervisor contract', () => {
 			// Never restarted, never moved anything.
 			expect(existsSync(f.systemctlLog)).toBe(false);
 			expect(readFileSync(join(f.appDir, 'src', 'server.ts'), 'utf8')).toContain('live-tree');
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	// --- P1-4 (2026-12-20): a restore that FAILS or is KILLED never blocks the next one --
+	// Driven through the shell drill harness (test/helpers/shell_drill.ts): the tracked
+	// script's exact bytes, its real `mv` wrapped so one call can fail or be followed by a
+	// SIGKILL. The live set is what serves at APP_DIR: after every injection it is the OLD
+	// tree or the NEW (failed) one, whole — and the sentinel stays pending AND unattempted,
+	// so the watchdog's next tick rolls back for real.
+
+	const SERVED = ['src/server.ts'];
+	const OLD_TREE = { 'src/server.ts': '// old-tree\n' };
+	const NEW_TREE = { 'src/server.ts': '// failed-new-tree\n' };
+
+	function rollbackDrill(f: Fixture): ShellDrill {
+		const drill = new ShellDrill({
+			subject: 'deploy/dedalo-code-rollback.sh',
+			root: join(f.root, 'drill'),
+		});
+		drill.wrap('mv');
+		return drill;
+	}
+
+	function drillRun(drill: ShellDrill, f: Fixture): { code: number | null; out: string } {
+		const run = drill.run(['--no-restart', '--app-dir', f.appDir, '--backup-root', f.backupRoot]);
+		return { code: run.code, out: run.stdout + run.stderr };
+	}
+
+	test('P1-4: the restore rename FAILS — the failed tree goes back, the backup stays whole, the next run restores', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			drill.inject(failNth('mv', { id: 'restore_fails', match: { lastArg: f.appDir } }));
+			const failed = drillRun(drill, f);
+			expect(drill.fired('restore_fails'), 'the restore rename was reached').toBe(true);
+			expect(failed.code, failed.out).not.toBe(0);
+			expect(failed.out).toContain('the failed tree is back');
+			// a whole tree serves (the new one: nothing was restored) and the backup is intact
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('new');
+			expect(readFileSync(join(f.backupDir, 'src', 'server.ts'), 'utf8')).toContain('old-tree');
+			// NOT blocked: the watchdog acts on pending + rollback_attempted false
+			expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: false });
+			// the next trigger (the fault gone) rolls back for real
+			const retried = drillRun(rollbackDrill(f), f);
+			expect(retried.code, retried.out).toBe(0);
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('old');
+			expect(sentinelJson(f)).toMatchObject({ status: 'rolled_back', rollback_attempted: true });
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: KILLED right after the park (no tree at APP_DIR) — unattempted, and the next run restores', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			const parked = join(f.backupRoot, 'failed_stamp1');
+			drill.inject(killAfter('mv', { id: 'killed_after_park', match: { lastArg: parked } }));
+			const killed = drill.run([
+				'--no-restart',
+				'--app-dir',
+				f.appDir,
+				'--backup-root',
+				f.backupRoot,
+			]);
+			expect(drill.fired('killed_after_park'), 'the park rename ran').toBe(true);
+			expect(killed.signal).toBe('SIGKILL');
+			// the crash window itself: no tree served, the sentinel NOT marked (it was, before P1-4)
+			expect(existsSync(f.appDir)).toBe(false);
+			expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: false });
+			// the next trigger finds state 1 and restores the old tree, whole
+			const next = drillRun(rollbackDrill(f), f);
+			expect(next.code, next.out).toBe(0);
+			expect(next.out).toContain('state 1');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('old');
+			expect(readFileSync(join(parked, 'src', 'server.ts'), 'utf8')).toContain('failed-new-tree');
+			expect(sentinelJson(f)).toMatchObject({ status: 'rolled_back', rollback_attempted: true });
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: KILLED after the restore, before the marker — the next run finishes it (state 3b)', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			// the live tree's .git (the backup lacks it): the killed run never carried it back
+			mkdirSync(join(f.appDir, '.git'));
+			writeFileSync(join(f.appDir, '.git', 'HEAD'), 'ref: refs/heads/master\n');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			drill.inject(killAfter('mv', { id: 'killed_after_restore', match: { lastArg: f.appDir } }));
+			const killed = drill.run([
+				'--no-restart',
+				'--app-dir',
+				f.appDir,
+				'--backup-root',
+				f.backupRoot,
+			]);
+			expect(drill.fired('killed_after_restore'), 'the restore rename ran').toBe(true);
+			expect(killed.signal).toBe('SIGKILL');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('old');
+			expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: false });
+			const next = drillRun(rollbackDrill(f), f);
+			expect(next.code, next.out).toBe(0);
+			expect(next.out).toContain('state 3b');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('old');
+			// 3b finishes the carry the killed run never reached
+			expect(readFileSync(join(f.appDir, '.git', 'HEAD'), 'utf8')).toContain('refs/heads');
+			expect(sentinelJson(f)).toMatchObject({ status: 'rolled_back', rollback_attempted: true });
+			expect(existsSync(join(f.backupRoot, 'restoring_stamp1'))).toBe(false);
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: state 1 (nothing to park) KILLED after the restore — the next run is 3b, never state 2', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.backupDir, 'old-tree'); // crash window W1: no tree at APP_DIR
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			drill.inject(
+				killAfter('mv', { id: 'w1_killed_after_restore', match: { lastArg: f.appDir } }),
+			);
+			const killed = drill.run([
+				'--no-restart',
+				'--app-dir',
+				f.appDir,
+				'--backup-root',
+				f.backupRoot,
+			]);
+			expect(drill.fired('w1_killed_after_restore'), 'the restore rename ran').toBe(true);
+			expect(killed.signal).toBe('SIGKILL');
+			expect(existsSync(join(f.backupRoot, 'failed_stamp1'))).toBe(false); // nothing parked
+			expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: false });
+			const next = drillRun(rollbackDrill(f), f);
+			expect(next.code, next.out).toBe(0);
+			expect(next.out).toContain('state 3b');
+			expect(next.out).not.toContain('state 2');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('old');
+			expect(sentinelJson(f)).toMatchObject({ status: 'rolled_back', rollback_attempted: true });
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: the PARK rename fails — APP_DIR untouched, the backup whole, unattempted', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			const parked = join(f.backupRoot, 'failed_stamp1');
+			drill.inject(failNth('mv', { id: 'park_fails', match: { lastArg: parked } }));
+			const failed = drillRun(drill, f);
+			expect(drill.fired('park_fails'), 'the park rename was reached').toBe(true);
+			expect(failed.code, failed.out).not.toBe(0);
+			expect(failed.out).toContain('stopped before the restore');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('new');
+			expect(readFileSync(join(f.backupDir, 'src', 'server.ts'), 'utf8')).toContain('old-tree');
+			expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: false });
+			// a stale restore marker beside a whole backup would be harmless — none is left
+			expect(existsSync(join(f.backupRoot, 'restoring_stamp1'))).toBe(false);
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: SIGTERM after the park (systemctl stop mid-rollback) — the failed tree is put back', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			const parked = join(f.backupRoot, 'failed_stamp1');
+			drill.inject(
+				signalAfter('mv', 'TERM', { id: 'term_after_park', match: { lastArg: parked } }),
+			);
+			const stopped = drillRun(drill, f);
+			expect(drill.fired('term_after_park'), 'the park rename ran').toBe(true);
+			expect(stopped.code, stopped.out).not.toBe(0);
+			expect(stopped.out).toContain('the failed tree is back');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('new');
+			expect(readFileSync(join(f.backupDir, 'src', 'server.ts'), 'utf8')).toContain('old-tree');
+			expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: false });
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: a failed_<stamp> already beside a live tree — refused (no nesting), nothing moved, unattempted', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			const parked = join(f.backupRoot, 'failed_stamp1');
+			plantTree(parked, 'leftover');
+			writePendingSentinel(f);
+			const r = drillRun(rollbackDrill(f), f);
+			expect(r.code, r.out).toBe(1);
+			expect(r.out).toContain('refusing to nest');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('new');
+			expect(readFileSync(join(f.backupDir, 'src', 'server.ts'), 'utf8')).toContain('old-tree');
+			expect(readFileSync(join(parked, 'src', 'server.ts'), 'utf8')).toContain('leftover');
+			expect(existsSync(join(parked, 'master_dedalo'))).toBe(false);
+			expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: false });
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: the restored tree never goes green — RED, the trees stay put, rolled_back (no loop), no marker', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			drill.stub('systemctl', '#!/bin/sh\nexit 0\n');
+			drill.stub('curl', '#!/bin/sh\nexit 7\n'); // /health never answers
+			drill.stub('sleep', '#!/bin/sh\nexit 0\n'); // the 30 s wait, without the wait
+			const run = drill.run(['--app-dir', f.appDir, '--backup-root', f.backupRoot]);
+			expect(run.code, run.stdout + run.stderr).toBe(1);
+			expect(run.stderr).toContain('never went green');
+			expect(drill.calls().filter((call) => call.command === 'curl').length).toBe(30);
+			// the EXIT trap is disarmed once the restore landed: nothing moves back
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('old');
+			expect(
+				readFileSync(join(f.backupRoot, 'failed_stamp1', 'src', 'server.ts'), 'utf8'),
+			).toContain('failed-new-tree');
+			// no loop: a dead restored tree is never rolled back again
+			expect(sentinelJson(f)).toMatchObject({ status: 'rolled_back', rollback_attempted: true });
+			expect(existsSync(join(f.backupRoot, 'restoring_stamp1'))).toBe(false);
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	test('P1-4: the .git carry FAILS — not fatal: the old tree serves and the sentinel says rolled_back', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			mkdirSync(join(f.appDir, '.git'));
+			writeFileSync(join(f.appDir, '.git', 'HEAD'), 'ref: refs/heads/master\n');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			const drill = rollbackDrill(f);
+			drill.inject(
+				failNth('mv', { id: 'git_carry_fails', match: { lastArg: join(f.appDir, '.git') } }),
+			);
+			const r = drillRun(drill, f);
+			expect(drill.fired('git_carry_fails'), 'the .git carry was reached').toBe(true);
+			expect(r.code, r.out).toBe(0);
+			expect(r.out).toContain('could not carry .git back');
+			expect(
+				expectOldOrNewSet(snapshotSet(f.appDir, SERVED), { old: OLD_TREE, new: NEW_TREE }),
+			).toBe('old');
+			expect(existsSync(join(f.backupRoot, 'failed_stamp1', '.git', 'HEAD'))).toBe(true);
+			expect(sentinelJson(f)).toMatchObject({ status: 'rolled_back', rollback_attempted: true });
 		} finally {
 			rmSync(f.root, { recursive: true, force: true });
 		}

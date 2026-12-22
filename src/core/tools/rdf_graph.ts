@@ -249,11 +249,11 @@ function stripFragment(iri: string): string {
 function resolveIri(ref: string, base: string | null): string {
 	if (base === null || ABSOLUTE_IRI.test(ref)) return ref;
 	if (ref === '' || ref.startsWith('#')) return stripFragment(base) + ref;
-	try {
-		return new URL(ref, base).href;
-	} catch {
-		return ref;
-	}
+	return resolveRelativeIri(ref, base);
+}
+
+function resolveRelativeIri(ref: string, base: string): string {
+	return URL.parse(ref, base)?.href ?? ref;
 }
 
 /** The namespace bound to `prefix` by the innermost declaring element, or undefined. */

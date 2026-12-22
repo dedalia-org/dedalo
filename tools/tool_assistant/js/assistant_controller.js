@@ -11,7 +11,7 @@
 	// api_error: the ONE client error model (envelope v2). `request_failed` is the
 	// failure test on a data_manager envelope and `response_data` the payload
 	// accessor — this tool never reads `.msg` / `.errors` / `.result`.
-	import { ApiError, CLIENT_ERROR, request_failed, response_data } from '../../../core/common/js/api_error.js'
+	import { ApiError, CLIENT_ERROR, client_failure, request_failed, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { chat_render } from './chat_render.js'
 	import { create_transfer } from '../../../core/services/service_upload/js/upload_transport.js'
@@ -78,7 +78,7 @@ export const assistant_controller = class assistant_controller {
 
 		// Wire this tool's own labels (register.json misc.dd1372) into the `t()`
 		// helper shared by this module and chat_render.
-		set_label_resolver(this._tool_self)
+		this._release_labels	= set_label_resolver(this._tool_self)
 
 		/** @type {chat_render} DOM manager for the chat UI. */
 		this._chat_render		= new chat_render()
@@ -121,13 +121,16 @@ export const assistant_controller = class assistant_controller {
 	 * Build the chat DOM, restore the active thread, and load the server
 	 * capabilities (model catalog + write availability). Returns the
 	 * content_data element render_tool_assistant mounts.
+	 * @param {Object} scope - lifecycle.js scope of this render pass (owns the chat's
+	 *   document listener; the tool's render_scope_of)
 	 * @returns {Promise<HTMLElement>}
 	 */
-	async build_chat_ui() {
+	async build_chat_ui(scope) {
 
 		const self = this
 
 		const content_data = this._chat_render.build({
+			scope				: scope,
 			on_send				: (message) => self._handle_user_message(message),
 			on_abort			: () => self._abort_generation(),
 			on_new_conversation	: () => self._new_conversation(),
@@ -156,11 +159,17 @@ export const assistant_controller = class assistant_controller {
 
 	/**
 	 * DESTROY
-	 * Release listeners and abort any in-flight stream.
+	 * Release listeners, abort any in-flight stream and let go of the label resolver
+	 * (tool_labels.js must not pin the destroyed tool, P2-24). Called by the tool's
+	 * instance scope (render_tool_assistant).
 	 */
 	destroy() {
 		if (this._abort_controller) this._abort_controller.abort()
 		this._client_context.destroy()
+		if (this._release_labels) {
+			this._release_labels()
+			this._release_labels = null
+		}
 	}//end destroy
 
 
@@ -184,13 +193,13 @@ export const assistant_controller = class assistant_controller {
 		} catch(e) {
 			// a throw at the transport becomes THE client error model, so the check
 			// below reads one shape whatever happened
-			api_response = { ok: false, error: new ApiError({
+			api_response = client_failure(new ApiError({
 				code	: CLIENT_ERROR.BAD_RESPONSE,
 				message	: e.message
-			})}
+			}))
 		}
 
-		if (!api_response || request_failed(api_response) || !response_data(api_response)) {
+		if (request_failed(api_response) || !response_data(api_response)) {
 			this._disabled = true
 			this._chat_render.hide_input()
 			this._chat_render.add_system_message(
@@ -503,14 +512,11 @@ export const assistant_controller = class assistant_controller {
 		} catch(e) {
 			// data_manager RESOLVES on a failed call, so a rejection here is a genuine
 			// client-side throw. It still becomes an ApiError: one model, one shape.
-			api_response = {
-				ok		: false,
-				error	: new ApiError({
-					code	: CLIENT_ERROR.BAD_RESPONSE,
-					message	: (e && e.message) ? e.message : String(e),
-					raw		: e
-				})
-			}
+			api_response = client_failure(new ApiError({
+				code	: CLIENT_ERROR.BAD_RESPONSE,
+				message	: (e && e.message) ? e.message : String(e),
+				raw		: e
+			}))
 		}
 
 		// FAILURE. A plan refused as a WHOLE throws server-side — `mcp.write_disabled`,

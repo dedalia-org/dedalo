@@ -38,8 +38,8 @@
 
 import { config } from '../../config/config.ts';
 import { isLangSlicedKey, isLangSlicedModel, keyLaneLaw } from '../components/registry.ts';
-import type { Ddo } from '../concepts/ddo.ts';
 import type { EmitRow } from '../concepts/emit_row.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { compareLocators, type StoredSectionId } from '../concepts/locator.ts';
 import type { Rqo } from '../concepts/rqo.ts';
 import type { Sqo } from '../concepts/sqo.ts';
@@ -1348,7 +1348,7 @@ function subjectCellLimit(
  */
 async function emitTmRow(
 	row: TmRow,
-	ddoMap: Ddo[],
+	ddoMap: GoverningDdo[],
 	lang: string,
 	emission: EmissionContext,
 	emitDdo: EmitDdo,
@@ -1734,7 +1734,7 @@ export async function readTimeMachineData(rqo: Rqo): Promise<TmReadData> {
 	const source = (rqo.source ?? {}) as Record<string, unknown>;
 	// Request-scoped data lang backstop (S2-28), never a hardcoded lg-spa.
 	const lang = typeof source.lang === 'string' ? source.lang : currentDataLang();
-	const ddoMap = (rqo.show?.ddo_map ?? []) as Ddo[];
+	const ddoMap = rqo.show?.ddo_map ?? [];
 	const offset = Number(sqo.offset ?? 0);
 
 	const { rows, isRecordList } = await queryTmRows(sqo);

@@ -1338,6 +1338,10 @@ export const render_consumer_status = function(parent, consumer, on_restore, on_
 
 	// restore points
 		const points = consumer.restore_points || []
+		// P2-19: a listing the server could not read whole says so — an empty or short list
+		// is then NOT "None": the server names what it could not read (WC-2026-12-20-update-status-restore-points-check)
+		const unread = (consumer.checks || []).find(el => el.id==='restore_points' && el.state==='unknown') || null
+		const unknown_word = get_label.update_code_state_unknown || 'unknown'
 		// folded on the count + the newest point (the server lists newest first)
 		const restore = fold_section(
 			details_body,
@@ -1345,11 +1349,22 @@ export const render_consumer_status = function(parent, consumer, on_restore, on_
 			get_label.update_code_restore_points || 'Restore points',
 			{
 				hint : points.length
-					? `${points.length} · ${format_stamp(points[0].stamp)}${points[0].version ? ' · ' + points[0].version : ''}`
-					: (get_label.update_code_none || 'None')
+					? `${points.length}${unread ? ' + ' + unknown_word : ''} · ${format_stamp(points[0].stamp)}${points[0].version ? ' · ' + points[0].version : ''}`
+					: (unread ? unknown_word : (get_label.update_code_none || 'None'))
 			}
 		).body
-		if (!points.length) {
+		if (unread) {
+			const row = fact_row(restore, unknown_word, get_label.update_code_note_restore_points_unknown || '')
+			row.classList.add('restore_points_unknown')
+			if (unread.detail) {
+				ui.create_dom_element({
+					element_type	: 'div',
+					class_name		: 'check_detail mono',
+					text_content	: String(unread.detail),
+					parent			: row.querySelector('.dd_v')
+				})
+			}
+		} else if (!points.length) {
 			fact_row(restore, get_label.update_code_none || 'None', get_label.update_code_note_no_restore_points || '')
 		}
 		points.forEach(point => {

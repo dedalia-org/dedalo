@@ -89,7 +89,7 @@
 #
 # Runs as ROOT from the root-owned /opt/dedalo/instances/<i>/bin (F2). POSIX sh
 # + grep -E + awk (the gate drives it on the developer's machine too).
-set -u
+set -u # no -e: every step's failure goes through refuse, which puts the previous copies back before exiting 1
 
 SOURCE=""
 DEST=""
@@ -112,7 +112,7 @@ while [ $# -gt 0 ]; do
 		*) echo "dedalo-media-rules: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
-[ -n "$SOURCE" ] && [ -n "$DEST" ] || { echo "dedalo-media-rules: --source and --dest are required" >&2; exit 2; }
+if [ -z "$SOURCE" ] || [ -z "$DEST" ]; then echo "dedalo-media-rules: --source and --dest are required" >&2; exit 2; fi
 
 refuse() {
 	echo "dedalo-media-rules: REFUSED — $*; nothing was installed" >&2
@@ -391,14 +391,14 @@ map $cookie_dedalo_media_auth $dedalo_auth_key {
 # order and an envelope is also an `.svg`. Getting this order wrong sends every
 # server-generated envelope down the attachment branch and blanks the edit view.
 map $uri $dedalo_svg_disposition {
-	"~^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "";
-	"~\.(?:svg|xml|xsl|xslt)$"  "attachment";
+	"~*^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "";
+	"~*\.(?:svg|xml|xsl|xslt)$"  "attachment";
 	default                    "";
 }
 
 map $uri $dedalo_svg_csp {
-	"~^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'none'; form-action 'none'; base-uri 'none'";
-	"~\.(?:svg|xml|xsl|xslt)$"  "default-src 'none'; sandbox";
+	"~*^/dedalo/@PREFIX@/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\.svg$"  "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'none'; form-action 'none'; base-uri 'none'";
+	"~*\.(?:svg|xml|xsl|xslt)$"  "default-src 'none'; sandbox";
 	default                    "";
 }
 DEDALO_TEMPLATE
@@ -958,25 +958,51 @@ render() {
 # root-owned media root is refused (the service account's always is; root's
 # means a swap, or an unmounted volume's mount point). Not root: read as it is.
 READER=""
+READER_TOOL=""
 reader() {
 	[ "$(id -u)" = 0 ] || return 0
 	[ -z "$READER" ] || return 0
 	READER=$(stat -L -c %U -- "$SOURCE" 2>/dev/null) || refuse "cannot read the owner of $SOURCE"
 	[ -n "$READER" ] || refuse "cannot read the owner of $SOURCE"
 	[ "$READER" != root ] || refuse "$SOURCE is root's — the media root is the service account's (a link swapped in, or the media volume is not mounted); nothing read"
-	command -v runuser >/dev/null 2>&1 || refuse "runuser (util-linux) is needed to read $SOURCE as $READER"
+	if command -v runuser >/dev/null 2>&1; then
+		READER_TOOL="runuser"
+	elif command -v su >/dev/null 2>&1; then
+		READER_TOOL="su"
+	else
+		refuse "runuser (util-linux) or su is needed to read $SOURCE as $READER"
+	fi
+}
+
+run_bounded_setsid() {
+	if command -v timeout >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
+		timeout 30 setsid -w "$@"
+	elif command -v timeout >/dev/null 2>&1; then
+		timeout 30 "$@"
+	elif command -v setsid >/dev/null 2>&1; then
+		setsid -w "$@"
+	else
+		"$@"
+	fi
 }
 
 # bounded_head <file> — at most CAP+1 bytes, as `reader`, under a time bound where `timeout` exists.
+# SEC7-206: timeout wraps setsid -w runuser/su, env -i strips caller env, </dev/null 2>/dev/null and fd 3-9 closed.
 bounded_head() {
-	set -- "$1"
-	[ -z "$READER" ] || set -- "$1" runuser -u "$READER" --
 	file=$1
-	shift
-	if command -v timeout >/dev/null 2>&1; then
-		"$@" timeout 30 head -c "$((CAP + 1))" -- "$file"
+	bytes=$((CAP + 1))
+	if [ -z "$READER" ]; then
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 30 head -c "$bytes" -- "$file" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
+		else
+			head -c "$bytes" -- "$file" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
+		fi
+	elif [ "$READER_TOOL" = "runuser" ]; then
+		run_bounded_setsid runuser -u "$READER" -- env -i PATH=/usr/bin:/bin LC_ALL=C head -c "$bytes" -- "$file" </dev/null 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
 	else
-		"$@" head -c "$((CAP + 1))" -- "$file"
+		case "$bytes" in ''|*[!0-9]*) refuse "invalid byte cap $bytes" ;; esac
+		qfile=$(printf '%s' "$file" | sed "s/'/'\\\\''/g")
+		run_bounded_setsid env -i PATH=/usr/bin:/bin LC_ALL=C su -s /bin/sh "$READER" -c "exec head -c $bytes -- '$qfile'" </dev/null 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
 	fi
 }
 
@@ -1179,6 +1205,7 @@ prefix_of() { # prefix_of <copy> <envelope start> <source>
 # byte, or the unbalanced <IfModule> nesting); prints nothing for an accepted set.
 # BEGIN addon grammar
 addon_refusal() {
+	# shellcheck disable=SC2094 # both ends only READ the file: nothing in the pipeline writes it
 	if ! LC_ALL=C tr -d '\000' < "$1" | cmp -s - "$1"; then
 		echo "a NUL byte"
 		return 0
@@ -1378,7 +1405,7 @@ map_copy() {
 		return 0
 	fi
 	DD_HASH=$(hash_of "$WORK/map.source" "$src") || exit 1
-	DD_PREFIX=$(prefix_of "$WORK/map.source" '"~^/dedalo/' "$src") || exit 1
+	DD_PREFIX=$(prefix_of "$WORK/map.source" '"~*^/dedalo/' "$src") || exit 1
 	export DD_HASH DD_PREFIX
 	match_any "$WORK/map.source" "$1" nginx_map ||
 		refuse "$src is not this release's media map (only the config-hash and the media URL prefix may differ — regenerate it with this release, or keep same-host instances at one release)"
@@ -1407,7 +1434,7 @@ GNU_SYNC=0
 sync --version 2>/dev/null | grep -q GNU && GNU_SYNC=1
 durable() { [ "$GNU_SYNC" = 0 ] || sync "$1"; }
 place() {
-	cp ${3:-} "$1" "$DEST/.$2.new" || return 1
+	cp ${3:+"$3"} "$1" "$DEST/.$2.new" || return 1
 	durable "$DEST/.$2.new"
 	mv -f "$DEST/.$2.new" "$DEST/$2" || return 1
 	durable "$DEST"
@@ -1438,7 +1465,7 @@ for name in $COPIES; do
 		refuse "cannot install $DEST/$name (the previous copies are back)"
 	}
 done
-echo "dedalo-media-rules: $DEST/{$(echo $COPIES | tr ' ' ',')} rendered from $SOURCE (byte-equal to this release's rules)"
+echo "dedalo-media-rules: $DEST/{$(printf '%s' "$COPIES" | tr ' ' ',')} rendered from $SOURCE (byte-equal to this release's rules)"
 
 [ -n "$WEB_BIN" ] || exit 0
 

@@ -124,6 +124,11 @@ const isTmReachable = (reader: TmReader): boolean =>
  * interpolated read in one of these files must be judged, not inherited.
  */
 const INTERPOLATED_READERS: Readonly<Record<string, { interpolated: number; reason: string }>> = {
+	'src/core/db/matrix.ts': {
+		interpolated: 7,
+		reason:
+			'the record-table read home: it holds the name only in SECTION_LOG_TABLES (the closed set the table brand admits for dd15, P2-11); every interpolated read takes a MatrixTableName (assertMatrixTable — the record allowlist, which EXCLUDES the time machine), so none can reach it.',
+	},
 	'src/core/update/transform/locators.ts': {
 		interpolated: 8,
 		reason:
@@ -219,15 +224,10 @@ const EXEMPT_READERS: Readonly<Record<string, { reads: number; reason: string }>
 		reason:
 			'One-off operator repair of UTC-skewed timestamps over an explicit id range, dry-run by default: it corrects every row in the range, hidden ones included — a BEFORE and its after-row share one timestamp by construction and must stay equal.',
 	},
-	'scripts/repair_tm_test_tail.ts': {
-		reads: 2,
-		reason:
-			'Suite-only (marker-guarded) tail repair of the test database’s time machine: a whole-row sweep, not a history view.',
-	},
 };
 
 /** The exemption set's size, FROZEN: a new exemption is a deliberate edit here. */
-const EXEMPT_CEILING = 9;
+const EXEMPT_CEILING = 8;
 
 /**
  * Narrowed readers, pinned as (reads, visible narrowings). narrowSites < reads

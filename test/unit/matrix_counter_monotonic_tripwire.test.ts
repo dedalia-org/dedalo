@@ -192,8 +192,8 @@ describe('matrix_counter monotonic tripwire', () => {
 		]) {
 			expect(files.has(door)).toBe(true);
 		}
-		// The allocator itself must be present with all three of its writes.
-		expect(writes.filter((w) => w.file === 'src/core/db/matrix_write.ts').length).toBe(3);
+		// The allocator (3 writes) + carryCounterHighWaterMark (2 writes: matrix_counter_dd, matrix_counter).
+		expect(writes.filter((w) => w.file === 'src/core/db/matrix_write.ts').length).toBe(5);
 	});
 
 	test('every counter writer is raise-shaped, or exempt with a reason', () => {

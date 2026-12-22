@@ -204,10 +204,16 @@ describe('serve_code developer-builds', () => {
 		// back to mount the action into it.
 		expect(has('make_builder_mounter'), 'make_builder_mounter').toBe(true);
 		// rendered through render_code_server_half, so a build can re-run it
+		// …and mounted only for a principal the build door admits (server capability, P3-11:
+		// WC-2026-12-20-serve-code-capabilities) — no mounter, no button, the rows stay
 		expect(
-			/render_code_server_status\(\s*content_data_body,\s*code_server,\s*make_builder_mounter/.test(
+			/render_code_server_status\(\s*content_data_body,\s*code_server,\s*may_build\s*\?\s*make_builder_mounter\([^)]*\)\s*:\s*null/.test(
 				render_src,
 			),
+		).toBe(true);
+		expect(
+			has('const may_build = (self.value || value).capabilities?.build_release === true'),
+			'may_build reads the server capability',
 		).toBe(true);
 		expect(
 			has('render_code_server_half(value.code_server)'),

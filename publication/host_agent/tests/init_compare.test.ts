@@ -98,7 +98,7 @@ function mariadbAdmin(accounts: readonly string[] = [], databases: readonly stri
   return { ...debianHost(), mariadb: { socket: '/run/mysqld/mysqld.sock', tcp3306: true, admin: { reachable: true, accounts: rows, databases } } };
 }
 /** Only API v2's configuration file is on the server (v1's is to be written). */
-const V2_CONFIGURED: DeclaredFacts = { ...declaredFresh(), apiConfig: { v2: { exists: true, uid: 0, gid: 2000, mode: 0o640 }, v1: null } };
+const V2_CONFIGURED: DeclaredFacts = { ...declaredFresh(), apiConfig: { v2: { exists: true, uid: 0, gid: 0, mode: 0o600 }, v1: null } };
 /** What run.ts learned before comparing: an earlier refusal by MariaDB, the account another API's file holds. */
 const known = (patch: Partial<NonNullable<CompareCtx['account']>>): Partial<CompareCtx> => ({ account: { refused: null, held: {}, ...patch } });
 const REFUSED = 'MariaDB answered ERROR 1819 at line 2';
@@ -665,7 +665,7 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['v2 env missing', () => ({}), 'api_config.v2_env', { list: 'change', action: 'v2_env', after: ['provision.apply'] }],
   ['v2 env right', () => converged(), 'api_config.v2_env', { list: 'right' }],
   ['v2 env metadata', () => converged(undefined, { apiConfig: { v2: { exists: true, uid: 0, gid: 0, mode: 0o644 }, v1: { exists: true, uid: 2001, gid: 0, mode: 0o400 } } }), 'api_config.v2_env', { list: 'change', action: 'path_meta' }],
-  ['v2 env metadata, group unknown', () => ({ declared: { ...declaredFresh(), apiConfig: { v2: { exists: true, uid: 0, gid: 0, mode: 0o644 }, v1: null } } }), 'api_config.v2_env', { blocking: true }],
+  ['v1 config metadata, owner unknown', () => ({ declared: { ...declaredFresh(), apiConfig: { v2: null, v1: { exists: true, uid: 0, gid: 0, mode: 0o644 } } } }), 'api_config.v1_config', { blocking: true }],
   ['v2 env no template', () => ({ ctx: { source: null, kept: null } }), 'api_config.v2_env', { blocking: true, command: /--source/ }],
   ['v2 env from kept', () => ({ ctx: { source: null, kept: { dir: '/var/lib/dedalo_publication_host_init/demo/kept', files: { '.env.example': 'e'.repeat(64) } } } }), 'api_config.v2_env', { list: 'change' }],
   ['v1 config missing', () => ({}), 'api_config.v1_config', { list: 'change', action: 'v1_config', after: ['provision.apply', 'api_config.v1_db_transport'] }],

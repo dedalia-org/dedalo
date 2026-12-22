@@ -21,7 +21,7 @@ Use the tool from inside Dédalo to drive that daemon; a user builds a site and 
 
 The one streaming action, `session_stream`, returns a `ReadableStream` (`stream` in the `ToolResponse`, `streamContentType: 'text/event-stream; charset=utf-8'`) that relays the daemon's SSE records through the tool-dispatch stream seam — every record byte-for-byte except an error record, which becomes the error body of its registered code (see *Failure codes* below) — with `streamHeaders: { 'X-Accel-Buffering': 'no' }` so nginx does not buffer the event stream. Its `cancel()` aborts the upstream fetch when the browser closes.
 
-**Client** (`tools/tool_sitebuilder/js/`): `tool_sitebuilder.js` (instance), `sitebuilder_controller.js` (workspace logic), `builder_stream.js` (consumes the SSE stream), `render_tool_sitebuilder.js` (the workspace UI: site list, chat, live preview iframe, publish), and `markdown.js`. The tool opens in its own window.
+**Client** (`tools/tool_sitebuilder/js/`): `tool_sitebuilder.js` (instance), `sitebuilder_controller.js` (workspace logic), `builder_stream.js` (consumes the SSE stream), and `render_tool_sitebuilder.js` (the workspace UI: site list, chat, live preview iframe, publish). Markdown rendering uses the shared `client/dedalo/core/common/js/utils/markdown.js`. The tool opens in its own window.
 
 ## Actions & options
 

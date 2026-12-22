@@ -72,6 +72,7 @@ import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { isDedaloError } from '../errors/index.ts';
 import type { ErrorCode } from '../errors/registry.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import { resolveDataTipo } from '../ontology/alias.ts';
 import {
 	getMatrixTableFromTipo,
@@ -1237,7 +1238,7 @@ async function writeFieldLabelFrames(
  * value: a set_data on it would write bytes no read serves (component_inverse,
  * component_relation_index, component_external) or, for
  * component_relation_children, RE-PARENT records through the write-through from
- * a mapped cell. The whole run is refused — typed (`request.invalid_data`),
+ * a mapped cell. The whole run is refused — typed (`request.invalid`, public),
  * naming the field, its model and what to import instead — before the dd800
  * mint and before any record is touched. Checked on the field tipo AND its
  * data tipo (a component_alias onto a derived target is the same write).
@@ -1254,7 +1255,7 @@ async function assertNoDerivedField(
 			if (model === null || !isDerivedModel(model)) continue;
 			const policy = getImportAppendPolicy(model);
 			const instead = typeof policy === 'object' ? ` — ${policy.refuse}` : '';
-			throw new DedaloError('request.invalid_data', {
+			throw new DedaloError('request.invalid', {
 				message: `mapped import refused: field '${tipo}' (${model}) is derived — computed, nothing stored to import${instead}`,
 				publicMessage: `Import refused: field '${tipo}' (${model}) is derived — computed, nothing stored to import${instead}`,
 				coordinates: { section_tipo: sectionTipo, tipo },
@@ -1334,47 +1335,30 @@ async function assertAddressDoor(
  * the whole report, `createdIds` included, leaving the operator with records
  * they could not find.
  */
-function reportRolledBackRecord(
-	failed: ConformFailure[],
+function rollbackLines(
 	record: MappedRecord,
 	sectionTipo: string,
 	error: unknown,
 	recordFailed: readonly ConformFailure[],
-): void {
+): ConformFailure[] {
 	const sectionId = addressOf(record) ?? 0;
-	failed.push({
+	// The thrown value goes to the log; the line carries its registered body
+	// (P2-23 — a driver message never reaches the report).
+	const line: ConformFailure = {
 		section_id: sectionId,
 		data: '',
 		component_tipo: sectionTipo,
-		msg: `IGNORED: the record was not written — ${error instanceof Error ? error.message : String(error)}`,
-	});
+		msg: 'IGNORED: the record was not written',
+		error: reportIssue(error, {
+			subsystem: 'import',
+			subject: sectionId > 0 ? `record ${sectionId}` : 'new record',
+			code: 'tool.action_failed',
+			coordinates: { section_tipo: sectionTipo, section_id: sectionId },
+		}),
+	};
 	// …and the record's OTHER issues (a conform refusal of another field …),
 	// addressed like the rollback line: a created id was rolled back with it.
-	for (const issue of recordFailed) {
-		failed.push({ ...issue, section_id: sectionId });
-	}
-}
-
-/**
- * A record that was NOT written: refused by its address (the reason goes on its
- * `RecordResult` — the door reports it, typed, once) or rolled back by anything
- * else (a `failed` line, with the record's other issues).
- */
-function reportUnwrittenRecord(
-	result: RecordResult,
-	failed: ConformFailure[],
-	unwritten: { record: MappedRecord; sectionTipo: string; error: unknown; issues: RecordIssues },
-): void {
-	const { record, sectionTipo, error, issues } = unwritten;
-	if (issues.refusal !== null) {
-		result.refusal = issues.refusal;
-		return;
-	}
-	if (issues.nothingWrittenInto !== null) {
-		reportNothingWritten(failed, issues.nothingWrittenInto, issues.failed);
-		return;
-	}
-	reportRolledBackRecord(failed, record, sectionTipo, error, issues.failed);
+	return [line, ...recordFailed.map((issue) => ({ ...issue, section_id: sectionId }))];
 }
 
 /**
@@ -1452,20 +1436,45 @@ async function writeInOwnTransaction(
 	// The record's issues, kept OUTSIDE its transaction: a rolled-back record
 	// still reports them next to the rollback line.
 	const issues: RecordIssues = { failed: [], refusal: null, nothingWrittenInto: null };
-	const result: RecordResult = { index, sectionId: null, created: false };
-	const failed: ConformFailure[] = [];
 	const { sectionTipo, principal, bulkProcessId, dataLang } = run;
 	try {
 		const outcome = await withTransaction(() =>
 			writeMappedRecord(record, sectionTipo, principal, bulkProcessId, dataLang, issues),
 		);
-		result.sectionId = outcome.sectionId;
-		result.created = outcome.wasCreated;
-		failed.push(...outcome.failed);
+		return {
+			result: { index, sectionId: outcome.sectionId, created: outcome.wasCreated },
+			failed: outcome.failed,
+		};
 	} catch (error) {
-		reportUnwrittenRecord(result, failed, { record, sectionTipo, error, issues });
+		// swallow:probe rollback sentinel carries its payload in issues; any other error is reported on failed
+		if (isDedaloError(error)) {
+			const sentinel = sentinelResultForCode(error.code, index, issues);
+			if (sentinel !== null) return sentinel;
+		}
+		return {
+			result: { index, sectionId: null, created: false },
+			failed: rollbackLines(record, sectionTipo, error, issues.failed),
+		};
 	}
-	return { result, failed };
+}
+
+function sentinelResultForCode(
+	code: ErrorCode,
+	index: number,
+	issues: RecordIssues,
+): WrittenRecord | null {
+	if (issues.refusal !== null && code === issues.refusal.code) {
+		return {
+			result: { index, sectionId: null, created: false, refusal: issues.refusal },
+			failed: [],
+		};
+	}
+	if (code === 'record.save_failed' && issues.nothingWrittenInto !== null) {
+		const failed: ConformFailure[] = [];
+		reportNothingWritten(failed, issues.nothingWrittenInto, issues.failed);
+		return { result: { index, sectionId: null, created: false }, failed };
+	}
+	return null;
 }
 
 /**

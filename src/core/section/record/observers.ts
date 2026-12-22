@@ -107,12 +107,13 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../../db/postgres.ts';
 import { recordTimeMachine, slotHasTimeMachineRowSince } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -122,19 +123,28 @@ import {
 import { mayDeclareOrder } from '../../relations/order_locators.ts';
 // type-only: erased at build (no relations↔section value cycle).
 import type { RelatedClassMemo } from '../../relations/related.ts';
+// static: section_record/index.ts reaches this module through no static import (lazy_scc leg C)
+import {
+	applyKeySaveRules,
+	hiIndexDisagrees,
+	persistObserverMirrorKeys,
+	persistObserverResaveKeys,
+	persistRefreshedMirrorKeys,
+	removedLocators,
+} from '../../section_record/index.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { dbTimestamp } from './create_record.ts';
-// external_laws/: the law registry (classify / resolvers / compute) is reached
-// ONLY by dynamic import on the compute path. Static imports from it are
-// type-only, except types.ts — an import-free leaf (constants + types), the one
-// module of the directory this file may import by value (no cycle can form
-// through it; import_scc_tripwire guards the rest).
-import type { ObservableTarget } from './external_laws/inverse_search.ts';
+// external_laws/: inverse_search.ts and merge.ts are already re-exported below
+// (no static cycle back); the remaining law modules (classify / resolvers) are
+// reached by dynamic import below, except types.ts (import-free leaf).
+import { equivalenceClassesMoved, type ObservableTarget } from './external_laws/inverse_search.ts';
+import { mergeMirror } from './external_laws/merge.ts';
 import {
 	EXTERNAL_REFERENCES_FREEZE,
 	type ExternalLawRefusalReason,
 	type StoredLocator,
 } from './external_laws/types.ts';
+import { MAX_CASCADE_DEPTH } from './observer_limits.ts';
 import {
 	entryServerBlock,
 	getObserverSubscriptions,
@@ -310,6 +320,36 @@ function noteGuardFailure(guard: CascadeGuard | undefined, what: string, error: 
 	guard?.failures?.push(failureSentence(what, error));
 }
 
+/**
+ * MARK ON SUCCESS (P2-12). Every execute-once set of a guard (`recomputed`,
+ * `resaved`, `visited`) means "THIS operation already did it" — and a later
+ * reach of the same key is deduped on that word. So the key is claimed for the
+ * duration of `work` (a re-entrant reach while it runs dedups, as before) and
+ * RELEASED when `work` throws: a failed attempt did not do it. Without the
+ * release the next reach in the same operation — a converged branch, or the
+ * next obligation drained on the transaction's shared guard — was deduped as
+ * though done, wrote nothing, and its drain settled clean over a stale mirror.
+ * The failure propagates untouched (a `finally`, no catch) to the caller's
+ * containment, which logs, counts and records it on the drain's sink
+ * (noteGuardFailure).
+ */
+async function claimUntilSettled<T>(
+	claimed: Set<string>,
+	key: string,
+	work: () => Promise<T>,
+): Promise<T> {
+	claimed.add(key);
+	let settled = false;
+	try {
+		const outcome = await work();
+		settled = true;
+		return outcome;
+	} finally {
+		// the failure itself propagates untouched — only the claim is undone
+		if (!settled) claimed.delete(key);
+	}
+}
+
 /** The shared generation clock of one logical operation (CascadeGuard.generations). */
 export interface CascadeGenerations {
 	/** The last generation issued (0 = no derived write yet). */
@@ -318,6 +358,12 @@ export interface CascadeGenerations {
 	recomputedAt: Map<string, number>;
 	/** emitCascadeHop's visited key → the generation of the hop it last emitted. */
 	emittedAt: Map<string, number>;
+	/**
+	 * emitCascadeHop's visited key → the generations of its hops still PENDING or
+	 * DISPATCHED (a failed one leaves): the key stays visited, at the newest of
+	 * them, while any remains (P2-12) — planted on first claim.
+	 */
+	liveEmissions?: Map<string, Set<number>>;
 }
 
 /** The guard's generation clock — planted on first use (CascadeGuard.generations). */
@@ -326,9 +372,62 @@ function generationsOf(guard: CascadeGuard): CascadeGenerations {
 	return guard.generations;
 }
 
-/** The depth ceiling — a backstop over a measured depth-≤2 graph. Exported
- * for the depth-budget gate in observer_cascade_native.test.ts. */
-export const MAX_CASCADE_DEPTH = 8;
+/**
+ * Mark a hop visited (and its emission generation) for the cascade — and hand
+ * back the RELEASE: MARK ON SUCCESS (P2-12, claimUntilSettled's rule), a hop that
+ * failed did not dispatch, so a converged branch reaching this node later must
+ * retry it instead of skipping it as converged. One key can hold several claims
+ * (a newer generation re-emits it before the older hop ran — both deferred to the
+ * commit lane): the release withdraws only ITS generation, and the key stays
+ * visited, at the newest generation still pending or dispatched, while any is.
+ */
+function claimHopVisit(
+	guard: CascadeGuard,
+	generations: CascadeGenerations,
+	key: string,
+	hopGeneration: number,
+): () => void {
+	generations.liveEmissions ??= new Map();
+	const live = generations.liveEmissions.get(key) ?? new Set<number>();
+	generations.liveEmissions.set(key, live.add(hopGeneration));
+	guard.visited.add(key);
+	generations.emittedAt.set(key, hopGeneration);
+	return () => {
+		live.delete(hopGeneration);
+		if (live.size > 0) {
+			generations.emittedAt.set(key, Math.max(...live));
+			return;
+		}
+		generations.liveEmissions?.delete(key);
+		guard.visited.delete(key);
+		generations.emittedAt.delete(key);
+	};
+}
+
+/** The guard a hop's own dispatch runs under: the parent's shared sets, one level deeper. */
+function childGuardOf(
+	guard: CascadeGuard,
+	generations: CascadeGenerations,
+	hopGeneration: number,
+	depth: number,
+	chainLabel: string,
+): CascadeGuard {
+	return {
+		maxDepth: guard.maxDepth,
+		visited: guard.visited,
+		recomputed: guard.recomputed,
+		// planted on the parent first, so siblings and descendants share ONE set
+		resaved: resavedSetOf(guard),
+		verbatim: guard.verbatim,
+		written: guard.written,
+		generations,
+		inputSeq: hopGeneration,
+		depth,
+		chain: [...guard.chain, chainLabel],
+		failures: guard.failures,
+		...(guard.replay !== undefined ? { replay: guard.replay } : {}),
+	};
+}
 
 /**
  * Emit one cascade hop: guard-check (visited + depth budget), then either run
@@ -406,25 +505,20 @@ export async function emitCascadeHop(
 		incrementCounter('observers_cascade_depth_exceeded');
 		return;
 	}
-	guard.visited.add(key);
-	generations.emittedAt.set(key, hopGeneration);
-	const childGuard: CascadeGuard = {
-		maxDepth: guard.maxDepth,
-		visited: guard.visited,
-		recomputed: guard.recomputed,
-		// planted on the parent first, so siblings and descendants share ONE set
-		resaved: resavedSetOf(guard),
-		verbatim: guard.verbatim,
-		written: guard.written,
-		generations,
-		inputSeq: hopGeneration,
-		depth: nextDepth,
-		chain: [...guard.chain, chainLabel],
-		failures: guard.failures,
-		...(guard.replay !== undefined ? { replay: guard.replay } : {}),
+	const release = claimHopVisit(guard, generations, key, hopGeneration);
+	const childGuard = childGuardOf(guard, generations, hopGeneration, nextDepth, chainLabel);
+	const hop = async (): Promise<void> => {
+		const ran = await runObserverCascadeHop(
+			observerTipo,
+			sectionTipo,
+			sectionId,
+			userId,
+			now,
+			childGuard,
+			removed,
+		);
+		if (ran !== true) release(); // MARK ON SUCCESS (P2-12): a failed hop is not "visited"
 	};
-	const hop = () =>
-		runObserverCascadeHop(observerTipo, sectionTipo, sectionId, userId, now, childGuard, removed);
 	if (isInTransaction()) {
 		if (!registerCommitAction(hop)) {
 			// The commit lane refused the registration: the ambient tx context is
@@ -477,6 +571,9 @@ function isNewerHop(
  * are swallowed LOUDLY — permitted precisely because the hop owns every
  * transaction it opens (an ambient tx would be poisoned by a swallowed error;
  * that is what the assert forbids).
+ *
+ * Answers `true` when the hop DISPATCHED; a failed hop (logged, counted, noted
+ * on the guard) answers nothing, so its emitter releases the node (P2-12).
  */
 export async function runObserverCascadeHop(
 	observerTipo: string,
@@ -486,7 +583,7 @@ export async function runObserverCascadeHop(
 	now: Date,
 	guard: CascadeGuard,
 	removed: readonly unknown[] = [],
-): Promise<void> {
+): Promise<true | undefined> {
 	if (isInTransaction()) {
 		incrementCounter('observers_cascade_in_transaction_refused');
 		throw new DedaloError('internal.invariant', {
@@ -523,7 +620,9 @@ export async function runObserverCascadeHop(
 			now,
 			guard,
 		);
+		return true;
 	} catch (error) {
+		reportDegraded('observers', 'cascade_hop.failed', error);
 		// Hop-owned containment (B6): safe to swallow ONLY because the assert
 		// above guarantees no ambient transaction can be poisoned. Loud + counted.
 		console.error(
@@ -712,6 +811,7 @@ export async function propagateToObservers(
 			);
 		}
 	} catch (error) {
+		reportDegraded('observers', 'propagation.failed', error);
 		// Post-commit by construction (the B6 assert above): no ambient
 		// transaction can be poisoned, so the swallow is the documented posture —
 		// a derived recompute must never fail the write it follows. COUNTED
@@ -721,10 +821,6 @@ export async function propagateToObservers(
 		// ledger: propagation never runs inside a transaction any more, which
 		// also closed the residual deadlock window two import rows editing each
 		// other's equivalence class used to open.
-		console.error(
-			`observer propagation failed (swallowed) — '${observedTipo}' @ ${sectionTipo}/${sectionId}; the mirrors are stale until observer_reconcile:`,
-			error,
-		);
 		incrementCounter('observers_propagation_failed');
 		noteGuardFailure(
 			cascade,
@@ -767,6 +863,7 @@ async function isolated(
 	try {
 		await work();
 	} catch (error) {
+		reportDegraded('observers', 'edge.isolated_failed', error);
 		console.error(
 			`observer ${what} failed (isolated — the rest of the save's observers still run; this mirror is stale until replay or observer_reconcile):`,
 			error,
@@ -1047,7 +1144,6 @@ async function recomputeEdgeTargets(
 	};
 	await pass({ classes });
 	if (classes.size === 0) return;
-	const { equivalenceClassesMoved } = await import('./external_laws/inverse_search.ts');
 	if (!(await equivalenceClassesMoved(classes))) return;
 	incrementCounter('observers_equivalence_class_moved');
 	// Not truth any more: the earlier recomputes read a class that moved.
@@ -1158,22 +1254,25 @@ export async function recomputeMirrorAndHop(
 	) {
 		return undefined;
 	}
-	guard.recomputed.add(key);
-	const outcome = await recomputeExternalRelation(
-		observerTipo,
-		sectionTipo,
-		sectionId,
-		userId,
-		now,
-		// The full law persists, drops included (2026-08-06). The only thing that
-		// can still withhold a drop is a DEGRADED SEED, and the kernel derives
-		// that for itself — see recomputeExternalRelation. A record born VERBATIM
-		// in this operation keeps its snapshot's stamps (CascadeGuard.verbatim).
-		{
-			...verbatimStampOptions(guard, sectionTipo, sectionId),
-			...lockTimeoutOption(bound),
-			...(bound.classes === undefined ? {} : { classes: bound.classes }),
-		},
+	// Claimed, never pre-marked (P2-12): a recompute that THROWS is released, so
+	// the next reach of this slot in the operation recomputes instead of deduping.
+	const outcome = await claimUntilSettled(guard.recomputed, key, () =>
+		recomputeExternalRelation(
+			observerTipo,
+			sectionTipo,
+			sectionId,
+			userId,
+			now,
+			// The full law persists, drops included (2026-08-06). The only thing that
+			// can still withhold a drop is a DEGRADED SEED, and the kernel derives
+			// that for itself — see recomputeExternalRelation. A record born VERBATIM
+			// in this operation keeps its snapshot's stamps (CascadeGuard.verbatim).
+			{
+				...verbatimStampOptions(guard, sectionTipo, sectionId),
+				...lockTimeoutOption(bound),
+				...(bound.classes === undefined ? {} : { classes: bound.classes }),
+			},
+		),
 	);
 	if (outcome.wrote === true) {
 		// A DERIVED write: the next generation, announced by its hop.
@@ -1273,7 +1372,6 @@ async function hostsObserver(observerTipo: string, sectionTipo: string): Promise
  * registration (see collectExternalSeed).
  */
 async function isInfoObserverModel(observerTipo: string): Promise<boolean> {
-	const { getModelByTipo } = await import('../../ontology/resolver.ts');
 	const { getComponentModel } = await import('../../components/registry.ts');
 	const observerModel = await getModelByTipo(observerTipo);
 	if (observerModel === null) return false;
@@ -1310,6 +1408,7 @@ async function resaveIsolated(
 	try {
 		await resaveObserverThroughSaveRules(observerTipo, address, userId, now, guard);
 	} catch (error) {
+		reportDegraded('observers', 'resave.isolated_failed', error);
 		console.error(
 			`observer re-save failed (isolated) — '${observerTipo}' @ ${address.section_tipo}/${address.section_id}; the hop still runs, the order is drift for the portal_declared_order reconcile:`,
 			error,
@@ -1381,7 +1480,21 @@ export async function resaveObserverThroughSaveRules(
 	const resaved = resavedSetOf(guard);
 	const key = `resave|${observerTipo}|${sectionTipo}|${sectionId}`;
 	if (resaved.has(key)) return 'deduped';
-	resaved.add(key);
+	// Claimed, released on a throw (P2-12): 'deduped' means a re-save that RAN.
+	return claimUntilSettled(resaved, key, () =>
+		resaveClaimedObserver(observerTipo, sectionTipo, sectionId, userId, now, guard),
+	);
+}
+
+/** resaveObserverThroughSaveRules past its dedup — the claimed re-save. */
+async function resaveClaimedObserver(
+	observerTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<ObserverResaveOutcome> {
 	if (!(await hostsObserver(observerTipo, sectionTipo))) return 'not_host';
 	// The cheap pre-gate BEFORE the row lock: an identity-rule key (every relay
 	// edge whose observer declares no order) takes no FOR UPDATE transaction and
@@ -1390,12 +1503,6 @@ export async function resaveObserverThroughSaveRules(
 	const storage = await observerJsonbStorage(observerTipo, sectionTipo);
 	if (storage === null) return 'absent';
 	const { table, jsonbColumn } = storage;
-	// CONVENTIONS §2 rationale 1 (cycle-breaking at the chokepoint seam):
-	// section_record/ → obligation_ledger → this module, like every other
-	// door this file reaches there.
-	const { applyKeySaveRules, persistObserverResaveKeys } = await import(
-		'../../section_record/index.ts'
-	);
 	const writeTarget = { table, sectionTipo, sectionId };
 	return withTransaction(async (): Promise<ObserverResaveOutcome> => {
 		const stored = await readMatrixKeyForUpdate(
@@ -1608,7 +1715,22 @@ export async function applyRefreshDataClear(
 	const resaved = resavedSetOf(guard);
 	const key = `refresh|${observerTipo}|${sectionTipo}|${sectionId}`;
 	if (resaved.has(key)) return { kind: 'deduped' };
-	resaved.add(key);
+	// Claimed, released on a throw (P2-12): 'deduped' means a clear that RAN.
+	return claimUntilSettled(resaved, key, () =>
+		applyClaimedRefreshClear(observerTipo, target, userId, now, guard),
+	);
+}
+
+/** applyRefreshDataClear past its dedup — the claimed clear. */
+async function applyClaimedRefreshClear(
+	observerTipo: string,
+	target: { section_tipo: string; section_id: number },
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<RefreshDataClearOutcome> {
+	const sectionTipo = target.section_tipo;
+	const sectionId = target.section_id;
 	if (guard.written?.has(`${observerTipo}|${sectionTipo}|${String(sectionId)}`) === true) {
 		incrementCounter('observers_refresh_data_skipped');
 		return { kind: 'self_written' };
@@ -1620,9 +1742,6 @@ export async function applyRefreshDataClear(
 	const storage = await observerJsonbStorage(observerTipo, sectionTipo);
 	if (storage === null) return { kind: 'absent' };
 	const { table, jsonbColumn } = storage;
-	// CONVENTIONS §2 rationale 1 (cycle-breaking at the chokepoint seam), as
-	// every other door this file reaches there.
-	const { persistObserverResaveKeys } = await import('../../section_record/index.ts');
 	const writeTarget = { table, sectionTipo, sectionId };
 	return withTransaction(async (): Promise<RefreshDataClearOutcome> => {
 		const stored = await readMatrixKeyForUpdate(
@@ -1847,17 +1966,6 @@ export async function isCoveredObserverTipo(tipo: string): Promise<boolean> {
 }
 
 /**
- * The same predicate, answering the covered law's MERGE ORDER ('stored' |
- * 'desired') or null when not covered — the record-write chokepoint's
- * derived-slot judge (§3k) reads it: a hand reorder survives only a 'stored'
- * law's recompute.
- */
-export async function coveredObserverOrder(tipo: string): Promise<'stored' | 'desired' | null> {
-	const { coveredExternalObserverOrder } = await import('./external_laws/resolvers.ts');
-	return coveredExternalObserverOrder(tipo);
-}
-
-/**
  * component_info observer recompute (PHP update_observer_data for a
  * use_db_data=false compute component — oracle-verified on scratch twins
  * 2026-07-10): resolve the target records, recompute the widgets per target,
@@ -1978,9 +2086,6 @@ async function recomputeInfoObserver(
 	const { normalizeWidgetEntryKeys } = await import(
 		'../../components/component_info/widgets/widget_common.ts'
 	);
-	const { currentDataLang } = await import('../../resolve/request_lang.ts');
-	const { currentPrincipal } = await import('../../security/request_context.ts');
-	const principal = currentPrincipal();
 
 	const responseItems: unknown[] = [];
 	for (const target of targets) {
@@ -1989,13 +2094,15 @@ async function recomputeInfoObserver(
 			cascade,
 			`info '${observerTipo}' @ ${target.sectionTipo}/${target.sectionId}`,
 			async () => {
+				// SEC7-106: compute the persisted lg-nolan TM snapshot with a canonical,
+				// non-user-scoped context (default data lang, no triggering user's tool
+				// memberships or admin flag) so TM history never leaks one user's view.
 				const items = await computeInfoWidgets(observerTipo, {
 					sectionTipo: target.sectionTipo,
 					sectionId: target.sectionId,
 					mode: 'list',
-					lang: currentDataLang(),
-					userId: principal?.userId ?? userId,
-					isAdmin: principal?.isGlobalAdmin,
+					// lang-law-exempt(observers.info_tm_default_lang): SEC7-106 canonical lg-nolan TM snapshot uses default data lang, never caller lang
+					lang: config.lang.dataLangDefault,
 				});
 				// TM row — the computed live shape (lg-nolan; PHP writes one per save;
 				// the live misc column is deliberately NOT touched, matching PHP).
@@ -2345,7 +2452,6 @@ export async function recomputeExternalRelation(
 		return { ...unchanged, targetNotHost: true };
 	}
 
-	const { mergeMirror } = await import('./external_laws/merge.ts');
 	const valueLaw = externalValueLawOf(law);
 	// The recompute law over one consistent snapshot, in PIECES so the
 	// degraded-value rule below decides what persists. The LAW reads the target
@@ -2365,7 +2471,6 @@ export async function recomputeExternalRelation(
 	// it drifted forever. So `merged` passes the same rules first — the compare
 	// then measures what a write would actually store
 	// (WC-2026-08-02-observer-relay-writes-nothing, addendum 2026-10-31).
-	const { applyKeySaveRules } = await import('../../section_record/index.ts');
 	const ruleTarget = { table, sectionTipo: targetSection, sectionId: targetId };
 	const asStored = async (value: unknown[]): Promise<unknown[]> =>
 		(await applyKeySaveRules(ruleTarget, observerTipo, value)) as unknown[];
@@ -2487,7 +2592,6 @@ export async function recomputeExternalRelation(
 			) {
 				return {};
 			}
-			const { persistObserverMirrorKeys } = await import('../../section_record/index.ts');
 			await persistObserverMirrorKeys(
 				{ table, sectionTipo: targetSection, sectionId: targetId },
 				[{ column: 'relation', key: observerTipo, value: existing }],
@@ -2595,9 +2699,6 @@ export async function recomputeExternalRelation(
 			};
 		}
 
-		const { persistObserverMirrorKeys, persistRefreshedMirrorKeys } = await import(
-			'../../section_record/index.ts'
-		);
 		const { removeDataframeDataById } = await import('../../relations/save.ts');
 		const target = { table, sectionTipo: targetSection, sectionId: targetId };
 		// The observer write tail (auditedObserverWrite — shared with the default
@@ -2630,7 +2731,6 @@ export async function recomputeExternalRelation(
 		});
 		// `after` = the full-law target (see the return contract). When drops
 		// were withheld the record actually holds existing+additions entries.
-		const { removedLocators } = await import('../../section_record/index.ts');
 		return {
 			changed: true,
 			before: existing.length,
@@ -2763,6 +2863,5 @@ async function legacyIndexDisagrees(
 	existing: readonly unknown[],
 	storedIndex: unknown,
 ): Promise<boolean> {
-	const { hiIndexDisagrees } = await import('../../section_record/index.ts');
 	return hiIndexDisagrees(observerTipo, existing, storedIndex);
 }

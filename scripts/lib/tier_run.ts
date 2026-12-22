@@ -238,6 +238,15 @@ function shardedBin(reportPath: string): ParityRun {
 }
 
 /**
+ * The shared runner judge over every bin of a sharded run (P3-16): each bin's faults,
+ * `bin N:`-prefixed. A bin with no outcome file THROWS ({@link shardedBin}) — unknown is
+ * refused, never read as "no fault".
+ */
+export function shardedRunnerFaults(reports: readonly string[]): string[] {
+	return reports.flatMap((report) => shardedBin(report).runnerFaults);
+}
+
+/**
  * Read one finished sharded run out of its `--junit-dir`. Refuses — never merges
  * the survivors — unless the runner's PLAN exists, every planned bin reported, the
  * runner's VERDICT says the run is valid (no template contact, not interrupted:

@@ -38,20 +38,23 @@
  * the select (a CSV import row) keeps the select in either column order (the
  * guard's `written` set); k the Time Machine's whole-record replace that
  * changes the person keeps the select it restores.
+ *
+ * MARK ON SUCCESS (P2-12): a clear whose write THROWS is released on its guard,
+ * so the same slot reached again under that guard clears (red before: the key
+ * was marked before the write, and the retry answered `deduped` over the
+ * stale select).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { timeMachineHighWater } from '../../src/core/db/time_machine.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
+import { MAX_CASCADE_DEPTH } from '../../src/core/section/record/observer_limits.ts';
 import { getObserverSubscriptions } from '../../src/core/section/record/observer_subscriptions.ts';
-import {
-	applyRefreshDataClear,
-	MAX_CASCADE_DEPTH,
-} from '../../src/core/section/record/observers.ts';
+import { applyRefreshDataClear } from '../../src/core/section/record/observers.ts';
 import {
 	isObservedChangeOrigin,
 	OBSERVED_CHANGE_ORIGINS,
@@ -61,6 +64,7 @@ import {
 	refreshDataTrigger,
 } from '../../src/core/section/record/refresh_data.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import * as sectionRecord from '../../src/core/section_record/index.ts';
 import {
 	DECLARATION_KINDS,
 	OBSERVER_OBLIGATION_KIND,
@@ -685,6 +689,42 @@ describe('the clear, end to end through the save door', () => {
 			),
 		).toEqual({ kind: 'absent' });
 	});
+	test('the clear unit, P2-12: a clear whose write THROWS is released — the same slot under the same guard clears', async () => {
+		await setMilestone(milestone1);
+		expect(await milestoneOnHost()).toEqual([expect.objectContaining({ section_id: milestone1 })]);
+		const guard = {
+			depth: 0,
+			maxDepth: MAX_CASCADE_DEPTH,
+			visited: new Set<string>(),
+			recomputed: new Set<string>(),
+			resaved: new Set<string>(),
+			chain: ['gate'],
+		};
+		const slot = { section_tipo: HOST, section_id: host };
+		// FAULT: the clear's write door throws
+		const spy = spyOn(sectionRecord, 'persistObserverResaveKeys').mockImplementation(async () => {
+			throw new Error('observer_refresh_data_native: planted write failure (P2-12)');
+		});
+		let first: string;
+		try {
+			first = await applyRefreshDataClear(MILESTONE_FIELD, slot, USER_ID, new Date(), guard).then(
+				(outcome) => `resolved:${outcome.kind}`,
+				() => 'threw',
+			);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(first).toBe('threw');
+		expect(await milestoneOnHost()).toEqual([expect.objectContaining({ section_id: milestone1 })]);
+		// the SAME guard: cleared — never deduped over the failed attempt
+		const second = await applyRefreshDataClear(MILESTONE_FIELD, slot, USER_ID, new Date(), guard);
+		expect(second.kind).toBe('cleared');
+		expect(await milestoneOnHost()).toEqual([]);
+		expect(
+			(await applyRefreshDataClear(MILESTONE_FIELD, slot, USER_ID, new Date(), guard)).kind,
+		).toBe('deduped');
+	}, 60_000);
+
 	test('the clear unit, REPLAY (RCD-24, RCZ-078): a slot written since the original save is not cleared from the stale payload (TM-proven by id, counted); one untouched since is', async () => {
 		// `sinceTmId` = the TM high-water the original save recorded
 		const replayGuard = (sinceTmId: number) => ({

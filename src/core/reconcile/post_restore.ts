@@ -29,6 +29,12 @@
  * does with it. A step that throws is recorded by its error CODE and the plan
  * continues: the restore already happened, and one store's reconcile failing
  * must not hide the other six verdicts from the operator.
+ *
+ * DEPENDENCIES (P2-17). An apply step that derives from an earlier step's APPLIED result
+ * names it in `dependsOn` (`media_copy` follows the `pub/` that `media_index` re-derives).
+ * When the dependency threw, did not run, or left its repair owed (deferred, refused, drift
+ * above applied), the dependent runs DRY and is reported in `deferred` and `held`: copying
+ * from a `pub/` that was not re-derived would push the pre-restore state to public hosts.
  */
 
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -42,6 +48,12 @@ export interface PostRestoreStep {
 	readonly apply: boolean;
 	/** Why THIS verdict, in operator words. */
 	readonly why: string;
+	/**
+	 * Earlier plan steps whose APPLIED result this step's apply derives from (P2-17). When
+	 * one of them threw, did not run, or left drift unapplied, this step runs DRY and is
+	 * reported deferred: applying it would follow a derivation that did not happen.
+	 */
+	readonly dependsOn?: readonly string[];
 }
 
 /** The plan, in registry order. Grow/shrink only with `REGISTERED_NAMES`. */
@@ -109,6 +121,7 @@ export const POST_RESTORE_PLAN: readonly PostRestoreStep[] = [
 	{
 		name: 'media_copy',
 		apply: true,
+		dependsOn: ['media_index'],
 		why: 'a data restore re-derives pub/ (media_index, applied just before in registry order); every copy-mode publication host must follow it, or a record unpublished in the restored data keeps its public bytes — the same pure derivation the scheduler applies every period',
 	},
 	{
@@ -150,7 +163,10 @@ export const POST_RESTORE_PLAN: readonly PostRestoreStep[] = [
 
 export interface PostRestoreStepResult {
 	readonly name: string;
+	/** How the step RAN: a deferred apply step ran dry (`deferredBy` says why). */
 	readonly apply: boolean;
+	/** The dependency that did not complete, when this apply step was run dry instead. */
+	readonly deferredBy: string | null;
 	/** The registry's report, or null when the step threw. */
 	readonly report: ReconcileReport | null;
 	/** The DedaloError CODE (or `internal.unexpected`) when the step threw. */
@@ -169,6 +185,8 @@ export interface PostRestoreReport {
 	readonly held: readonly string[];
 	/** Names whose step threw. */
 	readonly failed: readonly string[];
+	/** Apply steps run DRY because a dependency did not complete (also in `held`). */
+	readonly deferred: readonly string[];
 }
 
 /**
@@ -185,32 +203,64 @@ export async function runPostRestore(
 	await registerAllReconciles();
 	const steps: PostRestoreStepResult[] = [];
 	for (const step of options.plan ?? POST_RESTORE_PLAN) {
-		const startedAt = Date.now();
-		try {
-			const { report } = await runReconcile(step.name, { apply: step.apply });
-			steps.push({
-				name: step.name,
-				apply: step.apply,
-				report,
-				error: null,
-				durationMs: Date.now() - startedAt,
-			});
-		} catch (error) {
-			// runReconcile already logged the text and recorded the code in the gauge.
-			steps.push({
-				name: step.name,
-				apply: step.apply,
-				report: null,
-				error: error instanceof DedaloError ? error.code : 'internal.unexpected',
-				durationMs: Date.now() - startedAt,
-			});
-		}
+		const deferredBy = step.apply ? unmetDependency(step, steps) : null;
+		steps.push(await runStep(step.name, step.apply && deferredBy === null, deferredBy));
 	}
 	return {
 		steps,
-		held: steps
-			.filter((s) => s.report !== null && s.report.drift > (s.apply ? s.report.applied : 0))
-			.map((s) => s.name),
+		held: steps.filter((s) => s.deferredBy !== null || leftDrift(s)).map((s) => s.name),
 		failed: steps.filter((s) => s.error !== null).map((s) => s.name),
+		deferred: steps.filter((s) => s.deferredBy !== null).map((s) => s.name),
 	};
+}
+
+/** One step through the registry; a throw is recorded by its code, never propagated. */
+async function runStep(
+	name: string,
+	apply: boolean,
+	deferredBy: string | null,
+): Promise<PostRestoreStepResult> {
+	const startedAt = Date.now();
+	try {
+		const { report } = await runReconcile(name, { apply });
+		return { name, apply, deferredBy, report, error: null, durationMs: Date.now() - startedAt };
+	} catch (error) {
+		// runReconcile already logged the text and recorded the code in the gauge.
+		return {
+			name,
+			apply,
+			deferredBy,
+			report: null,
+			error: error instanceof DedaloError ? error.code : 'internal.unexpected',
+			durationMs: Date.now() - startedAt,
+		};
+	}
+}
+
+/** Drift the step left for the operator: a dry step's drift, an apply step's unapplied rest. */
+function leftDrift(step: PostRestoreStepResult): boolean {
+	return step.report !== null && step.report.drift > (step.apply ? step.report.applied : 0);
+}
+
+/**
+ * The first of `step`'s dependencies that did not COMPLETE before it: absent from the steps
+ * run so far, run dry, thrown, its apply deferred or refused by its owner, or drift left
+ * unapplied. null when every one completed.
+ */
+function unmetDependency(
+	step: PostRestoreStep,
+	done: readonly PostRestoreStepResult[],
+): string | null {
+	for (const name of step.dependsOn ?? []) {
+		const result = done.find((s) => s.name === name);
+		if (result === undefined || !completed(result)) return name;
+	}
+	return null;
+}
+
+/** An apply step that ran its apply to the end: no throw, nothing owed or refused. */
+function completed(result: PostRestoreStepResult): boolean {
+	const report = result.report;
+	if (!result.apply || report === null) return false;
+	return report.deferred === undefined && report.refused === undefined && !leftDrift(result);
 }

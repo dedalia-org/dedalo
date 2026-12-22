@@ -240,6 +240,9 @@ export function fakeReleaseHost(): FakeReleaseHost {
     startHostMap: async () => {
       throw new Error('release tests never start the host map renderer');
     },
+    startRulesApply: async () => {
+      throw new Error('release tests never start the rules applier');
+    },
     mediaAccessLists: async () => {
       throw new Error('release tests never read a media access list');
     },
@@ -263,6 +266,8 @@ export function fakeReleaseHost(): FakeReleaseHost {
         : { code: 0, stdout: `No syntax errors detected in ${file}`, stderr: '' };
     },
     v2ScratchBoot: async (releaseDir: string, slot: number) => {
+      // Ensure links/ exists (created by provision in prod, or store.ensureLayout).
+      mkdirSync(join(dirname(dirname(releaseDir)), 'links'), { recursive: true });
       // Task 3's REAL confinement first: throws for anything but a direct child of v2/releases/.
       const unit = await confinement.v2ScratchBoot(releaseDir, slot);
       state.scratchDirs.push(releaseDir);

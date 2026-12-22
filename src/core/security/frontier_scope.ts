@@ -153,12 +153,13 @@
  */
 
 import { config } from '../../config/config.ts';
+import { TM_NOTES_SECTION_TIPO } from '../concepts/section.ts';
 import {
 	canonicalizeStoredSectionId,
 	isSectionId,
 	type SectionId,
 } from '../concepts/section_id.ts';
-import { ddoIsAuthorized, type Principal } from './permissions.ts';
+import { ddoIsAuthorized, getPermissions, type Principal } from './permissions.ts';
 import { currentRequestContext } from './request_context.ts';
 
 /** The four surfaces the refusal law is written for (property 3). */
@@ -490,6 +491,12 @@ function grantedComponentOf(step: FrontierStep): string | null {
  * Dynamic import: record_scope → sql_assembler → conform → this module would be
  * a static cycle (import_scc_tripwire).
  */
+/** SEC7-030 / WC-2026-11-10: rsc832 frontier crossings require an explicit section grant. */
+async function tmNotesDenied(principal: Principal, sectionTipo: string): Promise<boolean> {
+	if (sectionTipo !== TM_NOTES_SECTION_TIPO) return false;
+	return (await getPermissions(principal, TM_NOTES_SECTION_TIPO, TM_NOTES_SECTION_TIPO)) < 1;
+}
+
 export async function frontierRecordAllowed(
 	scope: FrontierScope,
 	sectionTipo: string,
@@ -502,6 +509,7 @@ export async function frontierRecordAllowed(
 	// ahead of them refused root's dd128/-1 author label and Number()-ed an external id).
 	const { globalAdminAllowList } = await import('./filter_records.ts');
 	if ((await globalAdminAllowList(scope.principal))?.unrestricted === true) return true;
+	if (await tmNotesDenied(scope.principal, sectionTipo)) return false;
 	const reference = await frontierRecordReference(sectionTipo, sectionId);
 	// THE EXTERNAL-REFERENCE RULE (2026-09-24): a remote record has no LOCAL
 	// record, so the record key has nothing to evaluate — projects containment
@@ -563,7 +571,8 @@ async function frontierRecordReference(
 	try {
 		return (await isExternalReferenceSection(sectionTipo)) ? 'external' : null;
 	} catch {
-		return null; // a binding that does not parse classifies as nothing — fail closed
+		// swallow:probe unparseable external binding classifies as null and fails closed
+		return null;
 	}
 }
 

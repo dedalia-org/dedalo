@@ -6,7 +6,16 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { readEnv } from '../../src/config/env.ts';
@@ -188,6 +197,39 @@ describe('media serving (dev listener, fail-closed)', () => {
 		]) {
 			const response = await handleRequest(mediaRequest(attempt, token), context);
 			expect(response.status).toBe(404);
+		}
+	});
+
+	test('a SYMLINK inside a type folder that leaves it is 404; one that stays serves (P2-3)', async () => {
+		// The dev route judged the path lexically and Bun opened the link's target: a link
+		// planted under a type folder served any file the engine could read. Now the
+		// canonical file is confined under the canonical type folder (server.ts
+		// mediaFallbackFile). The escape keeps the requested kind (.jpg), so only the
+		// confinement — not the kind check — refuses it.
+		const outside = mkdtempSync(join(tmpdir(), 'dedalo_media_escape_'));
+		try {
+			writeFileSync(join(outside, 'secret.jpg'), 'outside the media root');
+			const folder = join(PLANT_ROOT, imageFolder, 'zz_media_serving', '0');
+			symlinkSync(join(outside, 'secret.jpg'), join(folder, 'zz_media_serving_escape.jpg'));
+			symlinkSync(
+				join(folder, 'zz_media_serving_sample.jpg'),
+				join(folder, 'zz_media_serving_alias.jpg'),
+			);
+			const token = createSession(-1, 'root', true);
+			const base = `/dedalo/${config.mediaDir}/${imageFolder}/zz_media_serving/0`;
+			const escaped = await handleRequest(
+				mediaRequest(`${base}/zz_media_serving_escape.jpg`, token),
+				context,
+			);
+			expect(escaped.status).toBe(404);
+			expect(await escaped.text()).not.toContain('outside the media root');
+			const alias = await handleRequest(
+				mediaRequest(`${base}/zz_media_serving_alias.jpg`, token),
+				context,
+			);
+			expect(alias.status).toBe(200);
+		} finally {
+			rmSync(outside, { recursive: true, force: true });
 		}
 	});
 });

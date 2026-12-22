@@ -102,8 +102,9 @@ export interface Argon2Params {
  */
 export function parseArgon2Params(hash: unknown): Argon2Params | null {
 	if (typeof hash !== 'string') return null;
+	// SEC7-064: bound PHC salt and digest base64 lengths (reject multi-MB inputs).
 	const match =
-		/^\$(argon2id|argon2i|argon2d)\$v=(\d{1,3})\$m=(\d{1,10}),t=(\d{1,10}),p=(\d{1,3})\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/.exec(
+		/^\$(argon2id|argon2i|argon2d)\$v=(\d{1,3})\$m=(\d{1,10}),t=(\d{1,10}),p=(\d{1,3})\$[A-Za-z0-9+/]{1,128}\$[A-Za-z0-9+/]{1,256}$/.exec(
 			hash,
 		);
 	if (match === null) return null;

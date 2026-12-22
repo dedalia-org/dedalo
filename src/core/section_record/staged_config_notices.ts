@@ -54,7 +54,7 @@
  *    is a backstop) is counted, logged and collected at once.
  */
 
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { getTransactionMemo, registerCommitAction } from '../db/postgres.ts';
 import { specOf } from '../errors/registry.ts';
 import type { ApiNotice } from '../errors/schema.ts';

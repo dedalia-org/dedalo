@@ -13,6 +13,7 @@
  * then deduped by composite key with first-occurrence-wins.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import { termRecordAddress } from './section_terms_access.ts';
 
@@ -82,7 +83,7 @@ function termEntryParts(entry: unknown): Omit<NormalizedTermLocator, 'key'> | nu
 
 /** A non-null, non-array object (a locator candidate). */
 function isPlainEntry(entry: unknown): entry is { section_tipo?: unknown; section_id?: unknown } {
-	return entry !== null && typeof entry === 'object' && !Array.isArray(entry);
+	return isJsonObject(entry);
 }
 
 /** A string in the PHP safe_tipo grammar. */

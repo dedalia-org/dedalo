@@ -10,7 +10,7 @@
 	import {create_source} from '../../../core/common/js/common.js'
 	import {request_failed} from '../../../core/common/js/api_error.js'
 	import {handle_api_error, api_error_from_notice, outcome_unknown} from '../../../core/common/js/error_dispatch.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {error_text, error_lines, report_issue_text} from '../../../core/common/js/render_api_error.js'
 
 
 
@@ -330,6 +330,48 @@ const get_content_data_edit = async function(self) {
 
 
 /**
+* REPORT_ENTRY_TEXT
+* One entry of the report as plain text: a string as is, a REPORT ISSUE
+* (src/core/errors/report_issue.ts — a per-file error or an attachment the run
+* could not stage, P2-23) through report_issue_text — the label first, the
+* request id last — plus the issue's own public sentence when it says more than
+* the label. Never HTML.
+* @param {string|Object} entry
+* @returns {string}
+*/
+export const report_entry_text = (entry) => {
+
+	const text = report_issue_text(entry)
+	if (!entry || typeof entry!=='object') {
+		return text
+	}
+	const more = error_lines(entry)[1]
+
+	return more ? `${text} — ${more}` : text
+}//end report_entry_text
+
+
+
+/**
+* FAILED_LINE
+* One failed item of the run: where (record + component), its fixed `msg`, and —
+* a record whose transaction rolled back — its REPORT ISSUE (`error`, P2-23).
+* @param {Object} item
+* @returns {string}
+*/
+const failed_line = (item) => {
+
+	const where = item && item.section_id ? item.section_id + ' ' + (item.component_tipo || '') + ': ' : ''
+	const error = (item && item.error && typeof item.error==='object')
+		? ' — ' + report_entry_text(item.error)
+		: ''
+
+	return where + ((item && item.msg) || '') + error
+}//end failed_line
+
+
+
+/**
 * RENDER_IMPORT_REPORT
 * Renders the import_files report under the outcome label, every line as TEXT
 * (DS-1: the lines quote values from the imported file). A run that refused a
@@ -367,10 +409,7 @@ export const render_import_report = function(data, parent) {
 		parent			: report_node
 	})
 
-	const failed_lines = (Array.isArray(data.failed) ? data.failed : []).map(item => {
-		const where = item && item.section_id ? item.section_id + ' ' + (item.component_tipo || '') + ': ' : ''
-		return where + ((item && item.msg) || '')
-	})
+	const failed_lines = (Array.isArray(data.failed) ? data.failed : []).map(failed_line)
 	const refused_lines = (Array.isArray(data.refused) ? data.refused : []).map(item => {
 		return ((item && item.item) || '') + ': ' + ((item && item.message) || '')
 	})
@@ -385,8 +424,8 @@ export const render_import_report = function(data, parent) {
 		)],
 		['import_refused', refused_lines],
 		['import_failed', failed_lines],
-		['import_errors', Array.isArray(data.errors) ? data.errors : []],
-		['import_attachments', Array.isArray(data.attachments) ? data.attachments : []],
+		['import_errors', (Array.isArray(data.errors) ? data.errors : []).map(report_entry_text)],
+		['import_attachments', (Array.isArray(data.attachments) ? data.attachments : []).map(report_entry_text)],
 		['import_notices', Array.isArray(data.notices) ? data.notices : []]
 	]
 	for (const [class_name, lines] of groups) {

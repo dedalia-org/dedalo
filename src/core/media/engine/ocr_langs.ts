@@ -6,6 +6,7 @@
 
 import { accessSync, constants, statSync } from 'node:fs';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { isValidName } from '../../security/name_grammar.ts';
 import { tesseractModelFor } from './ocr_lang_table.ts';
 import { runBinary } from './spawn.ts';
 
@@ -87,7 +88,7 @@ function parseListLangs(output: string): Set<string> {
 	const models = new Set<string>();
 	for (const line of output.split('\n')) {
 		const name = line.trim();
-		if (/^[a-z][a-z0-9_]*$/.test(name)) models.add(name);
+		if (isValidName('lowerIdent', name)) models.add(name);
 	}
 	return models;
 }

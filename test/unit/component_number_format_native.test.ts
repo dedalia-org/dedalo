@@ -276,7 +276,7 @@ describe('A. the number format law, pure', () => {
 describe('B–D. the server stores what the node declares', () => {
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
-		expect(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(SECTION_TIPO)).toBe(TABLE);
 		await cleanScratchRecord(SECTION_TIPO, REPAIR_ID, TABLE);
 		await cleanScratchRecord(SECTION_TIPO, TREE_EMPTY_ID, TABLE);
 		await cleanScratchRecord(SECTION_TIPO, TREE_VALUED_ID, TABLE);

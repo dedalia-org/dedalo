@@ -25,7 +25,7 @@ import { resolvePlanCatalog } from './ontology_catalog.ts';
 import type { HierarchyDependency, OntologyCatalog } from './ontology_choice.ts';
 import { installPrivateDir, SAMPLE_ENV_PATH } from './paths.ts';
 import { readPriorEnv } from './prior_env.ts';
-import { refuseInstall } from './refuse.ts';
+import { refuseInstall, refuseInstallOnFailure } from './refuse.ts';
 import { assertStateInPrivateDir } from './state_path_guard.ts';
 
 /**
@@ -154,6 +154,35 @@ function ownedEnvKeys(planKeys: readonly string[]): Set<string> {
 	return owned;
 }
 
+/** Write ../private/.env atomically with 0700 dir / 0600 file modes. */
+function writeEnvFileDurably(body: string): void {
+	try {
+		const dir = installPrivateDir();
+		syncCreatedLevels(dir, mkdirSync(dir, { recursive: true, mode: 0o700 }));
+		// SEC7-227: tighten pre-existing privateDir as well (mkdirSync ignores mode if it already exists).
+		chmodSync(dir, 0o700);
+		const target = join(dir, '.env');
+		const barrier = new DirectoryBarrier();
+		if (existsSync(target)) {
+			writeFileDurably(join(dir, `.env.bak.${Date.now()}`), readFileSync(target), {
+				mode: 0o600,
+				barrier,
+			});
+		}
+		writeFileDurably(target, body, { mode: 0o600, barrier });
+		barrier.flush();
+		// EXPLICIT ON THE TARGET, not inherited from the staged file (P2-15 /
+		// OPS-14). The temp is created 0600 today, so this is belt and braces for
+		// THIS path — but it is also the one line that repairs an install
+		// predating the 0600 change, whose .env keeps whatever mode it was
+		// created with until something re-chmods it. This file holds the database
+		// password and the session secret.
+		chmodSync(target, 0o600);
+	} catch (error) {
+		throw refuseInstallOnFailure('install.step_failed', 'Failed to write ../private/.env', error);
+	}
+}
+
 /** Write ../private/.env + state from the installer's answers. */
 /*
  * COVERAGE-EXEMPT (coverage plan §5.2; reason registered in
@@ -251,33 +280,7 @@ export async function persistConfig(
 	// password — must be on disk before this returns. A failed write removes its
 	// own temp: no staged copy of the secrets is left behind.
 	// Gate: test/unit/install_persist_config_durability.test.ts.
-	try {
-		const dir = installPrivateDir();
-		syncCreatedLevels(dir, mkdirSync(dir, { recursive: true, mode: 0o700 }));
-		const target = join(dir, '.env');
-		const barrier = new DirectoryBarrier();
-		if (existsSync(target)) {
-			writeFileDurably(join(dir, `.env.bak.${Date.now()}`), readFileSync(target), {
-				mode: 0o600,
-				barrier,
-			});
-		}
-		writeFileDurably(target, body, { mode: 0o600, barrier });
-		barrier.flush();
-		// EXPLICIT ON THE TARGET, not inherited from the staged file (P2-15 /
-		// OPS-14). The temp is created 0600 today, so this is belt and braces for
-		// THIS path — but it is also the one line that repairs an install
-		// predating the 0600 change, whose .env keeps whatever mode it was
-		// created with until something re-chmods it. This file holds the database
-		// password and the session secret.
-		chmodSync(target, 0o600);
-	} catch (error) {
-		refuseInstall(
-			'install.step_failed',
-			`Failed to write ../private/.env: ${(error as Error).message}`,
-			error,
-		);
-	}
+	writeEnvFileDurably(body);
 
 	// Drop the key census next to the .env the operator just wrote. Before this, every
 	// "see ../private/sample.env" in the docs and in four runtime error messages pointed

@@ -14,6 +14,7 @@
  * WC-2026-11-12-calculation-widget-port, WC-2026-11-13-calculation-tld-packages.
  */
 
+import { isJsonObject } from '../../../../concepts/guards.ts';
 import { DedaloError } from '../../../../errors/dedalo_error.ts';
 import { finiteNumber } from '../../../calculation_data.ts';
 import { phpRound } from '../widget_common.ts';
@@ -58,10 +59,6 @@ export interface CalculationOutput {
  */
 export type CalculationFn = (args: CalculationFnArgs) => CalculationOutput[];
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** The scalars PHP empty() treats as empty (an object is never empty; [] is checked apart). */
 const EMPTY_SCALARS: ReadonlySet<unknown> = new Set([undefined, null, false, 0, '', '0']);
 
@@ -101,7 +98,7 @@ export function firstValue(value: unknown): unknown {
 /** A first element as a number (PHP (float), is_object → ->value). */
 export function firstNumber(value: unknown): number {
 	const first = firstValue(value);
-	return finiteNumber(isPlainObject(first) ? first.value : first) ?? 0;
+	return finiteNumber(isJsonObject(first) ? first.value : first) ?? 0;
 }
 
 /** A scalar input (a timestamp) as a number; no value → 0. */

@@ -185,33 +185,42 @@ const PAREN_ASSIGN = /\(\s*globalThis\s+as[^)]*\)\s*\.\s*([A-Za-z_$][\w$]*)\s*=(
 
 type GlobalSite = { file: string; key: string; rhs: string; line: number };
 
-/** Every global assignment in a unit test, through any alias spelling. */
-function globalAssignments(): GlobalSite[] {
+/** Every global assignment in a source text, through any alias spelling (comments and string bodies excluded). */
+function globalAssignmentsIn(rawSource: string, file: string): GlobalSite[] {
+	if (!rawSource.includes('globalThis')) return [];
+	const source = stripComments(rawSource, {
+		blankStrings: true,
+		keepTemplateSubstitutions: true,
+	});
 	const sites: GlobalSite[] = [];
-	for (const file of testFiles()) {
-		const source = readFileSync(join(TEST_DIR, file), 'utf8');
-		const targets = new Set<string>(['globalThis']);
-		for (const m of source.matchAll(GLOBAL_ALIAS)) targets.add(m[1] as string);
+	const targets = new Set<string>(['globalThis']);
+	for (const m of source.matchAll(GLOBAL_ALIAS)) targets.add(m[1] as string);
 
-		const patterns = [DIRECT_ASSIGN, PAREN_ASSIGN].map((re) => new RegExp(re.source, 'g'));
-		for (const alias of targets) {
-			if (alias === 'globalThis') continue;
-			patterns.push(new RegExp(`\\b${alias}\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*=(?!=)`, 'g'));
-		}
-		for (const re of patterns) {
-			for (const m of source.matchAll(re)) {
-				const at = m.index ?? 0;
-				const rhs = source.slice(at + m[0].length, source.indexOf('\n', at) + 1 || undefined);
-				sites.push({
-					file,
-					key: m[1] as string,
-					rhs: rhs.trim(),
-					line: source.slice(0, at).split('\n').length,
-				});
-			}
+	const patterns = [DIRECT_ASSIGN, PAREN_ASSIGN].map((re) => new RegExp(re.source, 'g'));
+	for (const alias of targets) {
+		if (alias === 'globalThis') continue;
+		patterns.push(new RegExp(`\\b${alias}\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*=(?!=)`, 'g'));
+	}
+	for (const re of patterns) {
+		for (const m of source.matchAll(re)) {
+			const at = m.index ?? 0;
+			const rhs = source.slice(at + m[0].length, source.indexOf('\n', at) + 1 || undefined);
+			sites.push({
+				file,
+				key: m[1] as string,
+				rhs: rhs.trim(),
+				line: source.slice(0, at).split('\n').length,
+			});
 		}
 	}
 	return sites;
+}
+
+/** Every global assignment in a unit test, through any alias spelling. */
+function globalAssignments(): GlobalSite[] {
+	return testFiles().flatMap((file) =>
+		globalAssignmentsIn(readFileSync(join(TEST_DIR, file), 'utf8'), file),
+	);
 }
 
 /** Files with teardown (`afterAll`/`afterEach`/`finally`) that touches a global. */
@@ -955,6 +964,29 @@ describe('mock isolation — one process, so a mock is everyone’s', () => {
 		// File identity is tier-prefixed since the 2026-08-25 widening — a bare
 		// /^client_/ would match nothing and make this count vacuous.
 		expect([...files].filter((f) => !/^unit\/client_/.test(f)).length).toBeGreaterThan(2);
+	});
+
+	test('global scan ignores string and comment literals, keeps real code and template expressions', () => {
+		const real = [
+			'globalThis.foo = 1;',
+			'(globalThis as Record<string, unknown>).bar = 2;',
+			'const g = globalThis as Record<string, unknown>;',
+			'g.baz = 3;',
+			'const s = `${(globalThis.qux = 4)}`;',
+		].join('\n');
+		expect(
+			globalAssignmentsIn(real, 'unit/synthetic.test.ts')
+				.map((site) => site.key)
+				.sort(),
+		).toEqual(['bar', 'baz', 'foo', 'qux']);
+
+		const planted = [
+			"const a = 'globalThis.console = { ...console };';",
+			'const b = `(globalThis as any).console.warn = () => {};`;',
+			'// globalThis.console = {};',
+			'/* (globalThis as any).foo = 1; */',
+		].join('\n');
+		expect(globalAssignmentsIn(planted, 'unit/synthetic.test.ts')).toEqual([]);
 	});
 
 	test('RULE 4: a gate that substitutes a client module is an ISOLATED gate (its own process)', () => {

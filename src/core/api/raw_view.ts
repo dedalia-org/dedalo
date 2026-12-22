@@ -39,7 +39,8 @@
 import { config } from '../../config/config.ts';
 import { readRaw } from '../api/handlers/read_raw.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
-import { ok, toErrorEnvelope } from '../errors/convert.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
+import { ok } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { ErrorCode } from '../errors/registry.ts';
 import { resolvePrincipal } from '../security/permissions.ts';
@@ -58,11 +59,7 @@ const SENSITIVE_RAW_VIEW_SECTIONS: ReadonlySet<string> = new Set<string>([config
  * refusal here can name what it refused).
  */
 function refuse(code: ErrorCode, requestId: string): Response {
-	const converted = toErrorEnvelope(new DedaloError(code), { requestId });
-	return new Response(JSON.stringify(converted.body), {
-		status: converted.status,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return edgeFailureResponse(new DedaloError(code), requestId);
 }
 
 /**

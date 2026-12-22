@@ -19,7 +19,7 @@
 export const DD128_PROBED: Readonly<Record<string, readonly string[]>> = {
 	// The human save door (sectionFloor 0, the named exception) — its DD1725 leg
 	// is the own-record DOWNGRADE through authorizeRecordAccess.
-	'src/core/api/handlers/dd_core_api.ts': ['dd_core_api:save'],
+	'src/core/api/handlers/dd_core_api/save.ts': ['dd_core_api:save'],
 	// The MCP write tools — set_field / save_component on the manager's own dd1725.
 	// fields_write.ts has TWO dd128-reachable writers that authorize themselves:
 	// setField (portal_link / find_or_create fill through it) and portalUnlink

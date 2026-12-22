@@ -68,6 +68,7 @@ import {
 	toDedaloError,
 	toErrorBody,
 } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { jobAbortInfo, mediaJobs } from '../../../src/core/media/jobs.ts';
 import { getModelByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
@@ -319,10 +320,12 @@ export async function reclaimUnreadableExports(
 			reclaimed++;
 		} catch (error) {
 			// busy (a live build) or already gone: the next reclaim or the sweep.
-			// Anything else is loud but never blocks the door that asked.
-			if (!isDedaloError(error)) {
-				console.warn(`[tool_export] reclaim of export ${manifest.job_id} failed`, error);
+			// Anything else is degraded and never blocks the door that asked.
+			if (isDedaloError(error)) {
+				// swallow:probe busy or missing job skipped during reclaim
+				continue;
 			}
+			reportDegraded('tool_export', 'reclaim_failed', error);
 		}
 	}
 	return reclaimed;
@@ -584,7 +587,9 @@ export async function runExportArtifact(run: ExportArtifactRun): Promise<ExportA
 		// createJob just wrote, and the spool files open exclusively ('wx').
 		writer = await store.openSpoolWriter(job, { indexEvery: manifest.index_every });
 	} catch (error) {
-		await grid.lines.return(undefined).catch(() => undefined);
+		await grid.lines.return(undefined).catch(() => {
+			// swallow:cleanup close generator after spool writer open failed
+		});
 		await failJob(store, job, null, error, run.signal);
 		throw error;
 	}
@@ -592,7 +597,9 @@ export async function runExportArtifact(run: ExportArtifactRun): Promise<ExportA
 	try {
 		await pumpLines(run, job, grid.lines, writer, grid);
 	} catch (error) {
-		await grid.lines.return(undefined).catch(() => undefined);
+		await grid.lines.return(undefined).catch(() => {
+			// swallow:cleanup close generator after spool pump failed
+		});
 		await failJob(store, job, writer, error, run.signal);
 		throw error;
 	}
@@ -852,7 +859,7 @@ async function failJob(
 		if (writer === null) await store.deleteSpool(job);
 		else await writer.abort();
 	} catch {
-		// Cleanup is best effort; the sweep reclaims a leftover, the manifest says failed.
+		// swallow:cleanup best effort spool cleanup before recording failed manifest
 	}
 	const aborted = abortOutcome(job, signal, error);
 	const status = aborted?.status ?? 'failed';
@@ -876,10 +883,7 @@ async function failJob(
 		// longer running, which the liveness rule reads (artifact_store.ts
 		// sameBootWriterGone), so readers see 'interrupted' and the sweep and the
 		// owner's delete reclaim it without a restart.
-		console.error(
-			`[tool_export] job ${job.jobId}: the terminal manifest write failed; it stays 'running' until the sweep marks it interrupted`,
-			writeError,
-		);
+		reportDegraded('tool_export', 'terminal_manifest_write_failed', writeError);
 	}
 }
 
@@ -1010,14 +1014,10 @@ export interface ExportFileResult {
 
 /** A browser origin (`scheme://host[:port]`, http/https only), else ''. */
 export function validOrigin(value: unknown): string {
-	if (typeof value !== 'string' || value === '') return '';
-	try {
-		const url = new URL(value);
-		if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
-		return url.origin === value ? value : '';
-	} catch {
-		return '';
-	}
+	if (typeof value !== 'string' || value === '' || !URL.canParse(value)) return '';
+	const url = new URL(value);
+	if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+	return url.origin === value ? value : '';
 }
 
 function parseFormat(value: unknown): ExportFormat {

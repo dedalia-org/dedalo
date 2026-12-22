@@ -86,8 +86,9 @@
  * dependency and the real pure Task 6 functions.
  */
 
-import { trimChars } from '../../concepts/linear_text.ts';
+import { trimChars } from '../../../config/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import {
 	AGENT_RELEASE_ID,
 	type AgentStatus,
@@ -100,6 +101,7 @@ import type {
 	ApiReconcileReport,
 	ReconcileApisFn,
 } from '../../publication_host/api_reconcile.ts';
+import type { DraftsFile } from '../../publication_host/drafts.ts';
 import {
 	type EngineGroupPorts,
 	engineGroupGap,
@@ -331,16 +333,23 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 		probePublicGate: (name) => probePublicGate(name),
 		proposeProbePaths: (record) => proposeProbePaths(record),
 		probeAfterRulesApplied: (name) => probeAfterRulesApplied(name),
-		publicApiDocs: (registry) => {
-			// The drafts only refine the paths (publication_api.ts loadPublicationApiDocs): an
-			// unreadable drafts store leaves every host on the defaults, said by `paths_from`.
-			let drafts: ReturnType<typeof loadDrafts>['drafts'] = [];
-			try {
-				drafts = loadDrafts().drafts;
-			} catch {}
-			return apiDocs.publicationApiDocs(registry, drafts);
-		},
+		publicApiDocs: (registry) =>
+			apiDocs.publicationApiDocs(registry, draftsOrUnreadable(loadDrafts)),
 	};
+}
+
+/**
+ * The drafts refine the API paths only (publication_api.ts loadPublicationApiDocs). An
+ * unreadable store is null — `paths_from: 'drafts_unreadable'` on every host (P2-22) — never
+ * an empty store, which would read as "no draft is paired" and present defaults as a fact.
+ */
+function draftsOrUnreadable(loadDrafts: () => DraftsFile): DraftsFile['drafts'] | null {
+	try {
+		return loadDrafts().drafts;
+	} catch (error) {
+		reportDegraded('publication_hosts', 'drafts_unreadable', error);
+		return null;
+	}
 }
 
 /**
@@ -821,7 +830,7 @@ function registryField<T>(validate: () => T, prefix: string): T {
 	try {
 		return validate();
 	} catch (error) {
-		if (error instanceof RegistryError) refuseAction(`${prefix}${error.message}.`);
+		if (error instanceof RegistryError) refuseAction(`${prefix}${error.detail}.`);
 		throw error;
 	}
 }

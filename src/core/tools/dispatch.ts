@@ -34,6 +34,7 @@
 
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { LEGACY_TOKEN_MAP } from '../errors/registry.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
 import { runReadOnly } from '../security/read_only_scope.ts';
 import { runAdmission, scheduleBackground } from './background.ts';
@@ -131,13 +132,22 @@ export async function isReadOnlyToolRequest(
 	source: { model?: unknown; action?: unknown } | undefined,
 	options: unknown,
 ): Promise<boolean> {
+	return (await probeReadOnlyToolRequest(userId, source, options)) ?? false;
+}
+
+async function probeReadOnlyToolRequest(
+	userId: number,
+	source: { model?: unknown; action?: unknown } | undefined,
+	options: unknown,
+): Promise<boolean | null> {
 	try {
 		const candidate = readOnlyCandidate(source, options);
 		if (candidate === null) return false;
 		if (!(await isToolGranted(userId, candidate.tool))) return false;
 		return await candidateDeclaresReadOnly(candidate);
-	} catch {
-		return false;
+	} catch (error) {
+		reportDegraded('tools', 'read_only_probe_failed', error);
+		return null;
 	}
 }
 

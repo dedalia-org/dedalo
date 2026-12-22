@@ -284,12 +284,15 @@ services:
       - client:/opt/dedalo/master_dedalo/client:ro
       - media:/srv/dedalo/media:ro
       - socket:/run/dedalo
-      # Let's Encrypt material, shared with the certbot service.
-      - letsencrypt:/etc/letsencrypt
-      - certbot_www:/var/www/certbot
-      # Local-CA and bring-your-own certificates. Not a volume: you may want to
-      # replace these files by hand.
-      - ./deploy/certs:/etc/dedalo/certs:ro
+      # Let's Encrypt material, shared with the certbot service (SEC7-214: read-only for nginx).
+      - letsencrypt:/etc/letsencrypt:ro
+      - certbot_www:/var/www/certbot:ro
+      # Local-CA and bring-your-own certificates: ONLY the served pair (P3-20) —
+      # deploy/certs/served, the one generation deploy/dedalo-tls-rotate.sh switches in
+      # behind one relative link; never deploy/certs, where the local CA's signing key
+      # lives. Replace them with that script (`--mode existing --cert … --key …`), never
+      # by copying files: it swaps the key and the certificate as one.
+      - ./deploy/certs/served:/etc/dedalo/certs:ro
     # Renewed certificates only take effect on a reload, and certbot cannot
     # signal another container. Reloading every 6h is the standard answer: it
     # costs nothing and picks up a renewal within hours of it landing.
@@ -376,7 +379,14 @@ services:
       # within a day; a series nothing prunes fills the disk (RCX-086).
       DEDALO_BACKUP_KEEP: "14"
     volumes:
-      - ./deploy:/opt/dedalo/master_dedalo/deploy:ro
+      # EXACTLY the three scripts the loop runs (P3-20, 2026-12-20) — never deploy/
+      # whole: it holds deploy/certs, where the local CA's signing key lives, and a
+      # backup job has no business reading it. A file mount pins the file as it was at
+      # container start: a changed script reaches the job when the container is
+      # recreated (the image updater's `up -d dedalo backup` does).
+      - ./deploy/dedalo-backup-step.sh:/opt/dedalo/master_dedalo/deploy/dedalo-backup-step.sh:ro
+      - ./deploy/dedalo-db-backup.sh:/opt/dedalo/master_dedalo/deploy/dedalo-db-backup.sh:ro
+      - ./deploy/dedalo-tree-backup.sh:/opt/dedalo/master_dedalo/deploy/dedalo-tree-backup.sh:ro
       - private:/private:ro
       - media:/srv/dedalo/media:ro
       - backups:/backups

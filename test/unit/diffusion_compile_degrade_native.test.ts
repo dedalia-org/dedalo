@@ -64,7 +64,7 @@
 // dangling-ddo subject), and the record section is the generic `test6813`.
 // The prose keeps the historical install names: a comment is not a binding.
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -498,10 +498,42 @@ describe('structural failures stay FATAL (the chokepoints are deliberate)', () =
 			]),
 		);
 		expect(validation.result).toBeNull();
-		expect(validation.errors.join(' ')).toMatch(/Invalid column identifier/);
+		// The compiler's OWN sentence (compile.ts sqlIdentifierOf), naming the
+		// operator's label — never a caught exception's text (P2-23).
+		expect(validation.errors).toContain(
+			`field 'f_bad': Invalid column identifier "3d" (sanitized: "3d") — diffusion target names must sanitize to ^[a-z][a-z0-9_]{0,63}$ (fix the ontology node label)`,
+		);
 		// The skip that happened BEFORE the fatal field is still reported: an
 		// operator debugging the failure sees the whole picture, not just the throw.
 		expect(validation.warnings).toContain('uninstalled-tld:zzabsent@f_dangling');
+	});
+
+	test('a NON-compile throw reaches validate as its registered sentence + code, never its text (P2-23)', async () => {
+		const RAW = 'driver said: password=hunter2 at /srv/private/socket';
+		const options = compileOptions([{ tipo: 'f_ok', label: 'title' }]);
+		const tree = options.tree as VirtualDiffusionTree;
+		const poisoned: VirtualDiffusionTree = {
+			...tree,
+			index: {
+				...tree.index,
+				nodeOf: async () => {
+					throw new Error(RAW);
+				},
+			},
+		};
+		const quiet = spyOn(console, 'error').mockImplementation(() => {});
+		let validation: Awaited<ReturnType<typeof validateElementPlan>>;
+		try {
+			validation = await validateElementPlan(ELEMENT_TIPO, { ...options, tree: poisoned });
+		} finally {
+			quiet.mockRestore();
+		}
+		expect(validation.result).toBeNull();
+		expect(validation.errors).toEqual([
+			'The diffusion plan could not be compiled (diffusion.plan_compile_failed)',
+		]);
+		expect(JSON.stringify(validation)).not.toContain('hunter2');
+		expect(JSON.stringify(validation)).not.toContain('/srv/private');
 	});
 });
 
@@ -891,9 +923,16 @@ describe('the dd1758 unpublish queue is retried opportunistically on every run',
 
 	test('a failing retry NEVER fails the publish run (PHP fire-and-forget) but IS reported', async () => {
 		const report = await retryPendingUnpublishOpportunistically(async () => {
-			throw new Error('target down');
+			throw new Error('target down at /srv/private/socket');
 		}, uncontended);
-		expect(report.errors.join(' ')).toMatch(/target down/);
+		// P2-23: the registered sentence + code reach the job's errors[]; the thrown
+		// value's text goes to the server log only.
+		expect(report.errors).toHaveLength(1);
+		expect(report.errors[0]).toStartWith(
+			'pending unpublish retry failed: An unexpected error occurred (internal.unexpected',
+		);
+		expect(JSON.stringify(report)).not.toContain('target down');
+		expect(JSON.stringify(report)).not.toContain('/srv/private');
 	});
 
 	test('SERIALIZATION: a runner that loses the lock does not drain, and says nothing', async () => {

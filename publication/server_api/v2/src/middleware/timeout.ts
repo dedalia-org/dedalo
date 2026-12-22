@@ -13,7 +13,7 @@
 import { config } from '../config';
 import { TimeoutError } from '../errors';
 import { withRequestDeadline } from '../security/request-deadline';
-import { stripBasePath } from '../utils/base-path';
+import { canonicalRoutePath } from '../utils/base-path';
 
 // The MCP endpoint is exempt from the RESPONSE race only: its reply is a `text/event-stream`,
 // so a race would guillotine the stream rather than bound a hang. Its tool calls still run
@@ -24,7 +24,7 @@ function isStreamingPath(req: Request): boolean {
   if (!config.MCP_ENABLED) return false;
   try {
     const url = new URL(req.url);
-    return stripBasePath(url.pathname) === config.MCP_PATH;
+    return canonicalRoutePath(url.pathname) === canonicalRoutePath(config.MCP_PATH, '');
   } catch {
     return false;
   }
@@ -41,7 +41,7 @@ function isStreamingPath(req: Request): boolean {
 function isBatchPath(req: Request): boolean {
   if (req.method !== 'POST') return false;
   try {
-    return stripBasePath(new URL(req.url).pathname) === '/batch';
+    return canonicalRoutePath(new URL(req.url).pathname) === '/batch';
   } catch {
     return false;
   }
@@ -53,13 +53,14 @@ function isBatchPath(req: Request): boolean {
  * case on the wire.
  */
 export async function raceWithTimeout(req: Request, run: () => Promise<Response>): Promise<Response> {
-  if (config.REQUEST_TIMEOUT_MS <= 0 || isStreamingPath(req)) {
+  if (config.REQUEST_TIMEOUT_MS <= 0) {
     return run();
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = Date.now() + config.REQUEST_TIMEOUT_MS;
-  if (isBatchPath(req)) return withRequestDeadline(deadline, run);
+  // SEC7-178: open deadline scope for streaming (MCP) so body reading and tool calls share REQUEST_TIMEOUT_MS.
+  if (isStreamingPath(req) || isBatchPath(req)) return withRequestDeadline(deadline, run);
   try {
     return await Promise.race([
       withRequestDeadline(deadline, run),

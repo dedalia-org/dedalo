@@ -57,7 +57,7 @@
 // that key.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -333,8 +333,8 @@ beforeAll(async () => {
 	}
 	await clearResolverCaches();
 	const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
-	expect(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
-	expect(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TERM_SECTION)).toBe(SCRATCH_TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(REF_SECTION)).toBe(SCRATCH_TABLE);
 
 	// The term and its ancestor chain — what the relation_search golden walks.
 	for (const [id, parentId] of TERM_CHAIN) {

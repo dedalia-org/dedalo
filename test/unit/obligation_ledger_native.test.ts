@@ -128,7 +128,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { isInTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { recordBulkPair } from '../../src/core/db/time_machine.ts';
@@ -1126,11 +1126,11 @@ beforeAll(async () => {
 	await ensureObserverTerm();
 	await ensureSituation(OWN_TERMS);
 	await ensureObserverHi();
-	expect(await getMatrixTableFromTipo(REF_SECTION)).toBe(TABLE);
-	expect(await getMatrixTableFromTipo(TERM_SECTION)).toBe(TABLE);
-	expect(await getMatrixTableFromTipo(HOST_B)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(REF_SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(TERM_SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(HOST_B)).toBe(TABLE);
 	for (const runtime of RUNTIME_SECTIONS) {
-		expect(await getMatrixTableFromTipo(runtime)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(runtime)).toBe(TABLE);
 	}
 	// STRUCTURE FLOOR: the save door propagates on this edge and indexes the
 	// chain — else every "restore propagates" assertion below is vacuous.
@@ -3162,7 +3162,7 @@ describe('16e: an observed_data (S7) slot is covered — its restore converges o
 	test('16e: the COMPONENT-RESTORE of a phantom tag slot is recomputed to the legend text’s svg locators', async () => {
 		// FLOOR: the slot is covered (else nothing below is asserted).
 		expect(await isCoveredObserverTipo(TAG_SLOT)).toBe(true);
-		expect(await getMatrixTableFromTipo(LEGEND_SECTION)).toBe(S7_TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(LEGEND_SECTION)).toBe(S7_TABLE);
 		const coinA = await create(COIN_SECTION);
 		const coinB = await create(COIN_SECTION);
 		const phantom = await create(COIN_SECTION);

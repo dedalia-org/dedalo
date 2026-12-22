@@ -386,7 +386,7 @@ describe('section_id permanence (P0-14)', () => {
 	});
 
 	test('a section on a table the write layer does not recognize is UNVERIFIED, not healthy', async () => {
-		// `getMatrixTableFromTipo` admits any safe identifier the ontology names, so
+		// the ontology can name a table outside the closed set (getSectionTableVerdict), so
 		// a section really can map to a table outside MATRIX_TABLE_ALLOWLIST —
 		// `dd489` (matrix_structurations) is such a node on this install. Building
 		// the floor for it throws; if that throw were swallowed into `floor_value: 0`

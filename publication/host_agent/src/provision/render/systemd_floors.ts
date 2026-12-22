@@ -94,6 +94,9 @@ export const SYSTEMD_DIRECTIVE_FLOORS: readonly DirectiveFloor[] = Object.freeze
   row('RestrictAddressFamilies', null, 211),
   // render/audit_rotate.ts: no network at all (BPF cgroup IP filter, systemd 235)
   row('IPAddressDeny', null, 235),
+  // render/audit_rotate.ts: memory bounds (cgroup v2 memory control, systemd 231)
+  row('MemoryHigh', null, 231),
+  row('MemoryMax', null, 231),
   // render/unit_v2.ts: v2 binds no IP port (SocketBindDeny=any, RCZ-049); unit_agent.ts: a TLS agent only its own
   row('SocketBindAllow', null, 249),
   row('SocketBindDeny', null, 249),

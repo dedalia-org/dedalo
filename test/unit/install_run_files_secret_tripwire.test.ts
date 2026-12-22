@@ -48,6 +48,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { logError } from '../../src/core/errors/log.ts';
+import { reportDegraded } from '../../src/core/errors/swallow.ts';
 import { executeInstall } from '../../src/core/install/executor.ts';
 import {
 	ANSWERS_FILE_SCHEMA,
@@ -66,7 +69,16 @@ import {
 	redactSecrets,
 	STATE_FILE,
 } from '../../src/core/install/run_files.ts';
+import { type LoopContext, redactConsole, redactRecord } from '../../src/core/install/step_loop.ts';
 import type { InstallStepDefinition, StepRawOutcome } from '../../src/core/install/steps.ts';
+import { emit, renderJson, renderLine } from '../../src/core/log/emit.ts';
+import { escapeControl } from '../../src/core/log/sanitize.ts';
+import {
+	type LogEvent,
+	type LogFormat,
+	type LogRecord,
+	setLogSink,
+} from '../../src/core/log/sink.ts';
 import {
 	FAKE_BASE_ANSWERS,
 	fakeHost,
@@ -194,6 +206,14 @@ describe('install run files — the executor writes and prints no secret (b)', (
 			const loud = (id: string) => async () => {
 				console.log(`console line from ${id}: ${SENTINELS.join(' ')}`);
 				console.warn(`console warning from ${id}: ${SENTINEL.root_password}`);
+				// Structured events (core/log): a line field, and the error beside a line, carry a secret.
+				reportDegraded('install', 'probe', new Error(`degraded ${SENTINEL.db_password}`));
+				logError(
+					new DedaloError('internal.invariant', {
+						coordinates: { step: `logged ${SENTINEL.root_password}` },
+					}),
+					{ subsystem: 'install' },
+				);
 				lockSeen.push(readFileSync(join(runDir, LOCK_FILE), 'utf8'));
 				return {
 					ok: true,
@@ -217,9 +237,15 @@ describe('install run files — the executor writes and prints no secret (b)', (
 					);
 				},
 			};
-			const original = { log: console.log, warn: console.warn, error: console.error };
+			const original = {
+				log: console.log,
+				info: console.info,
+				warn: console.warn,
+				error: console.error,
+			};
 			const capture = (...args: unknown[]) => consoleSeen.push(args.map(String).join(' '));
 			console.log = capture;
+			console.info = capture;
 			console.warn = capture;
 			console.error = capture;
 			const { io, lines } = recordingIo();
@@ -232,10 +258,20 @@ describe('install run files — the executor writes and prints no secret (b)', (
 				);
 			} finally {
 				console.log = original.log;
+				console.info = original.info;
 				console.warn = original.warn;
 				console.error = original.error;
 			}
 			expect(outcome.result).toBe('failed');
+			// Anti-vacuity: the structured events really reached the console (line + error).
+			expect(
+				consoleSeen.some((line) =>
+					line.startsWith('[install] degraded what=probe Error: degraded ***'),
+				),
+			).toBe(true);
+			expect(
+				consoleSeen.some((line) => line.startsWith('[install] internal.invariant step=logged ***')),
+			).toBe(true);
 			expect(outcome.failedStep).toBe('install_hierarchies');
 
 			const planText = readFileSync(join(runDir, PLAN_FILE), 'utf8');
@@ -246,7 +282,15 @@ describe('install run files — the executor writes and prints no secret (b)', (
 			expect(consoleSeen.length).toBeGreaterThan(10);
 			expect(stateText).toContain('***');
 			expect(printed).toContain('***');
-			expect(stateText).toContain('hierarchy import failed');
+			// P2-23: the thrown text is the run's LOG line (redacted), never the state file's
+			expect(stateText).not.toContain('hierarchy import failed');
+			expect(
+				consoleSeen.some(
+					(line) =>
+						line.includes('run.failed') &&
+						line.includes('hierarchy import failed for user with password ***'),
+				),
+			).toBe(true);
 
 			expect(leaked(planText), 'plan file').toEqual([]);
 			expect(leaked(stateText), 'state file').toEqual([]);
@@ -351,6 +395,102 @@ const SECRET_ENV = {
 	DEDALO_INSTALL_SMTP_PASSWORD: SENTINEL.smtp_pass,
 	DEDALO_INSTALL_ROOT_PASSWORD: SENTINEL.root_password,
 };
+
+describe('install run files — redactRecord cleans every part of a log record (b2)', () => {
+	const ctx = {
+		redactions: [SENTINEL.db_password, SENTINEL.root_password],
+	} as unknown as LoopContext;
+	const event: LogRecord = {
+		kind: 'event',
+		severity: 'warn',
+		line: `[install] degraded what=${SENTINEL.db_password}`,
+		error: new Error(`boom ${SENTINEL.root_password}`),
+	};
+	const consoleCall: LogRecord = {
+		kind: 'console',
+		method: 'log',
+		args: [`a ${SENTINEL.db_password}`, new Error(SENTINEL.root_password), 42],
+	};
+	const text = (record: LogRecord) =>
+		record.kind === 'event'
+			? `${record.line}\n${String(record.error)}`
+			: record.args
+					.map((arg) => (arg instanceof Error ? (arg.stack ?? '') : String(arg)))
+					.join('\n');
+
+	test('control: the unredacted records DO carry the secrets (the detector sees them)', () => {
+		expect(leaked(text(event)).length).toBe(2);
+		expect(leaked(text(consoleCall)).length).toBe(2);
+	});
+
+	test('an event: its line and its error; a console call: every string and Error argument', () => {
+		const cleanEvent = redactRecord(ctx, event);
+		const cleanCall = redactRecord(ctx, consoleCall);
+		expect(leaked(text(cleanEvent))).toEqual([]);
+		expect(leaked(text(cleanCall))).toEqual([]);
+		expect(text(cleanEvent)).toContain('***');
+		expect(cleanCall.kind === 'console' && cleanCall.args[2]).toBe(42);
+	});
+
+	/**
+	 * Through the REAL emit path in both formats, the redactor installed as in a run
+	 * (redactConsole over a capturing sink). A secret holding `"`, `\\` and a control
+	 * character is written ESCAPED by the logger (text and JSON spell it differently), and a
+	 * value longer than the field cap is CUT — redaction must run on the raw values first.
+	 */
+	const HOSTILE_SECRET = 'pa"ss\\wo\u0001rd\u009bQ7';
+	const capture = (format: LogFormat, event: LogEvent): string[] => {
+		const lines: string[] = [];
+		const ctx = { redactions: [HOSTILE_SECRET] } as unknown as LoopContext;
+		const restoreCapture = setLogSink(() => (record) => {
+			if (record.kind === 'event') lines.push(record.line, String(record.error ?? ''));
+		});
+		const restoreRedaction = redactConsole(ctx);
+		try {
+			emit(event, format);
+		} finally {
+			restoreRedaction();
+			restoreCapture();
+		}
+		return lines;
+	};
+	const hostileEvent: LogEvent = {
+		severity: 'error',
+		subsystem: 'install',
+		event: 'internal.invariant',
+		fields: { step: `logged ${HOSTILE_SECRET}`, long: `${'x'.repeat(245)}${HOSTILE_SECRET}` },
+		error: new Error(`boom ${HOSTILE_SECRET}`, { cause: new Error(`inner ${HOSTILE_SECRET}`) }),
+	};
+	/** Every spelling a leak could take: raw, text-escaped, JSON-escaped, and an 8-char prefix. */
+	const spellings = [
+		HOSTILE_SECRET,
+		escapeControl(HOSTILE_SECRET),
+		// As renderJson writes it: JSON.stringify's escapes plus C1/DEL/U+2028-9 escaped.
+		JSON.stringify(HOSTILE_SECRET)
+			.slice(1, -1)
+			.replace(
+				/[\u007f-\u009f\u2028\u2029]/g,
+				(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+			),
+		HOSTILE_SECRET.slice(0, 8),
+	];
+	const leakedSpellings = (lines: readonly string[]) =>
+		spellings.filter((spelling) => lines.some((line) => line.includes(spelling)));
+
+	test.each(['text', 'json'] as const)(
+		'a %s event: an escaped or cut secret is redacted',
+		(format) => {
+			// Control: unredacted, the logger's line holds the secret only in an ESCAPED or CUT
+			// spelling — a literal match over the rendered line could not find it.
+			const raw = format === 'json' ? renderJson(hostileEvent) : renderLine(hostileEvent);
+			expect(raw.includes(HOSTILE_SECRET)).toBe(false);
+			expect(leakedSpellings([raw]).length).toBeGreaterThan(0);
+			const lines = capture(format, hostileEvent);
+			expect(lines.join('\n')).toContain('***');
+			expect(leakedSpellings(lines)).toEqual([]);
+		},
+	);
+});
 
 describe('install run files — the CLI prints no secret, whatever the channel (c)', () => {
 	test('--plan with every secret through the environment prints none', () => {

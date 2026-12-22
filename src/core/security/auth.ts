@@ -36,6 +36,7 @@
 import { config } from '../../config/config.ts';
 import { isJsonbStorableText } from '../db/json_codec.ts';
 import { sql } from '../db/postgres.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { ARGON2_OPTIONS, needsPasswordRehash } from './argon2_params.ts';
 import { MIGRATE_PASSWORDS_COMMAND } from './legacy_password_command.ts';
 import {
@@ -155,7 +156,7 @@ async function rehashStoredPassword(
 		const { withTransaction } = await import('../db/postgres.ts');
 		await withTransaction(() => rewriteIfUnchanged(userId, storedHash, plaintext));
 	} catch (error) {
-		console.error(`[auth] password cost upgrade threw for user_id=${String(userId)}:`, error);
+		reportDegraded('auth', 'password_rehash_failed', error);
 	}
 }
 
@@ -244,7 +245,7 @@ export async function normalizeTiming(password: string): Promise<void> {
 	try {
 		await Bun.password.verify(password, await decoyHash());
 	} catch {
-		// never throws in practice; a decoy failure must not change the outcome
+		// swallow:cleanup decoy verify failure must not alter timing or login outcome
 	}
 }
 
@@ -476,7 +477,7 @@ function warnMissingActiveAccountDatum(username: string, userId: number): void {
 				`auth: ${String(rows[0]?.absent ?? '?')} user record(s) on this installation carry no dd131 'Active account' datum. They are not UN-deactivatable — an operator deactivates one by CREATING the datum as No, and the refusal then applies immediately like any other — but the flag cannot be flipped on a form field that renders empty, so in practice nobody discovers the control. Stamp them Yes and the deactivation path becomes a one-click flip.`,
 			);
 		} catch (error) {
-			console.error('auth: could not count dd131-less user records:', error);
+			reportDegraded('auth', 'active_account_census_failed', error);
 		}
 	})();
 }
@@ -562,9 +563,7 @@ async function resolveLoginCandidate(request: {
 	// back (releaseLoginAttempt).
 	if (!reserveLoginAttempt(throttleKey, accountKey, sourceKey)) {
 		// Same ambiguous message: lockout must not confirm the account exists.
-		// (No PHP twin — v6 had no throttle. Logged anyway: a lockout is exactly
-		// the event an operator reviewing the audit trail wants to see.)
-		await logLoginActivity('deny', 'Too many failed attempts (throttled)', username, clientIp);
+		// SEC7-066: avoid unbounded matrix_activity write amplification per locked retry.
 		return { ...refusal, reserved: false };
 	}
 
@@ -813,9 +812,11 @@ async function refuseHeldLogin(attempt: {
 }): Promise<LoginResult> {
 	// no address → the ONE shared held bucket (it refuses nothing, so sharing it locks no one)
 	const heldKey = sourceThrottleKey('login_held', attempt.clientIp) ?? LOGIN_HELD_NO_ADDRESS_KEY;
-	if (reserveAttempts([{ key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS }]))
+	// SEC7-065 / SEC7-066: only log held denials while below the source ceiling.
+	if (reserveAttempts([{ key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS }])) {
 		await normalizeTiming(attempt.password);
-	await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
+		await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
+	}
 	return { ok: false, message: MAINTENANCE_MESSAGE };
 }
 

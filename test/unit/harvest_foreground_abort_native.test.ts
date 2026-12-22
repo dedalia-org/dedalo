@@ -329,6 +329,11 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 		count: 2,
 		reason: 'import + preview_url: fetches and parses a page',
 	},
+	'tools/tool_import_dedalo_csv/server/index.ts': {
+		count: 3,
+		reason:
+			'SEC7-039: get_csv_files, validate_files, and import_files readCsvRows abort CSV worker parsing when caller disconnects (read-only parse before any writes)',
+	},
 };
 
 /** How many times each production file names `pattern`, comments aside. */

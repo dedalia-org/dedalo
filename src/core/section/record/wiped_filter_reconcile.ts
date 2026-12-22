@@ -57,10 +57,11 @@ import { absorbComponentItemIds, readMatrixKeyForUpdate } from '../../db/matrix_
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { readTimeMachineHistory } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { requireReconcileActor } from '../../ontology/apply_actor.ts';
 import {
+	findRecordTable,
 	getComponentFilterTipo,
-	getMatrixTableFromTipo,
 	listSectionNodes,
 } from '../../ontology/resolver.ts';
 import type {
@@ -180,7 +181,7 @@ function scopeSet(scope: readonly string[] | undefined): ReadonlySet<string> | n
 async function siteOf(sectionTipo: string): Promise<FilterSite | null> {
 	const filterTipo = await getComponentFilterTipo(sectionTipo);
 	if (filterTipo === null) return null;
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	const storage = await mainStorage(filterTipo);
 	if (table === null || storage === null || !MATRIX_TABLE_ALLOWLIST.includes(table)) return null;
 	return { table, sectionTipo, filterTipo, column: storage.column };
@@ -270,8 +271,16 @@ async function namedProjectExists(
 ): Promise<boolean> {
 	const locator = item as Record<string, unknown> | null;
 	if (locator?.section_tipo !== projectsTipo) return true;
-	const id = Number(canonicalizeStoredSectionId(locator.section_id as never));
-	if (!Number.isInteger(id)) return false;
+	const canonical = canonicalizeStoredSectionId(locator.section_id);
+	if (
+		typeof canonical !== 'number' ||
+		!Number.isSafeInteger(canonical) ||
+		canonical <= 0 ||
+		canonical > 2_147_483_647
+	) {
+		return false;
+	}
+	const id = canonical;
 	// table allowlisted by the caller; tipo/id bound.
 	const rows = (await sql.unsafe(
 		`SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 LIMIT 1`,
@@ -283,7 +292,7 @@ async function namedProjectExists(
 /** Whether every project a filter value names has a record. */
 async function projectsExist(value: readonly unknown[]): Promise<boolean> {
 	const projectsTipo = config.features.filterSectionTipo;
-	const table = await getMatrixTableFromTipo(projectsTipo);
+	const table = await findRecordTable(projectsTipo);
 	if (table === null || !MATRIX_TABLE_ALLOWLIST.includes(table)) return false;
 	for (const item of value) {
 		if (!(await namedProjectExists(table, projectsTipo, item))) return false;
@@ -366,23 +375,34 @@ async function dryStatusOf(preWipe: unknown[] | null): Promise<WipedFilterStatus
  * on a write, `changed` when the signature was gone behind the lock, `failed`
  * (with its code) when the restore threw — the run goes on either way.
  */
+async function attemptRestore(
+	site: FilterSite,
+	sectionId: number,
+	preWipe: unknown[],
+	actor: Principal,
+): Promise<{ kind: 'ok'; restored: boolean } | { kind: 'failed'; error: unknown }> {
+	try {
+		return { kind: 'ok', restored: await restoreWipedFilterKey(site, sectionId, preWipe, actor) };
+	} catch (error) {
+		return { kind: 'failed', error };
+	}
+}
+
 async function applyRestore(
 	site: FilterSite,
 	match: WipedFilterMatch,
 	preWipe: unknown[],
 	actor: Principal,
 ): Promise<void> {
-	try {
-		match.restored = await restoreWipedFilterKey(site, match.section_id, preWipe, actor);
+	const outcome = await attemptRestore(site, match.section_id, preWipe, actor);
+	if (outcome.kind === 'ok') {
+		match.restored = outcome.restored;
 		if (!match.restored) match.status = 'changed';
-	} catch (error) {
-		console.error(
-			`${WIPED_FILTER_PROJECTS}: restore of ${site.sectionTipo}/${match.section_id} ${site.filterTipo} failed:`,
-			error,
-		);
-		match.status = 'failed';
-		match.error = failureCode(error);
+		return;
 	}
+	reportDegraded('wiped_filter_reconcile', 'restore.failed', outcome.error);
+	match.status = 'failed';
+	match.error = failureCode(outcome.error);
 }
 
 /** Judge (and on apply, restore) one matched key. */

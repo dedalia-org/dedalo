@@ -256,12 +256,14 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 		"WRITES NO DATA — the session/state isolation preload: it makes ONE mkdtemp scratch dir under the OS temp dir for the run's session store and state file and removes it at the run's end (test/helpers/run_end.ts). It sets environment seams and holds no database connection; the sqlite store it points at is that scratch dir's.",
 	'test/helpers/media_index_union_race_child.ts':
 		'WRITES NO SUITE DATA — the child process of media_index_union_race_native: it writes only signal files and the media-index marker store under the temp base the PARENT gate created (overrideMediaIndexBaseForTests accepts temp paths only), through the real door. No database connection.',
+	'test/helpers/shell_drill.ts':
+		"WRITES NO DATA — the shell drill harness (code-quality plan Q9.2): it writes its stubs, wrappers, injection rules and call log under the CALLER's scratch root (a required argument: the caller removes it), then runs a TRACKED shell script against the caller's scratch tree. Filesystem only; it holds no database connection and never opens one.",
 	'test/helpers/power_loss_model.ts':
 		"WRITES NO DATA OF ITS OWN — the power-cut model SPIES node:fs: its only writes are the spies FORWARDING the code under test's own rename/unlink to the real fs (recording them to model the page cache). It decides no path and holds no database connection; what the spied writer writes is that writer's business, under its own gate's scratch root.",
 };
 
 /** PINNED, EXACT: a row added or removed edits this literal in the same commit. */
-const EXEMPT_WRITERS_COUNT = 26;
+const EXEMPT_WRITERS_COUNT = 27;
 
 /**
  * Files whose DATABASE writes are not test data, each with the reason — the `db`
@@ -271,6 +273,8 @@ const EXEMPT_WRITERS_COUNT = 26;
 const EXEMPT_DB_WRITERS: Readonly<Record<string, string>> = {
 	'src/core/test_data/test_database_marker.ts':
 		'THE GUARD ITSELF — it is the only writer of the marker row, and a guard that guarded itself could never be written the first time.',
+	'test/helpers/matrix_table_brand_census.ts':
+		'WRITES NO DATA — a STATIC AST analyser (the table-identifier brand census shared by sql_confinement_tripwire Q5.1): it reads source text and holds no database connection. Its `TABLE_POSITION` regex NAMES the SQL keyword (`TRUNCATE`) it looks for in other files, which is what the seam scan matches.',
 	'test/helpers/matrix_writer_closure.ts':
 		'WRITES NO DATA — a STATIC analyser (the write-path census shared by write_obligations and tool_lossless_writeback): it reads source text and holds no database connection. Its `PSQL_MATRIX_DML` regex NAMES the SQL keywords (`TRUNCATE`, `INSERT INTO`…) it looks for in other files, which is what the seam scan matches.',
 	'test/helpers/observer_reconcile_poison_preload.ts':
@@ -278,7 +282,7 @@ const EXEMPT_DB_WRITERS: Readonly<Record<string, string>> = {
 	'test/helpers/suite_mariadb.ts':
 		"ITS SQL RUNS ON THE SUITE'S OWN MARIADB, never Postgres: the CREATE/DROP TABLE and INSERT INTO text is provisioning and scratch-table DDL sent to a server this file started and marked (`.dedalo_test_mariadb`, the `dedalo_test_mariadb_marker` rows), over a unix socket with --skip-networking. It holds no Postgres connection; its own law is test/unit/suite_mariadb_target_native.test.ts (PUB-05).",
 };
-const EXEMPT_DB_WRITERS_COUNT = 4;
+const EXEMPT_DB_WRITERS_COUNT = 5;
 
 /**
  * What the db-exempt files (but the marker module, the table's one writer) MAY reach
@@ -2289,7 +2293,7 @@ function sqlPoolSites(): string[] {
 	for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, POOL_SCAN_ROOT) })) {
 		if (match.endsWith('.test.ts')) continue;
 		const file = `${POOL_SCAN_ROOT}/${match}`;
-		// Comments describe the rule (core/db/postgres.ts's T1 header names `new SQL(...)`
+		// Comments describe the rule (core/db/pool.ts's T1 header names `new SQL(...)`
 		// in prose); only real constructor calls are pools.
 		const source = stripComments(read(file));
 		const lines = source.split('\n');
@@ -2304,10 +2308,10 @@ type PoolVerdict = 'marker-guarded' | 'read-only' | 'PENDING';
 
 /** Keyed by FILE — a file's pools share a purpose and a guard. */
 const POOL_VERDICTS: Readonly<Record<string, { verdict: PoolVerdict; reason: string }>> = {
-	'src/core/db/postgres.ts': {
+	'src/core/db/pool.ts': {
 		verdict: 'marker-guarded',
 		reason:
-			'THE matrix pool. Every test-data writer that reaches it calls assertTestDatabase() before its first write (rule 1 above), and the suite is repointed by test/preload/test_database.ts. This is the guard the other pools are measured against.',
+			'THE matrix pool (behind the core/db/postgres.ts facade). Every test-data writer that reaches it calls assertTestDatabase() before its first write (rule 1 above), and the suite is repointed by test/preload/test_database.ts. This is the guard the other pools are measured against.',
 	},
 	'src/ai/rag/vector_store.ts': {
 		verdict: 'marker-guarded',
@@ -2335,7 +2339,7 @@ describe('rule 4 — every SQL pool the process can open is classified', () => {
 			sites.length,
 			'no `new SQL(` site found in src/ — the scan is broken',
 		).toBeGreaterThanOrEqual(3);
-		expect(files).toContain('src/core/db/postgres.ts');
+		expect(files).toContain('src/core/db/pool.ts');
 		expect(files).toContain('src/ai/rag/vector_store.ts');
 	});
 
@@ -2371,7 +2375,7 @@ describe('rule 4 — every SQL pool the process can open is classified', () => {
 	test('a marker-guarded pool really names its guard', () => {
 		// The verdict is a claim about the source; check it rather than trust it.
 		const guards: Readonly<Record<string, string>> = {
-			'src/core/db/postgres.ts': 'assertTestDatabase',
+			'src/core/db/pool.ts': 'assertTestDatabase',
 			'src/ai/rag/vector_store.ts': 'assertTestRagDatabase',
 		};
 		for (const [file, symbol] of Object.entries(guards)) {
@@ -2775,11 +2779,20 @@ describe('rule 9 — a bun test run without the preload opens no database', () =
 		}
 	}, 60_000);
 
-	test('the side pools refuse unarmed too: the vector store (built at import) and a MariaDB target', () => {
+	test('the side pools refuse unarmed too: the vector store (lazy on first use) and a MariaDB target', () => {
+		const ragIdle = runOutsideRepo(
+			null,
+			FALLBACK_DB,
+			`const { closeRagPool } = await import(${JSON.stringify(join(REPO_ROOT, 'src/ai/rag/vector_store.ts'))}); await closeRagPool(); console.log('IMPORTED LAZILY');`,
+		);
+		expect(ragIdle.out).toContain('IMPORTED LAZILY');
+		expect(ragIdle.out).not.toContain('REFUSING to open vector database');
+		expect(ragIdle.out).not.toContain('CONNECTED TO');
+		expect(ragIdle.exit).toBe(0);
 		const rag = runOutsideRepo(
 			null,
 			FALLBACK_DB,
-			`await import(${JSON.stringify(join(REPO_ROOT, 'src/ai/rag/vector_store.ts'))}); console.log('CONNECTED TO rag');`,
+			`const { __test } = await import(${JSON.stringify(join(REPO_ROOT, 'src/ai/rag/vector_store.ts'))}); __test.ragPool(); console.log('CONNECTED TO rag');`,
 		);
 		expect(rag.out).toContain("REFUSING to open vector database '");
 		expect(rag.out).not.toContain('CONNECTED TO');

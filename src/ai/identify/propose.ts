@@ -105,6 +105,7 @@ import type {
 } from '../../core/identify/types.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
+import { isRagEnabled } from '../api/settings.ts';
 import {
 	aggregateCategorical,
 	DEFAULT_CHARACTERIZE_TOP_K,
@@ -119,7 +120,6 @@ import {
 	multimodalConfigFromEnv,
 } from '../rag/multimodal_config.ts';
 import { ObjectRetrieval } from '../rag/object_retrieval.ts';
-import { isRagEnabled } from '../rag/rag_enabled.ts';
 import type { Candidate } from '../rag/types.ts';
 
 /**

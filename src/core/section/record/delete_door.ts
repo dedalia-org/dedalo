@@ -127,9 +127,25 @@ function assertEngineOptionsApply(request: RecordDeleteRequest): void {
 
 /** Step 1's question: a registry-record removal (a TLD uninstall)? */
 async function isRegistryCascade(request: RecordDeleteRequest): Promise<boolean> {
-	if (request.mode !== 'delete_record') return false;
 	const { ONTOLOGY_MAIN_SECTIONS } = await import('../../ontology/ontology_delete.ts');
-	return ONTOLOGY_MAIN_SECTIONS.has(request.sectionTipo);
+	if (!ONTOLOGY_MAIN_SECTIONS.has(request.sectionTipo)) return false;
+	// SEC7-016 / SEC7-023: delete_data on ontology-main sections (hierarchy1 /
+	// ontology35) would wipe registry metadata without cascading or checking
+	// global-admin + sole-declarer ownership guards. Refuse outright.
+	if (request.mode !== 'delete_record') {
+		if (!request.principal.isGlobalAdmin) {
+			throw new DedaloError('perm.denied', {
+				message: 'delete: ontology-main delete_data requires global admin and is disabled',
+				coordinates: { section_tipo: request.sectionTipo, operation: 'delete_data_ontology_main' },
+			});
+		}
+		throw new DedaloError('request.invalid_options', {
+			message: 'delete: delete_data is not allowed on ontology-main sections; use delete_record',
+			publicMessage: 'delete_data is not allowed on ontology registry sections; use delete_record',
+			coordinates: { section_tipo: request.sectionTipo, operation: 'delete_data_ontology_main' },
+		});
+	}
+	return true;
 }
 
 /**

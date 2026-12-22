@@ -83,9 +83,11 @@ import { recordConfigStamp, treeConfigKeys } from '../section_record/machine_nam
 import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
-import { getPermissions } from '../security/permissions.ts';
-import { scopeRecords } from '../security/record_scope.ts';
+import { getPermissions, getSectionPermissions } from '../security/permissions.ts';
+import { principalCanAccessRecord, rowScopeFor, scopeRecords } from '../security/record_scope.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
+import { redactStoredSlice } from '../security/secret_value.ts';
 import { batchDescriptorFlags, fetchNodeInfo, type NodeLocator } from './node_repository.ts';
 import {
 	getDdoValueByLocator,
@@ -372,6 +374,55 @@ interface CountGroupResult {
  * node identity (bounded 1000). Result shape mirrors count_data_group_by with the
  * label-enriched totals_group.
  */
+async function filterReadableTargetSections(
+	principal: Principal | undefined,
+	targetSections: string[] | 'all',
+): Promise<string[] | 'all'> {
+	if (principal === undefined || targetSections === 'all') return targetSections;
+	const kept: string[] = [];
+	for (const st of targetSections) {
+		if ((await getSectionPermissions(principal, st)) >= 1) kept.push(st);
+	}
+	return kept;
+}
+
+function groupFilterPrincipal(
+	principal: Principal | undefined,
+	targetSections: string[] | 'all',
+): Principal | null {
+	if (targetSections !== 'all' || principal === undefined || principal.isGlobalAdmin) {
+		return null;
+	}
+	return principal;
+}
+
+async function isReadableGroup(principal: Principal | null, sectionTipo: string): Promise<boolean> {
+	if (principal === null) return true;
+	return (await getSectionPermissions(principal, sectionTipo)) >= 1;
+}
+
+async function buildCountTotalsGroup(
+	counted: { total: number; totals_group?: { key: string[]; value: number }[] },
+	filterPrincipal: Principal | null,
+): Promise<CountGroupResult> {
+	let total = 0;
+	const totalsGroup: { key: string; label: string | null; value: number }[] = [];
+	const groups = counted.totals_group ?? [];
+	for (const group of groups) {
+		const key = group.key[0] ?? '';
+		if (!(await isReadableGroup(filterPrincipal, key))) continue;
+		// The pointing section's label in the REQUEST application lang, through
+		// the one ontology label chain (labels.ts resolveLabel: requested →
+		// equivalent → label-fallback lang → …), null when the node has none
+		// (T2 THES-06: it used to be pinned to the install's label-fallback
+		// lang, so every user read the group names in one language). S2-27:
+		// the cached canonical label module, not a raw per-call query.
+		totalsGroup.push({ key, label: await labelByTipo(key), value: group.value });
+		total += group.value;
+	}
+	return { total: filterPrincipal === null ? counted.total : total, totals_group: totalsGroup };
+}
+
 export async function getCountDataGroupBy(
 	sectionTipo: string,
 	sectionId: number,
@@ -388,6 +439,7 @@ export async function getCountDataGroupBy(
 	const targets: { section_tipo: string; section_id: number }[] = [
 		{ section_tipo: sectionTipo, section_id: sectionId },
 	];
+	const principal = currentPrincipal();
 	if (ddoEntry.show_data !== undefined) {
 		const cacheKey = `${sectionTipo}_${sectionId}`;
 		let records = resolvedChildCache.get(cacheKey);
@@ -397,8 +449,20 @@ export async function getCountDataGroupBy(
 			if (resolvedChildCache.size >= 1000) resolvedChildCache.clear();
 			memoizeDataReadAt(resolvedChildCache, cacheKey, records, generation);
 		}
-		for (const record of records) {
-			targets.push({ section_tipo: record.section_tipo, section_id: record.section_id });
+		// SEC7-092: never serve another principal's scoped descendants from cache;
+		// scope descendants per requesting principal before counting references.
+		const scopedRecords =
+			principal === undefined || records.length === 0
+				? records
+				: await scopeRecords(
+						principal,
+						records.map((r) => ({
+							section_tipo: r.section_tipo,
+							section_id: Number(r.section_id),
+						})),
+					);
+		for (const record of scopedRecords) {
+			targets.push({ section_tipo: record.section_tipo, section_id: Number(record.section_id) });
 		}
 	}
 
@@ -407,23 +471,24 @@ export async function getCountDataGroupBy(
 		section_tipo: target.section_tipo,
 		section_id: target.section_id,
 	}));
+	// SEC7-092: filter pointing sections to those the principal can read and apply rowScopeFor.
+	const allowedSectionTipos = await filterReadableTargetSections(
+		principal,
+		indexConfig.targetSections,
+	);
+	if (Array.isArray(allowedSectionTipos) && allowedSectionTipos.length === 0) {
+		return { total: 0, totals_group: [] };
+	}
+	const scope = principal === undefined ? undefined : rowScopeFor(principal);
 	const counted = await countInverseReferences(filterLocators, {
 		groupBy: ['section_tipo'],
-		sectionTipos: indexConfig.targetSections,
+		sectionTipos: allowedSectionTipos,
+		...(scope === undefined ? {} : { scope }),
 	});
-
-	const totalsGroup: { key: string; label: string | null; value: number }[] = [];
-	for (const group of counted.totals_group ?? []) {
-		const key = group.key[0] ?? '';
-		// The pointing section's label in the REQUEST application lang, through
-		// the one ontology label chain (labels.ts resolveLabel: requested →
-		// equivalent → label-fallback lang → …), null when the node has none
-		// (T2 THES-06: it used to be pinned to the install's label-fallback
-		// lang, so every user read the group names in one language). S2-27:
-		// the cached canonical label module, not a raw per-call query.
-		totalsGroup.push({ key, label: await labelByTipo(key), value: group.value });
-	}
-	return { total: counted.total, totals_group: totalsGroup };
+	return buildCountTotalsGroup(
+		counted,
+		groupFilterPrincipal(principal, indexConfig.targetSections),
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -444,6 +509,36 @@ function readItemsFromRecord(
 		Record<string, unknown>[]
 	> | null;
 	return bag?.[tipo] ?? [];
+}
+
+/** SEC7-093: check section + record read access for a portal/autocomplete_hi target locator. */
+async function canReadPortalLocator(
+	principal: Principal | undefined,
+	loc: NodeLocator,
+): Promise<boolean> {
+	if (
+		principal === undefined ||
+		typeof loc?.section_tipo !== 'string' ||
+		loc.section_id === undefined
+	) {
+		return true;
+	}
+	const sid = Number(loc.section_id);
+	if ((await getSectionPermissions(principal, loc.section_tipo)) < 1) return false;
+	if (!Number.isInteger(sid)) return false;
+	return principalCanAccessRecord(loc.section_tipo, sid, principal, 'read');
+}
+
+/** Resolve portal/autocomplete_hi locators, skipping targets the caller may not read. */
+async function resolveAuthorizedPortalValues(items: Record<string, unknown>[]): Promise<unknown[]> {
+	const principal = currentPrincipal();
+	const values: unknown[] = [];
+	for (const locator of items) {
+		const loc = locator as NodeLocator;
+		if (!(await canReadPortalLocator(principal, loc))) continue;
+		values.push(await getTermByLocator(loc, currentDataLang(), true));
+	}
+	return values;
 }
 
 /**
@@ -512,15 +607,13 @@ async function getComponentDataLang(
 		return await svgElementUrl(tipo, sectionTipo, sectionId);
 	}
 
-	// format_component_data: portal/autocomplete_hi → resolve locators to strings.
+	// SEC7-093: portal/autocomplete_hi → resolve locators only when target section + record are readable.
 	if (model === 'component_portal' || model === 'component_autocomplete_hi') {
-		const values: unknown[] = [];
-		for (const locator of items) {
-			values.push(await getTermByLocator(locator as NodeLocator, currentDataLang(), true));
-		}
-		return values;
+		return resolveAuthorizedPortalValues(items);
 	}
-	return items;
+	// SEC7-093: unconditionally redact secretValue models.
+	const redacted = await redactStoredSlice(tipo, items);
+	return Array.isArray(redacted) ? redacted : [];
 }
 
 /**
@@ -540,7 +633,9 @@ async function relatedInverseReferences(
 ): Promise<RelatedReference[]> {
 	const node = await getNode(tipo);
 	if (getRelationTypeRel(node?.properties ?? null) === RELATED_UNIDIRECTIONAL) return [];
-	return getReferences(tipo, sectionTipo, sectionId);
+	const principal = currentPrincipal();
+	const scope = principal === undefined ? undefined : rowScopeFor(principal);
+	return getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope });
 }
 
 /**
@@ -663,9 +758,36 @@ async function childKinds(
 ): Promise<{ descriptor: boolean; nd: boolean }> {
 	const kinds = { descriptor: false, nd: false };
 	if (children.length === 0) return kinds;
-	chargeRequestBudget(Math.ceil(children.length / CHILD_FLAGS_PER_UNIT), 'ts_object.link_children');
-	for (let start = 0; start < children.length; start += CHILD_FLAG_CHUNK) {
-		const chunk = children.slice(start, start + CHILD_FLAG_CHUNK) as NodeLocator[];
+	// SEC7-094: scope childAddresses to records the principal can read before
+	// probing relation->is_descriptor flags.
+	const principal = currentPrincipal();
+	let visibleChildren = children;
+	if (principal !== undefined) {
+		const candidates: { section_tipo: string; section_id: number }[] = [];
+		const sectionAllowed = new Map<string, boolean>();
+		for (const child of children) {
+			if (typeof child.section_tipo !== 'string' || child.section_id === undefined) continue;
+			let ok = sectionAllowed.get(child.section_tipo);
+			if (ok === undefined) {
+				ok = (await getSectionPermissions(principal, child.section_tipo)) >= 1;
+				sectionAllowed.set(child.section_tipo, ok);
+			}
+			if (ok) {
+				candidates.push({
+					section_tipo: child.section_tipo,
+					section_id: Number(child.section_id),
+				});
+			}
+		}
+		visibleChildren = candidates.length > 0 ? await scopeRecords(principal, candidates) : [];
+		if (visibleChildren.length === 0) return kinds;
+	}
+	chargeRequestBudget(
+		Math.ceil(visibleChildren.length / CHILD_FLAGS_PER_UNIT),
+		'ts_object.link_children',
+	);
+	for (let start = 0; start < visibleChildren.length; start += CHILD_FLAG_CHUNK) {
+		const chunk = visibleChildren.slice(start, start + CHILD_FLAG_CHUNK) as NodeLocator[];
 		const flags = await batchDescriptorFlags(chunk);
 		for (const locator of chunk) {
 			const flag = flags.get(`${locator.section_tipo}_${locator.section_id}`);
@@ -1148,8 +1270,24 @@ async function resolveModelValue(
 		return '';
 	}
 
+	const principal = currentPrincipal();
 	const values: string[] = [];
 	for (const locator of locators) {
+		// SEC7-093: enforce target section grant and record scope for 'M' badge reads.
+		if (
+			principal !== undefined &&
+			typeof locator?.section_tipo === 'string' &&
+			locator.section_id !== undefined
+		) {
+			const sid = Number(locator.section_id);
+			if (
+				(await getSectionPermissions(principal, locator.section_tipo)) < 1 ||
+				!Number.isInteger(sid) ||
+				!(await principalCanAccessRecord(locator.section_tipo, sid, principal, 'read'))
+			) {
+				continue;
+			}
+		}
 		const tipos = await targetTiposShown(locator, showMap.tipos);
 		const value = await getDdoValueByLocator(locator, tipos, showMap.fieldsSeparator, lang);
 		if (value !== '') values.push(value);

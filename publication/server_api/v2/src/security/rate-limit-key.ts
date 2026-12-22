@@ -83,10 +83,12 @@ function ipv6Network(hextets: number[], prefix: number): string {
 
 /** The canonical bucket key for one caller identity (see the module header). */
 export function rateLimitKey(ip: string, ipv6Prefix: number): string {
-	const ipv4 = parseIpv4(ip);
+	const zoneAt = ip.indexOf('%');
+	const bare = zoneAt === -1 ? ip : ip.slice(0, zoneAt);
+	const ipv4 = parseIpv4(bare);
 	if (ipv4) return ipv4.join('.');
 
-	const hextets = ip.includes(':') ? parseIpv6(ip) : null;
+	const hextets = bare.includes(':') ? parseIpv6(bare) : null;
 	if (!hextets) return ip;
 
 	return mappedIpv4(hextets) ?? ipv6Network(hextets, ipv6Prefix);

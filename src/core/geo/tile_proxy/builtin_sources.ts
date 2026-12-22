@@ -87,7 +87,7 @@
  * built-in is the way to show that map).
  */
 
-import { trimEndChars } from '../../concepts/linear_text.ts';
+import { trimEndChars } from '../../../config/linear_text.ts';
 import { bareHost } from '../../harvest/follow.ts';
 import { type MapSourceBody, validateMapSource } from '../map_source.ts';
 

@@ -44,6 +44,7 @@ import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { type DataItem, EmissionContext } from '../../src/core/resolve/component_data.ts';
+import { readComponentData } from '../../src/core/section/read.ts';
 import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
 import type { ExternalErrorKind, ExternalRowView } from '../../src/external/api/types.ts';
 import { resetBreakerForOrigin } from '../../src/external/breaker.ts';
@@ -61,6 +62,8 @@ const ORIGIN = `https://${HOST}`;
 const SECTION = 'test3';
 const COMPONENT = 'test215';
 const REMOTE_ID = '000848571';
+/** A test3 record id no fixture creates: the null-record search-mode read addresses it. */
+const MISSING_RECORD = '000999999991';
 
 const AUTHORS_ROW = {
 	id: REMOTE_ID,
@@ -403,25 +406,44 @@ describe('the empty shape is the SAME in every mode (the v6 split is gone)', () 
 });
 
 describe('the KEPT search-mode guards (generic, not artifacts of the old misroute)', () => {
-	// read.ts:750 and read_facade.ts:178 name component_external as an EXAMPLE of
-	// a model whose client search render reads `data.entries[0]` unguarded
-	// (render_search_component_external.js:178). They guarantee a main item with
-	// entries:[] for ANY model in search mode, and they run BEFORE any per-model
-	// dispatch — so the emit-hook rewrite neither needs nor changes them. These
-	// pin that the guarantee still holds, and that the source files still say so.
-	const readSource = Bun.file(new URL('../../src/core/section/read.ts', import.meta.url));
+	// component_external is the EXAMPLE of a model whose client search render reads
+	// `data.entries[0]` unguarded (render_search_component_external.js:178). Two guards
+	// answer it a main item with entries:[] in search mode, BEFORE any per-model
+	// dispatch — so the emit-hook rewrite neither needs nor changes them:
+	//   - get_data: read.ts relationNoRecord, the no-record answer of the paged_portal
+	//     and paired_frame strategies (option_list, computed_children and literal answer
+	//     a missing record their own way);
+	//   - resolve_data: read_facade.ts, the component's OWN item unshifted.
 	const facadeSource = Bun.file(new URL('../../src/core/section/read_facade.ts', import.meta.url));
 
-	test('the search-mode blank-item guarantee is still stated where it is enforced', async () => {
-		const text = await readSource.text();
-		expect(text).toContain('render_search_component_external');
-		// The guarantee itself: a search-mode source with a null record answers an
-		// item with entries:[] rather than nothing. Since 2026-11-03 the
-		// producers answer {items, nodes} (the element-node registry rides with
-		// the items), so the item array may be wrapped by `bareData(…)`.
-		expect(text).toMatch(
-			/if \(\(source\.mode \?\? 'edit'\) === 'search'\) \{\s*\n\s*return (?:bareData\()?\[buildDataItem\(/,
+	test('the search-mode blank-item guarantee holds: a null record still answers the own item', async () => {
+		// The guarantee itself, as an OUTCOME (it was a regex over read.ts until the
+		// get_data strategy table moved it into relationNoRecord, 2026-12-20): a
+		// search-mode get_data whose source addresses NO record answers the component's
+		// own item with entries:[] — found by the client's own three-part lookup
+		// (component_common.js: tipo, section_tipo, String(section_id)), so section_id is
+		// echoed VERBATIM, leading zeros kept.
+		const read = (mode: string) =>
+			readComponentData({
+				source: {
+					tipo: COMPONENT,
+					section_tipo: SECTION,
+					section_id: MISSING_RECORD,
+					lang: 'lg-nolan',
+					mode,
+				},
+			} as never);
+		const own = (await read('search')).filter(
+			(item) =>
+				item.tipo === COMPONENT &&
+				item.section_tipo === SECTION &&
+				String(item.section_id) === MISSING_RECORD,
 		);
+		expect(own).toHaveLength(1);
+		expect(own[0]?.entries).toEqual([]);
+		expect(own[0]?.mode).toBe('search');
+		// The contrast: outside search mode the same missing record answers nothing.
+		expect((await read('edit')).filter((item) => item.tipo === COMPONENT)).toEqual([]);
 	});
 
 	test("resolve_data still guarantees the component's OWN item", async () => {

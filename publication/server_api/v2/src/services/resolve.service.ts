@@ -70,7 +70,7 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
-import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
+import { columnIsRecordKey, getTableColumns, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 import { chargeResult, chargeResultCost, estimateResultBytes } from '../security/request-budget';
@@ -289,6 +289,8 @@ export async function resolveRelations(
   lang?: string,
 ): Promise<Record<string, unknown>[]> {
   const relationMap = withImpliedPrefixes(parseRelationMap(relationMapRaw));
+  // SEC7-180: re-check cardinality AFTER implied dotted prefixes are expanded (prevents 3x bypass).
+  assertResolveCardinality(relationMap, 'resolve_relations');
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
   // the rows that come back", keyed by full path so resolveCells can re-derive its own
@@ -404,11 +406,17 @@ async function assertResolveTargets(db: string, map: RelationMap): Promise<void>
     if (target === 'auto') continue;
     const [table, column] = target.split('.', 2);
     await assertCallerTable(db, table, 'resolve_relations');
-    if (column !== undefined) await assertCallerColumn(db, table, column);
+    const colInfo = column !== undefined ? await assertCallerColumnExists(db, table, column) : undefined;
     // Every read but a match on a key column addresses the target's rows by section_id
-    // (fetchRowsByIds, fetchLastMatches): proven like the column (RCZ-201).
+    // (fetchRowsByIds, fetchLastMatches): proven BEFORE rejecting LOB types so RCZ-201
+    // still answers "has no section_id" for keyless tables like publication_schema.
     if (column === undefined || !(await columnIsRecordKey(db, table, column))) {
       await assertCallerRecordKey(db, table, 'resolve_relations');
+    }
+    if (colInfo !== undefined && LOB_MATCH_TYPES.has(colInfo.type.toLowerCase())) {
+      throw new ValidationError(
+        `resolve_relations target column "${table}.${colInfo.name}" has unsupported match type "${colInfo.type}"`,
+      );
     }
   }
 }
@@ -425,11 +433,30 @@ async function assertCallerRecordKey(db: string, table: string, parameter: strin
  * A grammar-only check let `informant.nosuch` reach the tally, where MariaDB's 1054 became a
  * logged 500 relation-resolution-failed — a client typo any anonymous caller could mint.
  */
-async function assertCallerColumn(db: string, table: string, column: string): Promise<void> {
+const LOB_MATCH_TYPES: ReadonlySet<string> = new Set([
+  'text',
+  'tinytext',
+  'mediumtext',
+  'longtext',
+  'blob',
+  'tinyblob',
+  'mediumblob',
+  'longblob',
+  'json',
+]);
+
+async function assertCallerColumnExists(
+  db: string,
+  table: string,
+  column: string,
+): Promise<{ name: string; type: string }> {
   validateColumnName(column);
-  if (!(await tableHasColumn(db, table, column))) {
+  const columns = await getTableColumns(db, table);
+  const info = columns.find(col => col.name === column);
+  if (!info) {
     throw new ValidationError(`resolve_relations target column "${table}.${column}" does not exist`);
   }
+  return info;
 }
 
 /**

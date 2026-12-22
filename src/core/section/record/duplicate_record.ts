@@ -125,7 +125,8 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
+import { isJsonObject } from '../../concepts/guards.ts';
 import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../../concepts/media.ts';
 import { isConsultationOnlySection, TM_NOTES_SECTION_TIPO } from '../../concepts/section.ts';
 import { isConvertibleSectionIdString, isSectionId } from '../../concepts/section_id.ts';
@@ -827,10 +828,13 @@ async function copyColumnKeys(
 			continue;
 		}
 		const stored = await copiedKeyValue(column, tipo, items, copy.claimed);
-		columnCopy[tipo] = stored;
-		if (Array.isArray(stored)) {
-			copy.copied.push({ column, tipo, items: stored as CopiedComponent['items'] });
+		// SEC7-105: drop non-array legacy/corrupt JSONB values instead of copying
+		// them outside unwritableCopiedTipos, touchedKeys, and Time Machine audit.
+		if (!Array.isArray(stored)) {
+			continue;
 		}
+		columnCopy[tipo] = stored;
+		copy.copied.push({ column, tipo, items: stored as CopiedComponent['items'] });
 	}
 	return columnCopy;
 }
@@ -1045,10 +1049,6 @@ function isRasterLayer(layer: unknown): layer is Record<string, unknown> {
 }
 
 /** A plain JSON object (not null, not an array). */
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** One layer-0 element with its `href`/`xlink:href` (whichever it carries) set to `url`. */
 function withElementHref(element: unknown, url: string): unknown {
 	if (!isJsonObject(element) || element.element !== 'image' || !isJsonObject(element.attr)) {
@@ -1307,7 +1307,7 @@ async function assertFrameTargetDuplicable(
 	assertSectionInWriteScope(target.sectionTipo, 'duplicateSectionRecord.remint');
 	// THE WRITE GRANT ON THE TARGET SECTION. The duplicate doors ask
 	// `getSectionPermissions(principal, sectionTipo) >= 2` on the HOST section
-	// and nothing else (api/handlers/dd_core_api.ts, ai/mcp/tools/fields_write.ts)
+	// and nothing else (api/handlers/dd_core_api/duplicate.ts, ai/mcp/tools/fields_write.ts)
 	// — no request naming a duplicate ever mentions the frame target's section,
 	// so the re-mint would otherwise MINT ROWS THERE for a curator holding level
 	// 1 (read-only) on it, or 0. Same shape the relation write path uses before

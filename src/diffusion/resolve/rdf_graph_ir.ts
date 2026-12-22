@@ -34,7 +34,7 @@
  */
 
 /** rdf:type, the only predicate the IR treats specially. */
-import { trimEndChars, trimLeadingZerosBeforeDigit } from '../../core/concepts/linear_text.ts';
+import { trimEndChars, trimLeadingZerosBeforeDigit } from '../../config/linear_text.ts';
 
 export const RDF_TYPE_URI = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 

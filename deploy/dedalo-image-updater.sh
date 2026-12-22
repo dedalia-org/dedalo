@@ -128,7 +128,7 @@ parse_args() {
 		case "$1" in
 			run | install-units | uninstall-units | print-units) VERB="$1"; shift ;;
 			--stack-dir | --user | --unit-dir | --systemctl)
-				[ "$#" -ge 2 ] && [ -n "$2" ] || usage
+				if [ "$#" -lt 2 ] || [ -z "$2" ]; then usage; fi
 				parse_value "$1" "$2"
 				shift 2
 				;;

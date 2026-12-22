@@ -52,6 +52,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -488,6 +489,20 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 			args: () => ['--release-sha256', ''],
 			sentence: '--release-sha256 without --release',
 		},
+		// P3-12: an empty --offline-bun (its variable unset) is refused — never a quiet download of
+		// what the operator asked to bring (the end-to-end leg below proves nothing is fetched).
+		{
+			name: 'an empty --offline-bun (its variable unset)',
+			args: () => [
+				'--offline-bun',
+				'',
+				'--release',
+				set.archive,
+				'--release-sha256',
+				set.archiveSha,
+			],
+			sentence: '--offline-bun was given empty',
+		},
 		{ name: '--wizard (retired)', args: () => ['--wizard'], sentence: '--wizard is retired' },
 		{
 			name: 'a non-https mirror',
@@ -506,6 +521,16 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 			expect(result.installer).toBeNull();
 		});
 	}
+
+	test('an empty --offline-bun downloads nothing (P3-12: the given-flag pattern)', () => {
+		const result = boot(
+			['--offline-bun', '', '--release', set.archive, '--release-sha256', set.archiveSha],
+			{ fixtures: set.fixtures },
+		);
+		expect(result.code).toBe(3);
+		expect(result.curl).toBe('');
+		expect(result.calls).toEqual([]);
+	});
 
 	// The bootstrap runs BEFORE host_packages: a minimal host without unzip or curl
 	// is refused naming the package, never a bare "unzip: not found" mid-run.
@@ -775,10 +800,12 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 		mkdirSync(bin);
 		const log = join(work, 'log');
 		// The verified Bun (root's, in the 0700 cache): records how it was called.
+		// … and the environment it saw (P2-5): HOME, a secret of root's, a proxy (allowed), a
+		// BUN_* steering variable (not allowed).
 		const bun = join(cache, 'bun-verified');
 		writeFileSync(
 			bun,
-			`#!/bin/sh\nprintf 'bun %s|%s\\n' "$*" "\${BUN_INSTALL_CACHE_DIR:-}" >> "${log}"\n`,
+			`#!/bin/sh\nprintf 'bun %s|%s|%s|%s|%s|%s\\n' "$*" "\${BUN_INSTALL_CACHE_DIR:-}" "\${HOME-unset}" "\${DEDALO_SECRET_PROBE-unset}" "\${https_proxy-unset}" "\${BUN_CONFIG_REGISTRY-unset}" >> "${log}"\n`,
 		);
 		chmodSync(bun, 0o755);
 		writeFileSync(
@@ -797,16 +824,27 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 		chmodSync(join(bin, 'getent'), 0o755);
 		chmodSync(join(bin, 'runuser'), 0o755);
 		chmodSync(join(bin, 'setsid'), 0o755);
-		const env = { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` };
+		// Root's environment: a secret, a proxy, a BUN_* variable — and a DEPS_QUIET carrying an
+		// argument (P2-6: only the plain mode sets it; the environment's never reaches an argv).
+		const env = {
+			PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+			DEDALO_SECRET_PROBE: 's3cret',
+			https_proxy: 'http://proxy.test:3128',
+			BUN_CONFIG_REGISTRY: 'http://registry.invalid/',
+			DEPS_QUIET: '--registry=http://registry.invalid/',
+		};
 		const done = lib(`install_deps "${bun}" "${tree}" 0 "${cache}" Linux ${PIN}`, env, work);
 		expect(done.code, done.stderr).toBe(0);
 		const shared = join(cache, 'bun-shared', PIN, 'bun');
 		const lines = readFileSync(log, 'utf8').trim().split('\n');
-		// A NEW session, waited for (setsid -w): no controlling terminal of root's (RCX-088)
+		// A NEW session, waited for (setsid -w): no controlling terminal of root's (RCX-088); under
+		// `env -i` with the allowlist (P2-5): a fixed PATH, the OWNER's home, the proxy — nothing else.
+		const ownerEnv =
+			'env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/operator https_proxy=http://proxy.test:3128';
 		expect(lines).toEqual([
-			`setsid -w runuser -u operator -- ${shared} install --frozen-lockfile --production --ignore-scripts`,
-			`runuser -u operator -- ${shared} install --frozen-lockfile --production --ignore-scripts`,
-			'bun install --frozen-lockfile --production --ignore-scripts|',
+			`setsid -w runuser -u operator -- ${ownerEnv} ${shared} install --frozen-lockfile --production --ignore-scripts`,
+			`runuser -u operator -- ${ownerEnv} ${shared} install --frozen-lockfile --production --ignore-scripts`,
+			'bun install --frozen-lockfile --production --ignore-scripts||/home/operator|unset|http://proxy.test:3128|unset',
 		]);
 		// The copy it runs is root's to replace, not the operator's: 0755 (others read and run it).
 		expect(statMode(shared)).toBe(0o755);
@@ -817,7 +855,7 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 		const own = lib(`install_deps "${bun}" "${tree}" 0 "${cache}" Darwin ${PIN}`, env, work);
 		expect(own.code, own.stderr).toBe(0);
 		expect(readFileSync(log, 'utf8')).toBe(
-			`bun install --frozen-lockfile --production --ignore-scripts|${cache}/bun-install-cache\n`,
+			`bun install --frozen-lockfile --production --ignore-scripts|${cache}/bun-install-cache|unset|s3cret|http://proxy.test:3128|http://registry.invalid/\n`,
 		);
 		// Not root: as before (its own HOME's cache), no runuser.
 		writeFileSync(log, '');
@@ -825,8 +863,159 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 			lib(`install_deps "${bun}" "${tree}" 1000 "${cache}" Linux ${PIN}`, env, work).code,
 		).toBe(0);
 		expect(readFileSync(log, 'utf8')).toBe(
-			'bun install --frozen-lockfile --production --ignore-scripts|\n',
+			'bun install --frozen-lockfile --production --ignore-scripts||unset|s3cret|http://proxy.test:3128|http://registry.invalid/\n',
 		);
+	});
+
+	test('an existing node_modules is never trusted for existing: the frozen install runs every time (P3-12)', () => {
+		const work = dir('partial');
+		const tree = join(work, 'checkout');
+		// A node_modules that LOOKS whole — a package.json and every dependency's own: the
+		// shortcut P3-12 removed trusted less than this. It proves nothing; the install runs.
+		mkdirSync(join(tree, 'node_modules', 'alpha'), { recursive: true });
+		writeFileSync(join(tree, 'package.json'), '{"dependencies":{"alpha":"1.0.0"}}\n');
+		writeFileSync(join(tree, 'node_modules', 'alpha', 'package.json'), '{"name":"alpha"}\n');
+		const cache = join(work, 'cache');
+		mkdirSync(cache);
+		const log = join(work, 'log');
+		const bun = join(cache, 'bun-verified');
+		writeFileSync(bun, `#!/bin/sh\nprintf 'bun %s\\n' "$*" >> "${log}"\n`);
+		chmodSync(bun, 0o755);
+		const done = lib(`install_deps "${bun}" "${tree}" 1000 "${cache}" Darwin ${PIN}`, {}, work);
+		expect(done.code, done.stderr).toBe(0);
+		expect(readFileSync(log, 'utf8')).toBe(
+			'bun install --frozen-lockfile --production --ignore-scripts\n',
+		);
+	});
+
+	test('what the always-run install DOES, measured with the real Bun (P3-12): a half-filled tree completed, transitives included; a whole one byte-identical; dev dependencies kept', () => {
+		// No registry: `file:` packages and their lockfile. a (production) → b (a's own
+		// dependency), d (development). The REAL Bun this suite runs on (.bun-version), through
+		// install_deps itself — the argv the installer actually runs, not a copy of it.
+		const work = dir('realbun');
+		const tree = join(work, 'checkout');
+		const pkg = (name: string, body: Record<string, unknown>) => {
+			mkdirSync(join(tree, 'pkgs', name), { recursive: true });
+			writeFileSync(
+				join(tree, 'pkgs', name, 'package.json'),
+				JSON.stringify({ name, version: '1.0.0', ...body }),
+			);
+		};
+		pkg('a', { dependencies: { b: 'file:../b' } });
+		pkg('b', {});
+		pkg('d', {});
+		writeFileSync(
+			join(tree, 'package.json'),
+			JSON.stringify({
+				name: 't',
+				version: '1.0.0',
+				dependencies: { a: 'file:./pkgs/a' },
+				devDependencies: { d: 'file:./pkgs/d' },
+			}),
+		);
+		const cache = join(work, 'cache');
+		mkdirSync(cache);
+		const env = { HOME: work };
+		// A developer's checkout: everything installed, dev dependencies included, lockfile written.
+		const first = Bun.spawnSync([process.execPath, 'install'], {
+			cwd: tree,
+			env: {
+				...env,
+				PATH: '/usr/bin:/bin',
+				BUN_INSTALL_CACHE_DIR: join(cache, 'bun-install-cache'),
+			},
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(first.exitCode, first.stderr.toString()).toBe(0);
+		const installed = (rel: string) => existsSync(join(tree, 'node_modules', rel, 'package.json'));
+		expect(['a', 'a/node_modules/b', 'd'].map(installed)).toEqual([true, true, true]);
+		// An install killed mid-way: a direct package's manifest and a transitive package gone.
+		rmSync(join(tree, 'node_modules', 'a', 'package.json'));
+		rmSync(join(tree, 'node_modules', 'a', 'node_modules', 'b'), { recursive: true });
+		const deps = `install_deps "${process.execPath}" "${tree}" 0 "${cache}" Darwin ${PIN}`;
+		const half = lib(deps, env, work);
+		expect(half.code, half.stderr).toBe(0);
+		expect(['a', 'a/node_modules/b', 'd'].map(installed), 'completed; dev kept').toEqual([
+			true,
+			true,
+			true,
+		]);
+		// Whole now: the run every later install makes changes nothing.
+		const snapshot = () =>
+			readdirSync(join(tree, 'node_modules'), { recursive: true, withFileTypes: true })
+				.filter((entry) => entry.isFile())
+				.map((entry) => {
+					const path = join(entry.parentPath, entry.name);
+					return `${path.slice(tree.length)} ${sha256File(path)}`;
+				})
+				.sort();
+		const before = snapshot();
+		const whole = lib(deps, env, work);
+		expect(whole.code, whole.stderr).toBe(0);
+		expect(snapshot()).toEqual(before);
+	});
+
+	test("the checkout owner's install FAILING is a failure (deps_failed), with its output shown", () => {
+		const work = dir('ownerfail');
+		const tree = join(work, 'checkout');
+		mkdirSync(tree);
+		const cache = join(work, 'cache');
+		mkdirSync(cache);
+		const bin = join(work, 'bin');
+		mkdirSync(bin);
+		const bun = join(cache, 'bun-verified');
+		writeFileSync(bun, '#!/bin/sh\necho "error: registry unreachable"\nexit 1\n');
+		chmodSync(bun, 0o755);
+		writeFileSync(
+			join(bin, 'getent'),
+			'#!/bin/sh\necho "operator:x:$2:$2::/home/operator:/bin/sh"\n',
+		);
+		writeFileSync(join(bin, 'runuser'), '#!/bin/sh\nshift 3\nexec "$@"\n');
+		writeFileSync(join(bin, 'setsid'), '#!/bin/sh\nshift\nexec "$@"\n');
+		// fapolicyd not running: the failure is named as the registry
+		writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 3\n');
+		for (const tool of ['getent', 'runuser', 'setsid', 'systemctl'])
+			chmodSync(join(bin, tool), 0o755);
+		const failed = lib(
+			`install_deps "${bun}" "${tree}" 0 "${cache}" Linux ${PIN}; echo "reached $?"`,
+			{ PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` },
+			work,
+		);
+		expect(failed.code).toBe(3);
+		expect(failed.stdout).not.toContain('reached');
+		expect(failed.stderr).toContain('error: registry unreachable');
+		expect(failed.stderr).toContain('bun install failed');
+	});
+
+	test('an owner the account database gives no home is refused before anything runs as it', () => {
+		const work = dir('nohome');
+		const tree = join(work, 'checkout');
+		mkdirSync(tree);
+		const cache = join(work, 'cache');
+		mkdirSync(cache);
+		const bin = join(work, 'bin');
+		mkdirSync(bin);
+		const log = join(work, 'log');
+		writeFileSync(log, '');
+		const bun = join(cache, 'bun-verified');
+		writeFileSync(bun, `#!/bin/sh\nprintf 'bun %s\\n' "$*" >> "${log}"\n`);
+		chmodSync(bun, 0o755);
+		writeFileSync(join(bin, 'getent'), '#!/bin/sh\necho "operator:x:$2:$2:::/bin/sh"\n');
+		for (const tool of ['runuser', 'setsid'])
+			writeFileSync(
+				join(bin, tool),
+				`#!/bin/sh\nprintf '${tool} %s\\n' "$*" >> "${log}"\nexit 0\n`,
+			);
+		for (const tool of ['getent', 'runuser', 'setsid']) chmodSync(join(bin, tool), 0o755);
+		const refused = lib(
+			`install_deps "${bun}" "${tree}" 0 "${cache}" Linux ${PIN}`,
+			{ PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` },
+			work,
+		);
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain('operator has no home directory');
+		expect(readFileSync(log, 'utf8')).toBe('');
 	});
 
 	test("root's installer Bun keeps no cache in /root/.bun (campaign C4 S4: the transpiler cache)", () => {

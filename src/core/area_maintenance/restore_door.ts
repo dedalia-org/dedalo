@@ -103,7 +103,10 @@
 
 import { dirname, join } from 'node:path';
 import { envSnapshot } from '../../config/env.ts';
+import { pgIdent, pgLiteral } from '../db/pg_quote.ts';
+import { toDedaloError, wireMessage } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { logError } from '../errors/log.ts';
 import { mkdirDurably, writeFileDurably } from '../files/durable.ts';
 import {
 	connArgs,
@@ -140,11 +143,6 @@ export const RESTORE_JOURNAL_SUBDIR = 'restores';
  */
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const IDENTIFIER_MAX = 63;
-
-/** A quoted identifier for a name the grammar does not govern (the configured role). */
-function quoteIdentifier(name: string): string {
-	return `"${name.replace(/"/g, '""')}"`;
-}
 
 export interface RestoreDoorOptions {
 	/** The custom-format artifact to restore. */
@@ -273,7 +271,7 @@ export async function foreignBackends(
 ): Promise<ForeignBackend[]> {
 	const listed = await runPsqlScript(
 		admin,
-		`SELECT pid, coalesce(application_name, ''), coalesce(usename, '') FROM pg_stat_activity WHERE datname = '${database}' AND pid <> pg_backend_pid() AND backend_type = 'client backend'`,
+		`SELECT pid, coalesce(application_name, ''), coalesce(usename, '') FROM pg_stat_activity WHERE datname = ${pgLiteral(database)} AND pid <> pg_backend_pid() AND backend_type = 'client backend'`,
 		{ flags: ['-tA'], database: maintenanceDatabase },
 	);
 	if (listed.exitCode !== 0) {
@@ -299,7 +297,7 @@ async function databaseExists(
 ): Promise<boolean> {
 	const probe = await runPsqlScript(
 		admin,
-		`SELECT 1 FROM pg_database WHERE datname = '${database}'`,
+		`SELECT 1 FROM pg_database WHERE datname = ${pgLiteral(database)}`,
 		{
 			flags: ['-tA'],
 			database: maintenanceDatabase,
@@ -376,7 +374,7 @@ interface DoorContext {
 }
 
 async function dropSidecar(ctx: DoorContext): Promise<AdminResult> {
-	return ctx.admin(`DROP DATABASE IF EXISTS "${ctx.names.sidecar}" WITH (FORCE)`);
+	return ctx.admin(`DROP DATABASE IF EXISTS ${pgIdent(ctx.names.sidecar)} WITH (FORCE)`);
 }
 
 /**
@@ -446,7 +444,7 @@ async function restoreIntoSidecar(
 	// The target's own encoding/locale/ACL, read BEFORE the sidecar exists (RCX-067/068).
 	const targetIdentity = await readDatabaseIdentity(ctx, ctx.names.target);
 	const created = await ctx.admin(
-		createSidecarStatement(ctx.names.sidecar, quoteIdentifier(ctx.conn.user), targetIdentity),
+		createSidecarStatement(ctx.names.sidecar, pgIdent(ctx.conn.user), targetIdentity),
 	);
 	if (!created.ok) {
 		throw new DedaloError('recovery.restore_failed', {
@@ -506,7 +504,7 @@ async function sidecarMismatch(
 /** Phase 4a: park the existing target under its `_pre_restore_` name; a failure drops the sidecar. */
 async function parkTarget(ctx: DoorContext): Promise<string> {
 	const parked = await ctx.admin(
-		`ALTER DATABASE "${ctx.names.target}" RENAME TO "${ctx.names.previous}"`,
+		`ALTER DATABASE ${pgIdent(ctx.names.target)} RENAME TO ${pgIdent(ctx.names.previous)}`,
 	);
 	if (!parked.ok) {
 		const dropped = await dropSidecarReported(ctx);
@@ -526,7 +524,7 @@ async function parkTarget(ctx: DoorContext): Promise<string> {
 /** Phase 4b: the sidecar takes the target's name; on failure the previous name is put back and BOTH are named. */
 async function promoteSidecar(ctx: DoorContext, previous: string | null): Promise<void> {
 	const promoted = await ctx.admin(
-		`ALTER DATABASE "${ctx.names.sidecar}" RENAME TO "${ctx.names.target}"`,
+		`ALTER DATABASE ${pgIdent(ctx.names.sidecar)} RENAME TO ${pgIdent(ctx.names.target)}`,
 	);
 	if (promoted.ok) return;
 	// The one window with no clean exit: put the previous name back so the
@@ -541,7 +539,7 @@ async function renamePreviousBack(
 	previous: string | null,
 ): Promise<{ ok: boolean; stderr: string }> {
 	if (previous === null) return { ok: true, stderr: '' };
-	return ctx.admin(`ALTER DATABASE "${previous}" RENAME TO "${ctx.names.target}"`);
+	return ctx.admin(`ALTER DATABASE ${pgIdent(previous)} RENAME TO ${pgIdent(ctx.names.target)}`);
 }
 
 /**
@@ -576,7 +574,7 @@ async function dropPreviousIfAsked(
 	dropPrevious: boolean,
 ): Promise<boolean> {
 	if (previous === null || !dropPrevious) return false;
-	const dropped = await ctx.admin(`DROP DATABASE "${previous}"`);
+	const dropped = await ctx.admin(`DROP DATABASE ${pgIdent(previous)}`);
 	if (!dropped.ok) {
 		console.warn(
 			`[restore] previous database '${previous}' could NOT be dropped: ${dropped.stderr}`,
@@ -821,20 +819,32 @@ async function committedOrIncomplete(
 	}
 }
 
+/**
+ * The post-swap failure in vetted words (P2-23): its code and the disclosure-laddered
+ * sentence — the message reaches the operator (the CLI prints it, scripts/lib/
+ * restore_report.ts) — and the thrown value itself to the server log, here, because
+ * the CLI path logs nothing else.
+ */
+function postSwapCause(error: unknown): string {
+	const typed = toDedaloError(error);
+	logError(typed, { subsystem: 'recovery' });
+	return `${typed.code}: ${wireMessage(typed)} — the cause is in the server log`;
+}
+
 function restoredIncompleteMessage(
 	door: ResolvedDoor,
 	previous: string | null,
 	stamped: boolean,
 	error: unknown,
 ): string {
-	const cause = error instanceof Error ? error.message : String(error);
+	const cause = postSwapCause(error);
 	const kept =
 		previous === null
 			? 'there was no previous database'
 			: `the previous database is KEPT as '${previous}' (not dropped, whatever --drop-previous said)`;
 	return [
 		`RESTORED, REPORT INCOMPLETE: '${door.names.target}' NOW HOLDS the restored dump; ${kept}.`,
-		`The step after the swap failed: ${cause}. No journal may have been written (${join(door.journalDir, `${door.stamp}.json`)}).`,
+		`The step after the swap failed (${cause}). No journal may have been written (${join(door.journalDir, `${door.stamp}.json`)}).`,
 		stamped ? MAINTENANCE_STAYS_ON : 'maintenance mode was not stamped (a rehearsal)',
 	].join(' ');
 }

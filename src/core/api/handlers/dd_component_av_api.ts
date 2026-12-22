@@ -21,11 +21,7 @@ import {
 	requirePrincipal,
 } from '../handler_context.ts';
 import type { ApiResult } from '../response.ts';
-import {
-	avActionFail,
-	persistMediaFilesInfo,
-	resolveMediaActionContext,
-} from './media_action_context.ts';
+import { persistMediaFilesInfo, resolveMediaActionContext } from './media_action_context.ts';
 
 /**
  * dd_component_av_api::create_posterframe / delete_posterframe. Both need WRITE
@@ -237,7 +233,10 @@ async function downloadFragmentAction(rqo: Rqo, context: ApiRequestContext): Pro
 		if (error instanceof DedaloError && error.code === 'rate.limited') throw error;
 		// The core's message names exactly what was refused — kept as the LOG line
 		// and the `cause` chain, not as a wire field.
-		avActionFail(`on create the fragment file (${quality}, tag ${tagId})`, error);
+		throw new DedaloError('media.action_failed', {
+			message: `media action failed: on create the fragment file (${quality}, tag ${tagId})`,
+			cause: error,
+		});
 	}
 }
 

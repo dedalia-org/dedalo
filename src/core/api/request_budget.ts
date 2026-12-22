@@ -62,6 +62,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readNumber } from '../../config/readers.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 
 /** Which bound a refused request broke (the wire `details.bound`). */
@@ -216,7 +217,7 @@ function chargePayloadBag(
 	tally: WalkTally,
 	limits: RequestStructureLimits,
 ): void {
-	if (isPlainObject(bag)) {
+	if (isJsonObject(bag)) {
 		if (key === 'options') chargeOptionsKeys(bag, tally, limits);
 		else chargeChangedDataLength(bag, tally, limits);
 	}
@@ -297,10 +298,6 @@ function chargeString(text: string, tally: WalkTally, limits: RequestStructureLi
 	if (tally.stringBytes > limits.maxStringBytes) {
 		throw requestBudgetExceeded('string_bytes', limits.maxStringBytes);
 	}
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 // ---------------------------------------------------------------------------

@@ -71,6 +71,11 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 5, digest: 'a47c8cd6ac5b009759244dea55efee9126325e789c6409c9b965478e726781e8' }, // layout.ts + config.ts + exec.ts: media.backend (one-machine shared media via the work instance's backend)
   { revision: 6, digest: '5bb3a885347c94192f8c5e9ba399412aaf3fefb13c46c8048cda5b24363a1243' }, // Z7b: directives.ts scope law (RCZ-048), host_map(_main).ts (RCZ-051/170/200), txn.ts + exec.ts active poll (RCZ-198/294), layout.ts (v2 unix socket RCZ-049, runtime copy RCZ-057, socket group Q5)
   { revision: 7, digest: '77b34de514a66d71c773efd2f03ddb41757a99a3e8af18e2570b72bdfac6f473' }, // layout.ts: the renderer and rotator copies switched whole (mapRendererRoot/auditRotatorRoot + `current`; coordinator ruling 2026-12-17); exec.ts unitState observes NeedDaemonReload (review finding 0)
+  { revision: 8, digest: 'bf840f34f8d690915124cbbd14f59a96608be1bc0029789fb759227be74b88a3' }, // SEC7-003/008/042/043/044/052: root-owned apiRoot/rules, rulesApplierExec, directives unescapeNginxQuoted, host_map effective-body unchanged check
+  { revision: 9, digest: '1913482373b2de3cfbffe79b68708842c011707a0ecf01c2bf7ab7ad50bddb3b' }, // SEC7-006/032: case-insensitive ~* MEDIA-03 nginx map regexes
+  { revision: 10, digest: '1fb6f84e576041b696c9297eaffeaaf474c79454c7b5fd042130255580555242' }, // Wave 9 delta: rulesApplierExec fail-closed backendUid/Gid + setpriv --clear-groups; directives (*DUPNAMES)/(?P<...) rejection
+  { revision: 11, digest: '3a562f0e21cee419a40c5df316784241f96759f2c87a13da2021a393dc84b026' }, // lint: rename escape -> escapeRegex in directives.ts; organizeImports in renderer closure
+  { revision: 12, digest: 'e06018055fcbdc9bc7bb23ced5359c8bfff1dc9113c3ce48394a1fa9d7826eee' }, // SEC7 S3 merge: hostLocks/v2Shared root-only, contrib cap, directives ifProblem strict '$' parsing, v2.unit collision & cross-instance envelope checks
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

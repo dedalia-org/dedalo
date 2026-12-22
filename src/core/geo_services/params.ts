@@ -32,6 +32,7 @@
  * seconds of normalization.
  */
 
+import { expectJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/index.ts';
 
 /** The canonical form of one accepted value. */
@@ -100,7 +101,7 @@ export function withoutTrailingFractionZeros(text: string): string {
 	const dot = text.lastIndexOf('.');
 	const fraction = text.slice(dot + 1);
 	if (dot === -1 || !/^[0-9]*$/.test(fraction) || !fraction.endsWith('0')) return text;
-	// A local loop, not concepts/linear_text: this module imports nothing outside geo services.
+	// A local loop, not config/linear_text: this module imports nothing outside geo services.
 	let end = text.length;
 	while (text.charAt(end - 1) === '0') end -= 1;
 	const trimmed = text.slice(0, end);
@@ -283,10 +284,6 @@ export function invalidRequest(service: string, what: string, param?: string): D
 	});
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** A caller's key, bounded and quoted, for a log line. */
 function quoted(key: string): string {
 	return JSON.stringify(key.slice(0, 40));
@@ -328,11 +325,13 @@ export function checkParams(
 	refine: Refinement | undefined,
 	params: unknown,
 ): ReadonlyMap<string, CanonicalParam> {
-	if (!isRecord(params)) throw invalidRequest(service, 'parameters must be an object');
-	refuseUnknownKeys(service, defs, params);
+	const obj = expectJsonObject(params, () =>
+		invalidRequest(service, 'parameters must be an object'),
+	);
+	refuseUnknownKeys(service, defs, obj);
 	const accepted = new Map<string, CanonicalParam>();
 	for (const def of defs) {
-		const canonical = canonicalOf(service, def, params);
+		const canonical = canonicalOf(service, def, obj);
 		if (canonical !== undefined) accepted.set(def.name, canonical);
 	}
 	const problem = refine?.((name) => accepted.get(name)) ?? null;

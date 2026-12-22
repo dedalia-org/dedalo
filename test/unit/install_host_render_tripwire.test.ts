@@ -56,13 +56,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
-import {
-	PLANNED_KEYS,
-	parseWritableRootsManifest,
-	type WritableRootsManifest,
-	writableRootsRefusal,
-	writableRootsViolations,
-} from '../../src/config/writable_roots.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { HostCommand, HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { sha256Text } from '../../src/core/install/host/fs.ts';
@@ -120,8 +113,15 @@ import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.t
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
 import { NGINX_SYMLINK_POLICY } from '../../src/core/install/host/web/nginx.ts';
-import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
+import { PROXY_SITE_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import {
+	PLANNED_KEYS,
+	parseWritableRootsManifest,
+	type WritableRootsManifest,
+	writableRootsRefusal,
+	writableRootsViolations,
+} from '../../src/core/install/writable_roots.ts';
 import { ADDON_IFMODULES, buildHtaccess } from '../../src/core/media/protection.ts';
 import { nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
 import {
@@ -565,7 +565,7 @@ describe('the site files (d)', () => {
 			);
 			expect(withHeaders.length).toBeGreaterThanOrEqual(2);
 			for (const block of withHeaders) {
-				for (const [name] of SECURITY_HEADERS) {
+				for (const [name] of PROXY_SITE_HEADERS) {
 					expect(
 						block.directives.some((line) => line.startsWith(`add_header ${name} `)),
 						`${block.header}: ${name}`,
@@ -748,7 +748,7 @@ describe("the engine unit's sandbox baseline (h)", () => {
  * write: the install folder (tree, private, backups/code), the backup dir, MEDIA_PATH,
  * the client publish dir, the socket dir, the PostgreSQL socket dir, the temp dirs;
  * the manifest beside the drop-in carries the SAME list and names the re-render
- * command with the instance; the engine's own judge (config/writable_roots.ts) agrees.
+ * command with the instance; the engine's own judge (core/install/writable_roots.ts) agrees.
  */
 describe('the writable roots: ReadWritePaths= covers every answered path; the manifest is the same list (i)', () => {
 	for (const layout of LAYOUTS) {

@@ -18,6 +18,7 @@ import {
 	toDedaloError,
 	toErrorBody,
 } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import {
@@ -490,11 +491,7 @@ async function removeCreatedImageRecord(
 		if (!outcome.notDeleted.includes(imageSectionId)) return true;
 		console.error('[tool_numisdata_acquisition] image record cleanup refused', coordinates);
 	} catch (cleanupError) {
-		console.error(
-			'[tool_numisdata_acquisition] image record cleanup failed',
-			coordinates,
-			cleanupError,
-		);
+		reportDegraded('tool_numisdata_acquisition', 'image_cleanup_failed', cleanupError);
 	}
 	return false;
 }

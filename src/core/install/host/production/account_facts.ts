@@ -24,7 +24,7 @@
  */
 
 import { dirname } from 'node:path';
-import { isRegexWhitespace } from '../../../concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../../../config/linear_text.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import {
 	isHorizontalWhitespace,

@@ -28,7 +28,7 @@
  * reason above.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { withConverterSlot } from './admission.ts';
@@ -47,17 +47,41 @@ export function rsvgAvailable(): boolean {
 export const RSVG_MISSING_HINT =
 	"SVG rasterization needs librsvg's 'rsvg-convert' (ImageMagick cannot do it — its SVG renderer emits MVG, which the hardened policy disables)";
 
-/** Build the librsvg argv: `rsvg-convert --dpi-x N --dpi-y N -o <out> <src>`. */
-export function buildRsvgArgv(source: string, target: string, dpi: number): string[] {
+/** Maximum SVG input bytes and output pixel dimension for rasterizeSvg (SEC7-031). */
+const MAX_SVG_INPUT_BYTES = 32 * 1024 * 1024;
+const MAX_SVG_RASTER_DIM = 1024;
+const RSVG_TIMEOUT_MS = 60_000;
+
+export const __test = { MAX_SVG_INPUT_BYTES, MAX_SVG_RASTER_DIM, RSVG_TIMEOUT_MS };
+
+/** Build the librsvg argv: bounded width/height keeping aspect ratio, PNG output. */
+export function buildRsvgArgv(
+	source: string,
+	target: string,
+	dpi: number,
+	maxDimension: number = MAX_SVG_RASTER_DIM,
+): string[] {
 	if (!Number.isFinite(dpi) || dpi <= 0) {
 		throw new Error(`rasterizeSvg: invalid dpi '${dpi}'`);
 	}
+	if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
+		throw new DedaloError('request.invalid_options', {
+			message: `rasterizeSvg: invalid maxDimension '${String(maxDimension)}'`,
+			publicMessage: 'The requested raster dimension is not valid.',
+		});
+	}
+	const dim = String(Math.trunc(maxDimension));
 	return [
 		config.media.binaries.rsvgConvert,
 		'--dpi-x',
 		String(dpi),
 		'--dpi-y',
 		String(dpi),
+		'--keep-aspect-ratio',
+		'-w',
+		dim,
+		'-h',
+		dim,
 		'--format',
 		'png',
 		'-o',
@@ -88,12 +112,16 @@ export async function rasterizeSvg(
 			coordinates: { binary: config.media.binaries.rsvgConvert },
 		});
 	}
-	// A CONVERTER PERMIT (engine/admission.ts): a vector render is a decode like any
-	// other, and the derivative builds that reach it — a thumb on the upload request
-	// — are the K this bounds. rsvg's own memory is bounded by the DPI the engine
-	// chooses, never by one the file declares; what was unbounded was HOW MANY.
+	if (existsSync(source) && statSync(source).size > MAX_SVG_INPUT_BYTES) {
+		throw new DedaloError('media.too_large', {
+			message: `rasterizeSvg: SVG input exceeds ${MAX_SVG_INPUT_BYTES} bytes`,
+			coordinates: { source, max_bytes: MAX_SVG_INPUT_BYTES },
+		});
+	}
+	// A CONVERTER PERMIT (engine/admission.ts): bounded concurrency, bounded
+	// dimensions (MAX_SVG_RASTER_DIM), and bounded wall-clock timeout (RSVG_TIMEOUT_MS).
 	const result = await withConverterSlot('rsvg-convert', () =>
-		runBinary(buildRsvgArgv(source, target, dpi), { nice: true }),
+		runBinary(buildRsvgArgv(source, target, dpi), { nice: true, timeoutMs: RSVG_TIMEOUT_MS }),
 	);
 	if (result.exitCode !== 0) {
 		throw new Error(

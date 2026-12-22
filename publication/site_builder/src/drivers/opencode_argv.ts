@@ -42,16 +42,30 @@ export function opencodeTurnArgv(input: OpencodeTurnInput): string[] {
     '--pure',
     '--format',
     'json',
-    ...(input.resumeToken ? ['--session', input.resumeToken] : []),
+    ...(input.resumeToken
+      ? (() => {
+          // SEC7-197: validate non-dash identifier and pass --session=<token>.
+          if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.resumeToken)) {
+            throw new Error('opencode_argv: invalid resumeToken');
+          }
+          return [`--session=${input.resumeToken}`];
+        })()
+      : []),
     '--',
     input.prompt,
   ];
 }
 
-/** The options an argv names: every `-` token before the `--` that ends them. */
+/** The options an argv names: every `-` token before the `--` that ends them (value stripped from `--flag=value`). */
 function argvFlags(argv: readonly string[]): string[] {
   const end = argv.indexOf('--');
-  return [...new Set((end < 0 ? argv : argv.slice(0, end)).filter(token => token.startsWith('-')))];
+  return [
+    ...new Set(
+      (end < 0 ? argv : argv.slice(0, end))
+        .filter(token => token.startsWith('-'))
+        .map(token => token.split('=', 1)[0] as string),
+    ),
+  ];
 }
 
 /**

@@ -11,6 +11,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import type { ReportEntry, ReportIssue } from '../../src/core/errors/report_issue.ts';
 import type { ManifestResult } from '../../src/core/ontology/ontology_manifest.ts';
 import { createRunJournal } from '../../src/core/update/run/journal.ts';
 import { ontologyRunAnswer, runOntologyPhase } from '../../src/core/update/run/ontology_phase.ts';
@@ -56,6 +57,8 @@ function phase(options: {
 	/** The install is itself an ontology server (IS_AN_ONTOLOGY_SERVER). */
 	master?: boolean;
 	source?: string;
+	/** The failed door's problems (default: one fixed sentence). */
+	problems?: ReportEntry[];
 }) {
 	const calls: { url: string; tlds: string[]; picked?: boolean }[] = [];
 	const run = runOntologyPhase(
@@ -79,7 +82,7 @@ function phase(options: {
 				return {
 					ok,
 					msg: ok ? 'OK. Request done successfully' : 'Error. Import failed',
-					errors: ok ? [] : ['planted'],
+					errors: ok ? [] : (options.problems ?? ['planted']),
 					root_info: { term: 'Dédalo' },
 				};
 			},
@@ -293,6 +296,49 @@ describe('what the run and the panel are told', () => {
 		});
 		const result = await door.run;
 		expect(result.evidence.summary).toBe(`${ORIGIN_A}/api/: Error. Import failed — planted`);
+	});
+
+	test('P2-23: a door problem that is a REPORT ISSUE stays whole for the panel and is its text line in the note — never "[object Object]"', async () => {
+		const issue: ReportIssue = {
+			code: 'internal.unexpected',
+			category: 'internal',
+			message: 'The operation failed unexpectedly',
+			label_key: 'error_internal_unexpected',
+			retryable: false,
+			request_id: 'req-p223',
+			subject: 'zzupopa.copy.gz',
+		};
+		const door = phase({
+			servers: [{ url: `${ORIGIN_A}/api/`, code: 'k' }],
+			manifests: { [`${ORIGIN_A}/api/`]: manifestOf(ORIGIN_A, ['zzupopa']) },
+			fail: `${ORIGIN_A}/api/`,
+			problems: [issue],
+		});
+		const result = await door.run;
+		expect(result.evidence.summary).toBe(
+			`${ORIGIN_A}/api/: Error. Import failed — zzupopa.copy.gz: The operation failed unexpectedly (internal.unexpected, request req-p223)`,
+		);
+		// the journal persists the evidence as JSON: the panel reads it back WHOLE
+		const journal = {
+			...createRunJournal({
+				from: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
+				to: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
+				plan: [{ release: '7.0.1', step: { kind: 'ontology' } }],
+			}),
+			phases: [
+				{
+					release: '7.0.1',
+					step: { kind: 'ontology' as const },
+					started: '',
+					finished: '',
+					outcome: 'failed' as const,
+					evidence: JSON.parse(JSON.stringify(result.evidence)),
+				},
+			],
+		};
+		const answer = ontologyRunAnswer(journal);
+		expect(answer.errors).toEqual([issue]);
+		expect(JSON.stringify(answer)).not.toContain('[object Object]');
 	});
 
 	test('a confirmed run answers the door’s sentence and the dd1 read-back', async () => {

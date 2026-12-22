@@ -7,6 +7,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_publication: ComponentModel = {
 	model: 'component_publication',
 	column: 'relation',
+	getData: 'option_list', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	importAppend: { refuse: 'single-choice: a publication flag is one yes/no value — use replace' },
 	monovalue: true,

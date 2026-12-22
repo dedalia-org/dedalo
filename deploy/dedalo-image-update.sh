@@ -179,8 +179,9 @@
 # chooses only a version, and that version still has to walk forward, survive the
 # engine's check, the backup and the health check. The engine never gets docker.
 #
-# The whole program is functions and `main "$@"; exit` on ONE line: bash reads a
-# script as it runs, and build mode checks out another version of THIS file.
+# The whole program is functions and ONE brace group at the end, `{ main "$@"; exit; }`:
+# bash reads a script as it runs, and build mode checks out another version of THIS file —
+# a group is parsed whole before any of it runs (see the comment above that last line).
 
 set -euo pipefail
 
@@ -275,7 +276,9 @@ json_value() {
 }
 
 uuid_grammar() { [[ "$1" =~ $UUID_RE ]]; }
+# shellcheck disable=SC2317 # reached only as json_value's CHECK argument ("$2" "$1")
 mode_grammar() { [ "$1" = 'pull' ] || [ "$1" = 'build' ]; }
+# shellcheck disable=SC2317 # reached only as json_value's CHECK argument ("$2" "$1")
 iso_grammar() { [[ "$1" =~ $ISO_RE ]]; }
 backup_path_grammar() { [[ "$1" =~ $BACKUP_PATH_RE ]]; }
 
@@ -298,9 +301,10 @@ outcome_json() {
 write_outcome() {
 	local tmp=''
 	[ -n "$OUTCOME_FILE" ] || return 0
-	tmp="$(mktemp "$(dirname "$OUTCOME_FILE")/.image-update-outcome.XXXXXX")" &&
-		outcome_json "$1" "$2" >"$tmp" && mv -f "$tmp" "$OUTCOME_FILE" ||
+	if ! { tmp="$(mktemp "$(dirname "$OUTCOME_FILE")/.image-update-outcome.XXXXXX")" &&
+		outcome_json "$1" "$2" >"$tmp" && mv -f "$tmp" "$OUTCOME_FILE"; }; then
 		say "could not write the outcome to $OUTCOME_FILE"
+	fi
 }
 
 # finish STATUS DETAIL [message] — write the outcome, print the verdict, exit.
@@ -344,10 +348,13 @@ ANCHOR_OWNED='false'
 
 write_pin_marker() {
 	local tmp=''
-	tmp="$(mktemp "./.dedalo-image-update-pin.XXXXXX")" &&
+	if ! { tmp="$(mktemp "./.dedalo-image-update-pin.XXXXXX")" &&
 		printf 'from=%s\nto=%s\nrollback=%s\nrequest=%s\nprev_head=%s\nprev_branch=%s\n' \
 			"$FROM" "$TARGET" "$ROLLBACK_REF" "$REQUEST_ID" "$PREV_HEAD" "$PREV_BRANCH" >"$tmp" &&
-		mv -f "$tmp" "$PIN_MARKER" || { rm -f "$tmp"; return 1; }
+		mv -f "$tmp" "$PIN_MARKER"; }; then
+		rm -f "$tmp"
+		return 1
+	fi
 	# Owned the moment it exists: a TERM during the sync below runs on_signal, and
 	# its rollback must settle (remove) the marker it wrote — never leave one that
 	# refuses every later run as 'interrupted' (review 2026-10-30 #8).
@@ -495,6 +502,7 @@ recover() {
 # moved checkout back and drops the rollback tag. Once the pin may have moved:
 # roll back ONCE. A signal during the rollback or the final settlement lets it
 # finish. Either way the exit is non-zero (finish).
+# shellcheck disable=SC2317 # reached only through the TERM/INT/HUP traps
 on_signal() {
 	if [ "$ROLLING_BACK" = 'true' ] || [ "$FINISHING" = 'true' ]; then
 		say "SIG$1 during the rollback or the final settlement — letting it finish"
@@ -681,6 +689,33 @@ check_with_engine() {
 		return 0
 	fi
 	finish refused version_refused 'the running engine could not check this version (an image older than its update channel?). If it predates it, re-run with --skip-version-check'
+}
+
+# --- 4c. the served certificate's layout (P3-18, 2026-12-20) ----------------------
+# The shipped stack files mount deploy/certs/served into nginx, never deploy/certs: a stack
+# installed before then keeps its key and certificate as FILES in deploy/certs, which the
+# new mount does not reach — the next recreation of nginx would start it with no
+# certificate. So before anything changes, THIS tree's generator moves a flat pair into
+# a generation: the same bytes, nothing issued, nothing reloaded. It is safe under the
+# OLD stack file too — the top-level names become RELATIVE links inside deploy/certs, so
+# the old mount resolves them the same way, and a rollback serves exactly what it did.
+# A flat pair the generator refuses (a key that is not the certificate's) is a refusal
+# with nothing changed, never an nginx left to fail later.
+CERTS_DIR='deploy/certs'
+certs_flat() {
+	[ -f "$CERTS_DIR/fullchain.pem" ] && [ ! -L "$CERTS_DIR/fullchain.pem" ]
+}
+migrate_certs() {
+	certs_flat || return 0
+	if [ "$CHECK_ONLY" = 'true' ]; then
+		say "check: would move the key and certificate in $(pwd)/$CERTS_DIR into $CERTS_DIR/served (same bytes)"
+		return 0
+	fi
+	bash deploy/dedalo-tls-rotate.sh --mode migrate --dir "$CERTS_DIR" --no-reload --quiet ||
+		finish refused cert_migration_failed "the key and certificate in $(pwd)/$CERTS_DIR could not be moved into $CERTS_DIR/served, which is what nginx mounts — nothing changed; fix what the line above names, or run: bash deploy/dedalo-tls-rotate.sh --mode migrate --dir $CERTS_DIR"
+	! certs_flat ||
+		finish refused cert_migration_failed "$(pwd)/$CERTS_DIR still holds its key and certificate as plain files after the move — nothing changed"
+	say "moved the key and certificate in $CERTS_DIR into $CERTS_DIR/served (same bytes)"
 }
 
 # --- 4b. the stack file's third-party service pins (C25) --------------------------
@@ -905,8 +940,9 @@ check_image() {
 	command -v cosign >/dev/null 2>&1 || finish refused verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
 	digest="$(remote_digest "$ref" || true)"
 	labels="$(remote_version_label "$IMAGE@$digest" || true)"
-	[ -n "$digest" ] && dedalo_cosign_verify "$IMAGE@$digest" && declares_version "$labels" ||
+	if ! { [ -n "$digest" ] && dedalo_cosign_verify "$IMAGE@$digest" && declares_version "$labels"; }; then
 		finish refused verify_failed "$ref does not carry Dédalo's signature for version $TARGET"
+	fi
 	say "signature verified (dry run): $IMAGE@$digest is version $TARGET"
 }
 
@@ -947,13 +983,36 @@ anchor_rollback() {
 
 # --- 7. the new image -----------------------------------------------------------
 
+# cleanup_unverified_image — never leave an unverified pulled image under a release
+# tag (SEC7-055). On same-version `--skip-version-check` (TARGET = FROM), restore the
+# active local tag from ROLLBACK_REF first so the running release tag is never left
+# overwritten by unverified bytes.
+cleanup_unverified_image() {
+	if [ "$TARGET" = "$FROM" ] && [ -n "$ROLLBACK_REF" ]; then
+		docker tag "$ROLLBACK_REF" "$IMAGE:$TARGET" >/dev/null 2>&1 || true
+		if [ -n "$DIGEST" ]; then
+			docker rmi "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
+		fi
+		return 0
+	fi
+	docker rmi "$IMAGE:$TARGET" >/dev/null 2>&1 || true
+	if [ -n "$DIGEST" ]; then
+		docker rmi "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
+	fi
+}
+
 pull_image() {
 	docker pull "$IMAGE:$TARGET" || finish failed pull_failed "could not pull $IMAGE:$TARGET"
 	DIGEST="$(dedalo_repo_digest "$IMAGE" "$TARGET" || true)"
 	[ "$VERIFY" = 'cosign' ] || return 0
-	command -v cosign >/dev/null 2>&1 || finish failed verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
-	[ -n "$DIGEST" ] && dedalo_verify_release "$IMAGE" "$DIGEST" "$TARGET" ||
+	if ! command -v cosign >/dev/null 2>&1; then
+		cleanup_unverified_image
+		finish failed verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
+	fi
+	if ! { [ -n "$DIGEST" ] && dedalo_verify_release "$IMAGE" "$DIGEST" "$TARGET"; }; then
+		cleanup_unverified_image
 		finish failed verify_failed "$IMAGE:$TARGET does not carry Dédalo's signature for version $TARGET"
+	fi
 	say "signature verified: $IMAGE@$DIGEST is version $TARGET"
 }
 
@@ -996,10 +1055,13 @@ CHECKOUT_MOVED='false' CHECKOUT_RESTORED='false'
 
 write_checkout_marker() {
 	local tmp=''
-	tmp="$(mktemp "./.dedalo-image-update-checkout.XXXXXX")" &&
+	if ! { tmp="$(mktemp "./.dedalo-image-update-checkout.XXXXXX")" &&
 		printf 'prev_head=%s\nprev_branch=%s\nrollback=%s\nfrom=%s\nto=%s\n' \
 			"$PREV_HEAD" "$PREV_BRANCH" "$ROLLBACK_REF" "$FROM" "$TARGET" >"$tmp" &&
-		mv -f "$tmp" "$CHECKOUT_MARKER" || { rm -f "$tmp"; return 1; }
+		mv -f "$tmp" "$CHECKOUT_MARKER"; }; then
+		rm -f "$tmp"
+		return 1
+	fi
 	sync "$CHECKOUT_MARKER" . 2>/dev/null || sync
 }
 
@@ -1169,8 +1231,13 @@ site_record() {
 }
 
 # render_site — this release's site on stdout, rendered INSIDE the new image.
+# In pull mode, pin to the verified immutable digest (SEC7-055).
 render_site() {
-	site_record | docker run --rm -i --network none --entrypoint bun "$IMAGE:$TARGET" \
+	local ref="$IMAGE:$TARGET"
+	if [ "$MODE" = 'pull' ] && [ -n "$DIGEST" ]; then
+		ref="$IMAGE@$DIGEST"
+	fi
+	site_record | docker run --rm -i --network none --entrypoint bun "$ref" \
 		run scripts/ops/stack_site_render.ts
 }
 
@@ -1278,8 +1345,9 @@ refresh_stack_site() {
 		say "kept $SITE_CONF: it does not start with the installer's stamp, so this update does not replace it. To render this release's site by hand: $(site_hand_command)"
 		return 0
 	fi
-	[ -f "$SITE_RECORD/install.plan.json" ] && [ -f "$SITE_RECORD/install.state.json" ] ||
+	if ! { [ -f "$SITE_RECORD/install.plan.json" ] && [ -f "$SITE_RECORD/install.state.json" ]; }; then
 		finish failed site_render_failed "$SITE_CONF is the installer's, but its install record ($(pwd)/$SITE_RECORD) is gone — nothing re-pinned, the running stack unchanged"
+	fi
 	render_site >"$next" || {
 		rm -f "$next"
 		finish failed site_render_failed "$IMAGE:$TARGET could not render the stack's nginx site from the install record — nothing re-pinned, the running stack unchanged"
@@ -1390,7 +1458,7 @@ roll_back() {
 		# the recreate leaves it to reconcile_site (--recover) on the next pass
 		site_back='true' SITE_REPLACED='false'
 	fi
-	if dc up -d --no-build dedalo backup && health_wait; then
+	if dc up -d --no-build --pull never dedalo backup && health_wait; then
 		if [ "$site_back" = 'true' ]; then
 			dc up -d --no-build --no-deps --force-recreate nginx ||
 				finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — its copy ($(pwd)/$SITE_PREV) is kept: the host updater's next pass recreates nginx on it (--recover), or recreate the nginx service by hand"
@@ -1426,6 +1494,7 @@ main() {
 	check_version
 	check_with_engine
 	check_service_pins
+	migrate_certs
 	if [ "$CHECK_ONLY" = 'true' ]; then
 		check_image
 		say_service_pins 'check: would also reconcile'
@@ -1440,11 +1509,15 @@ main() {
 	if [ "$MODE" = 'pull' ]; then pull_image; else build_image; fi
 	reconcile_service_pins
 	refresh_stack_site
+	if [ "$MODE" = 'pull' ] && [ -n "$DIGEST" ]; then
+		docker tag "$IMAGE@$DIGEST" "$IMAGE:$TARGET" ||
+			finish failed verify_failed "could not pin local tag $IMAGE:$TARGET to verified digest $DIGEST"
+	fi
 	write_pin_marker || finish failed pull_failed "could not write the pin marker $(pwd)/$PIN_MARKER — nothing re-pinned"
 	PIN_MOVED='true'
 	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$TARGET" || finish failed pull_failed "could not re-pin DEDALO_VERSION in $ENV_FILE"
 	say "pinned DEDALO_VERSION=$TARGET; recreating dedalo and backup…"
-	if dc up -d dedalo backup && health_wait && serve_site; then
+	if dc up -d --pull never dedalo backup && health_wait && serve_site; then
 		# confirmed: from here a signal can only cut the cleanup short
 		trap '' TERM INT HUP
 		mark_pin_healthy
@@ -1454,4 +1527,7 @@ main() {
 	roll_back "${HEALTH_DETAIL:-unhealthy}"
 }
 
-main "$@"; exit
+# One parsed unit, read whole before it runs (build mode checks out another version of this
+# file); main never returns, and the exit stops bash reading whatever the file holds later.
+# shellcheck disable=SC2317 # the exit is the guard for a main that returned anyway
+{ main "$@"; exit; }

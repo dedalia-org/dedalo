@@ -19,7 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import { config } from '../../config/config.ts';
-import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
+import { trimChars, trimEndChars } from '../../config/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	escapeRegexLiteral,

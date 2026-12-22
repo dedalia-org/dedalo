@@ -29,6 +29,7 @@
 
 // imports
 	import { event_manager } from '../../../core/common/js/event_manager.js'
+	import { render_scope_of } from '../../../core/common/js/lifecycle.js'
 	import { data_manager } from '../../../core/common/js/data_manager.js'
 	import { request_failed, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
@@ -1780,7 +1781,7 @@ export const render_automatic_transcription = function (options) {
 			// label
 				const engine_label = ui.create_dom_element({
 					element_type	: 'span',
-					inner_html		: self.get_tool_label('engine') || 'Engine',
+					text_content	: self.get_tool_label('engine') || 'Engine',
 					class_name 		: 'engine_label',
 					parent 			: configuration_container
 				})
@@ -1799,7 +1800,7 @@ export const render_automatic_transcription = function (options) {
 					const option = ui.create_dom_element({
 						element_type	: 'option',
 						value			: engine.name,
-						inner_html		: engine.label,
+						text_content	: engine.label,
 						parent			: transcriber_engine_select
 					})
 					// Pre-select the engine that was last used (persisted as self.target_transcriber
@@ -2170,7 +2171,7 @@ export const render_automatic_transcription = function (options) {
 					const option = ui.create_dom_element({
 						element_type	: 'option',
 						value			: quality.name,
-						inner_html		: label,
+						text_content	: label,
 						parent			: transcriber_engine_quality
 					})
 					// The option's OWN words, kept apart from the state suffix: a
@@ -2948,16 +2949,20 @@ export const render_automatic_transcription = function (options) {
 				? (start_response.background_job_id || start_response.job_id || null)
 				: null
 
-			const stop = function( poll ) {
-				clearInterval( poll )
+			// the watch belongs to this render pass (P2-24): a re-render or the tool's
+			// destroy ends it, and an answer that lands after that touches nothing
+			const pass = render_scope_of(self, event_manager)
+			let release_poll = null
+			const stop = function() {
+				release_poll()
 				status_panel.progress('')
 			}
 
 			let polls = 0
-			const poll = setInterval(async function(){
+			release_poll = pass.interval(async function(){
 
 				if (++polls > 360) { // ~30 min at 5 s
-					stop( poll )
+					stop()
 					status_panel.report({
 						phase		: 'model',
 						severity	: 'warning',
@@ -2966,6 +2971,7 @@ export const render_automatic_transcription = function (options) {
 						detail		: `model: ${model}`
 					})
 					const late = await self.get_model_sources()
+					if (!pass.is_current()) return
 					settle_model_state( response_data(late) )
 					return
 				}
@@ -2973,13 +2979,14 @@ export const render_automatic_transcription = function (options) {
 				// 1) The job's own verdict, when we hold a handle for it.
 				if (job_id) {
 					const status	= await self.get_background_job_status( job_id )
+					if (!pass.is_current()) return
 					const job		= (status && status.job) ? status.job : null
 					const failed	= job && (
 						job.status==='error'
 						|| (job.status==='done' && job.response && job.response.ok===false)
 					)
 					if (failed) {
-						stop( poll )
+						stop()
 						status_panel.report({
 							phase		: 'model',
 							severity	: 'error',
@@ -2992,6 +2999,7 @@ export const render_automatic_transcription = function (options) {
 							detail		: `model: ${model}`
 						})
 						const after = await self.get_model_sources()
+						if (!pass.is_current()) return
 						settle_model_state( response_data(after) )
 						return
 					}
@@ -2999,11 +3007,12 @@ export const render_automatic_transcription = function (options) {
 
 				// 2) Is it runnable yet?
 				const sources	= await self.get_model_sources()
+				if (!pass.is_current()) return
 				const result	= response_data(sources) || null
 				const state		= model_state_in( result, model )
 				const info		= state ? MODEL_STATES[state] : null
 				if (info && info.usable===true) {
-					stop( poll )
+					stop()
 					settle_model_state( result )
 					status_panel.report({
 						phase		: 'model',

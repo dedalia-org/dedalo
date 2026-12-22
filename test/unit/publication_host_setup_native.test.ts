@@ -955,6 +955,21 @@ describe('the actions: root only, the store, the panel rows', () => {
 		).toEqual({ fields: 'name' });
 	});
 
+	test('P2-22 an unreadable host registry: every draft is unknown — never awaiting, no install advice', async () => {
+		const h = await harness({ installSource: async () => SOURCE });
+		await h.actions.save_draft({ name: 'museum_org', draft: unixDraft() }, ROOT);
+		// The floor: with the registry readable, the same draft IS awaiting with its block.
+		const readable = await draftRows(h.deps, loadRegistry());
+		expect(readable.drafts?.map((row) => [row.state, row.install === null])).toEqual([
+			['awaiting', false],
+		]);
+		const unreadable = await draftRows(h.deps, null);
+		expect(
+			unreadable.drafts?.map((row) => [row.name, row.state, row.paired_as, row.install]),
+		).toEqual([['museum_org', 'unknown', null, null]]);
+		await h.actions.remove_draft({ name: 'museum_org' }, ROOT);
+	});
+
 	test('a corrupt drafts file is LOUD: drafts_invalid on the panel and on the actions, never "no drafts"', async () => {
 		writeFileSync(draftsPath(), '{"version":1,"drafts":[{"name":"x"}]}\n', { mode: 0o600 });
 		const h = await harness();
@@ -1109,6 +1124,42 @@ describe('the actions: root only, the store, the panel rows', () => {
 		expect(await codeOf(h.actions.build_kit({ name: 'nobody' }, ROOT))).toBe(
 			'maintenance.action_refused',
 		);
+	});
+	// P2-23: only the BUILDER's refusal is translated (narrowed by class); its paths are named.
+	test('build_kit: a KitBuildError names its paths; any other failure passes through untranslated', async () => {
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const named = await harness({
+				buildKit: async () => {
+					throw new KitBuildError('deps_unpinned', 'kit refused (deps_unpinned): test', [
+						'bun.lock:zz',
+					]);
+				},
+			});
+			await named.actions.save_draft({ name: 'museum_org', draft: v2Draft() }, ROOT);
+			const refused = await errorOf(named.actions.build_kit({ name: 'museum_org' }, ROOT));
+			expect(refused.code).toBe('publication_host_setup.kit_refused');
+			expect(refused.details).toEqual({ reason: 'deps_unpinned' });
+			expect(refused.publicMessage).toContain('(bun.lock:zz)');
+
+			const raw = Object.assign(new Error('zz raw driver text'), { reason: 'deps_unpinned' });
+			const plain = await harness({
+				buildKit: async () => {
+					throw raw;
+				},
+			});
+			// the draft saved above is in the same store
+			let thrown: unknown;
+			try {
+				await plain.actions.build_kit({ name: 'museum_org' }, ROOT);
+			} catch (error) {
+				thrown = error;
+			}
+			// the same value, never a kit_refused built from a `reason` field it happens to carry
+			expect(thrown).toBe(raw);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });
 

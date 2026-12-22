@@ -25,7 +25,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { privateDir } from '../../src/config/env.ts';
-import { recordFileComplete } from '../../src/core/ai/model_manifest.ts';
+import { recordFileComplete } from '../../src/core/model_store/model_manifest.ts';
 import {
 	AI_MODEL_URL_PREFIX,
 	modelFiles,
@@ -35,7 +35,7 @@ import {
 	modelStoreAvailable,
 	modelStoreRootIsSane,
 	resolveModelPath,
-} from '../../src/core/ai/model_store.ts';
+} from '../../src/core/model_store/model_store.ts';
 import { createSession, SESSION_COOKIE } from '../../src/core/security/session_store.ts';
 import { handleRequest } from '../../src/server.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';

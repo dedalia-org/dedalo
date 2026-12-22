@@ -41,6 +41,7 @@
 import { type DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import { reachedProviderBeforeRefusal, stoppedBeforeAnyRequest } from '../../harvest/abort.ts';
 import type { HarvestResponse } from '../../harvest/harvest.ts';
+import { limiterRefusalOf } from '../../harvest/origin_limiter.ts';
 import type { ProviderTerms } from './builtin_sources.ts';
 import { freshnessMs, keepLifetimeMs } from './freshness.ts';
 import {
@@ -203,12 +204,12 @@ function unexpectedTypeOutcome(error: DedaloError): TileOutcome {
 
 /** `rate.limited`: the door refused for its own capacity, with its reason and whether the provider was already asked. */
 function doorBusyOutcome(error: DedaloError): TileOutcome {
-	const reason = error.coordinates?.reason;
+	const reason = limiterRefusalOf(error);
 	return {
 		kind: 'busy',
 		why: 'upstream_busy',
 		retryAfterMs: DOOR_BUSY_RETRY_MS,
-		...(typeof reason === 'string' ? { doorReason: reason } : {}),
+		...(reason === undefined ? {} : { doorReason: reason }),
 		...(reachedProviderBeforeRefusal(error) ? { reachedProvider: true } : {}),
 	};
 }

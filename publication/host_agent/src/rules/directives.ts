@@ -397,12 +397,46 @@ function locationProblem(args: readonly NginxToken[]): string | null {
   return regex || second.text.startsWith('/') ? (second.text === '' ? 'takes a uri' : null) : 'a prefix location takes a /path';
 }
 
-function ifProblem(args: readonly NginxToken[], mediaRoot: string | null): string | null {
+/** The closed set of marker variables the engine writes in `if (-f …)` / `if (!-f …)` paths (Rules A & B). */
+const IF_MARKER_VARS = new Set(['dedalo_auth_key', 'dd_s', 'dd_i']);
+
+function ifProblem(args: readonly NginxToken[], mediaRoot: string | null, enclosing: Enclosing): string | null {
   const [test, path, extra] = args;
   if (!plain(test, IF_FILE_TEST) || !plain(path, IF_FILE_PATH) || extra !== undefined) {
     return 'only the file test `if (-f <path>)` or `if (!-f <path>)`';
   }
-  return confined((path as NginxToken).text.slice(0, -1), mediaRoot);
+  const target = (path as NginxToken).text.slice(0, -1);
+  // SEC7-196: fail closed on EVERY '$' in if (-f ...) paths — parse strictly as $name or
+  // ${name} with [A-Za-z_][A-Za-z0-9_]*, rejecting positional captures ($1), $$, unclosed ${.
+  const vars: string[] = [];
+  for (let i = 0; i < target.length; i++) {
+    if (target[i] !== '$') continue;
+    const braced = target[i + 1] === '{';
+    const rest = target.slice(braced ? i + 2 : i + 1);
+    const m = braced
+      ? /^([A-Za-z_][A-Za-z0-9_]*)\}/.exec(rest)
+      : /^([A-Za-z_][A-Za-z0-9_]*)/.exec(rest);
+    if (m === null) {
+      return 'only named engine marker variables or declared named captures are allowed in `if (-f <path>)`';
+    }
+    vars.push(m[1] as string);
+    i += (braced ? 2 : 1) + (m[0] as string).length - 1;
+  }
+  if (vars.length > 0) {
+    const loc = enclosing ?? [];
+    const [head, first, second] = loc;
+    const isRegex = head?.text === 'location' && (first?.text === '~' || first?.text === '~*') && second !== undefined;
+    for (const varName of vars) {
+      if (IF_MARKER_VARS.has(varName)) continue;
+      if (isRegex) {
+        const found = namedGroup(second.text, varName);
+        if (typeof found === 'string') return found;
+      } else {
+        return 'a variable in `if (-f <path>)` must be an engine marker variable or a named capture of an enclosing regex location';
+      }
+    }
+  }
+  return confined(target, mediaRoot);
 }
 
 function addHeaderProblem(args: readonly NginxToken[]): string | null {
@@ -492,9 +526,11 @@ interface RegexScan {
 /** A PCRE escape this scan cannot follow (`\Q…\E` quotes the rest; `\c` eats the next byte). */
 const OPAQUE_ESCAPE = /^\\[QEc]/;
 const NAMED_GROUP = /^\(\?<([A-Za-z_][A-Za-z0-9_]*)>/;
+/** PCRE constructs that duplicate/reset named captures or invoke control verbs (`(*DUPNAMES)`, `(?J)`, `(?|`, `(?P<...>`). */
+const UNFOLLOWED_GROUP = /^\(\?(?:\||[A-Za-z-]*J|P[<>=])|^\(\*/;
 /** A whole character class (a leading `]` is literal, `\` pairs skipped). */
 const CHARACTER_CLASS = /^\[\^?\]?(?:\\[\s\S]|[^\]\\])*\]/;
-const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, a POSIX class, an open [)';
+const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, (?J), (?|, (?P, (*…), a POSIX class, an open [)';
 
 /** The index after the class opening at `start`, or -1 (unclosed, or a POSIX `[:…:]` this scan does not follow). */
 function classEnd(pattern: string, start: number): number {
@@ -520,7 +556,9 @@ function regexStep(pattern: string, i: number, stack: readonly RegexGroup[]): nu
 function regexToken(pattern: string, i: number, scan: RegexScan, name: string): number {
   const ch = pattern[i];
   if (ch === '(') {
-    scan.stack.push({ open: i, name: NAMED_GROUP.exec(pattern.slice(i))?.[1] ?? null, alternation: false });
+    const rest = pattern.slice(i);
+    if (UNFOLLOWED_GROUP.test(rest)) return -1;
+    scan.stack.push({ open: i, name: NAMED_GROUP.exec(rest)?.[1] ?? null, alternation: false });
     return i + 1;
   }
   if (ch !== ')') return regexStep(pattern, i, scan.stack);
@@ -668,6 +706,34 @@ function quotedEnd(text: string, start: number, line: number): number {
   return i + 1;
 }
 
+/**
+ * ngx_conf_read_token's escapes (mirrors provision/init/parse/nginx.ts unescape): `\"`, `\'`, and
+ * `\\` drop their backslash; `\t`, `\r`, `\n` become control bytes and are refused here (directives
+ * stay single-line printable ASCII); any other `\x` keeps both characters so regex escapes stay intact.
+ */
+function unescapeNginxQuoted(raw: string, line: number): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i] as string;
+    if (ch !== '\\') {
+      out += ch;
+      continue;
+    }
+    const next = raw[i + 1];
+    if (next === undefined) lexRefuse(line, '(quote)', 'trailing backslash in quoted value');
+    if (next === '"' || next === "'" || next === '\\') {
+      out += next;
+      i++;
+    } else if (next === 't' || next === 'r' || next === 'n') {
+      lexRefuse(line, '(quote)', 'a quoted value may not contain \\t, \\r, or \\n escape sequences');
+    } else {
+      out += `\\${next}`;
+      i++;
+    }
+  }
+  return out;
+}
+
 function nginxTokens(text: string): NginxToken[] {
   const tokens: NginxToken[] = [];
   let line = 1;
@@ -685,7 +751,8 @@ function nginxTokens(text: string): NginxToken[] {
     } else {
       const quoted = ch === '"' || ch === "'";
       const end = quoted ? quotedEnd(text, i, line) : unquotedEnd(text, i, line);
-      tokens.push({ kind: 'word', text: quoted ? text.slice(i + 1, end - 1) : text.slice(i, end), line, quoted });
+      const tokenText = quoted ? unescapeNginxQuoted(text.slice(i + 1, end - 1), line) : text.slice(i, end);
+      tokens.push({ kind: 'word', text: tokenText, line, quoted });
       i = end;
     }
   }
@@ -851,8 +918,8 @@ export function envelopeProblem(pattern: string): string | null {
 
 /** The PCRE of one envelope, written exactly as the engine writes it (for the renderer and the tests). */
 export function envelopePcre(mediaDir: string, imageFolder: string): string {
-  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return `^${escape(`/dedalo/${mediaDir}`)}/${escape(imageFolder)}/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$`;
+  const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return `^${escapeRegex(`/dedalo/${mediaDir}`)}/${escapeRegex(imageFolder)}/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$`;
 }
 
 const CONFIG_HASH_LINE = /^# config-hash: ([0-9a-f]{64})$/;
@@ -980,13 +1047,14 @@ function parseMapBody(text: string): ParsedNginxMap {
   if (quarantine === undefined || envelopes.length === 0) {
     refuseAt(quarantine?.line ?? lines[at.i - 1], 'the SVG maps take one or more envelope entries, then the quarantine entry', lastLine);
   }
-  const pins = pinsFor(quarantine.pattern.replace(/^~/, ''), quarantine.value);
+  const pins = pinsFor(quarantine.pattern.replace(/^~\*?/, ''), quarantine.value);
   if (!quarantine.pattern.startsWith('~') || pins === null) {
     refuseAt(quarantine.line, 'the quarantine entry is not an admitted pin set (NGINX_MAP_PINS)', lastLine);
   }
   const seen = new Set<string>();
   for (const entry of envelopes) {
-    const problem = entry.pattern.startsWith('~') ? envelopeProblem(entry.pattern.slice(1)) : 'not a ~regex';
+    const body = entry.pattern.startsWith('~*') ? entry.pattern.slice(2) : entry.pattern.startsWith('~') ? entry.pattern.slice(1) : null;
+    const problem = body !== null ? envelopeProblem(body) : 'not a ~regex';
     if (problem !== null) refuseAt(entry.line, `envelope entry: ${problem}`, lastLine);
     if (entry.value !== '') refuseAt(entry.line, 'an envelope entry\'s disposition value is ""', lastLine);
     if (seen.has(entry.pattern)) refuseAt(entry.line, 'a duplicate envelope entry', lastLine);
@@ -1011,7 +1079,7 @@ function parseMapBody(text: string): ParsedNginxMap {
   if (csp.fallback !== '') refuseAt(lines[at.i - 2], 'the CSP default is ""', lastLine);
   const trailing = lines[at.i];
   if (trailing !== undefined) refuseAt(trailing, 'nothing may follow the three map blocks', lastLine);
-  return Object.freeze({ hash, envelopes: Object.freeze(envelopes.map(entry => entry.pattern.slice(1))), pinsId: pins.id });
+  return Object.freeze({ hash, envelopes: Object.freeze(envelopes.map(entry => entry.pattern.replace(/^~\*?/, ''))), pinsId: pins.id });
 }
 
 /** The map, or the first line it may not carry. Imports nothing (root's renderer re-validates with it). */

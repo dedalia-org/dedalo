@@ -217,8 +217,8 @@ async function filterHistory(id: number): Promise<{ id: number; data: unknown }[
 beforeAll(async () => {
 	await assertTestDatabase('delete_data_filter_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
-	expect(await getMatrixTableFromTipo(HOST)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(HOST)).toBe(TABLE);
 	await installAclIdentityFixture();
 	// The distinction every case rests on: the non-admin's project is not the default one.
 	expect(ACL_PROJECT_ID).not.toBe(config.features.defaultProject);

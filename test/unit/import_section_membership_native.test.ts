@@ -270,8 +270,13 @@ describe('CSV import_files — a column outside the target section', () => {
 		expect(report.ok).toBe(false);
 		expect(report.bulk_process_id).toBeNull();
 		// Positive control for B's `errors: []`: the same channel CARRIES the refusal here.
-		expect((report.errors as string[]).length).toBeGreaterThan(0);
-		expect(String((report.errors as string[]).join(' '))).toContain(CSV_SENTENCE);
+		const errors = report.errors as { code?: string; message?: string }[];
+		expect(errors.length).toBeGreaterThan(0);
+		// a REPORT ISSUE (P2-23) under the CSV door's PUBLIC refusal code: its
+		// engine-authored sentence is the message, nothing of the throw beside it
+		const [issue] = errors;
+		expect(issue?.code).toBe('request.invalid_options');
+		expect(String(issue?.message)).toContain(CSV_SENTENCE);
 		expect(await bulkRunsFor(file)).toBe(0);
 		const row = await rowText(host);
 		expect(row).not.toContain(FOREIGN);
@@ -333,7 +338,7 @@ describe('importMappedRecords (MARC21 / Zotero executor) — a field outside the
 			refusal = error;
 		}
 		expect(refusal).not.toBeNull();
-		expect((refusal as { code?: string }).code).toBe('request.invalid_data');
+		expect((refusal as { code?: string }).code).toBe('request.invalid');
 		expect(String((refusal as Error).message)).toContain(SENTENCE);
 		const row = await rowText(host);
 		expect(row).not.toContain(FOREIGN);

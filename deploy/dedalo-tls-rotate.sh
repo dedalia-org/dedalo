@@ -166,6 +166,8 @@ CLEANUP=()
 cleanup() {
 	local path
 	for path in ${CLEANUP[@]+"${CLEANUP[@]}"}; do rm -rf "$path"; done
+	# Only this run's own lock (taken once the directory exists, below).
+	if [ "${LOCKED:-false}" = 'true' ] && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ]; then rm -f "$LOCK"; fi
 }
 trap cleanup EXIT
 
@@ -258,9 +260,9 @@ is_dns_name() {
 # Normalise and validate the requested names: lower case, deduplicated, in
 # the order given (the first is the subject).
 normalise_names() {
-	local raw name seen out=()
+	local raw name seen wanted=()
 	for raw in ${NAMES[@]+"${NAMES[@]}"}; do
-		name="$(printf '%s' "$raw" | tr 'A-Z' 'a-z')"
+		name="$(printf '%s' "$raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
 		[ -n "$name" ] || fail '--host needs a value.'
 		case "$name" in
 			*:*) fail "IPv6 addresses are not supported for the local CA: $raw (use a name or an IPv4 address)." ;;
@@ -270,22 +272,22 @@ normalise_names() {
 		fi
 		seen='false'
 		local kept
-		for kept in ${out[@]+"${out[@]}"}; do [ "$kept" != "$name" ] || seen='true'; done
-		[ "$seen" = 'true' ] || out+=("$name")
+		for kept in ${wanted[@]+"${wanted[@]}"}; do [ "$kept" != "$name" ] || seen='true'; done
+		[ "$seen" = 'true' ] || wanted+=("$name")
 	done
 	# A name under another listed name (localhost included) cannot be served:
 	# the authority excludes everything BELOW each DNS name (header, EXACT
 	# NAMES), so the leaf would not verify. Refused before anything changes.
 	local upper lower
-	for upper in ${out[@]+"${out[@]}"} localhost; do
+	for upper in ${wanted[@]+"${wanted[@]}"} localhost; do
 		is_ipv4 "$upper" && continue
-		for lower in ${out[@]+"${out[@]}"}; do
+		for lower in ${wanted[@]+"${wanted[@]}"}; do
 			case "$lower" in
 				*".$upper") fail "$lower lies under $upper: the local CA certifies each name exactly, never the names below it. Give staff names that are not inside one another." ;;
 			esac
 		done
 	done
-	NAMES=(${out[@]+"${out[@]}"})
+	NAMES=(${wanted[@]+"${wanted[@]}"})
 }
 
 case "$MODE" in
@@ -298,15 +300,22 @@ case "$MODE" in
 		command -v openssl >/dev/null 2>&1 || fail 'openssl is required to renew.'
 		normalise_names
 		;;
+	migrate)
+		# Only the layout: a flat pair moved into a generation, the served directory made,
+		# the leftovers of a killed run swept — nothing issued, nothing reloaded (the
+		# image updater runs it before any compose call can mount deploy/certs/served).
+		;;
 	existing)
-		[ -n "$CERT_IN" ] && [ -n "$KEY_IN" ] || fail 'existing mode needs --cert and --key.'
+		if [ -z "$CERT_IN" ] || [ -z "$KEY_IN" ]; then fail 'existing mode needs --cert and --key.'; fi
 		[ -f "$CERT_IN" ] || fail "No such file: $CERT_IN"
 		[ -f "$KEY_IN" ] || fail "No such file: $KEY_IN"
 		;;
-	*) fail 'Usage: --mode local-ca --host <name> [--host …] | --mode renew | --mode existing --cert <file> --key <file>' ;;
+	*) fail 'Usage: --mode local-ca --host <name> [--host …] | --mode renew | --mode existing --cert <file> --key <file> | --mode migrate' ;;
 esac
 
 STAMP="$(date -u '+%Y-%m-%dT%H%M%SZ')"
+# Publications this run made (a generation's name carries the count).
+PUBLISHED=0
 # The authority workstations trust (its key is deleted at issue; a legacy
 # single-tier install still has dedalo-local-ca.key and renews from it).
 CA_CRT="$CERT_DIR/dedalo-local-ca.pem"
@@ -318,8 +327,24 @@ ISSUING_CRT="$CERT_DIR/dedalo-issuing-ca.pem"
 ISSUING_SRL="$CERT_DIR/dedalo-issuing-ca.srl"
 # The names the authority was constrained to — what a renewal re-issues for.
 NAMES_FILE="$CERT_DIR/dedalo-local-ca.names"
+# THE SERVED PAIR IS ONE GENERATION BEHIND ONE LINK (P3-18, 2026-12-20). The key and the
+# certificate a web server reads live together in `served/gen-<stamp>-<pid>/`, reached
+# through ONE relative link, `served/current`. A rotation or a renewal stages a whole
+# generation beside the live one and then renames `current` over itself: that rename(2) is
+# the only change to live state, so a reader (nginx starting or reloading, a handshake that
+# loads the key) sees the old pair or the new pair — never a new key beside an old
+# certificate, which is what two consecutive file renames left after a kill between them.
+# Fixed names point through `current`: served/{privkey,fullchain}.pem (all the docker
+# route's nginx mounts — the directory `served/`, never the authority's keys beside it) and
+# the top-level privkey.pem / fullchain.pem -> served/… (what a native site names). Every
+# link is RELATIVE, so it resolves identically on the host and inside a container mount.
 SITE_KEY="$CERT_DIR/privkey.pem"
 SITE_CRT="$CERT_DIR/fullchain.pem"
+SERVED="$CERT_DIR/served"
+CURRENT="$SERVED/current"
+# The generation served before `current` — the one a failed publication flips back to, and
+# never pruned (nor is `current`): only older ones are, and only after a publication verified.
+PREVIOUS="$SERVED/previous"
 # The site key's group, remembered from the run that gave --key-group (USAGE):
 # the documented rotation command carries no such flag, and a rotation that
 # put the key back to 0600 would leave nginx's workers unable to load it — the
@@ -337,6 +362,30 @@ fi
 # directory is created under the caller's umask. A renewal never creates it:
 # no directory means no authority, and that is a refusal, not an empty dir.
 if [ "$MODE" != 'renew' ]; then mkdir -p "$CERT_DIR"; fi
+
+# ONE RUN AT A TIME PER DIRECTORY. Two overlapping runs (the renewal timer and an
+# operator's rotation) would each switch `current`, and each one's verify would see the
+# other's generation and switch back — to a generation the other already removed. The
+# lock is a symbolic link whose target is the holder's pid: created in one step (`ln -s`
+# fails when it exists) and read without a race. A lock whose pid no longer runs (a
+# SIGKILL, a power loss) is taken over; a live holder is a refusal that names it. `ps -p`,
+# not `kill -0`: a holder of another account must read as alive, never as dead.
+LOCK="$CERT_DIR/.dedalo-tls-lock"
+LOCKED='false'
+take_lock() {
+	local holder
+	[ -d "$CERT_DIR" ] || return 0
+	if ln -s "$$" "$LOCK" 2>/dev/null; then LOCKED='true'; return 0; fi
+	holder="$(readlink "$LOCK" 2>/dev/null || true)"
+	if [ -n "$holder" ] && ps -p "$holder" >/dev/null 2>&1; then
+		fail "Another run (pid $holder) is changing $CERT_DIR — nothing was done. Run again once it has finished."
+	fi
+	rm -f "$LOCK"
+	ln -s "$$" "$LOCK" 2>/dev/null \
+		|| fail "Another run took the lock on $CERT_DIR at the same moment — nothing was done. Run again."
+	LOCKED='true'
+}
+take_lock
 
 # THE RELOAD OBLIGATION OUTLIVES THE RUN. Written before a run replaces the
 # served files (unless the caller took the reload on, --reload none), removed
@@ -377,6 +426,191 @@ STAGE=''
 new_stage() {
 	STAGE="$(umask 077 && mktemp -d "$CERT_DIR/.dedalo-tls.XXXXXX")" || fail "Could not create a staging directory in $CERT_DIR."
 	CLEANUP+=("$STAGE")
+}
+
+# --- The served pair: generations and the one link ---------------------------
+
+# The generation a link names ('' when it is not a link).
+gen_of() { readlink "$1" 2>/dev/null || true; }
+
+# Make <link> a link to <target> with ONE rename(2) — over a link, or over a regular file
+# (the migration of a flat install below). GNU mv says -T, BSD mv -h: "replace the link
+# itself, never move into the directory it points at".
+swap_link() {
+	local target="$1" link="$2" next="$2.next.$$"
+	rm -f "$next"
+	ln -s "$target" "$next"
+	if [ "$(uname -s)" = Linux ]; then mv -fT "$next" "$link"; else mv -fh "$next" "$link"; fi
+}
+
+# <link> names <target>, swapped in only when it does not already. LINKED counts the swaps
+# (a caller flushes only what changed).
+LINKED=0
+ensure_link() {
+	[ "$(gen_of "$2")" = "$1" ] || { swap_link "$1" "$2"; LINKED=$((LINKED + 1)); }
+}
+
+# fsync what was written — each named file and directory: Linux's sync takes them (coreutils
+# and busybox); a BSD/macOS sync IGNORES every argument, --version included, and flushes the
+# whole system (seconds on a busy disk — so it is never probed), so there perl's fsync(2)
+# does it per path (perl ships in the base system); with neither, a plain sync — slower,
+# never weaker. A publication flushes twice, around the switch, and once more only when a
+# name changed.
+if [ "$(uname -s)" = Linux ]; then
+	FSYNC='gnu'
+elif command -v perl >/dev/null 2>&1; then
+	FSYNC='perl'
+else
+	FSYNC='all'
+fi
+flush() {
+	case "$FSYNC" in
+		gnu) sync -- "$@" ;;
+		perl) perl -MIO::Handle -e 'for (@ARGV) { open(my $h, "<", $_) or die "$_: $!\n"; $h->sync or die "fsync $_: $!\n" }' -- "$@" ;;
+		*) sync ;;
+	esac
+}
+
+# The key is the certificate's — two non-empty public keys that are equal (an unreadable
+# file answers nothing, and nothing never matches).
+key_matches() {
+	local from_crt
+	from_crt="$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null)" || return 1
+	[ -n "$from_crt" ] && [ "$from_crt" = "$(openssl pkey -in "$2" -pubout 2>/dev/null)" ]
+}
+
+# THE OUTCOME, judged where a web server reads it: `current` names the new generation, the
+# served names deliver exactly the staged bytes, and that key is that certificate's.
+served_is() {
+	local gen="$1" key="$2" crt="$3"
+	[ "$(gen_of "$CURRENT")" = "$gen" ] \
+		&& cmp -s "$key" "$SERVED/privkey.pem" && cmp -s "$crt" "$SERVED/fullchain.pem" \
+		&& key_matches "$SERVED/fullchain.pem" "$SERVED/privkey.pem"
+}
+
+# GENERATIONS NOBODY SERVES. `unserved` (every run, before anything): a half-built
+# generation (`.gen-*.partial`), one built but never flipped to (newer than `current`), and
+# a link a kill left half-swapped (`*.next.<pid>`) — the leftovers of a killed run. `all`
+# (only after a publication verified): also every older generation but `previous`.
+# `current` and `previous` are never removed. Only past ten minutes, as for staging: a
+# younger one may be a concurrent run's, mid-publication.
+sweep_generations() {
+	local which="$1" current previous path name
+	[ -d "$SERVED" ] || return 0
+	current="$(gen_of "$CURRENT")"
+	previous="$(gen_of "$PREVIOUS")"
+	while IFS= read -r path; do
+		[ -n "$path" ] || continue
+		name="${path##*/}"
+		case "$name" in
+			.gen-*.partial|*.next.*) ;;
+			gen-*)
+				if [ "$name" = "$current" ] || [ "$name" = "$previous" ]; then continue; fi
+				if [ "$which" = unserved ] && [ -n "$current" ] && ! [[ "$name" > "$current" ]]; then continue; fi
+				;;
+			*) continue ;;
+		esac
+		rm -rf "$path"
+		[ "$which" = all ] || printf 'Removed a generation left by an interrupted run: %s\n' "$path" >&2
+	done <<EOF
+$(find "$SERVED" -mindepth 1 -maxdepth 1 \( -type d \( -name 'gen-*' -o -name '.gen-*.partial' \) -o -type l -name '*.next.*' \) -mmin +10 2>/dev/null)
+EOF
+}
+
+# PUBLISH <key> <certificate> AS THE SERVED PAIR. A whole generation is staged beside the
+# live one (private until complete: key 0600 or 0640 to --key-group, certificate 0644,
+# fsync'd), renamed into place, and only then is `current` flipped — the commit point,
+# fsync'd on both sides. The outcome is verified THROUGH THE SERVED NAMES; a failure flips
+# `current` back to the generation it named, which is still whole on disk. <reload>:
+# `reload` when what is served changes (the obligation is written BEFORE the flip, so a run
+# killed right after it reloads on the next run), `keep` for a migration that moves the
+# same bytes.
+publish_pair() {
+	local key="$1" crt="$2" reload="$3" gen partial old was_previous
+	if [ ! -d "$SERVED" ]; then
+		mkdir "$SERVED"
+		# Traversable: the web server's workers load the key per handshake on a claimed IP
+		# address (--key-group). The names in it are public; the key file carries the
+		# protection, as in the certificate directory.
+		chmod 755 "$SERVED"
+	fi
+	# One name per PUBLICATION, not per run: a flat install's migration and the renewal
+	# after it publish twice in one run, and a reused name would nest the second inside
+	# the first — and its rollback would remove the generation being served.
+	PUBLISHED=$((PUBLISHED + 1))
+	gen="gen-$STAMP-$$-$PUBLISHED"
+	partial="$SERVED/.$gen.partial"
+	if [ -e "$SERVED/$gen" ] || [ -e "$partial" ]; then
+		fail "$SERVED/$gen already exists — nothing was replaced."
+	fi
+	CLEANUP+=("$partial")
+	(umask 077 && mkdir "$partial" && cp "$key" "$partial/privkey.pem")
+	key_access "$partial/privkey.pem"
+	cp "$crt" "$partial/fullchain.pem"
+	chmod 644 "$partial/fullchain.pem"
+	chmod 755 "$partial"
+	mv "$partial" "$SERVED/$gen"
+	ensure_link current/privkey.pem "$SERVED/privkey.pem"
+	ensure_link current/fullchain.pem "$SERVED/fullchain.pem"
+	old="$(gen_of "$CURRENT")"
+	was_previous="$(gen_of "$PREVIOUS")"
+	if [ -n "$old" ]; then swap_link "$old" "$PREVIOUS"; fi
+	# BEFORE the switch, durable: the generation's bytes, its entry, the links beside it. (A
+	# crash before this lands leaves at worst a generation nothing names — swept next run.)
+	flush "$SERVED/$gen/privkey.pem" "$SERVED/$gen/fullchain.pem" "$SERVED/$gen" "$SERVED"
+	if [ "$reload" = reload ]; then mark_reload_pending; fi
+	swap_link "$gen" "$CURRENT"
+	flush "$SERVED"
+	if ! served_is "$gen" "$key" "$crt"; then
+		# Back only from THIS run's switch, and only to a generation that still exists; the
+		# generation removed is this run's own, never the one served before or `previous`.
+		if [ "$(gen_of "$CURRENT")" = "$gen" ]; then
+			if [ -n "$old" ] && [ -d "$SERVED/$old" ]; then swap_link "$old" "$CURRENT"; else rm -f "$CURRENT"; fi
+			if [ -n "$was_previous" ] && [ -d "$SERVED/$was_previous" ]; then
+				swap_link "$was_previous" "$PREVIOUS"
+			else
+				rm -f "$PREVIOUS"
+			fi
+			flush "$SERVED"
+		fi
+		if [ "$gen" != "$old" ] && [ "$gen" != "$was_previous" ] && [ "$(gen_of "$CURRENT")" != "$gen" ]; then
+			rm -rf "${SERVED:?}/$gen"
+		fi
+		fail "The new key and certificate did not verify through $SERVED after the switch — the previous pair is served again${old:+ ($old)}. Nothing else in the served pair changed."
+	fi
+	LINKED=0
+	ensure_link served/privkey.pem "$SITE_KEY"
+	ensure_link served/fullchain.pem "$SITE_CRT"
+	if [ "$LINKED" -gt 0 ]; then flush "$CERT_DIR"; fi
+	sweep_generations all
+}
+
+# A FLAT INSTALL (before 2026-12-20): privkey.pem and fullchain.pem as FILES in the
+# certificate directory. Their pair becomes a generation of its own, and only then is each
+# name renamed into a link to the same bytes: every step serves the same pair, a run killed
+# at any point is finished by the next one (this is idempotent), and a flat file is gone
+# only once the served names verified to deliver its bytes. A pair that does not match is
+# refused, never served as a generation.
+migrate_flat() {
+	local flat='false'
+	if [ -f "$SITE_KEY" ] && [ ! -L "$SITE_KEY" ]; then flat='true'; fi
+	if [ -f "$SITE_CRT" ] && [ ! -L "$SITE_CRT" ]; then flat='true'; fi
+	[ "$flat" = 'true' ] || return 0
+	if cmp -s "$SITE_KEY" "$SERVED/privkey.pem" && cmp -s "$SITE_CRT" "$SERVED/fullchain.pem"; then
+		# Already a generation (a run killed while renaming the names): only the names remain.
+		LINKED=0
+		ensure_link served/privkey.pem "$SITE_KEY"
+		ensure_link served/fullchain.pem "$SITE_CRT"
+		if [ "$LINKED" -gt 0 ]; then flush "$CERT_DIR"; fi
+	else
+		command -v openssl >/dev/null 2>&1 || fail 'openssl is required to move a flat key and certificate into a generation.'
+		key_matches "$SITE_CRT" "$SITE_KEY" \
+			|| fail "$SITE_KEY is not the key of $SITE_CRT — the pair cannot be served from $SERVED. Install a matching pair: --mode existing --cert <file> --key <file>."
+		# A pair dropped over the served names replaces what is served: reload. The first
+		# migration moves the bytes already served: nothing to reload.
+		if [ -L "$CURRENT" ]; then publish_pair "$SITE_KEY" "$SITE_CRT" reload; else publish_pair "$SITE_KEY" "$SITE_CRT" keep; fi
+	fi
+	say "The served key and certificate are now one generation in $SERVED."
 }
 
 # The site key's access: root 0600, or root:<KEY_GROUP> 0640 (--key-group).
@@ -483,12 +717,27 @@ issue_leaf() {
 # refuses a name outside its list, BEFORE anything replaces a working
 # certificate. And the key must be the certificate's.
 verify_chain() {
-	local chain="$1" key="$2" untrusted="$3" args
-	args=(verify -purpose sslserver -CAfile "$CA_CRT")
+	local chain="$1" key="$2" untrusted="$3" ca="${4:-$CA_CRT}" args
+	args=(verify -purpose sslserver -CAfile "$ca")
 	[ -z "$untrusted" ] || args+=(-untrusted "$untrusted")
 	openssl "${args[@]}" "$chain" >/dev/null 2>&1 || return 1
 	[ "$(openssl x509 -in "$chain" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$key" -pubout 2>/dev/null)" ]
 }
+
+# Every run, first: the leftovers of a killed run, then a flat install moved to the
+# generation layout — whatever the mode, and before the renewal reads the served leaf.
+if [ -d "$CERT_DIR" ]; then
+	sweep_generations unserved
+	migrate_flat
+fi
+if [ "$MODE" = 'migrate' ]; then
+	if [ ! -d "$SERVED" ]; then
+		mkdir "$SERVED"
+		chmod 755 "$SERVED"
+	fi
+	say "$SERVED is the served key and certificate's directory."
+	exit 0
+fi
 
 # --- 1. Renew: a new leaf from the SAME authority ---------------------------
 # Workstations never re-trust: the authority they trust is untouched. No
@@ -551,12 +800,9 @@ renew() {
 	verify_chain "$stage/fullchain.pem" "$stage/privkey.pem" "$untrusted" \
 		|| fail "The renewed certificate does not verify against $CA_CRT — a name outside the authority's list? (${NAMES[*]}). Nothing was replaced. Adding a name needs a new authority: --mode local-ca."
 	chmod 600 "$stage/serial.srl" "$ca_key"
-	key_access "$stage/privkey.pem"
-	chmod 644 "$stage/fullchain.pem"
-	mark_reload_pending
+	# The serial first: a run killed before the pair is published has only advanced it.
 	mv -f "$stage/serial.srl" "$srl"
-	mv -f "$stage/privkey.pem" "$SITE_KEY"
-	mv -f "$stage/fullchain.pem" "$SITE_CRT"
+	publish_pair "$stage/privkey.pem" "$stage/fullchain.pem" reload
 	say "Renewed $SITE_CRT for: ${NAMES[*]} (same authority — nothing to do on the workstations)."
 }
 
@@ -595,10 +841,8 @@ issue() {
 	key_access "$stage/privkey.pem"
 	cat "$stage/leaf.pem" "$stage/dedalo-issuing-ca.pem" >"$stage/fullchain.pem"
 	printf '%s\n' "${NAMES[@]}" >"$stage/dedalo-local-ca.names"
-	(
-		CA_CRT="$stage/dedalo-local-ca.pem"
-		verify_chain "$stage/fullchain.pem" "$stage/privkey.pem" "$stage/dedalo-issuing-ca.pem"
-	) || fail 'The new certificate does not verify against the new authority — nothing was replaced.'
+	verify_chain "$stage/fullchain.pem" "$stage/privkey.pem" "$stage/dedalo-issuing-ca.pem" \
+		"$stage/dedalo-local-ca.pem" || fail 'The new certificate does not verify against the new authority — nothing was replaced.'
 	ISSUED="$stage"
 }
 
@@ -619,7 +863,9 @@ else
 		STAGED="$(mktemp -d "${TMPDIR:-/tmp}/dedalo-tls-rotate.XXXXXX")"
 		CLEANUP+=("$STAGED")
 		cp "$CERT_IN" "$STAGED/fullchain.pem" || fail "Could not read $CERT_IN."
-		cp "$KEY_IN" "$STAGED/privkey.pem" || fail "Could not read $KEY_IN."
+		(umask 077 && cp "$KEY_IN" "$STAGED/privkey.pem") || fail "Could not read $KEY_IN."
+		key_matches "$STAGED/fullchain.pem" "$STAGED/privkey.pem" \
+			|| fail "$KEY_IN is not the key of $CERT_IN — nothing was replaced."
 	fi
 
 	# --- Archive whatever is there -----------------------------------------
@@ -627,12 +873,10 @@ else
 	# able to put the working certificate back, and the OLD CA CERTIFICATE is
 	# what identifies the entry to delete from every trust store. The archive
 	# stays inside the certificate directory — gitignored, outside the build
-	# context and outside every release archive.
-	mark_reload_pending
+	# context and outside every release archive. The SERVED PAIR is archived by copy: its
+	# generation stays served until the new one is switched in.
 	ARCHIVE=''
-	for existing in "$LEGACY_CA_KEY" "$CA_CRT" "$LEGACY_CA_SRL" "$ISSUING_KEY" "$ISSUING_CRT" \
-		"$ISSUING_SRL" "$NAMES_FILE" "$SITE_KEY" "$SITE_CRT"; do
-		[ -f "$existing" ] || continue
+	archive_dir() {
 		if [ -z "$ARCHIVE" ]; then
 			# The stamp has one-second resolution. Two rotations inside the same
 			# second would land in the SAME directory and the second `mv` would
@@ -647,30 +891,39 @@ else
 			mkdir -p "$ARCHIVE"
 			chmod 700 "$ARCHIVE"
 		fi
+	}
+	for existing in "$LEGACY_CA_KEY" "$CA_CRT" "$LEGACY_CA_SRL" "$ISSUING_KEY" "$ISSUING_CRT" \
+		"$ISSUING_SRL" "$NAMES_FILE"; do
+		[ -f "$existing" ] || continue
+		archive_dir
 		mv "$existing" "$ARCHIVE/"
 	done
+	if [ -f "$SITE_KEY" ] && [ -f "$SITE_CRT" ]; then
+		archive_dir
+		(umask 077 && cp -L "$SITE_KEY" "$ARCHIVE/privkey.pem")
+		cp -L "$SITE_CRT" "$ARCHIVE/fullchain.pem"
+	fi
 	[ -z "$ARCHIVE" ] || say "Previous material moved to $ARCHIVE (delete it once the new CA is distributed)."
 
 	if [ "$MODE" = 'local-ca' ]; then
 		for name in dedalo-local-ca.pem dedalo-issuing-ca.key dedalo-issuing-ca.pem dedalo-issuing-ca.srl \
-			dedalo-local-ca.names privkey.pem fullchain.pem; do
+			dedalo-local-ca.names; do
 			mv "$ISSUED/$name" "$CERT_DIR/$name"
 		done
+		publish_pair "$ISSUED/privkey.pem" "$ISSUED/fullchain.pem" reload
 	else
-		# Copied in rather than referenced, so a later start cannot break on a
-		# path that moved.
-		cp "$STAGED/fullchain.pem" "$SITE_CRT" || fail "Could not copy $CERT_IN to $SITE_CRT."
-		(umask 077 && cp "$STAGED/privkey.pem" "$SITE_KEY") || fail "Could not copy $KEY_IN to $SITE_KEY."
+		# Copied in (into a generation) rather than referenced, so a later start cannot
+		# break on a path that moved.
+		publish_pair "$STAGED/privkey.pem" "$STAGED/fullchain.pem" reload
 	fi
 fi
 
-# Keys 600 (the site key 640 to --key-group), certificates and the names list 644 — the CA certificate has to be
+# Keys 600, certificates and the names list 644 — the CA certificate has to be
 # copied to every workstation, so a 600 there would be a support call, not
-# security. `[ -f x ] && chmod …` as a bare statement returns non-zero when the
+# security (the served pair got its modes in its generation, before the switch:
+# publish_pair). `[ -f x ] && chmod …` as a bare statement returns non-zero when the
 # file is absent, and `set -e` would exit on it — hence the if-forms.
-key_access "$SITE_KEY"
 remember_key_group
-chmod 644 "$SITE_CRT"
 for secret in "$ISSUING_KEY" "$LEGACY_CA_KEY" "$ISSUING_SRL" "$LEGACY_CA_SRL"; do
 	if [ -f "$secret" ]; then chmod 600 "$secret"; fi
 done

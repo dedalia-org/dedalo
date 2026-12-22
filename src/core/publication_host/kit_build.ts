@@ -42,11 +42,23 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as FS } from 'node:fs';
+import {
+	chmod,
+	mkdir,
+	open,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	stat,
+	writeFile,
+} from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { draftServesV1 } from '../../../publication/host_agent/src/provision/init/draft.ts';
 import { config } from '../../config/config.ts';
 import { projectRoot } from '../../config/env.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { resolveCodeBackupRoot } from '../update/code_update.ts';
 import { INSTALLED_DIGEST } from '../update/install_stamp.ts';
 import {
@@ -449,6 +461,79 @@ async function collect(
 	return { files, constants };
 }
 
+const SIDECAR_MAX_BYTES = 64 * 1024;
+
+/** Ensure a private directory exists with exact mode 0700 (never widened by process umask). */
+async function ensurePrivateDir(dir: string): Promise<void> {
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	await chmod(dir, 0o700);
+}
+
+/** Open a path without following symlinks or blocking on FIFOs/devices; refuse non-regular files. */
+async function openRegularRead(path: string) {
+	let handle: Awaited<ReturnType<typeof open>>;
+	try {
+		handle = await open(path, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
+	} catch {
+		// swallow:probe file absent, symlink, or unreadable; caller treats null as miss
+		return null;
+	}
+	try {
+		const info = await handle.stat();
+		if (!info.isFile()) {
+			await handle.close();
+			return null;
+		}
+		return { handle, size: info.size };
+	} catch {
+		// swallow:probe handle stat failed; close and report absent
+		await handle.close();
+		return null;
+	}
+}
+
+function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return out;
+}
+
+async function readChunksBounded(
+	handle: Awaited<ReturnType<typeof open>>,
+	maxBytes: number,
+): Promise<Uint8Array | null> {
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	const buf = new Uint8Array(Math.min(64 * 1024, Math.max(1, maxBytes + 1)));
+	for (;;) {
+		const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+		if (bytesRead === 0) return concatChunks(chunks, total);
+		total += bytesRead;
+		if (total > maxBytes) return null;
+		chunks.push(buf.slice(0, bytesRead));
+	}
+}
+
+/** Read a regular file (no symlinks/FIFOs) up to `maxBytes`; null when absent, irregular, or oversized. */
+async function readRegularBounded(path: string, maxBytes: number): Promise<Uint8Array | null> {
+	const opened = await openRegularRead(path);
+	if (opened === null) return null;
+	const { handle, size } = opened;
+	try {
+		if (size > maxBytes) return null;
+		return await readChunksBounded(handle, maxBytes);
+	} catch {
+		// swallow:probe bounded read failed; caller treats null as cache miss
+		return null;
+	} finally {
+		await handle.close();
+	}
+}
+
 /** 1. the verified agent files (minus test material), written into the kit copy too. */
 async function agentSourceFiles(
 	ctx: Context,
@@ -462,8 +547,11 @@ async function agentSourceFiles(
 		const inAgent = key.slice(AGENT_REL.length + 1);
 		if (excludedFromKit(inAgent)) continue;
 		const file = await verifiedFile(ctx, manifest, key);
-		await mkdir(dirname(join(agentDir, inAgent)), { recursive: true });
-		await writeFile(join(agentDir, inAgent), file.data);
+		const dest = join(agentDir, inAgent);
+		await ensurePrivateDir(dirname(dest));
+		const mode = file.executable ? 0o700 : 0o600;
+		await writeFile(dest, file.data, { mode });
+		await chmod(dest, mode);
 		sourceFiles.push({
 			path: `${constants.sourceDir}/${key}`,
 			bytes: file.data,
@@ -533,8 +621,10 @@ async function moduleKitFiles(agentDir: string, constants: KitConstants): Promis
 /** 3. the draft, judged by the code that goes into the kit; its file text. */
 async function judgedDraft(ctx: Context, draft: PanelDraft, agentDir: string): Promise<string> {
 	const draftText = kitDraftText(ctx, draft);
+	await ensurePrivateDir(agentDir);
 	const draftPath = join(agentDir, '.kit_draft.json');
-	await writeFile(draftPath, draftText);
+	await writeFile(draftPath, draftText, { mode: 0o600 });
+	await chmod(draftPath, 0o600);
 	let verdict: DraftVerdict;
 	try {
 		verdict = await ctx.judge(agentDir, draftPath);
@@ -573,22 +663,56 @@ async function otherSourceFiles(
 	return others;
 }
 
+const SIDECAR_TEXT_KEYS = [
+	'name',
+	'instance',
+	'release',
+	'digest',
+	'draft_sha256',
+	'sha256',
+	'built_at',
+] as const;
+
+function hasValidSidecarHeader(rec: Record<string, unknown>): boolean {
+	return rec.version === 1 && typeof rec.size === 'number' && Number.isFinite(rec.size);
+}
+
+function isSidecar(value: unknown): value is Sidecar {
+	if (!isJsonObject(value) || !hasValidSidecarHeader(value)) return false;
+	return (
+		SIDECAR_TEXT_KEYS.every((key) => typeof value[key] === 'string') &&
+		SHA256_HEX.test(value.sha256 as string)
+	);
+}
+
 async function readSidecar(path: string): Promise<Sidecar | null> {
+	const bytes = await readRegularBounded(path, SIDECAR_MAX_BYTES);
+	if (bytes === null) return null;
 	try {
-		const value = JSON.parse(await readFile(path, 'utf8')) as Sidecar;
-		return value.version === 1 && SHA256_HEX.test(value.sha256) ? value : null;
+		const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+		return isSidecar(value) ? value : null;
 	} catch {
 		return null;
 	}
 }
 
 async function fileSha256(path: string): Promise<string | null> {
+	const opened = await openRegularRead(path);
+	if (opened === null) return null;
+	const { handle } = opened;
 	try {
 		const hasher = new Bun.CryptoHasher('sha256');
-		for await (const chunk of Bun.file(path).stream()) hasher.update(chunk);
+		const buf = new Uint8Array(64 * 1024);
+		for (;;) {
+			const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+			if (bytesRead === 0) break;
+			hasher.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+		}
 		return hasher.digest('hex');
 	} catch {
 		return null;
+	} finally {
+		await handle.close();
 	}
 }
 
@@ -679,11 +803,16 @@ async function buildFresh(
 	const release = source.release;
 	const manifest = await source.manifest();
 	const paths = kitPaths(ctx.backupRoot, release, name);
-	await mkdir(paths.dir, { recursive: true });
+	const buildRoot = join(ctx.backupRoot, API_BUILD_DIR);
+	const releaseDir = join(buildRoot, release);
+	await ensurePrivateDir(buildRoot);
+	await ensurePrivateDir(releaseDir);
+	await ensurePrivateDir(paths.dir);
 	await rm(paths.sidecar, { force: true });
 	// The kit copy IS the install dir, directly under the release dir: the installer's env puts
 	// the shared cache at <build root>/.bun_install_cache (api_bundles.ts v2DepsInstallEnv).
 	const scratch = join(dirname(paths.dir), `kit_src_${randomUUID()}`);
+	await ensurePrivateDir(scratch);
 	const tmp = `${paths.kit}.tmp-${randomUUID()}`;
 	try {
 		const { files, constants } = await collect(ctx, manifest, draft, scratch);
@@ -809,14 +938,11 @@ async function kitFrom(
 	);
 }
 
-/** The kit's bytes, re-hashed at read time (null when it is gone or altered). */
+/** The kit's bytes, re-hashed at read time (null when it is gone, irregular, or altered). */
 export async function readPanelKit(kit: PanelKit): Promise<Uint8Array | null> {
-	try {
-		const bytes = new Uint8Array(await readFile(kit.file));
-		return sha256Hex(bytes) === kit.sha256 ? bytes : null;
-	} catch {
-		return null;
-	}
+	const bytes = await readRegularBounded(kit.file, Math.max(0, kit.size));
+	if (bytes === null) return null;
+	return sha256Hex(bytes) === kit.sha256 ? bytes : null;
 }
 
 /**

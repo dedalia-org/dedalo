@@ -11,7 +11,7 @@
  * only the ASR quality catalog, so the dashboard could say "2 of 2 usable" in
  * green while the transcription tool showed a damaged speaker-segmentation model:
  * two humans, two truths, one install. Both now read the SAME catalog module
- * (`src/core/ai/model_catalog.ts`), and speaker detection is its own row group
+ * (`src/core/model_store/model_catalog.ts`), and speaker detection is its own row group
  * whose worst half counts against the headline.
  *
  * DISPLAY-ONLY, deliberately: the download / verify / repair executes live in the
@@ -23,14 +23,14 @@
  * No network I/O: every fact here is read from the install's own disk and config.
  */
 
-import { type CatalogModel, readTranscriberCatalog } from '../../ai/model_catalog.ts';
+import { type CatalogModel, readTranscriberCatalog } from '../../model_store/model_catalog.ts';
 import {
 	type ModelState,
 	modelHubAllowed,
 	modelState,
 	modelStoreAvailable,
 	modelStoreRoot,
-} from '../../ai/model_store.ts';
+} from '../../model_store/model_store.ts';
 import type { WidgetModule } from './support.ts';
 
 export interface AiModelRow {

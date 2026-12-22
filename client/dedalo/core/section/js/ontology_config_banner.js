@@ -2,6 +2,9 @@
 /*global get_label */
 /*eslint no-undef: "error"*/
 
+import { event_manager } from '../../common/js/event_manager.js';
+import { render_scope_of } from '../../common/js/lifecycle.js';
+
 /**
  * ONTOLOGY_CONFIG_BANNER
  * The edit form's machine-name configuration banner (staged machine-name config,
@@ -588,9 +591,11 @@ const watch_component_marks = (self, wrapper) => {
 	// (!) applied straight in the callback (one pass per mutation batch): the
 	// pass is idempotent, so its own hint insertion triggers at most one more
 	// batch that changes nothing — the observer settles by itself
-	const observer = new MutationObserver(() => {
-		apply_component_marks(self, wrapper);
-	});
+	const observer = render_scope_of(self, event_manager).observer(
+		new MutationObserver(() => {
+			apply_component_marks(self, wrapper);
+		}),
+	);
 	observer.observe(wrapper, { childList: true, subtree: true });
 	observer.wrapper = wrapper;
 	self.config_marks_observer = observer;

@@ -12,7 +12,7 @@
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {error_text, error_lines, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {get_section_tipo_candidates} from './section_tipo_from_file_name.js'
 
@@ -1701,18 +1701,48 @@ const render_id_block = (self, parent, label_key, fallback_label, ids) => {
 
 
 /**
+* REPORT_ENTRY_TEXT
+* One entry of a server report as plain text: a string as is, a REPORT ISSUE
+* (src/core/errors/report_issue.ts — `{code, label_key, message, request_id,
+* subject?}`) through report_issue_text — the label first, the request id last —
+* plus the issue's own public sentence when it says more than the label (a typed
+* refusal's repair instruction: "No column is mapped for import"). Never HTML.
+* @param {string|Object} entry
+* @returns {string}
+*/
+export const report_entry_text = (entry) => {
+
+	const text = report_issue_text(entry)
+	if (!entry || typeof entry!=='object') {
+		return text
+	}
+	const more = error_lines(entry)[1]
+
+	return more ? `${text} — ${more}` : text
+}//end report_entry_text
+
+
+
+/**
 * ISSUE_TEXT
 * The sentence of one failed / warning row. A TYPED refusal (`code` + `label_key`,
 * e.g. section_id.out_of_record_range — an id above the highest record number inside
 * a cell) reads its label in the user's language, filled with `details`
 * ({value, limit}); without the label, or for an untyped issue, the server's `msg`.
+* A row whose failure is a REPORT ISSUE (`error`: a row rolled back — P2-23) keeps
+* its fixed `msg` and appends the issue (label, request id); the server never puts
+* the failure's own text in `msg`.
 * @param {Object} issue
 * @returns {string}
 */
 export const issue_text = (issue) => {
 
+	const error = (issue.error && typeof issue.error==='object')
+		? ' — ' + report_entry_text(issue.error)
+		: ''
+
 	if (typeof issue.code!=='string' || typeof issue.label_key!=='string') {
-		return issue.msg
+		return issue.msg + error
 	}
 
 	return error_text({
@@ -1720,7 +1750,7 @@ export const issue_text = (issue) => {
 		label_key	: issue.label_key,
 		details		: issue.details || {},
 		message		: issue.msg
-	})
+	}) + error
 }//end issue_text
 
 
@@ -1887,7 +1917,7 @@ const render_final_report = function(options){
 				ui.create_dom_element({
 					element_type	: 'pre',
 					class_name		: 'error_pre',
-					text_content	: file_errors.join('\n'),
+					text_content	: file_errors.map(report_entry_text).join('\n'),
 					parent			: errors_container
 				})
 			}

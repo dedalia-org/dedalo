@@ -578,7 +578,10 @@ export async function composedUnitProduces(
 		groups = laneGroups(splitPairs(unit, scope), scope.law);
 		slotColumn = dataframeColumn(scope);
 	} catch (error) {
-		if (error instanceof RevertRefusal) return null;
+		if (error instanceof RevertRefusal) {
+			// swallow:probe composed unit refusal returns null
+			return null;
+		}
 		throw error;
 	}
 	let main = await start(scope.column, scope.mainTipo);

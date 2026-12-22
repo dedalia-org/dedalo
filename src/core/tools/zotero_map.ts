@@ -30,6 +30,7 @@
  * WC-2026-11-12-zotero-csl-json-import.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { INT4_MAX } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/index.ts';
 import {
@@ -127,10 +128,6 @@ export interface ZoteroMappedRecord {
 	unmapped: string[];
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function configRefusal(where: string, why: string): DedaloError {
 	const sentence = `Zotero config ${where} (${CONFIG_HOME}): ${why}`;
 	return new DedaloError('request.invalid_options', { message: sentence, publicMessage: sentence });
@@ -141,7 +138,7 @@ function ddoOf(
 	raw: unknown,
 	where: string,
 ): { tipo: string; section_tipo: string; parent?: string } {
-	if (!isPlainObject(raw) || typeof raw.tipo !== 'string' || typeof raw.section_tipo !== 'string') {
+	if (!isJsonObject(raw) || typeof raw.tipo !== 'string' || typeof raw.section_tipo !== 'string') {
 		throw configRefusal(where, `every ddo_map row needs 'tipo' and 'section_tipo'`);
 	}
 	return {
@@ -153,7 +150,7 @@ function ddoOf(
 
 /** The entry's CSL name and its ddo rows, or a refusal naming the entry. */
 function entryHead(raw: unknown, where: string): { name: string; ddoMap: unknown[] } {
-	if (!isPlainObject(raw) || typeof raw.name !== 'string' || raw.name === '') {
+	if (!isJsonObject(raw) || typeof raw.name !== 'string' || raw.name === '') {
 		throw configRefusal(where, `an entry needs 'name' (the CSL variable)`);
 	}
 	if (!Array.isArray(raw.ddo_map) || raw.ddo_map.length === 0) {
@@ -188,7 +185,7 @@ function parseMapEntry(raw: unknown, index: number): ZoteroMapEntry {
 
 /** A `{name, value: [...]}` list entry. */
 function isNamedList(entry: unknown): entry is { name: string; value: unknown[] } {
-	return isPlainObject(entry) && typeof entry.name === 'string' && Array.isArray(entry.value);
+	return isJsonObject(entry) && typeof entry.name === 'string' && Array.isArray(entry.value);
 }
 
 /** `[{name, value:[…]}]` → name → value list. */
@@ -207,7 +204,7 @@ function parseNamedLists(raw: unknown, key: string): Map<string, unknown[]> {
 
 /** One `main` entry's setting: its `tipo`, else its `value` (field_to_section_id); null for none. */
 function mainEntrySetting(entry: unknown): { name: string; setting: string | null } {
-	if (!isPlainObject(entry) || typeof entry.name !== 'string') {
+	if (!isJsonObject(entry) || typeof entry.name !== 'string') {
 		throw configRefusal(`'main'`, `every entry needs a 'name'`);
 	}
 	const setting = entry.tipo ?? entry.value;

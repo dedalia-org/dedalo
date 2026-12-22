@@ -209,12 +209,20 @@ async function hashItem(item: unknown): Promise<unknown> {
 
 /**
  * A save carries a NEW password: plaintext must satisfy the policy before it is
- * hashed (password_policy.ts). A replayed hash and an empty value are not new
- * passwords and pass through `hashPasswordForStorage` untouched.
+ * hashed (password_policy.ts). SEC7-064: reject pre-hashed `$argon2...` strings
+ * on interactive saves (password policy bypass) unless the caller explicitly
+ * opts into hash pass-through via an import/replay door.
  */
-async function hashNewPassword(value: unknown): Promise<unknown> {
-	if (typeof value === 'string' && value !== '' && !isArgon2Hash(value)) {
-		assertPasswordPolicy(value);
+async function hashNewPassword(value: unknown, allowPrehashed = false): Promise<unknown> {
+	if (typeof value === 'string' && value !== '') {
+		if (isArgon2Hash(value)) {
+			if (!allowPrehashed) {
+				assertPasswordPolicy(value);
+				return await Bun.password.hash(value, ARGON2_OPTIONS);
+			}
+		} else {
+			assertPasswordPolicy(value);
+		}
 	}
 	return await hashPasswordForStorage(value);
 }

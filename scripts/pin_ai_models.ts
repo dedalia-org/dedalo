@@ -1,5 +1,5 @@
 /**
- * PIN THE AI MODELS — THE documented procedure for `src/core/ai/model_pins.json`.
+ * PIN THE AI MODELS — THE documented procedure for `src/core/model_store/model_pins.json`.
  *
  * A model artifact is fetched by IMMUTABLE hub revision and verified by sha256
  * before the store records it (P1-25 / CARRY-06). Those digests come from here,
@@ -56,8 +56,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { HUB_BASE } from '../src/core/ai/model_fetch.ts';
-import { SHA256_HEX } from '../src/core/ai/model_integrity.ts';
+import { SHA256_HEX } from '../src/core/files/integrity.ts';
+import { HUB_BASE } from '../src/core/model_store/model_fetch.ts';
 import {
 	type FilePin,
 	licenceProblems,
@@ -68,8 +68,8 @@ import {
 	parsePinTable,
 	REVISION_HEX,
 	type TemplateExpansion,
-} from '../src/core/ai/model_pins.ts';
-import { type ModelKind, modelFilesForConfig } from '../src/core/ai/model_store.ts';
+} from '../src/core/model_store/model_pins.ts';
+import { type ModelKind, modelFilesForConfig } from '../src/core/model_store/model_store.ts';
 import {
 	commonFilesFor,
 	expandTemplate,

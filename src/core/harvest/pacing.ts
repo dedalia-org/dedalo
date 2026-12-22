@@ -70,7 +70,18 @@ interface OriginPace {
 	nextAt: number;
 	/** Callers queued, waiting, or holding the turn on this origin. */
 	waiting: number;
+	/** Earliest scheduled idle-drain timer (0: none armed), coalesced per origin (SEC7-017). */
+	drainDueAt: number;
+	/** Whether a drain timer is currently armed (coalesces zero-delay drains too). */
+	drainArmed: boolean;
 }
+
+/** Maximum origins tracked simultaneously in `originPaces` (SEC7-017 / SEC7-116). */
+const MAX_TRACKED_ORIGINS = 512;
+/** Maximum queued waiters per origin before refusing with rate.limited (SEC7-116). */
+const MAX_QUEUE_PER_ORIGIN = 128;
+
+export const __test = { MAX_TRACKED_ORIGINS, MAX_QUEUE_PER_ORIGIN };
 
 /**
  * Per-origin queue state. NOT a content cache — a serialization primitive (the
@@ -157,7 +168,11 @@ export async function acquireTurn(
 ): Promise<TurnDone> {
 	const now = deps.now ?? Date.now;
 	const signal = currentJobSignal();
-	const place = joinQueue(origin, inBackgroundJob() ? Infinity : now() + MAX_FOREGROUND_WAIT_MS);
+	const place = joinQueue(
+		origin,
+		inBackgroundJob() ? Infinity : now() + MAX_FOREGROUND_WAIT_MS,
+		now(),
+	);
 	if (place.queued) notifyWait(onWait, intervalMs, origin);
 	await waitInQueue(place, signal, deps);
 	await waitForInterval(place, signal, deps, onWait);
@@ -178,10 +193,35 @@ function notifyWait(onWait: WaitObserver | undefined, ms: number, origin: string
 	}
 }
 
+/** Evict oldest expired idle origin entries when `originPaces` reaches MAX_TRACKED_ORIGINS. */
+function evictIdleOrigins(nowMs: number): void {
+	if (originPaces.size < MAX_TRACKED_ORIGINS) return;
+	for (const [key, entry] of originPaces) {
+		if (originPaces.size < MAX_TRACKED_ORIGINS) return;
+		if (entry.waiting === 0 && entry.nextAt <= nowMs) originPaces.delete(key);
+	}
+}
+
 /** Take the next place in `origin`'s queue (creating the queue if idle). */
-function joinQueue(origin: string, latestStart: number): QueuePlace {
-	const pace = originPaces.get(origin) ?? { tail: Promise.resolve(), nextAt: 0, waiting: 0 };
-	originPaces.set(origin, pace);
+function joinQueue(origin: string, latestStart: number, nowMs: number = Date.now()): QueuePlace {
+	let pace = originPaces.get(origin);
+	if (pace === undefined) {
+		evictIdleOrigins(nowMs);
+		if (originPaces.size >= MAX_TRACKED_ORIGINS) {
+			throw new DedaloError('rate.limited', {
+				message: `harvest: origin tracker full (${MAX_TRACKED_ORIGINS} active origins)`,
+				coordinates: { reason: 'origin_limit' },
+			});
+		}
+		pace = { tail: Promise.resolve(), nextAt: 0, waiting: 0, drainDueAt: 0, drainArmed: false };
+		originPaces.set(origin, pace);
+	}
+	if (pace.waiting >= MAX_QUEUE_PER_ORIGIN) {
+		throw new DedaloError('rate.limited', {
+			message: `harvest: queue for ${origin} is full (${MAX_QUEUE_PER_ORIGIN} waiters)`,
+			coordinates: { reason: 'queue_limit' },
+		});
+	}
 	const queued = pace.waiting > 0;
 	let release = (): void => {};
 	const mine = new Promise<void>((resolve) => {
@@ -280,11 +320,22 @@ function finishTurn(place: QueuePlace, deps: PacingDeps): void {
 	scheduleDrain(place.origin, place.pace, deps);
 }
 
-/** Forget an origin once it is idle and its interval has run out. */
+/** Forget an origin once it is idle and its interval has run out (coalesced, SEC7-017). */
 function scheduleDrain(origin: string, pace: OriginPace, deps: PacingDeps): void {
-	const now = deps.now ?? Date.now;
+	const nowMs = (deps.now ?? Date.now)();
+	const delay = Math.max(0, pace.nextAt - nowMs);
+	const dueAt = nowMs + delay;
+	if (pace.drainArmed && pace.drainDueAt >= dueAt) return;
+	pace.drainArmed = true;
+	pace.drainDueAt = dueAt;
 	const setTimer = deps.setTimer ?? unrefTimer;
-	setTimer(() => drainIfIdle(origin, pace, deps), Math.max(0, pace.nextAt - now()));
+	setTimer(() => {
+		if (pace.drainDueAt <= dueAt) {
+			pace.drainDueAt = 0;
+			pace.drainArmed = false;
+		}
+		drainIfIdle(origin, pace, deps);
+	}, delay);
 }
 
 /**

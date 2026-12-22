@@ -115,6 +115,7 @@ import { hostMapUnitRenderer } from './render/host_map_unit';
 import { logrotateRenderer, v1LogrotateRenderer } from './render/logrotate';
 import { nginxMapIncludeRenderer } from './render/nginx_map_include';
 import { polkitRenderer } from './render/polkit';
+import { rulesApplyUnitRenderer } from './render/rules_apply_unit';
 import { sudoersRenderer } from './render/sudoers';
 import type {
   Artifact,
@@ -145,6 +146,12 @@ import {
   TRUST_KIND,
   TRUST_UNIT_KIND,
 } from './retire';
+import {
+  RULES_APPLIER_CONFIG_FILE,
+  RULES_APPLIER_FILES,
+  renderRulesApplierVersion,
+  rulesApplierDecision,
+} from './rules_applier';
 import type { ImportEntry, SelinuxRuleFacts } from './selinux';
 import {
   encodeSelinuxState,
@@ -193,6 +200,7 @@ export const RENDERERS: readonly Renderer[] = Object.freeze([
   v1LogrotateRenderer,
   auditRotateUnitRenderer,
   auditRotateTimerRenderer,
+  rulesApplyUnitRenderer,
 ]);
 
 /** THE CENSUS, both ways: no kind twice, no kind without a renderer. Throws. */
@@ -327,6 +335,7 @@ export interface HostState {
    * the rotator is then not installed by this plan (and the unit cannot run).
    */
   readonly auditRotator?: RootCopyObserved & { readonly ownDigest: string | null };
+  readonly rulesApplier?: RootCopyObserved & { readonly ownDigest: string | null };
   /**
    * Root's agent runtime copy (agent_runtime.ts; owner ruling 2026-12-16, RCZ-057): the VERSION text
    * of the version `current` names (null = none), the file set derived from agent_dir (runtimeFileSet;
@@ -722,7 +731,7 @@ export function engineGroupRefusal(layout: AgentLayout, host: HostState): string
 
 /* ── actions ──────────────────────────────────────────────────────────────────────── */
 
-export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_contribution_reserve' | 'host_lock' | 'fapolicyd_rules' | 'selinux_module';
+export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_contribution_reserve' | 'host_lock' | 'fapolicyd_rules' | 'selinux_module' | 'rules_applier_config';
 
 export type WriteContent =
   | { readonly source: 'literal'; readonly body: string }
@@ -1120,6 +1129,9 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
     // `current` and the version directories it switches between (made by the install).
     { path: layout.host.auditRotatorBase, modeKey: 'auditRotator', hostWide: true },
     { path: layout.auditRotatorRoot, modeKey: 'auditRotator', hostWide: false },
+    // Root's rules-applier copies (SEC7-008/042/044): same layout as auditRotator.
+    { path: layout.host.rulesApplierBase, modeKey: 'rulesApplier', hostWide: true },
+    { path: layout.rulesApplierRoot, modeKey: 'rulesApplier', hostWide: false },
     // Root's agent runtime copies (RCZ-057): every instance has one, its own directory below — holding
     // the `current` link and the version directories it switches between (finding 7: made by the install).
     { path: layout.host.agentRuntimeBase, modeKey: 'agentRuntime', hostWide: true },
@@ -1484,7 +1496,7 @@ export function plan(
   const uidOf = (name: string): number => host.users.get(name) as number;
   const gidOf = (name: string): number => host.groups.get(name) as number;
   const ownership = (owner: string, group: string): Ownership => ({ owner, group, uid: uidOf(owner), gid: gidOf(group) });
-  const webLock: HostLockRef = { dir: layout.host.locksDir, uid: rootUid, gid: gidOf(PUBHOST_GROUP) };
+  const webLock: HostLockRef = { dir: layout.host.locksDir, uid: rootUid, gid: host.groups.get('root') ?? 0 };
 
   const fsActions: Action[] = [];
   const metaActions: Action[] = [];
@@ -1762,11 +1774,15 @@ export function plan(
       metadata(metaActions, identitiesPath, facts, own, row.mode);
     }
     for (const entry of host.contributions ?? []) {
-      // A dot-name is an agent's in-flight temp (`.<instance>.json.<random>.tmp`, rules/map.ts): never
-      // swept here. Any OTHER name that is not `<x>.json` is no contribution at all — the renderer
-      // never reads it (RCY-264) — and is removed like an undeclared one.
-      if (entry.name.startsWith('.')) continue;
+      // A dot-name regular file is an agent's in-flight temp (`.<instance>.json.<random>.tmp`, rules/map.ts):
+      // never swept here. A dot-name directory or non-file in sticky contrib/ IS junk and is removed.
+      if (entry.name.startsWith('.') && entry.type === 'file') continue;
       const path = join(layout.host.nginxContribDir, entry.name);
+      if (entry.type === 'dir') {
+        fsActions.push({ op: 'remove', path, why: 'a directory, not a contribution file' });
+        removed.push(path);
+        continue;
+      }
       if (!entry.name.endsWith('.json')) {
         fsActions.push({ op: 'remove', path, why: 'not a contribution name (<instance>.json)' });
         removed.push(path);
@@ -1797,6 +1813,7 @@ export function plan(
   const copyIds = { rootUid, rootGid: host.groups.get('root') ?? 0 };
   if (mapManaged(layout)) planHostMapRenderer(layout, host, copyIds, copySink);
   planAuditRotator(layout, host, copyIds, copySink);
+  planRulesApplier(layout, host, copyIds, copySink);
   planAgentRuntime(layout, host, copyIds, copySink);
 
   // 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
@@ -2255,8 +2272,8 @@ function retireTree(layout: AgentLayout, host: HostState, tree: RecordedTree, ct
     return;
   }
   if (facts === undefined) return;
-  const owner =
-    tree.kind === 'v1_api' ? { uid: host.users.get(layout.identity.agentUser) ?? -1, gid: ctx.rootGid } : { uid: ctx.rootUid, gid: ctx.rootGid };
+  // SEC7-003/008: MODES.apiRoot is root:root 0755, so both retired trees (v1_api and v1_var) are root-owned.
+  const owner = { uid: ctx.rootUid, gid: ctx.rootGid };
   const problem = retiredTreeProblem(layout, tree, facts, owner, parentTrusted);
   if (problem !== null) out.refusals.push(problem);
   else out.tail.push({ ...removal, resume: false });
@@ -2382,6 +2399,108 @@ function planAuditRotator(layout: AgentLayout, host: HostState, ids: RootIds, si
     ids,
     sink,
   );
+}
+
+/** Root's rules-applier copy (SEC7-008/042/044): closure + Bun + root-owned config.json. */
+function planRulesApplier(layout: AgentLayout, host: HostState, ids: RootIds, sink: RuntimeSink): void {
+  const applier = host.rulesApplier;
+  if (applier === undefined) return;
+  const own = applier.ownDigest;
+  if (own === null) {
+    sink.refusals.push(
+      applier.linkProblem ??
+        `the rules applier's files could not be read whole from agent_dir '${layout.agentDir}' ` +
+          `(${RULES_APPLIER_FILES.join(', ')}) or bun_bin '${layout.bunBin}' — reinstall the agent checkout or its Bun`,
+    );
+    return;
+  }
+  const decision = rulesApplierDecision(applier.installed, own);
+  const versionBody = renderRulesApplierVersion(own, layout.instance);
+  planRootCopy(
+    {
+      label: "root's rules applier copy",
+      root: layout.rulesApplierRoot,
+      link: layout.rulesApplierDir,
+      mode: MODES.rulesApplier.mode,
+      observed: applier,
+      keep: [RULES_APPLIER_CONFIG_FILE],
+      install: decision.install ? { sourceDir: layout.agentDir, files: RULES_APPLIER_FILES, bun: layout.bunBin, bunInDigest: true, digest: own, versionBody, why: decision.why } : null,
+      onInstall: [],
+      onLeftover: [],
+    },
+    ids,
+    sink,
+  );
+  const backend = layout.media.backend;
+  const agentUid = host.users.get(layout.identity.agentUser);
+  const backendUid = backend === null ? null : (host.users.get(backend.user) ?? null);
+  const backendGid = backend === null ? null : (host.groups.get(backend.group) ?? null);
+  if (agentUid !== undefined && (backend === null || (backendUid !== null && backendGid !== null))) {
+    const configPath = join(layout.rulesApplierRoot, RULES_APPLIER_CONFIG_FILE);
+    const configBody = `${JSON.stringify(
+      {
+        v: 1,
+        instance: layout.instance,
+        server: layout.web.server,
+        webUnit: layout.agentWeb.unit,
+        configtestBin: layout.agentWeb.configtestBin,
+        mediaRoot: layout.media.root,
+        agentUid,
+        liveDir: backend === null ? layout.state.rules : backend.rulesDir,
+        resultDir: layout.state.rules,
+        stagingDir: layout.state.rulesStaging,
+        locksDir: layout.host.locksDir,
+        backendConfig: layout.agentWeb.configtestConfig,
+        backendUid,
+        backendGid,
+        backendGroupGid: backendGid,
+        fileMode: backend === null ? 0o644 : 0o640,
+      },
+      null,
+      2,
+    )}\n`;
+    const existingFacts = host.paths.get(configPath);
+    const existingBody = host.contents.get(configPath);
+    const configMode = 0o644;
+    if (existingFacts === undefined) {
+      sink.fsActions.push({
+        op: 'write',
+        path: configPath,
+        label: 'rules_applier_config',
+        content: { source: 'literal', body: configBody },
+        disposition: 'create',
+        mode: configMode,
+        owner: 'root',
+        group: 'root',
+        uid: ids.rootUid,
+        gid: ids.rootGid,
+        validate: null,
+      });
+    } else if (existingFacts.type !== 'file') {
+      sink.refusals.push(`'${configPath}' (the rules applier config) is a ${existingFacts.type}, not a file`);
+    } else if (existingBody !== configBody) {
+      sink.fsActions.push({
+        op: 'write',
+        path: configPath,
+        label: 'rules_applier_config',
+        content: { source: 'literal', body: configBody },
+        disposition: 'rewrite',
+        mode: configMode,
+        owner: 'root',
+        group: 'root',
+        uid: ids.rootUid,
+        gid: ids.rootGid,
+        validate: null,
+      });
+    } else {
+      if (existingFacts.uid !== ids.rootUid || existingFacts.gid !== ids.rootGid) {
+        sink.fsActions.push({ op: 'chown', path: configPath, owner: 'root', group: 'root', uid: ids.rootUid, gid: ids.rootGid });
+      }
+      if ((existingFacts.mode & 0o7777) !== configMode) {
+        sink.fsActions.push({ op: 'chmod', path: configPath, mode: configMode });
+      }
+    }
+  }
 }
 
 /** What a copy is planned from: its file set and digest, both known. */

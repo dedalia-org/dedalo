@@ -43,10 +43,8 @@
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { basename, dirname, join as joinPosix, normalize as normalizePosix } from 'node:path/posix';
-import { parse } from '@babel/parser';
-import { Glob } from 'bun';
+import { join } from 'node:path';
+import { basename, dirname } from 'node:path/posix';
 import type { DedaloError } from '../../src/core/errors/index.ts';
 import * as harvestModule from '../../src/core/harvest/harvest.ts';
 import { extractRfc6052Ipv4, packCidr } from '../../src/core/security/ip_address.ts';
@@ -67,12 +65,28 @@ import { isSafeLocalAsrUrl } from '../../src/core/tools/transcription_local_asr.
 // dd_mcp_api.ts, because the literal 'image/*' opens a block comment that runs
 // to the next `*/` — and a marker planted in that window scanned as absent.
 import {
+	type AstNode,
 	isNameOnly,
+	literalSpecifier,
+	nameOf,
 	patternNames,
 	readsProperty,
 	TYPE_POSITION,
 	walkAst,
 } from '../helpers/ast_walk.ts';
+import {
+	engineTreeFiles,
+	type LocalRef,
+	loadedSpecifier,
+	type ModuleLinks,
+	parseLinks,
+	parseProgram,
+	resolveSpecifier,
+	SCRIPT_TREE_FLOOR,
+	scriptTreeFiles,
+	trackedGap,
+	trackedScriptFiles,
+} from '../helpers/door_census.ts';
 import {
 	HARVEST_ARMING_BINDERS,
 	HARVEST_ARMING_DOOR,
@@ -150,7 +164,7 @@ const EXEMPT: Record<string, string> = {
 	'src/core/update/smoke_boot.ts':
 		'Dials the QUARANTINE server this process just spawned, over its own unix socket, at ' +
 		'the literal http://localhost/health. Loopback is the entire purpose.',
-	'src/core/ai/model_fetch.ts':
+	'src/core/model_store/model_fetch.ts':
 		'Model-weight downloads (multi-GB, streamed to disk under an idle bound, sha256-pinned) ' +
 		'from HUB_BASE. Every hop — the hub URL and each CDN redirect — is vetted and the socket ' +
 		'pinned through the guard’s pinned-download hop loop (followVettedDownload + pinToVettedAddress, ' +
@@ -212,27 +226,25 @@ const PRIVATE_CHANNEL_DOORS: Record<string, string> = {
 		'reader. Policed by publication_host_door_tripwire and publication_host_transport_native.',
 };
 
-/** The operator scripts (`scripts/**`), read like `sourceFiles` — for a census that must see them too. */
+/**
+ * The operator scripts (`scripts/**`), read like `sourceFiles` — for a census that must see
+ * them too. The walk is the shared census toolkit's (test/helpers/door_census.ts).
+ */
 function scriptFiles(): { file: string; code: string }[] {
-	return [...new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, 'scripts') })].map((match) => {
-		const file = `scripts/${match}`;
-		return { file, code: stripComments(readFileSync(join(REPO_ROOT, file), 'utf8')) };
-	});
+	return scriptTreeFiles().map(({ file, source }) => ({ file, code: stripComments(source) }));
 }
 
-/** `code`: comments stripped, literals kept. `blanked`: literal bodies blanked too. */
+/**
+ * Every non-test `.ts` under src/ and tools/ — the shared census toolkit's floored walk
+ * (test/helpers/door_census.ts). `code`: comments stripped, literals kept. `blanked`:
+ * literal bodies blanked too.
+ */
 function sourceFiles(): { file: string; code: string; blanked: string }[] {
-	const files: { file: string; code: string; blanked: string }[] = [];
-	for (const dir of ['src', 'tools'] as const) {
-		for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
-			if (match.endsWith('.test.ts')) continue;
-			const file = relative(REPO_ROOT, join(REPO_ROOT, dir, match));
-			const source = readFileSync(join(REPO_ROOT, file), 'utf8');
-			const blanked = stripComments(source, { blankStrings: true, blankRegexBodies: true });
-			files.push({ file, code: stripComments(source), blanked });
-		}
-	}
-	return files.sort((a, b) => a.file.localeCompare(b.file));
+	return engineTreeFiles().map(({ file, source }) => ({
+		file,
+		code: stripComments(source),
+		blanked: stripComments(source, { blankStrings: true, blankRegexBodies: true }),
+	}));
 }
 
 describe('outbound SSRF: one guard', () => {
@@ -246,6 +258,12 @@ describe('outbound SSRF: one guard', () => {
 		// A glob that silently matched nothing would make every census below pass.
 		expect(scanned.length).toBeGreaterThan(400);
 		expect(scanned.some((entry) => entry.file === GUARD)).toBe(true);
+		// The scripts/ corpus the arming, seam and hop-vetter censuses also read: floored and
+		// proved ⊇ the git index, or an empty walk would pass every one of them.
+		expect(scriptTreeFiles().length).toBeGreaterThan(SCRIPT_TREE_FLOOR);
+		expect(
+			trackedGap(scriptTreeFiles(), trackedScriptFiles(), (file) => file.endsWith('.ts')),
+		).toEqual([]);
 		// And the stripper must not blind it: the file whose 'image/*' literal ate
 		// 71 lines under the old regex stripper must still scan at full length.
 		const mcp = scanned.find((e) => e.file.endsWith('dd_mcp_api.ts'));
@@ -913,7 +931,10 @@ interface TransportRow {
  * `fetch` census was blind to, not new doors; a NEW one is red, never a new row by habit.
  */
 // measured 2026-12-17 (every `SQL` site the census sees: the import binding + each value reference)
-const SQL_SITES_POSTGRES = 7;
+// 5 since plan Q3.8 (was 7 in postgres.ts): the import + four constructions in pool.ts — the
+// three dedicated-connection dials (liveness lease, dedicated session, backend cancel) now
+// share ONE, pool.ts openDedicatedConnection.
+const SQL_SITES_POSTGRES = 5;
 const SQL_SITES_VECTOR = 2;
 const SQL_SITES_MARIADB = 3;
 const PLANTED_SQL_FILE = 'src/core/planted/sql.ts';
@@ -923,7 +944,7 @@ const TRANSPORT_EXEMPT: readonly TransportRow[] = [
 	// (sql_confinement_tripwire NEW_SQL_ALLOWLIST — read from that gate, equal both ways),
 	// each dialling a CONFIGURED database; each site counted.
 	{
-		file: 'src/core/db/postgres.ts',
+		file: 'src/core/db/pool.ts',
 		kind: 'Bun.SQL',
 		sites: SQL_SITES_POSTGRES,
 		reason:
@@ -1019,7 +1040,7 @@ const TRANSPORT_EXEMPT: readonly TransportRow[] = [
 			'(GitHub’s redirect comes back to be vetted, never followed by curl).',
 	},
 	{
-		file: 'src/core/ai/model_fetch.ts',
+		file: 'src/core/model_store/model_fetch.ts',
 		kind: 'spawn curl',
 		reason:
 			'Model-weight downloads (the curl arm of the model_fetch row in EXEMPT): HUB_BASE + a ' +
@@ -1421,7 +1442,7 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 		const seam = [...scanned, ...scriptFiles()]
 			.filter((entry) => /\bvetHop\b/.test(entry.code))
 			.map((entry) => entry.file);
-		expect(seam).toEqual(['src/core/ai/model_fetch.ts']);
+		expect(seam).toEqual(['src/core/model_store/model_fetch.ts']);
 		const testVetter = [...scanned, ...scriptFiles()]
 			.filter((entry) => entry.code.includes('loopback_download_vetter'))
 			.map((entry) => entry.file);
@@ -1434,14 +1455,16 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 		);
 		expect(calls).toEqual(['src/core/install/host/production/runtime.ts: ctx']);
 		// anti-vacuity: the scan reads the module that defines the seam
-		expect(scanned.some((entry) => entry.file === 'src/core/ai/model_fetch.ts')).toBe(true);
+		expect(scanned.some((entry) => entry.file === 'src/core/model_store/model_fetch.ts')).toBe(
+			true,
+		);
 	});
 
 	test('the census actually sees the tree (anti-vacuity)', () => {
 		// The rows are a census result, so a detector that went blind would fail the
 		// shrink-only test above; this names the known sites directly as well.
 		expect(found.has(transportKey('src/config/unix_socket.ts', 'Bun.connect'))).toBe(true);
-		expect(found.has(transportKey('src/core/ai/model_fetch.ts', 'spawn curl'))).toBe(true);
+		expect(found.has(transportKey('src/core/model_store/model_fetch.ts', 'spawn curl'))).toBe(true);
 		// The parser imports of node:net (isIP …) are in the tree and are NOT sites.
 		expect(found.has(transportKey(GUARD, 'node:net'))).toBe(false);
 	});
@@ -1665,37 +1688,6 @@ const HARVEST_DOOR_GATES: ReadonlySet<string> = new Set([
  * configured service belongs in engine code (`src/core/tools/translation.ts`).
  */
 
-type AstNode = { type: string; [key: string]: unknown };
-
-/** One runtime binding a module takes from another. `imported` '*' = the whole namespace. */
-interface ImportLink {
-	specifier: string;
-	imported: string;
-	local: string | null;
-}
-
-/** `export { a as b } from`, `export * as ns from` (imported '*'), `export * from` (exported '*'). */
-interface ReExportLink {
-	specifier: string;
-	imported: string;
-	exported: string;
-}
-
-/** A local binding (or a namespace member of one) exported under a name. */
-interface LocalRef {
-	local: string;
-	member: string | null;
-}
-
-interface ModuleLinks {
-	imports: ImportLink[];
-	reexports: ReExportLink[];
-	localExports: Array<LocalRef & { exported: string }>;
-	/** Top-level `const x = y` / `const x = ns.y` — one module-internal rename. */
-	aliases: Map<string, LocalRef>;
-	opaque: boolean;
-}
-
 type Exposure = Map<string, Set<string>>;
 
 interface CensusState {
@@ -1705,177 +1697,6 @@ interface CensusState {
 	links: Map<string, ModuleLinks>;
 	/** For each door-CARRYING module: export name → the doors it hands out. */
 	exposure: Map<string, Exposure>;
-}
-
-/** An identifier or string-literal name (`import { 'x' as y }` is legal). */
-function nameOf(node: unknown): string {
-	const named = node as { name?: string; value?: string };
-	return named.name ?? named.value ?? '';
-}
-
-/** A module specifier written as a literal, or null. */
-function literalSpecifier(node: unknown): string | null {
-	const literal = node as AstNode | undefined;
-	if (literal?.type === 'StringLiteral') return literal.value as string;
-	const quasis = literal?.quasis as Array<{ value: { cooked: string } }> | undefined;
-	if (literal?.type === 'TemplateLiteral' && (literal.expressions as unknown[]).length === 0) {
-		return quasis?.[0]?.value.cooked ?? null;
-	}
-	return null;
-}
-
-/**
- * `x`, `ns.x`, `ns['x']`, and any of them under a type assertion — else null.
- * `ns[key]` with a key the scanner cannot read is the WHOLE namespace: the
- * census cannot know which member it is, so it assumes every one.
- */
-function refOf(expression: unknown): LocalRef | null {
-	const node = expression as AstNode | null;
-	if (node === null || node === undefined) return null;
-	if (/^TS(As|Satisfies|NonNull)Expression$|^ParenthesizedExpression$/.test(node.type)) {
-		return refOf(node.expression);
-	}
-	if (node.type === 'Identifier') return { local: node.name as string, member: null };
-	const object = node.object as AstNode | undefined;
-	if (node.type !== 'MemberExpression' || object?.type !== 'Identifier') return null;
-	const member = node.computed === true ? literalSpecifier(node.property) : nameOf(node.property);
-	return { local: object.name as string, member };
-}
-
-function collectImport(statement: AstNode, links: ModuleLinks): void {
-	if (statement.importKind === 'type') return; // erased at compile time: reaches nothing
-	const specifier = (statement.source as AstNode).value as string;
-	for (const binding of statement.specifiers as AstNode[]) {
-		if (binding.importKind === 'type') continue;
-		const imported =
-			binding.type === 'ImportSpecifier'
-				? nameOf(binding.imported)
-				: binding.type === 'ImportDefaultSpecifier'
-					? 'default'
-					: '*';
-		links.imports.push({ specifier, imported, local: nameOf(binding.local) });
-	}
-}
-
-function collectDeclaredRefs(
-	declaration: AstNode | null,
-	links: ModuleLinks,
-	exported: boolean,
-): void {
-	if (declaration?.type !== 'VariableDeclaration') return;
-	for (const declarator of declaration.declarations as AstNode[]) {
-		const id = declarator.id as AstNode;
-		const ref = refOf(declarator.init);
-		if (id.type !== 'Identifier' || ref === null) continue;
-		links.aliases.set(id.name as string, ref);
-		if (exported) links.localExports.push({ ...ref, exported: id.name as string });
-	}
-}
-
-function collectExportNamed(statement: AstNode, links: ModuleLinks): void {
-	if (statement.exportKind === 'type') return;
-	const source = statement.source as AstNode | null;
-	for (const binding of (statement.specifiers ?? []) as AstNode[]) {
-		if (binding.exportKind === 'type') continue;
-		const exported = nameOf(binding.exported);
-		const imported = binding.type === 'ExportNamespaceSpecifier' ? '*' : nameOf(binding.local);
-		if (source !== null) {
-			links.reexports.push({ specifier: source.value as string, imported, exported });
-		} else {
-			links.localExports.push({ local: imported, member: null, exported });
-		}
-	}
-	collectDeclaredRefs(statement.declaration as AstNode | null, links, true);
-}
-
-function collectStatement(statement: AstNode, links: ModuleLinks): void {
-	if (statement.type === 'ImportDeclaration') collectImport(statement, links);
-	else if (statement.type === 'ExportNamedDeclaration') collectExportNamed(statement, links);
-	else if (statement.type === 'VariableDeclaration') collectDeclaredRefs(statement, links, false);
-	else if (statement.type === 'ExportAllDeclaration' && statement.exportKind !== 'type') {
-		const specifier = (statement.source as AstNode).value as string;
-		links.reexports.push({ specifier, imported: '*', exported: '*' });
-	} else if (statement.type === 'ExportDefaultDeclaration') {
-		const ref = refOf(statement.declaration);
-		if (ref !== null) links.localExports.push({ ...ref, exported: 'default' });
-	} else if (statement.type === 'TSImportEqualsDeclaration' && statement.importKind !== 'type') {
-		const specifier = literalSpecifier((statement.moduleReference as AstNode).expression);
-		const local = nameOf(statement.id);
-		if (specifier !== null) links.imports.push({ specifier, imported: '*', local });
-	}
-}
-
-/** The specifier an `import()` / `require()` node loads: a string, null when not literal, undefined when not a load. */
-function loadedSpecifier(node: AstNode): string | null | undefined {
-	if (node.type === 'ImportExpression') return literalSpecifier(node.source);
-	if (node.type !== 'CallExpression') return undefined;
-	const callee = node.callee as AstNode;
-	const isLoad =
-		callee.type === 'Import' || (callee.type === 'Identifier' && callee.name === 'require');
-	return isLoad ? literalSpecifier((node.arguments as unknown[])[0]) : undefined;
-}
-
-const NOT_CODE_KEYS = new Set([
-	'loc',
-	'extra',
-	'leadingComments',
-	'trailingComments',
-	'innerComments',
-]);
-
-/** Every `import()` / `require()` anywhere in the module, however deeply nested. */
-function collectLoads(node: unknown, links: ModuleLinks): void {
-	if (Array.isArray(node)) {
-		for (const child of node) collectLoads(child, links);
-		return;
-	}
-	if (node === null || typeof node !== 'object') return;
-	const loaded = loadedSpecifier(node as AstNode);
-	if (loaded === null) links.opaque = true;
-	else if (loaded !== undefined)
-		links.imports.push({ specifier: loaded, imported: '*', local: null });
-	for (const [key, child] of Object.entries(node)) {
-		if (!NOT_CODE_KEYS.has(key) && typeof child === 'object') collectLoads(child, links);
-	}
-}
-
-/** A module's program. A parse failure THROWS: a module the census cannot read is not a clean one. */
-function parseProgram(file: string, source: string): AstNode {
-	try {
-		const ast = parse(source, {
-			sourceType: 'module',
-			plugins: ['typescript', 'decorators-legacy'],
-		});
-		return ast.program as unknown as AstNode;
-	} catch (error) {
-		throw new Error(`door census: cannot parse ${file}: ${String(error)}`);
-	}
-}
-
-function parseLinks(file: string, source: string): ModuleLinks {
-	const links: ModuleLinks = {
-		imports: [],
-		reexports: [],
-		localExports: [],
-		aliases: new Map(),
-		opaque: false,
-	};
-	const program = parseProgram(file, source);
-	for (const statement of program.body as AstNode[]) collectStatement(statement, links);
-	collectLoads(program.body, links);
-	return links;
-}
-
-/** The repo file a relative specifier names, or null (packages, `bun:` — never a door). */
-function resolveSpecifier(
-	from: string,
-	specifier: string,
-	known: ReadonlyMap<string, string>,
-): string | null {
-	if (!specifier.startsWith('.')) return null;
-	const base = normalizePosix(joinPosix(dirname(from), specifier));
-	const candidates = [base, base.replace(/\.js$/, '.ts'), `${base}.ts`, `${base}/index.ts`];
-	return candidates.find((candidate) => known.has(candidate)) ?? null;
 }
 
 /** The doors a module hands out under `name` ('*' = all of them). */
@@ -3764,6 +3585,14 @@ const CARRIER_PRIMITIVE_IMPORTERS: Record<
 			'extractRfc6052Ipv4 goes with them. packBlocks/packedInBlock stay for METADATA_BLOCKS, ' +
 			'the cloud metadata endpoints: a destination list, not a carrier.',
 	},
+	'src/core/edge/proxy_trust.ts': {
+		primitives: ['packCidr', 'packedInBlock'],
+		reason:
+			'INBOUND, not a carrier table: TRUSTED_PROXY_ADDRESSES is an operator allowlist of the ' +
+			'reverse proxies whose X-Forwarded-For may be believed (P2-1). packCidr parses a declared ' +
+			'network, packedInBlock asks whether the connecting PEER lies in it; no destination is ' +
+			'built or judged, and the only embedding read is the ::ffff: mapping of the peer itself.',
+	},
 };
 
 function carrierViolations(census: Map<string, Set<string>>): string[] {
@@ -3884,6 +3713,14 @@ const ADDRESS_JUDGES: Record<string, AddressJudgeRow> = {
 		reason:
 			'the on-premise transcriber’s destination policy (the private-host exemption); with ' +
 			'the exemption OFF it must be the guard, which the drive below measures row by row.',
+	},
+	'src/core/edge/proxy_trust.ts': {
+		direction: 'inbound',
+		reason:
+			'judges the CONNECTING PEER of a TCP request against the operator allowlist ' +
+			'TRUSTED_PROXY_ADDRESSES (address / CIDR) to decide whether its X-Forwarded-For is ' +
+			'believed (P2-1); the server never connects anywhere on this verdict, so no destination ' +
+			'is judged. Its truth table is proxy_trust_peer_native.',
 	},
 };
 
@@ -4442,10 +4279,8 @@ function armingProblems(
 /** src/, tools/ AND scripts/ — a script is production code too. */
 function armingSources(): Map<string, string> {
 	const sources = new Map(sourceFiles().map((entry) => [entry.file, entry.code]));
-	for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, 'scripts') })) {
-		if (match.endsWith('.test.ts')) continue;
-		const file = relative(REPO_ROOT, join(REPO_ROOT, 'scripts', match));
-		sources.set(file, stripComments(readFileSync(join(REPO_ROOT, file), 'utf8')));
+	for (const { file, code } of scriptFiles()) {
+		if (!file.endsWith('.test.ts')) sources.set(file, code);
 	}
 	return sources;
 }
@@ -5069,7 +4904,7 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'a vetter of its own to transport',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait transport(p, u, false, async () => hop);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait transport(p, u, false, async () => hop);",
 	},
 	{
 		name: 'an aliased followVettedDownload with a permissive vetter',
@@ -5079,11 +4914,11 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'a namespace call to plainFetch',
 		source:
-			"import * as mf from '../ai/model_fetch.ts';\nawait mf.plainFetch(t, u, 1, permissive);",
+			"import * as mf from '../model_store/model_fetch.ts';\nawait mf.plainFetch(t, u, 1, permissive);",
 	},
 	{
 		name: 'curlFetch with a spread argument list',
-		source: "import { curlFetch } from '../ai/model_fetch.ts';\nawait curlFetch(...args);",
+		source: "import { curlFetch } from '../model_store/model_fetch.ts';\nawait curlFetch(...args);",
 	},
 	{
 		name: 'downloadBunZip with a vetter',
@@ -5099,99 +4934,99 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'a NESTED seam called with a vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nimport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport async function f(u: string) {\n\tconst go = (v: DownloadHopVetter) => transport(p, u, false, v);\n\treturn go(permissive);\n}",
+			"import { transport } from '../model_store/model_fetch.ts';\nimport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport async function f(u: string) {\n\tconst go = (v: DownloadHopVetter) => transport(p, u, false, v);\n\treturn go(permissive);\n}",
 	},
 	{
 		name: 'a literal import() of a seam module',
 		source:
-			"const mf = await import('../ai/model_fetch.ts');\nawait mf.transport(p, u, false, permissive);",
+			"const mf = await import('../model_store/model_fetch.ts');\nawait mf.transport(p, u, false, permissive);",
 	},
 	{
 		name: 'a barrel re-export of a seam',
-		source: "export { transport as t } from '../ai/model_fetch.ts';",
+		source: "export { transport as t } from '../model_store/model_fetch.ts';",
 	},
 	{
 		name: 'a local alias of a seam',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nconst t = transport;\nawait t(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nconst t = transport;\nawait t(p, u, false, permissive);",
 	},
 	{
 		name: 'a namespace member aliased',
 		source:
-			"import * as mf from '../ai/model_fetch.ts';\nconst t = mf.transport;\nawait t(p, u, false, permissive);",
+			"import * as mf from '../model_store/model_fetch.ts';\nconst t = mf.transport;\nawait t(p, u, false, permissive);",
 	},
 	// review-diff 2 #0/#1: a TS value wrapper is not a type position
 	{
 		name: 'a cast alias of a seam',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nconst t = transport as typeof transport;\nawait t(p, u, false, async () => hop);",
+			"import { transport } from '../model_store/model_fetch.ts';\nconst t = transport as typeof transport;\nawait t(p, u, false, async () => hop);",
 	},
 	{
 		name: 'a cast callee with a permissive vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait (transport as any)(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait (transport as any)(p, u, false, permissive);",
 	},
 	{
 		name: 'a non-null callee with a permissive vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait transport!(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait transport!(p, u, false, permissive);",
 	},
 	{
 		name: 'a namespace member behind satisfies',
 		source:
-			"import * as mf from '../ai/model_fetch.ts';\nconst t = mf.transport satisfies unknown;\nawait t(p, u, false, permissive);",
+			"import * as mf from '../model_store/model_fetch.ts';\nconst t = mf.transport satisfies unknown;\nawait t(p, u, false, permissive);",
 	},
 	{
 		name: 'a seam handed over in an object literal',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nconst ops = { transport };\nawait ops.transport(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nconst ops = { transport };\nawait ops.transport(p, u, false, permissive);",
 	},
 	{
 		name: 'a permissive vetter set on the vetHop option',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { vetHop: async () => hop });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, { vetHop: async () => hop });",
 	},
 	// review-diff 3 #0/#1: every form that sets the field
 	{
 		name: 'the vetHop option set by a method',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { async vetHop() { return hop; } });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, { async vetHop() { return hop; } });",
 	},
 	{
 		name: 'the vetHop option assigned on a member',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\no.vetHop = async () => hop;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\no.vetHop = async () => hop;\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'the vetHop option under a computed literal key',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { ['vetHop']: permissive });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, { ['vetHop']: permissive });",
 	},
 	{
 		name: 'the vetHop option defined by name',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nObject.defineProperty(o, 'vetHop', { value: permissive });\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\nObject.defineProperty(o, 'vetHop', { value: permissive });\nawait downloadModel(spec, o);",
 	},
 	// review-diff 4 #6/#7/#11: the class, default and string forms
 	{
 		name: 'the vetHop field as a class property',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { vetHop = async () => hop; }\nawait downloadModel(spec, new O());",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { vetHop = async () => hop; }\nawait downloadModel(spec, new O());",
 	},
 	{
 		name: 'the vetHop field as a class getter',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { get vetHop() { return permissive; } }\nawait downloadModel(spec, new O());",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { get vetHop() { return permissive; } }\nawait downloadModel(spec, new O());",
 	},
 	{
 		name: 'the vetHop field from Object.fromEntries',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, Object.fromEntries([['vetHop', permissive]]));",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, Object.fromEntries([['vetHop', permissive]]));",
 	},
 	{
 		name: 'the vetHop field under a const key',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst k = 'vetHop';\nawait downloadModel(spec, { [k]: permissive });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst k = 'vetHop';\nawait downloadModel(spec, { [k]: permissive });",
 	},
 	{
 		name: 'a permissive destructuring default of vetHop',
@@ -5200,66 +5035,66 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'vetHop as a parameter property, no default',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { constructor(public vetHop) {} }\nawait downloadModel(spec, new O(permissive));",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { constructor(public vetHop) {} }\nawait downloadModel(spec, new O(permissive));",
 	},
 	{
 		name: 'vetHop assigned by array destructuring',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n[o.vetHop] = [permissive];\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n[o.vetHop] = [permissive];\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop assigned by object destructuring',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop } = { x: permissive });\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop } = { x: permissive });\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop assigned by a for-of head',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nfor (o.vetHop of [permissive]) break;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\nfor (o.vetHop of [permissive]) break;\nawait downloadModel(spec, o);",
 	},
 	// review-diff 6 #0/#2: TS value wrappers on a destructuring / for-of target
 	{
 		name: 'vetHop as a non-null destructuring target',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n[o.vetHop!] = [permissive];\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n[o.vetHop!] = [permissive];\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop as a cast object-destructuring target',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop as any } = { x: permissive });\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop as any } = { x: permissive });\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop as a non-null for-of head',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nfor (o.vetHop! of [permissive]) break;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\nfor (o.vetHop! of [permissive]) break;\nawait downloadModel(spec, o);",
 	},
 	// review-diff 6 #6: even the guard's own default does not make a parameter property safe
 	{
 		name: 'vetHop as a parameter property defaulting to the guard',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nimport { vetDownloadHop } from '../security/ssrf_guard.ts';\nclass O { constructor(public vetHop = vetDownloadHop) {} }\nawait downloadModel(spec, new O(permissive));",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nimport { vetDownloadHop } from '../security/ssrf_guard.ts';\nclass O { constructor(public vetHop = vetDownloadHop) {} }\nawait downloadModel(spec, new O(permissive));",
 	},
 	// review-diff 8 #8/#9: a wrapped PLAIN assignment is judged by the assignment branch — a
 	// permissive value is still convicted
 	{
 		name: 'vetHop assigned through a non-null wrapper',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\no.vetHop! = async () => hop;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\no.vetHop! = async () => hop;\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop assigned through a cast',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n(o.vetHop as DownloadHopVetter) = permissive;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n(o.vetHop as DownloadHopVetter) = permissive;\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'a permissive parameter-property default of vetHop',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { constructor(public vetHop = permissive) {} }\nawait downloadModel(spec, new O());",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { constructor(public vetHop = permissive) {} }\nawait downloadModel(spec, new O());",
 	},
 	{
 		name: 'a forwarded name that is NOT a vetter parameter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nexport async function f(vet: Other) { return transport(p, u, false, vet); }",
+			"import { transport } from '../model_store/model_fetch.ts';\nexport async function f(vet: Other) { return transport(p, u, false, vet); }",
 	},
 ];
 
@@ -5268,7 +5103,7 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 	{
 		name: 'the default vetter',
 		source:
-			"import { transport, plainFetch } from '../ai/model_fetch.ts';\nawait transport(p, u, false);\nawait plainFetch(t, u, 5);",
+			"import { transport, plainFetch } from '../model_store/model_fetch.ts';\nawait transport(p, u, false);\nawait plainFetch(t, u, 5);",
 	},
 	{
 		name: 'a seam of its own forwarding its own vetter',
@@ -5283,12 +5118,12 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 	{
 		name: 'a seam named in a type position, and a type-only re-export',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nexport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\ntype T = typeof transport;\nawait transport(p, u, false);",
+			"import { transport } from '../model_store/model_fetch.ts';\nexport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\ntype T = typeof transport;\nawait transport(p, u, false);",
 	},
 	{
 		name: 'a cast callee left to the default vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait (transport as typeof transport)(p, u, false);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait (transport as typeof transport)(p, u, false);",
 	},
 	{
 		name: 'vetHop read by destructuring, plain and with the guard default',
@@ -5322,7 +5157,7 @@ const DYNAMIC_CODE_SITES: Record<string, string> = {
 		'boot warm-up (CONVENTIONS §2 rationale 4): imports every file of src/core enumerated from the tree itself — no name from a request, a config or the network',
 	'tools/tool_import_dedalo_csv/server/index.ts#newCsvWorker Worker':
 		"spawns the tool's own csv_worker.ts by an import.meta-relative URL built from a literal — a file of the tool, never a data:/blob: URL nor a name from a request",
-	'src/core/tools/loader.ts#scanRoots load()':
+	'src/core/tools/loader.ts#loadToolModule load()':
 		'the tool loader: imports a tool server entry only after realpath confinement inside a configured tool root — a code path chosen by the installation, never by a request',
 };
 
@@ -5621,7 +5456,12 @@ describe('the pinned-download vetter seam, by its TYPE (RCZ-292)', () => {
 			[...seams].map(([file, own]) => [file, Object.fromEntries([...own].sort())]),
 		);
 		expect(surface).toEqual({
-			'src/core/ai/model_fetch.ts': { curlFetch: 3, plainFetch: 3, streamToFile: 3, transport: 3 },
+			'src/core/model_store/model_fetch.ts': {
+				curlFetch: 3,
+				plainFetch: 3,
+				streamToFile: 3,
+				transport: 3,
+			},
 			'src/core/install/host/production/runtime.ts': { downloadBunZip: 1 },
 			'src/core/security/ssrf_guard.ts': { followVettedDownload: 2 },
 		});

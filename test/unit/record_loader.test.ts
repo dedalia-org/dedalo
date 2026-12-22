@@ -34,6 +34,13 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 
+/** Every key the per-emission record cache holds (it lives in the emission's scratch). */
+function cachedKeys(emission: EmissionContext): string[] {
+	return [...emission.scratch.values()].flatMap((value) =>
+		value instanceof Map ? [...value.keys()].map(String) : [],
+	);
+}
+
 /** The section the loader reads through — its own scratch TLD. */
 const SECTION = 'zzrec1';
 /** The record every load/prefetch case addresses. */
@@ -74,7 +81,7 @@ let table = '';
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
 	const resolved = await getMatrixTableFromTipo(SECTION);
-	expect(resolved).toBe('matrix_test'); // the test24 relation, proven not assumed
+	expect<unknown>(resolved).toBe('matrix_test'); // the test24 relation, proven not assumed
 	table = resolved as string;
 });
 afterAll(async () => {
@@ -129,7 +136,16 @@ describe('per-read record loader', () => {
 			{ section_tipo: '', section_id: 3 },
 			{},
 		]);
-		// nothing to assert beyond "did not throw" — junk is skipped, lazy path intact
-		expect(true).toBe(true);
+		// Junk is SKIPPED, not seeded: a seeded null for `${SECTION}/not-a-number` (or an
+		// unresolvable tipo) would answer a later lazy read from the cache.
+		expect(cachedKeys(emission)).toEqual([]);
+		// …and the lazy path is intact on the same emission: a real record still loads,
+		// and is the one entry the cache then holds (the same census, now non-empty —
+		// so the emptiness above cannot pass on a cache this probe cannot see).
+		const table = await getMatrixTableFromTipo(SECTION);
+		expect(table).not.toBeNull();
+		const hit = await loadRecordCached(emission, table as string, SECTION, RECORD_ID);
+		expect(hit).not.toBeNull();
+		expect(cachedKeys(emission)).toEqual([`${SECTION}/${RECORD_ID}`]);
 	});
 });

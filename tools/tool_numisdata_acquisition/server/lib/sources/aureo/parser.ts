@@ -18,6 +18,7 @@ function absoluteUrl(href: string | undefined | null, base: string): string | nu
 	try {
 		return new URL(href, base).toString();
 	} catch {
+		// swallow:probe invalid relative or base URL yields null
 		return null;
 	}
 }

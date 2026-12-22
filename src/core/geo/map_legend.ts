@@ -1,3 +1,4 @@
+import { isJsonObject } from '../concepts/guards.ts';
 /**
  * The LEGEND of a component_geolocation entry — `legend` beside `sources`
  * (WC-2026-11-06-geolocation-map-sources-legend):
@@ -52,7 +53,7 @@
  * Pure; the input is never mutated.
  */
 
-import { allOk, type Checked, checkText, fail, isRecord, pass, strayKey } from './checked.ts';
+import { allOk, type Checked, checkText, fail, pass, strayKey } from './checked.ts';
 import { hasNoLegendContent } from './geo_entry_keys.ts';
 import { type IconSize, type RasterFormat, rasterSize } from './icon_image.ts';
 
@@ -181,7 +182,7 @@ function checkSymbolIcon(raw: unknown, label: string, where: string): Checked<Le
 }
 
 function checkSymbol(raw: unknown, where: string): Checked<LegendSymbol> {
-	if (!isRecord(raw)) return fail(`${where}: must be an object`);
+	if (!isJsonObject(raw)) return fail(`${where}: must be an object`);
 	const stray = strayKey(raw, SYMBOL_KEYS);
 	if (stray !== null) return fail(`${where}: unknown key ${JSON.stringify(stray).slice(0, 60)}`);
 	const label = checkLegendText(raw.label, `${where}.label`, LEGEND_LIMITS.maxLabel, false);
@@ -207,7 +208,7 @@ function checkEach<T>(
 }
 
 function checkGroup(raw: unknown, where: string): Checked<LegendGroup> {
-	if (!isRecord(raw)) return fail(`${where}: must be an object`);
+	if (!isJsonObject(raw)) return fail(`${where}: must be an object`);
 	const stray = strayKey(raw, GROUP_KEYS);
 	if (stray !== null) return fail(`${where}: unknown key ${JSON.stringify(stray).slice(0, 60)}`);
 	const parts = allOk([
@@ -220,12 +221,13 @@ function checkGroup(raw: unknown, where: string): Checked<LegendGroup> {
 
 /** The characters of the icon of one symbol, whatever shape the symbol has. */
 function symbolIconChars(symbol: unknown): number {
-	return isRecord(symbol) && typeof symbol.icon === 'string' ? symbol.icon.length : 0;
+	return isJsonObject(symbol) && typeof symbol.icon === 'string' ? symbol.icon.length : 0;
 }
 
 /** The characters of every icon of one group, whatever shape the group has. */
 function groupIconChars(group: unknown): number {
-	const symbols: unknown[] = isRecord(group) && Array.isArray(group.symbols) ? group.symbols : [];
+	const symbols: unknown[] =
+		isJsonObject(group) && Array.isArray(group.symbols) ? group.symbols : [];
 	return symbols.reduce<number>((total, symbol) => total + symbolIconChars(symbol), 0);
 }
 
@@ -235,7 +237,7 @@ function groupIconChars(group: unknown): number {
  * per-value budget of the save gate (entry_gate.ts) counts it before judging it.
  */
 export function legendIconChars(legend: unknown): number {
-	if (!isRecord(legend) || !Array.isArray(legend.groups)) return 0;
+	if (!isJsonObject(legend) || !Array.isArray(legend.groups)) return 0;
 	const groups: unknown[] = legend.groups;
 	return groups.reduce<number>((total, group) => total + groupIconChars(group), 0);
 }
@@ -247,10 +249,10 @@ function textChars(value: unknown): number {
 
 /** The characters of every label of one group, and its name, whatever shape the group has. */
 function groupTextChars(group: unknown): number {
-	if (!isRecord(group)) return 0;
+	if (!isJsonObject(group)) return 0;
 	const symbols: unknown[] = Array.isArray(group.symbols) ? group.symbols : [];
 	return symbols.reduce<number>(
-		(total, symbol) => total + (isRecord(symbol) ? textChars(symbol.label) : 0),
+		(total, symbol) => total + (isJsonObject(symbol) ? textChars(symbol.label) : 0),
 		textChars(group.name),
 	);
 }
@@ -260,7 +262,7 @@ function groupTextChars(group: unknown): number {
  * `legendIconChars` counts icons: the per-value budget counts it before judging it.
  */
 export function legendTextChars(legend: unknown): number {
-	if (!isRecord(legend)) return 0;
+	if (!isJsonObject(legend)) return 0;
 	const groups: unknown[] = Array.isArray(legend.groups) ? legend.groups : [];
 	return groups.reduce<number>(
 		(total, group) => total + groupTextChars(group),
@@ -293,7 +295,7 @@ export function isEmptyLegend(legend: MapLegend): boolean {
 
 /** Validate a `legend`; the normalized legend, or the first reason. */
 export function validateMapLegend(raw: unknown, where: string): Checked<MapLegend> {
-	if (!isRecord(raw)) return fail(`${where}: must be an object`);
+	if (!isJsonObject(raw)) return fail(`${where}: must be an object`);
 	const stray = strayKey(raw, LEGEND_KEYS);
 	if (stray !== null) return fail(`${where}: unknown key ${JSON.stringify(stray).slice(0, 60)}`);
 	const parts = allOk([
@@ -317,11 +319,12 @@ function withIconsWhere(raw: Record<string, unknown>, keep: (icon: unknown) => b
 	return {
 		...raw,
 		groups: groups.map((group) => {
-			if (!isRecord(group) || !Array.isArray(group.symbols)) return group;
+			if (!isJsonObject(group) || !Array.isArray(group.symbols)) return group;
 			return {
 				...group,
 				symbols: group.symbols.map((symbol) => {
-					if (!isRecord(symbol) || symbol.icon === undefined || keep(symbol.icon)) return symbol;
+					if (!isJsonObject(symbol) || symbol.icon === undefined || keep(symbol.icon))
+						return symbol;
 					const { icon: _dropped, ...rest } = symbol;
 					return rest;
 				}),
@@ -347,7 +350,7 @@ function withIconsWhere(raw: Record<string, unknown>, keep: (icon: unknown) => b
  * an editor next saves, never silently.
  */
 export function servedMapLegend(stored: unknown): MapLegend | null {
-	if (!isRecord(stored)) return null;
+	if (!isJsonObject(stored)) return null;
 	const candidates: unknown[] = [
 		stored,
 		withIconsWhere(stored, (icon) => checkIcon(icon, 'icon').ok),

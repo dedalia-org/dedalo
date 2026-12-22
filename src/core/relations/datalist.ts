@@ -53,6 +53,7 @@ import type { FilterRecordsDatalistItem } from '../api/handlers/filter_records_d
 import { memoizedForOwner } from '../api/request_budget.ts';
 import { getComponentModel } from '../components/registry.ts';
 import type { DatalistSourceId } from '../components/types.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
@@ -75,6 +76,8 @@ import {
 	registerSectionDataListener,
 } from '../section_record/save_event.ts';
 import type { Principal } from '../security/permissions.ts';
+import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
+import { principalCanAccessRecord } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import {
 	getTermByLocator,
@@ -412,7 +415,7 @@ function collectFilterPaths(node: unknown, paths: unknown[][]): void {
 		for (const child of node) collectFilterPaths(child, paths);
 		return;
 	}
-	if (!isPlainObject(node)) return;
+	if (!isJsonObject(node)) return;
 	if (Array.isArray(node.path)) paths.push(node.path);
 	for (const child of filterChildren(node)) collectFilterPaths(child, paths);
 }
@@ -497,7 +500,7 @@ async function hopReach(
 
 /** A path step's section and component; null when it names no section. */
 function pathStep(step: unknown): PathStep | null {
-	if (!isPlainObject(step)) return null;
+	if (!isJsonObject(step)) return null;
 	const { section_tipo: section, component_tipo: component } = step;
 	if (typeof section !== 'string' || section === '') return null;
 	return { section, component: typeof component === 'string' ? component : undefined };
@@ -666,7 +669,7 @@ async function refuseUnsupersededDynamicFilter(
 	builtFixedFilter: unknown[] | undefined,
 ): Promise<void> {
 	const live = (await getNode(componentTipo))?.properties;
-	if (!isPlainObject(live) || !('filtered_by_search_dynamic' in live)) return;
+	if (!isJsonObject(live) || !('filtered_by_search_dynamic' in live)) return;
 	if (hasSupersedingFilter(live, builtFixedFilter)) return;
 	throw new DedaloError('ontology.invalid_node', {
 		message:
@@ -686,18 +689,18 @@ function hasSupersedingFilter(
 	return (
 		(Array.isArray(builtFixedFilter) && builtFixedFilter.length > 0) ||
 		declaresFixedFilter(live) ||
-		isPlainObject(live.filtered_by_search)
+		isJsonObject(live.filtered_by_search)
 	);
 }
 
 /** Whether a node's live `source.request_config[*].sqo.fixed_filter` names any group. */
 function declaresFixedFilter(properties: Record<string, unknown>): boolean {
 	const source = properties.source;
-	const configs = isPlainObject(source) ? source.request_config : undefined;
+	const configs = isJsonObject(source) ? source.request_config : undefined;
 	if (!Array.isArray(configs)) return false;
 	return configs.some((entry) => {
-		const sqo = isPlainObject(entry) ? entry.sqo : undefined;
-		const fixedFilter = isPlainObject(sqo) ? sqo.fixed_filter : undefined;
+		const sqo = isJsonObject(entry) ? entry.sqo : undefined;
+		const fixedFilter = isJsonObject(sqo) ? sqo.fixed_filter : undefined;
 		return Array.isArray(fixedFilter) && fixedFilter.length > 0;
 	});
 }
@@ -716,17 +719,13 @@ function optionFilterGroup(
 ): Record<string, unknown> | undefined {
 	if (Array.isArray(fixedFilter) && fixedFilter.length > 0) {
 		const first = fixedFilter[0];
-		if (isPlainObject(first)) return first;
+		if (isJsonObject(first)) return first;
 		console.error(`getDatalist '${componentTipo}': ignored fixed filter, bad format`);
 		return undefined;
 	}
 	const filteredBySearch = (componentProperties as { filtered_by_search?: unknown } | null)
 		?.filtered_by_search;
-	return isPlainObject(filteredBySearch) ? structuredClone(filteredBySearch) : undefined;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
+	return isJsonObject(filteredBySearch) ? structuredClone(filteredBySearch) : undefined;
 }
 
 /**
@@ -748,7 +747,7 @@ function collectPathPairs(node: unknown, floor: Set<string>): void {
 		for (const child of node) collectPathPairs(child, floor);
 		return;
 	}
-	if (!isPlainObject(node)) return;
+	if (!isJsonObject(node)) return;
 	for (const step of Array.isArray(node.path) ? node.path : []) {
 		const { section_tipo: sectionTipo, component_tipo: componentTipo } = (step ?? {}) as {
 			section_tipo?: unknown;
@@ -947,7 +946,7 @@ export async function echoesDatalist(model: string): Promise<boolean> {
 
 /**
  * The datalist a SAVE ECHO attaches next to the saved value — ONE door for the
- * persisted echo (api/handlers/dd_core_api.ts) and the temporal echo
+ * persisted echo (api/handlers/dd_core_api/save.ts) and the temporal echo
  * (section/record/temporal.ts), so the two cannot drift and neither can fall
  * behind the read door. Select-family models go through {@link getEditDatalist}
  * (options completed against the SAVED value); the FILTER family goes to its
@@ -1109,7 +1108,7 @@ async function restrictedStoredLocators(
 
 /** The (section_tipo, INT section_id) address of a stored value, or null when it has none. */
 function storedAddressOf(stored: unknown): { section_tipo: string; section_id: number } | null {
-	if (!isPlainObject(stored) || typeof stored.section_tipo !== 'string') return null;
+	if (!isJsonObject(stored) || typeof stored.section_tipo !== 'string') return null;
 	const sectionId = Number(stored.section_id);
 	if (!Number.isInteger(sectionId)) return null;
 	return { section_tipo: stored.section_tipo, section_id: sectionId };
@@ -1360,6 +1359,83 @@ function indexDatalistKey(cacheKey: string, dependencies: readonly string[] | nu
 	}
 }
 
+async function targetRecordExists(targetSection: string, targetId: number): Promise<boolean> {
+	const table = await getMatrixTableFromTipo(targetSection);
+	if (table === null) return false;
+	return (await memoizedReadMatrixRecord(table, targetSection, targetId)) !== null;
+}
+
+async function checkLocatorLabelAccess(
+	principal: NonNullable<ReturnType<typeof currentPrincipal>>,
+	targetSection: string,
+	targetId: number,
+	labelTipo: string,
+): Promise<'allow' | 'restrict' | 'skip'> {
+	const sectionOk = (await getSectionPermissions(principal, targetSection)) >= 1;
+	if (!sectionOk) return 'skip';
+	const recordOk =
+		Number.isInteger(targetId) &&
+		(await principalCanAccessRecord(targetSection, targetId, principal, 'read'));
+	const labelOk = recordOk && (await ddoIsAuthorized(principal, targetSection, labelTipo));
+	if (labelOk) return 'allow';
+	return (await targetRecordExists(targetSection, targetId)) ? 'restrict' : 'skip';
+}
+
+async function readThesaurusTermLabel(
+	targetSection: string,
+	targetId: number,
+	lang: string,
+	termOpts: TermReadOptions,
+): Promise<string | null> {
+	const term = await getTermByLocator(
+		{ section_tipo: targetSection, section_id: targetId },
+		lang,
+		true,
+		'thesaurus',
+		termOpts,
+	);
+	return term !== null && term !== '' ? term : null;
+}
+
+async function readComponentTextLabel(
+	targetSection: string,
+	targetId: number,
+	labelTipo: string,
+	labelModel: string,
+	lang: string,
+): Promise<string | null> {
+	const table = await getMatrixTableFromTipo(targetSection);
+	if (table === null) return null;
+	const record = await memoizedReadMatrixRecord(table, targetSection, targetId);
+	if (record === null) return null;
+	const first = shownItems(await resolveComponentValue(record, labelTipo, labelModel, lang))?.[0] as
+		| { value?: unknown }
+		| undefined;
+	return typeof first?.value === 'string' && first.value !== '' ? first.value : null;
+}
+
+async function readTargetRecordLabel(
+	targetSection: string,
+	targetId: number,
+	labelTipo: string,
+	labelModel: string,
+	lang: string,
+	termOpts: TermReadOptions,
+): Promise<string | null> {
+	// A THESAURUS target whose configured label IS its term component
+	// (toponymy, thesauri) is read through the term resolver's one chain
+	// (T2 THES-01): data lang, the thesaurus's OWN main lang, lg-nolan, then
+	// the project langs in config order — never the install default first,
+	// which the component chain below would pick, and never a lang no project
+	// declares. Toponymy shows its own lang before any other. Text only: the
+	// untranslated flag is for screens. A portal showing another component
+	// keeps that one.
+	if ((await getTermTipos(targetSection, 'thesaurus')).includes(labelTipo)) {
+		return readThesaurusTermLabel(targetSection, targetId, lang, termOpts);
+	}
+	return readComponentTextLabel(targetSection, targetId, labelTipo, labelModel, lang);
+}
+
 /**
  * Resolve the label of EACH stored locator DIRECTLY (read the target
  * record's label component) — O(locators) instead of materializing the full
@@ -1391,37 +1467,35 @@ export async function resolveLocatorLabels(
 	if (labelModel === null) return [];
 
 	const labels: string[] = [];
+	const principal = termOpts.frontier === undefined ? currentPrincipal() : undefined;
 	for (const locator of storedLocators) {
 		const targetSection = String(locator.section_tipo ?? '');
 		const targetId = Number(locator.section_id ?? 0);
 		if (targetSection === '' || !Number.isFinite(targetId)) continue;
-		// A THESAURUS target whose configured label IS its term component
-		// (toponymy, thesauri) is read through the term resolver's one chain
-		// (T2 THES-01): data lang, the thesaurus's OWN main lang, lg-nolan, then
-		// the project langs in config order — never the install default first,
-		// which the component chain below would pick, and never a lang no project
-		// declares. Toponymy shows its own lang before any other. Text only: the
-		// untranslated flag is for screens. A portal showing another component
-		// keeps that one.
-		if ((await getTermTipos(targetSection, 'thesaurus')).includes(labelDdo.tipo)) {
-			const term = await getTermByLocator(
-				{ section_tipo: targetSection, section_id: targetId },
-				lang,
-				true,
-				'thesaurus',
-				termOpts,
+		// SEC7-085: interactive callers without an explicit export frontier must
+		// still enforce target section grant, component grant, and record scope.
+		if (principal !== undefined) {
+			const access = await checkLocatorLabelAccess(
+				principal,
+				targetSection,
+				targetId,
+				labelDdo.tipo,
 			);
-			if (term !== null && term !== '') labels.push(term);
-			continue;
+			if (access === 'restrict') {
+				labels.push(await restrictedLabel());
+				continue;
+			}
+			if (access === 'skip') continue;
 		}
-		const table = await getMatrixTableFromTipo(targetSection);
-		if (table === null) continue;
-		const record = await memoizedReadMatrixRecord(table, targetSection, targetId);
-		if (record === null) continue;
-		const first = shownItems(
-			await resolveComponentValue(record, labelDdo.tipo, labelModel, lang),
-		)?.[0] as { value?: unknown } | undefined;
-		if (typeof first?.value === 'string' && first.value !== '') labels.push(first.value);
+		const label = await readTargetRecordLabel(
+			targetSection,
+			targetId,
+			labelDdo.tipo,
+			labelModel,
+			lang,
+			termOpts,
+		);
+		if (label !== null) labels.push(label);
 	}
 	labels.sort(strnatcmp);
 	return labels;

@@ -73,6 +73,8 @@
  * posture is `component` and names this gate.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
+import { EDGE_HTTP_READ_DOORS, type EdgeReadDoor } from '../edge/read_doors.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	frontierRefusalNotice,
@@ -236,7 +238,7 @@ export async function projectAuthorizedColumns(
 	if (scope.principal === undefined) return await redactStoredColumns(columns);
 	const out: Record<string, unknown> = {};
 	for (const [column, value] of Object.entries(columns)) {
-		out[column] = isComponentMap(value)
+		out[column] = isJsonObject(value)
 			? await projectComponentMap(scope, record, value)
 			: (value ?? null);
 	}
@@ -244,10 +246,6 @@ export async function projectAuthorizedColumns(
 }
 
 /** A jsonb column that IS a `{ [componentTipo]: value }` map — the only shape projected. */
-function isComponentMap(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** The keys of one component map the caller may read on the row's own section. */
 async function projectComponentMap(
 	scope: ReadDoorScope,
@@ -818,17 +816,15 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
 
 /**
  * Doors that exist OUTSIDE the two registries and must still be classified.
- * The tripwire asserts each key is in the map AND that the file it names
- * exists, so a removed door is removed here too. (A TOOL's HTTP route is the
- * third source and classifies ITSELF — ToolHttpRoute.readPosture, required by
- * the loader, never `open`; the tripwire reads the loaded registry — so src/
- * never names a tool route here.)
+ * Derived from `core/edge/read_doors.ts` (the zero-import leaf shared with
+ * `EDGE_ROUTES` — importing `edge/routes.ts` directly would pull 35 modules
+ * into the core lazy SCC knot). The tripwire asserts bidirectional equality
+ * between `EDGE_ROUTES` entries carrying `readDoor`, this list, and the
+ * `http:` keys in `READ_DOOR_POSTURE`, plus that each file exists. (A TOOL's
+ * HTTP route is the third source and classifies ITSELF — ToolHttpRoute.readPosture,
+ * required by the loader, never `open`; the tripwire reads the loaded registry —
+ * so src/ never names a tool route here.)
  */
-export const READ_DOOR_EXTRA_DOORS: readonly { key: string; file: string }[] = [
-	{ key: 'http:GET /dedalo/core/api/v1/raw', file: 'src/core/api/raw_view.ts' },
-	{ key: 'http:GET /dedalo/core/api/v1/map_tile', file: 'src/core/api/map_tile.ts' },
-	{
-		key: 'http:GET /dedalo/core/component_text_area/tag',
-		file: 'src/core/components/component_text_area/tag_endpoint.ts',
-	},
-];
+export const READ_DOOR_EXTRA_DOORS: readonly EdgeReadDoor[] = Object.freeze(
+	Object.values(EDGE_HTTP_READ_DOORS),
+);

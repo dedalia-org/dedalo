@@ -37,14 +37,25 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import {
+	closeSync,
+	constants,
+	createReadStream,
+	existsSync,
+	fstatSync,
+	openSync,
+	readFileSync,
+	readSync,
+} from 'node:fs';
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { canonicalJson } from '../concepts/canonical_json.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import type { DdOntologyRow } from '../db/dd_ontology.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { deriveLegacyMachineName } from '../ontology/machine_name.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 
 /** The format identifier and the version this engine writes and reads. */
 export const ARCHIVE_FORMAT = 'dedalo-archive';
@@ -153,8 +164,15 @@ const HASH_CHUNK_BYTES = 1 << 20;
 export function sha256File(absolutePath: string): string {
 	const hash = createHash('sha256');
 	const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
-	const fd = openSync(absolutePath, 'r');
+	// SEC7-131: refuse symlinks and non-regular files (FIFO/device) before reading.
+	const fd = openSync(
+		absolutePath,
+		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
 	try {
+		if (!fstatSync(fd).isFile()) {
+			invalidArchive(`archive file is not a regular file: ${absolutePath}`);
+		}
 		for (let read = readSync(fd, buffer); read > 0; read = readSync(fd, buffer)) {
 			hash.update(buffer.subarray(0, read));
 		}
@@ -216,23 +234,59 @@ export function invalidArchive(
  */
 export function archiveFilePath(archiveDir: string, relativePath: string): string {
 	const root = resolve(archiveDir);
-	const path = resolve(root, relativePath);
-	if (path !== root && !path.startsWith(`${root}${sep}`)) {
+	const lexical = resolveInside(root, relativePath, { allowRoot: true });
+	if (lexical === null) {
 		invalidArchive(`file named by the manifest escapes the archive: ${relativePath}`, {
 			file: relativePath,
 		});
 	}
-	return path;
+	if (
+		existsSync(root) &&
+		resolveInside(root, relativePath, { realpath: true, allowRoot: true }) === null
+	) {
+		invalidArchive(`file named by the manifest escapes the archive via symlink: ${relativePath}`, {
+			file: relativePath,
+		});
+	}
+	return lexical;
 }
 
-/** Parse manifest.json — a missing or non-JSON file is refused, nothing is trusted yet. */
+/** Parse manifest.json — confined through archiveFilePath so symlinks escaping the archive are refused (SEC7-131). */
 function parseManifestFile(archiveDir: string): ArchiveManifest {
-	const manifestPath = join(archiveDir, MANIFEST_FILE);
+	const manifestPath = archiveFilePath(archiveDir, MANIFEST_FILE);
 	if (!existsSync(manifestPath)) invalidArchive(`no ${MANIFEST_FILE} in '${archiveDir}'`);
 	try {
-		return JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchiveManifest;
+		const fd = openSync(
+			manifestPath,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		let raw: string;
+		try {
+			if (!fstatSync(fd).isFile()) {
+				invalidArchive(`${MANIFEST_FILE} is not a regular file`);
+			}
+			raw = readFileSync(fd, 'utf8');
+		} finally {
+			closeSync(fd);
+		}
+		const decoded: unknown = JSON.parse(raw);
+		if (!isJsonObject(decoded)) {
+			invalidArchive(`${MANIFEST_FILE} must be a JSON object`);
+		}
+		return {
+			format: decoded.format as typeof ARCHIVE_FORMAT,
+			format_version: decoded.format_version as number,
+			created_at: decoded.created_at as string,
+			engine_version: decoded.engine_version as string,
+			ontology: decoded.ontology as ArchiveManifest['ontology'],
+			sections: decoded.sections as ArchiveSection[],
+			media: decoded.media as ArchiveManifest['media'],
+			references: decoded.references as ArchiveManifest['references'],
+			not_archived: decoded.not_archived as string[],
+		};
 	} catch (error) {
-		return invalidArchive(`${MANIFEST_FILE} is not JSON: ${(error as Error).message}`);
+		if (error instanceof DedaloError) throw error;
+		return invalidArchive(`${MANIFEST_FILE} is not readable JSON: ${(error as Error).message}`);
 	}
 }
 
@@ -414,7 +468,7 @@ export function addressesOf(columns: {
 /** The addresses of one relation-bearing column: `{ <component tipo>: [item, …] }`. */
 function addressesOfColumn(column: unknown): ArchiveAddress[] {
 	const out: ArchiveAddress[] = [];
-	if (!isPlainObject(column)) return out;
+	if (!isJsonObject(column)) return out;
 	for (const items of Object.values(column)) {
 		if (!Array.isArray(items)) continue;
 		for (const item of items) {
@@ -425,13 +479,9 @@ function addressesOfColumn(column: unknown): ArchiveAddress[] {
 	return out;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** An item is an address when it carries a non-empty `section_tipo` and an integer `section_id`. */
 function asAddress(item: unknown): ArchiveAddress | null {
-	if (!isPlainObject(item)) return null;
+	if (!isJsonObject(item)) return null;
 	const { section_tipo, section_id } = item;
 	if (typeof section_tipo !== 'string' || section_tipo === '') return null;
 	const id = integerOf(section_id);

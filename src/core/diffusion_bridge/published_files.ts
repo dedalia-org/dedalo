@@ -34,7 +34,7 @@
 import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
-import { trimChars, trimEndChars, trimStartChars } from '../concepts/linear_text.ts';
+import { trimChars, trimEndChars, trimStartChars } from '../../config/linear_text.ts';
 import { DedaloError } from '../errors/index.ts';
 import { assertMediaMounted } from '../media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';

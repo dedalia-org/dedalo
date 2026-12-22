@@ -13,7 +13,9 @@
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {tool_common, load_component} from '../../../core/tools_common/js/tool_common.js'
 	import {render_tool_lang_multi, is_component_empty} from './render_tool_lang_multi.js'
-	import {translate_component_browser, dispose_browser_worker, mark_report_lines} from '../../tool_lang/js/browser_translation.js'
+	import {translate_component_browser, mark_report_lines} from '../../tool_lang/js/browser_translation.js'
+	import {event_manager} from '../../../core/common/js/event_manager.js'
+	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {selected_browser_options} from '../../tool_lang/js/translator_engine_select.js'
 
 
@@ -98,20 +100,11 @@ export const tool_lang_multi = function () {
 
 /**
 * DESTROY
-* Free the shared browser translation worker (and its cached model) on close.
-*
-* Calls dispose_browser_worker() so the (potentially large) ONNX model is
-* released from GPU/memory when the tool panel is closed. Then falls through
-* to common.prototype.destroy for standard cleanup (event listeners, instances, DOM).
-* @returns {boolean} Result from common.prototype.destroy.
+* common.prototype.destroy. The shared browser translation worker is HELD through the
+* tool's instance scope (owner_scope, P2-24): the destroy releases this tool's hold, and
+* the worker is terminated only when no other tool (an open tool_lang) still holds it.
 */
-tool_lang_multi.prototype.destroy = function() {
-
-	// release the client-side model worker
-		dispose_browser_worker()
-
-	return common.prototype.destroy.apply(this, arguments)
-}//end destroy
+	tool_lang_multi.prototype.destroy	= common.prototype.destroy
 
 
 
@@ -580,7 +573,9 @@ tool_lang_multi.prototype.run_browser_translation = async function(options) {
 		streaming_overlay			: container ? container.streaming_overlay : null,
 		streaming_overlay_content	: container ? container.streaming_overlay_content : null,
 		json_langs					: self.json_langs,
-		get_label					: (key, ...args) => self.get_tool_label(key, ...args)
+		get_label					: (key, ...args) => self.get_tool_label(key, ...args),
+		// the tool holds the shared worker until its destroy (P2-24)
+		owner_scope					: instance_scope(self, event_manager)
 	})
 }//end run_browser_translation
 

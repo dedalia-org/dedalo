@@ -57,7 +57,7 @@
 	import {update_process_status} from '../../../../common/js/common.js'
 	import {event_manager} from '../../../../common/js/event_manager.js'
 	import {is_api_error, normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {error_text} from '../../../../common/js/render_api_error.js'
+	import {error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
 	import {data_version_of} from '../../../../common/js/release_identity.js'
 	import {build_waive_backup_row} from '../../update_code/js/render_update_status.js'
 
@@ -1475,7 +1475,7 @@ const get_content_data_edit = async function(self) {
 									// still running for all we know (the stream dropped), or ended
 									// without an answer (stopped / deadline: its lines say why)
 									text_content	: final_frame?.is_running===false
-										? [get_label.update_ontology_import_failed || 'The ontology import failed.', ...(Array.isArray(final_frame.errors) ? final_frame.errors : [])].join(' ')
+										? [get_label.update_ontology_import_failed || 'The ontology import failed.', ...(Array.isArray(final_frame.errors) ? final_frame.errors.map(report_issue_text) : [])].join(' ')
 										: (get_label.update_ontology_job_lost || 'Lost contact with the update while it was running. It may still be running: reload this panel in a few minutes to see the installed version.'),
 									parent			: body_response
 								}))
@@ -1507,7 +1507,7 @@ const get_content_data_edit = async function(self) {
 							body_response.appendChild(
 								build_details(
 									(get_label.update_ontology_import_warnings || 'Import warnings (%s)').replace('%s', String(errors.length)),
-									errors.join('\n'),
+									errors.map(report_issue_text).join('\n'),
 									{ open:true, pre_class:'warning' }
 								)
 							)
@@ -1582,6 +1582,27 @@ const publish_active_server = function (servers, on_change) {
 
 
 /**
+* SERVER_UNREACHABLE_TITLE
+* The tooltip of an unreachable server row: the probe's own sentence, then its
+* errors (sentences or report issues — label first + request id, never raw
+* text), else the generic label.
+*
+* @param {Object} current_server - one `value.servers` descriptor
+* @returns {string}
+*/
+export const server_unreachable_title = function (current_server) {
+
+	const issues	= Array.isArray(current_server.errors) ? current_server.errors.map(report_issue_text) : []
+	const lines		= [current_server.msg, ...issues].filter(Boolean)
+
+	return lines.length
+		? lines.join(' — ')
+		: (get_label.update_ontology_server_unreachable || 'Unreachable')
+}//end server_unreachable_title
+
+
+
+/**
 * RENDER_SERVERS_LIST
 * Radio picker for `value.servers`. Each row shows the server name + URL and a
 * reachability pill; unreachable servers are disabled. Selecting a row publishes
@@ -1650,7 +1671,7 @@ export const render_servers_list = function (value, env_key='ONTOLOGY_SERVERS', 
 				class_name		: reachable ? 'server_row' : 'server_row off',
 				title			: reachable
 					? current_server.name
-					: (current_server.msg || get_label.update_ontology_server_unreachable || 'Unreachable'),
+					: server_unreachable_title(current_server),
 				parent			: picker
 			})
 

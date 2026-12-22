@@ -52,6 +52,7 @@
 
 import { config } from '../../../src/config/config.ts';
 import { sql } from '../../../src/core/db/postgres.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { resolveSiteBuilderTransport } from '../../../src/core/site_builder/pairing.ts';
 import { siteBuilderFailure, siteBuilderRefusal } from './wire.ts';
@@ -189,7 +190,7 @@ export async function readSessionOwner(sessionId: string): Promise<number | null
 		// a session since the ledger landed; anything else is a real fault. Both
 		// mean the same thing to the gate — no owner is known — so both fail closed,
 		// loudly.
-		console.error('[tool_sitebuilder] session ownership lookup failed:', error);
+		reportDegraded('tool_sitebuilder', 'session_owner_lookup_failed', error);
 		return null;
 	}
 }
@@ -215,20 +216,28 @@ export async function assertSessionOwner(sessionId: string, principal: Principal
  * to the daemon's (site-wide, collaborative) list, so a list read discloses only
  * sessions the caller could actually open. Empty on any read failure: fail closed.
  */
-export async function ownedSessionIds(slug: string, userId: number): Promise<Set<string>> {
-	const instance = pairedInstance();
-	if (instance === null) return new Set();
+async function queryOwnedSessionRows(
+	slug: string,
+	userId: number,
+	instance: string,
+): Promise<{ session_id: string }[] | null> {
 	try {
-		const rows = (await sql.unsafe(
+		return (await sql.unsafe(
 			`SELECT session_id FROM "${SESSION_OWNER_TABLE}"
 			  WHERE slug = $1 AND user_id = $2 AND instance = $3`,
 			[slug, userId, instance],
 		)) as { session_id: string }[];
-		return new Set(rows.map((row) => row.session_id));
 	} catch (error) {
-		console.error('[tool_sitebuilder] session ownership listing failed:', error);
-		return new Set();
+		reportDegraded('tool_sitebuilder', 'session_owner_list_failed', error);
+		return null;
 	}
+}
+
+export async function ownedSessionIds(slug: string, userId: number): Promise<Set<string>> {
+	const instance = pairedInstance();
+	if (instance === null) return new Set();
+	const rows = await queryOwnedSessionRows(slug, userId, instance);
+	return new Set((rows ?? []).map((row) => row.session_id));
 }
 
 /**
@@ -248,6 +257,6 @@ export async function forgetSiteSessions(slug: string): Promise<void> {
 			instance,
 		]);
 	} catch (error) {
-		console.error('[tool_sitebuilder] could not drop session ownership rows:', error);
+		reportDegraded('tool_sitebuilder', 'session_owner_delete_failed', error);
 	}
 }

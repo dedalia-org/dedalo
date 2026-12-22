@@ -1704,7 +1704,7 @@ The new rows of `MODES` (`publication/host_agent/src/provision/layout.ts`; owner
 
 | row | owner | group | mode |
 | --- | --- | --- | --- |
-| `v2Env` | root | v2Group | 0640 |
+| `v2Env` | root | root | 0600 |
 | `v1Config` | v1 | root | 0400 |
 | `webInclude` | root | root | 0644 |
 | `fpmPool` | root | root | 0644 |
@@ -1714,9 +1714,9 @@ The new rows of `MODES` (`publication/host_agent/src/provision/layout.ts`; owner
 | `v1Var` | root | root | 0711 |
 | `v1VarWork` | v1 | root | 0700 |
 | `hostBase` | root | root | 0755 |
-| `hostLocks` | root | pubhost | 0750 |
+| `hostLocks` | root | root | 0700 |
 | `hostProvisionLock` | root | root | 0600 |
-| `hostWebLock` | root | pubhost | 0640 |
+| `hostWebLock` | root | root | 0600 |
 | `hostNginxMap` | root | root | 0755 |
 | `hostNginxContrib` | root | pubhost | 3770 |
 | `hostMapRenderer` | root | root | 0755 |

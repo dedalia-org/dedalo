@@ -22,8 +22,8 @@
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
+import { trimChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
-import { trimChars } from '../concepts/linear_text.ts';
 import {
 	AUDIO_TR_QUALITY,
 	type MediaModel,

@@ -119,8 +119,12 @@ trap 'kill $(jobs -p) 2>/dev/null || :; [ "$instance_lanes" -eq 1 ] || bun run s
 # lane gets its own.
 in_lane() {
 	export DEDALO_TEST_DATABASE="$1"
-	export DEDALO_SESSION_DB_PATH="${TMPDIR:-/tmp}/dedalo_ci_sessions_$1.sqlite"
-	export DEDALO_TS_STATE_PATH="${TMPDIR:-/tmp}/dedalo_ci_ts_state_$1.json"
+	# SEC7-215: private per-invocation mktemp dir instead of predictable fixed /tmp paths.
+	local _lane_tmp
+	_lane_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dedalo_ci_lane_XXXXXX")"
+	chmod 700 "$_lane_tmp"
+	export DEDALO_SESSION_DB_PATH="$_lane_tmp/sessions.sqlite"
+	export DEDALO_TS_STATE_PATH="$_lane_tmp/ts_state.json"
 }
 
 lane_client() {
@@ -357,10 +361,13 @@ else
 		crawl_db="$(sed -n 2p "$lane_logs/databases")"
 		mdb_db="$(sed -n 3p "$lane_logs/databases")"
 		(in_lane "$client_db" && lane_client) >"$lane_logs/client.log" 2>&1 &
+		# shellcheck disable=SC2034 # the variable is read indirectly below, as "${!pid_var}"
 		client_pid=$!
 		(in_lane "$crawl_db" && lane_crawl) >"$lane_logs/crawl.log" 2>&1 &
+		# shellcheck disable=SC2034 # the variable is read indirectly below, as "${!pid_var}"
 		crawl_pid=$!
 		(in_lane "$mdb_db" && lane_pubhost) >"$lane_logs/pubhost.log" 2>&1 &
+		# shellcheck disable=SC2034 # the variable is read indirectly below, as "${!pid_var}"
 		pubhost_pid=$!
 		echo "-- instance_tier: lanes running — client ($client_db), crawl ($crawl_db), pubhost ($mdb_db); each lane's log prints when it ends"
 		for lane in client crawl pubhost; do

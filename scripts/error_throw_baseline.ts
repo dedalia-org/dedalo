@@ -36,8 +36,9 @@
  * HERMETIC: tracked-source reads only; no DB, no network, no clock.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { baselineOrNull, readBaselineFile } from './lib/baseline_file.ts';
 import {
 	classifyCount,
 	emitRatchetCheck,
@@ -109,36 +110,33 @@ export function buildBaseline(results: readonly FileThrows[]): ThrowBaseline {
  * Read the baseline. THROWS loudly if it is missing or malformed — a missing
  * baseline must fail the gate, never silently become "no constraints".
  */
-export function loadBaseline(): ThrowBaseline {
-	const path = join(REPO_ROOT, BASELINE_PATH);
-	let raw: string;
-	try {
-		raw = readFileSync(path, 'utf8');
-	} catch (error) {
+export function loadBaseline(path: string = join(REPO_ROOT, BASELINE_PATH)): ThrowBaseline {
+	const read = readBaselineFile(path, `error_throw_baseline: ${BASELINE_PATH}`, validThrowBaseline);
+	if (read.kind === 'absent') {
 		throw new Error(
-			`error_throw_baseline: ${BASELINE_PATH} is missing or unreadable — the ratchet cannot run without it. Regenerate with: ${FIX_COMMAND}. (${String(error)})`,
+			`error_throw_baseline: ${BASELINE_PATH} is missing — the ratchet cannot run without it. Regenerate with: ${FIX_COMMAND}.`,
 		);
 	}
-	let parsed: ThrowBaseline;
-	try {
-		parsed = JSON.parse(raw) as ThrowBaseline;
-	} catch (error) {
-		throw new Error(`error_throw_baseline: ${BASELINE_PATH} is not valid JSON: ${String(error)}`);
-	}
+	return read.baseline;
+}
+
+/** The baseline's shape check (readBaselineFile turns a throw here into CORRUPT). */
+function validThrowBaseline(raw: unknown): ThrowBaseline {
+	const parsed = raw as ThrowBaseline;
 	if (
+		parsed === null ||
+		typeof parsed !== 'object' ||
 		parsed.files === null ||
 		typeof parsed.files !== 'object' ||
 		typeof parsed.summary?.files !== 'number' ||
 		typeof parsed.summary?.total !== 'number'
 	) {
-		throw new Error(
-			`error_throw_baseline: ${BASELINE_PATH} is malformed (expected an object "files" and a numeric "summary.files"/"summary.total").`,
-		);
+		throw new Error('expected an object "files" and a numeric "summary.files"/"summary.total"');
 	}
 	for (const [file, count] of Object.entries(parsed.files)) {
 		if (!Number.isInteger(count) || count <= 0) {
 			throw new Error(
-				`error_throw_baseline: ${BASELINE_PATH} entry ${file} = ${String(count)} — entries must be positive integers (a zero or non-numeric entry is a hand edit).`,
+				`entry ${file} = ${String(count)} — entries must be positive integers (a zero or non-numeric entry is a hand edit)`,
 			);
 		}
 	}
@@ -301,13 +299,17 @@ function serialize(baseline: ThrowBaseline): string {
 	return `${JSON.stringify(baseline, null, '\t')}\n`;
 }
 
-/** The baseline, or null if none yet (the FIRST run). Only the write guard may treat absent as fine. */
-function loadBaselineIfPresent(): ThrowBaseline | null {
-	try {
-		return loadBaseline();
-	} catch {
-		return null;
-	}
+/**
+ * The baseline, or null if none yet (the FIRST run). Only the write guard may treat absent
+ * as fine — and only ABSENT: a corrupt file THROWS (P3-17), or the guard would stand down
+ * and the regeneration would launder whatever grew.
+ */
+export function loadBaselineIfPresent(
+	path: string = join(REPO_ROOT, BASELINE_PATH),
+): ThrowBaseline | null {
+	return baselineOrNull(
+		readBaselineFile(path, `error_throw_baseline: ${BASELINE_PATH}`, validThrowBaseline),
+	);
 }
 
 /** Entries the new baseline would RAISE or add. Message text. */

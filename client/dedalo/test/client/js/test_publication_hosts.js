@@ -240,6 +240,40 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 			);
 		});
 
+		// P2-22 (WC-2026-12-20-publication-host-unknown-states): unreadable drafts make the
+		// paths UNKNOWN — said as such, never "no panel draft is paired"
+		it('paths from unreadable drafts are said so: never the "no draft paired" default note', async function () {
+			const content = await mount(
+				build_widget(
+					ok_value([
+						build_host({
+							public_api: {
+								urls: [
+									{
+										id: 'v2.docs',
+										api: 'v2',
+										url: 'https://www.example.test/v2/docs',
+										kind: 'html',
+										loaded_by: null,
+									},
+								],
+								paths_from: 'drafts_unreadable',
+							},
+						}),
+					]),
+				),
+			);
+			const block = content.querySelector('.public_api_urls');
+			assert.ok(block, 'the addresses block renders');
+			assert.isString(labels().publication_hosts_public_api_drafts_unreadable);
+			assert.include(block.textContent, labels().publication_hosts_public_api_drafts_unreadable);
+			assert.notInclude(
+				block.textContent,
+				labels().publication_hosts_public_api_default_paths,
+				'not the "no draft paired" fact',
+			);
+		});
+
 		it('a registry the server could not read is a loud state: reason shown, no card, no control', async function () {
 			const self = build_widget(
 				panel_value({ state: 'registry_invalid', reason: 'invalid_json' }, null),

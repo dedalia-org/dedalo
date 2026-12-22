@@ -35,6 +35,7 @@
  * dropped them and keeps that).
  */
 
+import { isObjectLike } from '../../../concepts/guards.ts';
 import { canonicalizeStoredSectionId } from '../../../concepts/section_id.ts';
 import type { DesiredLocator, MergeOrder, RecordAddress, StoredLocator } from './types.ts';
 
@@ -118,12 +119,12 @@ function buildItem(
 function sameValue(left: unknown, right: unknown): boolean {
 	if (left === right) return true;
 	if (!isObjectLike(left) || !isObjectLike(right)) return false;
-	if (Array.isArray(left) !== Array.isArray(right)) return false;
-	return Array.isArray(left) ? sameArray(left, right as unknown[]) : sameRecord(left, right);
+	return sameContainer(left, right);
 }
 
-function isObjectLike(value: unknown): value is object {
-	return value !== null && typeof value === 'object';
+function sameContainer(left: object, right: object): boolean {
+	if (Array.isArray(left)) return Array.isArray(right) && sameArray(left, right);
+	return !Array.isArray(right) && sameRecord(left, right);
 }
 
 function sameArray(left: readonly unknown[], right: readonly unknown[]): boolean {

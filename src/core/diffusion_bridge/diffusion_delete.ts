@@ -41,6 +41,7 @@
  * rewrite/CUTOVER_RUNBOOK.md §5) — the native paths are primary since S2-31.
  */
 
+import { existsSync } from 'node:fs';
 import { readEnv } from '../../config/env.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -55,11 +56,13 @@ import { sessionWallClockCutoff } from '../db/db_timestamp.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { recordEpoch } from '../db/record_generation.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { fsyncDirectory } from '../files/durable.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
 import { nameOrLabelOf } from '../ontology/labels.ts';
 import { relationProbeGroups } from '../search/containment.ts';
 import { virtualDateNow } from '../section/record/create_record.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 import type { DiffusionSqlTarget } from './diffusion_graph.ts';
 import { getElementIdentity, getSectionDiffusionTargets } from './diffusion_map.ts';
 import { globalRowKey } from './global_tables.ts';
@@ -72,6 +75,7 @@ import {
 	withdrawRecordFiles,
 } from './published_files.ts';
 import { type MatrixVerdict, recordPublicationVerdicts } from './record_verdict.ts';
+import { elementServiceName } from './service_name.ts';
 import { fileTargetLockKey, withDeleteDoorLock } from './target_lock.ts';
 
 // The sanitizer is the producer's (published_files.ts); the name stays exported
@@ -1264,6 +1268,13 @@ export async function countPendingDiffusion(): Promise<number> {
 	return rows[0]?.n ?? 0;
 }
 
+/**
+ * The terminal reason of a pending row whose dd1763 locator names no record (a torn or
+ * hand-edited row): no unpublish can ever be addressed from it (P3-6).
+ */
+const ADDRESSLESS_ROW_REASON =
+	'the pending row names no target record (dd1763 section_tipo/section_id missing) — no unpublish can be addressed from it';
+
 /** The most rows one retry pass reads (RCX-204: a caller's limit is clamped, never trusted). */
 export const MAX_RETRY_WINDOW = 1000;
 
@@ -1289,6 +1300,10 @@ export async function retryPendingDiffusion(
 	const outcome = { total: rows.length, retried: 0, remaining: 0 };
 	for (const row of rows) {
 		if (row.target_section === null || row.target_id === null) {
+			// P3-6: a row that names no record can never be settled — TERMINAL, so it leaves
+			// the retry window (it sorted first, never stamped, and starved every later row)
+			// and stays on the ledger as reported debt (countOwedUnpublishes keeps it).
+			await stampAttempt(row.section_id, ADDRESSLESS_ROW_REASON);
 			outcome.remaining++;
 			continue;
 		}
@@ -1849,11 +1864,13 @@ export function pendingRowElementTipo(
  * can ever produce a path (PUB-02); `unavailable` = transient (no root
  * configured here and now) — pending, retried.
  */
-/** `properties.diffusion.service_name` when it is a non-empty string, else null. */
+/**
+ * `properties.diffusion.service_name` when the ONE judge (service_name.ts, Q5.2) finds it a
+ * valid directory segment, else null — absent and invalid alike name no directory.
+ */
 export function serviceNameOf(properties: Record<string, unknown> | null): string | null {
-	const service = (properties as { diffusion?: { service_name?: unknown } } | null)?.diffusion
-		?.service_name;
-	return typeof service === 'string' && service !== '' ? service : null;
+	const verdict = elementServiceName(properties);
+	return verdict.kind === 'valid' ? verdict.name : null;
 }
 
 export type PublishedFileResolution =
@@ -1862,6 +1879,8 @@ export type PublishedFileResolution =
 			path: string;
 			/** The target the file belongs to: its lock key is `files:<type>/<dirLabel>`. */
 			dirLabel: string;
+			/** The published-files root `path` was judged inside — judged again under the lock. */
+			root: string;
 	  }
 	| { kind: 'terminal'; reason: string }
 	| { kind: 'unavailable'; reason: string };
@@ -1899,42 +1918,24 @@ export async function resolvePublishedFile(
 	// RCY-095: the EFFECTIVE identity, by the rule publish uses — an element
 	// alias declaring its own service_name published under IT, not the real one.
 	const identity = await getElementIdentity(elementTipo);
-	const service = serviceNameOf(identity.properties);
-	if (service === null) {
-		// The compiler refuses such an element (compile.ts service_name check):
-		// it never published a file, so there is nothing a retry could remove.
+	const verdict = elementServiceName(identity.properties);
+	if (verdict.kind !== 'valid') {
+		// The compiler refuses such an element by the same judge (compile.ts): it never
+		// published a file under this name, so there is nothing a retry could remove — and an
+		// invalid name is never turned into a path (P2-15: `../..` unlinked outside the root).
 		return {
 			kind: 'terminal',
-			reason: `element '${elementTipo}' has no service_name — never published`,
+			reason:
+				verdict.kind === 'absent'
+					? `element '${elementTipo}' has no service_name — never published`
+					: `element '${elementTipo}' declares an invalid service_name — never published under it`,
 		};
 	}
+	const service = verdict.name;
 
 	let rdfName: string | null = null;
 	if (type === 'rdf') {
-		// rdf: the owl:Class child whose related section matches names the file.
-		// The class is a name node: its file name is its MACHINE NAME, read by
-		// the same nameOrLabelOf as the publish side (virtual_tree), so the two
-		// sides can never name a different rdf file.
-		// An alias descends into its real element's children (the walk's rule), so
-		// the class may hang under either.
-		const owlRows = (await sql.unsafe(
-			`SELECT term, machine_name, use_machine_name, relations FROM dd_ontology
-			 WHERE parent = ANY($1::text[]) AND model = 'owl:Class'
-			 ORDER BY (parent = $2) DESC, order_number ASC NULLS LAST, tipo ASC`,
-			[`{${[elementTipo, identity.realTipo].filter((t) => t !== null).join(',')}}`, elementTipo],
-		)) as {
-			term: Record<string, string> | null;
-			machine_name: string | null;
-			use_machine_name: boolean | null;
-			relations: { tipo?: string }[] | null;
-		}[];
-		for (const row of owlRows) {
-			const related = (row.relations ?? []).map((link) => link.tipo);
-			if (related.includes(sectionTipo)) {
-				rdfName = nameOrLabelOf(row);
-				break;
-			}
-		}
+		rdfName = await rdfClassNameFor(elementTipo, identity.realTipo, sectionTipo);
 		if (rdfName === null) {
 			return {
 				kind: 'terminal',
@@ -1953,7 +1954,56 @@ export async function resolvePublishedFile(
 	if (path === null) {
 		return { kind: 'terminal', reason: `'${type}' publishes no per-record file` };
 	}
-	return { kind: 'file', path, dirLabel: service };
+	return containedFile(root, path, service);
+}
+
+/**
+ * An rdf element's per-record file name for one section: the owl:Class child whose relations
+ * name the section. The class is a name node: its file name is its MACHINE NAME, read by the
+ * same nameOrLabelOf as the publish side (virtual_tree), so the two sides can never name a
+ * different rdf file. An alias descends into its real element's children (the walk's rule),
+ * so the class may hang under either. null: no such class — never published.
+ */
+async function rdfClassNameFor(
+	elementTipo: string,
+	realTipo: string | null,
+	sectionTipo: string,
+): Promise<string | null> {
+	const owlRows = (await sql.unsafe(
+		`SELECT term, machine_name, use_machine_name, relations FROM dd_ontology
+		 WHERE parent = ANY($1::text[]) AND model = 'owl:Class'
+		 ORDER BY (parent = $2) DESC, order_number ASC NULLS LAST, tipo ASC`,
+		[`{${[elementTipo, realTipo].filter((t) => t !== null).join(',')}}`, elementTipo],
+	)) as {
+		term: Record<string, string> | null;
+		machine_name: string | null;
+		use_machine_name: boolean | null;
+		relations: { tipo?: string }[] | null;
+	}[];
+	for (const row of owlRows) {
+		const related = (row.relations ?? []).map((link) => link.tipo);
+		if (related.includes(sectionTipo)) return nameOrLabelOf(row);
+	}
+	return null;
+}
+
+/**
+ * The per-record path only when it is INSIDE the published-files root (P2-15, the one judge
+ * `resolveInside`): every name in it is judged. Lexically outside (a name that climbs out — e.g. an rdf class's
+ * machine name) is TERMINAL: no publish ever wrote there. The path answered is the one the
+ * publish side names (its spelling under the root); it is judged canonically too: lexically
+ * inside but not canonically so NOW (a directory symlinked out of the root, a dangling link, an unreadable step) is
+ * PENDING: it is never unlinked, and the debt stays for an operator to see and a retry to
+ * re-judge.
+ */
+function containedFile(root: string, path: string, dirLabel: string): PublishedFileResolution {
+	if (resolveInside(root, path) === null) {
+		return { kind: 'terminal', reason: 'the published file path resolves outside the files root' };
+	}
+	if (resolveInside(root, path, { realpath: true }) === null) {
+		return { kind: 'unavailable', reason: LINK_LEADS_OUT };
+	}
+	return { kind: 'file', path, dirLabel, root };
 }
 
 /**
@@ -2019,7 +2069,7 @@ export async function unlinkPublishedFiles(
 		if (resolved.kind === 'terminal') return resolved;
 		if (resolved.kind === 'unavailable') return { kind: 'pending', reason: resolved.reason };
 		const held = await withDeleteDoorLock(fileTargetLockKey(type, resolved.dirLabel), () =>
-			unlinkIfStillOwed(resolved.path, type, stillOwed),
+			unlinkIfStillOwed(resolved, type, stillOwed),
 		);
 		if (!held.acquired) {
 			return {
@@ -2028,7 +2078,13 @@ export async function unlinkPublishedFiles(
 					'publication target busy (another writer holds it) — the unpublish stays pending for the retry queue',
 			};
 		}
-		if (!held.value) return { kind: 'pending', reason: NOT_OWED_UNDER_LOCK };
+		if (held.value === 'not_owed') return { kind: 'pending', reason: NOT_OWED_UNDER_LOCK };
+		if (held.value === 'escaped') return { kind: 'pending', reason: LINK_LEADS_OUT };
+		if (held.value !== 'removed') {
+			// P3-28: the unlink happened; its durability did not. Its own reason, never "unlink failed".
+			reportDegraded('diffusion', 'unlink_fsync', held.value.error);
+			return { kind: 'pending', reason: DIRECTORY_FSYNC_FAILED };
+		}
 		return { kind: 'unpublished' }; // nothing to unlink = already removed (idempotent)
 	} catch (error) {
 		console.error('published-file unlink failed:', error);
@@ -2036,16 +2092,45 @@ export async function unlinkPublishedFiles(
 	}
 }
 
-/** Under the directory's lock: re-ask the verdict, then unlink (false = not owed, nothing removed). */
+/**
+ * What the locked unlink did: not owed / its path no longer provably inside the root (nothing
+ * removed), removed durably, or removed without the fsync.
+ */
+type LockedUnlink = 'not_owed' | 'escaped' | 'removed' | { kind: 'fsync_failed'; error: unknown };
+
+/**
+ * Under the directory's lock: re-ask the verdict, judge the path inside the root AGAIN (a
+ * link swapped in while the door waited for the lock is caught here, immediately before the
+ * unlink — P2-15), then unlink and fsync the directory.
+ */
 async function unlinkIfStillOwed(
-	filePath: string,
+	file: { path: string; root: string },
 	type: string,
 	stillOwed: StillOwed | undefined,
-): Promise<boolean> {
-	if (stillOwed !== undefined && !(await stillOwed())) return false;
-	unlinkRecordFiles(filePath, type);
-	return true;
+): Promise<LockedUnlink> {
+	if (stillOwed !== undefined && !(await stillOwed())) return 'not_owed';
+	if (resolveInside(file.root, file.path, { realpath: true }) === null) return 'escaped';
+	const dir = unlinkRecordFiles(file.path, type);
+	if (dir === null) return 'removed';
+	try {
+		fsyncDirectory(dir);
+	} catch (error) {
+		return { kind: 'fsync_failed', error };
+	}
+	return 'removed';
 }
+
+/**
+ * The reason of an unpublish whose files are gone but whose directory fsync failed (P3-28):
+ * a power cut could bring them back, so the row stays pending — and the retry, finding
+ * nothing left to unlink, fsyncs the directory again before it confirms.
+ */
+const DIRECTORY_FSYNC_FAILED =
+	'published file removed, but the directory fsync failed (durability unconfirmed) — the unpublish stays pending for the retry queue (see log)';
+
+/** The answer of a door whose published-file path is not provably inside the files root. */
+const LINK_LEADS_OUT =
+	'the published file is not provably inside the files root (a link leads out) — nothing removed';
 
 /** The answer of a door whose locked re-check found the record not owed any more. */
 export const NOT_OWED_UNDER_LOCK =
@@ -2055,17 +2140,21 @@ export const NOT_OWED_UNDER_LOCK =
  * Unlink one record's file (+ the rdf legacy variants) AND the directory's
  * consolidated artifacts (RCY-090: the merged document and zip a close built
  * still carry the record — 'unpublished' over them was a false success), then
- * fsync the directory — THE file-record withdrawal rule
+ * hand back the directory the caller fsyncs — THE file-record withdrawal rule
  * (published_files.ts withdrawRecordFiles, shared with the writers' own
  * removeRecords, RCZ-046): the consolidated set FIRST, only when the record had
  * a file. The next run re-renders the set without the record.
  */
-function unlinkRecordFiles(filePath: string, type: string): void {
-	const files = recordFilesToWithdraw(filePath, type);
-	if (files.length === 0) return;
+function unlinkRecordFiles(filePath: string, type: string): string | null {
 	const dir = filePath.slice(0, filePath.lastIndexOf('/'));
-	withdrawRecordFiles(dir, type, files);
-	fsyncDirectory(dir);
+	const files = recordFilesToWithdraw(filePath, type);
+	if (files.length > 0) {
+		withdrawRecordFiles(dir, type, files);
+		return dir;
+	}
+	// Nothing left to unlink: an earlier attempt may have unlinked and failed its fsync
+	// (P3-28) — the directory is fsynced again before the answer says 'unpublished'.
+	return existsSync(dir) ? dir : null;
 }
 
 /**
@@ -2158,3 +2247,5 @@ export async function rebuildMediaIndex(): Promise<RebuildMediaIndexReport> {
 	}
 	return { msg: native.message, errors, markers: native.markers, targets: targets.length };
 }
+
+export const __test = { ADDRESSLESS_ROW_REASON, DIRECTORY_FSYNC_FAILED, LINK_LEADS_OUT };

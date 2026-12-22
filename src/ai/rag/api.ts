@@ -54,6 +54,7 @@ import {
 	resolvePrincipal,
 } from '../../core/security/permissions.ts';
 import { assertToolGranted } from '../../core/tools/security.ts';
+import { isRagEnabled } from '../api/settings.ts';
 import { assertRagQueryBound } from '../bounds.ts';
 import { RESTRICTED_MSG, runAsk } from './ask.ts';
 import {
@@ -63,6 +64,7 @@ import {
 	buildLlmProvider,
 	buildSystemPromptResolver,
 	defaultRagEnv,
+	llmEgress,
 } from './ask_config.ts';
 import { RagCharacterizer } from './characterizer.ts';
 import { defaultOntologyPort, RagConfig } from './config.ts';
@@ -74,7 +76,6 @@ import {
 	multimodalConfigFromEnv,
 } from './multimodal_config.ts';
 import { ObjectRetrieval, type SimilarityMode } from './object_retrieval.ts';
-import { isRagEnabled } from './rag_enabled.ts';
 import { PassThroughReranker } from './reranker.ts';
 import { type RagSearchHit, retrievePassages, semanticSearch, similarTo } from './retrieval.ts';
 import { buildRoleReader } from './role_reader.ts';
@@ -343,9 +344,12 @@ async function askAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 				systemPrompt: buildSystemPromptResolver(ragConfig, env),
 				contextTokenBudget: cfg.contextTokenBudget,
 				maxOutputTokens: cfg.maxOutputTokens,
-				// A configured HTTP endpoint egresses off-box; the egress gate blocks
-				// it for restricted-section passages. The stub (no endpoint) is local.
-				llmIsExternal: Boolean(env.DEDALO_RAG_LLM_ENDPOINT),
+				// Off premises is the endpoint ADDRESS (egress_decision, plan Q5.4):
+				// `Boolean(endpoint)` called the cookbook's own localhost model external,
+				// so every section was 'restricted' and ask refused (audit P2-7). An
+				// on-premises model is THE local provider and always generates; an
+				// off-premises one is blocked for restricted passages.
+				llmIsExternal: llmEgress(env).offPremises,
 				reserveGeneration,
 			},
 		);

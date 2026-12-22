@@ -38,6 +38,7 @@
 */
 
 // import
+	import {request_failed, request_skipped} from '../../../core/common/js/api_error.js'
 	import {common} from '../../../core/common/js/common.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
@@ -353,7 +354,8 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 			}],
 			refresh			: false
 		})
-		if (!response || response.ok===false) {
+		// stored only when the server said so: a skip or a refusal is no status (Q8.1)
+		if (request_failed(response) || request_skipped(response)) {
 			failed.push(section_id)
 			return false
 		}
@@ -399,7 +401,7 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 				}],
 				refresh			: false
 			})
-			if (!equivalents_response || equivalents_response.ok===false) {
+			if (request_failed(equivalents_response) || request_skipped(equivalents_response)) {
 				failed.push(section_id)
 			}
 	}//end for (let i = ar_original_len - 1; i >= 0; i--)

@@ -19,7 +19,7 @@ import {
 	trimEndRegexWhitespace,
 	trimLeadingZerosBeforeDigit,
 	trimStartChars,
-} from '../../src/core/concepts/linear_text.ts';
+} from '../../src/config/linear_text.ts';
 import { dotsAbsorbHyphens } from '../../src/core/diffusion_bridge/published_files.ts';
 import { parseConnectedComponentsReport } from '../../src/core/media/region_split.ts';
 import { nextNamedToken } from '../../src/core/search/params.ts';

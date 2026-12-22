@@ -12,6 +12,14 @@
 
 import { readEnv } from '../../config/env.ts';
 import { readList } from '../../config/readers.ts';
+import { reportDegraded } from '../../core/errors/swallow.ts';
+import { getSectionRealTipo } from '../../core/ontology/resolver.ts';
+import {
+	type EndpointEgress,
+	endpointEgress,
+	ragEgressPolicy,
+	sectionsEgressClass,
+} from '../egress_decision.ts';
 import type { RecordEgressClass, SystemPromptResolver } from './ask.ts';
 import type { RagConfig } from './config.ts';
 import { HttpLlmProvider, type LlmProvider, StubLlmProvider } from './llm_provider.ts';
@@ -41,46 +49,40 @@ function parseIntOr(value: string | undefined, fallback: number): number {
 	return Number.isFinite(n) ? n : fallback;
 }
 
-function parseBool(value: string | undefined): boolean {
-	return value === 'true' || value === '1';
-}
-
 /**
- * Parse the never-egress section list out of an injected env VALUE.
- *
- * The grammar of a `string_list` catalog key (JSON array OR comma list) is owned
- * by `readList`, and that is where it is applied: `defaultRagEnv()` /
- * `defaultAgentEgressEnv()` normalize the key at the readEnv boundary, so this
- * function stays PURE and injectable (a caller hands it a plain env map, as the
- * gates do). What is left here is the last-ditch tolerance, and it exists
- * because of WHICH list this is: an allowlist that mis-parses fails CLOSED
- * (nothing is writable), but this is a DENY list — shredding
- * `["oh1","rsc45"]` into `["oh1"` and `"rsc45"]` matches no section tipo, the
- * forbidden set comes out EMPTY, and restricted records reach an external LLM
- * provider. It fails OPEN, silently. So a raw value that reached us
- * un-normalized (an injected map, a hand-built call) is still read for the
- * tipos it names: split on commas, then strip the JSON punctuation a section
- * tipo can never contain.
+ * Read the ask runtime config from env (DEDALO_RAG_*). The egress half — the
+ * never-egress list (a DENY list: its tolerant parse fails closed, see
+ * egress_decision.parseForbiddenSections) and the external opt-in — is THE one
+ * RAG egress statement, egress_decision.ragEgressPolicy, shared with the indexer.
  */
-function parseForbiddenSections(value: string | undefined): string[] {
-	return (value ?? '')
-		.split(',')
-		.map((entry) => entry.replace(/[[\]"']/g, '').trim())
-		.filter((entry) => entry !== '');
-}
-
-/** Read the ask runtime config from env (DEDALO_RAG_*). */
 export function askRuntimeConfigFromEnv(env: Env): AskRuntimeConfig {
-	const forbidden = parseForbiddenSections(env.DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS);
+	const egress = ragEgressPolicy(env);
 	return {
 		contextTokenBudget: parseIntOr(
 			env.DEDALO_RAG_CONTEXT_TOKEN_BUDGET,
 			DEFAULT_CONTEXT_TOKEN_BUDGET,
 		),
 		maxOutputTokens: parseIntOr(env.DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS),
-		allowExternalDefault: parseBool(env.DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT),
-		forbiddenSections: new Set(forbidden),
+		allowExternalDefault: egress.allowExternalDefault,
+		forbiddenSections: new Set(egress.forbiddenSections),
 	};
+}
+
+/**
+ * Where generation sends its prompt — the configured DEDALO_RAG_LLM_ENDPOINT judged
+ * by its ADDRESS (audit P2-7: `Boolean(endpoint)` called the cookbook's own
+ * `http://127.0.0.1:8080` recipe external, so every section came back 'restricted'
+ * and `ask` refused). No endpoint ⇒ the in-process stub ⇒ nothing leaves.
+ * DEDALO_RAG_LLM_EGRESS=external is the operator's tighten-only declaration for an
+ * on-premises address that forwards off premises (a local gateway to a vendor).
+ */
+export function llmEgress(env: Env): EndpointEgress {
+	return endpointEgress(
+		env.DEDALO_RAG_LLM_ENDPOINT ?? '',
+		String(env.DEDALO_RAG_LLM_EGRESS ?? '')
+			.trim()
+			.toLowerCase() === 'external',
+	);
 }
 
 /**
@@ -130,18 +132,44 @@ export function buildSystemPromptResolver(ragConfig: RagConfig, env: Env): Syste
 }
 
 /**
- * Build the LIVE egress-class recompute. Fail-closed: a forbidden-list section is
- * 'restricted'; when external generation is globally disabled, EVERYTHING is
- * 'restricted' (local-only); otherwise 'public' unless an optional injected
- * per-record publishability check says no.
+ * Resolve a section tipo together with its real backing section when virtual
+ * (SEC7-029), so listing a real section on the never-egress list also blocks
+ * every virtual sibling inheriting its section_map.
+ */
+async function sectionWithReal(
+	sectionTipo: string,
+	resolveRealSection: (tipo: string) => Promise<string | null>,
+): Promise<string[]> {
+	try {
+		const real = await resolveRealSection(sectionTipo);
+		if (real !== null && real !== '' && real !== sectionTipo) {
+			return [sectionTipo, real];
+		}
+	} catch (error) {
+		// Pure no-DB unit test or unavailable ontology: fall back to exact tipo.
+		reportDegraded('rag', 'egress.resolve_real_section', error);
+	}
+	return [sectionTipo];
+}
+
+/**
+ * Build the LIVE egress-class recompute. Fail-closed: a forbidden-list section
+ * (or virtual section backed by one — SEC7-029) is 'restricted'; when external
+ * generation is globally disabled, EVERYTHING is 'restricted' (local-only);
+ * otherwise 'public' unless an optional injected per-record publishability
+ * check says no.
  */
 export function buildEgressPolicy(
 	cfg: AskRuntimeConfig,
 	publishable?: (sectionTipo: string, sectionId: number) => Promise<boolean> | boolean,
+	resolveRealSection: (tipo: string) => Promise<string | null> = getSectionRealTipo,
 ): RecordEgressClass {
 	return async (sectionTipo: string, sectionId: number) => {
-		if (cfg.forbiddenSections.has(sectionTipo)) return 'restricted';
-		if (!cfg.allowExternalDefault) return 'restricted';
+		const sections =
+			cfg.forbiddenSections.size > 0
+				? await sectionWithReal(sectionTipo, resolveRealSection)
+				: [sectionTipo];
+		if (sectionsEgressClass(cfg, sections) === 'restricted') return 'restricted';
 		if (publishable) {
 			try {
 				return (await publishable(sectionTipo, sectionId)) ? 'public' : 'restricted';
@@ -156,16 +184,20 @@ export function buildEgressPolicy(
 /**
  * Live egress for a CONTRIBUTING section tipo (deep-resolved group text). Same
  * fail-closed policy as the host check minus the per-record publishability seam
- * (contributor text is identified by SECTION, not record): forbidden-list ⇒
- * 'restricted'; external globally disabled ⇒ 'restricted'.
+ * (contributor text is identified by SECTION, not record): forbidden-list
+ * (virtual-section-aware — SEC7-029) ⇒ 'restricted'; external globally disabled
+ * ⇒ 'restricted'.
  */
 export function buildContributorEgressPolicy(
 	cfg: AskRuntimeConfig,
-): (sectionTipo: string) => 'restricted' | 'public' {
-	return (sectionTipo: string) => {
-		if (cfg.forbiddenSections.has(sectionTipo)) return 'restricted';
-		if (!cfg.allowExternalDefault) return 'restricted';
-		return 'public';
+	resolveRealSection: (tipo: string) => Promise<string | null> = getSectionRealTipo,
+): (sectionTipo: string) => Promise<'restricted' | 'public'> {
+	return async (sectionTipo: string) => {
+		const sections =
+			cfg.forbiddenSections.size > 0
+				? await sectionWithReal(sectionTipo, resolveRealSection)
+				: [sectionTipo];
+		return sectionsEgressClass(cfg, sections);
 	};
 }
 
@@ -185,6 +217,7 @@ export function defaultRagEnv(): Env {
 	];
 	const env: Env = {};
 	for (const key of keys) env[key] = readEnv(key);
+	env.DEDALO_RAG_LLM_EGRESS = readEnv('DEDALO_RAG_LLM_EGRESS');
 	// The one list-shaped key in the slice: normalized THROUGH the catalog reader
 	// that owns the `string_list` grammar (JSON array OR comma list), then handed
 	// on as a canonical comma list so the map stays a plain env slice. A section

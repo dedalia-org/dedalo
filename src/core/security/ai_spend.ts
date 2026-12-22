@@ -60,7 +60,8 @@
 
 import { ddDateToSeconds } from '../concepts/dd_date_time.ts';
 import { acquireNodeLock, sql, withTransaction } from '../db/postgres.ts';
-import { DedaloError, isDedaloError, logError, toDedaloError } from '../errors/index.ts';
+import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
 import { auditUserLocator, createSectionRecord } from '../section/record/create_record.ts';
@@ -217,14 +218,14 @@ function requested(request: AiSpendRequest): AiSpendCounters {
 }
 
 /** FAIL CLOSED: anything that is not this module's own verdict becomes `ai.budget_unavailable`. */
-function unavailable(error: unknown, door: string): never {
+function unavailableError(error: unknown, door: string): DedaloError {
 	if (
 		isDedaloError(error) &&
 		(error.code === 'ai.budget_exhausted' || error.code === 'ai.budget_unavailable')
 	) {
-		throw error;
+		return error;
 	}
-	throw new DedaloError('ai.budget_unavailable', {
+	return new DedaloError('ai.budget_unavailable', {
 		cause: error,
 		message: `ai_spend: the ledger or the limits could not be used for ${door}`,
 		coordinates: { door },
@@ -490,9 +491,7 @@ async function adjust(
 		// A SETTLEMENT never fails the request it settles: the spend already
 		// happened, and a ledger that cannot be corrected keeps the RESERVATION
 		// charged — the conservative side. Logged, counted, never silent.
-		logError(isDedaloError(error) ? error : toDedaloError(error), {
-			subsystem: `ai_spend::settle(${door})`,
-		});
+		reportDegraded('ai_spend', 'settlement_failed', error);
 	}
 }
 
@@ -549,7 +548,7 @@ export async function reserveAiSpend(
 			await writeCounters(principal, ledger, locked, next);
 		});
 	} catch (error) {
-		unavailable(error, request.door);
+		throw unavailableError(error, request.door);
 	}
 
 	let closed = false;

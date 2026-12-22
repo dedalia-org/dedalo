@@ -68,7 +68,7 @@
 // import
 	import {clone, dd_console} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {ApiError, CLIENT_ERROR, request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {ApiError, CLIENT_ERROR, client_failure, request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {common, rebuild_component_in_lang} from '../../../core/common/js/common.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
@@ -935,10 +935,10 @@ tool_indexation.prototype.delete_tag = async function(tag_id) {
 			console.error(error.message)
 			// a thrown transport/DOM failure becomes THE client error model, so the
 			// caller reads one shape (envelope v2) whatever went wrong
-			return {ok: false, error: new ApiError({
+			return client_failure(new ApiError({
 				code	: CLIENT_ERROR.BAD_RESPONSE,
 				message	: error.message
-			})}
+			}))
 		});
 		// transcription_component response
 		if (request_failed(api_response_delete_tag)) {
@@ -969,10 +969,10 @@ tool_indexation.prototype.delete_tag = async function(tag_id) {
 		.catch(error => {
 			console.error('ERROR: delete_locator found errors')
 			console.error(error.message)
-			return {ok: false, error: new ApiError({
+			return client_failure(new ApiError({
 				code	: CLIENT_ERROR.BAD_RESPONSE,
 				message	: error.message
-			})}
+			}))
 		});
 		// indexing_component response
 		if (request_failed(api_response_delete_locator)) {

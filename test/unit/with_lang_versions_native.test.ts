@@ -300,7 +300,7 @@ async function countMatches(tipo: string, q: string, lang?: string): Promise<num
 
 beforeAll(async () => {
 	await assertTestDatabase('with_lang_versions_native');
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	mkdirSync(csvDir, { recursive: true });
 }, 60_000);
 

@@ -757,7 +757,7 @@ socket on this machine, a loopback health poll of a child this process spawned,
 an operator-configured endpoint that is legitimately private (a model sidecar
 on the institution's LAN), and the operator-configured downloads still being
 moved onto the guard. Two downloads that FOLLOW redirects — the model weights from
-the hub and its CDN (`src/core/ai/model_fetch.ts`), the installer's Bun release zip
+the hub and its CDN (`src/core/model_store/model_fetch.ts`), the installer's Bun release zip
 from GitHub and its asset host (`src/core/install/host/production/runtime.ts`) —
 keep their own transport (a multi-GB stream to disk; the installer's exec rows) but
 take every hop from the guard's pinned-download hop loop (`followVettedDownload`,

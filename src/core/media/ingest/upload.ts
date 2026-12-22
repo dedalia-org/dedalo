@@ -66,8 +66,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { trimChars } from '../../../config/linear_text.ts';
 import { readString } from '../../../config/readers.ts';
-import { trimChars } from '../../concepts/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { writeAllSync } from '../../files/durable.ts';
 import { MEDIA_DIR_MODE } from '../../install/media_tree.ts';
@@ -76,12 +76,14 @@ import { verifyFileContent } from '../engine/verify_content.ts';
 import { assertMediaMounted, ensureMediaDir } from '../mounted_tree.ts';
 import { requireMediaRoot } from '../path.ts';
 import { MEDIA_FILENAME_GRAMMAR } from '../protection.ts';
+import { wireReason } from '../wire_line.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName, recordStagedDisplayName } from './staged_name_record.ts';
 import {
+	REFERENCE_IMAGE_KEY_DIRS,
 	stampReferenceImage,
-	sweepReferenceImages,
-	sweepStagedOrphans,
+	sweepReferenceImagesAsync,
+	sweepStagedOrphansAsync,
 	UPLOAD_DIR_PREFIX,
 	uploadArtifactDir,
 } from './staging_gc.ts';
@@ -620,25 +622,39 @@ export async function receiveUpload(
 			publicMessage: 'upload: an empty chunk was sent',
 		});
 	}
-	// THE USER'S STAGING CEILINGS (RCY-115 / RCZ-031), before any byte is written: the
-	// transfer cap below bounds ONE upload, these bound everything the user holds
-	// staged — bytes, in-flight transfers, entries. Expired by-reference images go
-	// first (RCY-023 review round 2): they are nobody's to delete, so they must never
-	// be what refuses this upload. Then the ledger's ASYNCHRONOUS half — a reconcile
-	// from disk when one is due, yielding the loop — and, with NO await after it, the
-	// judgement in O(1), recorded in the same tick as the write it admits
-	// (staging_quota.ts). The intake is re-read after the await: a concurrent part may
-	// have opened this transfer meanwhile.
-	sweepReferenceImages(userId, mediaRoot);
+	// SEC7-034: reject out-of-range chunk_index BEFORE running any staging sweep or ledger prep.
+	if (parsed.chunked && parsed.chunkIndex >= parsed.totalChunks && parsed.totalChunks > 0) {
+		throw new DedaloError('media.upload_rejected', {
+			message: 'upload: chunk_index is outside the declared total_chunks',
+			publicMessage: 'upload: chunk_index is outside the declared total_chunks',
+		});
+	}
+	// SEC7-034: only sweep reference key_dirs asynchronously when uploading into one,
+	// or lazily on quota refusal — never synchronously stall unrelated uploads.
+	if (REFERENCE_IMAGE_KEY_DIRS.has(parsed.keyDir)) {
+		await sweepReferenceImagesAsync(userId, mediaRoot);
+	}
 	await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-	admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	let quotaError: DedaloError | null = null;
+	try {
+		admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	} catch (error) {
+		if (!(error instanceof DedaloError) || error.code !== 'media.upload_rejected') throw error;
+		quotaError = error;
+	}
+	if (quotaError !== null) {
+		const freed = await sweepReferenceImagesAsync(userId, mediaRoot, Date.now(), true);
+		if (freed === 0) throw quotaError;
+		await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+		admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	}
 	// A receipt refused below (a sniff, the transfer cap) leaves the admitted intake
 	// counted: an over-count, which never refuses (staging_quota.ts).
 	return receiveAdmitted(parsed, { dir, upDir, uploadId }, maxSizeBytes);
 }
 
 /** Where this request's part lives inside its transfer dir. */
-function chunkPartPath(upDir: string, parsed: ParsedUpload): string {
+function chunkPartPath(upDir: string, parsed: Pick<ParsedUpload, 'chunkIndex'>): string {
 	return resolve(upDir, `${parsed.chunkIndex}.part`);
 }
 
@@ -1300,6 +1316,29 @@ async function retireArtifactDir(
 }
 
 /**
+ * A chunked join the content verifier refused: the transfer is QUARANTINED, not deleted.
+ * The verifier's own sentence + the quarantine remedy. `uploadId` is client input, so it
+ * rides the LOG message only; the public half names no id.
+ */
+function quarantinedRefusal(
+	parked: string,
+	reason: string,
+	uploadId: string | null | undefined,
+	cause: unknown,
+): DedaloError {
+	console.warn(
+		`[upload] transfer quarantined (not deleted): ${parked} — ${reason}. Release it with delete_uploaded_file + upload_id, or let the 24 h sweep collect it.`,
+	);
+	return new DedaloError('media.upload_rejected', {
+		message: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined${
+			uploadId ? ` as upload_id '${uploadId}'` : ''
+		} and can be released by cancelling it, or is collected by the 24 h sweep`,
+		publicMessage: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep`,
+		cause,
+	});
+}
+
+/**
  * Assemble a chunked upload's parts into the final staged file and RE-VERIFY the
  * whole (SEC-066 + verify_content.ts), then return the staged descriptor. Called
  * by the dd_utils_api.join_chunked_files_uploaded action after the client has
@@ -1317,6 +1356,76 @@ async function retireArtifactDir(
  * (The verification pass is bounded and stays synchronous — see
  * engine/verify_content.ts, which no longer has any whole-file rule.)
  */
+async function admitAssemblyQuota(
+	userId: number,
+	upDir: string,
+	totalChunks: number,
+	mediaRoot?: string,
+): Promise<void> {
+	let partsBytes = 0;
+	for (let i = 0; i < totalChunks; i++) {
+		const partStat = statOrNull(chunkPartPath(upDir, { chunkIndex: i }));
+		if (partStat !== null) partsBytes += partStat.size;
+	}
+	if (partsBytes <= 0) return;
+	const assemblyIntake = { bytes: partsBytes, entries: 1, transfers: 0 };
+	await prepareStagingLedger(userId, assemblyIntake, mediaRoot);
+	admitStagingIntake(userId, assemblyIntake, mediaRoot);
+}
+
+function quarantineOverflowedAssembly(
+	upDir: string,
+	assembled: string,
+	writtenBytes: number,
+	cap: number,
+	proposal: string,
+	extension: string,
+): never {
+	rmSync(assembled, { force: true });
+	writeRejectionMarker(upDir, {
+		reason: `join: the assembled upload exceeds the maximum allowed size (>= ${writtenBytes} > ${cap} bytes)`,
+		rejected_at: new Date().toISOString(),
+		proposal,
+		extension,
+		size: writtenBytes,
+		parts_kept: true,
+	});
+	throw tooLarge(
+		'join',
+		writtenBytes,
+		cap,
+		'the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep',
+	);
+}
+
+function quarantineInvalidAssembly(
+	upDir: string,
+	assembled: string,
+	totalChunks: number,
+	proposal: string,
+	extension: string,
+	uploadId: string | null | undefined,
+	error: unknown,
+): never {
+	const reason = wireReason(error);
+	const parked = quarantineAssembled(upDir, assembled, proposal, extension, reason);
+	for (let i = 0; i < totalChunks; i++) {
+		rmSync(resolve(upDir, `${i}.part`), { force: true });
+	}
+	throw quarantinedRefusal(parked, reason, uploadId, error);
+}
+
+/** Reject a join if the prior join failed or this transfer was already quarantined. */
+async function assertJoinNotBlocked(upDir: string): Promise<void> {
+	const failure = takeRecordedJoinFailure(upDir);
+	if (failure !== null) throw await recordedJoinFailure(failure);
+	if (existsSync(resolve(upDir, REJECTION_MARKER))) {
+		const reason =
+			'join: this upload was already rejected by content verification; its bytes are quarantined and released by cancelling it (delete_uploaded_file with upload_id) or by the 24 h sweep';
+		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
+	}
+}
+
 async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<UploadReceiveResult> {
 	const { keyDir, tmpName, totalChunks, userId, uploadId, mediaRoot } = input;
 	const cap = assembledCap(input.maxSizeBytes);
@@ -1340,22 +1449,11 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	// archive records must be the one the parts were uploaded under.
 	const name = meta?.name ?? displayFileName(hint);
 
-	// A join that FAILED while nobody was listening (the client polls in short
-	// rounds, so the round that ran it has usually gone): answer that failure ONCE,
-	// so the poll ends with the real cause instead of starting a new copy that
-	// fails the same way forever (a full disk). Consumed: a later join retries.
-	const failure = takeRecordedJoinFailure(upDir);
-	if (failure !== null) throw await recordedJoinFailure(failure);
-
-	// A transfer already quarantined must not read as "missing chunks": say what
-	// actually happened, and that the bytes are still there.
-	if (existsSync(resolve(upDir, REJECTION_MARKER))) {
-		const reason =
-			'join: this upload was already rejected by content verification; its bytes are quarantined and released by cancelling it (delete_uploaded_file with upload_id) or by the 24 h sweep';
-		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
-	}
-
+	await assertJoinNotBlocked(upDir);
 	assertPartsCompleteAndUnderCap(upDir, totalChunks, cap, proposal, extension);
+	// SEC7-137: admit the assembled output's byte headroom through staging_quota so concurrent
+	// chunked joins cannot hold 2x DEDALO_UPLOAD_STAGING_QUOTA_BYTES on disk.
+	await admitAssemblyQuota(userId, upDir, totalChunks, mediaRoot);
 	const assembled = resolve(upDir, 'assembled');
 	// EXCLUSIVE create, with recovery of an abandoned output — see
 	// openAssemblyOutput above for both halves of the reasoning.
@@ -1380,21 +1478,7 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 		// disk, so discarding it destroys nothing (the same reasoning the stale
 		// -assembly recovery above already rests on); the PARTS are what is kept,
 		// and the marker is what makes the transfer legible as quarantined.
-		rmSync(assembled, { force: true });
-		writeRejectionMarker(upDir, {
-			reason: `join: the assembled upload exceeds the maximum allowed size (>= ${writtenBytes} > ${cap} bytes)`,
-			rejected_at: new Date().toISOString(),
-			proposal,
-			extension,
-			size: writtenBytes,
-			parts_kept: true,
-		});
-		throw tooLarge(
-			'join',
-			writtenBytes,
-			cap,
-			'the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep',
-		);
+		quarantineOverflowedAssembly(upDir, assembled, writtenBytes, cap, proposal, extension);
 	}
 	try {
 		// SEC-066, now over the whole CONTAINER within a bounded budget: the head
@@ -1404,25 +1488,19 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 		// named exemptions where it is still header-only).
 		verifyFileContent(assembled, extension);
 	} catch (error) {
-		const reason = (error as Error).message;
-		const parked = quarantineAssembled(upDir, assembled, proposal, extension, reason);
+		// P2-23: the marker and the refusal carry the error system's sentence; the thrown value is the cause (logged).
 		// The parts are now redundant: assembly completed, and the parked file holds
 		// the same bytes contiguously. Keeping both would double the disk cost of
 		// every rejected multi-GB transfer.
-		for (let i = 0; i < totalChunks; i++) {
-			rmSync(resolve(upDir, `${i}.part`), { force: true });
-		}
-		console.warn(
-			`[upload] transfer quarantined (not deleted): ${parked} — ${reason}. Release it with delete_uploaded_file + upload_id, or let the 24 h sweep collect it.`,
+		throw quarantineInvalidAssembly(
+			upDir,
+			assembled,
+			totalChunks,
+			proposal,
+			extension,
+			uploadId,
+			error,
 		);
-		// The verifier's own sentence + the quarantine remedy. `uploadId` is client
-		// input, so it rides the LOG message only; the public half names no id.
-		throw new DedaloError('media.upload_rejected', {
-			message: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined${
-				uploadId ? ` as upload_id '${uploadId}'` : ''
-			} and can be released by cancelling it, or is collected by the 24 h sweep`,
-			publicMessage: `${reason} — the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep`,
-		});
 	}
 	const staged = claimStagedName(dir, proposal, assembled);
 	// DOOR 2 (the chunked join). Same reason as the single-shot door above, and
@@ -1448,9 +1526,9 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	// replays it (replayJoinedUpload) instead of finding no parts; the 24 h
 	// sweep and the explicit cancel collect the dir as before.
 	await retireArtifactDir(upDir, uploadId, result);
-	// Opportunistic GC of OTHER abandoned transfers in the same key_dir.
+	// Opportunistic async, yielding, throttled GC of OTHER abandoned transfers (SEC7-034).
 	try {
-		sweepStagedOrphans(userId, keyDir, mediaRoot);
+		await sweepStagedOrphansAsync(userId, keyDir, mediaRoot);
 	} catch (error) {
 		console.warn('[upload] staging sweep failed:', (error as Error).message);
 	}

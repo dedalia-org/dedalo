@@ -186,6 +186,35 @@ export const error_text = (api_error) => {
 
 
 /**
+* REPORT_ISSUE_TEXT
+* One line of a server REPORT (a maintenance widget's `errors`, an importer's
+* `failed[].error`, a diffusion run's issues) as plain text. A report entry is
+* either a server-built sentence (a string, printed as is) or a REPORT ISSUE
+* (src/core/errors/report_issue.ts): the registered error body plus `request_id`
+* and an optional `subject` — rendered `<subject>: <error_text> (request <id>)`,
+* the label first, the request id last so an administrator can find the log line.
+* The server never puts exception text in an issue; this never parses HTML.
+* @param {string|object} entry
+* @return string
+*/
+export const report_issue_text = (entry) => {
+
+	if (entry===null || entry===undefined) {
+		return ''
+	}
+	if (typeof entry!=='object') {
+		return String(entry)
+	}
+
+	const subject	= (typeof entry.subject==='string' && entry.subject.length) ? `${entry.subject}: ` : ''
+	const request	= (typeof entry.request_id==='string' && entry.request_id.length) ? ` (request ${entry.request_id})` : ''
+
+	return `${subject}${error_text(entry)}${request}`
+}//end report_issue_text
+
+
+
+/**
 * ERROR_LINES
 * The label-first headline (error_text), then the server's own sentence when it
 * says more. A public-disclosure code carries the throw's `publicMessage` as its

@@ -17,18 +17,27 @@ var JsonView = (function (exports) {
     return _typeof(obj);
   }
 
+  function escapeHtml(raw) {
+    return String(raw)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function expandedTemplate() {
     var params = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
-    var key = params.key,
-        size = params.size;
+    var key = escapeHtml(params.key),
+        size = escapeHtml(params.size);
     return "\n    <div class=\"line\">\n      <div class=\"caret-icon\"><i class=\"fas fa-caret-right\"></i></div>\n      <div class=\"json-key\">".concat(key, "</div>\n      <div class=\"json-size\">").concat(size, "</div>\n    </div>\n  ");
   }
 
   function notExpandedTemplate() {
     var params = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
-    var key = params.key,
-        value = params.value,
-        type = params.type;
+    var key = escapeHtml(params.key),
+        value = escapeHtml(params.value),
+        type = escapeHtml(params.type);
     return "\n    <div class=\"line\">\n      <div class=\"empty-icon\"></div>\n      <div class=\"json-key\">".concat(key, "</div>\n      <div class=\"json-separator\">:</div>\n      <div class=\"json-value json-").concat(type, "\">").concat(value, "</div>\n    </div>\n  ");
   }
 

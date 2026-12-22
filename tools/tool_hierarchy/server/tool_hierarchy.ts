@@ -111,6 +111,23 @@ export async function toolHierarchyInspect(context: ToolActionContext): Promise<
 	);
 }
 
+/** SEC7-022: non-admin hierarchy1 editors may never claim/rebuild an unowned TLD or force teardown. */
+async function assertHierarchyGenerateAllowed(
+	principal: ToolActionContext['principal'],
+	target: { sectionTipo: string; sectionId: number },
+	forceToCreate: boolean,
+): Promise<void> {
+	if (principal.isGlobalAdmin) return;
+	const verdict = await classifyHierarchyRebuild(target.sectionId);
+	if (!forceToCreate && verdict.allowed) return;
+	throw new DedaloError('perm.denied', {
+		coordinates: { section_tipo: target.sectionTipo, section_id: target.sectionId },
+		message: forceToCreate
+			? 'hierarchy force_to_create teardown requires global admin'
+			: `hierarchy '${verdict.tld ?? target.sectionId}' is not owned by this hierarchy record (${verdict.reason ?? 'refused'}) — global admin required`,
+	});
+}
+
 /** WRITE: converge to the invariant (force_to_create → tear the ontology down first). */
 export async function toolHierarchyGenerateVirtualSection(
 	context: ToolActionContext,
@@ -118,6 +135,7 @@ export async function toolHierarchyGenerateVirtualSection(
 	const target = targetOf(context);
 	if (target === null) throw missingTarget('generate_virtual_section');
 	const forceToCreate = context.options.force_to_create === true;
+	await assertHierarchyGenerateAllowed(context.principal, target, forceToCreate);
 
 	const outcome = forceToCreate
 		? await rebuildHierarchy(target.sectionId, context.userId, (st, sid) =>

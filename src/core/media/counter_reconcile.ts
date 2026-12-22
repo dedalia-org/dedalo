@@ -37,11 +37,12 @@ import { join, relative } from 'node:path';
 import { isMatrixTable } from '../db/matrix.ts';
 import { counterFloorExpression, counterTableFor } from '../db/matrix_write.ts';
 import { sql } from '../db/postgres.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { webImageRelDir } from './ingest/upload.ts';
 import { MEDIA_EXTENSION_GRAMMAR, MEDIA_LANG_GRAMMAR, requireMediaRoot } from './path.ts';
 import { mediaTypeFolders } from './type_folders.ts';
+import { wireLine } from './wire_line.ts';
 
 /**
  * A media file name, back to the identity that built it — END-ANCHORED, the exact
@@ -229,17 +230,18 @@ async function sampleFilesFor(
  * The matrix table whose counter this section owns, or null when the section is
  * not one this action may judge.
  *
- * `getMatrixTableFromTipo` admits any safe identifier the ontology names, so a
- * section can resolve to a table the write layer does not recognize (its own
- * INJ-02 note names `matrix_structurations`). Building a floor for it throws —
- * and this is a RESTORE-DAY action, so such a section is skipped rather than
- * allowed to abort the run.
+ * A section on a log store (dd15 → matrix_time_machine) resolves to a table the
+ * write layer does not recognize — building a floor for it throws — and this is
+ * a RESTORE-DAY action, so such a section is skipped rather than allowed to
+ * abort the run. One on a table outside the closed set altogether
+ * (`matrix_structurations`) owns no counter either: findRecordTable answers null
+ * for it (P2-11 — the record door getMatrixTableFromTipo would refuse it).
  */
 async function countableTableFor(sectionTipo: string): Promise<string | null> {
 	// Only a real SECTION owns a counter; a file naming anything else is not
 	// evidence about an allocator.
 	if ((await getModelByTipo(sectionTipo)) !== 'section') return null;
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	return table !== null && isMatrixTable(table) ? table : null;
 }
 
@@ -384,9 +386,13 @@ interface ReconcileLists {
 	raised: CounterRaise[];
 }
 
-/** A failure turned into one `skipped` line naming the section — never the run's abort. */
+/**
+ * A failure turned into one `skipped` line naming the section — never the run's
+ * abort. The line carries the error system's sentence; the thrown value (a
+ * driver message, a path) goes to the server log under the same label (P2-23).
+ */
 function skippedLine(sectionTipo: string, error: unknown): string {
-	return `${sectionTipo}: ${error instanceof Error ? error.message : String(error)}`;
+	return wireLine(sectionTipo, error);
 }
 
 /** Judge every witness against its floor; a throw is a `skipped` section, the rest go on. */

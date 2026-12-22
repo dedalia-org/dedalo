@@ -156,9 +156,11 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
+import { isObjectLike } from '../../concepts/guards.ts';
 import { getTransactionMemo, isInTransaction, registerCommitAction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
@@ -438,7 +440,7 @@ export function entryServerBlock(
  * a host section — the recompute searches it)? `false` is the written-out
  * terminal no-op, absence is the relay/set_dato_external territory. */
 export function isSqoFilter(filter: unknown): filter is Record<string, unknown> {
-	return typeof filter === 'object' && filter !== null;
+	return isObjectLike(filter);
 }
 
 /** The section named by an SQO-filter entry's first clause's first path step
@@ -1103,7 +1105,10 @@ function sqoSectionSources(item: unknown): string[] {
  * row, plus the host section for `field_value` (when the host is known).
  */
 function sourceSections(source: string, hostSection: string): string[] {
-	const sections = [...(DATA_SOURCE_SECTIONS[source] ?? [])];
+	const known = Object.hasOwn(DATA_SOURCE_SECTIONS, source)
+		? DATA_SOURCE_SECTIONS[source]
+		: undefined;
+	const sections = [...(known ?? [])];
 	if (source === 'field_value' && hostSection !== '') sections.push(hostSection);
 	return sections;
 }
@@ -1349,6 +1354,7 @@ export async function getSubscriptionRegistry(): Promise<SubscriptionIndex> {
 			try {
 				await getSubscriptionRegistry();
 			} catch (error) {
+				reportDegraded('observers', 'registry.warm_failed', error);
 				console.error('observer subscription registry: post-commit warm failed:', error);
 			}
 		});

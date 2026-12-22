@@ -26,7 +26,10 @@
  *     half pair serves, never exits 78), and every harness that spawns its own
  *     server under an `http://` runner pins plain HTTP: the client suite's
  *     composed environment boots a server that answers plain HTTP although the
- *     parent environment carries a valid pair (the developer route's .env).
+ *     parent environment carries a valid pair (the developer route's .env);
+ *  G. who may speak X-Forwarded-For (P2-1): `tcp` with no or a malformed
+ *     TRUSTED_PROXY_ADDRESSES, and a SERVER_UNIX_SOCKET_GROUP that cannot be
+ *     applied, refuse the boot exactly as D does; `tcp` with a declared proxy serves.
  *
  * Isolation as ops_shutdown: an ephemeral unix socket, the diffusion scheduler
  * off, a marked scratch processes dir, the preload's suite database and session
@@ -121,7 +124,7 @@ function freePort(): number {
 type Boot = ReturnType<typeof Bun.spawn> & { port: number; socket: string };
 
 let bootCount = 0;
-function boot(tls: { cert?: string; key?: string }): Boot {
+function boot(tls: { cert?: string; key?: string }, extraEnv: Record<string, string> = {}): Boot {
 	bootCount += 1;
 	const socket = join(scratch, `s${bootCount}.sock`);
 	const port = freePort();
@@ -137,6 +140,12 @@ function boot(tls: { cert?: string; key?: string }): Boot {
 			SERVER_TCP_TLS_KEY_FILE: tls.key ?? '',
 			DEDALO_DIFFUSION_SCHEDULER_ENABLED: 'false',
 			DEDALO_MEDIA_PROCESSES_DIR: markProcessesDir(join(scratch, `processes${bootCount}`)),
+			// P2-1 keys pinned to their defaults (an operator's .env must not leak in);
+			// the G cases override them.
+			TRUSTED_PROXY_TRANSPORT: 'socket',
+			TRUSTED_PROXY_ADDRESSES: '',
+			SERVER_UNIX_SOCKET_GROUP: '',
+			...extraEnv,
 		},
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -195,8 +204,11 @@ async function stop(server: Boot): Promise<{ stdout: string; stderr: string }> {
 }
 
 /** A refused boot: its exit code and what it printed. */
-async function refused(tls: { cert?: string; key?: string }) {
-	const server = boot(tls);
+async function refused(
+	tls: { cert?: string; key?: string },
+	extraEnv: Record<string, string> = {},
+) {
+	const server = boot(tls, extraEnv);
 	const killer = setTimeout(() => server.kill('SIGKILL'), 30000);
 	const code = await server.exited;
 	clearTimeout(killer);
@@ -560,4 +572,52 @@ describe('F. the pair needs a listener; harnesses that speak http:// pin plain H
 			'these spawn a server under an http:// runner without pinning plain HTTP',
 		).toEqual([]);
 	});
+});
+
+describe('G. who may speak X-Forwarded-For is a boot-time declaration (P2-1)', () => {
+	// The boot WIRING of core/edge/proxy_trust.ts (its judges are proxy_trust_peer_native's):
+	// an undeclared `tcp` proxy and an unappliable socket group refuse the boot like a bad
+	// TLS pair — exit 78, one REFUSED line, the listener never bound — instead of booting
+	// into "trust nobody" (every request one address) or a socket the proxy cannot open.
+	const cases: { name: string; env: Record<string, string>; says: string[] }[] = [
+		{
+			name: '`tcp` with no declared proxy',
+			env: { TRUSTED_PROXY_TRANSPORT: 'tcp', TRUSTED_PROXY_ADDRESSES: '' },
+			says: ['TRUSTED_PROXY_TRANSPORT=tcp needs TRUSTED_PROXY_ADDRESSES'],
+		},
+		{
+			name: '`tcp` with a malformed proxy entry',
+			env: { TRUSTED_PROXY_TRANSPORT: 'tcp', TRUSTED_PROXY_ADDRESSES: '127.0.0.1,proxy.local' },
+			says: ['TRUSTED_PROXY_ADDRESSES holds entries', 'proxy.local'],
+		},
+		{
+			name: 'a socket group that names no group',
+			env: { SERVER_UNIX_SOCKET_GROUP: 'zz_no_such_group_p21' },
+			says: ["SERVER_UNIX_SOCKET_GROUP 'zz_no_such_group_p21' names no group"],
+		},
+	];
+	for (const item of cases) {
+		test(`${item.name} → exit 78, one REFUSED line naming the key`, async () => {
+			const outcome = await refused({}, item.env);
+			expect(outcome.code, outcome.stderr.slice(-1500)).toBe(DEV_LISTENER_REFUSED_EXIT_CODE);
+			expect(outcome.stderr.match(/\[boot\] REFUSED — /g)?.length, 'ONE journal line').toBe(1);
+			for (const fragment of item.says) expect(outcome.stderr).toContain(fragment);
+			expect(outcome.stdout).not.toContain('dev listener on');
+		}, 60000);
+	}
+
+	test('control: `tcp` with a declared proxy boots and serves', async () => {
+		const server = boot(
+			{},
+			{ TRUSTED_PROXY_TRANSPORT: 'tcp', TRUSTED_PROXY_ADDRESSES: '127.0.0.1' },
+		);
+		try {
+			await waitForSocketHealth(server);
+			await waitForPort(server.port);
+			const response = await fetch(`http://127.0.0.1:${server.port}/health`);
+			expect(response.status).toBe(200);
+		} finally {
+			await stop(server);
+		}
+	}, 60000);
 });

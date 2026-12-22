@@ -8,16 +8,19 @@
  * whatever a transitive package happens to ship). An unregistered id is a 404
  * before any filesystem call.
  *
- * Then the usual confinement: the decoded subpath is resolved against the lib's
- * canonical root and must stay under it, and the extension must be servable.
+ * Then the usual confinement: the decoded subpath must name a FILE under the lib's
+ * canonical root — the final file canonicalised too (libFileUnder) — and the
+ * extension must be servable.
  * Response semantics (validators/304/Cache-Control/gzip) come from
  * staticAssetResponse, exactly as for the rest of the client tree.
  */
 
-import { existsSync, realpathSync } from 'node:fs';
-import { extname, resolve, sep } from 'node:path';
+import { existsSync } from 'node:fs';
+import { extname } from 'node:path';
 import { staticAssetResponse } from '../api/static_asset.ts';
-import { DedaloError, toErrorEnvelope } from '../errors/index.ts';
+import { edgeFailureResponse } from '../edge/failure.ts';
+import { DedaloError } from '../errors/index.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 import { isDevMode, libRoot, registeredClientLib } from './registry.ts';
 
 /** URL prefix every registered lib is served at. */
@@ -64,13 +67,7 @@ function notFound(): Response {
 	// Converter-made body (ERRORS_SPEC §4): this is a STATIC route, so it never
 	// entered the dispatch chokepoint and has no correlation id to reuse — the
 	// envelope gets a fresh one rather than a fake constant.
-	const { status, body } = toErrorEnvelope(new DedaloError('resource.not_found'), {
-		requestId: crypto.randomUUID(),
-	});
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return edgeFailureResponse(new DedaloError('resource.not_found'), crypto.randomUUID());
 }
 
 /**
@@ -78,57 +75,85 @@ function notFound(): Response {
  * 404. Exported so the client_libs tripwire can assert the mapping without
  * standing a server up.
  */
+// SEC7-165: never serve PDF.js QuickJS scripting sandbox assets (vendor tree stays byte-identical).
+function isBlockedPdfjsAsset(id: string, subPath: string): boolean {
+	return (
+		id === 'pdfjs' &&
+		/^(?:build\/pdf\.sandbox\.|web\/wasm\/quickjs-eval\.)/i.test(subPath.replace(/^\/+/, ''))
+	);
+}
+
 export function resolveClientLibPath(id: string, subPath: string): string | null {
 	const lib = registeredClientLib(id);
 	if (lib === null) return null; // ← the allowlist. Nothing else may be reached.
 	if (lib.devOnly === true && !isDevMode()) return null;
-
+	if (isBlockedPdfjsAsset(id, subPath)) return null;
 	const root = libRoot(id);
-	if (root === null || !existsSync(root)) return null;
+	return root === null ? null : libFileUnder(root, subPath);
+}
 
-	// Confine on the CANONICAL root: a package may legitimately be a symlink (bun
-	// links workspace/file: deps), so compare realpaths, never the raw strings.
-	let canonicalRoot: string;
-	try {
-		canonicalRoot = realpathSync(root);
-	} catch {
-		return null;
-	}
-	const fullPath = resolve(canonicalRoot, subPath);
-	if (fullPath !== canonicalRoot && !fullPath.startsWith(canonicalRoot + sep)) {
-		return null; // traversal attempt
-	}
-	if (!SERVABLE_EXTENSIONS.has(extname(fullPath).toLowerCase())) return null;
-	if (!existsSync(fullPath)) return null;
-	return fullPath;
+/** A servable extension, on the path as requested AND on the file actually opened. */
+function servable(path: string): boolean {
+	return SERVABLE_EXTENSIONS.has(extname(path).toLowerCase());
+}
+
+/**
+ * The servable FILE `subPath` names under a lib root — or null. Judged by the one
+ * confinement judge (core/security/path_confinement.ts) on the CANONICAL pair: a
+ * package may legitimately be a symlink (bun links workspace/file: deps), so the
+ * root is realpath'd; and the FILE is realpath'd too, so a symlink inside the
+ * package that points out of it is refused (P2-3 — only the root used to be
+ * canonicalised, so `<lib>/x.js -> /etc/…` was served). The answer is the canonical
+ * path: the server opens exactly what was judged. Exported for the truth-table gate
+ * (test/unit/path_confinement_native.test.ts), which plants that link in a scratch root.
+ */
+export function libFileUnder(root: string, subPath: string): string | null {
+	const file = resolveInside(root, subPath, { realpath: true });
+	if (file === null || !servable(subPath) || !servable(file) || !existsSync(file)) return null;
+	return file;
 }
 
 /**
  * Serve a `/dedalo/lib/*` request, or return null when the pathname is not one
  * (the caller falls through to the generic client handler).
  */
+function parseClientLibTarget(pathname: string): { id: string; subPath: string } | null {
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(pathname);
+	} catch {
+		// swallow:probe malformed percent-encoded client lib URL returns null
+		return null;
+	}
+	const rest = decoded.slice(CLIENT_LIB_URL_PREFIX.length);
+	const segments = rest.split('/').filter((s) => s !== '');
+	if (segments.length < 2) return null;
+	// Scoped ids are not used — the registry id is always ONE segment, precisely so
+	// that the allowlist lookup cannot be confused by a crafted multi-segment id.
+	return { id: segments[0] as string, subPath: segments.slice(1).join('/') };
+}
+
+// SEC7-165: refuse direct top-level browser navigation to viewer.html (must be iframe-framed so parent enforces enableScripting:false/disablePreferences:true).
+function isForbiddenPdfjsViewer(id: string, subPath: string, request: Request): boolean {
+	if (id !== 'pdfjs' || subPath !== 'web/viewer.html') return false;
+	const dest = request.headers.get('sec-fetch-dest');
+	return dest !== null && dest !== 'iframe';
+}
+
 export async function serveClientLibRequest(
 	pathname: string,
 	request: Request,
 ): Promise<Response | null> {
 	if (!pathname.startsWith(CLIENT_LIB_URL_PREFIX)) return null;
-
-	let decoded: string;
-	try {
-		decoded = decodeURIComponent(pathname);
-	} catch {
-		return notFound();
+	const target = parseClientLibTarget(pathname);
+	if (target === null) return notFound();
+	if (isForbiddenPdfjsViewer(target.id, target.subPath, request)) {
+		return new Response('Forbidden', {
+			status: 403,
+			headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+		});
 	}
-	const rest = decoded.slice(CLIENT_LIB_URL_PREFIX.length);
-	const segments = rest.split('/').filter((s) => s !== '');
-	if (segments.length < 2) return notFound();
-
-	// Scoped ids are not used — the registry id is always ONE segment, precisely so
-	// that the allowlist lookup cannot be confused by a crafted multi-segment id.
-	const id = segments[0] as string;
-	const subPath = segments.slice(1).join('/');
-
-	const fullPath = resolveClientLibPath(id, subPath);
+	const fullPath = resolveClientLibPath(target.id, target.subPath);
 	if (fullPath === null) return notFound();
 	return (await staticAssetResponse(fullPath, request)) ?? notFound();
 }

@@ -76,9 +76,10 @@ function masterOf(url: string, masters: readonly CodeMaster[]): CodeMaster {
 	return master;
 }
 
-/** The release identity the item installs: a prerelease's own identity, else its triple. */
+/** The release identity the item installs: a prerelease's own identity, `<v>-dev` for dev channel, else its triple (SEC7-222). */
 function targetOf(item: ChosenItem): string {
-	return item.release ?? item.version;
+	if (item.release) return item.release;
+	return item.channel === 'dev' ? `${item.version}-dev` : item.version;
 }
 
 export type ManifestFetch = (

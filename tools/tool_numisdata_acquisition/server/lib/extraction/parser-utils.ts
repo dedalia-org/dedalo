@@ -484,6 +484,7 @@ export function getQueryParam(url: string, key: string): string | null {
 		const parsed = new URL(url, 'https://www.biddr.com');
 		return parsed.searchParams.get(key);
 	} catch {
+		// swallow:probe unparseable URL yields no query parameter
 		return null;
 	}
 }

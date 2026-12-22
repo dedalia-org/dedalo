@@ -48,7 +48,7 @@ export function resultProbeSql(sql: string, columns: readonly string[]): string 
 	if (columns.length === 0) throw new Error('a result-size probe needs the projected columns');
 	const keyChars = columns.reduce((sum, column) => sum + column.length, 0);
 	const valueChars = columns.map(
-		(column) => `COALESCE(CHAR_LENGTH(${PROBE_ALIAS}.${quoted(column)}), ${NULL_CHARS})`,
+		(column) => `COALESCE(OCTET_LENGTH(${PROBE_ALIAS}.${quoted(column)}), ${NULL_CHARS})`,
 	);
 	return `SELECT COUNT(*) AS probe_rows, COALESCE(SUM(${keyChars} + ${valueChars.join(' + ')}), 0) AS probe_chars FROM (${sql}) AS ${PROBE_ALIAS}`;
 }

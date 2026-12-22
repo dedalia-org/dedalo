@@ -1148,7 +1148,12 @@ describe('orphan markers are collected automatically, backlog included', () => {
 
 	test('the serving process actually starts it (and never in a smoke boot)', () => {
 		const server = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
-		expect(server).toContain('startExpiredSessionSweeper');
+		const phase = readFileSync(
+			join(import.meta.dir, '../../src/core/boot/phases/security_and_hooks.ts'),
+			'utf8',
+		);
+		expect(server).toContain('startSessionMediaSweeper()');
+		expect(phase).toContain('startExpiredSessionSweeper');
 		// The reconcile inside the sweep unlinks every marker not backed by a live
 		// session; a smoke boot holds an EMPTY throwaway session store and the
 		// production MEDIA_PATH, so starting it there would log every editor out of the
@@ -1159,15 +1164,17 @@ describe('orphan markers are collected automatically, backlog included', () => {
 		// character window (a window broke silently when the block grew past it).
 		const open = server.indexOf('if (!smokeBoot) {');
 		const close = server.indexOf('} // end if (!smokeBoot)', open);
-		const calls = [...server.matchAll(/startExpiredSessionSweeper\(\)/g)].map((m) => m.index);
+		const phaseCalls = [...server.matchAll(/startSessionMediaSweeper\(\)/g)].map((m) => m.index);
 		expect(open, 'the smoke-boot block').toBeGreaterThan(-1);
 		expect(close, 'its end marker').toBeGreaterThan(open);
-		expect(calls.length, 'one start').toBe(1);
-		const at = calls[0] ?? -1;
+		expect(phaseCalls.length, 'one start call in server.ts').toBe(1);
+		const at = phaseCalls[0] ?? -1;
 		expect(
 			at > open && at < close,
-			'startExpiredSessionSweeper is not behind the smoke-boot guard',
+			'startSessionMediaSweeper is not behind the smoke-boot guard',
 		).toBe(true);
+		const innerCalls = [...phase.matchAll(/startExpiredSessionSweeper\(\)/g)].map((m) => m.index);
+		expect(innerCalls.length, 'one startExpiredSessionSweeper call in phase').toBe(1);
 	});
 });
 

@@ -42,12 +42,12 @@ import { readdir, readFile, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { projectRoot, readEnv } from '../../../config/env.ts';
 import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
+import { INSTANCE_PATTERN } from '../../install/instance_name.ts';
 import {
 	manifestCarriesPlan,
 	parseWritableRootsManifest,
 	type WritableRootsManifest,
-} from '../../../config/writable_roots.ts';
-import { INSTANCE_PATTERN } from '../../install/instance_name.ts';
+} from '../../install/writable_roots.ts';
 import {
 	type ServedApacheRulesState,
 	type ServedRulesState,

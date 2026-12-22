@@ -20,6 +20,7 @@
  * equals anything: the abort is refused.
  */
 
+import { isValidName } from '../security/name_grammar.ts';
 import { type DbConnDescriptor, runPsqlScript } from './pg_exec.ts';
 
 /**
@@ -35,7 +36,7 @@ FROM (SELECT format('%I.%I', schemaname, tablename) AS rel FROM pg_tables
 export async function databaseFingerprint(conn: DbConnDescriptor): Promise<string | null> {
 	const run = await runPsqlScript(conn, FINGERPRINT_SQL, { flags: ['-tA'] });
 	const value = run.stdout.trim();
-	return run.exitCode === 0 && /^[0-9a-f]{32}$/.test(value) ? value : null;
+	return run.exitCode === 0 && isValidName('hex32', value) ? value : null;
 }
 
 /**

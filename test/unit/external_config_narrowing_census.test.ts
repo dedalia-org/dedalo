@@ -196,7 +196,7 @@ const CENSUS: readonly CensusEntry[] = [
 		reason: 'built with ownerIsSection: true — the sqo limit/order of the section itself',
 	},
 	{
-		file: 'src/core/api/handlers/dd_core_api.ts',
+		file: 'src/core/api/handlers/dd_core_api/start.ts',
 		symbol: 'start deep-link navigation request_config (api_engine literal)',
 		status: 'section_owned',
 		reason:

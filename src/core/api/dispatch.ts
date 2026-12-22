@@ -35,11 +35,11 @@
  * that used to translate it is DELETED; error_taxonomy_tripwire guards).
  */
 
-import { ragApiActions } from '../../ai/rag/api.ts';
 import type { Rqo } from '../concepts/rqo.ts';
 import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
+import { emit } from '../log/emit.ts';
 import {
 	drainStagedConfigNotices,
 	newStagedConfigCollector,
@@ -58,7 +58,7 @@ import {
 } from '../security/scope_ledger.ts';
 import { maintenanceModeHeld, refusedUnderMaintenance } from '../security/session_gate.ts';
 import { verifyCsrf } from '../security/session_store.ts';
-import { logApiAccess } from './access_log.ts';
+import { apiIdentifier, logApiAccess } from './access_log.ts';
 import type { ActionHandler, ApiRequestContext } from './handler_context.ts';
 import { areaMaintenanceApiActions } from './handlers/dd_area_maintenance_api.ts';
 import { component3dApiActions } from './handlers/dd_component_3d_api.ts';
@@ -71,11 +71,13 @@ import { diffusionApiActions } from './handlers/dd_diffusion_api.ts';
 import { externalApiActions } from './handlers/dd_external_api.ts';
 import { identifyApiActions } from './handlers/dd_identify_api.ts';
 import { mcpApiActions } from './handlers/dd_mcp_api.ts';
+import { ragApiActions } from './handlers/dd_rag_api.ts';
 import { toolsApiActions } from './handlers/dd_tools_api.ts';
 import { tsApiActions } from './handlers/dd_ts_api.ts';
 import { utilsApiActions } from './handlers/dd_utils_api.ts';
 import { currentRequestBudget, RequestBudget, runWithRequestBudget } from './request_budget.ts';
 import type { ApiResult } from './response.ts';
+import { maybeInjectWriteRefusalFault } from './write_refusal_seam.ts';
 
 export type { ApiRequestContext } from './handler_context.ts';
 export type { ApiResult } from './response.ts';
@@ -253,7 +255,7 @@ export async function dispatchRqo(rqo: Rqo, context: ApiRequestContext): Promise
 		action: typeof rqo.action === 'string' ? rqo.action : String(rqo.action ?? ''),
 		status: result.status,
 		ms: performance.now() - startedAt,
-		detail: summarizeRqo(rqo),
+		detail: summarizeRqo(rqo) ?? '',
 		...errorIdentity(result.body),
 	});
 	return result;
@@ -272,7 +274,7 @@ function errorIdentity(body: ApiResult['body']): { error_code?: string; error_ca
  * undiagnosable after the fact — the 2026-07-20 relation-list hunt burned an
  * hour reconstructing what one log line should have said.
  */
-function summarizeRqo(rqo: Rqo): string {
+function summarizeRqo(rqo: Rqo): string | null {
 	try {
 		const source = (rqo.source ?? {}) as Record<string, unknown>;
 		const sqo = (rqo.sqo ?? {}) as Record<string, unknown>;
@@ -301,7 +303,8 @@ function summarizeRqo(rqo: Rqo): string {
 		];
 		return parts.filter((part) => part !== '').join(' ');
 	} catch {
-		return '';
+		// swallow:probe malformed request shape yields empty diagnostic summary
+		return null;
 	}
 }
 
@@ -982,6 +985,7 @@ function requestFingerprint(rqo: Rqo): string | null {
 	try {
 		return new Bun.CryptoHasher('sha256').update(JSON.stringify(rest)).digest('hex');
 	} catch {
+		// swallow:probe unserializable request body returns null fingerprint
 		return null;
 	}
 }
@@ -1007,6 +1011,8 @@ export function idempotencyLedgerKey(
 	context: ApiRequestContext,
 	actionKey: string,
 ): string | null {
+	// SEC7-071: login mints session/media bearer tokens and must never enter the idempotency ledger.
+	if (actionKey === 'dd_utils_api:login') return null;
 	const key = rqo.idempotency_key;
 	if (typeof key !== 'string') return null;
 	const principalKey = idempotencyPrincipalKey(context);
@@ -1021,14 +1027,24 @@ export function idempotencyLedgerKey(
 /** An answer we could not store is one we must never invent a substitute for. */
 function serializeForLedger(result: ApiResult): StoredResult {
 	if (result.stream !== undefined) return { unavailable: true };
-	const { body, stream: _stream, ...rest } = result;
-	try {
-		const serialized = JSON.stringify(body);
-		if (serialized === undefined) return { unavailable: true };
-		if (serialized.length > IDEMPOTENCY_MAX_BODY_BYTES) return { unavailable: true };
-		return { rest, body: serialized };
-	} catch {
+	// SEC7-071: refuse caching any response carrying fresh session or media bearer tokens.
+	if (result.setSessionToken !== undefined || result.setMediaAuthCookie !== undefined) {
 		return { unavailable: true };
+	}
+	const { body, stream: _stream, ...rest } = result;
+	const serialized = tryStringifyBody(body);
+	if (serialized === null || serialized.length > IDEMPOTENCY_MAX_BODY_BYTES) {
+		return { unavailable: true };
+	}
+	return { rest, body: serialized };
+}
+
+function tryStringifyBody(body: unknown): string | null {
+	try {
+		return JSON.stringify(body) ?? null;
+	} catch {
+		// swallow:probe unserializable response body returns null for ledger
+		return null;
 	}
 }
 
@@ -1444,9 +1460,16 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
 	try {
 		result = await runGatesAndHandler(rqo, context);
 	} catch (error) {
-		result = failureResult(error, context, `${apiClass}::${action}`);
+		// The pair is the CALLER's text until gate 1 has resolved it: printed only as an
+		// identifier (P3-3 — a newline in an unknown action must not forge a log line).
+		result = failureResult(error, context, apiIdentifier(apiClass, action));
 	}
-	if (context.session !== null && result.body.csrf_token === undefined) {
+	// SEC7-006: reflect csrf_token + session_user_id on success responses and on
+	// the documented auth.csrf_failed retry handshake only — never on arbitrary
+	// failure envelopes.
+	const errCode = (result.body.error as { code?: unknown } | undefined)?.code;
+	const attachCsrf = result.body.ok === true || errCode === 'auth.csrf_failed';
+	if (attachCsrf && context.session !== null && result.body.csrf_token === undefined) {
 		result.body.csrf_token = context.session.csrfToken;
 		result.body.session_user_id = context.session.userId;
 	}
@@ -1563,7 +1586,11 @@ async function runAuthGates(
 	if (!MAINTENANCE_OWN_SESSION_ACTIONS.has(actionKey)) {
 		await refuseUnderMaintenance(context.session.userId);
 	}
-	if (!CSRF_EXEMPT_ACTIONS.has(actionKey) && !verifyCsrf(context.session, context.csrfCandidate)) {
+	// The SAME predicate gate 0 and the API reference's CSRF column read (P3-26): one rule.
+	if (
+		!runsWithoutCsrfToken(actionKey, false) &&
+		!verifyCsrf(context.session, context.csrfCandidate)
+	) {
 		// ONE diagnostic line, in the LOG only (the wire body is unchanged — envelope
 		// keys are contract). `auth.csrf_failed` alone cannot be acted on: a token that
 		// was NEVER SENT is a client that has not obtained one yet (the bootstrap race
@@ -1572,9 +1599,20 @@ async function runAuthGates(
 		// login elsewhere, or the beforeunload lock beacon carrying the previous
 		// session's value. The channel separates them: 'header' is an XHR that will
 		// retry, 'body' is sendBeacon, which cannot. NEVER the token bytes.
-		console.warn(
-			`[csrf] refused ${actionKey}: token ${context.csrfCandidate === null || context.csrfCandidate.length === 0 ? 'ABSENT' : 'MISMATCHED'} (channel: ${context.csrfSource ?? 'none'}, user: ${context.session.username})`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'csrf',
+			event: 'refused',
+			fields: {
+				api: actionKey,
+				token:
+					context.csrfCandidate === null || context.csrfCandidate.length === 0
+						? 'absent'
+						: 'mismatched',
+				channel: context.csrfSource ?? 'none',
+				user: context.session.username,
+			},
+		});
 		throw new DedaloError('auth.csrf_failed', { extend: { action } });
 	}
 }
@@ -1611,7 +1649,13 @@ function refuseSimpleCrossSiteBody(
 	if (context.bodyContentType === undefined) return;
 	if (!runsWithoutCsrfToken(actionKey, context.session === null)) return;
 	if (isJsonContentType(context.bodyContentType)) return;
-	console.warn(`[csrf] refused ${actionKey}: a non-JSON body (a cross-site form can send one)`);
+	// A non-JSON body: a cross-site form can send one.
+	emit({
+		severity: 'warn',
+		subsystem: 'csrf',
+		event: 'refused',
+		fields: { api: actionKey, body: 'non_json' },
+	});
 	throw new DedaloError('auth.csrf_failed', { extend: { action } });
 }
 
@@ -1641,6 +1685,15 @@ async function runGatesAndHandler(rqo: Rqo, context: ApiRequestContext): Promise
 	if (context.session !== null) {
 		context.principal = await resolvePrincipal(context.session.userId);
 	}
+
+	// Suite-only fault seam (Q8.3): strict no-op outside a test/suite process
+	// and on non-mutating actions; fires before idempotency so retries stay clean.
+	maybeInjectWriteRefusalFault(
+		String(apiClass),
+		String(action),
+		context.faultHeader,
+		ACTION_IDEMPOTENCY.get(actionKey) === 'mutating',
+	);
 
 	// Gate 4 — IDEMPOTENCY. It wraps the handler (not the gates): a refusal above
 	// executed nothing, so it must stay freely retryable. See the gate block above.

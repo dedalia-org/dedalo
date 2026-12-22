@@ -276,7 +276,18 @@ export async function requestImageUpdate(
 	if (devRefusal !== null) return devRefusal;
 	const dataRefusal = await dataVersionRefusal(seams);
 	if (dataRefusal !== null) return dataRefusal;
-	return underRunDoor(seams, () => recordTarget(target, principal, seams, dir));
+	return underRunDoor(seams, async () => {
+		// SEC7-223: re-check pending/in-flight request state under the UPDATE_RUN lock.
+		if (requestOutstanding(dir)) {
+			return {
+				ok: false,
+				reason: 'request_pending',
+				message:
+					'An image update request is already pending or running: wait for it to finish before queueing another.',
+			};
+		}
+		return recordTarget(target, principal, seams, dir);
+	});
 }
 
 /**

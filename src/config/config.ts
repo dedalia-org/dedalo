@@ -31,14 +31,15 @@
  * the DB layer without changing call sites.
  */
 
-import { trimEndChars } from '../core/concepts/linear_text.ts';
-import { legacyAwareDefaultDir, parseMediaWebBase } from './catalog/media.ts';
+import { parseMediaWebBase } from './catalog/media.ts';
 import { declaredDataLangs, NO_LANG, resolveCurrentDataLang } from './data_langs.ts';
 import { readEnv } from './env.ts';
 import { settleRetiredEnvKeys } from './env_retired_rename.ts';
 import { UNCONFIGURED } from './install_state.ts';
 import { resolveInstanceColor } from './instance_color.ts';
 import { isDiffusionLangCode } from './lang_code.ts';
+import { legacyAwareDefaultDir } from './legacy_dir_default.ts';
+import { trimEndChars } from './linear_text.ts';
 import {
 	assertBooleanConfigValues,
 	assertChoiceConfigValues,
@@ -918,7 +919,7 @@ function buildMediaConfig(): MediaConfig {
 	// the guard did not see.
 	const testRootRaw = readEnv('DEDALO_TEST_MEDIA_ROOT');
 	const testRoot = testRootRaw !== undefined && testRootRaw !== '' ? testRootRaw : null;
-	// Unset MEDIA_PATH: the legacy-aware default (catalog/media.ts). Since the
+	// Unset MEDIA_PATH: the legacy-aware default (config/legacy_dir_default.ts). Since the
 	// runtime-path census (2026-08-23) the derived default is <privateDir>/media
 	// — a code update renames the whole projectRoot away, so an in-tree default
 	// silently moved the media library into the backup dir. A legacy
@@ -930,7 +931,7 @@ function buildMediaConfig(): MediaConfig {
 			? testRoot
 			: mediaPath !== undefined && mediaPath !== ''
 				? mediaPath
-				: legacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media'], { warn: true, record: true });
+				: legacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media'], { warn: true });
 	// The `bin(key, name)` helper is gone: each binary key now declares its own computed
 	// default (`<DEDALO_BINARY_BASE>/<name>`) in src/config/catalog/media.ts, so the census
 	// can print it and readString resolves it.
@@ -1468,7 +1469,7 @@ export const config: DedaloConfig = Object.freeze({
 		backupVerifySecondsPerGb: Math.max(1, readNumber('DEDALO_BACKUP_VERIFY_SECONDS_PER_GB')),
 		// The legacy-aware default comes from the catalog (empty = unset, its
 		// emptyIsUnset). The decision is RECORDED at server boot instead
-		// (catalog/maintenance.ts recordOntologyDataIoDefault): config is imported
+		// (recordOntologyDataIoDefault below): config is imported
 		// inside a refused install, which must write nothing.
 		ontologyDataIoDir: readString('ONTOLOGY_DATA_IO_DIR'),
 		transformDefinitionsDir: readString('DEDALO_TRANSFORM_DEFINITIONS_DIR'),

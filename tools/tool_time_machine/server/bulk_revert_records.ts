@@ -114,6 +114,7 @@ import {
 	TM_ROLE,
 } from '../../../src/core/db/time_machine.ts';
 import { isDedaloError, toDedaloError } from '../../../src/core/errors/index.ts';
+import { reportIssue } from '../../../src/core/errors/report_issue.ts';
 import {
 	type AvRecordHold,
 	holdRecordAvComponents,
@@ -148,6 +149,7 @@ import { getExternalLaw } from '../../../src/core/section/record/external_laws/c
 import { isCoveredObserverTipo } from '../../../src/core/section/record/observers.ts';
 import { gateReplayedColumns } from '../../../src/core/section/record/write_value_gates.ts';
 import {
+	bornComponentKeys,
 	persistRestoredKeys,
 	requestCoveredSlotRecompute,
 } from '../../../src/core/section_record/index.ts';
@@ -448,9 +450,13 @@ async function failedOnTypedRefusal(
  * converter's — kept only when the record's scope verdict had PASSED before the
  * throw (`located`): a throw before or inside the verdict tells the caller
  * nothing but that it failed (owner ruling 2026-11-18, TM Q3).
+ *
+ * P2-23: the thrown value goes to the SERVER LOG here (with the request id), and
+ * `detail` is the error system's sentence for it — the outcome holds no text of
+ * the value, so none can reach an entry whatever the caller does with it.
  */
 function failedOutcomeOf(error: unknown, located: boolean): FailedOutcome {
-	const detail = error instanceof Error ? error.message : String(error);
+	const detail = reportIssue(error, { subsystem: 'tool_time_machine' }).message;
 	return located
 		? { kind: 'failed', detail, located, code: toDedaloError(error).code }
 		: { kind: 'failed', detail, located };
@@ -509,6 +515,33 @@ async function restoreDeletedRecord(
 						throw new UndeleteOutOfScope();
 					}
 					scope.judged = true;
+					// SEC7-011: enforce per-component write grants on every restored key
+					// (audit stamps excluded) inside the same transaction so a bulk
+					// undelete cannot restore restricted fields (e.g. dd128/dd244/dd478).
+					const table = (await getMatrixTableFromTipo(marker.sectionTipo)) ?? 'matrix';
+					const restoredRow = await readMatrixRecord(table, marker.sectionTipo, marker.sectionId);
+					if (restoredRow !== null) {
+						for (const componentTipo of bornComponentKeys(
+							restoredRow.columns as Record<string, unknown>,
+						)) {
+							await authorizeRecordAccess(
+								context.principal,
+								{
+									section_tipo: marker.sectionTipo,
+									component_tipo: componentTipo,
+									section_id: marker.sectionId,
+								},
+								{
+									mode: 'write',
+									level: 2,
+									sectionFloor: 1,
+									door: 'tool_time_machine.bulk_revert_process',
+									membership: 'caller',
+									frameOf: { everyMain: true },
+								},
+							);
+						}
+					}
 				},
 				context.principal,
 			);
@@ -523,7 +556,10 @@ async function restoreDeletedRecord(
 			return restored;
 		});
 	} catch (error) {
-		if (error instanceof UndeleteOutOfScope) return { kind: 'out_of_scope' };
+		if (error instanceof UndeleteOutOfScope) {
+			// swallow:probe out-of-scope undelete returns typed outcome
+			return { kind: 'out_of_scope' };
+		}
 		throw error;
 	}
 	// The address was taken since the unlocked read: no row of ours was judged.
@@ -1053,7 +1089,10 @@ async function judgedSnapshotKey(column: string, tipo: string, value: unknown): 
 	try {
 		return await gatedSnapshotKey(column, tipo, value);
 	} catch (error) {
-		if (isDedaloError(error)) return value;
+		if (isDedaloError(error)) {
+			// swallow:probe gate refusal judged as recorded value
+			return value;
+		}
 		throw error;
 	}
 }
@@ -1246,6 +1285,7 @@ async function mayWriteWipedKeys(
 			);
 		} catch (error) {
 			if (isRecordDoorRefusal(error)) {
+				// swallow:probe record door refusal returns false
 				return false;
 			}
 			throw error;

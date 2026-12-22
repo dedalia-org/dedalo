@@ -27,7 +27,14 @@ export function logRequest(req: Request, res: Response, duration: number): void 
   // record 'unknown' for every request in standalone mode — where the peer address is knowable.
   const ip = clientIp(req);
 
-  const message = `[${requestId}] ${method} ${url.pathname}${url.search} ${status} ${duration.toFixed(1)}ms ${ip}`;
+  // Avoid regex control-character classes while replacing C0/DEL/C1 controls with '?'.
+  let safeIp = '';
+  const limit = Math.min(ip.length, 64);
+  for (let i = 0; i < limit; i++) {
+    const code = ip.charCodeAt(i);
+    safeIp += code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? '?' : ip[i];
+  }
+  const message = `[${requestId}] ${method} ${url.pathname}${url.search} ${status} ${duration.toFixed(1)}ms ${safeIp}`;
 
   if (status >= 500) {
     console.error(message);

@@ -8,7 +8,8 @@
  * Scope lookups fall back through SCOPE_FALLBACK (main → thesaurus →
  * relation_list) when the requested scope has no value — a section declaring
  * only 'main' still answers a 'thesaurus.term' query (PHP
- * section_map::get_element_tipo).
+ * section_map::get_element_tipo). A key declared with null/''/[] counts as
+ * absent (namesSectionMapValue), so the chain runs past it.
  *
  * Virtual sections (ontology aliases) resolve through their real section
  * (getSectionRealTipo).
@@ -52,23 +53,46 @@ export async function getSectionMap(sectionTipo: string): Promise<Record<string,
 	return map;
 }
 
-/** section_map::get_element_tipo — per-key scope chain walk. */
+/**
+ * Does a section_map role value NAME something? `null`, `''` and `[]` name
+ * nothing: a scope that declares the key with such a value is treated as not
+ * declaring it, so the fallback chain runs (P3-9 — a requested scope holding
+ * `term: null` used to answer null and the `main` term was never reached).
+ * `false` IS a value (`thesaurus.is_indexable: false`) and passes through.
+ */
+export function namesSectionMapValue(value: unknown): boolean {
+	if (value === undefined || value === null || value === '') return false;
+	return !(Array.isArray(value) && value.length === 0);
+}
+
+/**
+ * The per-key scope chain walk over one section_map's properties (pure):
+ * the requested scope first, then SCOPE_FALLBACK in order, the first scope
+ * whose value for `key` names something (namesSectionMapValue) wins. Null
+ * when no scope names one.
+ */
+export function resolveSectionMapValue(
+	map: Record<string, unknown>,
+	scope: string,
+	key: string,
+): unknown {
+	for (const candidate of [scope, ...SCOPE_FALLBACK]) {
+		const node = map[candidate];
+		if (node === null || typeof node !== 'object' || Array.isArray(node)) continue;
+		const value = (node as Record<string, unknown>)[key];
+		if (namesSectionMapValue(value)) return value;
+	}
+	return null;
+}
+
+/** section_map::get_element_tipo — per-key scope chain walk (resolveSectionMapValue). */
 export async function getSectionMapValue(
 	sectionTipo: string,
 	scope: string,
 	key: string,
 ): Promise<unknown> {
 	const map = await getSectionMap(sectionTipo);
-	if (map === null) return null;
-	const direct = (map[scope] as Record<string, unknown> | undefined)?.[key];
-	if (direct !== undefined && direct !== null && direct !== '') return direct;
-	for (const candidate of [scope, ...SCOPE_FALLBACK]) {
-		const node = map[candidate];
-		if (node !== null && typeof node === 'object' && key in (node as Record<string, unknown>)) {
-			return (node as Record<string, unknown>)[key];
-		}
-	}
-	return null;
+	return map === null ? null : resolveSectionMapValue(map, scope, key);
 }
 
 /**

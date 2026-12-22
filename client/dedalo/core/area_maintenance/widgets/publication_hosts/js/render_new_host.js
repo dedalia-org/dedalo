@@ -23,7 +23,7 @@ import { release_kind_text, release_text } from './render_api_lockstep.js';
  *
  * Value (root's get_value only — another admin's payload has no `drafts` key):
  *   drafts_state : 'ok' | 'drafts_invalid'
- *   drafts       : Array<{name, created_at, draft, state:'awaiting'|'paired',
+ *   drafts       : Array<{name, created_at, draft, state:'awaiting'|'paired'|'unknown',
  *                  paired_as, kit:{name, instance, release, sha256, size,
  *                  built_at, file_name}|null,
  *                  install:{draft_file, command}|null}> | null
@@ -267,6 +267,25 @@ export const render_new_host = function (self, value, body_response) {
 }; //end render_new_host
 
 /**
+ * The draft's state line: paired (and as what), awaiting installation, or unknown — the host
+ * registry could not be read, so whether it is paired is not known (P2-22).
+ * @param {Object} row - one value.drafts[] entry
+ * @returns {string}
+ */
+const draft_state_text = (row) => {
+	if (row.state === 'paired') {
+		return `${get_label.publication_hosts_draft_paired || 'Paired as'} ${row.paired_as}`;
+	}
+	if (row.state === 'unknown') {
+		return (
+			get_label.publication_hosts_draft_unknown ||
+			'Unknown: the host registry could not be read, so whether this draft is paired is not known'
+		);
+	}
+	return get_label.publication_hosts_draft_awaiting || 'Awaiting installation';
+}; //end draft_state_text
+
+/**
  * RENDER_DRAFT
  * One saved draft: what it declares, its state, its kit, and (awaiting) the
  * actions: build the kit, download it, pair from the sealed package (two
@@ -286,9 +305,7 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
 	fact_row(
 		facts,
 		get_label.publication_hosts_draft_state || 'State',
-		row.state === 'paired'
-			? `${get_label.publication_hosts_draft_paired || 'Paired as'} ${row.paired_as}`
-			: get_label.publication_hosts_draft_awaiting || 'Awaiting installation',
+		draft_state_text(row),
 		false,
 	);
 	fact_row(facts, get_label.publication_hosts_draft_instance || 'Instance', draft.instance, true);
@@ -337,7 +354,9 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
 		);
 	}
 
-	const awaiting = row.state !== 'paired';
+	// `unknown` (the host registry is unreadable) is NOT awaiting: no install advice, no kit
+	// build — whether the draft is already paired cannot be known (P2-22)
+	const awaiting = row.state === 'awaiting';
 	// one machine, awaiting: the block to run here is THE path; the kit folds under it
 	const one_machine_install = !two && awaiting && row.install ? row.install : null;
 	if (one_machine_install) {

@@ -35,7 +35,7 @@ import {
 	gunzipWithCaps,
 	MAX_DECOMPRESSED_BYTES,
 } from '../ontology/data_io_import.ts';
-import { refuseInstall } from './refuse.ts';
+import { refuseInstall, refuseInstallOnFailure } from './refuse.ts';
 
 /** The archive file itself (compressed or not). */
 export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
@@ -65,8 +65,11 @@ interface ArchiveWalk {
 	entries: number;
 }
 
+/** Every archive refusal's prefix: the flag the operator passed. */
+const ARCHIVE_PREFIX = '--ontology-source archive: ';
+
 function refuseArchive(detail: string): never {
-	refuseInstall('install.invalid_input', `--ontology-source archive: ${detail}`);
+	refuseInstall('install.invalid_input', `${ARCHIVE_PREFIX}${detail}`);
 }
 
 /** A NUL-terminated header field. */
@@ -196,7 +199,8 @@ async function plainTar(archivePath: string, workDir: string): Promise<string> {
 	try {
 		await gunzipWithCaps(archivePath, tarPath);
 	} catch (error) {
-		refuseArchive(`cannot decompress (${(error as Error).message})`);
+		// the gunzip text is the log's; the refusal names its class (P2-23)
+		refuseInstallOnFailure('install.invalid_input', `${ARCHIVE_PREFIX}cannot decompress`, error);
 	}
 	return tarPath;
 }

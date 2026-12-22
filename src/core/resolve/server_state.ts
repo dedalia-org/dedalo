@@ -7,9 +7,21 @@
  * maintenance mode refuses non-superuser logins.
  */
 
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import {
+	accessSync,
+	chmodSync,
+	closeSync,
+	constants,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	statSync,
+	unlinkSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
+import { type LegacyDirDecision, legacyDirStateFilePath } from '../../config/legacy_dir_default.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeFileDurably } from '../files/durable.ts';
 
@@ -193,14 +205,19 @@ export function notificationMessage(value: unknown): string | null {
 	return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
-/** The stored state object — or, as a string, why the text is not one. */
-function parseStateText(raw: string): object | string {
+/**
+ * The stored state object — or why the text is not one: an engine sentence, or
+ * the parser's own SyntaxError VALUE (P2-23: carried, never its text as data —
+ * the one consumer, unreadableState, logs it). JSON.parse never yields an Error
+ * instance, so the three cases cannot be confused.
+ */
+function parseStateText(raw: string): object | string | Error {
 	if (raw.trim() === '') return 'the file is empty';
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch (error) {
-		return (error as Error).message;
+		return error as Error;
 	}
 	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
 		return 'the content is not a JSON object';
@@ -218,6 +235,7 @@ export function getServerState(): ServerState {
 	if (text instanceof Error) return unreadableState(path, text.message);
 	const parsed = parseStateText(text);
 	if (typeof parsed === 'string') return unreadableState(path, parsed);
+	if (parsed instanceof Error) return unreadableState(path, parsed.message);
 	lastUnreadableReport = null;
 	// `recovery_mode` is RETIRED (WC-2026-11-12-recovery-mode-retired): a file written
 	// before keeps it, so it is dropped here — the next setServerState rewrites it clean.
@@ -227,22 +245,131 @@ export function getServerState(): ServerState {
 	return { ...DEFAULT_STATE, ...stored };
 }
 
+/** SEC7-227: ts_state.json holds v6 secrets (information/info_key) — always 0o600. */
+const STATE_FILE_MODE = 0o600;
+const STATE_DIR_MODE = 0o700;
+
+/** Ensure state dir permissions and perform one-shot stale-lock reclamation (PERF-13). */
+function prepareStateLock(path: string, lockPath: string): void {
+	mkdirSync(dirname(path), { recursive: true, mode: STATE_DIR_MODE });
+	try {
+		chmodSync(dirname(path), STATE_DIR_MODE);
+	} catch {
+		// swallow:cleanup best-effort chmod when directory is read-only or foreign-owned
+	}
+	// One-shot stale-lock reclamation BEFORE the loop (avoids statSync inside loop per PERF-13).
+	try {
+		if (Date.now() - statSync(lockPath).mtimeMs > 30_000) unlinkSync(lockPath);
+	} catch {
+		// swallow:cleanup stale lock absent or released concurrently
+	}
+}
+
+/** Acquire exclusive lockfile fd, retrying on EEXIST until deadline. */
+function acquireStateLockFd(lockPath: string): number {
+	const deadline = Date.now() + 5_000;
+	let fd: number | null = null;
+	while (fd === null) {
+		try {
+			fd = openSync(lockPath, 'wx', 0o600);
+		} catch (error) {
+			// swallow:probe EEXIST waits and retries lock acquisition until deadline
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== 'EEXIST') throw error;
+			if (Date.now() >= deadline) {
+				throw new DedaloError('internal.invariant', {
+					message: `Timed out acquiring state lock '${lockPath}'`,
+					coordinates: { module: 'core/resolve/server_state.ts', path: lockPath },
+				});
+			}
+			Bun.sleepSync(10);
+		}
+	}
+	return fd;
+}
+
+/** Close lock fd and best-effort unlink lockfile. */
+function releaseStateLock(fd: number, lockPath: string): void {
+	try {
+		closeSync(fd);
+	} finally {
+		try {
+			unlinkSync(lockPath);
+		} catch {
+			// swallow:cleanup state lock file already removed by owner
+		}
+	}
+}
+
+/** Simple exclusive cross-process lockfile helper for ts_state.json RMW. */
+function withStateLock<T>(path: string, run: () => T): T {
+	const lockPath = `${path}.lock`;
+	prepareStateLock(path, lockPath);
+	const fd = acquireStateLockFd(lockPath);
+	try {
+		return run();
+	} finally {
+		releaseStateLock(fd, lockPath);
+	}
+}
+
 /**
  * ATOMIC AND DURABLE (core/files/durable.ts writeFileDurably: sibling temp →
  * fsync → rename → directory fsync): a reader, or a boot after a crash, sees the
- * previous state or the new one — never a truncated file. The file's mode is
- * kept (0644 on first write), since the rename replaces the inode.
+ * previous state or the new one — never a truncated file. Mode is ALWAYS 0o600
+ * and RMW is serialized across processes via lockfile (SEC7-227).
  */
 export function setServerState(patch: Partial<ServerState>): ServerState {
-	const next = { ...getServerState(), ...patch };
 	const path = statePath();
-	mkdirSync(dirname(path), { recursive: true });
-	let mode = 0o644;
+	return withStateLock(path, () => {
+		const next = { ...getServerState(), ...patch };
+		writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode: STATE_FILE_MODE });
+		chmodSync(path, STATE_FILE_MODE);
+		return next;
+	});
+}
+
+/**
+ * Read `path` as a JSON object to merge into: `{}` on ENOENT, `null` when the
+ * file exists but is unreadable or not a JSON object (left untouched).
+ */
+function readStateObjectForMerge(path: string): Record<string, unknown> | null {
+	const raw = readStateText(path);
+	if (raw === null) return {};
+	if (raw instanceof Error) return null;
+	const parsed = parseStateText(raw);
+	return typeof parsed === 'string' || parsed instanceof Error
+		? null
+		: (parsed as Record<string, unknown>);
+}
+
+/**
+ * Record one legacy-dir sticky decision durably into `ts_state.json`
+ * (`legacy_dir_fallback`), reusing this module's single-writer path so
+ * existing keys survive with mode 0o600 under lock (SEC7-227). An unreadable
+ * or non-object state file is left untouched (the server reads it fail-closed).
+ */
+export function recordLegacyDirDecision(key: string, decision: LegacyDirDecision): void {
+	const path = legacyDirStateFilePath();
 	try {
-		mode = statSync(path).mode & 0o777;
-	} catch {
-		// first write
+		withStateLock(path, () => {
+			const state = readStateObjectForMerge(path);
+			if (state === null) {
+				console.warn(
+					`[config] the ${key} legacy-dir decision ('${decision}') was NOT recorded: '${path}' exists but is not a readable state object — it is left untouched (the server reads it fail-closed); the decision holds for this process and is re-derived at next boot.`,
+				);
+				return;
+			}
+			const previous = (state.legacy_dir_fallback ?? {}) as Record<string, LegacyDirDecision>;
+			state.legacy_dir_fallback = { ...previous, [key]: decision };
+			writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
+				mode: STATE_FILE_MODE,
+			});
+			chmodSync(path, STATE_FILE_MODE);
+		});
+	} catch (error) {
+		console.warn(
+			`[config] could not record the ${key} legacy-dir decision ('${decision}') in '${path}' (${(error as Error).message}) — the decision holds for this process but will be re-derived at next boot.`,
+		);
 	}
-	writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode });
-	return next;
 }

@@ -61,6 +61,7 @@
 	import { ui } from '../../common/js/ui.js'
 	import { create_source } from '../../common/js/common.js'
 	import { event_manager } from '../../common/js/event_manager.js'
+	import { render_scope_of } from '../../common/js/lifecycle.js'
 	import { get_instance } from '../../common/js/instances.js'
 	import { render_node_info } from '../../common/js/utils/notifications.js'
 	import { get_ontology_url } from '../../inspector/js/inspector.js'
@@ -70,7 +71,7 @@
 		data_manager,
 		download_data
 	} from '../../common/js/data_manager.js'
-	import { response_data } from '../../common/js/api_error.js'
+	import { request_failed, response_data } from '../../common/js/api_error.js'
 	import { error_text } from '../../common/js/render_api_error.js'
 	import {
 		when_in_viewport,
@@ -615,10 +616,11 @@ render_inspector.prototype.edit = async function(options) {
 		}
 		// IntersectionObserver: adds 'is_pinned' class when the sticky header is
 		// scrolled out of view (intersectionRatio < 1), enabling a CSS drop-shadow.
-		const observer = new IntersectionObserver(
+		// Owned by this render pass (P2-24): the next render or the destroy disconnects it.
+		const observer = render_scope_of(self, event_manager).observer(new IntersectionObserver(
 			([e]) => e.target.classList.toggle('is_pinned', e.intersectionRatio < 1),
 			{ threshold: [1] }
-		);
+		));
 		when_in_viewport(label, () => {
 			observer.observe(label);
 		})
@@ -981,7 +983,9 @@ const get_content_data = function(self) {
 
 							set_tool_event({
 								tool_event	: tool_event,
-								tool_button	: tool_button
+								tool_button	: tool_button,
+								// the inspector's render pass owns the shortcut (P2-24)
+								scope		: render_scope_of(self, event_manager)
 							})
 						}
 					}
@@ -1454,7 +1458,7 @@ export const load_record_info = async function(self) {
 			if ((self.record_info_epoch || 0)!==epoch) {
 				return load_record_info(self)
 			}
-			if (!response || response_data(response)!==true) {
+			if (request_failed(response) || response_data(response)!==true) {
 				release_record_info_nodes(self, nodes)
 				return null
 			}
@@ -1795,9 +1799,14 @@ const build_component_panel = function(self, container) {
 		// persist the dragged height. `resize: vertical` fires no event of its own;
 		// the ResizeObserver is the one signal there is (it also fires on layout,
 		// hide and auto_height — those are skipped).
+		// The container is this render's element_info body: the observer (and a pending
+		// save) belong to the render pass that built it (P2-24) — a re-render replaces
+		// the container, and its old observer is disconnected with the old pass.
 		if (typeof ResizeObserver!=='undefined') {
+			const pass = render_scope_of(self, event_manager)
 			let save_timer = null
-			container.data_resize_observer = new ResizeObserver(() => {
+			pass.add(() => clearTimeout(save_timer))
+			container.data_resize_observer = pass.observer(new ResizeObserver(() => {
 				clearTimeout(save_timer)
 				save_timer = setTimeout(() => {
 					const box = nodes.data_box
@@ -1816,7 +1825,7 @@ const build_component_panel = function(self, container) {
 					self._data_height = value
 					data_manager.set_local_db_data({ id: DATA_HEIGHT_KEY, value }, 'status')
 				}, 300)
-			})
+			}))
 			container.data_resize_observer.observe(nodes.data_box)
 		}
 

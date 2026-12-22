@@ -36,7 +36,7 @@ import {
 	getModelByTipo,
 } from '../../../core/ontology/resolver.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
-import type { Principal } from '../../../core/security/permissions.ts';
+import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import { currentRequestContext } from '../../../core/security/request_context.ts';
 import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
@@ -229,6 +229,13 @@ export async function uploadMedia(
 	job_id?: unknown;
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
+	// SEC7-125: verify section read grant before resolving field labels.
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.out_of_scope', {
+			message: `Section is out of the user scope (${sectionTipo})`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
 	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
 	// THE WRITE DOOR (closure Step 3): the section floor, the dd128-aware pair,
 	// the record scope — the raw section-less getPermissions this door used to
@@ -366,19 +373,60 @@ async function stageAndIngest(
  * record page refused. The component key runs FIRST so a denied caller learns
  * nothing about the record's scope.
  */
+interface MediaInfoEntry {
+	quality: string;
+	url: string | null;
+	file_path: string | null;
+	extension: string | null;
+}
+
+function toMediaInfoEntry(entry: unknown): MediaInfoEntry {
+	const info = entry as {
+		quality?: string;
+		file_exist?: boolean;
+		file_path?: string | null;
+		extension?: string | null;
+		external?: boolean;
+	};
+	const filePath = info.file_path ?? null;
+	let url: string | null = null;
+	if (info.file_exist === true && filePath !== null) {
+		url = info.external === true ? filePath : `${config.media.webBase}${filePath}`;
+	}
+	return {
+		quality: info.quality ?? '',
+		file_path: filePath,
+		extension: info.extension ?? null,
+		url,
+	};
+}
+
+function collectMediaInfoEntries(items: unknown): MediaInfoEntry[] {
+	const entries: MediaInfoEntry[] = [];
+	for (const item of Array.isArray(items) ? items : []) {
+		const filesInfo = (item as { files_info?: unknown } | null)?.files_info;
+		for (const entry of Array.isArray(filesInfo) ? filesInfo : []) {
+			entries.push(toMediaInfoEntry(entry));
+		}
+	}
+	return entries;
+}
+
 export async function getMediaInfo(
 	principal: Principal,
 	input: { section_tipo: string; section_id: number; field: string },
 ): Promise<{
-	items: {
-		quality: string;
-		url: string | null;
-		file_path: string | null;
-		extension: string | null;
-	}[];
+	items: MediaInfoEntry[];
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
 	const sectionId = Math.floor(input.section_id);
+	// SEC7-125: verify section read grant before resolving field labels.
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.out_of_scope', {
+			message: `Section is out of the user scope (${sectionTipo})`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
 	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
 	const { authorizeComponentRead } = await import('../../../core/security/read_door.ts');
 	await authorizeComponentRead(
@@ -398,37 +446,7 @@ export async function getMediaInfo(
 	const record = await readMatrixRecord(table, sectionTipo, sectionId);
 	const columnData = record?.columns[column as keyof typeof record.columns];
 	const items = (columnData as Record<string, unknown> | null)?.[fieldTipo];
-	const entries: {
-		quality: string;
-		url: string | null;
-		file_path: string | null;
-		extension: string | null;
-	}[] = [];
-	for (const item of Array.isArray(items) ? items : []) {
-		const filesInfo = (item as { files_info?: unknown } | null)?.files_info;
-		for (const entry of Array.isArray(filesInfo) ? filesInfo : []) {
-			const info = entry as {
-				quality?: string;
-				file_exist?: boolean;
-				file_path?: string | null;
-				extension?: string | null;
-				external?: boolean;
-			};
-			const filePath = info.file_path ?? null;
-			entries.push({
-				quality: info.quality ?? '',
-				file_path: filePath,
-				extension: info.extension ?? null,
-				url:
-					info.file_exist === true && filePath !== null
-						? info.external === true
-							? filePath
-							: `${config.media.webBase}${filePath}`
-						: null,
-			});
-		}
-	}
-	return { items: entries };
+	return { items: collectMediaInfoEntries(items) };
 }
 
 // ---------------------------------------------------------------------------

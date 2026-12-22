@@ -51,41 +51,15 @@
  * state).
  */
 
-import { existsSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { rename, rm, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { config } from '../../../src/config/config.ts';
-import {
-	type CatalogModel,
-	findCatalogModel,
-	readTranscriberCatalog,
-	type TranscriberCatalog,
-} from '../../../src/core/ai/model_catalog.ts';
-import {
-	COMMON_FILES,
-	DIARIZATION_COMMON_FILES,
-	type DownloadReport,
-	downloadModel,
-	OPTIONAL_FILES,
-	resolveStoreTarget,
-} from '../../../src/core/ai/model_fetch.ts';
-import { quarantineFile, verifiedDigest } from '../../../src/core/ai/model_integrity.ts';
-import { forgetFile, recordFileComplete } from '../../../src/core/ai/model_manifest.ts';
-import { pinFor, pinnedRevision } from '../../../src/core/ai/model_pins.ts';
-import {
-	AI_MODEL_URL_PREFIX,
-	fileEvidence,
-	type ModelFileEvidence,
-	type ModelKind,
-	type ModelState,
-	type ModelStateReport,
-	modelHubAllowed,
-	modelState,
-	modelStoreAvailable,
-	modelStoreRoot,
-} from '../../../src/core/ai/model_store.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
+import { emit } from '../../../src/core/log/emit.ts';
 import { probeFormat } from '../../../src/core/media/engine/ffmpeg.ts';
 import { mediaJobs } from '../../../src/core/media/jobs.ts';
 import {
@@ -104,6 +78,35 @@ import {
 	ensureTranscribableAudio,
 } from '../../../src/core/media/tools/transcription.ts';
 import {
+	type CatalogModel,
+	findCatalogModel,
+	readTranscriberCatalog,
+	type TranscriberCatalog,
+} from '../../../src/core/model_store/model_catalog.ts';
+import {
+	COMMON_FILES,
+	DIARIZATION_COMMON_FILES,
+	type DownloadReport,
+	downloadModel,
+	OPTIONAL_FILES,
+} from '../../../src/core/model_store/model_fetch.ts';
+import { quarantineFile, verifiedDigest } from '../../../src/core/model_store/model_integrity.ts';
+import { forgetFile, recordFileComplete } from '../../../src/core/model_store/model_manifest.ts';
+import { resolveStoreTarget } from '../../../src/core/model_store/model_path.ts';
+import { pinFor, pinnedRevision } from '../../../src/core/model_store/model_pins.ts';
+import {
+	AI_MODEL_URL_PREFIX,
+	fileEvidence,
+	type ModelFileEvidence,
+	type ModelKind,
+	type ModelState,
+	type ModelStateReport,
+	modelHubAllowed,
+	modelState,
+	modelStoreAvailable,
+	modelStoreRoot,
+} from '../../../src/core/model_store/model_store.ts';
+import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	relatedTipoByModel,
@@ -111,6 +114,7 @@ import {
 import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
 import { resolveLivePrincipal } from '../../../src/core/security/live_principal.ts';
+import { isValidName } from '../../../src/core/security/name_grammar.ts';
 import {
 	authorizeRecordAccess,
 	isRecordDoorRefusal,
@@ -451,6 +455,42 @@ export async function scheduleCompletionPoll(
  * enqueued), an unloaded tool, a job stopped while queued, a restart.
  * (Gate: transcription_submit_drops_audio_native, through the seams below.)
  */
+async function resolveTranscriberRuntime(engine: string, seams: AutomaticSubmitSeams) {
+	const { provider: routed, error: providerError } = resolveTranscriberProvider(engine);
+	const provider = routed === null ? null : (seams.provider ?? routed);
+	if (provider === null) {
+		throw new DedaloError('tool.unsupported_target', {
+			publicMessage: providerError ?? 'unknown transcriber engine',
+			coordinates: { engine },
+		});
+	}
+	// Config entry is looked up by the ORIGINAL engine name; the POSTed
+	// engine field uses the mapped one ('local' → babel) — PHP does both.
+	const cfg = await (seams.transcriberConfig ?? defaultTranscriberConfig)(engine);
+	if (cfg === null) {
+		throw new DedaloError('tool.dependency_unavailable', {
+			coordinates: { engine },
+			message: `Transcriber config (uri/key) is not defined for '${engine}'`,
+		});
+	}
+	return { provider, cfg, mappedEngine: mapTranscriberEngine(engine) };
+}
+
+function requireTranscriberQuality(raw: unknown): string {
+	if (
+		typeof raw !== 'string' ||
+		raw.length < 1 ||
+		raw.length > 128 ||
+		!isValidName('fsSegment', raw)
+	) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage:
+				'Invalid or missing transcriber_quality (expected 1-128 safe identifier characters)',
+		});
+	}
+	return raw;
+}
+
 export async function automaticTranscription(
 	ctx: ToolActionContext,
 	seams: AutomaticSubmitSeams = {},
@@ -477,32 +517,16 @@ export async function automaticTranscription(
 
 	const sourceLang = String(o.source_lang ?? '');
 	const engine = String(o.transcriber_engine ?? 'babel_transcriber');
-	const quality = String(o.transcriber_quality ?? '');
-	if (sourceLang === '' || quality === '') {
+	// SEC7-157: require strict bounded string for transcriber_quality.
+	const quality = requireTranscriberQuality(o.transcriber_quality);
+	if (sourceLang === '') {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage:
 				'Missing required parameters: source_lang, transcriber_quality, media_ddo, transcription_ddo',
 		});
 	}
 
-	const { provider: routed, error: providerError } = resolveTranscriberProvider(engine);
-	const provider = routed === null ? null : (seams.provider ?? routed);
-	if (provider === null) {
-		throw new DedaloError('tool.unsupported_target', {
-			publicMessage: providerError ?? 'unknown transcriber engine',
-			coordinates: { engine },
-		});
-	}
-	// Config entry is looked up by the ORIGINAL engine name; the POSTed
-	// engine field uses the mapped one ('local' → babel) — PHP does both.
-	const cfg = await (seams.transcriberConfig ?? defaultTranscriberConfig)(engine);
-	if (cfg === null) {
-		throw new DedaloError('tool.dependency_unavailable', {
-			coordinates: { engine },
-			message: `Transcriber config (uri/key) is not defined for '${engine}'`,
-		});
-	}
-	const mappedEngine = mapTranscriberEngine(engine);
+	const { provider, cfg, mappedEngine } = await resolveTranscriberRuntime(engine, seams);
 
 	const { spec, identity, pathOpts } = await resolveMediaToolContext(grantTarget(mediaGrant));
 
@@ -714,10 +738,7 @@ function dropTemporaryAudio(cleanupPath: string): void {
 	try {
 		unlinkSync(cleanupPath);
 	} catch (error) {
-		console.error(
-			`[tool_transcription] could not delete the temporary audio ${cleanupPath}:`,
-			error,
-		);
+		reportDegraded('tool_transcription', 'temp_audio_cleanup_failed', error);
 	}
 }
 
@@ -744,6 +765,50 @@ function dropTemporaryAudio(cleanupPath: string): void {
  * `seams` defaults to the production collaborators; see StatusPollSeams for why
  * the gate that matters has to invoke THIS function.
  */
+function emitTranscriberStatusEvent(
+	event: 'status_failure' | 'status_unreachable' | 'status_detail',
+	engine: string,
+	rawMsg: unknown,
+	fieldKey: 'raw_msg' | 'msg' = 'raw_msg',
+): void {
+	if (typeof rawMsg === 'string' && rawMsg !== '') {
+		emit({
+			severity: 'warn',
+			subsystem: 'tool_transcription',
+			event,
+			fields: { engine, [fieldKey]: rawMsg },
+		});
+	}
+}
+
+function assertTranscriberStatusResult(
+	engine: string,
+	result: unknown,
+): { status?: unknown; msg?: unknown } {
+	if (result == null) {
+		throw new DedaloError('tool.dependency_unavailable', {
+			coordinates: { engine },
+			message: 'Transcriber server returned no status',
+		});
+	}
+	const record = typeof result === 'object' ? (result as Record<string, unknown>) : null;
+	if (record?.ok === false) {
+		emitTranscriberStatusEvent('status_failure', engine, record.msg);
+		throw new DedaloError('tool.dependency_unavailable', {
+			coordinates: { engine },
+			message: 'Transcriber request failed',
+		});
+	}
+	if (record?.unreachable === true) {
+		emitTranscriberStatusEvent('status_unreachable', engine, record.msg);
+		throw new DedaloError('tool.dependency_unavailable', {
+			coordinates: { engine },
+			message: 'The transcriber did not answer',
+		});
+	}
+	return result as { status?: unknown; msg?: unknown };
+}
+
 export async function checkServerTranscriberStatus(
 	ctx: ToolActionContext,
 	seams: StatusPollSeams = {},
@@ -845,41 +910,11 @@ export async function checkServerTranscriberStatus(
 	// blocked (SSRF) URI comes back as the provider's `{ok:false, msg}`
 	// outcome, NOT as a thrown error. Report it as a FAILURE — WC-007 rewrites
 	// the msg on the SUCCESS branch only; a down ASR server must never read OK.
-	if (result === null || result === undefined) {
-		throw new DedaloError('tool.dependency_unavailable', {
-			coordinates: { engine },
-			message: 'Transcriber server returned no status',
-		});
-	}
-	if (typeof result === 'object' && (result as { ok?: unknown }).ok === false) {
-		throw new DedaloError('tool.dependency_unavailable', {
-			coordinates: { engine },
-			message: String((result as { msg?: unknown }).msg ?? 'transcriber request failed'),
-		});
-	}
-	// …AND SO DOES A POLL THAT NEVER REACHED THE BOX. The background completion
-	// loop treats that as "keep waiting" on purpose — the sidecar may still be
-	// working, and one 30-second stall must not abandon an hour of audio. THIS
-	// poll is the opposite case: it answers a person, once. Without this branch a
-	// `{status:2}` from an unplugged transcriber returned a SUCCESS envelope, and
-	// the client (render_tool_transcription.js `case 2:`) re-armed a 4-second
-	// timer with no ceiling and painted 'Processing' for the rest of the session,
-	// while nothing anywhere said the transcriber was unreachable.
-	if (typeof result === 'object' && (result as { unreachable?: unknown }).unreachable === true) {
-		throw new DedaloError('tool.dependency_unavailable', {
-			coordinates: { engine },
-			message: String((result as { msg?: unknown }).msg ?? 'the transcriber did not answer'),
-		});
-	}
-
-	// THE STATUS ONLY (see the header): a finished job's `transcription_data` —
-	// the whole transcript — never rides the client poll. WC-007: the legacy
-	// body's success msg is dropped — `ok` IS the success.
-	const { status, msg } = result as { status?: unknown; msg?: unknown };
-	return ok(
-		{ status: status ?? null, ...(typeof msg === 'string' ? { msg } : {}) },
-		{ requestId: toolRequestId(ctx) },
-	);
+	// …AND SO DOES A POLL THAT NEVER REACHED THE BOX. (See assertTranscriberStatusResult.)
+	const { status, msg } = assertTranscriberStatusResult(engine, result);
+	// SEC7-156: log upstream ASR diagnostic msg server-side; never relay raw upstream text/pid to client.
+	emitTranscriberStatusEvent('status_detail', engine, msg, 'msg');
+	return ok({ status: status ?? null }, { requestId: toolRequestId(ctx) });
 }
 
 /**
@@ -915,6 +950,7 @@ async function resolveAvDuration(
 				const candidate = absoluteFromRelative(stored.file_path as string, pathOpts.mediaRoot);
 				if (existsSync(candidate)) absolute = candidate;
 			} catch {
+				// swallow:probe invalid stored path falls back to grammar location
 				absolute = null;
 			}
 		}
@@ -944,6 +980,30 @@ async function resolveAvDuration(
  * record-in-scope. The target subtitles dir must ALREADY exist (PHP does not
  * create it); on success the VTT is written and its public URL returned.
  */
+/** Atomically write generated VTT subtitles into an existing target directory (SEC7-142). */
+async function writeSubtitlesAtomically(vttPath: string, data: string): Promise<void> {
+	const targetFolder = dirname(vttPath);
+	if (!existsSync(targetFolder)) {
+		// PHP semantics: the dir must already exist — do NOT create it. The path
+		// is a server-side location: LOG-only (coordinates), never on the wire.
+		throw new DedaloError('tool.action_failed', {
+			coordinates: { subtitles_dir: targetFolder },
+			message: `The subtitles dir does not exist: ${targetFolder}`,
+		});
+	}
+	// SEC7-142: async atomic write (temp sibling + rename) instead of sync writeFileSync.
+	const tmpVtt = `${vttPath}.${process.pid}.${Date.now()}.tmp`;
+	try {
+		await writeFile(tmpVtt, data, 'utf8');
+		await rename(tmpVtt, vttPath);
+	} catch (error) {
+		await rm(tmpVtt, { force: true }).catch(() => {
+			// swallow:cleanup best-effort temp subtitle removal before rethrowing
+		});
+		throw error;
+	}
+}
+
 async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	const o = ctx.options;
 
@@ -991,6 +1051,17 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 			publicMessage: `Missing required parameters: ${missing.join(', ')}`,
 		});
 	}
+	// SEC7-142: validate max_charline as finite integer in [10, 1000].
+	if (
+		!Number.isFinite(maxCharline) ||
+		!Number.isInteger(maxCharline) ||
+		maxCharline < 10 ||
+		maxCharline > 1000
+	) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'max_charline must be an integer between 10 and 1000',
+		});
+	}
 
 	// Read the transcription text (PHP get_data_lang(lang)[key]->value).
 	const model = await getModelByTipo(componentTipo);
@@ -1034,16 +1105,7 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 
 	// Target path/url — the ONE shared subtitles grammar (media/path.ts).
 	const vttPath = subtitlesPath(avIdentity, lang, avPathOpts.mediaRoot);
-	const targetFolder = dirname(vttPath);
-	if (!existsSync(targetFolder)) {
-		// PHP semantics: the dir must already exist — do NOT create it. The path
-		// is a server-side location: LOG-only (coordinates), never on the wire.
-		throw new DedaloError('tool.action_failed', {
-			coordinates: { subtitles_dir: targetFolder },
-			message: `The subtitles dir does not exist: ${targetFolder}`,
-		});
-	}
-	writeFileSync(vttPath, subtitles.data);
+	await writeSubtitlesAtomically(vttPath, subtitles.data);
 
 	// `url` stays a TOP-LEVEL extension key: the client reads response.url.
 	return ok(true, {
@@ -1402,7 +1464,7 @@ async function verifyPinnedFile(
  * verify_model — resolve an `unverified` model into `ready`, `incomplete` or
  * `damaged`.
  *
- * A PINNED model (src/core/ai/model_pins.json) is verified LOCALLY: every
+ * A PINNED model (src/core/model_store/model_pins.json) is verified LOCALLY: every
  * present file is sha256-hashed against its pin — no hub, so an air-gapped
  * install gets a real verdict — and a file whose bytes disagree is quarantined
  * and reported `damaged` (the remedy is `repair_model`, which re-fetches it at
@@ -1755,11 +1817,21 @@ function planRepair(
 
 /** Delete one file and drop the manifest's (now stale) claim about it. */
 function discardFile(store: string, model: string, file: string): void {
-	const path = join(store, model, file);
+	// SEC7-155: confine model repair delete via resolveStoreTarget.
+	const path = resolveStoreTarget(model, file, store);
+	if (path === null) {
+		emit({
+			severity: 'warn',
+			subsystem: 'tool_transcription',
+			event: 'refuse_unconfined_model_path',
+			fields: { model, file },
+		});
+		return;
+	}
 	try {
 		if (existsSync(path)) rmSync(path);
 	} catch (error) {
-		console.error(`[tool_transcription] could not remove '${path}' during repair:`, error);
+		reportDegraded('tool_transcription', 'repair_file_remove_failed', error);
 	}
 	// The manifest's claim about a deleted file is stale; dropping it makes the
 	// next fetch ask the hub for the length again instead of trusting the record

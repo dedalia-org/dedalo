@@ -43,6 +43,7 @@
 
 import { config } from '../../config/config.ts';
 import { getComponentModel } from '../components/registry.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { compareLocators } from '../concepts/locator.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
@@ -185,10 +186,6 @@ export async function refuseAddedRelationLocator(
 }
 
 /** A locator-shaped item (an object naming a section). */
-function isLocatorItem(item: unknown): item is Record<string, unknown> {
-	return item !== null && typeof item === 'object' && !Array.isArray(item);
-}
-
 /**
  * The locators of `after` that `before` does not hold — by the locator equality
  * law (concepts/locator.ts compareLocators: section_id loose-numeric, tipo
@@ -201,9 +198,9 @@ export function addedRelationLocators(
 	before: readonly unknown[],
 	after: readonly unknown[],
 ): Record<string, unknown>[] {
-	const kept = before.filter(isLocatorItem);
+	const kept = before.filter(isJsonObject);
 	return after
-		.filter(isLocatorItem)
+		.filter(isJsonObject)
 		.filter((value) => !kept.some((stored) => sameHeldLocator(value, stored)));
 }
 

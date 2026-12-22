@@ -404,11 +404,15 @@ describe('4. the schedule: the boot pass and the nightly pass submit; the server
 
 	test('src/server.ts arms it under the key and disarms it at shutdown', () => {
 		const server = stripComments(readFileSync(join(REPO_ROOT, 'src/server.ts'), 'utf8'));
+		const schedulers = stripComments(
+			readFileSync(join(REPO_ROOT, 'src/core/boot/phases/schedulers.ts'), 'utf8'),
+		);
 		const armed =
-			/readString\('DEDALO_USER_STATS_SCHEDULER_ENABLED'\) !== 'false'\)\s*\{\s*const \{ startUserStatsScheduler \} = await import\(\s*'\.\/core\/area_maintenance\/user_stats_scheduler\.ts',?\s*\);\s*startUserStatsScheduler\(\);/;
+			/readString\('DEDALO_USER_STATS_SCHEDULER_ENABLED'\) !== 'false'\)\s*\{\s*const \{ startUserStatsScheduler \} = await import\(\s*'\.\.\/\.\.\/area_maintenance\/user_stats_scheduler\.ts',?\s*\);\s*startUserStatsScheduler\(\);/;
 		const disarmed =
 			/const \{ stopUserStatsScheduler \} = await import\(\s*'\.\/core\/area_maintenance\/user_stats_scheduler\.ts',?\s*\);\s*stopUserStatsScheduler\(\);/;
-		expect(server).toMatch(armed);
+		expect(server).toContain('await startUserStatsSchedulerAtBoot();');
+		expect(schedulers).toMatch(armed);
 		expect(server).toMatch(disarmed);
 	});
 });

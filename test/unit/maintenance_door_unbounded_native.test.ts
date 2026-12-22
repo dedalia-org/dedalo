@@ -68,6 +68,10 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 import { removeScratchDir, scratchFile } from '../helpers/scratch_dir.ts';
 
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
+
 const PID = process.pid;
 /** The background update's log — in a private scratch dir, never a guessable temp name. */
 const BG_LOG_PATH = scratchFile('perf11_bg', 'perf11_bg.log');
@@ -132,8 +136,15 @@ interface DoorResult {
 	waited?: boolean;
 	value?: unknown;
 	error?: { code?: string; errno?: string; message?: string; publicMessage?: string };
-	errors?: string[];
+	errors?: ReportLine[];
 }
+
+/** One `errors[]` entry of a widget answer: a fixed sentence, or a ReportIssue (P2-23). */
+type ReportLine = string | { code?: string; subject?: string; request_id?: string };
+
+/** A report line as text to match a pattern against (an issue: its JSON). */
+const lineText = (line: ReportLine): string =>
+	typeof line === 'string' ? line : JSON.stringify(line);
 
 const DRIVER = `
 import { getPoolStats, sql, withTransaction, withUnboundedStatements } from ${repoModule('src/core/db/postgres.ts')};
@@ -683,7 +694,7 @@ describe('admin actions through the widget door run past the request ceiling', (
 		);
 		expect(backfill?.ok, JSON.stringify(backfill)).toBe(true);
 		expect(
-			(backfill?.errors ?? []).filter((line) => TIMEOUT_TEXT.test(line)),
+			(backfill?.errors ?? []).filter((line) => TIMEOUT_TEXT.test(lineText(line))),
 			'the backfill died on the request ceiling',
 		).toEqual([]);
 		// The backfill reports a per-store failure as an `errors` line, not a throw:
@@ -723,7 +734,6 @@ const LOCK_GIVE_UP_BOUND_MS = (() => {
 		throw new Error(`unparsed MAINTENANCE_LOCK_TIMEOUT '${MAINTENANCE_LOCK_TIMEOUT}'`);
 	return Number(seconds[1]) * 1000 + 5000;
 })();
-const LOCK_TIMEOUT_TEXT = /lock timeout|lock_timeout|lock wait|55P03/i;
 
 describe('a declared action never lifts the LOCK-WAIT bound (readers do not queue behind it)', () => {
 	test('backfill_search_stores queued behind a long reader gives up its ACCESS EXCLUSIVE request: a later reader gets through while the long reader still holds', () => {
@@ -758,12 +768,19 @@ describe('a declared action never lifts the LOCK-WAIT bound (readers do not queu
 			true,
 		);
 		// The store's own verdict: its rebuild rolled back on the bounded wait (its old
-		// rows stay — never a partial store), reported as that store's error line.
+		// rows stay — never a partial store), reported as that store's issue: the typed
+		// lock-wait code + the request id; the driver's text stays in the log (P2-23).
 		expect(leg.ok, JSON.stringify(leg)).toBe(true);
-		const lockLines = (leg.errors ?? []).filter(
-			(line) => line.startsWith('matrix_string_search backfill:') && LOCK_TIMEOUT_TEXT.test(line),
+		const lockIssues = (leg.errors ?? []).filter(
+			(line) =>
+				typeof line !== 'string' &&
+				line.subject === 'matrix_string_search backfill' &&
+				line.code === 'db.lock_timeout',
 		);
-		expect(lockLines.length, JSON.stringify(leg.errors)).toBe(1);
+		expect(lockIssues.length, JSON.stringify(leg.errors)).toBe(1);
+		const lockIssue = lockIssues[0] as Exclude<ReportLine, string>;
+		expect(typeof lockIssue.request_id, JSON.stringify(lockIssue)).toBe('string');
+		expect(JSON.stringify(leg.errors, withoutDebug)).not.toMatch(/canceling statement|55P03/i);
 	});
 
 	test('a bounded lock wait that escapes the action is the typed, retryable 503 db.lock_timeout', () => {

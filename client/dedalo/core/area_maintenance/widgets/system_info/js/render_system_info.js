@@ -49,6 +49,7 @@
  	import {check_server_health,data_manager} from '../../../../common/js/data_manager.js'
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {request_failed} from '../../../../common/js/api_error.js'
+	import {report_issue_text} from '../../../../common/js/render_api_error.js'
 
 
 
@@ -158,7 +159,8 @@ const render_content_data = async function(self) {
 				class_name		: 'info_text error',
 				parent			: content_data
 			})
-			append_text_lines(errors_node, ['Errors found. Fix this errors before continue:'].concat(errors))
+			// an entry is a sentence or a report issue (label first + request id), never raw text
+			append_text_lines(errors_node, ['Errors found. Fix this errors before continue:'].concat(errors.map(report_issue_text)))
 		}
 
 	// datalist_container
@@ -563,7 +565,10 @@ const render_requeriments_list = function (requeriments_list, self, datalist_con
 
 		const name	= item.name
 		const value	= item.value
-		const info	= item.info
+		// `error`: the report issue of a check that threw — shown after the fixed sentence
+		const info	= item.error
+			? `${item.info ?? ''} — ${report_issue_text(item.error)}`
+			: item.info
 
 		// info_item
 		const info_item = ui.create_dom_element({

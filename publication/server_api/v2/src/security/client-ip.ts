@@ -14,7 +14,24 @@
  * one global limit shared by the whole internet.
  */
 
-import { trustProxy, trustedProxyHops } from '../config';
+import { isIP } from 'node:net';
+import { trustedProxyHops, trustProxy } from '../config';
+
+const MAX_IP_LENGTH = 64;
+
+function normalizeIpToken(raw: string): string | null {
+  if (raw.length === 0 || raw.length > MAX_IP_LENGTH) return null;
+  if (raw.includes('%')) return null;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x21 || code >= 0x7f) return null;
+  }
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    const inner = raw.slice(1, -1);
+    return isIP(inner) === 6 ? inner : null;
+  }
+  return isIP(raw) !== 0 ? raw : null;
+}
 
 const socketIps = new WeakMap<Request, string>();
 
@@ -83,5 +100,8 @@ export function clientIp(
   const index = chain.length - Math.max(1, hops);
   if (index < 0) return socket;
 
-  return chain[index] ?? socket;
+  const candidate = chain[index] ?? '';
+  // SEC7-049: accept only valid IP literals (no %zone suffix) from X-Forwarded-For
+  // so oversized or spoofed tokens can never enter the rate-limiter map or forge log lines.
+  return normalizeIpToken(candidate) ?? socket;
 }

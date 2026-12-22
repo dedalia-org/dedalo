@@ -24,7 +24,8 @@ name: security
 on:
   pull_request:
   push:
-    branches: [master]
+    # The active branches: exactly ci.yml's (rule 21 of ci_workflow_tripwire).
+    branches: [master, v7]
   schedule:
     # Mondays 02:00 UTC. GitHub pauses schedules after ~60 days of repo inactivity.
     - cron: "0 2 * * 1"
@@ -35,9 +36,12 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer run replaces its older one; a push runs per commit; a scheduled or
+# manual run has a group of its own and is never cancelled — a push must not cut the weekly
+# scan short (rule 21 of ci_workflow_tripwire; ci.yml's shape).
 concurrency:
-  group: security-${{ github.ref }}
-  cancel-in-progress: true
+  group: security-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # gitleaks v8.30.1, pinned by digest (the tag itself is mutable).
@@ -55,9 +59,21 @@ jobs:
           fetch-depth: 0
 
       - name: Working-tree scan (every run)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
-            dir /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1
+          # SEC7-211: on pull_request, load .gitleaks.toml from the base branch so a PR cannot self-suppress.
+          cfg_dir="$(mktemp -d)"
+          trap 'rm -rf "$cfg_dir"' EXIT
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_REF"
+            git show "FETCH_HEAD:.gitleaks.toml" > "$cfg_dir/gitleaks.toml"
+          else
+            cp .gitleaks.toml "$cfg_dir/gitleaks.toml"
+          fi
+          docker run --rm -v "$PWD:/repo" -v "$cfg_dir:/cfg:ro" "$GITLEAKS_IMAGE" \
+            dir /repo --config /cfg/gitleaks.toml --redact --no-banner --exit-code 1
 
       # Full history is minutes, not seconds — worth it weekly, wasteful per PR.
       - name: Full-history scan (scheduled / manual)

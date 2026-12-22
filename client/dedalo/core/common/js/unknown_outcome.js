@@ -29,7 +29,7 @@
  * '+' re-reads an earlier answer).
  */
 
-import { request_failed } from './api_error.js';
+import { client_failure, request_failed } from './api_error.js';
 import { format_label } from './common.js';
 // imports
 import { data_manager, request_activity } from './data_manager.js';
@@ -247,7 +247,7 @@ const run_creation = async function (door_key, request_options) {
 					door_key,
 				},
 			);
-			return { ok: false, error: held.error, held_unknown_outcome: true };
+			return Object.assign(client_failure(held.error), { held_unknown_outcome: true });
 		}
 		const api_response = await data_manager.replay(held.replay);
 		if (api_response?.error?.code !== ABANDONED_CODE) {

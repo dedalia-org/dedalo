@@ -38,6 +38,7 @@
 
 import { config } from '../../../src/config/config.ts';
 import { isErrorInDomain, ok as okEnvelope } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { resolveSiteBuilderTransport } from '../../../src/core/site_builder/pairing';
 import {
@@ -162,6 +163,23 @@ function requireId(options: Record<string, unknown>, key: string): string {
 	return id;
 }
 
+const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function requireDomain(options: Record<string, unknown>): string {
+	const domain = String(options.domain ?? '')
+		.trim()
+		.toLowerCase();
+	// SEC7-080: validate domain against strict hostname grammar before forwarding.
+	if (
+		domain.length === 0 ||
+		domain.length > 253 ||
+		!domain.split('.').every((label) => HOSTNAME_LABEL_RE.test(label))
+	) {
+		throw siteBuilderRefusal('site_builder.domain_required');
+	}
+	return domain;
+}
+
 /**
  * THE TOOL'S AUTHORIZATION GATE — developer OR global admin, and since P2-8(b) it runs on
  * EVERY action, not only the three that reach production.
@@ -277,12 +295,7 @@ async function createSite(context: ToolActionContext): Promise<ToolResponse> {
 		// THE DOMAIN, WHICH IS NOT OPTIONAL. Supplied by the operator, never invented here: a
 		// domain needs DNS, a vhost and a certificate, and the provisioner has already made a
 		// webspace for exactly this one. Its own code: the label is the sentence.
-		const domain = String(o.domain ?? '')
-			.trim()
-			.toLowerCase();
-		if (domain.length === 0) {
-			throw siteBuilderRefusal('site_builder.domain_required');
-		}
+		const domain = requireDomain(o);
 		const body: Record<string, unknown> = { slug, name, domain };
 		if (typeof o.template === 'string') body.template = o.template;
 		if (o.driver === 'claude_code' || o.driver === 'opencode' || o.driver === 'pi')
@@ -364,10 +377,10 @@ async function sessionStart(context: ToolActionContext): Promise<ToolResponse> {
 				await recordSessionOwner(sessionId, slug, context.principal.userId);
 			} catch (error) {
 				// The agent is ALREADY RUNNING — reporting a failure to start would be a lie,
-				// and rolling it back is not ours to do. So: loud line, and the session stays
+				// and rolling it back is not ours to do. So: report degraded, and the session stays
 				// reachable only to a global admin (assertSessionOwner fails closed on an
 				// unknown owner), which is the safe end of the trade.
-				console.error('[tool_sitebuilder] could not record session ownership:', error);
+				reportDegraded('tool_sitebuilder', 'record_session_owner_failed', error);
 			}
 		} else {
 			// A daemon answer with no session_id means we cannot own what it started.

@@ -204,8 +204,9 @@ describe('derive — unix instance', () => {
       releases: '/srv/dedalo_publication/publication_api/v2/releases',
       shared: '/srv/dedalo_publication/publication_api/v2/shared',
       staging: '/srv/dedalo_publication/publication_api/v2/staging',
-      current: '/srv/dedalo_publication/publication_api/v2/current',
-      scratch: '/srv/dedalo_publication/publication_api/v2/scratch',
+      links: '/srv/dedalo_publication/publication_api/v2/links',
+      current: '/srv/dedalo_publication/publication_api/v2/links/current',
+      scratch: '/srv/dedalo_publication/publication_api/v2/links/scratch',
     });
     expect(layout.state.rules).toBe('/srv/dedalo_publication/rules');
     expect(layout.state.audit).toBe('/srv/dedalo_publication/audit');
@@ -243,15 +244,16 @@ describe('derive — unix instance', () => {
     for (const key of Object.keys(layout.envVars)) expect(SECRET_LOOKING_KEY.test(key)).toBe(false);
   });
 
-  test('owners and groups resolve from the declaration; the agent joins the v2 group and the v2 socket group only', () => {
+  test('owners and groups resolve from the declaration; the agent joins the v2 socket group only (SEC7-170)', () => {
     expect(ownerName(layout, 'agent')).toBe('dedalo-pubhost');
     expect(groupName(layout, 'v2Group')).toBe('dedalo-api-v2');
     expect(groupName(layout, 'engineGroup')).toBe('dedalo');
     expect(layout.v1!.user).toBe('dedalo-api-v1');
-    // No web/v1 group: the agent never reads the v1 configuration (v1/shared is root:root 0711).
+    // No web/v1/v2 group: the agent never reads v1 or v2 configuration (both shared dirs root:root 0711).
     // …plus the v2 socket group (Q5): it connects to v2's socket. Held by the unit only.
-    expect(layout.identity.agentSupplementaryGroups).toEqual(['dedalo-api-v2', 'test_v2sock']);
+    expect(layout.identity.agentSupplementaryGroups).toEqual(['test_v2sock']);
     expect(MODES.v1Shared).toEqual({ owner: 'root', group: 'root', mode: 0o711 });
+    expect(MODES.v2Shared).toEqual({ owner: 'root', group: 'root', mode: 0o711 });
   });
 
   test('agent, v1 and v2 are three distinct users, none of them root', () => {
@@ -399,14 +401,14 @@ describe('provision init constants (spec §2.2)', () => {
     for (const cli of ['/usr/local/bin/php', '/usr/bin/php8', '/opt/remi/php8/root/usr/bin/php']) expect(PHP_CLI_PATTERN.test(cli)).toBe(false);
   });
 
-  test('the new MODES rows (spec §5, §7, §13.2)', () => {
-    expect(MODES.hostLocks).toEqual({ owner: 'root', group: 'pubhost', mode: 0o750 });
+  test('the new MODES rows (spec §5, §7, §13.2; tightened SEC7-063/170)', () => {
+    expect(MODES.hostLocks).toEqual({ owner: 'root', group: 'root', mode: 0o700 });
     expect(MODES.hostNginxMap).toEqual({ owner: 'root', group: 'root', mode: 0o755 });
     expect(MODES.hostNginxContrib).toEqual({ owner: 'root', group: 'pubhost', mode: 0o3770 });
     expect(MODES.hostMapRenderer).toEqual({ owner: 'root', group: 'root', mode: 0o755 });
-    expect(MODES.hostWebLock).toEqual({ owner: 'root', group: 'pubhost', mode: 0o640 });
+    expect(MODES.hostWebLock).toEqual({ owner: 'root', group: 'root', mode: 0o600 });
     expect(MODES.hostProvisionLock).toEqual({ owner: 'root', group: 'root', mode: 0o600 });
-    expect(MODES.v2Env).toEqual({ owner: 'root', group: 'v2Group', mode: 0o640 });
+    expect(MODES.v2Env).toEqual({ owner: 'root', group: 'root', mode: 0o600 });
     expect(MODES.v1Config).toEqual({ owner: 'v1', group: 'root', mode: 0o400 });
     expect(MODES.initState).toEqual({ owner: 'root', group: 'root', mode: 0o700 });
     expect(MODES.journal).toEqual({ owner: 'root', group: 'root', mode: 0o600 });
@@ -440,6 +442,7 @@ describe('derive — the site block (spec S5, S6)', () => {
       mapRendererRoot: HOST_MAP_RENDERER_DIR,
       mapRendererDir: `${HOST_MAP_RENDERER_DIR}/current`,
       auditRotatorBase: `${HOST_BASE}/audit_rotator`,
+      rulesApplierBase: `${HOST_BASE}/rules_applier`,
       agentRuntimeBase: `${HOST_BASE}/runtime`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,

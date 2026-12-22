@@ -47,6 +47,7 @@ import {
 	swapRecoverySliceIntoDdOntology,
 	withRecoverySliceLock,
 } from '../db/dd_ontology.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { fsyncDirectory, fsyncFile } from '../files/durable.ts';
 import { isTempSibling, tempPathFor } from '../files/temp_path.ts';
 import { resolvePgBinary } from '../install/pg_bin.ts';
@@ -122,7 +123,8 @@ export interface RecoveryFileResponse {
 	/** INTERNAL outcome discriminator (never a wire body). */
 	ok: boolean;
 	msg: string;
-	errors: string[];
+	/** Fixed sentences, and the ReportIssue of a caught failure (P2-23 — never raw text). */
+	errors: (string | ReportIssue)[];
 	file_size?: string;
 	/** restoreAndSwapRecoverySlice only: what the swap replaced. */
 	swap?: RecoverySliceSwap;
@@ -231,6 +233,18 @@ function killAfter(
 	return () => fired;
 }
 
+/**
+ * The report entry of a failed step (P2-23): the thrown value — or a child's stderr,
+ * wrapped — to the log; the registered body + request id to the report.
+ */
+function recoveryIssue(error: unknown, step: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'recovery_file',
+		subject: step,
+		code: 'maintenance.action_failed',
+	});
+}
+
 /** The refusal line of a child killed at its deadline. */
 function deadlineLine(what: string, deadlineMs: number): string {
 	return `${what} exceeded its ${deadlineMs} ms deadline and was killed`;
@@ -273,7 +287,7 @@ async function judgedSlice(
 		response.msg = 'Error. The recovery file was NOT rebuilt: the current ontology looks degraded';
 		return null;
 	} catch (error) {
-		response.errors.push((error as Error).message);
+		response.errors.push(recoveryIssue(error, 'dd_ontology_recovery slice'));
 		response.msg = 'Error. Unable to build the dd_ontology_recovery slice';
 		return null;
 	}
@@ -335,7 +349,7 @@ async function buildUnderLock(
 			return response;
 		}
 		if (exitCode !== 0) {
-			response.errors.push(`pg_dump failed: ${stderr.trim()}`);
+			response.errors.push(recoveryIssue(new Error(`pg_dump failed: ${stderr.trim()}`), 'pg_dump'));
 			response.msg = 'Error. pg_dump failed building the recovery file';
 			return response;
 		}
@@ -350,7 +364,7 @@ async function buildUnderLock(
 		response.file_size = `${statSync(outFile).size} Bytes`;
 		return response;
 	} catch (error) {
-		response.errors.push((error as Error).message);
+		response.errors.push(recoveryIssue(error, 'build_recovery_version_file'));
 		response.msg = 'Error. Request failed [build_recovery_version_file]';
 		return response;
 	} finally {
@@ -401,7 +415,9 @@ async function restoreUnderLock(
 			return response;
 		}
 		if (run.exitCode !== 0) {
-			response.errors.push(`psql restore failed: ${run.stderr.trim()}`);
+			response.errors.push(
+				recoveryIssue(new Error(`psql restore failed: ${run.stderr.trim()}`), 'psql restore'),
+			);
 			response.msg = 'Error. Request failed [restore_dd_ontology_recovery_from_file]';
 			return response;
 		}
@@ -409,7 +425,7 @@ async function restoreUnderLock(
 		response.msg = 'OK. Request done successfully';
 		return response;
 	} catch (error) {
-		response.errors.push((error as Error).message);
+		response.errors.push(recoveryIssue(error, 'restore_dd_ontology_recovery_from_file'));
 		response.msg = 'Error. Request failed [restore_dd_ontology_recovery_from_file]';
 		return response;
 	} finally {

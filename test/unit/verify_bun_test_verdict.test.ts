@@ -27,7 +27,10 @@ import { join } from 'node:path';
 import { $ } from 'bun';
 import {
 	bunTestFailedNames,
+	bunTestFailures,
 	bunTestSummary,
+	FROZEN_BASELINES,
+	frozenFailuresFrom,
 	judgeBunTestRun,
 	judgeBunTestRunWithFrozen,
 } from '../../scripts/lib/bun_test_verdict.ts';
@@ -201,7 +204,10 @@ import { test } from 'bun:test';
 throw new Error('load crash outside any test');
 test('never registered', () => {});
 `;
-const FROZEN = new Set(['frozen parity red']);
+/** Keyed by FILE (P3-15): the scratch suite's own file, as bun's header names it. */
+const FROZEN: ReadonlyMap<string, readonly string[]> = new Map([
+	['case.test.ts', ['frozen parity red']],
+]);
 
 describe('verify.ts neighbour stage — a frozen red forgives only itself (RCY-366)', () => {
 	test('control: a run whose ONLY failure is frozen stays green', async () => {
@@ -233,7 +239,9 @@ describe('verify.ts neighbour stage — a frozen red forgives only itself (RCY-3
 			`${ONE_FROZEN_RED}\ntest('new red', () => { expect(3).toBe(4); });\n`,
 		);
 		expect(judgeBunTestRunWithFrozen(exitCode, text, FROZEN).ok).toBe(false);
-		expect(judgeBunTestRunWithFrozen(exitCode, text, FROZEN).unfrozen).toEqual(['new red']);
+		expect(judgeBunTestRunWithFrozen(exitCode, text, FROZEN).unfrozen).toEqual([
+			'case.test.ts > new red',
+		]);
 		const solo = await runScratchSuite('frozen_no_baseline', ONE_FROZEN_RED);
 		expect(judgeBunTestRunWithFrozen(solo.exitCode, solo.text, undefined).ok).toBe(false);
 	}, 60_000);
@@ -275,8 +283,52 @@ for (let i = 0; i < 25; i++) test('passes ' + i, () => { expect(i).toBe(i); });
 		});
 		expect(failLines(text).length).toBe(4);
 		expect(bunTestFailedNames(text)).toEqual(['frozen parity red', 'frozen parity red']);
-		expect(judgeBunTestRunWithFrozen(exitCode, text, FROZEN).ok).toBe(true);
+		// P3-15: the name is frozen for case.test.ts ONLY — the twin's identical failure is
+		// a new red, not absorbed by a name match across files.
+		const caseOnly = judgeBunTestRunWithFrozen(exitCode, text, FROZEN);
+		expect(caseOnly.ok).toBe(false);
+		expect(caseOnly.unfrozen).toEqual(['twin.test.ts > frozen parity red']);
+		expect(caseOnly.frozenPerFile).toEqual({ 'case.test.ts': 1 });
+		const both = new Map([...FROZEN, ['twin.test.ts', ['frozen parity red']]]);
+		const verdict = judgeBunTestRunWithFrozen(exitCode, text, both);
+		expect(verdict.ok, verdict.detail).toBe(true);
+		expect(verdict.frozenPerFile).toEqual({ 'case.test.ts': 1, 'twin.test.ts': 1 });
 	}, 60_000);
+
+	test('a name listed ONCE forgives one failure of it, not two in the same file (P3-15)', async () => {
+		const { exitCode, text } = await runScratchSuite(
+			'frozen_counted',
+			`${ONE_FROZEN_RED}\ntest('frozen parity red', () => { expect(5).toBe(6); });\n`,
+		);
+		expect(bunTestFailedNames(text)).toEqual(['frozen parity red', 'frozen parity red']);
+		const verdict = judgeBunTestRunWithFrozen(exitCode, text, FROZEN);
+		expect(verdict.ok).toBe(false);
+		expect(verdict.frozenPerFile).toEqual({ 'case.test.ts': 1 });
+		expect(verdict.unfrozen).toEqual(['case.test.ts > frozen parity red']);
+	}, 60_000);
+
+	test('a failure printed before any file header is never forgiven', () => {
+		const text = [
+			'(fail) frozen parity red [1.00ms]',
+			'',
+			' 0 pass',
+			' 1 fail',
+			'Ran 1 test across 1 file. [1.00ms]',
+		].join('\n');
+		expect(judgeBunTestRunWithFrozen(1, text, FROZEN).unfrozen).toEqual(['frozen parity red']);
+	});
+
+	test('a GitHub Actions group header attributes like the plain one', () => {
+		const text = [
+			'::group::case.test.ts:',
+			'(fail) frozen parity red [1.00ms]',
+			'',
+			' 0 pass',
+			' 1 fail',
+			'Ran 1 test across 1 file. [1.00ms]',
+		].join('\n');
+		expect(judgeBunTestRunWithFrozen(1, text, FROZEN).ok).toBe(true);
+	});
 
 	test('an unfrozen red and a load crash stay RED under a recap', async () => {
 		const red = await runScratchSuite('recap_red', ONE_FROZEN_RED, 'true', {
@@ -285,7 +337,7 @@ for (let i = 0; i < 25; i++) test('passes ' + i, () => { expect(i).toBe(i); });
 		expect(red.text).toMatch(/^\s*2 tests? failed:/m);
 		const verdict = judgeBunTestRunWithFrozen(red.exitCode, red.text, FROZEN);
 		expect(verdict.ok).toBe(false);
-		expect(verdict.unfrozen).toEqual(['new red']);
+		expect(verdict.unfrozen).toEqual(['many.test.ts > new red']);
 		const crash = await runScratchSuite('recap_crash', ONE_FROZEN_RED, 'true', {
 			'many.test.ts': MANY_PASSING,
 			'crash.test.ts': LOAD_CRASH,
@@ -304,6 +356,41 @@ for (let i = 0; i < 25; i++) test('passes ' + i, () => { expect(i).toBe(i); });
 		].join('\n');
 		expect(bunTestFailedNames(text)).toEqual(['real one']);
 	});
+
+	test('the COMMITTED baselines key every file the way the bun header names it (repo-relative, no ./)', () => {
+		const frozen = frozenFailuresFrom(FROZEN_BASELINES, join(import.meta.dir, '../..'));
+		expect(frozen.size).toBeGreaterThan(0);
+		for (const [file, names] of frozen) {
+			expect(file).not.toMatch(/^\.\/|^\//);
+			const parsed = bunTestFailures(`${file}:\n(fail) ${names[0]} [1.00ms]\n`);
+			expect(parsed).toEqual([{ file, name: names[0] as string }]);
+		}
+	});
+
+	test('a corrupt baseline is refused, never read as "nothing to forgive" (P3-17)', () => {
+		const dir = scratchDir('frozen_corrupt', { realpath: true });
+		scratch.push(dir);
+		writeFileSync(join(dir, 'red.json'), '{"files": {"a.test.ts": ["x"]');
+		expect(() => frozenFailuresFrom(['red.json'], dir)).toThrow(/CORRUPT/);
+		expect(frozenFailuresFrom(['absent.json'], dir).size).toBe(0);
+	});
+
+	test('a REAL run over ./test/sub/x.test.ts is forgiven under the key the baselines use', async () => {
+		const dir = scratchDir('frozen_nested', { realpath: true });
+		scratch.push(dir);
+		mkdirSync(join(dir, 'test', 'sub'), { recursive: true });
+		writeFileSync(join(dir, 'test', 'sub', 'x.test.ts'), ONE_FROZEN_RED);
+		const r = await $`bash -c ${`cd ${dir} && bun test ./test/sub/x.test.ts 2>&1`}`
+			.env(withoutAgentEnv())
+			.quiet()
+			.nothrow();
+		const text = r.stdout.toString() + r.stderr.toString();
+		expect(r.exitCode).not.toBe(0);
+		const forgiven = new Map([['test/sub/x.test.ts', ['frozen parity red']]]);
+		const verdict = judgeBunTestRunWithFrozen(r.exitCode, text, forgiven);
+		expect(verdict.frozenPerFile).toEqual({ 'test/sub/x.test.ts': 1 });
+		expect(verdict.ok).toBe(true);
+	}, 60_000);
 
 	test('wiring: runTestFiles judges through judgeBunTestRunWithFrozen, never an exit-code override', () => {
 		const src = readFileSync(join(import.meta.dir, '../../scripts/verify.ts'), 'utf8');

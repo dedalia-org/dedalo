@@ -47,7 +47,7 @@ import {
 	enginePagePattern,
 	httpsOrigin,
 	type MediaRules,
-	SECURITY_HEADERS,
+	PROXY_SITE_HEADERS,
 	type SiteInput,
 	siteHeader,
 	siteNames,
@@ -261,7 +261,7 @@ function httpsVhost(
 		...nameGuard(siteNames(answers), answers.https_port),
 		...apacheBodyLimitLines('\t', proxyBodyLimits(input.bodyCaps)),
 		...backendProxyLines(backend),
-		...SECURITY_HEADERS.map(([name, value]) => `\tHeader always set ${name} "${value}"`),
+		...PROXY_SITE_HEADERS.map(([name, value]) => `\tHeader always set ${name} "${value}"`),
 		'</VirtualHost>',
 		'',
 	];

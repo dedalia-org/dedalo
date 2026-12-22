@@ -36,6 +36,7 @@
  * the frame shape.
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { trimMatchText } from '../concepts/match_text.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { foldMatchTexts, readExistingSectionIds } from '../db/matrix.ts';
@@ -78,10 +79,6 @@ export interface LabelledIriItem {
 	target: IriLabelTarget;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /**
  * The conform result's labelled items, by object reference. The executors group
  * the result by lang (groupItemsByLang keeps the item objects), so a reference
@@ -102,14 +99,14 @@ export function labelledItemsOf(
 function intentItem(result: unknown, intent: IriLabelIntent): Record<string, unknown> {
 	const list = intent.lang === null ? result : intentLangList(result, intent.lang);
 	const item = Array.isArray(list) ? list[intent.item] : undefined;
-	if (isObject(item)) return item;
+	if (isJsonObject(item)) return item;
 	throw new DedaloError('internal.invariant', {
 		message: `iri label intent names item ${intent.item} (${intent.lang ?? 'flat'}), which the conform result does not hold`,
 	});
 }
 
 function intentLangList(result: unknown, lang: string): unknown {
-	return isObject(result) ? result[lang] : undefined;
+	return isJsonObject(result) ? result[lang] : undefined;
 }
 
 /** Who resolves the labels: the importer, the run, and the iri component (for messages). */
@@ -431,10 +428,10 @@ async function prepareLangGroup(
 	lang: string,
 	items: readonly unknown[],
 ): Promise<unknown[]> {
-	const used = new Set(items.filter(isObject).map((item) => String(item.id ?? '')));
+	const used = new Set(items.filter(isJsonObject).map((item) => String(item.id ?? '')));
 	const prepared: unknown[] = [];
 	for (const item of items) {
-		if (!isObject(item) || !run.labelledItems.has(item)) {
+		if (!isJsonObject(item) || !run.labelledItems.has(item)) {
 			prepared.push(item);
 			continue;
 		}
@@ -485,8 +482,10 @@ function storedDuplicateId(
 function fileItemId(id: unknown, dataTipo: string): number {
 	const numeric = Number(id);
 	if (Number.isSafeInteger(numeric) && numeric >= 1) return numeric;
-	throw new DedaloError('request.invalid_data', {
-		message: `a labelled iri item of '${dataTipo}' carries id '${String(id)}', which cannot pair its label frame (an integer >= 1 is required)`,
+	const sentence = `a labelled iri item of '${dataTipo}' carries id '${String(id)}', which cannot pair its label frame (an integer >= 1 is required)`;
+	throw new DedaloError('request.invalid', {
+		message: sentence,
+		publicMessage: sentence,
 		coordinates: { tipo: dataTipo },
 	});
 }

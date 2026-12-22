@@ -42,6 +42,7 @@
 	import {get_instance,get_all_instances} from '../../common/js/instances.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {common, push_browser_history, set_environment} from '../../common/js/common.js'
+	import {create_scope, has_ended, instance_scope} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
 	import {
 		find_up_node,
@@ -290,115 +291,8 @@ page.prototype.init = async function(options) {
 				event_manager.subscribe('user_navigation', user_navigation_handler)
 			)
 
-		// event activate_component
-			const activate_component_handler = function(component_instance) {
-
-				// lock_component. launch worker
-				if (typeof DEDALO_LOCK_COMPONENTS!=='undefined' && DEDALO_LOCK_COMPONENTS===true && takes_lock(component_instance)) {
-					dd_request_idle_callback(
-						() => {
-							data_manager.request({
-								use_worker	: true,
-								body		: {
-									dd_api			: 'dd_utils_api',
-									action			: 'update_lock_components_state',
-									prevent_lock	: true,
-									options			: {
-										component_tipo	: component_instance.tipo,
-										section_tipo	: component_instance.section_tipo,
-										section_id		: component_instance.section_id,
-										action			: 'focus' // delete_user_section_locks|blur|focus
-									}
-								}
-							})
-							.then(function(api_response){
-
-								if (api_response.in_use===true) {
-									document.activeElement.blur()
-
-									ui.component.deactivate(component_instance)
-
-									// clean previous locks of current user in current section
-										data_manager.request({
-											use_worker	: true,
-											body		: {
-												dd_api			: 'dd_utils_api',
-												action			: 'update_lock_components_state',
-												prevent_lock	: true,
-												options			: {
-													component_tipo	: null,
-													section_tipo	: component_instance.section_tipo,
-													section_id		: null,
-													action			: 'delete_user_section_locks' // delete_user_section_locks|blur|focus
-												}
-											}
-										})
-
-									// show warning
-									// NOT a failure: the server answered `ok` and says the
-									// component is held by someone else. It is rendered
-									// through the ONE error renderer anyway — text-only DOM
-									// (the message names a user) and the same surface the
-									// `record.in_use` policy prescribes (action `modal`).
-										const lock_modal = render_error_modal(
-											new ApiError({
-												code		: 'record.in_use',
-												message		: response_extension(api_response, 'msg'),
-												severity	: 'warning'
-											}),
-											{header: get_label.warning || 'Warning'}
-										)
-
-									// notify-on-release poll. Watch the locked component until the
-									// holder releases it (or their lock expires server-side), then
-									// dismiss the warning and return focus to the now-free field.
-									// Bounded to ~60s so an abandoned attempt stops polling.
-										if (self.lock_release_poll_interval) {
-											clearInterval(self.lock_release_poll_interval)
-										}
-										let lock_poll_attempts = 0
-										self.lock_release_poll_interval = setInterval(
-											() => {
-												if (++lock_poll_attempts > 20) { // ~60s ceiling (20 × 3s)
-													clearInterval(self.lock_release_poll_interval)
-													self.lock_release_poll_interval = null
-													return
-												}
-												data_manager.request({
-													use_worker	: true,
-													body		: {
-														dd_api			: 'dd_utils_api',
-														action			: 'get_lock_status',
-														prevent_lock	: true,
-														options			: {
-															component_tipo	: component_instance.tipo,
-															section_tipo	: component_instance.section_tipo,
-															section_id		: component_instance.section_id
-														}
-													}
-												})
-												.then((status_response) => {
-													if (status_response && status_response.in_use===false) {
-														clearInterval(self.lock_release_poll_interval)
-														self.lock_release_poll_interval = null
-														if (lock_modal && typeof lock_modal.on_close==='function') {
-															lock_modal.on_close()
-														}
-														ui.component.activate(component_instance)
-													}
-												})
-											},
-											3000 // poll every 3s
-										)
-								}
-
-								// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
-								adopt_dedalo_notification(api_response)
-							})
-						}
-					)
-				}
-			}//end activate_component_handler
+		// event activate_component: the focus lock (P2-28: one ticket per activation)
+			const activate_component_handler = lock_activation_handler(self)
 			self.events_tokens.push(
 				event_manager.subscribe('activate_component', activate_component_handler)
 			)
@@ -573,6 +467,199 @@ page.prototype.init = async function(options) {
 * @return bool always false, so callers can `return set_page_error(…)`
 */
 /**
+* LOCK_ACTIVATION_HANDLER
+* The page's activate_component subscriber (P2-28). EVERY activation ends the previous
+* activation's ticket — a lock-taking one or not (a read-only field, the id badge) — so a
+* late answer, or the release poll, of a field the operator left never acts. A lock-taking
+* activation then asks the server for its focus lock after an idle tick, unless the operator
+* has already moved on by then, and hands the answer to on_lock_answer with its ticket.
+* @param {Object} self - the page instance
+* @returns {Function} handler(component_instance)
+*/
+export const lock_activation_handler = function(self) {
+
+	return function activate_component_handler(component_instance) {
+
+		const activation = begin_lock_activation(self)
+
+		// lock_component. launch worker
+		if (typeof DEDALO_LOCK_COMPONENTS==='undefined' || DEDALO_LOCK_COMPONENTS!==true || !takes_lock(component_instance)) {
+			return
+		}
+		dd_request_idle_callback(
+			() => {
+				if (!lock_answer_is_current(activation, component_instance)) {
+					return // a newer activation (or a blur) before the idle tick: no lock asked
+				}
+				data_manager.request({
+					use_worker	: true,
+					body		: {
+						dd_api			: 'dd_utils_api',
+						action			: 'update_lock_components_state',
+						prevent_lock	: true,
+						options			: {
+							component_tipo	: component_instance.tipo,
+							section_tipo	: component_instance.section_tipo,
+							section_id		: component_instance.section_id,
+							action			: 'focus' // delete_user_section_locks|blur|focus
+						}
+					}
+				})
+				.then(function(api_response){
+					on_lock_answer(component_instance, activation, api_response)
+				})
+			}
+		)
+	}
+}//end lock_activation_handler
+
+
+
+/**
+* BEGIN_LOCK_ACTIVATION
+* The lifetime of ONE component activation's lock exchange (P2-28). The answer to a focus
+* lock request arrives later than the activation that asked it — after an idle tick and a
+* worker round trip — and the operator may have moved to another field by then. Each
+* activation that takes a lock ends the previous one's scope (and with it the previous
+* release poll), so only the LAST activation's answer may blur, open the warning modal or
+* re-activate its field. Owned by the page's own scope: a destroyed page polls nothing.
+* @param {Object} self - the page instance
+* @returns {Object} scope - lifecycle.js scope; is_current() is the ticket
+*/
+export const begin_lock_activation = function(self) {
+
+	if (self.lock_activation) {
+		self.lock_activation.dispose()
+	}
+	const activation	= create_scope({ label : 'lock_activation' })
+	const release		= instance_scope(self, event_manager).add(() => activation.dispose())
+	activation.add(release)
+	self.lock_activation = activation
+
+	return activation
+}//end begin_lock_activation
+
+
+
+/**
+* LOCK_ANSWER_IS_CURRENT
+* May a lock answer act on the page (P2-28)? Only while its activation is the latest one AND
+* its component is still the active one — a field the operator left (blurred, or another
+* field activated, lock-taking or not) gets no blur and no modal from its late answer.
+* @param {Object} activation - begin_lock_activation scope
+* @param {Object} component_instance - the component the lock was asked for
+* @returns {boolean}
+*/
+export const lock_answer_is_current = function(activation, component_instance) {
+
+	return activation.is_current()
+		&& !has_ended(component_instance)
+		&& page_globals.component_active?.id===component_instance.id
+}//end lock_answer_is_current
+
+
+
+/**
+* ON_LOCK_ANSWER
+* Act on the server's answer to a focus lock request (activate_component). The banner is
+* adopted from any success answer (RCY-295); everything else only for a CURRENT activation
+* (lock_answer_is_current, P2-28): a component held by someone else is blurred and
+* deactivated, the operator is warned, and the field is watched until it is free — the
+* watch is the activation's interval, so the next activation (or the page's destroy) stops
+* it, and it re-activates the field only while no other activation has happened.
+* @param {Object} component_instance - the component the lock was asked for
+* @param {Object} activation - begin_lock_activation scope
+* @param {Object} api_response - the update_lock_components_state answer
+* @returns {void}
+*/
+export const on_lock_answer = function(component_instance, activation, api_response) {
+
+	if (api_response?.in_use===true && lock_answer_is_current(activation, component_instance)) {
+		document.activeElement.blur()
+
+		ui.component.deactivate(component_instance)
+
+		// clean previous locks of current user in current section
+			data_manager.request({
+				use_worker	: true,
+				body		: {
+					dd_api			: 'dd_utils_api',
+					action			: 'update_lock_components_state',
+					prevent_lock	: true,
+					options			: {
+						component_tipo	: null,
+						section_tipo	: component_instance.section_tipo,
+						section_id		: null,
+						action			: 'delete_user_section_locks' // delete_user_section_locks|blur|focus
+					}
+				}
+			})
+
+		// show warning
+		// NOT a failure: the server answered `ok` and says the
+		// component is held by someone else. It is rendered
+		// through the ONE error renderer anyway — text-only DOM
+		// (the message names a user) and the same surface the
+		// `record.in_use` policy prescribes (action `modal`).
+			const lock_modal = render_error_modal(
+				new ApiError({
+					code		: 'record.in_use',
+					message		: response_extension(api_response, 'msg'),
+					severity	: 'warning'
+				}),
+				{header: get_label.warning || 'Warning'}
+			)
+
+		// notify-on-release poll. Watch the locked component until the
+		// holder releases it (or their lock expires server-side), then
+		// dismiss the warning and return focus to the now-free field.
+		// Bounded to ~60s so an abandoned attempt stops polling. The poll is the
+		// ACTIVATION's (P2-28): the next activation, or the page's destroy, stops it.
+			let lock_poll_attempts = 0
+			const stop_poll = activation.interval(
+				() => {
+					if (++lock_poll_attempts > 20) { // ~60s ceiling (20 × 3s)
+						stop_poll()
+						return
+					}
+					data_manager.request({
+						use_worker	: true,
+						body		: {
+							dd_api			: 'dd_utils_api',
+							action			: 'get_lock_status',
+							prevent_lock	: true,
+							options			: {
+								component_tipo	: component_instance.tipo,
+								section_tipo	: component_instance.section_tipo,
+								section_id		: component_instance.section_id
+							}
+						}
+					})
+					.then((status_response) => {
+						// an answer that lands after the next activation re-activates nothing
+						if (!activation.is_current() || has_ended(component_instance)) {
+							return
+						}
+						if (status_response && status_response.in_use===false) {
+							stop_poll()
+							if (lock_modal && typeof lock_modal.on_close==='function') {
+								lock_modal.on_close()
+							}
+							ui.component.activate(component_instance)
+						}
+					})
+				},
+				3000 // poll every 3s
+			)
+	}
+
+	// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
+	adopt_dedalo_notification(api_response)
+}//end on_lock_answer
+
+
+
+/**
 * TAKES_LOCK
 * Whether an active component holds a component soft-lock (focus + heartbeat).
 * (!) The id badge is selectable but has nothing to edit: it never locks, or a
@@ -687,7 +774,8 @@ page.prototype.build = async function(autoload=false) {
 				// malfunction: it gets its own error type so the renderer can say so
 				// in the user's language, instead of the generic "check your server
 				// log" panel that used to read "Not retry-able HTTP error 403".
-					if (request_failed(api_response) && api_response.error.code==='perm.denied') {
+					const start_error = request_failed(api_response) ? api_response.error : null
+					if (start_error && start_error.code==='perm.denied') {
 
 						// The refusal carries the environment (start is the first call —
 						// without it there is no lang/labels_version to load get_label for,
@@ -1145,14 +1233,11 @@ page.prototype.destroy = async function(delete_self=true, delete_dependencies=fa
 
 	const self = this
 
-	// stop lock_components timers (heartbeat + any pending notify-on-release poll)
+	// stop lock_components timers (heartbeat; a pending notify-on-release poll is the lock
+	// activation's, ended with the page's scope — begin_lock_activation)
 		if (self.lock_heartbeat_interval) {
 			clearInterval(self.lock_heartbeat_interval)
 			self.lock_heartbeat_interval = null
-		}
-		if (self.lock_release_poll_interval) {
-			clearInterval(self.lock_release_poll_interval)
-			self.lock_release_poll_interval = null
 		}
 
 	// remove window/document events

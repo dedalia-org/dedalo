@@ -128,9 +128,37 @@ describe('API_ERROR — the one client error model', function() {
 		assert.equal(api_error.source, 'envelope')
 	})
 
-	it('normalize_api_error: a body that is not ok:false is never a failure (the v1 mirror is gone)', function() {
-		assert.isNull(normalize_api_error(fake_response(true, 200), {result: {rows: []}, errors: ['a warning']}))
-		assert.isNull(normalize_api_error(fake_response(true, 200), {result: false, msg: 'x', errors: ['not_logged']}))
+	it('normalize_api_error: the v1 mirror is gone — a 2xx v1 body is no envelope (client.bad_response), never a server code', function() {
+		for (const body of [{result: {rows: []}, errors: ['a warning']}, {result: false, msg: 'x', errors: ['not_logged']}]) {
+			const api_error = normalize_api_error(fake_response(true, 200), body)
+			assert.equal(api_error.code, CLIENT_ERROR.BAD_RESPONSE, 'not success, and not read as its retired tokens')
+			assert.isTrue(api_error.transport)
+		}
+	})
+
+	// P2-26 (2026-12-19 audit): success is a 2xx AND ok===true. A non-2xx whose body
+	// is a JSON object (a proxy's JSON page, a foreign service, a lying body) used to
+	// be returned as SUCCESS, because the status was only read for non-object bodies.
+	it('normalize_api_error: a non-2xx is never success, whatever object its body is (P2-26)', function() {
+		for (const body of [{}, {data: {a: 1}}, {ok: true, data: {a: 1}}, {error: 'boom'}, [1, 2]]) {
+			const api_error = normalize_api_error(fake_response(false, 503, 'Service Unavailable'), body)
+			assert.isNotNull(api_error, JSON.stringify(body))
+			assert.equal(api_error.code, CLIENT_ERROR.HTTP_STATUS, JSON.stringify(body))
+			assert.equal(api_error.status, 503)
+			assert.deepEqual(api_error.details, {status: 503, status_text: 'Service Unavailable'})
+		}
+		// the status is read off the response alone: a lookalike stating only its number
+		assert.equal(normalize_api_error({status: 500}, {ok: true}).code, CLIENT_ERROR.HTTP_STATUS)
+		assert.isNull(normalize_api_error({status: 204}, {ok: true}))
+	})
+
+	it('normalize_api_error: a 2xx without ok:true is client.bad_response (P2-26)', function() {
+		for (const body of [{}, {data: {a: 1}}, {ok: 'true'}, [], 'text', 7, null]) {
+			const api_error = normalize_api_error(fake_response(true, 200), body)
+			assert.isNotNull(api_error, JSON.stringify(body))
+			assert.equal(api_error.code, CLIENT_ERROR.BAD_RESPONSE, JSON.stringify(body))
+			assert.equal(api_error.status, 200)
+		}
 	})
 
 	it('normalize_api_error: ok:false without a coded error → server.unspecified', function() {
@@ -147,10 +175,10 @@ describe('API_ERROR — the one client error model', function() {
 		assert.isFalse(normalize_api_error(fake_response(false, 404), null).retryable)
 	})
 
-	it('normalize_api_error: success bodies (v2 ok:true, v1 truthy result) → null', function() {
+	it('normalize_api_error: success is a 2xx v2 ok:true body → null; with no response (a frame) nothing is judged', function() {
 		assert.isNull(normalize_api_error(fake_response(true, 200), {ok: true, data: {a: 1}}))
-		assert.isNull(normalize_api_error(fake_response(true, 200), {result: {context: [], data: []}, errors: []}))
 		assert.isNull(normalize_api_error(null, null))
+		assert.isNull(normalize_api_error(null, {is_running: true}))
 	})
 
 	it('normalize_transport_error classifies BY CLASS: AbortError+timed_out→timeout, AbortError→aborted, TypeError→network, else bad_response', function() {
@@ -280,6 +308,26 @@ describe('API_TRANSPORT — fetch_api', function() {
 		})
 	})
 
+	it('P2-26: a non-2xx JSON object is a failure, retried only as its status allows; a 2xx bare object is bad_response', async function() {
+		let calls = 0
+		await with_stubbed_fetch(async () => { calls++; return json_response({ok: true, data: {a: 1}}, 500) }, async () => {
+			const out = await fetch_api('/fake', {}, {retries: 2, base_delay: 1})
+			assert.equal(out.api_error.code, CLIENT_ERROR.HTTP_STATUS)
+			assert.equal(out.api_error.details.status, 500)
+			assert.equal(calls, 2, 'a 5xx is transient: retried')
+		})
+		calls = 0
+		await with_stubbed_fetch(async () => { calls++; return json_response({data: {a: 1}}, 403) }, async () => {
+			const out = await fetch_api('/fake', {}, {retries: 3, base_delay: 1})
+			assert.equal(out.api_error.code, CLIENT_ERROR.HTTP_STATUS)
+			assert.equal(calls, 1, 'a 403 is not retried')
+		})
+		await with_stubbed_fetch(async () => json_response({data: {a: 1}}, 200), async () => {
+			const out = await fetch_api('/fake', {}, {retries: 1, base_delay: 1})
+			assert.equal(out.api_error.code, CLIENT_ERROR.BAD_RESPONSE)
+		})
+	})
+
 	it('our own timeout → client.timeout; the caller\'s AbortSignal → client.aborted and NO retry', async function() {
 		const never = (url, init) => new Promise((resolve, reject) => {
 			if (String(url).endsWith('/health')) { resolve(new Response('', {status: 503})); return }
@@ -317,6 +365,17 @@ describe('DATA_MANAGER.request — the envelope it resolves', function() {
 			assert.isFalse(request_failed(api_response))
 			assert.deepEqual(response_data(api_response), {x: 1})
 			assert.equal(page_globals.csrf_token, 'tok-1', 'the token is refreshed from every envelope of the page\'s own session')
+		})
+	})
+
+	it('P2-26: a non-2xx JSON object resolves a FAILURE envelope that carries none of the foreign body', async function() {
+		await with_stubbed_fetch(async () => json_response({ok: true, data: {x: 1}, msg: 'all good'}, 502), async () => {
+			const api_response = await data_manager.request({body: {action: 'noop'}, retries: 1, silent_error: () => true})
+			assert.isTrue(request_failed(api_response))
+			assert.equal(api_response.error.code, CLIENT_ERROR.HTTP_STATUS)
+			assert.isFalse(api_response.ok)
+			assert.isUndefined(response_data(api_response), 'the body of a failed status is no payload')
+			assert.isUndefined(api_response.msg)
 		})
 	})
 

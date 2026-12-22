@@ -566,6 +566,7 @@ describe.if(DB_READY)('tool_export media ZIP — built on the server, authorized
 		recSymlink = await newRecord(sb.userA, sb.projectOfA);
 		planted.symDefault = plant(image, IMAGE, recSymlink, DEFAULT, imageOpts);
 		const symMaster = locationOf(image, IMAGE, recSymlink, MASTER, imageOpts);
+		planted.symMaster = { relativePath: symMaster.relativePath, bytes: '' };
 		mkdirSync(dirname(symMaster.absolutePath), { recursive: true });
 		symlinkSync(outsideFile, symMaster.absolutePath);
 		createdFiles.push(symMaster.absolutePath);
@@ -847,9 +848,7 @@ describe.if(DB_READY)('tool_export media ZIP — built on the server, authorized
 		expect(reasonOf(planted.pdfWeb!.relativePath)).toEqual(['not_authorized']);
 		// E: traversal + symlink
 		expect(reasonOf(outsideFile)).toEqual(['invalid_path']);
-		expect(reasonOf(locationOf(image, IMAGE, recSymlink, MASTER, imageOpts).relativePath)).toEqual([
-			'invalid_path',
-		]);
+		expect(reasonOf(planted.symMaster!.relativePath)).toEqual(['invalid_path']);
 		// F: crafted name of A's record / unparseable name in a nested column
 		expect(reasonOf('/elsewhere/')).toEqual(['not_in_record']);
 		expect(reasonOf('cdn.example.test/foo.jpg')).toEqual(['unidentified']);

@@ -309,16 +309,16 @@ describe('staged files — listing, deletion, confinement (WC-078)', () => {
 		writeFileSync(join(stagingDir(USER, KEY, ROOT), '0-pending.jpg.blob'), 'x');
 		writeFileSync(join(stagingDir(USER, KEY, ROOT), 'pending.jpg.assembling'), 'x');
 
-		const { listStagedFiles } = await import('../../src/core/media/ingest/staged_files.ts');
-		const listed = listStagedFiles(USER, KEY, ROOT);
+		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
+		const listed = stagedFilesTest.listStagedFiles(USER, KEY, ROOT);
 		expect(listed.map((f) => f.name)).toEqual(['listed.jpg']);
 		expect(listed[0]?.url).toBe('/dedalo/upload_tmp/staged_kd/listed.jpg');
 		expect(listed[0]?.size).toBeGreaterThan(0);
 	});
 
 	test('a staging dir that does not exist lists as empty, not as an error', async () => {
-		const { listStagedFiles } = await import('../../src/core/media/ingest/staged_files.ts');
-		expect(listStagedFiles(USER, 'never_created', ROOT)).toEqual([]);
+		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
+		expect(stagedFilesTest.listStagedFiles(USER, 'never_created', ROOT)).toEqual([]);
 	});
 
 	test.if(HAVE_MAGICK)('deleting removes the file; a second delete is a no-op', async () => {
@@ -647,8 +647,8 @@ describe('join rejection quarantines the transfer instead of deleting it', () =>
 		expect(readFileSync(join(upDir, 'rejected.master.jpg'))).toEqual(Buffer.from(pdf));
 		// Nothing was staged as an importable file, though: a refused upload must not
 		// become a row anything can ingest.
-		const { listStagedFiles } = await import('../../src/core/media/ingest/staged_files.ts');
-		expect(listStagedFiles(USER, KEY, ROOT)).toEqual([]);
+		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
+		expect(stagedFilesTest.listStagedFiles(USER, KEY, ROOT)).toEqual([]);
 
 		// The read side: a quarantined transfer is discoverable with its reason.
 		const quarantined = listQuarantinedUploads(USER, KEY, ROOT);

@@ -104,53 +104,57 @@ bun install --frozen-lockfile --cwd publication/server_api/v2 || pubapi_rc=$?
 # '(' in a section comment silently truncated the hermetic array at 21 of its 41
 # entries for three weeks.
 # ---------------------------------------------------------------------------
+# BEGIN GENERATED — engineering/tripwires.json · regenerate: bun run tripwires:gen
 DB_TIER_TRIPWIRES=(
+	test/unit/sql_confinement_tripwire.test.ts
+	test/unit/proxy_trust_peer_native.test.ts
+	test/unit/edge_routes_native.test.ts
+	test/unit/media_thumb_census_tripwire.test.ts
 	test/unit/concurrency_interleave.test.ts
-	test/unit/account_revocation_native.test.ts
-	test/unit/bulk_process_id_tripwire.test.ts
-	test/unit/client_idempotency_tripwire.test.ts
 	test/unit/client_page_globals_census.test.ts
+	test/unit/remove_sentinel_native.test.ts
+	test/unit/tool_lossless_writeback_tethers_native.test.ts
 	test/unit/consultation_only_sections_tripwire.test.ts
-	test/unit/csv_parser_conformance_native.test.ts
-	test/unit/dbread_role_tripwire.test.ts
-	test/unit/dd128_write_census_tripwire.test.ts
+	test/unit/tm_mode_retired_tripwire.test.ts
+	test/unit/root_user_hidden_tripwire.test.ts
+	test/unit/test3_canonical_fixture.test.ts
+	test/unit/info_widget_registry_tripwire.test.ts
 	test/unit/delete_inverse_lost_update_native.test.ts
 	test/unit/duplicate_record_dataframe_native.test.ts
 	test/unit/dataframe_delete_policy_native.test.ts
-	test/unit/error_taxonomy_tripwire.test.ts
-	test/unit/feature_crawl_tripwire.test.ts
-	test/unit/export_gate_b_native.test.ts
-	test/unit/external_degradation_tripwire.test.ts
-	test/unit/external_egress_tripwire.test.ts
-	test/unit/external_isolation_tripwire.test.ts
-	test/unit/external_search_target_tripwire.test.ts
-	test/unit/external_write_refusal_tripwire.test.ts
-	test/unit/frontier_class_native.test.ts
-	test/unit/info_widget_registry_tripwire.test.ts
+	test/unit/tm_lang_slice_restore_native.test.ts
+	test/unit/csv_parser_conformance_native.test.ts
 	test/unit/ingest_encoding_tripwire.test.ts
-	test/unit/matrix_index_asset_policy_agreement.test.ts
-	test/unit/remove_sentinel_native.test.ts
-	test/unit/marc_identity_native.test.ts
-	test/unit/media_thumb_census_tripwire.test.ts
-	test/unit/root_user_hidden_tripwire.test.ts
+	test/unit/write_lang_provenance_native.test.ts
+	test/unit/bulk_process_id_tripwire.test.ts
+	test/unit/export_gate_b_native.test.ts
 	test/unit/search_path_acl_native.test.ts
-	test/unit/sql_confinement_tripwire.test.ts
+	test/unit/frontier_class_native.test.ts
+	test/unit/client_idempotency_tripwire.test.ts
+	test/unit/matrix_index_asset_policy_agreement.test.ts
 	test/unit/temporal_instance_tripwire.test.ts
-	test/unit/test3_canonical_fixture.test.ts
+	test/unit/tools_cache_invalidation.test.ts
+	test/unit/feature_crawl_tripwire.test.ts
+	test/unit/external_isolation_tripwire.test.ts
+	test/unit/external_egress_tripwire.test.ts
+	test/unit/external_degradation_tripwire.test.ts
+	test/unit/external_write_refusal_tripwire.test.ts
+	test/unit/external_search_target_tripwire.test.ts
+	test/unit/error_taxonomy_tripwire.test.ts
+	test/unit/test_tld_ontology_gate.test.ts
 	test/unit/test_db_marker_tripwire.test.ts
 	test/unit/test_media_root_tripwire.test.ts
 	test/unit/test_rag_db_tripwire.test.ts
-	test/unit/test_tld_ontology_gate.test.ts
-	test/unit/tm_lang_slice_restore_native.test.ts
-	test/unit/tm_mode_retired_tripwire.test.ts
-	test/unit/tools_cache_invalidation.test.ts
-	test/unit/write_lang_provenance_native.test.ts
+	test/unit/dbread_role_tripwire.test.ts
+	test/unit/account_revocation_native.test.ts
+	test/unit/dd128_write_census_tripwire.test.ts
+	test/unit/marc_identity_native.test.ts
 	test/unit/write_obligations_native.test.ts
-	test/unit/tool_lossless_writeback_tethers_native.test.ts
 	test/unit/value_law_agreement_native.test.ts
 	test/unit/reconcile_registry_native.test.ts
 	test/unit/restore_door_native.test.ts
 	test/unit/unpublish_debt_native.test.ts
+	test/unit/diffusion_service_name_native.test.ts
 	test/unit/suite_mariadb_target_native.test.ts
 	test/unit/shard_mariadb_sweep_native.test.ts
 	test/unit/diffusion_frontier_scope_native.test.ts
@@ -171,7 +175,6 @@ DB_TIER_TRIPWIRES=(
 	test/unit/search_alias_sink_native.test.ts
 	test/unit/dd_ontology_identifier_grammar_native.test.ts
 	test/unit/dd_ontology_grammar_migration_native.test.ts
-	test/unit/ontology_state_identifier_grammar_native.test.ts
 	test/unit/diffusion_target_fence_native.test.ts
 	test/unit/diffusion_resume_ledger_native.test.ts
 	test/unit/diffusion_frontier_replay.test.ts
@@ -190,35 +193,19 @@ DB_TIER_TRIPWIRES=(
 	test/unit/duplicate_record_media_verdict_native.test.ts
 	test/unit/portal_locator_door_native.test.ts
 	test/unit/ai_spend_budget_native.test.ts
-	test/unit/install_tld_provenance_native.test.ts
-	test/unit/ontology_registry_row_native.test.ts
-	test/unit/machine_name_outcome_native.test.ts
-	test/unit/machine_name_native.test.ts
-	test/unit/ontology_node_staged_config_native.test.ts
-	test/unit/machine_name_classification_native.test.ts
 	test/unit/machine_name_rung_ratchet_native.test.ts
-	test/unit/machine_name_reconcile_native.test.ts
-	test/unit/ontology_dependencies_native.test.ts
-	test/unit/install_hierarchy_dependencies_native.test.ts
 	test/unit/change_plan_write_door_native.test.ts
 	test/unit/import_create_door_native.test.ts
-	test/unit/install_ontology_door_native.test.ts
-	test/unit/boot_marker_native.test.ts
 	test/unit/client_page_doors_native.test.ts
-	test/unit/search_related_page_window_native.test.ts
-	test/unit/related_scope_equivalence_native.test.ts
-	test/unit/filter_projects_membership_native.test.ts
-	test/unit/filter_projects_scope_native.test.ts
 	test/unit/term_by_tipo_label_guard.test.ts
-	test/unit/ontology_model_rules_native.test.ts
 	test/unit/ontology_model_rules_shipped_tripwire.test.ts
-	test/unit/datalist_projects_scope_native.test.ts
-	test/unit/datalist_record_filter_native.test.ts
+	test/unit/boot_marker_native.test.ts
 	test/unit/security_cache_generation_native.test.ts
 	test/unit/secret_value_never_raw_native.test.ts
 	test/unit/data_cache_generation_native.test.ts
 	test/unit/scope_records_native.test.ts
 )
+# END GENERATED
 
 # ── THE STAGES ARE INDEPENDENT ───────────────────────────────────────────────
 #
@@ -306,7 +293,7 @@ if [ -n "${DEDALO_CI_UNIT_RECORD_OUT:-}" ]; then
 	record_args=''
 	[ "${DEDALO_CI_UNIT_RECORD_ALLOW:-0}" != 1 ] || record_args=--allow-regression
 	[ -z "${DEDALO_CI_UNIT_RECORD_NEW:-}" ] || record_args="--record-new ${DEDALO_CI_UNIT_RECORD_NEW}"
-	# shellcheck disable=SC2086 # empty → no argument; a file list → one argument per file
+	# shellcheck disable=SC2086 # unquoted on purpose: an empty value passes no argument; a file list → one argument per file
 	bun run scripts/unit_baseline.ts $record_args || record_rc=$?
 	[ "$record_rc" -eq 0 ] || { echo "== db_tier: RED in the unit-baseline recording (exit $record_rc) — nothing copied out"; tier_status=1; }
 	[ "$record_rc" -ne 0 ] || cp engineering/unit_baseline.json "$DEDALO_CI_UNIT_RECORD_OUT/unit_baseline.json"
@@ -337,7 +324,7 @@ if [ -n "${DEDALO_CI_PARITY_RECORD_OUT:-}" ]; then
 	echo "== db_tier: RECORDING engineering/parity_baseline.json (ci:local --record-parity-baseline)"
 	precord_args=''
 	[ "${DEDALO_CI_PARITY_RECORD_ALLOW:-0}" != 1 ] || precord_args=--allow-regression
-	# shellcheck disable=SC2086 # empty → no argument
+	# shellcheck disable=SC2086 # unquoted on purpose: an empty value passes no argument
 	bun run scripts/parity_baseline.ts $precord_args || parity_rc=$?
 	[ "$parity_rc" -ne 0 ] || cp engineering/parity_baseline.json "$DEDALO_CI_PARITY_RECORD_OUT/parity_baseline.json"
 else

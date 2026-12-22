@@ -32,6 +32,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isValidName } from '../security/name_grammar.ts';
 
 /**
  * The channel the installed archive was offered on (code_manifest.ts) — the
@@ -107,7 +108,7 @@ function requiredStampFields(
 	raw: Record<string, unknown>,
 ): { digest: string; channel: InstallChannel } | null {
 	const { digest, channel } = raw;
-	if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return null;
+	if (typeof digest !== 'string' || !isValidName('sha256Hex', digest)) return null;
 	if (!isInstallChannel(channel)) return null;
 	return { digest, channel };
 }

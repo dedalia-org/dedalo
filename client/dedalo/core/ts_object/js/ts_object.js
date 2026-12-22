@@ -592,8 +592,8 @@ ts_object.prototype.get_node_data = async function() {
 		}
 
 		// Validate response structure
-		if (!api_response || typeof api_response !== 'object') {
-			throw new Error("Invalid API response format");
+		if (request_failed(api_response)) {
+			throw api_response.error;
 		}
 
 		const node_data = response_data(api_response)
@@ -1625,16 +1625,7 @@ ts_object.prototype.add_child = async function() {
 			console.log('[ts_object.add_child] response', api_response)
 		}
 
-		if (!api_response) {
-
-			// no answer at all (the transport always resolves an envelope, so this
-			// is a caller/programming fault rather than a server one)
-			await handle_api_error(new ApiError({
-				code	: CLIENT_ERROR.BAD_RESPONSE,
-				message	: 'Error on add_child. See server log for details'
-			}), {wrapper: this.node})
-
-		}else if (request_failed(api_response)) {
+		if (request_failed(api_response)) {
 
 			// Problems found on add: the policy renders the refusal
 			await handle_api_error(api_response.error, {wrapper: this.node})

@@ -33,8 +33,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveProcessEnv, projectRoot } from '../../config/env.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { installerCommand } from '../../config/units_refresh_command.ts';
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
 import { refuseInstall } from './refuse.ts';
 import { nextLineStart, skipWhile } from './text_scan.ts';
 

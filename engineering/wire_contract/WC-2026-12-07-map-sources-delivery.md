@@ -63,3 +63,7 @@
 - **Owner action, not taken here:** numismatic installations that relied on `NUMISDATA` lose the DARE
   layer until a default is added. A DARE/ArcGIS default on the master ontology's geolocation nodes is a
   master-ontology decision (proposed, never created by code).
+
+## Addendum 2026-12-20 — symbol renamed (plan Q4.3)
+
+`SECURITY_HEADERS` in `src/core/api/static_asset.ts` is now `ENGINE_RESPONSE_HEADERS` (the proxy site's own list in `src/core/install/host/web/site.ts`, also once `SECURITY_HEADERS`, is now `PROXY_SITE_HEADERS`). The CSP getter described above is unchanged; no wire change.

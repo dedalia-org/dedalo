@@ -323,6 +323,17 @@ exactly this), then start `dedalo-ts-rollback.service`.
 `rollback_attempted:true` so neither the watchdog nor a re-fire acts on it
 again.
 
+**I4e. A restore that cannot land never blocks the next one (P1-4).**
+▢ Set up I4 (pending sentinel, failed tree live, backup whole), then make the
+restore rename fail once: e.g. `chattr +i <backup root>/backup_<stamp>` (or a
+read-only bind over the app path's parent entry), and start
+`dedalo-ts-rollback.service`.
+✅ The unit fails RED; the journal says the failed tree is back at the app
+path and the backup is whole; the sentinel still reads `status:"pending"`,
+`rollback_attempted:false`. Remove the obstacle (`chattr -i …`): the
+watchdog's next tick (or a manual start of the unit) rolls back for real —
+`state 3`, `rolled_back`, `/health` green on the old version.
+
 **I4d. A backup root the supervisor does not read is refused up front.**
 ▢ Set `DEDALO_BACKUP_PATH` in `../private/.env` to a non-default directory
 (no unit edit, no process-env override), restart, and open the update panel.

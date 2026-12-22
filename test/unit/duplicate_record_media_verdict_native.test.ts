@@ -68,7 +68,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
-import { getCounters } from '../../src/core/api/counters.ts';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
@@ -490,7 +490,7 @@ beforeAll(async () => {
 	await assertTestDatabase('duplicate_record_media_verdict_native');
 	sweep(config.media.rootPath);
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(config.media.rootPath, 'no suite media root — the preload did not arm it').not.toBeNull();
 	expect(QUALITY).toBeDefined();
 }, 60_000);

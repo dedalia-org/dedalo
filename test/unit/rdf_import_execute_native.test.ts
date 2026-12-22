@@ -2091,7 +2091,10 @@ describe.if(DB_READY)(
 			if (report.bulk_process_id !== null) bulkIds.add(report.bulk_process_id);
 			const failure = report.iris[0]?.failure;
 			expect(isDedaloError(failure) && failure.code).toBe('record.save_failed');
-			expect(report.iris[0]?.error).toContain('refused');
+			// P2-23: `error` is the error system's sentence (record.save_failed is an
+			// operator code: the registry's); the refusal's own words go to the log.
+			expect(report.iris[0]?.error).toBe('The record could not be saved');
+			expect(report.iris[0]?.error).not.toContain('refused');
 			expect([report.written, report.created, report.skipped]).toEqual([[], [], []]);
 			expect(await readMatrixRecord('matrix_activity', 'dd542', activityId)).toEqual(before);
 			// An internal fault is NOT a per-op refusal: the term created before it is gone,

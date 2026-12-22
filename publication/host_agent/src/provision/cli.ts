@@ -37,20 +37,20 @@
  */
 import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { provisionExec } from '../exec';
 import type { ProvisionIo } from './apply';
 import { apply, hostIo, lockHostProvision, observeHost, writeAtomic } from './apply';
-import { provisionExec } from '../exec';
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
-import type { AgentLayout } from './layout';
-import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
-import type { LockHandle, LockMode } from './lock';
-import { INIT_BASE, LockBusy, LockRefused, acquireInstanceLockSync, describeHolder } from './lock';
 import { STAGE_DIR_NAME } from './init/constants';
 import { credentialArgument } from './init/report';
 import { runInit } from './init/run';
+import type { AgentLayout } from './layout';
+import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
+import type { LockHandle, LockMode } from './lock';
+import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, LockRefused } from './lock';
 import type { Action, EntryType, HostState, PathFacts } from './plan';
-import { PlanRefused, ancestorsBelow, describe, plan, planReport, renderAll, trustProblem } from './plan';
+import { ancestorsBelow, describe, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
 import { DeclarationError, parseDeclaration } from './schema';
 import type { Sibling, SiblingIds } from './siblings';
@@ -94,7 +94,8 @@ export const INIT_VERB = 'init';
 
 /* ── the secret guard ─────────────────────────────────────────────────────────────── */
 
-export const CREDENTIAL_NAME_PATTERN = /(KEY|TOKEN|SECRET|PASSWORD)/i;
+// SEC7-198: align credential pattern with init/report.ts (include PASS/PWD/AUTH/COOKIE/CREDENTIAL).
+export const CREDENTIAL_NAME_PATTERN = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|AUTH|COOKIE|CREDENTIAL)/i;
 const MIN_SECRET_LENGTH = 8;
 
 /**
@@ -104,13 +105,25 @@ const MIN_SECRET_LENGTH = 8;
  */
 export function secretShapedAssignment(line: string): string | null {
   // Overlapping (a zero-width match at each word start): `Environment=SECRET=v` is also read at SECRET.
-  const assignments = /\b(?=([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"\r\n]*)"|(\S+)))/g;
+  // SEC7-198: also catch ':' assignments and any-scheme ://token@host userinfo.
+  const assignments = /\b(?=([A-Za-z_][A-Za-z0-9_]*)\s*[=:]\s*(?:"((?:\\.|[^"\\\r\n])*)"|(\S+)))/g;
   for (const match of line.matchAll(assignments)) {
     const key = match[1] ?? '';
     if (!CREDENTIAL_NAME_PATTERN.test(key)) continue;
-    if (secretValue(match[2] ?? match[3] ?? '')) return key;
+    const val = match[2] ?? match[3] ?? '';
+    if ((key === 'LoadCredential' || key === 'LoadCredentialEncrypted') && /^[A-Za-z0-9._-]+:\//.test(val)) {
+      continue;
+    }
+    if (secretValue(val)) return key;
   }
-  return secretShapedDirective(line);
+  const directive = secretShapedDirective(line);
+  if (directive !== null) return directive;
+  for (const match of line.matchAll(/[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\s/@]+)@/g)) {
+    const userinfo = match[1] ?? '';
+    const token = userinfo.includes(':') ? userinfo.slice(userinfo.indexOf(':') + 1) : userinfo;
+    if (secretValue(token)) return 'URL_USERINFO';
+  }
+  return null;
 }
 
 /** A value the guard refuses: 8+ characters, no whitespace, not a path, not the fragment's placeholder. */
@@ -524,7 +537,10 @@ function isFilesystemAction(action: Action): boolean {
     action.op === 'write' ||
     action.op === 'chown' ||
     action.op === 'chmod' ||
-    action.op === 'append-only'
+    action.op === 'append-only' ||
+    // Unvalidated junk removals (e.g. planted directories in sticky contrib/) must run before writes
+    // so a reserved file path colliding with a planted directory is cleared before writeAtomic.
+    (action.op === 'remove' && action.validator === undefined)
   );
 }
 

@@ -73,6 +73,10 @@ import {
 	supersedeOwedUnpublishesOnPublish,
 } from '../core/diffusion_bridge/diffusion_delete.ts';
 import { DedaloError, isDedaloError, logError, toErrorBody } from '../core/errors/index.ts';
+import { reportDegraded } from '../core/errors/swallow.ts';
+import { emit } from '../core/log/emit.ts';
+import { resolveLivePrincipal } from '../core/security/live_principal.ts';
+import { getPermissions, resolvePrincipal } from '../core/security/permissions.ts';
 import {
 	assertPublishableElement,
 	EXCLUSION_KEY,
@@ -449,35 +453,89 @@ async function writeRemovalLedger(ledger: RemovalLedger): Promise<void> {
  * show it public again; a duplicate 'published' row is accepted (owner,
  * 2026-12-13).
  */
+async function tryReplayRemovalLedgers(
+	removals: readonly RemovalLedger[],
+	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
+): Promise<{ acquired: boolean } | null> {
+	try {
+		return await fence(async () => {
+			for (const ledger of removals) await writeRemovalLedger(ledger);
+		});
+	} catch (error) {
+		reportDegraded('diffusion.runner', 'removal_ledger_replay_failed', error);
+		return null;
+	}
+}
+
+async function tryReplayPublicationLedgers(
+	publications: readonly PublicationLedger[],
+	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
+	stillPresent: (sectionTipo: string, sectionIds: number[]) => Promise<Set<string>>,
+): Promise<{ acquired: boolean } | null> {
+	try {
+		return await fence(async () => {
+			for (const ledger of publications) {
+				const present = await stillPresent(ledger.sectionTipo, ledger.published);
+				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
+				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
+			}
+		});
+	} catch (error) {
+		reportDegraded('diffusion.runner', 'publication_ledger_replay_failed', error);
+		return null;
+	}
+}
+
 export async function replayTargetLedgers(
 	ledgers: readonly TargetLedger[],
 	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
 	stillPresent: (sectionTipo: string, sectionIds: number[]) => Promise<Set<string>>,
-): Promise<void> {
-	if (ledgers.length === 0) return;
+): Promise<{ replayed: true } | { replayed: false; error: string }> {
+	if (ledgers.length === 0) return { replayed: true };
 	const removals = ledgers.filter((ledger) => ledger.kind === 'removal');
 	const publications = ledgers.filter((ledger) => ledger.kind === 'publication');
 	const pending = removals.reduce((sum, ledger) => sum + ledger.pending.length, 0);
 	const confirmed = removals.reduce((sum, ledger) => sum + ledger.confirmed.length, 0);
 	const published = publications.reduce((sum, ledger) => sum + ledger.published.length, 0);
 	const lost = `a failed unit's target ledger was NOT replayed (${pending} pending, ${confirmed} confirmed, ${published} published)`;
-	try {
-		const outcome = await fence(async () => {
-			for (const ledger of ledgers) {
-				if (ledger.kind === 'removal') {
-					await writeRemovalLedger(ledger);
-					continue;
-				}
-				const present = await stillPresent(ledger.sectionTipo, ledger.published);
-				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
-				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
-			}
-		});
-		if (!outcome.acquired)
-			console.error(`[diffusion runner] ${lost}: the target fence was not acquired`);
-	} catch (error) {
-		console.error(`[diffusion runner] ${lost}:`, error);
+	// SEC7-062: isolate RemovalLedger and PublicationLedger in separate fence() units
+	// so a throwing stillPresent/writePublicationLedger can NEVER roll back unpublish_pending debt.
+	let acquiredAny = true;
+	let errorMsg: string | null = null;
+	if (removals.length > 0) {
+		const remOutcome = await tryReplayRemovalLedgers(removals, fence);
+		if (remOutcome === null) {
+			acquiredAny = false;
+			errorMsg = `${lost}: removal replay failed`;
+		} else if (!remOutcome.acquired) {
+			acquiredAny = false;
+			errorMsg = `${lost}: the target fence was not acquired for removal ledger`;
+			emit({
+				severity: 'error',
+				subsystem: 'diffusion.runner',
+				event: 'target_ledger_replay_skipped',
+				fields: { msg: errorMsg },
+			});
+		}
 	}
+	if (publications.length > 0) {
+		const pubOutcome = await tryReplayPublicationLedgers(publications, fence, stillPresent);
+		if (pubOutcome === null) {
+			acquiredAny = false;
+			if (errorMsg === null) errorMsg = `${lost}: publication replay failed`;
+		} else if (!pubOutcome.acquired) {
+			acquiredAny = false;
+			const msg = `${lost}: the target fence was not acquired for publication ledger`;
+			if (errorMsg === null) errorMsg = msg;
+			emit({
+				severity: 'error',
+				subsystem: 'diffusion.runner',
+				event: 'target_ledger_replay_skipped',
+				fields: { msg },
+			});
+		}
+	}
+	return acquiredAny ? { replayed: true } : { replayed: false, error: errorMsg ?? lost };
 }
 
 /**
@@ -523,6 +581,141 @@ export async function removeOrLedgerDebt(
 			`${section.sectionTipo} ${removal.unconfirmed.sectionIds.length} record(s) not fully unpublished: ${removal.unconfirmed.reason} — ledgered pending for the retry queue`,
 		);
 	await writeTargetLedger(ledger);
+}
+
+/**
+ * DIFF-01 / SEC7-001 / SEC7-051: re-derive the enqueuing principal at execution
+ * time and re-verify live section grant + global-admin status for
+ * skip_publication_state_check.
+ */
+async function resolveAuthorizedOwner(job: DiffusionJobRow): Promise<{
+	ownerPrincipal: Awaited<ReturnType<typeof resolvePrincipal>> | undefined;
+	skipPublicationStateCheck: boolean;
+}> {
+	const options = job.spec.options as { skip_publication_state_check?: unknown };
+	const ownerId = job.owner_user_id;
+	const ownerPrincipal =
+		ownerId === -1
+			? await resolvePrincipal(-1)
+			: ownerId > 0
+				? await resolveLivePrincipal(ownerId, 'diffusion.runner')
+				: undefined;
+	if (ownerPrincipal !== undefined) {
+		const primaryGrant = await getPermissions(
+			ownerPrincipal,
+			job.spec.section_tipo,
+			job.spec.section_tipo,
+		);
+		if (primaryGrant < 1) {
+			throw new DedaloError('perm.denied', {
+				message: `diffusion.runner: owner ${ownerId} no longer holds read grant on ${job.spec.section_tipo}`,
+				coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
+			});
+		}
+		if (options.skip_publication_state_check === true && !ownerPrincipal.isGlobalAdmin) {
+			throw new DedaloError('perm.denied', {
+				message: `diffusion.runner: owner ${ownerId} is no longer global admin; refusing skip_publication_state_check`,
+				coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
+			});
+		}
+	}
+	return {
+		ownerPrincipal,
+		skipPublicationStateCheck:
+			options.skip_publication_state_check === true &&
+			(ownerPrincipal === undefined || ownerPrincipal.isGlobalAdmin),
+	};
+}
+
+/** Finish a publication run with its consolidated artifacts and final job record. */
+async function finalizeClosedRun(
+	lease: JobLease,
+	plan: { target: { kind: string }; format: string },
+	summary: WriterRunSummary,
+	errors: string[],
+): Promise<void> {
+	const allErrors = [...errors, ...summary.errors];
+	const { tables, fileResultFields } =
+		plan.target.kind === 'files'
+			? await consolidatedFileResults(summary.tables, plan.format)
+			: { tables: summary.tables, fileResultFields: {} };
+	await clearRunLedger(lease);
+	await finishJob(lease, 'completed', {
+		ok: true,
+		msg:
+			allErrors.length === 0
+				? 'OK. Request done'
+				: `Partial success: ${allErrors.length} error(s) — see errors`,
+		tables,
+		errors: persistedErrorLines(errors, summary.errors),
+		...fileResultFields,
+	});
+}
+
+/** Mark publishing records absent from `present` (or all when `present` is null) as vanished. */
+function collectVanishedRecords(
+	publishing: ReturnType<typeof publishedRecordsOf>,
+	present: Set<string> | null,
+	vanished: Set<string>,
+	unpublishIds: (number | string)[],
+): void {
+	for (const record of publishing) {
+		const key = String(record.sectionId);
+		if (present !== null && present.has(key)) continue;
+		vanished.add(key);
+		unpublishIds.push(record.sectionId);
+	}
+}
+
+/**
+ * Revalidate publishing records against the archive under the target fence:
+ * records deleted while waiting (or whose table lookup returned null, SEC7-062)
+ * are moved to unpublishIds and filtered from rows and rdf documents.
+ */
+async function revalidateBatchRecords(
+	batch: ResolvedBatch,
+	getMatrixTableFromTipo: (sectionTipo: string) => Promise<string | null>,
+	existingSectionIds: (
+		table: string,
+		sectionTipo: string,
+		ids: (number | string)[],
+	) => Promise<Set<string>>,
+): Promise<{
+	rows: ResolvedBatch['rows'];
+	documents: NonNullable<ResolvedBatch['graphs']>;
+	unpublishIds: (number | string)[];
+	publishing: ReturnType<typeof publishedRecordsOf>;
+	vanished: Set<string>;
+	unpublishSet: Set<string>;
+}> {
+	let rows = batch.rows;
+	const unpublishIds: (number | string)[] = [...batch.unpublishIds];
+	const publishing = publishedRecordsOf(batch);
+	const vanished = new Set<string>();
+	if (publishing.length > 0) {
+		const table = await getMatrixTableFromTipo(batch.section.sectionTipo);
+		// SEC7-062: fail closed when matrix table lookup returns null (treat as vanished, never publish).
+		const present =
+			table === null
+				? null
+				: await existingSectionIds(
+						table,
+						batch.section.sectionTipo,
+						publishing.map((record) => record.sectionId),
+					);
+		collectVanishedRecords(publishing, present, vanished, unpublishIds);
+		if (vanished.size > 0) rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
+	}
+	// Ensure withdrawn/vanished ids are never written in the same batch.
+	const unpublishSet = new Set(unpublishIds.map(String));
+	if (unpublishSet.size > 0) {
+		rows = rows.filter((row) => !unpublishSet.has(String(row.sectionId)));
+	}
+	const documents = (batch.graphs ?? []).filter(
+		(document) =>
+			!vanished.has(String(document.sectionId)) && !unpublishSet.has(String(document.sectionId)),
+	);
+	return { rows, documents, unpublishIds, publishing, vanished, unpublishSet };
 }
 
 /** The real publication pipeline. */
@@ -669,18 +862,8 @@ async function runPublicationJob(
 			return;
 		}
 
-		const options = job.spec.options as {
-			levels?: unknown;
-			skip_publication_state_check?: unknown;
-		};
-		// DIFF-01: re-derive the enqueuing principal so the primary selection honors
-		// their projects filter (a non-admin publishes only in-scope records). Only
-		// a concrete user (real id, or superuser -1 = unscoped) is resolved; a
-		// system/unknown owner (id <= 0 and not -1) stays unscoped as before.
-		const { resolvePrincipal } = await import('../core/security/permissions.ts');
-		const ownerId = job.owner_user_id;
-		const ownerPrincipal =
-			ownerId === -1 || ownerId > 0 ? await resolvePrincipal(ownerId) : undefined;
+		const options = job.spec.options as { levels?: unknown };
+		const { ownerPrincipal, skipPublicationStateCheck } = await resolveAuthorizedOwner(job);
 		const batches = resolvePublication(plan, {
 			sectionTipo: job.spec.section_tipo,
 			// Sanitized at enqueue (sanitizeClientSqo) — stored as plain jsonb,
@@ -689,7 +872,7 @@ async function runPublicationJob(
 			runStartedAt,
 			afterSectionId,
 			batchSize: batchRecords(),
-			skipPublicationStateCheck: options.skip_publication_state_check === true,
+			skipPublicationStateCheck,
 			maxLevels: Number(options.levels) > 0 ? Number(options.levels) : undefined,
 			principal: ownerPrincipal,
 			...(resume !== undefined ? { resume } : {}),
@@ -735,48 +918,41 @@ async function runPublicationJob(
 			const unit = await fenced(async () => {
 				// ── TARGET PHASE ── revalidate under the lock: a record deleted from
 				// the archive while this batch waited is unpublished, never written.
-				let rows = batch.rows;
-				const unpublishIds = [...batch.unpublishIds];
-				const publishing = publishedRecordsOf(batch);
-				const vanished = new Set<string>();
-				if (publishing.length > 0) {
-					const table = await getMatrixTableFromTipo(batch.section.sectionTipo);
-					if (table !== null) {
-						const present = await existingSectionIds(
-							table,
-							batch.section.sectionTipo,
-							publishing.map((record) => record.sectionId),
-						);
-						for (const record of publishing) {
-							const key = String(record.sectionId);
-							if (present.has(key)) continue;
-							vanished.add(key);
-							unpublishIds.push(record.sectionId);
-						}
-						if (vanished.size > 0)
-							rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
-					}
-				}
-				// rdf: one document per published record (ResolvedBatch.graphs), the
-				// same vanished-record filter as rows.
-				const documents = (batch.graphs ?? []).filter(
-					(document) => !vanished.has(String(document.sectionId)),
-				);
+				const { rows, documents, unpublishIds, publishing, vanished, unpublishSet } =
+					await revalidateBatchRecords(batch, getMatrixTableFromTipo, existingSectionIds);
 				if (documents.length > 0 && session.writeGraphs === undefined) {
 					throw new DedaloError('internal.invariant', {
 						message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
 					});
 				}
+				// SEC7-001 / SEC7-004 / SEC7-010: RETRACTIONS FIRST!
+				// Withdrawals/deletions MUST execute and enter `survivors` strictly
+				// BEFORE writeRows/writeGraphs so a sibling row's publish failure
+				// (e.g. errno 1406/1264/1366) can never leave withdrawn records live
+				// with zero durable dd1758 unpublish_pending debt.
+				if (unpublishIds.length > 0) {
+					await removeOrLedgerDebt(session, batch.section, unpublishIds, {
+						elementTipo: job.spec.diffusion_element_tipo,
+						userId: job.owner_user_id,
+						errorLines: batchErrorLines,
+						survivors,
+					});
+				}
 				// THE PUBLICATION LEDGER of what the target holds (PublicationLedger). Its
-				// debt bound is read BEFORE the target is touched, under the lock: debt
-				// written after it is never this publication's to settle (review round 2 #2).
+				// debt bound is read right BEFORE writes touch the target (and after
+				// unpublishIds above settled), under the lock: debt written after it is
+				// never this publication's to settle (review round 2 #2).
 				const publication: PublicationLedger = {
 					kind: 'publication',
 					sectionTipo: batch.section.sectionTipo,
 					elementTipo: job.spec.diffusion_element_tipo,
 					userId: job.owner_user_id,
 					published: publishing
-						.filter((record) => !vanished.has(String(record.sectionId)))
+						.filter(
+							(record) =>
+								!vanished.has(String(record.sectionId)) &&
+								!unpublishSet.has(String(record.sectionId)),
+						)
 						.map((record) => Number(record.sectionId)),
 					logged: isPrimary,
 					debtUpTo: 0,
@@ -804,17 +980,9 @@ async function runPublicationJob(
 						if (session.writeGraphs !== undefined)
 							await session.writeGraphs(batch.section, documents);
 					});
-				// What the target now holds is kept BEFORE anything else can fail (the
-				// removal below included): a unit that cannot commit replays it.
+				// What the target now holds is kept BEFORE anything else can fail:
+				// a unit that cannot commit replays it.
 				if (publication.published.length > 0) survivors.push(publication);
-				if (unpublishIds.length > 0) {
-					await removeOrLedgerDebt(session, batch.section, unpublishIds, {
-						elementTipo: job.spec.diffusion_element_tipo,
-						userId: job.owner_user_id,
-						errorLines: batchErrorLines,
-						survivors,
-					});
-				}
 				// ── TARGET LEDGER ── the dd1758 rows of what the target phase COMMITTED
 				// (MariaDB autocommit, files) — the ledger follows the target (owner,
 				// 2026-12-13): written BEFORE the savepoint below, so a failing tail never
@@ -896,16 +1064,18 @@ async function runPublicationJob(
 			}).catch(async (error: unknown) => {
 				trackErrors(batchErrorLines); // the runner is alive to tell them: `[]` means none
 				// No shouldStop: a cancel must not drop the ledger of what the target already holds.
-				await replayTargetLedgers(
+				const replay = await replayTargetLedgers(
 					survivors,
 					(work) => withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
 					async (sectionTipo, sectionIds) => {
 						const table = await getMatrixTableFromTipo(sectionTipo);
+						// SEC7-062: fail closed when table lookup returns null (do not claim records are present).
 						return table === null
-							? new Set(sectionIds.map(String))
+							? new Set<string>()
 							: existingSectionIds(table, sectionTipo, sectionIds);
 					},
 				);
+				if (!replay.replayed) trackError(replay.error);
 				throw error;
 			});
 			if (tailFailure !== null) {
@@ -940,33 +1110,7 @@ async function runPublicationJob(
 				},
 			};
 			const summary = await session.close(context);
-			const allErrors = [...errors, ...summary.errors];
-
-			// File runs: writers append consolidated artifacts as prefixed
-			// zero-count table entries (see writers/rdf.ts CONSOLIDATED_* docs) —
-			// lift them into the client result fields the final SSE chunk renders
-			// (consolidated_files / diffusion_data, old engine index.ts:529-563;
-			// projected by jobs/sse.ts progressDataFromJob finish-parity).
-			const { tables, fileResultFields } =
-				plan.target.kind === 'files'
-					? await consolidatedFileResults(summary.tables, plan.format)
-					: { tables: summary.tables, fileResultFields: {} };
-
-			// The ledger ends with the run (fenced: before the terminal transition).
-			await clearRunLedger(lease);
-			// A completed job is a SUCCESS record even with per-record diagnostic
-			// lines: `ok:true` + `errors` (the report model reads `errors.length`
-			// for its "partial" verdict); a FAILURE record is `ok:false` + `error`.
-			await finishJob(lease, 'completed', {
-				ok: true,
-				msg:
-					allErrors.length === 0
-						? 'OK. Request done'
-						: `Partial success: ${allErrors.length} error(s) — see errors`,
-				tables,
-				errors: persistedErrorLines(errors, summary.errors),
-				...fileResultFields,
-			});
+			await finalizeClosedRun(lease, plan, summary, errors);
 		});
 		if (!closed.acquired) await finishCancelled();
 	} catch (error) {

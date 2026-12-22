@@ -69,7 +69,10 @@
  * Registered in engineering/TRIPWIRES.md + scripts/verify.ts.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
 	BASELINE_PATH,
 	CORPUS_FLOOR,
@@ -77,6 +80,7 @@ import {
 	FIX_COMMAND,
 	formatDrift,
 	loadBaseline,
+	loadBaselineIfPresent,
 } from '../../scripts/error_throw_baseline.ts';
 import {
 	census,
@@ -273,5 +277,37 @@ describe('error_throw ratchet — zero-tier prefixes (plan §3 P3 exit)', () => 
 			`ZERO-TIER VIOLATION — these prefixes must hold ZERO untyped throws (${ZERO_TIER.join(', ')}). ${WHY} Every remaining site here must throw a registered code; no baseline entry may excuse it.\n${formatDrift({ ...DRIFT, regressions: [], stale: [], summary: [], vacuity: [] })}`,
 		).toEqual([]);
 		expect(ZT_TOTAL).toBe(0);
+	});
+});
+
+/** P3-17 — the loader's three states, on planted files (never the committed artifact). */
+describe('P3-17: a corrupt baseline is refused, never read as absent', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'p3_17_'));
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	const plant = (name: string, text: string): string => {
+		const path = join(dir, name);
+		writeFileSync(path, text);
+		return path;
+	};
+	test('absent reads as null — the first run, the only state a writer may mint from', () => {
+		expect(loadBaselineIfPresent(join(dir, 'absent.json'))).toBeNull();
+	});
+	test('a file that does not parse is CORRUPT (a conflict marker, a truncated write)', () => {
+		expect(() => loadBaselineIfPresent(plant('truncated.json', '{"files": {'))).toThrow(
+			/CORRUPT \(not valid JSON/,
+		);
+		expect(() =>
+			loadBaselineIfPresent(plant('conflict.json', '<<<<<<< HEAD\n{}\n=======\n')),
+		).toThrow(/CORRUPT/);
+	});
+	test('a file of the wrong shape is CORRUPT', () => {
+		expect(() => loadBaselineIfPresent(plant('shape.json', '[]'))).toThrow(/CORRUPT \(malformed/);
+	});
+	test('control: a well-formed baseline reads', () => {
+		expect(
+			loadBaselineIfPresent(
+				plant('valid.json', '{"files":{"a.ts":1},"summary":{"files":1,"total":1}}'),
+			),
+		).not.toBeNull();
 	});
 });

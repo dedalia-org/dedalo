@@ -72,6 +72,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
+import { REGISTRY } from '../../scripts/baselines_bank.ts';
 import {
 	ADVISORY_REASON_MIN_WORDS,
 	type Baseline as AdvisoryBaseline,
@@ -83,7 +84,9 @@ import {
 } from '../../scripts/ci/audit.ts';
 import {
 	appendLedger,
+	buildBaseline,
 	type ComplexityBaseline,
+	computeDrift as computeCrapDrift,
 	updateDecision as crapUpdateDecision,
 	LEDGER_BIRTH,
 	LEDGER_REASON_MIN_WORDS,
@@ -93,6 +96,12 @@ import {
 	loadBaseline,
 	readPreviousBaseline as readPreviousCrapBaseline,
 } from '../../scripts/crap_baseline.ts';
+import {
+	COMPLEXITY_CAP,
+	type FileComplexity,
+	LENGTH_CAP,
+	measureFunctions,
+} from '../../scripts/lib/complexity.ts';
 import {
 	readFlagValue,
 	THIN_REASONS,
@@ -143,9 +152,17 @@ function runGenerator(args: string[]): { exitCode: number; stderr: string; stdou
  * that my census could not see them, which is the same "the list is not the
  * corpus" defect this whole row is about. A generator is now anything that
  * writes a baseline directly OR through the shared writer.
+ *
+ * And not "spells `--update`" either (review of the Q9.1 shellcheck ratchet, 2026-12-20): a
+ * FLAGLESS writer banks by default and was invisible to that spelling. So every script a
+ * baselines_bank REGISTRY entry names as its `bank` command is a generator too — the
+ * registry is total over the committed baselines (baseline_registry_tripwire).
  */
 function generators(): { file: string; source: string }[] {
 	const found: { file: string; source: string }[] = [];
+	const banked = new Set(
+		REGISTRY.flatMap((entry) => (entry.bank?.[0] === undefined ? [] : [entry.bank[0]])),
+	);
 	for (const dir of ['scripts', 'scripts/ci'] as const) {
 		for (const rel of new Glob('*.ts').scanSync({ cwd: join(REPO_ROOT, dir) })) {
 			const file = `${dir}/${rel}`;
@@ -153,7 +170,7 @@ function generators(): { file: string; source: string }[] {
 			const writesDirectly =
 				/['"]--update['"]/.test(source) && /Bun\.write|writeFileSync/.test(source);
 			const writesViaSharedWriter = /red_baseline\.ts/.test(source);
-			if (!writesDirectly && !writesViaSharedWriter) continue;
+			if (!writesDirectly && !writesViaSharedWriter && !banked.has(file)) continue;
 			found.push({ file, source });
 		}
 	}
@@ -174,6 +191,8 @@ describe('every ratchet refuses its own laundering', () => {
 		const files = all.map((entry) => entry.file);
 		expect(files).toContain('scripts/ci/audit.ts');
 		expect(files).toContain('scripts/crap_baseline.ts');
+		// A flagless writer, found through the registry's bank command (not a spelling).
+		expect(files).toContain('scripts/shellcheck_baseline.ts');
 		// The two that delegate their write — the ones the first draft could not see.
 		expect(files).toContain('scripts/unit_baseline.ts');
 		expect(files).toContain('scripts/parity_baseline.ts');
@@ -207,20 +226,59 @@ describe('every ratchet refuses its own laundering', () => {
 		).toEqual([]);
 	});
 
-	test('the crap ratchet guards its SUMMARY counters, not only per-file maxima', () => {
+	test('the crap ratchet guards NEW debt under a listed max, not only per-file maxima (outcome, both artifact shapes)', () => {
 		// The specific hole that let +19 over-cap functions through: a new over-cap
 		// function under a file already at its frozen max moves no per-file entry.
-		const source = readFileSync(join(REPO_ROOT, 'scripts/crap_baseline.ts'), 'utf8');
-		// BOUNDED to the function body. Slicing to end-of-file let later mentions
-		// of the same identifiers satisfy this — measured: deleting the guard
-		// entirely left the assertion green.
-		const start = source.indexOf('export function raisedEntries');
-		const guard = source.slice(start, source.indexOf('\nfunction ', start));
-		expect(guard.length).toBeGreaterThan(200);
-		expect(guard, 'raisedEntries ignores summary.functionsOverCap again').toContain(
-			'functionsOverCap',
+		// Asserted on the writer's DECISION — a spelling check on raisedEntries'
+		// body stayed green over a counter loop the live artifact never reaches.
+		// LEGACY shape (no debt mass): the summary counters are the guard.
+		const legacy = (functionsOverCap: number): ComplexityBaseline => ({
+			_: '',
+			generated: '',
+			cap: COMPLEXITY_CAP,
+			root: 'src/core',
+			summary: { files: 2, functions: 9, functionsOverCap, filesOverCap: 1 },
+			ledger: [{ ...LEDGER_BIRTH }],
+			files: { 'src/core/x.ts': 20 },
+		});
+		const refusedLegacy = crapUpdateDecision(
+			{ kind: 'present', baseline: legacy(LEDGER_BIRTH.functionsOverCap) },
+			legacy(LEDGER_BIRTH.functionsOverCap + 1),
+			{ allowRegression: false, reason: null, today: '2026-12-21' },
 		);
-		expect(guard).toContain('filesOverCap');
+		expect(refusedLegacy.kind).toBe('refuse');
+		if (refusedLegacy.kind === 'refuse')
+			expect(refusedLegacy.message).toContain('functionsOverCap');
+		// LIVE shape (debt mass): the debt pack is the guard.
+		const fn = (name: string, complexity: number) => ({ name, line: 1, complexity, lines: 5 });
+		const before = buildBaseline([measureFunctions('src/core/x.ts', [fn('god', 20)])]);
+		const after = buildBaseline([
+			measureFunctions('src/core/x.ts', [fn('god', 20), fn('hidden', COMPLEXITY_CAP + 2)]),
+		]);
+		expect(after.files).toEqual(before.files);
+		const refusedLive = crapUpdateDecision(
+			{
+				kind: 'present',
+				baseline: {
+					...before,
+					ledger: [
+						{ ...LEDGER_BIRTH },
+						{
+							generated: '2026-12-20',
+							functionsOverCap: before.summary.functionsOverCap,
+							filesOverCap: before.summary.filesOverCap,
+							functionsOverLength: before.summary.functionsOverLength,
+							complexityExcess: before.summary.complexityExcess,
+							lengthExcess: before.summary.lengthExcess,
+						},
+					],
+				},
+			},
+			after,
+			{ allowRegression: false, reason: null, today: '2026-12-21' },
+		);
+		expect(refusedLive.kind).toBe('refuse');
+		if (refusedLive.kind === 'refuse') expect(refusedLive.message).toContain('debt.complexity');
 	});
 
 	test('the dependency ratchet cannot accept MORE advisories by reflex', () => {
@@ -1042,7 +1100,10 @@ describe('GATE-22 — the crap baseline carries its own history, and summary mus
 		// The value-taking flags share ONE reader.
 		expect(readFlagValue(['--baseline', '--check'], '--baseline')).toBeNull();
 		expect(readFlagValue(['--baseline=x'], '--baseline')).toBe('x');
-	});
+		// Four `bun run scripts/crap_baseline.ts` children, each scanning all of
+		// src/ and the tool servers cold (~1.3 s apiece on a desk): past the
+		// default 5 s. The work is real; the cap is sized to it.
+	}, 60000);
 
 	test('the COMMITTED baseline: born at LEDGER_BIRTH, summary equals its last ledger line and every growth is reasoned', () => {
 		const baseline = loadBaseline();
@@ -1053,5 +1114,237 @@ describe('GATE-22 — the crap baseline carries its own history, and summary mus
 			ledgerProblems(baseline),
 			'engineering/crap_complexity_baseline.json was written without the generator, its history was truncated, or its debt grew without a reason in the ledger. Never hand-edit it: `bun run scripts/crap_baseline.ts --update` (growth: `--allow-regression --reason "<text>"`).',
 		).toEqual([]);
+	});
+});
+
+/**
+ * GATE-22 on the LIVE shape. Since the 2026-12-20 widening the committed artifact
+ * carries the debt MASS (`debt` histograms, `lengths`, `lengthCap`), so every real
+ * `--update` runs the mass regime of raisedEntries — and the legacy fixtures above
+ * (no `debt`) never reach it. These fixtures are built the way the generator builds
+ * the artifact (buildBaseline over measureFunctions), and every assertion is an
+ * OUTCOME of the writer's decision, the drift or the ledger predicate.
+ */
+describe('GATE-22 (live shape) — the debt-carrying --update refuses new debt and makes a relocation say what moved', () => {
+	const REASON =
+		'The wire enum gained three relation kinds and the exhaustive dispatch over them grew by the same three arms; a table would hide the dispatch.';
+	const MOVE_REASON =
+		'Moved the god resolver out of a.ts into its own module n.ts unchanged, so that its callers import it directly and a.ts keeps only the wiring.';
+	const plain = { allowRegression: false, reason: null, today: '2026-12-21' };
+	const flagged = { ...plain, allowRegression: true };
+	const fn = (name: string, complexity: number, lines: number) => ({
+		name,
+		line: 1,
+		complexity,
+		lines,
+	});
+	const file = (path: string, ...functions: ReturnType<typeof fn>[]): FileComplexity =>
+		measureFunctions(path, [fn('small', 2, 5), ...functions]);
+	const C = COMPLEXITY_CAP;
+	const L = LENGTH_CAP;
+	const GOD = fn('god', C + 13, L + 50);
+	const G = fn('g', C + 3, L + 10);
+	const H = fn('h', C + 3, L + 10);
+	const frozenTree = [
+		file('src/core/zz/a.ts', GOD),
+		file('src/core/zz/g.ts', G),
+		file('src/core/zz/h.ts', H),
+	];
+	const massLine = (b: ComplexityBaseline, generated: string, reason?: string): LedgerEntry => ({
+		generated,
+		functionsOverCap: b.summary.functionsOverCap,
+		filesOverCap: b.summary.filesOverCap,
+		functionsOverLength: b.summary.functionsOverLength as number,
+		complexityExcess: b.summary.complexityExcess as number,
+		lengthExcess: b.summary.lengthExcess as number,
+		...(reason === undefined ? {} : { reason }),
+	});
+	/** A committed artifact as the generator writes it: built, then a reasoned mass line on the birth. */
+	const committed = (tree: FileComplexity[]): ComplexityBaseline => {
+		const built = buildBaseline(tree);
+		return { ...built, ledger: [{ ...LEDGER_BIRTH }, massLine(built, '2026-12-20', REASON)] };
+	};
+	const frozen = committed(frozenTree);
+	const present = { kind: 'present' as const, baseline: frozen };
+	const decide = (tree: FileComplexity[], options: typeof plain | typeof flagged) =>
+		crapUpdateDecision(present, buildBaseline(tree), options);
+	const refusal = (decision: ReturnType<typeof crapUpdateDecision>): string =>
+		decision.kind === 'refuse' ? decision.message : '(written)';
+
+	test('the planted artifact is the live shape, and passes its own checks', () => {
+		expect(frozen.debt?.complexity).toEqual({ '3': 2, '13': 1 });
+		expect(frozen.debt?.lines).toEqual({ '10': 2, '50': 1 });
+		expect(ledgerProblems(frozen)).toEqual([]);
+		expect(computeCrapDrift(frozenTree, frozen).regressions).toEqual([]);
+		expect(decide(frozenTree, plain).kind).toBe('write');
+	});
+
+	test('control: a plain SHRINK writes with no flag and no reason', () => {
+		const shrunk = [
+			file('src/core/zz/a.ts', GOD),
+			file('src/core/zz/g.ts'),
+			file('src/core/zz/h.ts', H),
+		];
+		const written = decide(shrunk, plain);
+		expect(written.kind).toBe('write');
+		if (written.kind === 'write') expect(ledgerProblems(written.baseline)).toEqual([]);
+	});
+
+	test("NEW complexity debt hidden under a listed file's max, while the mass FALLS, is refused without flag+reason (debt.complexity is the only guard)", () => {
+		// Frozen slots {13,3,3}; measured {13,5}: the 5 fits no slot. a.ts's max is
+		// unchanged, g/h drop out, both counts and the mass fall — only the debt
+		// pack sees the new over-cap function.
+		const hidden = [
+			file('src/core/zz/a.ts', GOD, fn('k', C + 5, 10)),
+			file('src/core/zz/g.ts'),
+			file('src/core/zz/h.ts'),
+		];
+		const refused = decide(hidden, plain);
+		expect(refused.kind).toBe('refuse');
+		expect(refusal(refused)).toContain('debt.complexity');
+		expect(decide(hidden, flagged).kind).toBe('refuse');
+		expect(
+			crapUpdateDecision(present, buildBaseline(hidden), { ...flagged, reason: REASON }).kind,
+		).toBe('write');
+	});
+
+	test('NEW length debt hidden the same way is refused too (debt.lines)', () => {
+		// Frozen length slots {50,10,10}; measured {50,15}.
+		const hidden = [
+			file('src/core/zz/a.ts', GOD, fn('k', 2, L + 15)),
+			file('src/core/zz/g.ts'),
+			file('src/core/zz/h.ts'),
+		];
+		const refused = decide(hidden, plain);
+		expect(refused.kind).toBe('refuse');
+		expect(refusal(refused)).toContain('debt.lines');
+		expect(
+			crapUpdateDecision(present, buildBaseline(hidden), { ...flagged, reason: REASON }).kind,
+		).toBe('write');
+	});
+
+	test('a TRADE (god simplified, an unrelated function born over the cap in a new file) packs — but is never frozen without a reason', () => {
+		// Frozen {13,3,3}; measured {9,4,3,3}: 9 and 4 share the vacated 13 slot.
+		const trade = [
+			file('src/core/zz/a.ts', fn('god', C + 4, L + 50)),
+			file('src/core/zz/g.ts', G),
+			file('src/core/zz/h.ts', H),
+			file('src/core/zz/n.ts', fn('unrelated', C + 9, 20)),
+		];
+		expect(computeCrapDrift(trade, frozen).regressions).toEqual([]);
+		const refused = decide(trade, plain);
+		expect(refused.kind).toBe('refuse');
+		expect(refusal(refused)).toContain('RELOCATED');
+		expect(refusal(refused)).toContain('src/core/zz/n.ts');
+		// A thin reason is no reason.
+		expect(
+			crapUpdateDecision(present, buildBaseline(trade), { ...plain, reason: 'moved it' }).kind,
+		).toBe('refuse');
+		// No flag needed — nothing grew — but the reason lands in the ledger.
+		const written = crapUpdateDecision(present, buildBaseline(trade), {
+			...plain,
+			reason: MOVE_REASON,
+		});
+		expect(written.kind).toBe('write');
+		if (written.kind === 'write') {
+			expect(written.baseline.ledger.at(-1)?.reason).toBe(MOVE_REASON);
+			expect(ledgerProblems(written.baseline)).toEqual([]);
+			expect(ledgerPrefixProblems(frozen, written.baseline)).toEqual([]);
+			// The reasonless twin of that line is caught by the reference leg.
+			const stripped = { ...written.baseline, ledger: [...frozen.ledger] };
+			stripped.ledger.push(massLine(written.baseline, '2026-12-21'));
+			expect(ledgerPrefixProblems(frozen, stripped).join('\n')).toContain('relocated');
+		}
+	});
+
+	test('a true MOVE and a SPLIT pack (no flag) and state what moved where (a reason)', () => {
+		const moved = [
+			file('src/core/zz/a.ts'),
+			file('src/core/zz/g.ts', G),
+			file('src/core/zz/h.ts', H),
+			file('src/core/zz/n.ts', GOD),
+		];
+		expect(refusal(decide(moved, plain))).toContain('newly listed');
+		expect(
+			crapUpdateDecision(present, buildBaseline(moved), { ...plain, reason: MOVE_REASON }).kind,
+		).toBe('write');
+		const split = [
+			file('src/core/zz/a.ts', fn('god', C + 5, L + 20), fn('piece', C + 5, L + 20)),
+			file('src/core/zz/g.ts', G),
+			file('src/core/zz/h.ts', H),
+		];
+		expect(refusal(decide(split, plain))).toContain('not element-wise below');
+		expect(
+			crapUpdateDecision(present, buildBaseline(split), { ...plain, reason: MOVE_REASON }).kind,
+		).toBe('write');
+	});
+
+	test('a SCOPE change (lengthCap, root) is refused without flag+reason even though every entry shrank', () => {
+		for (const scope of [{ lengthCap: L * 3 }, { root: 'src/core' }]) {
+			const loosened = { ...buildBaseline(frozenTree.slice(0, 1)), ...scope };
+			const refused = crapUpdateDecision(present, loosened, plain);
+			expect(refused.kind).toBe('refuse');
+			expect(refusal(refused)).toContain(Object.keys(scope)[0] as string);
+		}
+	});
+
+	test('the STRICT loader refuses an artifact missing a live dimension; the writer still reads it', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'crap_live_'));
+		try {
+			const write = (name: string, artifact: unknown) => {
+				const path = join(dir, name);
+				writeFileSync(path, JSON.stringify(artifact));
+				return path;
+			};
+			expect(loadBaseline(write('ok.json', frozen)).debt).toEqual(frozen.debt);
+			const { lengthCap: _dropped, ...noCap } = frozen;
+			for (const [name, broken, message] of [
+				['no_cap.json', noCap, 'lengthCap'],
+				['moved_cap.json', { ...frozen, lengthCap: L * 3 }, 'lengthCap'],
+				['no_lengths.json', { ...frozen, lengths: null }, 'malformed'],
+				['half_debt.json', { ...frozen, debt: { complexity: {} } }, 'malformed'],
+				['other_root.json', { ...frozen, root: 'src/core' }, 'generated for root'],
+			] as const) {
+				const path = write(name, broken);
+				expect(() => loadBaseline(path), name).toThrow(message);
+				expect(() => loadBaseline(path, 'any'), name).not.toThrow();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('the LEDGER in the mass regime: a count that rose under a falling mass needs a reason; history is compared on EVERY counter', () => {
+		const one = massLine(frozen, '2026-12-20', REASON);
+		const rose: LedgerEntry = {
+			...massLine(frozen, '2026-12-20'),
+			generated: '2026-12-21',
+			functionsOverCap: one.functionsOverCap + 1,
+			complexityExcess: (one.complexityExcess as number) - 1,
+		};
+		const withLine = (line: LedgerEntry): ComplexityBaseline => ({
+			...frozen,
+			summary: {
+				...frozen.summary,
+				functionsOverCap: line.functionsOverCap,
+				complexityExcess: line.complexityExcess,
+			},
+			ledger: [...frozen.ledger, line],
+		});
+		expect(ledgerProblems(withLine(rose)).join('\n')).toContain('functionsOverCap');
+		expect(ledgerProblems(withLine({ ...rose, reason: MOVE_REASON }))).toEqual([]);
+		// Control: both falling is a shrink and needs nothing.
+		expect(
+			ledgerProblems(withLine({ ...rose, functionsOverCap: one.functionsOverCap - 1 })),
+		).toEqual([]);
+		// A history line whose ONLY edit is a mass is rewritten history.
+		const rewritten = {
+			...frozen,
+			ledger: [
+				frozen.ledger[0] as LedgerEntry,
+				{ ...one, complexityExcess: (one.complexityExcess as number) + 84 },
+			],
+		};
+		expect(ledgerPrefixProblems(frozen, rewritten).join('\n')).toContain('rewritten');
 	});
 });

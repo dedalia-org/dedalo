@@ -253,7 +253,7 @@ describe('the pinned runtime: spawnSync polls for its child (bun#34069)', () => 
 });
 
 describe('ambient env may not steer the DB connection (Bun 1.4 PGSSLMODE)', () => {
-	const source = readFileSync(join(ROOT, 'src/core/db/postgres.ts'), 'utf-8');
+	const source = readFileSync(join(ROOT, 'src/core/db/pool.ts'), 'utf-8');
 
 	test('buildSqlOptions passes tls EXPLICITLY, from the catalog', () => {
 		expect(source).toContain('tls: sslMode as PostgresSslMode');

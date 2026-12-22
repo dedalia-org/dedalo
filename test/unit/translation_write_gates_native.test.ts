@@ -664,7 +664,7 @@ describe('B — the bulk revert writes its images gated like a save', () => {
 		await assertTestDatabase('translation_write_gates_native');
 		await ensureSituation(GATES_SITUATION);
 		// STRUCTURE FLOOR — the unit kinds below depend on it.
-		expect(await getMatrixTableFromTipo(GSECTION)).toBe(GTABLE);
+		expect<unknown>(await getMatrixTableFromTipo(GSECTION)).toBe(GTABLE);
 		expect(await resolveDataframeSlotTipos(GMAIN)).toEqual([GSLOT]);
 		expect(await resolveDataframeSlotTipos(GNUM)).toEqual([]);
 	}, 60_000);

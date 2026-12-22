@@ -30,6 +30,7 @@
  */
 
 import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { AUDIT_TIPOS } from '../concepts/section.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { assertExplicitIdHeadroom, type LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
@@ -41,6 +42,7 @@ import {
 } from '../db/matrix_write.ts';
 import { withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
+import { reportIssue } from '../errors/report_issue.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -98,9 +100,10 @@ import type { ImportFileReport, ImportProgressFrame, ImportRowIssue } from './im
  *
  * Throwing is right at THIS door specifically: each row already runs inside one
  * transaction with a catch that rolls it back and records an ImportRowIssue
- * (see the row loop below), so a refusal lands in the operator's report with its
- * message intact and the record is left exactly as it was — instead of a row
- * half-written from the columns that happened to precede the refused one.
+ * (see the row loop below), so a refusal lands in the operator's report as the
+ * row's report issue (its message in the server log, P2-23) and the record is
+ * left exactly as it was — instead of a row half-written from the columns that
+ * happened to precede the refused one.
  */
 async function saveOrRefuse(request: Parameters<typeof saveComponentData>[0]): Promise<SaveResult> {
 	const outcome = await saveComponentData(request);
@@ -156,10 +159,6 @@ export interface CsvExecuteRequest {
 
 /** How often a progress frame may be published. Each one rewrites the job's pfile. */
 const PROGRESS_THROTTLE_MS = 200;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /**
  * The `data`-column metadata this row's audit columns imply (PHP's
@@ -235,9 +234,18 @@ function addSkipped(ctx: RowWriteContext, reportTipo: string, count: number): vo
 	if (count > 0) ctx.skipped.set(reportTipo, (ctx.skipped.get(reportTipo) ?? 0) + count);
 }
 
-/** A row-level refusal: thrown inside the row transaction, so the row rolls back. */
+/**
+ * A row-level refusal: thrown inside the row transaction, so the row rolls back. The
+ * sentence is the engine's, naming only what the caller's own file holds (tipos, ids,
+ * modes) — the operator's repair instruction, so a PUBLIC code speaks it
+ * (WC-2026-12-20-import-refusals-public).
+ */
 function rowRefusal(message: string, tipo: string): DedaloError {
-	return new DedaloError('request.invalid_data', { message, coordinates: { tipo } });
+	return new DedaloError('request.invalid', {
+		message,
+		publicMessage: message,
+		coordinates: { tipo },
+	});
 }
 
 /** One frame ready to write: its slot, its pairing (as read from the file), the entry. */
@@ -262,7 +270,7 @@ async function parseLegacyFrames(
 ): Promise<PendingFrame[]> {
 	const parsed: PendingFrame[] = [];
 	for (const raw of frames) {
-		if (!isObject(raw)) continue;
+		if (!isJsonObject(raw)) continue;
 		const slot = raw.from_component_tipo;
 		// `section_id_key` is the pre-v7 pairing key — still accepted on import.
 		const idKey = raw.id_key ?? raw.section_id_key;
@@ -379,7 +387,7 @@ async function writeLegacyFramesReplace(
 				slot,
 			);
 			kept = (existing ?? []).filter(
-				(item) => !isObject(item) || !replacedMains.has(item.main_component_tipo),
+				(item) => !isJsonObject(item) || !replacedMains.has(item.main_component_tipo),
 			);
 		}
 		await saveOrRefuse({
@@ -556,11 +564,12 @@ export function mergeFrameNames(into: FrameNames, more: FrameNames): void {
 /** The (slot, main) pairs one column's frames name (see {@link frameNamedTipos}). */
 function addColumnFrameNames(named: FrameNames, column: PlannedColumn): void {
 	for (const frame of column.dataframe ?? []) {
-		if (isObject(frame)) addFramePair(named, frame.from_component_tipo, frame.main_component_tipo);
+		if (isJsonObject(frame))
+			addFramePair(named, frame.from_component_tipo, frame.main_component_tipo);
 	}
 	if (column.model !== DATAFRAME_MODEL || !column.hasData) return;
 	for (const frame of conformFrames(column)) {
-		if (isObject(frame)) addFramePair(named, column.tipo, frame.main_component_tipo);
+		if (isJsonObject(frame)) addFramePair(named, column.tipo, frame.main_component_tipo);
 	}
 }
 
@@ -584,7 +593,7 @@ function pairableFrame(raw: unknown, slot: string): PendingFrame {
 			`append refused for dataframe '${slot}': a frame carries no main_component_tipo + id_key, so it cannot be paired`,
 			slot,
 		);
-	if (!isObject(raw)) throw unpairable();
+	if (!isJsonObject(raw)) throw unpairable();
 	const idKey = raw.id_key ?? raw.section_id_key;
 	const main = raw.main_component_tipo;
 	if (typeof main !== 'string' || main === '' || idKey == null) throw unpairable();
@@ -650,7 +659,9 @@ async function resolveSharedIds(
 	await absorbComponentItemIds(ctx.table, ctx.sectionTipo, ctx.sectionId, dataTipo, stored);
 
 	const sliceOf = (lang: string): Record<string, unknown>[] =>
-		stored.filter((item): item is Record<string, unknown> => isObject(item) && item.lang === lang);
+		stored.filter(
+			(item): item is Record<string, unknown> => isJsonObject(item) && item.lang === lang,
+		);
 	if (isText) {
 		return resolveSharedTextIds(groups, sharedKeys, stored, sliceOf, () =>
 			allocateComponentItemId(ctx.table, ctx.sectionTipo, ctx.sectionId, dataTipo),
@@ -726,7 +737,7 @@ async function resolveSharedTextIds(
 	const isFreeForNewLangs = (id: number): boolean =>
 		[...newLangs].every((lang) => !sliceOf(lang).some((item) => Number(item.id) === id));
 	const reusable = stored
-		.map((item) => (isObject(item) ? item.id : undefined))
+		.map((item) => (isJsonObject(item) ? item.id : undefined))
 		.filter((id) => id != null && Number.isFinite(Number(id)))
 		.map(Number)
 		.find(isFreeForNewLangs);
@@ -741,7 +752,7 @@ async function resolveSharedTextIds(
 
 /** A text_area entry with no text — the merge skips it (`appendParagraph`). */
 function isBlankText(item: unknown): boolean {
-	const value = isObject(item) ? item.value : item;
+	const value = isJsonObject(item) ? item.value : item;
 	return value == null || (typeof value === 'string' && value.trim() === '');
 }
 
@@ -780,7 +791,7 @@ function sharedItemKey(
 ): string | null {
 	if (isText) return isBlankText(item) ? null : TEXT_KEY;
 	if (isEmptyLiteralItem(item, family)) return null;
-	const id = isObject(item) ? item.id : undefined;
+	const id = isJsonObject(item) ? item.id : undefined;
 	return isFileItemId(id) ? `id:${String(id)}` : `#${index}`;
 }
 
@@ -1032,7 +1043,7 @@ async function appendLabelledIri(
 	const labelledItems = new Set<object>(labelled.map(({ item }) => item));
 	const keyOf = new Map<object, string>();
 	const keyed = (lang: string, item: unknown, index: number): unknown => {
-		if (!isObject(item) || !labelledItems.has(item)) return item;
+		if (!isJsonObject(item) || !labelledItems.has(item)) return item;
 		if (isFileItemId(item.id)) {
 			keyOf.set(item, String(item.id));
 			return item;
@@ -1153,7 +1164,7 @@ function appendMainsOf(record: PlannedRecord): Set<string> {
 function replaceSlotAppendMains(column: PlannedColumn, appendMains: ReadonlySet<string>): string[] {
 	if (column.model !== DATAFRAME_MODEL || column.mode !== 'replace' || !column.hasData) return [];
 	const result = column.conform.result;
-	const frames = Array.isArray(result) ? result.filter(isObject) : [];
+	const frames = Array.isArray(result) ? result.filter(isJsonObject) : [];
 	return frames
 		.map((frame) => frame.main_component_tipo)
 		.filter((main): main is string => typeof main === 'string' && appendMains.has(main));
@@ -1166,7 +1177,7 @@ function replaceEnvelopeAppendMains(
 ): string[] {
 	if (column.mode === 'append' || !hasLegacyFrames(column)) return [];
 	return (column.dataframe ?? [])
-		.filter(isObject)
+		.filter(isJsonObject)
 		.map((frame) => frame.main_component_tipo)
 		.filter((main): main is string => typeof main === 'string' && appendMains.has(main));
 }
@@ -1194,7 +1205,7 @@ async function assertReplaceSlotSparesAppendMains(
 		dataTipoOf(column),
 	);
 	const clash = (stored ?? [])
-		.filter(isObject)
+		.filter(isJsonObject)
 		.map((frame) => frame.main_component_tipo)
 		.find((main): main is string => typeof main === 'string' && ctx.appendMains.has(main));
 	if (clash !== undefined) {
@@ -1311,7 +1322,7 @@ function legacyFramePairs(column: PlannedColumn): [string, string | null][] {
 
 /** A legacy frame's slot tipo (`from_component_tipo`), or null when it names none. */
 function frameSlotOf(frame: unknown): string | null {
-	const slot = isObject(frame) ? frame.from_component_tipo : undefined;
+	const slot = isJsonObject(frame) ? frame.from_component_tipo : undefined;
 	return typeof slot === 'string' && slot !== '' ? slot : null;
 }
 
@@ -1326,7 +1337,7 @@ function conformFrames(column: PlannedColumn): unknown[] {
 function frameMains(frames: readonly unknown[], fallback: string | null): string[] {
 	const mains = new Set<string>();
 	for (const frame of frames) {
-		const main = isObject(frame) ? frame.main_component_tipo : undefined;
+		const main = isJsonObject(frame) ? frame.main_component_tipo : undefined;
 		if (typeof main === 'string' && main !== '') mains.add(main);
 		else if (fallback !== null) mains.add(fallback);
 	}
@@ -1553,6 +1564,9 @@ interface CsvRun {
 	readonly updated: number[];
 	readonly failed: ImportRowIssue[];
 	readonly warnings: ImportRowIssue[];
+	/** Total failed/warning counts (SEC7-143: sample arrays are capped at CSV_REPORT_ROW_LINES_MAX). */
+	failedTotal: number;
+	warningsTotal: number;
 	readonly errors: string[];
 	/** Rows SKIPPED for their key — the first CSV_REPORT_ROW_LINES_MAX are listed in `errors`. */
 	skippedRows: number;
@@ -1577,8 +1591,10 @@ function assertNoDerivedColumn(records: readonly PlannedRecord[], sectionTipo: s
 		.flatMap((record) => record.columns)
 		.find((column) => isDerivedModel(column.model));
 	if (derivedColumn === undefined) return;
-	throw new DedaloError('request.invalid_data', {
-		message: `CSV import refused: column '${derivedColumn.tipo}' (${derivedColumn.model}) is derived — computed, nothing stored to import`,
+	const sentence = `CSV import refused: column '${derivedColumn.tipo}' (${derivedColumn.model}) is derived — computed, nothing stored to import`;
+	throw new DedaloError('request.invalid', {
+		message: sentence,
+		publicMessage: sentence,
 		coordinates: { section_tipo: sectionTipo, tipo: derivedColumn.tipo },
 	});
 }
@@ -1605,6 +1621,8 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 		updated: [],
 		failed: [],
 		warnings: [],
+		failedTotal: 0,
+		warningsTotal: 0,
 		errors: [...request.errors],
 		skippedRows: 0,
 		blankRows: 0,
@@ -1624,8 +1642,8 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 					componentTipo === null ? null : (progress.labels.get(componentTipo) ?? componentTipo),
 				created: run.created.length,
 				updated: run.updated.length,
-				failed: run.failed.length,
-				warnings: run.warnings.length,
+				failed: run.failedTotal,
+				warnings: run.warningsTotal,
 			});
 		},
 	};
@@ -1636,6 +1654,12 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 function reportSkippedRow(run: CsvRun, line: string): void {
 	if (run.skippedRows < CSV_REPORT_ROW_LINES_MAX) run.errors.push(line);
 	run.skippedRows++;
+}
+
+/** SEC7-143: append a failed/warning issue while capping the in-memory/wire sample array. */
+function pushCappedIssue(target: ImportRowIssue[], item: ImportRowIssue, bump: () => void): void {
+	if (target.length < CSV_REPORT_ROW_LINES_MAX) target.push(item);
+	bump();
 }
 
 /**
@@ -1769,15 +1793,25 @@ function settleCommittedRow(
 	// Duplicates an append skipped — reported only now the row COMMITTED
 	// (a rolled-back row reports its failure, not what it would have skipped).
 	for (const [componentTipo, count] of ctx.skipped) {
-		run.warnings.push({
-			section_id: ctx.sectionId,
-			component_tipo: componentTipo,
-			msg: `${count} already present, not added`,
-			data: null,
-			row: record.row,
+		pushCappedIssue(
+			run.warnings,
+			{
+				section_id: ctx.sectionId,
+				component_tipo: componentTipo,
+				msg: `${count} already present, not added`,
+				data: null,
+				row: record.row,
+			},
+			() => {
+				run.warningsTotal++;
+			},
+		);
+	}
+	for (const warning of ctx.deferredWarnings) {
+		pushCappedIssue(run.warnings, warning, () => {
+			run.warningsTotal++;
 		});
 	}
-	run.warnings.push(...ctx.deferredWarnings);
 	if (ctx.isNew) {
 		run.created.push(ctx.sectionId);
 		// DATA-21: a file carrying the same section_id twice must not report TWO
@@ -1789,12 +1823,16 @@ function settleCommittedRow(
 	} else if (ctx.columnsWritten === 0 && record.columns.length > 0) {
 		// RCX-232: nothing of the row reached the record (every column refused
 		// or skipped, reported above) — it was NOT updated, whatever committed.
-		run.failed.push(
+		pushCappedIssue(
+			run.failed,
 			rowIssue(
 				ctx,
 				'',
 				`IGNORED: no column of this row was written — record ${ctx.sectionId} was not updated`,
 			),
+			() => {
+				run.failedTotal++;
+			},
 		);
 	} else run.updated.push(ctx.sectionId);
 }
@@ -1812,14 +1850,29 @@ async function executeCsvRecord(
 		await writeCsvRow(record, ctx, run);
 		settleCommittedRow(record, ctx, run, existing);
 	} catch (error) {
-		// The row's transaction rolled back: the record is exactly as it was.
-		run.failed.push({
-			section_id: sectionId,
-			component_tipo: '',
-			msg: `IGNORED: the row was rolled back — ${(error as Error).message}`,
-			data: null,
-			row: record.row,
-		});
+		// swallow:probe row transaction rolled back and recorded via reportIssue
+		// The row's transaction rolled back: the record is exactly as it was. The
+		// thrown value goes to the log; the row line carries its registered body
+		// (P2-23 — a driver message never reaches the report).
+		pushCappedIssue(
+			run.failed,
+			{
+				section_id: sectionId,
+				component_tipo: '',
+				msg: 'IGNORED: the row was rolled back',
+				error: reportIssue(error, {
+					subsystem: 'import_csv',
+					subject: `row ${record.row}`,
+					code: 'tool.action_failed',
+					coordinates: { section_tipo: run.request.sectionTipo, section_id: sectionId },
+				}),
+				data: null,
+				row: record.row,
+			},
+			() => {
+				run.failedTotal++;
+			},
+		);
 	}
 	run.publish(record, null, false);
 }
@@ -1853,6 +1906,16 @@ function closeCsvRun(run: CsvRun): ImportFileReport {
 	const notices = [...request.notices];
 	if (run.blankRows > 0) {
 		notices.push(`${run.blankRows} blank rows (no cell holds a value) were skipped`);
+	}
+	if (run.failedTotal > CSV_REPORT_ROW_LINES_MAX) {
+		run.errors.push(
+			`${run.failedTotal - CSV_REPORT_ROW_LINES_MAX} more failed row issues omitted — only the first ${CSV_REPORT_ROW_LINES_MAX} are listed`,
+		);
+	}
+	if (run.warningsTotal > CSV_REPORT_ROW_LINES_MAX) {
+		run.errors.push(
+			`${run.warningsTotal - CSV_REPORT_ROW_LINES_MAX} more row warnings omitted — only the first ${CSV_REPORT_ROW_LINES_MAX} are listed`,
+		);
 	}
 	return {
 		ok: true,

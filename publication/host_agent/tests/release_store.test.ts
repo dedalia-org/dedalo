@@ -54,7 +54,8 @@ describe('layout + ids', () => {
     expect(l.releases).toBe(join(l.root, 'releases'));
     expect(l.shared).toBe(join(l.root, 'shared'));
     expect(l.staging).toBe(join(l.root, 'staging'));
-    expect(l.current).toBe(join(l.root, 'current'));
+    expect(l.links).toBe(join(l.root, 'links'));
+    expect(l.current).toBe(join(l.root, 'links', 'current'));
   });
 
   test('RELEASE_ID (D9)', () => {
@@ -101,11 +102,11 @@ describe('promote', () => {
     await install(A);
     expect(currentRelease('v2')).toBeNull();
     expect(await promote('v2', A)).toEqual({ from: null, to: A });
-    const { current, root } = apiLayout('v2');
+    const { current, links } = apiLayout('v2');
     expect(lstatSync(current).isSymbolicLink()).toBe(true);
-    expect(readlinkSync(current)).toBe(`releases/${A}`);
+    expect(readlinkSync(current)).toBe(`../releases/${A}`);
     expect(await readFile(join(current, 'id.txt'), 'utf8')).toBe(A);
-    expect((await readdir(root)).filter((n) => n.startsWith('.current.'))).toEqual([]);
+    expect((await readdir(links)).filter((n) => n.startsWith('.current.'))).toEqual([]);
   });
 
   test('swap, previous, rollback-by-promote', async () => {
@@ -147,8 +148,8 @@ describe('promote', () => {
     expect(first).toEqual({ from: null, to: A });
     expect(second).toEqual({ from: A, to: B });
     expect(currentRelease('v2')).toBe(B);
-    const { root } = apiLayout('v2');
-    expect((await readdir(root)).filter((n) => n.startsWith('.current.'))).toEqual([]);
+    const { links } = apiLayout('v2');
+    expect((await readdir(links)).filter((n) => n.startsWith('.current.'))).toEqual([]);
   });
 
   test('concurrency: 20 interleaved promotes keep a consistent chain and a valid current', async () => {
@@ -187,20 +188,20 @@ describe('staging + crash safety', () => {
   test('leftovers of a crashed install are swept by the next createStaging; current untouched', async () => {
     await install(A);
     await promote('v2', A);
-    const { root, staging, current } = apiLayout('v2');
+    const { links, staging, current } = apiLayout('v2');
     // crash mid-extraction …
     await mkdir(join(staging, 'stage-crashed', 'deep'), { recursive: true });
     await writeFile(join(staging, 'stage-crashed', 'deep', 'partial.js'), 'half');
     // … and crash between the temp symlink and the rename
     await install(B);
-    await symlink(`releases/${B}`, join(root, '.current.999.dead.tmp'));
+    await symlink(`../releases/${B}`, join(links, '.current.999.dead.tmp'));
     expect(currentRelease('v2')).toBe(A);
 
     const fresh = await createStaging('v2');
     expect(await readdir(staging)).toEqual([fresh.split('/').pop() as string]);
     expect(await readdir(fresh)).toEqual([]);
-    expect(existsSync(join(root, '.current.999.dead.tmp'))).toBe(false);
-    expect(readlinkSync(current)).toBe(`releases/${A}`);
+    expect(existsSync(join(links, '.current.999.dead.tmp'))).toBe(false);
+    expect(readlinkSync(current)).toBe(`../releases/${A}`);
   });
 
   test('a refused bundle (a v2 env file, a forged sha record) leaves no staging dir and no release', async () => {

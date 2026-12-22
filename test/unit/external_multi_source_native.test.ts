@@ -29,13 +29,25 @@
  *                needs to exist in the database).
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	spyOn,
+	test,
+} from 'bun:test';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { setExternalTransportDepsForTests } from '../../src/core/components/component_external/value.ts';
 import type { Ddo } from '../../src/core/concepts/ddo.ts';
+import { isGoverningDdo } from '../../src/core/concepts/governing_ddo.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { flattenConfigDdoMaps, normalizedDdoKey } from '../../src/core/relations/config_ddo_map.ts';
+import { extractSqoSectionTipos } from '../../src/core/relations/request_config/explicit.ts';
 import { type DataItem, EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { emitDdoData } from '../../src/core/section/read.ts';
 import { resetBreakerForOrigin } from '../../src/external/breaker.ts';
@@ -398,6 +410,71 @@ describe('flattenConfigDdoMaps — the full_ddo_map rule', () => {
 		expect(flattened).toHaveLength(1);
 		// The DECLARED order is untouched — the key sorts a COPY.
 		expect(flattened[0]?.section_tipo).toEqual(['s2', 's1']);
+	});
+});
+
+/**
+ * THE ADMISSION OF A CONFIG DDO (plan Q3.4 — concepts/governing_ddo.ts). An
+ * authored ddo_map entry becomes a ConfigDdo only when it names a tipo: every
+ * consumer keys on it (element children, list columns, search display paths).
+ * A tipo-less OBJECT is dropped loudly — one warning naming the owner, per
+ * entry; a non-object is skipped silently, as it always was.
+ */
+describe('flattenConfigDdoMaps — a ddo names a tipo or it is not a ddo', () => {
+	test('only the tipo-bearing entries survive; each dropped object warns once, naming its owner', () => {
+		const DROPPED_COUNTER = 'degraded_relations_config_ddo_map_tipo_less_ddo_ignored';
+		const droppedBefore = getCounters()[DROPPED_COUNTER] ?? 0;
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const flattened = flattenConfigDdoMaps(
+				[
+					{
+						show: {
+							ddo_map: [
+								{ tipo: 'a' },
+								{ parent: 'self', section_tipo: 'test1' },
+								{ tipo: 7 },
+								{ tipo: '' },
+								null,
+								'loose',
+							],
+						},
+					},
+				],
+				{ ownerTipo: 'test_owner' },
+			);
+			expect(flattened.map((ddo) => ddo.tipo)).toEqual(['a']);
+			const dropped = warn.mock.calls.filter((call) =>
+				String(call[1]).includes('ddo_map entry without a string tipo'),
+			);
+			expect(dropped).toHaveLength(3);
+			for (const call of dropped) expect(String(call[1])).toContain('test_owner');
+			// Dropped through the degraded door: counted, not a bare console line.
+			expect((getCounters()[DROPPED_COUNTER] ?? 0) - droppedBefore).toBe(3);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	test('isGoverningDdo: a non-array object with a NON-EMPTY string tipo, nothing else', () => {
+		expect(isGoverningDdo({ tipo: 'a' })).toBe(true);
+		expect(isGoverningDdo({ tipo: 'a', model: 'component_portal', extra: 1 })).toBe(true);
+		for (const value of [null, undefined, 'a', 7, [], ['a'], {}, { tipo: '' }, { tipo: 7 }])
+			expect(isGoverningDdo(value), JSON.stringify(value) ?? 'undefined').toBe(false);
+	});
+
+	test('extractSqoSectionTipos: a list is read, a missing sqo names nothing, a NON-list throws', () => {
+		expect(
+			extractSqoSectionTipos({ sqo: { section_tipo: ['test1', { tipo: 'test2' }, 'test1', ''] } }),
+		).toEqual(['test1', 'test2']);
+		expect(extractSqoSectionTipos({})).toEqual([]);
+		expect(extractSqoSectionTipos({ sqo: null })).toEqual([]);
+		expect(extractSqoSectionTipos(undefined)).toEqual([]);
+		// A bare string would be read character by character if it were iterated:
+		// refused loudly instead (the read floor and the writer-chain scope call this).
+		expect(() => extractSqoSectionTipos({ sqo: { section_tipo: 'test1' } })).toThrow(
+			'sqo.section_tipo is not a list',
+		);
 	});
 });
 

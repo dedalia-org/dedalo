@@ -41,6 +41,8 @@ import { config } from '../../src/config/config.ts';
 import { isDataframeEntry } from '../../src/core/concepts/subdatum.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
+import { isReportIssue } from '../../src/core/errors/report_issue.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -101,6 +103,36 @@ let targetC = 0;
 
 interface ImportOptions {
 	file?: string;
+}
+
+/**
+ * P2-23: a row whose transaction rolled back is reported by its FIXED msg and its
+ * REPORT ISSUE (a registered code + the request id). A row REFUSAL is the engine's own
+ * public sentence (WC-2026-12-20-import-refusals-public): `said` is a word of it,
+ * carried by the issue's `message` — never by the msg.
+ */
+function expectRolledBackRow(
+	issue: ImportFileReport['failed'][number] | undefined,
+	said: string | null,
+): void {
+	expect(issue?.msg).toBe('IGNORED: the row was rolled back');
+	expect(isReportIssue(issue?.error)).toBe(true);
+	expect(Object.hasOwn(ERROR_REGISTRY, String(issue?.error?.code))).toBe(true);
+	if (said === null) return;
+	expect(issue?.error?.code).toBe('request.invalid');
+	expect(issue?.error?.message).toContain(said);
+}
+
+/**
+ * A file refused whole (P2-23): its ONE `errors` entry is a report issue naming
+ * the file — a typed refusal keeps its code and its public sentence (`message`).
+ */
+function refusalText(report: ImportFileReport): string {
+	expect(report.errors).toHaveLength(1);
+	const [issue] = report.errors;
+	expect(isReportIssue(issue)).toBe(true);
+	expect(issue).toMatchObject({ code: 'request.invalid_options' });
+	return JSON.stringify(issue);
 }
 
 async function importCsv(
@@ -601,8 +633,7 @@ describe('translations of a partly stored item share its id', () => {
 			[KEY, col(TEXT, 'component_input_text', 'append')],
 		);
 		expect(report.failed).toHaveLength(1);
-		expect(report.failed[0]?.msg).toContain('rolled back');
-		expect(report.failed[0]?.msg).toContain('split');
+		expectRolledBackRow(report.failed[0], 'split');
 		expect(await stored(host, 'string', TEXT)).toEqual(storedItems);
 	}, 60000);
 
@@ -771,8 +802,9 @@ describe('text_area append', () => {
 			],
 		);
 		expect(report.failed).toHaveLength(1);
-		expect(report.failed[0]?.msg).toContain('rolled back');
-		expect(report.failed[0]?.msg).toContain('tags');
+		expectRolledBackRow(report.failed[0], null);
+		// the index-tag refusal is a registered (non-public) code: its sentence is the registry's
+		expect(report.failed[0]?.error?.code).toBe('request.invalid_data');
 		expect(report.updated).toEqual([]);
 		expect(await stored(host, 'string', TEXT_AREA)).toEqual([]);
 		// the EARLIER column's append rolled back with the row
@@ -846,7 +878,9 @@ describe('a frame whose append main wrote nothing never pairs with a stored item
 				[KEY, col(DATAFRAME, 'component_dataframe', 'append'), col(main, mainModel, 'append')],
 			);
 			expect(report.updated).toEqual([]);
-			expect(report.failed.some((f) => f.msg.includes('no item to pair with'))).toBe(true);
+			expect(report.failed.some((f) => f.error?.message.includes('no item to pair with'))).toBe(
+				true,
+			);
 			expect(await stored(host, 'relation', DATAFRAME)).toEqual([]);
 		}, 60000);
 	}
@@ -936,8 +970,9 @@ describe('the cap binds an append', () => {
 			[KEY, col(TEXT, 'component_input_text', 'append'), col(CAPPED, 'component_portal', 'append')],
 		);
 		expect(report.failed).toHaveLength(1);
-		expect(report.failed[0]?.msg).toContain('rolled back');
-		expect(report.failed[0]?.msg).toContain('selection_limit');
+		// The cap's refusal may name its constraint as a declared DETAIL; only the msg is checked bare.
+		expectRolledBackRow(report.failed[0], null);
+		expect(report.failed[0]?.msg).not.toContain('selection_limit');
 		expect(report.updated).toEqual([]);
 		expect(await stored(host, 'relation', CAPPED)).toEqual([cappedStored]);
 		expect(await stored(host, 'string', TEXT)).toEqual(textBefore);
@@ -990,8 +1025,9 @@ describe('append refused at the door — whole file, no dd800 record', () => {
 				{ file },
 			);
 			expect(report.bulk_process_id).toBeNull();
-			expect(report.errors.join(' ')).toContain('append refused');
-			expect(report.errors.join(' ')).toContain(String(current.column.tipo));
+			const refusal = refusalText(report);
+			expect(refusal).toContain('append refused');
+			expect(refusal).toContain(String(current.column.tipo));
 			expect(report.updated).toEqual([]);
 			expect(await bulkRunsFor(file)).toBe(0);
 			// the replace column beside it was NOT written either: the FILE is refused
@@ -1008,7 +1044,7 @@ describe('append refused at the door — whole file, no dd800 record', () => {
 			{ file },
 		);
 		expect(report.bulk_process_id).toBeNull();
-		expect(report.errors.join(' ')).toContain('append refused');
+		expect(refusalText(report)).toContain('append refused');
 		expect(await bulkRunsFor(file)).toBe(0);
 		expect(await stored(host, 'string', TEXT)).toEqual([]);
 	}, 60000);
@@ -1022,7 +1058,7 @@ describe('append refused at the door — whole file, no dd800 record', () => {
 			{ file },
 		);
 		expect(report.bulk_process_id).toBeNull();
-		expect(report.errors.join(' ')).toContain('unknown import_mode');
+		expect(refusalText(report)).toContain('unknown import_mode');
 		expect(await bulkRunsFor(file)).toBe(0);
 		expect(await stored(host, 'string', TEXT)).toEqual([]);
 	}, 60000);

@@ -85,31 +85,22 @@
 /** The tool whose grant authorizes a vision-model spend. */
 export const VISION_SPEND_TOOL = 'tool_identify';
 
+import type {
+	Candidate,
+	ElementProposal,
+	MultimodalEmbeddingProvider,
+	ProposeInput,
+	ProposeReport,
+	VisionElementProposal,
+	VisionProposeInput,
+	VisionProposeReport,
+} from '../../../ai/api/identify.ts';
 import {
-	type ElementProposal,
-	type ProposeInput,
-	type ProposeReport,
-	proposeElements,
-} from '../../../ai/identify/propose.ts';
-import {
-	proposeFromVision,
-	type VisionElementProposal,
-	type VisionProposeInput,
-	type VisionProposeReport,
-} from '../../../ai/identify/vision.ts';
-import { collapseToRecords, tagScore } from '../../../ai/rag/fusion.ts';
-import { storedThumbUrl } from '../../../ai/rag/image_source.ts';
-import {
-	buildMultimodalProvider,
 	isMediaEnabled,
+	isRagEnabled,
 	type MultimodalRuntimeConfig,
 	multimodalConfigFromEnv,
-} from '../../../ai/rag/multimodal_config.ts';
-import type { MultimodalEmbeddingProvider } from '../../../ai/rag/multimodal_embedding_provider.ts';
-import { isRagEnabled } from '../../../ai/rag/rag_enabled.ts';
-import { aclFilterCandidates } from '../../../ai/rag/retrieval.ts';
-import type { Candidate } from '../../../ai/rag/types.ts';
-import { queryDense } from '../../../ai/rag/vector_store.ts';
+} from '../../../ai/api/settings.ts';
 import { envSnapshot } from '../../../config/env.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
 import type { Rqo } from '../../concepts/rqo.ts';
@@ -118,6 +109,8 @@ import { runWithRecordMemo } from '../../db/record_memo.ts';
 import { ok, wireMessage } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { ErrorCode } from '../../errors/registry.ts';
+import { reportIssue } from '../../errors/report_issue.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import {
 	DEFAULT_POOL_CAP,
 	findMatches,
@@ -170,7 +163,7 @@ import type { ApiResult } from '../response.ts';
  * log, which is where a diagnosis belongs.
  */
 function declineDetail(error: unknown): string {
-	console.warn('[identify] source failed:', error);
+	reportDegraded('identify', 'source_failed', error);
 	// Deliberate — but only its WIRE sentence: `.message` is the log-only field
 	// (a provider constructor names its api_key_env there).
 	if (error instanceof DedaloError) return wireMessage(error);
@@ -260,11 +253,47 @@ function declineImage(image: { code: ErrorCode; msg: string; maxBytes?: number }
 	});
 }
 
-function decline(code: ErrorCode, publicMessage?: string, cause?: unknown): never {
-	throw new DedaloError(code, {
+/** The refusal a decline throws: the code, its vetted sentence, the thrown value as its cause. */
+function declined(code: ErrorCode, publicMessage?: string, cause?: unknown): DedaloError {
+	return new DedaloError(code, {
 		...(publicMessage === undefined ? {} : { publicMessage }),
 		...(cause === undefined ? {} : { cause }),
 	});
+}
+
+function decline(code: ErrorCode, publicMessage?: string, cause?: unknown): never {
+	throw declined(code, publicMessage, cause);
+}
+
+/** The operator's sentence for a local_only egress refusal: the policy and the way out, never the endpoint. */
+const EGRESS_FORBIDDEN_SENTENCE =
+	"The image provider would send object photographs off this host, but DEDALO_RAG_IMAGE_EGRESS_POLICY is 'local_only': set it to allow_external, or point the image layer at a provider you run yourself.";
+
+/**
+ * A provider that could not be built: under 'local_only' the egress refusal with its
+ * operator sentence, otherwise the provider is unavailable (its registered sentence).
+ * The thrown value is the cause — logged, never the wire's (P2-23).
+ */
+function providerDeclined(policy: string, error: unknown): DedaloError {
+	return policy === 'local_only'
+		? declined('identify.egress_forbidden', EGRESS_FORBIDDEN_SENTENCE, error)
+		: declined('identify.provider_unavailable', undefined, error);
+}
+
+/**
+ * The warning for a section whose identification profile does not parse (P2-23).
+ * This answer reaches read-level-1 callers, so the parser's verdict goes to the
+ * SERVER LOG (with the request id); the warning carries the registered sentence
+ * of `identify.invalid_profile` and the id that finds the log line.
+ */
+function malformedProfileWarning(sectionTipo: string, error: ProfileError): string {
+	const issue = reportIssue(error, {
+		subsystem: 'identify',
+		subject: sectionTipo,
+		code: 'identify.invalid_profile',
+	});
+	const request = issue.request_id === '' ? '' : ` (request ${issue.request_id})`;
+	return `Section '${sectionTipo}' has a malformed identification profile, so no Type could be resolved for its results: ${issue.message}${request}`;
 }
 
 /** Clamp a client-supplied limit to [1, MAX_LIMIT]; anything unusable → the default. */
@@ -361,7 +390,7 @@ export function buildFindMatches(deps: IdentifyApiDeps): ActionHandler {
 				// exact message travels: "criterion 'legend' hop 1 names component
 				// 'x', which does not exist" is the whole point of refusing loudly.
 				if (error instanceof ProfileError)
-					decline('identify.invalid_profile', error.message, error);
+					decline('identify.invalid_profile', error.verdict, error);
 				throw error;
 			}
 			if (profile === null) decline('identify.no_profile');
@@ -597,13 +626,20 @@ export function readImageInput(raw: unknown): ImageInput {
 	// A data: URL is accepted for the client's convenience; its DECLARED type is
 	// discarded — the magic bytes below decide, as in the upload path.
 	const base64 = trimmed.startsWith('data:') ? trimmed.slice(trimmed.indexOf(',') + 1) : trimmed;
-	let bytes: Uint8Array;
-	try {
-		bytes = new Uint8Array(Buffer.from(base64, 'base64'));
-	} catch {
+	const bytes = tryDecodeBase64(base64);
+	if (bytes === null) {
 		return refusedImage('identify.invalid_image', 'Image is not decodable base64');
 	}
 	return classifyImageBytes(bytes);
+}
+
+function tryDecodeBase64(base64: string): Uint8Array | null {
+	try {
+		return new Uint8Array(Buffer.from(base64, 'base64'));
+	} catch {
+		// swallow:probe undecodable base64 image returns null for refusal
+		return null;
+	}
 }
 
 /**
@@ -661,10 +697,22 @@ export interface IdentifyByImageDeps {
 	ragEnabled(): boolean;
 	/** The image half's own switch (DEDALO_RAG_MEDIA_ENABLED). */
 	mediaEnabled(): boolean;
+	/**
+	 * Load the AI identify layer (production: the facade). Awaited BEFORE the
+	 * provider's try, so a module that cannot evaluate propagates as the defect
+	 * it is, never a provider decline. Optional: a fake that injects every source
+	 * needs no layer.
+	 */
+	loadSources?(): Promise<void>;
 	/** The multimodal runtime config (model name = the vector partition, egress policy). */
 	config(): MultimodalRuntimeConfig;
-	/** Build the provider that would embed the image. THROWS when egress is forbidden. */
-	buildProvider(cfg: MultimodalRuntimeConfig): MultimodalEmbeddingProvider;
+	/**
+	 * Build the provider that would embed the image. THROWS (or rejects) when egress is
+	 * forbidden. May answer a promise: the production one loads the AI facade lazily.
+	 */
+	buildProvider(
+		cfg: MultimodalRuntimeConfig,
+	): MultimodalEmbeddingProvider | Promise<MultimodalEmbeddingProvider>;
 	/** ANN over the IMAGE partition of the vector store. */
 	queryImagePartition(input: {
 		model: string;
@@ -704,6 +752,31 @@ export interface IdentifyByImageDeps {
 	chargeVision(principal: Principal, door: string): Promise<void>;
 }
 
+/** The AI identify facade: what this class reaches of the AI peer. */
+type IdentifyAi = typeof import('../../../ai/api/identify.ts');
+
+/**
+ * Load the AI identify facade (CONVENTIONS §2 rationale 2;
+ * peer_boot_closure_tripwire). identify_by_image reaches it only once the RAG and
+ * media switches (read from the AI settings leaf, a static import) have admitted
+ * the request. get_proposals has no switch of its own: its neighbour vote runs
+ * without RAG. The module cache makes every call after the first free.
+ */
+function identifyAi(): Promise<IdentifyAi> {
+	// lazy:boundary core reaches the AI identify layer only through its facade, after the switches
+	return import('../../../ai/api/identify.ts');
+}
+
+/**
+ * identify_by_image's AI layer, loaded OUTSIDE the provider's try (through the
+ * `loadSources` seam first): a module that cannot evaluate is a defect that must
+ * propagate, never a provider decline.
+ */
+async function identifyLayer(deps: IdentifyByImageDeps): Promise<IdentifyAi> {
+	await deps.loadSources?.();
+	return identifyAi();
+}
+
 /** One vision call against the daily AI budget (TOOLS-4). */
 const chargeOneVisionCall = (principal: Principal, door: string): Promise<void> =>
 	chargeAiSpend(principal, { door, vision: 1 });
@@ -716,11 +789,19 @@ export function defaultIdentifyByImageDeps(): IdentifyByImageDeps {
 		// ONE env snapshot per read, applying the documented precedence (real
 		// process environment over ../private/.env) — the buildMediaStack posture.
 		mediaEnabled: () => isMediaEnabled(envSnapshot()),
+		loadSources: async () => {
+			await identifyAi();
+		},
 		config: () => multimodalConfigFromEnv(envSnapshot()),
-		buildProvider: buildMultimodalProvider,
-		queryImagePartition: ({ model, vector, limit, sectionTipos }) =>
-			queryDense(model, vector, limit, { sectionTipos, modality: 'image', maxDistance: null }),
-		filterAccessible: aclFilterCandidates,
+		buildProvider: async (cfg) => (await identifyAi()).buildMultimodalProvider(cfg),
+		queryImagePartition: async ({ model, vector, limit, sectionTipos }) =>
+			(await identifyAi()).queryDense(model, vector, limit, {
+				sectionTipos,
+				modality: 'image',
+				maxDistance: null,
+			}),
+		filterAccessible: async (principal, candidates) =>
+			(await identifyAi()).aclFilterCandidates(principal, candidates),
 		componentGrant: getPermissions,
 		scopeRecords: scopeRecordHits,
 		labelComponent: async (sectionTipo) => {
@@ -876,6 +957,107 @@ export function typeLinkCandidates(
 	return out;
 }
 
+/** Request-scoped label/profile/type-link resolvers for `buildIdentifyByImage`. */
+function createImageResultResolvers(
+	deps: IdentifyByImageDeps,
+	principal: Principal,
+	warnings: string[],
+): {
+	labelOf: (sectionTipo: string, sectionId: number) => Promise<string | null>;
+	typesOf: (sectionTipo: string, sectionId: number) => Promise<TypeLink[]>;
+} {
+	const labelTipoBySection = new Map<string, string | null>();
+	const profileBySection = new Map<string, IdentificationProfile | null>();
+
+	const labelComponentOf = async (sectionTipo: string): Promise<string | null> => {
+		const cached = labelTipoBySection.get(sectionTipo);
+		if (cached !== undefined) return cached;
+		const tipo = await deps.labelComponent(sectionTipo);
+		labelTipoBySection.set(sectionTipo, tipo);
+		return tipo;
+	};
+
+	/** A record's label, gated per component (the record gate says nothing about it). */
+	const labelOf = async (sectionTipo: string, sectionId: number): Promise<string | null> => {
+		const labelTipo = await labelComponentOf(sectionTipo);
+		if (labelTipo === null) return null;
+		if ((await deps.componentGrant(principal, sectionTipo, labelTipo)) < 1) return null;
+		const value = await deps.readValues(
+			{ sectionTipo, sectionId },
+			[{ section_tipo: sectionTipo, component_tipo: labelTipo }],
+			principal,
+		);
+		// A section whose main term is a relation (a thesaurus term rather than a
+		// literal) has no string to show here; null, never a locator rendered raw.
+		return value !== null && value.kind === 'text' ? (value.values[0] ?? null) : null;
+	};
+
+	const profileOf = async (sectionTipo: string): Promise<IdentificationProfile | null> => {
+		const cached = profileBySection.get(sectionTipo);
+		if (cached !== undefined) return cached;
+		let profile: IdentificationProfile | null = null;
+		try {
+			profile = await deps.loadProfile(sectionTipo);
+		} catch (error) {
+			// A malformed descriptor must not silently become "this section has no Types":
+			// the image answer stands, the failure rides along as a warning (P2-23: the
+			// registered sentence + request id; the parser's verdict is the server log's).
+			if (!(error instanceof ProfileError)) throw error;
+			// swallow:probe an identified ProfileError is this section's answer: no profile, its warning listed once
+			const warning = malformedProfileWarning(sectionTipo, error);
+			if (!warnings.includes(warning)) warnings.push(warning);
+		}
+		profileBySection.set(sectionTipo, profile);
+		return profile;
+	};
+
+	/** The Types a candidate is linked to — the "…which are all Type X" half. */
+	const typesOf = async (sectionTipo: string, sectionId: number): Promise<TypeLink[]> => {
+		const profile = await profileOf(sectionTipo);
+		if (profile === null || profile.typeSectionTipo === null) return [];
+		const typeSection = profile.typeSectionTipo;
+		const seen = new Set<string>();
+		const found: { section_tipo: string; section_id: number }[] = [];
+		// The candidate's OWN section decides which criteria enter on it: this
+		// profile may cover several sections, and a sibling's entry component is
+		// not a component of this record.
+		for (const entryTipo of typeEntryComponents(profile, sectionTipo)) {
+			// The link component is a component of the CANDIDATE: re-gate it.
+			if ((await deps.componentGrant(principal, sectionTipo, entryTipo)) < 1) continue;
+			const value = await deps.readValues(
+				{ sectionTipo, sectionId },
+				[{ section_tipo: sectionTipo, component_tipo: entryTipo }],
+				principal,
+			);
+			if (value === null || value.kind !== 'locators') continue;
+			for (const locator of value.locators) {
+				if (locator.section_tipo !== typeSection) continue;
+				const id = Number(locator.section_id);
+				if (!Number.isInteger(id)) continue;
+				const key = `${typeSection}_${id}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				found.push({ section_tipo: typeSection, section_id: id });
+			}
+		}
+		if (found.length === 0) return [];
+		// The Type is ANOTHER record and its label is a quote of it: the same
+		// record-scope gate the candidates went through applies before it is read.
+		const readable = await deps.scopeRecords(found, principal);
+		const links: TypeLink[] = [];
+		for (const record of readable) {
+			links.push({
+				sectionTipo: record.section_tipo,
+				sectionId: record.section_id,
+				label: await labelOf(record.section_tipo, record.section_id),
+			});
+		}
+		return links;
+	};
+
+	return { labelOf, typesOf };
+}
+
 /** identify_by_image, over injectable seams (see {@link IdentifyByImageDeps}). */
 export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 	// The row memo, for the same reason buildFindMatches opens one (PERF-01).
@@ -897,27 +1079,20 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 			const image = await readRequestImage(options, principal.userId);
 			if (!image.ok) declineImage(image);
 
+			const ai = await identifyLayer(deps);
 			const cfg = deps.config();
 			let provider: MultimodalEmbeddingProvider;
 			try {
-				provider = deps.buildProvider(cfg);
+				provider = await deps.buildProvider(cfg);
 			} catch (error) {
-				// buildMultimodalProvider refuses LOUDLY when the configured provider
-				// would send object images off this host under a 'local_only' policy.
-				// That message is written for an operator; it travels verbatim.
-				const message = error instanceof Error ? error.message : String(error);
-				decline(
-					cfg.imageEgressPolicy === 'local_only'
-						? 'identify.egress_forbidden'
-						: 'identify.provider_unavailable',
-					message,
-				);
+				// the thrown value is the decline's cause (logged), never the wire's (P2-23)
+				throw providerDeclined(cfg.imageEgressPolicy, error);
 			}
 
 			// AN EXTERNAL ENCODER IS A SPEND (TOOLS-4): granted by tool_identify, asked
-			// before the image leaves the host. A local encoder spends nothing.
+			// before the image leaves the host. External = its ADDRESS, never its label (P2-8).
 			// …and METERED (one vision call against the daily budget), still before it leaves.
-			if (provider.isExternal()) {
+			if (provider.egress().offPremises) {
 				await deps.requireToolGrant(principal, VISION_SPEND_TOOL);
 				await deps.chargeVision(principal, 'dd_identify_api.identify_by_image');
 			}
@@ -943,6 +1118,11 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				sectionTipos: scope,
 			});
 			if (hits.length === 0) {
+				// SEC7-128: only global admins receive the global partition empty_index status;
+				// non-admins get uniform empty results to avoid a cross-project vector-existence oracle.
+				if (!principal.isGlobalAdmin && scope.length === 0) {
+					return envelope({ model, scope, results: [], warnings: [] }, context.requestId);
+				}
 				// DISTINCT from "no matches": the ANN returns the nearest rows whatever
 				// their distance, so an empty answer means the partition it searched holds
 				// no vectors at all. A curator must never read this as "nothing like it".
@@ -954,7 +1134,7 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				);
 			}
 
-			const accessible = await deps.filterAccessible(principal, tagScore(hits));
+			const accessible = await deps.filterAccessible(principal, ai.tagScore(hits));
 			// THE SECTION GRANT ON EVERY SURVIVING HIT, named scope or not (P1-3 /
 			// SEC-11). A NAMED scope was narrowed to readable sections above; an
 			// OMITTED one meant "the whole image index", and a hit from a section
@@ -980,99 +1160,12 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				}
 				if (allowed) inScope.push(candidate);
 			}
-			const records = collapseToRecords(inScope, 'score').slice(0, limit);
+			const records = ai.collapseToRecords(inScope, 'score').slice(0, limit);
 
 			// Per-section lookups are memoised for THIS request only (no module state):
 			// a page of results is usually one or two sections.
-			const labelTipoBySection = new Map<string, string | null>();
-			const profileBySection = new Map<string, IdentificationProfile | null>();
 			const warnings: string[] = [];
-
-			const labelComponentOf = async (sectionTipo: string): Promise<string | null> => {
-				const cached = labelTipoBySection.get(sectionTipo);
-				if (cached !== undefined) return cached;
-				const tipo = await deps.labelComponent(sectionTipo);
-				labelTipoBySection.set(sectionTipo, tipo);
-				return tipo;
-			};
-
-			/** A record's label, gated per component (the record gate says nothing about it). */
-			const labelOf = async (sectionTipo: string, sectionId: number): Promise<string | null> => {
-				const labelTipo = await labelComponentOf(sectionTipo);
-				if (labelTipo === null) return null;
-				if ((await deps.componentGrant(principal, sectionTipo, labelTipo)) < 1) return null;
-				const value = await deps.readValues(
-					{ sectionTipo, sectionId },
-					[{ section_tipo: sectionTipo, component_tipo: labelTipo }],
-					principal,
-				);
-				// A section whose main term is a relation (a thesaurus term rather than a
-				// literal) has no string to show here; null, never a locator rendered raw.
-				return value !== null && value.kind === 'text' ? (value.values[0] ?? null) : null;
-			};
-
-			const profileOf = async (sectionTipo: string): Promise<IdentificationProfile | null> => {
-				const cached = profileBySection.get(sectionTipo);
-				if (cached !== undefined) return cached;
-				let profile: IdentificationProfile | null = null;
-				try {
-					profile = await deps.loadProfile(sectionTipo);
-				} catch (error) {
-					// A malformed descriptor must not silently become "this section has no
-					// Types" — the whole answer would look complete while one section's
-					// typology quietly dropped out. The image answer still stands, so the
-					// failure rides along as a warning carrying the parser's own message.
-					if (!(error instanceof ProfileError)) throw error;
-					const message = `Section '${sectionTipo}' has a malformed identification profile, so no Type could be resolved for its results: ${error.message}`;
-					if (!warnings.includes(message)) warnings.push(message);
-				}
-				profileBySection.set(sectionTipo, profile);
-				return profile;
-			};
-
-			/** The Types a candidate is linked to — the "…which are all Type X" half. */
-			const typesOf = async (sectionTipo: string, sectionId: number): Promise<TypeLink[]> => {
-				const profile = await profileOf(sectionTipo);
-				if (profile === null || profile.typeSectionTipo === null) return [];
-				const typeSection = profile.typeSectionTipo;
-				const seen = new Set<string>();
-				const found: { section_tipo: string; section_id: number }[] = [];
-				// The candidate's OWN section decides which criteria enter on it: this
-				// profile may cover several sections, and a sibling's entry component is
-				// not a component of this record.
-				for (const entryTipo of typeEntryComponents(profile, sectionTipo)) {
-					// The link component is a component of the CANDIDATE: re-gate it.
-					if ((await deps.componentGrant(principal, sectionTipo, entryTipo)) < 1) continue;
-					const value = await deps.readValues(
-						{ sectionTipo, sectionId },
-						[{ section_tipo: sectionTipo, component_tipo: entryTipo }],
-						principal,
-					);
-					if (value === null || value.kind !== 'locators') continue;
-					for (const locator of value.locators) {
-						if (locator.section_tipo !== typeSection) continue;
-						const id = Number(locator.section_id);
-						if (!Number.isInteger(id)) continue;
-						const key = `${typeSection}_${id}`;
-						if (seen.has(key)) continue;
-						seen.add(key);
-						found.push({ section_tipo: typeSection, section_id: id });
-					}
-				}
-				if (found.length === 0) return [];
-				// The Type is ANOTHER record and its label is a quote of it: the same
-				// record-scope gate the candidates went through applies before it is read.
-				const readable = await deps.scopeRecords(found, principal);
-				const links: TypeLink[] = [];
-				for (const record of readable) {
-					links.push({
-						sectionTipo: record.section_tipo,
-						sectionId: record.section_id,
-						label: await labelOf(record.section_tipo, record.section_id),
-					});
-				}
-				return links;
-			};
+			const { labelOf, typesOf } = createImageResultResolvers(deps, principal, warnings);
 
 			const results: Record<string, unknown>[] = [];
 			for (const candidate of records) {
@@ -1089,7 +1182,7 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 					// The thumb of the identity the INDEXER stored for this vector, on
 					// today's media web base — present only when the section declares a
 					// media component and its thumb derivative existed at index time.
-					thumb_url: storedThumbUrl(meta),
+					thumb_url: ai.storedThumbUrl(meta),
 					media_tipo: typeof meta.media_tipo === 'string' ? meta.media_tipo : null,
 					context: candidate.sourceText,
 					types: (await typesOf(candidate.sectionTipo, candidate.sectionId)).map((type) => ({
@@ -1262,6 +1355,12 @@ export interface IdentifyProposalsDeps {
 	runNeighbourVote(input: ProposeInput): Promise<ProposeReport>;
 	/** The vision source. Only ever called when the request opted in. */
 	runVision(input: VisionProposeInput): Promise<VisionProposeReport>;
+	/**
+	 * Load what the sources run on (the AI identify facade in production), once,
+	 * OUTSIDE the sources' try: a layer that cannot evaluate is a defect that
+	 * propagates, never a per-source `source_failed` decline.
+	 */
+	loadSources?(): Promise<void>;
 	/** Per-(section, component) grant — `getPermissions` in production. */
 	componentGrant(principal: Principal, sectionTipo: string, componentTipo: string): Promise<number>;
 	/** The component's ontology model, so the client knows what it is writing into. */
@@ -1291,8 +1390,11 @@ export function defaultIdentifyProposalsDeps(): IdentifyProposalsDeps {
 		requireToolGrant: assertToolGranted,
 		chargeVision: chargeOneVisionCall,
 		loadProfile: (sectionTipo) => loadProfileForSection(sectionTipo),
-		runNeighbourVote: proposeElements,
-		runVision: proposeFromVision,
+		runNeighbourVote: async (input) => (await identifyAi()).proposeElements(input),
+		runVision: async (input) => (await identifyAi()).proposeFromVision(input),
+		loadSources: async () => {
+			await identifyAi();
+		},
 		canReadSection: async (principal, sectionTipo) =>
 			(await getPermissions(principal, sectionTipo, sectionTipo)) >= 1,
 		componentGrant: getPermissions,
@@ -1580,7 +1682,7 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 				profile = await deps.loadProfile(seed.sectionTipo);
 			} catch (error) {
 				if (error instanceof ProfileError)
-					decline('identify.invalid_profile', error.message, error);
+					decline('identify.invalid_profile', error.verdict, error);
 				throw error;
 			}
 			if (profile === null) decline('identify.no_profile');
@@ -1622,45 +1724,22 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 			const sources: Record<string, unknown>[] = [];
 			const proposals: { order: number; rank: number; wire: Record<string, unknown> }[] = [];
 			const rankOf = (name: ProposalSourceName): number => (name === 'neighbour_vote' ? 0 : 1);
+			await deps.loadSources?.(); // outside both sources' try (see the seam's doc)
 
 			// ── the neighbour vote ───────────────────────────────────────────────────
 			if (requested.sources.includes('neighbour_vote')) {
-				try {
-					const report = await deps.runNeighbourVote({ profile, seed, principal, topK, lang });
-					for (const proposal of report.proposals) {
-						const target = await targetFor(proposal.criterionId, proposal.kind);
-						proposals.push({
-							order: criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
-							rank: rankOf('neighbour_vote'),
-							wire: shapeVoteProposal(proposal, report, target),
-						});
-					}
-					sources.push({
-						source: 'neighbour_vote',
-						requested: true,
-						ran: true,
-						declined: null,
-						neighbour_source: report.neighbourSource,
-						neighbour_source_reason: report.neighbourSourceReason,
-						neighbours_considered: report.neighboursConsidered,
-						skipped: shapeSkipped(report.skipped),
-					});
-				} catch (error) {
-					// A denied SEED is the whole request's answer, not one source's.
-					if (error instanceof IdentifyAccessError) decline('perm.denied');
-					// Anything else is THIS SOURCE being unavailable: the other source's
-					// proposals still stand, and the failure travels rather than vanishing.
-					sources.push({
-						source: 'neighbour_vote',
-						requested: true,
-						ran: false,
-						declined: {
-							reason: 'source_failed',
-							detail: declineDetail(error),
-						},
-						skipped: [],
-					});
-				}
+				const outcome = await runNeighbourVoteSource(deps, {
+					profile,
+					seed,
+					principal,
+					topK,
+					lang,
+					criterionOrder,
+					rank: rankOf('neighbour_vote'),
+					targetFor,
+				});
+				proposals.push(...outcome.added);
+				sources.push(outcome.sourceEntry);
 			} else {
 				sources.push({
 					source: 'neighbour_vote',
@@ -1680,69 +1759,18 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 				// asked and OUTSIDE the source's try — a refused budget is the request's
 				// 429, never a quiet "source_failed" decline.
 				await deps.chargeVision(principal, 'dd_identify_api.get_proposals');
-				try {
-					const report = await deps.runVision({
-						profile,
-						seed,
-						principal,
-						lang,
-						...(modelId !== undefined ? { modelId } : {}),
-					});
-					if (report.declined === null) {
-						for (const proposal of report.proposals) {
-							const target = await targetFor(proposal.criterionId, 'categorical');
-							proposals.push({
-								order: criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
-								rank: rankOf('vision_model'),
-								wire: shapeVisionProposal(proposal, target),
-							});
-						}
-					}
-					sources.push({
-						source: 'vision_model',
-						requested: true,
-						ran: report.declined === null,
-						declined:
-							report.declined === null
-								? null
-								: { reason: report.declined.reason, detail: report.declined.detail },
-						model:
-							report.model === null
-								? null
-								: { id: report.model.id, label: report.model.label, egress: report.model.egress },
-						image:
-							report.image === null
-								? null
-								: {
-										component_tipo: report.image.componentTipo,
-										quality: report.image.quality,
-										thumb_url: report.image.thumbUrl,
-									},
-						skipped: shapeSkipped(report.skipped),
-						// Answers the model gave that were NOT in the vocabulary it was shown.
-						// Reported so hallucination is visible rather than invisible.
-						discarded: report.discarded.map((item) => ({
-							criterion_id: item.criterionId,
-							offered: item.offered,
-							detail: item.detail,
-						})),
-					});
-				} catch (error) {
-					if (error instanceof IdentifyAccessError) decline('perm.denied');
-					sources.push({
-						source: 'vision_model',
-						requested: true,
-						ran: false,
-						declined: {
-							reason: 'source_failed',
-							detail: declineDetail(error),
-						},
-						model: null,
-						image: null,
-						skipped: [],
-						discarded: [],
-					});
-				}
+				const outcome = await runVisionModelSource(deps, {
+					profile,
+					seed,
+					principal,
+					lang,
+					modelId,
+					criterionOrder,
+					rank: rankOf('vision_model'),
+					targetFor,
+				});
+				proposals.push(...outcome.added);
+				sources.push(outcome.sourceEntry);
 			} else {
 				sources.push({
 					source: 'vision_model',
@@ -2050,7 +2078,7 @@ export function buildResolveTypeLink(deps: IdentifyTypeLinkDeps): ActionHandler 
 				profile = await deps.loadProfile(sectionTipo);
 			} catch (error) {
 				if (error instanceof ProfileError)
-					decline('identify.invalid_profile', error.message, error);
+					decline('identify.invalid_profile', error.verdict, error);
 				throw error;
 			}
 			if (profile === null) decline('identify.no_profile');
@@ -2265,3 +2293,168 @@ export const identifyApiActions: Record<string, ActionHandler> = {
 	get_proposals: buildGetProposals(defaultIdentifyProposalsDeps()),
 	resolve_type_link: buildResolveTypeLink(defaultTypeLinkDeps()),
 };
+
+type ProposalWireEntry = { order: number; rank: number; wire: Record<string, unknown> };
+type TargetForFn = (
+	criterionId: string,
+	kind: 'categorical' | 'date_range',
+) => Promise<Record<string, unknown>>;
+
+async function runNeighbourVoteSource(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runNeighbourVote']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> }> {
+	const outcome = await tryRunNeighbourVote(deps, args);
+	if ('error' in outcome) {
+		return {
+			added: [],
+			sourceEntry: {
+				source: 'neighbour_vote',
+				requested: true,
+				ran: false,
+				declined: { reason: 'source_failed', detail: declineDetail(outcome.error) },
+				skipped: [],
+			},
+		};
+	}
+	return outcome;
+}
+
+async function tryRunNeighbourVote(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runNeighbourVote']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<
+	{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> } | { error: unknown }
+> {
+	try {
+		const report = await deps.runNeighbourVote(args);
+		const added: ProposalWireEntry[] = [];
+		for (const proposal of report.proposals) {
+			const target = await args.targetFor(proposal.criterionId, proposal.kind);
+			added.push({
+				order: args.criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
+				rank: args.rank,
+				wire: shapeVoteProposal(proposal, report, target),
+			});
+		}
+		return {
+			added,
+			sourceEntry: {
+				source: 'neighbour_vote',
+				requested: true,
+				ran: true,
+				declined: null,
+				neighbour_source: report.neighbourSource,
+				neighbour_source_reason: report.neighbourSourceReason,
+				neighbours_considered: report.neighboursConsidered,
+				skipped: shapeSkipped(report.skipped),
+			},
+		};
+	} catch (error) {
+		if (error instanceof IdentifyAccessError) throw declined('perm.denied');
+		return { error };
+	}
+}
+
+async function runVisionModelSource(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runVision']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> }> {
+	const outcome = await tryRunVisionModel(deps, args);
+	if ('error' in outcome) {
+		return {
+			added: [],
+			sourceEntry: {
+				source: 'vision_model',
+				requested: true,
+				ran: false,
+				declined: { reason: 'source_failed', detail: declineDetail(outcome.error) },
+				model: null,
+				image: null,
+				skipped: [],
+				discarded: [],
+			},
+		};
+	}
+	return outcome;
+}
+
+async function tryRunVisionModel(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runVision']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<
+	{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> } | { error: unknown }
+> {
+	try {
+		const report = await deps.runVision({
+			profile: args.profile,
+			seed: args.seed,
+			principal: args.principal,
+			lang: args.lang,
+			...(args.modelId !== undefined ? { modelId: args.modelId } : {}),
+		});
+		const added: ProposalWireEntry[] = [];
+		if (report.declined === null) {
+			for (const proposal of report.proposals) {
+				const target = await args.targetFor(proposal.criterionId, 'categorical');
+				added.push({
+					order: args.criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
+					rank: args.rank,
+					wire: shapeVisionProposal(proposal, target),
+				});
+			}
+		}
+		return { added, sourceEntry: visionSourceEntry(report) };
+	} catch (error) {
+		if (error instanceof IdentifyAccessError) throw declined('perm.denied');
+		return { error };
+	}
+}
+
+function visionSourceEntry(
+	report: Awaited<ReturnType<IdentifyProposalsDeps['runVision']>>,
+): Record<string, unknown> {
+	return {
+		source: 'vision_model',
+		requested: true,
+		ran: report.declined === null,
+		declined:
+			report.declined === null
+				? null
+				: { reason: report.declined.reason, detail: report.declined.detail },
+		model:
+			report.model === null
+				? null
+				: { id: report.model.id, label: report.model.label, egress: report.model.egress },
+		image:
+			report.image === null
+				? null
+				: {
+						component_tipo: report.image.componentTipo,
+						quality: report.image.quality,
+						thumb_url: report.image.thumbUrl,
+					},
+		skipped: shapeSkipped(report.skipped),
+		discarded: report.discarded.map((item) => ({
+			criterion_id: item.criterionId,
+			offered: item.offered,
+			detail: item.detail,
+		})),
+	};
+}

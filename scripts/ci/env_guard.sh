@@ -68,6 +68,7 @@ fi
 # -- report-only service probes ------------------------------------------------
 # readEnv is the sanctioned config accessor; keep probes out of the shell so
 # .env parsing stays in one place (src/config/env.ts).
+# shellcheck disable=SC2016 # the single-quoted text is a TypeScript program, never shell-expanded
 bun -e '
 import { existsSync } from "node:fs";
 import { readEnv } from "./src/config/env.ts";

@@ -2706,9 +2706,9 @@ function apiConfigItems(env: Env): ComparedItem[] {
     path: join(layout.state.apis.v2.shared, 'v2.env'),
     meta: declared?.apiConfig.v2 ?? null,
     uid: 0 as number | null,
-    gid: gidOf(layout.identity.v2Group),
+    gid: 0,
     mode: MODES.v2Env.mode,
-    owner: `root:${layout.identity.v2Group}`,
+    owner: 'root:root',
     sample: template('.env.example', 'publication/server_api/v2/.env.example'),
     action: (sample: string, path: string, account: ApiAccountSource): InitAction => ({ kind: 'v2_env', sample, path, deploymentMode: layout.web.server, socket: facts.mariadb.socket, account }),
   };

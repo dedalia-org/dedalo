@@ -108,6 +108,7 @@ import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
+import { reportFailureText } from '../../report_line.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from '../mariadb/db.ts';
 import { emitPubTransition } from './pub_transitions.ts';
 
@@ -901,8 +902,10 @@ async function syncTargetMarkers(
 		}
 	} catch (error) {
 		if (!isMissingTableError(error) && !isMissingDatabaseError(error)) {
-			const errMsg = error instanceof Error ? error.message : String(error);
-			errors.push(`${target.database_name}.${target.table_name}: ${errMsg}`);
+			// The registered sentence + code; the driver's text goes to the log (P2-23).
+			errors.push(
+				`${target.database_name}.${target.table_name}: ${reportFailureText(error, { subsystem: 'media_index' })}`,
+			);
 			return null;
 		}
 		// table/database missing: nothing published there
@@ -990,7 +993,7 @@ async function derivePub(deadline: number): Promise<string | null> {
 		if (derived?.deferred === undefined) return null;
 		return `pub/: derivation deferred (${derived.deferred.busy_target} held by a writer past the rebuild's wait) — re-run the rebuild`;
 	} catch (error) {
-		return `pub/: derivation aborted, nothing applied (${(error as Error).message}) — re-run the rebuild once the store is readable`;
+		return `pub/: derivation aborted, nothing applied (${reportFailureText(error, { subsystem: 'media_index' })}) — re-run the rebuild once the store is readable`;
 	}
 }
 

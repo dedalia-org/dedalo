@@ -21,12 +21,19 @@
  */
 
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { isFramedBy } from '../file_ops.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName } from './staged_name_record.ts';
-import { cancelStagedUpload, sweepStagedOrphans, UPLOAD_DIR_PREFIX } from './staging_gc.ts';
+import {
+	cancelStagedUpload,
+	sweepStagedOrphans,
+	sweepStagedOrphansAsync,
+	UPLOAD_DIR_PREFIX,
+} from './staging_gc.ts';
 import { stagedTmpName } from './upload.ts';
 
 /**
@@ -84,7 +91,7 @@ export interface StagedFile {
  * state) — but a malformed `keyDir` still throws out of `stagingDir`, because a
  * bad segment is a caller bug, not an empty result.
  */
-export function listStagedFiles(userId: number, keyDir: string, mediaRoot?: string): StagedFile[] {
+function listStagedFiles(userId: number, keyDir: string, mediaRoot?: string): StagedFile[] {
 	const dir = stagingDir(userId, keyDir, mediaRoot);
 	if (!existsSync(dir)) return [];
 
@@ -123,6 +130,52 @@ export function listStagedFiles(userId: number, keyDir: string, mediaRoot?: stri
 		});
 	}
 	// Stable order so a reload reproduces the previous row order.
+	out.sort((a, b) => a.name.localeCompare(b.name));
+	return out;
+}
+
+export const __test = { listStagedFiles };
+
+/**
+ * Async, yielding, throttled variant of {@link listStagedFiles} for HTTP request paths
+ * (SEC7-034): prevents large staging dirs from stalling the single-process Bun loop.
+ */
+export async function listStagedFilesAsync(
+	userId: number,
+	keyDir: string,
+	mediaRoot?: string,
+): Promise<StagedFile[]> {
+	const dir = stagingDir(userId, keyDir, mediaRoot);
+	if (!existsSync(dir)) return [];
+	try {
+		await sweepStagedOrphansAsync(userId, keyDir, mediaRoot);
+	} catch (error) {
+		reportDegraded('staged_files', 'staging_sweep_failed', error);
+	}
+	const out: StagedFile[] = [];
+	const names = await readdir(dir);
+	let seen = 0;
+	for (const name of names) {
+		if (++seen % 64 === 0) await new Promise<void>((done) => setImmediate(done));
+		if (name.startsWith('.') || isPartialArtifact(name)) continue;
+		const full = resolve(dir, name);
+		const info = await stat(full).catch(() => {
+			// swallow:probe entry vanished during directory listing; skip row
+			return null;
+		});
+		if (info === null || !info.isFile()) continue;
+		const thumbPath = resolve(dir, STAGED_THUMB_DIR, `${name}.jpg`);
+		const thumbInfo = await stat(thumbPath).catch(() => {
+			// swallow:probe preview thumbnail absent or unreadable; omit thumbnail url
+			return null;
+		});
+		out.push({
+			name,
+			url: stagedFileUrl(keyDir, name),
+			size: info.size,
+			thumbnail_url: thumbInfo?.isFile() ? stagedThumbnailUrl(keyDir, name) : null,
+		});
+	}
 	out.sort((a, b) => a.name.localeCompare(b.name));
 	return out;
 }

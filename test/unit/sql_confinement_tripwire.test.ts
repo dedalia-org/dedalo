@@ -6,11 +6,12 @@
  * the audit census found 76 files legitimately authoring SQL. Its enforceable
  * successor is tiered, and THIS file is the tripwire the old rule never had:
  *
- *   T1  Connection ownership: `new SQL(` exists ONLY in core/db/postgres.ts
+ *   T1  Connection ownership: `new SQL(` exists ONLY in core/db/pool.ts (behind the postgres.ts facade)
  *       plus the two sanctioned separate pools (RAG pgvector DB, MariaDB
  *       diffusion target). Everything else uses the exported `sql` proxy /
  *       tx helpers — which is what makes parameterization and pool lifecycle
- *       structurally uniform.
+ *       structurally uniform. Outside `src/core/db/`, no file may construct a
+ *       SQL client at module scope (plan Q2.4).
  *   T2  matrix_* / dd_ontology DML lives in the src/core/db WRITER HOMES — one
  *       per table FAMILY, each pinned to its own family (matrix_write.ts: the
  *       record tables + matrix_updates; time_machine.ts: matrix_time_machine;
@@ -44,6 +45,12 @@
  *   T4  Named subsystem-owned tables keep local SQL — one owning module per
  *       table family, listed below; referencing those tables anywhere else
  *       fails.
+ *   T5  The table-identifier brand (plan Q5.1, P2-11): a `${…}` in a table
+ *       identifier position holds a literal or a value typed
+ *       MatrixTableName / SectionTableName (db/matrix.ts — minted only there,
+ *       by a check). The residue is banked per file, exact and shrink-only;
+ *       the record-table core is zero-tier. Census: test/helpers/
+ *       matrix_table_brand_census.ts (AST, bindings — not spellings).
  *
  * HONESTY CONTRACT: every list below is exact-file. Adding a violation makes
  * this suite FAIL (verified by temporary-violation probe at introduction);
@@ -66,6 +73,16 @@ import {
 	getOrderedSubtree,
 	getPropertiesByTipo,
 } from '../../src/core/ontology/resolver.ts';
+import type { AstNode } from '../helpers/ast_walk.ts';
+import {
+	BRAND_MINT_HOME,
+	brandCastsOf,
+	brandClaimsOutsideHome,
+	type CorpusFile,
+	collectBrandFacts,
+	parseSource,
+	tableHolesOf,
+} from '../helpers/matrix_table_brand_census.ts';
 import {
 	extractSourceLiterals,
 	normalizeSqlLiteral,
@@ -112,10 +129,63 @@ function read(file: string): string {
  * and the MariaDB diffusion target (a different DBMS entirely).
  */
 const NEW_SQL_ALLOWLIST = new Set<string>([
-	'src/core/db/postgres.ts', // THE system-of-record pool
+	'src/core/db/pool.ts', // THE system-of-record pool (behind the postgres.ts facade, plan Q3.8)
 	'src/ai/rag/vector_store.ts', // sanctioned: separate pgvector DB
 	'src/diffusion/targets/mariadb/db.ts', // sanctioned: MariaDB publication target
 ]);
+
+/**
+ * Does `source` construct a Bun SQL client (`new SQL(…)` under any local name
+ * imported from `'bun'`, or `new Bun.SQL(…)`) outside every function body (Q2.4)?
+ */
+function constructsSqlAtModuleScope(source: string): boolean {
+	const parsed = parseSource(source);
+	if (parsed === null) return false;
+	const program = (parsed.program ?? parsed) as AstNode;
+	const sqlNames = new Set<string>();
+	const body = (program.body ?? []) as AstNode[];
+	for (const statement of body) {
+		if (statement.type !== 'ImportDeclaration') continue;
+		if ((statement.source as AstNode | undefined)?.value !== 'bun') continue;
+		for (const binding of (statement.specifiers ?? []) as AstNode[]) {
+			if (binding.type !== 'ImportSpecifier') continue;
+			const imported = binding.imported as AstNode;
+			if (imported.name === 'SQL') sqlNames.add(String((binding.local as AstNode).name));
+		}
+	}
+	const isSqlCallee = (callee: AstNode): boolean =>
+		(callee.type === 'Identifier' && sqlNames.has(String(callee.name))) ||
+		(callee.type === 'MemberExpression' &&
+			(callee.object as AstNode).type === 'Identifier' &&
+			(callee.object as AstNode).name === 'Bun' &&
+			(callee.property as AstNode).type === 'Identifier' &&
+			(callee.property as AstNode).name === 'SQL');
+	let found = false;
+	const visit = (node: unknown, deferred: boolean): void => {
+		if (found) return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, deferred);
+			return;
+		}
+		if (node === null || typeof node !== 'object') return;
+		const ast = node as AstNode;
+		if (!deferred && ast.type === 'NewExpression' && isSqlCallee(ast.callee as AstNode)) {
+			found = true;
+			return;
+		}
+		const inside =
+			deferred ||
+			/^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod)$/.test(
+				ast.type,
+			);
+		for (const [key, child] of Object.entries(ast)) {
+			if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue;
+			if (typeof child === 'object') visit(child, inside);
+		}
+	};
+	visit(program, false);
+	return found;
+}
 
 describe('T1 — Postgres connection ownership', () => {
 	test('`new SQL(` appears only in the sanctioned pool owners', () => {
@@ -129,8 +199,37 @@ describe('T1 — Postgres connection ownership', () => {
 		}
 		expect(
 			violations,
-			`Unsanctioned SQL pool construction. Use the exported proxy/tx helpers from src/core/db/postgres.ts (or, for a genuinely separate datastore, add the file here WITH justification): ${violations.join(', ')}`,
+			`Unsanctioned SQL pool construction. Use the exported proxy/tx helpers from the src/core/db/postgres.ts facade (or, for a genuinely separate datastore, add the file here WITH justification): ${violations.join(', ')}`,
 		).toEqual([]);
+	});
+
+	test('no module-scope new SQL( outside src/core/db/ (Q2.4)', () => {
+		const files = sourceFiles();
+		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
+		const violations = files.filter(
+			(file) => !file.startsWith('src/core/db/') && constructsSqlAtModuleScope(read(file)),
+		);
+		expect(
+			violations,
+			`Module-scope SQL pool construction outside src/core/db/ connects on import instead of lazily on first use (Q2.4): ${violations.join(', ')}`,
+		).toEqual([]);
+		// Positive controls: every module-scope spelling fires.
+		for (const planted of [
+			"import { SQL } from 'bun'; export const c = new SQL({});",
+			"import { SQL as Pg } from 'bun'; const c = new Pg({});",
+			'const c = new Bun.SQL({});',
+		]) {
+			expect({ planted, builds: constructsSqlAtModuleScope(planted) }).toEqual({
+				planted,
+				builds: true,
+			});
+		}
+		// Negative control: constructing inside a function is lazy and permitted.
+		expect(
+			constructsSqlAtModuleScope(
+				"import { SQL } from 'bun'; export function pool() { return new SQL({}); }",
+			),
+		).toBe(false);
 	});
 });
 
@@ -422,10 +521,6 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 		reason:
 			'section_id int-normalize sweep: the rewrite UPDATE runs on a row read FOR UPDATE inside withTransaction; the marker row goes through appendMatrixUpdateRow.',
 	},
-	'scripts/repair_tm_test_tail.ts': {
-		writes: 1,
-		reason: 'suite-only Time Machine tail repair (matrix_time_machine), marker-guarded.',
-	},
 	'scripts/repair_tm_timestamps.ts': {
 		writes: 1,
 		reason:
@@ -515,7 +610,9 @@ const T2_UNRESOLVED_OWNER_TARGETS: Readonly<Record<string, { targets: number; re
  * enumerated with its write-shape count and the ENCODING GUARANTEE that makes
  * the channel safe: values reach Postgres verbatim inside quoted literals (psql
  * substitutes nothing inside '…' / $tag$…$tag$; there is no Bun type inference,
- * so the ::text::jsonb bind trap does not exist on this channel).
+ * so the ::text::jsonb bind trap does not exist on this channel), and every
+ * such literal / identifier is built by src/core/db/pg_quote.ts — correct under
+ * either standard_conforming_strings — never by hand (pg_quote_tripwire leg 2).
  *
  * A psql-channel file may not ALSO import the pool (asserted): one channel per
  * file is what makes this attribution exact.
@@ -1544,4 +1641,348 @@ describe('T4 — subsystem-owned table families', () => {
 			).toEqual([]);
 		});
 	}
+});
+
+// ---------------------------------------------------------------------------
+// T5 — the table-identifier brand (plan Q5.1, P2-11).
+// ---------------------------------------------------------------------------
+
+/**
+ * Files whose SQL interpolates a table identifier holding no proof — exact
+ * counts, SHRINK-ONLY. Measured at introduction (2026-12-20). The bulk is NOT
+ * matrix-record SQL: migrations and installers iterating `information_schema`,
+ * the diffusion job/MariaDB tables, the counter tables, the search assembler's
+ * builder context. Each entry burns down by typing the value's door
+ * (`MatrixTableName` / `SectionTableName`, or an `asserts` door) — never by
+ * raising a number. A file not listed holds none.
+ */
+const UNBRANDED_TABLE_HOLES_BANK: Readonly<Record<string, number>> = {
+	'install/db/empty_attach_unique.ts': 5,
+	'install/db/id_widening.ts': 25,
+	'install/db/migrate.ts': 8,
+	'scripts/census_section_id.ts': 1,
+	'scripts/detect_csv_import_damage.ts': 3,
+	'scripts/feature_crawl.ts': 2,
+	'scripts/install_host_drill.ts': 1,
+	'scripts/lib/test_shard_db.ts': 4,
+	'scripts/migrate_section_id_locators.ts': 4,
+	'scripts/publication_host_init_drill.ts': 1,
+	'scripts/repair_geolocation_studio_default.ts': 1,
+	'scripts/seed_bootstrap_extract.ts': 1,
+	'scripts/seed_build_child.ts': 1,
+	'scripts/test_db_setup.ts': 2,
+	'scripts/update_full_drill.ts': 2,
+	'src/core/area/tree.ts': 2,
+	'src/core/area_maintenance/restore_door.ts': 1,
+	'src/core/area_maintenance/widgets/counters_status.ts': 1,
+	'src/core/area_maintenance/widgets/database_info.ts': 8,
+	'src/core/area_maintenance/widgets/dataframe_control.ts': 1,
+	'src/core/area_maintenance/widgets/export_hierarchy.ts': 1,
+	'src/core/area_maintenance/widgets/sequences_status.ts': 2,
+	'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts': 1,
+	'src/core/db/db_assets.ts': 16,
+	'src/core/db/explicit_id_guard.ts': 1,
+	'src/core/db/matrix_write.ts': 7,
+	'src/core/db/record_generation.ts': 3,
+	'src/core/diffusion_bridge/diffusion_delete.ts': 16,
+	'src/core/diffusion_bridge/publication_history.ts': 1,
+	'src/core/diffusion_bridge/record_verdict.ts': 1,
+	'src/core/error_report/store.ts': 10,
+	'src/core/install/hierarchy_reset_debt.ts': 1,
+	'src/core/install/host/production/database.ts': 1,
+	'src/core/install/seed_build.ts': 11,
+	'src/core/media/counter_reconcile.ts': 3,
+	'src/core/media/files_info_reconcile.ts': 1,
+	'src/core/media/rich_text_image_reconcile.ts': 1,
+	'src/core/ontology/data_io_import.ts': 8,
+	'src/core/ontology/hierarchy_census.ts': 2,
+	'src/core/ontology/hierarchy_provision.ts': 3,
+	'src/core/ontology/hierarchy_state.ts': 2,
+	'src/core/ontology/model_section.ts': 1,
+	'src/core/ontology/ontology_update.ts': 3,
+	'src/core/ontology/ontology_write.ts': 1,
+	'src/core/relations/dataframe_slots.ts': 2,
+	'src/core/relations/declared_order_reconcile.ts': 1,
+	'src/core/relations/save.ts': 2,
+	'src/core/resolve/read_tm.ts': 1,
+	'src/core/resolve/tm_filter.ts': 1,
+	'src/core/search/builders/builder_json.ts': 1,
+	'src/core/search/builders/builder_relation_children.ts': 1,
+	'src/core/search/builders/builder_string.ts': 1,
+	'src/core/search/deep_path.ts': 5,
+	'src/core/search/search_related.ts': 2,
+	'src/core/search/sql_assembler.ts': 5,
+	'src/core/section/indexation_grid.ts': 1,
+	'src/core/section/record/create_record.ts': 1,
+	'src/core/section/record/delete_record.ts': 2,
+	'src/core/section/record/external_laws/inverse_search.ts': 2,
+	'src/core/section/record/external_laws/observed_data.ts': 3,
+	'src/core/section/record/external_laws/source_overwrite.ts': 2,
+	'src/core/section/record/missing_default_check.ts': 1,
+	'src/core/section/record/observer_reconcile.ts': 1,
+	'src/core/section/record/save_component.ts': 1,
+	'src/core/section/record/temporal_store.ts': 10,
+	'src/core/section/record/wiped_filter_reconcile.ts': 2,
+	'src/core/security/ai_spend.ts': 3,
+	'src/core/security/permissions.ts': 1,
+	'src/core/test_data/run_created_records.ts': 1,
+	'src/core/test_data/seed.ts': 4,
+	'src/core/test_data/situations/situation.ts': 3,
+	'src/core/test_data/test_corpus/ensure.ts': 5,
+	'src/core/test_data/test_database_marker.ts': 3,
+	'src/core/update/transform/lang.ts': 6,
+	'src/core/update/transform/link_cycle_check.ts': 2,
+	'src/core/update/transform/locators.ts': 13,
+	'src/core/update/transform/move_identification.ts': 2,
+	'src/core/update/transform/portalize.ts': 2,
+	'src/core/update/transform/tables.ts': 5,
+	'src/core/update/transform/tipos.ts': 13,
+	'src/diffusion/export/selection_cursor.ts': 1,
+	'src/diffusion/jobs/queue.ts': 27,
+	'src/diffusion/jobs/run_ledger.ts': 9,
+	'src/diffusion/jobs/schema.ts': 13,
+	'src/diffusion/jobs/target_fence.ts': 1,
+	'src/diffusion/targets/mariadb/delete_record.ts': 1,
+	'src/diffusion/targets/mariadb/lang_sweep.ts': 2,
+	'src/diffusion/targets/mariadb/public_tier_reconcile.ts': 2,
+	'src/diffusion/targets/mariadb/sql_generator.ts': 9,
+	'src/diffusion/targets/mediastore/media_index.ts': 1,
+};
+
+/**
+ * The record-table core holds NO unbranded hole and may never bank one: the
+ * resolver that mints, the record read/write homes, the tree's node repository.
+ */
+const BRAND_ZERO_TIER: readonly string[] = [
+	'src/core/db/matrix.ts',
+	'src/core/db/matrix_entry_read.ts',
+	'src/core/ontology/resolver.ts',
+	'src/core/ts_object/node_repository.ts',
+];
+
+/**
+ * The brand claims OUTSIDE the mint home (BRAND_MINT_HOME, src/core/db/matrix.ts),
+ * EXACTLY. An asserter / predicate narrows a value to the brand, so its body must
+ * hand the narrowed parameter to a trusted mint (the census proves it). A
+ * PRODUCER (a function whose declared return is a brand) is trusted by tsc — and
+ * tsc lets an `any` reach a brand-typed return uncast (`return JSON.parse(s)`),
+ * so each one is reviewed here: what makes its answer proven.
+ */
+const BRAND_MINTS_OUTSIDE_HOME: Readonly<Record<string, string>> = {
+	'src/core/db/matrix_write.ts#assertWritableTable':
+		"the write layer's table door: assertMatrixTable on the name, then the capability-guarded tables",
+	'src/core/db/matrix_write.ts#assertLockedKeyRead':
+		"the locked key read's door: assertWritableTable on the name, then the column / key allowlists",
+	'src/core/ontology/resolver.ts#getMatrixTableFromTipo':
+		'producer: answers only the `table` arm of getSectionTableVerdict, which isSectionTable (matrix.ts) proved',
+	'src/core/ontology/resolver.ts#findRecordTable':
+		'producer: the same proven `table` arm of getSectionTableVerdict, null otherwise',
+	'src/core/ts_object/node_repository.ts#nodeRecordTable':
+		'producer: answers the resolver (getMatrixTableFromTipo) or a matrix.ts-asserted name',
+};
+
+describe('T5 — an interpolated table identifier carries the brand (Q5.1)', () => {
+	const corpus = sourceFiles().map((file) => {
+		const source = read(file);
+		return { file, source, program: parseSource(source) };
+	});
+	const facts = collectBrandFacts(
+		corpus.flatMap(({ file, program }) => (program ? [{ file, program }] : [])),
+	);
+	const holes = corpus.flatMap(({ file, source, program }) =>
+		program ? tableHolesOf(file, source, program, facts) : [],
+	);
+
+	test('the census reads the whole corpus and finds the holes (floor)', () => {
+		expect(corpus.filter(({ program }) => program === null).map(({ file }) => file)).toEqual([]);
+		// measured 490 holes at introduction (76 literal, 62 branded, 352 unbranded)
+		expect(holes.length).toBeGreaterThanOrEqual(400);
+		expect(holes.filter((hole) => hole.verdict === 'branded').length).toBeGreaterThanOrEqual(62);
+		// the mint and its doors are seen as such, trusted — else every verdict is vacuous
+		const trusted = (id: string, kind: string) => {
+			const declaration = facts.declarations.get(id);
+			return declaration?.trusted === true && declaration.kind === kind;
+		};
+		expect(trusted('src/core/ontology/resolver.ts#getMatrixTableFromTipo', 'producer')).toBe(true);
+		expect(trusted(`${BRAND_MINT_HOME}#assertMatrixTable`, 'asserts')).toBe(true);
+		expect(trusted(`${BRAND_MINT_HOME}#assertSectionTable`, 'asserts')).toBe(true);
+		expect(trusted(`${BRAND_MINT_HOME}#isMatrixTable`, 'predicate')).toBe(true);
+		expect(trusted(`${BRAND_MINT_HOME}#isSectionTable`, 'predicate')).toBe(true);
+	});
+
+	test('unbranded holes match the bank exactly (shrink-only), and the core holds none', () => {
+		const perFile: Record<string, number> = {};
+		for (const hole of holes) {
+			if (hole.verdict === 'unbranded') perFile[hole.file] = (perFile[hole.file] ?? 0) + 1;
+		}
+		const grown = Object.entries(perFile)
+			.filter(([file, count]) => count > (UNBRANDED_TABLE_HOLES_BANK[file] ?? 0))
+			.map(([file, count]) => {
+				const at = holes
+					.filter((hole) => hole.file === file && hole.verdict === 'unbranded')
+					.map((hole) => `${hole.line}:${hole.expression}`);
+				return `${file}: ${count} > banked ${UNBRANDED_TABLE_HOLES_BANK[file] ?? 0} (${at.join(', ')})`;
+			});
+		expect(
+			grown,
+			'a table identifier interpolated without proof — type the value MatrixTableName / SectionTableName (getMatrixTableFromTipo, or an assertMatrixTable door), never bank it',
+		).toEqual([]);
+		// floor: the bank is the shrink census (an emptied bank would excuse nothing and check nothing)
+		expect(Object.keys(UNBRANDED_TABLE_HOLES_BANK).length).toBeGreaterThan(50);
+		const shrunk = Object.entries(UNBRANDED_TABLE_HOLES_BANK)
+			.filter(([file, count]) => (perFile[file] ?? 0) < count)
+			.map(([file, count]) => `${file}: ${perFile[file] ?? 0} < banked ${count}`);
+		expect(shrunk, 'burned down — LOWER the bank to the measured count (shrink-only)').toEqual([]);
+		for (const file of BRAND_ZERO_TIER) {
+			expect(
+				UNBRANDED_TABLE_HOLES_BANK[file],
+				`${file} is zero-tier: it may not bank`,
+			).toBeUndefined();
+			expect(perFile[file] ?? 0, `${file} interpolates an unbranded table identifier`).toBe(0);
+		}
+	});
+
+	test('the brand is minted only in its home — no cast outside it', () => {
+		const casts = corpus.flatMap(({ file, program }) =>
+			program && file !== BRAND_MINT_HOME
+				? brandCastsOf(program, facts).map((line) => `${file}:${line}`)
+				: [],
+		);
+		expect(
+			casts,
+			'a brand is proof: mint it with assertMatrixTable / assertSectionTable / isMatrixTable',
+		).toEqual([]);
+	});
+
+	test('a mint outside the home is allowlisted exactly and proven by its body', () => {
+		const claims = brandClaimsOutsideHome(facts);
+		expect(
+			claims.map((claim) => claim.id),
+			'a function narrowing to — or answering — a table brand outside matrix.ts is a new MINT or PRODUCER: review it into BRAND_MINTS_OUTSIDE_HOME (or mint in matrix.ts)',
+		).toEqual(Object.keys(BRAND_MINTS_OUTSIDE_HOME).sort());
+		expect(
+			claims.filter((claim) => !claim.trusted || claim.declared).map((claim) => claim.id),
+			'an allowlisted mint whose body never hands the narrowed parameter to a matrix.ts mint proves nothing',
+		).toEqual([]);
+	});
+
+	test('planted controls: each verdict, a cast, and prose that is not a hole', () => {
+		// a miniature corpus: the mint home, a resolver-shaped producer, the planted door
+		const home = `
+			export function assertMatrixTable(t: string): asserts t is MatrixTableName {}
+			export function isMatrixTable(t: string): t is MatrixTableName { return true; }`;
+		const resolver = `
+			import type { MatrixTableName } from '../db/matrix.ts';
+			export async function getMatrixTableFromTipo(t: string): Promise<MatrixTableName | null> { return null; }`;
+		const planted = `
+			import { assertMatrixTable, isMatrixTable, type MatrixTableName } from '../db/matrix.ts';
+			import * as matrix from '../db/matrix.ts';
+			import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+			declare function assertLies(t: string): asserts t is MatrixTableName;
+			function assertEmpty(t: string): asserts t is MatrixTableName {}
+			const isAlways = (t: string): t is MatrixTableName => true;
+			type RecordTable = MatrixTableName;
+			type Widened = string | MatrixTableName;
+			function widen(t: string): string | MatrixTableName { return t; }
+			function parseTable(s: string): MatrixTableName { return JSON.parse(s); }
+			const FIXED = 'matrix_test';
+			export async function f(raw: string, typed: RecordTable, query: { table: string }, flag: boolean, widened: string | MatrixTableName, aliased: Widened) {
+				const resolved = await getMatrixTableFromTipo('test3');
+				sql.unsafe(\`SELECT 1 FROM "\${raw}"\`);
+				sql.unsafe(\`SELECT 1 FROM "\${typed}"\`);
+				sql.unsafe(\`SELECT 1 FROM "\${resolved}"\`);
+				sql.unsafe(\`SELECT 1 FROM \${FIXED}\`);
+				assertMatrixTable(query.table);
+				sql.unsafe(\`UPDATE "\${query.table}" SET data = $1\`);
+				let moved = resolved;
+				moved = raw;
+				sql.unsafe(\`DELETE FROM "\${moved}"\`);
+				const a = raw; isMatrixTable(a);
+				sql.unsafe(\`SELECT 1 FROM "\${a}"\`);
+				const b = raw; if (isMatrixTable(b)) sql.unsafe(\`SELECT 1 FROM "\${b}"\`);
+				const c = raw; if (!matrix.isMatrixTable(c)) throw new Error('no');
+				sql.unsafe(\`SELECT 1 FROM "\${c}"\`);
+				const d = raw; if (flag) assertMatrixTable(d);
+				sql.unsafe(\`SELECT 1 FROM "\${d}"\`);
+				let e = raw; assertMatrixTable(e); e = raw;
+				sql.unsafe(\`SELECT 1 FROM "\${e}"\`);
+				const g = raw; assertLies(g);
+				sql.unsafe(\`SELECT 1 FROM "\${g}"\`);
+				const h = raw; assertEmpty(h);
+				sql.unsafe(\`SELECT 1 FROM "\${h}"\`);
+				const i = raw; if (isAlways(i)) sql.unsafe(\`SELECT 1 FROM "\${i}"\`);
+				const shadow = (t: string): t is MatrixTableName => true;
+				const isMatrixTableLocal = shadow;
+				function inner(j: string) {
+					const isMatrixTable = (t: string): t is MatrixTableName => true;
+					if (isMatrixTable(j)) sql.unsafe(\`SELECT 1 FROM "\${j}"\`);
+				}
+				sql.unsafe(\`SELECT 1 FROM "\${widened}"\`);
+				sql.unsafe(\`SELECT 1 FROM "\${aliased}"\`);
+				sql.unsafe(\`SELECT 1 FROM "\${widen(raw)}"\`);
+				const k: MatrixTableName = JSON.parse(raw);
+				sql.unsafe(\`SELECT 1 FROM "\${k}"\`);
+				const l: MatrixTableName | null = await getMatrixTableFromTipo('test3');
+				sql.unsafe(\`SELECT 1 FROM "\${l}"\`);
+				sql.unsafe(\`SELECT 1 FROM "\${parseTable(raw)}"\`);
+				throw new Error(\`copied the rules into \${raw}\`);
+				return raw as MatrixTableName;
+			}`;
+		const files: CorpusFile[] = [];
+		for (const [file, text] of [
+			[BRAND_MINT_HOME, home],
+			['src/core/ontology/resolver.ts', resolver],
+			['src/core/planted/door.ts', planted],
+		] as const) {
+			const program = parseSource(text);
+			expect(program, file).not.toBeNull();
+			files.push({ file, program: program as NonNullable<typeof program> });
+		}
+		const plantedFacts = collectBrandFacts(files);
+		expect([...plantedFacts.brandTypes]).toContain('RecordTable');
+		// a union that admits a plain string is no brand (review 2026-12-20)
+		expect([...plantedFacts.brandTypes]).not.toContain('Widened');
+		const door = files[2] as CorpusFile;
+		const verdicts = tableHolesOf(door.file, planted, door.program, plantedFacts).map(
+			(hole) => `${hole.expression}=${hole.verdict}`,
+		);
+		expect(verdicts).toEqual([
+			'raw=unbranded',
+			'typed=branded',
+			'resolved=branded',
+			'FIXED=literal',
+			'query.table=branded',
+			'moved=unbranded',
+			'a=unbranded', // a predicate whose answer is ignored proves nothing
+			'b=branded', // the hole inside the predicate's if
+			'c=branded', // after a negated guard that exits (through the namespace import)
+			'd=unbranded', // a conditional assert is not on every path
+			'e=unbranded', // re-assigned between the proof and the hole
+			'g=unbranded', // a declare function claims, nothing proves
+			'h=unbranded', // an asserter whose body never mints
+			'i=unbranded', // a predicate that answers true
+			'j=unbranded', // a local predicate shadowing the mint's name
+			'widened=unbranded', // a 'string | Brand' admits an unproven string
+			'aliased=unbranded', // …through an alias too
+			'widen(raw)=unbranded', // …and as a return type
+			'k=unbranded', // an annotation over an 'any' initialiser proves nothing
+			'l=branded', // an annotation over a trusted producer's answer
+			'parseTable(raw)=branded', // a producer is trusted — which is why each one is LISTED below
+		]);
+		// the lying claims are listed for the gate, untrusted; nothing else is
+		expect(
+			brandClaimsOutsideHome(plantedFacts).map(
+				(claim) => `${claim.id.replace(/@\d+$/, '@n')}:${claim.trusted}`,
+			),
+		).toEqual([
+			'src/core/ontology/resolver.ts#getMatrixTableFromTipo:true',
+			'src/core/planted/door.ts#assertEmpty:false',
+			'src/core/planted/door.ts#assertLies:false',
+			'src/core/planted/door.ts#isAlways:false',
+			'src/core/planted/door.ts#isMatrixTable@n:false',
+			'src/core/planted/door.ts#parseTable:true', // listed: the exact allowlist is its review
+			'src/core/planted/door.ts#shadow@n:false',
+		]);
+		expect(brandCastsOf(door.program, plantedFacts).length).toBe(1);
+	});
 });

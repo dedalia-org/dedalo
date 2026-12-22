@@ -1,7 +1,7 @@
 /**
  * THE SEARCH PANEL'S FIELD GRANT — one rule, asked by the door that OFFERS a
  * field (resolve/section_elements_context.ts, `use_real_sections`) and by the
- * door that BUILDS it (Gate A, api/handlers/dd_core_api.ts gateReadSource, and
+ * door that BUILDS it (Gate A, api/handlers/core_read_gates.ts gateReadSource, and
  * the component get_data self-gate, section/read_facade.ts), so the panel can
  * never offer a field the build then refuses (WC-2026-12-07-search-element-grant).
  *
@@ -172,6 +172,7 @@ export async function isRecordlessSearchSource(source: {
 	).then(
 		(classified) => classified.kind,
 		(error: unknown) => {
+			// swallow:probe section_id refusal maps to refused kind
 			if (isErrorInDomain(error, 'section_id')) return 'refused' as const;
 			throw error;
 		},
@@ -302,7 +303,12 @@ export async function searchPickAdmission(
 	source: { section_tipo: string; tipo: string; section_id?: unknown; mode?: unknown },
 	door: string,
 ): Promise<{ admitted: false } | { admitted: true; allowed: ReadonlySet<string> | null }> {
-	if ((await getPermissions(principal, source.section_tipo, source.tipo)) >= 1) {
+	// SEC7-081: use sourceComponentLevel (handles rsc832 stripping + dd560
+	// boundedFrameLevel) plus section read grant — never raw getPermissions alone.
+	if (
+		(await getPermissions(principal, source.section_tipo, source.section_tipo)) >= 1 &&
+		(await sourceComponentLevel(principal, source, door)) >= 1
+	) {
 		return { admitted: true, allowed: null };
 	}
 	const build = { ...source, action: 'resolve_data' };

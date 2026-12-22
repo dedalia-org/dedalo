@@ -243,9 +243,10 @@ describe('test corpus — the derived files', () => {
 		for (const section of loadTestCorpus()) {
 			// The derive computes the table offline (from the seed ontology); this
 			// asks the real resolver, so the mirror cannot drift unnoticed.
-			expect(await getMatrixTableFromTipo(section.section_tipo), section.section_tipo).toBe(
-				section.table,
-			);
+			expect<unknown>(
+				await getMatrixTableFromTipo(section.section_tipo),
+				section.section_tipo,
+			).toBe(section.table);
 			expect(section.kind === 'test').toBe(section.table === TEST_CORPUS_TABLE);
 		}
 		// ANTI-VACUITY: both kinds are really present, and the seed kind really

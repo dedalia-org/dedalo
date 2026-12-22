@@ -41,6 +41,17 @@
  * starts — `group_add` reaches only the root master, never the workers (measured:
  * workers `Groups: 101`, a 640 file 403s) — and the umask must keep group read.
  *
+ * P3-20 (2026-12-20). NO SERVICE MOUNTS deploy/ OR THE CERTIFICATE ROOT WHOLESALE. The
+ * local CA's signing key lives in deploy/certs; the backup job mounted all of deploy/ to
+ * reach three scripts, and nginx mounted all of deploy/certs to reach one key and one
+ * certificate. Every compose file a deployment runs is PARSED (Bun.YAML) and every bind
+ * source resolved against the project directory (the repo root: an overlay under deploy/
+ * is passed after a root stack file), `${VAR:-default}` read as its default: none may be
+ * deploy/certs or a directory above it, nor anything inside it but deploy/certs/served
+ * (where deploy/dedalo-tls-rotate.sh publishes the served pair). One named exemption,
+ * with its reason. The backup services mount EXACTLY the scripts their loop runs, read
+ * from the loop. Planted controls prove the judge reds each spelling.
+ *
  * THE LIMIT OF THIS GATE, stated rather than implied: it reads the shipped
  * compose files and the catalog, exactly as the audit did. Nothing here was
  * measured against a running stack.
@@ -48,8 +59,13 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { productImageServices, shippedComposeStacks } from '../helpers/deploy_artifact_corpus.ts';
+import { join, relative, resolve, sep } from 'node:path';
+import {
+	productImageServices,
+	shippedComposeStacks,
+	trackedComposeFiles,
+	trackedRepoFiles,
+} from '../helpers/deploy_artifact_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -407,5 +423,188 @@ describe('the shipped stacks keep the rules the engine states', () => {
 			expect(service.length, `${stack}: empty dedalo slice`).toBeGreaterThan(200);
 			expect(service).toContain('restart: unless-stopped');
 		}
+	});
+});
+
+// ── P3-20: no service mounts deploy/ or the certificate root wholesale ─────────────────
+
+/** The compose files a DEPLOYMENT runs: the stacks, their deploy/ overlays, the build overlay. */
+const DEPLOYMENT_COMPOSE = [...trackedComposeFiles(), 'deploy/compose.build.yml'].sort();
+/**
+ * Not a deployment: ci/compose.yml runs the CI job container over a CI checkout, which
+ * holds no install's certificates. Named, so a new compose file is judged unless it is
+ * named here with its reason.
+ */
+const NOT_DEPLOYMENT: Record<string, string> = {
+	'ci/compose.yml': 'the CI job container over a CI checkout — no install certificate exists there',
+};
+
+/** The certificate root, and the ONE directory under it a service may mount. */
+const CERT_ROOT = resolve(REPO_ROOT, 'deploy/certs');
+const SERVED = resolve(REPO_ROOT, 'deploy/certs/served');
+
+/**
+ * Mounts that are wider on purpose, each with its reason — `file` + the source as
+ * spelled. A stale entry (no such mount any more) is red.
+ */
+const WIDE_MOUNT_EXEMPTIONS: { file: string; source: string; reason: string }[] = [
+	{
+		file: 'deploy/docker-compose.qnap-dev.yml',
+		source: './',
+		reason:
+			'the developer NAS overlay: the checkout IS the code the engine runs (git pull is its deploy step), over the simple stack — plain HTTP, no local CA is issued on that box',
+	},
+];
+
+/** `${VAR:-default}` / `${VAR-default}` read as their default; anything else unevaluable throws. */
+function expandDefaults(spelled: string, where: string): string {
+	const expanded = spelled.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]*)\}/g, '$1');
+	if (expanded.includes('${'))
+		throw new Error(
+			`${where}: '${spelled}' has a variable with no default — the judge cannot read it`,
+		);
+	return expanded;
+}
+
+/** The host side of one volume entry when it is a BIND (short or long syntax), else null. */
+function bindSource(entry: unknown, where: string): string | null {
+	if (typeof entry === 'string') {
+		const source = expandDefaults(entry, where).split(':')[0] as string;
+		// A named volume is a bare name; a bind is a path.
+		return /^[.~/]/.test(source) || source.includes('/') ? source : null;
+	}
+	if (entry !== null && typeof entry === 'object') {
+		const { type, source } = entry as { type?: unknown; source?: unknown };
+		if (type === 'bind' && typeof source === 'string') return expandDefaults(source, where);
+		return null;
+	}
+	throw new Error(`${where}: a volume entry the judge does not model: ${JSON.stringify(entry)}`);
+}
+
+/** Is `path` the certificate root, a directory above it, or inside it outside served/? */
+function exposesCertRoot(path: string): boolean {
+	const fromRoot = relative(path, CERT_ROOT);
+	const above = fromRoot === '' || (!fromRoot.startsWith('..') && !fromRoot.startsWith(sep));
+	const inside = path.startsWith(`${CERT_ROOT}${sep}`);
+	const served = path === SERVED || path.startsWith(`${SERVED}${sep}`);
+	return above || (inside && !served);
+}
+
+/** Every bind mount of a compose text: [service, source as spelled, resolved]. */
+function bindMounts(file: string, text: string): [string, string, string][] {
+	const doc = Bun.YAML.parse(text) as { services?: Record<string, { volumes?: unknown[] }> } | null;
+	const out: [string, string, string][] = [];
+	for (const [service, body] of Object.entries(doc?.services ?? {})) {
+		for (const entry of body?.volumes ?? []) {
+			const source = bindSource(entry, `${file} ${service}`);
+			if (source !== null) out.push([service, source, resolve(REPO_ROOT, source)]);
+		}
+	}
+	return out;
+}
+
+/** The faults of one compose text: every bind that exposes the certificate root. */
+function wideMounts(file: string, text: string): string[] {
+	return bindMounts(file, text)
+		.filter(([, , path]) => exposesCertRoot(path))
+		.map(([service, source]) => `${service}: ${source}`);
+}
+
+describe('P3-20: no service mounts deploy/ or the certificate root wholesale', () => {
+	test('every deployment compose file is judged, or named as not one', () => {
+		const tracked = trackedRepoFiles()
+			.filter((path) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(path))
+			.sort();
+		expect(tracked.length).toBeGreaterThanOrEqual(4);
+		expect(
+			tracked.filter((path) => !DEPLOYMENT_COMPOSE.includes(path) && !(path in NOT_DEPLOYMENT)),
+		).toEqual([]);
+		expect(DEPLOYMENT_COMPOSE.length).toBeGreaterThanOrEqual(4);
+	});
+
+	test('no bind mount exposes deploy/certs (or deploy/, or the checkout) — but the named exemption', () => {
+		const faults: string[] = [];
+		const used = new Set<string>();
+		for (const file of DEPLOYMENT_COMPOSE) {
+			for (const fault of wideMounts(file, read(file))) {
+				const exemption = WIDE_MOUNT_EXEMPTIONS.find(
+					(each) => each.file === file && fault.endsWith(`: ${each.source}`),
+				);
+				if (exemption === undefined) faults.push(`${file} ${fault}`);
+				else used.add(`${exemption.file} ${exemption.source}`);
+			}
+		}
+		expect(faults).toEqual([]);
+		expect(
+			WIDE_MOUNT_EXEMPTIONS.map((each) => `${each.file} ${each.source}`).filter(
+				(key) => !used.has(key),
+			),
+			'a stale exemption: that mount is gone — remove the entry',
+		).toEqual([]);
+	});
+
+	test('nginx mounts the served pair (deploy/certs/served) and nothing else of deploy/certs', () => {
+		for (const stack of STACKS) {
+			const nginx = bindMounts(stack, read(stack)).filter(([service]) => service === 'nginx');
+			const certs = nginx.filter(
+				([, , path]) => path === CERT_ROOT || path.startsWith(`${CERT_ROOT}${sep}`),
+			);
+			expect({ stack, certs: certs.map(([, , path]) => relative(REPO_ROOT, path)) }).toEqual({
+				stack,
+				certs: ['deploy/certs/served'],
+			});
+		}
+	});
+
+	test('each backup service mounts EXACTLY the deploy/ scripts its loop runs', () => {
+		let services = 0;
+		for (const stack of STACKS) {
+			const doc = Bun.YAML.parse(read(stack)) as {
+				services: Record<string, { volumes?: unknown[]; entrypoint?: unknown }>;
+			};
+			const backup = doc.services.backup;
+			if (backup === undefined) continue;
+			services += 1;
+			const loop = JSON.stringify(backup.entrypoint ?? '');
+			const runs = [
+				...new Set([...loop.matchAll(/\$\$D\/([a-z0-9._-]+\.sh)/g)].map((m) => m[1] as string)),
+			].sort();
+			const mounted = bindMounts(stack, read(stack))
+				.filter(([service]) => service === 'backup')
+				.map(([, , path]) => relative(REPO_ROOT, path))
+				.filter((path) => path.startsWith('deploy/'))
+				.map((path) => path.slice('deploy/'.length))
+				.sort();
+			expect(runs.length, `${stack}: the backup loop names no script`).toBeGreaterThanOrEqual(3);
+			expect({ stack, mounted }).toEqual({ stack, mounted: runs });
+		}
+		expect(services, 'anti-vacuity: no stack backup service was found').toBeGreaterThan(1);
+	});
+
+	test('controls: the judge reds every spelling of a wide mount, and only those', () => {
+		const planted = (volumes: string) =>
+			wideMounts('planted.yml', `services:\n  x:\n    image: a\n    volumes:\n${volumes}`);
+		for (const wide of [
+			'      - ./deploy:/x',
+			'      - ./deploy/:/x:ro',
+			'      - ./deploy/certs:/x:ro',
+			'      - .:/x',
+			'      - ./:/x',
+			'      - ./deploy/certs/dedalo-issuing-ca.key:/k:ro',
+			'      - ${C:-./deploy/certs}:/x',
+			'      - type: bind\n        source: ./deploy\n        target: /x',
+		]) {
+			expect({ wide, faults: planted(wide).length }).toEqual({ wide, faults: 1 });
+		}
+		for (const fine of [
+			'      - ./deploy/certs/served:/etc/dedalo/certs:ro',
+			'      - ./deploy/dedalo-backup-step.sh:/x/dedalo-backup-step.sh:ro',
+			'      - ./deploy/${CONF:-nginx.docker.conf}:/etc/nginx/conf.d/default.conf:ro',
+			'      - media:/srv/dedalo/media:ro',
+			'      - type: volume\n        source: deploy\n        target: /x',
+		]) {
+			expect({ fine, faults: planted(fine) }).toEqual({ fine, faults: [] });
+		}
+		expect(() => planted('      - ${UNSET}:/x')).toThrow(/no default/);
 	});
 });

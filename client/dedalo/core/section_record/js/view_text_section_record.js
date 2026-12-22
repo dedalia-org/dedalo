@@ -269,7 +269,7 @@ view_text_section_record.render = async function(self, options) {
 				ui.create_dom_element({
 					element_type	: 'span',
 					class_name		: 'separator column_separator',
-					inner_html		: separator,
+					text_content	: separator,
 					parent			: wrapper
 				})
 			}
@@ -279,7 +279,7 @@ view_text_section_record.render = async function(self, options) {
 					ui.create_dom_element({
 						element_type	: 'span',
 						class_name		: 'separator fields_separator',
-						inner_html		: separator,
+						text_content	: separator,
 						parent			: wrapper
 					})
 				}

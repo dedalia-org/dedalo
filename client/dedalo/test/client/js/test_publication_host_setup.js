@@ -261,6 +261,34 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.isTrue(paired.querySelector('.button_build_kit').disabled);
 	});
 
+	// P2-22 (WC-2026-12-20-publication-host-unknown-states): an unreadable host registry makes
+	// every draft UNKNOWN — the card says so and offers nothing that assumes it is awaiting
+	it('an unknown draft (unreadable registry): no pairing, no kit build, no install advice; the state says unknown', async () => {
+		// the floor: the same two-machine draft, awaiting, does offer them
+		const awaiting = await mount(build_widget(value([draft_row()])));
+		assert.ok(awaiting.querySelector('.pair_package'), 'awaiting: the pair form');
+		assert.isFalse(awaiting.querySelector('.button_build_kit').disabled, 'awaiting: kit build');
+
+		const unknown = await mount(
+			build_widget(value([draft_row({ state: 'unknown', paired_as: null, install: null })])),
+		);
+		const card = unknown.querySelector('.publication_host_draft');
+		assert.ok(card, 'the card renders');
+		assert.include(
+			card.textContent,
+			(window.get_label || {}).publication_hosts_draft_unknown || 'Unknown',
+			'the state says unknown',
+		);
+		assert.notInclude(
+			card.textContent,
+			(window.get_label || {}).publication_hosts_draft_awaiting || 'Awaiting installation',
+			'never awaiting',
+		);
+		assert.isNull(card.querySelector('.pair_package'), 'no pair form');
+		assert.isTrue(card.querySelector('.button_build_kit').disabled, 'no kit build');
+		assert.isNull(card.querySelector('.one_machine'), 'no install block');
+	});
+
 	it('Propose fills the form; Save sends exactly the draft keys', async () => {
 		const self = build_widget(value([]));
 		const content = await mount(self);

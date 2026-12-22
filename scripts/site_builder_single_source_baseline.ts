@@ -32,8 +32,9 @@
  */
 
 import { Buffer } from 'node:buffer';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { baselineOrNull, readBaselineFile } from './lib/baseline_file.ts';
 import { emitRatchetCheck, type RatchetCheck, wantsCheckJson } from './lib/ratchet_check.ts';
 import { census, FACTS, REPO_ROOT, scannedFiles } from './lib/site_builder_census.ts';
 
@@ -108,14 +109,28 @@ export function build(): Baseline {
 	};
 }
 
-export function readBaseline(): Baseline | null {
-	try {
-		return JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_PATH), 'utf8')) as Baseline;
-	} catch {
-		// Absent only on the run that mints it. The gate treats a missing baseline as RED —
-		// a ratchet whose artifact is gone is not a loose ratchet, it is no ratchet.
-		return null;
+export function readBaseline(path: string = join(REPO_ROOT, BASELINE_PATH)): Baseline | null {
+	// Null ONLY when absent — the run that mints it; the gate treats a missing baseline as
+	// RED (a ratchet whose artifact is gone is no ratchet). A file that exists but does not
+	// parse, or has no `facts`, is CORRUPT and THROWS (P3-17): read as absent, the write
+	// path's growth guard compared against nothing and absorbed every new derivation.
+	return baselineOrNull(
+		readBaselineFile(path, `site-builder census: ${BASELINE_PATH}`, validBaseline),
+	);
+}
+
+/** The baseline's shape check (readBaselineFile turns a throw here into CORRUPT). */
+function validBaseline(raw: unknown): Baseline {
+	const parsed = raw as Baseline;
+	if (
+		parsed === null ||
+		typeof parsed !== 'object' ||
+		typeof parsed.facts !== 'object' ||
+		parsed.facts === null
+	) {
+		throw new Error('no "facts" object');
 	}
+	return parsed;
 }
 
 /**

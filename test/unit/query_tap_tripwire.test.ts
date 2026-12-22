@@ -41,7 +41,14 @@ import {
 	writePathSourceFiles,
 } from '../helpers/write_path_corpus.ts';
 
-const POSTGRES_SOURCE = readFileSync(join(REPO_ROOT, 'src/core/db/postgres.ts'), 'utf8');
+/**
+ * Where the engine issues its statements, behind the core/db/postgres.ts facade
+ * (plan Q3.8): the `sql` proxy, the reserve door and the transaction lane in
+ * tx_runtime.ts; runOnPool (the pooled lane) in statement_policy.ts.
+ */
+const POSTGRES_SOURCE = ['src/core/db/tx_runtime.ts', 'src/core/db/statement_policy.ts']
+	.map((file) => readFileSync(join(REPO_ROOT, file), 'utf8'))
+	.join('\n');
 const QUERY_TAP_SOURCE = readFileSync(join(REPO_ROOT, 'src/core/db/query_tap.ts'), 'utf8');
 
 /** The lazy-query methods that must never be chained on a `sql` query. */
@@ -68,7 +75,7 @@ function lazyQueryChains(source: string): string[] {
 /** The brace-balanced body that starts at the first `{` after `marker`. */
 function blockAfter(source: string, marker: string, what: string): string {
 	const start = source.indexOf(marker);
-	expect(start, `${what} was not found in postgres.ts`).toBeGreaterThan(-1);
+	expect(start, `${what} was not found in the db runtime`).toBeGreaterThan(-1);
 	const bodyStart = source.indexOf('{', start);
 	let depth = 0;
 	for (let index = bodyStart; index < source.length; index++) {
@@ -79,7 +86,7 @@ function blockAfter(source: string, marker: string, what: string): string {
 			if (depth === 0) return source.slice(bodyStart, index + 1);
 		}
 	}
-	throw new Error(`unbalanced ${what} body in postgres.ts`);
+	throw new Error(`unbalanced ${what} body in the db runtime`);
 }
 
 /** The body of one `sql` proxy trap (`apply` / `get`). */

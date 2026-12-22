@@ -38,6 +38,7 @@
  */
 
 import { z } from 'zod';
+import type { GoverningDdo } from './governing_ddo.ts';
 import {
 	boundedIdentifier,
 	boundedLabel,
@@ -118,6 +119,15 @@ export const ddoSchema = z.object({
 });
 
 export type Ddo = z.infer<typeof ddoSchema>;
+
+/**
+ * A client `Ddo` IS a server-internal GoverningDdo (concepts/governing_ddo.ts):
+ * every function that governs a read takes the internal type, and a parsed
+ * client ddo flows into it unchanged. Compile-time only — a field added here
+ * with a type the internal shape does not admit fails `tsc`, not a request.
+ */
+const ddoIsGoverning: (ddo: Ddo) => GoverningDdo = (ddo) => ddo;
+void ddoIsGoverning;
 
 /**
  * A ddo_map: flat list, tree via `parent` links.

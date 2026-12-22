@@ -36,7 +36,7 @@ exit 1
 #
 # Re-runnable: rsync only updates changes. Never writes to the PHP tree.
 
-set -e
+set -e # no -u and no pipefail: retired with the PHP tree (it refuses to run); its zsh body is kept as history
 
 # Resolve the two trees relative to this script (v7/master_dedalo/scripts/).
 TS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

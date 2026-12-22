@@ -34,6 +34,7 @@
 // the same meaning here as the install one did.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import {
 	type MultimodalRuntimeConfig,
 	multimodalConfigFromEnv,
@@ -43,7 +44,12 @@ import {
 	type MultimodalEmbeddingProvider,
 } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import type { Candidate, EmbeddingRow } from '../../src/ai/rag/types.ts';
-import { deleteRecordChunks, ragSql, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
+import {
+	deleteRecordChunks,
+	upsertEmbeddingRows,
+	__test as vectorStoreTest,
+} from '../../src/ai/rag/vector_store.ts';
+
 import { config } from '../../src/config/config.ts';
 import { envSnapshot } from '../../src/config/env.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
@@ -63,6 +69,9 @@ import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { ProfileError, parseProfile } from '../../src/core/identify/profile.ts';
 import { getSectionMapValue } from '../../src/core/ontology/section_map.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
+
+const { ragPool } = vectorStoreTest;
 
 // The action is behind both switches; the live half needs them ON. (A test file
 // may touch process.env — the config tripwire scans src/, and this is how
@@ -126,7 +135,7 @@ function fakeProvider(vector: number[] | null = [1, 0, 0]): MultimodalEmbeddingP
 		dimension: () => (vector === null ? null : vector.length),
 		model: () => 'fake-multimodal',
 		provider: () => 'local',
-		isExternal: () => false,
+		egress: () => endpointEgress(''),
 	};
 }
 
@@ -335,6 +344,58 @@ describe('identify_by_image — the declines (a registered code, never a 500)', 
 			)(rqo({ image }), ctx(SUPERUSER)),
 		);
 		expect(decline.code).toBe('identify.provider_unavailable');
+	});
+
+	// The production provider factory is ASYNC: the AI facade loads lazily (plan Q2),
+	// so a refusal arrives as a REJECTION, and only the `await` inside the handler's
+	// provider try keeps its typed decline. These twins pin that.
+	test('an egress refusal that REJECTS (the async production shape) is still egress_forbidden', async () => {
+		const decline = await declineOf(
+			buildIdentifyByImage(
+				fakeDeps({
+					buildProvider: async () => {
+						throw new Error(
+							"Multimodal image embedding would send object images off this host (endpoint 'https://api.vendor.com' is not on this host or its private network), but DEDALO_RAG_IMAGE_EGRESS_POLICY is 'local_only'.",
+						);
+					},
+				}),
+			)(rqo({ image }), ctx(SUPERUSER)),
+		);
+		expect(decline.code).toBe('identify.egress_forbidden');
+		expect(decline.spec.status).toBe(403);
+		expect(decline.publicMessage).toContain('DEDALO_RAG_IMAGE_EGRESS_POLICY');
+	});
+
+	test('a provider failure that REJECTS under an OPEN policy is provider_unavailable', async () => {
+		const decline = await declineOf(
+			buildIdentifyByImage(
+				fakeDeps({
+					config: () => fakeConfig({ imageEgressPolicy: 'allow_external' }),
+					buildProvider: async () => {
+						throw new Error('sidecar configuration is incomplete');
+					},
+				}),
+			)(rqo({ image }), ctx(SUPERUSER)),
+		);
+		expect(decline.code).toBe('identify.provider_unavailable');
+	});
+
+	test('a sources layer that cannot load PROPAGATES (never a provider decline), and no provider is built', async () => {
+		let built = 0;
+		const failure = new Error('facade evaluation failed');
+		const run = buildIdentifyByImage(
+			fakeDeps({
+				loadSources: async () => {
+					throw failure;
+				},
+				buildProvider: () => {
+					built++;
+					return fakeProvider();
+				},
+			}),
+		)(rqo({ image }), ctx(SUPERUSER));
+		await expect(run).rejects.toBe(failure);
+		expect(built).toBe(0);
 	});
 
 	test('an encoder that returns nothing is embed_failed (never a partial batch)', async () => {
@@ -576,8 +637,12 @@ describe('identify_by_image — the answer', () => {
 		expect(answer.results).toHaveLength(1);
 		expect(answer.results[0]!.types).toEqual([]);
 		expect(answer.warnings).toHaveLength(1);
-		// The parser's own message travels — the whole point of refusing loudly.
-		expect(answer.warnings[0]).toContain("criterion 'legend' hop 1");
+		// Refused LOUDLY, by the registered sentence (P2-23): this answer reaches
+		// read-level-1 callers, so the parser's verdict goes to the server log only.
+		expect(answer.warnings[0]).toStartWith(
+			"Section 'test3' has a malformed identification profile, so no Type could be resolved for its results: The identification profile is invalid",
+		);
+		expect(JSON.stringify(res.body)).not.toContain("criterion 'legend' hop 1");
 	});
 
 	test('limit is clamped and the query over-fetches to survive the ACL filter', async () => {
@@ -735,7 +800,7 @@ try {
 	console.warn('[identify_by_image] matrix database unavailable — the live gates are SKIPPED');
 }
 try {
-	await ragSql.unsafe('SELECT 1 FROM rag_embeddings LIMIT 1');
+	await ragPool().unsafe('SELECT 1 FROM rag_embeddings LIMIT 1');
 	haveRagDb = true;
 } catch {
 	console.warn(
@@ -804,9 +869,7 @@ afterAll(async () => {
 			id,
 		]);
 	}
-	await ragSql
-		.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, '_')}"`)
-		.catch(() => {});
+	await dropScratchModelPartition(MODEL);
 });
 
 /** The real deps, with ONLY the encoder replaced (and its own partition). */
@@ -862,7 +925,7 @@ describe.if(LIVE)('identify_by_image — the live stack', () => {
 
 	test('nothing is written and nothing is left behind by an identify call', async () => {
 		const countVectors = async (): Promise<number> => {
-			const rows = (await ragSql.unsafe(
+			const rows = (await ragPool().unsafe(
 				'SELECT count(*)::int AS n FROM rag_embeddings WHERE model = $1',
 				[MODEL],
 			)) as { n: number }[];

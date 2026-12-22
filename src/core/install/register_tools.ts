@@ -10,6 +10,8 @@
  * warnings}]}`, read by the terminal installer's step table (step_runs.ts).
  */
 
+import { reportEntryText } from '../errors/report_issue.ts';
+
 export interface RegisterToolsReportItem {
 	name: string;
 	dir: string;
@@ -45,7 +47,8 @@ export async function registerInstallTools(): Promise<RegisterToolsResult> {
 		dir: item.dir,
 		version: item.version,
 		imported: item.valid === true && item.dryRun !== true,
-		errors: item.errors ?? [],
+		// the terminal step table prints text: an issue as its registry line + request id
+		errors: (item.errors ?? []).map(reportEntryText),
 		warnings: item.warnings ?? [],
 	}));
 	const failed = report.filter((item) => item.errors.length > 0);

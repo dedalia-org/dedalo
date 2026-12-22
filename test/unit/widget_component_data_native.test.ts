@@ -26,7 +26,7 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 
 describe('readWidgetComponentData: non-record matrix table', () => {
 	test('dd15 resolves to matrix_time_machine, which is NOT a record table', async () => {
-		expect(await getMatrixTableFromTipo('dd15')).toBe('matrix_time_machine');
+		expect<unknown>(await getMatrixTableFromTipo('dd15')).toBe('matrix_time_machine');
 		expect(isMatrixTable('matrix_time_machine')).toBe(false);
 	});
 

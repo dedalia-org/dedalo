@@ -13,6 +13,7 @@
  * password is still empty (fresh seed) — never silently overwrite a real one.
  */
 
+import { pgLiteral } from '../db/pg_quote.ts';
 import { ARGON2_OPTIONS } from '../security/argon2_params.ts';
 import { verifyStoredPassword } from '../security/password_hash.ts';
 import { passwordPolicyFailure } from '../security/password_policy.ts';
@@ -66,14 +67,14 @@ export async function setRootPassword(
 		refuseInstall('install.state_conflict', 'Root password is already set');
 	}
 
-	// The hash charset is checked by hashRootPassword, so embedding it in a
-	// single-quoted SQL literal is injection-safe; the SQL is piped via stdin
+	// The hash charset is checked by hashRootPassword, and pg_quote builds the
+	// literal (correct under either standard_conforming_strings); the SQL is piped via stdin
 	// (never on argv).
 	const updateSql = `UPDATE matrix_users
 		SET string = jsonb_set(
 			coalesce(string, '{}'::jsonb),
 			'{${PASSWORD_COMPONENT}}',
-			jsonb_build_array(jsonb_build_object('id', 1, 'value', '${hash}', 'lang', 'lg-nolan'))
+			jsonb_build_array(jsonb_build_object('id', 1, 'value', ${pgLiteral(hash)}, 'lang', 'lg-nolan'))
 		)
 		WHERE section_id = ${ROOT_SECTION_ID} AND section_tipo = '${USERS_SECTION_TIPO}';`;
 	const applied = await runPsqlScript(connection, updateSql, { flags: ['--quiet'] });

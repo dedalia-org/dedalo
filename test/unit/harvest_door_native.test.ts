@@ -974,7 +974,9 @@ describe('robots.txt — the fetch runs under the door’s own policy', () => {
 			'https://job.test/': { status: 200 },
 		});
 		await harvest(site, { url: 'https://job.test/' });
-		expect(site.sent.find((r) => r.url.pathname === '/robots.txt')?.detachedFromJob).toBe(true);
+		// SEC7-017: shared robots fetch uses a ref-counted controller signal (aborted only
+		// when the last waiter leaves), not unconditional detach.
+		expect(site.sent.find((r) => r.url.pathname === '/robots.txt')?.detachedFromJob).toBe(false);
 		expect(site.sent.find((r) => r.url.pathname === '/')?.detachedFromJob).toBeUndefined();
 	});
 

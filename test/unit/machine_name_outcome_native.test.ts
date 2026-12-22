@@ -258,7 +258,7 @@ describe('machine-name outcome (G1)', () => {
 	});
 
 	test("a section's matrix table is its matrix_table node's machine name", async () => {
-		expect(await getMatrixTableFromTipo('zzmn5')).toBe(MATRIX_TABLE_NAME);
+		expect<unknown>(await getMatrixTableFromTipo('zzmn5')).toBe(MATRIX_TABLE_NAME);
 	});
 
 	test('a matrix_table node with no machine name refuses the section — never another table', async () => {
@@ -296,6 +296,55 @@ describe('machine-name outcome (G1)', () => {
 		await clearOntologyDerivedCaches();
 		expect((caught as { code?: string } | null)?.code).toBe('ontology.invalid_node');
 		expect(String((caught as Error | null)?.message)).toContain('zzmn21');
+	});
+
+	test('a matrix_table node naming a table outside the closed set refuses the section (P2-11)', async () => {
+		// Plan Q5.1: getMatrixTableFromTipo answers a BRANDED name — proven a matrix
+		// record table or a section log store where it is resolved. The INJ-02 shape
+		// check it replaces let any safe-looking identifier through: a table that is
+		// not a section store (matrix_structurations — an ontology matrix_table node
+		// no section uses — or dd_ontology itself) reached every record statement.
+		await assertTestDatabase('machine_name_outcome foreign matrix_table');
+		const sectionModel = await modelTipoFor('section');
+		const matrixModel = await modelTipoFor('matrix_table');
+		const outcomes: unknown[] = [];
+		for (const foreign of ['matrix_structurations', 'dd_ontology']) {
+			await upsertDdOntologyNode({
+				tipo: 'zzmn23',
+				tld: TLD,
+				parent: 'test1',
+				model: 'matrix_table',
+				model_tipo: matrixModel,
+				...named(foreign, decoys('matrix_foreign')),
+			});
+			await upsertDdOntologyNode({
+				tipo: 'zzmn22',
+				tld: TLD,
+				parent: 'test1',
+				model: 'section',
+				model_tipo: sectionModel,
+				term: { 'lg-spa': 'zzmn foreign-table section' },
+				relations: [{ tipo: 'zzmn23' }],
+			});
+			await clearOntologyDerivedCaches();
+			try {
+				outcomes.push(await getMatrixTableFromTipo('zzmn22'));
+			} catch (error) {
+				outcomes.push({
+					code: (error as { code?: string }).code,
+					names: String((error as Error).message).includes(`'${foreign}'`),
+				});
+			}
+			await deleteDdOntologyNode('zzmn22');
+			await deleteDdOntologyNode('zzmn23');
+			await clearOntologyDerivedCaches();
+		}
+		expect(outcomes).toEqual([
+			{ code: 'ontology.invalid_node', names: true },
+			{ code: 'ontology.invalid_node', names: true },
+		]);
+		// the section LOG store stays resolvable (the search assembler reads it)
+		expect<unknown>(await getMatrixTableFromTipo('dd15')).toBe('matrix_time_machine');
 	});
 
 	test('an UN-DERIVED row reads lg-spa, never the configurable label-fallback lang', async () => {

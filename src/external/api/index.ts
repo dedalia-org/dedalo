@@ -33,11 +33,7 @@ export {
 	type FetchExternalRowsOptions,
 	fetchExternalRows,
 } from '../cache.ts';
-export {
-	getExternalServiceForSection,
-	parseApiConfig,
-	publishApiConfig,
-} from '../config.ts';
+export { getExternalServiceForSection, parseApiConfig } from '../config.ts';
 export type { FieldsMapEntry } from '../descriptor_types.ts';
 export {
 	type ExternalErrorFields,
@@ -66,6 +62,9 @@ export {
 	type SearchExternalServiceOptions,
 	searchExternalService,
 } from '../search.ts';
+// The pure entry (a leaf: no other module of the peer at runtime) — core's hot
+// read path imports it directly; see its header.
+export { publishApiConfig } from './publish.ts';
 export type {
 	ExternalApiConfig,
 	ExternalEntriesResult,

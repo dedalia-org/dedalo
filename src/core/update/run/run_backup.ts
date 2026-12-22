@@ -31,6 +31,7 @@ import { basename, dirname, join } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { mkdirDurablyAsync, syncPathAsync } from '../../files/durable_async.ts';
 import { tempPathFor } from '../../files/temp_path.ts';
+import { isValidName } from '../../security/name_grammar.ts';
 
 /** The directory (below the dump directory) that holds every run's own artifact. */
 export const RUN_BACKUP_DIR = 'update_runs';
@@ -42,7 +43,7 @@ export function runBackupPath(source: string, runId: string): string {
 
 /** A run id is a journal file stem: never a path. */
 function assertRunId(runId: string): void {
-	if (!/^[A-Za-z0-9_-]+$/.test(runId)) {
+	if (!isValidName('runId', runId)) {
 		throw new DedaloError('internal.invariant', {
 			message: `run backup: '${runId}' is not a run id`,
 		});

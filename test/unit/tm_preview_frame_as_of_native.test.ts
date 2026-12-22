@@ -78,6 +78,11 @@ import { openEpochIfReborn, recordEpoch } from '../../src/core/db/record_generat
 import { memoizedReadMatrixRecord, runWithRecordMemo } from '../../src/core/db/record_memo.ts';
 import { readFrameStateRowAt, recordTimeMachine } from '../../src/core/db/time_machine.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import {
+	entriesOfOtherMains,
+	isOwnFrameEntry,
+	restoreSlot,
+} from '../../src/core/relations/dataframe_slots.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { readTimeMachineData } from '../../src/core/resolve/read_tm.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
@@ -98,11 +103,13 @@ import {
 	frameBagAsOf,
 	frameTargetsAsOf,
 	isSubjectMain,
+	liveFramesOfOtherMains,
 	loadFrameTargetAsOf,
 	rootedAt,
 	subjectRowOf,
 } from '../../src/core/tm_record/frame_as_of.ts';
 import { componentValueAsOf } from '../../src/core/tm_record/lane_state.ts';
+import { snapshotSlotFrames } from '../../src/core/tm_record/tm_record.ts';
 import { restoreSection } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { asPrincipal, type Grant, profileIdentities } from '../helpers/profile_identities.ts';
@@ -363,7 +370,7 @@ beforeAll(async () => {
 	await assertTestDatabase('tm_preview_frame_as_of_native');
 	await ensureSituation(SITUATION);
 	for (const tipo of [SECTION, TSECTION, SIBLING]) {
-		expect(await getMatrixTableFromTipo(tipo)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(tipo)).toBe(TABLE);
 	}
 	personas = await PERSONAS.install();
 }, 60_000);
@@ -1273,6 +1280,124 @@ describe("(c-life) a sibling bag honours the ANCHOR record's own whole-record ro
 		);
 		expect((bag.columns.relation as Record<string, Item[]> | null)?.[SSLOT] ?? []).toEqual([]);
 	}, 60_000);
+});
+
+// ---------------------------------------------------------------- (p2-13) one frame-identity predicate
+
+/**
+ * P2-13 — ONE frame-identity predicate (relations/dataframe_slots.ts
+ * isOwnFrame) for the restore and BOTH preview paths. A legacy frame that
+ * names no main (`main_component_tipo` absent, null or '') is the main's OWN:
+ * the restore replaces it with the main's history, so the preview must show
+ * the history's copy and never the live one. The whole-record preview used a
+ * stricter private test (`=== main`): it hid the snapshot's unstamped frames
+ * the restore brings back, and showed a live ''-stamped frame beside them.
+ */
+describe('(p2-13) legacy frames: the whole-record preview, the frame-state read and the restore agree', () => {
+	const frame = (id: number, sectionId: number, stamp: Record<string, unknown>): Item => ({
+		id,
+		type: 'dd490',
+		section_tipo: TSECTION,
+		section_id: sectionId,
+		from_component_tipo: SSLOT,
+		id_key: 1,
+		...stamp,
+	});
+
+	test('a whole-record snapshot row: its unstamped frames preview; a live unstamped frame never does', async () => {
+		const id = await host();
+		expect(await createSectionRecord(SIBLING, USER_ID, new Date(), id)).toBe(id);
+		const [t1, t2, t3, t4, t5, anchorT] = [
+			await target(),
+			await target(),
+			await target(),
+			await target(),
+			await target(),
+			await target(),
+		];
+		const r = await mainRow(SECTION, id, SMAIN, () => setPortal(SMAIN, id, [anchorT]));
+		await link(SIBLING, id, SSLOT, SMAIN, 1, t1);
+		// The snapshot: SMAIN's own frame, three legacy spellings of "no main",
+		// and ANOTHER main's frame.
+		const own = frame(1, t2, { main_component_tipo: SMAIN });
+		const absent = frame(2, t3, {});
+		const nulled = frame(3, t4, { main_component_tipo: null });
+		const foreign = frame(4, t1, { main_component_tipo: PMAIN });
+		const snapshotSlot = [own, absent, nulled, foreign];
+		// LIVE after the snapshot: a ''-stamped legacy frame of the main, the foreign one.
+		const emptied = frame(5, t5, { main_component_tipo: '' });
+		const liveSlot = [emptied, foreign];
+		await updateMatrixKeyData(TABLE, SIBLING, id, 'relation', SSLOT, liveSlot);
+		await recordTimeMachine(
+			{
+				sectionTipo: SIBLING,
+				sectionId: id,
+				componentTipo: SIBLING,
+				lang: NOLAN,
+				userId: USER_ID,
+				data: { relation: { [SSLOT]: snapshotSlot } },
+			},
+			dbTimestamp(),
+		);
+		const liveBag = mustGet(
+			await loadRecordCached(new EmissionContext(), TABLE, SIBLING, id),
+			'live sibling',
+		);
+		const bag = mustGet(
+			await frameBagAsOf(null, { sectionTipo: SIBLING, sectionId: id }, liveBag, SMAIN, SSLOT, {
+				rowId: r,
+				boundId: MAX,
+				sectionTipo: SECTION,
+				sectionId: id,
+				mainTipo: SMAIN,
+			}),
+			'as-of bag',
+		);
+		const previewed = (bag.columns.relation as Record<string, Item[]>)[SSLOT] ?? [];
+		const byId = (items: readonly unknown[]) =>
+			(items as Item[]).map((e) => Number(e.id)).sort((a, b) => a - b);
+		// The preview: the snapshot's own + unstamped frames, the foreign one once, never the live ''.
+		expect(byId(previewed)).toEqual([1, 2, 3, 4]);
+		// == what the restore of SMAIN makes of this slot (the SAME predicate):
+		// the live entries it keeps + the snapshot's own frames.
+		const restored = restoreSlot(
+			liveSlot,
+			SMAIN,
+			snapshotSlot.filter((e) => isOwnFrameEntry(e, SMAIN)),
+		);
+		expect(byId(previewed)).toEqual(byId(restored));
+		// == the restore's READ split of the same image (tm_record.ts snapshotSlotFrames).
+		const split = await snapshotSlotFrames(SMAIN, snapshotSlot, [SSLOT]);
+		expect(byId(split.get(SSLOT) ?? [])).toEqual([1, 2, 3]);
+	}, 60_000);
+
+	test('every legacy spelling: the live entries a preview keeps beside the history are the ones a restore keeps', () => {
+		const entries: Item[] = [
+			frame(1, 1, { main_component_tipo: SMAIN }),
+			frame(2, 2, {}),
+			frame(3, 3, { main_component_tipo: null }),
+			frame(4, 4, { main_component_tipo: '' }),
+			frame(5, 5, { main_component_tipo: PMAIN }),
+			frame(6, 6, { main_component_tipo: 7 }), // a malformed stamp names no main of ours
+			{ section_tipo: TSECTION, section_id: 8 }, // not a frame at all
+		];
+		const record = makeVirtualRecord(SIBLING, 1);
+		record.columns.relation = { [SSLOT]: entries };
+		const kept = liveFramesOfOtherMains(record, SSLOT, SMAIN);
+		expect(kept).toEqual(entriesOfOtherMains(entries, SMAIN));
+		expect(kept).toEqual(restoreSlot(entries, SMAIN, []));
+		expect((kept as Item[]).map((e) => e.section_id)).toEqual([5, 6, 8]);
+		// the predicate itself, every spelling
+		expect(entries.map((e) => isOwnFrameEntry(e, SMAIN))).toEqual([
+			true,
+			true,
+			true,
+			true,
+			false,
+			false,
+			false,
+		]);
+	});
 });
 
 // ---------------------------------------------------------------- (c-restore) target archive restore

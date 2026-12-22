@@ -9,6 +9,7 @@
 	import '../../../lib/iro/dist/iro.min.js';
 	import {ui} from '../../common/js/ui.js'
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {create_scope} from '../../common/js/lifecycle.js'
 	import {clone} from '../../common/js/utils/index.js'
 
 
@@ -132,6 +133,11 @@ vector_editor.prototype.init_canvas = async function(self) {
 
 	// owning component: undo/redo must reconcile its ar_layers with the drawing
 		this.component				= self
+	// lifecycle scope owning document-level listeners (disposed in destroy)
+		if (this.scope) {
+			this.scope.dispose()
+		}
+		this.scope					= create_scope({ label : 'vector_editor' })
 
 	// init with the DOM image_container (work_area)
 	// get his size
@@ -218,7 +224,7 @@ vector_editor.prototype.init_canvas = async function(self) {
 		// this.stage.bind('changed', this.changed.bind(this));
 
 	// paste event. Paste svg clipboard to active layer
-		document.addEventListener('paste', fn_paste)
+		this.scope.listen(document, 'paste', fn_paste)
 		function fn_paste(event) {
 			// get the clipboard data
 			const clipboard = event.clipboardData.getData('text/plain')
@@ -237,7 +243,7 @@ vector_editor.prototype.init_canvas = async function(self) {
 		}
 
 	// copy event
-		document.addEventListener('copy', fn_copy)
+		this.scope.listen(document, 'copy', fn_copy)
 		function fn_copy(event) {
 			// copy the current canvas svg to the clipboard.
 			// Use the SvgCanvas API (stage.getSvgString) — the previous code referenced
@@ -258,13 +264,7 @@ vector_editor.prototype.init_canvas = async function(self) {
 			}
 		};
 
-	// store the document-level handlers so destroy() can remove them (avoids
-	// accumulating copy/paste listeners across record navigation).
-		this._document_handlers = this._document_handlers || []
-		this._document_handlers.push(
-			{ type:'paste', handler:fn_paste },
-			{ type:'copy', handler:fn_copy }
-		)
+	// document-level listeners are owned by this.scope and disposed in destroy().
 
 	// create the main layer
 	// main layer is the layer that define the area to be cropped.
@@ -517,11 +517,10 @@ vector_editor.prototype.keyboard_shortcuts = function() {
 			e.preventDefault()
 		}
 	}
-	document.addEventListener('keydown', keydown_handler)
-
-	// store for teardown in destroy()
-	this._document_handlers = this._document_handlers || []
-	this._document_handlers.push({ type:'keydown', handler:keydown_handler })
+	if (!this.scope) {
+		this.scope = create_scope({ label : 'vector_editor' })
+	}
+	this.scope.listen(document, 'keydown', keydown_handler)
 }//end keyboard_shortcuts
 
 
@@ -2440,11 +2439,9 @@ vector_editor.prototype.render_layer_row = function(self, layer) {
 */
 vector_editor.prototype.destroy = function() {
 
-	if (Array.isArray(this._document_handlers)) {
-		this._document_handlers.forEach(item => {
-			document.removeEventListener(item.type, item.handler)
-		})
-		this._document_handlers = []
+	if (this.scope) {
+		this.scope.dispose()
+		this.scope = null
 	}
 
 	this.extensionsAdded = false

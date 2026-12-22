@@ -176,7 +176,10 @@ export async function exportStillReadable(
 			frameColumns,
 		});
 	} catch (error) {
-		if (isDedaloError(error) && error.code === 'perm.denied') return false;
+		if (isDedaloError(error) && error.code === 'perm.denied') {
+			// swallow:probe permission denial answers not readable
+			return false;
+		}
 		throw error;
 	}
 	return runtimeFrontierGrantsHeld(principal, manifest.frontier_grants);

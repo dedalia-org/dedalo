@@ -39,14 +39,11 @@ import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
 import { PUBLICATION_API_DIR } from './instance/roots';
 import { mediaChain } from './media/web_access';
-import { rootProgramProblem } from './provision/root_program';
-// TYPE-ONLY (erased): exec.ts is in the ROOT-run closures (host_map_main.ts, audit_rotate_main.ts;
-// MAP_RENDERER_FILES / AUDIT_ROTATOR_FILES pin them), so it value-imports no new module.
-import type { PathEntry, SocketOwnership } from './releases/listeners';
 import type {
   AccessRequest,
   AdminProvisionRequest,
   ExecResult,
+  FapolicydExec,
   GrantsRequest,
   InitExec,
   PairInvocation,
@@ -54,7 +51,6 @@ import type {
   PublicProbeRequest,
   RestoreconTarget,
   SemanageKind,
-  FapolicydExec,
 } from './provision/exec_contract';
 import {
   APACHE_MODULES,
@@ -97,28 +93,33 @@ import {
 import {
   ABSOLUTE_PATH_PATTERN,
   APACHE_DUMP_CANDIDATES,
-  dedicatedEngineGroup,
   DOMAIN_PATTERN,
+  dedicatedEngineGroup,
   ENGINE_GROUP_SUFFIX,
   FAGENRULES,
   FAPOLICYD_CLI,
   FAPOLICYD_UNIT,
   FPM_BIN_PATTERN,
   HOST_MAP_UNIT,
+  INSTANCE_PATTERN,
+  isBackendHttpd,
+  isConfigtestBinary,
   PHP_CLI_PATTERN,
+  RULES_UNIT_PREFIX,
   UNIT_NAME_PATTERN,
   UNIX_NAME_PATTERN,
   V2_SCRATCH_SLOT_PATTERN,
   V2_SCRATCH_SLOTS,
   V2_SCRATCH_TEMPLATE_SUFFIX,
-  INSTANCE_PATTERN,
   v2ScratchSocket,
   v2SocketGroup,
   WEB_CONFIGTEST_CANDIDATES,
   WEB_SERVER_ACCOUNTS,
-  isBackendHttpd,
-  isConfigtestBinary,
 } from './provision/layout';
+import { rootProgramProblem } from './provision/root_program';
+// TYPE-ONLY (erased): exec.ts is in the ROOT-run closures (host_map_main.ts, audit_rotate_main.ts;
+// MAP_RENDERER_FILES / AUDIT_ROTATOR_FILES pin them), so it value-imports no new module.
+import type { PathEntry, SocketOwnership } from './releases/listeners';
 
 /** The contracts are src/provision/exec_contract.ts's (zero-dependency); re-exported for the existing importers. */
 export type { ExecResult, FapolicydExec, InitExec, PairInvocation, ProvisionExec, RestoreconTarget, SemanageKind };
@@ -212,6 +213,11 @@ export interface Exec {
    */
   startHostMap(): Promise<ExecResult>;
   /**
+   * `systemctl start dedalo-pubhost-rules-<instance>.service` — no argument (SEC7-008/042/044):
+   * root's rules-apply oneshot re-validates the staged include and reloads the web server.
+   */
+  startRulesApply(): Promise<ExecResult>;
+  /**
    * C10 (all VMs): `getfacl --absolute-names --numeric -- <path>…` — the access lists the media
    * probe needs to compute what the kernel answers the web server's account (media/web_access.ts).
    * Only paths of the configured media root's chain (web_access.ts mediaChain of its real path):
@@ -227,7 +233,7 @@ export const GETFACL = '/usr/bin/getfacl';
 export const SUDO = '/usr/bin/sudo';
 export const SYSTEMCTL = '/usr/bin/systemctl';
 /** THE one definition lives in src/provision/layout.ts (the provisioner's trust check and sudoers rule name it). */
-export { V2_SCRATCH_TEMPLATE_SUFFIX, WEB_CONFIGTEST_CANDIDATES, isConfigtestBinary };
+export { isConfigtestBinary, V2_SCRATCH_TEMPLATE_SUFFIX, WEB_CONFIGTEST_CANDIDATES };
 
 export const CHILD_PATH = '/usr/local/bin:/usr/bin:/bin';
 export const COMMAND_TIMEOUT_MS = 60_000;
@@ -244,6 +250,9 @@ export interface SpawnOptions {
   readonly env: Record<string, string>;
   /** The spawn's kill bound; default COMMAND_TIMEOUT_MS. */
   readonly timeoutMs?: number;
+  /** Optional privilege drop (uid/gid) for root-run configtest over media-backend configs. */
+  readonly uid?: number;
+  readonly gid?: number;
 }
 
 /** HOW a named command is started — the seam a gate replaces to observe argv. */
@@ -267,6 +276,8 @@ const bunSpawner: Spawner = {
         stderr: 'pipe',
         timeout: options.timeoutMs ?? COMMAND_TIMEOUT_MS,
         killSignal: 'SIGKILL',
+        ...(options.uid === undefined ? {} : { uid: options.uid }),
+        ...(options.gid === undefined ? {} : { gid: options.gid }),
       });
     } catch (error) {
       // ENOENT/EACCES on the binary itself: the shell's "command not found" code.
@@ -372,6 +383,7 @@ export function createExec(
       (await spawner.run([SYSTEMCTL, 'is-active', '--quiet', cfg.WEB_UNIT], { env: env(), timeoutMs: ACTIVE_CHECK_TIMEOUT_MS })).code === 0,
     sleep: (ms: number) => Bun.sleep(ms),
     startHostMap: () => spawner.run([SYSTEMCTL, 'start', `${HOST_MAP_UNIT}.service`], { env: env() }),
+    startRulesApply: () => spawner.run([SYSTEMCTL, 'start', `${RULES_UNIT_PREFIX}${cfg.INSTANCE}.service`], { env: env() }),
     v2Restart: () => spawner.run([SYSTEMCTL, 'restart', cfg.V2_UNIT], { env: env() }),
     v2Stop: () => spawner.run([SYSTEMCTL, 'stop', cfg.V2_UNIT], { env: env() }),
     phpLint: async file => {
@@ -402,11 +414,12 @@ export function createExec(
       if (!existsSync(envFile)) {
         throw new ConflictError(`The v2 environment file '${envFile}' does not exist; the provisioner renders it.`, 'v2_env_missing');
       }
-      // The template unit runs WorkingDirectory=<v2>/scratch: repoint it atomically.
-      const link = join(v2Root, SCRATCH_LINK);
+      // The template unit runs WorkingDirectory=<v2>/links/scratch: repoint it atomically.
+      const linksDir = join(v2Root, 'links');
+      const link = join(linksDir, SCRATCH_LINK);
       const next = `${link}.next`;
       rmSync(next, { force: true });
-      symlinkSync(real, next);
+      symlinkSync(`../releases/${basename(real)}`, next);
       renameSync(next, link);
       const unit = v2ScratchUnit(cfg.V2_UNIT, slot);
       const started = await spawner.run([SYSTEMCTL, 'start', unit], { env: env() });
@@ -542,6 +555,61 @@ export function rendererExec(spawner: Spawner = bunSpawner): RendererExec {
     webActive: async () =>
       (await spawner.run([SYSTEMCTL, 'is-active', '--quiet', RENDERER_NGINX_UNIT], { env: env(), timeoutMs: ACTIVE_CHECK_TIMEOUT_MS })).code === 0,
     webRestart: () => spawner.run([SYSTEMCTL, 'restart', RENDERER_NGINX_UNIT], { env: env() }),
+    sleep: (ms: number) => Bun.sleep(ms),
+  });
+}
+
+export interface RulesApplierExecInput {
+  readonly server: 'apache' | 'nginx';
+  readonly webUnit: string;
+  readonly configtestBin: string;
+  readonly backendConfig: string | null;
+  readonly backendUid: number | null;
+  readonly backendGid: number | null;
+}
+
+/**
+ * Closed executor for `dedalo-pubhost-rules-<instance>.service` (SEC7-008/042/044).
+ * In media-backend mode, `configtest` drops privileges to `backendUid`/`backendGid` — never uid 0.
+ */
+export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner = bunSpawner): RendererExec {
+  const env = (): Record<string, string> => ({ PATH: CHILD_PATH, LC_ALL: 'C' });
+  if (
+    input.backendConfig !== null &&
+    (input.backendUid === null || input.backendUid <= 0 || input.backendGid === null || input.backendGid <= 0)
+  ) {
+    throw new Error('exec: backendConfig requires positive non-root backendUid and backendGid');
+  }
+  const baseTestArgv =
+    input.backendConfig === null
+      ? [input.configtestBin, '-t']
+      : [input.configtestBin, '-t', '-f', input.backendConfig];
+  const useSetpriv =
+    input.backendConfig !== null &&
+    process.getuid?.() === 0 &&
+    existsSync('/usr/bin/setpriv');
+  const testArgv = useSetpriv
+    ? ['/usr/bin/setpriv', `--reuid=${input.backendUid}`, `--regid=${input.backendGid}`, '--clear-groups', '--', ...baseTestArgv]
+    : baseTestArgv;
+  const dropOpts =
+    input.backendConfig !== null && !useSetpriv
+      ? { uid: input.backendUid as number, gid: input.backendGid as number }
+      : {};
+  return Object.freeze({
+    webConfigtest: () => {
+      if (input.backendConfig === null) {
+        if (!isConfigtestBinary(input.server, input.configtestBin)) {
+          throw new Error(`exec: '${input.configtestBin}' is not a ${input.server} configtest binary`);
+        }
+      } else if (!isBackendHttpd(input.configtestBin)) {
+        throw new Error(`exec: '${input.configtestBin}' is not a backend httpd binary`);
+      }
+      return spawner.run(testArgv, { env: env(), ...dropOpts });
+    },
+    webReload: () => spawner.run([SYSTEMCTL, 'reload', input.webUnit], { env: env() }),
+    webActive: async () =>
+      (await spawner.run([SYSTEMCTL, 'is-active', '--quiet', input.webUnit], { env: env(), timeoutMs: ACTIVE_CHECK_TIMEOUT_MS })).code === 0,
+    webRestart: () => spawner.run([SYSTEMCTL, 'restart', input.webUnit], { env: env() }),
     sleep: (ms: number) => Bun.sleep(ms),
   });
 }

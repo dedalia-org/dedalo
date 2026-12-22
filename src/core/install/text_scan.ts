@@ -7,11 +7,11 @@
  * of a blank run re-scans the rest of the run (O(lines²)); a `\s+(.+)$` hands
  * the same whitespace back and forth between its two loops. These helpers read
  * each character once and say, by name, which regex semantics they reproduce:
- * `\s` is isRegexWhitespace (concepts/linear_text.ts), a LINE TERMINATOR is
+ * `\s` is isRegexWhitespace (config/linear_text.ts), a LINE TERMINATOR is
  * what `.` refuses and a multiline `^`/`$` stops at (LF, CR, U+2028, U+2029).
  */
 
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 
 /** Is `char` a line terminator as the regex `.` / multiline `^` `$` read it? */
 export function isLineTerminator(char: string): boolean {

@@ -8,8 +8,9 @@
  * no network, no flaky scores.
  */
 
+import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { type EndpointEgress, endpointEgress } from '../egress_decision.ts';
 import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';
 
 /** The provider contract: embed a batch of texts into fixed-dimension vectors. */
@@ -19,6 +20,12 @@ export interface EmbeddingProvider {
 	/** Model id — also the store's partition key. */
 	readonly model: string;
 	readonly dimension: number;
+	/**
+	 * Where `embed()` sends its texts — derived from the endpoint ADDRESS by the
+	 * one judge (egress_decision.endpointEgress), never from a label. Every caller
+	 * that hands it REPOSITORY text asks egressDecision first (audit P1-1).
+	 */
+	readonly egress: EndpointEgress;
 	embed(texts: string[]): Promise<number[][]>;
 }
 
@@ -32,6 +39,8 @@ export class DeterministicHashProvider implements EmbeddingProvider {
 	readonly name = 'deterministic_hash';
 	readonly model = 'det-hash-v1';
 	readonly dimension: number;
+	/** In-process: nothing is transmitted. */
+	readonly egress: EndpointEgress = endpointEgress('');
 
 	constructor(dimension = 128) {
 		this.dimension = dimension;
@@ -82,6 +91,7 @@ export class SidecarEmbeddingProvider implements EmbeddingProvider {
 	readonly name = 'sidecar';
 	readonly model: string;
 	readonly dimension: number;
+	readonly egress: EndpointEgress;
 	private readonly endpoint: string;
 	private readonly maxBatch: number;
 	private readonly timeoutMs: number;
@@ -94,8 +104,14 @@ export class SidecarEmbeddingProvider implements EmbeddingProvider {
 		maxBatch?: number;
 		timeoutMs?: number;
 		fetchImpl?: typeof fetch;
+		/**
+		 * The operator's tighten-only declaration (DEDALO_RAG_EMBEDDING_EGRESS=external):
+		 * an on-premises address that FORWARDS off premises (a local gateway) is external.
+		 */
+		declaredExternal?: boolean;
 	}) {
 		this.endpoint = trimEndChars(config.endpoint, '/');
+		this.egress = endpointEgress(this.endpoint, config.declaredExternal === true);
 		this.model = config.model ?? DEFAULT_SIDECAR_MODEL;
 		this.dimension = config.dimension ?? 1024;
 		this.maxBatch = config.maxBatch ?? 32;
@@ -123,6 +139,9 @@ export class SidecarEmbeddingProvider implements EmbeddingProvider {
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ model: this.model, input: texts }),
 				signal: controller.signal,
+				// A redirect is a failure, never followed: the ADDRESS judged on-premises
+				// is the only one the text may reach (a 307/308 would re-send the body).
+				redirect: 'manual',
 			});
 			if (!response.ok) return [];
 			// Capped, under the SAME timer (RCY-238): an oversized or stalled body
@@ -157,22 +176,29 @@ export function getEmbeddingProvider(): EmbeddingProvider {
 		.toLowerCase();
 	if (provider === 'sidecar') {
 		const endpoint = String(readString('DEDALO_RAG_EMBEDDING_ENDPOINT') ?? '').trim();
-		if (endpoint !== '') {
-			const model = String(readString('DEDALO_RAG_EMBEDDING_MODEL') ?? '').trim() || undefined;
-			// Install-level tuning (PHP rag catalog): batch size and provider
-			// timeout (PHP value is SECONDS; the ctor takes ms).
-			const batch = Number(readString('DEDALO_RAG_BATCH_SIZE'));
-			const timeoutSeconds = Number(readString('DEDALO_RAG_PROVIDER_TIMEOUT'));
-			return new SidecarEmbeddingProvider({
-				endpoint,
-				model,
-				maxBatch: Number.isFinite(batch) && batch > 0 ? Math.trunc(batch) : undefined,
-				timeoutMs:
-					Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
-						? Math.trunc(timeoutSeconds * 1000)
-						: undefined,
-			});
-		}
+		if (endpoint !== '') return sidecarFromEnv(endpoint);
 	}
 	return new DeterministicHashProvider();
+}
+
+/** The configured sidecar at `endpoint`, with its install-level tuning and egress declaration. */
+function sidecarFromEnv(endpoint: string): SidecarEmbeddingProvider {
+	const model = String(readString('DEDALO_RAG_EMBEDDING_MODEL') ?? '').trim() || undefined;
+	// Install-level tuning (PHP rag catalog): batch size and provider
+	// timeout (PHP value is SECONDS; the ctor takes ms).
+	const batch = Number(readString('DEDALO_RAG_BATCH_SIZE'));
+	const timeoutSeconds = Number(readString('DEDALO_RAG_PROVIDER_TIMEOUT'));
+	return new SidecarEmbeddingProvider({
+		endpoint,
+		model,
+		declaredExternal:
+			String(readString('DEDALO_RAG_EMBEDDING_EGRESS') ?? '')
+				.trim()
+				.toLowerCase() === 'external',
+		maxBatch: Number.isFinite(batch) && batch > 0 ? Math.trunc(batch) : undefined,
+		timeoutMs:
+			Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
+				? Math.trunc(timeoutSeconds * 1000)
+				: undefined,
+	});
 }

@@ -182,8 +182,10 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 		expect(bootRunDecision(false, null, null)).toEqual(nothing);
 		const { run } = await bootRunOf(runAt(2));
 		expect(bootRunDecision(false, run, v6)).toEqual(nothing);
+		// SEC7-057: an ahead DB stands still too (never migrate or confirm under older code)
+		expect(bootRunDecision(false, null, { ...OK_VERSION, state: 'ahead' })).toEqual(nothing);
 		// every other state migrates as before (pending is what "Update data" moves)
-		for (const state of ['ok', 'pending', 'ahead', 'unknown'] as const) {
+		for (const state of ['ok', 'pending', 'unknown'] as const) {
 			expect(bootRunDecision(false, null, { ...OK_VERSION, state }).bootMigrations).toBe(true);
 		}
 	});
@@ -287,8 +289,8 @@ describe('RCD-11: an unclosed NEEDS_DB_RESTORE run is never confirmed by a resta
 		expect(run?.restorePending).toBe(true);
 		expect(run?.ownsBoot).toBe(false);
 		expect(bootRunDecision(false, run, OK_VERSION)).toEqual({
-			bootMigrations: true,
-			onlineMigrations: true,
+			bootMigrations: false,
+			onlineMigrations: false,
 			resumeRun: false,
 			confirmSentinel: true,
 			confirmNeedsRestore: false,

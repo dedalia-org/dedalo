@@ -299,6 +299,15 @@ describe('confinedPath', () => {
 	});
 });
 
+/**
+ * The thrown value a failed download carries (P2-23: the VALUE, for ensure.ts's log —
+ * never its text as data): its message, for the assertion.
+ */
+function thrownMessage(result: { error?: unknown }): string {
+	expect(result.error).toBeInstanceOf(Error);
+	return (result.error as Error).message;
+}
+
 describe('downloadCountryDb', () => {
 	test('walks the month candidates in order and returns the LAST error, without rejecting', async () => {
 		const dir = join(SCRATCH, 'loop');
@@ -316,7 +325,8 @@ describe('downloadCountryDb', () => {
 				throw new Error('must not decompress');
 			},
 		});
-		expect(result).toEqual({ ok: false, error: 'second' });
+		expect(result.ok).toBe(false);
+		expect(thrownMessage(result)).toBe('second');
 		expect(seen.length).toBe(2);
 		const ordinals = seen.map((url) => {
 			const match = url.match(/lite-(\d{4})-(\d{2})\.mmdb\.gz$/);
@@ -435,7 +445,8 @@ describe('downloadCountryDb', () => {
 				throw new Error('corrupt gzip');
 			},
 		});
-		expect(result).toEqual({ ok: false, error: 'corrupt gzip' });
+		expect(result.ok).toBe(false);
+		expect(thrownMessage(result)).toBe('corrupt gzip');
 		expect(readFileSync(join(dir, DB_BASENAME), 'utf8')).toBe('OTHER-PROCESS-DB');
 		expect(existsSync(join(dir, downloadScratchName('part', TOKEN)))).toBe(false);
 	});
@@ -456,7 +467,8 @@ describe('downloadCountryDb', () => {
 			},
 		});
 		expect(seen.length).toBe(1);
-		expect(result).toEqual({ ok: false, error: 'geoip download origin mismatch' });
+		expect(result.ok).toBe(false);
+		expect(thrownMessage(result)).toBe('geoip download origin mismatch');
 	});
 
 	test('D13 (fixed 2026-08-09): a cleanup that throws still resolves ok:false', async () => {
@@ -475,7 +487,8 @@ describe('downloadCountryDb', () => {
 				throw Object.assign(new Error('not found: u'), { notFound: true });
 			},
 		});
-		expect(result).toEqual({ ok: false, error: 'not found: u' });
+		expect(result.ok).toBe(false);
+		expect(thrownMessage(result)).toBe('not found: u');
 	});
 
 	test('an override is pin-free and tried once', async () => {
@@ -508,7 +521,7 @@ describe('downloadCountryDb', () => {
 			});
 			expect(called).toBe(false);
 			expect(result.ok).toBe(false);
-			expect(result.error).toMatch(/NODE_TLS_REJECT_UNAUTHORIZED=0/);
+			expect(thrownMessage(result)).toMatch(/NODE_TLS_REJECT_UNAUTHORIZED=0/);
 		} finally {
 			if (saved === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 			else process.env.NODE_TLS_REJECT_UNAUTHORIZED = saved;

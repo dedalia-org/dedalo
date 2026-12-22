@@ -6,7 +6,7 @@
  *  - the menu rewrite (PHP class.menu.php:216-255 → api/handlers/menu.ts
  *    buildSectionToolItem), and
  *  - the direct-URL `start` reroute (PHP class.dd_core_api.php:388-458 →
- *    api/handlers/dd_core_api.ts start).
+ *    api/handlers/dd_core_api/start.ts).
  *
  * Enrichment semantics are PHP tool_common::create_tool_simple_context
  * (class.tool_common.php:550-668): resolve the ddo_map 'self' sentinels to the

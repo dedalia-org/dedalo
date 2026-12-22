@@ -103,6 +103,6 @@ test("the '<tld>0' matrix-table short-circuit resolves in-tx without any clear",
 	// matrix_ontology from the tipo alone (no node lookup), so provisioning
 	// never depends on a mid-tx cache clear (the refuted S1-14 scenario).
 	await withTransaction(async () => {
-		expect(await getMatrixTableFromTipo('zzdeferred0')).toBe('matrix_ontology');
+		expect<unknown>(await getMatrixTableFromTipo('zzdeferred0')).toBe('matrix_ontology');
 	});
 });

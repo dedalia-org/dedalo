@@ -246,7 +246,7 @@ describe('DedaloError + families', () => {
 describe('logError — grammar + counters', () => {
 	test('[subsystem] code k=v [req id] + severity routing + counters', async () => {
 		const { logError, formatErrorLine } = await import('../../src/core/errors/log.ts');
-		const { getCounters } = await import('../../src/core/api/counters.ts');
+		const { getCounters } = await import('../../src/core/api/counter_store.ts');
 		const err = new DedaloError('perm.denied', {
 			coordinates: { tipo: 'test3', section_id: 1 },
 			details: { secret_detail: 'never-logged' },

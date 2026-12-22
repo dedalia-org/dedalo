@@ -1,3 +1,4 @@
+import { isJsonObject } from '../concepts/guards.ts';
 /**
  * Find ONE stored map source by id — the read half of the contract the tile
  * proxy stands on. The proxy request names `{section_tipo, section_id,
@@ -17,7 +18,6 @@
  * Pure: it reads the items it is handed.
  */
 
-import { isRecord } from './checked.ts';
 import { type MapSource, validateMapSource } from './map_source.ts';
 
 export type StoredSourceLookup =
@@ -29,8 +29,8 @@ export type StoredSourceLookup =
 function findRawSource(items: unknown, sourceId: number): unknown {
 	if (!Array.isArray(items)) return undefined;
 	for (const entry of items) {
-		if (!isRecord(entry) || !Array.isArray(entry.sources)) continue;
-		const match = entry.sources.find((source) => isRecord(source) && source.id === sourceId);
+		if (!isJsonObject(entry) || !Array.isArray(entry.sources)) continue;
+		const match = entry.sources.find((source) => isJsonObject(source) && source.id === sourceId);
 		if (match !== undefined) return match;
 	}
 	return undefined;

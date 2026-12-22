@@ -102,7 +102,7 @@
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {append_text_lines} from '../../../../common/js/utils/index.js'
 	import {response_data, response_extension, request_failed} from '../../../../common/js/api_error.js'
-	import {error_text} from '../../../../common/js/render_api_error.js'
+	import {error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
 
 
 
@@ -334,7 +334,7 @@ const render_content_data = async function(self) {
 				class_name		: 'info_text error',
 				parent			: content_data
 			})
-			append_text_lines(errors_node, ['Errors found. Fix this errors before continue:'].concat(errors))
+			append_text_lines(errors_node, ['Errors found. Fix this errors before continue:'].concat(errors.map(report_issue_text)))
 		}
 
 	// body_response
@@ -944,7 +944,7 @@ const render_report = (container, api_response) => {
 			append_text_lines(
 				message_node,
 				api_errors.length
-					? api_errors
+					? api_errors.map(report_issue_text)
 					: [request_failed(api_response)
 						? error_text(api_response.error)
 						: (response_extension(api_response, 'msg') || 'Unknown API response error')]
@@ -1012,13 +1012,14 @@ const render_report = (container, api_response) => {
 					text_content	: String(item.name ?? ''),
 					parent			: row
 				})
-				// per-tool server error text as TEXT lines, never an HTML sink
+				// per-tool server error text as TEXT lines, never an HTML sink; an entry
+				// is a sentence or a report issue (label first + request id)
 				const detail_node = ui.create_dom_element({
 					element_type	: 'span',
 					class_name		: 'report_detail',
 					parent			: row
 				})
-				append_text_lines(detail_node, item.errors)
+				append_text_lines(detail_node, item.errors.map(report_issue_text))
 			}
 		}
 

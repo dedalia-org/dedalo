@@ -9,6 +9,7 @@
 	import {escape_html, render_value, render_fallback_value} from '../../common/js/utils/render_escape.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_failed, response_data} from '../../common/js/api_error.js'
 
 
 
@@ -328,7 +329,9 @@ const resolve_ip_data = async function(ip) {
 		})
 
 		// ISO 3166-1 alpha-2 code (e.g. 'ES') or null when unresolved / disabled.
-		const country_code = api_response?.data?.country_code ?? null;
+		const country_code = request_failed(api_response)
+			? null
+			: (response_data(api_response)?.country_code ?? null);
 
 		// DB-IP details page for this IP. Doubles as the required CC-BY-4.0
 		// attribution link back to DB-IP.com.

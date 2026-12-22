@@ -10,7 +10,8 @@
 # here, on the units' own shape (src/provision/render/agent_units.ts). Usage:
 #   scp lead1b_pid1_probe.sh <host>:/tmp/ && ssh -t <host> sudo bash /tmp/lead1b_pid1_probe.sh
 
-set -uo pipefail
+# shellcheck disable=SC2015 # every `A && ok … || bad …` here: ok only echoes (status 0), so bad runs exactly when A fails
+set -uo pipefail # no -e: a probe reports every leg as PASS or FAIL; one failing leg must not stop the others
 P=lead1bprobe
 V=$(systemctl show -p Version --value); VN=${V%%[!0-9]*}
 echo "PID1 systemd: $V"
@@ -19,8 +20,8 @@ cleanup(){
   systemctl stop "$P-"'*' 2>/dev/null; systemctl stop "$P-daemon.service" 2>/dev/null
   rm -rf /etc/systemd/system/$P-* /etc/polkit-1/rules.d/49-$P.rules; systemctl daemon-reload
   pkill -u $P-svc 2>/dev/null; sleep 1
-  for u in $P-a1 $P-a2 $P-svc; do userdel $u 2>/dev/null; done
-  for g in $P-g1 $P-g2 $P-inst; do groupdel $g 2>/dev/null; done
+  for u in $P-a1 $P-a2 $P-svc; do userdel "$u" 2>/dev/null; done
+  for g in $P-g1 $P-g2 $P-inst; do groupdel "$g" 2>/dev/null; done
   rm -rf /run/$P /srv/$P /var/lib/$P /usr/local/lib/$P
 }
 trap cleanup EXIT
@@ -39,10 +40,10 @@ usermod --lock --expiredate 1 $P-ret
 [ "$(getent shadow $P-ret | cut -d: -f8)" = "1" ] && ok "P0 usermod --lock --expiredate 1 sets expiry 1 (RETIRED to the ledger)" || bad "P0 expiry after retirement is '$(getent shadow $P-ret | cut -d: -f8)'"
 userdel $P-ret
 # P0b: the normalisation walk (plan.ts quiesceActions): only the earlier owner's files, links never followed.
-W=$(mktemp -d); mkdir -p $W/d; touch $W/d/f $W/keep; chown -R $P-a1 $W/d; chown root $W/keep; ln -s /etc/hostname $W/d/l; chown -h $P-a1 $W/d/l
+W=$(mktemp -d); mkdir -p "$W/d"; touch "$W/d/f" "$W/keep"; chown -R "$P-a1" "$W/d"; chown root "$W/keep"; ln -s /etc/hostname "$W/d/l"; chown -h "$P-a1" "$W/d/l"
 HOSTOWN=$(stat -c %U /etc/hostname)
-chown -R -h -P --from=$P-a1 $P-a2 $W
-[ "$(stat -c %U $W/d/f)" = "$P-a2" ] && [ "$(stat -c %U $W/keep)" = root ] && [ "$(stat -c %U /etc/hostname)" = "$HOSTOWN" ] && [ "$(stat -c %U -L $W/d/l 2>/dev/null)" = "$HOSTOWN" ] && [ "$(stat -c %U $W/d/l)" = "$P-a2" ] \
+chown -R -h -P --from="$P-a1" "$P-a2" "$W"
+[ "$(stat -c %U "$W/d/f")" = "$P-a2" ] && [ "$(stat -c %U "$W/keep")" = root ] && [ "$(stat -c %U /etc/hostname)" = "$HOSTOWN" ] && [ "$(stat -c %U -L "$W/d/l" 2>/dev/null)" = "$HOSTOWN" ] && [ "$(stat -c %U "$W/d/l")" = "$P-a2" ] \
   && ok "P0b chown -R -h -P --from re-owns only the earlier owner's files, the link itself, never its target" || bad "P0b the normalisation walk touched something else"
 rm -rf "$W"
 # P0c: the migration stops pre-LEAD-1b runs with an exact-length glob; with none loaded it must be a no-op (exit 0), or apply halts.
@@ -202,6 +203,7 @@ runuser -u $P-svc -- systemd-run --quiet --wait --unit=$P-z.service --uid=root /
   && bad "P1 transient --uid=root authorized under the new rule" || ok "P1 transient start (--uid=root) denied under the new rule"
 
 # --- P2: two sites concurrently — distinct uid, /proc invisible, other run's socket unreachable
+# shellcheck disable=SC2016 # the single-quoted text is the program the confined unit runs; it expands there
 conn s1-turn 'echo "A uid=$(id -u)"; python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.connect(\"/run/dedalo-egress/p.sock\");print(\"A own egress:\",s.recv(64).decode().strip())"; touch /run/dedalo-egress/planted 2>/dev/null && echo "A planted" || echo "A no-plant"; sleep 25' > /tmp/$P.A & CA=$!
 sleep 3
 AINST=$(systemctl list-units --plain --no-legend "$P-s1-turn@*.service" | awk '{print $1}' | head -1)
@@ -213,6 +215,7 @@ echo "$AINST" | grep -Eq -- "-s1-turn@[0-9]+-[0-9]+-[0-9]+(_[0-9]+-[0-9]+|-[0-9]
 # (absent, denied) is not. Before, the leg counted "No such file" lines and passed at 4 of 5 —
 # one leaking path rode through.
 OUT=$(conn s2-turn "echo B uid=\$(id -u); ls -d /proc/$APID >/dev/null 2>&1 && echo 'B VISIBLE /proc/$APID' || echo 'B HIDDEN /proc/$APID'; cat /proc/$APID/environ >/dev/null 2>&1 && echo 'B VISIBLE /proc/$APID/environ' || echo 'B HIDDEN /proc/$APID/environ'; ls /proc/$APID/root/run/dedalo-egress >/dev/null 2>&1 && echo 'B VISIBLE /proc/$APID/root/run/dedalo-egress' || echo 'B HIDDEN /proc/$APID/root/run/dedalo-egress'; ls /run/$P >/dev/null 2>&1 && echo 'B VISIBLE /run/$P' || echo 'B HIDDEN /run/$P'; ls /var/lib/$P/s1 >/dev/null 2>&1 && echo 'B VISIBLE /var/lib/$P/s1' || echo 'B HIDDEN /var/lib/$P/s1'")
+# shellcheck disable=SC2001 # a prefix on EVERY line of a multi-line value: a ${//} cannot anchor per line
 echo "$OUT" | sed 's/^/  B> /'
 AUID=$(grep -o 'A uid=[0-9]*' /tmp/$P.A | cut -d= -f2); BUID=$(echo "$OUT" | grep -o 'B uid=[0-9]*' | cut -d= -f2)
 [ -n "$AUID" ] && [ -n "$BUID" ] && [ "$AUID" != "$BUID" ] && ok "P2 distinct uids ($AUID vs $BUID)" || bad "P2 uids not distinct/absent ($AUID/$BUID)"
@@ -250,7 +253,9 @@ runuser -u $P-svc -- systemctl start $P-s1-turn.target 2>/dev/null && bad "P3 se
 # --- P4: cross door on one site — the target Conflicts= stops the build BEFORE the turn's ExecStart
 conn s1-build 'while :; do date +%s%N > /srv/'$P'/site1/build.tick; sleep 0.2; done' >/dev/null & CB=$!
 sleep 3
+# shellcheck disable=SC2016 # the single-quoted text is the program the confined unit runs; it expands there
 OUT4=$(conn s1-turn 'n=$(grep -l "build@" /proc/[0-9]*/cgroup 2>/dev/null | wc -l); a=$(cat /srv/'$P'/site1/build.tick); sleep 1.5; b=$(cat /srv/'$P'/site1/build.tick); echo "live-build-procs=$n"; [ "$a" = "$b" ] && echo EXCLUSION_OK || echo EXCLUSION_FAIL')
+# shellcheck disable=SC2001 # a prefix on EVERY line of a multi-line value: a ${//} cannot anchor per line
 echo "$OUT4" | sed 's/^/  T> /'
 echo "$OUT4" | grep -q 'live-build-procs=0' && echo "$OUT4" | grep -q EXCLUSION_OK && ok "P4 build was dead before the turn started" || bad "P4 build and turn of one site overlapped"
 kill $CB 2>/dev/null
@@ -262,6 +267,7 @@ systemctl kill -s KILL $P-daemon.service; sleep 3
 kill $CD 2>/dev/null; systemctl start $P-daemon.service
 
 # --- P6: HOME per (site,door): writable to its own run, other door's state masked
+# shellcheck disable=SC2016 # the single-quoted text is the program the confined unit runs; it expands there
 OUT6=$(conn s2-build 'touch "$HOME/x" && echo home-writable; ls /var/lib/'$P'/s2/turn 2>&1')
 echo "$OUT6" | grep -q home-writable && echo "$OUT6" | grep -q 'No such file' && ok "P6 own HOME writable, turn state invisible to build" || bad "P6 HOME policy: $OUT6"
 

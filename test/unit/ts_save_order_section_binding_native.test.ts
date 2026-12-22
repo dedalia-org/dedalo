@@ -39,6 +39,19 @@
  *   F  SCOPED, every child in project IN → served (E's refusal is the scope,
  *      not a broken door).
  *
+ * P3-5 — THE EXPECTED SET IS THE CALLER'S VIEW (WC-2026-12-20-save-order-scoped-slots).
+ * The completeness check compared the client list with the UNSCOPED children, so
+ * an editor with a sibling outside their projects (one their children page never
+ * sends) was refused "list out of date" forever.
+ *   G  SCOPED, Z hidden, sends [W, Y] → served: W and Y trade the slots they
+ *      held (1, 3), Z keeps 2 — never written, still between them.
+ *                                          (red before: resource.conflict)
+ *   H  SCOPED sends [Y] (visible W missing) → resource.conflict, nothing written.
+ *   I  SCOPED, Z hidden, W's slot null / equal to Y's → perm.out_of_scope
+ *      (reason hidden_siblings_unordered), nothing written — never a 1..n
+ *      renumber through the hidden record.
+ *   J  BOTH (no hidden sibling) over a null slot → 1..n exactly as before.
+ *
  * PROJECTS: the real section carries a component_filter (`zzsord7`, borrowed by
  * the virtuals); X/Y/W are in project IN (947521), Z in OUT (947522). BOTH holds
  * IN + OUT, SCOPED holds IN only.
@@ -49,6 +62,7 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { toErrorBody } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { addParent } from '../../src/core/relations/parent.ts';
@@ -572,5 +586,135 @@ describe('save_order authorizes the sections it writes (RCD-20)', () => {
 		expect((response.data as unknown[]).length).toBe(2);
 		expect(await orderValue(V_WRITE, CHILD_W)).toBe(1);
 		expect(await orderValue(V_READ, CHILD_Y)).toBe(2);
+	});
+});
+
+/** Plant a child's order VALUE under X directly (the null / duplicate-slot shapes). */
+async function plantOrder(sectionTipo: string, sectionId: number, value: number | null) {
+	await assertTestDatabase('ts_save_order_section_binding plant order');
+	const table = await tableOf(sectionTipo);
+	if (value === null) {
+		await sql.unsafe(
+			`UPDATE "${table}" SET number = COALESCE(number, '{}'::jsonb) - $3
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[sectionTipo, sectionId, ORDER],
+		);
+		return;
+	}
+	await sql.unsafe(
+		`UPDATE "${table}" SET number = jsonb_set(number, ARRAY[$3, '0', 'value'], $4::text::jsonb)
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId, ORDER, encodeForJsonb(value)],
+	);
+}
+
+describe('save_order under a partial view — the scoped expected set (P3-5)', () => {
+	// Z (project OUT) is a sibling SCOPED cannot see: its children page never sends it.
+
+	test('G: a scoped editor reorders the visible children; a hidden sibling keeps its slot and place', async () => {
+		await linkUnderX(V_READ, CHILD_Y);
+		await linkUnderX(V_READ, CHILD_Z);
+		await linkUnderX(V_WRITE, CHILD_W);
+		expect([
+			await orderValue(V_READ, CHILD_Y),
+			await orderValue(V_READ, CHILD_Z),
+			await orderValue(V_WRITE, CHILD_W),
+		]).toEqual([1, 2, 3]);
+		const beforeZ = await numberKey(V_READ, CHILD_Z, ORDER);
+
+		const response = await saveOrder(
+			request(V_READ, [
+				[V_WRITE, CHILD_W],
+				[V_READ, CHILD_Y],
+			]),
+			scoped,
+		);
+		expect((response.data as unknown[]).length).toBe(2);
+		// the visible children trade the slots they held (1, 3) — W first now
+		expect(await orderValue(V_WRITE, CHILD_W)).toBe(1);
+		expect(await orderValue(V_READ, CHILD_Y)).toBe(3);
+		// Z: never written, still between them
+		expect(await numberKey(V_READ, CHILD_Z, ORDER)).toEqual(beforeZ as OrderItem[]);
+	});
+
+	test('H: a scoped list missing a VISIBLE sibling is stale — resource.conflict, nothing written', async () => {
+		await linkUnderX(V_READ, CHILD_Y);
+		await linkUnderX(V_READ, CHILD_Z);
+		await linkUnderX(V_WRITE, CHILD_W);
+		const beforeY = await numberKey(V_READ, CHILD_Y, ORDER);
+		const since = await tmWatermark();
+
+		const error = await refusal(saveOrder(request(V_READ, [[V_READ, CHILD_Y]]), scoped));
+		expect(error.code).toBe('resource.conflict');
+		expect(await numberKey(V_READ, CHILD_Y, ORDER)).toEqual(beforeY as OrderItem[]);
+		expect(await tmRowsAbove(since)).toBe(0);
+	});
+
+	for (const [shape, plant] of [
+		['null', null],
+		['duplicated', 1],
+	] as const) {
+		test(`I: hidden siblings and a ${shape} visible slot — a typed scope refusal, never a renumber through the hidden`, async () => {
+			await linkUnderX(V_READ, CHILD_Y);
+			await linkUnderX(V_READ, CHILD_Z);
+			await linkUnderX(V_WRITE, CHILD_W);
+			await plantOrder(V_WRITE, CHILD_W, plant); // W: no slot, or Y's slot (1)
+			const before = [
+				await numberKey(V_READ, CHILD_Y, ORDER),
+				await numberKey(V_READ, CHILD_Z, ORDER),
+				await numberKey(V_WRITE, CHILD_W, ORDER),
+			];
+			const since = await tmWatermark();
+
+			const error = await refusal(
+				saveOrder(
+					request(V_READ, [
+						[V_WRITE, CHILD_W],
+						[V_READ, CHILD_Y],
+					]),
+					scoped,
+				),
+			);
+			expect(error.code).toBe('perm.out_of_scope');
+			expect(error.coordinates).toMatchObject({
+				reason: 'hidden_siblings_unordered',
+				parent_section_tipo: V_READ,
+				parent_section_id: PARENT_X,
+			});
+			// the WIRE body is the code's registered one (operator disclosure): no
+			// sentence about hidden siblings leaves the server
+			expect(toErrorBody(error)).toMatchObject({
+				code: 'perm.out_of_scope',
+				message: 'The record is out of the user scope',
+				label_key: 'error_perm_out_of_scope',
+			});
+			expect([
+				await numberKey(V_READ, CHILD_Y, ORDER),
+				await numberKey(V_READ, CHILD_Z, ORDER),
+				await numberKey(V_WRITE, CHILD_W, ORDER),
+			]).toEqual(before);
+			expect(await tmRowsAbove(since)).toBe(0);
+		});
+	}
+
+	test('J: with NO hidden sibling the list is renumbered 1..n exactly as before — even over a null slot', async () => {
+		await linkUnderX(V_READ, CHILD_Y);
+		await linkUnderX(V_READ, CHILD_Z);
+		await linkUnderX(V_WRITE, CHILD_W);
+		await plantOrder(V_WRITE, CHILD_W, null);
+
+		const response = await saveOrder(
+			request(V_READ, [
+				[V_WRITE, CHILD_W],
+				[V_READ, CHILD_Z],
+				[V_READ, CHILD_Y],
+			]),
+			both,
+		);
+		// the answer lists the CHANGED children: W (null → 1) and Y (1 → 3); Z stays 2
+		expect((response.data as unknown[]).length).toBe(2);
+		expect(await orderValue(V_WRITE, CHILD_W)).toBe(1);
+		expect(await orderValue(V_READ, CHILD_Z)).toBe(2);
+		expect(await orderValue(V_READ, CHILD_Y)).toBe(3);
 	});
 });

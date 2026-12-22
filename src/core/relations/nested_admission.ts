@@ -36,7 +36,7 @@
  * never in front of a user. Gate: test/unit/nested_emission_judged_native.test.ts.
  */
 
-import type { Ddo } from '../concepts/ddo.ts';
+import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
 import type { ElementNode } from './element_registry.ts';
@@ -75,7 +75,7 @@ function verdictKey(parentNode: ElementNode, tipo: string, sectionTipo: string):
 export async function admitNestedChild(
 	emission: EmissionContext,
 	parentNode: ElementNode,
-	child: Ddo,
+	child: GoverningDdo,
 	emittedSection: string,
 ): Promise<boolean> {
 	if (parentNode.childOrigin !== 'client') return true;
@@ -102,7 +102,7 @@ export async function admitNestedChild(
 export async function admitFrameAtMain(
 	emission: EmissionContext,
 	mainNode: ElementNode,
-	frameDdo: Ddo,
+	frameDdo: GoverningDdo,
 	main: { readonly componentTipo: string; readonly section: string },
 ): Promise<boolean> {
 	if (mainNode.childOrigin !== 'client') return true;
@@ -115,7 +115,7 @@ export async function admitFrameAtMain(
 }
 
 /** The section a frame's bag is read from: the ddo's declared section, else the main's. */
-function frameReadSection(frameDdo: Ddo, main: { readonly section: string }): string {
+function frameReadSection(frameDdo: GoverningDdo, main: { readonly section: string }): string {
 	const declared = Array.isArray(frameDdo.section_tipo)
 		? frameDdo.section_tipo[0]
 		: frameDdo.section_tipo;
@@ -124,7 +124,7 @@ function frameReadSection(frameDdo: Ddo, main: { readonly section: string }): st
 
 /** Is `frameDdo` a fixed slot the main's model declares, read from the main record's own section? */
 async function fixedFrameOfMain(
-	frameDdo: Ddo,
+	frameDdo: GoverningDdo,
 	main: { readonly componentTipo: string; readonly section: string },
 ): Promise<boolean> {
 	const declared = Array.isArray(frameDdo.section_tipo)

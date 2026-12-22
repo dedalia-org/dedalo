@@ -30,6 +30,8 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { pgIdent, pgLiteral } from '../src/core/db/pg_quote.ts';
+import { reportEntryText } from '../src/core/errors/report_issue.ts';
 import type { ChildAnswer, CompilePlan, VerifyPlan } from '../src/core/install/seed_build.ts';
 
 const answer: ChildAnswer = { ok: false, checks: [], errors: [] };
@@ -76,7 +78,7 @@ async function guard(plan: CompilePlan | VerifyPlan): Promise<void> {
 	const probe = await runPsql(connFromConfig(), [
 		'-X',
 		'-tAc',
-		`SELECT to_regclass('public.${SEED_BUILD_MARKER_TABLE}') IS NOT NULL`,
+		`SELECT to_regclass(${pgLiteral(`public.${SEED_BUILD_MARKER_TABLE}`)}) IS NOT NULL`,
 	]);
 	if (probe.exitCode !== 0 || probe.stdout.trim() !== 't') {
 		refuse(`'${plan.database}' carries no ${SEED_BUILD_MARKER_TABLE} — refusing to write`);
@@ -128,7 +130,7 @@ async function compile(plan: CompilePlan): Promise<void> {
 	// with; after this pass it has the release's.
 	for (const file of plan.packages) {
 		const rows = await importOntologyPackage(file, -1, conn, { provision: false });
-		answer.errors.push(...rows.errors);
+		answer.errors.push(...rows.errors.map(reportEntryText));
 		if (rows.fatal !== null) return;
 	}
 	// Derive TWICE: the first pass parses over the SCAFFOLD's component/model
@@ -145,13 +147,13 @@ async function compile(plan: CompilePlan): Promise<void> {
 	// rows, per package — what a client's ontology update does.
 	for (const file of plan.packages) {
 		const imported = await importOntologyPackage(file, -1, conn);
-		answer.errors.push(...imported.errors);
+		answer.errors.push(...imported.errors.map(reportEntryText));
 		if (imported.fatal !== null) return;
 		answer.checks.push(`package ${file.tld} applied`);
 	}
 	const lists = await importPrivateListsFile(plan.privateListsPath, conn);
 	if (lists.ok !== true) {
-		answer.errors.push(...lists.errors, lists.msg);
+		answer.errors.push(...lists.errors.map(reportEntryText), lists.msg);
 		return;
 	}
 	answer.checks.push('private lists imported');
@@ -179,7 +181,7 @@ async function verify(plan: VerifyPlan): Promise<void> {
 	await ensureSearchStores();
 	const { sql } = await import('../src/core/db/postgres.ts');
 	for (const { store, stamp } of declaredSearchStoreDerivations()) {
-		const [row] = (await sql.unsafe(`SELECT count(*)::int AS n FROM "${store}"`, [])) as {
+		const [row] = (await sql.unsafe(`SELECT count(*)::int AS n FROM ${pgIdent(store)}`, [])) as {
 			n: number;
 		}[];
 		if ((row?.n ?? 0) > 0)

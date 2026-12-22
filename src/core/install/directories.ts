@@ -30,6 +30,7 @@ import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
 import { dirIsWritable } from './dir_probe.ts';
+import { probeFailureSentence } from './install_probe_failure.ts';
 import {
 	MEDIA_DIR_MODE,
 	type MediaTreeReport,
@@ -165,7 +166,9 @@ export function checkDirectories(options: CheckDirectoriesOptions): CheckDirecto
 				writable: mediaTree.result,
 			});
 		} catch (error) {
-			notes.push(`media tree: REFUSED — ${(error as Error).message}`);
+			// The operator's terminal gets the vetted probe sentence (a refusal's own
+			// sentence, else class + bounded summary); the full text goes to its log file (P2-23).
+			notes.push(`media tree: REFUSED — ${probeFailureSentence('media tree', error)}`);
 			reports.push({
 				label: 'Media tree',
 				path: mediaRoot,

@@ -72,11 +72,12 @@
 	import { data_manager } from '../../../core/common/js/data_manager.js'
 	import { event_manager } from '../../../core/common/js/event_manager.js'
 	import { refused_by_page_identity } from '../../../core/common/js/error_dispatch.js'
-	import { request_failed, response_data } from '../../../core/common/js/api_error.js'
+	import { request_failed, request_skipped, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { common, create_source, rebuild_component_in_lang } from '../../../core/common/js/common.js'
 	import { has_pending_edit } from '../../../core/component_common/js/component_common.js'
 	import { tool_common } from '../../../core/tools_common/js/tool_common.js'
+	import { instance_scope } from '../../../core/common/js/lifecycle.js'
 	import { render_tool_transcription } from './render_tool_transcription.js'
 	import { parse_transcript, segments_to_html, tc_to_seconds } from '../transcribers/lib/paragraphs.js'
 	import { ui } from '../../../core/common/js/ui.js'
@@ -972,6 +973,30 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 
 	return new Promise(async function(resolve){
 
+		// The run belongs to the tool (P2-24): a destroy mid-run (the tool closed, the
+		// page left) ends the worker, the unload guards and the server's audio copy with
+		// it, and the caller's await ends with false — nothing to save. Every in-page exit
+		// below retires the worker through retire_worker, which lets go of the tool first:
+		// a release RUNS its disposer, so a retired run's disposer does nothing (the exit
+		// path resolves with its own result).
+		let retired = false
+		const release_run = instance_scope(self, event_manager).add(function() {
+			if (retired) {
+				return
+			}
+			retired = true
+			transcribe_worker.terminate()
+			self.transcribe_worker = null
+			delete_audio()
+			resolve( false )
+		})
+		const retire_worker = function() {
+			retired = true
+			release_run()
+			transcribe_worker.terminate()
+			self.transcribe_worker = null
+		}
+
 		// The standing messages were already dropped at the START of this attempt
 		// (see the guarded panel.clear above): clearing again here would discard
 		// anything this run has reported since — and left the refusals of a run
@@ -994,8 +1019,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		*/
 		const finish = function(segments) {
 
-			transcribe_worker.terminate()
-			self.transcribe_worker = null
+			retire_worker()
 			delete_audio()
 			// ONLY THIS RUN'S SLOT. A finished `small` run has no business
 			// clearing the hour of `medium` waiting in the next slot — it did not
@@ -1149,8 +1173,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 					break;
 
 				case 'error':
-					transcribe_worker.terminate()
-					self.transcribe_worker = null
+					retire_worker()
 					delete_audio()
 					set_error( data.message, {
 						phase	: data.phase || 'transcribe',
@@ -1163,8 +1186,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		}
 
 		transcribe_worker.onerror = function(e) {
-			transcribe_worker.terminate()
-			self.transcribe_worker = null
+			retire_worker()
 			delete_audio()
 			// A module worker that fails to LOAD raises an ErrorEvent with an empty
 			// `message`: classification then falls through to the generic failure
@@ -1225,8 +1247,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 				[ audio_chanel.buffer ]
 			);
 		} catch (error) {
-			transcribe_worker.terminate()
-			self.transcribe_worker = null
+			retire_worker()
 			delete_audio()
 			set_error( error.message, { phase: 'audio' } )
 			resolve( false )
@@ -1634,8 +1655,8 @@ tool_transcription.prototype.save_transcription = async function( html, lang ) {
 		})],
 		refresh : true
 	})
-	if (!response || request_failed(response)) {
-		throw new Error( error_text(response?.error) || 'The transcription was not saved.' )
+	if (request_failed(response) || request_skipped(response)) {
+		throw new Error( error_text(response.error) || 'The transcription was not saved.' )
 	}
 
 	return response
@@ -1936,7 +1957,24 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 				parent			: row_node
 			})
 			badge.title = `${row.count} ×`
-			badge.insertAdjacentHTML( 'afterbegin', self.transcription_component.tags_to_html( row.tag ) )
+			// SEC7-041: parse tags_to_html output inside a detached <template> and keep
+			// only safe <img> badge elements (never raw HTML from attribute-extracted tags).
+			const tag_tpl = document.createElement('template')
+			tag_tpl.innerHTML = self.transcription_component.tags_to_html( row.tag ) || ''
+			const tag_img = tag_tpl.content.querySelector('img')
+			if (tag_img) {
+				const safe_img = document.createElement('img')
+				for (const attr of ['src', 'class', 'alt', 'title', 'data-tag', 'data-state']) {
+					const val = tag_img.getAttribute(attr)
+					if (val !== null) {
+						if (attr === 'src' && !/^(?:\/(?!\/)|\.{1,2}\/|https?:\/\/)/i.test(val)) continue
+						safe_img.setAttribute(attr, val)
+					}
+				}
+				badge.appendChild(safe_img)
+			} else {
+				badge.textContent = row.tag
+			}
 
 			for (const idx of row.indexes) {
 				const seconds = seconds_at( idx )
@@ -1965,7 +2003,7 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 			ui.create_dom_element({
 				element_type	: 'option',
 				value			: '',
-				inner_html		: self.get_tool_label('no_person_tag') || '— unassigned —',
+				text_content	: self.get_tool_label('no_person_tag') || '— unassigned —',
 				parent			: person_select
 			})
 			for (let j = 0; j < persons.length; j++) {
@@ -1991,18 +2029,24 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 		const button_apply = ui.create_dom_element({
 			element_type	: 'button',
 			class_name		: 'light button_apply_speakers',
-			inner_html		: self.get_tool_label('assign_speakers') || 'Assign speakers',
+			text_content	: self.get_tool_label('assign_speakers') || 'Assign speakers',
 			parent			: footer
 		})
 		const button_cancel = ui.create_dom_element({
 			element_type	: 'button',
 			class_name		: 'light button_skip_speakers',
-			inner_html		: self.get_tool_label('cancel') || 'Cancel',
+			text_content	: self.get_tool_label('cancel') || 'Cancel',
 			parent			: footer
 		})
 
+		// SEC7-168: pass a text_content DOM node so ui.attach_to_modal does not route the label through inner_html.
+		const modal_header = ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'header content',
+			text_content	: self.get_tool_label('speakers_detected') || 'Speakers'
+		})
 		const modal = ui.attach_to_modal({
-			header		: self.get_tool_label('speakers_detected') || 'Speakers',
+			header		: modal_header,
 			body		: body,
 			footer		: footer,
 			size		: 'small',

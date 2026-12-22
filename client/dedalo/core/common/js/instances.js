@@ -36,6 +36,8 @@
 	import {data_manager} from './data_manager.js'
 	import {same_section_id} from './utils/index.js'
 	import {response_data} from './api_error.js'
+	import {event_manager} from './event_manager.js'
+	import {instance_scope} from './lifecycle.js'
 
 
 
@@ -278,6 +280,11 @@ export const get_instance = async function(options) {
 		// primary-root tools keep the historical relative path.
 		// Inlined (instead of utils tool_base_url) to avoid a circular import:
 		// utils/util.js imports this module.
+		// SEC7-163: validate model identifier before interpolating into dynamic import().
+		if (typeof model !== 'string' || !/^[a-z][a-z0-9_]*$/.test(model)) {
+			console.warn('Invalid model identifier:', model);
+			return resolve(null);
+		}
 		const module_path = model.startsWith('tool_')
 		  ? ((typeof DEDALO_TOOLS_URLS!=='undefined' && DEDALO_TOOLS_URLS && DEDALO_TOOLS_URLS[model])
 			  ? `${DEDALO_TOOLS_URLS[model]}/js/${model}.js` // additional-root tools (absolute URL)
@@ -318,6 +325,12 @@ export const get_instance = async function(options) {
 
 			// init the element
 				await instance_element.init(options)
+
+			// lifecycle scope (lifecycle.js). Every instance this door creates owns
+			// one from here on, whether or not its own init ran common.init (most
+			// models implement init themselves): destroy (common do_delete_self)
+			// disposes it. A no-op when init already created it.
+				instance_scope(instance_element, event_manager)
 
 			// add to the instances cache
 			// Register before resolving so any code awaiting the same key

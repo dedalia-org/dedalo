@@ -1325,6 +1325,63 @@ describe('UPDATE_CODE WIDGET', function () {
 			}
 		});
 
+		// P2-19 (WC-2026-12-20-update-status-restore-points-check): a listing the server could not
+		// read whole is UNKNOWN — never "None", never a short list passed off as the whole one
+		it('restore points the server could not read are unknown, never "None"', () => {
+			const none = render(consumer('confirmed'));
+			const unread = consumer('confirmed');
+			unread.checks.push({ id: 'restore_points', state: 'unknown', detail: 'dedalo_gone: EACCES' });
+			const unknown = render(unread);
+			try {
+				// the floor: an honest empty listing still says None
+				const none_fold = none.querySelector('details.fold_restore_points');
+				assert.ok(none_fold, 'the restore-points fold renders');
+				assert.include(none_fold.textContent, get_label.update_code_note_no_restore_points);
+				assert.isNull(none_fold.querySelector('.restore_points_unknown'));
+
+				const fold = unknown.querySelector('details.fold_restore_points');
+				assert.notInclude(
+					fold.textContent,
+					get_label.update_code_note_no_restore_points,
+					'an unlistable root is not "no backup on disk"',
+				);
+				assert.include(
+					fold.querySelector('summary').textContent,
+					get_label.update_code_state_unknown,
+				);
+				const row = fold.querySelector('.restore_points_unknown');
+				assert.ok(row, 'the unknown row is shown');
+				assert.include(row.textContent, get_label.update_code_note_restore_points_unknown);
+				assert.include(row.textContent, 'dedalo_gone: EACCES', 'and names what it could not read');
+			} finally {
+				none.remove();
+				unknown.remove();
+			}
+		});
+
+		it('a partial listing shows the points it read AND says the rest is unknown', () => {
+			const partial = consumer('confirmed');
+			partial.restore_points = [
+				{ name: 'dedalo_alpha', stamp: Date.now(), version: '7.0.0', bootable: true, restorable: true },
+			];
+			partial.checks.push({ id: 'restore_points', state: 'unknown', detail: 'dedalo_gone: EACCES' });
+			const wrapper = render(partial);
+			try {
+				const fold = wrapper.querySelector('details.fold_restore_points');
+				assert.include(
+					fold.querySelector('summary').textContent,
+					`1 + ${get_label.update_code_state_unknown}`,
+					'the count is never the whole story',
+				);
+				assert.strictEqual(fold.querySelectorAll('.restore_row').length, 1, 'the point read is listed');
+				const row = fold.querySelector('.restore_points_unknown');
+				assert.ok(row, 'and the unknown rest is said');
+				assert.include(row.textContent, 'dedalo_gone: EACCES');
+			} finally {
+				wrapper.remove();
+			}
+		});
+
 		it('an unconfirmed last update is shown open, without overwriting the preference', async () => {
 			const wrapper = render(consumer('pending'));
 			try {
@@ -1701,11 +1758,11 @@ describe('SERVE_CODE panel (published release, blocks, builds; the rest under De
 		releases: releases,
 		advertises: { for_version: '9.9.9', files: [], rungs: [] },
 	});
-	const render = async (value) => {
+	const render = async (value, caller = null) => {
 		const self = new serve_code();
 		self.id = 'test_serve_code';
 		self.value = value;
-		self.caller = null;
+		self.caller = caller;
 		self.events_tokens = [];
 		const content_data = await self.list({ render_level: 'content' });
 		container.appendChild(content_data);
@@ -1769,6 +1826,50 @@ describe('SERVE_CODE panel (published release, blocks, builds; the rest under De
 			assert.ok(details.querySelector('.fold_serve_offered'), 'offer inside');
 		} finally {
 			content_data.remove();
+		}
+	});
+
+	// P3-11 (WC-2026-12-20-serve-code-capabilities): the build buttons follow the server's
+	// capability — the rows are the same for everyone, the action only for whom the door admits
+	it('build buttons only for a principal the build door admits; the rows for everyone', async () => {
+		const caller = {
+			init_form: ({ body_info }) => {
+				const form = document.createElement('form');
+				const button_submit = document.createElement('button');
+				form.appendChild(button_submit);
+				form.button_submit = button_submit;
+				body_info.appendChild(form);
+				return form;
+			},
+		};
+		const value = (build_release) => {
+			const cs = code_server([{ id: 'git_dir', state: 'ok' }], []);
+			cs.source.prerelease_ref = 'v9.9.10-beta.1';
+			cs.source.prerelease_version = '9.9.10-beta.1';
+			return {
+				is_a_code_server: true,
+				capabilities: { build_release },
+				code_server: cs,
+			};
+		};
+		const admitted = await render(value(true), caller);
+		const refused = await render(value(false), caller);
+		try {
+			assert.strictEqual(admitted.querySelectorAll('.build_row').length, 3);
+			assert.strictEqual(
+				admitted.querySelectorAll('.build_row .build_button').length,
+				3,
+				'one build button per row when the door admits',
+			);
+			assert.strictEqual(refused.querySelectorAll('.build_row').length, 3, 'the rows stay');
+			assert.strictEqual(
+				refused.querySelectorAll('.build_button').length,
+				0,
+				'no build button the door would refuse',
+			);
+		} finally {
+			admitted.remove();
+			refused.remove();
 		}
 	});
 

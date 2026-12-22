@@ -395,6 +395,7 @@ describe('the named commands', () => {
     const root = await stateTree('ex_v2_unit');
     const v2 = join(root, 'publication_api', 'v2');
     const committed = join(v2, 'releases', COMMITTED);
+    mkdirSync(join(v2, 'links'), { recursive: true });
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
     const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
     const x = createExec(cfg, spawner);
@@ -402,8 +403,8 @@ describe('the named commands', () => {
     const scratch = await x.v2ScratchBoot(committed, 2);
     const unit = 'dedalo-v2-test-scratch@2.service';
     expect(scratch.unit).toBe(unit);
-    // the unit's WorkingDirectory is <v2>/scratch: repointed at the release under test
-    expect(readlinkSync(join(v2, SCRATCH_LINK))).toBe(realpathSync(committed));
+    // the unit's WorkingDirectory is <v2>/links/scratch: repointed relatively at the release under test
+    expect(readlinkSync(join(v2, 'links', SCRATCH_LINK))).toBe(`../releases/${COMMITTED}`);
     await scratch.stop();
     await scratch.stop(); // idempotent: one systemctl stop
     expect(calls).toEqual([
@@ -413,8 +414,8 @@ describe('the named commands', () => {
     // a second boot repoints the same link (atomic rename over it, no leftover .next)
     mkdirSync(join(v2, 'releases', '7.0.4_ccccccc'));
     await x.v2ScratchBoot(join(v2, 'releases', '7.0.4_ccccccc'), 1);
-    expect(readlinkSync(join(v2, SCRATCH_LINK))).toBe(realpathSync(join(v2, 'releases', '7.0.4_ccccccc')));
-    expect(readdirSync(v2).sort()).toEqual(['releases', 'scratch', 'shared', 'staging']);
+    expect(readlinkSync(join(v2, 'links', SCRATCH_LINK))).toBe('../releases/7.0.4_ccccccc');
+    expect(readdirSync(v2).sort()).toEqual(['links', 'releases', 'shared', 'staging']);
     // THE INVARIANT (spec §2.5): no named command ever runs Bun — pushed code runs only
     // under the v2 user's unit, never as a child holding the agent's grants, key and bearer.
     // The agent config has no Bun path to run (no BUN_BIN key), and no argv names one.
@@ -472,6 +473,7 @@ describe('the named commands', () => {
     const root = await stateTree('ex_v2_fail');
     const v2 = join(root, 'publication_api', 'v2');
     const committed = join(v2, 'releases', COMMITTED);
+    mkdirSync(join(v2, 'links'), { recursive: true });
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
     const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
 
@@ -496,6 +498,7 @@ describe('the host-map commands (spec §13.5)', () => {
       'phpLint',
       'sleep',
       'startHostMap',
+      'startRulesApply',
       'v2Restart',
       'v2ScratchBoot',
       'v2ScratchStopOrphans',
@@ -628,6 +631,7 @@ describe('the test override', () => {
       v2ScratchStopOrphans: async () => ({ stopped: [], outOfBand: [] }),
       v2SocketOwnership: async () => ({ unitUid: null, socket: { path: '/x', kind: 'absent', uid: -1, mode: 0 }, chain: [] }),
       startHostMap: async () => ({ code: 0, stdout: '', stderr: '' }),
+      startRulesApply: async () => ({ code: 0, stdout: '', stderr: '' }),
       mediaAccessLists: async () => null,
     };
     const restore = setExecForTests(standIn);

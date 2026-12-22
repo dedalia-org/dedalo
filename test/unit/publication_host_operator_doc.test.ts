@@ -545,7 +545,7 @@ describe('the guided install (provision init) states what the code does', () => 
 		);
 		expect(
 			rules.filter((rule) => labelled(rule.spec) !== rule.path).map((rule) => rule.row),
-		).toEqual(['P/bun', 'Q/bun', 'R/bun']);
+		).toEqual(['P/bun', 'Q/bun', 'T/bun', 'R/bun']);
 		// One v2 type on every layout: the module's own table names its type, its rule, and the v2
 		// tree of BOTH layouts (the home one is the table above's own row).
 		const homeV2 = rules.find((rule) => rule.row === 'S/publication_api/v2');

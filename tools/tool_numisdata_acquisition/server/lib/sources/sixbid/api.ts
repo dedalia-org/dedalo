@@ -19,6 +19,7 @@ export function parseSixbidUrl(rawUrl: string): { companySlug: string; auctionId
 	try {
 		url = new URL(rawUrl);
 	} catch {
+		// swallow:probe unparseable URL yields no sixbid auction
 		return null;
 	}
 	if (!/sixbid\.com$/i.test(url.hostname)) return null;
@@ -48,6 +49,7 @@ export function parseSixbidSearchUrl(rawUrl: string): SixbidSearchParams | null 
 	try {
 		url = new URL(rawUrl);
 	} catch {
+		// swallow:probe unparseable URL yields no sixbid search params
 		return null;
 	}
 	if (!/sixbid\.com$/i.test(url.hostname)) return null;
@@ -96,6 +98,7 @@ export function parseSixbidLotUrl(
 	try {
 		url = new URL(rawUrl);
 	} catch {
+		// swallow:probe unparseable URL yields no sixbid lot
 		return null;
 	}
 	const segments = url.pathname.split('/').filter(Boolean);

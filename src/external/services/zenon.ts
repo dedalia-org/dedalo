@@ -51,7 +51,8 @@
  * a bare identifier.
  */
 
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { trimEndChars } from '../../config/linear_text.ts';
+import { isJsonObject } from '../../core/concepts/guards.ts';
 import { getAlpha2FromCode } from '../../core/resolve/lang_names.ts';
 import type {
 	ExternalRecordRequestContext,
@@ -166,7 +167,7 @@ function formatAuthorRoles(
 	// Empty first: VuFind's json_encode writes an empty assoc array as `[]`, so a
 	// record with no authors arrives as `authors: []` — missing, never refused.
 	if (isPhpEmpty(raw)) return { text: '', kind: 'text' };
-	if (!isPlainObject(raw)) return { text: '', kind: 'text', refused: 1 };
+	if (!isJsonObject(raw)) return { text: '', kind: 'text', refused: 1 };
 	const roles: string[] = [];
 	let refused = 0;
 	for (const [role, value] of Object.entries(raw)) {
@@ -186,10 +187,6 @@ function formatAuthorRoles(
 		kind: 'text',
 		...(refused === 0 ? {} : { refused }),
 	};
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** PHP `empty()` for the shapes a JSON payload can produce. */

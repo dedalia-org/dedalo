@@ -82,6 +82,7 @@ import {
 import { isAbsolute, join } from 'node:path';
 import { processEnvValue, projectRoot } from '../../config/env.ts';
 import { directoryFsyncUnsupported } from '../files/durable.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 
 /** Absolute root of the client tree the engine serves and publishes. */
 export const CLIENT_ROOT: string = join(projectRoot, 'client', 'dedalo');
@@ -175,7 +176,7 @@ async function readStamp(dir: string): Promise<PublishedStamp | null> {
 }
 
 /** The `-<nonce>` a release directory may carry after its id. */
-const RELEASE_NONCE = /^[a-z0-9]+$/;
+const RELEASE_NONCE = NAME_GRAMMARS.lowerAlnum;
 
 /**
  * The release directory name a link target `releases/<name>/dedalo` names, when

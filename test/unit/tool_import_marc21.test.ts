@@ -561,7 +561,7 @@ describe('import_files (scratch record in the test3 playground, cleaned up)', ()
 				key_dir: KEY_DIR,
 			}),
 		);
-		expect(refusal.code).toBe('request.invalid_data');
+		expect(refusal.code).toBe('request.invalid');
 		expect(refusal.message).toContain(DUP_CODE);
 		// NOTHING WRITTEN: not the first record either.
 		expect(await recordsWithCode(DUP_CODE)).toEqual([]);

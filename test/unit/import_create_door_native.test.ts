@@ -53,6 +53,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
+import { isReportIssue } from '../../src/core/errors/report_issue.ts';
 import {
 	bornInCurrentTransaction,
 	createSectionRecord,
@@ -81,6 +83,10 @@ import {
 	resolveAuthzIdentities,
 } from '../helpers/authz_door_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
 
 const TABLE = 'matrix_test';
 /** test60 — a component_dataframe of the test3 family: the legacy frames' slot. */
@@ -328,6 +334,24 @@ async function importCsvRowRacingCreate(
 
 const REFUSED = /not writable by the importer \(perm\.[a-z_]+\)/;
 
+/**
+ * P2-23: a rolled-back record/row is ONE line — the fixed `msg` and its REPORT
+ * ISSUE (a registered code + the request id); the throw's own words are in the
+ * server log, never in the line (`raw`: words the old msg carried from the throw).
+ */
+function expectRolledBack(
+	failed: readonly { msg: unknown; error?: unknown }[],
+	msg: string,
+	raw: readonly string[] = [],
+): void {
+	expect(failed.map((failure) => failure.msg)).toEqual([msg]);
+	const issue = failed[0]?.error;
+	expect(isReportIssue(issue)).toBe(true);
+	expect(Object.hasOwn(ERROR_REGISTRY, (issue as { code: string }).code)).toBe(true);
+	const wire = JSON.stringify(failed, withoutDebug);
+	for (const text of raw) expect(wire).not.toContain(text);
+}
+
 describe.if(DB_READY)(
 	'req 10 — the importers ask the write door to CREATE, and per frame slot',
 	() => {
@@ -369,9 +393,7 @@ describe.if(DB_READY)(
 				created: 0,
 				createdIds: [],
 			});
-			expect(report.failed.map((failure) => String(failure.msg))).toEqual([
-				expect.stringContaining('the record was not written'),
-			]);
+			expectRolledBack(report.failed, 'IGNORED: the record was not written');
 			expect(await rowCount()).toBe(before);
 		});
 
@@ -435,12 +457,8 @@ describe.if(DB_READY)(
 			const name = `zzlink text ${process.pid}`;
 			const report = await importLinked(ids.control, name, AUTHZ_TEXT_AREA);
 			expect(report.createdIds).toEqual([]);
-			expect(report.failed.map((failure) => String(failure.msg))).toEqual([
-				expect.stringContaining('the record was not written'),
-			]);
-			expect(report.failed.map((failure) => String(failure.msg))).toEqual([
-				expect.stringContaining(AUTHZ_TEXT_AREA),
-			]);
+			// The save door's refusal named the field; that sentence is the LOG's now (P2-23).
+			expectRolledBack(report.failed, 'IGNORED: the record was not written', [AUTHZ_TEXT_AREA]);
 			expect(await rowCount()).toBe(before);
 			expect(await recordsNamed(name)).toEqual([]);
 		});
@@ -455,9 +473,7 @@ describe.if(DB_READY)(
 				created: 0,
 				createdIds: [],
 			});
-			expect(report.failed.map((failure) => String(failure.msg))).toEqual([
-				expect.stringContaining('the record was not written'),
-			]);
+			expectRolledBack(report.failed, 'IGNORED: the record was not written');
 			expect(await recordColumns(sectionId)).toBeNull();
 		});
 
@@ -649,9 +665,7 @@ describe.if(DB_READY)(
 			const sectionId = await freshId();
 			const report = await importCsvRow(ids.level1, sectionId, 'zzcsv create refused');
 			expect(report.created).toEqual([]);
-			expect(report.failed.map((failure) => String(failure.msg))).toEqual([
-				expect.stringContaining('the row was rolled back'),
-			]);
+			expectRolledBack(report.failed, 'IGNORED: the row was rolled back');
 			expect(await recordColumns(sectionId)).toBeNull();
 		});
 

@@ -183,7 +183,16 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		check: ['scripts/gate_vacuity_budget.ts', '--check', '--json'],
 		bank: ['scripts/gate_vacuity_budget.ts', '--update'],
 		regressionPath:
-			'none — this budget only shrinks; remove the new silent return / unfloored toEqual([])',
+			'none for growth — remove the new silent return / unfloored toEqual([]); a SHARPER census (a rule that now sees more) raises with: bun run scripts/gate_vacuity_budget.ts --update --allow-regression --reason "<what the census now sees>" (12+ words, with --base <sha>: the commit before the change, measured under the new rules; only under census rules other than the last ledger line\'s, and only once the recensus is pinned in VACUITY_RECENSUS — a fall under new rules needs the reason, the base and the pin too)',
+	},
+	{
+		id: 'shellcheck_baseline',
+		artifacts: ['engineering/shellcheck_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/shellcheck_baseline.ts', '--check', '--json'],
+		bank: ['scripts/shellcheck_baseline.ts'],
+		regressionPath:
+			'bun run scripts/shellcheck_baseline.ts --allow-regression --reason "<why the finding cannot be fixed>"',
 	},
 	{
 		id: 'crap_complexity_baseline',
@@ -202,6 +211,88 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		bank: ['scripts/error_throw_baseline.ts'],
 		regressionPath:
 			'bun run scripts/error_throw_baseline.ts --allow-regression (and say why in the commit message)',
+	},
+	{
+		id: 'catch_disposition_baseline',
+		artifacts: ['engineering/catch_disposition_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'catch_disposition_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'catch_disposition_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts catch_disposition_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth; never a zero-tier total)',
+	},
+	{
+		id: 'console_baseline',
+		artifacts: ['engineering/console_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'console_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'console_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts console_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth)',
+	},
+	{
+		id: 'dynamic_import_tag_baseline',
+		artifacts: ['engineering/dynamic_import_tag_baseline.json'],
+		tier: 'hermetic',
+		check: [
+			'scripts/source_census_baseline.ts',
+			'dynamic_import_tag_baseline',
+			'--check',
+			'--json',
+		],
+		bank: ['scripts/source_census_baseline.ts', 'dynamic_import_tag_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts dynamic_import_tag_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth)',
+	},
+	{
+		id: 'json_parse_cast_baseline',
+		artifacts: ['engineering/json_parse_cast_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'json_parse_cast_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'json_parse_cast_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts json_parse_cast_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth)',
+	},
+	{
+		id: 'double_cast_baseline',
+		artifacts: ['engineering/double_cast_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'double_cast_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'double_cast_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts double_cast_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth; never in src/core/section/read.ts)',
+	},
+	{
+		id: 'path_confinement_baseline',
+		artifacts: ['engineering/path_confinement_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'path_confinement_baseline', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'path_confinement_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts path_confinement_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth — ask resolveInside instead)',
+	},
+	{
+		id: 'knip_unused_export_baseline',
+		artifacts: ['engineering/knip_unused_export_baseline.json'],
+		tier: 'hermetic',
+		check: [
+			'scripts/source_census_baseline.ts',
+			'knip_unused_export_baseline',
+			'--check',
+			'--json',
+		],
+		bank: ['scripts/source_census_baseline.ts', 'knip_unused_export_baseline', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts knip_unused_export_baseline --update --reason "<what moved where>" (a relocation: total conserved) | --allow-regression --reason "<why>" (growth — delete the export, or move a test-only symbol under `__test`)',
+	},
+	{
+		id: 'lazy_scc_allowlist',
+		artifacts: ['engineering/lazy_scc_allowlist.json'],
+		tier: 'hermetic',
+		check: ['scripts/source_census_baseline.ts', 'lazy_scc_allowlist', '--check', '--json'],
+		bank: ['scripts/source_census_baseline.ts', 'lazy_scc_allowlist', '--update'],
+		regressionPath:
+			'bun run scripts/source_census_baseline.ts lazy_scc_allowlist --update --allow-regression --reason "<why>"',
 	},
 	{
 		id: 'generic_tld_baseline',
@@ -228,6 +319,24 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		check: ['scripts/lint_browser_budget.ts', '--check', '--json'],
 		bank: ['scripts/lint_browser_budget.ts', '--update'],
 		regressionPath: 'none — this budget only shrinks; fix the new browser lint finding',
+	},
+	{
+		id: 'client_lifecycle_baseline',
+		artifacts: ['engineering/client_lifecycle_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/client_lifecycle_baseline.ts', '--check', '--json'],
+		bank: ['scripts/client_lifecycle_baseline.ts'],
+		regressionPath:
+			'unowned / probe_reds: bun run scripts/client_lifecycle_baseline.ts --allow-regression --reason "<why>" (recorded in the artifact growth_log); zero_tolerance: none — own the registration (lifecycle.js scope) or reason it in PAGE_LIFETIME',
+	},
+	{
+		id: 'client_outcome_baseline',
+		artifacts: ['engineering/client_outcome_baseline.json'],
+		tier: 'hermetic',
+		check: ['scripts/client_outcome_baseline.ts', '--check', '--json'],
+		bank: ['scripts/client_outcome_baseline.ts'],
+		regressionPath:
+			'none — there is no growth path: judge the door answer through request_failed / request_skipped / handle_api_error, build an outcome with api_error.js (client_failure / client_refusal / client_skipped / client_success)',
 	},
 	{
 		id: 'client_gate_inventory',
@@ -326,6 +435,13 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'a hand-curated, shrink-only list of manual examples not yet corrected (RCY-340), each with its reason; doc_example_tipo_tripwire reds on an entry that no longer fires and on any finding outside it, so a fall is removed by hand with the doc fix',
 	},
 	{
+		id: 'shell_drill_census',
+		artifacts: ['engineering/shell_drill_census.json'],
+		tier: 'manual',
+		reason:
+			'a hand-curated, shrink-only list of live-state scripts with no drill yet (plus the reasoned not-live-state exemptions), each with its reason and pinned path by path in shell_discipline_tripwire; it reds on a mutator outside it and on an entry that is drilled or gone, so an entry is removed by hand, with its pinned path, in the change that adds its drill',
+	},
+	{
 		id: 'observer_shrink_budget',
 		artifacts: ['engineering/observer_shrink_budget.json'],
 		tier: 'manual',
@@ -352,6 +468,20 @@ export const REGISTRY: readonly RatchetEntry[] = [
 		tier: 'manual',
 		reason:
 			'a SOURCE, not a measure: the official image registry list (addresses, signing identity) is a hand decision; the generated copies (deploy/image_registries.sh, the docs/install/docker.md table) derive FROM it via `bun run registries:gen` and are gated by `registries:check` (test/unit/image_registries_tripwire.test.ts) — nothing derives the list itself',
+	},
+	{
+		id: 'tripwires_manifest',
+		artifacts: ['engineering/tripwires.json'],
+		tier: 'manual',
+		reason:
+			'a SOURCE, not a measure: the single tripwire manifest (F2.1 / D2) generates engineering/TRIPWIRES.md, scripts/verify.ts, scripts/ci/hermetic.sh and scripts/ci/db_tier.sh via `bun run tripwires:gen`, gated by `bun run tripwires:check` and test/unit/ci_workflow_tripwire.test.ts — nothing derives the manifest itself',
+	},
+	{
+		id: 'authoritative_readers',
+		artifacts: ['engineering/authoritative_readers.json'],
+		tier: 'manual',
+		reason:
+			'a SOURCE, not a measure: the registry of authoritative readers and their fault-injection tests (Q1.3) is a hand-maintained declaration verified for completeness by test/unit/authoritative_reader_registry.test.ts — nothing derives which readers are authoritative',
 	},
 	{
 		id: 'derivation_versions',

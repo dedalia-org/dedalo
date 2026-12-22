@@ -1,17 +1,15 @@
 /**
  * THE CONSOLE WHILE THE FULL-SCREEN UI IS UP (terminal installer phase 3,
- * 2026-10-12) — every console method an engine module can print through
- * (log, info, debug, trace, warn, error — errors/log.ts uses info) goes to a
- * bounded ring of SANITIZED lines (the Install screen's `l` log), never onto
- * the alternate screen. Installed when the UI opens, so the executor's own
- * redaction (executor.ts redactConsole) wraps THIS capture: its lines are
- * redacted before they reach the ring.
+ * 2026-10-12) — every log record (every console method an engine module can
+ * print through, and every structured event) goes to a bounded ring of
+ * SANITIZED lines (the Install screen's `l` log), never onto the alternate
+ * screen. A log SINK (core/log/sink.ts) installed when the UI opens, so the
+ * executor's own redaction (step_loop.ts redactConsole), installed after it,
+ * wraps THIS capture: its lines are redacted before they reach the ring.
  */
 
+import { type LogRecord, setLogSink } from '../../log/sink.ts';
 import { sanitizeLine } from '../display_text.ts';
-
-/** The console methods captured. */
-const METHODS = ['log', 'info', 'debug', 'trace', 'warn', 'error'] as const;
 
 /** The ring's size (the newest lines are kept). */
 export const LOG_RING_SIZE = 500;
@@ -43,16 +41,19 @@ function argText(arg: unknown): string {
 	}
 }
 
-/** Route the console into `ring`; answers the function that puts the console back. */
+/** One log record as one ring entry: a console call's arguments, or an event's line (and its error). */
+export function recordText(record: LogRecord): string {
+	const parts =
+		record.kind === 'console'
+			? record.args
+			: [record.line, record.error].filter((part) => part !== undefined);
+	return parts.map(argText).join(' ');
+}
+
+/**
+ * Route every log record — console calls and structured events — into `ring` (a sink,
+ * core/log/sink.ts); answers the function that puts the previous sink back.
+ */
 export function captureConsole(ring: LogRing): () => void {
-	const original = Object.fromEntries(METHODS.map((method) => [method, console[method]])) as Record<
-		(typeof METHODS)[number],
-		(...args: unknown[]) => void
-	>;
-	for (const method of METHODS) {
-		console[method] = (...args: unknown[]) => ring.push(args.map(argText).join(' '));
-	}
-	return () => {
-		for (const method of METHODS) console[method] = original[method];
-	};
+	return setLogSink(() => (record) => ring.push(recordText(record)));
 }

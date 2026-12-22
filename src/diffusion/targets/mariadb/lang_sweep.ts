@@ -69,6 +69,7 @@ import { DedaloError } from '../../../core/errors/index.ts';
 import { globalTableMapsOfNode, globalTableNamesOf } from '../../plan/global_tables.ts';
 import { escapeSqlIdentifier, requireSqlIdentifier } from '../../plan/identifier.ts';
 import { buildVirtualDiffusionTree, type VirtualDiffusionTree } from '../../plan/virtual_tree.ts';
+import { reportFailureText } from '../../report_line.ts';
 import {
 	getTargetPool,
 	isMissingDatabaseError,
@@ -237,9 +238,14 @@ function withStatementBudget(sql: string, seconds: number): string {
 	return `SET STATEMENT max_statement_time=${Number(seconds)} FOR ${sql}`;
 }
 
-/** Human-readable driver detail (never the raw object into a report string). */
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+/**
+ * A caught failure as report text (P2-23): the registered sentence + code (and,
+ * inside a request, its id). The driver's text — a host, a socket path, a SQL
+ * fragment — goes to the SERVER LOG, never into the dashboard row or the sweep's
+ * errors[].
+ */
+function failureText(error: unknown): string {
+	return reportFailureText(error, { subsystem: 'diffusion' });
 }
 
 /**
@@ -421,6 +427,34 @@ export function langAuditSql(table: string): string {
 	return `SELECT MIN(lang) AS lang, COUNT(*) AS n FROM ${escapeSqlIdentifier(table)} GROUP BY BINARY lang`;
 }
 
+async function withClientTimeout<T>(
+	promise: Promise<T>,
+	seconds: number,
+	label: string,
+): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`${label} timed out after ${seconds}s`)),
+					Math.max(1000, seconds * 1000 + 2000),
+				);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+function isUnreachableOrTimeout(error: unknown): boolean {
+	const msg = failureText(error);
+	return /timed? ?out|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|Connection lost|socket/i.test(
+		msg,
+	);
+}
+
 /** The byte-exact lang audit of one published table, under the statement budget. */
 async function auditTable(
 	database: string,
@@ -432,9 +466,13 @@ async function auditTable(
 	const audit: TableLangAudit = { table, published: [], phantom: [], null_lang_rows: 0 };
 	try {
 		const pool = dependencies.getPool(database);
-		const rows = (await pool.unsafe(
-			withStatementBudget(langAuditSql(table), budget.statementSeconds),
-			[],
+		// SEC7-193: enforce client-side timeout ceiling over pool.unsafe().
+		const rows = (await withClientTimeout(
+			Promise.resolve(
+				pool.unsafe(withStatementBudget(langAuditSql(table), budget.statementSeconds), []),
+			),
+			budget.statementSeconds,
+			`lang_sweep ${database}.${table}`,
 		)) as { lang: string | null; n: number | string }[];
 		for (const row of rows) {
 			const count = Number(row.n) || 0;
@@ -451,7 +489,7 @@ async function auditTable(
 		// statement holds nothing to sweep — the same idempotent tolerance the
 		// delete path applies (delete_record.ts). Anything else is reported.
 		if (!isMissingTableError(error)) {
-			audit.error = errorText(error);
+			audit.error = failureText(error);
 		}
 	}
 	return audit;
@@ -468,6 +506,27 @@ async function auditTable(
  * config, never from the caller: an audit against a lang set the caller
  * supplied would answer a question nobody asked.
  */
+/** Accumulate one table's phantom language counts into its database audit entry. */
+function recordTablePhantoms(entry: DatabaseLangAudit, tableAudit: TableLangAudit): void {
+	for (const phantom of tableAudit.phantom) {
+		entry.phantom_rows += phantom.rows;
+		if (!entry.phantom_langs.includes(phantom.lang)) entry.phantom_langs.push(phantom.lang);
+	}
+}
+
+/** Roll up one database audit entry's totals and errors into the top-level report. */
+function mergeDatabaseAuditIntoReport(
+	report: LangCoherenceReport,
+	database: string,
+	entry: DatabaseLangAudit,
+): void {
+	report.phantom_rows += entry.phantom_rows;
+	for (const lang of entry.phantom_langs) {
+		if (!report.phantom_langs.includes(lang)) report.phantom_langs.push(lang);
+	}
+	for (const message of entry.errors) report.errors.push(`${database}: ${message}`);
+}
+
 export async function auditPublishedLangs(
 	budget: LangAuditBudget = OPERATOR_AUDIT_BUDGET,
 	dependencies: LangSweepDependencies = DEFAULT_LANG_SWEEP_DEPENDENCIES,
@@ -493,7 +552,7 @@ export async function auditPublishedLangs(
 	} catch (error) {
 		// The ontology read failed — say so instead of reporting "no targets",
 		// which would read as a clean bill of health.
-		report.reason = `diffusion map unreadable: ${errorText(error)}`;
+		report.reason = `diffusion map unreadable: ${failureText(error)}`;
 		report.errors.push(report.reason);
 		return report;
 	}
@@ -523,7 +582,7 @@ export async function auditPublishedLangs(
 			discovery = await discoverPublishedTables(database, budget, dependencies);
 		} catch (error) {
 			entry.reachable = !isUnreachableDatabaseError(error);
-			entry.errors.push(errorText(error));
+			entry.errors.push(failureText(error));
 			continue;
 		}
 		entry.unmarked_tables = discovery.unmarked;
@@ -539,17 +598,16 @@ export async function auditPublishedLangs(
 			entry.tables.push(tableAudit);
 			if (tableAudit.error !== undefined) {
 				entry.errors.push(`${table}: ${tableAudit.error}`);
+				// SEC7-193: abort remaining tables for this database on unreachable/timeout errors.
+				if (isUnreachableOrTimeout(tableAudit.error)) {
+					entry.reachable = false;
+					report.complete = false;
+					break;
+				}
 			}
-			for (const phantom of tableAudit.phantom) {
-				entry.phantom_rows += phantom.rows;
-				if (!entry.phantom_langs.includes(phantom.lang)) entry.phantom_langs.push(phantom.lang);
-			}
+			recordTablePhantoms(entry, tableAudit);
 		}
-		report.phantom_rows += entry.phantom_rows;
-		for (const lang of entry.phantom_langs) {
-			if (!report.phantom_langs.includes(lang)) report.phantom_langs.push(lang);
-		}
-		for (const message of entry.errors) report.errors.push(`${database}: ${message}`);
+		mergeDatabaseAuditIntoReport(report, database, entry);
 	}
 	return report;
 }
@@ -743,7 +801,7 @@ async function sweepOneLang(
 		}
 	} catch (error) {
 		if (!isMissingTableError(error) && !isMissingDatabaseError(error)) {
-			result.errors.push(`${database}.${table} [${lang}]: ${errorText(error)}`);
+			result.errors.push(`${database}.${table} [${lang}]: ${failureText(error)}`);
 		}
 	}
 	if (removed === 0) return;
@@ -763,7 +821,7 @@ async function sweepDatabase(
 	try {
 		discovery = await discoverPublishedTables(database, OPERATOR_AUDIT_BUDGET, dependencies);
 	} catch (error) {
-		result.errors.push(`${database}: ${errorText(error)}`);
+		result.errors.push(`${database}: ${failureText(error)}`);
 		return;
 	}
 	const pool = dependencies.getPool(database);

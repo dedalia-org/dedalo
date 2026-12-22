@@ -778,7 +778,7 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 		);
 		// A real username and a real address still read as themselves — the bound
 		// is a ceiling, not a hash-everything.
-		expect(buildThrottleKey('login', 'Alice', '10.0.0.1')).toBe('login|alice|10.0.0.1');
+		expect(buildThrottleKey('login', 'Alice', '10.0.0.1')).toBe('login|pair|alice|10.0.0.1');
 		expect(buildSourceThrottleKey('login', '203.0.113.9')).toBe('login|src|203.0.113.9');
 
 		// THE OUTCOME, measured on the store itself and ATTRIBUTED TO THESE KEYS

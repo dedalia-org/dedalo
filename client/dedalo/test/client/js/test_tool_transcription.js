@@ -25,8 +25,10 @@
  * on benign seeded texts the scan equals the old regex VERBATIM (the oracle).
  */
 
-import {ApiError} from '../../../core/common/js/api_error.js'
+import {ApiError, client_refusal, client_skipped} from '../../../core/common/js/api_error.js'
+import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
+import {dispose_instance_scopes, renew_render_scope} from '../../../core/common/js/lifecycle.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {apply_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, saved_by_server_job, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
 import {create_status_panel} from '../../../tools/tool_transcription/js/render_transcription_status.js'
@@ -245,7 +247,8 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 
 		// RCZ-244: change_value RESOLVES with a refusal
 		it('save_transcription rejects when the server refuses, or nothing was attempted', async function() {
-			for (const answer of [{ok: false, error: new ApiError({code: 'perm.denied', source: 'server', message: 'no write'})}, false]) {
+			// Q8.1: nothing attempted is a skip or a client.refused envelope, never `false`
+			for (const answer of [{ok: false, error: new ApiError({code: 'perm.denied', source: 'server', message: 'no write'})}, client_skipped('unchanged'), client_refusal('busy', 'already saving')]) {
 				const { instance } = make('lg-spa', [])
 				instance.transcription_component.change_value = async () => answer
 				let error = null
@@ -848,6 +851,165 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 		})
 	})
 
+
+	// P2-24 — what a run starts belongs to the tool: its destroy (or the next render of the
+	// panel, for the model-job watch) ends it. Before: the worker and the unload guard
+	// outlived a closed tool, and the 5 s job poll outlived every re-render.
+	describe('P2-24: the worker and the model-job watch end with their owner', function() {
+
+		const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+		const saved = {}
+		beforeEach(() => {
+			saved.Worker	= window.Worker
+			saved.request	= data_manager.request
+			saved.get_local	= data_manager.get_local_db_data
+			saved.set_local	= data_manager.set_local_db_data
+			saved.add		= window.addEventListener
+			saved.remove	= window.removeEventListener
+		})
+		afterEach(() => {
+			window.Worker					= saved.Worker
+			data_manager.request			= saved.request
+			data_manager.get_local_db_data	= saved.get_local
+			data_manager.set_local_db_data	= saved.set_local
+			window.addEventListener			= saved.add
+			window.removeEventListener		= saved.remove
+		})
+
+		// 0.1 s of 16 kHz mono silence, as the server's transcribable audio copy
+		const wav_url = () => {
+			const samples	= 1600
+			const buffer	= new ArrayBuffer(44 + samples * 2)
+			const view		= new DataView(buffer)
+			const text		= (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)) }
+			text(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); text(8, 'WAVE')
+			text(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+			view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true)
+			text(36, 'data'); view.setUint32(40, samples * 2, true)
+			return URL.createObjectURL(new Blob([buffer], {type: 'audio/wav'}))
+		}
+
+		// a browser-whisper run up to its worker: the audio copy, the sources, the slot are
+		// stubbed; the Worker is a fake that answers `reply(message)` (none: the run stays
+		// in flight)
+		const start_run = (reply = null) => {
+			const made		= []
+			const requests	= []
+			const guards	= new Set() // the live beforeunload handlers
+			const audio		= wav_url()
+			window.Worker = class {
+				constructor() { this.terminated = false; this.posted = []; made.push(this) }
+				postMessage(message) {
+					this.posted.push(message)
+					const answer = reply ? reply(message) : null
+					if (answer) setTimeout(() => this.onmessage?.({data: answer}), 0)
+				}
+				terminate() { this.terminated = true }
+			}
+			window.addEventListener = function(type, fn, ...rest) {
+				if (type==='beforeunload') guards.add(fn)
+				return saved.add.call(this, type, fn, ...rest)
+			}
+			window.removeEventListener = function(type, fn, ...rest) {
+				if (type==='beforeunload') guards.delete(fn)
+				return saved.remove.call(this, type, fn, ...rest)
+			}
+			data_manager.request = async (options) => {
+				const action = options?.body?.source?.action
+				requests.push(action)
+				return action==='create_transcribable_audio_file'
+					? {ok: true, data: audio}
+					: {ok: true, data: true}
+			}
+			data_manager.get_local_db_data = async () => null
+			data_manager.set_local_db_data = async () => true
+			const instance = new tool_transcription()
+			instance.get_tool_label		= () => null
+			instance.media_component	= {tipo: 'test99', section_id: 1, section_tipo: 'test3'}
+			instance.transcription_component = {tipo: 'test98', section_id: 1, section_tipo: 'test3', lang: 'lg-spa', data: {entries: []}}
+			instance.get_model_sources	= async () => ({ok: true, data: {allow_hub: true}})
+			instance.json_langs			= [{dd_lang: 'lg-spa', tld2: 'es'}]
+			const nodes = {status_panel: create_status_panel({self: instance})}
+			const run = instance.automatic_transcription({transcriber_quality: 'zz_model', nodes, source_lang: 'lg-spa'})
+			return {instance, run, made, requests, guards}
+		}
+		// waits for the run to reach a state, and FAILS when it never does
+		const until = async (predicate, what='the awaited state', ms=5000) => {
+			for (let i = 0; i < ms / 20 && !predicate(); i++) await wait(20)
+			assert.isTrue(Boolean(predicate()), 'never reached: ' + what)
+		}
+
+		it("the tool's destroy mid-run ends the worker, the unload guard and the server's audio copy; the run answers false", async function() {
+			const {instance, run, made, requests, guards} = start_run()
+			await until(() => made[0]?.posted.length > 0)
+			assert.strictEqual(instance.transcribe_worker, made[0], 'the run is in flight')
+			assert.equal(guards.size, 1, 'the unload guard is armed')
+			dispose_instance_scopes(instance, event_manager)
+			assert.strictEqual(await run, false, 'nothing to save')
+			assert.isTrue(made[0].terminated, 'the worker ends with the tool')
+			assert.isNull(instance.transcribe_worker)
+			assert.equal(guards.size, 0, 'no unload warning for a closed tool')
+			assert.include(requests, 'delete_transcribable_audio_file', "the server's audio copy is deleted")
+		})
+
+		it('control: without a destroy the run keeps its worker', async function() {
+			const {instance, run, made} = start_run()
+			await until(() => made[0]?.posted.length > 0)
+			let settled = false
+			run.then(() => { settled = true })
+			await wait(100)
+			assert.isFalse(made[0].terminated)
+			assert.isFalse(settled)
+			dispose_instance_scopes(instance, event_manager) // end it
+			assert.strictEqual(await run, false)
+		})
+
+		it('a run that FINISHES answers its text (its exit lets go of the tool without ending as a destroy)', async function() {
+			const {instance, run, made, requests, guards} = start_run(
+				(message) => message.options ? {status: 'end', data: {segments: [{start: 0, end: 0.1, text: 'hola'}]}} : null
+			)
+			const answer = await run
+			assert.isArray(answer, 'the text, not false')
+			assert.include(answer[0], 'hola')
+			assert.isTrue(made[0].terminated)
+			assert.equal(guards.size, 0)
+			assert.include(requests, 'delete_transcribable_audio_file')
+			// the tool's later destroy finds nothing of the run left to end
+			const deletes = requests.filter((action) => action==='delete_transcribable_audio_file').length
+			dispose_instance_scopes(instance, event_manager)
+			assert.equal(requests.filter((action) => action==='delete_transcribable_audio_file').length, deletes)
+		})
+
+		it('the model-job watch belongs to the render pass: the next render stops its poll', async function() {
+			this.timeout(25000)
+			const instance = new tool_transcription()
+			instance.transcription_component = {lang: 'lg-spa', data: {entries: []}, id: 'zz_text'}
+			instance.lang_selector_node	= document.createElement('select')
+			instance.context = {config: {
+				transcriber_engine	: {value: [{name: 'whisper', type: 'browser'}]},
+				transcriber_quality	: {value: [{name: 'zz_model', label: 'zz_model'}], default: 'zz_model'}
+			}}
+			instance.get_tool_label		= () => null
+			instance.media_component	= {section_tipo: 'test3', section_id: 1, id: 'w12_media', model: 'component_av'}
+			instance.get_model_sources	= async () => ({ok: true, data: {}})
+			instance.download_model		= async () => ({ok: true, data: {}, background_job_id: 'zz_job'})
+			const asked = []
+			instance.get_background_job_status = async (id) => { asked.push(id); return {ok: true, data: {status: 'running'}} }
+			const node = render_automatic_transcription({self: instance})
+			document.body.appendChild(node)
+			try {
+				node.querySelector('.button_download_model').click()
+				await until(() => asked.includes('zz_job'), 'control: the watch polls its job', 9000)
+				renew_render_scope(instance, event_manager)
+				const polled = asked.length
+				await wait(5400)
+				assert.equal(asked.length, polled, 'a re-rendered panel polls nothing for the old one')
+			} finally {
+				node.remove()
+				dispose_instance_scopes(instance, event_manager)
+			}
+		})
+	})
 })
 
 // @license-end

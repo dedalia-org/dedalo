@@ -369,6 +369,7 @@ function extractorTargets<T>(
 	try {
 		produced = extractor(options);
 	} catch {
+		// swallow:probe throwing target extractor fails closed to denial
 		return null;
 	}
 	if (!isIterable(produced)) return null;
@@ -393,6 +394,7 @@ function consumeTargets<T>(produced: Iterable<T>): T[] | null {
 	try {
 		return pullDistinctTargets(produced);
 	} catch (error) {
+		// swallow:probe malformed target iterable fails closed to denial
 		if (isDedaloError(error) && error.code === 'request.budget_exceeded') throw error;
 		return null;
 	}
@@ -520,6 +522,7 @@ async function toCheck(
 		await authorize();
 		return { ok: true };
 	} catch (error) {
+		// swallow:probe authz refusals map to permission check failures
 		if (!isDedaloError(error)) throw error;
 		switch (error.code) {
 			case 'perm.denied':
@@ -563,6 +566,7 @@ function validTipo(value: unknown): string | null {
 	try {
 		return assertValidTipo(String(value ?? ''), 'tool_request.permission_target');
 	} catch {
+		// swallow:probe invalid tipo grammar maps to null
 		return null;
 	}
 }

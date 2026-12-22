@@ -25,6 +25,7 @@
  * never read — a broader-term search silently under-returned.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { composeContains, composeNotContains, relationProbeGroups } from '../containment.ts';
 import type { BuilderContext, BuilderResult, Classified } from './types.ts';
@@ -64,7 +65,7 @@ function isAbsentRelationQ(rawQ: unknown): boolean {
 }
 
 export function isLocatorObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
+	return isJsonObject(value);
 }
 
 export function decodeRelationQString(text: string): unknown {

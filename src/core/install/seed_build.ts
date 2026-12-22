@@ -65,6 +65,7 @@ import definitions from '../db/db_pg_definitions.json';
 import { DD_ONTOLOGY_TLDS_SQL } from '../db/dd_ontology.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgIdent, pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { copySanityCheck, gunzipWithCaps } from '../ontology/data_io_import.ts';
 import {
@@ -374,7 +375,7 @@ async function databaseState(
 	const [limit] = await psqlColumn(
 		conn,
 		'postgres',
-		`SELECT datconnlimit FROM pg_database WHERE datname = '${database}'`,
+		`SELECT datconnlimit FROM pg_database WHERE datname = ${pgLiteral(database)}`,
 		`re-list '${database}'`,
 		signal,
 	);
@@ -447,7 +448,7 @@ export async function dropDatabaseIfPresent(
 		await psqlSqlOk(
 			conn,
 			'postgres',
-			`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`,
+			`DROP DATABASE IF EXISTS ${pgIdent(database)} WITH (FORCE)`,
 			what,
 			[],
 			signal,
@@ -473,7 +474,7 @@ export const SCRATCH_DROP_APP_NAME = `dedalo_seed_drop_${process.pid}`;
 async function terminateStoppedDrop(conn: DbConnDescriptor): Promise<void> {
 	const run = await runPsqlScript(
 		conn,
-		`SELECT count(*) FILTER (WHERE NOT ended) FROM (SELECT pg_terminate_backend(pid, 5000) AS ended FROM pg_stat_activity WHERE application_name = '${SCRATCH_DROP_APP_NAME}') AS signalled`,
+		`SELECT count(*) FILTER (WHERE NOT ended) FROM (SELECT pg_terminate_backend(pid, 5000) AS ended FROM pg_stat_activity WHERE application_name = ${pgLiteral(SCRATCH_DROP_APP_NAME)}) AS signalled`,
 		{ flags: ['-q', '-tA'], database: 'postgres', signal: AbortSignal.timeout(10_000) },
 	);
 	if (run.exitCode !== 0 || run.stdout.trim() !== '0')
@@ -498,19 +499,19 @@ export async function createScratch(
 	await psqlSqlOk(
 		conn,
 		'postgres',
-		`CREATE DATABASE "${name}" TEMPLATE template0 ENCODING 'UTF8'`,
+		`CREATE DATABASE ${pgIdent(name)} TEMPLATE template0 ENCODING 'UTF8'`,
 		'create a scratch database (the database user needs CREATEDB)',
 	);
 	const [oid = ''] = await psqlColumn(
 		conn,
 		'postgres',
-		`SELECT oid FROM pg_database WHERE datname = '${name}'`,
+		`SELECT oid FROM pg_database WHERE datname = ${pgLiteral(name)}`,
 		'read the scratch oid',
 	);
 	await psqlSqlOk(
 		conn,
 		name,
-		`CREATE TABLE ${SEED_BUILD_MARKER_TABLE} (purpose text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()); INSERT INTO ${SEED_BUILD_MARKER_TABLE} (purpose) VALUES ('${purpose}')`,
+		`CREATE TABLE ${SEED_BUILD_MARKER_TABLE} (purpose text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()); INSERT INTO ${SEED_BUILD_MARKER_TABLE} (purpose) VALUES (${pgLiteral(purpose)})`,
 		'mark the scratch database',
 		['-1'],
 	);
@@ -526,7 +527,7 @@ export async function dropScratch(
 	const [oid] = await psqlColumn(
 		conn,
 		'postgres',
-		`SELECT oid FROM pg_database WHERE datname = '${scratch.name}'`,
+		`SELECT oid FROM pg_database WHERE datname = ${pgLiteral(scratch.name)}`,
 		'probe the scratch database',
 		signal,
 	);
@@ -557,7 +558,7 @@ async function sweepOrphans(conn: DbConnDescriptor, findings: string[]): Promise
 	const names = await psqlColumn(
 		conn,
 		'postgres',
-		`SELECT datname FROM pg_database WHERE datname ~ '^(${alternatives})[0-9]+$'`,
+		`SELECT datname FROM pg_database WHERE datname ~ ${pgLiteral(`^(${alternatives})[0-9]+$`)}`,
 		'list orphaned scratch databases',
 	);
 	const listed = names.filter((candidate) => IDENTIFIER.test(candidate));
@@ -579,7 +580,7 @@ export async function sweepOrphan(
 	const verdict = await orphanVerdict(conn, name, probe);
 	if (verdict === 'gone') return;
 	if (verdict === 'drop') {
-		const byHand = `if it stays, drop it by hand as a superuser: DROP DATABASE "${name}" WITH (FORCE)`;
+		const byHand = `if it stays, drop it by hand as a superuser: DROP DATABASE ${pgIdent(name)} WITH (FORCE)`;
 		return dropDatabaseIfPresent(conn, name, `drop orphan '${name}' (${byHand})`);
 	}
 	findings.push(
@@ -660,7 +661,7 @@ async function assertSeedColumnWide(
 	const [type] = await psqlColumn(
 		conn,
 		database,
-		`SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = to_regclass('public.${table}') AND attname = '${column}' AND NOT attisdropped`,
+		`SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = to_regclass(${pgLiteral(`public.${pgIdent(table)}`)}) AND attname = ${pgLiteral(column)} AND NOT attisdropped`,
 		`read ${table}.${column} type`,
 	);
 	if (type !== 'bigint') {
@@ -679,7 +680,7 @@ async function assertSeedConstraint(
 	const [definition] = await psqlColumn(
 		conn,
 		database,
-		`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass('public.${target.table}') AND conname = '${target.constraint}'`,
+		`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass(${pgLiteral(`public.${pgIdent(target.table)}`)}) AND conname = ${pgLiteral(target.constraint)}`,
 		`read ${target.table}.${target.constraint}`,
 	);
 	const expected = `UNIQUE (${target.columns.join(', ')})`;
@@ -983,7 +984,7 @@ function recordInserts(releaseDate: string, addressesConverted: number): string[
 	return [
 		...SEED_RECORDS.map(
 			(record) =>
-				`INSERT INTO "${record.table}" (section_id, section_tipo, data, relation, string, date, meta) VALUES (${record.section_id}, '${record.section_tipo}', ${jsonbLiteral(record.data)}, ${jsonbLiteral(record.relation)}, ${jsonbLiteral(record.string)}, ${jsonbLiteral(record.date)}, ${jsonbLiteral(record.meta)});`,
+				`INSERT INTO ${pgIdent(record.table)} (section_id, section_tipo, data, relation, string, date, meta) VALUES (${record.section_id}, ${pgLiteral(record.section_tipo)}, ${jsonbLiteral(record.data)}, ${jsonbLiteral(record.relation)}, ${jsonbLiteral(record.string)}, ${jsonbLiteral(record.date)}, ${jsonbLiteral(record.meta)});`,
 		),
 		dataVersionInsert(releaseDate, addressesConverted),
 	];
@@ -1007,8 +1008,8 @@ export function seedDataSql(input: {
 	const lines = [
 		...(emptied.length === 0
 			? []
-			: [`TRUNCATE ${emptied.map((table) => `"${table}"`).join(', ')} RESTART IDENTITY;`]),
-		`\\copy matrix_hierarchy_main (${columns}) FROM '${safePath(input.registryPath)}'`,
+			: [`TRUNCATE ${emptied.map(pgIdent).join(', ')} RESTART IDENTITY;`]),
+		`\\copy matrix_hierarchy_main (${columns}) FROM ${psqlCopyFile(safePath(input.registryPath))}`,
 		...recordInserts(input.releaseDate, input.addressesConverted),
 	];
 	return `${lines.join('\n')}\n`;
@@ -1038,7 +1039,7 @@ export function seedFinishSql(input: {
 	// data script loads (measured: 130 889 relation-index rows after an early TRUNCATE).
 	const lines = [
 		...SEED_EMPTY_STORES.filter((store) => input.tables.includes(store)).map(
-			(store) => `TRUNCATE "${store}";`,
+			(store) => `TRUNCATE ${pgIdent(store)};`,
 		),
 		...clusterStatements(input.tables, input.primaryKeys),
 		...sequenceRestarts(input.idleSequences),
@@ -1060,7 +1061,10 @@ function clusterStatements(
 			continue;
 		}
 		if (!IDENTIFIER.test(key)) fail(`refusing primary key name '${key}'`);
-		lines.push(`CLUSTER "${table}" USING "${key}";`, `ALTER TABLE "${table}" SET WITHOUT CLUSTER;`);
+		lines.push(
+			`CLUSTER ${pgIdent(table)} USING ${pgIdent(key)};`,
+			`ALTER TABLE ${pgIdent(table)} SET WITHOUT CLUSTER;`,
+		);
 	}
 	return lines;
 }
@@ -1068,7 +1072,7 @@ function clusterStatements(
 function sequenceRestarts(sequences: readonly string[]): string[] {
 	return sequences.map((sequence) => {
 		if (!IDENTIFIER.test(sequence)) fail(`refusing sequence name '${sequence}'`);
-		return `ALTER SEQUENCE "${sequence}" RESTART WITH 1;`;
+		return `ALTER SEQUENCE ${pgIdent(sequence)} RESTART WITH 1;`;
 	});
 }
 
@@ -1227,10 +1231,11 @@ export async function stringAddressResidue(
 		const [table = '', column = ''] = surface.split('.');
 		if (!IDENTIFIER.test(table) || !IDENTIFIER.test(column)) fail(`refusing surface '${surface}'`);
 		for (const [key, tipo] of ADDRESS_KEYS) {
-			legs.push(`SELECT '${surface} ${key}' AS leg, count(*) AS n FROM "${table}" t,
-				LATERAL jsonb_path_query(t."${column}", 'strict $.** ? (exists (@."${key}"))') AS obj
-				WHERE obj ? '${tipo}' AND jsonb_typeof(obj->'${key}') = 'string'
-				  AND obj->>'${key}' ~ '^(-?[1-9][0-9]*|0)$' AND length(ltrim(obj->>'${key}', '-')) <= 15`);
+			const field = pgLiteral(key);
+			legs.push(`SELECT ${pgLiteral(`${surface} ${key}`)} AS leg, count(*) AS n FROM ${pgIdent(table)} t,
+				LATERAL jsonb_path_query(t.${pgIdent(column)}, ${pgLiteral(`strict $.** ? (exists (@.${JSON.stringify(key)}))`)}) AS obj
+				WHERE obj ? ${pgLiteral(tipo)} AND jsonb_typeof(obj->${field}) = 'string'
+				  AND obj->>${field} ~ '^(-?[1-9][0-9]*|0)$' AND length(ltrim(obj->>${field}, '-')) <= 15`);
 		}
 	}
 	if (legs.length === 0) return [];
@@ -1364,7 +1369,7 @@ async function compile(build: SeedBuild, release: OntologyRelease): Promise<void
 	await psqlSqlOk(
 		build.conn,
 		scratch.name,
-		`\\copy dd_ontology (${DD_ONTOLOGY_SCAFFOLD_COLUMNS.join(', ')}) FROM '${scaffold}'`,
+		`\\copy dd_ontology (${DD_ONTOLOGY_SCAFFOLD_COLUMNS.join(', ')}) FROM ${psqlCopyFile(scaffold)}`,
 		'load the dd_ontology scaffold',
 	);
 	// The langs BEFORE the compile: the registry door files every ontology35 row
@@ -1381,7 +1386,7 @@ async function compile(build: SeedBuild, release: OntologyRelease): Promise<void
 	await psqlSqlOk(
 		build.conn,
 		scratch.name,
-		`\\copy matrix_langs (${MATRIX_COPY_COLUMNS.join(', ')}) FROM '${safePath(langsPath)}'`,
+		`\\copy matrix_langs (${MATRIX_COPY_COLUMNS.join(', ')}) FROM ${psqlCopyFile(safePath(langsPath))}`,
 		'load the langs the registry rows are filed under',
 	);
 	await compileOntology(build, scratch.name, release);

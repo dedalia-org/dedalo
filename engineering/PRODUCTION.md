@@ -140,7 +140,7 @@ root re-render command as written — INFORMATIONAL, the engine derives the comm
 `instance` (RCD-04: a pre-RCD-04 manifest names a script inside the instance's tree), `planned` = the plan's `MEDIA_PATH` / `DEDALO_BACKUP_DIR` /
 `SERVER_UNIX_SOCKET`) and names it in the drop-in's
 `DEDALO_WRITABLE_ROOTS_MANIFEST`; at boot, before any listener, the engine
-(`src/config/writable_roots.ts`, `startServer`) checks every path it is configured
+(`src/core/install/writable_roots.ts`, `startServer`) checks every path it is configured
 to write — EVERY entry of the runtime-path census (`src/core/install/runtime_paths.ts`
 `RUNTIME_PATH_CENSUS`, each with a required `bootCheck`: judged, or exempted with a
 reason — RCX-186; the private dir, `MEDIA_PATH`, the backup dirs, the media process
@@ -457,7 +457,7 @@ location /dedalo/ {
 ```
 
 The site's `http2 on;` line is not decoration: the client boots as a static ES module
-graph of 36 modules, 5 import levels deep, 40 requests before the first API
+graph of 37 modules, 5 import levels deep, 41 requests before the first API
 call (measured and pinned by `test/unit/page_load_budget_native.test.ts`). h2
 multiplexes them onto one connection. A PLAIN-HTTP front end cannot have it —
 browsers negotiate HTTP/2 through the TLS handshake, never in cleartext — which
@@ -467,6 +467,23 @@ is why `deploy/nginx.simple.conf` (installer TLS mode 4 only) carries a
 
 `TRUSTED_PROXY_HOPS` (default 1) must equal the number of proxies appending
 X-Forwarded-For, or the login throttle keys on the wrong address.
+
+**Who may speak for the client (P2-1, 2026-12-20).** X-Forwarded-For is believed
+only from a peer that cannot be anyone but the proxy. Over the socket
+(`TRUSTED_PROXY_TRANSPORT=socket`, default) the engine sets it `0660` right after
+binding — owner + group (`SERVER_UNIX_SOCKET_GROUP`, else the group it is created
+with: the unit's service group, the container's shared gid 1000) — then measures
+reach: a socket any local account can open (mode not settable, or a world-writable
+file under an all-searchable chain) keeps serving but its header is NOT believed,
+and the boot log says why. A `SERVER_UNIX_SOCKET_GROUP` that names no group (looked up
+in `/etc/group`, then the name service) or that does not hold the engine's account
+(non-root) REFUSES the boot (exit 78): the proxy could not open the socket, and every
+request would 502 while the engine's own socket probes stay green. It was `0666` in `/tmp`: any local account could forge
+its address past the per-address login limit and into audit rows. Over TCP
+(`tcp`) the header is believed only from `TRUSTED_PROXY_ADDRESSES` (addresses /
+CIDR blocks); `tcp` with none declared REFUSES to start. Code:
+`src/core/edge/proxy_trust.ts`; gate: `test/unit/proxy_trust_peer_native.test.ts`
+(a forged XFF from an undeclared peer is ignored, on a real listener).
 
 **Where the client tree comes from.** On bare metal the `alias` above points at
 the checkout's `client/dedalo/` — the tree the engine itself runs from, so client
@@ -597,7 +614,7 @@ vector store's own pool (a separate database on the same cluster, when it is
 one) comes on top. `sql.reserve()` takes a gate slot until its `release()` —
 nothing can exhaust a pool behind the gate.
 
-All keys are live in `src/core/db/postgres.ts`: an acquire gate fronts EACH
+All keys are live in `src/core/db/pool.ts` (behind the `postgres.ts` facade): an acquire gate fronts EACH
 pool so saturation is observable (`db_pool_waits` counter, `getPoolStats()` —
 request pool plus `maintenance`) and bounded; `DEDALO_SLOW_QUERY_MS` is
 evaluated in `src/core/db/query_tap.ts`, called from all three executor lanes.
@@ -668,7 +685,7 @@ parallel (and count it in the budget).
 
 **The ceiling is lifted; the lock-wait bound is not.** The transactional
 maintenance pool is born with `lock_timeout = 5s` (startup packet,
-`MAINTENANCE_LOCK_TIMEOUT` in `src/core/db/postgres.ts` — also the data-update
+`MAINTENANCE_LOCK_TIMEOUT` in `src/core/db/pool.ts` — also the data-update
 unit's default `SET LOCAL lock_timeout`). PostgreSQL grants locks in queue
 order, so a declared action waiting for ACCESS EXCLUSIVE (a store rebuild's
 TRUNCATE, an ALTER, a `LOCK TABLE`) behind a long reader would otherwise hold
@@ -688,7 +705,7 @@ runDefinitionFile), so a lock wait — or any failure — rolls that file back w
 instead of committing its first tables under the new tipo (a section split
 between two tipos, a half-applied locator move); a file that still fails is
 named in `errors` with what its OWN transaction did — `pg_xact_status` of its xid
-(`postgres.ts outcomeOfFailedUnit`, the data-update engine's classifier), since a
+(`backend_cancel.ts outcomeOfFailedUnit`, the data-update engine's classifier), since a
 failure during COMMIT may have committed it: rolled back, COMMITTED (its deltas
 counted), or "outcome UNKNOWN" (the run stops; a locator move is not idempotent,
 so a re-run on a guessed rollback would move it twice); a transaction that ended
@@ -749,15 +766,42 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
 
 ## 5. Observability (S2-37)
 
+- **One logger** (`src/core/log/`, `emit`): every engine line is
+  `[subsystem] event key=value … [req <id>]`, or, with `DEDALO_LOG_FORMAT=json`,
+  one JSON object per line `{ts, severity, subsystem, event, request_id?,
+  …fields}` (numbers and booleans stay typed; a field named like a fixed key is
+  written `field_<name>`). Field values are escaped (control characters, ANSI,
+  U+2028/2029 written as `\n`/`\x1b`/`\u2028`…) and capped at 256 characters,
+  and a URL is logged as its origin only — so one event is always one line,
+  whatever a client sent. In the JSON form an event's error rides INSIDE the
+  record: `error: {name, code?, stack, causes?}` — each stack capped at 8192
+  characters (cut marker kept), at most 4 `cause` links, all escaped; a record
+  over 32 KiB (bytes, after escaping — journald splits a line over its LineMax)
+  drops its causes, then shortens its stack, then its fields, and says
+  `truncated: true`. Each event
+  ticks `log_events_total`, `log_<severity>_total` and `log_event_<event>` on
+  the counters endpoint; an event that is not a fixed label (an id or a tipo
+  folded into its name) counts under `log_event_unlabelled`, so the counter set
+  stays closed.
 - **Access log**: `DEDALO_ACCESS_LOG=true` → one JSON line per API request on
-  stdout: `{ts, type:'access', request_id, user_id, api:'class::action',
-  status, ms}`. journald captures it (`journalctl -u dedalo-ts -o cat | jq`).
+  stdout (always JSON, whatever `DEDALO_LOG_FORMAT` says):
+  `{ts, severity:'info', subsystem:'api', event:'access', request_id,
+  type:'access', user_id, api:'class::action', status, ms, error_code?,
+  error_category?}`. `api` is the requested class and action only when both
+  are identifiers; anything else is logged as `<not-an-identifier:N chars>`,
+  never as the text a client sent. journald captures it
+  (`journalctl -u dedalo-ts -o cat | jq`).
 - **Slow requests**: `DEDALO_SLOW_REQUEST_MS` (default 5000) warn-logs slower
-  handlers regardless of the access-log flag.
+  handlers regardless of the access-log flag:
+  `[slow-request] request.slow api=… ms=… threshold_ms=… user=… detail=… [req <id>]`.
 - **Counters endpoint**: `GET /api/v1/counters` — session-gated,
   **global-admin only** (404 otherwise). Aggregates request totals/latency,
   slow-request and pool-wait counters, diffusion queue depths + scheduler
-  state, media job headroom, background tool job stats, RSS, uptime.
+  state, media job headroom, background tool job stats, RSS, uptime. A gauge
+  whose source threw answers `{ "error": <report issue> }` — `code`, the
+  registry `message`, `request_id`, `subject` (the gauge) — never the
+  exception's text: find the cause in the log by the request id
+  (WC-2026-12-20-report-issue-entries).
 - **`observers_big_result_refused`** — the PHP-parity >2000-reference freeze
   (set_dato_external computes but refuses the persist above 2000 referencers).
   EXPECTED to tick steadily, not an incident signal: targets permanently above
@@ -831,7 +875,7 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   Several engines on one database (a rolling restart, a dedicated scheduler
   instance — §8) never re-drain each other's live work (RCY-144): every process
   holds a **liveness lease** for its lifetime (a session advisory lock on its boot
-  id, class `17580007` — `db/postgres.ts` `holdProcessLiveness`, taken before the
+  id, class `17580007` — `db/locks.ts` `holdProcessLiveness`, taken before the
   high-water read and released when the pool closes), stamps the dd1604 rows it
   writes and claims with that boot id (`data.owner_boot`), and a replay takes a row
   only when its owner's lease is FREE (the process is gone) — listed without it,
@@ -1669,7 +1713,7 @@ quoting of list keys and the mangled value then outranks the file).
     swap recycles its pool connections at once; any other engine process on the
     same database (a peer instance, a worker) recycles its own on the first
     `0A000` it meets, so at most one transaction per stale connection fails there
-    (`src/core/db/postgres.ts` POOL GENERATIONS). No restart is needed. Only
+    (`src/core/db/pool.ts` POOL GENERATIONS). No restart is needed. Only
     that exact failure recycles — any other `0A000` (feature not supported) is
     the caller's error and recycles nothing. The online run itself holds no
     pool connection: it runs on a dedicated session
@@ -2330,7 +2374,12 @@ states of the sentinel and logs which one it saw:
    the first rename: nothing was swapped, nothing to restore; mark the
    sentinel attempted and exit 0.
 3. **pending, both present** — the normal post-swap rollback: park the failed
-   tree, restore the backup.
+   tree, restore the backup. (**3b**: backupDir missing, APP_DIR present AND
+   this stamp's `restoring_<stamp>` marker standing — written durably before
+   the trees move, removed once the sentinel says `rolled_back`; an earlier run
+   of state 1 or 3 restored, then died before marking: carry `.git` back if
+   still owed, mark it `rolled_back` and restart. State 1 parks nothing, so the
+   marker, never a parked tree, is what tells 3b from state 2.)
 4. **confirmed / needs_restore / absent / already attempted** — exit 0, touch
    nothing. A sentinel with no `status` at all is torn or foreign: RED, exit 1.
 
@@ -2338,15 +2387,25 @@ The script rewrites ONLY `status` and `rollback_attempted`, in place, and keeps
 every other key (`installDigest`, `backup_waived`, …) byte-for-byte; the write
 is temp + fsync + rename + directory fsync, read back before it counts.
 
-For a restore (states 1 and 3) it: flips `rollback_attempted` FIRST (a
-rollback that itself fails must never loop), parks any failed tree at
+For a restore (states 1 and 3) it parks any failed tree at
 `<backup root>/failed_<stamp>`, moves the backup tree back (it keeps its own
 `node_modules` — the pipeline does not strip it from the backup, which is
 exactly what makes the restore bootable offline), carries `.git` back if the
-backup lacks it, marks the sentinel `rolled_back`, restarts, health-waits, and
-says GREEN or "manual intervention required". The four states are drilled
-against a real filesystem fixture by
-`test/unit/install_restart_supervisor_tripwire.test.ts`.
+backup lacks it, and only THEN marks the sentinel `rolled_back` with
+`rollback_attempted: true`; it restarts, health-waits, and says GREEN or
+"manual intervention required". `rollback_attempted` records an OUTCOME (P1-4,
+2026-12-20), never an intention: a restored tree that is dead too is not rolled
+back again, because its sentinel already says `rolled_back`. A run that FAILS
+while the trees move (a refused rename, a full disk) puts a whole tree back at
+APP_DIR before it exits — the parked failed tree; the backup stays whole beside
+it — and leaves the sentinel pending and unattempted, so the watchdog's next
+tick or the next start-limit failure retries. A run KILLED mid-way leaves it
+unattempted as well, and the next run resumes from the state it finds (1 after
+the park, 3b after the restore). Until P1-4 the flag was set before the first
+rename, so a failed restore left no tree AND a sentinel that blocked every later
+rollback. The states are drilled against a real filesystem fixture by
+`test/unit/install_restart_supervisor_tripwire.test.ts` — the failed and killed
+restores through the shell drill harness (`test/helpers/shell_drill.ts`).
 
 **Honest limit:** automatic rollback REQUIRES the systemd units. A plain
 `bun run start:supervised` loop respawns on exit 75 but has no failure hook —
@@ -2638,6 +2697,59 @@ deploy/dedalo-tls-rotate.sh --mode renew [--force] [--renew-days 30]
 # a certificate your institution issues
 deploy/dedalo-tls-rotate.sh --mode existing --cert /path/fullchain.pem --key /path/privkey.pem
 ```
+
+**The served pair is one generation behind one link (P3-18, 2026-12-20).** The
+key and the certificate used to be renamed into place separately. A kill, a full
+disk or a failed rename between the two left nginx holding a key that does not
+match its certificate. Now every pair is written into
+`<cert dir>/served/gen-<stamp>-<pid>-<n>/` (`<n>` counts the run's publications:
+a flat install's migration and the renewal after it are two, and never share a
+name; key 0600, or 0640 to the
+`--key-group`; certificate 0644; directory 0755) and fsynced. Then the relative
+link `served/current` is switched to it in ONE rename (`mv -T`/`mv -h` over a
+temporary link), which is the only change to live state. The served names
+`served/{privkey,fullchain}.pem` resolve through `current`, and the top-level
+`<cert dir>/{privkey,fullchain}.pem` are links to them. Because the link is
+relative, it resolves the same on the host and inside the nginx container,
+which mounts `served/` only (P3-20).
+
+After the switch, the pair is verified THROUGH the served names (same bytes,
+and the key belongs to the certificate). On a mismatch the script switches
+`current` back and exits non-zero. `previous` is kept. Older generations,
+abandoned `.partial` staging directories and stray `*.next.*` links are pruned
+only after a verified switch, and only if they are more than 10 minutes old.
+
+A run killed before the switch leaves the old pair served, and the next run
+sweeps the unnamed generation. A run killed after the switch but before the
+reload leaves `reload-pending`, and the next run reloads.
+
+ONE run at a time per directory: a run holds `<cert dir>/.dedalo-tls-lock` (a
+link naming its pid, made in one step) from before its first change to its exit.
+Overlapping runs (the renewal timer and an operator's rotation) would each switch
+`current` and roll back onto the other's generation. A live holder is a refusal
+that changes nothing; the lock of a dead pid (SIGKILL, power loss) is taken over.
+A failed verify switches back only from this run's own generation, only onto one
+that still exists, and removes only its own generation.
+
+A flat install (the two names as files) is migrated by the next run of any mode,
+as a sequence that is safe at every step: the pair becomes a generation first,
+and each flat file is replaced by its link only once the served names deliver
+its bytes. A flat pair that does not match is refused, never served.
+`--mode migrate` does only that (nothing issued, nothing reloaded). The docker
+route runs it where a pre-served stack meets the new mount: the image updater
+before anything else (step 4c, `cert_migration_failed` when it refuses — the old
+mount reads the migrated layout identically, so it is safe before the update),
+and the installer's `stack_tls` on a re-run (its probes judge the served names).
+
+The installers read the pair by following exactly the one link, confined to the
+certificate directory (`src/core/install/host/tls_served.ts`, `resolveInside`).
+Their undo removes the generations and the links. Drills:
+`tls_local_ca_native` E (failed verify, SIGKILL before and after the switch,
+ENOSPC while staging, retention, the key group, the flat migration, a flat
+install publishing twice in one run, the age guard, the lock),
+`tls_served_native` (the docker `stack_tls` step executed: argv, resume, verify,
+undo), `install_host_local_ca_native` (the native verify over the real layout),
+`image_update_script_native` (step 4c).
 
 **The authority is name-constrained (2026-10-16), and its root key does not
 survive the issue.** Before, the CA was a single unconstrained self-signed root

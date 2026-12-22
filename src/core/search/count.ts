@@ -8,7 +8,7 @@
 
 import { sanitizeClientSqo } from '../concepts/sqo.ts';
 import { isMatrixTable } from '../db/matrix.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable } from '../ontology/resolver.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
 import { runSearch } from './search_statement.ts';
 import { buildSearchSql } from './sql_assembler.ts';
@@ -23,7 +23,7 @@ export async function countSectionRecords(
 	// source, not the search assembler). buildSearchSql refuses it via the
 	// identifier allowlist, and that throw used to kill the WHOLE area dashboard
 	// (dd207 area_admin lists dd15). "Not countable" is the documented null.
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (!table || !isMatrixTable(table)) return null;
 
 	const sqo = sanitizeClientSqo({ section_tipo: [sectionTipo] });

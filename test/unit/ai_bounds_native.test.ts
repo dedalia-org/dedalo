@@ -53,7 +53,6 @@ import {
 	lexicalQuery,
 	lexicalSearch,
 	queryDense,
-	ragSql,
 	upsertEmbeddingRows,
 } from '../../src/ai/rag/vector_store.ts';
 import { config } from '../../src/config/config.ts';
@@ -61,6 +60,7 @@ import type { AccessFilter } from '../../src/core/identify/match.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { TEST_METER } from '../helpers/agent_meter.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 
 const USER: Principal = { userId: 7, isGlobalAdmin: false, isDeveloper: false };
 const KEYS = ['DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN', 'DEDALO_AGENT_TOOL_CONCURRENCY'] as const;
@@ -225,19 +225,12 @@ function row(
 	};
 }
 
-const PARTITION = `rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, '_')}`;
-
 /**
  * Drop the private partition — before (a crashed run's leftovers would skew the
- * counts) and after. Nothing swallowed (`IF EXISTS` makes absence a no-op); the
- * catalog is asked that it is gone.
+ * counts) and after; the helper asks the schema that it is gone.
  */
 async function dropScratchPartition(): Promise<void> {
-	await ragSql.unsafe(`DROP TABLE IF EXISTS "${PARTITION}"`);
-	const left = (await ragSql.unsafe('SELECT count(*)::int AS n FROM pg_class WHERE relname = $1', [
-		PARTITION,
-	])) as { n: number }[];
-	expect(left[0]?.n).toBe(0);
+	await dropScratchModelPartition(MODEL);
 }
 
 describe('the vector store is bounded (suite RAG store, private partition)', () => {

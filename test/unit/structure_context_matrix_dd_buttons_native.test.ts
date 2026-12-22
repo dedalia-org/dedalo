@@ -113,7 +113,7 @@ const CLOSED = { button_edit: false, button_list: false };
 
 describe('matrix_dd targets: button_edit / button_list closed for non-root (T2-SC-3)', () => {
 	test('precondition: the targets are what the situation says (dd64 shared, test3 not)', async () => {
-		expect(await getMatrixTableFromTipo('dd64')).toBe('matrix_dd');
+		expect<unknown>(await getMatrixTableFromTipo('dd64')).toBe('matrix_dd');
 		expect(await getMatrixTableFromTipo('test3')).not.toBe('matrix_dd');
 	});
 

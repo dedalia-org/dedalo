@@ -22,6 +22,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildLlmMap } from '../../src/ai/mcp/tools/llm_map.ts';
+import { isErrorCode } from '../../src/core/errors/registry.ts';
 import {
 	advertisedActiveOntologies,
 	exportToFile,
@@ -39,6 +40,10 @@ import {
 } from '../../tools/tool_ontology_parser/server/tool_ontology_parser.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
 const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;
@@ -388,17 +393,20 @@ describe('runExportOntologies ordering/abort semantics (PHP :301-409)', () => {
 		// Under bounded-parallel step 3 the in-flight exports (aa AND bb) may both
 		// launch, but a thrown export still aborts: the remaining sequential steps
 		// (private lists, llm map) never run, and the FIRST (input-order) rejection
-		// is re-thrown to the outer catch — so msg/errors carry aa's message alone.
+		// is re-thrown to the outer catch — reported as ONE issue: its text goes to the
+		// log, the wire carries the registered body + request id (P2-23).
 		expect(calls).toContain('export_to_file:aa');
 		expect(calls).not.toContain('export_private_lists_to_file');
 		// U-41: the manifest is NOT rewritten — the previous one stays served.
 		expect(calls).not.toContain('export_ontology_info');
 		expect(calls).not.toContain('export_llm_map');
 		expect(refusal.code).toBe('tool.action_failed');
-		expect(refusal.message).toContain('File /io/aa.copy.gz not created!');
-		expect(refusal.extend?.errors).toEqual([
-			'Error Processing Request. File /io/aa.copy.gz not created!',
-		]);
+		const issues = refusal.extend?.errors as Record<string, unknown>[];
+		expect(issues).toHaveLength(1);
+		expect(issues[0]?.subject).toBe('export_ontologies');
+		expect(isErrorCode(issues[0]?.code), String(issues[0]?.code)).toBe(true);
+		expect(typeof issues[0]?.request_id).toBe('string');
+		expect(JSON.stringify(refusal.extend, withoutDebug)).not.toContain('not created');
 	});
 
 	test('private-lists and LLM-map failures are merged but never abort', async () => {

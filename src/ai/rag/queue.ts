@@ -19,6 +19,7 @@
  */
 
 import { sql } from '../../core/db/postgres.ts';
+import { type DedaloError, isDedaloError, specOf } from '../../core/errors/index.ts';
 import { buildRagIndexer } from './indexer.ts';
 import type { RecordLocator } from './types.ts';
 
@@ -108,11 +109,14 @@ export class RagQueue {
 
 	/**
 	 * The same marker write, for an OPERATOR job that must report what it really
-	 * queued (rag_drain --reindex): a failed write rejects instead of vanishing.
+	 * queued (rag_drain --reindex / --reconcile, the rag_index reconcile): a failed
+	 * write rejects instead of vanishing, and the answer says whether a marker was
+	 * WRITTEN — false for a locator that addresses no record (section_id < 1, no
+	 * tipo), which writes nothing and must not be counted as queued (audit P2-9).
 	 * Never call it from a save path — that is what `enqueue` is for.
 	 */
-	async enqueueOrThrow(locator: RecordLocator, op: RagQueueOp = 'index'): Promise<void> {
-		if (locator.sectionId < 1 || locator.sectionTipo === '') return;
+	async enqueueOrThrow(locator: RecordLocator, op: RagQueueOp = 'index'): Promise<boolean> {
+		if (locator.sectionId < 1 || locator.sectionTipo === '') return false;
 		await this.db.query(
 			`INSERT INTO rag_index_queue
 						(section_tipo, section_id, op, attempts, last_error, next_attempt_at, enqueued_at)
@@ -126,6 +130,7 @@ export class RagQueue {
 						enqueued_at = now()`,
 			[locator.sectionTipo, locator.sectionId, op],
 		);
+		return true;
 	}
 
 	/**
@@ -182,13 +187,16 @@ export class RagQueue {
 					const observedTs = String(r.enqueued_at);
 
 					let ok = false;
+					let refusal: DedaloError | null = null;
 					try {
 						ok =
 							op === 'delete'
 								? await this.indexerDelete(locator)
 								: await this.indexerIndex(locator);
-					} catch {
-						ok = false; // a thrown indexer is a retryable failure
+					} catch (error) {
+						// A thrown indexer is a retryable failure — unless the registry says
+						// the refusal is not: then it is parked at once under its code.
+						refusal = nonRetryable(error);
 					}
 
 					if (ok) {
@@ -201,7 +209,7 @@ export class RagQueue {
 						result.processed++;
 					} else {
 						result.failed++;
-						const marker = { locator, op, attempts, observedTs };
+						const marker = { locator, op, attempts, observedTs, refusal };
 						if (await parkOrBackOff(db, marker, maxAttempts)) result.parked++;
 					}
 				}
@@ -272,6 +280,18 @@ interface FailedMarker {
 	op: RagQueueOp;
 	attempts: number;
 	observedTs: string;
+	/** A refusal the registry marks not retryable (parks at once), else null. */
+	refusal: DedaloError | null;
+}
+
+/** The error when it is a DedaloError whose code the registry marks NOT retryable. */
+function nonRetryable(error: unknown): DedaloError | null {
+	return isDedaloError(error) && !specOf(error.code).retryable ? error : null;
+}
+
+/** The attempts a failed marker is recorded at: a non-retryable refusal jumps to the cap. */
+function nextAttempts(marker: FailedMarker, maxAttempts: number): number {
+	return marker.refusal === null ? marker.attempts + 1 : Math.max(marker.attempts + 1, maxAttempts);
 }
 
 /**
@@ -284,19 +304,20 @@ async function parkOrBackOff(
 	marker: FailedMarker,
 	maxAttempts: number,
 ): Promise<boolean> {
-	const { locator, op, attempts, observedTs } = marker;
-	const parked = attempts + 1 >= maxAttempts;
+	const { locator, op, attempts, observedTs, refusal } = marker;
+	const next = nextAttempts(marker, maxAttempts);
+	const parked = next >= maxAttempts;
 	// Logged ONCE, on the transition into parked; after that stats().parked
 	// carries it (a per-retry line every 30 min per marker is noise, not signal).
-	if (attempts + 1 === maxAttempts) {
+	if (attempts < maxAttempts && parked) {
 		console.error(
-			`[rag] queue: ${op} ${locator.sectionTipo}/${locator.sectionId} failed ${attempts + 1} times — parked (retried every ${BACKOFF_CAP_MIN} min after fresh work, never dropped)`,
+			`[rag] queue: ${op} ${locator.sectionTipo}/${locator.sectionId} ${refusal === null ? `failed ${next} times` : `refused (${refusal.code}: ${refusal.message})`} — parked (retried every ${BACKOFF_CAP_MIN} min after fresh work, never dropped)`,
 		);
 	}
 	const backoffMin = parked ? BACKOFF_CAP_MIN : Math.min(BACKOFF_CAP_MIN, 2 ** (attempts + 1));
 	await db.query(
 		`UPDATE rag_index_queue
-			SET attempts = attempts + 1,
+			SET attempts = $6,
 					last_error = $4,
 					next_attempt_at = now() + ($5 || ' minutes')::interval
 			WHERE section_tipo=$1 AND section_id=$2 AND enqueued_at=$3::timestamptz`,
@@ -304,8 +325,9 @@ async function parkOrBackOff(
 			locator.sectionTipo,
 			locator.sectionId,
 			observedTs,
-			`indexer returned false (op=${op})`,
+			refusal === null ? `indexer returned false (op=${op})` : `${refusal.code} (op=${op})`,
 			String(backoffMin),
+			next,
 		],
 	);
 	return parked;

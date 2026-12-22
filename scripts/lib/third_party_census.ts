@@ -27,7 +27,7 @@
  * Google TranslateGemma tokenizer committed under tools/tool_lang/** — served
  * to browsers from the tools tree instead of the install's model store, under
  * terms that are not in the closed licence set, with no digest and no row. A
- * model belongs in the store (`src/core/ai/model_store.ts`, pinned by
+ * model belongs in the store (`src/core/model_store/model_store.ts`, pinned by
  * `model_pins.json`), never in the code tree. `src/` and `scripts/` are TypeScript the
  * engine runs and are not third-party carriers (a `.ts` file that embeds a
  * library would be a dependency, which the lockfile arm covers); `test/` is

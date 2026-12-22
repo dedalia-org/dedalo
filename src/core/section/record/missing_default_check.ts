@@ -40,7 +40,7 @@
 import { MATRIX_TABLE_ALLOWLIST, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo, listSectionNodes } from '../../ontology/resolver.ts';
+import { findRecordTable, listSectionNodes } from '../../ontology/resolver.ts';
 import type {
 	ReconcileDefinition,
 	ReconcileReport,
@@ -136,7 +136,7 @@ function checkAborted(signal: AbortSignal | undefined): void {
 
 /** The matrix table a section's records live in, when the scan may read it (allowlisted). */
 async function scannableTable(sectionTipo: string): Promise<string | null> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	return table !== null && MATRIX_TABLE_ALLOWLIST.includes(table) ? table : null;
 }
 

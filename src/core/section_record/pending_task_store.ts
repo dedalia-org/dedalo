@@ -37,6 +37,7 @@
  */
 
 import { ddDateToSeconds } from '../concepts/dd_date_time.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { PENDING_TASK_SECTION_TIPO } from '../concepts/section.ts';
 import { int4RowIds, movableSectionIdOf, moveSectionAddressPair } from '../concepts/section_id.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
@@ -844,7 +845,7 @@ export async function listReplayableTasks(
 		.filter((row) => row.owner === null || !live.has(row.owner))
 		.map((row) => ({
 			sectionId: Number(row.section_id),
-			fields: isFieldRecord(row.fields) ? row.fields : {},
+			fields: isJsonObject(row.fields) ? row.fields : {},
 		}));
 }
 
@@ -957,15 +958,11 @@ export async function listGroupTaskPage(page: GroupTaskPage): Promise<ListedPend
 	)) as { section_id: number; fields: unknown }[];
 	return rows.map((row) => ({
 		sectionId: Number(row.section_id),
-		fields: isFieldRecord(row.fields) ? row.fields : {},
+		fields: isJsonObject(row.fields) ? row.fields : {},
 	}));
 }
 
 /** A decoded jsonb object (the listing's field map). */
-function isFieldRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** The tasks of `ids` (one page of a replay), in id order. */
 export async function loadPendingTasks(ids: readonly number[]): Promise<PendingTaskRow[]> {
 	if (ids.length === 0) return [];

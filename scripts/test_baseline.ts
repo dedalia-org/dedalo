@@ -101,6 +101,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { bunRunnerFaults, bunRunnerOutcome } from './lib/bun_test_verdict.ts';
 import { childEnv } from './lib/parity_census.ts';
 import { TEST_TIMEOUT_FLAG, TEST_TIMEOUT_MS } from './lib/test_flags.ts';
 
@@ -723,6 +724,49 @@ function transition(baseline: StatusChar, candidate: StatusChar): CompareAsserti
 }
 
 /**
+ * THE COMPARE VERDICT (P3-16). EQUAL is the licence to shard, so it needs all three: no
+ * key moved, the shared runner judge (`bunRunnerFaults`) found no fault in any bin, and
+ * EVERY report was judged — a bare JUnit file carries no runner outcome, so an error
+ * between tests or an exit the cases do not account for is invisible in it, and it can
+ * never be the ground for EQUAL.
+ */
+export function compareVerdict(
+	result: CompareResult,
+	runnerFaults: readonly string[],
+	unjudged: readonly string[],
+): { equal: boolean; lines: string[] } {
+	const lines = [
+		...runnerFaults.map((fault) => `RUNNER FAULT ${fault}`),
+		...unjudged.map(
+			(report) =>
+				`NOT JUDGED ${report} — no runner outcome beside it (compare a \`test:shard --junit-dir\` directory, whose bins carry one)`,
+		),
+	];
+	return {
+		equal: result.violations.length === 0 && runnerFaults.length === 0 && unjudged.length === 0,
+		lines,
+	};
+}
+
+/** Print the verdict's lines and the files that moved; the exit code (0 only for EQUAL). */
+export function printVerdict(
+	result: CompareResult,
+	verdict: { equal: boolean; lines: readonly string[] },
+): number {
+	for (const line of verdict.lines) console.log(`  ${line}`);
+	const files = [...new Set(result.violations.map((v) => keyFile(v.key)))].sort();
+	if (files.length > 0) {
+		console.log(`\nNOT EQUAL — ${files.length} file(s) moved:`);
+		for (const file of files) console.log(`  ${file}`);
+	} else if (!verdict.equal) {
+		console.log('\nNOT EQUAL — the keys match, but the run was not judged clean (see above).');
+	}
+	if (!verdict.equal) return 1;
+	console.log('EQUAL — the candidate matches the baseline on every non-quarantined key.');
+	return 0;
+}
+
+/**
  * Compare a candidate's cases against a recorded campaign. Throws when the
  * candidate measured nothing, or when a baseline key is NOT constant across the
  * runs yet missing from the quarantine — the two artifacts disagree, and an
@@ -814,6 +858,28 @@ interface RunOutcome {
 	wallMs: number;
 }
 
+/**
+ * THE SHARED RUNNER JUDGE over one recording run (P3-16): an error outside a named test, a
+ * fail count the JUnit cases do not account for, or an exit code that contradicts the
+ * tally is a run the report does not describe — recorded, it would freeze a smaller
+ * suite. The refusal's text, or null for a run that is a measurement. Exported so
+ * test_baseline_tripwire plants it.
+ */
+export function recordedRunRefusal(
+	command: string,
+	exitCode: number | null,
+	output: string,
+	cases: readonly { status: string }[],
+): string | null {
+	const faults = bunRunnerFaults(
+		bunRunnerOutcome(exitCode, output),
+		cases.filter((c) => c.status === 'fail').length,
+	);
+	return faults.length === 0
+		? null
+		: `\`${command}\` is not a measurement — the runner faulted: ${faults.join('; ')}. Refusing to record it.`;
+}
+
 function runSuiteOnce(files: string[] | null, seed: number | null): RunOutcome {
 	const dir = mkdtempSync(join(tmpdir(), 'dedalo-test-baseline-'));
 	const outfile = join(dir, 'run.junit.xml');
@@ -849,6 +915,13 @@ function runSuiteOnce(files: string[] | null, seed: number | null): RunOutcome {
 				`\`${argv.join(' ')}\` reported ZERO test cases (exit ${proc.exitCode}) — nothing was measured; refusing to record it.`,
 			);
 		}
+		const refusal = recordedRunRefusal(
+			argv.join(' '),
+			proc.exitCode,
+			`${proc.stdout.toString()}\n${proc.stderr.toString()}`,
+			cases,
+		);
+		if (refusal !== null) throw new Error(refusal);
 		return { cases, exitCode: proc.exitCode ?? 0, wallMs };
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

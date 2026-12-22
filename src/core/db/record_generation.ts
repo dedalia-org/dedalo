@@ -38,6 +38,7 @@
  */
 
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { isInTransaction, sql, withTransaction } from './postgres.ts';
 
 /** The epoch store. Also created by install/db/migrations/0005_record_generation.sql. */
@@ -266,10 +267,7 @@ async function analyzeTmRoleColumn(table: string, lockTimeout: string): Promise<
 			await sql.unsafe(`ANALYZE "${table}" (tm_role)`, []);
 		});
 	} catch (error) {
-		console.warn(
-			`[record_generation] ${table}.tm_role added, statistics not collected; online migration 0011 will ANALYZE on its next run`,
-			error,
-		);
+		reportDegraded('record_generation', 'tm_role_analyze_failed', error);
 	}
 }
 

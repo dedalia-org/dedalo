@@ -180,15 +180,15 @@ describe('O1 — the argv: run --pure --format json [--session t] -- <prompt>', 
     const resumed = await opencodeTurnSetup(startOptions('oc-argv', 'go on', {}, 'ses_1'), seams(bin))();
     await resumed.cleanup?.();
     const dash = resumed.argv.indexOf('--');
-    const session = resumed.argv.indexOf('--session');
-    expect({ session: session > 0 && session < dash, token: resumed.argv[session + 1] }).toEqual({ session: true, token: 'ses_1' });
+    const session = resumed.argv.indexOf('--session=ses_1');
+    expect({ session: session > 0 && session < dash, token: resumed.argv[session]?.slice('--session='.length) }).toEqual({ session: true, token: 'ses_1' });
   });
 
   test('the builtin-only leaf spells the argv the driver runs', async () => {
     const module = await leaf();
     expect(module.missing ?? 'present').toBe('present');
     expect(module.opencodeTurnArgv?.({ bin: '/o', prompt: '--x', resumeToken: undefined })).toEqual(['/o', 'run', '--pure', '--format', 'json', '--', '--x']);
-    expect(module.opencodeTurnArgv?.({ bin: '/o', prompt: 'p', resumeToken: 't' })).toEqual(['/o', 'run', '--pure', '--format', 'json', '--session', 't', '--', 'p']);
+    expect(module.opencodeTurnArgv?.({ bin: '/o', prompt: 'p', resumeToken: 't' })).toEqual(['/o', 'run', '--pure', '--format', 'json', '--session=t', '--', 'p']);
   });
 });
 

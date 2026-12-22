@@ -30,6 +30,7 @@
  * engineering/wire_contract/ entry the day this is wired into section reads.
  */
 
+import { isJsonObject } from '../core/concepts/guards.ts';
 import { htmlTags, stripTags } from '../core/resolve/html_text.ts';
 import type { ExternalEntriesResult, ExternalRowView } from './api/types.ts';
 import type {
@@ -111,7 +112,7 @@ export function defaultUnwrapRows(
 }
 
 function isRemoteRow(value: unknown): value is RemoteRow {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
+	return isJsonObject(value);
 }
 
 /**

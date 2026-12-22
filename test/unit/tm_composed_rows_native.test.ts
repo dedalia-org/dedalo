@@ -399,7 +399,7 @@ beforeAll(async () => {
 	await assertTestDatabase('tm_composed_rows_native');
 	await ensureSituation(SITUATION);
 	// STRUCTURE FLOOR: the slot sets every case depends on.
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(MAIN)).toEqual([SLOT]);
 	expect(await resolveDataframeSlotTipos(MAIN2)).toEqual([SLOT]);
 	expect(await resolveDataframeSlotTipos(PLAIN)).toEqual([]);

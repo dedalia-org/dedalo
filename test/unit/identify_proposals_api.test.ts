@@ -28,6 +28,9 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
 	CategoricalElementProposal,
 	ProposeInput,
@@ -461,6 +464,61 @@ describe('get_proposals — the clean declines', () => {
 		// `perm.denied` is OPERATOR disclosure: nothing about the record can be
 		// named on the wire, whatever the site passes.
 		expect(decline.spec.message).toBe('Insufficient permissions');
+	});
+
+	test('a sources LAYER that cannot load fails the request, never a quiet per-source decline (Q2 review)', async () => {
+		// The AI identify facade loads lazily (CONVENTIONS §2 rationale 2). A module
+		// that cannot evaluate stays errored for the process life, so a decline here
+		// would degrade every later request quietly and forever. It must propagate.
+		const spy = spyDeps({
+			loadSources: async () => {
+				throw new Error('identify facade failed to evaluate');
+			},
+		});
+		await expect(
+			buildGetProposals(spy.deps)(rqo(seedOptions({ source: 'all' })), ctx(SUPERUSER)),
+		).rejects.toThrow('identify facade failed to evaluate');
+		expect(spy.voteCalls.length).toBe(0);
+		expect(spy.visionCalls.length).toBe(0);
+	});
+
+	test('the production deps LOAD the AI identify facade through the seam (both actions, measured)', () => {
+		// MEASURED in a process of its own: the facade is absent after importing the
+		// handler module and present after each factory's loadSources() — a no-op or
+		// a missing seam leaves it absent and goes red.
+		const root = join(import.meta.dir, '..', '..');
+		const facade = 'src/ai/api/identify.ts';
+		const script = `
+			const root = ${JSON.stringify(root)};
+			const loaded = () => Object.keys(require.cache).includes(root + '/${facade}');
+			const api = await import(root + '/src/core/api/handlers/dd_identify_api.ts');
+			const out = { before: loaded() };
+			await api.defaultIdentifyProposalsDeps().loadSources();
+			out.proposals = loaded();
+			console.log(JSON.stringify(out));
+		`;
+		const byImage = script
+			.replace('defaultIdentifyProposalsDeps', 'defaultIdentifyByImageDeps')
+			.replace('out.proposals', 'out.by_image');
+		const run = (code: string) => {
+			const dir = mkdtempSync(join(tmpdir(), 'identify-seam-'));
+			try {
+				const file = join(dir, 'probe.ts');
+				writeFileSync(file, code);
+				const child = Bun.spawnSync(['bun', 'run', file], {
+					cwd: root,
+					env: process.env as Record<string, string>,
+					timeout: 60_000,
+				});
+				expect(child.exitCode, child.stderr.toString()).toBe(0);
+				const lines = child.stdout.toString().trim().split('\n');
+				return JSON.parse(lines[lines.length - 1] as string) as Record<string, boolean>;
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		};
+		expect(run(script)).toEqual({ before: false, proposals: true });
+		expect(run(byImage)).toEqual({ before: false, by_image: true });
 	});
 
 	test('a SOURCE being unavailable is not a request failure', async () => {

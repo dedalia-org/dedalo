@@ -33,6 +33,8 @@
  */
 
 // import
+	import { event_manager } from '../../../core/common/js/event_manager.js'
+	import { instance_scope, render_scope_of } from '../../../core/common/js/lifecycle.js'
 	import { ui } from '../../../core/common/js/ui.js'
 	import { assistant_controller } from './assistant_controller.js'
 
@@ -87,9 +89,19 @@ render_tool_assistant.prototype.edit = async function(options={}) {
 				tool_config	: self.assistant_config || {},
 				tool_self	: self
 			})
+			// the controller lives as long as the tool (P2-24): its subscriptions, its
+			// stream and the label resolver go with the tool's destroy
+			const controller = self.assistant_instance
+			instance_scope(self, event_manager).add(() => {
+				controller.destroy()
+				if (self.assistant_instance===controller) {
+					self.assistant_instance = null
+				}
+			})
 		}
 
-		const content_data = await self.assistant_instance.build_chat_ui()
+		// the chat's own document listener belongs to this render pass
+		const content_data = await self.assistant_instance.build_chat_ui(render_scope_of(self, event_manager))
 
 		if (render_level === 'content') {
 			return content_data

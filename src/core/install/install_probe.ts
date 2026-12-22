@@ -25,6 +25,7 @@
  */
 
 import { seedProcessEnv } from '../../config/env.ts';
+import { setLogSink, stderrSink } from '../log/sink.ts';
 import { buildInstallPlan, cliBootEnv, INSTALL_ROUTES, type InstallRoute } from './install_plan.ts';
 import { probeFailureSentence } from './install_probe_failure.ts';
 import { redactSecrets } from './run_files.ts';
@@ -186,9 +187,9 @@ export async function probeChildMain(
 }
 
 if (import.meta.main) {
-	// Engine modules print to the console: keep stdout for the one answer line.
-	console.log = (...args: unknown[]) => console.error(...args);
-	console.info = console.log;
+	// Engine modules print to the console: keep stdout for the one answer line
+	// (every log record to stderr — the one redirect, core/log/sink.ts).
+	setLogSink(() => stderrSink);
 	const { line, exitCode } = await probeChildMain(await Bun.stdin.text());
 	process.stdout.write(`${line}\n`);
 	process.exit(exitCode);

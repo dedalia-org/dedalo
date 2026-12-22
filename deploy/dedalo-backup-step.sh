@@ -54,7 +54,7 @@
 # survives the run — $RUNTIME_DIRECTORY deliberately does not.
 #
 # NO `set -e`: this script's entire job is to outlive a failing child.
-set -u
+set -u # no -e: it must outlive the failing child it runs and record that child's verdict
 
 fail() {
 	echo "dedalo-backup-step: $*" >&2

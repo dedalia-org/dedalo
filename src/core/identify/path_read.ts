@@ -96,6 +96,7 @@
 import { config } from '../../config/config.ts';
 import { getComponentModel, getSearchBuilderFamily } from '../components/registry.ts';
 import { buildLocatorLookupKey, type Locator } from '../concepts/locator.ts';
+import { TM_NOTES_SECTION_TIPO } from '../concepts/section.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
@@ -349,13 +350,15 @@ async function componentAllowedOn(
 	scope: PathReadScope,
 	record: FrontierRecord,
 	componentTipo: string,
-	table: string,
 ): Promise<boolean> {
+	// SEC7-030: omit `table` so FRONTIER_VISIBLE_TABLES cannot bypass
+	// ddoIsAuthorized (matching src/core/search/component_key.ts), and pass no
+	// sectionId for rsc832 so identify evaluates the audit-path section grant
+	// rather than opening the Time Machine modal path (WC-2026-11-10).
 	const allowed = await frontierComponentAllowed(scope, {
 		sectionTipo: record.sectionTipo,
 		componentTipo,
-		table,
-		sectionId: record.sectionId,
+		sectionId: record.sectionTipo === TM_NOTES_SECTION_TIPO ? undefined : record.sectionId,
 	});
 	if (!allowed) {
 		noteFrontierRefusal(scope, {
@@ -430,8 +433,6 @@ async function walk(
 	let frontier: FrontierRecord[] = [
 		{ record: seedRecord, sectionTipo: seed.sectionTipo, sectionId: seed.sectionId },
 	];
-	/** The table the CURRENT frontier lives in (the frontier's exemption arm). */
-	let frontierTable = seedTable;
 	const scope = options.scope;
 
 	// --- HOPS: mirror search/conform.ts buildJoinChain (see the module doc) ---
@@ -450,7 +451,7 @@ async function walk(
 			visited.add(key);
 
 			// The hop component is read off THIS record, in ITS section.
-			if (!(await componentAllowedOn(scope, current, hopComponent, frontierTable))) continue;
+			if (!(await componentAllowedOn(scope, current, hopComponent))) continue;
 			const items = await readItems(current.record, hopComponent, hopModel, lang);
 			for (const item of items) {
 				const locator = itemToLocator(item);
@@ -477,7 +478,6 @@ async function walk(
 		}
 		if (next.length === 0) return null;
 		frontier = next;
-		frontierTable = stepTable;
 	}
 
 	// --- LEAF ---------------------------------------------------------------
@@ -491,7 +491,7 @@ async function walk(
 		if (visited.has(key)) continue;
 		visited.add(key);
 		// The leaf is quoted off THIS record, in ITS section — the LANDED one.
-		if (!(await componentAllowedOn(scope, current, leafComponent, frontierTable))) continue;
+		if (!(await componentAllowedOn(scope, current, leafComponent))) continue;
 		rawItems.push(...(await readItems(current.record, leafComponent, leafModel, lang)));
 	}
 	if (rawItems.length === 0) return null;

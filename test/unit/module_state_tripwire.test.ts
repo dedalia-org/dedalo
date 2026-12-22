@@ -96,6 +96,20 @@ const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
  * it here WITH justification that it carries no request identity.
  */
 const ALLOWLISTED_MODULE_LET = new Set<string>([
+	// SEC7-059: single-flight guard for legacy_passwords.migrate (cleared in finally).
+	'core/area_maintenance/widgets/legacy_passwords.ts:legacyMigrateInFlight',
+	// SEC7-039: global live CSV parser worker count (max 2), incremented on worker start and
+	// decremented in finally — process-wide resource cap, no request identity.
+	'tools/tool_import_dedalo_csv/server/index.ts:activeCsvWorkersGlobal',
+	// Lazy RAG pgvector pool (Q2.4, 2026-12-21): constructed on first RAG access via ragPool(),
+	// holds connections only — no principal, no language, no record; cleared and closed by
+	// closeRagPool().
+	'ai/rag/vector_store.ts:cachedRagPool',
+	// The public-tier reconcile's run line (P2-14, 2026-12-20): the tail promise that serializes
+	// this process's public-tier runs, so concurrent runs never stack MariaDB probes on the target
+	// pools publish and delete share. Holds no data and no identity — only "the run before this
+	// one"; each run replaces it, a settled tail is garbage, and a restart starts a fresh line.
+	'diffusion/targets/mariadb/public_tier_reconcile.ts:operatorRunTail',
 	// The external door's bounded waiting line (RCY-255, src/external/slot_queue.ts): the
 	// ONE per-key limiter built for the current operator bounds (concurrency, queue, wait —
 	// derived from the external settings). One in production, where settings are frozen at
@@ -166,7 +180,7 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	'diffusion/jobs/scheduler.ts:lastPurgeAt',
 	// section_id deprecation-counter observer (D10 of the WC entry
 	// WC-2026-08-10-section-id-int-canonical): wired ONCE at boot to
-	// api/counters incrementCounter (the
+	// api/counter_store incrementCounter (the
 	// registerOpsGauge inversion — concepts/ is a pure leaf and cannot import
 	// api/). Carries no request identity: the per-door SOURCE string is code-
 	// authored, never user data.
@@ -179,7 +193,7 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// (boot-stable, request-independent), probed once per process on first
 	// download. Never cleared — the binary set does not change under a running
 	// server, and a wrong stale value only changes WHICH transport fetches.
-	'core/ai/model_fetch.ts:curlChecked',
+	'core/model_store/model_fetch.ts:curlChecked',
 	// Registry-pairing cache GENERATION counter (2026-08-14): bumped by every
 	// invalidation of the hierarchy53→hierarchy58 map so a build that began
 	// before the bump refuses to install its stale snapshot (the populate/
@@ -222,17 +236,17 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// slot accounting only — no principal, no language, no record. (The slot
 	// state that used to be the top-level availablePoolSlots/poolSlotWaiters now
 	// lives inside each makeSlotGate closure.)
-	'core/db/postgres.ts:maintenanceLane',
+	'core/db/pool.ts:maintenanceLane',
 	// Its NON-TRANSACTIONAL twin (runWithoutStatementTimeout's lane — the same
 	// gate, its own application_name the shutdown cancel spares): lazily built,
 	// connections only, no request identity.
-	'core/db/postgres.ts:nonTransactionalLane',
+	'core/db/pool.ts:nonTransactionalLane',
 	// The PROCESS LIVENESS LEASE (RCY-144): the reserved connection holding this
 	// process's (class, hashtext(boot id)) advisory lock for its lifetime, so a
 	// peer engine can tell a live owner of a dd1604 row from a dead one. Taken
 	// once, released by closeDatabasePool. One connection — no principal, no
 	// language, no record.
-	'core/db/postgres.ts:livenessLease',
+	'core/db/locks.ts:livenessLease',
 	// The full-read slot of backup verification (OPS-1, 2026-09-30): the settle-
 	// promise of the last `pg_restore -f /dev/null` queued, so at most one multi-GB
 	// read runs at a time. A FIFO of promises — no principal, no language, no
@@ -364,6 +378,10 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// wiring, no request identity (a retention pass is keyed by STORE name and has
 	// no actor at all).
 	'core/retention/scheduler.ts:drain',
+	'core/retention/scheduler.ts:firstTimer',
+	'core/retention/scheduler.ts:inFlight',
+	'core/retention/scheduler.ts:lastRetentionFailure',
+	'core/retention/scheduler.ts:retentionFailureCount',
 	'core/retention/scheduler.ts:started',
 	'core/retention/scheduler.ts:timer',
 	// User-stats catch-up scheduler (RCZ-143): process-lifetime timer handles armed by
@@ -471,6 +489,23 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// SEC7-015: live media subprocess handles tracked from spawn to finally/exit so
+	// shutdownGracefully kills orphaned children; no request identity.
+	'core/media/engine/spawn.ts:activeMediaSubprocesses',
+	// SEC7-034: per-(userId, keyDir) timestamp throttle (bounded LRU <= 1024 entries)
+	// preventing repeated request-path staging sweeps; cleared on resetRequestSweepThrottleForTests.
+	'core/media/ingest/staging_gc.ts:lastRequestSweepAt',
+	// SEC7-017: active in-flight robots.txt loads (capped at ROBOTS_MAX_INFLIGHT=64), deleted on
+	// settlement/abort so evicted origins still coalesce; cleared by clearRobotsCache.
+	'core/harvest/robots.ts:inFlightRobots',
+	// SEC7-039: per-user live CSV parser worker counter (max 1), decremented and deleted at 0
+	// in finally — concurrency cap only, no request identity.
+	'tools/tool_import_dedalo_csv/server/index.ts:activeCsvWorkersByUser',
+	// THE LOG SINK'S saved console (Q1.5, src/core/log/sink.ts): the console methods as they
+	// were when the first sink went in, so the last restore puts back exactly those. A fact of
+	// the PROCESS (one stdout / stderr), set by an entry point, never per request — no user,
+	// session or lang.
+	'core/log/sink.ts:bridgedConsole',
 	// Request-path export cursors held per owner user id (RCX-073, the per-user
 	// share of the selection slots): a keyed COUNTER — written by the open that
 	// took the slot, decremented by its close and DELETED at zero (so it holds at
@@ -548,7 +583,7 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// is the same fact for every user, session and language — boot-stable, no
 	// request identity. Cleared per entry by `forgetVerdict` (quarantine, repair);
 	// a stale entry cannot mask a changed file because the identity check fails.
-	'core/ai/model_integrity.ts:verdicts',
+	'core/model_store/model_integrity.ts:verdicts',
 	// FOUND 2026-08-31 by widening this census to tools/ (P2-20 / GATE-34).
 	// PROCESS-level job liveness, not request state: it maps a model name to the
 	// download/repair claim currently running, so a second request refuses instead
@@ -620,8 +655,8 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	'core/tools/bulk_run_registry.ts:revertsInFlight',
 	// Request/gauge counters (WS-E observability): monotonic ops metrics,
 	// never cleared by design.
-	'core/api/counters.ts:counters',
-	'core/api/counters.ts:gaugeProviders',
+	'core/api/counter_store.ts:counters',
+	'core/api/counter_store.ts:gaugeProviders',
 	// Activity providers (the job tray's read model): the SAME inversion as
 	// gaugeProviders above and with the same lifecycle — subsystems register at
 	// BOOT because core/api may not import src/diffusion, and the map is written
@@ -1101,6 +1136,13 @@ function limiterSites(file: string, source: string): string[] {
  * may ever land in it.
  */
 const ALLOWLISTED_MODULE_CONST = new Set<string>([
+	// SEC7-059: bounded sliding-window timestamps (max 5 in 60s) for legacy_passwords.migrate dry-runs.
+	'core/area_maintenance/widgets/legacy_passwords.ts:legacyDryRunAttempts',
+	// THE LOG SINK STACK (Q1.5, src/core/log/sink.ts): the sinks an entry point installed (the
+	// MCP stdio server, the installer's redaction and UI ring, the install probe) — where the
+	// PROCESS's log output goes, never per request; no user, session or lang. Emptied by the
+	// restorers setLogSink answers.
+	'core/log/sink.ts:sinkStack',
 	// The page CSP's configured direct tile hosts (WC-2026-12-07-map-sources-delivery): the exact
 	// hosts of the ontology's map-source defaults declared `delivery: "direct"` and the generation
 	// of the load that produced them — a fact of the INSTALLED ONTOLOGY, the same for every request
@@ -1122,7 +1164,7 @@ const ALLOWLISTED_MODULE_CONST = new Set<string>([
 	'server.ts:dbHealth',
 	// Request-latency aggregate (WS-E observability): monotonic count/total/max
 	// ops metrics fed by access_log — never cleared by design, no identity.
-	'core/api/counters.ts:latency',
+	'core/api/counter_store.ts:latency',
 	// Export selection-cursor admission (PERF-1): a process-wide slot counter
 	// plus the FIFO of background exports waiting for a slot — pooled-connection
 	// budget (ops state, max(1, floor(DB_POOL_MAX/4))), never request identity.
@@ -1514,6 +1556,11 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 		'src/diffusion/targets/mediastore/media_copy_worker.ts',
 	]);
 
+	const RUN_DETACHED_HOMES: ReadonlySet<string> = new Set([
+		'src/core/db/tx_runtime.ts',
+		'src/core/db/postgres.ts',
+	]);
+
 	test('only the job manager imports the transaction-ALS escape hatch', () => {
 		const glob = new Glob('**/*.ts');
 		const importers: string[] = [];
@@ -1525,7 +1572,8 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 			[join(SRC_DIR, '..', 'tools'), 'tools/'],
 		] as [string, string][]) {
 			for (const rel of glob.scanSync(root)) {
-				if (`${prefix}${rel}` === 'src/core/db/postgres.ts') continue; // its home
+				// Its home (tx_runtime.ts) and the facade that re-exports it (postgres.ts, plan Q3.8).
+				if (RUN_DETACHED_HOMES.has(`${prefix}${rel}`)) continue;
 				if (readFileSync(join(root, rel), 'utf8').includes('runDetachedFromTransaction')) {
 					importers.push(`${prefix}${rel}`);
 				}

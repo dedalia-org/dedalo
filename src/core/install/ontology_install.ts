@@ -60,6 +60,8 @@ import {
 	readDdOntologyReferenceRows,
 } from '../db/dd_ontology.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgLiteral } from '../db/pg_quote.ts';
+import { type ReportEntry, reportEntryText } from '../errors/report_issue.ts';
 import {
 	DirectoryBarrier,
 	fsyncFile,
@@ -90,6 +92,7 @@ import {
 } from '../ontology/ontology_update.ts';
 import { type StagedFile, stageOntologyFiles } from '../ontology/ontology_update_target.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
+import { isValidName } from '../security/name_grammar.ts';
 import {
 	DEDALO_DATA_VERSION,
 	DEDALO_VERSION_MAJOR_MINOR,
@@ -191,7 +194,12 @@ async function downloadStaged(
 		expectedSha256: file.sha256,
 	});
 	if (downloaded.ok === true) return;
-	if (downloaded.errors.some((error) => error.startsWith('sha256 mismatch'))) digestMismatch(name);
+	if (
+		downloaded.errors.some(
+			(entry) => typeof entry === 'string' && entry.startsWith('sha256 mismatch'),
+		)
+	)
+		digestMismatch(name);
 	refuseInstall('install.step_failed', `${name}: ${downloaded.msg} — nothing was installed`);
 }
 
@@ -446,14 +454,17 @@ async function unpackStaged(stagingDir: string, manifest: StagedManifest): Promi
 		{ ioPath: join(stagingDir, DEDALO_VERSION_MAJOR_MINOR), stagingDir: unpackDir },
 	);
 	if ('errors' in staging) {
-		refuseInstall('install.step_failed', `Ontology staging failed: ${staging.errors.join('; ')}`);
+		refuseInstall(
+			'install.step_failed',
+			`Ontology staging failed: ${staging.errors.map(reportEntryText).join('; ')}`,
+		);
 	}
 	return staging.staged;
 }
 
 /** What failed, in the shared layer's own words. */
-function failureDetail(imported: { errors: string[]; msg: string | null }): string {
-	if (imported.errors.length > 0) return imported.errors.join('; ');
+function failureDetail(imported: { errors: ReportEntry[]; msg: string | null }): string {
+	if (imported.errors.length > 0) return imported.errors.map(reportEntryText).join('; ');
 	return imported.msg ?? 'unknown failure';
 }
 
@@ -596,10 +607,10 @@ async function stagedManifestIfAny(stagingDir: string): Promise<StagedManifest |
 
 /** Does `tld` have its `<tld>0` source records AND its derived dd_ontology nodes? */
 async function tldInstalled(conn: DbConnDescriptor, tld: string): Promise<boolean> {
-	if (!/^[a-z][a-z0-9_]*$/.test(tld)) return false;
+	if (!isValidName('lowerIdent', tld)) return false;
 	const probe = await runPsqlScript(
 		conn,
-		`SELECT EXISTS (SELECT 1 FROM matrix_ontology WHERE section_tipo = '${tld}0')`,
+		`SELECT EXISTS (SELECT 1 FROM matrix_ontology WHERE section_tipo = ${pgLiteral(`${tld}0`)})`,
 		{ flags: ['-tA'] },
 	);
 	if (probe.exitCode !== 0 || probe.stdout.trim() !== 't') return false;

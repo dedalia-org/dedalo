@@ -203,6 +203,7 @@ async function fetchJson(
 ): Promise<unknown> {
 	const res = await fetch(url, {
 		headers,
+		redirect: 'error',
 		signal: AbortSignal.timeout(timeoutMs),
 		...(unixSocket === undefined ? {} : { unix: unixSocket }),
 	});

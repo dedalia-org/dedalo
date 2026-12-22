@@ -49,7 +49,10 @@ import { isOntologyIoFileName } from '../../config/catalog/maintenance.ts';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { isSecureUpdateSource } from '../../config/readers.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { pgIdent, pgLiteral, pgLiteralList, psqlCopyFile } from '../db/pg_quote.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import {
 	connFromConfig,
 	type DbConnDescriptor,
@@ -81,7 +84,8 @@ const IMPORT_TABLE_ALLOWLIST: ReadonlySet<string> = new Set(['matrix_ontology', 
 export interface OntologyIoResponse {
 	ok: boolean;
 	msg: string;
-	errors: string[];
+	/** Fixed sentences, and the ReportIssue of a caught failure (P2-23 — never raw text). */
+	errors: (string | ReportIssue)[];
 	[key: string]: unknown;
 }
 
@@ -150,7 +154,7 @@ export async function checkRemoteServer(
 ): Promise<{
 	data: unknown;
 	msg: string;
-	errors: string[];
+	errors: (string | ReportIssue)[];
 	code: number | null;
 }> {
 	assertTlsVerificationOn();
@@ -189,10 +193,17 @@ export async function checkRemoteServer(
 			code: response.status,
 		};
 	} catch (error) {
+		// The fetch failure's text to the log; the row gets the registered body (P2-23).
 		return {
 			data: false,
-			msg: `Error. Request failed [check_remote_server]: ${(error as Error).message}`,
-			errors: [(error as Error).message],
+			msg: 'Error. Request failed [check_remote_server]',
+			errors: [
+				reportIssue(error, {
+					subsystem: 'ontology_data_io',
+					subject: `check_remote_server ${server.name}`,
+					code: 'maintenance.action_failed',
+				}),
+			],
 			code: null,
 		};
 	}
@@ -262,21 +273,18 @@ export function isServableOntologyIoFile(name: string): boolean {
 	return isOntologyIoFileName(name) && !isTestFixtureFile(name);
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-	value !== null && typeof value === 'object' && !Array.isArray(value);
-
 /** Is this `active_ontologies` entry the suite's `test` fixture? */
 const isFixtureEntry = (entry: unknown): boolean =>
-	isPlainObject(entry) && isTestFixtureTld(String(entry.tld ?? ''));
+	isJsonObject(entry) && isTestFixtureTld(String(entry.tld ?? ''));
 
 /** ontology.json minus the suite fixture's `active_ontologies` entry and digest. */
 function withoutTestFixture(info: unknown): unknown {
-	if (!isPlainObject(info)) return info;
+	if (!isJsonObject(info)) return info;
 	const out = { ...info };
 	if (Array.isArray(out.active_ontologies)) {
 		out.active_ontologies = out.active_ontologies.filter((entry) => !isFixtureEntry(entry));
 	}
-	if (isPlainObject(out.files_sha256)) {
+	if (isJsonObject(out.files_sha256)) {
 		out.files_sha256 = Object.fromEntries(
 			Object.entries(out.files_sha256).filter(([name]) => !isTestFixtureFile(name)),
 		);
@@ -351,6 +359,183 @@ async function completedDownloadRefusal(
 }
 
 /**
+ * A download that threw (P2-23): the fetch / stream / fs text to the log, the
+ * ReportIssue naming the file to the response.
+ */
+function downloadIssue(error: unknown, basenameOfFile: string): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'ontology_data_io',
+		subject: `download ${basenameOfFile}`,
+		code: 'maintenance.action_failed',
+	});
+}
+
+function failOntologyIo(
+	response: OntologyIoResponse,
+	msg: string,
+	error: string,
+): OntologyIoResponse {
+	response.msg = msg;
+	response.errors.push(error);
+	return response;
+}
+
+function parseRemoteOntologyUrl(url: string): URL | null {
+	try {
+		return new URL(url);
+	} catch {
+		// swallow:probe invalid URL string returns null for caller response
+		return null;
+	}
+}
+
+function validateRemoteOntologyTarget(options: {
+	url: string;
+	configuredOrigin: string;
+	expectedBasename: string;
+	targetDir: string;
+	allowHttp?: boolean;
+}): { parsed: URL; filePath: string } | { msg: string; error: string } {
+	const parsed = parseRemoteOntologyUrl(options.url);
+	if (parsed === null) {
+		return { msg: 'Error. Invalid URL provided', error: 'Invalid URL provided' };
+	}
+	const originError = sourceOriginError(
+		parsed,
+		options.configuredOrigin,
+		options.allowHttp ?? config.update.httpSourcesDev,
+	);
+	if (originError !== null) return originError;
+	if (basename(parsed.pathname) !== options.expectedBasename) {
+		return {
+			msg: 'Error. URL file name does not match the expected ontology file',
+			error: `basename mismatch: ${basename(parsed.pathname)}`,
+		};
+	}
+	return validateOntologyBasenameAndPath(options.targetDir, options.expectedBasename, parsed);
+}
+
+function validateOntologyBasenameAndPath(
+	targetDir: string,
+	expectedBasename: string,
+	parsed: URL,
+): { parsed: URL; filePath: string } | { msg: string; error: string } {
+	if (!GZ_BASENAME_RE.test(expectedBasename) && expectedBasename !== 'ontology.json') {
+		return {
+			msg: 'Error. Disallowed ontology file name',
+			error: `disallowed basename: ${expectedBasename}`,
+		};
+	}
+	const filePath = confinedPath(targetDir, expectedBasename);
+	if (filePath === null) {
+		return { msg: 'Error. Unconfined download path', error: 'unconfined download path' };
+	}
+	return { parsed, filePath };
+}
+
+async function readChunkWithStallTimeout(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>> {
+	let stallTimer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			reader.read(),
+			new Promise<never>((_, reject) => {
+				stallTimer = setTimeout(
+					() => reject(new Error('download stalled')),
+					DOWNLOAD_STALL_TIMEOUT_MS,
+				);
+			}),
+		]);
+	} finally {
+		if (stallTimer !== undefined) clearTimeout(stallTimer);
+	}
+}
+
+async function writeChunkWithDrain(
+	sink: ReturnType<typeof createWriteStream>,
+	chunk: Uint8Array,
+): Promise<void> {
+	if (sink.write(chunk)) return;
+	await new Promise<void>((resolveDrain, rejectDrain) => {
+		const onErr = (err: unknown) => rejectDrain(err);
+		sink.once('error', onErr);
+		sink.once('drain', () => {
+			sink.off('error', onErr);
+			resolveDrain();
+		});
+	});
+}
+
+async function finalizeDownloadStream(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	sink: ReturnType<typeof createWriteStream>,
+	completed: boolean,
+): Promise<void> {
+	if (!completed) {
+		await reader.cancel().catch(() => {
+			// swallow:cleanup best-effort stream cancel after interrupted download
+		});
+	}
+	await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
+	reader.releaseLock();
+}
+
+async function streamBodyToFile(
+	body: ReadableStream<Uint8Array>,
+	filePath: string,
+): Promise<number> {
+	const reader = body.getReader();
+	const sink = createWriteStream(filePath);
+	// SEC7-118: track sink errors, clear chunk stall timer in finally, and cancel reader on exit/error.
+	let sinkError: unknown = null;
+	sink.on('error', (err) => {
+		sinkError = err;
+	});
+	let total = 0;
+	let completed = false;
+	try {
+		for (;;) {
+			const chunk = await readChunkWithStallTimeout(reader);
+			if (sinkError !== null) throw sinkError;
+			if (chunk.done) {
+				completed = true;
+				break;
+			}
+			total += chunk.value.byteLength;
+			if (total > MAX_DOWNLOAD_BYTES) {
+				throw new Error(`download exceeds the ${MAX_DOWNLOAD_BYTES}-byte cap`);
+			}
+			await writeChunkWithDrain(sink, chunk.value);
+		}
+	} finally {
+		await finalizeDownloadStream(reader, sink, completed);
+	}
+	if (sinkError !== null) throw sinkError;
+	return total;
+}
+
+function remoteBodyRefusal(remote: Response): { msg: string; error: string } | null {
+	if (!remote.ok) {
+		return {
+			msg: `Error. bad server response code: ${remote.status}`,
+			error: `bad server response code: ${remote.status}`,
+		};
+	}
+	const declared = Number(remote.headers.get('content-length') ?? '0');
+	if (declared > MAX_DOWNLOAD_BYTES) {
+		return {
+			msg: 'Error. Remote file exceeds the download size cap',
+			error: `content-length ${declared} > ${MAX_DOWNLOAD_BYTES}`,
+		};
+	}
+	if (remote.body === null) {
+		return { msg: 'Error. empty data', error: 'empty data' };
+	}
+	return null;
+}
+
+/**
  * Download one ontology file (PHP download_remote_ontology_file, hardened —
  * WC-023 D1/D2/D3/D5): the URL must parse, sit on `configuredOrigin` (the
  * operator-config server origin — remote manifests never choose the network
@@ -372,107 +557,33 @@ export async function downloadRemoteOntologyFile(options: {
 	assertTlsVerificationOn();
 	const response: OntologyIoResponse = { ok: false, msg: '', errors: [] };
 	const started = Date.now();
-
-	let parsed: URL;
-	try {
-		parsed = new URL(options.url);
-	} catch {
-		response.msg = 'Error. Invalid URL provided';
-		response.errors.push('Invalid URL provided');
-		return response;
-	}
-	const originError = sourceOriginError(
-		parsed,
-		options.configuredOrigin,
-		options.allowHttp ?? config.update.httpSourcesDev,
-	);
-	if (originError !== null) {
-		response.msg = originError.msg;
-		response.errors.push(originError.error);
-		return response;
-	}
-	if (basename(parsed.pathname) !== options.expectedBasename) {
-		response.msg = 'Error. URL file name does not match the expected ontology file';
-		response.errors.push(`basename mismatch: ${basename(parsed.pathname)}`);
-		return response;
-	}
-	if (
-		!GZ_BASENAME_RE.test(options.expectedBasename) &&
-		options.expectedBasename !== 'ontology.json'
-	) {
-		response.msg = 'Error. Disallowed ontology file name';
-		response.errors.push(`disallowed basename: ${options.expectedBasename}`);
-		return response;
-	}
-	const filePath = confinedPath(options.targetDir, options.expectedBasename);
-	if (filePath === null) {
-		response.msg = 'Error. Unconfined download path';
-		response.errors.push('unconfined download path');
-		return response;
-	}
+	const target = validateRemoteOntologyTarget(options);
+	if (!('filePath' in target)) return failOntologyIo(response, target.msg, target.error);
 
 	try {
 		mkdirSync(options.targetDir, { recursive: true });
-		const remote = await fetch(parsed, {
+		const remote = await fetch(target.parsed, {
 			redirect: 'error',
 			signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
 		});
-		if (!remote.ok) {
-			response.msg = `Error. bad server response code: ${remote.status}`;
-			response.errors.push(`bad server response code: ${remote.status}`);
-			return response;
-		}
-		const declared = Number(remote.headers.get('content-length') ?? '0');
-		if (declared > MAX_DOWNLOAD_BYTES) {
-			response.msg = 'Error. Remote file exceeds the download size cap';
-			response.errors.push(`content-length ${declared} > ${MAX_DOWNLOAD_BYTES}`);
-			return response;
-		}
-		if (remote.body === null) {
-			response.msg = 'Error. empty data';
-			response.errors.push('empty data');
-			return response;
-		}
-		const reader = remote.body.getReader();
-		const sink = createWriteStream(filePath);
-		let total = 0;
-		try {
-			for (;;) {
-				const chunk = await Promise.race([
-					reader.read(),
-					new Promise<never>((_, reject) =>
-						setTimeout(() => reject(new Error('download stalled')), DOWNLOAD_STALL_TIMEOUT_MS),
-					),
-				]);
-				if (chunk.done) break;
-				total += chunk.value.byteLength;
-				if (total > MAX_DOWNLOAD_BYTES) {
-					throw new Error(`download exceeds the ${MAX_DOWNLOAD_BYTES}-byte cap`);
-				}
-				if (!sink.write(chunk.value)) {
-					await new Promise<void>((resolveDrain) => sink.once('drain', () => resolveDrain()));
-				}
-			}
-		} finally {
-			await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
-			reader.releaseLock();
-		}
-		const rejected = await completedDownloadRefusal(filePath, total, options.expectedSha256);
-		if (rejected !== null) {
-			response.msg = rejected.msg;
-			response.errors.push(rejected.error);
-			return response;
-		}
+		const bodyError = remoteBodyRefusal(remote);
+		if (bodyError !== null) return failOntologyIo(response, bodyError.msg, bodyError.error);
+		const total = await streamBodyToFile(
+			remote.body as ReadableStream<Uint8Array>,
+			target.filePath,
+		);
+		const rejected = await completedDownloadRefusal(target.filePath, total, options.expectedSha256);
+		if (rejected !== null) return failOntologyIo(response, rejected.msg, rejected.error);
 		response.ok = true;
 		response.msg = `OK. Request done successfully [download_remote_ontology_file] file: ${options.expectedBasename}`;
-		response.file_path = filePath;
+		response.file_path = target.filePath;
 		response.file_size = total;
 		response.total_time = Date.now() - started;
 		return response;
 	} catch (error) {
-		rmSync(filePath, { force: true });
-		response.msg = `Error. Request failed [download_remote_ontology_file]: ${(error as Error).message}`;
-		response.errors.push((error as Error).message);
+		rmSync(target.filePath, { force: true });
+		response.msg = 'Error. Request failed [download_remote_ontology_file]';
+		response.errors.push(downloadIssue(error, options.expectedBasename));
 		return response;
 	}
 }
@@ -617,17 +728,32 @@ function filePathRefusal(filePath: string): { msg: string; error: string } | nul
 	return { msg: 'Error. Invalid file_path', error: `file_path is not valid: ${filePath}` };
 }
 
+/** A failed psql import (P2-23): psql's own text to the log, the issue naming the file to the report. */
+function psqlImportIssue(stderr: string, filePath: string): ReportIssue {
+	return reportIssue(new Error(`psql import failed: ${stderr.trim()}`), {
+		subsystem: 'ontology_data_io',
+		subject: `psql import failed: ${basename(filePath)}`,
+		code: 'maintenance.action_failed',
+	});
+}
+
 /** The plain `.copy` to load: a `.gz` is gunzipped next to it under caps (`temp`: remove after). */
 async function uncompressedCopyFile(
 	filePath: string,
-): Promise<{ path: string; temp: boolean } | { error: string }> {
+): Promise<{ path: string; temp: boolean } | { error: ReportIssue }> {
 	if (!filePath.endsWith('.gz')) return { path: filePath, temp: false };
 	const path = filePath.slice(0, -'.gz'.length);
 	try {
 		await gunzipWithCaps(filePath, path);
 		return { path, temp: true };
 	} catch (error) {
-		return { error: (error as Error).message };
+		return {
+			error: reportIssue(error, {
+				subsystem: 'ontology_data_io',
+				subject: `decompress failed: ${basename(filePath)}`,
+				code: 'maintenance.action_failed',
+			}),
+		};
 	}
 }
 
@@ -635,14 +761,14 @@ async function uncompressedCopyFile(
  * The two lines that load a staged `.copy` into a transaction-local stage table
  * shaped like `table` — shared by the scoped import and the import census
  * (`stagedOntologyDiff`), so both read the file through the same statement.
- * `uncompressed` is a regex-screened, confined path (psql cannot interpolate
- * inside a `\copy` argument).
+ * `uncompressed` is a regex-screened, confined path, quoted for psql's `\copy`
+ * lexer by pg_quote.psqlCopyFile (psql cannot interpolate inside it).
  */
 function stageCopyLines(table: string, uncompressed: string): string[] {
-	const columnsList = MATRIX_COPY_COLUMNS.map((column) => `"${column}"`).join(',');
+	const columnsList = MATRIX_COPY_COLUMNS.map(pgIdent).join(',');
 	return [
-		`CREATE TEMP TABLE dd_import_stage (LIKE "${table}" INCLUDING DEFAULTS) ON COMMIT DROP;`,
-		`\\copy dd_import_stage (${columnsList}) FROM '${uncompressed}'`,
+		`CREATE TEMP TABLE dd_import_stage (LIKE ${pgIdent(table)} INCLUDING DEFAULTS) ON COMMIT DROP;`,
+		`\\copy dd_import_stage (${columnsList}) FROM ${psqlCopyFile(uncompressed)}`,
 	];
 }
 
@@ -668,7 +794,7 @@ export async function importFromCopyFile(
 	}
 	const source = await uncompressedCopyFile(options.filePath);
 	if ('error' in source) {
-		response.errors.push(`decompress failed: ${source.error}`);
+		response.errors.push(source.error);
 		response.msg = 'Error. Failed to decompress file';
 		return response;
 	}
@@ -710,23 +836,23 @@ export async function importFromCopyFile(
 		// a duplication. The whole-table path (matrix_dd) has no single target tipo
 		// and keeps the direct COPY.
 		const uncompressed = source.path;
-		const columnsList = MATRIX_COPY_COLUMNS.map((column) => `"${column}"`).join(',');
+		const columnsList = MATRIX_COPY_COLUMNS.map(pgIdent).join(',');
 		const projected = MATRIX_COPY_COLUMNS.map((column) =>
-			column === 'section_tipo' ? `:'tipo'` : `"${column}"`,
+			column === 'section_tipo' ? `:'tipo'` : pgIdent(column),
 		).join(',');
 		const script = deleteTable
 			? [
 					'BEGIN;',
-					`DELETE FROM "${options.matrixTable}";`,
-					`\\copy "${options.matrixTable}" (${columnsList}) FROM '${uncompressed}'`,
+					`DELETE FROM ${pgIdent(options.matrixTable)};`,
+					`\\copy ${pgIdent(options.matrixTable)} (${columnsList}) FROM ${psqlCopyFile(uncompressed)}`,
 					'COMMIT;',
 					'',
 				].join('\n')
 			: [
 					'BEGIN;',
-					`DELETE FROM "${options.matrixTable}" WHERE section_tipo = :'tipo';`,
+					`DELETE FROM ${pgIdent(options.matrixTable)} WHERE section_tipo = :'tipo';`,
 					...stageCopyLines(options.matrixTable, uncompressed),
-					`INSERT INTO "${options.matrixTable}" (${columnsList}) SELECT ${projected} FROM dd_import_stage;`,
+					`INSERT INTO ${pgIdent(options.matrixTable)} (${columnsList}) SELECT ${projected} FROM dd_import_stage;`,
 					'COMMIT;',
 					'',
 				].join('\n');
@@ -743,7 +869,7 @@ export async function importFromCopyFile(
 			args.push('-f', scriptPath);
 			const run = await runPsql(conn, args);
 			if (run.exitCode !== 0) {
-				response.errors.push(`psql import failed: ${run.stderr.trim()}`);
+				response.errors.push(psqlImportIssue(run.stderr, options.filePath));
 				response.msg = 'Error. Failed to copy data from file';
 				return response;
 			}
@@ -754,7 +880,7 @@ export async function importFromCopyFile(
 		// -- sequence bump (PHP parity; non-fatal)
 		const setval = await runPsqlScript(
 			conn,
-			`SELECT setval('${options.matrixTable}_id_seq', (SELECT MAX(id) FROM "${options.matrixTable}")+1);`,
+			`SELECT setval(${pgLiteral(pgIdent(`${options.matrixTable}_id_seq`))}, (SELECT MAX(id) FROM ${pgIdent(options.matrixTable)})+1);`,
 		);
 		if (setval.exitCode !== 0) {
 			console.warn(`[data_io_import] sequence bump failed (non-fatal): ${setval.stderr.trim()}`);
@@ -865,8 +991,7 @@ export async function countRecordsBySectionTipo(
 	if (tipos.length === 0) return {};
 	const safeTables = tables.filter((table) => /^[a-z_]+$/.test(table));
 	if (!tipos.every(isSafeSectionTipo) || safeTables.length === 0) return null;
-	const array = (values: readonly string[]) =>
-		`ARRAY[${values.map((value) => `'${value}'`).join(',')}]::text[]`;
+	const array = (values: readonly string[]) => `ARRAY[${pgLiteralList(values)}]::text[]`;
 	const script = `BEGIN READ ONLY;
 SELECT coalesce(json_object_agg(tipo, n), '{}'::json) FROM (
   SELECT s.tipo, sum((xpath('/row/c/text()', query_to_xml(
@@ -899,7 +1024,7 @@ export async function consolidateSectionCounter(
 ): Promise<boolean> {
 	if (!isSafeSectionTipo(sectionTipo) || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(matrixTable))
 		return false;
-	// The already-validated tipo is inlined as a quoted literal (psql never
+	// The already-validated tipo is inlined as a pg_quote literal (psql never
 	// substitutes inside one) — no `-v tipo=` variable for a one-statement script.
 	// High-water mark, not MAX(live section_id) — see hierarchy_import and
 	// matrix_write.ts counterFloorExpression (P0-14): a counter row this CREATES
@@ -907,7 +1032,7 @@ export async function consolidateSectionCounter(
 	const sql = `INSERT INTO matrix_counter (tipo, value)
 SELECT live.section_tipo,
        GREATEST(live.max_id, COALESCE((SELECT MAX(tm.section_id) FROM matrix_time_machine tm WHERE tm.section_tipo = live.section_tipo), 0))
-  FROM (SELECT section_tipo, MAX(section_id) AS max_id FROM "${matrixTable}" WHERE section_tipo = '${sectionTipo}' GROUP BY section_tipo) live
+  FROM (SELECT section_tipo, MAX(section_id) AS max_id FROM ${pgIdent(matrixTable)} WHERE section_tipo = ${pgLiteral(sectionTipo)} GROUP BY section_tipo) live
 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter.value, EXCLUDED.value);`;
 	const run = await runPsqlScript(conn, sql);
 	return run.exitCode === 0;
@@ -973,14 +1098,14 @@ export async function normalizeOntologyTld(
 	//     component (its ontology5 term).
 	const statement = `WITH upd AS (
   UPDATE "matrix_ontology"
-     SET "string" = jsonb_set("string", '{${ONTOLOGY_TLD}}', '${item}'::jsonb)
-   WHERE section_tipo = '${sectionTipo}'
+     SET "string" = jsonb_set("string", '{${ONTOLOGY_TLD}}', ${pgLiteral(item)}::jsonb)
+   WHERE section_tipo = ${pgLiteral(sectionTipo)}
      AND jsonb_typeof("string") = 'object'
      AND EXISTS (
            SELECT 1 FROM jsonb_object_keys("string") AS k(key)
             WHERE k.key <> '${ONTOLOGY_TLD}'
          )
-     AND ("string"->'${ONTOLOGY_TLD}'->0->>'value') IS DISTINCT FROM '${tld}'
+     AND ("string"->'${ONTOLOGY_TLD}'->0->>'value') IS DISTINCT FROM ${pgLiteral(tld)}
   RETURNING 1
 ) SELECT count(*) FROM upd;`;
 	// runPsqlScript's `-X`: a server-side ~/.psqlrc (\timing, \pset …) prints banners

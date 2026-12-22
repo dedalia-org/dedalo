@@ -80,20 +80,28 @@ import {
 	readTranslationTemplates,
 } from '../../scripts/lib/ai_model_register.ts';
 import { checkTable, pinModel, runtimeModelFiles } from '../../scripts/pin_ai_models.ts';
-import { downloadModel, HUB_BASE } from '../../src/core/ai/model_fetch.ts';
-import { QUARANTINE_DIR, SHA256_HEX, verifiedDigest } from '../../src/core/ai/model_integrity.ts';
+import { QUARANTINE_DIR, SHA256_HEX } from '../../src/core/files/integrity.ts';
+import {
+	DB_BASENAME,
+	downloadCountryDb,
+	sidecarPath,
+	verifyCountryDb,
+} from '../../src/core/geoip/download.ts';
+import { verifiedCacheState } from '../../src/core/geoip/ensure.ts';
+import { downloadModel, HUB_BASE } from '../../src/core/model_store/model_fetch.ts';
+import { verifiedDigest } from '../../src/core/model_store/model_integrity.ts';
 import {
 	MANIFEST_FILE,
 	readManifest,
 	recordFileComplete,
-} from '../../src/core/ai/model_manifest.ts';
+} from '../../src/core/model_store/model_manifest.ts';
 import {
 	licenceProblems,
 	type PinTable,
 	pinnedRevision,
 	REVISION_HEX,
 	readPinTable,
-} from '../../src/core/ai/model_pins.ts';
+} from '../../src/core/model_store/model_pins.ts';
 import {
 	AI_MODEL_URL_PREFIX,
 	knownDigestFor,
@@ -102,14 +110,7 @@ import {
 	modelState,
 	resolveModelPath,
 	serveModelRequest,
-} from '../../src/core/ai/model_store.ts';
-import {
-	DB_BASENAME,
-	downloadCountryDb,
-	sidecarPath,
-	verifyCountryDb,
-} from '../../src/core/geoip/download.ts';
-import { verifiedCacheState } from '../../src/core/geoip/ensure.ts';
+} from '../../src/core/model_store/model_store.ts';
 import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
 
 const sha256 = (bytes: string | Uint8Array): string =>

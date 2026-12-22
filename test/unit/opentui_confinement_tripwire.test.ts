@@ -43,7 +43,11 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { openFullScreen, type TuiOptions } from '../../src/core/install/tui_loader.ts';
+import {
+	fullScreenFailure,
+	openFullScreen,
+	type TuiOptions,
+} from '../../src/core/install/tui_loader.ts';
 import {
 	directImports,
 	REPO_ROOT,
@@ -290,11 +294,11 @@ describe('the loader falls back, never throws (e)', () => {
 		version: 'x',
 	} as TuiOptions;
 
-	test('a failed import: plain, the first line of the reason', async () => {
-		expect(await openFullScreen(options, () => Promise.reject(new Error('x\nsecond')))).toEqual({
-			kind: 'plain',
-			reason: 'x',
-		});
+	test('a failed import: plain, the cause carried; its reason is the first line', async () => {
+		const cause = new Error('x\nsecond');
+		const opened = await openFullScreen(options, () => Promise.reject(cause));
+		expect(opened).toEqual({ kind: 'plain', cause });
+		expect(fullScreenFailure(cause)).toBe('x');
 	});
 
 	test('a UI whose opening throws (the native library missing): plain', async () => {
@@ -303,6 +307,9 @@ describe('the loader falls back, never throws (e)', () => {
 				throw new Error('Failed to load native library \x1b[31mlibopentui\x1b[0m');
 			},
 		}));
-		expect(opened).toEqual({ kind: 'plain', reason: 'Failed to load native library libopentui' });
+		expect(opened.kind).toBe('plain');
+		expect(fullScreenFailure((opened as { cause: unknown }).cause)).toBe(
+			'Failed to load native library libopentui',
+		);
 	});
 });

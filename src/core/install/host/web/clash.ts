@@ -16,7 +16,7 @@
  * lines).
  */
 
-import { trimEndChars } from '../../../concepts/linear_text.ts';
+import { trimEndChars } from '../../../../config/linear_text.ts';
 import { lineTerminatorFrom, semicolonDirectiveValues } from '../../text_scan.ts';
 
 export interface SiteTuple {

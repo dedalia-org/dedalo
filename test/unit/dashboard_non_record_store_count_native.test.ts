@@ -33,7 +33,7 @@ const COUNTABLE_SECTION = 'dd542';
 
 test('dd15 declares matrix_time_machine, which is NOT a matrix record table', async () => {
 	const table = await getMatrixTableFromTipo(TM_SECTION);
-	expect(table).toBe('matrix_time_machine');
+	expect<unknown>(table).toBe('matrix_time_machine');
 	expect(isMatrixTable(table as string)).toBe(false);
 });
 

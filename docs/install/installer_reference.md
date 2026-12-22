@@ -1583,7 +1583,12 @@ sha256 must equal `--release-sha256` — the 64 hexadecimal digits, never the
 address of the `.sha256` file (see [Get Dédalo](index.md#get-dedalo); there is
 no "confirm on the terminal" instead); Bun at the release's pin, its zip checked against the release's
 committed `.bun-sha256` and Bun's own `SHASUMS256.txt` (both must agree), cached
-and re-hashed on every reuse; the installer's dependencies; then
+and re-hashed on every reuse (`--offline-bun <zip>` brings it instead of a
+download — given empty, it is refused, never replaced by a download); the
+installer's dependencies — `bun install --frozen-lockfile --production` on
+every run, so a `node_modules` that an interrupted install left half-filled is
+completed and a whole one is left as it is (Bun checks it against the lockfile;
+a developer's devDependencies are not removed); then
 `exec bun scripts/install.ts <your arguments>` — your arguments and your
 terminal reach the installer unchanged. Exit `3` is a refusal of the bootstrap
 itself: an unsupported kernel or CPU, a musl libc, a release whose sha256 does
@@ -1600,7 +1605,13 @@ Under `sudo` the bootstrap keeps root out of your files:
 - In a checkout that is not root's, the installer's dependencies are installed
   **by the checkout's owner** (`runuser`), with a root-owned `0755` copy of the
   verified Bun (`/var/lib/dedalo-install/bun-shared/<pin>/bun`) — root never
-  writes in your checkout.
+  writes in your checkout. That install receives **none of root's environment**
+  (`env -i`): a fixed `PATH`, the owner's own `HOME`, and only these variables
+  when they are set — `LANG`, `LC_ALL`, `NO_COLOR`, `FORCE_COLOR`, the proxy
+  variables (`http_proxy`, `https_proxy`, `no_proxy` and their upper-case
+  forms) and a CA bundle (`SSL_CERT_FILE`, `SSL_CERT_DIR`,
+  `NODE_EXTRA_CA_CERTS`). Anything else the registry needs belongs in the
+  owner's own Bun configuration.
 - In root's own tree (a staged `--release`), Bun's package cache goes to
   `/var/lib/dedalo-install/bun-install-cache`, never `/root/.bun`.
 

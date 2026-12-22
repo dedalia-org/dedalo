@@ -254,6 +254,7 @@ export async function authorizeRow(
 		);
 	} catch (error) {
 		if (!isDedaloError(error)) throw error;
+		// swallow:probe record authorization refusal reported as row skip reason
 		if (error.code === 'perm.out_of_scope') return 'out of the user scope';
 		// the door's membership law (step 4b): the sentence is built HERE from the
 		// tipos this tool holds — an operator-disclosure publicMessage is never

@@ -118,6 +118,27 @@ function comparableItem(item: Record<string, unknown>): Record<string, unknown> 
 	};
 }
 
+/**
+ * The banked coverage gap (P3-13): PHP data-item fields the TS read does not emit
+ * for the item at the same address, measured against the frozen store. The
+ * hand-written "known fields" list this replaced named all five as modelled;
+ * measured, TS emits none of them on these items.
+ */
+const UNMODELED_ITEM_FIELDS: readonly string[] = [
+	'debug_dataframe',
+	'debug_label',
+	'debug_model',
+	'fallback_value',
+	'parent_section_id',
+];
+
+/** A data item's address: the identity both engines emit it under. */
+function itemAddress(item: Record<string, unknown>): string {
+	return [item.tipo, item.section_tipo, item.section_id, item.from_component_tipo ?? '']
+		.map(String)
+		.join('|');
+}
+
 describe.if(hasPhpCredentials())(
 	'read pipeline differential: TS vs live PHP (Phase 4 gate v0)',
 	() => {
@@ -269,40 +290,28 @@ describe.if(hasPhpCredentials())(
 			expect(longText.entries?.[0]?.value.includes('...</p>')).toBe(false);
 		}, 30000);
 
-		test('PHP-only fields are surfaced, not silently ignored (coverage ledger)', () => {
-			const knownFields = new Set([
-				'tipo',
-				'section_tipo',
-				'section_id',
-				'mode',
-				'lang',
-				'from_component_tipo',
-				'entries',
-				'fallback_value',
-				'row_section_id',
-				'parent_tipo',
-				'parent_section_id',
-				'pagination',
-				'counter',
-				'transliterate_value',
-				'debug_model',
-				'debug_label',
-				'debug_dataframe',
-				'typo',
-				'literal',
-			]);
-			const unknownFields = new Set<string>();
+		test('coverage ledger: the PHP data-item fields TS does not emit are exactly the banked gap', () => {
+			// MEASURED, not claimed (P3-13): each PHP item is paired with the TS item
+			// at the same address, and a field counts as emitted only when that TS
+			// item carries it. The PHP side is the frozen store, so the gap grows only
+			// by a TS regression and shrinks only by modelling a field — both move
+			// UNMODELED_ITEM_FIELDS in the same commit.
+			const tsByAddress = new Map(tsData.slice(1).map((item) => [itemAddress(item), item]));
+			const missing = new Set<string>();
 			for (const item of phpData.slice(1)) {
+				const tsItem = tsByAddress.get(itemAddress(item));
+				if (tsItem === undefined) {
+					missing.add(`<item ${itemAddress(item)}>`);
+					continue;
+				}
 				for (const field of Object.keys(item)) {
-					if (!knownFields.has(field)) unknownFields.add(field);
+					if (!(field in tsItem)) missing.add(field);
 				}
 			}
-			if (unknownFields.size > 0) {
-				console.warn(
-					`[UNCOVERED] PHP data-item fields not yet modeled: ${[...unknownFields].join(', ')}`,
-				);
-			}
-			expect(true).toBe(true); // ledger test never fails; it reports
+			expect(
+				[...missing].sort(),
+				'PHP data-item fields TS does not emit moved: a NEW entry is a TS regression (restore it); a REMOVED one is now modelled (drop it from UNMODELED_ITEM_FIELDS)',
+			).toEqual([...UNMODELED_ITEM_FIELDS]);
 		});
 	},
 );

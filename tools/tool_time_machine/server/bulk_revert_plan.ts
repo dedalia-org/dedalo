@@ -55,6 +55,7 @@ import { keyLaneLaw } from '../../../src/core/components/registry.ts';
 import { AUDIT_TIPOS } from '../../../src/core/concepts/section.ts';
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { TM_ROLE } from '../../../src/core/db/time_machine.ts';
+import { reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../../../src/core/ontology/resolver.ts';
 import {
 	resolveDataframeSlotTipos,
@@ -208,14 +209,19 @@ export interface Unplanned {
 	detail: string;
 }
 
-/** A model lookup that THREW, kept per tipo: its text, for the log. */
+/** A model lookup that THREW, kept per tipo: its logged sentence (loggedDetail). */
 interface FailedModel {
 	failed: string;
 }
 
-/** The text of a thrown value, for the LOG. */
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+/**
+ * A thrown value the plan keeps as an Unplanned `detail` (P2-23): the value goes
+ * to the SERVER LOG here, with the request id; the plan keeps the error system's
+ * sentence for the revert's own log line — never the value's text, so nothing
+ * of it can become data downstream.
+ */
+function loggedDetail(error: unknown): string {
+	return reportIssue(error, { subsystem: 'tool_time_machine' }).message;
 }
 
 /** The model of a tipo, memoized per plan; a throw is kept as its text. */
@@ -227,7 +233,7 @@ async function modelOf(
 		try {
 			models.set(tipo, await getModelByTipo(tipo));
 		} catch (error) {
-			models.set(tipo, { failed: errorText(error) });
+			models.set(tipo, { failed: loggedDetail(error) });
 		}
 	}
 	return models.get(tipo) ?? null;
@@ -317,16 +323,22 @@ async function slottedAddresses(keys: readonly RevertKey[]): Promise<Set<string>
  * carries a frame. Resolved here, from the ontology and the rows — no column
  * marks a composed row. A slot key is never one.
  */
+async function resolveSlotTiposOrNull(tipo: string): Promise<string[] | null> {
+	try {
+		return await resolveDataframeSlotTipos(tipo);
+	} catch {
+		// swallow:probe unresolvable dataframe slots return null
+		return null;
+	}
+}
+
 async function isSlottedMainKey(key: RevertKey): Promise<boolean> {
 	if (key.model === DATAFRAME_MODEL) return false;
 	if (key.rows.some((row) => splitComposed(row.data).frames.length > 0)) return true;
-	try {
-		return (await resolveDataframeSlotTipos(key.tipo)).length > 0;
-	} catch {
-		// Unresolvable slots: attachSlots reports an exact key `failed`; a
-		// legacy key stays a unit of its own and fails in its own plan.
-		return key.exact;
-	}
+	const slots = await resolveSlotTiposOrNull(key.tipo);
+	// Unresolvable slots: attachSlots reports an exact key `failed`; a
+	// legacy key stays a unit of its own and fails in its own plan.
+	return slots === null ? key.exact : slots.length > 0;
 }
 
 /** The slot tipos a row's frames name (`from_component_tipo`), in first-seen order. */
@@ -385,7 +397,7 @@ async function attachSlots(unit: RevertUnit, unplanned: Unplanned[]): Promise<bo
 		unplanned.push({
 			sectionTipo: key.sectionTipo,
 			sectionId: key.sectionId,
-			detail: errorText(error),
+			detail: loggedDetail(error),
 		});
 		return false;
 	}

@@ -36,13 +36,52 @@
  */
 
 import { config } from '../../../config/config.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
+import { requireDoorSuperuser } from '../../update/door_class.ts';
 import { refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /** Accounts examined per `migrate` request unless the caller asks for fewer. */
 export const LEGACY_PASSWORDS_BATCH = 25;
 /** A typed key longer than this is no v6 define. */
 const KEY_MAX_LENGTH = 1024;
+/** SEC7-059: dry-run key-guessing throttle (per sliding window, process-wide). */
+const LEGACY_DRY_RUN_WINDOW_MS = 60_000;
+const LEGACY_DRY_RUN_MAX_ATTEMPTS = 5;
+
+let legacyMigrateInFlight = false;
+const legacyDryRunAttempts: number[] = [];
+
+/** Test helper: clear the single-flight and dry-run throttle state between unit tests. */
+function resetLegacyPasswordsThrottleForTest(): void {
+	legacyMigrateInFlight = false;
+	legacyDryRunAttempts.length = 0;
+}
+
+export const __test = { resetLegacyPasswordsThrottleForTest };
+
+function admitLegacyMigrate(execute: boolean): void {
+	if (legacyMigrateInFlight) {
+		throw new DedaloError('rate.limited', {
+			publicMessage:
+				'A password migration check or run is already in progress. Wait for it to finish and try again.',
+		});
+	}
+	if (!execute) {
+		const cutoff = Date.now() - LEGACY_DRY_RUN_WINDOW_MS;
+		while (legacyDryRunAttempts.length > 0 && (legacyDryRunAttempts[0] as number) <= cutoff) {
+			legacyDryRunAttempts.shift();
+		}
+		if (legacyDryRunAttempts.length >= LEGACY_DRY_RUN_MAX_ATTEMPTS) {
+			throw new DedaloError('rate.limited', {
+				publicMessage:
+					'Too many legacy password check attempts in the last minute. Wait before trying again.',
+			});
+		}
+		legacyDryRunAttempts.push(Date.now());
+	}
+	legacyMigrateInFlight = true;
+}
 
 /** One optional key option: a non-empty string, or absent (→ the default). */
 function keyOption(options: Record<string, unknown>, name: string): string | undefined {
@@ -114,6 +153,10 @@ async function legacyPasswordsMigrate(
 	options: Record<string, unknown>,
 	principal: Principal,
 ): Promise<WidgetResponse> {
+	// SEC7-059: v6 decryption key oracle and Argon2id migration door — superuser-only,
+	// single-flight, and rate-throttled for dry-runs.
+	requireDoorSuperuser('legacy_passwords.migrate', principal);
+	const execute = options.execute === true;
 	const { DEFAULT_INFORMATION } = await import('../../security/legacy_password.ts');
 	const { migrateLegacyPasswords } = await import('../../security/legacy_password_migration.ts');
 	const { recordLegacyPasswordAccounts } = await import('../../update/boot_state.ts');
@@ -135,12 +178,18 @@ async function legacyPasswordsMigrate(
 		host: hostFromClientIp(currentRequestContext()?.clientIp),
 		via: 'panel' as const,
 	};
-	const report = await migrateLegacyPasswords(material, actor, {
-		execute: options.execute === true,
-		limit,
-		...(after === undefined ? {} : { afterSectionId: after }),
-		...(runId === undefined ? {} : { runId }),
-	});
+	admitLegacyMigrate(execute);
+	let report: Awaited<ReturnType<typeof migrateLegacyPasswords>>;
+	try {
+		report = await migrateLegacyPasswords(material, actor, {
+			execute,
+			limit,
+			...(after === undefined ? {} : { afterSectionId: after }),
+			...(runId === undefined ? {} : { runId }),
+		});
+	} finally {
+		legacyMigrateInFlight = false;
+	}
 	recordLegacyPasswordAccounts(report.remaining);
 	return {
 		data: {

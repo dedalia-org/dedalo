@@ -919,9 +919,9 @@ async function resaveUnderRowLock(
 			return 'written';
 		});
 	} catch (error) {
-		if (error instanceof ResaveRefused) return { refused: error.reason };
-		if (sqlStateOf(error) === '55P03') return 'locked';
-		if (isDedaloError(error) && error.code === 'db.lock_timeout') return 'locked';
+		if (error instanceof ResaveRefused) return { refused: error.reason }; // swallow:probe resave refusal returns typed outcome
+		if (sqlStateOf(error) === '55P03') return 'locked'; // swallow:probe postgres lock timeout returns locked outcome
+		if (isDedaloError(error) && error.code === 'db.lock_timeout') return 'locked'; // swallow:probe typed lock timeout returns locked outcome
 		throw error;
 	}
 }

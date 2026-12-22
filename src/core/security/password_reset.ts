@@ -46,7 +46,8 @@
  *   - a refused CONFIRM → 'LOG IN', actor ANONYMOUS_USER_ID, `result:'reset_denied'`
  *     + the refusal code (a code-guessing run is visible like failed logins);
  *   - a successful CONFIRM → 'SAVE' on dd133, actor = the account (it reset its own
- *     password), like root_password_reset's operator row.
+ *     password), like root_password_reset's operator row, with `notice` = what became of
+ *     the "your password was changed" email (sent / no_address / failed — P2-20).
  * The sessions it ends are logged by the revocation seam (revocation.ts).
  * Never the code, never the new password.
  */
@@ -56,9 +57,12 @@ import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { isJsonbStorableText } from '../db/json_codec.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
+import { saveComponentData } from '../section/record/save_component.ts';
 import { ARGON2_OPTIONS } from './argon2_params.ts';
 import { LOGIN_ACTIVITY_TIPO, normalizeTiming } from './auth.ts';
+import { isValidName } from './name_grammar.ts';
 import { verifyStoredPassword } from './password_hash.ts';
 import { passwordPolicyFailure } from './password_policy.ts';
 import { revokeAccountAccess } from './revocation.ts';
@@ -122,7 +126,7 @@ function generateCode(): string {
 }
 
 function isValidResetId(resetId: string): boolean {
-	return /^[0-9a-f]{32}$/.test(resetId);
+	return isValidName('hex32', resetId);
 }
 
 /** Recovery-code email body — free of any account identifier (PHP-verbatim). */
@@ -247,6 +251,24 @@ function isRecoverableIdentifier(trimmed: string): boolean {
 	return trimmed.length >= 2 && isCanonicalRecoveryIdentifier(trimmed);
 }
 
+/** Fire-and-forget activity row for a password reset request (never on the response path). */
+function answerResetRequest(
+	trimmed: string,
+	clientIp: string,
+	response: RequestResetResponse,
+	cause: string,
+	userId?: number,
+): RequestResetResponse {
+	void logResetActivity('LOG IN', null, clientIp, {
+		msg: 'Password reset requested',
+		result: 'reset_requested',
+		cause,
+		username: trimmed,
+		...(userId === undefined ? {} : { user_id: userId }),
+	});
+	return response;
+}
+
 /**
  * Step 1: resolve the identifier, store a one-time code (hash only) and email
  * it. ALWAYS returns the same generic response so the caller cannot tell
@@ -265,18 +287,9 @@ export async function requestPasswordReset(
 		msg: 'If an account matches, a recovery code has been sent to its email address.',
 		reset_id: resetId,
 	};
-	// Every path answers through here: the same response, plus its activity row
-	// (fire-and-forget — never on the response path, see the module header).
-	const answer = (cause: string, userId?: number): RequestResetResponse => {
-		void logResetActivity('LOG IN', null, clientIp, {
-			msg: 'Password reset requested',
-			result: 'reset_requested',
-			cause,
-			username: trimmed,
-			...(userId === undefined ? {} : { user_id: userId }),
-		});
-		return response;
-	};
+	// Every path answers through here: the same response, plus its activity row.
+	const answer = (cause: string, userId?: number): RequestResetResponse =>
+		answerResetRequest(trimmed, clientIp, response, cause, userId);
 
 	// SOURCE FIRST (RC deep RCX-137): a source-global bucket, checked before any
 	// identifier bucket and before any Argon2. Rotating the identifier minted a
@@ -290,8 +303,9 @@ export async function requestPasswordReset(
 			{ key: sourceThrottleKey('pwreset_req', clientIp), max: LOGIN_SOURCE_MAX_ATTEMPTS },
 		])
 	) {
+		// SEC7-066: suppress unthrottled matrix_activity flood once the source bucket is locked.
 		console.error('[password_reset] request throttled (source)');
-		return answer('throttled_source');
+		return response;
 	}
 
 	// Too short to be a real username or email → no-op. So is a spelling with no
@@ -339,19 +353,8 @@ export async function requestPasswordReset(
 	// Generate + store the code (only its Argon2id digest is persisted).
 	const code = generateCode();
 	const ttlSeconds = readNumber('DEDALO_PWRESET_CODE_TTL');
-	try {
-		storePasswordReset(
-			resetId,
-			resolved.userId,
-			await Bun.password.hash(code, ARGON2_OPTIONS),
-			ttlSeconds,
-		);
-	} catch (error) {
-		// Storage unavailable: behave as a no-op (never send a code the confirm
-		// step could not verify).
-		console.error('[password_reset] could not persist reset entry:', error);
-		return answer('storage_unavailable', resolved.userId);
-	}
+	const stored = await persistResetEntry(resetId, resolved.userId, code, ttlSeconds);
+	if (stored === null) return answer('storage_unavailable', resolved.userId);
 
 	// OPS-05 (2026-07-28 audit): send the mail OFF the response path
 	// (fire-and-forget). Awaiting the SMTP round-trip made the HIT path observably
@@ -369,11 +372,29 @@ export async function requestPasswordReset(
 				console.error('[password_reset] mailer failed:', mailResult.code ?? 'unknown');
 			}
 		})
-		.catch((error) => console.error('[password_reset] mailer threw:', error));
+		.catch((error) => reportDegraded('password_reset', 'mailer_threw', error));
 
 	console.warn(`[password_reset] recovery code issued for user_id=${resolved.userId}`);
 
 	return answer('code_issued', resolved.userId);
+}
+
+/** Hash and persist the reset entry; null reports storage failure (no email sent). */
+async function persistResetEntry(
+	resetId: string,
+	userId: number,
+	code: string,
+	ttlSeconds: number,
+): Promise<true | null> {
+	try {
+		storePasswordReset(resetId, userId, await Bun.password.hash(code, ARGON2_OPTIONS), ttlSeconds);
+		return true;
+	} catch (error) {
+		// Storage unavailable: behave as a no-op (never send a code the confirm
+		// step could not verify).
+		reportDegraded('password_reset', 'store_reset_failed', error);
+		return null;
+	}
 }
 
 /** Write the new password through the ONE write engine: saveComponentData
@@ -381,9 +402,20 @@ export async function requestPasswordReset(
  * S1-02 row lock and appends the TM audit row. The modification is attributed
  * to the user themself (PHP parity — they are resetting their own password). */
 async function resetUserPassword(userId: number, plaintext: string): Promise<boolean> {
+	const result = await saveResetPassword(userId, plaintext);
+	if (result === null) return false;
+	if (!result.ok) {
+		console.error(`[password_reset] save failed for user_id=${userId}: ${result.message}`);
+	}
+	return result.ok;
+}
+
+async function saveResetPassword(
+	userId: number,
+	plaintext: string,
+): Promise<{ ok: boolean; message: string } | null> {
 	try {
-		const { saveComponentData } = await import('../section/record/save_component.ts');
-		const result = await saveComponentData({
+		return await saveComponentData({
 			componentTipo: PASSWORD_COMPONENT,
 			sectionTipo: USERS_SECTION_TIPO,
 			sectionId: userId,
@@ -391,34 +423,46 @@ async function resetUserPassword(userId: number, plaintext: string): Promise<boo
 			changedData: [{ action: 'set_data', value: [{ id: 1, value: plaintext, lang: 'lg-nolan' }] }],
 			userId,
 		});
-		if (!result.ok) {
-			console.error(`[password_reset] save failed for user_id=${userId}: ${result.message}`);
-		}
-		return result.ok;
 	} catch (error) {
-		console.error(`[password_reset] save threw for user_id=${userId}:`, error);
-		return false;
+		reportDegraded('password_reset', 'password_save_failed', error);
+		return null;
 	}
 }
 
-/** Best-effort "your password was changed" notice; failures logged, swallowed. */
-async function sendPasswordChangedNotice(userId: number): Promise<void> {
-	const rows = (await sql.unsafe(
-		`SELECT section_id, string, relation FROM matrix_users
-		 WHERE section_tipo = $1 AND section_id = $2`,
-		[USERS_SECTION_TIPO, userId],
-	)) as UserRow[];
-	const row = rows[0];
-	if (row === undefined) return;
-	const email = userEmail(row);
-	if (email === null) return;
-	const mailResult = await sendMail({
-		to: email,
-		subject: 'Your Dédalo password was changed',
-		bodyText: buildPasswordChangedBody(),
-	});
-	if (!mailResult.ok) {
-		console.error('[password_reset] notice email failed:', mailResult.code ?? 'unknown');
+/** What became of the "your password was changed" notice — recorded in the SAVE row. */
+type PasswordChangedNotice = 'sent' | 'no_address' | 'failed';
+
+/**
+ * The "your password was changed" notice, AFTER the reset completed (P2-20). It never
+ * throws: the password is already changed, so a failure here (the account read, the mailer)
+ * must not turn the confirm into a refusal — it used to, logging `reset_denied` for a reset
+ * that had happened. Its outcome is the answer, and the audit row records it.
+ */
+async function sendPasswordChangedNotice(userId: number): Promise<PasswordChangedNotice> {
+	return (await attemptPasswordChangedNotice(userId)) ?? 'failed';
+}
+
+/** One attempt at the notice: its outcome, or null when it threw (counted, logged). */
+async function attemptPasswordChangedNotice(userId: number): Promise<PasswordChangedNotice | null> {
+	try {
+		const rows = (await sql.unsafe(
+			`SELECT section_id, string, relation FROM matrix_users
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[USERS_SECTION_TIPO, userId],
+		)) as UserRow[];
+		const email = rows[0] === undefined ? null : userEmail(rows[0]);
+		if (email === null) return 'no_address';
+		const mailResult = await sendMail({
+			to: email,
+			subject: 'Your Dédalo password was changed',
+			bodyText: buildPasswordChangedBody(),
+		});
+		if (mailResult.ok) return 'sent';
+		reportDegraded('password_reset', 'changed_notice', mailResult.code ?? 'unknown');
+		return 'failed';
+	} catch (error) {
+		reportDegraded('password_reset', 'changed_notice', error);
+		return null;
 	}
 }
 
@@ -452,24 +496,24 @@ function tooManyAttempts(): never {
 }
 
 /**
- * Everything a confirm checks BEFORE it spends an attempt: the id's shape, a
- * live entry (an expired one is cleaned up), and the new password against the
- * engine's ONE policy (password_policy.ts) — a weak password is the user's own
- * input problem, not a wrong-code guess; its rule rides as a log-only
- * coordinate, the client renders the label.
+ * Everything a confirm checks BEFORE it spends an attempt: the id's shape, the
+ * new password against the engine's ONE policy (password_policy.ts) — checked
+ * BEFORE loadPasswordReset so an invalid/expired resetId cannot be distinguished
+ * from a live one via `weak_password` (SEC7-018) — and then a live entry (an
+ * expired one is cleaned up).
  */
 function assertConfirmable(resetId: string, newPassword: string): void {
 	if (!isValidResetId(resetId)) invalidOrExpired();
-	const pending = loadPasswordReset(resetId);
-	if (pending === null || pending.expires < Math.floor(Date.now() / 1000)) {
-		deletePasswordReset(resetId);
-		invalidOrExpired();
-	}
 	const brokenRule = passwordPolicyFailure(newPassword);
 	if (brokenRule !== null) {
 		throw new DedaloError('password_reset.weak_password', {
 			coordinates: { rule: brokenRule },
 		});
+	}
+	const pending = loadPasswordReset(resetId);
+	if (pending === null || pending.expires < Math.floor(Date.now() / 1000)) {
+		deletePasswordReset(resetId);
+		invalidOrExpired();
 	}
 }
 
@@ -484,15 +528,9 @@ function assertConfirmable(resetId: string, newPassword: string): void {
 async function verifyReservedCode(
 	resetId: string,
 	code: string,
-	clientIp: string,
+	throttleKey: string,
+	sourceKey: string | null,
 ): Promise<{ entry: PasswordResetEntry; throttleKey: string; sourceKey: string | null }> {
-	const throttleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
-	const sourceKey = sourceThrottleKey('pwreset_verify', clientIp); // null: no address (RCY-161)
-	const reserved = reserveAttempts([
-		{ key: sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
-		{ key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
-	]);
-	if (!reserved) tooManyAttempts();
 	const maxAttempts = readNumber('DEDALO_PWRESET_MAX_ATTEMPTS');
 	const entry = reservePasswordResetAttempt(resetId, maxAttempts);
 	if (entry === null) {
@@ -530,18 +568,25 @@ export async function confirmPasswordReset(
 	try {
 		userId = await resetPasswordWithCode(resetId, code, newPassword, clientIp);
 	} catch (error) {
-		await logResetActivity('LOG IN', null, clientIp, {
-			msg: 'Password reset refused',
-			result: 'reset_denied',
-			cause: isDedaloError(error) ? error.code : 'internal',
-		});
+		// SEC7-066: do not amplify matrix_activity rows when already throttled.
+		const code = isDedaloError(error) ? error.code : 'internal';
+		if (code !== 'password_reset.too_many_attempts') {
+			await logResetActivity('LOG IN', null, clientIp, {
+				msg: 'Password reset refused',
+				result: 'reset_denied',
+				cause: code,
+			});
+		}
 		throw error;
 	}
+	// The reset is DONE: the notice cannot change that, only say whether the owner was told.
+	const notice = await sendPasswordChangedNotice(userId);
 	await logResetActivity('SAVE', userId, clientIp, {
 		msg: 'Password reset with an emailed recovery code',
 		action: 'password_reset',
 		section_tipo: USERS_SECTION_TIPO,
 		section_id: userId,
+		notice,
 	});
 	return { msg: 'Your password has been updated. You can now log in.' };
 }
@@ -553,8 +598,25 @@ async function resetPasswordWithCode(
 	newPassword: string,
 	clientIp: string,
 ): Promise<number> {
+	// SEC7-018: throttle BEFORE assertConfirmable so confirm probes cannot bypass
+	// source/id rate limits, and check password policy before loading resetId.
+	const preThrottleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
+	const preSourceKey = sourceThrottleKey('pwreset_verify', clientIp);
+	if (
+		!reserveAttempts([
+			{ key: preSourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
+			{ key: preThrottleKey, max: LOGIN_MAX_ATTEMPTS },
+		])
+	) {
+		tooManyAttempts();
+	}
 	assertConfirmable(resetId, newPassword);
-	const { entry, throttleKey, sourceKey } = await verifyReservedCode(resetId, code, clientIp);
+	const { entry, throttleKey, sourceKey } = await verifyReservedCode(
+		resetId,
+		code,
+		preThrottleKey,
+		preSourceKey,
+	);
 	// The ONE request that consumes the row writes; a match whose entry another
 	// request burnt meanwhile (the cap, a revocation) writes nothing.
 	if (!consumePasswordReset(resetId)) invalidOrExpired();
@@ -600,9 +662,8 @@ async function resetPasswordWithCode(
 	// idempotent and covers the case where that write reported ok:false.)
 	revokeAccountAccess(entry.userId, 'password reset', { keepActingSession: false });
 
-	// Notify the account owner so an unauthorized reset is noticed. Best-effort.
-	await sendPasswordChangedNotice(entry.userId);
-
+	// The owner's notice is sent by the caller, AFTER this returns: a failure inside this
+	// function is a refusal, and the notice's never is (P2-20).
 	return entry.userId;
 }
 

@@ -47,7 +47,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { interruptLine } from '../../src/core/install/executor.ts';
-import { keptAnswersLines, withKeptAnswers } from '../../src/core/install/front_end.ts';
+import {
+	keptAnswersLines,
+	withKeptAnswers,
+	writeAnswersFile,
+} from '../../src/core/install/front_end.ts';
 import { instanceTakenSentence } from '../../src/core/install/host/production/identity_rules.ts';
 import { pendingStackFacts } from '../../src/core/install/host/stack/facts.ts';
 import { imageLabel } from '../../src/core/install/host/stack/image.ts';
@@ -206,6 +210,23 @@ describe('D2: what the run would refuse is said before yes, and a refusal keeps 
 			'KEPT',
 		]);
 		expect((await withKeptAnswers({ result: 'failed', hint: ['h'] }, keep)).hint).toEqual(['h']);
+	});
+
+	test('P2-23: an answers file that cannot be written says path + errno, never the fs text', () => {
+		const plan = buildInstallPlan({
+			route: 'docker',
+			entity: 'museo',
+			server_name: 'x.example.org',
+		});
+		const dir = mkdtempSync(join(tmpdir(), 'dd-answers-unwritable-'));
+		try {
+			const path = join(dir, 'no_such_dir', 'answers.json');
+			const refusal = writeAnswersFile(path, plan.answers);
+			expect(refusal).toBe(`--write-answers: ${path}: could not be written (ENOENT)`);
+			expect(String(refusal)).not.toContain('no such file or directory');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('an image version not the installer’s is refused at the Image field', () => {

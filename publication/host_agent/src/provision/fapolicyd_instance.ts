@@ -144,6 +144,7 @@ export function instanceRuntimeDirs(
 		// holding `current` and its version directories like the runtime copy's: the REAL directory is
 		// named, never `current` (coordinator ruling 2026-12-17) — a level not there yet is its own.
 		{ dir: layout.auditRotatorRoot, created: true },
+		{ dir: layout.rulesApplierRoot, created: true },
 		...(layout.web.nginxMap === 'conf_d'
 			? [{ dir: layout.host.mapRendererRoot, created: true }]
 			: []),

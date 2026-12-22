@@ -165,9 +165,9 @@ of confusion.
 | concept | model | module home | role |
 | --- | --- | --- | --- |
 | **section** | `section` | `src/core/concepts/section.ts` (pure contract) + `src/core/section/context.ts`, `buttons.ts`, `read.ts` (engine) | The *type* (the "table with logic"): instancing, record creation/duplication/deletion, the record's relation locators, permissions, children resolution. |
-| **section_record** | — | `src/core/concepts/section_record.ts` (contract) + `src/core/section_record/` (write chokepoint, virtual-record substitution) + `src/core/section/record/` (create/duplicate/delete/save engine) | One record **row**, addressed by `(section_tipo, section_id)` — read/write/delete/duplicate. |
+| **section_record** | — | `src/core/section_record/` (write chokepoint, virtual-record substitution) + `src/core/section/record/` (create/duplicate/delete/save engine) | One record **row**, addressed by `(section_tipo, section_id)` — read/write/delete/duplicate. |
 | **[`section_group`](section_group.md) / [`section_tab`](section_tab.md)** | `section_group`, `section_tab` (+ legacy `section_group_div`, `tab`) | `GROUPER_MODELS` / `isGrouperModel()` in `src/core/concepts/section.ts`; stamped generically as context `type: 'grouper'` in `src/core/resolve/structure_context.ts` | Pure **layout groupers**: child nodes of a section under which components are visually grouped. They carry no data and no tools. |
-| **sections** (plural) | — | `src/core/concepts/sections.ts` (envelope contract) + `src/core/section/read.ts` (`readSection`, `readSectionRows`, `deriveSectionDdoMap`) | The multi-record loader: given an SQO, resolves and returns many section records at once (list views, portals). |
+| **sections** (plural) | — | `src/core/section/read.ts` (`readSection`, `readSectionRows`, `deriveSectionDdoMap`) | The multi-record loader: given an SQO, resolves and returns many section records at once (list views, portals). |
 
 !!! info "Per-page reference docs"
     This page is the conceptual overview. Each concept has its own reference:
@@ -257,7 +257,7 @@ the `data`-column metadata (`buildRecordMetadata`), the created-by-user locator
 under `dd200` and the creation date under `dd199` — and inserts the row through
 the atomic counter allocator (`insertMatrixRecordWithCounter`,
 `src/core/db/matrix_write.ts`). The `create` action handler
-(`src/core/api/handlers/dd_core_api.ts`) is the gate: it requires
+(`src/core/api/handlers/dd_core_api/create.ts`) is the gate: it requires
 `getSectionPermissions(principal, sectionTipo) >= 2` before allocating, and
 refuses a write to an area. Because the `Activity` section is one of the
 `CONSULTATION_ONLY_SECTIONS` (`src/core/concepts/section.ts`, = {`dd15`, `dd542`}),

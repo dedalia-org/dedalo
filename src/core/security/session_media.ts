@@ -40,6 +40,7 @@
  */
 
 import { config } from '../../config/config.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	dropAuthMarker,
 	layAuthMarker,
@@ -288,7 +289,7 @@ export function startExpiredSessionSweeper(): void {
 		} catch (error) {
 			// Never fatal: a failed sweep leaves the previous state, and getSession
 			// still refuses every session this would have collected.
-			console.error('[session] periodic expired-session sweep failed:', error);
+			reportDegraded('session', 'expired_sweep_failed', error);
 		}
 	};
 	sweepTimer = setInterval(sweep, SWEEP_INTERVAL_MS);

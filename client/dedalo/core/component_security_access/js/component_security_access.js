@@ -72,7 +72,7 @@
 	import {render_edit_component_security_access} from './render_edit_component_security_access.js'
 	import {render_list_component_security_access} from './render_list_component_security_access.js'
 	import {render_search_component_security_access} from './render_search_component_security_access.js'
-	import {response_data} from '../../common/js/api_error.js'
+	import {request_failed, request_skipped, response_data} from '../../common/js/api_error.js'
 
 
 
@@ -687,8 +687,9 @@ component_security_access.prototype.save_changes = async function() {
 			refresh			: false
 		})
 
-	// the saved state is the new baseline
-		if (result) {
+	// the saved state is the new baseline — only when the server stored it (a
+	// refused save is an envelope too: it used to pass this test, Q8.1)
+		if (!request_failed(result) && !request_skipped(result)) {
 			self.set_saved_values()
 		}
 

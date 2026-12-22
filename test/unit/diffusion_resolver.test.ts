@@ -188,7 +188,8 @@ describe('end-to-end resolution of one real record', () => {
 		for (const batch of batches) {
 			for (const error of batch.errors) {
 				expect(error.fieldId.length).toBeGreaterThan(0);
-				expect(error.message).toContain('ledgered');
+				// P2-23: the registered sentence + code, never the thrown text
+				expect(error.message).toContain('(diffusion.unported_fn)');
 			}
 		}
 	});
@@ -238,8 +239,11 @@ describe('end-to-end resolution of one real record', () => {
 		// does not abort)…
 		const named = primary.errors.filter((error) => error.fieldId === victim.id);
 		expect(named.length).toBe(1);
-		// …it NAMES the missing fn and the affected column, and says the row was held…
-		expect(named[0]?.message).toContain('parser_future::thing');
+		// …it NAMES the affected column and says the row was held — by the registered
+		// sentence + code: the thrown text (which names the fn) goes to the server log
+		// only, never into a report any reader of the section sees (P2-23)…
+		expect(named[0]?.message).toStartWith('An unexpected error occurred (internal.unexpected)');
+		expect(named[0]?.message).not.toContain('parser_future::thing');
 		expect(named[0]?.message).toContain('row SKIPPED');
 		expect(named[0]?.columnName).toBe(victim.columnName);
 		// …and NO row is produced: no column lands empty over the published value…

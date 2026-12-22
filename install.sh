@@ -40,11 +40,16 @@
 #      the binary is unpacked from it afresh each run. Production's host steps
 #      install the instance runtime from this same verified zip;
 #   4. the installer's own dependencies (a release carries no node_modules):
-#      `bun install --frozen-lockfile --production --ignore-scripts`, only when
-#      the tree has none. Run as root in a checkout that is NOT root's (an
+#      `bun install --frozen-lockfile --production --ignore-scripts`, EVERY run —
+#      an existing node_modules is never trusted for existing (P3-12): one an
+#      interrupted install left half-filled is completed, a whole one is left as
+#      it is (Bun judges completeness against the lockfile, transitive packages
+#      included; a developer's devDependencies are not pruned). Run as root in a checkout that is NOT root's (an
 #      operator's clone), they are installed BY THAT CHECKOUT'S OWNER (runuser,
 #      a root-owned copy of the verified Bun it can run, in a new session with
-#      no descriptor of root's terminal — RCX-088): root never writes in
+#      no descriptor of root's terminal — RCX-088 — and NONE of root's
+#      environment: `env -i` with an allowlist, OWNER_ENV_NAMES — P2-5): root
+#      never writes in
 #      a user's tree (campaign 3 C3-24 — a root-owned node_modules the user
 #      could not `git clean`, and a 400 MB /root/.bun). Root installing into its
 #      own tree (a staged --release) keeps Bun's package cache under the cache
@@ -483,8 +488,9 @@ show_owner_output() {
 	rm -f "$1"
 }
 
-# install_deps <bun> <tree> <uid> <cache> <kernel> <pin>: the installer's dependencies, when
-# the tree has none — as the tree's owner (deps_user), or as this process with root's
+# install_deps <bun> <tree> <uid> <cache> <kernel> <pin>: the installer's dependencies, every
+# run (a node_modules that exists may be half-filled: Bun completes it, or changes nothing —
+# P3-12) — as the tree's owner (deps_user), or as this process with root's
 # package cache under <cache> (never /root/.bun).
 #
 # AS THE OWNER (RCX-088): an account this root process does not trust with its terminal. Its
@@ -494,31 +500,64 @@ show_owner_output() {
 # when it ended (show_owner_output). A file, never a pipe: a grandchild that kept a pipe open
 # would hold this bootstrap until it exits (RCY-201's class); one that keeps the file open
 # holds nothing of root's.
+#
+# NONE OF ROOT'S ENVIRONMENT (P2-5): `runuser` keeps the caller's environment, so root's —
+# a secret exported in the operator's shell, a BUN_*/NODE_* variable steering the install —
+# reached a process of an account root does not trust. The owner's install runs under
+# `env -i` with a fixed PATH, the owner's own HOME (its package cache, where the fapolicyd
+# rule file expects it) and only the names in OWNER_ENV_NAMES that are set: the plain mode's
+# colour switches, the locale, and what a host needs to REACH the registry (proxy, CA bundle).
 install_deps() {
-	[ -d "$2/node_modules" ] && return 0
 	say 'Installing the installer'"'"'s dependencies (bun install --frozen-lockfile --production)…'
 	_as=$(deps_user "$2" "$3" "$5") || exit 3
 	if [ -n "$_as" ]; then
 		require_tool runuser "to install the dependencies as $_as, the owner of $2"
 		require_tool setsid "to install the dependencies as $_as without root's terminal"
+		_home=$(getent passwd "$_as" | cut -d: -f6) || true
+		[ -n "$_home" ] || die "$_as has no home directory in the account database — Bun keeps its package cache there"
 		_run=$(shared_bun "$1" "$4" "$6") || exit 3
 		say "  as $_as (the owner of $2: root never writes in it; its output follows when it ends)"
 		_log=$4/deps-install.log
 		rm -f "$_log"
 		_rc=0
-		(cd "$2" && setsid -w runuser -u "$_as" -- "$_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET-}) \
-			</dev/null >"$_log" 2>&1 || _rc=$?
+		owner_bun_install "$2" "$_as" "$_home" "$_run" </dev/null >"$_log" 2>&1 || _rc=$?
 		show_owner_output "$_log"
 		[ "$_rc" = 0 ] || deps_failed
 		return 0
 	fi
 	if [ "$3" = 0 ]; then
-		(cd "$2" && BUN_INSTALL_CACHE_DIR="$4/bun-install-cache" "$1" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET-}) \
+		(cd "$2" && BUN_INSTALL_CACHE_DIR="$4/bun-install-cache" "$1" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET:+"$DEPS_QUIET"}) \
 			|| deps_failed
 		return 0
 	fi
-	(cd "$2" && "$1" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET-}) \
+	(cd "$2" && "$1" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET:+"$DEPS_QUIET"}) \
 		|| deps_failed
+}
+# DEPS_QUIET (P2-6) is `--no-progress` or empty — set by plain_colours only, initialised with the
+# arguments (never a value from the environment), and expanded as ${DEPS_QUIET:+"$DEPS_QUIET"}:
+# no word when empty, exactly ONE quoted word when set, never split into more.
+
+# The environment the checkout owner's install receives (P2-5): these names, when set — nothing
+# else of root's. A fixed PATH (never root's), the owner's HOME (install_deps).
+OWNER_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+OWNER_ENV_NAMES='LANG LC_ALL NO_COLOR FORCE_COLOR http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS'
+
+# owner_bun_install <tree> <account> <home> <bun>: the install in <tree> as <account>, in a new
+# session (RCX-088), under `env -i` with the allowlist ("$@": PATH, HOME, then each name of
+# OWNER_ENV_NAMES that is set). The names are this file's literals, so the eval reads a
+# variable — never runs a value.
+owner_bun_install() {
+	_ob_tree=$1
+	_ob_as=$2
+	_ob_run=$4
+	set -- PATH="$OWNER_PATH" HOME="$3"
+	_ob_set='' _ob_value=''
+	for _ob_name in $OWNER_ENV_NAMES; do
+		eval "_ob_set=\${$_ob_name+1}"
+		[ -z "$_ob_set" ] || { eval "_ob_value=\$$_ob_name"; set -- "$@" "$_ob_name=$_ob_value"; }
+	done
+	# SEC7-207: close inherited lock descriptors (fds 3-9) before running the owner's bun install.
+	(cd "$_ob_tree" && setsid -w runuser -u "$_ob_as" -- env -i "$@" "$_ob_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET:+"$DEPS_QUIET"} 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-)
 }
 
 # deps_failed: the dependency install failed — named as fapolicyd when it is running (its denial
@@ -663,8 +702,10 @@ fapolicyd_load() {
 				_polls=$((_polls + 1))
 				_now=$(fapolicyd_now_cs)
 				# the window is over: its time passed, the clock stepped back, or its polls are spent
-				[ "$_now" -ge "$_start" ] && [ $((_now - _start)) -lt $((FAPOLICYD_SHOW_S * 100)) ] &&
-					[ "$_polls" -le $((FAPOLICYD_SHOW_S * 4)) ] || break
+				if ! { [ "$_now" -ge "$_start" ] && [ $((_now - _start)) -lt $((FAPOLICYD_SHOW_S * 100)) ] &&
+					[ "$_polls" -le $((FAPOLICYD_SHOW_S * 4)) ]; }; then
+					break
+				fi
 				_rc=0
 				fapolicyd_reads || _rc=$?
 				_seen=$(fapolicyd_seen "$_rc")
@@ -1109,8 +1150,11 @@ bun_config() {
 RELEASE='' RELEASE_SHA='' OFFLINE_BUN='' OFFLINE_SUMS='' MIRROR=''
 # Whether each release flag was GIVEN, empty or not (RCX-078): a pasted `--release "$URL"` with
 # URL unset is an empty value, and an empty --release must refuse — never fall back to the
-# checkout this file sits in, which is no published release.
-RELEASE_GIVEN='' RELEASE_SHA_GIVEN=''
+# checkout this file sits in, which is no published release. --offline-bun the same (P3-12): an
+# empty one must refuse, never quietly download what the operator asked to bring.
+RELEASE_GIVEN='' RELEASE_SHA_GIVEN='' OFFLINE_BUN_GIVEN=''
+# Set by plain_colours only (P2-6): a DEPS_QUIET in the environment never reaches an argv.
+DEPS_QUIET=''
 
 # need_value <flag> <count of remaining args>
 need_value() {
@@ -1127,6 +1171,7 @@ parse_args() {
 			--offline-bun)
 				need_value "$1" $#
 				OFFLINE_BUN=$2
+				OFFLINE_BUN_GIVEN=1
 				shift 2
 				case "${1-}" in *SHASUMS256.txt) OFFLINE_SUMS=$1; shift ;; esac
 				;;
@@ -1158,6 +1203,8 @@ main() {
 	[ -n "$RELEASE_GIVEN" ] || [ -z "$RELEASE_SHA_GIVEN" ] || die '--release-sha256 without --release'
 	[ -z "$RELEASE_GIVEN" ] || [ -n "$RELEASE" ] \
 		|| die '--release was given empty (is URL set?): it takes the release archive, a file or an https URL'
+	[ -z "$OFFLINE_BUN_GIVEN" ] || [ -n "$OFFLINE_BUN" ] \
+		|| die '--offline-bun was given empty (is its variable set?): it takes the Bun zip, nothing is downloaded instead'
 	_uid=$(id -u)
 	CACHE=$(cache_root "$_uid") || exit 3
 	prepare_cache "$CACHE" "$_uid"

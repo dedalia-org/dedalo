@@ -41,7 +41,7 @@
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {render_edit_component_password} from '../../component_password/js/render_edit_component_password.js'
 	import {render_list_component_password} from '../../component_password/js/render_list_component_password.js'
-	import {request_failed} from '../../common/js/api_error.js'
+	import {request_failed, request_skipped} from '../../common/js/api_error.js'
 	import {check_password} from './password_policy.js'
 
 
@@ -220,16 +220,19 @@ export const save_password = async function(self, value) {
 		})
 
 	// verdict
-		if (!api_response || request_failed(api_response)) {
+		// a refusal (a save already in flight: client.refused 'busy') or a skip
+		// stored nothing, and the status line must say so (Q8.1)
+		const skipped = request_skipped(api_response)
+		if (request_failed(api_response) || skipped) {
 			if (self.data) {
 				self.data.changed_data = []
 			}
 			return {
 				ok				: false,
-				api_response	: api_response || null,
-				// change_value answers `false` (no request) when a save is already
-				// in flight: nothing was stored, and the status line must say so.
-				error			: api_response?.error || {label_key: 'password_not_saved', message: 'Not saved yet'}
+				api_response	: api_response,
+				error			: skipped
+					? {label_key: 'password_not_saved', message: 'Not saved yet'}
+					: api_response.error
 			}
 		}
 

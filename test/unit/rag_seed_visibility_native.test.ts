@@ -39,7 +39,7 @@ import { DeterministicMultimodalProvider } from '../../src/ai/rag/multimodal_emb
 import { ObjectRetrieval } from '../../src/ai/rag/object_retrieval.ts';
 import { similarTo } from '../../src/ai/rag/retrieval.ts';
 import type { EmbeddingRow } from '../../src/ai/rag/types.ts';
-import { deleteRecordChunks, ragSql, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
+import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import {
 	getPermissions,
@@ -47,6 +47,7 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 import {
 	DOOR_CONTROL_USER_ID,
 	doorProjectLocator,
@@ -161,9 +162,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await sweep();
-	await ragSql
-		.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${IMAGE_MODEL.replace(/[^a-z0-9]+/g, '_')}"`)
-		.catch(() => {});
+	await dropScratchModelPartition(IMAGE_MODEL);
 	await removeReadDoorIdentityFixture();
 	delete process.env.DEDALO_RAG_ENABLED;
 	if (PRIOR_EMBEDDING_PROVIDER === undefined) delete process.env.DEDALO_RAG_EMBEDDING_PROVIDER;

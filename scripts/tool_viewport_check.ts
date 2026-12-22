@@ -683,7 +683,7 @@ async function openProbe(
 			onBuilt(b);
 			selected = String(b.id);
 		}
-		// `start` reroutes a section_tool URL (dd_core_api.ts): the page element
+		// `start` reroutes a section_tool URL (dd_core_api/start.ts): the page element
 		// becomes the TARGET section and carries config.tool_context — so the
 		// live instance is the target section, found by that config below.
 		await page.goto(pageUrl(`tipo=${probe.section_tool}&mode=list&menu=false`), {

@@ -97,7 +97,7 @@
  */
 
 import { existsSync, constants as fsConstants, readdirSync, rmSync, statSync } from 'node:fs';
-import { copyFile } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { dbTimestamp } from '../db/db_timestamp.ts';
 import {
@@ -132,12 +132,12 @@ import {
 import { openEpochIfReborn } from '../db/record_generation.ts';
 import { recordTimeMachine } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { DirectoryBarrier, fsyncFile, syncCreatedLevels } from '../files/durable.ts';
+import { DirectoryBarrier, syncCreatedLevels } from '../files/durable.ts';
 import { MEDIA_DIR_MODE } from '../install/media_tree.ts';
 import { writeAtomically } from '../media/atomic.ts';
 import { deriveSectionMediaPaths } from '../media/file_ops.ts';
 import { assertMediaMounted, createMediaDir } from '../media/mounted_tree.ts';
-import { absoluteFromRelative } from '../media/path.ts';
+import { absoluteFromRelative, assertInsideMediaRoot } from '../media/path.ts';
 import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
 import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
@@ -180,6 +180,7 @@ import {
 	archiveFilePath,
 	archiveRecordLines,
 	assertSectionsDescribed,
+	invalidArchive,
 	MANIFEST_FILE,
 	mediaArchivePath,
 	ontologyRowsEqual,
@@ -1819,16 +1820,75 @@ function pidAlive(pid: number): boolean {
  * deleted (core/files/durable.ts). A target is the old bytes or the archived
  * bytes, never a mix, so a re-run finds it absent (copied) or whole (unchanged).
  */
-async function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): Promise<void> {
+/**
+ * Copy a single archived media file without following symlinks at source or temp
+ * destination (SEC7-012): opens source with O_NOFOLLOW, verifies it is a regular
+ * file via fstat, writes temp with O_EXCL | O_NOFOLLOW, and fsyncs.
+ */
+async function openSourceNoFollow(source: string): Promise<Awaited<ReturnType<typeof open>>> {
+	try {
+		return await open(source, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+			invalidArchive(`media source is a symbolic link: ${basename(source)}`, {
+				file: basename(source),
+			});
+		}
+		throw error;
+	}
+}
+
+async function copyRegularFileNoFollow(source: string, temp: string): Promise<void> {
+	const srcFh = await openSourceNoFollow(source);
+	try {
+		const st = await srcFh.stat();
+		if (!st.isFile()) {
+			invalidArchive(`media source is not a regular file: ${basename(source)}`, {
+				file: basename(source),
+			});
+		}
+		const dstFh = await open(
+			temp,
+			fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+			0o640,
+		);
+		try {
+			const buf = Buffer.allocUnsafe(64 * 1024);
+			let position = 0;
+			while (true) {
+				const { bytesRead } = await srcFh.read(buf, 0, buf.length, position);
+				if (bytesRead === 0) break;
+				let written = 0;
+				while (written < bytesRead) {
+					const out = await dstFh.write(buf, written, bytesRead - written, position + written);
+					written += out.bytesWritten;
+				}
+				position += bytesRead;
+			}
+			await dstFh.sync();
+		} finally {
+			await dstFh.close();
+		}
+	} finally {
+		await srcFh.close();
+	}
+}
+
+async function copyMedia(
+	copies: MediaCopy[],
+	outcome: RestoreOutcome,
+	mediaRoot?: string,
+): Promise<void> {
 	const barrier = new DirectoryBarrier();
 	for (const { source, target, overwrite } of copies) {
+		// SEC7-012: re-check realpath confinement before creating dirs or writing.
+		assertInsideMediaRoot(target, mediaRoot);
 		const dir = dirname(target);
 		// asks again: the volume may have gone while the rows were written
 		syncCreatedLevels(dir, createMediaDir(dir, { mode: MEDIA_DIR_MODE }), barrier);
 		sweepDeadWriterTemps(target);
 		await writeAtomically(target, async (temp) => {
-			await copyFile(source, temp, fsConstants.COPYFILE_EXCL);
-			fsyncFile(temp);
+			await copyRegularFileNoFollow(source, temp);
 		});
 		barrier.add(dir);
 		if (overwrite) outcome.media.overwritten += 1;
@@ -1924,7 +1984,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	logDroppedReferences(outcome.skipped_references);
 
 	// ── write: media, after the rows; the marker goes with the last file ──
-	await copyMedia(media.copies, outcome);
+	await copyMedia(media.copies, outcome, options.mediaRoot);
 	await deletePendingTask(run.marker.taskId);
 	return outcome;
 }

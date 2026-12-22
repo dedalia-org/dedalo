@@ -95,7 +95,9 @@ import {
 	withSavepoint,
 	withTransaction,
 } from '../../../src/core/db/postgres.ts';
+import { wireMessage } from '../../../src/core/errors/convert.ts';
 import { DedaloError, isDedaloError, spec } from '../../../src/core/errors/dedalo_error.ts';
+import { reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import {
 	getColumnNameByModel,
@@ -202,7 +204,7 @@ export interface RdfIriReport {
 	written: RdfWrittenEntry[];
 	created: RdfCreatedEntry[];
 	skipped: RdfSkippedEntry[];
-	/** The rollback's cause as log text (never sent: the action converts `failure`). */
+	/** The rollback's cause as the error system's sentence (its thrown value is logged; the action converts `failure`). */
 	error: string | null;
 	/** The rollback's cause itself, present only on a rolled-back IRI (the action types it for the wire). */
 	failure?: unknown;
@@ -1112,7 +1114,8 @@ async function acrossProjects<T>(
 			{ skipProjectsFilter: true },
 		);
 	} catch (error) {
-		if (isDedaloError(error) && error.code === 'resource.conflict') return error.message;
+		// Its PUBLIC refusal sentence (wireMessage) — `.message` is the log's (P2-23).
+		if (isDedaloError(error) && error.code === 'resource.conflict') return wireMessage(error);
 		throw error;
 	}
 }
@@ -1568,6 +1571,27 @@ function isKnownKey(run: IriRun, key: string): boolean {
  * target; no later run could find it through its path, so every run would add
  * another. An intermediate under a pending one waits with it.
  */
+async function resolveOrPendIntermediate(
+	run: IriRun,
+	from: BoundRecord,
+	op: RdfIntermediateOp,
+): Promise<void> {
+	// SEC7-152: enforce caller-field write authorization BEFORE probing linkedIntermediate().
+	// Keep createRefusal AFTER linkedIntermediate() so owner decision (i) still binds an
+	// already-linked intermediate when the actor can write the caller's tree picker.
+	const writeRefused = await writeRefusal(run.principal, from, op.component_tipo);
+	if (writeRefused !== null) return skip(run, op.component_tipo, writeRefused, from);
+	const found = await linkedIntermediate(run, from, op);
+	if (found !== null) {
+		const record = { section_tipo: op.intermediate_section_tipo, section_id: found, born: false };
+		bindRef(run, keyName(op.key), record);
+		return;
+	}
+	const createRefused = await createRefusal(run.principal, op.intermediate_section_tipo, null);
+	if (createRefused !== null) return skip(run, op.component_tipo, createRefused, from);
+	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
+}
+
 async function applyIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<void> {
 	if (isKnownKey(run, op.key)) return;
 	if (run.pending.has(refName(op.target))) {
@@ -1576,15 +1600,7 @@ async function applyIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<vo
 	}
 	const from = writableTarget(run, op.target, op.component_tipo);
 	if (from === null) return;
-	const found = await linkedIntermediate(run, from, op);
-	if (found !== null) {
-		const record = { section_tipo: op.intermediate_section_tipo, section_id: found, born: false };
-		bindRef(run, keyName(op.key), record);
-		return;
-	}
-	const refused = await intermediateRefusal(run, from, op);
-	if (refused !== null) return skip(run, op.component_tipo, refused, from);
-	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
+	await resolveOrPendIntermediate(run, from, op);
 }
 
 /**
@@ -1887,6 +1903,7 @@ async function applyIsolated(run: IriRun, op: RdfImportOp): Promise<void> {
 		await withSavepoint(() => applyOp(run, op));
 	} catch (error) {
 		if (!isOpRefusal(error)) throw error;
+		// swallow:probe op refusal recorded as skipped after savepoint rollback
 		restore(run, snapshot);
 		markFailed(run, op, error.code);
 		skip(run, opComponent(op), refusalReason(error), undefined, error.code);
@@ -1964,12 +1981,17 @@ function newIriRun(
 	};
 }
 
-/** The report of an IRI of which nothing happened, and why. */
+/**
+ * The report of an IRI of which nothing happened, and why. The thrown value goes
+ * to the SERVER LOG here (with the request id) and rides on as `failure`, which
+ * the action types for the wire; `error` is the error system's sentence for it,
+ * never its text (P2-23).
+ */
 function failedReport(report: RdfIriReport, error: unknown): RdfIriReport {
 	report.written = [];
 	report.created = [];
 	report.skipped = [];
-	report.error = error instanceof Error ? error.message : String(error);
+	report.error = reportIssue(error, { subsystem: 'tool_import_rdf', subject: report.iri }).message;
 	report.failure = error;
 	return report;
 }

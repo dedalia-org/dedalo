@@ -118,9 +118,11 @@ function userTree(ctx: HostPlanCtx, path: string): boolean {
 	return sameOrInside(path, instanceDir) || below(path, srv) || below(path, webRoot);
 }
 
-/** Can root make the backup dir (outside the folder) by path — every existing parent root's? */
+/** Can root make the backup dir (outside the folder) by path — every existing parent root's and non-world-writable? */
 function backupByRoot(ctx: HostPlanCtx): boolean {
-	return ctx.facts.account.backupAncestors.every((fact) => !fact.exists || fact.owner === 'root');
+	return ctx.facts.account.backupAncestors.every(
+		(fact) => !fact.exists || (fact.owner === 'root' && (fact.mode & 0o002) === 0),
+	);
 }
 
 /** The instance's own directories inside and beside the folder. */

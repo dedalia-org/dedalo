@@ -94,7 +94,7 @@ beforeAll(async () => {
 	await ensureTreeSituation(TREE);
 	// STRUCTURE FLOOR: the situation resolved to what every case writes through.
 	for (const s of [ORDERED, PLAIN]) {
-		expect(await getMatrixTableFromTipo(s.section)).toBe(s.table);
+		expect<unknown>(await getMatrixTableFromTipo(s.section)).toBe(s.table);
 		expect(await getParentTipo(s.section)).toBe(s.parent);
 	}
 }, 60_000);

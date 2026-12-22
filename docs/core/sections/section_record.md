@@ -22,7 +22,6 @@ every operation on it is a plain function:
 
 | concern | module |
 | --- | --- |
-| pure contract (delete modes, audit tipos re-export, counter/delete-order laws) | `src/core/concepts/section_record.ts` |
 | the record struct | `src/core/db/matrix.ts` (`MatrixRecord`, `MATRIX_JSONB_COLUMNS`, `MATRIX_TABLE_ALLOWLIST`, `readMatrixRecord`) |
 | the write chokepoint | `src/core/section_record/record_write.ts` (`persistRecordKeys`, `persistRecordColumns`, `persistModifiedStamp`, `buildModifiedAuditWrites`) — re-exported from `src/core/section_record/index.ts` |
 | virtual-record substitution | `src/core/section_record/virtual_record.ts` (`makeVirtualRecord`, `cloneRecord`, `injectComponentData`, `injectColumnData`, `isVirtualRecord`) |
@@ -194,8 +193,7 @@ the `meta` column under the component tipo, as `[{ "count": N }]`.
 ## Metadata
 
 Records carry created/modified by-user and date, stored as fixed private tipos
-(`AUDIT_TIPOS`, `src/core/concepts/section.ts`, also re-exported as
-`RECORD_AUDIT_TIPOS` from `src/core/concepts/section_record.ts`):
+(`AUDIT_TIPOS`, `src/core/concepts/section.ts`):
 
 | concept | tipo | column |
 | --- | --- | --- |

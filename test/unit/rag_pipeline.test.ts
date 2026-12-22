@@ -74,10 +74,13 @@ import {
 } from '../../src/ai/rag/embedding_provider.ts';
 import { defaultRagStore, RagIndexer } from '../../src/ai/rag/indexer.ts';
 import { semanticSearch } from '../../src/ai/rag/retrieval.ts';
-import { deleteRecordChunks, ragSql } from '../../src/ai/rag/vector_store.ts';
+import { deleteRecordChunks, __test as vectorStoreTest } from '../../src/ai/rag/vector_store.ts';
+
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
+
+const { ragPool } = vectorStoreTest;
 
 /**
  * THE PROVIDER PIN, HALF ONE — the SEARCH half, which has no injection seam.
@@ -286,7 +289,7 @@ describe('RAG pipeline (Phase 8 gate — offline deterministic provider)', () =>
 		const indexer = offlineIndexer();
 		const ok = await indexer.indexRecord({ sectionTipo: SECTION_TIPO, sectionId: COIN_ID });
 		expect(ok).toBe(true);
-		const rows = (await ragSql.unsafe(
+		const rows = (await ragPool().unsafe(
 			'SELECT count(*)::int AS c FROM rag_embeddings WHERE section_tipo = $1 AND section_id = $2',
 			[SECTION_TIPO, COIN_ID],
 		)) as { c: number }[];
@@ -354,7 +357,7 @@ describe('RAG embed-group pipeline (descriptor → real ddo_map resolution → g
 	test('a descriptor-driven record indexes NON-ZERO group chunks (the boolean era indexed zero)', async () => {
 		const ok = await indexer.indexRecord({ sectionTipo: T3_SECTION, sectionId: T3_RECORD });
 		expect(ok).toBe(true);
-		const rows = (await ragSql.unsafe(
+		const rows = (await ragPool().unsafe(
 			`SELECT component_tipo, count(*)::int AS c FROM rag_embeddings
 			 WHERE section_tipo = $1 AND section_id = $2 GROUP BY 1`,
 			[T3_SECTION, T3_RECORD],

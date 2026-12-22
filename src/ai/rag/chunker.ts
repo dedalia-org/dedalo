@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
+import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { readNumber, readString } from '../../config/readers.ts';
-import { isRegexWhitespace, trimEndRegexWhitespace } from '../../core/concepts/linear_text.ts';
 import { CHUNK_TOKENS_CEILING } from '../bounds.ts';
 
 /**

@@ -94,7 +94,21 @@ async function heapGrowthMb(work: () => Promise<unknown>): Promise<number> {
 }
 
 /** The refusal sentence names the file and the bound that broke. */
-function expectCeilingSentence(sentence: string | undefined, file: string, what: string): void {
+/**
+ * A report entry's text: a sentence as written; a REPORT ISSUE (P2-23) by the sentence it
+ * speaks — the refusal is PUBLIC (`request.invalid`, WC-2026-12-20-import-refusals-public),
+ * so its engine-authored repair sentence is the issue's message, beside the request id.
+ */
+function entryText(entry: unknown): string | undefined {
+	if (typeof entry === 'string' || entry === undefined) return entry;
+	const issue = entry as { code?: unknown; message?: unknown; request_id?: unknown };
+	expect(issue.code).toBe('request.invalid');
+	expect(issue.request_id).toBeString();
+	return typeof issue.message === 'string' ? issue.message : undefined;
+}
+
+function expectCeilingSentence(entry: unknown, file: string, what: string): void {
+	const sentence = entryText(entry);
 	expect(sentence).toBeString();
 	expect(sentence).toContain(file);
 	expect(sentence).toContain(
@@ -177,7 +191,7 @@ describe('CSV: rows and cells are charged AS the parser builds them', () => {
 			try {
 				parseCsvDetailed(text, ';', ceiling, 'x.csv');
 			} catch (error) {
-				refused = isDedaloError(error) && error.code === 'request.invalid_data';
+				refused = isDedaloError(error) && error.code === 'request.invalid';
 			}
 		});
 		expect(refused).toBe(true);
@@ -292,7 +306,7 @@ describe('MARC21: records and subfields are charged on the bytes, before the par
 		const path = resolve(scratchDir, 'long.mrc');
 		const long = `${'00000nam a2200025   4500'}${'a'.repeat(MARC_RECORD_MAX_BYTES)}${RT}`;
 		writeFileSync(path, long + tiny);
-		const errors: string[] = [];
+		const errors: Parameters<typeof readMarcBatch>[3] = [];
 		const mapped = await readMarcBatch(
 			[{ name: 'long.mrc', path, size: 1 }],
 			[],
@@ -300,7 +314,9 @@ describe('MARC21: records and subfields are charged on the bytes, before the par
 			errors,
 		);
 		expect(errors).toHaveLength(1);
-		expect(errors[0]).toContain(`longer than the ${MARC_RECORD_MAX_BYTES} bytes ISO 2709 allows`);
+		expect(entryText(errors[0])).toContain(
+			`longer than the ${MARC_RECORD_MAX_BYTES} bytes ISO 2709 allows`,
+		);
 		expect(mapped).toHaveLength(1);
 	});
 });
@@ -711,7 +727,7 @@ describe('list values inside a flat cell are charged before the split (RCZ-008)'
 			report = data.files[0];
 		});
 		expect(report?.ok).toBe(false);
-		expectCeilingSentence(report?.errors.join(' '), 'list_cell.csv', 'values');
+		expectCeilingSentence(report?.errors[0], 'list_cell.csv', 'values');
 		// 2 M locators were ~300 MB before the charge; the split never happens now
 		expect(growth).toBeLessThan(96);
 	});

@@ -319,10 +319,10 @@ export const fetch_relation_targets = async function(source, signal) {
 		...(signal ? { signal } : {})
 	})
 
-	if (!api_response || request_failed(api_response)) {
+	if (request_failed(api_response)) {
 		return {
 			targets	: null,
-			error	: api_response?.error || null
+			error	: api_response.error
 		}
 	}
 

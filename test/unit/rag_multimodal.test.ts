@@ -4,6 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { CLOSED_EGRESS_POLICY, endpointEgress } from '../../src/ai/egress_decision.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import {
 	aggregateCategorical,
@@ -24,7 +25,12 @@ import {
 } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import { ObjectRetrieval } from '../../src/ai/rag/object_retrieval.ts';
 import type { Candidate, RecordLocator } from '../../src/ai/rag/types.ts';
-import { deleteRecordChunks, getRecordVectors, ragSql } from '../../src/ai/rag/vector_store.ts';
+import {
+	deleteRecordChunks,
+	getRecordVectors,
+	__test as vectorStoreTest,
+} from '../../src/ai/rag/vector_store.ts';
+
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { updateMatrixRecord } from '../../src/core/db/matrix_write.ts';
@@ -49,7 +55,10 @@ import {
 	sweepAiSpendLedger,
 } from '../helpers/ai_spend_ledger.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
+import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
+
+const { ragPool } = vectorStoreTest;
 
 /**
  * Multimodal RAG (Brick 5): the deterministic joint provider, the pure
@@ -123,7 +132,7 @@ const HAVE_MAGICK = existsSync(resolveMagick());
 const MEDIA_ROOT = config.media.rootPath;
 let HAVE_RAG_DB = false;
 try {
-	await ragSql.unsafe('SELECT 1 FROM rag_embeddings LIMIT 1');
+	await ragPool().unsafe('SELECT 1 FROM rag_embeddings LIMIT 1');
 	HAVE_RAG_DB = true;
 } catch {
 	console.warn('[rag_multimodal] pgvector RAG database unavailable — the image gates are SKIPPED');
@@ -179,7 +188,7 @@ function buildImageIndexer(multimodal: MultimodalEmbeddingProvider = provider): 
 			maxPx: MAX_PX,
 			// The deterministic provider is 'local', so this is never consulted —
 			// stated explicitly so the gate cannot ship bytes off the host if it changes.
-			allowExternal: false,
+			egressPolicy: CLOSED_EGRESS_POLICY,
 		},
 	});
 }
@@ -297,9 +306,7 @@ afterAll(async () => {
 	if (MEDIA_ROOT !== null) {
 		rmSync(stagingDir(USER_ID, KEY_DIR, MEDIA_ROOT), { recursive: true, force: true });
 	}
-	await ragSql
-		.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, '_')}"`)
-		.catch(() => {});
+	await dropScratchModelPartition(MODEL);
 	// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets the key
 	delete process.env.DEDALO_RAG_ENABLED;
 	// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets the key
@@ -470,7 +477,7 @@ describe.if(REAL_INGEST)('the stored image row IS the ingest pipeline output', (
 	test('chunk_meta carries the REAL derivative facts retrieval renders', async () => {
 		const sectionId = createdIds[0] as number;
 		const extracted = extractedByRecord.get(sectionId) as ExtractedImage;
-		const rows = (await ragSql.unsafe(
+		const rows = (await ragPool().unsafe(
 			`SELECT chunk_meta, source_hash, modality, source_kind, parent_key, dimension
 			 FROM rag_embeddings
 			 WHERE section_tipo = $1 AND section_id = $2 AND model = $3`,
@@ -514,7 +521,7 @@ describe.if(REAL_INGEST)('the stored image row IS the ingest pipeline output', (
 			dimension: () => provider.dimension(),
 			model: () => MODEL,
 			provider: () => 'local',
-			isExternal: () => false,
+			egress: () => endpointEgress(''),
 		};
 		const sectionId = createdIds[0] as number;
 		const ok = await buildImageIndexer(counting).indexRecordImages({

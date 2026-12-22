@@ -13,7 +13,8 @@
  * render). Usage is discovered from the response, never hard-coded.
  */
 
-import { trimChars } from '../../core/concepts/linear_text.ts';
+import { trimChars } from '../../config/linear_text.ts';
+import { isObjectLike } from '../../core/concepts/guards.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { readProviderJson } from '../provider_body.ts';
 import { billedTokensOf, utf8TokenCeiling } from '../usage_tokens.ts';
@@ -174,6 +175,9 @@ export class HttpLlmProvider implements LlmProvider {
 				headers,
 				body: JSON.stringify(payload),
 				signal: controller.signal,
+				// A redirect is a failure (not ok), never followed: the prompt may carry
+				// restricted passages judged for THIS address only.
+				redirect: 'manual',
 			});
 			if (!response.ok) {
 				throw new DedaloError('rag.generation_failed', {
@@ -210,19 +214,15 @@ export class HttpLlmProvider implements LlmProvider {
 	}
 }
 
-function isObject(v: unknown): v is Record<string, unknown> {
-	return typeof v === 'object' && v !== null;
-}
-
 /** Pull the assistant text out of an OpenAI chat-completions response (or null). */
 function extractOpenAiAnswer(decoded: unknown): string | null {
-	if (!isObject(decoded)) return null;
+	if (!isObjectLike(decoded)) return null;
 	const choices = decoded.choices;
 	if (Array.isArray(choices) && choices.length > 0) {
 		const first = choices[0];
-		if (isObject(first)) {
+		if (isObjectLike(first)) {
 			const message = first.message;
-			if (isObject(message) && typeof message.content === 'string') return message.content;
+			if (isObjectLike(message) && typeof message.content === 'string') return message.content;
 			if (typeof first.text === 'string') return first.text;
 		}
 	}
@@ -230,15 +230,15 @@ function extractOpenAiAnswer(decoded: unknown): string | null {
 }
 
 function extractModel(decoded: unknown): string | null {
-	if (isObject(decoded) && typeof decoded.model === 'string') return decoded.model;
+	if (isObjectLike(decoded) && typeof decoded.model === 'string') return decoded.model;
 	return null;
 }
 
 /** Discover usage counts from common shapes (never hard-coded). */
 function extractUsage(decoded: unknown): LlmUsage | undefined {
-	if (!isObject(decoded)) return undefined;
+	if (!isObjectLike(decoded)) return undefined;
 	const usage = decoded.usage;
-	if (!isObject(usage)) return undefined;
+	if (!isObjectLike(usage)) return undefined;
 	const out: LlmUsage = {};
 	const inTok = usage.prompt_tokens ?? usage.input_tokens;
 	const outTok = usage.completion_tokens ?? usage.output_tokens;

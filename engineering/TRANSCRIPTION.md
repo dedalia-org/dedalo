@@ -32,11 +32,11 @@ a public hub.
   the checkout: a large speech model is ~1.5 GB, it is data rather than code, and
   this repo has scars from large files in its history.
 - **URL**: `/dedalo/ai_models/<model-id>/<file>`, read-only, served by
-  `src/core/ai/model_store.ts`. Fail-closed like the client-lib route: an
+  `src/core/model_store/model_store.ts`. Fail-closed like the client-lib route: an
   extension allowlist (`.onnx`, `.onnx_data`, `.json`, `.bin`, `.data`, `.txt`,
   `.model`, `.wasm`), realpath confinement, plain 404 for everything else.
   Immutable cache headers — a model id *is* its version.
-- **Seeding**: three doors, ONE downloader (`src/core/ai/model_fetch.ts`):
+- **Seeding**: three doors, ONE downloader (`src/core/model_store/model_fetch.ts`):
   the operator CLI `bun run scripts/fetch_ai_models.ts --list | <model-id> | --all`;
   the tool's `download_model` action (global admin only, catalog names only —
   the id becomes a hub URL path and a store directory, so free-form input is
@@ -259,10 +259,10 @@ the install's own store.
   Separate catalog slots (never entries of the ASR quality picker); same
   store, same seeding doors; diarization file profile (no tokenizer, the
   preprocessor config is MANDATORY — `DIARIZATION_COMMON_FILES` in
-  `src/core/ai/model_fetch.ts`). Their WEIGHTS are a single `onnx/model.onnx`,
+  `src/core/model_store/model_fetch.ts`). Their WEIGHTS are a single `onnx/model.onnx`,
   not an ASR encoder/decoder pair: the store answers by the model's KIND
-  (`ModelKind` in `src/core/ai/model_store.ts`, threaded from the catalog's own
-  `kind` field through `src/core/ai/model_catalog.ts` — never inferred from the
+  (`ModelKind` in `src/core/model_store/model_store.ts`, threaded from the catalog's own
+  `kind` field through `src/core/model_store/model_catalog.ts` — never inferred from the
   id), because the ASR file list reported a healthy speaker model `incomplete`
   and aimed its repair at a shape it does not have.
   The `ai_models` maintenance widget lists the pair as its own row group, from

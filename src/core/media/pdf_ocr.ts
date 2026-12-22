@@ -60,6 +60,7 @@ import { fileFingerprint } from './file_fingerprint.ts';
 import { type PdfTranscriptionOutcome, transcribePdf } from './ingest/pdf_transcription.ts';
 import { type JobRecord, type JobTarget, jobTargetKey, mediaJobs } from './jobs.ts';
 import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from './path.ts';
+import { wireLine } from './wire_line.ts';
 
 /** A minutes-long OCR pass may be silent for a while on one dense page — never this long. */
 const OCR_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
@@ -110,13 +111,17 @@ interface OcrRun {
  * The output of a run that is no longer the record's — the OCR'd file is
  * discarded, never renamed into place. `textSaved` = the transcription had
  * already COMMITTED when the run stopped being current (it stands, TM-audited).
+ *
+ * `reason` is the sentence the job result publishes (`superseded`): this
+ * module's own authored text, a typed field of the signal — never the caught
+ * value's `message`, which stays the log's (P2-23).
  */
 export class OcrDiscarded extends Error {
 	constructor(
-		message: string,
+		readonly reason: string,
 		readonly textSaved: PdfTranscriptionOutcome | null = null,
 	) {
-		super(message);
+		super(reason);
 	}
 }
 
@@ -331,11 +336,12 @@ async function persistOcrFilesInfo(request: PdfOcrRequest): Promise<string | nul
 		await persistTranscodedFilesInfo(spec, identity, pathOpts);
 		return null;
 	} catch (error) {
-		const message = (error as Error).message;
-		console.error(
-			`[media jobs] pdf_ocr ${identity.sectionTipo}/${identity.sectionId}/${identity.componentTipo}: files_info write-back failed: ${message}`,
+		// The job frame its owner polls carries the wire sentence; the raw reason is
+		// logged under the same label (P2-23, RCY-215).
+		return wireLine(
+			`pdf_ocr ${identity.sectionTipo}/${identity.sectionId}/${identity.componentTipo}: files_info write-back failed`,
+			error,
 		);
-		return message;
 	}
 }
 
@@ -344,7 +350,7 @@ function discardedResult(discarded: OcrDiscarded): PdfOcrJobResult {
 	const saved = discarded.textSaved;
 	return {
 		ocr_file: null,
-		superseded: discarded.message,
+		superseded: discarded.reason,
 		persist_error: null,
 		transcription:
 			saved === null

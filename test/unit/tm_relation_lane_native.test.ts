@@ -124,7 +124,7 @@ const target = (n: number): number => mustGet(targets[n], `target ${n}`);
 beforeAll(async () => {
 	await assertTestDatabase('tm_relation_lane_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	// FLOOR: the ontology really says translatable, and the portal really has its slot.
 	expect(await getTranslatableByTipo(PORTAL)).toBe(true);
 	expect(await getTranslatableByTipo(SELECT)).toBe(true);

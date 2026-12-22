@@ -14,10 +14,21 @@
  *
  * SCOPE: the authorized set is the CALLER's — a global admin gets every dd153
  * project, a non-admin exactly its dd170 projects (getUserProjects, the same set
- * the per-record projects ACL filters by; AUTHZ-06), an unanchored call none.
- * The cache is keyed by that SET (projectsScopeKey), never by the user, so a
- * dd170 change is followed on the next read without an eviction (READ-1; gate:
- * test/unit/filter_projects_membership_native.test.ts).
+ * the per-record projects ACL filters by; AUTHZ-06), an unanchored call none —
+ * NARROWED by the caller's dd478 record allow-list for dd153 (P2-4: the SAME
+ * record predicate every other read door applies, security/filter_records.ts
+ * recordAllowList; before, an excluded project's label, id and tree position
+ * were offered here while every scoped door refused the record). The cache is
+ * keyed by that effective SET (projectsScopeKey), never by the user, so a dd170
+ * or dd478 change is followed on the next read without an eviction (READ-1;
+ * gates: test/unit/filter_projects_membership_native.test.ts,
+ * test/unit/filter_projects_scope_native.test.ts).
+ *
+ * EMITTER CHECK (scope_ledger.ts, Q5.9): every emitted project passes
+ * assertEmissionScoped('filter_projects.authorized_projects') against the
+ * picker's OWN admission (admitPickerProjects), judged from the raw membership
+ * and dd478 predicates — not from the scope the list was built with — so a scope
+ * that loses its narrowing reddens in a test process / dev server.
  *
  * PHP constants: DEDALO_SECTION_PROJECTS_TIPO 'dd153', DEDALO_PROJECTS_NAME_TIPO
  * 'dd156', order component 'dd1631'.
@@ -37,8 +48,14 @@ import {
 	memoizeDerivedReadAt,
 	registerSectionDataListener,
 } from '../section_record/save_event.ts';
+import { recordAllowList } from '../security/filter_records.ts';
 import { getUserProjects, type Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
+import {
+	admitForEmitter,
+	assertEmissionScoped,
+	scopeGuardArmed,
+} from '../security/scope_ledger.ts';
 import { getParentsRecursive } from './parent.ts';
 
 const PROJECTS_SECTION_TIPO = 'dd153';
@@ -105,12 +122,35 @@ function normaliseProjectsScope(
 /**
  * The ONE scope constructor: a global admin → `all`; anyone else → their dd170
  * set (getUserProjects — the SAME set the per-record projects ACL filters by, so
- * the picker stays consistent with what records the caller can reach; AUTHZ-06).
- * getUserProjects is cached per user and evicted on every dd128 write.
+ * the picker stays consistent with what records the caller can reach; AUTHZ-06);
+ * then, for EVERY principal (a global admin's own dd478 list binds them too,
+ * RCY-163), the dd478 allow-list for dd153 (P2-4, narrowByRecordAllowList).
+ * getUserProjects and the allow-list are cached per user and evicted on every
+ * dd128 write. The write door's membership rule (added_relation_locators.ts
+ * project_not_member) reads this same scope, so a project the picker withholds
+ * cannot be assigned either.
  */
 export async function resolveProjectsScope(principal: Principal): Promise<ProjectsScope> {
-	if (principal.isGlobalAdmin) return ALL_PROJECTS_SCOPE;
-	return normaliseProjectsScope({ kind: 'set', ids: await getUserProjects(principal.userId) });
+	const membership = principal.isGlobalAdmin
+		? ALL_PROJECTS_SCOPE
+		: normaliseProjectsScope({ kind: 'set', ids: await getUserProjects(principal.userId) });
+	const allowList = await recordAllowList(principal);
+	return narrowByRecordAllowList(membership, allowList.listed(PROJECTS_SECTION_TIPO));
+}
+
+/**
+ * A membership scope narrowed by the dd478 ids listed for dd153 (PURE). No entry
+ * for dd153 (`undefined`) restricts nothing; otherwise only listed projects stay —
+ * `all` becomes exactly the listed set, a dd170 set its intersection with it.
+ */
+export function narrowByRecordAllowList(
+	scope: ProjectsScope,
+	listed: readonly number[] | undefined,
+): ProjectsScope {
+	if (listed === undefined) return scope;
+	if (scope.kind === 'all') return normaliseProjectsScope({ kind: 'set', ids: listed });
+	const allowed = new Set(listed);
+	return normaliseProjectsScope({ kind: 'set', ids: scope.ids.filter((id) => allowed.has(id)) });
 }
 
 /**
@@ -233,14 +273,63 @@ export async function getUserAuthorizedProjects(): Promise<readonly AuthorizedPr
 	// Both channels (RCX-271 class): a dd153 write — or an ontology write —
 	// during the build leaves the list served but NOT memoized.
 	const generations = currentDerivedGenerations();
-	const scope = await resolveProjectsScope(principal);
+	return emitAuthorizedProjects(principal, await resolveProjectsScope(principal), generations);
+}
+
+/**
+ * EMIT the projects of `scope` for `principal`: the scope's (cached) list, every
+ * project judged by the emitter check before it leaves (scope_ledger.ts — inert
+ * outside an armed, dispatched request). Exported so a gate can hand it a scope
+ * that is WRONG for the principal and watch the check refuse; production callers
+ * go through getUserAuthorizedProjects, which passes resolveProjectsScope.
+ */
+export async function emitAuthorizedProjects(
+	principal: Principal,
+	scope: ProjectsScope,
+	generations = currentDerivedGenerations(),
+): Promise<readonly AuthorizedProject[]> {
 	const dataLang = currentDataLang();
 	const cacheKey = projectsScopeKey(scope, dataLang);
-	const cached = authorizedProjectsCache.get(cacheKey);
-	if (cached !== undefined) return cached;
-	const projects = await buildAuthorizedProjects(scope, dataLang);
-	memoizeDerivedReadAt(authorizedProjectsCache, cacheKey, projects, generations);
+	let projects = authorizedProjectsCache.get(cacheKey);
+	if (projects === undefined) {
+		projects = await buildAuthorizedProjects(scope, dataLang);
+		memoizeDerivedReadAt(authorizedProjectsCache, cacheKey, projects, generations);
+	}
+	await admitPickerProjects(principal, projects);
+	for (const project of projects) {
+		assertEmissionScoped(
+			'filter_projects.authorized_projects',
+			PROJECTS_SECTION_TIPO,
+			project.locator.section_id,
+		);
+	}
 	return projects;
+}
+
+/**
+ * The picker's OWN admission (scope_ledger.ts admitForEmitter), judged from the
+ * RAW predicates — a global admin or a dd170 member (getUserProjects), AND
+ * admitted by the principal's dd478 list (recordAllowList) — not from the scope
+ * the list was built with: a scope that lost its narrowing emits a project this
+ * judge never admitted, and the check refuses it. The picker's predicate is not
+ * scopeRecords (it offers projects the caller need not read as records), so the
+ * admission is this emitter's alone and pre-admits nothing to another emitter.
+ * Armed only — production pays nothing.
+ */
+async function admitPickerProjects(
+	principal: Principal,
+	projects: readonly AuthorizedProject[],
+): Promise<void> {
+	if (!scopeGuardArmed()) return;
+	const members = principal.isGlobalAdmin
+		? null
+		: new Set((await getUserProjects(principal.userId)).map(Number));
+	const allowList = await recordAllowList(principal);
+	const admitted = projects
+		.map((project) => project.locator.section_id)
+		.filter((id) => members === null || members.has(id))
+		.filter((id) => allowList.admits(PROJECTS_SECTION_TIPO, id));
+	admitForEmitter('filter_projects.authorized_projects', PROJECTS_SECTION_TIPO, admitted);
 }
 
 /** The edit-mode datalist (PHP get_datalist): filter options sorted by label. */

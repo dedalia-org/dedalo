@@ -2627,7 +2627,7 @@ describe('(f) the search read floor follows the VERIFIED caller chain (E10), at 
 });
 
 describe('(f) the COUNT door decides like the read door', () => {
-	// `count` has no Gate A (dd_core_api.ts countGatedRows): the read floor alone
+	// `count` has no Gate A (dd_core_api/count.ts countGatedRows): the read floor alone
 	// must refuse what the read refuses, or a count answers real totals — a
 	// prefix oracle — for a source the read door answers perm.denied.
 	const verified = [{ tipo: REL3, section_tipo: PEOPLE, mode: 'edit' }];

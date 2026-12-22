@@ -111,28 +111,53 @@ export DEDALO_VENDOR_DATED_CHECKS=0
 # NOT `: "${VAR:=<json>}"`: a `}` inside the default TERMINATES the parameter
 # expansion, so a JSON object map arrives truncated and the catalog rejects it
 # ("must be a non-empty JSON object map"). Plain if-blocks with single quotes.
+# shellcheck disable=SC2089 # a JSON value, exported as one word; never word-split
 : "${DEDALO_PROJECTS_DEFAULT_LANGS:=[\"lg-eng\"]}"
 if [ -z "${DEDALO_APPLICATION_LANGS:-}" ]; then
+	# shellcheck disable=SC2089 # a JSON value, exported as one word; never word-split
 	DEDALO_APPLICATION_LANGS='{"lg-eng":"English"}'
 fi
 : "${DEDALO_APPLICATION_LANGS_DEFAULT:=lg-eng}"
 : "${DEDALO_DATA_LANG_DEFAULT:=lg-eng}"
 export ENTITY DB_NAME DB_HOST DB_PORT DB_USER
+# shellcheck disable=SC2090 # `export NAME` passes the value whole; nothing word-splits it
 export DEDALO_PROJECTS_DEFAULT_LANGS DEDALO_APPLICATION_LANGS DEDALO_APPLICATION_LANGS_DEFAULT DEDALO_DATA_LANG_DEFAULT
 
 # Tripwires proven to run with no DB, no ../private, no sibling PHP tree.
+# BEGIN GENERATED — engineering/tripwires.json · regenerate: bun run tripwires:gen
 HERMETIC_TRIPWIRES=(
+	test/unit/postgres_facade_tripwire.test.ts
+	test/unit/core_api_action_modules_tripwire.test.ts
 	test/unit/config_env_tripwire.test.ts
+	test/unit/config_census_tripwire.test.ts
+	test/unit/config_declaration_tripwire.test.ts
+	test/unit/config_catalog_purity_tripwire.test.ts
+	test/unit/install_seed_manifest_tripwire.test.ts
+	test/unit/install_seed_drift_tripwire.test.ts
+	test/unit/ip_address.test.ts
+	test/unit/proxy_trust_tripwire.test.ts
+	test/unit/password_cost_tripwire.test.ts
+	test/unit/config_docs_tripwire.test.ts
+	test/unit/production_doc_defaults_tripwire.test.ts
 	test/unit/module_state_tripwire.test.ts
 	test/unit/diffusion_boundaries.test.ts
 	test/unit/diffusion_dispatch_gate.test.ts
 	test/unit/boundary_seam_tripwire.test.ts
-	test/unit/core_tool_edge_tripwire.test.ts
 	test/unit/coex_tag_tripwire.test.ts
 	test/unit/descriptor_completeness_tripwire.test.ts
 	test/unit/import_scc_tripwire.test.ts
+	test/unit/ws_a_tripwires.test.ts
+	test/unit/client_serving.test.ts
+	test/unit/client_libs_tripwire.test.ts
+	test/unit/dependency_integrity_tripwire.test.ts
 	test/unit/media_protection_tripwire.test.ts
+	test/unit/media_writer_discipline_tripwire.test.ts
+	test/unit/media_job_target_tripwire.test.ts
+	test/unit/ingest_door_tripwire.test.ts
+	test/unit/media_alternate_versions_tripwire.test.ts
 	test/unit/mcp_write_scope_tripwire.test.ts
+	test/unit/agent_egress_tripwire.test.ts
+	test/unit/ai_egress_judge_tripwire.test.ts
 	test/unit/matrix_copy_columns_tripwire.test.ts
 	test/unit/matrix_counter_monotonic_tripwire.test.ts
 	test/unit/tm_epoch_tripwire.test.ts
@@ -140,15 +165,8 @@ HERMETIC_TRIPWIRES=(
 	test/unit/relogin_identity_tripwire.test.ts
 	test/unit/pdf_extract_symmetry_tripwire.test.ts
 	test/unit/ssrf_one_guard_tripwire.test.ts
-	# Harvest transport override is test-only (2026-12-06): a source census + seam calls that
-	# write nothing. Verified DB-less (DB_PORT=59999): 6 pass / 0 fail.
 	test/unit/numisdata_acquisition_seam_scope_native.test.ts
-	# The harvest transport override is a test's AT RUN TIME (2026-12-06, OUTBOUND_SPEC §3): the
-	# door's arming refusal driven against spies, no socket. Verified DB-less (DB_PORT=59999):
-	# 13 pass / 0 fail.
 	test/unit/harvest_transport_arming_native.test.ts
-	# History-door lane-law census (2026-12-06): a source census, no DB. Verified DB-less
-	# (DB_PORT=59999): 2 pass / 0 fail.
 	test/unit/history_lane_law_census_tripwire.test.ts
 	test/unit/lint_scope_tripwire.test.ts
 	test/unit/lint_scope_local_only_untracked_tripwire.test.ts
@@ -159,13 +177,12 @@ HERMETIC_TRIPWIRES=(
 	test/unit/agent_skills_tripwire.test.ts
 	test/unit/agent_workflows_parse_tripwire.test.ts
 	test/unit/css_source_tripwire.test.ts
+	test/unit/maintenance_widget_kit_tripwire.test.ts
 	test/unit/engineering_currency_tripwire.test.ts
 	test/unit/comment_doc_path_tripwire.test.ts
 	test/unit/client_suite_registration_tripwire.test.ts
 	test/unit/config_dead_field_tripwire.test.ts
 	test/unit/update_waiver_trace_native.test.ts
-	test/unit/update_channel_native.test.ts
-	test/unit/audit_trigger_closure_native.test.ts
 	test/unit/diffusion_publication_gate_native.test.ts
 	test/unit/alternate_preflight_native.test.ts
 	test/unit/seed_definitions_equality_tripwire.test.ts
@@ -176,8 +193,6 @@ HERMETIC_TRIPWIRES=(
 	test/unit/client_component_lang_census.test.ts
 	test/unit/component_teardown_tripwire.test.ts
 	test/unit/outbound_fetch_tripwire.test.ts
-	# SURF-2 (2026-09-30): the pinned single-call door, hermetic by seams (injected
-	# lookup/socket, loopback peers). Verified DB-less (DB_PORT=59999): 26 pass / 0 fail.
 	test/unit/guarded_text_pin_native.test.ts
 	test/unit/strip_comments_tripwire.test.ts
 	test/unit/private_state_mode_tripwire.test.ts
@@ -190,189 +205,105 @@ HERMETIC_TRIPWIRES=(
 	test/unit/stack_ops_policy_tripwire.test.ts
 	test/unit/client_relation_move_native.test.ts
 	test/unit/tool_lossless_writeback_tripwire.test.ts
-	test/unit/ws_a_tripwires.test.ts
+	test/unit/log_section_policy_tripwire.test.ts
 	test/unit/update_ownership_tripwire.test.ts
-	# Release identity gate 9 (2026-10-15): transpile + flow scan of src/, tools/*/server and the
-	# client, no DB. Verified DB-less (DB_PORT=59999).
-	test/unit/release_identity_separation_tripwire.test.ts
-	# Data version derivation (VERSIONING_SPEC §4, 2026-10-28): pure catalog function + the
-	# build stamp, no DB. Verified DB-less (DB_PORT=59999).
-	test/unit/data_version_tripwire.test.ts
-	test/unit/update_catalog_json_tripwire.test.ts
-	test/unit/migration_content_hash_tripwire.test.ts
-	test/unit/nightly_no_data_tripwire.test.ts
+	test/unit/release_archive_tripwire.test.ts
+	test/unit/release_root_entries_tripwire.test.ts
+	test/unit/maintenance_widget_get_value_tripwire.test.ts
 	test/unit/install_restart_supervisor_tripwire.test.ts
 	test/unit/ci_workflow_tripwire.test.ts
-	test/unit/backup_restorability_native.test.ts
-	test/unit/deploy_env_contract_tripwire.test.ts
-	test/unit/catalog_behaviour_tripwire.test.ts
-	test/unit/tier_execution_tripwire.test.ts
-	test/unit/tier_file_order_tripwire.test.ts
-	test/unit/tier_assignment_tripwire.test.ts
+	test/unit/local_db_stores_tripwire.test.ts
 	test/unit/docs_current_engine_tripwire.test.ts
+	test/unit/api_action_docs_tripwire.test.ts
 	test/unit/docs_versioning_tripwire.test.ts
 	test/unit/docs_manual_install_tripwire.test.ts
+	test/unit/docs_locator_shape_tripwire.test.ts
+	test/unit/docs_account_sql_tripwire.test.ts
+	test/unit/doc_example_tipo_tripwire.test.ts
 	test/unit/css_build_tripwire.test.ts
 	test/unit/css_token_duplication_tripwire.test.ts
+	test/unit/css_corpus_tripwire.test.ts
+	test/unit/colour_literal_ratchet_tripwire.test.ts
+	test/unit/breakpoint_record_tripwire.test.ts
 	test/unit/wire_contract_tripwire.test.ts
 	test/unit/change_log_tripwire.test.ts
 	test/unit/verify_selector_selftest.test.ts
 	test/unit/build_context_secret_tripwire.test.ts
 	test/unit/vendor_advisory_tripwire.test.ts
 	test/unit/palette_axis_parity_tripwire.test.ts
-	test/unit/css_corpus_tripwire.test.ts
-	test/unit/colour_literal_ratchet_tripwire.test.ts
-	test/unit/breakpoint_record_tripwire.test.ts
-	test/unit/crap_complexity_ratchet.test.ts
-	test/unit/read_door_acl_tripwire.test.ts
-	test/unit/action_scope_binding_tripwire.test.ts
-	# --- security tier, added 2026-08-03 (see the coverage-hole note above) ---
+	test/unit/hierarchy_single_writer_tripwire.test.ts
+	test/unit/ontology_single_writer_tripwire.test.ts
+	test/unit/rag_index_scope_tripwire.test.ts
+	test/unit/labels_tripwire.test.ts
+	test/unit/client_caller_chain_tripwire.test.ts
+	test/unit/no_remote_code_tripwire.test.ts
+	test/unit/no_install_surface_tripwire.test.ts
 	test/unit/xss_csp_tripwire.test.ts
 	test/unit/error_report_xss_tripwire.test.ts
 	test/unit/orphaned_unsaved_writers_tripwire.test.ts
 	test/unit/security_audit_2026_07_23_tripwire.test.ts
-	test/unit/external_law_registry_tripwire.test.ts
-	test/unit/calculation_fn_registry_tripwire.test.ts
-	test/unit/no_remote_code_tripwire.test.ts
-	test/unit/agent_egress_tripwire.test.ts
 	test/unit/human_write_scope_tripwire.test.ts
-	test/unit/rag_index_scope_tripwire.test.ts
-	test/unit/local_db_stores_tripwire.test.ts
-	test/unit/no_install_surface_tripwire.test.ts
-	# --- static-scan tier, same change: DB-less and previously ungated ---
-	test/unit/config_census_tripwire.test.ts
-	test/unit/config_docs_tripwire.test.ts
-	test/unit/production_doc_defaults_tripwire.test.ts
-	test/unit/labels_tripwire.test.ts
+	test/unit/tool_permission_census_tripwire.test.ts
+	test/unit/tool_read_only_action_tripwire.test.ts
+	test/unit/diffusion_scope_tripwire.test.ts
+	test/unit/diffusion_queue_stream_tripwire.test.ts
+	test/unit/dataframe_scan_coverage_tripwire.test.ts
 	test/unit/tool_header_contract_tripwire.test.ts
 	test/unit/tool_phone_tripwire.test.ts
 	test/unit/tool_color_contrast_tripwire.test.ts
-	test/unit/dataframe_scan_coverage_tripwire.test.ts
-	test/unit/diffusion_scope_tripwire.test.ts
-	test/unit/diffusion_queue_stream_tripwire.test.ts
-	test/unit/hierarchy_single_writer_tripwire.test.ts
-	test/unit/ontology_single_writer_tripwire.test.ts
-	test/unit/machine_name_kernel.test.ts
-	test/unit/machine_name_save_rules.test.ts
-	test/unit/machine_name_convert.test.ts
-	test/unit/client_caller_chain_tripwire.test.ts
-	test/unit/generic_tld_tripwire.test.ts
-	# 2026-10-25: AST census of predictable temp paths + the scratch helper RUN
-	#     (mkdtemp under the OS temp dir). No config, no DB: verified DB-less (DB_PORT=59999).
-	test/unit/predictable_tmp_tripwire.test.ts
-	# 2026-10-25: AST census — tag scans / chained &amp; decodes only in html_text.ts.
-	#     Pure source scan: no config, no DB.
-	test/unit/html_text_tripwire.test.ts
-	# --- 2026-08-24: the 53 gates that ran on NO executing tier. Each entry below
-	#     was classified by reading its import closure (dynamic imports included)
-	#     and then EMPIRICALLY re-verified with DB_PORT closed: 343 pass / 0 fail.
-	#     The 19 that genuinely need Postgres carry a written reason in
-	#     test/unit/ci_workflow_tripwire.test.ts NOT_HERMETIC -- rule 3c.
-	#     KNOWN SKIPS, named rather than silent: oracle_canary skips its 2
-	#     live-oracle legs -- ORACLE_MODE defaults to fixtures -- and
-	#     parity_baseline_tripwire skips 5 legs behind DEDALO_PARITY_DRIFT — so
-	#     the latter buys its parser/planted self-tests here, NOT the drift
-	#     ratchet, which stays in `bun run scripts/parity_baseline.ts --check`.
-	test/parity/oracle_canary.test.ts
+	test/unit/external_registry_totality_tripwire.test.ts
+	test/unit/external_outbound_tripwire.test.ts
 	test/unit/external_secret_confinement_tripwire.test.ts
-	test/unit/install_table_write_tripwire.test.ts
-	test/unit/media_job_target_tripwire.test.ts
-	test/unit/ingest_door_tripwire.test.ts
+	test/unit/external_config_narrowing_census.test.ts
+	test/unit/structure_context_own_census.test.ts
+	test/unit/external_client_render_tripwire.test.ts
+	test/unit/date_flat_value_single_source_tripwire.test.ts
+	test/unit/crap_complexity_ratchet.test.ts
+	test/unit/section_id_int_tripwire.test.ts
+	test/unit/thesaurus_picker_tripwire.test.ts
+	test/unit/tool_picker_wiring_tripwire.test.ts
+	test/unit/error_throw_ratchet.test.ts
+	test/unit/catch_disposition_census.test.ts
+	test/unit/console_ratchet.test.ts
+	test/unit/lazy_scc_tripwire.test.ts
+	test/unit/json_parse_cast_census.test.ts
+	test/unit/double_cast_census.test.ts
+	test/unit/path_confinement_census.test.ts
+	test/unit/path_confinement_native.test.ts
+	test/unit/public_tier_run_line_tripwire.test.ts
+	test/unit/authoritative_reader_registry.test.ts
+	test/unit/peer_boot_closure_tripwire.test.ts
+	test/unit/pg_quote_tripwire.test.ts
+	test/unit/dead_module_tripwire.test.ts
+	test/unit/knip_unused_export_census.test.ts
+	test/unit/client_error_contract_tripwire.test.ts
+	test/unit/sw_tombstone_tripwire.test.ts
+	test/unit/migration_shared_row_tripwire.test.ts
+	test/unit/generic_tld_tripwire.test.ts
 	test/unit/parity_baseline_tripwire.test.ts
 	test/unit/twin_map_tripwire.test.ts
-	test/unit/runtime_paths_census_tripwire.test.ts
-	# --- 2026-08-25: the timeout single-source gate. DB-free (file scans + one import of
-	#     scripts/lib/test_flags.ts); hermetic is its ONLY executing tier by design — it is
-	#     the gate the --timeout=30000 literal comment below promises, keeping every copy
-	#     (this script included) equal to TEST_TIMEOUT_MS.
+	test/unit/mock_isolation_tripwire.test.ts
+	test/unit/install_table_write_tripwire.test.ts
+	test/unit/engine_install_tld_tripwire.test.ts
+	test/unit/predictable_tmp_tripwire.test.ts
+	test/unit/html_text_tripwire.test.ts
+	test/unit/core_tool_edge_tripwire.test.ts
 	test/unit/test_timeout_tripwire.test.ts
-	# --- 2026-08-25: the Phase 1/2 test-infrastructure gates. Empirically verified
-	#     DB-less (DB_HOST=127.0.0.1 DB_PORT=59999: 20 pass / 0 fail). All three are
-	#     fs-only: the baseline gate reads engineering/test_baseline/ (loud skip when
-	#     absent, so it earns its schema/ratchet checks the day the campaign artifacts
-	#     land), the two census gates read tracked test source through
-	#     scripts/lib/test_components.ts.
 	test/unit/test_baseline_tripwire.test.ts
 	test/unit/scratch_tld_uniqueness_tripwire.test.ts
 	test/unit/corpus_scope_ownership_tripwire.test.ts
-	# --- 2026-08-25: the Phase 3 shard-partition gate. Plan-only by construction
-	#     -- no clone, no child process, no byte written; pure computation over
-	#     bun's own discovery, the test_components census and the footprint
-	#     classifier. Empirically verified DB-less (DB_HOST=127.0.0.1 DB_PORT=1:
-	#     21 pass / 0 fail). Its sibling dbread_role_tripwire is NOT here: with
-	#     no database it is 100% skip, i.e. vacuous -- it runs on the DB tier.
+	test/unit/runtime_paths_census_tripwire.test.ts
 	test/unit/shard_partition_tripwire.test.ts
-	test/unit/tool_permission_census_tripwire.test.ts
-	test/unit/tool_read_only_action_tripwire.test.ts
-	test/unit/client_error_contract_tripwire.test.ts
-	test/unit/tool_reason_keys_tripwire.test.ts
-	# --- 2026-11-10: the T0-2 create-door census -- fs + the import-resolved call
-	#     graph only (no src module imported). Verified DB-less (DB_HOST=127.0.0.1
-	#     DB_PORT=59999: 29 pass / 0 fail, 2026-11-10 after the D4/D3 revision).
-	test/unit/create_door_census_tripwire.test.ts
-	# --- 2026-11-10: T0-6 D5, the host-agent requested-mode census -- reads
-	#     publication/host_agent/src/media/*.ts through Bun.Transpiler only (no module
-	#     imported, no DB). Verified DB-less (DB_HOST=127.0.0.1 DB_PORT=59999).
-	test/unit/host_agent_requested_mode_tripwire.test.ts
-	# --- 2026-11-11: T0-12 D6b, the unscoped folded-lookup caller census -- source
-	#     scan + one runtime refusal that throws before any resolver/DB import.
-	#     Verified DB-less (DB_HOST=127.0.0.1 DB_PORT=59999: 9 pass / 0 fail).
-	test/unit/iri_label_unscoped_lookup_tripwire.test.ts
-	# --- 2026-11-12: T1-14, the component value-gate census -- fs + the import-resolved
-	#     call graph only. Verified DB-less (DB_HOST=127.0.0.1 DB_PORT=59999: 4 pass / 0 fail).
-	test/unit/component_value_gate_census_tripwire.test.ts
-	test/unit/sw_tombstone_tripwire.test.ts
-	test/unit/date_flat_value_single_source_tripwire.test.ts
-	test/unit/error_throw_ratchet.test.ts
-	test/unit/log_section_policy_tripwire.test.ts
-	test/unit/password_cost_tripwire.test.ts
-	test/unit/section_id_int_tripwire.test.ts
-	test/unit/tool_picker_wiring_tripwire.test.ts
-	test/unit/client_libs_tripwire.test.ts
-	test/unit/dependency_integrity_tripwire.test.ts
-	test/unit/external_client_render_tripwire.test.ts
-	test/unit/external_outbound_tripwire.test.ts
-	test/unit/maintenance_widget_get_value_tripwire.test.ts
-	test/unit/media_writer_discipline_tripwire.test.ts
-	test/unit/proxy_trust_tripwire.test.ts
-	test/unit/client_serving.test.ts
-	test/unit/docs_locator_shape_tripwire.test.ts
-	test/unit/docs_account_sql_tripwire.test.ts
-	test/unit/doc_example_tipo_tripwire.test.ts
-	test/unit/external_config_narrowing_census.test.ts
-	test/unit/structure_context_own_census.test.ts
-	test/unit/external_registry_totality_tripwire.test.ts
-	test/unit/ip_address.test.ts
-	test/unit/migration_shared_row_tripwire.test.ts
-	test/unit/release_archive_tripwire.test.ts
-	test/unit/release_root_entries_tripwire.test.ts
-	test/unit/thesaurus_picker_tripwire.test.ts
-	test/unit/config_declaration_tripwire.test.ts
-	test/unit/engine_install_tld_tripwire.test.ts
-	test/unit/install_seed_drift_tripwire.test.ts
-	test/unit/install_seed_manifest_tripwire.test.ts
-	test/unit/media_alternate_versions_tripwire.test.ts
-	test/unit/mock_isolation_tripwire.test.ts
-	# --- 2026-08-29: the engine↔site-builder pairing proof. DB-free by construction: a
-	#     loopback Bun.serve plays the daemon, the config module is mock.module'd, and the
-	#     only other reads are source files (the daemon package's two modules included).
+	test/unit/tier_execution_tripwire.test.ts
+	test/unit/tier_file_order_tripwire.test.ts
+	test/unit/tier_assignment_tripwire.test.ts
 	test/unit/site_builder_pairing_tripwire.test.ts
-	# --- 2026-08-30: the SECOND-CENSUS ratchet. DB-free for the same reasons: it reads
-	#     tracked source through scripts/lib/site_builder_census.ts, runs the two
-	#     fingerprint spellings against each other in-process, and drives the provisioner's
-	#     renderer + observer over a mkdtemp scratch host it removes again.
 	test/unit/site_builder_single_source_tripwire.test.ts
-	# --- 2026-08-30: the operator's procedures are EXECUTABLE. DB-free: it reads docs,
-	#     the CLI's verb table and the daemon's config schema, and RUNS the site-builder
-	#     backup script over a mkdtemp host it removes again. Needs rsync, which the
-	#     hermetic image already has (store 3 of the backup set uses it too).
 	test/unit/operator_commands_tripwire.test.ts
-	# --- 2026-09-02 (audit 2026-08-26 closure, batch 1). DB-free: they read the tree,
-	#     the workflows, package.json and the two red baselines, build scratch git
-	#     repos / scratch baselines / planted corpora under mkdtemp, and spawn only
-	#     `bun` over those. rag_drain_cli_native is here ON PURPOSE: its order leg
-	#     (usage error exits BEFORE ensureRagQueueTable) is observable only where no
-	#     database answers, so the unit tier alone would let that mutation stay green.
+	test/unit/backup_restorability_native.test.ts
+	test/unit/deploy_env_contract_tripwire.test.ts
+	test/unit/catalog_behaviour_tripwire.test.ts
+	test/parity/oracle_canary.test.ts
 	test/unit/tier_wiring_tripwire.test.ts
 	test/unit/update_drill_config_tripwire.test.ts
 	test/unit/production_entrypoint_coverage_tripwire.test.ts
@@ -381,13 +312,15 @@ HERMETIC_TRIPWIRES=(
 	test/unit/client_gate_inventory_tripwire.test.ts
 	test/unit/authz_substring_gate_tripwire.test.ts
 	test/unit/census_derivation_tripwire.test.ts
+	test/unit/shellcheck_tripwire.test.ts
+	test/unit/shell_discipline_tripwire.test.ts
+	test/unit/shell_drill_native.test.ts
+	test/unit/read_door_acl_tripwire.test.ts
+	test/unit/action_scope_binding_tripwire.test.ts
 	test/unit/write_obligations_tripwire.test.ts
 	test/unit/value_law_agreement_tripwire.test.ts
 	test/unit/int4_row_id_bind_tripwire.test.ts
 	test/unit/reconcile_registry_tripwire.test.ts
-	# D5 reconcile widget sentences: pure client helpers + a source pin. Verified DB-less
-	# (DB_HOST=127.0.0.1 DB_PORT=59999): 4 pass / 0 fail.
-	test/unit/reconcile_status_client.test.ts
 	test/unit/diffusion_seed_vocabulary_tripwire.test.ts
 	test/unit/archive_docs_claim_tripwire.test.ts
 	test/unit/production_import_tripwire.test.ts
@@ -415,9 +348,6 @@ HERMETIC_TRIPWIRES=(
 	test/unit/query_tap_tripwire.test.ts
 	test/unit/read_path_record_reuse_tripwire.test.ts
 	test/unit/search_pattern_escape_tripwire.test.ts
-	# --- 2026-10-30 (WC-2026-10-30-search-referenced-by-leaf): the search-statement chokepoint.
-	#     DB-free: reads src/ tools/ publication/ scripts/ sources, builds one statement in memory
-	#     (no query); verified DB-less (DB_HOST=127.0.0.1 DB_PORT=59999: 41 pass / 0 fail).
 	test/unit/search_statement_chokepoint_tripwire.test.ts
 	test/unit/closure_openquestions_tripwire.test.ts
 	test/unit/client_dashboard_sink_tripwire.test.ts
@@ -428,74 +358,27 @@ HERMETIC_TRIPWIRES=(
 	test/unit/client_request_coalescing_tripwire.test.ts
 	test/unit/ontology_property_census_tripwire.test.ts
 	test/unit/zip_encoder_census_tripwire.test.ts
-	# leg 1, the helper's DB outcome, SKIPS here via DB_READY; leg 2, the source scan, runs.
 	test/unit/diffusion_scratch_tables_tripwire.test.ts
-	# --- 2026-09-26: the pre-push / bank / ci:local gates. DB-free by construction: scratch
-	#     git repos and planted ratchets under the OS temp dir, a fake `docker` on PATH,
-	#     stub scripts, and the hermetic ratchets' own read-only `--check --json` runs.
-	#     Empirically verified DB-less (DB_HOST=127.0.0.1 DB_PORT=59999: 131 pass / 0 fail).
-	#     Here they block on the first push leg; the unit tier runs them again (blocking
-	#     since 2026-10-02) on the db tier.
 	test/unit/baseline_registry_tripwire.test.ts
 	test/unit/baselines_bank_native.test.ts
 	test/unit/ci_local_native.test.ts
 	test/unit/pre_push_gate_native.test.ts
-	# --- 2026-09-30 (LEAD-1 review r2): the daemon/engine address-classifier differential.
-	#     DB-free: pure classifier calls over both sides' exported tables; measured with
-	#     DB_PORT=1 (6/6 pass before the S3 table export, 7/7 after).
+	test/unit/update_channel_native.test.ts
+	test/unit/audit_trigger_closure_native.test.ts
+	test/unit/update_catalog_json_tripwire.test.ts
+	test/unit/migration_content_hash_tripwire.test.ts
 	test/unit/site_builder_public_address_differential.test.ts
-	# --- 2026-10-01 (PERF-2/DIFF-4): the artifact peak-RSS gate. DB-free: a spawned child
-	#     zips/merges files it writes under a MARKED scratch media root (~1.2 GiB temp disk,
-	#     ~4 s); verified with the hermetic env (DB_HOST=127.0.0.1 DB_PORT=59999,
-	#     DB_NAME=ci_hermetic_no_db: 3 pass / 0 fail).
 	test/unit/diffusion_artifact_rss_native.test.ts
-	# --- 2026-10-02 (plan item 5): the client-lib versions doc byte-identity gate. DB-free:
-	#     reads package.json + the doc, imports the client-lib registry, renders in memory.
+	test/unit/reconcile_status_client.test.ts
 	test/unit/client_lib_versions_doc_tripwire.test.ts
-	# --- 2026-10-03 (publication host phase 2): the engine/agent pairing twin. DB-free: it
-	#     imports four pairing recipes (node builtins + type-only imports at most), reads shipped
-	#     code via test/helpers/shipped_text_corpus.ts narrowed to `git ls-files` (tracked only);
-	#     no DB, no network, no ../private.
 	test/unit/publication_host_pairing_tripwire.test.ts
-	# --- 2026-10-03 (publication host phase 2): rules.apply's directive allowlist vs the
-	#     engine's publication-host renderers. DB-free: it imports the agent's import-free
-	#     directives.ts and the pure renderers (config.mediaDir only); no DB, no network.
 	test/unit/publication_host_rules_allowlist_tripwire.test.ts
-	# --- 2026-10-03 (publication host phase 3): the agent-channel door gate. DB-free: reads
-	#     src/ + tools/ sources and three docs/gates, Babel AST only, imports no src/ module.
 	test/unit/publication_host_door_tripwire.test.ts
-	# --- 2026-10-03 (publication host phase 4, L4): the bundle writer/reader twin. DB-free: a
-	#     mkdtemp scratch dir, `git ls-files` over tracked source, and a zero-dep import of the
-	#     agent's reader (node: builtins only, no agent `bun install` needed).
 	test/unit/publication_host_bundle_twin_tripwire.test.ts
-	# --- 2026-10-03 (publication host phases 4–6): the spec's path/script references exist.
-	#     DB-free: reads the spec and two package.json files, existsSync only; no network.
 	test/unit/publication_host_spec_refs_tripwire.test.ts
-	# --- 2026-10-04 (#125): the onnxruntime alignment gate. DB-free: reads the vendored
-	#     transformers bundle, package.json and bun.lock; compares three version strings.
 	test/unit/onnxruntime_alignment_tripwire.test.ts
-	# --- 2026-10-08 (installer unification A1/A3 + C). DB-free (re-verified with DB_PORT
-	#     closed): the pure plan module, plus persistConfig / the supervision reader /
-	#     package.json scripts under a stub `bun`, each in a child over a mkdtemp private dir.
-	test/unit/install_plan_parity_tripwire.test.ts
 	test/unit/supervision_declaration_tripwire.test.ts
-	# --- 2026-10-09 (installer unification A4/A5/A6). DB-free (re-verified with DB_PORT
-	#     closed): the vendored oh.copy.gz + the seed parsed from the repo; the pure
-	#     reference classifier and COPY codec; the manifest client against a LOOPBACK
-	#     stand-in master (never the network); the closure over built zz catalogs.
 	test/unit/vendored_ontology_closure_tripwire.test.ts
-	test/unit/ontology_references_native.test.ts
-	test/unit/ontology_manifest_native.test.ts
-	test/unit/install_ontology_choice.test.ts
-	#     + the offline archive of the vendored export (system tar into a mkdtemp dir;
-	#     DB_HOST=127.0.0.1 DB_PORT=59999: 4 pass / 0 fail).
-	test/unit/install_ontology_archive.test.ts
-	# --- 2026-10-09 (installer unification D1–D4). DB-free (re-verified with DB_HOST=127.0.0.1
-	#     DB_PORT=59999: 239 pass / 0 fail): the registry list and its generated copies, the
-	#     Dockerfile parsed and its provenance RUN executed in scratch dirs, the release
-	#     publisher and the host shell tools driven with stub docker/git/cosign/systemctl on
-	#     PATH, the stacks parsed with compose interpolation, the client publisher and the
-	#     channel CLI on mkdtemp dirs. No network, no daemon, no database.
 	test/unit/image_registries_tripwire.test.ts
 	test/unit/product_image_tripwire.test.ts
 	test/unit/image_release_native.test.ts
@@ -506,190 +389,75 @@ HERMETIC_TRIPWIRES=(
 	test/unit/image_update_channel_native.test.ts
 	test/unit/image_updater_host_native.test.ts
 	test/unit/image_registries_docs_tripwire.test.ts
-	# --- 2026-10-11 (terminal installer phase 1). DB-free (re-verified with DB_HOST=127.0.0.1
-	#     DB_PORT=59999: 55 pass / 0 fail): the plan's validation table, the executor over a
-	#     fake machine in a mkdtemp private dir, and the CLI spawned against an ABSENT database
-	#     (refused before any write, or by the preflight with nothing written).
 	test/unit/install_validation_upfront_tripwire.test.ts
 	test/unit/install_run_files_secret_tripwire.test.ts
-	# --- 2026-10-11 (READ-4 leg W, the wire page bound). DB-free (re-verified with
-	#     DB_HOST=127.0.0.1 DB_PORT=59999 DB_NAME=ci_hermetic_no_db: 3 pass / 0 fail): parses
-	#     hostile windows through rqoSchema for every action the dispatch registry lists.
 	test/unit/wire_sqo_page_bound_native.test.ts
-	# --- 2026-10-12 (terminal installer phase 2). DB-free (re-verified with DB_HOST=127.0.0.1
-	#     DB_PORT=59999 DB_NAME=ci_hermetic_no_db: 112 pass / 0 fail): the screen model over the vendored
-	#     catalogs + a mkdtemp local ontology fixture, the plain mode under a scripted prompter
-	#     and over fake terminal streams, the probe client over a recording spawn seam, and the
-	#     CLI spawned with a piped stdin (refused before any read or write).
 	test/unit/install_screen_model_tripwire.test.ts
-	test/unit/install_plain_parity_tripwire.test.ts
 	test/unit/install_plain_secrets_tripwire.test.ts
-	# --- 2026-10-12 (terminal installer phase 3, the OpenTUI full-screen UI). DB-free (re-verified
-	#     with DB_HOST=127.0.0.1 DB_PORT=59999 DB_NAME=ci_hermetic_no_db: 79 pass / 0 fail with the
-	#     frames + executor-events gates): OpenTUI's test renderer driven by keys, the UI on a real
-	#     PTY (Bun.spawn terminal; sh + stty), the CLI spawned with a scratch private dir, and the
-	#     native package from `bun install --frozen-lockfile` (absent = RED, never skipped).
-	test/unit/install_tui_parity_tripwire.test.ts
 	test/unit/install_tui_secrets_tripwire.test.ts
 	test/unit/install_tui_restore_tripwire.test.ts
 	test/unit/opentui_confinement_tripwire.test.ts
-	# --- 2026-10-12 (terminal installer phase 4, the host steps). DB-free (re-verified with
-	#     DB_HOST=127.0.0.1 DB_PORT=59999 DB_NAME=ci_hermetic_no_db): every production and
-	#     docker/trial host step through the real executor over a MARKED scratch root with the
-	#     RECORDING runner (no apt/dnf, systemctl, useradd, certbot, docker or web-server reload
-	#     executes), the kill/resume drill in child processes under the same seam, pure renders,
-	#     the CLI spawned under the seam with a module-registry dump, and install.sh run under sh
-	#     with stub uname/curl and zip/tar fixtures. + 2026-10-12 (install folder / service
-	#     account): install_host_identity_native, the same scratch seam and fake account table
-	#     (re-verified DB-less with the five host gates above it: 171 pass / 0 fail).
 	test/unit/install_host_steps_native.test.ts
 	test/unit/install_host_resume_drill.test.ts
 	test/unit/install_host_render_tripwire.test.ts
 	test/unit/install_host_privilege_tripwire.test.ts
-	# --- 2026-11-28 (RCD-04, the --refresh-units verb). DB-free (re-verified with DB_HOST=127.0.0.1
-	#     DB_PORT=59999 DB_NAME=ci_hermetic_no_db): the same scratch seam + recording runner.
 	test/unit/operator_sudo_commands_tripwire.test.ts
 	test/unit/refresh_units_verb_native.test.ts
 	test/unit/install_host_selinux_native.test.ts
 	test/unit/install_host_identity_native.test.ts
-	test/unit/install_stack_steps_native.test.ts
-	# --- 2026-10-13 (install campaign 3, the docker/trial stack's own files): pure renders,
-	#     the stack files parsed, openssl-minted chains; its Docker checks skip, named, where
-	#     no daemon answers (re-verified with DB_HOST=127.0.0.1 DB_PORT=59999).
-	test/unit/install_stack_nginx_native.test.ts
-	# --- 2026-10-14 (install campaign 3c, the flow and its words): the scripted session, pure
-	#     renders, one PTY run of the plain installer quitting at its first question.
-	test/unit/install_flow_campaign3c_native.test.ts
-	# --- 2026-10-14 (install campaign 3c, production-manual): the production pages against
-	#     the code that decides each fact — pure reads.
 	test/unit/install_production_docs_native.test.ts
-	# --- 2026-10-13 (install campaign 3, the developer route's tooling): pure option/argv
-	#     builders, a fake password-demanding server, the dev listener; its suite-DB leg
-	#     skips, named, without Postgres (re-verified with DB_HOST=127.0.0.1 DB_PORT=59999).
 	test/unit/test_tooling_socket_native.test.ts
-	test/unit/install_bootstrap_sh.test.ts
-	# --- 2026-10-17 (section list toolbar, phone tier). DB-free: source scans of two
-	#     stylesheets and two client view modules, comments stripped; no import, no DOM.
+	test/unit/release_identity_separation_tripwire.test.ts
+	test/unit/data_version_tripwire.test.ts
+	test/unit/nightly_no_data_tripwire.test.ts
 	test/unit/section_toolbar_phone_tripwire.test.ts
-	# --- 2026-10-20 (installer launcher). DB-free: an import-graph scan and the real
-	#     launcher in scratch trees with a stub installer body.
-	test/unit/install_launcher_native.test.ts
-	# --- 2026-10-21 (audit 2026-09-26 G9). DB-free: spawns git and the root tsc over
-	#     each publication/ daemon package's tsconfig (--listFilesOnly).
 	test/unit/daemon_typecheck_scope_tripwire.test.ts
-	# --- 2026-10-21 (audit 2026-09-26 S2-1, target-lock census). DB-free: a babel
-	#     parse of the write-path corpus and a planted corpus; imports no src/ module
-	#     (re-verified with DB_HOST=127.0.0.1 DB_PORT=59999).
 	test/unit/target_lock_census_tripwire.test.ts
-	# --- 2026-10-21 (audit 2026-09-26 cross-ops:r2, psql matrix-writer census). DB-free:
-	#     a text scan of the write-path corpus + an import of each declaring module for
-	#     its exported record (re-verified with DB_HOST=127.0.0.1 DB_PORT=59999).
 	test/unit/psql_matrix_write_obligations_tripwire.test.ts
-	# --- 2026-10-22 (audit 2026-09-26 cross-write:r3, advisory-lock class census).
-	#     DB-free: a text scan of src/, tools/, scripts/ + planted controls; imports
-	#     no src/ module (re-verified with DB_HOST=127.0.0.1 DB_PORT=59999).
 	test/unit/advisory_lock_class_tripwire.test.ts
-	# --- 2026-10-23 (psql argv census). DB-free: a text scan of src/ + planted
-	#     controls; imports no src/ module (re-verified with DB_HOST=127.0.0.1 DB_PORT=59999).
 	test/unit/psql_argv_sql_tripwire.test.ts
 	test/unit/hermetic_parallel_safety_tripwire.test.ts
-	# --- 2026-10-28 (maintenance widget kit). DB-free: a text scan of the
-	#     area_maintenance widget tree + planted controls; imports no src/ module
-	#     (verified with DB_HOST=127.0.0.1 DB_PORT=59999).
-	test/unit/maintenance_widget_kit_tripwire.test.ts
-	# --- 2026-10-30 (update audit 2026-10-29, U-38/U-30: release derivations +
-	#     the ancillary reconcilers). Verified DB-less (DB_PORT=59999): 7 pass / 0 fail.
 	test/unit/release_manifest_completeness_tripwire.test.ts
-	# --- 2026-10-30 (update audit 2026-10-29, Phase 2.8: door precondition
-	#     classes). Verified DB-less (DB_HOST=127.0.0.1 DB_PORT=59999): 16 pass /
-	#     0 fail — every refusal precedes the database; the lock/backup/run legs
-	#     are seams. SERIAL LANE (below): it flips the server_state maintenance flag.
 	test/unit/update_door_precondition_class_tripwire.test.ts
 	test/unit/update_docs_claims_tripwire.test.ts
-	# --- 2026-10-29 (media URL versioning). DB-free: a text scan of the five media
-	#     component client trees + src/; imports no src/ module (verified with
-	#     DB_HOST=127.0.0.1 DB_PORT=59999).
 	test/unit/media_url_version_tripwire.test.ts
-	# --- 2026-11-12 (T1-17, operator image pins). DB-free: git ls-files + the stack files,
-	#     Dockerfiles and dependabot.yml parsed, the installer's pure plan renders (verified
-	#     with DB_HOST=127.0.0.1 DB_PORT=59999).
+	test/unit/external_law_registry_tripwire.test.ts
+	test/unit/calculation_fn_registry_tripwire.test.ts
+	test/unit/tool_reason_keys_tripwire.test.ts
+	test/unit/create_door_census_tripwire.test.ts
+	test/unit/host_agent_requested_mode_tripwire.test.ts
+	test/unit/iri_label_unscoped_lookup_tripwire.test.ts
+	test/unit/component_value_gate_census_tripwire.test.ts
 	test/unit/operator_image_pin_tripwire.test.ts
-	# --- 2026-11-12 (T1-26, installer ontology digests). DB-free: stage_ontologies into
-	#     mkdtemp dirs from fixture packages (a loopback stand-in or a local dir) and the
-	#     vendored release; never touches the database (verified with DB_HOST=127.0.0.1
-	#     DB_PORT=59999: 8 pass / 0 fail).
-	test/unit/install_ontology_digest_native.test.ts
-	# --- 2026-11-19 (T2 S09-a, session-read confinement). DB-free: a source scan of src/ and
-	#     tools/ plus planted strings (verified with DB_HOST=127.0.0.1 DB_PORT=59999).
 	test/unit/session_read_confinement_tripwire.test.ts
-	# --- 2026-11-19 (T2 S10-a, no dynamic code in the client). DB-free: a source scan of
-	#     client/dedalo and tools plus planted strings (verified with DB_HOST=127.0.0.1
-	#     DB_PORT=59999).
 	test/unit/client_no_dynamic_code_tripwire.test.ts
-	# --- 2026-11-22 (T2 SC-4, ordered-child lookup). DB-free: a source scan of the write-path
-	#     corpus plus planted statements (verified with DB_HOST=127.0.0.1 DB_PORT=59999:
-	#     9 pass / 0 fail).
 	test/unit/ordered_child_lookup_tripwire.test.ts
-	# --- 2026-11-22 (T2 B10, request-language law). DB-free: a source scan of src/ and
-	#     tools/ plus planted strings (verified with DB_HOST=127.0.0.1 DB_PORT=59999:
-	#     8 pass / 0 fail).
 	test/unit/request_lang_law_tripwire.test.ts
-	# --- 2026-11-30 (RCX-032 review, mcp_stdio sole setter). DB-free: a parsed-program scan
-	#     of the write-path corpus (non-test .ts under src/, tools/, scripts/) plus planted
-	#     sources (verified with DB_HOST=127.0.0.1 DB_PORT=59999: 2 pass / 0 fail).
 	test/unit/mcp_stdio_surface_tripwire.test.ts
-	# W8 review2 #1 (2026-11-30): docs==code set tripwires, DB-free (DB_PORT=59999: 2 pass).
+	test/unit/record_door_classifier_census_native.test.ts
 	test/unit/no_login_actions_doc_tripwire.test.ts
 	test/unit/retired_keys_doc_tripwire.test.ts
-	# W5 review 4 #3 (2026-11-30): write-door classifier census, DB-free — a parsed-program
-	#     scan of the write-path corpus plus planted sources (DB_PORT=59999: 5 pass / 0 fail).
-	test/unit/record_door_classifier_census_native.test.ts
-	# W3 (2026-12-05, RC deep G2 class): the static ReDoS lint — every regex literal in
-	#     src/ and tools/*/server/ through the pinned recheck automaton checker, DB-free
-	#     (DB_PORT=59999: 4 pass / 0 fail). Also in the serial lane (its own worker pool).
 	test/unit/redos_lint_tripwire.test.ts
-	# W2 / G1b (2026-12-06): the record-scope door census — derived from the
-	#     dispatch registry, reads gate files only; DB-free (DB_PORT=59999:
-	#     7 pass / 0 fail).
 	test/unit/record_scope_doors_tripwire.test.ts
-	# W11 / RCX-079 — explicit-id create census + the large-raise confirmation's
-	# provenance: a source scan over the shared write-path lister, no DB. Verified
-	# DB-less (DB_PORT=59999).
 	test/unit/explicit_id_headroom_census_tripwire.test.ts
-	# C7a (2026-12-11): root's media-rules copy (executes the bash script), the nginx site
-	#     policy, the reference Apache render, the installer-child env census — all DB-free
-	#     (verified with DB_NAME=dedalo_mib_v7_test_c7ax, a database that does not exist).
 	test/unit/media_rules_copy_native.test.ts
 	test/unit/nginx_site_policy_tripwire.test.ts
 	test/unit/reference_apache_site_tripwire.test.ts
+	test/unit/reference_docker_site_tripwire.test.ts
 	test/unit/install_child_env_tripwire.test.ts
-	# Z4 / RCZ-220 (2026-12-16): tool reference permission claims vs the loaded apiActions —
-	#     docs + the tool loader only (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=1, 2 pass / 0 fail).
 	test/unit/tool_reference_permission_claims_tripwire.test.ts
-	# Z8 / RCZ-157 review (2026-12-17): the hierarchy6 reader census — source text + a constant
-	#     module only (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=1, 4 pass / 0 fail).
 	test/unit/hierarchy_tld_reader_census_tripwire.test.ts
-	# Z8 / RCZ-142 (2026-12-18): the maintenance lane's reserved operator slot + per-user cap —
-	#     private job managers, the tool loader, a source census; DB-free (verified DB_HOST=127.0.0.1
-	#     DB_PORT=1, 13 pass / 0 fail).
 	test/unit/maintenance_lane_cap_tripwire.test.ts
+	test/unit/client_lifecycle_census_tripwire.test.ts
 )
 
-# THE SERIAL LANE — tripwires that cannot share the machine with another test file, run
-# alone after the parallel batch (see the tripwire stage). Each entry says WHAT it shares.
-# Every entry is ALSO in HERMETIC_TRIPWIRES (the stage refuses one that is not). Moving a
-# file here is a scheduling decision with a reason, never a way to quieten a flake: fix
-# the file to stop sharing, then delete its line.
 HERMETIC_SERIAL_LANE=(
-	# Flips the server_state maintenance flag (one file under the private dir that
-	# every worker's maintenance gate reads) to prove the destructive doors refuse
-	# outside maintenance: a sibling worker would see the install closed mid-run.
+	# Flips the server_state maintenance flag [one file under the private dir that every worker's maintenance gate reads] to prove the destructive doors refuse outside maintenance: a sibling worker would see the install closed mid-run.
 	test/unit/update_door_precondition_class_tripwire.test.ts
-	# Runs its own worker pool (up to 8 recheck workers): beside a parallel batch it only
-	# runs SLOWER — a check that runs out of its 12 s budget is re-checked alone with no
-	# budget, so the verdict cannot change — but it would slow its neighbours down.
+	# Runs its own worker pool [up to 8 recheck workers]: beside a parallel batch it only runs SLOWER — a check that runs out of its 12 s budget is re-checked alone with no budget, so the verdict cannot change — but it would slow its neighbours down.
 	test/unit/redos_lint_tripwire.test.ts
 )
+# END GENERATED
 
 echo "== hermetic: bun install (frozen lockfile)"
 bun install --frozen-lockfile

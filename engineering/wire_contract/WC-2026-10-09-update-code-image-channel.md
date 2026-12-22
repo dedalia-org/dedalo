@@ -49,7 +49,7 @@
       detail: 'healthy'|'health_timeout'|'unhealthy'|'pull_failed'|'verify_failed'|'build_failed'|
               'backup_failed'|'version_refused'|'downgrade_refused'|'same_version'|'not_running'|'env_incomplete'|
               'locked'|'interrupted'|'malformed_request'|'service_major_mismatch'|'service_pin_failed'|
-              'site_render_failed',
+              'site_render_failed'|'cert_migration_failed',
       backup: string|null, digest: 'sha256:<64hex>'|null,
       started_at: ISO|null, finished_at: ISO|null, recorded_at: ISO
     } | null
@@ -216,3 +216,17 @@ addendum 2026-12-18 below.
   cannot be added without that cost.
 - Gate: `image_update_channel_native` ("version skew": every status × an unknown detail, the
   malformed ids, a stored file, and one disposition per field of the three files).
+
+## Addendum 2026-12-20 — a flat certificate pair is moved before anything changes (P3-18)
+
+`last_outcome.detail` gains `cert_migration_failed` (closed enum `OUTCOME_DETAILS`), `status:
+refused`. The shipped stack files mount `deploy/certs/served` into nginx, not `deploy/certs`.
+Step 4c of `deploy/dedalo-image-update.sh` runs before the backup: when `deploy/certs/fullchain.pem`
+is a regular file (a stack installed before 2026-12-20), the tree's generator
+(`deploy/dedalo-tls-rotate.sh --mode migrate`) moves the pair into a generation — the same bytes,
+nothing issued, nothing reloaded, the top-level names left as relative links that the old mount
+resolves identically. A pair it refuses (its key is not the certificate's), or one still flat
+after it, is this refusal: nothing backed up, re-pinned or recreated. `--check` names the move
+and makes none. Version skew: an engine older than addendum 2026-12-18 shows *interrupted*; a
+later one `unknown_detail` until its own release knows this id. Gate: `image_update_script_native`
+("the served certificate's layout").

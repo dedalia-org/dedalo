@@ -61,7 +61,7 @@ if (env.backends && env.backends.onnx && env.backends.onnx.wasm) {
 env.allowLocalModels	= false;
 env.allowRemoteModels	= true;	// "remote" here means our OWN origin (below)
 // Model weights from THIS INSTALL'S MODEL STORE only (/dedalo/ai_models/ —
-// src/core/ai/model_store.ts: session-gated, digest-checked against
+// src/core/model_store/model_store.ts: session-gated, digest-checked against
 // model_pins.json, seeded by the operator with scripts/fetch_ai_models.ts or
 // rsync). The same door browser_whisper and remove_background use. Every model of
 // the catalogue is pinned there (the opus pairs that exist on the hub included), so

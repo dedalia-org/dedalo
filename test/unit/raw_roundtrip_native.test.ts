@@ -442,7 +442,7 @@ describe.if(DB_READY)(
 			expect(after.get(`${ZZARC_MAIN}/1`)?.number).toContain('1.10');
 			expect(after.get(`${ZZARC_MAIN}/2`)?.number).toBeNull();
 			// The virtual section resolves its table through the restored REAL section again.
-			expect(await getMatrixTableFromTipo(ZZARC_VIRTUAL)).toBe('matrix_test');
+			expect<unknown>(await getMatrixTableFromTipo(ZZARC_VIRTUAL)).toBe('matrix_test');
 			expect(after.get(`${ZZARC_VIRTUAL}/1`)?.string).toContain(`"${ZZARC_TARGET_CHILD}"`);
 
 			for (const [tipo, rowBefore] of beforeOntology) {
@@ -581,9 +581,37 @@ describe.if(DB_READY)(
 					code: 'ENOSPC',
 				});
 			};
+			const realOpen = nodeFsPromises.open.bind(nodeFsPromises);
 			const spies = [
 				spyOn(nodeFs, 'copyFileSync').mockImplementation(tear),
 				spyOn(nodeFsPromises, 'copyFile').mockImplementation(async (a, b) => tear(a, b)),
+				// SEC7-012 copies via O_NOFOLLOW open() + write() instead of copyFile().
+				spyOn(nodeFsPromises, 'open').mockImplementation(async (...args) => {
+					const handle = await realOpen(...args);
+					if (String(args[0]).includes('.tmp.')) {
+						const realWrite = handle.write.bind(handle);
+						const tornWrite: typeof handle.write = async (
+							buffer: Uint8Array | string,
+							offsetOrOptions?: unknown,
+							lengthOrEncoding?: number | BufferEncoding | null,
+							position?: number | null,
+						) => {
+							if (
+								buffer instanceof Uint8Array &&
+								typeof lengthOrEncoding === 'number' &&
+								lengthOrEncoding > 1
+							) {
+								const offset = typeof offsetOrOptions === 'number' ? offsetOrOptions : 0;
+								await realWrite(buffer, offset, Math.floor(lengthOrEncoding / 2), position);
+							}
+							throw Object.assign(new Error('ENOSPC: no space left on device (simulated)'), {
+								code: 'ENOSPC',
+							});
+						};
+						handle.write = tornWrite;
+					}
+					return handle;
+				}),
 			];
 			let attempted = 0;
 			try {

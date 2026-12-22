@@ -75,6 +75,7 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	unlinkSync,
 	writeSync,
@@ -93,6 +94,12 @@ export const CAPTURE_NAME = '.sealing.capture.json';
 export const ROTATE_LOCK = '.rotate.lock';
 /** Rotate at this size, whatever the age. */
 export const ROTATE_BYTES = 64 * 1024 * 1024;
+/** SEC7-171: bound in-memory sealing below the unit's MemoryHigh=256M/MemoryMax=512M. */
+const MAX_SEAL_BYTES = 128 * 1024 * 1024;
+/** SEC7-171: fixed chunk size for streaming hash/capture/line-count reads. */
+const STREAM_CHUNK_BYTES = 64 * 1024;
+/** SEC7-171: bound first-line reads (START line / first log entry). */
+const MAX_FIRST_LINE_BYTES = 64 * 1024;
 /** How many settles root waits for the appends in flight before it refuses (root: 250 ms each). */
 const LOCK_ROUNDS = 120;
 
@@ -266,10 +273,51 @@ function onlyStartLine(livePath: string, size: number): boolean {
 	return isChainLine(text) && text.indexOf('\n') === text.length - 1;
 }
 
+/** Read at most the first line of `path` using a bounded buffer (SEC7-171). */
+function readFirstLine(path: string): string {
+	const fd = openSync(path, FS.O_RDONLY | FS.O_NOFOLLOW);
+	try {
+		const buf = Buffer.allocUnsafe(MAX_FIRST_LINE_BYTES);
+		const n = readSync(fd, buf, 0, buf.length, 0);
+		const slice = buf.subarray(0, n);
+		const nl = slice.indexOf(0x0a);
+		return slice.subarray(0, nl >= 0 ? nl + 1 : n).toString('utf8');
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Stream `fd` from offset 0 in fixed chunks, returning byte length, sha256, and optional capture-prefix match (SEC7-171). */
+function scanFd(
+	fd: number,
+	capture: Capture | null,
+): { bytes: number; sha256: string; prefixMatches: boolean } {
+	const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+	const fullHash = createHash('sha256');
+	const prefixHash = capture === null ? null : createHash('sha256');
+	let offset = 0;
+	let prefixRemaining = capture?.bytes ?? 0;
+	while (true) {
+		const n = readSync(fd, buf, 0, buf.length, offset);
+		if (n === 0) break;
+		const chunk = buf.subarray(0, n);
+		fullHash.update(chunk);
+		if (prefixHash !== null && prefixRemaining > 0) {
+			const take = Math.min(n, prefixRemaining);
+			prefixHash.update(chunk.subarray(0, take));
+			prefixRemaining -= take;
+		}
+		offset += n;
+	}
+	const prefixMatches =
+		capture === null ||
+		(prefixRemaining === 0 && prefixHash?.digest('hex') === capture.sha256);
+	return { bytes: offset, sha256: fullHash.digest('hex'), prefixMatches };
+}
+
 /** When the live segment began: its START line, else its first entry's ts, else its mtime. */
 export function segmentStarted(livePath: string): Date {
-	const text = readFileSync(livePath, 'utf8');
-	const first = text.slice(0, text.indexOf('\n') + 1 || text.length);
+	const first = readFirstLine(livePath);
 	try {
 		const parsed = JSON.parse(first) as { started?: string; ts?: string };
 		const stamp = parsed.started ?? parsed.ts;
@@ -450,14 +498,15 @@ function repairFailedSwap(dir: string, io: ChainIo): void {
  */
 function captureLive(dir: string, fd: number, io: ChainIo): void {
 	io.sync(fd); // durable first: the capture never claims bytes a power cut can still take back
-	const content = readFileSync(fd);
+	const earlier = readCapture(dir);
+	// SEC7-171: stream-hash live fd in fixed chunks instead of buffering the whole trail in memory.
+	const scanned = scanFd(fd, earlier);
 	// RCZ-253: a capture a crashed run left (recover kept it, proved) is of THIS inode, whose +a may
 	// have been off since: it is replaced only by bytes that still begin with it — the chain of
 	// custody from the crashed run's lock to this one has no gap a rewrite could fall into
-	const earlier = readCapture(dir);
-	if (earlier !== null && !beginsWithCapture(content, earlier))
+	if (earlier !== null && !scanned.prefixMatches)
 		throw rewrittenSinceCapture(join(dir, AUDIT_FILE_NAME), earlier, CRASHED_REWRITE);
-	const capture: Capture = { bytes: content.length, sha256: sha256(content) };
+	const capture: Capture = { bytes: scanned.bytes, sha256: scanned.sha256 };
 	writeRootFile(join(dir, CAPTURE_NAME), `${JSON.stringify(capture)}\n`, 0o400);
 }
 
@@ -506,16 +555,27 @@ function readSealing(
 	sealing: string,
 	io: ChainIo,
 ): { content: Buffer; captured: number | null } {
+	const capture = readCapture(dir);
 	const fd = openSync(sealing, FS.O_RDONLY | FS.O_NOFOLLOW);
 	let content: Buffer;
 	try {
 		exclusiveLock(fd, sealing, io);
 		quiesce(sealing, io);
+		// SEC7-171: verify size and capture prefix before reading the sealing file into memory.
+		const size = fstatSync(fd).size;
+		if (size > MAX_SEAL_BYTES) {
+			throw new Error(
+				`audit rotate: '${sealing}' is ${size} bytes (exceeds cap ${MAX_SEAL_BYTES}); refusing to buffer in memory`,
+			);
+		}
+		if (capture !== null) {
+			const scanned = scanFd(fd, capture);
+			if (!scanned.prefixMatches) throw rewrittenSinceCapture(sealing, capture, SEAL_REWRITE);
+		}
 		content = readFileSync(fd);
 	} finally {
 		closeSync(fd);
 	}
-	const capture = readCapture(dir);
 	if (capture === null) return { content, captured: null };
 	if (!beginsWithCapture(content, capture))
 		throw rewrittenSinceCapture(sealing, capture, SEAL_REWRITE);
@@ -605,14 +665,14 @@ function proveLiveKeepsCapture(dir: string, live: string): void {
 	const capture = readCapture(dir);
 	if (capture === null) return;
 	const fd = openSync(live, FS.O_RDONLY | FS.O_NOFOLLOW);
-	let content: Buffer;
+	let prefixMatches: boolean;
 	try {
-		content = readFileSync(fd);
+		// SEC7-171: stream-check capture prefix in fixed chunks.
+		prefixMatches = scanFd(fd, capture).prefixMatches;
 	} finally {
 		closeSync(fd);
 	}
-	if (!beginsWithCapture(content, capture))
-		throw rewrittenSinceCapture(live, capture, CRASHED_REWRITE);
+	if (!prefixMatches) throw rewrittenSinceCapture(live, capture, CRASHED_REWRITE);
 }
 
 /**
@@ -722,10 +782,20 @@ function finishSealing(dir: string, sealing: string, io: ChainIo): void {
 	io.attr.appendOnly(sealing, false);
 	protectSealing(sealing, io);
 	const head = readHead(dir);
-	if (head?.content_sha256 !== undefined && head.content_sha256 === sha256(readFileSync(sealing))) {
-		dropSealing(dir, sealing, io);
-		io.say(`[audit-rotate] ${SEALING_NAME} was already sealed as ${head.name}: removed`);
-		return;
+	if (head?.content_sha256 !== undefined) {
+		const fd = openSync(sealing, FS.O_RDONLY | FS.O_NOFOLLOW);
+		let digest: string;
+		try {
+			// SEC7-171: stream-hash .sealing.jsonl in fixed chunks.
+			digest = scanFd(fd, null).sha256;
+		} finally {
+			closeSync(fd);
+		}
+		if (head.content_sha256 === digest) {
+			dropSealing(dir, sealing, io);
+			io.say(`[audit-rotate] ${SEALING_NAME} was already sealed as ${head.name}: removed`);
+			return;
+		}
 	}
 	sealPending(dir, io);
 }
@@ -787,7 +857,7 @@ export function rotateAudit(
 }
 
 function sealHeaderOf(path: string): SealHeader {
-	const text = gunzipSync(readFileSync(path)).toString('utf8');
+	const text = gunzipSync(readFileSync(path), { maxOutputLength: MAX_SEAL_BYTES }).toString('utf8');
 	return JSON.parse(text.slice(0, text.indexOf('\n'))) as SealHeader;
 }
 
@@ -870,8 +940,8 @@ export interface ChainVerdict {
 function liveStartProblems(dir: string, head: Head): string[] {
 	const live = join(dir, AUDIT_FILE_NAME);
 	if (!existsSync(live)) return [];
-	const text = readFileSync(live, 'utf8');
-	const first = text.slice(0, text.indexOf('\n') + 1 || text.length);
+	// SEC7-171: read only the bounded first line rather than loading the entire live trail.
+	const first = readFirstLine(live);
 	if (!isChainLine(first)) return [];
 	const start = JSON.parse(first) as { seq: number; after: string | null };
 	return start.seq === head.seq + 1 && start.after === head.name

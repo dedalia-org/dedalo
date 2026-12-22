@@ -38,6 +38,10 @@
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { readComponentItems } from '../resolve/component_data.ts';
+import { ddoIsAuthorized } from '../security/permissions.ts';
+import { principalCanAccessRecord } from '../security/record_scope.ts';
+import { currentPrincipal } from '../security/request_context.ts';
+import { redactStoredSlice } from '../security/secret_value.ts';
 
 /** One ddo of a walked ddo_map (ontology-authored config — read, never written). */
 export interface WalkDdo {
@@ -127,25 +131,61 @@ export function elementAddress(element: unknown): WalkAddress | null {
 	return { section_tipo: target.section_tipo, section_id: id };
 }
 
-/**
- * The STORED data of `tipo` on one record (PHP component get_data()): [] when the
- * tipo has no model, the section no table, or the record does not exist.
- */
-export async function readStoredComponentData(
+async function canPrincipalReadComponent(
+	principal: import('../security/permissions.ts').Principal,
+	sectionTipo: string,
+	sectionId: number | string,
+	componentTipo: string,
+): Promise<boolean> {
+	if (!(await ddoIsAuthorized(principal, sectionTipo, componentTipo))) return false;
+	const id = Number(sectionId);
+	if (!Number.isInteger(id)) return false;
+	return principalCanAccessRecord(sectionTipo, id, principal, 'read');
+}
+
+async function readAndRedactComponent(
+	table: string,
 	tipo: string,
+	model: string,
 	address: WalkAddress,
 ): Promise<unknown[]> {
-	const model = await getModelByTipo(tipo);
-	if (model === null) return [];
-	const table = await getMatrixTableFromTipo(address.section_tipo);
-	if (table === null) return [];
 	const record = await memoizedReadMatrixRecord(
 		table,
 		address.section_tipo,
 		Number(address.section_id),
 	);
 	if (record === null) return [];
-	return readComponentItems(record, tipo, model) ?? [];
+	const raw = readComponentItems(record, tipo, model) ?? [];
+	const redacted = await redactStoredSlice(tipo, raw);
+	return Array.isArray(redacted) ? redacted : [];
+}
+
+/**
+ * The STORED data of `tipo` on one record (PHP component get_data()): [] when the
+ * tipo has no model, the section no table, or the record does not exist.
+ *
+ * SEC7-084 / SEC7-087: when a principal is ambient (or passed explicitly),
+ * enforce component read ACL (`ddoIsAuthorized`) and record scope
+ * (`principalCanAccessRecord`) before reading the slice; unconditionally redact
+ * `secretValue` models even for internal (principal-less) callers.
+ */
+export async function readStoredComponentData(
+	tipo: string,
+	address: WalkAddress,
+	explicitPrincipal?: import('../security/permissions.ts').Principal,
+): Promise<unknown[]> {
+	const model = await getModelByTipo(tipo);
+	if (model === null) return [];
+	const table = await getMatrixTableFromTipo(address.section_tipo);
+	if (table === null) return [];
+	const principal = explicitPrincipal ?? currentPrincipal();
+	if (
+		principal !== undefined &&
+		!(await canPrincipalReadComponent(principal, address.section_tipo, address.section_id, tipo))
+	) {
+		return [];
+	}
+	return readAndRedactComponent(table, tipo, model, address);
 }
 
 /** All recursive descendants of a ddo in the flat map, pre-order (PHP :3238). */

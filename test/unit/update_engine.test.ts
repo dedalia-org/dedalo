@@ -70,6 +70,10 @@ import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { removeScratchDir, scratchDir, scratchFile } from '../helpers/scratch_dir.ts';
 
+/** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
+const withoutDebug = (key: string, value: unknown): unknown =>
+	key === 'debug' ? undefined : value;
+
 const STATE_PATH = readEnv('DEDALO_TS_STATE_PATH');
 if (STATE_PATH === undefined) {
 	throw new Error(
@@ -280,8 +284,17 @@ describe('engine step semantics (fixture catalog, injected writer)', () => {
 		expect(out.ok).toBe(false);
 		expect(out.written).toEqual([]);
 		expect(out.msg[0]).toBe('Updated SQL_update 1');
-		expect(out.msg[1]).toStartWith('Error on SQL_update:');
+		expect(out.msg[1]).toStartWith('Error on SQL_update 2:');
 		expect(out.msg[2]).toBe(ROLLED_BACK_LINE);
+		// The driver's text goes to the server log; the report carries the step's issue (P2-23).
+		expect(out.errors).toContainEqual(
+			expect.objectContaining({
+				subject: 'SQL_update 2',
+				code: 'update.failed',
+				request_id: expect.any(String),
+			}),
+		);
+		expect(JSON.stringify([out.msg, out.errors], withoutDebug)).not.toContain('does not exist');
 		expect(readFileSync(LOG_PATH, 'utf8')).toContain(
 			'ERROR [SQL_update] 2\nThe result is false. Check your query sentence. The update process aborted.',
 		);

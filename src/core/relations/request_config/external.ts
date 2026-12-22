@@ -18,7 +18,7 @@
  * The read-side proxy that consumes this config lives in src/external/.
  */
 
-import { publishApiConfig } from '../../../external/api/index.ts';
+import { publishApiConfig } from '../../../external/api/publish.ts';
 import { getNode } from '../../ontology/resolver.ts';
 import type { ParsedRequestConfigItem } from './explicit.ts';
 

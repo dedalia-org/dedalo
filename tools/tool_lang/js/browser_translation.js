@@ -65,7 +65,7 @@
 *   cancel_browser_translation  — post a cancel signal to the worker
 *   translate_component_browser — the main orchestrator (async)
 * The pure steps between the source and the record are exported too —
-* extract_dedalo_marks, replace_dedalo_marks_with_placeholders, source_has_token_shaped_text,
+* extract_dedalo_marks, extract_text_marks, replace_dedalo_marks_with_placeholders, source_has_token_shaped_text,
 * source_to_markdown, build_blocks, reorder_inverted_tokens, restore_placeholders,
 * reorder_inverted_pairs, validate_translation and mark_report_lines — so they stay
 * side-effect-free and independently testable.
@@ -73,11 +73,12 @@
 
 // imports
 	import {clone, get_json_langs, is_equal} from '../../../core/common/js/utils/index.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
+	import {create_shared_resource} from '../../../core/common/js/lifecycle.js'
+	import {request_failed, request_skipped} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
-	import {render_value} from '../../../core/common/js/utils/render_escape.js'
+	import {escape_html, render_value} from '../../../core/common/js/utils/render_escape.js'
 	import {tr} from '../../../core/common/js/tr.js'
-	import {emphasis_tags_of, html_to_markdown, markdown_to_html, marks_in_text_nodes, segment_markdown} from './markdown_utils.js'
+	import {emphasis_tags_of, html_to_markdown, markdown_to_html, marks_in_text_nodes, segment_markdown, text_node_matches} from './markdown_utils.js'
 	import {extract_placeholders, has_token_shaped_text, make_placeholder, normalize_placeholders, placeholder_re} from './placeholders.js'
 	import {BLOCK_ERROR_CODES} from './block_runner.js'
 
@@ -137,10 +138,47 @@ const status_lines_node = function(class_name, lines) {
 
 
 /**
-* Module-level reusable worker. Lazy created.
-* @type {Worker|null}
+* The shared translation worker (P2-24). Shared on purpose: re-using one Worker across runs
+* (and across tool_lang and tool_lang_multi) avoids re-downloading and re-compiling the
+* multi-GB ONNX model. It is HELD, not global: each tool that runs the browser engine holds
+* it through its own instance scope (get_browser_worker(scope)), and the last holder's
+* destroy terminates it and frees the model — one tool's close never takes it from another
+* still open, and a closed tool never keeps it alive. The resource is a SLOT: the Worker is
+* built on first use and rebuilt after dispose_browser_worker() (a fatal worker error)
+* without letting go of the holders.
+* @type {Object}
 */
-let shared_worker = null
+let live_slot = null
+const browser_worker = create_shared_resource({
+	create	: () => {
+		live_slot = { worker : null }
+		return live_slot
+	},
+	release	: (slot) => {
+		terminate_slot(slot)
+		if (live_slot===slot) {
+			live_slot = null
+		}
+	}
+})
+/** holder scope → the slot it holds (one hold per scope, however many runs). */
+const held_slots = new WeakMap()
+
+/**
+* TERMINATE_SLOT
+* @param {Object|null} slot
+* @returns {void}
+*/
+const terminate_slot = function(slot) {
+	if (slot && slot.worker) {
+		try {
+			slot.worker.terminate()
+		} catch (error) {
+			console.error('Error terminating browser translation worker:', error)
+		}
+		slot.worker = null
+	}
+}//end terminate_slot
 
 
 
@@ -157,58 +195,60 @@ let cancel_requested = false
 
 /**
 * GET_BROWSER_WORKER
-* Lazily create (or reuse) the shared translation worker.
+* The shared translation worker, held by `scope` (P2-24).
 *
 * The Worker is instantiated with `type: 'module'` so browser_transformer.js
 * can use ES-module imports. The path is relative to the HTML page, not this
 * module file, so it must remain the canonical tool_lang path regardless of
 * which tool (tool_lang or tool_lang_multi) calls this function.
 *
-* The singleton pattern is intentional: re-using the same Worker across
-* repeated calls avoids re-downloading and re-compiling the multi-GB ONNX
-* model. Callers that need a fresh worker (e.g. after a fatal error) must
-* call dispose_browser_worker() first.
-* @returns {Worker} The shared worker instance (newly created or cached).
+* The first call for a scope takes a hold on the shared worker (create_shared_resource:
+* refcounted, released by the scope's dispose); later calls for the same scope reuse it.
+* @param {Object} scope - lifecycle.js scope of the holder (the tool's instance_scope)
+* @returns {Worker|null} the shared worker, or null for a holder that has already ended
 */
-export const get_browser_worker = function() {
+export const get_browser_worker = function(scope) {
 
-	if (!shared_worker) {
-		shared_worker = new Worker(
+	if (!scope || typeof scope.add!=='function') {
+		throw new TypeError('get_browser_worker: the holder scope (the tool\'s instance_scope) is required')
+	}
+	if (scope.disposed) {
+		return null
+	}
+
+	let slot = held_slots.get(scope)
+	if (!slot) {
+		slot = browser_worker.acquire(scope).value
+		if (!slot) {
+			return null
+		}
+		held_slots.set(scope, slot)
+	}
+	if (!slot.worker) {
+		slot.worker = new Worker(
 			'../../tools/tool_lang/translators/browser_transformer/browser_transformer.js',
 			{ type : 'module' }
 		)
 	}
 
-	return shared_worker
+	return slot.worker
 }//end get_browser_worker
 
 
 
 /**
 * DISPOSE_BROWSER_WORKER
-* Terminate and null the shared worker, freeing the ONNX model from memory.
+* Terminate the shared worker NOW, freeing the ONNX model — after a fatal 'error' status
+* from the worker (translate_component_browser calls this in that branch), or a test
+* resetting it. The holders keep their hold: the next get_browser_worker() builds a fresh
+* worker and reloads the model. A tool's close does not call this — its instance scope
+* releases its hold, and the last release terminates the worker (P2-24).
 *
-* Should be called:
-*   - when the parent tool is destroyed (component lifecycle `destroy()`)
-*   - after a fatal 'error' status from the worker (translate_component_browser
-*     calls this automatically in that branch)
-*   - when the user explicitly closes the translation panel
-*
-* Safe to call when no worker exists (no-op). Any subsequent call to
-* get_browser_worker() will recreate the worker and reload the model.
+* Safe to call when no worker exists (no-op).
 * @returns {boolean} Always true.
 */
 export const dispose_browser_worker = function() {
-
-	if (shared_worker) {
-		try {
-			shared_worker.terminate()
-		} catch (error) {
-			console.error('Error terminating browser translation worker:', error)
-		}
-		shared_worker = null
-	}
-
+	terminate_slot(live_slot)
 	return true
 }//end dispose_browser_worker
 
@@ -240,8 +280,9 @@ export const cancel_browser_translation = function() {
 
 	cancel_requested = true
 
-	if (shared_worker) {
-		shared_worker.postMessage({ cancel : true })
+	const worker = live_slot ? live_slot.worker : null
+	if (worker) {
+		worker.postMessage({ cancel : true })
 	}
 
 	return true
@@ -356,6 +397,107 @@ export const extract_dedalo_marks = function(text) {
 
 
 /**
+* SPANS_IN_TEXT
+* Which of the given spans of an HTML string lie inside a TEXT node as the browser parses it
+* (P1-2). Each span is swapped for a sentinel — a private-use delimiter pair around a fresh
+* random nonce and the span's index — and the probe is parsed; a sentinel the parser left in a
+* text node is a span in text. The sentinel holds no HTML metacharacter, so the swap cannot
+* change the parse around it, and the nonce is drawn per call, so no stored text (raw or
+* entity-encoded) can forge one.
+* @param {string} text - HTML string.
+* @param {Array<{start:number, end:number}>} spans - sorted, non-overlapping.
+* @returns {Set<number>} indexes of the spans that lie in a text node.
+*/
+const spans_in_text = function(text, spans) {
+
+	const in_text = new Set()
+	if (spans.length===0) {
+		return in_text
+	}
+
+	const nonce = Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(16)).join('')
+
+	// parsed in BODY context: a lone raw-text atom (a shielded <title>, <style>, <script>
+	// fragment) would otherwise be hoisted into <head>, where no text node is walked
+	let probe	= '<body>'
+	let cursor	= 0
+	for (let i = 0; i < spans.length; i++) {
+		probe	+= text.slice(cursor, spans[i].start) + '\uE000' + nonce + ':' + i + '\uE001'
+		cursor	= spans[i].end
+	}
+	probe += text.slice(cursor)
+
+	const pattern = new RegExp('\uE000' + nonce + ':(\\d+)\uE001', 'g')
+	for (const found of text_node_matches(probe, pattern)) {
+		in_text.add(Number(found.slice(nonce.length + 2, -1)))
+	}
+
+	return in_text
+}//end spans_in_text
+
+
+
+/**
+* EXTRACT_TEXT_MARKS
+* The Dédalo marks of an HTML string that are TEXT (P1-2): each mark extract_dedalo_marks
+* finds, kept only when it lies wholly inside one text node and carries no '<'.
+*
+* extract_dedalo_marks reads the string, attributes and comments included. A mark-shaped
+* string inside a tag is MARKUP: shielded behind a token and put back as its raw bytes into
+* the tag the browser re-serialised (double-quoted), a note mark in a single-quoted attribute
+* — title='[note-…-data:"><img src=x onerror=…>:data]' — broke out of the attribute into the
+* streaming overlay's innerHTML (stored XSS). Left alone, it travels inside the shielded tag
+* as the browser serialises it ('"' as &quot;). '<' is refused on top: a mark that opens in
+* text and closes inside a tag swallows the tag start, and its sentinel would read as text.
+* @param {string} html - HTML string possibly containing Dédalo marks.
+* @returns {Array<{start:number, end:number, mark:string}>} Sorted by start offset.
+*/
+export const extract_text_marks = function(html) {
+
+	const text		= String(html)
+	const marks		= extract_dedalo_marks(text)
+	const in_text	= spans_in_text(text, marks)
+
+	return marks.filter((mark, i) => in_text.has(i) && !mark.mark.includes('<'))
+}//end extract_text_marks
+
+
+
+/**
+* RESTORE_TOKENS
+* The ONE place a [[[n]]] token is put back as the bytes it stands for (P1-2). A token in a
+* TEXT node is restored as written — a Dédalo mark, or a shielded tag, back where the source
+* had it; a token anywhere else (an attribute, a tag, a comment: never placed there by the
+* pipeline) is restored ESCAPED, so the bytes it stands for can never open an element or
+* close an attribute. Single pass: a restored value is never read as a token again.
+* @param {string} text - HTML carrying tokens.
+* @param {Function} value_of - (token) => the string it stands for ('' drops it).
+* @returns {string}
+*/
+const restore_tokens = function(text, value_of) {
+
+	const occurrences	= [...text.matchAll(placeholder_re())].map((match) => ({
+		start	: match.index,
+		end		: match.index + match[0].length,
+		token	: match[0]
+	}))
+	const in_text		= spans_in_text(text, occurrences)
+
+	let out		= ''
+	let cursor	= 0
+	for (let i = 0; i < occurrences.length; i++) {
+		const occurrence	= occurrences[i]
+		const value			= String(value_of(occurrence.token) ?? '')
+		out		+= text.slice(cursor, occurrence.start) + (in_text.has(i) ? value : escape_html(value))
+		cursor	= occurrence.end
+	}
+
+	return out + text.slice(cursor)
+}//end restore_tokens
+
+
+
+/**
 * MARK_PATTERN_SOURCES
 * The Dédalo mark patterns as data, for the worker (A1-02 re-review 6, F2): block_runner.js
 * finds a mark the model wrote in its raw answer before anything is conformed, and the
@@ -420,7 +562,9 @@ const classify_mark = function(mark) {
 */
 export const reorder_inverted_pairs = function(text) {
 
-	const marks = extract_dedalo_marks(text)
+	// only marks in text (P1-2): moving a mark-shaped string out of an attribute into text
+	// would plant whatever markup its bytes carry
+	const marks = extract_text_marks(text)
 
 	// group open/close by shared id
 	const groups = new Map()
@@ -479,7 +623,8 @@ export const reorder_inverted_pairs = function(text) {
 */
 export const replace_dedalo_marks_with_placeholders = function(source_text) {
 
-	const marks = extract_dedalo_marks(source_text)
+	// only the marks in TEXT (P1-2): a mark-shaped string inside a tag travels in the tag
+	const marks = extract_text_marks(source_text)
 
 	const placeholders	= {}
 	const descriptors	= []
@@ -555,7 +700,9 @@ export const replace_dedalo_marks_with_placeholders = function(source_text) {
 */
 export const source_has_token_shaped_text = function(source_text) {
 
-	const marks = extract_dedalo_marks(source_text)
+	// the marks a token replaces (extract_text_marks): one inside a tag travels in the tag as
+	// written, so token-shaped text inside it would be read back as a token there
+	const marks = extract_text_marks(source_text)
 
 	let text	= ''
 	let cursor	= 0
@@ -605,10 +752,12 @@ export const source_to_markdown = function(source_text) {
 
 		const token = make_placeholder(descriptors.length + 1)
 
-		// a Dédalo mark INSIDE shielded markup (in the raw text of a <noembed> or <xmp>, an
-		// attribute) travels inside it: its token is put back into the markup here, so the
-		// mark is restored with it — never left as a '[[[n]]]' no pass would restore
-		placeholders[token] = request.html.replace(placeholder_re(), (inner) => placeholders[inner] ?? inner)
+		// a Dédalo mark INSIDE shielded markup (in the raw text of a <noembed> or <xmp>) travels
+		// inside it: its token is put back into the markup here, so the mark is restored with
+		// it — never left as a '[[[n]]]' no pass would restore. A mark-shaped string in an
+		// attribute never became a token (extract_text_marks); restore_tokens escapes any token
+		// outside a text node all the same (P1-2)
+		placeholders[token] = restore_tokens(request.html, (inner) => placeholders[inner] ?? inner)
 
 		const descriptor = {
 			token		: token,
@@ -945,9 +1094,10 @@ export const restore_placeholders = function(translated_text, placeholders) {
 		}
 	}
 
-	// single pass: a restored mark can never be read as a token again
+	// single pass: a restored mark can never be read as a token again; a token outside a
+	// text node is restored escaped (restore_tokens, P1-2)
 	const drop = new Set([...duplicated, ...residual])
-	const text = translated_text.replace(placeholder_re(), (token) => drop.has(token)
+	const text = restore_tokens(translated_text, (token) => drop.has(token)
 		? ''
 		: placeholders[token])
 
@@ -1499,21 +1649,23 @@ const get_source_text = function(source_component) {
 * SAVE_LANDED
 * Whether a component_common save() answer means the translated entry IS STORED.
 * save() never rejects, so its answer is the only evidence:
-*  - an envelope: stored unless request_failed (the server refused or the
-*    transport failed — both resolve a failure envelope);
-*  - `false`: save() sent nothing. That is a success only when the value was
-*    ALREADY stored — the no-change exit, decided by the same comparison save()
-*    makes (the entry against db_data's entry of the same id). Every other
-*    `false` (page identity revoked, already saving, superseded) wrote nothing.
+*  - a failure envelope: not stored (the server refused, the transport failed,
+*    or save() refused to send — page identity revoked, already saving: Q8.1
+*    `client.refused`);
+*  - a SKIP (request_skipped): save() sent nothing. That is a success only when
+*    the value was ALREADY stored — the no-change exit, decided by the same
+*    comparison save() makes (the entry against db_data's entry of the same id);
+*    a superseded edit wrote nothing;
+*  - any other envelope: stored.
 * Measures the outcome, never which internal exit save() took.
 * @param {Object} target_component - the instance that was saved
-* @param {Object|boolean} save_response - what save() resolved
+* @param {Object} save_response - what save() resolved (always an envelope)
 * @param {Object} entry - the entry that was sent ({id?, value})
 * @return {boolean}
 */
 const save_landed = function(target_component, save_response, entry) {
 
-	if (save_response===false || save_response===undefined || save_response===null) {
+	if (!save_response || request_skipped(save_response)) {
 		const entry_id = entry?.id
 		if (entry_id===undefined || entry_id===null) {
 			return false
@@ -1608,6 +1760,9 @@ const SOFT_ERROR_CODES = ['no_model', 'unsupported_lang', 'unsupported_pair', 'n
 * @param {HTMLElement|null} [options.streaming_overlay_content] - Inner element of the
 *                                                             overlay; receives incremental HTML.
 * @param {Array|null}    [options.json_langs]               - Pre-fetched lang-registry array.
+* @param {Object}        options.owner_scope                - lifecycle.js scope of the calling tool
+*                                                             (instance_scope): it holds the shared
+*                                                             worker (P2-24).
 * @param {Function}      [options.get_label]                - Tool label resolver: (key, ...args) => string
 *                                                             (args fill the label's %s slots).
 *                                                             Defaults to identity (key => key).
@@ -1635,6 +1790,7 @@ export const translate_component_browser = async function(options) {
 		const status_container			= options.status_container
 		const streaming_overlay			= options.streaming_overlay || null
 		const streaming_overlay_content	= options.streaming_overlay_content || null
+		const owner_scope				= options.owner_scope
 		const get_label					= typeof options.get_label==='function'
 			? options.get_label
 			: (key) => key // identity fallback: show raw key when no label map is provided
@@ -1721,14 +1877,23 @@ export const translate_component_browser = async function(options) {
 		}
 		const { blocks } = prepared
 
-	// reusable worker (model cached across calls)
-		const translate_worker = get_browser_worker()
+	// reusable worker (model cached across calls), held by the calling tool (P2-24)
+		const translate_worker = get_browser_worker(owner_scope)
+		if (!translate_worker) {
+			// the tool was closed before the run could start: nothing to translate into
+			return {result: false, msg: 'Translation cancelled', code: 'owner_ended'}
+		}
 
 	// a cancel requested from now on wins over an 'end' already on its way
 		cancel_requested = false
 
+	// the run belongs to its tool (P2-24): forgotten when the run settles, run by the
+	// tool's close while it is still going (see run_handler below)
+	let release_run	= () => {}
+	let settled		= false
+
 	// wrap in a Promise to allow the caller to await completion
-	return new Promise(function(resolve, reject){
+	const run = new Promise(function(resolve, reject){
 
 		if (status_container) {
 			status_container.classList.remove('hide')
@@ -2011,8 +2176,9 @@ export const translate_component_browser = async function(options) {
 				value	: entry
 			}
 			// THE OUTCOME IS WHAT THE SAVE ANSWERED (T1-P01). component_common's
-			// save() never rejects: a failed save RESOLVES its failure envelope and
-			// every pre-wire refusal resolves `false`. The failed edit is NOT restored
+			// save() never rejects: a failed save RESOLVES its failure envelope, a
+			// pre-wire refusal resolves `client.refused`, a skip resolves the skip
+			// marker (Q8.1). The failed edit is NOT restored
 			// here: save() already registered it as unsaved data.
 			Promise.resolve()
 			.then(function(){
@@ -2227,7 +2393,7 @@ export const translate_component_browser = async function(options) {
 		// run hanging with the streamed fragment in the live data: the worker is told to
 		// stop, this run stops listening, the target's own value is put back, the
 		// overlay comes down and the Promise REJECTS (A1-02 review).
-		translate_worker.onmessage = function(e) {
+		const run_handler = function(e) {
 			try {
 				handle_message(e.data?.status, e.data?.data)
 			} catch (handler_error) {
@@ -2246,6 +2412,23 @@ export const translate_component_browser = async function(options) {
 				reject(handler_error instanceof Error ? handler_error : new Error(String(handler_error)))
 			}
 		}
+		translate_worker.onmessage = run_handler
+
+		// the tool closed mid-run (P2-24): the worker may be shared with a tool still open,
+		// so only THIS run is stopped — and only while the worker still talks to it (a later
+		// run of another tool owns the handler then). Nothing more is written into the
+		// closed tool's components; the caller's await ends as a cancel.
+		release_run = owner_scope.add(function() {
+			if (settled) {
+				return // the run is over: the release only lets go, it stops nothing
+			}
+			if (translate_worker.onmessage===run_handler) {
+				translate_worker.onmessage	= null
+				translate_worker.onerror	= null
+				translate_worker.postMessage({ cancel : true })
+			}
+			resolve({result: false, msg: 'Translation cancelled', code: 'owner_ended'})
+		})
 
 		// handle uncaught runtime errors from the worker
 		// onerror fires for script-level failures (parse errors, missing imports)
@@ -2283,6 +2466,12 @@ export const translate_component_browser = async function(options) {
 				alternatives	: alternatives
 			}
 		})
+	})
+
+	// a settled run lets go of its tool (one registration per run, not per tool life)
+	return run.finally(() => {
+		settled = true
+		release_run()
 	})
 }//end translate_component_browser
 

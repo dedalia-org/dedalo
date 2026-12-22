@@ -158,7 +158,7 @@ const valuesIn = (items: StoredItem[], lang: string): (string | undefined)[] =>
 
 beforeAll(async () => {
 	await assertTestDatabase('transcription_asr_fill_when_empty_locked_native');
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(TEXT)).toBe('component_text_area');
 	expect(await getModelByTipo(NOLAN_TEXT)).toBe('component_text_area');
 	expect(await effectiveSaveLang(NOLAN_TEXT, 'component_text_area', ASR_LANG)).toBe('lg-nolan');

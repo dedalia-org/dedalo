@@ -132,9 +132,9 @@ if (['F', 'A', 'R', 'S', 'D', 'N'].includes(leg)) {
   }, { probes: true });
   // A probe is SELECT … FROM (<the read>) AS <alias>: its first 'FROM (' opens the read.
   const innerOf = sql => sql.endsWith(') AS ' + PROBE_ALIAS) ? sql.slice(sql.indexOf('FROM (') + 6, -(') AS ' + PROBE_ALIAS).length) : undefined;
-  // The probe's own arithmetic (result-probe.ts) over the rows the read returned.
+  // The probe's own arithmetic (result-probe.ts: OCTET_LENGTH) over the rows the read returned.
   const mirror = rows => rows.reduce((sum, row) => sum + Object.entries(row).reduce(
-    (size, [key, value]) => size + key.length + (value === null || value === undefined ? 8 : [...String(value)].length), 0), 0);
+    (size, [key, value]) => size + key.length + (value === null || value === undefined ? 8 : Buffer.byteLength(String(value), 'utf8')), 0), 0);
   const pairs = () => {
     const found = [];
     log.forEach((entry, index) => {

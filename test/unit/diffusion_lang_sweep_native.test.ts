@@ -244,7 +244,12 @@ describe('sweep — the DELETE is as narrow as the audit that justified it', () 
 		]);
 		expect(result.total_rows).toBe(5000);
 		expect(result.errors).toHaveLength(1);
-		expect(result.errors[0]).toContain('Lost connection');
+		// P2-23: the registered sentence + code beside the table; the driver's text
+		// goes to the server log only.
+		expect(result.errors[0]).toStartWith(
+			`${TARGET_DB}.${MARKED_TABLE} [${PHANTOM}]: An unexpected error occurred (internal.unexpected`,
+		);
+		expect(JSON.stringify(result)).not.toContain('Lost connection');
 	});
 
 	test('NO DELETE is ever issued against a table lacking the marker', async () => {

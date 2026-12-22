@@ -1169,7 +1169,8 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js': 4,
 	'client/dedalo/core/common/js/dd-modal.js': 1,
 	'client/dedalo/core/common/js/render_common.js': 3,
-	'client/dedalo/core/common/js/ui.js': 18,
+	// 18→17 SEC7-161: build_wrapper_edit label renders as text_content
+	'client/dedalo/core/common/js/ui.js': 17,
 	'client/dedalo/core/common/js/utils/util.js': 1,
 	'client/dedalo/core/inspector/js/render_inspector.js': 2,
 	'client/dedalo/core/menu/js/menu.js': 1,
@@ -1178,12 +1179,12 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/relation_list/js/render_relation_list.js': 1,
 	'client/dedalo/core/search/js/render_search.js': 3,
 	'client/dedalo/core/section/js/render_open_list_with_direct_relations.js': 2,
-	'client/dedalo/core/section/js/view_default_list_section.js': 1,
-	'client/dedalo/core/section/js/view_graph_list_section.js': 2,
+	// view_default_list_section.js removed (SEC7-164: button label → text_content)
+	// view_graph_list_section.js removed (SEC7-164: button label → text_content)
 	'client/dedalo/core/section/js/view_graph_solved_section.js': 1,
 	'client/dedalo/core/section_group/js/render_section_group.js': 1,
-	'client/dedalo/core/section_record/js/view_mini_section_record.js': 1,
-	'client/dedalo/core/section_record/js/view_text_section_record.js': 2,
+	// view_mini_section_record.js removed (SEC7-166: fields_separator → text_content)
+	// view_text_section_record.js removed (SEC7-166: fields_separator → text_content)
 	'client/dedalo/core/section_tab/js/render_section_tab.js': 1,
 	'client/dedalo/core/services/service_ckeditor/js/render_text_editor.js': 2,
 	'client/dedalo/core/services/service_upload/js/render_edit_service_upload.js': 2,
@@ -1206,8 +1207,10 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'tools/tool_subtitles/js/render_tool_subtitles.js': 6,
 	'tools/tool_tc/js/render_tool_tc.js': 1,
 	'tools/tool_time_machine/js/render_tool_time_machine.js': 3,
-	'tools/tool_transcription/js/render_tool_transcription.js': 22,
-	'tools/tool_transcription/js/tool_transcription.js': 5,
+	// 22→19 SEC7-168: engine/quality labels render as text_content
+	'tools/tool_transcription/js/render_tool_transcription.js': 19,
+	// 5→1 SEC7-168: speaker modal labels render as text_content (incl. modal header DOM node)
+	'tools/tool_transcription/js/tool_transcription.js': 1,
 	'tools/tool_update_cache/js/render_tool_update_cache.js': 7,
 };
 
@@ -1792,5 +1795,197 @@ describe('one escaper at the render boundary — the escaper itself', () => {
 		expect(local).toEqual([]);
 		// and the escaper module itself IS such a replace chain (the check sees escapers)
 		expect(/replace\(\s*\/[<>&"']\/g\s*,\s*['"]&/.test(read(ESCAPER))).toBe(true);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// P1-2 — stored bytes put back behind a [[[n]]] token (tool_lang browser translation).
+//
+// The shape the audit found: the pipeline shields a Dédalo mark or a tag behind a token, and a
+// `.replace(<token pattern>, (token) => <map>[token])` put the STORED BYTES back into markup —
+// into a tag the browser had re-serialised in another form, so a note mark carrying '"><img …>'
+// broke out of its attribute into the overlay's innerHTML. Not an HTML sink, not a
+// concatenation: a splice. Stored bytes now come back through ONE restorer
+// (browser_translation.js restore_tokens: a token outside a text node is restored escaped) that
+// does not splice with `.replace`. Every token-pattern `.replace` with a callback in the census
+// corpus is therefore either in the enumerated set below — each a token REWRITE whose callback
+// answers a token, the match or '' (never stored bytes), with why — or red. Exact: an entry
+// whose site is gone is red too.
+// ---------------------------------------------------------------------------
+
+/** Is a regex source text a TOKEN pattern (it spells the `[[[` of a `[[[n]]]` token)? */
+const TOKEN_SPELLING = /\\\[\\\[\\\[|\\\\\[\\\\\[\\\\\[/;
+
+/** A regex literal at the start of `text`: its full spelling (with flags), or null. */
+function leadingRegex(text: string): string | null {
+	if (!text.startsWith('/')) return null;
+	let k = 1;
+	let inClass = false;
+	while (k < text.length) {
+		const c = text[k] as string;
+		if (c === '\\') k += 2;
+		else {
+			if (c === '[') inClass = true;
+			else if (c === ']') inClass = false;
+			else if (c === '/' && !inClass) break;
+			k++;
+		}
+	}
+	const flags = /^[a-z]*/.exec(text.slice(k + 1))?.[0] ?? '';
+	return text.slice(0, k + 1 + flags.length);
+}
+
+/** Does an expression build a token pattern: `placeholder_re()`, a token regex literal, `new RegExp(<token spelling>)`? */
+function isTokenPatternExpr(expr: string): boolean {
+	const e = expr.trim();
+	if (/^placeholder_re\s*\(\s*\)/.test(e)) return true;
+	const literal = leadingRegex(e);
+	if (literal !== null) return TOKEN_SPELLING.test(literal);
+	return /^new\s+RegExp\s*\(/.test(e) && TOKEN_SPELLING.test(e);
+}
+
+/**
+ * `.replace(` / `.replaceAll(` with a TOKEN pattern and a non-literal replacement, in one file.
+ * The pattern is inline (`placeholder_re()`, a token regex literal, `new RegExp(<token
+ * spelling>)`) or an identifier this file binds to one (`const re = placeholder_re()`). The
+ * replacement counts whatever it is — an inline function, a named callback, a member, a call —
+ * unless it is a string literal (a strip, `''`, or a fixed text: no stored bytes). Honest
+ * limit: a splice by `.split(token).join(value)`, or a token held in a plain string, is not a
+ * `.replace` and is not seen here; the outcome legs (tool_lang_identity_roundtrip P1-2, client
+ * test_tool_lang_browser_translation) are the gate for the flow itself.
+ */
+function tokenSplices(
+	file: string,
+	src: string,
+): Array<{ file: string; line: number; pattern: string; callback: string }> {
+	const code = stripComments(src);
+	// identifiers this file binds to a token pattern
+	const tokenNames = new Set<string>();
+	for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*/g)) {
+		if (isTokenPatternExpr(code.slice((m.index ?? 0) + m[0].length)))
+			tokenNames.add(m[1] as string);
+	}
+	const found: Array<{ file: string; line: number; pattern: string; callback: string }> = [];
+	for (const match of code.matchAll(/\.replace(?:All)?\s*\(/g)) {
+		const open = (match.index ?? 0) + match[0].length - 1;
+		const close = matchParen(code, open);
+		const inner = code.slice(open + 1, close).trim();
+		let pattern = '';
+		if (/^placeholder_re\s*\(\s*\)/.test(inner))
+			pattern = /^placeholder_re\s*\(\s*\)/.exec(inner)?.[0] ?? '';
+		else if (inner.startsWith('/')) pattern = leadingRegex(inner) ?? '';
+		else if (/^new\s+RegExp\s*\(/.test(inner))
+			pattern = inner.slice(0, matchParen(inner, inner.indexOf('(')) + 1);
+		else pattern = /^[A-Za-z_$][\w$]*/.exec(inner)?.[0] ?? '';
+		if (pattern === '') continue;
+		const isToken = tokenNames.has(pattern) || isTokenPatternExpr(pattern);
+		if (!isToken) continue;
+		const callback = inner.slice(pattern.length).replace(/^\s*,\s*/, '');
+		// a string literal replacement carries no stored bytes (a strip, a fixed text)
+		if (/^(?:'[^']*'|"[^"]*"|`[^`$]*`)\s*$/.test(callback)) continue;
+		found.push({ file, line: code.slice(0, open).split('\n').length, pattern, callback });
+	}
+	return found;
+}
+
+/** The token REWRITES: each replacement answers a token, the match, '' or a constant — never stored bytes. */
+const TOKEN_REWRITES: ReadonlyArray<{ file: string; callback: string; reason: string }> = [
+	{
+		file: 'tools/tool_lang/js/block_runner.js',
+		callback: 'restore_map?.[match]',
+		reason:
+			"block-local token → document token (restore_map's values are tokens built by make_placeholder); the worker's text is Markdown, never markup",
+	},
+	{
+		file: 'tools/tool_lang/js/block_runner.js',
+		callback: 'known.has(token)',
+		reason:
+			"clean_output keeps a token the block owns as the same token and drops an invented one (''); nothing is put back",
+	},
+	{
+		file: 'tools/tool_lang/js/browser_translation.js',
+		callback: 'local_of.get(match)',
+		reason:
+			"build_blocks renumbers document tokens to block-local ones (local_of's values are make_placeholder tokens) before the model sees the block",
+	},
+	{
+		file: 'tools/tool_lang/js/placeholders.js',
+		callback: 'keep_quads ? `[${make_placeholder(n)}]`',
+		reason:
+			'normalize_placeholders: a quad-bracket spelling the model wrote → the canonical token (or the match unchanged)',
+	},
+	{
+		file: 'tools/tool_lang/js/placeholders.js',
+		callback: 'normalize_digits(inner.trim())',
+		reason:
+			'normalize_placeholders: a padded or localised-numeral token → the canonical token (or the match unchanged)',
+	},
+	{
+		file: 'tools/tool_lang/js/markdown_utils.js',
+		callback: 'MARK_STAND_IN',
+		reason:
+			'sentence_count stands a token after a space in for an upper-case letter with a constant private-use character; plain text for counting, never markup',
+	},
+];
+
+describe('P1-2 — stored bytes behind a token come back through ONE context-checked restorer', () => {
+	const splices = clientFiles().flatMap((file) => tokenSplices(file, read(file)));
+	const allowed = (s: { file: string; callback: string }) =>
+		TOKEN_REWRITES.some((r) => r.file === s.file && s.callback.includes(r.callback));
+
+	test('every token-pattern .replace with a non-literal replacement is an enumerated token rewrite', () => {
+		expect(
+			splices
+				.filter((s) => !allowed(s))
+				.map((s) => `${s.file}:${s.line} ${s.callback.replace(/\s+/g, ' ').slice(0, 100)}`),
+			'stored bytes spliced back behind a token: put them back through browser_translation.js restore_tokens (escapes a token outside a text node), never a .replace callback',
+		).toEqual([]);
+	});
+
+	test('the enumerated rewrites are alive, each exactly once, each with a reason', () => {
+		for (const rewrite of TOKEN_REWRITES) {
+			expect(
+				splices.filter((s) => s.file === rewrite.file && s.callback.includes(rewrite.callback))
+					.length,
+				`${rewrite.file} ${rewrite.callback}`,
+			).toBe(1);
+			expect(rewrite.reason.split(/\s+/).length).toBeGreaterThanOrEqual(12);
+		}
+	});
+
+	test('positive control: the pre-fix shapes are flagged, the restorer that replaced them is not', () => {
+		const planted = [
+			// browser_translation.js source_to_markdown shield, before P1-2
+			'placeholders[token] = request.html.replace(placeholder_re(), (inner) => placeholders[inner] ?? inner)',
+			// restore_placeholders, before P1-2 (ternary callback across lines)
+			"const text = translated_text.replace(placeholder_re(), (token) => drop.has(token)\n\t? ''\n\t: placeholders[token])",
+			// the same splice with a literal token pattern and replaceAll
+			'out = html.replaceAll(/\\[\\[\\[\\d+\\]\\]\\]/g, function (t) { return stored[t] })',
+			// a NAMED callback
+			'const restore = (t) => placeholders[t]\nhtml = html.replace(placeholder_re(), restore)',
+			// a HOISTED pattern
+			'const TOKEN_RE = placeholder_re()\nhtml = html.replace(TOKEN_RE, (t) => placeholders[t])',
+			// a RegExp built from a string
+			"html = html.replace(new RegExp('\\\\[\\\\[\\\\[\\\\d+\\\\]\\\\]\\\\]', 'g'), lookup)",
+		];
+		for (const src of planted) {
+			const hits = tokenSplices('tools/tool_lang/js/planted.js', src);
+			expect(hits.length, src).toBe(1);
+			expect(allowed(hits[0] as { file: string; callback: string }), src).toBe(false);
+		}
+		// the fix: matchAll + per-occurrence context, no .replace callback — and a plain
+		// token strip (a string replacement) is not a splice
+		const fixed =
+			'const occurrences = [...text.matchAll(placeholder_re())]\n' +
+			"const bare = text.replace(placeholder_re(), '')\n";
+		expect(tokenSplices('tools/tool_lang/js/planted.js', fixed)).toEqual([]);
+		// and the real restorer is in the corpus, with no splice of its own
+		const restorer = read('tools/tool_lang/js/browser_translation.js');
+		expect(restorer).toContain('const restore_tokens = function(text, value_of)');
+		expect(
+			tokenSplices('tools/tool_lang/js/browser_translation.js', restorer).map((s) =>
+				s.callback.slice(0, 30),
+			),
+		).toEqual([expect.stringContaining('local_of.get(match)') as unknown as string]);
 	});
 });

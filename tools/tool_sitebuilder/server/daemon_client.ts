@@ -33,6 +33,7 @@
 
 import { config } from '../../../src/config/config.ts';
 import type { DedaloError } from '../../../src/core/errors/index.ts';
+import { emit } from '../../../src/core/log/emit.ts';
 import {
 	describeUnconfigured,
 	fingerprintMatches,
@@ -108,6 +109,7 @@ async function assertPaired(transport: SiteBuilderTransport): Promise<void> {
 		// entrusted to the answerer.
 		response = await fetch(`${transport.base}/health`, {
 			method: 'GET',
+			redirect: 'error',
 			signal: AbortSignal.timeout(transport.timeoutMs),
 			...(transport.unixSocket === undefined ? {} : { unix: transport.unixSocket }),
 		});
@@ -136,7 +138,10 @@ async function assertPaired(transport: SiteBuilderTransport): Promise<void> {
 	const published = await response
 		.json()
 		.then((body) => (body as Record<string, unknown>)?.[PAIRING_FIELD])
-		.catch(() => undefined);
+		.catch(() => {
+			// swallow:probe non-json health body yields undefined pairing proof
+			return undefined;
+		});
 
 	if (!fingerprintMatches(published, expected)) {
 		// The LOG carries everything an operator needs and the wire carries none of it. The
@@ -195,6 +200,7 @@ export async function daemonJson(
 	try {
 		res = await fetch(transport.base + path, {
 			method,
+			redirect: 'error',
 			headers: headers(
 				transport.token,
 				actor,
@@ -217,9 +223,24 @@ export async function daemonJson(
 	}
 
 	if (res.ok) {
-		return res.status === 204 ? {} : await res.json().catch(() => ({}));
+		return res.status === 204 ? {} : await parseJsonObjectOrEmpty(res);
 	}
 	throw await mapError(res);
+}
+
+/** Parse a 2xx response body as JSON, defaulting non-JSON bodies to an empty object. */
+async function parseJsonObjectOrEmpty(res: Response): Promise<unknown> {
+	return (await parseJsonBodyOrNull(res)) ?? {};
+}
+
+/** Parse a response body as JSON, or null when the body is not valid JSON. */
+async function parseJsonBodyOrNull(res: Response): Promise<unknown> {
+	try {
+		return await res.json();
+	} catch {
+		// swallow:probe non-json daemon response body yields null
+		return null;
+	}
 }
 
 /** The SSE pass-through leg: returns the raw daemon Response for byte forwarding. */
@@ -234,6 +255,7 @@ export async function daemonStream(
 	try {
 		res = await fetch(transport.base + path, {
 			method: 'GET',
+			redirect: 'error',
 			headers: headers(transport.token, actor, { Accept: 'text/event-stream' }),
 			signal,
 			...(transport.unixSocket === undefined ? {} : { unix: transport.unixSocket }),
@@ -265,20 +287,22 @@ async function mapError(res: Response): Promise<DedaloError> {
 			{ status: res.status },
 		);
 	}
-	let problem: DaemonProblem = {};
-	try {
-		problem = (await res.json()) as DaemonProblem;
-	} catch {
-		// non-JSON error body
-	}
+	const problem = ((await parseJsonBodyOrNull(res)) ?? {}) as DaemonProblem;
 	const fallback =
 		res.status >= 400 && res.status < 500 ? 'site_builder.rejected' : 'site_builder.failed';
 	const code = codeForProblem(problem, fallback);
 	const detail = capDetail(problem.detail, 'The site builder reported an error.');
-	// The daemon's own prose stays here, in the LOG, in full — it names the instance, the
-	// site table, the directory and the command to run, and it is written for whoever
-	// administers the host.
-	console.error(`[tool_sitebuilder] daemon error ${res.status} (${code}):`, problem.detail ?? '');
+	// SEC7-080: escape CRLF/ANSI control characters and cap length in daemon error log line.
+	const sanitizedDetail = String(problem.detail ?? '')
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: SEC7-080 — escaping ASCII control characters in daemon error log line
+		.replace(/[\x00-\x1f\x7f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`)
+		.slice(0, 512);
+	emit({
+		severity: 'error',
+		subsystem: 'tool_sitebuilder',
+		event: 'daemon_error',
+		fields: { status: res.status, code, detail: sanitizedDetail },
+	});
 	// What the browser reads is the LABEL of this refusal's own code (one per daemon reason),
 	// which this repo authors. A refusal the daemon can spell out and the user cannot see is
 	// half a failure; a refusal the daemon gets to WORD is a service writing our UI.

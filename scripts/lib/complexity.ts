@@ -113,6 +113,14 @@ export interface FunctionComplexity {
 	name: string;
 	line: number;
 	complexity: number;
+	/**
+	 * The function's AST SPAN in source lines: `loc.end.line - loc.start.line + 1`
+	 * of the function node itself (signature to closing brace). Nested functions
+	 * are INSIDE the span — a function that defines a 400-line closure is a
+	 * 400-line function, which is what "god function" means. Comments inside the
+	 * body count; the doc block above it does not (it is outside the node).
+	 */
+	lines: number;
 }
 
 /**
@@ -122,6 +130,16 @@ export interface FunctionComplexity {
  */
 export const COMPLEXITY_CAP = 6;
 
+/**
+ * THE LENGTH CAP — the second dimension (2026-12-20, plan Q3.1). A function
+ * whose AST span exceeds this many lines is LENGTH DEBT, frozen and shrink-only
+ * exactly like complexity debt. 100 is the size the decomposition plan names
+ * for a hub's orchestrator ("~100 L behind the facade"): a function longer than
+ * that is doing more than orchestrating. Like COMPLEXITY_CAP it is CODE, and
+ * the artifact's `lengthCap` must equal it.
+ */
+export const LENGTH_CAP = 100;
+
 /** One file's measurement. `file` is a repo-relative, forward-slash path. */
 export interface FileComplexity {
 	file: string;
@@ -130,6 +148,20 @@ export interface FileComplexity {
 	/** How many of this file's functions exceed COMPLEXITY_CAP (summary input). */
 	functionsOverCap: number;
 	worst: FunctionComplexity | null;
+	/** The file's LONGEST function span in lines (0 for a file with no function). */
+	maxLines: number;
+	/** How many of this file's functions exceed LENGTH_CAP (summary input). */
+	functionsOverLength: number;
+	/** The longest function (first in source order on a tie). MESSAGE-ONLY. */
+	longest: FunctionComplexity | null;
+	/**
+	 * The over-cap functions' EXCESS (`complexity - COMPLEXITY_CAP`, `lines -
+	 * LENGTH_CAP`), one value per over-cap function — the debt MASS the ratchet
+	 * packs (scripts/crap_baseline.ts `packDebt`). Values only, never names: a
+	 * function's identity is deliberately not baseline material.
+	 */
+	complexityExcess: number[];
+	lengthExcess: number[];
 }
 
 /**
@@ -279,6 +311,19 @@ function lineOf(node: Node): number {
 	return loc?.start?.line ?? 0;
 }
 
+/** The node's AST span in lines. A node without `loc` is a parser defect: loud. */
+function spanOf(node: Node): number {
+	const loc = node.loc as { start?: { line?: number }; end?: { line?: number } } | undefined;
+	const start = loc?.start?.line;
+	const end = loc?.end?.line;
+	if (typeof start !== 'number' || typeof end !== 'number') {
+		throw new Error(
+			`complexity: a ${node.type} node carries no source location — the length metric cannot be computed, and a function measured at 0 lines would be outside the gate.`,
+		);
+	}
+	return end - start + 1;
+}
+
 /** Every function in an AST, in source order. */
 function collectFunctions(root: Node): FunctionComplexity[] {
 	const found: FunctionComplexity[] = [];
@@ -289,6 +334,7 @@ function collectFunctions(root: Node): FunctionComplexity[] {
 				name: functionName(node, hint, line),
 				line,
 				complexity: functionComplexity(node),
+				lines: spanOf(node),
 			});
 		}
 		for (const child of childNodes(node)) visit(child.node, hintFor(node, child.key));
@@ -334,21 +380,51 @@ export function analyzeFile(absPath: string, repoRelative?: string): FileComplex
 		);
 	}
 
-	const functions = collectFunctions(ast.program as unknown as Node);
+	return measureFunctions(
+		repoRelative ?? absPath,
+		collectFunctions(ast.program as unknown as Node),
+	);
+}
+
+/**
+ * Fold one file's functions into its FileComplexity. Exported so a gate can
+ * build a measurement from constructed functions and run the real fold.
+ */
+export function measureFunctions(
+	file: string,
+	functions: readonly FunctionComplexity[],
+): FileComplexity {
 	let worst: FunctionComplexity | null = null;
+	let longest: FunctionComplexity | null = null;
 	let functionsOverCap = 0;
+	let functionsOverLength = 0;
+	const complexityExcess: number[] = [];
+	const lengthExcess: number[] = [];
 	for (const fn of functions) {
 		// Strictly greater ⇒ ties resolve to the FIRST in source order (stable).
 		if (worst === null || fn.complexity > worst.complexity) worst = fn;
-		if (fn.complexity > COMPLEXITY_CAP) functionsOverCap += 1;
+		if (longest === null || fn.lines > longest.lines) longest = fn;
+		if (fn.complexity > COMPLEXITY_CAP) {
+			functionsOverCap += 1;
+			complexityExcess.push(fn.complexity - COMPLEXITY_CAP);
+		}
+		if (fn.lines > LENGTH_CAP) {
+			functionsOverLength += 1;
+			lengthExcess.push(fn.lines - LENGTH_CAP);
+		}
 	}
-
+	const descending = (a: number, b: number) => b - a;
 	return {
-		file: repoRelative ?? absPath,
+		file,
 		maxComplexity: worst?.complexity ?? 0,
 		functionCount: functions.length,
 		functionsOverCap,
 		worst,
+		maxLines: longest?.lines ?? 0,
+		functionsOverLength,
+		longest,
+		complexityExcess: complexityExcess.sort(descending),
+		lengthExcess: lengthExcess.sort(descending),
 	};
 }
 
@@ -421,9 +497,13 @@ function isMeasured(relative: string): boolean {
  *
  * Within the measured set nothing is ever skipped — an unparseable, unreadable
  * or vanished file THROWS.
+ *
+ * `prefix` narrows the walk INSIDE the root by shape (a glob prefix such as
+ * `*\/server/` — every child's server/ directory); it is part of the pattern
+ * the glob is fed, never a post-filter, so the complement below uses it too.
  */
-export function scanTree(absRoot: string): FileComplexity[] {
-	const results = globPaths(absRoot, `**/*${MEASURED_EXTENSION}`)
+export function scanTree(absRoot: string, prefix = ''): FileComplexity[] {
+	const results = globPaths(absRoot, `${prefix}**/*${MEASURED_EXTENSION}`)
 		.filter(isMeasured)
 		.map((relative) => {
 			const abs = join(absRoot, relative);
@@ -454,10 +534,10 @@ export const UNMEASURED_SOURCE_EXTENSIONS = [
 	'.cts',
 ] as const;
 
-export function unmeasuredSourceFiles(absRoot: string): string[] {
+export function unmeasuredSourceFiles(absRoot: string, prefix = ''): string[] {
 	const patterns = [
-		`**/*${MEASURED_EXTENSION}`,
-		...UNMEASURED_SOURCE_EXTENSIONS.map((extension) => `**/*${extension}`),
+		`${prefix}**/*${MEASURED_EXTENSION}`,
+		...UNMEASURED_SOURCE_EXTENSIONS.map((extension) => `${prefix}**/*${extension}`),
 	];
 	const found = new Set<string>();
 	for (const pattern of patterns) {
@@ -472,20 +552,45 @@ export function unmeasuredSourceFiles(absRoot: string): string[] {
 /**
  * Aggregate totals over a scan — the "frozen debt at a glance" summary that
  * makes a vacuous regeneration (e.g. an accidentally empty scan set) obvious.
+ * The two `*Excess` totals are the debt MASS: the sum, over every over-cap
+ * function, of how far it is over (complexity - cap, lines - cap).
  */
-export function summarize(results: readonly FileComplexity[]): {
+export interface ComplexitySummary {
 	files: number;
 	functions: number;
 	functionsOverCap: number;
 	filesOverCap: number;
-} {
+	functionsOverLength: number;
+	filesOverLength: number;
+	complexityExcess: number;
+	lengthExcess: number;
+}
+
+export function summarize(results: readonly FileComplexity[]): ComplexitySummary {
 	let functions = 0;
 	let functionsOverCap = 0;
 	let filesOverCap = 0;
+	let functionsOverLength = 0;
+	let filesOverLength = 0;
+	let complexityExcess = 0;
+	let lengthExcess = 0;
 	for (const result of results) {
 		functions += result.functionCount;
 		functionsOverCap += result.functionsOverCap;
 		if (result.maxComplexity > COMPLEXITY_CAP) filesOverCap += 1;
+		functionsOverLength += result.functionsOverLength;
+		if (result.maxLines > LENGTH_CAP) filesOverLength += 1;
+		for (const excess of result.complexityExcess) complexityExcess += excess;
+		for (const excess of result.lengthExcess) lengthExcess += excess;
 	}
-	return { files: results.length, functions, functionsOverCap, filesOverCap };
+	return {
+		files: results.length,
+		functions,
+		functionsOverCap,
+		filesOverCap,
+		functionsOverLength,
+		filesOverLength,
+		complexityExcess,
+		lengthExcess,
+	};
 }

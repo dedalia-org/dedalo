@@ -14,7 +14,7 @@
 This page is the developer reference for the **menu** subsystem: on the
 server it is a small, dependency-free resolver module
 (`src/core/api/handlers/menu.ts`, `getMenuTreeDatalist()`) called from the `menu`
-read action (`readMenu()` in `src/core/api/handlers/dd_core_api.ts`); the client is a
+read action (`readMenu()` in `src/core/api/handlers/dd_core_api/read.ts`); the client is a
 widget (`menu.js` + render/view files) that turns the
 resulting datalist into the desktop dropdown tree, the mobile menu and the top
 utility bar. The menu is *not* a section: it stores nothing, owns no record,
@@ -28,7 +28,7 @@ array of `{tipo, model, parent, label, config?}` items describing the areas
 and sections the current user is authorised to open. The sibling
 `buildInfoData()` (in `src/core/resolve/environment.ts`) assembles the
 **info_data** object for the developer debug bar. Both are invoked by
-`readMenu()` in `src/core/api/handlers/dd_core_api.ts`, which also stamps the
+`readMenu()` in `src/core/api/handlers/dd_core_api/read.ts`, which also stamps the
 menu's `{context}` entry via the shared `buildStructureContext()`, fixed at
 permission level 2.
 
@@ -103,7 +103,7 @@ into `buildStructureContext()` / `getMenuTreeDatalist()`):
 ## Data model
 
 The menu does not persist anything. Its wire shape is the standard
-`{context, data}` datum: `readMenu()` (`src/core/api/handlers/dd_core_api.ts`) returns
+`{context, data}` datum: `readMenu()` (`src/core/api/handlers/dd_core_api/read.ts`) returns
 `ok({context, data})` — `{ok: true, request_id, data: {context, data}}` — for the `menu` read action.
 
 ### `data` — the navigation datalist + info
@@ -183,7 +183,7 @@ client/dedalo/core/menu
 
 src/core/api/handlers/menu.ts          # server: getMenuTreeDatalist() (tree + re-parenting)
 src/core/resolve/environment.ts        # server: buildInfoData() (debug-bar system info)
-src/core/api/handlers/dd_core_api.ts   # server: readMenu() (the menu read action)
+src/core/api/handlers/dd_core_api/read.ts   # server: readMenu() (the menu read action)
 ```
 
 ### Server: dispatch (no instance, no constructor)
@@ -192,7 +192,7 @@ There is no `menu` object on the server — `getMenuTreeDatalist()` is a
 plain, stateless async function, called directly from the `menu` read action:
 
 ```ts
-// src/core/api/handlers/dd_core_api.ts — readMenu()
+// src/core/api/handlers/dd_core_api/read.ts — readMenu()
 const menuContext = await buildStructureContext({
 	tipo: menuTipo, sectionTipo: source.section_tipo ?? menuTipo,
 	mode: 'list', lang, permissions: 2, addRequestConfig: false,
@@ -234,14 +234,14 @@ const dataItem = {
 
 ## Public API / Key methods
 
-### Server (`src/core/api/handlers/menu.ts`, `src/core/resolve/environment.ts`, `src/core/api/handlers/dd_core_api.ts`)
+### Server (`src/core/api/handlers/menu.ts`, `src/core/resolve/environment.ts`, `src/core/api/handlers/dd_core_api/read.ts`)
 
 | function | module | purpose |
 | --- | --- | --- |
 | `getMenuTreeDatalist(viewer?)` | `api/handlers/menu.ts` | Build the permission-filtered, re-parented array of menu items (areas + sections), applying the `section_tool` and thesaurus special-case rewrites. `viewer` carries `{userId, isGlobalAdmin, isDeveloper}`; only an admin AND developer skips the authorized-areas intersection, and Maintenance/Ontology keep their own grant rule for every viewer. |
 | `getVisibleParent(node, skipByTipo)` | `api/handlers/menu.ts` (private) | Recursively resolve an item's *visible* parent by hopping over any ancestor whose tipo is a configured skip tipo (`config.menu.skipTipos`, overridable at runtime via `getEffectiveMenuSkipTipos()`). |
 | `buildInfoData()` | `resolve/environment.ts` | Assemble the system-info object (Dédalo/runtime/PostgreSQL versions, DB name, entity, server software/IP) for the developer debug bar. |
-| `readMenu(rqo, context, principal)` | `api/handlers/dd_core_api.ts` | The `menu` read action: stamps the context via the shared `buildStructureContext()` at a hardcoded permission level of `2`, then packs `tree_datalist` + `info_data` + `show_ontology` + `username` into the single data item. |
+| `readMenu(rqo, context, principal)` | `api/handlers/dd_core_api/read.ts` | The `menu` read action: stamps the context via the shared `buildStructureContext()` at a hardcoded permission level of `2`, then packs `tree_datalist` + `info_data` + `show_ontology` + `username` into the single data item. |
 
 !!! note "The context stamp is generic, not overridden"
     There is only **one** context builder (`buildStructureContext()`, used by
@@ -306,7 +306,7 @@ const dataItem = {
 ### Server: build the navigation datalist
 
 ```ts
-// src/core/api/handlers/dd_core_api.ts — readMenu(), on every menu read request
+// src/core/api/handlers/dd_core_api/read.ts — readMenu(), on every menu read request
 const { tree_datalist } = await getMenuTreeDatalist({
 	userId: principal.userId,
 	isGlobalAdmin: principal.isGlobalAdmin,

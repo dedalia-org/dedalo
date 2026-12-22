@@ -29,9 +29,9 @@
  * migration runs on.
  */
 
-import { trimEndChars } from '../core/concepts/linear_text.ts';
 import { EXCLUDED_ELEMENTS_LOCATION, parseElementTipoList } from './element_tipo_list.ts';
 import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS } from './env.ts';
+import { trimEndChars } from './linear_text.ts';
 
 export type MigrationClass = 'SAME' | 'ALIAS' | 'RENAMED' | 'RESHAPED' | 'DROPPED' | 'TOOL_CONFIG';
 
@@ -795,10 +795,14 @@ export const NEW_IN_V7: readonly string[] = [
 	'SERVER_SHUTDOWN_GRACE_MS',
 	'TRUSTED_PROXY_HOPS',
 	'TRUSTED_PROXY_TRANSPORT',
+	// P2-1: who may connect to the socket / which TCP peers are the proxy.
+	'SERVER_UNIX_SOCKET_GROUP',
+	'TRUSTED_PROXY_ADDRESSES',
 	'DEDALO_DEV_MODE',
 	'DEDALO_DEBUG_API_ERRORS',
 	'DEDALO_ACCESS_LOG',
 	'DEDALO_SLOW_REQUEST_MS',
+	'DEDALO_LOG_FORMAT',
 	'DEDALO_SUPERVISED',
 	// set by the code updater on its own pre-swap smoke-boot child, never by an operator
 	'DEDALO_SMOKE_BOOT',
@@ -1070,6 +1074,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_TEST_TRUST_STORE_OFF',
 	// The harvesting door's transport-override arming (2026-12-06, RC deep W11): v6 had no harvesting door. New in v7.
 	'DEDALO_TEST_HARVEST_TRANSPORT',
+	// Suite-only write-refusal fault seam (2026-12-22, Q8.3): inert outside a test/suite server process. New in v7.
+	'DEDALO_TEST_FAULT_WRITE_REFUSAL',
 	// The update probe's plain-http LAN master seam (2026-10-30, U-24 https-only masters). New in v7.
 	'DEDALO_UPDATE_HTTP_SOURCES_DEV',
 	// The image-update channel dir seam (2026-12-11, C8 review F10/F11): the suite never reads the installation's channel. New in v7.
@@ -1119,7 +1125,14 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_RAG_CHUNK_MIN_TOKENS',
 	'DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD',
 	'DEDALO_RAG_RRF_K',
+	// The RAG opt-in for repository text leaving the premises (plan Q5.4): read
+	// since the ask path, declared only now. NEW_IN_V7 — v6 had no external embedder.
+	'DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT',
 	'DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS',
+	// Tighten-only egress declarations (plan Q5.4 review): an on-premises address
+	// that forwards off premises. NEW_IN_V7.
+	'DEDALO_RAG_EMBEDDING_EGRESS',
+	'DEDALO_RAG_LLM_EGRESS',
 	// The image layer (object photographs). DEDALO_RAG_IMAGE_EGRESS_POLICY is the
 	// institution's own switch for whether those images may be embedded off-host.
 	'DEDALO_RAG_MEDIA_ENABLED',

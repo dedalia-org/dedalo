@@ -36,13 +36,14 @@
  * a `<mmdb>.sha256` sidecar at download, `verifyCountryDb` re-hashes before
  * `loadReader`, and a mismatch quarantines the pair and treats the cache as
  * absent (re-download). The digest helpers are the artifact-integrity leaf
- * `core/ai/model_integrity.ts` (node-only imports; no ai/ graph comes with it).
+ * `core/files/integrity.ts` (node-only imports; no model_store/ graph comes with it).
  */
 
 import { randomUUID } from 'node:crypto';
 import {
 	createWriteStream,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -51,10 +52,11 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { readEnv } from '../../config/env.ts';
-import { quarantineFile, SHA256_HEX, sha256File } from '../ai/model_integrity.ts';
+import { quarantineFile, SHA256_HEX, sha256File } from '../files/integrity.ts';
 
 const DOWNLOAD_TIMEOUT_MS = 600_000; // total per-file deadline
 const DOWNLOAD_STALL_TIMEOUT_MS = 60_000; // per-read idle guard
@@ -76,8 +78,13 @@ export function sidecarPath(mmdbPath: string): string {
 /** Hash the decompressed database and write the sidecar. Throws on I/O failure. */
 export async function writeDigestSidecar(mmdbPath: string): Promise<string> {
 	const digest = await sha256File(mmdbPath);
-	writeFileSync(sidecarPath(mmdbPath), `${digest}  ${basename(mmdbPath)}\n`);
+	writeFileSync(sidecarPath(mmdbPath), sidecarLine(digest, basename(mmdbPath)));
 	return digest;
+}
+
+/** The sidecar's one line: `<sha256>  <database file name>`. */
+function sidecarLine(digest: string, mmdbName: string): string {
+	return `${digest}  ${mmdbName}\n`;
 }
 
 /** What the cached database can be said to be, at rest. */
@@ -125,7 +132,12 @@ export function quarantineCountryDb(mmdbPath: string): string | null {
 export interface GeoipDownloadResult {
 	ok: boolean;
 	mmdbPath?: string;
-	error?: string;
+	/**
+	 * Why it failed: the thrown VALUE (or an engine sentence when nothing threw) —
+	 * for the consumer's LOG only (ensure.ts warns with it), never its text as data
+	 * (P2-23).
+	 */
+	error?: unknown;
 }
 
 /**
@@ -266,24 +278,16 @@ export async function pumpToFile(
 	// thrown into the loop instead, so the download fails soft like any other cause.
 	const sinkFailure = watchSinkError(sink);
 	let total = 0;
+	let drained = false;
 	try {
-		for (;;) {
-			const chunk = await Promise.race([
-				reader.read(),
-				new Promise<never>((_, reject) =>
-					setTimeout(() => reject(new Error('download stalled')), stallMs),
-				),
-				sinkFailure.promise,
-			]);
-			if (chunk.done) break;
-			total += chunk.value.byteLength;
-			if (total > maxBytes) {
-				throw new Error(`download exceeds the ${maxBytes}-byte cap`);
-			}
-			await writeWithBackpressure(sink, chunk.value, sinkFailure.promise);
-		}
+		total = await drainInto(reader, sink, maxBytes, stallMs, sinkFailure.promise);
+		drained = true;
 	} finally {
 		await closeSink(sink);
+		// P3-23: a download that stops early (a cap trip, a stall, a sink failure) CANCELS
+		// the body — releasing the lock alone left the response streaming into nothing,
+		// its socket held until the server gave up.
+		if (!drained) await cancelQuietly(reader);
 		reader.releaseLock();
 	}
 	if (sinkFailure.error !== null) throw sinkFailure.error;
@@ -291,6 +295,56 @@ export async function pumpToFile(
 		throw new Error('empty data');
 	}
 	return total;
+}
+
+/** Read `reader` to its end into `sink` under the byte cap; the byte count, or throws. */
+async function drainInto(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	sink: ReturnType<typeof createWriteStream>,
+	maxBytes: number,
+	stallMs: number,
+	sinkFailure: Promise<never>,
+): Promise<number> {
+	let total = 0;
+	for (;;) {
+		const chunk = await readWithStallGuard(reader, stallMs, sinkFailure);
+		if (chunk.done) return total;
+		total += chunk.value.byteLength;
+		if (total > maxBytes) {
+			throw new Error(`download exceeds the ${maxBytes}-byte cap`);
+		}
+		await writeWithBackpressure(sink, chunk.value, sinkFailure);
+	}
+}
+
+/**
+ * One read, raced against the per-read stall guard and the sink's failure. The guard's
+ * timer is cleared however the race settles (P3-23: one armed timer per read was left
+ * behind — on a large download, thousands of pending rejections kept alive).
+ */
+async function readWithStallGuard(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	stallMs: number,
+	sinkFailure: Promise<never>,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const stalled = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error('download stalled')), stallMs);
+	});
+	try {
+		return await Promise.race([reader.read(), stalled, sinkFailure]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Cancel a body the download stopped reading; its own failure changes nothing. */
+async function cancelQuietly(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+	try {
+		await reader.cancel();
+	} catch {
+		// swallow:cleanup the download already failed with its own cause; a body that cannot be cancelled is closed with its connection
+	}
 }
 
 /**
@@ -420,7 +474,7 @@ export async function downloadCountryDb(
 	try {
 		assertTlsVerificationOn();
 	} catch (error) {
-		return { ok: false, error: (error as Error).message };
+		return { ok: false, error };
 	}
 
 	const paths = downloadPaths(dir, deps.scratchToken);
@@ -435,11 +489,12 @@ export async function downloadCountryDb(
 	try {
 		mkdirSync(dir, { recursive: true });
 	} catch (error) {
-		return { ok: false, error: `cannot create geoip dir: ${(error as Error).message}` };
+		// The fs error names the directory itself (`EACCES: …, mkdir '<dir>'`) in the log.
+		return { ok: false, error };
 	}
 	sweepStaleScratch(dir);
 
-	let lastError = 'no candidate URL';
+	let lastError: unknown = 'no candidate URL';
 	for (const url of urls) {
 		const attempt = await attemptCandidate(url, paths, pinToDbip, fetchFile, decompress);
 		if (attempt.ok) return { ok: true, mmdbPath };
@@ -455,50 +510,86 @@ export async function downloadCountryDb(
 }
 
 /**
- * One candidate URL: fetch, decompress, drop the .gz. On failure the partial
- * files are removed and the 404 marker (`notFound`) is surfaced so the caller
- * can decide whether the next candidate month is worth trying.
+ * One candidate URL: fetch, decompress, publish, drop the .gz. On failure the partial
+ * files are removed and the 404 marker (`notFound`) is surfaced so the caller can decide
+ * whether the next candidate month is worth trying.
  */
 async function attemptCandidate(
 	url: string,
-	paths: { gzPath: string; partPath: string; mmdbPath: string },
+	paths: DownloadPaths,
 	pinToDbip: boolean,
 	fetchFile: (url: string, destPath: string, pinToDbip: boolean) => Promise<number>,
 	decompress: (srcPath: string, destPath: string) => Promise<number>,
-): Promise<{ ok: true } | { ok: false; error: string; notFound: boolean }> {
-	const { gzPath, partPath, mmdbPath } = paths;
-	let published = false;
+): Promise<{ ok: true } | { ok: false; error: unknown; notFound: boolean }> {
+	const { gzPath, partPath, sidecarPartPath } = paths;
 	try {
 		await fetchFile(url, gzPath, pinToDbip);
 		await decompress(gzPath, partPath);
-		// Atomic publish: a reader (or another process) sees the old database or the
-		// whole new one, never a half-written file under the shared name.
-		renameSync(partPath, mmdbPath);
-		published = true;
-		// The sidecar is written from the bytes just decompressed: the ONLY
-		// integrity claim this download can make (see the file header).
-		await writeDigestSidecar(mmdbPath);
+		await publishDownload(paths);
 		safeRemove(gzPath);
 		return { ok: true };
 	} catch (error) {
 		safeRemove(gzPath);
 		safeRemove(partPath);
-		// Defence in depth: a database this attempt published but could not vouch for
-		// (no sidecar) must not survive. A leftover file dates to NOW, so
-		// decideGeoipAction reads it as present+fresh and suppresses the re-download
-		// for the whole REFRESH_AFTER_MS window — one bad response would disable geoip
-		// for 30 days. Only what THIS attempt published is removed: the shared name
-		// may hold another process's good database.
-		if (published) {
-			safeRemove(sidecarPath(mmdbPath));
-			safeRemove(mmdbPath);
-		}
+		safeRemove(sidecarPartPath);
 		return {
 			ok: false,
-			error: (error as Error).message,
+			error,
 			notFound: (error as { notFound?: boolean }).notFound === true,
 		};
 	}
+}
+
+/** A file's identity on disk — what was published, whatever name it is under now. */
+interface FileIdentity {
+	dev: number;
+	ino: number;
+}
+
+function identityOf(path: string): FileIdentity {
+	const stat = lstatSync(path);
+	return { dev: stat.dev, ino: stat.ino };
+}
+
+/** Whether `path` names exactly `identity` now (false when absent; an unreadable name throws). */
+function isSameFile(path: string, identity: FileIdentity): boolean {
+	const now = lstatSync(path, { throwIfNoEntry: false });
+	return now !== undefined && now.dev === identity.dev && now.ino === identity.ino;
+}
+
+/**
+ * Publish THIS download's database and its sidecar under the shared names (P2-16).
+ *
+ * Both are complete BEFORE anything is published: the digest is taken from our own
+ * `.part` (the bytes just decompressed — the only integrity claim this download can make,
+ * see the file header) and written to our own scratch sidecar. Then two atomic renames.
+ * The shared names may be written by another server on the same volume at any moment, so
+ * nothing here reads the shared database (it may already be theirs), and a failure removes
+ * ONLY what this download published, judged by INODE — never by name: a database under the
+ * shared name that is not our inode is another process's good database and stays.
+ */
+async function publishDownload(paths: DownloadPaths): Promise<void> {
+	const { partPath, sidecarPartPath, mmdbPath } = paths;
+	const digest = await sha256File(partPath);
+	await writeFile(sidecarPartPath, sidecarLine(digest, basename(mmdbPath)));
+	const database = identityOf(partPath);
+	const sidecar = identityOf(sidecarPartPath);
+	renameSync(partPath, mmdbPath);
+	try {
+		renameSync(sidecarPartPath, sidecarPath(mmdbPath));
+	} catch (error) {
+		// A database this download published but could not vouch for (no sidecar) must not
+		// survive: a leftover file dates to NOW, so decideGeoipAction reads it as
+		// present+fresh and suppresses the re-download for the whole REFRESH_AFTER_MS window.
+		removeIfSameFile(mmdbPath, database);
+		removeIfSameFile(sidecarPath(mmdbPath), sidecar);
+		throw error;
+	}
+}
+
+/** Remove `path` only while it is still `identity` — never another writer's file. */
+function removeIfSameFile(path: string, identity: FileIdentity): void {
+	if (isSameFile(path, identity)) safeRemove(path);
 }
 
 /**
@@ -510,19 +601,28 @@ async function attemptCandidate(
  * clobber each other's partial bytes. Only the finished database is published under
  * the shared name, by an atomic rename.
  */
-function downloadPaths(
-	dir: string,
-	token: string = randomUUID(),
-): { gzPath: string; partPath: string; mmdbPath: string } | null {
+function downloadPaths(dir: string, token: string = randomUUID()): DownloadPaths | null {
 	const gzPath = confinedPath(dir, downloadScratchName('gz', token));
 	const partPath = confinedPath(dir, downloadScratchName('part', token));
+	const sidecarPartPath = confinedPath(dir, downloadScratchName('sha256part', token));
 	const mmdbPath = confinedPath(dir, DB_BASENAME);
-	if (gzPath === null || partPath === null || mmdbPath === null) return null;
-	return { gzPath, partPath, mmdbPath };
+	if (gzPath === null || partPath === null || sidecarPartPath === null || mmdbPath === null) {
+		return null;
+	}
+	return { gzPath, partPath, sidecarPartPath, mmdbPath };
+}
+
+/** One download's files: its own scratch names, and the shared database name. */
+interface DownloadPaths {
+	gzPath: string;
+	partPath: string;
+	/** This download's sidecar, written before anything is published (P2-16). */
+	sidecarPartPath: string;
+	mmdbPath: string;
 }
 
 /** One download's scratch file name: `<db>.<token>.<kind>`. */
-export function downloadScratchName(kind: 'gz' | 'part', token: string): string {
+export function downloadScratchName(kind: 'gz' | 'part' | 'sha256part', token: string): string {
 	return `${DB_BASENAME}.${token}.${kind}`;
 }
 
@@ -551,9 +651,12 @@ export function sweepStaleScratch(dir: string, now: number = Date.now()): string
 	return removed;
 }
 
-/** A download scratch name (`<db>.<token>.gz|part`) — never the database itself. */
+/**
+ * A download scratch name (`<db>.<token>.gz|part|sha256part`) — never the database
+ * itself, nor its published sidecar (`<db>.sha256`).
+ */
 function isScratchName(name: string): boolean {
-	return name.startsWith(`${DB_BASENAME}.`) && /\.(gz|part)$/.test(name);
+	return name.startsWith(`${DB_BASENAME}.`) && /\.(gz|part|sha256part)$/.test(name);
 }
 
 /** Whether `path` was last modified before `cutoff` (false when it cannot be read). */

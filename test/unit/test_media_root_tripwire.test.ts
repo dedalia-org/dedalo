@@ -237,8 +237,10 @@ const MEDIA_KEY_OWNERS: Record<string, string> = {
 		'DEFINES the key: its catalog default is the legacy-aware directory (legacyAwareDefaultDir names the key for its warning only).',
 	'src/core/install/install_plan.ts':
 		'WRITES the key name + the operator-chosen value into the .env the installer composes; it resolves no root and touches no media file.',
-	'src/config/writable_roots.ts':
+	'src/core/install/writable_roots.ts':
 		'NAMES the key in PLANNED_KEYS so a boot refusal can tell the operator which .env key to move; the path it judges comes from the census.',
+	'src/core/install/legacy_dir_sticky.ts':
+		'BOOT RECORDER (Q2.8, moved from src/config/): checks DEDALO_TEST_MEDIA_ROOT first, records legacy-vs-modern MEDIA_PATH default decision in ts_state.json; resolves no root and touches no media file.',
 	'src/core/install/host/systemd/render.ts':
 		'PASSES the key NAME as --source-key to the backup unit (dedalo-tree-backup.sh reads it from the .env and only READS the tree it archives).',
 };

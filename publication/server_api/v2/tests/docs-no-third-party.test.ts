@@ -119,8 +119,8 @@ describe('every answer of the docs surface is under a this-origin-only policy', 
 			}
 		}
 		expect(holes).toEqual([]);
-		// not vacuous: swagger-ui-dist ships index.html (it loads petstore.swagger.io) and oauth2-redirect.html
-		expect(htmlAnswers).toBeGreaterThanOrEqual(2);
+		// SEC7-045: strict allowlist serves zero vendored HTML files (index.html, oauth2-redirect.html are 404).
+		expect(htmlAnswers).toBe(0);
 	});
 
 	test('no page names an absolute URL in its markup', async () => {

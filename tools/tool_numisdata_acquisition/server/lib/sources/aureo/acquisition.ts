@@ -42,6 +42,7 @@ export function parseAureoAuctionId(rawUrl: string): string | null {
 		const match = url.pathname.match(/^\/en\/subasta\/(\d+(?:-\d+)?)\/?$/);
 		return match?.[1] ?? null;
 	} catch {
+		// swallow:probe unparseable URL yields no aureo auction id
 		return null;
 	}
 }

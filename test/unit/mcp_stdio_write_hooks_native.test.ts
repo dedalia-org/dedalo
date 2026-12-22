@@ -1651,7 +1651,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 			'a /api/v1/counters coercion counter (observability of the web server)',
 		'src/core/update/restart.ts#registerGracefulShutdown':
 			'web server process lifecycle (SIGTERM drain)',
-		'src/core/api/counters.ts#registerOpsGauge':
+		'src/core/api/counter_store.ts#registerOpsGauge':
 			'observability gauges served at /api/v1/counters (web server only)',
 		'src/core/api/activity.ts#registerActivityProvider':
 			'the activity panel’s read-side providers (web server only)',
@@ -1710,8 +1710,10 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		for (const key of WRITE_SIDE) expect(keys).toContain(key);
 		expect(slots.length).toBeGreaterThanOrEqual(15);
 		// both write processes load a real module graph
-		// (Bun's own transpiler counted 406 and 641 modules at 44111d6289)
-		expect(loadClosure(sources, 'src/ai/mcp/server.ts').size).toBeGreaterThanOrEqual(400);
+		// (Bun's own transpiler counted 406 and 641 modules at 44111d6289; the stdio
+		// graph measured 395 after plan Q2 made core reach the AI peer lazily, so its
+		// RAG/agent half is no longer in the static closure)
+		expect(loadClosure(sources, 'src/ai/mcp/server.ts').size).toBeGreaterThanOrEqual(380);
 		expect(loadClosure(sources, 'src/server.ts').size).toBeGreaterThanOrEqual(600);
 		const byKind = (kind: string) =>
 			slots.filter((slot) => kinds.get(slot.key) === kind).map((slot) => slot.key);

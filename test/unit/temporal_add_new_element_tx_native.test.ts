@@ -16,6 +16,9 @@
  *     silently dropped as an autoreference).
  *  3. batch [add_new_element X, add_new_element ''] → 400, and X holds no new
  *     record (the first create rolled back), no NEW activity row left.
+ *  4. (P2-10, WC-079 addendum 2026-12-20) a SCOPED save (temporal_scope: the
+ *     scratch is persisted in the same transaction) whose scratch write fails →
+ *     refused, the create rolled back, no scratch row.
  *
  * Mutants (each red, then reverted): malformedOrSelfLink ignoring hostIsTemporal
  * → 1 (500) and 2 red; the withTransaction wrapper removed → 3 red (a record left).
@@ -24,11 +27,13 @@
  * targeting the section itself; every record, counter, TM and activity row swept.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import * as temporalStore from '../../src/core/section/record/temporal_store.ts';
+import { clearTemporalScratch } from '../../src/core/section/record/temporal_store.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import {
@@ -47,6 +52,7 @@ registerSessionCleanup();
 const SECTION = 'zztna1';
 const PORTAL = 'zztna2';
 const SENTINEL_ID = 1;
+const SCRATCH_SCOPE = 'tool_add_new_element_tx_test'; // leg 4's staging scope, swept
 
 const S = situation({
 	tld: 'zztna',
@@ -70,7 +76,11 @@ const S = situation({
 let context: Record<string, unknown>;
 let table = '';
 
-async function temporalSave(changedData: unknown[], entries: unknown[] = []) {
+async function temporalSave(
+	changedData: unknown[],
+	entries: unknown[] = [],
+	sourceExtra: Record<string, unknown> = {},
+) {
 	return dispatchRqo(
 		{
 			action: 'save',
@@ -84,6 +94,7 @@ async function temporalSave(changedData: unknown[], entries: unknown[] = []) {
 				mode: 'edit',
 				lang: 'lg-nolan',
 				is_temporal: true,
+				...sourceExtra,
 			},
 			data: { entries, changed_data: changedData },
 		} as unknown as Rqo,
@@ -127,6 +138,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+	await clearTemporalScratch(-1, SCRATCH_SCOPE);
 	await sweepScratchSectionActivityRows(SECTION);
 	expect(await dropSituation(S)).toBe(0);
 	expect(await countScratchSectionActivityRows(SECTION)).toBe(0);
@@ -166,5 +178,39 @@ describe('RCZ-103: the temporal add_new_element never leaves a committed, unlink
 		expect(response.status).toBe(400);
 		expect(await sectionIds()).toEqual(before);
 		expect(await countScratchSectionActivityRows(SECTION)).toBe(activityBefore);
+	});
+
+	test('4. a scoped save whose scratch WRITE fails rolls its add_new_element create back (P2-10)', async () => {
+		await clearTemporalScratch(-1, SCRATCH_SCOPE);
+		const before = await sectionIds();
+		const activityBefore = await countScratchSectionActivityRows(SECTION);
+		// the REAL write runs, THEN the failure: the zero-row check below proves the
+		// scratch row rolled back with the create, not that nothing was ever written
+		const realWrite = temporalStore.writeTemporalScratch;
+		const spy = spyOn(temporalStore, 'writeTemporalScratch').mockImplementation(
+			async (...args: Parameters<typeof realWrite>) => {
+				await realWrite(...args);
+				throw new Error('zz injected scratch write failure');
+			},
+		);
+		let response: { status: number; body: unknown };
+		let writes = 0;
+		try {
+			response = await temporalSave([{ action: 'add_new_element', value: SECTION }], [], {
+				temporal_scope: SCRATCH_SCOPE,
+			});
+		} finally {
+			writes = spy.mock.calls.length;
+			spy.mockRestore();
+		}
+		expect(writes, 'FLOOR: the scoped save reached the scratch write').toBe(1);
+		expect(response.status).toBeGreaterThanOrEqual(400);
+		expect(await sectionIds()).toEqual(before);
+		expect(await countScratchSectionActivityRows(SECTION)).toBe(activityBefore);
+		const rows = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM dedalo_ts_temporal_scratch WHERE user_id = $1 AND scope = $2',
+			[-1, SCRATCH_SCOPE],
+		)) as { n: number }[];
+		expect(rows[0]?.n, 'the scratch row outlived the rolled-back save').toBe(0);
 	});
 });

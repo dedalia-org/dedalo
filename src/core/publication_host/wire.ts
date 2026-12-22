@@ -32,6 +32,7 @@
  * LOG-ONLY; no secret ever reaches this module (callers pass names, never tokens).
  */
 
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { ErrorCode } from '../errors/registry.ts';
 
@@ -256,10 +257,6 @@ export function capLogText(text: string | undefined): string {
 	return flat.length > LOG_TEXT_CAP ? `${flat.slice(0, LOG_TEXT_CAP - 1)}…` : flat;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function stringField(record: Record<string, unknown>, key: string): string | undefined {
 	const value = record[key];
 	return typeof value === 'string' ? value : undefined;
@@ -279,7 +276,7 @@ function pickProblem(record: Record<string, unknown>): AgentProblem {
 export function parseAgentProblem(text: string): AgentProblem {
 	try {
 		const parsed: unknown = JSON.parse(text);
-		return isRecord(parsed) ? pickProblem(parsed) : {};
+		return isJsonObject(parsed) ? pickProblem(parsed) : {};
 	} catch {
 		return {};
 	}

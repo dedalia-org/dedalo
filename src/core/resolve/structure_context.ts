@@ -26,7 +26,7 @@
  */
 
 import { config } from '../../config/config.ts';
-import { publishApiConfig } from '../../external/api/index.ts';
+import { publishApiConfig } from '../../external/api/publish.ts';
 import { getComponentModel, getForbidsAddButton, getRenderClass } from '../components/registry.ts';
 import type { RenderClass } from '../components/types.ts';
 import { isAreaModel } from '../concepts/area.ts';

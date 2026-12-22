@@ -43,7 +43,7 @@ import {
 	enginePagePattern,
 	httpsOrigin,
 	type MediaRules,
-	SECURITY_HEADERS,
+	PROXY_SITE_HEADERS,
 	type SiteInput,
 	siteHeader,
 	siteNames,
@@ -51,7 +51,9 @@ import {
 
 /** The security header lines at `indent`. */
 function headerLines(indent: string): string[] {
-	return SECURITY_HEADERS.map(([name, value]) => `${indent}add_header ${name} "${value}" always;`);
+	return PROXY_SITE_HEADERS.map(
+		([name, value]) => `${indent}add_header ${name} "${value}" always;`,
+	);
 }
 
 /** A proxied location to this instance's upstream. */
@@ -158,7 +160,10 @@ function apiLocation(name: string): string[] {
 function uploadLocation(name: string, limits: ProxyBodyLimits): string[] {
 	return proxied(name, `^~ ${NGINX_UPLOAD_LOCATION}`, [
 		...nginxUploadLocationLines(limits),
-		...apiProxyLines(`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`),
+		// SEC7-208: enforce API rate limit ceiling on multipart uploads too.
+		...apiProxyLines(
+			`limit_req zone=dedalo_${name}_api burst=40 nodelay;\n\t\tlimit_req zone=dedalo_${name}_upload burst=20 nodelay;`,
+		),
 	]);
 }
 

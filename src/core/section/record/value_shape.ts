@@ -61,6 +61,7 @@
  */
 
 import { ddDateItemRefusal } from '../../concepts/dd_date_time.ts';
+import { isJsonObject } from '../../concepts/guards.ts';
 
 /**
  * PHP `is_numeric`'s grammar: decimal, optional sign/fraction/exponent — no hex,
@@ -93,10 +94,6 @@ const TYPED_FIELDS: Readonly<Record<string, Readonly<Record<string, FieldType>>>
 
 type FieldType = 'string' | 'number' | 'object';
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** How a value reads in a refusal: its kind, never its content (it can be a password). */
 function kindOf(value: unknown): string {
 	if (value === null) return 'null';
@@ -113,7 +110,7 @@ function fieldMatches(value: unknown, type: FieldType): boolean {
 		case 'number':
 			return typeof value === 'number' && Number.isFinite(value);
 		case 'object':
-			return isPlainObject(value);
+			return isJsonObject(value);
 	}
 }
 
@@ -137,7 +134,7 @@ function fieldRefusal(
 
 /** The refusal for ONE item, or null when the column accepts it. */
 function itemRefusal(column: string, item: unknown): string | null {
-	if (!isPlainObject(item)) {
+	if (!isJsonObject(item)) {
 		return `an item must be an object (${column} column), received ${kindOf(item)}`;
 	}
 	for (const [field, type] of Object.entries(TYPED_FIELDS[column] ?? {})) {
@@ -220,7 +217,7 @@ export function canonicalStoredItems(column: string | null, items: readonly unkn
 	const cast = column === null ? undefined : CANONICAL_VALUE[column];
 	if (cast === undefined) return [...items];
 	return items.map((item) => {
-		if (!isPlainObject(item) || !('value' in item)) return item;
+		if (!isJsonObject(item) || !('value' in item)) return item;
 		const value = cast(item.value);
 		return Object.is(value, item.value) ? item : { ...item, value };
 	});

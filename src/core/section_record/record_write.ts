@@ -199,12 +199,13 @@
  * updateMatrixRecord) — this module owns the contract, not the statements.
  *
  * NOT a class on purpose: the PHP class shape (per-request instance singleton,
- * lazy JSON decode) is PHP-runtime machinery — see concepts/section_record.ts
- * for the mapping of the concept onto TS.
+ * lazy JSON decode) is PHP-runtime machinery — see section_record/index.ts for
+ * the mapping of the concept onto TS.
  */
 
-import { incrementCounter } from '../api/counters.ts';
+import { incrementCounter } from '../api/counter_store.ts';
 import { canonicalEquals, canonicalJson } from '../concepts/canonical_json.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { ACTIVITY_SECTION_TIPO, AUDIT_TIPOS } from '../concepts/section.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../db/matrix.ts';
@@ -224,6 +225,10 @@ import { machineNameScope } from '../ontology/machine_name_rules.ts';
 import { componentDeclaresOrder, sortByDeclaredOrder } from '../relations/order_locators.ts';
 import type { RelationSearchLaw } from '../relations/save.ts';
 import { auditDateItem, auditUserLocator } from '../section/record/create_record.ts';
+import {
+	coveredExternalObserverOrder,
+	isCoveredExternalObserverTipo,
+} from '../section/record/external_laws/resolvers.ts';
 import type { AfterCredentialWrite } from '../security/recovery_email_change.ts';
 import {
 	assertAddedLocatorTargetsLive,
@@ -577,10 +582,9 @@ interface KeyWriteMode {
 
 /** The COVERED OBSERVER slots among a savePath's relation keys (a restored past derivation). */
 async function coveredSlotKeys(savePath: readonly SavePathItem[]): Promise<string[]> {
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
 	const slots: string[] = [];
 	for (const item of savePath) {
-		if (item.column === 'relation' && (await isCoveredObserverTipo(item.key))) {
+		if (item.column === 'relation' && (await isCoveredExternalObserverTipo(item.key))) {
 			slots.push(item.key);
 		}
 	}
@@ -640,13 +644,12 @@ async function assertGuardedKeys(
 	door: string,
 	befores: ReadonlyMap<string, unknown[]>,
 ): Promise<void> {
-	const { coveredObserverOrder } = await import('../section/record/observers.ts');
 	for (const item of savePath) {
 		if (!isGuardedRelationItem(item, guarded)) continue;
 		const before =
 			befores.get(keySlot(item.column, item.key)) ?? (await lockedKeyImage(target, item, door));
 		// A guarded key IS covered; a law that stopped classifying mid-request reads as the strict order.
-		const order = (await coveredObserverOrder(item.key)) ?? 'desired';
+		const order = (await coveredExternalObserverOrder(item.key)) ?? 'desired';
 		if (coveredSlotWriteKept(before, asItems(item.value), order)) continue;
 		throw derivedSlotRefusal(target, item.key, door);
 	}
@@ -739,7 +742,7 @@ function derivedItemAddress(item: unknown): string {
 
 /** One stored item vs the item written at its address, the save path's own rewrites set aside. */
 function sameDerivedItem(stored: unknown, written: unknown): boolean {
-	if (!isPlainItem(stored) || !isPlainItem(written))
+	if (!isJsonObject(stored) || !isJsonObject(written))
 		return canonicalJson(stored) === canonicalJson(written);
 	const project = (item: Record<string, unknown>) => {
 		const projected: Record<string, unknown> = { ...item };
@@ -753,10 +756,6 @@ function sameDerivedItem(stored: unknown, written: unknown): boolean {
 		return canonicalJson(projected);
 	};
 	return project(stored) === project(written);
-}
-
-function isPlainItem(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** §3k — the typed refusal of a hand write that changes a covered slot's items (counted). */
@@ -785,8 +784,7 @@ export async function assertNotCoveredSlot(
 	door: string,
 ): Promise<void> {
 	if (column !== 'relation') return;
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
-	if (await isCoveredObserverTipo(tipo)) throw derivedSlotRefusal(target, tipo, door);
+	if (await isCoveredExternalObserverTipo(tipo)) throw derivedSlotRefusal(target, tipo, door);
 }
 
 /**
@@ -2092,10 +2090,9 @@ async function coveredSlotsOf(
 	relation: Record<string, unknown>,
 	extra: Record<string, unknown> = {},
 ): Promise<string[]> {
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
 	const covered: string[] = [];
 	for (const tipo of new Set([...Object.keys(relation), ...Object.keys(extra)])) {
-		if (await isCoveredObserverTipo(tipo)) covered.push(tipo);
+		if (await isCoveredExternalObserverTipo(tipo)) covered.push(tipo);
 	}
 	return covered;
 }
@@ -2338,6 +2335,33 @@ async function askChangedKeysDoor(
  * The chokepoint itself authorizes nothing (no principal): a door that writes on
  * a principal's behalf passes one.
  */
+async function lockOrInsertRecordRow(
+	target: RecordWriteTarget,
+	columns: MatrixWriteValues,
+	audit: AuditStamp,
+	derived: WriteDerivation,
+	door: ChangedKeysDoor | undefined,
+): Promise<Record<string, unknown> | null> {
+	if ((await lockRecordRow(target)) === null) {
+		// SEC7-002 / SEC7-007 / SEC7-011: if a concurrent delete removed the row
+		// before we took the lock, falling into writeBirth MUST still enforce
+		// the caller's ChangedKeysDoor on every component key the snapshot carries.
+		await askChangedKeysDoor(door, target, audit, columns, {});
+		if ((await writeBirth(target, columns, audit, derived, 'persistRecordColumns')) !== null) {
+			return null;
+		}
+		// A row landed at the address between the lock probe and the insert:
+		// it is live now, and replaced under its own lock like any other.
+		if ((await lockRecordRow(target)) === null) {
+			assertRecordStillExists(0, target, 'persistRecordColumns');
+		}
+	}
+	const live = (await readMatrixRecord(target.table, target.sectionTipo, target.sectionId))
+		?.columns as Record<string, unknown> | undefined;
+	if (live === undefined) assertRecordStillExists(0, target, 'persistRecordColumns');
+	return live ?? {};
+}
+
 export async function persistRecordColumns(
 	target: RecordWriteTarget,
 	callerColumns: MatrixWriteValues,
@@ -2365,20 +2389,8 @@ export async function persistRecordColumns(
 	return withTransaction(async () => {
 		// Commit-only lane: discarded with any rollback below (dry run, refusal).
 		await publishSvgEnvelopesOnCommit(target, envelopes);
-		if ((await lockRecordRow(target)) === null) {
-			if ((await writeBirth(target, columns, audit, derived, 'persistRecordColumns')) !== null) {
-				return 'inserted';
-			}
-			// A row landed at the address between the lock probe and the insert:
-			// it is live now, and replaced under its own lock like any other.
-			if ((await lockRecordRow(target)) === null) {
-				assertRecordStillExists(0, target, 'persistRecordColumns');
-			}
-		}
-		const live = (await readMatrixRecord(target.table, target.sectionTipo, target.sectionId))
-			?.columns as Record<string, unknown> | undefined;
-		if (live === undefined) assertRecordStillExists(0, target, 'persistRecordColumns');
-		const liveColumns = live ?? {};
+		const liveColumns = await lockOrInsertRecordRow(target, columns, audit, derived, door);
+		if (liveColumns === null) return 'inserted';
 		await assertRelationBagAcyclic(target, columns.relation, 'replace');
 		const values: MatrixWriteValues = { ...columns };
 		// §3i — THE STEM RULES (RCY-061): a whole-record restore that changes an
@@ -2531,10 +2543,9 @@ export async function prepareBirthColumns(
  */
 async function declaredCoveredSlots(sectionTipo: string): Promise<string[]> {
 	const { declaredSectionComponents } = await import('../section/record/declared_components.ts');
-	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
 	const slots: string[] = [];
 	for (const component of await declaredSectionComponents(sectionTipo)) {
-		if (await isCoveredObserverTipo(component.tipo)) slots.push(component.tipo);
+		if (await isCoveredExternalObserverTipo(component.tipo)) slots.push(component.tipo);
 	}
 	return slots;
 }

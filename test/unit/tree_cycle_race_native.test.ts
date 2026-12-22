@@ -141,7 +141,7 @@ beforeAll(async () => {
 	await ensureTreeSituation(TREE);
 	await ensureTreeSituation(ARCHIVE_TREE);
 	for (const s of [ORDERED, PLAIN, ARCHIVE_TREE.ordered, ARCHIVE_TREE.plain]) {
-		expect(await getMatrixTableFromTipo(s.section)).toBe(s.table);
+		expect<unknown>(await getMatrixTableFromTipo(s.section)).toBe(s.table);
 		expect(await getParentTipo(s.section)).toBe(s.parent);
 	}
 }, 60_000);
@@ -1807,7 +1807,6 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 		no_parent_link:
 			'canonicalizes a locator’s section_id string → int: the same record under the locator law, no new edge',
 	},
-	'scripts/repair_tm_test_tail.ts': { no_parent_link: 'repairs matrix_time_machine rows only' },
 	'scripts/repair_tm_timestamps.ts': { no_parent_link: 'repairs matrix_time_machine rows only' },
 	'src/core/install/hierarchy_import.ts#runImportUnit': {
 		unchecked: 'a release thesaurus imported by psql \\copy — whole rows, links unchecked',

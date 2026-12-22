@@ -69,10 +69,50 @@
 			// can quietly change under it.
 			"performance": {
 				"noDelete": "error"
+			},
+			// DEAD CODE IS AN ERROR, not a warning (plan Q6.2, 2026-12-20). The preset
+			// ships both as WARNINGS, which `bun run lint` passes: three unused imports sat
+			// in the tree unnoticed. An unused import keeps a dead module "reached" (the
+			// dead_module_tripwire reads imports as liveness), an unused variable is code
+			// that runs for nothing. Declared here so a preset change cannot demote them;
+			// the dead_module_tripwire probes that biome still reports both as errors.
+			"correctness": {
+				"noUnusedImports": "error",
+				"noUnusedVariables": "error"
 			}
 		}
 	},
 	"overrides": [
+		{
+			// THE BUDGETED TREES keep the preset's WARNING for the two dead-code rules
+			// declared errors above (Q6.2, 2026-12-20). Both kinds are outside `bun run lint`
+			// and measured under a SHRINK-ONLY error ceiling that may never rise:
+			//   - the browser trees, client/ and tools/*/js (scripts/lint_browser_budget.ts,
+			//     engineering/lint_browser_budget.json), where ~490 measured sites would
+			//     become errors;
+			//   - the three publication daemons (lint_scope_tripwire PUBLICATION_BUDGETS),
+			//     55 sites: unused imports, and test helpers nothing calls.
+			// WHILE DEMOTED THESE SITES ARE NOT RATCHETED: both budgets count errors only,
+			// and a new unused import there is a warning. Removing them is each budget's
+			// own burn-down: delete the dead code, do not prefix it with `_`. A tree leaves
+			// this list when its burn-down lands (follow-up: bank a shrink-only count of
+			// the two rules in each budget until then).
+			// dead_module_tripwire holds the list to exactly these budgeted trees, and
+			// probes the engine trees (src/, tools/*/server/, scripts/) at error level.
+			// Every other rule still measures these files.
+			"includes": [
+				"**/client/**",
+				"**/tools/**/*/js/**",
+				"**/publication/host_agent/**",
+				"**/publication/site_builder/**",
+				"**/publication/server_api/v2/**"
+			],
+			"linter": {
+				"rules": {
+					"correctness": { "noUnusedImports": "warn", "noUnusedVariables": "warn" }
+				}
+			}
+		},
 		{
 			// SVG IMAGE ASSETS ARE NOT A STYLESHEET (2026-08-31, biome 2.5.11).
 			// 2.5.11 began reading the `style="…"` ATTRIBUTE inside .svg files as CSS

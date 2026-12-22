@@ -256,7 +256,7 @@ async function stored(id: number, column: string, key: string): Promise<unknown>
 beforeAll(async () => {
 	await assertTestDatabase('history_door_lane_agreement_native');
 	await ensureSituation(SITUATION);
-	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+	expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await resolveDataframeSlotTipos(SMAIN)).toEqual([SSLOT]);
 	portalTarget = await rec();
 }, 60_000);

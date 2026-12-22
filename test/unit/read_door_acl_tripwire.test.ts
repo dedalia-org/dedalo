@@ -65,6 +65,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
+import { EDGE_ROUTES, __test as routesTest } from '../../src/core/edge/routes.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { internalPathReadScope, readPathValues } from '../../src/core/identify/path_read.ts';
 import * as realResolver from '../../src/core/ontology/resolver.ts';
@@ -181,6 +182,20 @@ describe('A — the census is TOTAL and DERIVED', () => {
 		for (const door of READ_DOOR_EXTRA_DOORS) {
 			expect(await Bun.file(door.file).exists(), door.file).toBe(true);
 		}
+	});
+
+	test('EDGE_ROUTES readDoor entries equal READ_DOOR_EXTRA_DOORS and http: keys in READ_DOOR_POSTURE (both ways)', () => {
+		expect(EDGE_ROUTES.length).toBeGreaterThanOrEqual(20);
+		const fromRoutes = routesTest.edgeReadDoors(EDGE_ROUTES);
+		expect(fromRoutes.length).toBeGreaterThanOrEqual(3);
+		const sortDoors = (doors: readonly { key: string; file: string }[]) =>
+			[...doors].map(({ key, file }) => ({ key, file })).sort((a, b) => a.key.localeCompare(b.key));
+		expect(sortDoors(fromRoutes)).toEqual(sortDoors(READ_DOOR_EXTRA_DOORS));
+		const routeKeys = fromRoutes.map((door) => door.key).sort();
+		const postureHttpKeys = [...READ_DOOR_POSTURE.keys()]
+			.filter((key) => key.startsWith('http:'))
+			.sort();
+		expect(postureHttpKeys).toEqual(routeKeys);
 	});
 
 	test('every reason is of substance', () => {

@@ -42,6 +42,7 @@
 	import {request_once, is_earlier_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
+	import {assemble_record} from '../../../core/common/js/record_assembly.js'
 
 
 
@@ -555,10 +556,9 @@ export const load_export_preset = async function(options) {
 *
 * Flow:
 *  1. POST action='create' to get a new section_id from the API.
-*  2. Fan out three independent save calls via Promise.all — each call
-*     get_instances its own component, builds it, then saves a single-entry
-*     insert action.  The three writes are independent and can safely run
-*     concurrently.
+*  2. assemble_record runs the three independent single-entry inserts in
+*     parallel and judges EVERY answer: one refused field deletes the new
+*     record (P2-25) and this answers false.
 *  3. Returns the new section_id so the caller can immediately open the
 *     edit modal (edit_user_export_preset) for name/public/default entry.
 *
@@ -607,67 +607,32 @@ export const create_new_export_preset = async function(options) {
 			return false
 		}
 
-	// save the preset components in parallel
-		const save_promises = []
-
-		// save target section_tipo value (dd642)
-		save_promises.push(
-			(async () => {
-				const component_instance_section_tipo = await get_instance({
-					tipo			: presets_component_section_value_tipo, // 'dd642',
+	// save the preset fields — EVERY answer judged; a refused field rolls the
+	// record back, so the picker never lists a half-made preset (P2-25)
+		const assembled = await assemble_record({
+			section_tipo	: section_tipo,
+			section_id		: new_section_id,
+			fields			: [
+				{ // target section_tipo value (dd642)
+					tipo			: presets_component_section_value_tipo,
 					model			: 'component_input_text',
-					section_tipo	: section_tipo,
-					section_id		: new_section_id,
-					mode			: 'edit'
-				})
-				await component_instance_section_tipo.build(true)
-				await component_instance_section_tipo.save([{
-					action	: 'insert',
-					id		: null,
-					value	: { value: target_section_tipo }
-				}])
-			})()
-		)
-
-		// save user value (dd654)
-		save_promises.push(
-			(async () => {
-				const component_instance_user = await get_instance({
-					tipo			: presets_component_user_id_value_tipo, // 'dd654',
+					changed_data	: [{action:'insert', id:null, value:{value: target_section_tipo}}]
+				},
+				{ // user value (dd654)
+					tipo			: presets_component_user_id_value_tipo,
 					model			: 'component_select',
-					section_tipo	: section_tipo,
-					section_id		: new_section_id,
-					mode			: 'edit'
-				})
-				await component_instance_user.build(true)
-				await component_instance_user.save([{
-					action	: 'insert',
-					id		: null,
-					value	: locator_user
-				}])
-			})()
-		)
-
-		// save current export config blob (dd625)
-		save_promises.push(
-			(async () => {
-				const component_instance_json = await get_instance({
-					tipo			: presets_component_json_tipo, // 'dd625',
+					changed_data	: [{action:'insert', id:null, value: locator_user}]
+				},
+				{ // current export config blob (dd625)
+					tipo			: presets_component_json_tipo,
 					model			: 'component_json',
-					section_tipo	: section_tipo,
-					section_id		: new_section_id,
-					mode			: 'edit'
-				})
-				await component_instance_json.build(true)
-				await component_instance_json.save([{
-					action	: 'insert',
-					id		: null,
-					value	: config
-				}])
-			})()
-		)
-
-		await Promise.all(save_promises)
+					changed_data	: [{action:'insert', id:null, value: config}]
+				}
+			]
+		})
+		if (request_failed(assembled)) {
+			return false
+		}
 
 
 	return new_section_id

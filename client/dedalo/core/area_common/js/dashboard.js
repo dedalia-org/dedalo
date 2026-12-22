@@ -5,6 +5,7 @@
 // imports
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {render_scope_of} from '../../common/js/lifecycle.js'
 	import {response_data} from '../../common/js/api_error.js'
 // FIXED 2026-09-04 (P2-25 / DEAD-07). `event_manager` used to be neither imported
 // nor declared: the calls only resolved because event_manager.js publishes the
@@ -117,10 +118,11 @@ export const build_dashboard = function(self, dashboard_data) {
 	// lazy-load D3 only when there is something to chart
 	const has_totals		= dashboard_data.sections.some(s => typeof s.total === 'number')
 	const has_activity	= !!dashboard_data.activity_30d
+	const pass			= render_scope_of(self, event_manager)
 	if (has_totals || has_activity) {
 		load_d3()
 			.then(d3 => {
-				if (!d3) return
+				if (!d3 || !pass.is_current()) return
 
 				// Render each chart only when its host has stable non-zero dimensions.
 				// ResizeObserver is the most robust way to detect layout settlement;
@@ -142,13 +144,13 @@ export const build_dashboard = function(self, dashboard_data) {
 				const render_when_ready = function(host, render_fn) {
 					// ResizeObserver path
 					if (typeof ResizeObserver !== 'undefined') {
-						const ro = new ResizeObserver((entries, observer) => {
+						const ro = pass.observer(new ResizeObserver((entries, observer) => {
 							const cr = entries[0].contentRect
 							if (cr.width > 0 && host.isConnected) {
 								observer.disconnect()
 								render_fn()
 							}
-						})
+						}))
 						ro.observe(host)
 						return
 					}

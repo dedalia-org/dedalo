@@ -5,7 +5,6 @@
 		"src/ai/mcp/server.ts": 3,
 		"src/ai/rag/cli/rag_drain.ts": 1,
 		"src/ai/rag/multimodal_embedding_provider.ts": 1,
-		"src/ai/rag/vector_store.ts": 1,
 		"src/config/catalog/index.ts": 1,
 		"src/config/config.ts": 1,
 		"src/config/data_langs.ts": 1,
@@ -42,7 +41,7 @@
 		"src/core/ontology/data_io.ts": 1,
 		"src/core/ontology/data_io_import.ts": 2,
 		"src/core/ontology/hierarchy_provision.ts": 2,
-		"src/core/ontology/resolver.ts": 2,
+		"src/core/ontology/resolver.ts": 1,
 		"src/core/ontology/tld.ts": 1,
 		"src/core/search/bare_count.ts": 1,
 		"src/core/search/search_related.ts": 2,
@@ -64,7 +63,7 @@
 		"src/server.ts": 1
 	},
 	"summary": {
-		"files": 60,
-		"total": 115
+		"files": 59,
+		"total": 113
 	}
 }

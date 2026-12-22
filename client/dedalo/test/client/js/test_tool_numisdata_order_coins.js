@@ -18,6 +18,7 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
+import {client_refusal} from '../../../core/common/js/api_error.js'
 import {delete_instances} from '../../../core/common/js/instances.js'
 import {component_radio_button} from '../../../core/component_radio_button/js/component_radio_button.js'
 import {component_relation_related} from '../../../core/component_relation_related/js/component_relation_related.js'
@@ -183,7 +184,8 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 		})
 
 		it('a refused write is reported, and its coin is not styled as stored', async function() {
-			await with_patched(false, async () => {
+			// Q8.1: change_value answers an envelope — a refusal is client.refused
+			await with_patched(client_refusal('busy', 'already saving'), async () => {
 				const copy = radio('91003', 'copy')
 				const result = await tool_with().set_original_copy({ar_original: [], ar_copies: [copy]})
 				assert.deepEqual(result, {ok: false, failed: ['91003']})

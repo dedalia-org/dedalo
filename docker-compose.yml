@@ -245,26 +245,38 @@ services:
     # upload is 403 again. Gate: test/unit/stack_ops_policy_tripwire.test.ts.
     # The image's own entrypoint (conf templates) still runs: exec'd after.
     command: >
-      sh -c "addgroup -g 1000 dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; exec /docker-entrypoint.sh nginx -g 'daemon off;'"
+      sh -c "addgroup -g 1000 dedalo 2>/dev/null; adduser -D -H -u 1000 -G dedalo dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media && exec /docker-entrypoint.sh nginx -g 'daemon off;'"
     # The published ports, the proxy configuration and the certificate mount are
-    # VARIABLES whose defaults are this file's long-standing values (the manual
-    # recipe in docs/install/docker.md is unchanged). The terminal installer
-    # (`sh install.sh`, docker route) sets them in .dedalo.env: its generated
-    # site (deploy/nginx.docker.generated.conf — both media includes on), its
-    # certificate directory (/etc/dedalo/certs) and the ports it was given.
+    # VARIABLES. Their defaults are the REFERENCE container site,
+    # deploy/nginx.docker.conf — the installer's own renderer over a reference
+    # answer set (scripts/reference_docker_site.ts; gate: reference_docker_site_tripwire),
+    # which includes the media rules the engine writes into the mounted media
+    # volume, never a host path this file does not mount (P3-19) — and its
+    # certificate directory, /etc/dedalo/certs. The terminal installer (`sh
+    # install.sh`, docker route) sets them in .dedalo.env: its generated site
+    # (deploy/nginx.docker.generated.conf), the same certificate directory and
+    # the ports it was given.
     ports:
       - "${DEDALO_HTTP_PORT:-80}:80"
       - "${DEDALO_HTTPS_PORT:-443}:443"
     volumes:
-      - ./deploy/${DEDALO_NGINX_CONF:-nginx.conf}:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/${DEDALO_NGINX_CONF:-nginx.docker.conf}:/etc/nginx/conf.d/default.conf:ro
       # The client the ENGINE published (never the checkout's): the alias in the
       # proxy configuration points into this mount.
       - client:/opt/dedalo/master_dedalo/client:ro
       - media:/srv/dedalo/media:ro
+      - nginx_rules:/etc/nginx/dedalo/docker
+      - ./deploy/dedalo-media-rules.sh:/usr/local/bin/dedalo-media-rules.sh:ro
       - socket:/run/dedalo
-      # TLS. For a real deployment bind-mount your certbot tree here; for a local
-      # trial, drop a self-signed fullchain.pem + privkey.pem in deploy/certs/.
-      - ./deploy/certs:${DEDALO_CERT_MOUNT:-/etc/letsencrypt/live/dedalo.example.org}:ro
+      # TLS: ONLY the served key and certificate (P3-20, 2026-12-20) —
+      # deploy/certs/served, where deploy/dedalo-tls-rotate.sh publishes the pair as
+      # one generation behind one relative link (served/current), so a rotation
+      # switches both at once and the link resolves the same in here. Never
+      # deploy/certs itself: the local CA's signing key lives there. Put your own
+      # certificate in with `bash deploy/dedalo-tls-rotate.sh --mode existing --cert
+      # <fullchain> --key <key>` (or `--mode local-ca --host <name>`), never by copying
+      # files. (Let's Encrypt, installer route: its own volume, the override.)
+      - ./deploy/certs/served:${DEDALO_CERT_MOUNT:-/etc/dedalo/certs}:ro
 
   # --- Let's Encrypt renewal (profile `letsencrypt`) -------------------------
   # The installer obtains the FIRST certificate with a one-off standalone run of
@@ -365,7 +377,14 @@ services:
       # within a day; a series nothing prunes fills the disk (RCX-086).
       DEDALO_BACKUP_KEEP: "14"
     volumes:
-      - ./deploy:/opt/dedalo/master_dedalo/deploy:ro
+      # EXACTLY the three scripts the loop runs (P3-20, 2026-12-20) — never deploy/
+      # whole: it holds deploy/certs, where the local CA's signing key lives, and a
+      # backup job has no business reading it. A file mount pins the file as it was at
+      # container start: a changed script reaches the job when the container is
+      # recreated (the image updater's `up -d dedalo backup` does).
+      - ./deploy/dedalo-backup-step.sh:/opt/dedalo/master_dedalo/deploy/dedalo-backup-step.sh:ro
+      - ./deploy/dedalo-db-backup.sh:/opt/dedalo/master_dedalo/deploy/dedalo-db-backup.sh:ro
+      - ./deploy/dedalo-tree-backup.sh:/opt/dedalo/master_dedalo/deploy/dedalo-tree-backup.sh:ro
       - private:/private:ro
       - media:/srv/dedalo/media:ro
       - backups:/backups
@@ -430,6 +449,7 @@ volumes:
   pgdata:
   private:      # SECRETS — back this up
   media:        # the originals are the source of truth — back this up
+  nginx_rules:  # DERIVED — validated root-owned media rules (nginx only, never dedalo)
   socket:
   backups:      # the nightly copies — SEE THE backup SERVICE: copy this OFF this host
   client:       # DERIVED — the engine republishes it on every start; never back it up

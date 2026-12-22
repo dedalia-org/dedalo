@@ -713,14 +713,14 @@ const LITERAL_ENGINE_MAP = [
   '# order and an envelope is also an `.svg`. Getting this order wrong sends every',
   '# server-generated envelope down the attachment branch and blanks the edit view.',
   'map $uri $dedalo_svg_disposition {',
-  '\t"~^/dedalo/media/image/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$"  "";',
-  '\t"~\\.(?:svg|xml|xsl|xslt)$"  "attachment";',
+  '\t"~*^/dedalo/media/image/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$"  "";',
+  '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "attachment";',
   '\tdefault                    "";',
   '}',
   '',
   'map $uri $dedalo_svg_csp {',
-  `\t"~^/dedalo/media/image/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$"  "${PINS?.envelopeCsp}";`,
-  '\t"~\\.(?:svg|xml|xsl|xslt)$"  "default-src \'none\'; sandbox";',
+  `\t"~*^/dedalo/media/image/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$"  "${PINS?.envelopeCsp}";`,
+  '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "default-src \'none\'; sandbox";',
   '\tdefault                    "";',
   '}',
   '',
@@ -781,9 +781,9 @@ describe('parseNginxMap — refuses, naming the line', () => {
     ['an envelope segment with /', '^/dedalo/media/image/', '^/dedalo/media/a/b/image/', /^15:.*envelope entry: not the image-envelope pattern/],
     ['an envelope segment with )', '^/dedalo/media/image/', '^/dedalo/media)/image/', /envelope entry: not the image-envelope pattern/],
     ['an unescaped . in a segment', '^/dedalo/media/image/', '^/dedalo/med.a/image/', /envelope entry: not the image-envelope pattern/],
-    ['an unquoted pattern', '\t"~\\.(?:svg|xml|xsl|xslt)$"  "attachment";', '\t~\\.(?:svg|xml|xsl|xslt)$  "attachment";', /^16:.*not a map entry/],
-    ['a missing default', '\t"~\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n\tdefault                    "";\n', '\t"~\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n', /^17:}: not a map entry/],
-    ['a non-empty default', '\t"~\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n\tdefault                    "";', '\t"~\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n\tdefault  "attachment";', /disposition default/],
+    ['an unquoted pattern', '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "attachment";', '\t~*\\.(?:svg|xml|xsl|xslt)$  "attachment";', /^16:.*not a map entry/],
+    ['a missing default', '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n\tdefault                    "";\n', '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n', /^17:}: not a map entry/],
+    ['a non-empty default', '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n\tdefault                    "";', '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n\tdefault  "attachment";', /disposition default/],
     ['a piped value', '"attachment";', '"|/bin/sh";', /not an admitted pin set/],
     ['a variable in a value', `"${PINS?.envelopeCsp}";`, '"$http_x";', /unpinned CSP value/],
     ['no stamp', `# config-hash: ${MH}\n`, '', /^1:# config-hash: the map must carry exactly one/],
@@ -806,14 +806,14 @@ describe('parseNginxMap — refuses, naming the line', () => {
   });
 
   test('a duplicate envelope, a CSP map with fewer entries, a NUL byte, an unclosed block', () => {
-    const env = '\t"~^/dedalo/media/image/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$"  "";';
+    const env = '\t"~*^/dedalo/media/image/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$"  "";';
     expect(mapWhy(swap(LITERAL_ENGINE_MAP, env, `${env}\n${env}`))).toMatch(/duplicate envelope/);
     const cspEnv = LITERAL_ENGINE_MAP.split('\n')[20] as string;
     expect(mapWhy(swap(LITERAL_ENGINE_MAP, `${cspEnv}\n`, ''))).toMatch(/same entries as the disposition map/);
     expect(mapWhy(`${LITERAL_ENGINE_MAP}#\0`)).toMatch(/NUL/);
     expect(mapWhy(LITERAL_ENGINE_MAP.slice(0, LITERAL_ENGINE_MAP.lastIndexOf('}')))).toMatch(/^24:\(end\): expected '\}'/);
     expect(mapWhy(LITERAL_ENGINE_MAP.slice(0, LITERAL_ENGINE_MAP.lastIndexOf('\tdefault')))).toMatch(/unclosed map block/);
-    expect(mapWhy(swap(LITERAL_ENGINE_MAP, '\t"~\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n', ''))).toMatch(
+    expect(mapWhy(swap(LITERAL_ENGINE_MAP, '\t"~*\\.(?:svg|xml|xsl|xslt)$"  "attachment";\n', ''))).toMatch(
       /one or more envelope entries, then the quarantine entry/,
     );
   });
@@ -890,5 +890,11 @@ describe('the contribution: exactly one envelope', () => {
       expect(verdict.ok).toBe(false);
       expect(!verdict.ok && !verdict.newer ? verdict.why : '').toMatch(why);
     }
+  });
+
+  test('Wave 9 delta: rejects PCRE (*DUPNAMES) and (?P<name>...) duplicate-capture bypass', () => {
+    const hash = 'a'.repeat(64);
+    const evil = `# config-hash: ${hash}\nlocation ^~ /dedalo/media/ { location ~ "^/dedalo/media/(*DUPNAMES)(?P<p>evil)/(?<p>ok)$" { alias /srv/media/$p; } return 404; }\n`;
+    expect(refuseDirectives('nginx', evil, '/srv/media')).not.toBeNull();
   });
 });

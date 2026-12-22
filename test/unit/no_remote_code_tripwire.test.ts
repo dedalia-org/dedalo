@@ -327,6 +327,10 @@ function resolveTarget(rawExpr: string, source: string, depth = 0, at = source.l
 	if (/^(join|resolve|realpathSync|fileURLToPath|pathToFileURL)\s*\(/.test(expr)) {
 		return 'same-origin';
 	}
+	// An in-memory Blob object URL created locally loads no remote origin.
+	if (/^URL\.createObjectURL\(\s*new\s+Blob\s*\(/.test(expr)) {
+		return 'same-origin';
+	}
 
 	// `cond ? a : b` — every arm must be same-origin.
 	const ternary = splitTopLevel(expr, '?');

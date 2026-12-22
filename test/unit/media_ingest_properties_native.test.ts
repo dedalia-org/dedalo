@@ -53,7 +53,10 @@ import {
 	resolveMediaCompanionTargets,
 } from '../../src/core/media/ingest/companion_writes.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
-import { deleteStagedFile, listStagedFiles } from '../../src/core/media/ingest/staged_files.ts';
+import {
+	deleteStagedFile,
+	__test as stagedFilesTest,
+} from '../../src/core/media/ingest/staged_files.ts';
 import {
 	readStagedDisplayName,
 	STAGED_NAME_DIR,
@@ -962,7 +965,9 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		// Recorded while the file is staged...
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// ...and never offered to the client as a file of its own.
-		const listed = listStagedFiles(USER_ID, 'kd_residue', ROOT).map((entry) => entry.name);
+		const listed = stagedFilesTest
+			.listStagedFiles(USER_ID, 'kd_residue', ROOT)
+			.map((entry) => entry.name);
 		expect(listed).toEqual([tmpName]);
 
 		await ingestAsToolUploadDoes(sectionId, 'kd_residue', tmpName);

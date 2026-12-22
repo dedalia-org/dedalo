@@ -79,6 +79,7 @@
 
 import { resolve } from 'node:path';
 import { bootstrapMention, PUBLICATION_HOST_FLAG } from '../../config/units_refresh_command.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DevCertificatePlan, devCertificatePlan } from './dev_certificate.ts';
 import { type DevListenerPlan, devListenerPlan, devListenerWarnings } from './dev_listener.ts';
@@ -846,6 +847,16 @@ export function routeDefaults(
 }
 
 /**
+ * The reader's refusal as the plan prints it (P2-23): its own vetted sentence
+ * (hierarchy_manifest_format.ts refuse sets one on every rule), else the registry
+ * sentence and code — the log-only `message` never reaches the plan's `errors`. No log
+ * line here: this module stays config-free (run_files_core → install_probe_failure).
+ */
+function manifestRefusalSentence(error: DedaloError): string {
+	return error.publicMessage ?? `${error.spec.message} (${error.code})`;
+}
+
+/**
  * The vendored thesaurus offer (every non-core hierarchy.json entry), or `[]`
  * plus the reader's refusal sentence in `errors` — the plan REPORTS a missing
  * or invalid manifest (the CLI prints it, --plan exits 1) instead of throwing
@@ -855,8 +866,9 @@ export function offeredThesauri(errors: string[]): HierarchyMeta[] {
 	try {
 		return offeredHierarchies();
 	} catch (error) {
+		// swallow:probe the reader's refusal IS the answer — its sentence lands in `errors`, the plan prints it
 		if (!(error instanceof DedaloError)) throw error;
-		const sentence = error.publicMessage ?? error.message;
+		const sentence = manifestRefusalSentence(error);
 		if (!errors.includes(sentence)) errors.push(sentence);
 		return [];
 	}
@@ -2474,16 +2486,12 @@ export function answersFromAnswersFile(json: unknown): {
 }
 
 /** Is `value` a plain JSON object (not null, not an array)? */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** The envelope's `answers` object, or the refusal sentence. */
 function answersOfEnvelope(json: unknown): Record<string, unknown> | string {
-	if (!isPlainObject(json) || json.schema !== ANSWERS_FILE_SCHEMA) {
+	if (!isJsonObject(json) || json.schema !== ANSWERS_FILE_SCHEMA) {
 		return `answers file: schema must be ${ANSWERS_FILE_SCHEMA}`;
 	}
-	return isPlainObject(json.answers) ? json.answers : 'answers file: answers must be an object';
+	return isJsonObject(json.answers) ? json.answers : 'answers file: answers must be an object';
 }
 
 /** Why an answers-file key is refused (a secret, an unknown key), or null. */

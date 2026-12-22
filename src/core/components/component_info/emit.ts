@@ -40,7 +40,7 @@
  * principal (background/test contexts) falls back to the superuser tool set.
  */
 
-import { incrementCounter } from '../../api/counters.ts';
+import { incrementCounter } from '../../api/counter_store.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
 import type { ComponentEmitHook, EmitHookContext } from '../emit_hooks.ts';
 

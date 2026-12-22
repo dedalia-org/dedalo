@@ -29,12 +29,16 @@
  * traversal-global de-duplicator.
  */
 
+import { config } from '../../../../../config/config.ts';
 import { chargeRequestBudget } from '../../../../api/request_budget.ts';
 import { compareLocators, type Locator } from '../../../../concepts/locator.ts';
 import { int4RowIds } from '../../../../concepts/section_id.ts';
 import { sql } from '../../../../db/postgres.ts';
 import { DedaloError } from '../../../../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../../../../ontology/resolver.ts';
+import { getPermissions } from '../../../../security/permissions.ts';
+import { filterLocatorsInScope } from '../../../../security/record_scope.ts';
+import { currentPrincipal } from '../../../../security/request_context.ts';
 import {
 	findTyped,
 	type InfoWidgetDescriptor,
@@ -165,13 +169,32 @@ async function readSourceCoins(
 		source.component_tipo,
 	)) as { section_id?: unknown }[];
 	if (portalData.length === 0) return EMPTY_SOURCE;
-	return await loadCoinRows(inputs.coinSection, portalData);
+	const principal = currentPrincipal();
+	let scopedPortal = portalData;
+	if (principal !== undefined) {
+		const locators = portalData
+			.map((item) => ({
+				section_tipo: inputs.coinSection,
+				section_id: Number(item.section_id),
+			}))
+			.filter((loc) => Number.isInteger(loc.section_id) && loc.section_id > 0);
+		const kept = await filterLocatorsInScope(locators, principal, config.usersSectionTipo);
+		const allowed = new Set(kept.map((loc) => Number(loc.section_id)));
+		scopedPortal = portalData.filter((item) => allowed.has(Number(item.section_id)));
+	}
+	if (scopedPortal.length === 0) return EMPTY_SOURCE;
+	return await loadCoinRows(inputs.coinSection, scopedPortal);
 }
 
 /** Every record of every target thesaurus section (section_id order). */
 async function loadThesaurusRows(targetSections: readonly string[]): Promise<ThesaurusRow[]> {
+	const principal = currentPrincipal();
 	const tsRows: ThesaurusRow[] = [];
 	for (const tsSection of targetSections) {
+		// SEC7-021: skip thesaurus sections the caller may not read.
+		if (principal !== undefined && (await getPermissions(principal, tsSection, tsSection)) < 1) {
+			continue;
+		}
 		const table = await getMatrixTableFromTipo(tsSection);
 		if (table === null) continue;
 		// section_id is the INT record address (emitted as such, WC-2026-08-10);

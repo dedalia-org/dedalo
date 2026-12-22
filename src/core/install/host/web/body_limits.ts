@@ -134,7 +134,9 @@ export function nginxUploadSplitLines(indent: string, limits: ProxyBodyLimits): 
 		`${indent}# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API`,
 		`${indent}# multipart upload is moved to ${NGINX_UPLOAD_LOCATION} (SERVER_MAX_BODY_BYTES + headroom).`,
 		`${indent}client_max_body_size ${nginxSize(limits.apiBytes)};`,
-		`${indent}if ($http_content_type ~ "${UPLOAD_CONTENT_TYPE_PATTERN}") {`,
+		// SEC7-208: only case-sensitive POST multipart/form-data may enter the upload location.
+		`${indent}set $dedalo_upload_route "\${request_method}:\${http_content_type}";`,
+		`${indent}if ($dedalo_upload_route ~ "^POST:${UPLOAD_CONTENT_TYPE_PATTERN.slice(1)}") {`,
 		`${indent}\trewrite ${API_PATH_PATTERN.replace(')', ')(.*)$')} ${NGINX_UPLOAD_LOCATION}$1$2 last;`,
 		`${indent}}`,
 	];

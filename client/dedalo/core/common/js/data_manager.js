@@ -67,6 +67,7 @@
 	import {
 		ApiError,
 		CLIENT_ERROR,
+		client_failure,
 		normalize_api_error,
 		normalize_transport_error,
 		response_data
@@ -159,20 +160,6 @@ Object.defineProperty(data_manager, 'health_url', {
 export const check_server_health = async () => {
 	return check_health(data_manager.health_url)
 }//end check_server_health
-
-
-
-/**
-* CLIENT_FAILURE
-* Builds the envelope `request` resolves when the call could not even be sent
-* (bad URL, unserialisable body): v2 shape + the ApiError under `error`.
-* @param {ApiError} api_error
-* @returns {Object}
-*/
-const client_failure = (api_error) => ({
-	ok		: false,
-	error	: api_error
-})
 
 
 
@@ -271,7 +258,7 @@ data_manager.request = async function(options) {
 	// published, not toasted: client.aborted is silent by policy, and the reload
 	// already asked for is the user's answer.
 	if (refused_by_page_identity(options?.body)) {
-		return {ok:false, error: page_identity_error(options?.body)}
+		return client_failure(page_identity_error(options?.body))
 	}
 
 	// coalescing key. ONLY a request the caller explicitly declared cacheable
@@ -691,6 +678,22 @@ const normalize_retries = (value, fallback) => {
 * @param {Object} options - same shape as `data_manager.request`
 * @returns {Promise<Object>} the API envelope
 */
+/**
+* IS_SAME_ORIGIN_URL (SEC7-159)
+* Returns true iff `url` resolves to `window.location.origin`. Never attach
+* X-Dedalo-Csrf-Token or adopt inbound session/CSRF state from cross-origin URLs.
+*/
+const is_same_origin_url = function(url) {
+	if (typeof window === 'undefined' || !window.location || !window.location.origin) {
+		return true
+	}
+	try {
+		return new URL(url, window.location.origin).origin === window.location.origin
+	} catch {
+		return false
+	}
+}
+
 const execute_request = async function(options) {
 
 	const self = data_manager
@@ -750,7 +753,7 @@ const execute_request = async function(options) {
 	// being stamped. A body we could not stamp (a caller that pre-serialized its
 	// own JSON string) is sent AT MOST ONCE, because a blind resend of an
 	// unrecognisable write is exactly the defect. A request with NO body at all is
-	// exempt: a bodyless GET of a static asset (util.js lang.json) duplicates
+	// exempt: a bodyless GET (a read) duplicates
 	// nothing on the server, and killing its retry would break a legitimate
 	// recovery on a flaky link for no gain.
 	const effective_retries = (retries > 1 && !idempotency_key && body!==null && body!==undefined)
@@ -786,7 +789,9 @@ const execute_request = async function(options) {
 	// X-Dedalo-Csrf-Token header for every action that is not in its bootstrap
 	// allowlist. Headers is a plain object on the merged options so we can
 	// extend it in place; do not overwrite a token already set by a caller.
-	if (typeof window !== 'undefined' && window.page_globals && window.page_globals.csrf_token) {
+	// SEC-008 / SEC7-159: attach CSRF token only on same-origin requests.
+	const same_origin = is_same_origin_url(url)
+	if (same_origin && typeof window !== 'undefined' && window.page_globals && window.page_globals.csrf_token) {
 		if (!headers['X-Dedalo-Csrf-Token']) {
 			headers['X-Dedalo-Csrf-Token'] = window.page_globals.csrf_token;
 		}
@@ -935,12 +940,12 @@ const execute_request = async function(options) {
 	// decides); any other answer from such a session is not this page's —
 	// the page is latched and reloads, and the caller gets client.aborted.
 	let token_refused = false
-	if (json && typeof json.csrf_token === 'string' && json.csrf_token.length > 0) {
+	if (same_origin && json && typeof json.csrf_token === 'string' && json.csrf_token.length > 0) {
 		if (settle_session_identity(json, body)!=='adopt') {
 			token_refused = true
 			if (!is_login_door_body(body)) {
 				if (end_wait) end_wait()
-				return {ok:false, error: page_identity_error(body)}
+				return client_failure(page_identity_error(body))
 			}
 		}else{
 			if (typeof window !== 'undefined' && window.page_globals) {
@@ -970,7 +975,8 @@ const execute_request = async function(options) {
 	// we just resend the original request exactly once. The `_csrf_retried`
 	// flag on options prevents infinite loops if the server still refuses.
 	if (
-		api_error
+		same_origin
+		&& api_error
 		&& api_error.code === 'auth.csrf_failed'
 		&& !options._csrf_retried
 		&& !token_refused
@@ -1003,10 +1009,14 @@ const execute_request = async function(options) {
 	// failure
 	if (api_error) {
 
-		// envelope: the server's own body when there is one, else synthesised
-		const envelope = (json && typeof json === 'object' && !Array.isArray(json))
+		// envelope: the server's own FAILURE body when there is one (its named
+		// failure extension keys ride on it), else synthesised. A transport-class
+		// failure (client.http_status / bad_response: a non-2xx whose body is no
+		// failure envelope, a 2xx without ok:true — P2-26) keeps NONE of that body:
+		// a foreign answer's `data` / `msg` would otherwise read as a payload.
+		const envelope = (api_error.transport !== true && json && typeof json === 'object' && !Array.isArray(json))
 			? json
-			: {ok:false}
+			: client_failure(api_error)
 		envelope.ok		= false
 		envelope.error	= api_error
 
@@ -1200,8 +1210,8 @@ data_manager.request_stream = async function(options) {
 	// always force the request as a stream
 	body.is_stream = true
 
-	// SEC-008: SSE stream must also carry the per-session CSRF token.
-	if (typeof window !== 'undefined' && window.page_globals && window.page_globals.csrf_token) {
+	// SEC-008 / SEC7-159: SSE stream must carry the per-session CSRF token only on same-origin URLs.
+	if (is_same_origin_url(url) && typeof window !== 'undefined' && window.page_globals && window.page_globals.csrf_token) {
 		if (!headers['X-Dedalo-Csrf-Token']) {
 			headers['X-Dedalo-Csrf-Token'] = window.page_globals.csrf_token
 		}
@@ -1328,7 +1338,8 @@ data_manager.request_fetch_stream = async function(options) {
 	// Mirror the logic in data_manager.request: take the cached token from
 	// page_globals (refreshed on every API response) and inject the
 	// X-Dedalo-Csrf-Token header unless the caller already set it.
-	if (typeof window !== 'undefined' && window.page_globals && window.page_globals.csrf_token) {
+	// SEC-008 / SEC7-159: streaming fetch must carry CSRF token only on same-origin URLs.
+	if (is_same_origin_url(url) && typeof window !== 'undefined' && window.page_globals && window.page_globals.csrf_token) {
 		if (!headers['X-Dedalo-Csrf-Token']) {
 			headers['X-Dedalo-Csrf-Token'] = window.page_globals.csrf_token
 		}

@@ -108,7 +108,10 @@ const OBSERVERS = 'src/core/section/record/observers.ts';
 const EXTERNAL_REFRESH = 'src/core/section/record/external_refresh.ts';
 const EXTERNAL_LAWS_DIR = 'src/core/section/record/external_laws';
 const FILES_INFO_PERSIST = 'src/core/media/tools/files_info_persist.ts';
-const DD_CORE_API = 'src/core/api/handlers/dd_core_api.ts';
+/** The dd_core_api action modules (plan Q3.7: one module per action). */
+const DD_CORE_API_DIR = 'src/core/api/handlers/dd_core_api/';
+const DD_CORE_API_SAVE = `${DD_CORE_API_DIR}save.ts`;
+const DD_CORE_API_DELETE = `${DD_CORE_API_DIR}delete.ts`;
 const CACHE_INVALIDATION = 'src/core/ontology/cache_invalidation.ts';
 const INFO_EMIT = 'src/core/components/component_info/emit.ts';
 
@@ -139,6 +142,8 @@ const U = {
 	resaveObserverThroughSaveRules: `${OBSERVERS}#resaveObserverThroughSaveRules`,
 	resaveIsolated: `${OBSERVERS}#resaveIsolated`,
 	applyRefreshDataClear: `${OBSERVERS}#applyRefreshDataClear`,
+	resaveClaimedObserver: `${OBSERVERS}#resaveClaimedObserver`,
+	applyClaimedRefreshClear: `${OBSERVERS}#applyClaimedRefreshClear`,
 	dispatchRefreshData: `${OBSERVERS}#dispatchRefreshData`,
 	refreshExternalMirror: `${OBSERVERS}#refreshExternalMirror`,
 	maybeRefreshExternal: `${EXTERNAL_REFRESH}#maybeRefreshExternal`,
@@ -628,8 +633,20 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.persistObserverResaveKeys,
-		allowed: [U.resaveObserverThroughSaveRules, U.applyRefreshDataClear],
+		allowed: [U.resaveClaimedObserver, U.applyClaimedRefreshClear],
 		why: 'the SECOND cascade-owned entry (portal order model — WC-2026-08-02-observer-relay-writes-nothing addendum): an observer re-written by its OWN edge, WITHOUT a ledger entry (the dispatch hops it itself) — the default branch re-saving an observer its own save rules change, and the refresh_data perform clearing the observer on its host (WC-2026-11-13-observer-refresh-data); only those two may skip the ledger this way.',
+	},
+	{
+		// P2-12 (mark on success): the claimed bodies are reached ONLY through their
+		// dedup doors, which claim the key for the run and release it on a throw.
+		target: U.resaveClaimedObserver,
+		allowed: [U.resaveObserverThroughSaveRules],
+		why: "the claimed re-save runs only behind resaveObserverThroughSaveRules' dedup claim (claimUntilSettled): a second caller would re-save an observer outside the guard's execute-once set — twice per operation, or after a failure was released for retry.",
+	},
+	{
+		target: U.applyClaimedRefreshClear,
+		allowed: [U.applyRefreshDataClear],
+		why: "the claimed clear runs only behind applyRefreshDataClear's dedup claim (claimUntilSettled): a second caller would clear an observer outside the guard's execute-once `written` set — twice per operation, or after a failure was released for retry.",
 	},
 	{
 		target: U.applyRefreshDataClear,
@@ -1285,7 +1302,7 @@ function bodyOf(file: string, name: string): string {
 const DELETE_DOOR = 'src/core/section/record/delete_door.ts';
 const DOOR_ACTIVITY: { home: string; what: string; callers: string[]; reason: string }[] = [
 	{
-		home: DD_CORE_API,
+		home: DD_CORE_API_SAVE,
 		what: 'SAVE',
 		callers: [],
 		reason: 'per-component payload (tipo, changed data) only the door holds.',
@@ -1294,7 +1311,7 @@ const DOOR_ACTIVITY: { home: string; what: string; callers: string[]; reason: st
 		home: DELETE_DOOR,
 		what: 'DELETE',
 		callers: [
-			DD_CORE_API,
+			DD_CORE_API_DELETE,
 			'src/ai/mcp/tools/records_write.ts',
 			'tools/tool_numisdata_acquisition/server/index.ts',
 			'tools/tool_posterframe/server/index.ts',
@@ -1371,7 +1388,10 @@ describe('S. spelling checks (source text — labelled, not proof)', () => {
 				).not.toMatch(/\bdeleteSection(?:Record|Data)\b/);
 			}
 		}
-		expect(code(DD_CORE_API)).not.toContain("what: 'NEW'");
+		// NEW is at no dd_core_api door (every action module — the table holds none).
+		const actionModules = writePathSourceFiles().filter((file) => file.startsWith(DD_CORE_API_DIR));
+		expect(actionModules.length).toBeGreaterThan(10);
+		for (const file of actionModules) expect(code(file), file).not.toContain("what: 'NEW'");
 		expect(code(DELETE_DOOR)).not.toContain("what: 'NEW'");
 	});
 
@@ -1417,7 +1437,8 @@ describe('S. spelling checks (source text — labelled, not proof)', () => {
 		for (const file of [
 			'src/ai/mcp/tools/records_write.ts',
 			'src/ai/mcp/tools/fields_write.ts',
-			DD_CORE_API,
+			`${DD_CORE_API_DIR}create.ts`,
+			`${DD_CORE_API_DIR}duplicate.ts`,
 			RELATIONS_SAVE,
 			'src/core/tools/import_csv_execute.ts',
 		]) {

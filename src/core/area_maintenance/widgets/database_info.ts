@@ -20,15 +20,19 @@
 import { type PgEndpointInput, resolvePgTransport } from '../../../config/pg_transport.ts';
 import { sectionIdAddressSqlPredicate } from '../../concepts/section_id.ts';
 import { readIdHeadroom } from '../../db/id_headroom.ts';
+import { pgIdent } from '../../db/pg_quote.ts';
 import { runWithoutStatementTimeout, sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportIssue } from '../../errors/report_issue.ts';
 import type { Principal } from '../../security/permissions.ts';
 import {
 	failAction,
 	fromOutcome,
+	type ReportEntry,
 	refuseAction,
 	type WidgetModule,
 	type WidgetResponse,
+	wireEntries,
 } from './support.ts';
 
 /**
@@ -249,13 +253,20 @@ export async function databaseInfoGetValue(): Promise<WidgetResponse> {
  */
 async function databaseInfoAnalyzeDb(): Promise<WidgetResponse> {
 	const start = performance.now();
-	const errors: string[] = [];
+	const errors: ReportEntry[] = [];
 	try {
 		// Whole-database VACUUM: minutes on a production install, so it opts out
 		// of the pool-wide statement_timeout ceiling explicitly (WC-055).
 		await runWithoutStatementTimeout('VACUUM ANALYZE');
 	} catch (error) {
-		errors.push(` Error Processing sql query Request: ${(error as Error).message}`);
+		// The thrown text to the log; the report gets the registered body (P2-23).
+		errors.push(
+			reportIssue(error, {
+				subsystem: 'database_info',
+				subject: 'VACUUM ANALYZE',
+				code: 'maintenance.action_failed',
+			}),
+		);
 	}
 	return {
 		data: errors.length > 0 ? false : {},
@@ -318,7 +329,7 @@ export function analyzeStatisticsMessage(tableCount: number, errors: unknown[]):
  */
 async function databaseInfoAnalyzeStatistics(): Promise<WidgetResponse> {
 	const start = performance.now();
-	const errors: string[] = [];
+	const errors: ReportEntry[] = [];
 	let tables: string[] = [];
 	try {
 		tables = degradedTableNames(await readTableStatsRows());
@@ -334,7 +345,13 @@ async function databaseInfoAnalyzeStatistics(): Promise<WidgetResponse> {
 			}
 		}
 	} catch (error) {
-		errors.push(` Error Processing sql query Request: ${(error as Error).message}`);
+		errors.push(
+			reportIssue(error, {
+				subsystem: 'database_info',
+				subject: 'ANALYZE',
+				code: 'maintenance.action_failed',
+			}),
+		);
 	}
 	return {
 		data: errors.length > 0 ? false : { analyzed: tables },
@@ -635,7 +652,7 @@ export async function sweepInvalidConcurrentIndexes(
 	for (const name of await readInvalidConcurrentIndexes(tables)) {
 		try {
 			await runWithoutStatementTimeout(
-				`DROP INDEX CONCURRENTLY IF EXISTS "public"."${name.replaceAll('"', '""')}"`,
+				`DROP INDEX CONCURRENTLY IF EXISTS "public".${pgIdent(name)}`,
 			);
 			report.dropped.push(name);
 		} catch (error) {
@@ -786,7 +803,7 @@ export const widget: WidgetModule = {
 			return {
 				data: response.data,
 				msg: response.msg,
-				...(response.errors.length === 0 ? {} : { errors: response.errors.map(String) }),
+				...(response.errors.length === 0 ? {} : { errors: wireEntries(response.errors) }),
 				extend: { success: response.success },
 			};
 		},

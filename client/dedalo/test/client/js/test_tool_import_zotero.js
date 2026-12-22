@@ -99,6 +99,65 @@ describe('TOOL_IMPORT_ZOTERO CLIENT TEST', function () {
 		assert.ok(parent.querySelector('.import_failed li').textContent.includes('<b>x</b>'));
 	});
 
+	it('a report ISSUE (P2-23) renders as text: fixed msg + label + request id, never the throw', () => {
+		const label_key = 'error_tool_action_failed';
+		const saved = window.get_label[label_key];
+		window.get_label[label_key] = 'Acción fallida';
+		try {
+			const parent = document.createElement('div');
+			const issue = {
+				code: 'tool.action_failed',
+				category: 'internal',
+				message: 'The tool action could not be completed',
+				label_key,
+				retryable: false,
+				request_id: 'req-7',
+			};
+			render_import_report(
+				{
+					summary: 'Zotero import done. Created 0, updated 0, 1 failed.',
+					failed: [
+						{
+							section_id: 7,
+							component_tipo: 'test3',
+							msg: 'IGNORED: the record was not written',
+							error: { ...issue, subject: 'record 7' },
+						},
+					],
+					errors: [{ ...issue, subject: '<b>a</b>.json' }],
+					attachments: [{ ...issue, subject: 'c.pdf: not imported' }, 'd.pdf: not imported — x'],
+					notices: [],
+				},
+				parent,
+			);
+			const failed = parent.querySelector('.import_failed li').textContent;
+			assert.ok(
+				failed.startsWith(
+					'7 test3: IGNORED: the record was not written — record 7: Acción fallida (request req-7)',
+				),
+				failed,
+			);
+			const error = parent.querySelector('.import_errors li');
+			assert.ok(
+				error.textContent.startsWith('<b>a</b>.json: Acción fallida (request req-7)'),
+				error.textContent,
+			);
+			assert.equal(error.querySelector('b'), null, 'expected no element from the subject');
+			assert.ok(!error.textContent.includes('[object Object]'));
+			const attachments = [...parent.querySelectorAll('.import_attachments li')].map(
+				(li) => li.textContent,
+			);
+			assert.ok(
+				attachments[0].startsWith('c.pdf: not imported: Acción fallida (request req-7)'),
+				attachments[0],
+			);
+			assert.equal(attachments[1], 'd.pdf: not imported — x', 'a sentence line is printed as is');
+		} finally {
+			if (saved === undefined) delete window.get_label[label_key];
+			else window.get_label[label_key] = saved;
+		}
+	});
+
 	it('the call-number addresses are four separate lists, every line TEXT', () => {
 		const parent = document.createElement('div');
 		render_import_report(

@@ -75,12 +75,9 @@ export function parseSearchAuction(html: string, sourceUrl: string): ExtractedAu
 	const $ = loadHtml(html);
 	const lotCount = $(".catalog-grid > [id^='lot']").length;
 
-	let searchTerm = '';
-	try {
-		searchTerm = new URL(sourceUrl).searchParams.get('s') ?? '';
-	} catch {
-		// sourceUrl is validated well before this point - defensive only.
-	}
+	const searchTerm = URL.canParse(sourceUrl)
+		? (new URL(sourceUrl).searchParams.get('s') ?? '')
+		: '';
 
 	return {
 		sourceUrl,
@@ -152,11 +149,8 @@ function parseTimetable($: HtmlQuery): {
 }
 
 function safeHostname(url: string): string {
-	try {
-		return new URL(url).hostname.replace(/^www\./, '');
-	} catch {
-		return 'biddr.com';
-	}
+	if (!URL.canParse(url)) return 'biddr.com';
+	return new URL(url).hostname.replace(/^www\./, '');
 }
 
 /** Total number of listing pages, derived from the pagination <select>. Defaults to 1. */

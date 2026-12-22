@@ -21,7 +21,8 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { DedaloError, logError, ok, toErrorEnvelope, wireMessage } from '../../errors/index.ts';
+import { edgeFailureResponse } from '../../edge/failure.ts';
+import { DedaloError, logError, ok, wireMessage } from '../../errors/index.ts';
 import { getModelByTipo } from '../../ontology/resolver.ts';
 import { resolvePrincipal } from '../../security/permissions.ts';
 import type { Session } from '../../security/session_store.ts';
@@ -46,8 +47,55 @@ function json(body: unknown, status = 200): Response {
 
 /** A refusal, converter-made: registry status + the v2 error body. */
 function refusal(error: DedaloError, requestId: string): Response {
-	const converted = toErrorEnvelope(error, { requestId, surface: 'http' });
-	return json(converted.body, converted.status);
+	return edgeFailureResponse(error, requestId, { surface: 'http' });
+}
+
+function resolveActiveUploadSession(
+	session: Session,
+	revalidateSession?: () => Session | null,
+): Session | null {
+	const activeSession = revalidateSession === undefined ? session : revalidateSession();
+	if (activeSession === null || activeSession.userId !== session.userId) return null;
+	return activeSession;
+}
+
+function nullIfAbsent<T>(value: T | null | undefined): T | null {
+	return value ?? null;
+}
+
+function buildUploadFileData(
+	parsed: Awaited<ReturnType<typeof parseUploadRequest>>,
+	received: Awaited<ReturnType<typeof receiveUpload>>,
+	thumbnailUrl: string | null,
+): Record<string, unknown> {
+	return {
+		key_dir: parsed.keyDir,
+		tmp_name: nullIfAbsent(received.tmpName),
+		// THE HUMAN FILE NAME (PHP file_data->name :1260 — 'My Picture 1.jpg').
+		// Restored 2026-08-09 for the CLIENT: the queue row's label, and the
+		// PHP wire shape. The ARCHIVE does not get the name from here — the
+		// ingest is a LATER request and would depend on the caller relaying
+		// this key back, which no ingest caller does. The receiver therefore
+		// also persists it beside the staged file and the ingest reads it
+		// there (staged_name_record.ts). With neither, the ingest had only
+		// `tmp_name` — the SANITIZED staged segment — so a record's
+		// `target_filename` field recorded 'Mar_a_Pi_n.jpg' for a file the
+		// curator uploaded as 'María Piñón.jpg'.
+		name: nullIfAbsent(received.name),
+		extension: nullIfAbsent(received.extension),
+		chunked: parsed.chunked,
+		chunk_index: received.chunkIndex ?? 0,
+		total_chunks: received.totalChunks ?? 1,
+		complete: received.complete,
+		// The TRANSFER IDENTITY (WC-2026-08-03-chunked-upload-identity).
+		// Echoed so it round-trips: the client forwards the LAST chunk's
+		// file_data verbatim into join_chunked_files_uploaded, which is how the
+		// join finds exactly THIS transfer's parts instead of guessing from a
+		// file name two different uploads can share.
+		upload_id: nullIfAbsent(received.uploadId),
+		// PHP dd_utils_api :1269 — null when the format is not previewable.
+		thumbnail_url: thumbnailUrl,
+	};
 }
 
 /**
@@ -58,6 +106,7 @@ export async function handleMediaUpload(
 	request: Request,
 	session: Session | null,
 	csrfCandidate: string | null,
+	revalidateSession?: () => Session | null,
 ): Promise<Response> {
 	// The envelope's correlation id. GENERATED here, and honestly so: this route
 	// is served ahead of the dispatch chokepoint, so no request id was minted for
@@ -81,7 +130,13 @@ export async function handleMediaUpload(
 	} catch (error) {
 		return rejected(error, requestId);
 	}
-	if (!verifyCsrf(session, csrfCandidate) && !verifyCsrf(session, parsed.csrfToken)) {
+	// SEC7-068: re-check session liveness and maintenance mode after body upload
+	// completes (prevents revocation TOCTOU across slow multi-hundred-MiB uploads).
+	const activeSession = resolveActiveUploadSession(session, revalidateSession);
+	if (activeSession === null) {
+		return refusal(new DedaloError('resource.not_found'), requestId);
+	}
+	if (!verifyCsrf(activeSession, csrfCandidate) && !verifyCsrf(activeSession, parsed.csrfToken)) {
 		return refusal(new DedaloError('auth.csrf_failed'), requestId);
 	}
 	// Rich-text editor image (CKEditor SimpleUploadAdapter, PHP `case 'web'`): its
@@ -100,34 +155,7 @@ export async function handleMediaUpload(
 					// chunk completion by these (files_chunked[chunk_index]=tmp_name;
 					// count === total_chunks → fire join_chunked_files_uploaded). Omitting
 					// them made total_chunks NaN → the join never fired → uploads hung.
-					file_data: {
-						key_dir: parsed.keyDir,
-						tmp_name: received.tmpName ?? null,
-						// THE HUMAN FILE NAME (PHP file_data->name :1260 — 'My Picture 1.jpg').
-						// Restored 2026-08-09 for the CLIENT: the queue row's label, and the
-						// PHP wire shape. The ARCHIVE does not get the name from here — the
-						// ingest is a LATER request and would depend on the caller relaying
-						// this key back, which no ingest caller does. The receiver therefore
-						// also persists it beside the staged file and the ingest reads it
-						// there (staged_name_record.ts). With neither, the ingest had only
-						// `tmp_name` — the SANITIZED staged segment — so a record's
-						// `target_filename` field recorded 'Mar_a_Pi_n.jpg' for a file the
-						// curator uploaded as 'María Piñón.jpg'.
-						name: received.name ?? null,
-						extension: received.extension ?? null,
-						chunked: parsed.chunked,
-						chunk_index: received.chunkIndex ?? 0,
-						total_chunks: received.totalChunks ?? 1,
-						complete: received.complete,
-						// The TRANSFER IDENTITY (WC-2026-08-03-chunked-upload-identity).
-						// Echoed so it round-trips: the client forwards the LAST chunk's
-						// file_data verbatim into join_chunked_files_uploaded, which is how the
-						// join finds exactly THIS transfer's parts instead of guessing from a
-						// file name two different uploads can share.
-						upload_id: received.uploadId ?? null,
-						// PHP dd_utils_api :1269 — null when the format is not previewable.
-						thumbnail_url: thumbnailUrl,
-					},
+					file_data: buildUploadFileData(parsed, received, thumbnailUrl),
 				},
 			}),
 		);

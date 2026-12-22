@@ -172,7 +172,7 @@ beforeAll(async () => {
 	// The table the ONTOLOGY resolves for each section under test — proven, not
 	// hard-coded. All three are phase-2 clones, so all three land in matrix_test.
 	for (const tipo of [SECTION, HOST_SECTION, TARGET_SECTION]) {
-		expect(await getMatrixTableFromTipo(tipo)).toBe('matrix_test');
+		expect<unknown>(await getMatrixTableFromTipo(tipo)).toBe('matrix_test');
 	}
 	TABLE = 'matrix_test';
 	await sweepScratchFixtures();

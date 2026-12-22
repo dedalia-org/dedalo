@@ -1009,6 +1009,11 @@ async function writeChildOrder(
 	return true;
 }
 
+/** The order value listed position `index` takes: the caller's slot (P3-5), else index + 1. */
+function positionValue(orders: readonly number[] | undefined, index: number): number {
+	return orders?.[index] ?? index + 1;
+}
+
 /**
  * Persist a user-defined sibling ordering (PHP component_relation_children::
  * sort_children :1057). Positions are 1-based ascending. Every target row is
@@ -1019,6 +1024,11 @@ async function writeChildOrder(
  * a child whose section declares none is skipped (position burnt). Returns
  * false when the named section declares no order component. The caller
  * (dd_ts_api save_order) has already required write on every child section.
+ *
+ * `orders` (P3-5, WC-2026-12-20-save-order-scoped-slots): the value each listed
+ * position takes, ascending — omitted, position i takes i+1 (the whole sibling
+ * set renumbered 1..n). A caller that sees only PART of the siblings passes the
+ * slots its children already hold, so a sibling it cannot see keeps its value.
  */
 export async function sortChildren(
 	childSectionTipo: string,
@@ -1030,6 +1040,7 @@ export async function sortChildren(
 	parentSectionTipo: string,
 	parentSectionId: number,
 	actor: number,
+	orders?: readonly number[],
 ): Promise<SortChange[] | false> {
 	if ((await getComponentOrderTipo(childSectionTipo)) === null) return false;
 	const orderTipos = await orderTiposBySection(locators);
@@ -1037,19 +1048,68 @@ export async function sortChildren(
 
 	const changed: SortChange[] = [];
 	for (const [index, locator] of locators.entries()) {
+		const order = positionValue(orders, index);
 		const written = await writeChildOrder(
 			{
 				table: tables[index] ?? null,
 				// the CHILD's own order component — never the request-named section's (RCD-20)
 				orderTipo: orderTipos.get(locator.section_tipo) ?? null,
 				locator,
-				order: index + 1,
+				order,
 			},
 			parentSectionTipo,
 			parentSectionId,
 			actor,
 		);
-		if (written) changed.push({ value: index + 1, locator });
+		if (written) changed.push({ value: order, locator });
 	}
 	return changed;
+}
+
+/**
+ * The order value each listed child holds under one parent (its id_key-paired
+ * item of the child section's OWN order component), read under the rows' write
+ * locks — the ones sortChildren then writes under, in the same transaction, so a
+ * concurrent reorder cannot interleave (P3-5). Null for a child with no table,
+ * no order component, no parent link, no row, or no numeric value.
+ */
+export async function readChildOrderSlots(
+	locators: readonly { section_tipo: string; section_id: number }[],
+	parentSectionTipo: string,
+	parentSectionId: number,
+): Promise<(number | null)[]> {
+	const orderTipos = await orderTiposBySection(locators);
+	const tables = await lockSiblingRows(locators);
+	const slots: (number | null)[] = [];
+	for (const [index, locator] of locators.entries()) {
+		const table = tables[index] ?? null;
+		const orderTipo = orderTipos.get(locator.section_tipo) ?? null;
+		slots.push(
+			table === null || orderTipo === null
+				? null
+				: await readChildOrderSlot(table, orderTipo, locator, parentSectionTipo, parentSectionId),
+		);
+	}
+	return slots;
+}
+
+/** One child's order value under the parent (readChildOrderSlots), or null. */
+async function readChildOrderSlot(
+	table: string,
+	orderTipo: string,
+	locator: { section_tipo: string; section_id: number },
+	parentSectionTipo: string,
+	parentSectionId: number,
+): Promise<number | null> {
+	const idKey = await resolveParentLinkIdKey(
+		locator.section_tipo,
+		locator.section_id,
+		parentSectionTipo,
+		parentSectionId,
+	);
+	if (idKey <= 0) return null;
+	const items = await readOrderItems(table, locator.section_tipo, locator.section_id, orderTipo);
+	const value = items === null ? null : getInlineValueByIdKey(items, idKey);
+	const numeric = value === null ? Number.NaN : Number(value);
+	return Number.isSafeInteger(numeric) ? numeric : null;
 }

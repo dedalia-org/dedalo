@@ -77,6 +77,7 @@ import {
 import { deriveLegacyMachineName } from '../ontology/machine_name.ts';
 import { safeTld } from '../ontology/tld.ts';
 import { encodeForJsonb } from './json_codec.ts';
+import { pgIdent, pgLiteralList } from './pg_quote.ts';
 import { isInTransaction, sql, sqlStateOf, withTransaction } from './postgres.ts';
 
 /**
@@ -1231,7 +1232,7 @@ export interface RecoverySliceResult {
 export async function createRecoverySlice(tlds: readonly string[]): Promise<RecoverySliceResult> {
 	if (tlds.length === 0) return { created: false, skipped: [] };
 	const safe = assertSafeTlds(tlds);
-	const inList = safe.map((tld) => `'${tld}'`).join(',');
+	const inList = pgLiteralList(safe);
 	const violators = await scanDdOntologyIdentifierRows({ tlds: safe });
 	await sql.unsafe('DROP TABLE IF EXISTS "dd_ontology_recovery" CASCADE', []);
 	await sql.unsafe('CREATE TABLE "dd_ontology_recovery" ( LIKE "dd_ontology" INCLUDING ALL )', []);
@@ -1331,8 +1332,8 @@ export async function swapRecoverySliceIntoDdOntology(): Promise<RecoverySliceSw
 			  ORDER BY a.ordinal_position`,
 			[],
 		)) as { column_name: string }[];
-		const columns = shared.map((row) => `"${row.column_name.replaceAll('"', '""')}"`).join(', ');
-		const inList = tlds.map((tld) => `'${tld}'`).join(',');
+		const columns = shared.map((row) => pgIdent(row.column_name)).join(', ');
+		const inList = pgLiteralList(tlds);
 		await sql.unsafe(`DELETE FROM dd_ontology WHERE tld IN (${inList})`, []);
 		const inserted = (await guardedWrite('dd_ontology', () =>
 			sql.unsafe(

@@ -259,7 +259,7 @@ async function resolveDoor(key: string): Promise<Door> {
 describe('write doors never write into their caller’s values (RCX-026)', () => {
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
-		expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
+		expect<unknown>(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 		await cleanScratchTipo(SECTION, TABLE);
 		for (const id of [A, B]) {
 			await createScratchRecord(

@@ -24,8 +24,11 @@
  */
 
 import type { Rqo } from '../concepts/rqo.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { JOB_ID_PATTERN, type JobRecord, type JobStatusFrame, mediaJobs } from '../media/jobs.ts';
+import { getServerState } from '../resolve/server_state.ts';
 import type { Principal } from '../security/permissions.ts';
+import { isSessionActiveForUser } from '../security/session_gate.ts';
 import { type ApiResult, streamResult } from './response.ts';
 
 /** Old-engine SSE framing: pad to keep intermediary proxies flushing eagerly. */
@@ -109,87 +112,187 @@ const KEEPALIVE_MS = 15000;
  * is the frame that carries the job's return value in `data` — for an import,
  * the full report.
  */
-export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
-	const options = (rqo.options ?? {}) as { job_id?: unknown };
-	const jobId = typeof options.job_id === 'string' ? options.job_id : '';
-	if (jobId === '' || !JOB_ID_PATTERN.test(jobId)) {
-		return terminalStream(notFoundFrame(jobId, 'invalid job_id'));
-	}
+const MAX_STREAM_LIFETIME_MS = 15 * 60 * 1000;
 
-	const record: JobRecord | null = mediaJobs.status(jobId);
-	if (record === null || !mayStreamJob(record, principal)) {
-		return terminalStream(notFoundFrame(jobId, 'job not found'));
-	}
+function createSessionValidator(
+	principal: Principal,
+	startedAt: number,
+	sessionToken: string | null,
+	clientSignal?: AbortSignal,
+): () => Promise<boolean> {
+	return async (): Promise<boolean> => {
+		if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS) return false;
+		if (clientSignal?.aborted === true) return false;
+		if (sessionToken === null) return true;
+		if (!isSessionActiveForUser(sessionToken, principal.userId)) return false;
+		if (getServerState().maintenance_mode === true && principal.userId !== -1) return false;
+		return true;
+	};
+}
 
+interface StreamResources {
+	unsubscribe: (() => void) | null;
+	keepalive: ReturnType<typeof setInterval> | null;
+	lifetimeTimer: ReturnType<typeof setTimeout> | null;
+}
+
+function clearStreamResources(resources: StreamResources): void {
+	resources.unsubscribe?.();
+	if (resources.keepalive !== null) clearInterval(resources.keepalive);
+	if (resources.lifetimeTimer !== null) clearTimeout(resources.lifetimeTimer);
+}
+
+function attachJobStream(
+	controller: ReadableStreamDefaultController<Uint8Array>,
+	jobId: string,
+	startedAt: number,
+	sessionStillValid: () => Promise<boolean>,
+	resources: StreamResources,
+	clientSignal?: AbortSignal,
+): () => void {
 	const withId = (frame: JobStatusFrame): Record<string, unknown> => ({
 		...frame,
 		job_id: jobId,
 	});
+	let closed = false;
+	const onAbort = (): void => close();
+	const close = (): void => {
+		if (closed) return;
+		closed = true;
+		clientSignal?.removeEventListener('abort', onAbort);
+		clearStreamResources(resources);
+		try {
+			controller.close();
+		} catch {
+			// swallow:cleanup stream controller already closed or errored
+		}
+	};
+	clientSignal?.addEventListener('abort', onAbort, { once: true });
+	resources.lifetimeTimer = setTimeout(close, MAX_STREAM_LIFETIME_MS);
+	resources.lifetimeTimer.unref?.();
+	const send = (frame: JobStatusFrame): void => {
+		if (closed) return;
+		if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS || clientSignal?.aborted === true) {
+			close();
+			return;
+		}
+		try {
+			controller.enqueue(encodeSseChunk(withId(frame)));
+		} catch {
+			// swallow:cleanup client went away mid-enqueue; close stops further pushes
+			close();
+			return;
+		}
+		if (frame.is_running !== true) close();
+	};
 
-	// Already terminal (a poll that arrives after the job finished — e.g. the client
-	// reconnecting after a reload): one frame carrying the report, then close.
-	const current = mediaJobs.frame(jobId);
-	if (current !== null && current.is_running !== true) return terminalStream(withId(current));
-
-	let unsubscribe: (() => void) | null = null;
-	let keepalive: ReturnType<typeof setInterval> | null = null;
-
-	const stream = new ReadableStream<Uint8Array>({
-		start(controller) {
-			let closed = false;
-			const close = (): void => {
+	let sendChain: Promise<void> = Promise.resolve();
+	const checkAndSend = (resolveFrame: () => JobStatusFrame | null) => {
+		sendChain = sendChain
+			.then(() => sessionStillValid())
+			.then((valid) => {
 				if (closed) return;
-				closed = true;
-				unsubscribe?.();
-				if (keepalive !== null) clearInterval(keepalive);
-				try {
-					controller.close();
-				} catch {
-					/* already closed/errored */
-				}
-			};
-			const send = (frame: JobStatusFrame): void => {
-				if (closed) return;
-				try {
-					controller.enqueue(encodeSseChunk(withId(frame)));
-				} catch {
-					// The client went away mid-enqueue: stop pushing into a dead stream.
+				if (!valid) {
 					close();
 					return;
 				}
-				if (frame.is_running !== true) close();
-			};
-
-			unsubscribe = mediaJobs.subscribe(jobId, send);
-
-			// The state as of NOW, before any further change — the client must not wait
-			// for the next publish to see that the job is alive.
-			const first = mediaJobs.frame(jobId);
-			if (first !== null) send(first);
-
-			// The job may have finished in the window between the status() read above
-			// and subscribe() — that terminal commit had no subscriber to wake. Re-read
-			// and close on it rather than hanging until the keepalive notices.
-			const afterSubscribe = mediaJobs.frame(jobId);
-			if (afterSubscribe !== null && afterSubscribe.is_running !== true) send(afterSubscribe);
-
-			keepalive = setInterval(() => {
-				const frame = mediaJobs.frame(jobId);
-				// A vanished record (terminal eviction) ends the stream rather than
-				// keeping a connection open forever against a job nobody remembers.
+				const frame = resolveFrame();
 				if (frame === null) {
 					close();
 					return;
 				}
 				send(frame);
-			}, KEEPALIVE_MS);
-			if (typeof (keepalive as { unref?: () => void }).unref === 'function') {
-				(keepalive as unknown as { unref: () => void }).unref();
-			}
+			})
+			.catch((error) => {
+				reportDegraded('job_stream', 'session_check_failed', error);
+				close();
+			});
+	};
+
+	resources.unsubscribe = mediaJobs.subscribe(jobId, (frame) => {
+		checkAndSend(() => frame);
+	});
+
+	// The state as of NOW, before any further change — the client must not wait
+	// for the next publish to see that the job is alive.
+	const first = mediaJobs.frame(jobId);
+	if (first !== null) send(first);
+
+	// The job may have finished in the window between the status() read above
+	// and subscribe() — that terminal commit had no subscriber to wake. Re-read
+	// and close on it rather than hanging until the keepalive notices.
+	const afterSubscribe = mediaJobs.frame(jobId);
+	if (afterSubscribe !== null && afterSubscribe.is_running !== true) send(afterSubscribe);
+
+	resources.keepalive = setInterval(() => {
+		checkAndSend(() => mediaJobs.frame(jobId));
+	}, KEEPALIVE_MS);
+	if (typeof (resources.keepalive as { unref?: () => void }).unref === 'function') {
+		(resources.keepalive as { unref: () => void }).unref();
+	}
+	return close;
+}
+
+function resolveStreamJob(
+	rqo: Rqo,
+	principal: Principal,
+): { jobId: string } | { terminal: ApiResult } {
+	const rqoOptions = (rqo.options ?? {}) as { job_id?: unknown };
+	const jobId = typeof rqoOptions.job_id === 'string' ? rqoOptions.job_id : '';
+	if (jobId === '' || !JOB_ID_PATTERN.test(jobId)) {
+		return { terminal: terminalStream(notFoundFrame(jobId, 'invalid job_id')) };
+	}
+	const record: JobRecord | null = mediaJobs.status(jobId);
+	if (record === null || !mayStreamJob(record, principal)) {
+		return { terminal: terminalStream(notFoundFrame(jobId, 'job not found')) };
+	}
+	// Already terminal (a poll that arrives after the job finished — e.g. the client
+	// reconnecting after a reload): one frame carrying the report, then close.
+	const current = mediaJobs.frame(jobId);
+	if (current !== null && current.is_running !== true) {
+		return { terminal: terminalStream({ ...current, job_id: jobId }) };
+	}
+	return { jobId };
+}
+
+export function getJobEvents(
+	rqo: Rqo,
+	principal: Principal,
+	options?: { sessionToken?: string | null; clientSignal?: AbortSignal },
+): ApiResult {
+	const resolved = resolveStreamJob(rqo, principal);
+	if ('terminal' in resolved) return resolved.terminal;
+	const { jobId } = resolved;
+
+	const startedAt = Date.now();
+	const sessionToken = options?.sessionToken ?? null;
+	const clientSignal = options?.clientSignal;
+	const sessionStillValid = createSessionValidator(
+		principal,
+		startedAt,
+		sessionToken,
+		clientSignal,
+	);
+
+	const resources: StreamResources = { unsubscribe: null, keepalive: null, lifetimeTimer: null };
+	let teardown: (() => void) | null = null;
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			teardown = attachJobStream(
+				controller,
+				jobId,
+				startedAt,
+				sessionStillValid,
+				resources,
+				clientSignal,
+			);
 		},
 		cancel() {
-			unsubscribe?.();
-			if (keepalive !== null) clearInterval(keepalive);
+			if (teardown !== null) {
+				teardown();
+			} else {
+				clearStreamResources(resources);
+			}
 		},
 	});
 

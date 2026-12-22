@@ -65,7 +65,7 @@
 	import {render_list_component_text_area} from './render_list_component_text_area.js'
 	import {render_search_component_text_area} from './render_search_component_text_area.js'
 	import {render_reference} from './render_reference.js'
-	import {response_data, request_failed} from '../../common/js/api_error.js'
+	import {response_data, request_failed, skip_reason} from '../../common/js/api_error.js'
 	import {error_text} from '../../common/js/render_api_error.js'
 
 
@@ -656,9 +656,10 @@ component_text_area.prototype.save_value = async function(key, string_value) {
 		refresh			: false
 	})
 	.then((response)=>{
-		// reset is_data_changed state, only for what IS saved: change_value resolves
-		// with a refusal too (RCZ-244 class)
-		if (response && !request_failed(response)) {
+		// reset is_data_changed state, only for what IS saved (or already was:
+		// the 'unchanged' skip): change_value resolves with a refusal too
+		// (RCZ-244 class), and a 'superseded' skip saved nothing (Q8.1)
+		if (!request_failed(response) && skip_reason(response)!=='superseded') {
 			self.is_data_changed = false
 		}
 		return response

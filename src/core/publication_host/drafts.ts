@@ -80,17 +80,19 @@ import {
 	type Sibling,
 	siblingRefusals,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
+import { trimChars, trimEndChars } from '../../config/linear_text.ts';
 import {
 	publicationHostCommand,
 	UNITS_REFRESH_RECIPE,
 } from '../../config/units_refresh_command.ts';
-import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
+import { expectJsonObject, isJsonObject } from '../concepts/guards.ts';
 import {
 	JsonFileError,
 	readPrivateJsonTextSync,
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import {
 	HOST_NAME,
 	type PublicationHostRecord,
@@ -215,10 +217,6 @@ const DRAFT_KEYS = [
 	'databases',
 ];
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** Collects issues while reading one untrusted object, field by field. */
 class Reader {
 	readonly issues: DraftIssue[] = [];
@@ -243,7 +241,7 @@ class Reader {
 		return 0;
 	}
 	object(field: DraftField, value: unknown, keys: readonly string[]): Record<string, unknown> {
-		if (!isObject(value)) {
+		if (!isJsonObject(value)) {
 			this.refuse(field, 'is missing');
 			return {};
 		}
@@ -253,7 +251,7 @@ class Reader {
 	}
 }
 
-const UNIX_NAME = /^[a-z_][a-z0-9_-]{0,31}$/;
+const UNIX_NAME = NAME_GRAMMARS.unixName;
 const UNIT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ABSOLUTE = /^\/[A-Za-z0-9._/-]{0,1023}$/;
 
@@ -339,7 +337,7 @@ function readMedia(r: Reader, value: unknown): PanelDraft['media'] {
  * refusal says what to do (the agent's own sentence), never drops it silently.
  */
 function readV2(r: Reader, value: unknown): Record<string, unknown> {
-	if (isObject(value) && 'port' in value) r.refuse('v2.unit', V2_PORT_RETIRED);
+	if (isJsonObject(value) && 'port' in value) r.refuse('v2.unit', V2_PORT_RETIRED);
 	return r.object('v2.unit', value, ['unit', 'user']);
 }
 
@@ -1192,14 +1190,17 @@ export function draftsPath(): string {
 
 function validateStored(value: unknown, index: number): StoredDraft {
 	const where = `drafts[${index}]`;
-	if (!isObject(value)) throw new DraftsStoreError('invalid', `${where} must be an object`);
-	const keys = Object.keys(value).sort().join(',');
+	const obj = expectJsonObject(
+		value,
+		() => new DraftsStoreError('invalid', `${where} must be an object`),
+	);
+	const keys = Object.keys(obj).sort().join(',');
 	if (keys !== 'created_at,created_by,draft,name')
 		throw new DraftsStoreError('invalid', `${where} has keys [${keys}]`);
-	const name = storedField(value.name, isHostName, `${where}.name`);
-	const createdAt = storedField(value.created_at, isTimestamp, `${where}.created_at`);
-	const createdBy = storedField(value.created_by, isInteger, `${where}.created_by`);
-	return { name, created_at: createdAt, created_by: createdBy, draft: storedDraft(value, where) };
+	const name = storedField(obj.name, isHostName, `${where}.name`);
+	const createdAt = storedField(obj.created_at, isTimestamp, `${where}.created_at`);
+	const createdBy = storedField(obj.created_by, isInteger, `${where}.created_by`);
+	return { name, created_at: createdAt, created_by: createdBy, draft: storedDraft(obj, where) };
 }
 
 /** One stored field that must pass `valid`, or the store is invalid at `where`. */
@@ -1233,7 +1234,7 @@ function storedDraft(value: Record<string, unknown>, where: string): PanelDraft 
 
 export function validateDraftsFile(value: unknown): DraftsFile {
 	if (
-		!isObject(value) ||
+		!isJsonObject(value) ||
 		value.version !== DRAFTS_VERSION ||
 		!Array.isArray(value.drafts) ||
 		Object.keys(value).length !== 2

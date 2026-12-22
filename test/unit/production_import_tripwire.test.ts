@@ -27,7 +27,7 @@
  *   LEG 2 — the REMEDIATION direction: every `dependencies` entry is engine-imported
  *   (LEG 1's set) OR browser-served by a `source: 'npm'`, non-devOnly row of the
  *   client-lib registry (the engine's package) OR named by the publication API's
- *   docs route allowlist (`serveStaticFile('<pkg>', …)`), OR carries an ENUMERATED
+ *   docs route allowlist (`serveAllowlistedAsset(req, '<pkg>', …)`), OR carries an ENUMERATED
  *   shrink-only exemption with a reason. Census TOTAL over `dependencies`: a package
  *   nobody imports and nobody serves is weight every install pays for nothing.
  *
@@ -228,13 +228,15 @@ function browserServedByRegistry(): Set<string> {
 	return out;
 }
 
-/** The publication API's docs route: every literal `serveStaticFile('<pkg>', …)`. */
+/** The publication API's docs route: every literal `serveAllowlistedAsset(req, '<pkg>', …)`. */
 function browserServedByDocsRoute(root: string): Set<string> {
 	const docsRoute = join(REPO_ROOT, root, 'src/routes/docs.ts');
 	if (!existsSync(docsRoute)) return new Set();
 	const source = stripComments(readFileSync(docsRoute, 'utf-8'));
 	return new Set(
-		[...source.matchAll(/\bserveStaticFile\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1] ?? ''),
+		[...source.matchAll(/\bserveAllowlistedAsset\(\s*[^,]+,\s*['"]([^'"]+)['"]/g)].map(
+			(m) => m[1] ?? '',
+		),
 	);
 }
 

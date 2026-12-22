@@ -5,7 +5,7 @@
 
 import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {response_data} from '../../../core/common/js/api_error.js'
+import {request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
 
 
 
@@ -527,7 +527,8 @@ describe(`COMPONENT_PUBLICATION DATA OPERATIONS`, async function() {
 
 			// asserts
 			assert.notEqual(api_response, null, 'api_response must not be null on remove')
-			assert.notEqual(api_response, false, 'the remove dialog must not have cancelled the remove')
+			assert.isFalse(request_skipped(api_response), 'the remove dialog must not have cancelled the remove')
+			assert.isFalse(request_failed(api_response), 'the remove must have been stored')
 			assert.equal(get_entries(instance).length, 0, 'the locator must be gone after remove')
 
 			await instance.destroy(true, true, true)
@@ -737,7 +738,8 @@ describe(`COMPONENT_PUBLICATION FULL LIFECYCLE`, async function() {
 			})
 
 			assert.notEqual(remove_resp, null, 'REMOVE: api_response must not be null')
-			assert.notEqual(remove_resp, false, 'REMOVE: the dialog must not have cancelled the remove')
+			assert.isFalse(request_skipped(remove_resp), 'REMOVE: the dialog must not have cancelled the remove')
+			assert.isFalse(request_failed(remove_resp), 'REMOVE: the remove must have been stored')
 			assert.equal(get_entries(instance).length, 0, 'REMOVE: no locator must remain')
 
 		// DESTROY

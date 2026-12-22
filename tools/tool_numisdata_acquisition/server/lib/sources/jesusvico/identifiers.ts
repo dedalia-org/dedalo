@@ -17,6 +17,7 @@ export function parseJesusvicoAuctionNumber(rawUrl: string): string | null {
 		const match = url.pathname.match(/I(\d+)/i);
 		return match?.[1] ?? null;
 	} catch {
+		// swallow:probe unparseable URL yields no jesusvico auction number
 		return null;
 	}
 }
@@ -32,6 +33,7 @@ export function parseJesusvicoLotNumber(rawUrl: string): string | null {
 		const match = url.pathname.match(/\/lote?\/[^/]+\/(\d+)/);
 		return match?.[1] ?? null;
 	} catch {
+		// swallow:probe unparseable URL yields no jesusvico lot number
 		return null;
 	}
 }

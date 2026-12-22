@@ -240,28 +240,28 @@ export const create_row_window = (options) => {
 	};
 
 	// observer. Stored on the handle; disconnected in destroy().
-	const observer =
-		typeof IntersectionObserver === 'function'
-			? new IntersectionObserver(
-					(entries) => {
-						for (const entry of entries) {
-							if (!entry.isIntersecting) {
-								continue;
-							}
-							const step = entry.target === bottom_spacer ? grow_down : grow_up;
-							run(step).then(() => {
-								// re-arm: the spacer may still be in reach after the step (the
-								// observer only fires on threshold crossings)
-								if (!destroyed) {
-									observer.unobserve(entry.target);
-									observer.observe(entry.target);
-								}
-							});
+	let observer = null;
+	if (typeof IntersectionObserver === 'function') {
+		observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (!entry.isIntersecting) {
+						continue;
+					}
+					const step = entry.target === bottom_spacer ? grow_down : grow_up;
+					run(step).then(() => {
+						// re-arm: the spacer may still be in reach after the step (the
+						// observer only fires on threshold crossings)
+						if (!destroyed) {
+							observer.unobserve(entry.target);
+							observer.observe(entry.target);
 						}
-					},
-					{ root: null, rootMargin: ROW_WINDOW_ROOT_MARGIN },
-				)
-			: null;
+					});
+				}
+			},
+			{ root: null, rootMargin: ROW_WINDOW_ROOT_MARGIN },
+		);
+	}
 
 	const handle = {
 		max_rows: max_rows,

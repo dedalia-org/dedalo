@@ -32,6 +32,7 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {is_earlier_creation, is_in_flight_creation, request_once} from '../../common/js/unknown_outcome.js'
 	import {get_instance} from '../../common/js/instances.js'
+	import {assemble_record} from '../../common/js/record_assembly.js'
 	import {create_source} from '../../common/js/common.js'
 	import {preset_scope_tipo} from './preset_scope.js'
 	import {request_failed, response_data} from '../../common/js/api_error.js'
@@ -723,6 +724,11 @@ export const load_default_preset = async function(self) {
 *   the record the automatic settle found after this call's answer was lost.
 * @returns {Promise<string|boolean>} The new section_id string, or false on creation failure.
 */
+// The assembly of a preset creation still running, by its request_once door key:
+// a double click SHARES the creation (is_in_flight_creation), and its answer is
+// that assembly's — a rolled-back record is never handed to the second gesture.
+const running_assemblies = new Map()
+
 export const create_new_search_preset = async function(options) {
 
 	// options
@@ -739,12 +745,16 @@ export const create_new_search_preset = async function(options) {
 		}
 	}
 	// the scope is part of the door: two panels may be open, one per section
-	const api_response = await request_once('preset.create|' + section_tipo + '|' + preset_scope_tipo(self), {
+	const door_key = 'preset.create|' + section_tipo + '|' + preset_scope_tipo(self)
+	const api_response = await request_once(door_key, {
 		body		: rqo,
 		on_settled	: !adopt_earlier ? null : async (settled) => {
 			const settled_section_id = response_data(settled)
-			await save_preset_fields(self, section_tipo, settled_section_id)
-			options.on_adopt?.(settled_section_id)
+			const assembled = await save_preset_fields(self, section_tipo, settled_section_id)
+			// rolled back (P2-25): there is no record to adopt
+			if (!request_failed(assembled)) {
+				options.on_adopt?.(settled_section_id)
+			}
 		}
 	})
 
@@ -759,8 +769,25 @@ export const create_new_search_preset = async function(options) {
 	}
 
 	// a call sharing the one in flight: that one is filling the record
-	if (!is_in_flight_creation(api_response)) {
-		await save_preset_fields(self, section_tipo, new_section_id)
+	// a double click: the gesture that created the record is assembling it, and
+	// ITS outcome is this one's. The owner registers its assembly synchronously on
+	// resuming from the same creation promise, which resolves the owner first.
+	if (is_in_flight_creation(api_response)) {
+		const owning = running_assemblies.get(door_key)
+		const assembled = owning ? await owning : null
+		return assembled && request_failed(assembled) ? false : new_section_id
+	}
+
+	const assembly = save_preset_fields(self, section_tipo, new_section_id)
+	running_assemblies.set(door_key, assembly)
+	try {
+		if (request_failed(await assembly)) {
+			return false
+		}
+	} finally {
+		if (running_assemblies.get(door_key)===assembly) {
+			running_assemblies.delete(door_key)
+		}
 	}
 
 	return new_section_id
@@ -775,7 +802,8 @@ export const create_new_search_preset = async function(options) {
 * @param {Object} self - The search instance.
 * @param {string} section_tipo - 'dd623' or 'dd655'
 * @param {string|number} new_section_id
-* @returns {Promise<void>}
+* @returns {Promise<Object>} envelope (record_assembly): success, or the first
+*	field failure after the record was rolled back
 */
 const save_preset_fields = async function(self, section_tipo, new_section_id) {
 
@@ -785,82 +813,35 @@ const save_preset_fields = async function(self, section_tipo, new_section_id) {
 		section_tipo	: 'dd128'
 	}
 
-	const save_promises = []
+	// parse current DOM filter for save it: the live search panel filter model
+	// is the initial preset value
+	const json_filter = self.parse_dom_to_json_filter({
+		save_arguments : true
+	}).filter
 
-	// save section_tipo value
-	// Stores which search panel section this preset belongs to (scoping key).
-	save_promises.push(
-		(async () => {
-			const component_instance_section_tipo = await get_instance({
-				tipo			: presets_component_section_value_tipo, // 'dd642',
+	// EVERY answer judged; a refused field rolls the record back, so the picker
+	// never lists a half-made preset (P2-25)
+	return assemble_record({
+		section_tipo	: section_tipo,
+		section_id		: new_section_id,
+		fields			: [
+			{ // section_tipo value: which search panel this preset belongs to (scoping key)
+				tipo			: presets_component_section_value_tipo, // 'dd642'
 				model			: 'component_input_text',
-				section_tipo	: section_tipo,
-				section_id		: new_section_id,
-				mode			: 'edit'
-			})
-			await component_instance_section_tipo.build(true)
-			const changed_data_section = [{
-				action	: 'insert',
-				id		: null,
-				value	: {value: preset_scope_tipo(self)}
-			}]
-			await component_instance_section_tipo.save(changed_data_section)
-		})()
-	)
-
-	// save user value
-	// Associates this preset with the current user so it is visible only to them
-	// (unless marked public via dd640).
-	save_promises.push(
-		(async () => {
-			const component_instance_user = await get_instance({
-				tipo			: presets_component_user_id_value_tipo, // 'dd654',
+				changed_data	: [{action:'insert', id:null, value:{value: preset_scope_tipo(self)}}]
+			},
+			{ // user value: visible only to its owner (unless marked public via dd640)
+				tipo			: presets_component_user_id_value_tipo, // 'dd654'
 				model			: 'component_select',
-				section_tipo	: section_tipo,
-				section_id		: new_section_id,
-				mode			: 'edit'
-			})
-			await component_instance_user.build(true)
-			const changed_data_user = [{
-				action	: 'insert',
-				id		: null,
-				value	: locator_user
-			}]
-			await component_instance_user.save(changed_data_user)
-		})()
-	)
-
-	// save current DOM filter
-	// Serializes the live search panel filter model and persists it as the initial preset value.
-	save_promises.push(
-		(async () => {
-			const component_instance_json = await get_instance({
-				tipo			: presets_component_json_tipo, // 'dd625',
+				changed_data	: [{action:'insert', id:null, value: locator_user}]
+			},
+			...(json_filter ? [{ // current DOM filter
+				tipo			: presets_component_json_tipo, // 'dd625'
 				model			: 'component_json',
-				section_tipo	: section_tipo,
-				section_id		: new_section_id,
-				mode			: 'edit'
-			})
-			await component_instance_json.build(true)
-
-			// parse current DOM filter for save it
-			const json_filter_parsed = self.parse_dom_to_json_filter({
-				save_arguments : true
-			})
-
-			const json_filter = json_filter_parsed.filter
-			if (json_filter) {
-				const changed_data_json = [{
-					action	: 'insert',
-					id		: null,
-					value	: json_filter
-				}]
-				await component_instance_json.save(changed_data_json)
-			}
-		})()
-	)
-
-	await Promise.all(save_promises)
+				changed_data	: [{action:'insert', id:null, value: json_filter}]
+			}] : [])
+		]
+	})
 }//end save_preset_fields
 
 

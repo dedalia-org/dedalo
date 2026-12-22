@@ -385,7 +385,7 @@ export function assertCsvHeaderWidth(
 /** The door's refusal: the file name is the caller's own upload and the sentence is
  * the operator's repair instruction — nothing else of the file is disclosed. */
 function refuseCsv(sentence: string): never {
-	throw new DedaloError('request.invalid_data', {
+	throw new DedaloError('request.invalid', {
 		message: sentence,
 		publicMessage: sentence,
 	});
@@ -526,7 +526,9 @@ function hasMalformedJsonCell(line: readonly string[]): boolean {
 		if (value === '' || (!value.startsWith('[') && !value.startsWith('{'))) continue;
 		try {
 			JSON.parse(value);
-		} catch {
+		} catch (error) {
+			// swallow:probe invalid JSON syntax marks row as malformed
+			if (!(error instanceof SyntaxError)) throw error;
 			return true;
 		}
 	}

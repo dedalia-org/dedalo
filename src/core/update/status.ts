@@ -36,8 +36,11 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node
 import { basename, join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { projectRoot } from '../../config/env.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import type { BackupVerdict } from '../area_maintenance/backup.ts';
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportIssue } from '../errors/report_issue.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
 import { isLineTerminator, spacedRestStart } from '../install/text_scan.ts';
 import { getServerState } from '../resolve/server_state.ts';
@@ -161,12 +164,36 @@ function check(
 	return entry;
 }
 
+/** A transport failure's class — its code (`ECONNREFUSED`, `ConnectionRefused`) or name: a token, never its text. */
+function transportFailureClass(error: unknown): string {
+	const code = (error as { code?: unknown } | null)?.code;
+	if (typeof code === 'string' && /^\w{1,40}$/.test(code)) return code;
+	const name = (error as { name?: unknown } | null)?.name;
+	return typeof name === 'string' && /^\w{1,40}$/.test(name) ? name : 'unknown error';
+}
+
+/**
+ * A probe that threw: the thrown value goes to the log with the issue's code and
+ * request id (reportIssue), and the check carries that issue — never the thrown text
+ * (a path, a git stderr line) (P2-23).
+ */
+function probeFailedDetail(error: unknown): string {
+	return `the probe failed (${loggedIssueRef(error)})`;
+}
+
+/** Log a thrown value as an issue; its reference for a check: `<code>[, request <id>]; the cause is in the server log`. */
+function loggedIssueRef(error: unknown): string {
+	const issue = reportIssue(error, { subsystem: 'update' });
+	const request = issue.request_id === '' ? '' : `, request ${issue.request_id}`;
+	return `${issue.code}${request}; the cause is in the server log`;
+}
+
 /** Run a probe that must never take the panel down; any throw becomes `unknown`. */
 function probe(id: string, run: () => StatusCheck): StatusCheck {
 	try {
 		return run();
 	} catch (error) {
-		return check(id, 'unknown', error instanceof Error ? error.message : String(error));
+		return check(id, 'unknown', probeFailedDetail(error));
 	}
 }
 
@@ -175,7 +202,7 @@ async function probeAsync(id: string, run: () => Promise<StatusCheck>): Promise<
 	try {
 		return await run();
 	} catch (error) {
-		return check(id, 'unknown', error instanceof Error ? error.message : String(error));
+		return check(id, 'unknown', probeFailedDetail(error));
 	}
 }
 
@@ -591,14 +618,7 @@ export function rootEntriesCheck(treeRoot: string = projectRoot): {
 			),
 		};
 	} catch (error) {
-		return {
-			entries: [],
-			check: check(
-				'root_entries',
-				'unknown',
-				error instanceof Error ? error.message : 'unreadable',
-			),
-		};
+		return { entries: [], check: check('root_entries', 'unknown', probeFailedDetail(error)) };
 	}
 }
 
@@ -650,27 +670,99 @@ async function readRestorePoint(
  * The rollback candidates on disk, newest first, with their bootability and the
  * restore pipeline's own verdict. EXPORTED because code_restore.ts resolves the
  * requested point BY NAME against this very listing — a client never names a
- * path, and the two must be looking at the same set.
+ * path, and the two must be looking at the same set. Throws when the backup root
+ * cannot be listed (readRestorePointListing).
  */
 export async function readRestorePoints(backupRoot: string): Promise<RestorePoint[]> {
-	try {
-		const names = readdirSync(backupRoot).filter((name) => name.startsWith(RESTORE_POINT_PREFIX));
-		const points = (
-			await Promise.all(names.map((name) => readRestorePoint(backupRoot, name)))
-		).sort((a, b) => b.stamp - a.stamp);
-		const sentinelBackup = await sentinelBackupNameIn(backupRoot);
-		// DELETABILITY IS A PROPERTY OF THE SET, not of one directory: the point
-		// that must survive is the newest BOOTABLE one, which cannot be known
-		// while mapping a single entry. Same shape as `restorable` — the panel
-		// disables the button with the predicate the delete path refuses with.
-		return points.map((point) => ({
+	return (await readRestorePointListing(backupRoot)).points;
+}
+
+/** A restore point directory whose facts could not be read — not listed, never acted on. */
+interface UnreadableRestorePoint {
+	name: string;
+	error: string;
+}
+
+interface RestorePointListing {
+	points: RestorePoint[];
+	unreadable: UnreadableRestorePoint[];
+}
+
+/**
+ * The listing, with what it could not read (P2-19). AUTHORITATIVE: an absent backup root
+ * is an empty listing (nothing was ever swapped), but a root that exists and cannot be
+ * listed THROWS — "no restore points" would be a false answer to the restore and delete
+ * doors and the retention prune. One unreadable point is skipped and NAMED in `unreadable`,
+ * never allowed to empty the whole list (it used to: one throwing entry returned `[]`).
+ */
+async function readRestorePointListing(backupRoot: string): Promise<RestorePointListing> {
+	const names = restorePointNamesIn(backupRoot);
+	const settled = await Promise.allSettled(names.map((name) => readRestorePoint(backupRoot, name)));
+	const read: Omit<RestorePoint, 'deletable' | 'deletable_reason'>[] = [];
+	const unreadable: UnreadableRestorePoint[] = [];
+	settled.forEach((outcome, index) => {
+		if (outcome.status === 'fulfilled') {
+			read.push(outcome.value);
+			return;
+		}
+		const name = names[index] as string;
+		const error = loggedIssueRef(outcome.reason);
+		reportDegraded('update', 'restore_point_unreadable', outcome.reason);
+		unreadable.push({ name, error });
+	});
+	const points = read.sort((a, b) => b.stamp - a.stamp);
+	const sentinelBackup = await sentinelBackupNameIn(backupRoot);
+	// DELETABILITY IS A PROPERTY OF THE SET, not of one directory: the point
+	// that must survive is the newest BOOTABLE one, which cannot be known
+	// while mapping a single entry. Same shape as `restorable` — the panel
+	// disables the button with the predicate the delete path refuses with.
+	// An unreadable point is outside the set: it is never deleted from here, so
+	// leaving it out can only make a readable point MORE protected, never less.
+	return {
+		points: points.map((point) => ({
 			...point,
 			...(({ deletable, reason }) => ({ deletable, deletable_reason: reason }))(
 				deletabilityOf(point, points, sentinelBackup),
 			),
-		}));
-	} catch {
-		return [];
+		})),
+		unreadable,
+	};
+}
+
+/** The restore-point directory names in `backupRoot`: none when it does not exist; throws when unreadable. */
+function restorePointNamesIn(backupRoot: string): string[] {
+	try {
+		return readdirSync(backupRoot).filter((name) => name.startsWith(RESTORE_POINT_PREFIX));
+	} catch (error) {
+		// swallow:probe only a MISSING backup root holds no restore points; anything else throws
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		throw new DedaloError('update.failed', {
+			message: `the restore points in ${backupRoot} cannot be listed: ${error instanceof Error ? error.message : String(error)}`,
+			cause: error,
+		});
+	}
+}
+
+/**
+ * The panel's restore points and, when any could not be read, the `restore_points` check
+ * that says so (state `unknown`): the panel never shows a partial or empty list as if it
+ * were the whole one.
+ */
+async function restorePointsForPanel(
+	backupRoot: string,
+): Promise<{ points: RestorePoint[]; check: StatusCheck | null }> {
+	try {
+		const listing = await readRestorePointListing(backupRoot);
+		if (listing.unreadable.length === 0) return { points: listing.points, check: null };
+		const named = listing.unreadable.map((entry) => `${entry.name}: ${entry.error}`).join('; ');
+		return { points: listing.points, check: check('restore_points', 'unknown', named) };
+	} catch (error) {
+		// Not "no restore points": the panel says the listing is UNKNOWN, and why (P2-19).
+		reportDegraded('update', 'restore_points_unreadable', error);
+		return {
+			points: [],
+			check: check('restore_points', 'unknown', probeFailedDetail(error)),
+		};
 	}
 }
 
@@ -771,6 +863,7 @@ export async function consumerStatus(
 	const backupRoot = probeBackupRoot();
 	const livePin = readLiveBunPin();
 	const rootEntries = rootEntriesCheck();
+	const restorePoints = await restorePointsForPanel(backupRoot);
 	// the two bounded waits run TOGETHER: the panel pays the longer, not the sum
 	const [backupFresh, diskSpace, dataVersion, updateRun] = await Promise.all([
 		backupFreshnessCheck(principal, seams),
@@ -792,6 +885,7 @@ export async function consumerStatus(
 		stagingCheck(backupRoot),
 		diskSpace,
 		rootEntries.check,
+		...(restorePoints.check === null ? [] : [restorePoints.check]),
 	];
 	return {
 		engine: {
@@ -815,7 +909,7 @@ export async function consumerStatus(
 		checks,
 		ready: !checks.some((entry) => entry.state === 'blocked'),
 		last_update: readSentinel(),
-		restore_points: await readRestorePoints(backupRoot),
+		restore_points: restorePoints.points,
 		tree: {
 			root: projectRoot,
 			backup_root: backupRoot,
@@ -1538,8 +1632,13 @@ export async function advertisedUrlReachableCheck(
 	} catch (error) {
 		// Never reached an HTTP server at all: DNS, TLS, refused, timed out. This
 		// is the case `advertised_origin` half-guesses from the hostname alone.
-		const reason = error instanceof Error ? error.message : String(error);
-		return check(id, 'blocked', `the advertised origin did not answer: ${reason}`, url);
+		// the transport's text is the log's; the check names its class (P2-23)
+		return check(
+			id,
+			'blocked',
+			`the advertised origin did not answer (${transportFailureClass(error)}; ${loggedIssueRef(error)})`,
+			url,
+		);
 	}
 
 	if (response.ok || response.status === 206) return check(id, 'ok', undefined, url);
@@ -1707,3 +1806,5 @@ function advertisedOriginCheck(publicBaseUrl: string): StatusCheck {
 		? check('advertised_origin', 'blocked', host)
 		: check('advertised_origin', 'ok', host);
 }
+
+export const __test = { readRestorePointListing, restorePointsForPanel };

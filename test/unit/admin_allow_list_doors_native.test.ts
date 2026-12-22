@@ -26,7 +26,7 @@ import { Glob } from 'bun';
 import { aclFilterCandidates } from '../../src/ai/rag/retrieval.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
 import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
-import { selectMultiDeleteTargets } from '../../src/core/api/handlers/dd_core_api.ts';
+import { selectMultiDeleteTargets } from '../../src/core/api/handlers/dd_core_api/delete.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';

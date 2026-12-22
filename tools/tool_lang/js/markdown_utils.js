@@ -117,6 +117,7 @@
  *   segment_markdown            — split into {text, sep} segments the model can translate
  *                                 one at a time, WITHOUT losing what separated them
  *   marks_in_text_nodes         — every Dédalo-mark-shaped string that sits in a text node
+ *   text_node_matches           — every match of a pattern that sits in a text node (P1-2 probe)
  *   sentence_count              — the sentence ends of a text (block_runner.js truncation signal)
  *   white_space_keeps_breaks    — does a style attribute's white-space keep line breaks (fallback)
  */
@@ -2183,5 +2184,27 @@ export const marks_in_text_nodes = (html, extract) => {
 	}
 	return found;
 }; //end marks_in_text_nodes
+
+/**
+ * TEXT_NODE_MATCHES
+ * Every match of a GLOBAL pattern that lies inside a single TEXT node of the parsed HTML,
+ * as the matched strings in document order. A match inside a tag (an attribute value, a
+ * tag name) or a comment is not here — browser_translation's mark/token context probe
+ * (P1-2) reads its sentinels back through this.
+ * @param {string} html
+ * @param {RegExp} pattern - global (/g) regex
+ * @returns {string[]}
+ */
+export const text_node_matches = (html, pattern) => {
+	const doc = new DOMParser().parseFromString(html, 'text/html');
+	const walker = doc.createTreeWalker(doc.body, 4); // NodeFilter.SHOW_TEXT
+	const found = [];
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		for (const match of String(node.textContent).matchAll(pattern)) {
+			found.push(match[0]);
+		}
+	}
+	return found;
+}; //end text_node_matches
 
 // @license-end

@@ -11,7 +11,7 @@
  *     principal to `buildSearchSql` (a non-admin sees only their projects'
  *     records);
  *   - the section-level read permission, applied by the CALLER
- *     (`dd_core_api.ts` `read_raw`) — a split door, so this file drives BOTH
+ *     (`dd_core_api/read_raw.ts`) — a split door, so this file drives BOTH
  *     `readRaw` directly and the handler through `dispatchRqo`;
  *   - THE COMPONENT KEY, applied INSIDE `readRaw` through
  *     `security/read_door.ts` (DECISION recorded in read_raw.ts's header and

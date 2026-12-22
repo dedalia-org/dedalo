@@ -1083,8 +1083,12 @@ describe('H. a key that already shipped in an image can be ROTATED', () => {
 			.filter((command) => command.kind === 'exec')
 			.map((command) => (command.kind === 'exec' ? command.argv.join(' ') : ''))
 			.filter((line) => line.includes('dedalo-tls-rotate.sh'));
-		expect(generators.length).toBe(1);
-		expect(generators[0]).toContain('--mode local-ca');
+		// The script runs twice — `--mode migrate` (a pre-served stack's flat pair moved, same
+		// bytes: issues nothing) then the issue — and exactly one of them issues.
+		expect(generators.map((line) => /--mode (\S+)/.exec(line)?.[1])).toEqual([
+			'migrate',
+			'local-ca',
+		]);
 		// No second generator: no openssl invocation in the bootstrap or anywhere in the
 		// engine (the installer's host steps included) — two generators would drift in
 		// SAN, lifetime or permissions the first time one is fixed. The corpus is the
@@ -1118,194 +1122,218 @@ describe('H. a key that already shipped in an image can be ROTATED', () => {
 		});
 	}
 
+	// Each leg runs deploy/dedalo-tls-rotate.sh: two RSA-4096 key generations (seconds each on
+	// a loaded host — Bun's 5 s default is no measure of the script).
+	const ROTATE_DRILL_MS = 120_000;
+
 	describe.if(OPENSSL !== null)('the drill (issue, then rotate)', () => {
 		const dir = scratchDir('ops01_rotate');
 		mkdirSync(dir, { recursive: true });
 
-		test('first issue produces a working chain with a protected key', () => {
-			expect(
-				runRotate([
-					'--mode',
-					'local-ca',
-					'--host',
-					'dedalo.test',
-					'--dir',
-					dir,
-					'--no-reload',
-					'--quiet',
-				]).code,
-			).toBe(0);
-			for (const name of [
-				'dedalo-issuing-ca.key',
-				'dedalo-issuing-ca.pem',
-				'dedalo-local-ca.pem',
-				'privkey.pem',
-				'fullchain.pem',
-			]) {
-				expect({ name, present: existsSync(join(dir, name)) }).toEqual({ name, present: true });
-			}
-			// The ROOT key is deleted at issue (only the name-constrained issuing
-			// CA's key stays on the server — tls_local_ca_native holds the rest).
-			expect(existsSync(join(dir, 'dedalo-local-ca.key'))).toBe(false);
-			expect(
-				verifyExit(
-					join(dir, 'dedalo-local-ca.pem'),
-					join(dir, 'fullchain.pem'),
-					join(dir, 'dedalo-issuing-ca.pem'),
-				),
-			).toBe(0);
-			expect(
-				opensslText(['x509', '-in', join(dir, 'dedalo-local-ca.pem'), '-noout', '-subject']),
-			).toMatch(/Dedalo local CA \d{4}-\d{2}-\d{2}T\d{6}Z/);
-		});
+		test(
+			'first issue produces a working chain with a protected key',
+			() => {
+				expect(
+					runRotate([
+						'--mode',
+						'local-ca',
+						'--host',
+						'dedalo.test',
+						'--dir',
+						dir,
+						'--no-reload',
+						'--quiet',
+					]).code,
+				).toBe(0);
+				for (const name of [
+					'dedalo-issuing-ca.key',
+					'dedalo-issuing-ca.pem',
+					'dedalo-local-ca.pem',
+					'privkey.pem',
+					'fullchain.pem',
+				]) {
+					expect({ name, present: existsSync(join(dir, name)) }).toEqual({ name, present: true });
+				}
+				// The ROOT key is deleted at issue (only the name-constrained issuing
+				// CA's key stays on the server — tls_local_ca_native holds the rest).
+				expect(existsSync(join(dir, 'dedalo-local-ca.key'))).toBe(false);
+				expect(
+					verifyExit(
+						join(dir, 'dedalo-local-ca.pem'),
+						join(dir, 'fullchain.pem'),
+						join(dir, 'dedalo-issuing-ca.pem'),
+					),
+				).toBe(0);
+				expect(
+					opensslText(['x509', '-in', join(dir, 'dedalo-local-ca.pem'), '-noout', '-subject']),
+				).toMatch(/Dedalo local CA \d{4}-\d{2}-\d{2}T\d{6}Z/);
+			},
+			ROTATE_DRILL_MS,
+		);
 
-		test('rotating replaces BOTH keys and archives the predecessors intact', () => {
-			const previousCaKey = readFileSync(join(dir, 'dedalo-issuing-ca.key'), 'utf-8');
-			const previousSiteKey = readFileSync(join(dir, 'privkey.pem'), 'utf-8');
-			const previousCaPem = readFileSync(join(dir, 'dedalo-local-ca.pem'), 'utf-8');
+		test(
+			'rotating replaces BOTH keys and archives the predecessors intact',
+			() => {
+				const previousCaKey = readFileSync(join(dir, 'dedalo-issuing-ca.key'), 'utf-8');
+				const previousSiteKey = readFileSync(join(dir, 'privkey.pem'), 'utf-8');
+				const previousCaPem = readFileSync(join(dir, 'dedalo-local-ca.pem'), 'utf-8');
 
-			expect(
-				runRotate([
-					'--mode',
-					'local-ca',
-					'--host',
-					'192.168.1.20',
-					'--dir',
-					dir,
-					'--no-reload',
-					'--quiet',
-				]).code,
-			).toBe(0);
+				expect(
+					runRotate([
+						'--mode',
+						'local-ca',
+						'--host',
+						'192.168.1.20',
+						'--dir',
+						dir,
+						'--no-reload',
+						'--quiet',
+					]).code,
+				).toBe(0);
 
-			expect(readFileSync(join(dir, 'dedalo-issuing-ca.key'), 'utf-8')).not.toBe(previousCaKey);
-			expect(readFileSync(join(dir, 'privkey.pem'), 'utf-8')).not.toBe(previousSiteKey);
-			// The new chain verifies against the NEW authority…
-			expect(
-				verifyExit(
-					join(dir, 'dedalo-local-ca.pem'),
-					join(dir, 'fullchain.pem'),
-					join(dir, 'dedalo-issuing-ca.pem'),
-				),
-			).toBe(0);
-			// …and NOT against the old one: rotation is a replacement, not a re-issue.
-			const archives = Bun.spawnSync(['sh', '-c', `ls -d ${dir}/rotated-* | head -1`], {
-				stdout: 'pipe',
-			})
-				.stdout.toString()
-				.trim();
-			expect(archives.length).toBeGreaterThan(0);
-			expect(readFileSync(join(archives, 'dedalo-local-ca.pem'), 'utf-8')).toBe(previousCaPem);
-			expect(readFileSync(join(archives, 'dedalo-issuing-ca.key'), 'utf-8')).toBe(previousCaKey);
-			expect(
-				verifyExit(
-					join(archives, 'dedalo-local-ca.pem'),
-					join(dir, 'fullchain.pem'),
-					join(dir, 'dedalo-issuing-ca.pem'),
-				),
-			).not.toBe(0);
-			expect(
-				verifyExit(
-					join(archives, 'dedalo-local-ca.pem'),
-					join(dir, 'fullchain.pem'),
-					join(archives, 'dedalo-issuing-ca.pem'),
-				),
-			).not.toBe(0);
-			// The IP branch of the SAN, which is what a LAN install actually gets.
-			expect(opensslText(['x509', '-in', join(dir, 'fullchain.pem'), '-noout', '-text'])).toContain(
-				'IP Address:192.168.1.20',
-			);
-		});
+				expect(readFileSync(join(dir, 'dedalo-issuing-ca.key'), 'utf-8')).not.toBe(previousCaKey);
+				expect(readFileSync(join(dir, 'privkey.pem'), 'utf-8')).not.toBe(previousSiteKey);
+				// The new chain verifies against the NEW authority…
+				expect(
+					verifyExit(
+						join(dir, 'dedalo-local-ca.pem'),
+						join(dir, 'fullchain.pem'),
+						join(dir, 'dedalo-issuing-ca.pem'),
+					),
+				).toBe(0);
+				// …and NOT against the old one: rotation is a replacement, not a re-issue.
+				const archives = Bun.spawnSync(['sh', '-c', `ls -d ${dir}/rotated-* | head -1`], {
+					stdout: 'pipe',
+				})
+					.stdout.toString()
+					.trim();
+				expect(archives.length).toBeGreaterThan(0);
+				expect(readFileSync(join(archives, 'dedalo-local-ca.pem'), 'utf-8')).toBe(previousCaPem);
+				expect(readFileSync(join(archives, 'dedalo-issuing-ca.key'), 'utf-8')).toBe(previousCaKey);
+				expect(
+					verifyExit(
+						join(archives, 'dedalo-local-ca.pem'),
+						join(dir, 'fullchain.pem'),
+						join(dir, 'dedalo-issuing-ca.pem'),
+					),
+				).not.toBe(0);
+				expect(
+					verifyExit(
+						join(archives, 'dedalo-local-ca.pem'),
+						join(dir, 'fullchain.pem'),
+						join(archives, 'dedalo-issuing-ca.pem'),
+					),
+				).not.toBe(0);
+				// The IP branch of the SAN, which is what a LAN install actually gets.
+				expect(
+					opensslText(['x509', '-in', join(dir, 'fullchain.pem'), '-noout', '-text']),
+				).toContain('IP Address:192.168.1.20');
+			},
+			ROTATE_DRILL_MS,
+		);
 
-		test('two rotations inside one second do not overwrite each other archive', () => {
-			const before = Bun.spawnSync(['sh', '-c', `ls -d ${dir}/rotated-* | wc -l`], {
-				stdout: 'pipe',
-			})
-				.stdout.toString()
-				.trim();
-			expect(
-				runRotate([
-					'--mode',
-					'local-ca',
-					'--host',
-					'dedalo.test',
-					'--dir',
-					dir,
-					'--no-reload',
-					'--quiet',
-				]).code,
-			).toBe(0);
-			expect(
-				runRotate([
-					'--mode',
-					'local-ca',
-					'--host',
-					'dedalo.test',
-					'--dir',
-					dir,
-					'--no-reload',
-					'--quiet',
-				]).code,
-			).toBe(0);
-			const after = Bun.spawnSync(['sh', '-c', `ls -d ${dir}/rotated-* | wc -l`], {
-				stdout: 'pipe',
-			})
-				.stdout.toString()
-				.trim();
-			expect(Number(after)).toBe(Number(before) + 2);
-		});
+		test(
+			'two rotations inside one second do not overwrite each other archive',
+			() => {
+				const before = Bun.spawnSync(['sh', '-c', `ls -d ${dir}/rotated-* | wc -l`], {
+					stdout: 'pipe',
+				})
+					.stdout.toString()
+					.trim();
+				expect(
+					runRotate([
+						'--mode',
+						'local-ca',
+						'--host',
+						'dedalo.test',
+						'--dir',
+						dir,
+						'--no-reload',
+						'--quiet',
+					]).code,
+				).toBe(0);
+				expect(
+					runRotate([
+						'--mode',
+						'local-ca',
+						'--host',
+						'dedalo.test',
+						'--dir',
+						dir,
+						'--no-reload',
+						'--quiet',
+					]).code,
+				).toBe(0);
+				const after = Bun.spawnSync(['sh', '-c', `ls -d ${dir}/rotated-* | wc -l`], {
+					stdout: 'pipe',
+				})
+					.stdout.toString()
+					.trim();
+				expect(Number(after)).toBe(Number(before) + 2);
+			},
+			ROTATE_DRILL_MS,
+		);
 
-		test('an institution certificate can be installed, even from the destination itself', () => {
-			const chain = readFileSync(join(dir, 'fullchain.pem'), 'utf-8');
-			expect(
-				runRotate([
-					'--mode',
-					'existing',
-					'--cert',
-					join(dir, 'fullchain.pem'),
-					'--key',
-					join(dir, 'privkey.pem'),
-					'--dir',
-					dir,
-					'--no-reload',
-					'--quiet',
-				]).code,
-			).toBe(0);
-			// The archive step MOVES the destination away; staging the inputs first
-			// is what keeps a re-run from destroying the certificate it installs.
-			expect(readFileSync(join(dir, 'fullchain.pem'), 'utf-8')).toBe(chain);
-		});
+		test(
+			'an institution certificate can be installed, even from the destination itself',
+			() => {
+				const chain = readFileSync(join(dir, 'fullchain.pem'), 'utf-8');
+				expect(
+					runRotate([
+						'--mode',
+						'existing',
+						'--cert',
+						join(dir, 'fullchain.pem'),
+						'--key',
+						join(dir, 'privkey.pem'),
+						'--dir',
+						dir,
+						'--no-reload',
+						'--quiet',
+					]).code,
+				).toBe(0);
+				// The archive step MOVES the destination away; staging the inputs first
+				// is what keeps a re-run from destroying the certificate it installs.
+				expect(readFileSync(join(dir, 'fullchain.pem'), 'utf-8')).toBe(chain);
+			},
+			ROTATE_DRILL_MS,
+		);
 
-		test('the private keys are never left readable by other accounts', () => {
-			// Self-contained: `existing` mode above RETIRES the local CA into the
-			// archive, so this issues its own material rather than depending on the
-			// order the file's tests happen to run in.
-			expect(
-				runRotate([
-					'--mode',
-					'local-ca',
-					'--host',
-					'perms.test',
-					'--dir',
-					dir,
-					'--no-reload',
-					'--quiet',
-				]).code,
-			).toBe(0);
-			// node's own stat, not `stat(1)`: the BSD (`-f %Lp`) and GNU (`-c %a`)
-			// spellings are incompatible, and on GNU `-f` means --file-system, so a
-			// shelled-out probe reads filesystem data on Linux and the gate goes red
-			// in CI while passing on macOS.
-			for (const name of ['privkey.pem', 'dedalo-issuing-ca.key']) {
-				const octal = (statSync(join(dir, name)).mode & 0o777).toString(8);
-				expect({ name, octal }).toEqual({ name, octal: '600' });
-			}
-			for (const name of ['fullchain.pem', 'dedalo-local-ca.pem', 'dedalo-issuing-ca.pem']) {
-				// The certificates are PUBLIC — the CA file has to be copied to every
-				// workstation, so a 600 here would be a support call, not security.
-				const octal = (statSync(join(dir, name)).mode & 0o777).toString(8);
-				expect({ name, octal }).toEqual({ name, octal: '644' });
-			}
-		});
+		test(
+			'the private keys are never left readable by other accounts',
+			() => {
+				// Self-contained: `existing` mode above RETIRES the local CA into the
+				// archive, so this issues its own material rather than depending on the
+				// order the file's tests happen to run in.
+				expect(
+					runRotate([
+						'--mode',
+						'local-ca',
+						'--host',
+						'perms.test',
+						'--dir',
+						dir,
+						'--no-reload',
+						'--quiet',
+					]).code,
+				).toBe(0);
+				// node's own stat, not `stat(1)`: the BSD (`-f %Lp`) and GNU (`-c %a`)
+				// spellings are incompatible, and on GNU `-f` means --file-system, so a
+				// shelled-out probe reads filesystem data on Linux and the gate goes red
+				// in CI while passing on macOS.
+				for (const name of ['privkey.pem', 'dedalo-issuing-ca.key']) {
+					const octal = (statSync(join(dir, name)).mode & 0o777).toString(8);
+					expect({ name, octal }).toEqual({ name, octal: '600' });
+				}
+				for (const name of ['fullchain.pem', 'dedalo-local-ca.pem', 'dedalo-issuing-ca.pem']) {
+					// The certificates are PUBLIC — the CA file has to be copied to every
+					// workstation, so a 600 here would be a support call, not security.
+					const octal = (statSync(join(dir, name)).mode & 0o777).toString(8);
+					expect({ name, octal }).toEqual({ name, octal: '644' });
+				}
+			},
+			ROTATE_DRILL_MS,
+		);
 
 		test('a refusal, not a half-rotation, when the arguments are wrong', () => {
 			rmSync(dir, { recursive: true, force: true });

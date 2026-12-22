@@ -25,10 +25,11 @@ import {
   AUDIT_DIR,
   AUDIT_FILE_NAME,
   INSTANCE_MARKER,
+  markerContent,
   PUBLICATION_API_DIR,
   RULES_DIR,
+  RULES_STAGING_DIR,
   STATE_TREE_OWNERSHIP,
-  markerContent,
 } from '../instance/roots';
 
 export { INSTANCE_MARKER, markerContent };
@@ -337,6 +338,8 @@ export const HOST_NGINX_CONTRIB_DIR = `${HOST_NGINX_MAP_DIR}/contrib`;
 export const HOST_MAP_RENDERER_DIR = `${HOST_BASE}/map_renderer`;
 /** The audit-rotator copies' directory name under host_base (one subdirectory per instance). */
 export const AUDIT_ROTATOR_DIR = 'audit_rotator';
+export const RULES_APPLIER_DIR = 'rules_applier';
+export const RULES_UNIT_PREFIX = 'dedalo-pubhost-rules-';
 /**
  * The agent runtime copies' directory name under host_base (one subdirectory per instance: owner
  * ruling 2026-12-16, RCZ-057, provision/agent_runtime.ts). A name of its own, never `<host_base>/<i>`
@@ -762,26 +765,28 @@ export const MODES = Object.freeze({
   stateRoot: row(STATE_TREE_OWNERSHIP.stateRoot, 'root', 0o755),
   marker: row('root', 'root', 0o644),
   publicationApi: row(STATE_TREE_OWNERSHIP.publicationApi, 'root', 0o755),
-  apiRoot: row('agent', 'root', 0o755),
+  apiRoot: row('root', 'root', 0o755),
+  apiLinks: row('agent', 'root', 0o755),
   releases: row('agent', 'root', 0o755),
   staging: row('agent', 'root', 0o700),
   // Traverse only: the agent stats and links its files, the v1 pool user reads the one it owns.
   v1Shared: row('root', 'root', 0o711),
-  v2Shared: row('root', 'v2Group', 0o750),
+  v2Shared: row('root', 'root', 0o711),
   rules: row(STATE_TREE_OWNERSHIP.rules, 'root', 0o755),
+  rulesStaging: row(STATE_TREE_OWNERSHIP.rulesStaging, 'root', 0o700),
+  rulesApplier: row('root', 'root', 0o755),
   audit: row(STATE_TREE_OWNERSHIP.audit, 'root', 0o755),
   // The audit contract (instance/roots.ts): agent-owned 0600, then append-only (chattr +a — plan.ts/apply.ts).
   auditFile: row(STATE_TREE_OWNERSHIP.auditFile, 'root', 0o600),
   mediaCopy: row('agent', 'root', 0o755),
   /**
-   * The media backend's `publication/` directory (BACKEND_HTTPD_CANDIDATES' doc): the agent writes
-   * its include there, the backend (the instance group) reads it — setgid, so every file the agent
-   * writes there (0640, UMask=0027) is the instance group's. The agent joins no instance group.
+   * The media backend's `publication/` directory (BACKEND_HTTPD_CANDIDATES' doc): root writes the
+   * validated include there (rules_apply_main.ts), the backend (the instance group) reads it.
    */
-  rulesBackend: row('agent', 'backendGroup', 0o2750),
+  rulesBackend: row('root', 'backendGroup', 0o2750),
   // ── provision init, step 1 (spec §2.2, §5, §7, §13.2) ──
   /** v2/shared/v2.env: the v2 service reads it through systemd EnvironmentFile=. */
-  v2Env: row('root', 'v2Group', 0o640),
+  v2Env: row('root', 'root', 0o600),
   /** v1/shared/server_config_api.php: owned by the v1 pool's user (decision A), never group-readable. */
   v1Config: row('v1', 'root', 0o400),
   /** `<configBase>/<instance>/web.<server>.conf`, the stamped web include (spec S4). */
@@ -799,10 +804,10 @@ export const MODES = Object.freeze({
   /** `<v1Var>/tmp` and `<v1Var>/log`: the v1 pool's own. */
   v1VarWork: row('v1', 'root', 0o700),
   hostBase: row('root', 'root', 0o755),
-  /** Agents flock web.lock read-only and can create, rename or remove nothing here (spec §7). */
-  hostLocks: row('root', 'pubhost', 0o750),
+  /** SEC7-063: root-only — rules_apply runs as root; agents must never flock web.lock. */
+  hostLocks: row('root', 'root', 0o700),
   hostProvisionLock: row('root', 'root', 0o600),
-  hostWebLock: row('root', 'pubhost', 0o640),
+  hostWebLock: row('root', 'root', 0o600),
   /** The live host map: root-written only (spec §13.5). */
   hostNginxMap: row('root', 'root', 0o755),
   /** Sticky + setgid: an agent replaces or removes only its own contribution. */
@@ -851,6 +856,8 @@ export interface ApiDirs {
   readonly releases: string;
   readonly shared: string;
   readonly staging: string;
+  /** Agent-owned directory holding `current` and `scratch` symlinks (keeps `apiRoot` root-owned). */
+  readonly links: string;
   /** The `current` symlink. Created by the agent (store.ts promote), never by the provisioner. */
   readonly current: string;
   /**
@@ -954,6 +961,8 @@ export interface HostPaths {
   readonly mapRendererDir: string;
   /** `<host_base>/audit_rotator`: the parent of every instance's audit-rotator copy (audit_rotator.ts). */
   readonly auditRotatorBase: string;
+  /** `<host_base>/rules_applier`: the parent of every instance's rules-applier copy (rules_applier.ts). */
+  readonly rulesApplierBase: string;
   /** `<host_base>/runtime`: the parent of every instance's agent runtime copy (agent_runtime.ts). */
   readonly agentRuntimeBase: string;
   readonly nginxConfD: string;
@@ -1018,6 +1027,10 @@ export interface AgentLayout {
    * runs (provision/audit_rotator.ts, RCY-100) — never bun_bin or agent_dir; a whole version, switched.
    */
   readonly auditRotatorDir: string;
+  readonly rulesApplierRoot: string;
+  readonly rulesApplierDir: string;
+  readonly rulesUnitName: string;
+  readonly rulesUnitPath: string;
   /**
    * `<host_base>/runtime/<instance>`: the instance's own real directory (root 0755) of root's runtime
    * copies — the `current` link and the version directories `<digest>/` it switches between
@@ -1095,6 +1108,7 @@ export interface AgentLayout {
     /** v2 only: the v1 tree is layout.v1.dirs (absent on a v2-only instance). */
     readonly apis: { readonly v2: ApiDirs };
     readonly rules: string;
+    readonly rulesStaging: string;
     readonly audit: string;
     /** The agent's append-only trail: created empty, agent-owned, never rewritten. */
     readonly auditFile: string;
@@ -1268,13 +1282,15 @@ function healthUrl(value: unknown): string {
 
 function apiDirs(publicationApi: string, api: ProvisionApi): ApiDirs {
   const root = join(publicationApi, api);
+  const links = join(root, 'links');
   return Object.freeze({
     root,
     releases: join(root, 'releases'),
     shared: join(root, 'shared'),
     staging: join(root, 'staging'),
-    current: join(root, 'current'),
-    scratch: join(root, 'scratch'),
+    links,
+    current: join(links, 'current'),
+    scratch: join(links, 'scratch'),
   });
 }
 
@@ -1730,6 +1746,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     mapRendererRoot: join(hostBase, 'map_renderer'),
     mapRendererDir: join(hostBase, 'map_renderer', AGENT_RUNTIME_CURRENT),
     auditRotatorBase: join(hostBase, AUDIT_ROTATOR_DIR),
+    rulesApplierBase: join(hostBase, RULES_APPLIER_DIR),
     agentRuntimeBase: join(hostBase, AGENT_RUNTIME_DIR),
     nginxConfD,
     nginxMapInclude: join(nginxConfD, NGINX_MAP_INCLUDE_NAME),
@@ -1787,6 +1804,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
   const v2Unit = unitName('v2.unit', decl.v2.unit);
   const socketGroup = ownSocketGroup(instance, v2Group, engineGroup);
   if (v2Unit === webUnit) throw new LayoutError('v2.unit', 'must differ from web.unit');
+  // SEC7-200: prevent v2.unit from shadowing host-wide unit.
+  if (v2Unit === HOST_MAP_UNIT) throw new LayoutError('v2.unit', `must differ from host unit '${HOST_MAP_UNIT}'`);
   if (v2Unit.includes('@')) {
     throw new LayoutError('v2.unit', `'${v2Unit}': no '@' — the scratch boot's template unit is '<v2.unit>-scratch@.service'`);
   }
@@ -1874,6 +1893,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
   const v1Dirs = v1User === null ? null : apiDirs(publicationApi, 'v1');
   const apis = Object.freeze({ v2: apiDirs(publicationApi, 'v2') });
   const rules = join(stateRoot, RULES_DIR);
+  const rulesStaging = join(stateRoot, RULES_STAGING_DIR);
   const audit = join(stateRoot, AUDIT_DIR);
 
   const directories: DirSpec[] = [
@@ -1884,6 +1904,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     { path: stateRoot, modeKey: 'stateRoot' },
     { path: publicationApi, modeKey: 'publicationApi' },
     { path: rules, modeKey: 'rules' },
+    { path: rulesStaging, modeKey: 'rulesStaging' },
     { path: audit, modeKey: 'audit' },
   ];
   if (tls !== null) directories.push({ path: tls.dir, modeKey: 'tlsDir' });
@@ -1894,6 +1915,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
       { path: dirs.releases, modeKey: 'releases' },
       { path: dirs.staging, modeKey: 'staging' },
       { path: dirs.shared, modeKey: sharedKey },
+      { path: dirs.links, modeKey: 'apiLinks' },
     );
   }
   if (mediaMode === 'copy' && mediaRoot !== null) directories.push({ path: mediaRoot, modeKey: 'mediaCopy' });
@@ -1940,6 +1962,15 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
   }
 
   const agentUnitName = `${AGENT_UNIT_PREFIX}${instance}`;
+  const rulesUnitName = `${RULES_UNIT_PREFIX}${instance}`;
+  // SEC7-200: prevent v2.unit from shadowing own agent/rules/audit-rotate units.
+  if (
+    v2Unit === agentUnitName ||
+    v2Unit === rulesUnitName ||
+    v2Unit === `${agentUnitName}-audit-rotate`
+  ) {
+    throw new LayoutError('v2.unit', `must differ from instance unit '${v2Unit}'`);
+  }
   const homeBound = [stateRoot, agentDir, bunBin, mediaRoot ?? ''].some(path => HOME_TREES.test(path));
   return Object.freeze({
     instance,
@@ -1952,8 +1983,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
       v2Group,
       // Spec S11 adds PUBHOST_GROUP here; it lands in ONE change with the regenerated examples, the
       // plan's missing-group refusal and the FakeHost's group (P6/P4), so no gate is red in between.
-      // The socket group (Q5): the agent connects to v2's socket through it — held by the unit only.
-      agentSupplementaryGroups: Object.freeze([v2Group, socketGroup]),
+      // SEC7-170: drop v2Group — systemd reads v2.env as root; agent only checks existsSync.
+      agentSupplementaryGroups: Object.freeze([socketGroup]),
     }),
     web: Object.freeze({ server, unit: webUnit, configtestBin, nginxMap, logDirs: Object.freeze(logDirs) }),
     site,
@@ -1962,6 +1993,10 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     host: hostPaths,
     auditRotatorRoot: join(hostPaths.auditRotatorBase, instance),
     auditRotatorDir: join(hostPaths.auditRotatorBase, instance, AGENT_RUNTIME_CURRENT),
+    rulesApplierRoot: join(hostPaths.rulesApplierBase, instance),
+    rulesApplierDir: join(hostPaths.rulesApplierBase, instance, AGENT_RUNTIME_CURRENT),
+    rulesUnitName,
+    rulesUnitPath: join(unitDir, `${rulesUnitName}.service`),
     agentRuntimeRoot: join(hostPaths.agentRuntimeBase, instance),
     agentRuntimeDir: join(hostPaths.agentRuntimeBase, instance, AGENT_RUNTIME_CURRENT),
     agentDir,
@@ -2014,6 +2049,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
       publicationApi,
       apis,
       rules,
+      rulesStaging,
       audit,
       auditFile: join(audit, AUDIT_FILE_NAME),
     }),

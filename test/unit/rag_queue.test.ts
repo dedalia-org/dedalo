@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { type MatrixQueryer, type RagIndexerLike, RagQueue } from '../../src/ai/rag/queue.ts';
 import type { RecordLocator } from '../../src/ai/rag/types.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
 
 /**
  * Unit tests for the RAG queue against an IN-MEMORY fake of the rag_index_queue
@@ -102,18 +103,19 @@ class FakeMatrix implements MatrixQueryer {
 		}
 
 		if (sql.startsWith('UPDATE rag_index_queue')) {
-			const [st, sid, ts, lastError, backoffMin] = params as [
+			const [st, sid, ts, lastError, backoffMin, attempts] = params as [
 				string,
 				number,
 				string,
 				string,
 				string,
+				number,
 			];
 			const row = this.rows.find(
 				(r) => r.section_tipo === st && r.section_id === sid && String(r.enqueued_at) === ts,
 			);
 			if (row) {
-				row.attempts += 1;
+				row.attempts = attempts;
 				row.last_error = lastError;
 				row.next_attempt_at = this.now() + Number(backoffMin); // minutes → logical ticks
 			}
@@ -299,6 +301,43 @@ describe('RagQueue.drain', () => {
 		const res = await q.drain();
 		expect(res.failed).toBe(1);
 		expect(m.rows[0]!.attempts).toBe(1); // backed off, not dropped
+	});
+
+	test('P3-22: a NON-retryable refusal (rag.dimension_mismatch) parks at once, under its code', async () => {
+		const m = new FakeMatrix();
+		const q = new RagQueue(m).setIndexer({
+			async indexRecord() {
+				throw new DedaloError('rag.dimension_mismatch', { coordinates: { model: 'm' } });
+			},
+			async deleteRecord() {
+				return true;
+			},
+		});
+		await q.enqueue({ sectionTipo: 'dd_x', sectionId: 7 });
+		const res = await q.drain();
+		expect(res.failed).toBe(1);
+		expect(res.parked).toBe(1);
+		expect(m.rows.length).toBe(1); // kept for the rebuild's re-index, never dropped
+		expect(m.rows[0]!.attempts).toBe(5); // the cap, on the first refusal
+		expect(m.rows[0]!.last_error).toBe('rag.dimension_mismatch (op=index)');
+		expect(m.rows[0]!.next_attempt_at - m.clock).toBe(30);
+	});
+
+	test('control: a RETRYABLE DedaloError backs off like any failure', async () => {
+		const m = new FakeMatrix();
+		const q = new RagQueue(m).setIndexer({
+			async indexRecord() {
+				throw new DedaloError('rag.store_unavailable');
+			},
+			async deleteRecord() {
+				return true;
+			},
+		});
+		await q.enqueue({ sectionTipo: 'dd_x', sectionId: 7 });
+		const res = await q.drain();
+		expect(res.parked).toBe(0);
+		expect(m.rows[0]!.attempts).toBe(1);
+		expect(m.rows[0]!.last_error).toContain('returned false');
 	});
 
 	test('without an indexer, every record fails (retryable) — drain never throws', async () => {

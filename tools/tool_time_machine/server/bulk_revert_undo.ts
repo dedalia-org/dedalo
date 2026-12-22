@@ -316,7 +316,10 @@ export async function exactUnitProduces(
 		try {
 			earliest = pairsOf(key)[0]?.before;
 		} catch (error) {
-			if (error instanceof RevertRefusal) return null; // a malformed log: undecided
+			if (error instanceof RevertRefusal) {
+				// swallow:probe malformed undo log returns null
+				return null;
+			}
 			throw error;
 		}
 		const region = asWritten ? await judgeReplayedValue(key.model, key.tipo, earliest) : earliest;
@@ -445,7 +448,10 @@ async function judgedKeyValue(key: RevertKey, live: unknown, value: unknown): Pr
 	try {
 		return await gatedKeyValue(key, live, value);
 	} catch (error) {
-		if (isDedaloError(error)) return value;
+		if (isDedaloError(error)) {
+			// swallow:probe gate refusal judged as planned value
+			return value;
+		}
 		throw error;
 	}
 }

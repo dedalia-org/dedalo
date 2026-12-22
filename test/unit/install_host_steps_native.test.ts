@@ -71,6 +71,7 @@ import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
+import { pgIdent } from '../../src/core/db/pg_quote.ts';
 import type {
 	ExecCommand,
 	HostCommand,
@@ -94,10 +95,7 @@ import { hostReview, hostTable } from '../../src/core/install/host/host_table.ts
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { osRowById, supportedOsList } from '../../src/core/install/host/os_support.ts';
 import { sitePath } from '../../src/core/install/host/production/common.ts';
-import {
-	databaseCommands,
-	sqlIdentifier,
-} from '../../src/core/install/host/production/database.ts';
+import { databaseCommands } from '../../src/core/install/host/production/database.ts';
 import {
 	abortRequest,
 	engineAnswers,
@@ -171,6 +169,7 @@ import {
 } from '../../src/core/install/run_files_core.ts';
 import { ALREADY_COMPLETE_LINE } from '../../src/core/install/step_loop.ts';
 import { doneSummary } from '../../src/core/install/ui/screens/done.ts';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { BUILD_INFO_PATH } from '../../src/core/update/release_identity.ts';
 import {
 	asService,
@@ -631,11 +630,11 @@ function stdinSql(host: ScratchHost, argv: string): string[] {
 }
 
 /** The statements host_database runs as postgres, by name (production/database.ts). */
-const CREATE_ROLE = `CREATE ROLE ${sqlIdentifier(`ded_${INSTANCE}`)} LOGIN;\n`;
-const CREATE_DATABASE = `CREATE DATABASE ${sqlIdentifier(DB)} OWNER ${sqlIdentifier(`ded_${INSTANCE}`)} ENCODING 'UTF8' TEMPLATE template0;\n`;
-const CONNECT_ONLY = `REVOKE CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(DB)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${sqlIdentifier(DB)} TO ${sqlIdentifier(`ded_${INSTANCE}`)};\n`;
-const DROP_DATABASE = `DROP DATABASE ${sqlIdentifier(DB)};\n`;
-const DROP_ROLE = `DROP ROLE ${sqlIdentifier(`ded_${INSTANCE}`)};\n`;
+const CREATE_ROLE = `CREATE ROLE ${pgIdent(`ded_${INSTANCE}`)} LOGIN;\n`;
+const CREATE_DATABASE = `CREATE DATABASE ${pgIdent(DB)} OWNER ${pgIdent(`ded_${INSTANCE}`)} ENCODING 'UTF8' TEMPLATE template0;\n`;
+const CONNECT_ONLY = `REVOKE CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} TO ${pgIdent(`ded_${INSTANCE}`)};\n`;
+const DROP_DATABASE = `DROP DATABASE ${pgIdent(DB)};\n`;
+const DROP_ROLE = `DROP ROLE ${pgIdent(`ded_${INSTANCE}`)};\n`;
 
 describe('abort undoes only what this install created (e)', () => {
 	test('a COMPLETE install: only the host steps after the engine are undone; the instance and every decoy survive', async () => {
@@ -3933,5 +3932,44 @@ describe('owner ruling E4: the Apache instance backend, through the installer', 
 		expect(outcome.message).toBeNull();
 		const nginx = await freshOn(UBUNTU_NGINX_LE, { files: new Map([[LIMIT, '0\n']]) });
 		expect(nginx.outcome.message).toBeNull();
+	});
+});
+
+describe('P2-23: a run that THROWS says a vetted sentence, never the thrown text', () => {
+	test('a plain Error from a command: the outcome names the failure and stderr — the raw words reach neither the outcome nor the state file', async () => {
+		const host = scratchHost(UBUNTU_NGINX_LE);
+		const { planFile } = productionPlan(UBUNTU_NGINX_LE);
+		const raw = 'planted EIO at /srv/secret-internal-path';
+		let thrown = false;
+		const logged: LogRecord[] = [];
+		const restore = setLogSink(() => (record) => {
+			logged.push(record);
+		});
+		try {
+			const { outcome } = await runHost(host, freshRequest(planFile), {
+				wrapRunner: (runner) => ({
+					run: async (request) => {
+						if (!thrown && request.argv.join(' ').includes('useradd')) {
+							thrown = true;
+							throw new Error(raw);
+						}
+						return runner.run(request);
+					},
+				}),
+			});
+			expect(thrown).toBe(true);
+			expect(outcome.exitCode).toBe(1);
+			expect(outcome.message).toBe('an unexpected error — the full error is on stderr');
+			expect(JSON.stringify(outcome)).not.toContain(raw);
+			const state = readFileSync(join(host.root, RUN_DIR, STATE_FILE), 'utf8');
+			expect(state).not.toContain(raw);
+			// the thrown value itself went to the run's log: the line's error, which the run's
+			// sink (redactConsole) hands on as its redacted stack text
+			expect(
+				logged.some((record) => record.kind === 'event' && String(record.error).includes(raw)),
+			).toBe(true);
+		} finally {
+			restore();
+		}
 	});
 });

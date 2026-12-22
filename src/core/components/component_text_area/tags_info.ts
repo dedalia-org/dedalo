@@ -64,7 +64,7 @@ import type { MatrixRecord } from '../../db/matrix.ts';
 import { readMatrixRecord } from '../../db/matrix.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
 import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
-import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
+import { getMatrixTableFromTipo, getModelByTipo } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { scanMarks } from '../../resolve/tr_mark_scan.ts';
 import { NOTE_SHAPE } from '../../resolve/tr_marks.ts';
@@ -73,6 +73,8 @@ import type { Principal } from '../../security/permissions.ts';
 import { doorComponentAllowed, type ReadDoorScope } from '../../security/read_door.ts';
 import { principalCanAccessRecord } from '../../security/record_scope.ts';
 import { getTermByLocator } from '../../ts_object/term_resolver.ts';
+import { getComponentModel, getRenderClass } from '../registry.ts';
+import type { RenderClass } from '../types.ts';
 import {
 	normalizeTagLocator,
 	readComponentItemsForLang,
@@ -116,11 +118,21 @@ export interface TagTermElement {
 	label: string | null;
 }
 
-/** One resolved annotation: the note locator + one key per note ddo. */
+/**
+ * One resolved annotation: the note locator + one key per note ddo, plus the
+ * RENDER CLASS of every text ddo (P3-1, WC-2026-12-20-note-render-class): the
+ * class of the component the ddo reads, so the client renders `body` as markup
+ * only when it IS rich text (sanitized on save) — a ddo map pointing `body` at
+ * a plain-text component renders escaped. Absent key → the client escapes.
+ */
 export interface NoteElement {
 	data: TagLocator;
+	render_class?: Record<string, RenderClass>;
 	[ddoId: string]: unknown;
 }
+
+/** Keys the note object owns itself: a ddo id spelling one is never written over it. */
+const NOTE_RESERVED_KEYS: ReadonlySet<string> = new Set(['data', 'render_class']);
 
 export interface TagsInfo {
 	tags_index?: TagTermElement[];
@@ -422,16 +434,31 @@ async function resolveNote(
 	ddoMap: NoteDdo[],
 	lang: string,
 ): Promise<NoteElement> {
-	const note: NoteElement = { data: locator };
+	const renderClass: Record<string, RenderClass> = {};
+	const note: NoteElement = { data: locator, render_class: renderClass };
 	const noteRecord = await readRecord(locator.section_tipo, locator.section_id);
 	for (const ddo of ddoMap) {
-		if (!isNoteDdo(ddo)) continue;
+		// a ddo id that names the locator or the class map would replace it
+		if (!isNoteDdo(ddo) || NOTE_RESERVED_KEYS.has(ddo.id)) continue;
 		note[ddo.id] =
 			noteRecord === null
 				? emptyNoteValue(ddo)
 				: noteValue(ddo, await readComponentItemsForLang(noteRecord, ddo.component_tipo, lang));
+		if (ddo.type !== 'bool') renderClass[ddo.id] = await noteRenderClass(ddo.component_tipo);
 	}
 	return note;
+}
+
+/**
+ * The render class of the component a text ddo reads — its model's descriptor
+ * facet (the same class save_component.ts sanitizes 'html' by). A tipo with no
+ * model, or a model that is no registered component, is 'text': escaping is the
+ * one default that cannot turn a value into markup.
+ */
+async function noteRenderClass(componentTipo: string): Promise<RenderClass> {
+	const model = await getModelByTipo(componentTipo);
+	if (model === null || getComponentModel(model) === undefined) return 'text';
+	return getRenderClass(model);
 }
 
 /**

@@ -65,7 +65,7 @@ describe('Apache', () => {
   test('media rules first (optional), then v1 alias + directory, then the v2 proxy', () => {
     const at = (needle: string) => lines.findIndex(line => line.startsWith(needle));
     expect(lines).toContain('IncludeOptional /srv/dedalo_publication/rules/dedalo_media_publication.apache.conf');
-    expect(lines).toContain('Alias /dedalo/publication/server_api/v1 /srv/dedalo_publication/publication_api/v1/current');
+    expect(lines).toContain('Alias /dedalo/publication/server_api/v1 /srv/dedalo_publication/publication_api/v1/links/current');
     expect(lines).toContain('<Directory /srv/dedalo_publication/publication_api/v1>');
     expect(lines).toContain('<Location /dedalo/publication/server_api/v2/>');
     // RCZ-049: v2 on its unix socket — the path after `|` is what mod_proxy sends, kept whole
@@ -74,7 +74,7 @@ describe('Apache', () => {
     expect(body).not.toMatch(/127\.0\.0\.1:\d+\/dedalo/);
     expect(at('IncludeOptional')).toBeLessThan(at('Alias'));
     expect(at('Alias')).toBeLessThan(at('<Location'));
-    for (const directive of ['Options FollowSymLinks', 'AllowOverride None', 'Require all granted']) expect(lines).toContain(directive);
+    for (const directive of ['Options SymLinksIfOwnerMatch', 'AllowOverride None', 'Require all granted']) expect(lines).toContain(directive);
   });
 
   test('the handler is INSIDE <If "-f %{REQUEST_FILENAME}"> inside the superset FilesMatch (EL php.conf merges last)', () => {
@@ -127,7 +127,7 @@ describe('Apache', () => {
 
   test("the v1 release's json/.htaccess router and config_api/.htaccess denial are in the include (no .htaccess is read)", () => {
     const at = (needle: string) => lines.indexOf(needle);
-    const json = at('<Directory /srv/dedalo_publication/publication_api/v1/current/json>');
+    const json = at('<Directory /srv/dedalo_publication/publication_api/v1/links/current/json>');
     expect(json).toBeGreaterThan(at('</Directory>'));
     expect(lines.slice(json + 1, json + 7)).toEqual([
       'RewriteEngine On',
@@ -138,7 +138,7 @@ describe('Apache', () => {
       '</Directory>',
     ]);
     expect(V1_DENIED_DIRS).toEqual(['config_api']);
-    const denied = at('<Directory /srv/dedalo_publication/publication_api/v1/current/config_api>');
+    const denied = at('<Directory /srv/dedalo_publication/publication_api/v1/links/current/config_api>');
     expect(lines.slice(denied + 1, denied + 3)).toEqual(['Require all denied', '</Directory>']);
     // AllowOverride stays None: a pushed release never reconfigures the web server.
     expect(lines.filter(line => line.startsWith('AllowOverride'))).toEqual(['AllowOverride None']);
@@ -176,7 +176,7 @@ describe('nginx', () => {
     expect(lines).toContain('include /srv/dedalo_publication/rules/dedalo_media_publication.nginx.con[f];');
     expect(zeroMatchGlob('/a/b.conf')).toBe('/a/b.con[f]');
     expect(lines).toContain('location ^~ /dedalo/publication/server_api/v1/ {');
-    expect(lines).toContain('alias /srv/dedalo_publication/publication_api/v1/current/;');
+    expect(lines).toContain('alias /srv/dedalo_publication/publication_api/v1/links/current/;');
     expect(lines).toContain(`location ~ ${PHP_HANDLER_PATTERN} {`);
     expect(lines).toContain('fastcgi_param SCRIPT_FILENAME $request_filename;');
     expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1.sock;');

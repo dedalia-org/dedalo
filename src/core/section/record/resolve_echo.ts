@@ -1,3 +1,4 @@
+import { isObjectLike } from '../../concepts/guards.ts';
 /**
  * RESOLVE-ONLY relation save: the shared core of every save-shaped request that
  * must NOT persist.
@@ -53,7 +54,7 @@ export function mergeRelationChips(
 	);
 	// The EXPLICIT wipe (save_component.ts `clear`, 2026-08-30): it empties the
 	// BASE, not just the client's page. On a DURABLE temporal instance the base is
-	// the scratch row (readTemporalScratchBase), so ignoring `clear` here would
+	// the scratch row (lockedTemporalScratchBase), so ignoring `clear` here would
 	// resurrect every staged locator on the next save — the same silent no-op the
 	// id-less `remove` used to be on this door.
 	const base = changedData.some((change) => change.action === 'clear') ? [] : currentChips;
@@ -91,7 +92,7 @@ export function currentChipsFromPayload(payload: {
 		: Array.isArray(payload.value)
 			? (payload.value as Record<string, unknown>[])
 			: [];
-	return raw.filter((chip) => chip !== null && typeof chip === 'object');
+	return raw.filter(isObjectLike);
 }
 
 /**

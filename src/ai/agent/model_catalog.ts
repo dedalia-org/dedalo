@@ -12,7 +12,12 @@
  *     Anthropic API call always leaves the box; declaring it "local" is a
  *     config error and is rejected);
  *   - `provider:"openai_compatible"` requires an explicit `egress` — a
- *     deployer must consciously declare an endpoint local;
+ *     deployer must consciously declare an endpoint local — and that
+ *     declaration can only TIGHTEN: the entry's effective egress is decided by
+ *     its endpoint ADDRESS through the one judge (egress_decision.endpointEgress,
+ *     plan Q5.4 / audit P2-8). `egress:"local"` on an address off the premises
+ *     (a vendor URL, a DNS name) is served as "external", so the record-content
+ *     gates apply — a label never makes an off-premises model local;
  *   - `api_key_env` NAMES another env key (read via readEnv at construction);
  *     secrets never live inside the JSON, and `publicModelList()` never
  *     exposes endpoint/api_key_env/provider-native model ids.
@@ -26,6 +31,7 @@
 import { z } from 'zod';
 import { readEnv } from '../../config/env.ts';
 import { DedaloError, type ErrorCode } from '../../core/errors/index.ts';
+import { endpointEgress } from '../egress_decision.ts';
 import { AnthropicProvider, defaultMaxTokens } from './anthropic_provider.ts';
 import type { AgentLlmProvider } from './llm_provider.ts';
 import { OpenAiCompatProvider } from './openai_compat_provider.ts';
@@ -176,9 +182,18 @@ export function agentModelCatalog(env: Env = defaultAgentEnv()): CatalogModel[] 
 				`DEDALO_AGENT_MODELS[${index}]: openai_compatible requires an explicit "egress" ("local" or "external")`,
 			);
 		}
-		models.push({ ...value, egress: value.egress, vision: value.vision ?? false });
+		models.push({
+			...value,
+			egress: effectiveEgress(value.endpoint, value.egress),
+			vision: value.vision ?? false,
+		});
 	}
 	return models;
+}
+
+/** The ADDRESS decides an openai_compatible entry's egress; the declaration may only tighten it. */
+function effectiveEgress(endpoint: string, declared: 'local' | 'external'): 'local' | 'external' {
+	return endpointEgress(endpoint, declared === 'external').offPremises ? 'external' : 'local';
 }
 
 /** The zero-config fallback: Anthropic-only iff a key is configured. */

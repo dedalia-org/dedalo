@@ -286,7 +286,7 @@ describe('the guard: only OUR stamp for THIS instance — anything else refused 
       const entry = host.entries.get(api);
       if (entry) entry.mode = 0o777;
       return api;
-    }, /mode 0777, not 990:0 0755 as provision apply left it — it is not removed/);
+    }, /mode 0777, not 0:0 0755 as provision apply left it — it is not removed/);
     refusedWith((host, v1) => {
       const root = dirname(v1.site?.v1?.var.root as string);
       const entry = host.entries.get(root);

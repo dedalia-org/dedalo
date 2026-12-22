@@ -69,7 +69,9 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2917,4 +2919,159 @@ console.log(JSON.stringify([from, to]));`,
 		release();
 		expect(Date.now() - started).toBeLessThan(5_000);
 	}, 60_000);
+});
+
+// ── one datadir, one server (2026-12-20) ────────────────────────────────────────────
+
+/**
+ * TWO SPELLINGS OF ONE LANE ROOT ARE ONE LANE. A scratch clone whose `../private` is a
+ * symlink to the real one derived its socket from the root AS SPELLED, found nothing
+ * listening there and started a SECOND mariadbd on the same datadir: the two fought over
+ * `ibdata1` ("Unable to lock ./ibdata1 error 35") and every lane on it died (twice on
+ * 2026-12-20). Held here, through the CLI every lane uses, on a lane of this gate's own:
+ *   - the paths a process derives through a symlinked private dir ARE the real ones;
+ *   - started from both spellings, exactly ONE mariadbd serves the real datadir, and the
+ *     second start reused it (same pid, same socket);
+ *   - a server already on the datadir under ANOTHER socket (one a pre-fix checkout
+ *     started) is REFUSED with its pid and its command — never a second server, never a
+ *     kill — and `stop`, from either spelling, ends it.
+ */
+describe('suite MariaDB target — one datadir, one server, whatever the spelling', () => {
+	const lane = `zz_onedatadir_${process.pid}`;
+	const scratch = mkdtempSync(join(tmpdir(), 'dedalo-onedatadir-'));
+	const alias = join(scratch, 'private');
+	const legacy: { pid?: number } = {};
+
+	const cli = (command: string, privateSpelling?: string) => {
+		// The parent's whole env (its DB_NAME is the marked suite database the writers check),
+		// the scratch lane named: childEnv() strips DB_NAME, and the child would re-derive
+		// the APPLICATION database and refuse it.
+		const env: Record<string, string> = {
+			...(process.env as Record<string, string>),
+			DEDALO_TEST_DATABASE: lane,
+		};
+		if (privateSpelling !== undefined) env.DEDALO_PRIVATE_DIR = privateSpelling;
+		const run = Bun.spawnSync(
+			[process.execPath, join(REPO_ROOT, 'scripts', 'ci', 'suite_mariadb.ts'), command],
+			{ cwd: REPO_ROOT, env, stdout: 'pipe', stderr: 'pipe', timeout: 240_000 },
+		);
+		return { code: run.exitCode, out: `${run.stdout.toString()}\n${run.stderr.toString()}` };
+	};
+	/** Every mariadbd whose datadir, resolved, is this lane's real datadir. */
+	const serversOnDatadir = (): { pid: number; command: string }[] => {
+		const lanePaths = suiteMariadbPaths(lane);
+		if (!existsSync(lanePaths.datadir)) return [];
+		const datadir = realpathSync(lanePaths.datadir);
+		const ps = Bun.spawnSync(['ps', '-A', '-ww', '-o', 'pid=,command='], { stdout: 'pipe' });
+		return ps.stdout
+			.toString()
+			.split('\n')
+			.map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
+			.filter((match): match is RegExpExecArray => match !== null)
+			.filter(([, , command]) => /(?:^|\/)mariadbd\s/.test(command as string))
+			.filter(([, , command]) => {
+				const spelled = /(?:^|\s)--datadir=(\S+)/.exec(command as string)?.[1];
+				return spelled !== undefined && existsSync(spelled) && realpathSync(spelled) === datadir;
+			})
+			.map(([, pid, command]) => ({ pid: Number(pid), command: command as string }));
+	};
+
+	beforeAll(() => {
+		symlinkSync(privateDir, alias);
+	});
+
+	afterAll(() => {
+		if (legacy.pid !== undefined)
+			try {
+				process.kill(legacy.pid, 'SIGKILL');
+			} catch {}
+		cli('sweep');
+		rmSync(scratch, { recursive: true, force: true });
+	}, 120_000);
+
+	test('a symlinked private dir derives the REAL lane paths — one socket, one lock, one pid file', () => {
+		const probe = join(scratch, 'paths.ts');
+		writeFileSync(
+			probe,
+			`import { suiteMariadbPaths } from ${JSON.stringify(join(REPO_ROOT, 'test', 'helpers', 'suite_mariadb_env.ts'))};\nconsole.log(JSON.stringify(suiteMariadbPaths(${JSON.stringify(lane)})));\n`,
+		);
+		const run = Bun.spawnSync([process.execPath, probe], {
+			cwd: scratch,
+			env: { ...(childEnv() as Record<string, string>), DEDALO_PRIVATE_DIR: alias },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(run.exitCode, run.stderr.toString()).toBe(0);
+		const viaAlias = JSON.parse(run.stdout.toString());
+		const real = suiteMariadbPaths(lane);
+		expect(viaAlias.root.startsWith(alias)).toBe(false);
+		for (const key of ['root', 'datadir', 'socket', 'lockFile', 'pidFile'] as const)
+			expect(viaAlias[key], key).toBe(real[key]);
+	});
+
+	test('started from BOTH spellings: one mariadbd on the real datadir, the second start reused it', () => {
+		const first = cli('start');
+		expect(first.code, first.out).toBe(0);
+		const running = serversOnDatadir();
+		// Exactly one — never zero (`toEqual([undefined])` would accept an empty list below).
+		expect(running.length, 'one mariadbd on the real datadir').toBe(1);
+		const server = running[0] as { pid: number };
+		const second = cli('start', alias);
+		expect(second.code, second.out).toBe(0);
+		expect(second.out).toContain(`answering on ${suiteMariadbPaths(lane).socket}`);
+		expect(serversOnDatadir().map((each) => each.pid)).toEqual([server.pid]);
+	}, 300_000);
+
+	test('a server on the datadir under ANOTHER socket is refused by name — never a second one, never killed — and `stop` ends it', async () => {
+		// Its own precondition: an installed lane, nothing serving it.
+		if (!existsSync(suiteMariadbPaths(lane).installedStamp)) {
+			const installed = cli('start');
+			expect(installed.code, installed.out).toBe(0);
+		}
+		const stopped = cli('stop');
+		expect(stopped.code, stopped.out).toBe(0);
+		expect(serversOnDatadir()).toEqual([]);
+		// What a pre-fix checkout with a symlinked private dir started: the datadir spelled
+		// through the alias, a socket of its own.
+		const mariadbd = Bun.which('mariadbd', {
+			PATH: `${readEnv('PATH') ?? ''}:/usr/sbin:/usr/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/sbin`,
+		});
+		expect(mariadbd, 'mariadbd').not.toBeNull();
+		const socket = join(scratch, 'legacy.sock');
+		const child = Bun.spawn(
+			[
+				mariadbd as string,
+				'--no-defaults',
+				`--datadir=${join(alias, 'test_mariadb', lane, 'data')}`,
+				`--socket=${socket}`,
+				// the LANE's pid file, through the alias — what a pre-fix checkout wrote
+				`--pid-file=${join(alias, 'test_mariadb', lane, 'mariadbd.pid')}`,
+				`--log-error=${join(scratch, 'legacy.err')}`,
+				'--skip-networking',
+			],
+			{ stdout: 'ignore', stderr: 'ignore' },
+		);
+		legacy.pid = child.pid;
+		const deadline = Date.now() + 60_000;
+		while (!existsSync(socket) && Date.now() < deadline) await Bun.sleep(200);
+		expect(existsSync(socket), 'the legacy server came up').toBe(true);
+
+		for (const spelling of [undefined, alias]) {
+			const refused = cli('start', spelling);
+			expect(refused.code, refused.out).toBe(1);
+			expect(refused.out).toContain(`mariadbd pid ${child.pid} already serves`);
+			expect(refused.out).toContain(`kill ${child.pid}`);
+			expect(serversOnDatadir().map((each) => each.pid)).toEqual([child.pid]);
+		}
+		// The lane's pid file names it and its datadir is ours, spelled through the alias:
+		// it IS the lane's server (isLaneServer resolves the spelling) — status says so.
+		const status = cli('status');
+		expect(JSON.parse(status.out.slice(status.out.indexOf('{'))).running, status.out).toBe(true);
+		const ended = cli('stop', alias);
+		expect(ended.code, ended.out).toBe(0);
+		expect(ended.out).toContain('== suite_mariadb: stopped');
+		await child.exited;
+		legacy.pid = undefined;
+		expect(serversOnDatadir()).toEqual([]);
+	}, 300_000);
 });

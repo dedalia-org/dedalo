@@ -8,6 +8,7 @@ import type { ComponentModel } from '../types.ts';
 export const component_relation_model: ComponentModel = {
 	model: 'component_relation_model',
 	column: 'relation',
+	getData: 'option_list', // direct get_data strategy (types.ts GetDataReadId)
 	render: 'text',
 	// Single-choice in practice: its client class IS component_select's (a
 	// verbatim re-export), which reads only entries[0] — an appended second

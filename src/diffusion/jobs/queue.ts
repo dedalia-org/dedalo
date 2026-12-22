@@ -71,6 +71,8 @@ import {
 	isDedaloError,
 	toFailureRecord,
 } from '../../core/errors/index.ts';
+import { resolveLivePrincipal } from '../../core/security/live_principal.ts';
+import { resolvePrincipal } from '../../core/security/permissions.ts';
 import {
 	assertPublishableElement,
 	EXCLUSION_KEY,
@@ -527,23 +529,23 @@ export async function requestCancel(
 		 RETURNING ${JOB_COLUMNS}`,
 		[clientProcessId, ownerUserId],
 	)) as unknown;
-	const job = normalizeJobRows(rows)[0] ?? null;
-	if (job !== null) {
-		// A QUEUED job has no runner to honor the flag — finalize it here.
-		if (job.state === 'queued') {
+	const matched = normalizeJobRows(rows);
+	if (matched.length === 0) return { cancelled: false, job: null };
+	// SEC7-194: finalize ALL matched queued rows (not only index 0) and notify every running row.
+	for (const row of matched) {
+		if (row.state === 'queued') {
 			await finalizeQueuedJob(
-				job.job_id,
+				row.job_id,
 				'cancelled',
 				failedJobResult(new DedaloError('diffusion.cancelled'), 'Process cancelled by user', {
-					errors: checkpointErrorLines(job.checkpoint),
+					errors: checkpointErrorLines(row.checkpoint),
 				}),
 			);
 		} else {
-			await notifyProgress(job.job_id);
+			await notifyProgress(row.job_id);
 		}
-		return { cancelled: true, job };
 	}
-	return { cancelled: false, job: null };
+	return { cancelled: true, job: matched[0] ?? null };
 }
 
 /** Runner-side check between batches. */
@@ -574,12 +576,8 @@ export async function getOwnedJobById(
 	jobId: string,
 	ownerUserId: number,
 ): Promise<DiffusionJobRow | null> {
-	await ensureDiffusionJobTables();
-	const rows = (await sql.unsafe(
-		`SELECT ${JOB_COLUMNS} FROM "${DIFFUSION_JOBS_TABLE}" WHERE job_id = $1 AND owner_user_id = $2::int`,
-		[jobId, ownerUserId],
-	)) as unknown;
-	return normalizeJobRows(rows)[0] ?? null;
+	const job = await getJobById(jobId);
+	return job !== null && job.owner_user_id === ownerUserId ? job : null;
 }
 
 /**
@@ -795,14 +793,44 @@ const ADMIN_REQUEUE_ATTEMPT_BUDGET = 3;
  * 23505 — refused as the same retryable `diffusion.target_busy` (409) enqueue
  * answers for that conflict, never a raw unique violation (internal.unexpected).
  */
+/**
+ * SEC7-051: a job carrying skip_publication_state_check may only be requeued
+ * while its owner is still active AND global admin (never reviving a demoted
+ * or deactivated admin's bypass flag).
+ */
+async function assertRequeueOwnerAllowed(
+	jobId: string,
+	ownerUserId: number,
+	skipCheck: boolean | null,
+): Promise<void> {
+	if (skipCheck !== true) return;
+	const owner =
+		ownerUserId === -1
+			? await resolvePrincipal(-1)
+			: await resolveLivePrincipal(ownerUserId, 'diffusion.requeue');
+	if (owner.isGlobalAdmin) return;
+	throw new DedaloError('perm.denied', {
+		message: `requeue: job ${jobId} requests skip_publication_state_check, but owner ${ownerUserId} is no longer global admin`,
+		coordinates: { job_id: jobId, user_id: ownerUserId },
+	});
+}
+
 export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow | null> {
 	await ensureDiffusionJobTables();
 	const eligible = (await sql.unsafe(
-		`SELECT spec->>'diffusion_element_tipo' AS element, spec->>'section_tipo' AS section
+		`SELECT owner_user_id,
+		        spec->>'diffusion_element_tipo' AS element,
+		        spec->>'section_tipo' AS section,
+		        (spec->'options'->>'skip_publication_state_check') = 'true' AS skip_check
 		 FROM "${DIFFUSION_JOBS_TABLE}"
 		 WHERE job_id = $1 AND state IN ('failed','cancelled','interrupted')`,
 		[jobId],
-	)) as { element: string | null; section: string | null }[];
+	)) as {
+		owner_user_id: number;
+		element: string | null;
+		section: string | null;
+		skip_check: boolean | null;
+	}[];
 	const target = eligible[0];
 	if (target === undefined) return null;
 	// A spec naming NO element is MALFORMED, not unguarded (re-review LOW-3): no
@@ -815,6 +843,7 @@ export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow
 		});
 	}
 	await assertPublishableElement(target.element);
+	await assertRequeueOwnerAllowed(jobId, target.owner_user_id, target.skip_check);
 	let rows: unknown;
 	try {
 		rows = await sql.unsafe(
@@ -850,6 +879,11 @@ function requeueConflict(error: unknown, element: string, section: string): unkn
 	});
 }
 
+/** The ONE predicate of a purgeable job row ($1 = age in hours): the purge and its dry count. */
+const PURGEABLE_TERMINAL_JOBS = `state IN ('completed','failed','cancelled')
+			  AND finished_at IS NOT NULL
+			  AND finished_at < now() - make_interval(hours => $1)`;
+
 /**
  * Housekeeping: hard-delete terminal jobs (completed|failed|cancelled) finished
  * before the cutoff. Returns the number of rows removed.
@@ -859,15 +893,26 @@ export async function purgeTerminalJobs(olderThanHours: number): Promise<{ purge
 	const rows = (await sql.unsafe(
 		`WITH deleted AS (
 			DELETE FROM "${DIFFUSION_JOBS_TABLE}"
-			WHERE state IN ('completed','failed','cancelled')
-			  AND finished_at IS NOT NULL
-			  AND finished_at < now() - make_interval(hours => $1)
+			WHERE ${PURGEABLE_TERMINAL_JOBS}
 			RETURNING job_id
 		 )
 		 SELECT count(*)::int AS n FROM deleted`,
 		[olderThanHours],
 	)) as { n: number }[];
 	return { purged: rows[0]?.n ?? 0 };
+}
+
+/**
+ * How many job rows `purgeTerminalJobs(olderThanHours)` WOULD delete — the same predicate,
+ * read, never written: the retention dry run's real count (P2-21; it answered 0 unqueried).
+ */
+export async function countPurgeableTerminalJobs(olderThanHours: number): Promise<number> {
+	await ensureDiffusionJobTables();
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM "${DIFFUSION_JOBS_TABLE}" WHERE ${PURGEABLE_TERMINAL_JOBS}`,
+		[olderThanHours],
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
 }
 
 /**

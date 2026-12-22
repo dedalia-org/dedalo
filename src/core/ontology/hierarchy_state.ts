@@ -1,3 +1,4 @@
+import { isObjectLike } from '../concepts/guards.ts';
 /**
  * HIERARCHY STATE — the single source of truth for "is this hierarchy usable?",
  * and the single writer that makes it so.
@@ -229,11 +230,7 @@ const locator = (row: RegistryRow | null, tipo: string): Record<string, unknown>
 /** EVERY stored locator of a relation key (a root key may hold several — OX4-03). */
 const locators = (row: RegistryRow | null, tipo: string): Record<string, unknown>[] => {
 	const items = row?.relation?.[tipo];
-	return Array.isArray(items)
-		? items.filter(
-				(item): item is Record<string, unknown> => item !== null && typeof item === 'object',
-			)
-		: [];
+	return Array.isArray(items) ? items.filter(isObjectLike) : [];
 };
 
 /**

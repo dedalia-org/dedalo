@@ -43,8 +43,10 @@
  */
 
 import { config } from '../../config/config.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import type { DedaloError } from '../errors/index.ts';
 import type { PublicationHostServer } from '../media/publication_host_rules.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import { pairCommand } from './pair_command.ts';
 import { publicationHostFingerprint, publicationHostFingerprintMatches } from './pairing.ts';
 import {
@@ -212,7 +214,7 @@ export interface RulesMapApplied {
  * `<version>_<digest7>-unreleased`); host_status shapes agent-reported ids by it.
  */
 export const AGENT_RELEASE_ID = ANY_RELEASE_ID;
-const SHA256_HEX = /^[0-9a-f]{64}$/;
+const SHA256_HEX = NAME_GRAMMARS.sha256Hex;
 /**
  * The agent's actor rule (1-200, no control characters) narrowed to what an HTTP header
  * value can carry as-is: printable Latin-1. A wider name would make fetch throw an untyped
@@ -422,10 +424,6 @@ function parseJson(text: string): unknown {
 	}
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 async function publishedFingerprint(host: PublicationHostRecord): Promise<unknown> {
 	const res = await agentRequest(
 		host,
@@ -446,7 +444,7 @@ async function publishedFingerprint(host: PublicationHostRecord): Promise<unknow
 		});
 	}
 	const body = parseJson(res.text);
-	return isRecord(body) ? body[AGENT_PAIRING_FIELD] : undefined;
+	return isJsonObject(body) ? body[AGENT_PAIRING_FIELD] : undefined;
 }
 
 /** A LIVE proof; returns the token it proved. Records success, forgets on any failure. */
@@ -601,15 +599,15 @@ function isProbeWebAccess(value: Record<string, unknown>): boolean {
 }
 
 export function isMediaProbe(value: unknown): value is MediaProbe {
-	return isRecord(value) && isProbeHead(value) && isProbeTail(value) && isProbeWebAccess(value);
+	return isJsonObject(value) && isProbeHead(value) && isProbeTail(value) && isProbeWebAccess(value);
 }
 
 function isApiSlot(value: unknown): boolean {
-	return isRecord(value) && isNullableString(value.current) && isNullableString(value.previous);
+	return isJsonObject(value) && isNullableString(value.current) && isNullableString(value.previous);
 }
 
 function isApis(value: unknown): boolean {
-	return isRecord(value) && isApiSlot(value.v1) && isApiSlot(value.v2);
+	return isJsonObject(value) && isApiSlot(value.v1) && isApiSlot(value.v2);
 }
 
 /** The two shapes a host can serve, in report order (AgentStatus.served_apis). */
@@ -641,14 +639,14 @@ function isManagedMap(value: Record<string, unknown>): boolean {
 /** `rules.map`: absent (an older agent), null (apache), {managed:false}, or the managed shape. */
 export function isRulesMap(value: unknown): value is AgentRulesMap | undefined {
 	if (value === undefined || value === null) return true;
-	if (!isRecord(value)) return false;
+	if (!isJsonObject(value)) return false;
 	if (value.managed === false) return true;
 	return value.managed === true && isManagedMap(value);
 }
 
 function isRules(value: unknown): boolean {
 	return (
-		isRecord(value) &&
+		isJsonObject(value) &&
 		typeof value.server === 'string' &&
 		isNullableString(value.hash) &&
 		isRulesMap(value.map)
@@ -656,7 +654,7 @@ function isRules(value: unknown): boolean {
 }
 
 function isDisk(value: unknown): boolean {
-	return isRecord(value) && Number.isSafeInteger(value.state_root_free_bytes);
+	return isJsonObject(value) && Number.isSafeInteger(value.state_root_free_bytes);
 }
 
 function isStatusIdentity(value: Record<string, unknown>): boolean {
@@ -679,12 +677,12 @@ function isStatusState(value: Record<string, unknown>): boolean {
 }
 
 export function isAgentStatus(value: unknown): value is AgentStatus {
-	return isRecord(value) && isStatusIdentity(value) && isStatusState(value);
+	return isJsonObject(value) && isStatusIdentity(value) && isStatusState(value);
 }
 
 function isInstallResult(value: unknown): value is InstallResult {
 	return (
-		isRecord(value) &&
+		isJsonObject(value) &&
 		APIS.has(String(value.api)) &&
 		isNullableString(value.from) &&
 		typeof value.to === 'string' &&
@@ -694,12 +692,12 @@ function isInstallResult(value: unknown): value is InstallResult {
 }
 
 function isRulesApplied(value: unknown): value is { hash: string; reloaded: true } {
-	return isRecord(value) && typeof value.hash === 'string' && value.reloaded === true;
+	return isJsonObject(value) && typeof value.hash === 'string' && value.reloaded === true;
 }
 
 function isMapApplied(value: unknown): value is RulesMapApplied {
 	return (
-		isRecord(value) &&
+		isJsonObject(value) &&
 		typeof value.hash === 'string' &&
 		isSha256Hex(value.host_hash) &&
 		isPositiveCount(value.contributions) &&
@@ -716,7 +714,7 @@ function isPositiveCount(value: unknown): value is number {
 }
 
 function isSwap(value: unknown): value is { from: string; to: string } {
-	return isRecord(value) && typeof value.from === 'string' && typeof value.to === 'string';
+	return isJsonObject(value) && typeof value.from === 'string' && typeof value.to === 'string';
 }
 
 // ── the §6 commands ──────────────────────────────────────────────────────────────────
@@ -886,7 +884,7 @@ async function cancelled<T>(body: ReadableStream<Uint8Array>, check: () => T): P
 }
 
 function isPutResult(value: unknown): value is { path: string; sha256: string } {
-	return isRecord(value) && typeof value.path === 'string' && typeof value.sha256 === 'string';
+	return isJsonObject(value) && typeof value.path === 'string' && typeof value.sha256 === 'string';
 }
 
 /** One path the agent could not delete (its copy.ts noteDeleteFailure): an errno code or `escapes_root`. */
@@ -903,12 +901,12 @@ export interface MediaDeleteResult {
 }
 
 function isDeleteFailure(value: unknown): value is MediaDeleteFailure {
-	return isRecord(value) && typeof value.path === 'string' && typeof value.error === 'string';
+	return isJsonObject(value) && typeof value.path === 'string' && typeof value.error === 'string';
 }
 
 function isDeleteResult(value: unknown): value is MediaDeleteResult {
 	return (
-		isRecord(value) &&
+		isJsonObject(value) &&
 		isStringList(value.deleted) &&
 		isStringList(value.absent) &&
 		Array.isArray(value.failed) &&
@@ -917,7 +915,9 @@ function isDeleteResult(value: unknown): value is MediaDeleteResult {
 }
 
 function isMarkResult(value: unknown): value is { key: string; published: boolean } {
-	return isRecord(value) && typeof value.key === 'string' && typeof value.published === 'boolean';
+	return (
+		isJsonObject(value) && typeof value.key === 'string' && typeof value.published === 'boolean'
+	);
 }
 
 /** media.put: the file lands on the agent only while its `pub/<key>` marker exists there. */
@@ -1074,7 +1074,7 @@ function manifestFailure(hostName: string, detail: string): DedaloError {
 
 function isManifestEntry(value: unknown): value is MediaManifestEntry {
 	return (
-		isRecord(value) &&
+		isJsonObject(value) &&
 		typeof value.path === 'string' &&
 		typeof value.size === 'number' &&
 		typeof value.sha256 === 'string'
@@ -1100,7 +1100,7 @@ export function parseMediaManifestPage(
 	body: unknown,
 	hostName: string = UNNAMED_HOST,
 ): MediaManifestPage {
-	const page = isRecord(body) && manifestShapeOk(body) ? body : null;
+	const page = isJsonObject(body) && manifestShapeOk(body) ? body : null;
 	const next = manifestNext(page?.next);
 	if (page === null || next === undefined) {
 		throw manifestFailure(hostName, 'the page is not {entries, irregular, next}');
@@ -1280,7 +1280,7 @@ export function parseMediaMarkersPage(
 	body: unknown,
 	hostName: string = UNNAMED_HOST,
 ): MediaMarkersPage {
-	const page = isRecord(body) && isStringList(body.markers) ? body : null;
+	const page = isJsonObject(body) && isStringList(body.markers) ? body : null;
 	const next = markersNext(page?.next);
 	if (page === null || next === undefined) {
 		throw markersFailure(hostName, 'the page is not {markers, next}');

@@ -249,7 +249,7 @@ function recorder(): { calls: string[]; run: () => Promise<PostRestoreReport> } 
 		calls,
 		run: async () => {
 			calls.push(await fingerprint(TARGET));
-			return { steps: [], held: [], failed: [] };
+			return { steps: [], held: [], failed: [], deferred: [] };
 		},
 	};
 }
@@ -619,7 +619,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			expect(restored.pg_restore.args).toContain('--single-transaction');
 			expect(restored.pg_restore.args).toContain('--exit-on-error');
 			expect(restored.pg_restore.args).toContain('--no-owner');
-			expect(restored.reconcile).toEqual({ steps: [], held: [], failed: [] });
+			expect(restored.reconcile).toEqual({ steps: [], held: [], failed: [], deferred: [] });
 			const journal = JSON.parse(readFileSync(join(JOURNAL_DIR, `${stamp}.json`), 'utf8'));
 			expect(journal).toEqual(JSON.parse(JSON.stringify(restored)));
 			expect(journal.target).toBe(TARGET);

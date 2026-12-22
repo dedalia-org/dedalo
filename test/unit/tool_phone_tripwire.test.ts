@@ -14,7 +14,7 @@
  *     PHONE_CASES / NOT_YET_PHONE / HIDDEN_BY_CAPABILITY
  *     (test/helpers/tool_phone_ratchet.ts); no stale name. A new tool lands in
  *     NOT_YET_PHONE with a reason, never silently.
- *  1b. CAPABILITY COHERENCE (src/ai/capabilities.ts, the engine's own
+ *  1b. CAPABILITY COHERENCE (src/ai/api/capabilities.ts, the engine's own
  *     aiCapabilities() run in a child with PHONE_RUN_ENV in its process env):
  *     every PHONE_CASES tool is OFFERED under the run's pinned PHONE_RUN_ENV (a probe never depends on
  *     the machine's .env), every HIDDEN_BY_CAPABILITY tool is gated by its named
@@ -35,7 +35,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type AiCapabilities, toolOfferedByCapabilities } from '../../src/ai/capabilities.ts';
+import { type AiCapabilities, toolOfferedByCapabilities } from '../../src/ai/api/capabilities.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
 import { PAGE_PHONE_CASES, PAGE_PHONE_EXEMPT } from '../helpers/page_phone_ratchet.ts';
 import { isGrantOnlyTool } from '../helpers/tool_directory_corpus.ts';
@@ -140,8 +140,8 @@ describe('tool phone ratchet vs AI capabilities', () => {
 	 */
 	function capabilitiesInChild(env: Readonly<Record<string, string>>): AiCapabilities {
 		const script = `
-			const m = await import(${JSON.stringify(join(REPO_ROOT, 'src', 'ai', 'capabilities.ts'))});
-			console.log(JSON.stringify(m.aiCapabilities()));
+			const m = await import(${JSON.stringify(join(REPO_ROOT, 'src', 'ai', 'api', 'capabilities.ts'))});
+			console.log(JSON.stringify(await m.aiCapabilities()));
 		`;
 		const child = Bun.spawnSync(['bun', '-e', script], {
 			cwd: REPO_ROOT,

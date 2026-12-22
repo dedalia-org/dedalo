@@ -63,7 +63,11 @@ import {
 import type { ComponentModel, ImportAppendPolicy } from '../../src/core/components/types.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getComponentModelNodeRules } from '../../src/core/ontology/resolver.ts';
-import { DATALIST_SOURCE_IMPLEMENTATIONS } from '../../src/core/relations/datalist.ts';
+import {
+	DATALIST_SOURCE_IMPLEMENTATIONS,
+	FILTER_FAMILY_MODELS,
+} from '../../src/core/relations/datalist.ts';
+import { SELECT_FAMILY_MODELS } from '../../src/core/relations/models/select_family.ts';
 import { TARGET_SOURCE_IMPLEMENTATIONS } from '../../src/core/relations/request_config/target_sources.ts';
 import { IMPORT_CONFORM } from '../../src/core/tools/import_conform.ts';
 import { VALUE_PROPERTY_MODELS } from '../../src/core/tools/import_data.ts';
@@ -331,6 +335,44 @@ function isCanonical(descriptor: { alias?: string }): boolean {
 	return descriptor.alias === undefined;
 }
 
+/**
+ * Everything wrong with the `getData` facet over a descriptor list (empty = green):
+ * presence on exactly the canonical relation-column models, and each family's
+ * agreement with the sets the other doors key on.
+ */
+function getDataFacetProblems(list: readonly ComponentModel[]): string[] {
+	const problems: string[] = [];
+	const optionFamily = new Set([...SELECT_FAMILY_MODELS, ...FILTER_FAMILY_MODELS]);
+	for (const descriptor of list) {
+		const { model, getData } = descriptor;
+		if (!isCanonical(descriptor)) {
+			if (getData !== undefined)
+				problems.push(`${model}: getData on an alias stub (it follows its target)`);
+			continue;
+		}
+		if (descriptor.column !== 'relation') {
+			if (getData !== undefined)
+				problems.push(`${model}: getData on a non-relation model (literal by its column)`);
+			continue;
+		}
+		if (getData === undefined) {
+			problems.push(`${model}: relation-column model declares no getData (types.ts GetDataReadId)`);
+			continue;
+		}
+		const expected: Record<string, boolean> = {
+			option_list: optionFamily.has(model),
+			relation_index: descriptor.resolveData === 'relation_index',
+			computed_children: descriptor.resolveData === 'relation_children',
+			paired_frame: model === 'component_dataframe',
+		};
+		const implied = Object.keys(expected).filter((family) => expected[family]);
+		const want = implied.length === 0 ? 'paged_portal' : implied.join('|');
+		if (want !== getData)
+			problems.push(`${model}: getData '${getData}' but the engine treats it as '${want}'`);
+	}
+	return problems;
+}
+
 describe('descriptor completeness (S2-26 tripwire)', () => {
 	const descriptors = allComponentModels();
 
@@ -526,6 +568,38 @@ describe('descriptor completeness (S2-26 tripwire)', () => {
 				`${descriptor.model}: forbidsAddButton on non-relation model`,
 			).toBeUndefined();
 		}
+	});
+
+	/**
+	 * THE DIRECT get_data STRATEGY FACET (plan Q3.5): section/read.ts dispatches a
+	 * component get_data through GET_DATA_READS keyed by `getData`, and throws for
+	 * a relation model that declares none — so every canonical relation-column
+	 * model declares one, nothing else does, and each family agrees with the
+	 * sets the OTHER doors key on (the section read's resolver, the save echo's
+	 * datalist families), so the get_data family of a model can never drift from
+	 * how the rest of the engine treats it.
+	 */
+	test('every canonical relation-column model declares its get_data strategy, coherent with the other doors', () => {
+		expect(getDataFacetProblems(descriptors)).toEqual([]);
+	});
+
+	test('positive controls: a relation model WITHOUT getData, a literal model WITH one, and an option-list drift all redden', () => {
+		const without = descriptors.map((d) =>
+			d.model === 'component_portal' ? { ...d, getData: undefined } : d,
+		);
+		expect(getDataFacetProblems(without)).toEqual([
+			expect.stringContaining('component_portal: relation-column model declares no getData'),
+		]);
+		const literal = descriptors.map((d) =>
+			d.model === 'component_input_text' ? { ...d, getData: 'paged_portal' as const } : d,
+		);
+		expect(getDataFacetProblems(literal)).toEqual([
+			expect.stringContaining('component_input_text: getData on a non-relation'),
+		]);
+		const drifted = descriptors.map((d) =>
+			d.model === 'component_select' ? { ...d, getData: 'paged_portal' as const } : d,
+		);
+		expect(getDataFacetProblems(drifted).join('\n')).toContain('component_select');
 	});
 
 	test('forbidsAddButton is declared by exactly the PHP oracle set (canonical only)', () => {

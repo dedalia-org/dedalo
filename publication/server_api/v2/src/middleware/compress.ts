@@ -17,7 +17,13 @@
  * compressed or buffered here: it is passed through as the stream it is.
  */
 
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
+import { TimeoutError } from '../errors';
+import { remainingRequestMs, untilRequestDeadline } from '../security/request-deadline';
 import { appendVary } from './vary';
+
+const gzipAsync = promisify(gzip);
 
 // Under a kilobyte, gzip spends CPU and a header to save little or nothing.
 const MIN_SIZE = 1024;
@@ -32,15 +38,19 @@ function isBufferable(contentType: string): boolean {
   return contentType.includes('application/json') || contentType.includes('text/');
 }
 
-export function withCompression(handler: (req: Request) => Promise<Response>): (req: Request) => Promise<Response> {
+export function withCompression(
+  handler: (req: Request) => Promise<Response>,
+  compress: (data: Uint8Array) => Promise<Uint8Array> = async (data) =>
+    new Uint8Array(await gzipAsync(data)),
+): (req: Request) => Promise<Response> {
   return async (req: Request) => {
     const res = await handler(req);
 
     const acceptEncoding = req.headers.get('accept-encoding') || '';
     const contentType = res.headers.get('content-type') || '';
 
-    // 204/304 have no body by definition
-    if (res.status === 204 || res.status === 304) {
+    // 204/304 have no body by definition; precompressed assets stay as-is (SEC7-045/047).
+    if (res.status === 204 || res.status === 304 || res.headers.has('content-encoding')) {
       return res;
     }
 
@@ -61,7 +71,16 @@ export function withCompression(handler: (req: Request) => Promise<Response>): (
     // Compression is negotiated, never assumed: a client that does not advertise gzip
     // (plain curl, say) gets the identity bytes back below.
     if (acceptEncoding.includes('gzip')) {
-      const compressed = Bun.gzipSync(new Uint8Array(body));
+      const remaining = remainingRequestMs();
+      if (remaining !== null && remaining <= 0) {
+        throw new TimeoutError('Request timed out before compressing response');
+      }
+      const compressed = await untilRequestDeadline(
+        compress(new Uint8Array(body)),
+        () => {
+          throw new TimeoutError('Request timed out while compressing response');
+        },
+      );
       const headers = new Headers(res.headers);
       headers.set('Content-Encoding', 'gzip');
       // Append, never set: the inner http-cache layer may already name X-API-Key (RCD-29).

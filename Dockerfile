@@ -158,6 +158,7 @@ ENV DEDALO_PRIVATE_DIR=/private
 # volume copies this mode up on first use. Gate: install_stack_steps_native.
 RUN mkdir -p /private /srv/dedalo/media /srv/dedalo/client /run/dedalo /backups \
  && chown -R bun:bun /private /srv/dedalo/media /srv/dedalo/client /run/dedalo /backups \
+ && chmod 0700 /private \
  && chmod 0750 /srv/dedalo/media
 
 # --- Application -------------------------------------------------------------
@@ -203,7 +204,7 @@ COPY scripts ./scripts
 COPY src ./src
 COPY tools ./tools
 COPY vendor ./vendor
-COPY .bun-sha256 .bun-sha256-darwin .bun-version .dockerignore .gitattributes .gitignore .gitleaks.toml AGENTS.md Dockerfile License.md README.md SECURITY.md biome.jsonc bun.lock bunfig.toml cliff.toml docker-compose.simple.yml docker-compose.yml install.sh mkdocs.yml package.json tsconfig.json ./
+COPY .bun-sha256 .bun-sha256-darwin .bun-version .dockerignore .gitattributes .gitignore .gitleaks.toml AGENTS.md Dockerfile License.md README.md SECURITY.md biome.jsonc bun.lock bunfig.toml cliff.toml docker-compose.simple.yml docker-compose.yml install.sh knip.jsonc mkdocs.yml package.json tsconfig.json ./
 # <<< BUILD-CONTEXT ALLOWLIST <<<
 
 # --- Release provenance (src/core/update/install_stamp.ts) ------------------
@@ -257,9 +258,11 @@ EXPOSE 3600
 # rewrote ../private/.env and restarted the process). Named volumes bound that in the shipped stacks; a bind-mounted
 # /private — which the comments in this file contemplate — is where it bites.
 #
-# The socket now gets its 0666 explicitly, from the one place that knows which
-# file it is (src/server.ts, right after Bun.serve). Everything else inherits a
-# umask that does not hand the world a writable private directory.
+# The socket now gets its mode explicitly, from the one place that knows which
+# file it is (src/server.ts, right after Bun.serve): 0660 since P2-1 (2026-12-20)
+# — owner + group, never world; the nginx container joins the engine account's
+# group (gid 1000) to reach it. Everything else inherits a umask that does not
+# hand the world a writable private directory.
 ENTRYPOINT ["/bin/sh", "-c", "umask 0027; exec \"$@\"", "--"]
 CMD ["bun", "run", "src/server.ts"]
 

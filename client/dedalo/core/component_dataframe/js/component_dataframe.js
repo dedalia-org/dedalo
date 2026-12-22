@@ -14,9 +14,9 @@
 * On the client (this module) it is an **alias** of `component_portal` plus two
 * dataframe-specific prototype methods bolted on afterwards:
 *
-*   - `create_new_section`  — creates a new target frame record and saves the pairing
-*                             locator on the current section, obeying the save-then-attach
-*                             single-writer rule.
+*   - `create_new_section`  — creates a new target frame record and its pairing locator
+*                             in ONE save (one server transaction), obeying the
+*                             save-then-attach single-writer rule.
 *   - `get_rating`          — resolves the rating value for the first entry of this slot
 *                             against the `role:"rating"` ddo defined in the `hide` ddo_map
 *                             of the slot's request_config.
@@ -37,11 +37,13 @@
 
 // imports
 	import {component_portal} from '../../component_portal/js/component_portal.js'
-	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
-	import {DATAFRAME_TYPE} from '../../component_common/js/dataframe.js'
-	import {same_section_id} from '../../common/js/utils/index.js'
-	import {response_data} from '../../common/js/api_error.js'
+	import {clone, same_section_id} from '../../common/js/utils/index.js'
+	import {create_source} from '../../common/js/common.js'
+	import {
+		is_earlier_creation, is_in_flight_creation, refresh_after_settle, request_once
+	} from '../../common/js/unknown_outcome.js'
+	import {client_skipped, request_failed, sent_nothing} from '../../common/js/api_error.js'
+	import {handle_api_error} from '../../common/js/error_dispatch.js'
 
 
 
@@ -57,52 +59,52 @@
 
 /**
 * CREATE_NEW_SECTION
-* Creates a new target frame record in the ontology-defined frame section and
-* saves the pairing locator on the current main component, binding the new record
-* to the caller's current data item.
+* Creates a new target frame record in the ontology-defined frame section AND its
+* pairing locator on this slot — in ONE save, so ONE server transaction (P1-3).
 *
 * **Save-then-attach rule (single-writer, I3).**
 * Pairing locators use the item's server-minted `id` as the pairing key (`id_key`).
 * Those ids exist only after the main component's data has been persisted.  If the
 * caller has unsaved changes (pending `changed_data`) this method saves them first,
-* then returns `false` to abort the current attach.  The save triggers a component
+* then SKIPS the attach (`caller_saved_first`).  The save triggers a component
 * refresh which re-renders the dataframe buttons with the real server-minted item
 * ids, so the user can repeat the action on the correctly keyed button.
 *
-* **Flow:**
-*  1. Check caller for unsaved changes; if found, save + refresh + return false.
-*  2. Issue a `create` RQO to the server for `target_section_tipo`; the server mints
-*     a new section_id and returns it in `api_response.result`.
-*  3. Build a pairing locator of type `DATAFRAME_TYPE` with the new section_id and
-*     the caller's `id_key` / `main_component_tipo`.
-*  4. Wrap the locator in a `changed_data` insert action and call `change_value()` to
-*     persist the locator and refresh the component.
+* **One save, no orphan (P1-3, WC-2026-12-20-dataframe-new-frame-one-save).** The
+* save sends `add_new_element` with the slot's `caller_dataframe` (common.js
+* create_source): the server creates the record and stores its frame locator
+* (forced dd490, id_key + main_component_tipo from caller_dataframe) inside the
+* save's transaction. A refused pairing — invalid caller context, the per-item cap,
+* the create gate — creates NOTHING. It used to be two requests (`create`, then an
+* `insert` save), and a refused second one left the record unpaired and opened
+* the editor on it.
+*
+* **A creation, not an edit.** Like component_portal.add_new_element it is sent
+* ONCE through request_once (RCY-288), never through save(): a failed save keeps
+* its edit to resend (failed_changed_data), and a resent add_new_element would
+* create a second record. An unknown outcome is HELD by request_once and the next
+* gesture on the same main item replays it (skip `earlier_creation`, the slot
+* re-read); a double click shares the running one (skip `in_flight_creation`).
 *
 * The target section tipo is read from `self.request_config_object.sqo.section_tipo[0].tipo`,
-* i.e. the first section tipo declared in the slot node's `source.request_config`.
+* i.e. the first section tipo declared in the slot node's `source.request_config`;
+* the server checks it is a declared target of this slot.
 *
-* @param {Object} options                         - Method options bag.
-* @param {Object} options.data                    - Caller context data (pairing keys for the frame).
-* @param {string} options.data.section_id         - `section_id` of the main record (host section).
-* @param {string} options.data.section_tipo       - `section_tipo` of the main record.
-* @param {string|number} options.data.id_key       - Pairing key: the stable server-minted item id of the main component entry being framed.
-* @param {string} options.data.main_component_tipo - `tipo` of the main component being framed.
-* @param {Array|null} options.data.value          - Current locator value (unused here; reserved for callers that pass it for context).
-* @returns {Promise<Object|boolean>} The `api_response` from `change_value()` on success,
-*   `false` if pending changes were saved first (re-render required) or if the server
-*   did not return a positive `result` (section creation failed).
+* @param {Object} options - Method options bag.
+* @param {Object} [options.data] - The caller's pairing keys (`id_key`,
+*   `main_component_tipo`): informational — the server stamps the pairing from
+*   this instance's `caller_dataframe`, never from the payload.
+* @returns {Promise<Object>} ALWAYS an envelope (Q8.1): the save's success envelope
+*   (data.created_section_id = the new frame record); a skip (`caller_saved_first`,
+*   `earlier_creation`, `in_flight_creation`); or the save's failure. Open the
+*   editor only on `!request_failed && !request_skipped`.
 */
 component_dataframe.prototype.create_new_section = async function(options) {
 
 	const self = this
 
-	const data = options.data || {}
-
-	// save-then-attach (single-writer rule, I3): the pairing key must be a
-	// server-minted item id. If the caller (main component) has pending
-	// unsaved changes, persist them first and abort this attach: the refresh
-	// re-renders the dataframe buttons paired with the real ids, so the user
-	// action is repeated on a correctly-keyed button.
+	// Save-then-attach: flush the caller's pending changes first (they mint the
+	// item ids the pairing needs), then skip — see the rule above.
 	const caller = self.caller
 	if (caller?.data?.changed_data?.length) {
 		await caller.change_value({
@@ -110,62 +112,57 @@ component_dataframe.prototype.create_new_section = async function(options) {
 			refresh			: true
 		})
 		console.warn('create_new_section: caller pending changes were saved first; attach aborted (re-rendered with real item ids). Repeat the action.')
-		return false
+		return client_skipped('caller_saved_first')
 	}
 
 	const target_section_tipo = self.request_config_object.sqo.section_tipo[0].tipo
 
-	// data_manager. create new section
-	const rqo = {
-		action	: 'create',
-		source	: {
-			section_tipo : target_section_tipo
+	// ONE save: the record and its frame locator commit together, or neither does.
+	const data = clone(self.data || {})
+	data.changed_data = [{
+		action	: 'add_new_element',
+		id		: null,
+		value	: target_section_tipo
+	}]
+	const api_response = await request_once(
+		'dataframe.add_new_element|' + self.id_base + '|' + String(options?.data?.id_key),
+		{
+			body	: {
+				action	: 'save',
+				source	: create_source(self, null),
+				data	: data
+			},
+			// the automatic settle found the frame a lost answer had created
+			on_settled	: () => refresh_after_settle(self)
 		}
+	)
+	// a double click: the first gesture creates and opens it
+	if (is_in_flight_creation(api_response)) {
+		return client_skipped('in_flight_creation')
 	}
-	// ONCE (RCY-288): an unknown-outcome creation is replayed, never re-run
-	const api_response = await request_once('dataframe.create|' + self.id_base + '|' + String(data.id_key), {
-		body : rqo
-	})
-
-	// if the server response is OK, it will send the new section_id — unless it
-	// is the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+	if (request_failed(api_response)) {
+		// a SERVER refusal (perm.denied, request.invalid_source, the frame cap …):
+		// ONE toast, nothing opened — as the portal's add_new_element. The page
+		// listener dispatches it page_scope:false with no wrapper, which for a
+		// page-panel code (perm.* → no_access_page) draws NOTHING; a code the
+		// policy already toasts hits deduped_toast. A local outcome sent nothing
+		// and has no server message to show.
+		if (!sent_nothing(api_response)) {
+			await handle_api_error(api_response.error, {wrapper: null})
+		}
+		return api_response
+	}
+	// the HELD earlier creation (RCY-288): its datum is the slot as it stood then —
+	// re-read the current state; this gesture created nothing
 	if (is_earlier_creation(api_response)) {
-		return false
+		await self.refresh({destroy : false, build_autoload : true})
+		return client_skipped('earlier_creation')
 	}
-	const section_id = response_data(api_response)
-	if (section_id && section_id>0) {
-
-		// Build the pairing locator. `DATAFRAME_TYPE` ('dd490') is the positive marker
-		// that distinguishes this entry from ordinary portal relation locators in the
-		// same `relations` bag. `from_component_tipo` is the dataframe slot's own tipo
-		// (self.tipo); `main_component_tipo` is the component that owns the item being
-		// framed; `id_key` is the stable main-item id used as the pairing key (unified
-		// contract — section_id_key/section_tipo_key are no longer written on new frames).
-		const locator = {
-			type				: DATAFRAME_TYPE,
-			section_tipo		: target_section_tipo,
-			section_id			: section_id,
-			id_key				: data.id_key,
-			main_component_tipo	: data.main_component_tipo,
-			from_component_tipo	: self.tipo
-		}
-
-		// Wrap the locator in the standard change-data envelope and persist.
-		// `id: null` because the locator is new — the server assigns it an id.
-		// `Object.freeze` prevents accidental mutation of the pending item before
-		// change_value processes it.
-		const changed_data = [Object.freeze({
-			action	: 'insert',
-			id		: null,
-			value	: locator
-		})]
-		const response = await self.change_value({
-			changed_data	: changed_data,
-			refresh			: true
-		})
-
-		return response
-	}
+	await self.refresh({
+		destroy				: false,
+		build_autoload		: true,
+		tmp_api_response	: api_response
+	})
 
 	return api_response
 }//end  create_new_section

@@ -4,7 +4,7 @@
  * Ported from the reference implementation `src/ai/rag2/src/types.ts` (Brick 1).
  * These are the richer chunk/candidate/embedding shapes the whole pipeline
  * converges on as later bricks land (indexer, fusion, ask, multimodal). The
- * initial `vector_store.ts` still uses its own snake-cased `RagChunk`/`RagHit`;
+ * initial `vector_store.ts` still uses its own snake-cased `RagHit`;
  * Brick 2 migrates the store onto `EmbeddingRow`/`Candidate`.
  */
 

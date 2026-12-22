@@ -57,6 +57,7 @@ import {
 	numberFormatOf,
 } from '../../components/component_number/number_format.ts';
 import { getComponentModel, getRenderClass } from '../../components/registry.ts';
+import { isJsonObject } from '../../concepts/guards.ts';
 import { mediaTypeOf } from '../../concepts/media.ts';
 import { DedaloError, isDedaloError } from '../../errors/index.ts';
 import { assertMediaItemShapes } from '../../media/item_shape.ts';
@@ -211,6 +212,7 @@ export async function judgeReplayedValue(
 	try {
 		return await gateReplayedValue(model, componentTipo, value);
 	} catch (error) {
+		// swallow:probe typed gate refusal leaves recorded value for comparison only
 		if (isDedaloError(error)) return value;
 		throw error;
 	}
@@ -301,7 +303,7 @@ async function gateReplayedColumn(
 	keys: unknown,
 	refusals: DedaloError[] | undefined,
 ): Promise<unknown> {
-	if (!isKeyMap(keys)) return keys;
+	if (!isJsonObject(keys)) return keys;
 	const gated: Record<string, unknown> = {};
 	for (const [tipo, value] of Object.entries(keys)) {
 		const model = await componentStoredIn(column, tipo);
@@ -315,10 +317,6 @@ async function gateReplayedColumn(
 }
 
 /** A column image that is a key → value map (never null, a scalar or an array). */
-function isKeyMap(keys: unknown): keys is Record<string, unknown> {
-	return keys !== null && typeof keys === 'object' && !Array.isArray(keys);
-}
-
 /** The model of `tipo` when it is a component whose values live in `column`; else null. */
 async function componentStoredIn(column: string, tipo: string): Promise<string | null> {
 	const model = await getModelByTipo(tipo);

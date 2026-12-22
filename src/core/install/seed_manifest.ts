@@ -4,14 +4,18 @@
  *
  * It answers, for a committed seed, the three questions a binary blob cannot:
  *  - is this the file the compiler wrote? (`seed.sha256`)
- *  - was it compiled from the sources in this checkout? (`sources`: one sha256
- *    per source file — schema, migrations, ontology release, langs, registry,
- *    scaffold, the compiler's own three files — plus `engine_version` and
- *    `rules_digest`). HONEST LIMIT: the engine code the compile child runs
- *    (parser, ontology writers, record creation…) is NOT fingerprinted here —
- *    an edit there that changes the output is caught by seed_build_native's
- *    REPRODUCIBLE leg (a fresh compile's content digest vs this manifest), on
- *    the DB tier, not by the hermetic tripwire.
+ *  - was it compiled from the DATA in this checkout? (`sources`: one sha256 per
+ *    data file the compiler reads — its declared inputs in seed_sources.ts
+ *    (schema, migrations, ontology release, langs, registry, scaffold) and every
+ *    DATA module its import closure imports (db_pg_definitions.json, the update
+ *    catalog…), DERIVED by `compilerClosure`, never a hand list — plus
+ *    `engine_version` and `rules_digest`). The hermetic tripwire reds on any drift.
+ *  - what CODE was it last proven against? (`code_closure`: the digest and file
+ *    list of the compiler's import closure — ~600 engine files). DIAGNOSTICS ONLY
+ *    (P2-18 ruling B, 2026-12-20): a seed is stale when REBUILDING it gives other
+ *    bytes, not when a file of the closure changed. The authority for code drift
+ *    is seed_build_native's REPRODUCIBLE leg (`reproducibleFindings`): every DB-tier
+ *    run compiles HEAD and compares its content to the committed seed.
  *  - what does it contain? (`tables`: COPY rows per table; `seed.content_sha256`:
  *    the dump with pg_dump's per-run noise removed — equal across machines)
  * and records what proved it (`verified`: the fresh-install checks).
@@ -21,11 +25,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { projectRoot } from '../../config/env.ts';
+import { DedaloError } from '../errors/index.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import {
 	ONTOLOGY_RELEASE_DIR,
@@ -39,7 +44,7 @@ import {
 	SEED_SHIPPED_TABLES,
 } from './seed_sources.ts';
 
-export const SEED_MANIFEST_FORMAT = 1;
+export const SEED_MANIFEST_FORMAT = 2;
 
 export interface SeedManifest {
 	format: number;
@@ -52,8 +57,13 @@ export interface SeedManifest {
 		/** The pg_dump that wrote it: its header lines are part of the content. */
 		pg_dump_version: string;
 	};
-	/** repo-relative path → sha256, every file the seed was compiled from. */
+	/** repo-relative path → sha256, every DATA file the seed was compiled from. */
 	sources: Record<string, string>;
+	/**
+	 * The compiler's code closure at the compile — diagnostics only ("changed since the
+	 * last proven build"); never a hermetic finding. See the header.
+	 */
+	code_closure: { digest: string; files: string[] };
 	/** sha256 of the compiler's declared rules (records, TLD lists, shipped tables). */
 	rules_digest: string;
 	/** The ontology release the seed ships (ontology.json). */
@@ -72,19 +82,100 @@ export async function sha256File(path: string): Promise<string> {
 	return sha256Hex(await readFile(path));
 }
 
-const COMPILER_FILES = [
+/** Where the compiler starts: the parent (seed_build.ts) and the compile child it spawns. */
+export const SEED_COMPILER_ENTRIES: readonly string[] = Object.freeze([
 	'src/core/install/seed_build.ts',
-	'src/core/install/seed_sources.ts',
-	// The COPY section_id codec every staged matrix source passes through (cross-ops:r2).
-	'src/core/install/copy_section_ids.ts',
 	'scripts/seed_build_child.ts',
-];
+]);
+
+const CODE_MODULE = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/;
+/** A relative import specifier (`./x`, `../x`) — a bare one names a package, outside the repo's sources. */
+const RELATIVE_SPECIFIER = /^\.\.?\//;
+
+/** The closure walk could not complete: the operator's sentence, under the seed compiler's registered code. */
+function closureFailed(sentence: string): never {
+	throw new DedaloError('maintenance.action_failed', {
+		message: sentence,
+		publicMessage: `Error. ${sentence}`,
+	});
+}
 
 /**
- * Every file the seed is compiled from, repo-relative and sorted. A file
- * added here (a new migration) or changed makes the committed seed STALE.
+ * The compiler's IMPORT CLOSURE from `entries` (repo-relative), walked through every
+ * relative value import — static, dynamic (a literal specifier) and require — as Bun's
+ * transpiler scans them (type-only imports carry no code and are not walked). `code`:
+ * the TS/JS modules reached; `data`: every other module imported — JSON, SQL… — the
+ * data the compiler loads through `import`. Repo-relative, sorted. HONEST LIMIT: a
+ * dynamic import with a computed specifier is not followed; a read through a path
+ * (`readFile`) is a declared input of seed_sources.ts or it is the DB tier's to see.
  */
-export function seedSourceFiles(): string[] {
+export async function compilerClosure(
+	entries: readonly string[] = SEED_COMPILER_ENTRIES,
+	root: string = projectRoot,
+): Promise<{ code: string[]; data: string[] }> {
+	const transpiler = new Bun.Transpiler({ loader: 'ts' });
+	const seen = new Set<string>();
+	const pending = entries.map((entry) => resolveModule(join(root, entry), root));
+	while (pending.length > 0) {
+		const file = pending.pop() as string;
+		if (seen.has(file)) continue;
+		requireModule(file, root);
+		seen.add(file);
+		pending.push(...(await relativeImports(transpiler, file, root)));
+	}
+	const all = [...seen].map((file) => relative(root, file)).sort();
+	return {
+		code: all.filter((file) => CODE_MODULE.test(file)),
+		data: all.filter((file) => !CODE_MODULE.test(file)),
+	};
+}
+
+/** A module of the closure must exist (a resolved import that vanished is a refusal). */
+function requireModule(file: string, root: string): void {
+	if (!existsSync(file))
+		closureFailed(`${relative(root, file)} does not exist (the seed compiler's import closure).`);
+}
+
+/**
+ * The modules a CODE module imports through a relative specifier, resolved; none for a
+ * data module (JSON, SQL…: it imports nothing).
+ */
+async function relativeImports(
+	transpiler: Bun.Transpiler,
+	file: string,
+	root: string,
+): Promise<string[]> {
+	if (!CODE_MODULE.test(file)) return [];
+	// Async: the seed build is reachable from the maintenance dispatch, and a sync read of
+	// ~600 modules would stall the one event loop (sync_io_on_request_path_tripwire).
+	return transpiler
+		.scanImports(await readFile(file, 'utf8'))
+		.filter(({ path }) => RELATIVE_SPECIFIER.test(path))
+		.map(({ path }) => resolveModule(join(dirname(file), path), root));
+}
+
+/** A specifier as Bun resolves it: the file itself, an extension, or a directory index. */
+function resolveModule(base: string, root: string): string {
+	for (const candidate of [
+		base,
+		`${base}.ts`,
+		`${base}.tsx`,
+		`${base}.js`,
+		join(base, 'index.ts'),
+		join(base, 'index.js'),
+	])
+		if (existsSync(candidate) && !statSync(candidate).isDirectory()) return candidate;
+	closureFailed(
+		`the import ${relative(root, base)} resolves to no file (the seed compiler's import closure).`,
+	);
+}
+
+/**
+ * Every DATA file the seed is compiled from, repo-relative and sorted: the declared
+ * inputs and the closure's data modules. A file added here (a new migration) or
+ * changed makes the committed seed STALE — hermetically.
+ */
+export async function seedSourceFiles(): Promise<string[]> {
 	const absolute = [
 		SEED_SCHEMA_PATH,
 		SEED_SCAFFOLD_PATH,
@@ -96,9 +187,21 @@ export function seedSourceFiles(): string[] {
 		...readdirSync(SEED_MIGRATIONS_DIR)
 			.filter((name) => /^\d{4}_[a-z0-9_]+\.sql$/.test(name))
 			.map((name) => join(SEED_MIGRATIONS_DIR, name)),
-		...COMPILER_FILES.map((file) => join(projectRoot, file)),
 	];
-	return absolute.map((path) => relative(projectRoot, path)).sort();
+	return [
+		...new Set([
+			...absolute.map((path) => relative(projectRoot, path)),
+			...(await compilerClosure()).data,
+		]),
+	].sort();
+}
+
+/** The compiler's code closure: its files and one digest over (path, sha256) of each. */
+export async function seedCodeClosure(): Promise<{ digest: string; files: string[] }> {
+	const files = (await compilerClosure()).code;
+	const lines: string[] = [];
+	for (const file of files) lines.push(`${file}\0${await sha256File(join(projectRoot, file))}`);
+	return { digest: sha256Hex(lines.join('\n')), files };
 }
 
 /**
@@ -110,7 +213,7 @@ export async function seedSourceDigests(
 ): Promise<Record<string, string>> {
 	const shipped = `${relative(projectRoot, ONTOLOGY_RELEASE_DIR)}/`;
 	const digests: Record<string, string> = {};
-	for (const file of seedSourceFiles()) {
+	for (const file of await seedSourceFiles()) {
 		const path = file.startsWith(shipped)
 			? join(releaseDir, file.slice(shipped.length))
 			: join(projectRoot, file);
@@ -192,6 +295,7 @@ export async function buildSeedManifest(input: {
 			pg_dump_version: /^-- Dumped by pg_dump version (.*)$/m.exec(dump)?.[1] ?? 'unknown',
 		},
 		sources: await seedSourceDigests(input.releaseDir),
+		code_closure: await seedCodeClosure(),
 		rules_digest: seedRulesDigest(),
 		ontology_release: input.ontologyRelease,
 		tables: copyRowCounts(dump),
@@ -288,4 +392,39 @@ function versionFindings(manifest: SeedManifest, observed: SeedObservation): str
 		);
 	}
 	return findings;
+}
+
+/**
+ * THE AUTHORITY FOR CODE DRIFT (P2-18 ruling B): `built` is what HEAD compiles to (a
+ * fresh compile, seed_build_native on every DB-tier run), `committed` the vendored
+ * manifest. The seed is stale exactly when the CONTENT differs — content digest or
+ * row counts — whatever the code closure says; a closure that changed while the
+ * content did not is green (the edit did not touch the seed). Each finding names the
+ * fix and, as a diagnostic, how the code closure moved since the last proven build.
+ */
+export function reproducibleFindings(built: SeedManifest, committed: SeedManifest): string[] {
+	const findings: string[] = [];
+	if (built.seed.content_sha256 !== committed.seed.content_sha256)
+		findings.push(
+			`STALE: the committed seed is not what HEAD compiles to (content ${committed.seed.content_sha256.slice(0, 12)} committed, ${built.seed.content_sha256.slice(0, 12)} compiled)`,
+		);
+	if (JSON.stringify(built.tables) !== JSON.stringify(committed.tables))
+		findings.push('STALE: the committed seed row counts are not what HEAD compiles to');
+	if (findings.length === 0) return [];
+	const fix =
+		'run `bun run seed:build` and commit install/db/dedalo_install.pgsql.gz + its manifest together';
+	return findings.map((line) => `${line} — ${fix}. ${codeClosureDiagnostic(built, committed)}`);
+}
+
+/** How the code closure moved between two manifests — words for a finding, never a verdict. */
+export function codeClosureDiagnostic(now: SeedManifest, then: SeedManifest): string {
+	const before = then.code_closure;
+	if (before === undefined) return 'The committed manifest records no code closure (format 1).';
+	if (before.digest === now.code_closure.digest)
+		return 'The code closure is unchanged since the last proven build: a data input or the toolchain (pg_dump) moved.';
+	const previous = new Set(before.files);
+	const current = new Set(now.code_closure.files);
+	const added = now.code_closure.files.filter((file) => !previous.has(file));
+	const removed = before.files.filter((file) => !current.has(file));
+	return `The code closure changed since the last proven build (${now.code_closure.files.length} files; added: ${added.join(', ') || 'none'}; removed: ${removed.join(', ') || 'none'}; \`git log\` on them names the edit).`;
 }

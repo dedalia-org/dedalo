@@ -65,12 +65,12 @@ const LEDGERED_NAMES: Record<string, { names: Readonly<Record<string, number>>; 
 			reason:
 				'EXCLUDED_ELEMENTS_LOCATION (owner ruling 2026-11-22, R3): the excluded-diffusion-elements list is read by the DIFFUSION engine (the `diffuse` door, the admin requeue, the stale-job sweeper, the harness — doors that exist whether or not the tool is installed) but STORED where v6 stored it, the tool_diffusion Tools-configuration record, so a v6 install keeps it with no data change. A data-location key, not a branch: the reader, its refusal messages and the v6 migration move all take it from this one constant. Clears if the list moves to a diffusion-owned config home (owner decision — it would be a data migration).',
 		},
-		'src/core/ai/model_catalog.ts': {
+		'src/core/model_store/model_catalog.ts': {
 			names: { tool_transcription: 1 },
 			reason:
 				'The AI model catalog keys the ASR model list by the owning tool name (`const TOOL`) — a registry key, not a branch. Clears when the tool contributes its models through its ToolServerModule.',
 		},
-		'src/ai/capabilities.ts': {
+		'src/ai/api/capabilities.ts': {
 			names: { tool_assistant: 1, tool_identify: 1 },
 			reason:
 				'The AI capability map names the two AI tools whose visibility the deployment flags gate (CAPABILITY_GATED_TOOLS): a tool-name key into a hide rule, applied once by getUserTools. A real name-keyed coupling, ADDED 2026-10-29 with owner-visible reason (WC-2026-10-29-ai-capabilities-page-globals). Clears when the ToolServerModule contract can declare its own capability gate and the tools stop being named here.',
@@ -154,6 +154,16 @@ const LEDGERED_NAMES: Record<string, { names: Readonly<Record<string, number>>; 
 			names: { tool_transcription: 3 },
 			reason:
 				'The shared ASR engine: one import path (the ledgered edge above) and two log prefixes naming the tool the job belongs to. Clears with the edge.',
+		},
+		'src/core/tools/transcription_local_asr.ts': {
+			names: { tool_transcription: 1 },
+			reason:
+				'Structured log subsystem label (`subsystem: tool_transcription`) asserted by test/unit/transcription_local_asr.test.ts; descriptive log tag, no branch.',
+		},
+		'src/core/security/record_scope_doors.ts': {
+			names: { tool_import_rdf: 2 },
+			reason:
+				'The security record-scope door census enumerates two RDF import helper types by repo path to classify them as exempt from section enumeration; no branch or import.',
 		},
 		'src/diffusion/export/compile_columns.ts': {
 			names: { tool_export: 2 },

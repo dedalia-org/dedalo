@@ -559,7 +559,8 @@ function checkConfigSetState(flag: 'maintenance_mode'): WidgetHandler {
 		// the one door: it also withholds / re-lays the media credentials (E7)
 		const { setMaintenanceMode } = await import('../../security/maintenance_mode.ts');
 		const state = setMaintenanceMode(value);
-		return { data: true, extend: { state } };
+		// SEC7-226: strip secret information/info_key before returning state.
+		return { data: true, extend: { state: servedStateOf(state) } };
 	};
 }
 
@@ -575,7 +576,8 @@ async function checkConfigSetNotification(
 	// the ONE blank rule: a blank / whitespace-only message (or a bare `true`)
 	// is stored as `false` — no reader can then call it set
 	const state = setServerState({ notification: notificationMessage(value) ?? false });
-	return { data: true, extend: { state } };
+	// SEC7-226: strip secret information/info_key before returning state.
+	return { data: true, extend: { state: servedStateOf(state) } };
 }
 
 export const widget: WidgetModule = {

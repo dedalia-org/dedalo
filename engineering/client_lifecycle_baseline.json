@@ -1,0 +1,350 @@
+{
+	"generated_by": "bun run scripts/client_lifecycle_baseline.ts",
+	"rule": "SHRINK-ONLY, by identity. `unowned` (file → `<kind> <detail>` → count) and `probe_reds` (key → {kinds, racy, open, match}) may only fall: growth needs --allow-regression --reason \"<why>\", recorded in `growth_log` with the delta it RAISED; the artifact may never exceed `birth` (its digest pinned in scripts/client_lifecycle_baseline.ts) + the growth_log deltas. `zero_tolerance` (file → `<rule> <detail>`: legacy anonymous global handlers, discarded setInterval/Worker results, unbound observers) may only fall and has NO growth path. An unparseable artifact is refused, an absent one is compared against nothing. `totals` is context. Measured by scripts/lib/client_lifecycle_census.ts; gate: test/unit/client_lifecycle_census_tripwire.test.ts.",
+	"scanned_files": 718,
+	"totals": {
+		"global_listener": {
+			"scoped": 0,
+			"paired": 51,
+			"page_lifetime": 12,
+			"unowned": 0
+		},
+		"interval": {
+			"scoped": 0,
+			"paired": 8,
+			"page_lifetime": 1,
+			"unowned": 0
+		},
+		"worker": {
+			"scoped": 0,
+			"paired": 4,
+			"page_lifetime": 0,
+			"unowned": 0
+		},
+		"observer": {
+			"scoped": 9,
+			"paired": 15,
+			"page_lifetime": 1,
+			"unowned": 0
+		}
+	},
+	"unowned": {},
+	"zero_tolerance": {},
+	"probe_reds": {
+		"tool:tool_cataloging": {
+			"kinds": [],
+			"racy": [],
+			"open": "refresh 1",
+			"match": "refused (false, status 'built')"
+		},
+		"tool:tool_dd_label": {
+			"kinds": [],
+			"racy": [],
+			"open": "refresh 1",
+			"match": "refused (false, status 'built')"
+		},
+		"tool:tool_export": {
+			"kinds": ["event_manager"],
+			"racy": [],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_import_dedalo_csv": {
+			"kinds": ["event_manager", "late_error"],
+			"racy": ["event_manager"],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_import_files": {
+			"kinds": [],
+			"racy": [],
+			"open": "refresh 1",
+			"match": "refused (false, status 'built')"
+		},
+		"tool:tool_import_marc21": {
+			"kinds": ["event_manager", "listener:document:dragover", "listener:document:drop"],
+			"racy": [],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_import_rdf": {
+			"kinds": [],
+			"racy": [],
+			"open": "render",
+			"match": "reading 'data'"
+		},
+		"tool:tool_import_zotero": {
+			"kinds": ["event_manager", "listener:document:dragover", "listener:document:drop"],
+			"racy": [],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_indexation": {
+			"kinds": [],
+			"racy": [],
+			"open": "refresh 1",
+			"match": "refused (false, status 'built')"
+		},
+		"tool:tool_numisdata_order_coins": {
+			"kinds": [],
+			"racy": [],
+			"open": "render",
+			"match": "reading 'render_views'"
+		},
+		"tool:tool_posterframe": {
+			"kinds": ["late_error"],
+			"racy": [],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_print": {
+			"kinds": ["event_manager"],
+			"racy": [],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_propagate_component_data": {
+			"kinds": ["event_manager", "late_error"],
+			"racy": [],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_rag": {
+			"kinds": [],
+			"racy": [],
+			"open": "open",
+			"match": "get_instance returned nothing"
+		},
+		"tool:tool_sitebuilder": {
+			"kinds": ["late_error"],
+			"racy": [],
+			"open": null,
+			"match": null
+		},
+		"tool:tool_subtitles": {
+			"kinds": [],
+			"racy": [],
+			"open": "render",
+			"match": "setting 'mode'"
+		},
+		"tool:tool_tc": {
+			"kinds": [],
+			"racy": [],
+			"open": "render",
+			"match": "reading 'show_interface'"
+		},
+		"tool:tool_tr_print": {
+			"kinds": [],
+			"racy": [],
+			"open": "refresh 1",
+			"match": "refused (false, status 'built')"
+		},
+		"tool:tool_transcription": {
+			"kinds": [],
+			"racy": [],
+			"open": "refresh 1",
+			"match": "refused (false, status 'built')"
+		},
+		"tool:tool_user_admin": {
+			"kinds": ["event_manager"],
+			"racy": [],
+			"open": null,
+			"match": null
+		}
+	},
+	"birth": {
+		"reason": "the census is born: every unowned registration and every disclosed probe red of the first-party client is frozen as the starting debt, shrink-only from here",
+		"unowned": {
+			"client/dedalo/core/area_common/js/dashboard.js": {
+				"observer ResizeObserver": 1
+			},
+			"client/dedalo/core/common/js/a11y.js": {
+				"observer MutationObserver": 1
+			},
+			"client/dedalo/core/common/js/row_window.js": {
+				"observer IntersectionObserver": 1
+			},
+			"client/dedalo/core/component_geolocation/js/view_default_edit_geolocation.js": {
+				"observer ResizeObserver": 2
+			},
+			"client/dedalo/core/component_image/js/vector_editor.js": {
+				"global_listener document:copy": 1,
+				"global_listener document:keydown": 1,
+				"global_listener document:paste": 1
+			},
+			"client/dedalo/core/inspector/js/render_inspector.js": {
+				"observer IntersectionObserver": 1,
+				"observer ResizeObserver": 1
+			},
+			"client/dedalo/core/login/js/login.js": {
+				"worker Worker": 1
+			},
+			"client/dedalo/core/menu/js/view_default_edit_menu.js": {
+				"observer ResizeObserver": 1
+			},
+			"client/dedalo/core/section/js/ontology_config_banner.js": {
+				"observer MutationObserver": 1
+			},
+			"client/dedalo/core/section/js/render_common_section.js": {
+				"global_listener window:beforeprint": 1
+			},
+			"client/dedalo/core/services/service_autocomplete/js/view_default_autocomplete.js": {
+				"global_listener document:mousemove": 1,
+				"global_listener document:mouseup": 1
+			},
+			"client/dedalo/core/services/service_ckeditor/js/service_ckeditor.js": {
+				"observer ResizeObserver": 1
+			},
+			"client/dedalo/core/tools_common/js/pane_switch.js": {
+				"observer MutationObserver": 1
+			},
+			"tools/tool_assistant/js/chat_render.js": {
+				"global_listener document:click": 1
+			},
+			"tools/tool_print/js/canvas_tool_print.js": {
+				"global_listener document:keydown": 1
+			}
+		},
+		"probe_reds": {
+			"component:component_3d:edit/default": {
+				"kinds": ["observer:MutationObserver"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_assistant": {
+				"kinds": ["listener:document:click"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_cataloging": {
+				"kinds": [],
+				"racy": [],
+				"open": "refresh 1",
+				"match": "refused (false, status 'built')"
+			},
+			"tool:tool_dd_label": {
+				"kinds": [],
+				"racy": [],
+				"open": "refresh 1",
+				"match": "refused (false, status 'built')"
+			},
+			"tool:tool_export": {
+				"kinds": ["event_manager"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_import_dedalo_csv": {
+				"kinds": ["event_manager", "late_error"],
+				"racy": ["event_manager"],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_import_files": {
+				"kinds": [],
+				"racy": [],
+				"open": "refresh 1",
+				"match": "refused (false, status 'built')"
+			},
+			"tool:tool_import_marc21": {
+				"kinds": ["event_manager", "listener:document:dragover", "listener:document:drop"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_import_rdf": {
+				"kinds": [],
+				"racy": [],
+				"open": "render",
+				"match": "reading 'data'"
+			},
+			"tool:tool_import_zotero": {
+				"kinds": ["event_manager", "listener:document:dragover", "listener:document:drop"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_indexation": {
+				"kinds": [],
+				"racy": [],
+				"open": "refresh 1",
+				"match": "refused (false, status 'built')"
+			},
+			"tool:tool_lang": {
+				"kinds": ["observer:MutationObserver"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_numisdata_order_coins": {
+				"kinds": [],
+				"racy": [],
+				"open": "render",
+				"match": "reading 'render_views'"
+			},
+			"tool:tool_posterframe": {
+				"kinds": ["late_error"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_print": {
+				"kinds": ["event_manager", "listener:document:keydown"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_propagate_component_data": {
+				"kinds": ["event_manager", "late_error"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_rag": {
+				"kinds": [],
+				"racy": [],
+				"open": "open",
+				"match": "get_instance returned nothing"
+			},
+			"tool:tool_sitebuilder": {
+				"kinds": ["late_error"],
+				"racy": [],
+				"open": null,
+				"match": null
+			},
+			"tool:tool_subtitles": {
+				"kinds": [],
+				"racy": [],
+				"open": "render",
+				"match": "setting 'mode'"
+			},
+			"tool:tool_tc": {
+				"kinds": [],
+				"racy": [],
+				"open": "render",
+				"match": "reading 'show_interface'"
+			},
+			"tool:tool_tr_print": {
+				"kinds": [],
+				"racy": [],
+				"open": "refresh 1",
+				"match": "refused (false, status 'built')"
+			},
+			"tool:tool_transcription": {
+				"kinds": [],
+				"racy": [],
+				"open": "refresh 1",
+				"match": "refused (false, status 'built')"
+			},
+			"tool:tool_user_admin": {
+				"kinds": ["event_manager"],
+				"racy": [],
+				"open": null,
+				"match": null
+			}
+		}
+	},
+	"growth_log": []
+}

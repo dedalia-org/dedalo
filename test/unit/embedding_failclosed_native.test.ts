@@ -86,6 +86,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { RAG_QUERY_MAX_BYTES } from '../../src/ai/bounds.ts';
+import { CLOSED_EGRESS_POLICY, endpointEgress } from '../../src/ai/egress_decision.ts';
 import { RagConfig } from '../../src/ai/rag/config.ts';
 import * as embeddingModule from '../../src/ai/rag/embedding_provider.ts';
 import {
@@ -358,6 +359,7 @@ function scriptedTextProvider(vectors: number[][]) {
 		name: 'stub',
 		model: 'stub-text',
 		dimension: 8,
+		egress: endpointEgress(''),
 		embed: async () => vectors,
 	};
 }
@@ -387,7 +389,14 @@ function textIndexer(
 				group: GROUP,
 				lang: 'lg-nolan',
 				text: 'A short record about a Roman silver denarius coin.',
-				contributors: [{ componentTipo: 'test99', sectionTipos: [LOCATOR.sectionTipo], gated: [] }],
+				contributors: [
+					{
+						componentTipo: 'test99',
+						sectionTipos: [LOCATOR.sectionTipo],
+						gated: [],
+						targetRecords: [],
+					},
+				],
 			},
 		],
 		recordTitle: async () => 'Test Record',
@@ -433,7 +442,7 @@ function imageIndexer(vectors: number[][], store: RagStore) {
 			dimension: () => 3,
 			model: () => 'stub-multimodal',
 			provider: () => 'local',
-			isExternal: () => false,
+			egress: () => endpointEgress(''),
 		},
 		extract: async ({ componentTipo }) => ({
 			base64: `b64:${componentTipo}`,
@@ -446,7 +455,7 @@ function imageIndexer(vectors: number[][], store: RagStore) {
 		}),
 		contextSummary: async () => ({ text: 'typology: Amphora', contributors: [] }),
 		maxPx: 512,
-		allowExternal: false,
+		egressPolicy: CLOSED_EGRESS_POLICY,
 	};
 	return new RagIndexer({
 		config: {
@@ -497,7 +506,7 @@ function stubMultimodal(vectors: number[][]): MultimodalEmbeddingProvider {
 		dimension: () => 3,
 		model: () => 'stub-multimodal',
 		provider: () => 'local',
-		isExternal: () => false,
+		egress: () => endpointEgress(''),
 	};
 }
 

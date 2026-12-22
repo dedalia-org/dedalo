@@ -48,6 +48,7 @@ import { UNKNOWN_ACTIVITY_HOST } from '../../core/api/handlers/activity_log.ts';
 import { RequestBudget, runWithRequestBudget } from '../../core/api/request_budget.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
+import { setLogSink, stderrSink } from '../../core/log/sink.ts';
 import {
 	type RequestLangs,
 	runWithRequestLangs,
@@ -307,33 +308,19 @@ export async function prepareStdioMcp(): Promise<McpServer> {
 	return buildMcpServer(principal, { allowWrite, writableSections });
 }
 
-/** The console methods that write to stdout (error / warn / trace already use stderr). */
-const STDOUT_CONSOLE_METHODS = [
-	'log',
-	'info',
-	'debug',
-	'table',
-	'dir',
-	'dirxml',
-	'group',
-	'groupCollapsed',
-	'count',
-	'timeLog',
-	'timeEnd',
-] as const;
-
 /**
  * STDOUT IS THE PROTOCOL (RCZ-161): over stdio a client parses every stdout line
  * as one JSON-RPC message, so an operator line there (`[rag] disabled …`, printed
  * by the write-process hooks on every start) is a broken frame. The engine's
  * modules log with console.log, and any of them may run in this process — so the
- * PROCESS sends its console to stderr, not one caller at a time. Entry point only:
+ * PROCESS sends all of its log output to stderr, not one caller at a time. Entry point only:
  * an importing test keeps its console.
  * Gate: test/unit/mcp_stdio_stdout_native.test.ts (spawns this entry).
  */
 function reserveStdoutForProtocol(): void {
-	const toStderr = console.error.bind(console);
-	for (const method of STDOUT_CONSOLE_METHODS) console[method] = toStderr;
+	// The ONE console redirect (core/log/sink.ts, Q1.5): every record — console calls
+	// AND structured events — goes to stderr; never restored, the process ends with it.
+	setLogSink(() => stderrSink);
 }
 
 // Entry point: only run the stdio transport when invoked directly (not on import

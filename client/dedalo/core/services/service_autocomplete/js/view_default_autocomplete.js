@@ -27,13 +27,14 @@
 	import {ui} from '../../../common/js/ui.js'
 	import {data_manager} from '../../../common/js/data_manager.js'
 	import {event_manager} from '../../../common/js/event_manager.js'
+	import {create_scope} from '../../../common/js/lifecycle.js'
 	import {clone, same_section_id, append_text_lines} from '../../../common/js/utils/index.js'
 	import {get_instance} from '../../../common/js/instances.js'
 	import {get_section_records} from '../../../section/js/section.js'
 	// the ONE label-key resolver for an external source_status. Shared with
 	// component_external so a state never gets two different words.
 	import {source_status_label} from '../../../component_external/js/external_render.js'
-	import {request_failed, response_data} from '../../../common/js/api_error.js'
+	import {client_success, request_failed, request_skipped, response_data} from '../../../common/js/api_error.js'
 
 
 
@@ -796,7 +797,7 @@ export const execute_search_render = async function(self, options) {
 		// cached (see the cache-write guard below), so it carries no notice.
 			const cached = q.length ? self.search_cache.get(q) : undefined
 			const api_response = cached
-				? { ok : true, data : cached, result : cached }
+				? client_success(cached)
 				: await self.autocomplete_search({signal})
 
 		// a newer search superseded this one: drop the stale response
@@ -809,7 +810,7 @@ export const execute_search_render = async function(self, options) {
 		// dead (or CSP-blocked) external source was indistinguishable from a
 		// search that found nothing. The notice reads the typed state the engine
 		// sends and renders its LABEL KEY.
-			if (!api_response || request_failed(api_response)) {
+			if (request_failed(api_response)) {
 				await render_datalist(self, null)
 				render_search_notice(self, api_response)
 				return
@@ -828,7 +829,13 @@ export const execute_search_render = async function(self, options) {
 				|| (!!api_response.source_status && api_response.source_status.state !== 'ok')
 		// A Map, never a plain object keyed by the typed query: q is user text, and
 		// q='__proto__' would re-parent a `{}` cache (CodeQL alert 8105).
-			if (!degraded && !self.search_cache.has(q) && self.search_cache.size < 100) {
+		// NEVER CACHE WHAT NO SERVER ANSWERED (P2-27): a skip (nothing sent) or
+		// an answer with no payload would pin an empty list to `q`.
+			const cacheable = !degraded
+				&& !request_skipped(api_response)
+				&& response_data(api_response)!==undefined
+				&& response_data(api_response)!==null
+			if (cacheable && !self.search_cache.has(q) && self.search_cache.size < 100) {
 				self.search_cache.set(q, response_data(api_response))
 			}
 
@@ -893,7 +900,8 @@ export const run_search = async function(self) {
 			return
 		}
 
-		const result = (api_response && !request_failed(api_response))
+		// autocomplete_search ALWAYS answers an envelope (Q8.1)
+		const result = !request_failed(api_response)
 			? response_data(api_response)
 			: null
 
@@ -2297,15 +2305,12 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 			}
 			// remove any drag listeners left over from a previous open of the reused
 			// #choose_container, so repeated opens don't leak document listeners.
-			if (grid_choose_container._drag_listeners) {
-				const prev_listeners = grid_choose_container._drag_listeners
-				if (prev_listeners.mouseup) document.removeEventListener('mouseup', prev_listeners.mouseup)
-				if (prev_listeners.mousemove) document.removeEventListener('mousemove', prev_listeners.mousemove)
+			if (grid_choose_container.scope) {
+				grid_choose_container.scope.dispose()
 			}
-			document.addEventListener('mouseup', mouseup_handler)
-
-			// store handlers on container for cleanup
-			grid_choose_container._drag_listeners = { mouseup: mouseup_handler, mousemove: null }
+			const drag_scope = create_scope({ label : 'autocomplete_drag' })
+			grid_choose_container.scope = drag_scope
+			drag_scope.listen(document, 'mouseup', mouseup_handler)
 
 			// mousemove event
 			const mousemove_handler = (e) => {
@@ -2334,8 +2339,7 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 						target.style.top = (pRect.height - tgtRect.height - margin_top - 1) + 'px';
 					}
 			}
-			document.addEventListener('mousemove', mousemove_handler)
-			grid_choose_container._drag_listeners.mousemove = mousemove_handler
+			drag_scope.listen(document, 'mousemove', mousemove_handler)
 
 	// button_close
 		const button_close = ui.create_dom_element({
@@ -2344,11 +2348,9 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 			parent			: header
 		})
 		const cleanup_drag_listeners = function() {
-			const listeners = grid_choose_container._drag_listeners
-			if (listeners) {
-				if (listeners.mouseup) document.removeEventListener('mouseup', listeners.mouseup)
-				if (listeners.mousemove) document.removeEventListener('mousemove', listeners.mousemove)
-				grid_choose_container._drag_listeners = null
+			if (grid_choose_container.scope) {
+				grid_choose_container.scope.dispose()
+				grid_choose_container.scope = null
 			}
 		}
 		const fn_click = function(e) {
