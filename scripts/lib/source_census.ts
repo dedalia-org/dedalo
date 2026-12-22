@@ -2942,30 +2942,30 @@ export const CONSOLE_SINK_BUDGET = { references: 5, redirects: 2 } as const;
 export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232), Wave 5 (1232 -> 1194).
-		totalCeiling: 1194,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232), Wave 5 (1232 -> 1194), Wave 6 Q1.6 (1194 -> 950).
+		totalCeiling: 950,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
 			'swallowing error handlers (catch clauses and `.catch(h)` / `.then(ok, h)` rejection handlers) with no disposition — no `// swallow:probe|cleanup <reason>`, no reportDegraded() (CONVENTIONS §1)',
 		measure: catchDispositionCensus,
 		zeroTier: SWALLOW_ZERO_TIER,
-		// Measured at the Phase-B freeze, 2026-12-20. Lower a number when its prefix shrinks.
+		// All ZERO_TIER prefixes reached 0 in Wave 6 Q1.6 (2026-12-22).
 		zeroTierCeiling: {
-			'src/core/api/': 34,
-			'src/core/security/': 31,
-			'src/core/tools/': 30,
-			'tools/': 117,
-			'src/core/section/record/': 13,
-			'src/core/db/': 19,
+			'src/core/api/': 0,
+			'src/core/security/': 0,
+			'src/core/tools/': 0,
+			'tools/': 0,
+			'src/core/section/record/': 0,
+			'src/core/db/': 0,
 			'src/core/concepts/section_id.ts': 0,
 		},
 	},
 	{
 		id: 'console_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837.
+		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837; Wave 6 Q1.6 -> 779.
 		// Lower it when the census shrinks.
-		totalCeiling: 837,
+		totalCeiling: 779,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:
