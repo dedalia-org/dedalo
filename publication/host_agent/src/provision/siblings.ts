@@ -218,6 +218,9 @@ function unitClash(own: AgentLayout, other: AgentLayout, clash: Clash): void {
     [other.v2.unit, 'v2.unit'],
     [other.web.unit, 'web.unit'],
     [other.agentUnitName, 'agent unit'],
+    // SEC7-200: include sibling rules and audit-rotate units in collision check.
+    [other.rulesUnitName, 'rules unit'],
+    [`${other.agentUnitName}-audit-rotate`, 'audit-rotate unit'],
   ]);
   const unitClash = theirUnits.get(own.v2.unit);
   if (unitClash !== undefined) {

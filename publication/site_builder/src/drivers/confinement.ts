@@ -707,35 +707,45 @@ function executableProblem(
         `that identity, so every run would fail at its first exec.`
       );
     }
-    for (let dir = dirname(real); ; dir = dirname(dir)) {
-      let parent: FileFacts;
-      try {
-        parent = policy.host.stat(dir);
-      } catch {
-        return `${label}: its directory '${dir}' cannot be examined.`;
+    // SEC7-205: walk ancestors of BOTH the lexical path AND realpath so writable symlink parents are caught.
+    const checkedDirs = new Set<string>();
+    const rootsToWalk = path === real ? [dirname(real)] : [dirname(real), dirname(path)];
+    for (const startDir of rootsToWalk) {
+      for (let dir = startDir; ; dir = dirname(dir)) {
+        if (checkedDirs.has(dir)) {
+          if (dir === dirname(dir)) break;
+          continue;
+        }
+        checkedDirs.add(dir);
+        let parent: FileFacts;
+        try {
+          parent = policy.host.stat(dir);
+        } catch {
+          return `${label}: its directory '${dir}' cannot be examined.`;
+        }
+        // A directory the identity OWNS is writable whatever its mode says today (its owner can
+        // chmod it back), and the owner of a sticky directory may rename anything inside it.
+        const owned = parent.uid === identity.uid;
+        const writable = owned || (bitsFor(parent, identity) & 0o2) !== 0;
+        const sticky = (parent.mode & 0o1000) !== 0 && !owned;
+        if (writable && !sticky) {
+          return (
+            `${label} ('${real}') lies under '${dir}', which ${who} can write: it could rename its ` +
+            `own file over what every site's unit executes first.`
+          );
+        }
+        // …and every directory on the way must be SEARCHABLE by it: the file's own bits say
+        // nothing about reaching it, and a 0750 directory of another group makes every run
+        // fail at its first exec (203/EXEC, or the shim's 127) after the gate opened — nameless.
+        if ((bitsFor(parent, identity) & 0o1) === 0) {
+          return (
+            `${label} ('${real}') lies under '${dir}', which ${who} cannot search (mode ` +
+            `${(parent.mode & 0o7777).toString(8)}, owner ${parent.uid}, group ${parent.gid}) — the unit runs AS that ` +
+            `identity, so it could never reach it. Make the directory traversable (o+x) or install it elsewhere.`
+          );
+        }
+        if (dir === dirname(dir)) break;
       }
-      // A directory the identity OWNS is writable whatever its mode says today (its owner can
-      // chmod it back), and the owner of a sticky directory may rename anything inside it.
-      const owned = parent.uid === identity.uid;
-      const writable = owned || (bitsFor(parent, identity) & 0o2) !== 0;
-      const sticky = (parent.mode & 0o1000) !== 0 && !owned;
-      if (writable && !sticky) {
-        return (
-          `${label} ('${real}') lies under '${dir}', which ${who} can write: it could rename its ` +
-          `own file over what every site's unit executes first.`
-        );
-      }
-      // …and every directory on the way must be SEARCHABLE by it: the file's own bits say
-      // nothing about reaching it, and a 0750 directory of another group makes every run
-      // fail at its first exec (203/EXEC, or the shim's 127) after the gate opened — nameless.
-      if ((bitsFor(parent, identity) & 0o1) === 0) {
-        return (
-          `${label} ('${real}') lies under '${dir}', which ${who} cannot search (mode ` +
-          `${(parent.mode & 0o7777).toString(8)}, owner ${parent.uid}, group ${parent.gid}) — the unit runs AS that ` +
-          `identity, so it could never reach it. Make the directory traversable (o+x) or install it elsewhere.`
-        );
-      }
-      if (dir === dirname(dir)) break;
     }
   }
   return null;

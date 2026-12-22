@@ -775,8 +775,8 @@ async function verifyDeletions(
 		...cur,
 		pending_deletions: cur.pending_deletions.filter(
 			(entry) =>
-				present.has(entry.path) &&
-				!(superseded.has(entry.path) && Date.parse(entry.since) <= decidedAt),
+				// SEC7-192: retain any pending_deletions recorded AFTER decidedAt regardless of manifest snapshot.
+				Date.parse(entry.since) > decidedAt || (present.has(entry.path) && !superseded.has(entry.path)),
 		),
 		present: manifest.entries.length,
 		last_verified_at: at,
@@ -1301,6 +1301,8 @@ async function clearWithdrawnMarkers(
 	host: string,
 	keys: readonly string[],
 ): Promise<void> {
+	// SEC7-192: capture decidedAt BEFORE reading markers/manifest so newer withdrawals survive.
+	const decidedAt = deps.now().getTime();
 	const held = new Set(
 		deps.markers !== undefined ? await deps.markers(host) : (await deps.manifest(host)).markers,
 	);
@@ -1308,7 +1310,9 @@ async function clearWithdrawnMarkers(
 	if (gone.size === 0) return;
 	await deps.updateRuntime(host, (cur) => ({
 		...cur,
-		pending_deletions: cur.pending_deletions.filter((entry) => !gone.has(entry.path)),
+		pending_deletions: cur.pending_deletions.filter(
+			(entry) => !gone.has(entry.path) || Date.parse(entry.since) > decidedAt,
+		),
 	}));
 }
 

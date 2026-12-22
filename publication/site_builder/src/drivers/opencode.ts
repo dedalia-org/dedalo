@@ -657,7 +657,12 @@ function parseJsonLine(line: string): AgentEvent[] {
   if (typeof msg.tool === 'string') {
     events.push({ type: 'tool', name: msg.tool, summary: String(msg.tool) });
   }
-  if (msg.type === 'session' && typeof msg.id === 'string') {
+  if (
+    msg.type === 'session' &&
+    typeof msg.id === 'string' &&
+    // SEC7-197: accept only strict non-dash session identifiers as resumeToken.
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(msg.id)
+  ) {
     events.push({ type: 'result', ok: true, resumeToken: msg.id, durationMs: 0 });
   }
   return events;

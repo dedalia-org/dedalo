@@ -387,7 +387,7 @@ describe('RCZ-164: a host past its OWN bound waits alone — its withdrawals def
 				...cur.media_copy,
 				pending_deletions: [
 					...cur.media_copy.pending_deletions,
-					{ path: file, since: '2026-12-01T00:00:00.000Z' },
+					{ path: file, since: new Date(world.clock.t).toISOString() },
 				],
 			},
 		}));
@@ -408,7 +408,7 @@ describe('RCZ-164: a host past its OWN bound waits alone — its withdrawals def
 		const debt: { path: string; since: string }[] = [];
 		for (let id = 1; id <= Math.ceil(PENDING_DELETIONS_MAX_WEIGHT / per) + 1; id++) {
 			world.agentMarkers.add(longKey(id)); // the agent refused these before; it is fixed now
-			debt.push({ path: agentMarkerPath(longKey(id)), since: '2026-12-01T00:00:00.000Z' });
+			debt.push({ path: agentMarkerPath(longKey(id)), since: new Date(world.clock.t).toISOString() });
 		}
 		await updateHostRuntime('pub1', (cur) => ({
 			...cur,

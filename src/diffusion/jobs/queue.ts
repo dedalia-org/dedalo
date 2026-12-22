@@ -529,23 +529,23 @@ export async function requestCancel(
 		 RETURNING ${JOB_COLUMNS}`,
 		[clientProcessId, ownerUserId],
 	)) as unknown;
-	const job = normalizeJobRows(rows)[0] ?? null;
-	if (job !== null) {
-		// A QUEUED job has no runner to honor the flag — finalize it here.
-		if (job.state === 'queued') {
+	const matched = normalizeJobRows(rows);
+	if (matched.length === 0) return { cancelled: false, job: null };
+	// SEC7-194: finalize ALL matched queued rows (not only index 0) and notify every running row.
+	for (const row of matched) {
+		if (row.state === 'queued') {
 			await finalizeQueuedJob(
-				job.job_id,
+				row.job_id,
 				'cancelled',
 				failedJobResult(new DedaloError('diffusion.cancelled'), 'Process cancelled by user', {
-					errors: checkpointErrorLines(job.checkpoint),
+					errors: checkpointErrorLines(row.checkpoint),
 				}),
 			);
 		} else {
-			await notifyProgress(job.job_id);
+			await notifyProgress(row.job_id);
 		}
-		return { cancelled: true, job };
 	}
-	return { cancelled: false, job: null };
+	return { cancelled: true, job: matched[0] ?? null };
 }
 
 /** Runner-side check between batches. */

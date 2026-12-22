@@ -39,17 +39,19 @@ export async function writeAgentsFile(manifest: SiteManifest): Promise<void> {
 }
 
 async function fetchSchemaSummary(): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SCHEMA_FETCH_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), SCHEMA_FETCH_TIMEOUT_MS);
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (config.PUBLICATION_API_KEY) headers['X-API-Key'] = config.PUBLICATION_API_KEY;
 
+    // SEC7-204: redirect:'manual' prevents forwarding X-API-Key cross-origin; keep timeout signal across BOTH fetches + JSON reads.
     const dbRes = await fetch(`${config.PUBLICATION_API_URL}/databases`, {
       headers,
+      redirect: 'manual',
       signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
-    if (!dbRes.ok) return schemaUnavailableNote();
+    });
+    if (!dbRes.ok || (dbRes.status >= 300 && dbRes.status < 400)) return schemaUnavailableNote();
 
     const dbJson = (await dbRes.json()) as { data?: Array<{ name?: string }> };
     const dbs = (dbJson.data ?? []).map(d => d.name).filter(Boolean) as string[];
@@ -59,8 +61,10 @@ async function fetchSchemaSummary(): Promise<string> {
     if (primary === undefined) return schemaUnavailableNote();
     const tRes = await fetch(`${config.PUBLICATION_API_URL}/${encodeURIComponent(primary)}/tables`, {
       headers,
+      redirect: 'manual',
+      signal: controller.signal,
     });
-    if (!tRes.ok) return `Databases: ${dbs.join(', ')}.`;
+    if (!tRes.ok || (tRes.status >= 300 && tRes.status < 400)) return `Databases: ${dbs.join(', ')}.`;
     const tJson = (await tRes.json()) as { data?: Array<{ name?: string; row_count?: number }> };
     const tables = (tJson.data ?? [])
       .map(t => (t.name ? `- \`${t.name}\`${typeof t.row_count === 'number' ? ` (${t.row_count} rows)` : ''}` : ''))
@@ -74,6 +78,8 @@ async function fetchSchemaSummary(): Promise<string> {
     ].join('\n');
   } catch {
     return schemaUnavailableNote();
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -464,23 +464,43 @@ export async function replayTargetLedgers(
 	const published = publications.reduce((sum, ledger) => sum + ledger.published.length, 0);
 	const lost = `a failed unit's target ledger was NOT replayed (${pending} pending, ${confirmed} confirmed, ${published} published)`;
 	try {
-		const outcome = await fence(async () => {
-			for (const ledger of ledgers) {
-				if (ledger.kind === 'removal') {
-					await writeRemovalLedger(ledger);
-					continue;
-				}
-				const present = await stillPresent(ledger.sectionTipo, ledger.published);
-				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
-				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
+		// SEC7-062: isolate RemovalLedger and PublicationLedger in separate fence() units
+		// so a throwing stillPresent/writePublicationLedger can NEVER roll back unpublish_pending debt.
+		let acquiredAny = true;
+		let errorMsg: string | null = null;
+		if (removals.length > 0) {
+			const remOutcome = await fence(async () => {
+				for (const ledger of removals) await writeRemovalLedger(ledger);
+			});
+			if (!remOutcome.acquired) {
+				acquiredAny = false;
+				errorMsg = `${lost}: the target fence was not acquired for removal ledger`;
+				console.error(`[diffusion runner] ${errorMsg}`);
 			}
-		});
-		if (!outcome.acquired) {
-			const msg = `${lost}: the target fence was not acquired`;
-			console.error(`[diffusion runner] ${msg}`);
-			return { replayed: false, error: msg };
 		}
-		return { replayed: true };
+		if (publications.length > 0) {
+			try {
+				const pubOutcome = await fence(async () => {
+					for (const ledger of publications) {
+						const present = await stillPresent(ledger.sectionTipo, ledger.published);
+						const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
+						if (kept.length > 0) {
+							await writePublicationLedger({ ...ledger, published: kept }, true);
+						}
+					}
+				});
+				if (!pubOutcome.acquired && acquiredAny) {
+					acquiredAny = false;
+					errorMsg = `${lost}: the target fence was not acquired for publication ledger`;
+					console.error(`[diffusion runner] ${errorMsg}`);
+				}
+			} catch (pubError) {
+				acquiredAny = false;
+				errorMsg = `${lost}: publication replay failed`;
+				console.error(`[diffusion runner] ${lost} (publication):`, pubError);
+			}
+		}
+		return acquiredAny ? { replayed: true } : { replayed: false, error: errorMsg ?? lost };
 	} catch (error) {
 		const msg = `${lost}: replay failed`;
 		console.error(`[diffusion runner] ${lost}:`, error);
@@ -777,7 +797,15 @@ async function runPublicationJob(
 				const vanished = new Set<string>();
 				if (publishing.length > 0) {
 					const table = await getMatrixTableFromTipo(batch.section.sectionTipo);
-					if (table !== null) {
+					// SEC7-062: fail closed when matrix table lookup returns null (treat as vanished, never publish).
+					if (table === null) {
+						for (const record of publishing) {
+							const key = String(record.sectionId);
+							vanished.add(key);
+							unpublishIds.push(record.sectionId);
+						}
+						rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
+					} else {
 						const present = await existingSectionIds(
 							table,
 							batch.section.sectionTipo,
@@ -954,8 +982,9 @@ async function runPublicationJob(
 					(work) => withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
 					async (sectionTipo, sectionIds) => {
 						const table = await getMatrixTableFromTipo(sectionTipo);
+						// SEC7-062: fail closed when table lookup returns null (do not claim records are present).
 						return table === null
-							? new Set(sectionIds.map(String))
+							? new Set<string>()
 							: existingSectionIds(table, sectionTipo, sectionIds);
 					},
 				);

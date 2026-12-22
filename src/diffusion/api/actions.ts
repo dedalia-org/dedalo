@@ -688,6 +688,14 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 	// (levels clamped, skip_publication_state_check global-admin only, stub_run
 	// test-process only); every other client key is dropped.
 	const runnerOptions = runnerOptionsFor(options, principal);
+	// SEC7-195: verify diffusion_element_tipo exists in ontology before queueing.
+	// Skip only for test-process stub_run jobs (runnerOptionsFor refuses stub_run outside tests).
+	if (!runnerOptions.stub_run) {
+		const { getModelByTipo } = await import('../../core/ontology/resolver.ts');
+		if ((await getModelByTipo(elementTipo)) === null) {
+			refuse('request.invalid_options', `Unknown diffusion element '${elementTipo}'`);
+		}
+	}
 
 	// RCZ-187: the follow stream's per-user slot is taken BEFORE the job is queued — a caller
 	// past the cap is refused with nothing enqueued (never a job running with no stream).

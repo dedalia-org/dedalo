@@ -1804,6 +1804,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
   const v2Unit = unitName('v2.unit', decl.v2.unit);
   const socketGroup = ownSocketGroup(instance, v2Group, engineGroup);
   if (v2Unit === webUnit) throw new LayoutError('v2.unit', 'must differ from web.unit');
+  // SEC7-200: prevent v2.unit from shadowing host-wide unit.
+  if (v2Unit === HOST_MAP_UNIT) throw new LayoutError('v2.unit', `must differ from host unit '${HOST_MAP_UNIT}'`);
   if (v2Unit.includes('@')) {
     throw new LayoutError('v2.unit', `'${v2Unit}': no '@' — the scratch boot's template unit is '<v2.unit>-scratch@.service'`);
   }
@@ -1961,6 +1963,14 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
 
   const agentUnitName = `${AGENT_UNIT_PREFIX}${instance}`;
   const rulesUnitName = `${RULES_UNIT_PREFIX}${instance}`;
+  // SEC7-200: prevent v2.unit from shadowing own agent/rules/audit-rotate units.
+  if (
+    v2Unit === agentUnitName ||
+    v2Unit === rulesUnitName ||
+    v2Unit === `${agentUnitName}-audit-rotate`
+  ) {
+    throw new LayoutError('v2.unit', `must differ from instance unit '${v2Unit}'`);
+  }
   const homeBound = [stateRoot, agentDir, bunBin, mediaRoot ?? ''].some(path => HOME_TREES.test(path));
   return Object.freeze({
     instance,

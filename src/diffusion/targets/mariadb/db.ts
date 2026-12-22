@@ -214,6 +214,8 @@ function buildTargetOptions(database: string): ConstructorParameters<typeof SQL>
 		// and admin ops share it. The old engine used 10 — runners are separate
 		// processes here, so keep the per-process footprint small.
 		max: 4,
+		// SEC7-191: short connectionTimeout prevents stalled probes from saturating the shared pool.
+		connectionTimeout: 5,
 	};
 	// Transport precedence: explicit socket > TCP host > default socket.
 	if (socket !== undefined && socket !== '') {

@@ -481,9 +481,19 @@ function keptEntries(
 }
 
 /** An accepted contribution against its binding: bound at first acceptance, the bound envelope kept on a rebind. */
-function keptEntry(contribution: MapContribution, bindings: Record<string, string>, ledger: Ledger, previous: HostMapResult | null): HostMapEntry {
+function keptEntry(contribution: MapContribution, bindings: Record<string, string>, ledger: Ledger, previous: HostMapResult | null): HostMapEntry | null {
   const bound = Object.hasOwn(bindings, contribution.instance) ? bindings[contribution.instance] : undefined;
-  if (bound === undefined) bindings[contribution.instance] = contribution.envelope;
+  // SEC7-202: refuse a second instance claiming an envelope pattern already bound to another instance.
+  if (bound === undefined) {
+    const claimedBy = Object.entries(bindings).find(
+      ([inst, env]) => inst !== contribution.instance && env === contribution.envelope,
+    );
+    if (claimedBy !== undefined) {
+      ledger.refused.push({ instance: contribution.instance, reason: 'map_envelope_rebind' });
+      return null;
+    }
+    bindings[contribution.instance] = contribution.envelope;
+  }
   if (bound === undefined || bound === contribution.envelope) return entryOf(contribution);
   ledger.refused.push({ instance: contribution.instance, reason: 'map_envelope_rebind' });
   return boundEntry(contribution.instance, bound, contribution, previous);

@@ -427,6 +427,30 @@ export function langAuditSql(table: string): string {
 	return `SELECT MIN(lang) AS lang, COUNT(*) AS n FROM ${escapeSqlIdentifier(table)} GROUP BY BINARY lang`;
 }
 
+async function withClientTimeout<T>(promise: Promise<T>, seconds: number, label: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`${label} timed out after ${seconds}s`)),
+					Math.max(1000, seconds * 1000 + 2000),
+				);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+function isUnreachableOrTimeout(error: unknown): boolean {
+	const msg = failureText(error);
+	return /timed? ?out|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|Connection lost|socket/i.test(
+		msg,
+	);
+}
+
 /** The byte-exact lang audit of one published table, under the statement budget. */
 async function auditTable(
 	database: string,
@@ -438,9 +462,11 @@ async function auditTable(
 	const audit: TableLangAudit = { table, published: [], phantom: [], null_lang_rows: 0 };
 	try {
 		const pool = dependencies.getPool(database);
-		const rows = (await pool.unsafe(
-			withStatementBudget(langAuditSql(table), budget.statementSeconds),
-			[],
+		// SEC7-193: enforce client-side timeout ceiling over pool.unsafe().
+		const rows = (await withClientTimeout(
+			Promise.resolve(pool.unsafe(withStatementBudget(langAuditSql(table), budget.statementSeconds), [])),
+			budget.statementSeconds,
+			`lang_sweep ${database}.${table}`,
 		)) as { lang: string | null; n: number | string }[];
 		for (const row of rows) {
 			const count = Number(row.n) || 0;
@@ -545,6 +571,12 @@ export async function auditPublishedLangs(
 			entry.tables.push(tableAudit);
 			if (tableAudit.error !== undefined) {
 				entry.errors.push(`${table}: ${tableAudit.error}`);
+				// SEC7-193: abort remaining tables for this database on unreachable/timeout errors.
+				if (isUnreachableOrTimeout(tableAudit.error)) {
+					entry.reachable = false;
+					report.complete = false;
+					break;
+				}
 			}
 			for (const phantom of tableAudit.phantom) {
 				entry.phantom_rows += phantom.rows;

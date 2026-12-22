@@ -121,10 +121,11 @@ const RULES: readonly Rule[] = Object.freeze([
     pattern: /\b([a-z][a-z0-9]*_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)([A-Za-z0-9_-]+)(\s+)(.+)$/i,
     replace: (m, d, mid, name, s) => (CREDENTIAL_HEADER.test(name) ? `${d}${mid}${name}${s}${REDACTED}` : m),
   },
-  // systemd: Environment=NAME=value… — every value (a unit's environment carries what SetEnv does).
+  // systemd: Environment=NAME=value… — SEC7-198: handle outer-quoted values and escaped quotes.
   {
     pattern: /\b(Environment)(\s*=\s*)(.+)$/,
-    replace: (_m, d, eq, assignments) => `${d}${eq}${assignments.replace(/([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s"']+)/g, `$1=${REDACTED}`)}`,
+    replace: (_m, d, eq, assignments) =>
+      `${d}${eq}${assignments.replace(/([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+)/g, `$1=${REDACTED}`)}`,
   },
   // A directive whose NAME holds a password, secret or token, valued after whitespace (Apache's
   // AuthLDAPBindPassword, SSLPassPhrase…). Not `ProxyPass` (a URL): PASS alone is not enough here.
@@ -132,13 +133,12 @@ const RULES: readonly Rule[] = Object.freeze([
     pattern: /^([+\- ]?\s*)([A-Za-z_][A-Za-z0-9_]*)(\s+)(\S.*)$/,
     replace: (m, lead, name, s) => (CREDENTIAL_DIRECTIVE.test(name) ? `${lead}${name}${s}${REDACTED}` : m),
   },
-  // URL userinfo anywhere (RCZ-191): `scheme://user:pass@host` keeps the user, loses the password;
-  // `http(s)://token@host` (a token written as the user) loses the user.
+  // URL userinfo anywhere (RCZ-191 / SEC7-198): any scheme://user:pass@host or scheme://token@host.
   { pattern: /(\/\/)([^\s/@:]*):([^\s/@]+)@/g, replace: (_m, slashes, user) => `${slashes}${user}:${REDACTED}@` },
-  { pattern: /\b(https?:\/\/)([^\s/@:]+)@/gi, replace: (_m, scheme) => `${scheme}${REDACTED}@` },
+  { pattern: /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/@:]+)@/gi, replace: (_m, scheme) => `${scheme}${REDACTED}@` },
   // Any KEY/TOKEN/SECRET/PASS-shaped name assigned with '=' or ':' (shell, env files, JSON, define()).
   {
-    pattern: /(["']?)([A-Za-z_][A-Za-z0-9_.-]*)(\1)(\s*[=:]\s*|['"]\s*,\s*)("[^"]*"|'[^']*'|[^\s,;)]+)/g,
+    pattern: /(["']?)([A-Za-z_][A-Za-z0-9_.-]*)(\1)(\s*[=:]\s*|['"]\s*,\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,;)]+)/g,
     replace: (m, q, name, q2, sep) => (CREDENTIAL_NAME.test(name) ? `${q}${name}${q2}${sep}${REDACTED}` : m),
   },
 ]);
