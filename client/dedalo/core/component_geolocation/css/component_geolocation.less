@@ -120,6 +120,10 @@
 				border: 2px solid 	@color_grey_10;
 				background-clip: padding-box;
 				color: var(--fg_muted); // AA on the surface it sits on (audit P1-18)
+
+				@media screen and (max-width: @width_break_point_phone) {
+					row-gap: 4px; // 44px fields (phone_controls.less) sat on the label above
+				}
 			}
 			.map_inputs span:not(:nth-of-type(1)) {
 				padding-left: 5px;

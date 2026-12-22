@@ -368,6 +368,11 @@
 				line-height: 1.6rem;
 				cursor: pointer;
 
+				@media screen and (max-width: @width_break_point_phone) {
+					min-width: 44px;
+					padding-block: calc((44px - 1.6rem) / 2);
+				}
+
 				&:hover {
 					background-color: var(--menu_mobile_hover_bg);
 					border-radius: var(--radius-sm);
@@ -390,6 +395,10 @@
 						top: 0.66em;
 						right: 0.66em;
 						pointer-events: none;
+
+						@media screen and (max-width: @width_break_point_phone) {
+							top: calc(50% - 5px); // the row is 44px there
+						}
 
 						@media screen and (min-width: @width_break_point_3) {
 							// 1185px

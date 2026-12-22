@@ -43,6 +43,7 @@
 		height: 1.3rem;
 		background-color: var(--fg_muted);
 		transition: background-color var(--transition-fast);
+		transform: scale(var(--icon_scale, 1)); // factors below
 
 		// glyphs stay in ONE family: thin outline (like search_light /
 		// add_light / duplicate). note.svg (solid bubble) and inspector.svg
@@ -79,17 +80,17 @@
 		// normalised to 20/24 ink in the SVG itself, hence one shared factor;
 		// the legacy glyphs below (shared with the rest of the UI, so not
 		// editable here) carry their own compensation.
-		&.info, &.gear, &.history                         { transform: scale(0.92); } // ink 0.833
-		&.link, &.activity                                { transform: scale(0.91); } // ink 0.842
-		&.note, &.panel                                   { transform: scale(0.89); } // ink 0.858
-		&.list                                            { transform: scale(0.92); } // ink 0.838
-		&.blank                                           { transform: scale(0.92); }
-		&.remove                                          { transform: scale(0.83); } // ink 0.925
-		&.print                                           { transform: scale(0.82); } // ink 0.933
-		&.search                                          { transform: scale(0.79); } // ink 0.967
-		&.add_light                                       { transform: scale(0.78); } // ink 0.983
-		&.diffusion                                       { transform: scale(0.78); } // ink 0.988
-		&.duplicate, &.graph                              { transform: scale(0.77); } // ink 1.0
+		&.info, &.gear, &.history                         { --icon_scale: 0.92; } // ink 0.833
+		&.link, &.activity                                { --icon_scale: 0.91; } // ink 0.842
+		&.note, &.panel                                   { --icon_scale: 0.89; } // ink 0.858
+		&.list                                            { --icon_scale: 0.92; } // ink 0.838
+		&.blank                                           { --icon_scale: 0.92; }
+		&.remove                                          { --icon_scale: 0.83; } // ink 0.925
+		&.print                                           { --icon_scale: 0.82; } // ink 0.933
+		&.search                                          { --icon_scale: 0.79; } // ink 0.967
+		&.add_light                                       { --icon_scale: 0.78; } // ink 0.983
+		&.diffusion                                       { --icon_scale: 0.78; } // ink 0.988
+		&.duplicate, &.graph                              { --icon_scale: 0.77; } // ink 1.0
 	}
 
 	// inspector_div_content

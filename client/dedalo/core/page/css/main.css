@@ -8079,6 +8079,7 @@ body:has(.component_av.view_viewer) {
   height: 1.3rem;
   background-color: var(--fg_muted);
   transition: background-color var(--transition-fast);
+  transform: scale(var(--icon_scale, 1));
 }
 .inspector .block_icon.info {
   -webkit-mask-image: url('../../themes/default/icons/info_light.svg');
@@ -8153,40 +8154,40 @@ body:has(.component_av.view_viewer) {
 .inspector .block_icon.info,
 .inspector .block_icon.gear,
 .inspector .block_icon.history {
-  transform: scale(0.92);
+  --icon_scale: 0.92;
 }
 .inspector .block_icon.link,
 .inspector .block_icon.activity {
-  transform: scale(0.91);
+  --icon_scale: 0.91;
 }
 .inspector .block_icon.note,
 .inspector .block_icon.panel {
-  transform: scale(0.89);
+  --icon_scale: 0.89;
 }
 .inspector .block_icon.list {
-  transform: scale(0.92);
+  --icon_scale: 0.92;
 }
 .inspector .block_icon.blank {
-  transform: scale(0.92);
+  --icon_scale: 0.92;
 }
 .inspector .block_icon.remove {
-  transform: scale(0.83);
+  --icon_scale: 0.83;
 }
 .inspector .block_icon.print {
-  transform: scale(0.82);
+  --icon_scale: 0.82;
 }
 .inspector .block_icon.search {
-  transform: scale(0.79);
+  --icon_scale: 0.79;
 }
 .inspector .block_icon.add_light {
-  transform: scale(0.78);
+  --icon_scale: 0.78;
 }
 .inspector .block_icon.diffusion {
-  transform: scale(0.78);
+  --icon_scale: 0.78;
 }
 .inspector .block_icon.duplicate,
 .inspector .block_icon.graph {
-  transform: scale(0.77);
+  --icon_scale: 0.77;
 }
 .inspector > .inspector_content_data {
   display: block;
@@ -10700,6 +10701,12 @@ body:has(.component_av.view_viewer) {
   line-height: 1.6rem;
   cursor: pointer;
 }
+@media screen and (max-width: 600px) {
+  .menu > .content_data > .menu_mobile_wrapper .menu_mobile_item {
+    min-width: 44px;
+    padding-block: calc((44px - 1.6rem) / 2);
+  }
+}
 .menu > .content_data > .menu_mobile_wrapper .menu_mobile_item:hover {
   background-color: var(--menu_mobile_hover_bg);
   border-radius: var(--radius-sm);
@@ -10721,6 +10728,11 @@ body:has(.component_av.view_viewer) {
   top: 0.66em;
   right: 0.66em;
   pointer-events: none;
+}
+@media screen and (max-width: 600px) {
+  .menu > .content_data > .menu_mobile_wrapper .menu_mobile_item.with_children:after {
+    top: calc(50% - 5px);
+  }
 }
 @media screen and (min-width: 1185px) {
   .menu > .content_data > .menu_mobile_wrapper .menu_mobile_item.with_children:after {
@@ -17551,6 +17563,11 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
   text-align: right;
   top: -1rem;
   padding-right: 1.5rem;
+}
+@media screen and (max-width: 600px) {
+  .wrapper_widget.database_info > .content_data > .group_container .recreate_db_options_label {
+    top: 0;
+  }
 }
 .wrapper_widget.database_info > .content_data > .group_container .recreate_db_options_container {
   display: grid;
@@ -25644,6 +25661,11 @@ body.inspector_resizing {
   background-clip: padding-box;
   color: var(--fg_muted);
 }
+@media screen and (max-width: 600px) {
+  .component_geolocation.edit .map_inputs {
+    row-gap: 4px;
+  }
+}
 .component_geolocation.edit .map_inputs span:not(:nth-of-type(1)) {
   padding-left: 5px;
 }
@@ -27215,6 +27237,11 @@ body.inspector_resizing {
   display: flex;
   align-items: center;
   font-size: 1em;
+}
+@media screen and (max-width: 600px) {
+  .component_pdf.edit > .content_data > .content_value > .fields {
+    height: auto;
+  }
 }
 .component_pdf.edit > .content_data > .content_value > .fields span {
   color: var(--color_white);
@@ -31827,5 +31854,181 @@ dd-modal > .text_area_draw_selector .layer_selector_container .layer_ul > li:hov
   background-size: 3px var(--margin_span), 0.6rem 3px;
   background-position: 0.3rem 0, 0.3rem var(--margin_span);
   background-repeat: no-repeat;
+}
+/**
+* PHONE CONTROLS — the shared size floor for the core pages (TODO-019).
+* Same contract as tools_common/css/tool_responsive.less: text fields at 16px,
+* controls at least 44px. Imported LAST in main.less, so its low-specificity
+* floors win over component rules that set no floor of their own.
+*
+* Not covered, on purpose: checkboxes / radios, and the vendor toolbars of the
+* JSON editor and the 3D viewer. The menu bar icons stay 39px wide (full bar
+* height): 5px more each would cut the section name to one letter.
+*/
+@media screen and (max-width: 600px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+  select,
+  textarea {
+    font-size: max(16px, 1em) !important;
+  }
+}
+@media screen and (max-width: 600px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]),
+  select,
+  button:not([class*="jse-"]) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  html:not([data-active_style="lift"]):not([data-active_style="margin"]) .wrapper_component > .buttons_container {
+    top: auto;
+    bottom: calc(100% + 0.4rem);
+    max-height: none;
+  }
+  html:not([data-active_style="lift"]):not([data-active_style="margin"]) .wrapper_component > .buttons_container .buttons_fold {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  html:not([data-active_style="lift"]):not([data-active_style="margin"]) .wrapper_component > .buttons_container span.button,
+  html:not([data-active_style="lift"]):not([data-active_style="margin"]) .wrapper_component > .buttons_container span.button:first-child,
+  html:not([data-active_style="lift"]):not([data-active_style="margin"]) .wrapper_component > .buttons_container span.button:last-child {
+    --phone_ink: calc(1em * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+  }
+  dd-modal > .wrapper_section.edit[slot="body"],
+  dd-modal > [slot="body"] > .wrapper_section.edit {
+    padding-top: calc(44px + 0.65rem);
+  }
+  .inspector .inspector_content_data > .buttons_container.top,
+  .inspector .inspector_content_data > .tools_container.top {
+    gap: 0;
+    padding: 0;
+  }
+  .inspector .inspector_content_data > .buttons_container.top > span.button,
+  .inspector .inspector_content_data > .tools_container.top > span.button {
+    --phone_ink: calc(1.3rem * var(--icon_scale, 1));
+    flex: 1 1 40px;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+    max-width: 4rem;
+  }
+  .inspector .inspector_content_data a.button.link,
+  .inspector .inspector_content_data a.button.pen,
+  .inspector .inspector_content_data a.button.tree,
+  .inspector .inspector_content_data a.button.edit {
+    --phone_ink: calc(1em * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 40px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+    margin-right: 0 !important;
+  }
+  .inspector .inspector_content_data .button.list:not(.block_icon) {
+    --phone_ink: calc(1em * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+    margin-block: -1rem;
+    vertical-align: middle;
+  }
+  .component_filter_records.edit > .help_link {
+    --phone_ink: calc(1.15rem * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+    top: calc(0.725rem - 44px / 2);
+    right: calc(0.825rem - 44px / 2);
+  }
+  .component_filter_records .label_item.sortable {
+    min-height: 44px;
+  }
+  .job_tray > .job_tray_toggle {
+    min-width: 44px;
+    border-radius: var(--radius-pill);
+  }
+  .wrapper_component.component_geolocation .content_data .map_inputs .map_reload,
+  .wrapper_component.component_geolocation .content_data .map_inputs .map_point {
+    --phone_ink: calc(1.2em * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 40px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+  }
+  .component_portal .drag.icon {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 /*# sourceMappingURL=main.css.map */

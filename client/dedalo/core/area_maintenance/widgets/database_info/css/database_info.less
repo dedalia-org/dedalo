@@ -62,6 +62,9 @@
 			.recreate_db_options_label {
 				text-align: right;
 				top: -1rem;
+				@media screen and (max-width: @width_break_point_phone) {
+					top: 0; // raised, it lay over the 44px button above
+				}
 				padding-right: 1.5rem;
 			}
 

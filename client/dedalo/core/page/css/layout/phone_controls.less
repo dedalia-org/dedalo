@@ -1,0 +1,134 @@
+/**
+* PHONE CONTROLS — the shared size floor for the core pages (TODO-019).
+* Same contract as tools_common/css/tool_responsive.less: text fields at 16px,
+* controls at least 44px. Imported LAST in main.less, so its low-specificity
+* floors win over component rules that set no floor of their own.
+*
+* Not covered, on purpose: checkboxes / radios, and the vendor toolbars of the
+* JSON editor and the 3D viewer. The menu bar icons stay 39px wide (full bar
+* height): 5px more each would cut the section name to one letter.
+*/
+
+@phone_control: 44px;
+
+// A masked icon (.button span): the BOX grows, the drawn icon does not.
+// mask-size stays `contain` (Safari, see inspector.less .block_icon) and is
+// confined to the content box by mask-origin. The scale moves into the padding:
+// a transform would shrink the tap box too.
+.phone_masked_icon(@ink: 1em, @width: @phone_control, @flex: 0 0 auto) {
+	--phone_ink: calc(@ink * var(--icon_scale, 1));
+	flex: @flex;
+	box-sizing: border-box;
+	width: @width;
+	height: @phone_control;
+	margin: 0;
+	padding: calc((@phone_control - var(--phone_ink)) / 2) 0; // the height sizes the icon: the width may flex
+	// !important: a tool icon sets the `mask` shorthand inline, which resets these
+	-webkit-mask-origin: content-box !important;
+			mask-origin: content-box !important;
+	-webkit-mask-repeat: no-repeat !important;
+			mask-repeat: no-repeat !important;
+	-webkit-mask-position: center !important;
+			mask-position: center !important;
+	-webkit-mask-size: contain !important;
+			mask-size: contain !important;
+	transform: none;
+}
+
+// iOS zooms the page when a field under 16px takes the focus. By pointer as well
+// as by width: a phone held sideways is wider than the phone tier.
+@media screen and (max-width: @width_break_point_phone), (pointer: coarse) {
+	input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+	select,
+	textarea {
+		font-size: max(16px, 1em) !important; // beats every component's own size
+	}
+}
+
+@media screen and (max-width: @width_break_point_phone) {
+
+	input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]),
+	select,
+	button:not([class*="jse-"]) {
+		min-width: @phone_control;
+		min-height: @phone_control;
+	}
+
+	// record edit: the tool strip of the active field. Anchored by its bottom so
+	// it keeps the same air above the field and a second line grows upward.
+	html:not([data-active_style="lift"]):not([data-active_style="margin"])
+	.wrapper_component >.buttons_container {
+		top: auto;
+		bottom: calc(100% + 0.4rem);
+		max-height: none;
+
+		.buttons_fold {
+			display: flex;
+			flex-wrap: wrap;
+			justify-content: flex-end;
+		}
+		span.button,
+		span.button:first-child,
+		span.button:last-child {
+			.phone_masked_icon();
+		}
+	}
+	dd-modal {
+		>.wrapper_section.edit[slot="body"],
+		>[slot="body"]>.wrapper_section.edit {
+			padding-top: calc(@phone_control + 0.65rem); // room for that strip
+		}
+	}
+
+	.inspector {
+		.inspector_content_data {
+			>.buttons_container.top,
+			>.tools_container.top {
+				gap: 0;
+				padding: 0;
+
+				>span.button {
+					.phone_masked_icon(1.3rem, @flex: 1 1 40px); // seven icons share one 360px row
+					max-width: 4rem;
+				}
+			}
+			a.button.link,
+			a.button.pen,
+			a.button.tree,
+			a.button.edit {
+				.phone_masked_icon(@width: 40px); // four links, one row
+				margin-right: 0 !important;
+			}
+			// record-list link in the section title: the row keeps its height
+			.button.list:not(.block_icon) {
+				.phone_masked_icon();
+				margin-block: -1rem;
+				vertical-align: middle;
+			}
+		}
+	}
+
+	// documentation link in the label row: same centre, bigger box
+	.component_filter_records.edit >.help_link {
+		.phone_masked_icon(1.15rem);
+		top: calc(0.725rem - @phone_control / 2);
+		right: calc(0.825rem - @phone_control / 2);
+	}
+	.component_filter_records .label_item.sortable {
+		min-height: @phone_control;
+	}
+	.job_tray > .job_tray_toggle {
+		min-width: @phone_control;
+		border-radius: var(--radius-pill);
+	}
+	.wrapper_component.component_geolocation .content_data .map_inputs {
+		.map_reload,
+		.map_point {
+			.phone_masked_icon(1.2em, 40px); // both stay on the altitude row
+		}
+	}
+	.component_portal .drag.icon {
+		min-width: @phone_control;
+		min-height: @phone_control;
+	}
+}

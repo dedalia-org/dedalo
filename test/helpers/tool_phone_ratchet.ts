@@ -315,6 +315,14 @@ export const PHONE_CASES: Record<string, ToolPhoneProbe> = {
 	tool_transcription: { kind: 'section_tool', section_tool: 'test6877', build: 'target' },
 	tool_update_cache: test3Section(),
 	tool_upload: test3('test26', 'component_3d'),
+	// a profiled user, not root: root proves nothing about their phone view
+	tool_user_admin: {
+		kind: 'method',
+		url: 'tipo=test3&mode=list',
+		model: 'menu',
+		method: 'open_tool_user_admin_handler',
+		as: 'door_reader',
+	},
 };
 
 /**
@@ -327,18 +335,6 @@ export const NOT_YET_PHONE: Record<
 	{ phase: 1 | 2 | 3 | 4; reason: string; probe?: ToolPhoneProbe }
 > = {
 	// phase 1 — shared foundation should suffice, small fixes
-	tool_user_admin: {
-		phase: 1,
-		reason:
-			"NEEDS A NON-ADMIN FIXTURE WITH A PROFILE, not layout: the read-door fixture user is refused (perm.denied) — its profile grants neither tool_user_admin nor its own dd128 fields (root opens it since 2026-11-02, but root proves nothing about a profiled user's phone view)",
-		probe: {
-			kind: 'method',
-			url: 'tipo=test3&mode=list',
-			model: 'menu',
-			method: 'open_tool_user_admin_handler',
-			as: 'door_reader',
-		},
-	},
 	// phase 2 — modal-hosted tools become sheets
 	tool_bibliography_acquisition: {
 		phase: 2,

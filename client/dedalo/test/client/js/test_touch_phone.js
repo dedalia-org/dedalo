@@ -113,6 +113,45 @@ describe('ERROR TAB : it takes no tap outside its painted strip', () => {
 	});
 });
 
+describe('PHONE CONTROLS : field text at 16px, controls at 44px (phone_controls.less)', () => {
+	it('fields, buttons and the masked icons of the tool strip reach the floor', async () => {
+		const frame = document.createElement('iframe'); // a phone-wide viewport
+		frame.style.width = '360px';
+		document.body.appendChild(frame);
+		try {
+			const doc = frame.contentDocument;
+			doc.body.innerHTML = `
+				<input type="text"><select><option>a</option></select><textarea></textarea>
+				<button>ok</button>
+				<div class="wrapper_component edit active"><div class="buttons_container" style="display:block">
+					<div class="buttons_fold"><span class="button tool" style="mask:url(x.svg) center / contain"></span></div>
+				</div></div>`;
+			const link = doc.createElement('link');
+			link.rel = 'stylesheet';
+			link.href = '/dedalo/core/page/css/main.css';
+			await new Promise((resolve, reject) => {
+				link.onload = resolve;
+				link.onerror = reject;
+				doc.head.appendChild(link);
+			});
+			const style = (el) => frame.contentWindow.getComputedStyle(el);
+			for (const field of doc.querySelectorAll('input, select, textarea')) {
+				assert.isAtLeast(parseFloat(style(field).fontSize), 16, field.tagName);
+			}
+			for (const control of doc.querySelectorAll('input, select, button, span.button')) {
+				const box = control.getBoundingClientRect();
+				assert.isAtLeast(Math.min(box.width, box.height), 44, control.tagName);
+			}
+			// a tool sets `mask` inline: the box grows, the drawn icon must not
+			const icon = style(doc.querySelector('span.button'));
+			assert.equal(icon.maskOrigin, 'content-box');
+			assert.equal(icon.maskRepeat, 'no-repeat');
+		} finally {
+			frame.remove();
+		}
+	});
+});
+
 describe('PANE_SWITCH : one pane at a time on a phone', () => {
 	it('marks the first pane active and switches on click', () => {
 		const host = document.createElement('div');
