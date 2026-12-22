@@ -558,7 +558,7 @@ describe('(4) the host-wide map: the release text, holes only for the hash and t
 			),
 		],
 		['a weakened CSP value', map.replace("script-src 'none'", "script-src 'self'")],
-		['a pathological regex', map.replace('"~\\.(?:svg|xml|xsl|xslt)$"', '"~(a+)+$"')],
+		['a pathological regex', map.replace('"~*\\.(?:svg|xml|xsl|xslt)$"', '"~*(a+)+$"')],
 		['two config-hash lines', map.replace(/(# config-hash: \S+)/, '$1\n$1')],
 		['a prefix that is a regex', map.split('/dedalo/media/image/').join('/dedalo/.*/')],
 		[

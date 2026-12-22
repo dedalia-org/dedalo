@@ -62,6 +62,14 @@ async function buildInstallOwned(
 	options: Record<string, unknown>,
 	principal: Principal,
 ): Promise<WidgetResponse> {
+	// SEC7-058: release seed build can overwrite the checkout seed/manifest and takes
+	// the reserved operator slot — superuser-only, plus maintenance-lane admission.
+	requireDoorSuperuser('build_database_version.build_install_version', principal);
+	const { admitMaintenanceLane } = await import('../../tools/background.ts');
+	admitMaintenanceLane('maintenance', principal.userId, {
+		tool: 'build_database_version',
+		method: 'build_install_version',
+	});
 	const { parseSeedSource, parseSeedTarget, runPanelSeedBuild } = await import(
 		'../../install/seed_panel.ts'
 	);

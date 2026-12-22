@@ -236,11 +236,15 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 			'it APPLIES a reconcile whose definition declares `applyRootOnly` (e.g. media_copy)',
 	},
 	'legacy_passwords.migrate': {
-		...A,
+		...AS,
 		reason:
-			'the same password in the only form the login accepts: written only when the v6 value DECRYPTS with the typed keys and is still the value read, dry unless execute — the dispatcher maintenance gate (canAccessMaintenanceArea)',
+			'superuser-only (SEC7-059): v6 AES decryption key oracle and Argon2id migration door; throttled and single-flight',
 	},
-	'build_database_version.build_install_version': A,
+	'build_database_version.build_install_version': {
+		...AS,
+		reason:
+			'superuser-only (SEC7-058): compiles and can overwrite the checkout install seed/manifest on the reserved operator slot',
+	},
 	'build_database_version.build_recovery_version_file': {
 		...AS,
 		reason:

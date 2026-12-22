@@ -241,28 +241,32 @@ describe('the site re-rendered from the install record (RCZ-030)', () => {
 	});
 });
 
-describe("the full stack's nginx site includes the engine's own rule files (C3-2)", () => {
-	test('the stack names exactly the files the engine writes (its writer, not a literal)', () => {
+describe("the full stack's nginx site includes validated root-owned rule copies (SEC7-009 / SEC7-056)", () => {
+	test('the stack includes /etc/nginx/dedalo/docker copies, never engine-writable /srv/dedalo/media includes', () => {
 		engineMediaRoot();
 		const engine = ruleFilePaths();
 		overrideMediaProtectionPathsForTests(null);
 		expect(engine).not.toBeNull();
 		expect(String(CONTAINER_MEDIA_RULES.server)).toBe(
-			`${CONTAINER.media}/${basename(engine?.nginx ?? '')}`,
+			'/etc/nginx/dedalo/docker/media_protection.conf',
 		);
 		expect(String(CONTAINER_MEDIA_RULES.map)).toBe(
-			`${CONTAINER.media}/${basename(engine?.nginxMap ?? '')}`,
+			'/etc/nginx/dedalo/docker/media_protection_map.conf',
 		);
+		expect(String(CONTAINER_MEDIA_RULES.server)).not.toContain(CONTAINER.media);
+		expect(String(CONTAINER_MEDIA_RULES.map)).not.toContain(CONTAINER.media);
+		void basename;
 	});
 
 	for (const raw of DOCKER_PLANS) {
-		test(`docker (${String(raw.tls_mode ?? 'letsencrypt')}): the map at http scope, the rules in the https server, nothing under /etc/nginx/dedalo`, () => {
+		test(`docker (${String(raw.tls_mode ?? 'letsencrypt')}): the map at http scope, the rules in the https server, never from /srv/dedalo/media`, () => {
 			const site = renderStackNginx(stackPlanCtx(raw));
 			expect(includes(site)).toEqual([
 				`include ${CONTAINER_MEDIA_RULES.map};`,
 				`include ${CONTAINER_MEDIA_RULES.server};`,
 			]);
-			expect(site).not.toContain('/etc/nginx/dedalo');
+			expect(site).toContain('/etc/nginx/dedalo/docker/');
+			expect(site).not.toContain('/srv/dedalo/media/dedalo_media_protection');
 			const lines = site.split('\n');
 			const map = lines.indexOf(`include ${CONTAINER_MEDIA_RULES.map};`);
 			const https = lines.findIndex((line) => line.includes('listen 443 ssl;'));
@@ -272,7 +276,7 @@ describe("the full stack's nginx site includes the engine's own rule files (C3-2
 		});
 	}
 
-	test('the media gate off: both includes still — the engine writes the OFF render (hardening) in every mode', () => {
+	test('the media gate off: both includes still — validated OFF render (hardening) in every mode', () => {
 		const off = renderStackNginx(
 			stackPlanCtx({ ...(DOCKER_PLANS[1] as Record<string, unknown>), media_access_mode: 'false' }),
 		);
@@ -280,7 +284,8 @@ describe("the full stack's nginx site includes the engine's own rule files (C3-2
 		expect(off).not.toContain('MEDIA ACCESS CONTROL IS OFF');
 		expect(includes(off)).toEqual(includes(on));
 		expect(includes(off).length).toBe(2);
-		expect(off).not.toContain('/etc/nginx/dedalo');
+		expect(off).toContain('/etc/nginx/dedalo/docker/');
+		expect(off).not.toContain('/srv/dedalo/media/dedalo_media_protection');
 	});
 
 	test('a production site still includes its root-owned copies, with its own lines', () => {

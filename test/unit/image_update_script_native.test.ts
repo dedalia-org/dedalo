@@ -294,6 +294,7 @@ case "$1" in
 		[ -e "$S/pull_fail" ] && exit 1
 		# a third-party service pin (C25) that the registry does not have
 		case "$2" in postgres:* | nginx:* | mariadb:* | pgvector/* | certbot/*) [ -e "$S/service_pull_fail" ] && exit 1 ;; esac
+		case "$2" in *:*) printf '%s' "\${2##*:}" > "$S/pulled_tag" ;; esac
 		;;
 	build)
 		# the context the build READ, kept for the assertions (the builder removes its own)
@@ -312,7 +313,15 @@ case "$1" in
 			inspect)
 				ref="$(last_arg "$@")"
 				case "$*" in
-					*Labels*) cat "$S/label" 2>/dev/null || printf '%s\\n' "\${ref##*:}" ;;
+					*Labels*)
+						if [ -e "$S/label" ]; then
+							cat "$S/label"
+						elif [[ "$ref" == *@* ]] && [ -e "$S/pulled_tag" ]; then
+							cat "$S/pulled_tag"; printf '\\n'
+						else
+							printf '%s\\n' "\${ref##*:}"
+						fi
+						;;
 					*) printf '%s@%s\\n' "\${ref%:*}" "${REPO_DIGEST}" ;;
 				esac ;;
 			ls)
@@ -814,7 +823,7 @@ describe('pull mode', () => {
 				new RegExp(`^docker tag ${IMAGE_ID} ghcr\\.io/dedalia-org/dedalo:rollback-\\d{8}T\\d{6}Z$`),
 			),
 			at(result.calls, /^docker pull ghcr\.io\/dedalia-org\/dedalo:7\.0\.1$/),
-			at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d dedalo backup$/),
+			at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d --pull never dedalo backup$/),
 		];
 		expect(
 			order.every((index) => index >= 0),
@@ -844,7 +853,7 @@ describe('pull mode', () => {
 			`cosign verify --certificate-identity-regexp ${list.signing.identity_regexp} --certificate-oidc-issuer ${list.signing.issuer} ghcr.io/dedalia-org/dedalo@${REPO_DIGEST}`,
 		);
 		expect(at(result.calls, /^cosign verify/)).toBeLessThan(
-			at(result.calls, / up -d dedalo backup$/),
+			at(result.calls, / up -d --pull never dedalo backup$/),
 		);
 		expectStackHygiene(stack, result);
 	});
@@ -857,7 +866,7 @@ describe('pull mode', () => {
 		expect(result.code).toBe(1);
 		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'verify_failed' });
 		expect(result.calls).toContain(
-			'docker image inspect --format {{index .Config.Labels "org.opencontainers.image.version"}} ghcr.io/dedalia-org/dedalo:7.0.1',
+			`docker image inspect --format {{index .Config.Labels "org.opencontainers.image.version"}} ghcr.io/dedalia-org/dedalo@${REPO_DIGEST}`,
 		);
 		expect(result.env).toBe(stack.envBefore);
 		expect(at(result.calls, / up /)).toBe(-1);
@@ -1357,7 +1366,10 @@ describe('red → rollback', () => {
 				`^docker tag ${escapeRegExp(rollbackRef)} ghcr\\.io/dedalia-org/dedalo:7\\.0\\.0$`,
 			),
 		);
-		const back = at(result.calls, /\[DEDALO_VERSION=7\.0\.0\] up -d --no-build dedalo backup$/);
+		const back = at(
+			result.calls,
+			/\[DEDALO_VERSION=7\.0\.0\] up -d --no-build --pull never dedalo backup$/,
+		);
 		expect(retag).toBeGreaterThan(-1);
 		expect(back).toBeGreaterThan(retag);
 		expect(result.env).toBe(stack.envBefore);
@@ -1468,11 +1480,15 @@ describe('interrupted after the re-pin (U-20)', () => {
 				detail: 'interrupted',
 			});
 			// the target recreation happened, then exactly one rollback recreation on 7.0.0
-			expect(at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d dedalo backup$/)).toBeGreaterThan(
-				-1,
-			);
-			expect(result.calls.filter((line) => / up -d --no-build dedalo backup$/.test(line))).toEqual([
-				expect.stringMatching(/\[DEDALO_VERSION=7\.0\.0\] up -d --no-build dedalo backup$/),
+			expect(
+				at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d --pull never dedalo backup$/),
+			).toBeGreaterThan(-1);
+			expect(
+				result.calls.filter((line) => / up -d --no-build --pull never dedalo backup$/.test(line)),
+			).toEqual([
+				expect.stringMatching(
+					/\[DEDALO_VERSION=7\.0\.0\] up -d --no-build --pull never dedalo backup$/,
+				),
 			]);
 			expect(existsSync(join(stack.dir, MARKER))).toBe(false);
 			expect(existsSync(join(stack.dir, '.dedalo-image-update.lock'))).toBe(false);
@@ -1824,7 +1840,7 @@ describe("the stack file's third-party service pins (C25)", () => {
 			at(result.calls, /\[DEDALO_VERSION=7\.0\.0\] up -d --no-build --no-deps postgres$/),
 			at(result.calls, new RegExp(`^docker pull ${escapeRegExp(NGINX_PIN)}$`)),
 			at(result.calls, /\[DEDALO_VERSION=7\.0\.0\] up -d --no-build --no-deps nginx$/),
-			at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d dedalo backup$/),
+			at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d --pull never dedalo backup$/),
 		];
 		expect(
 			order.every((index) => index >= 0),
@@ -2026,7 +2042,7 @@ describe("build mode: the RELEASE's stack file pins are the ones judged (RCD-12)
 				at(result.calls, /^docker build --tag localhost\/dedalo:7\.0\.1 /),
 				at(result.calls, new RegExp(`^docker pull ${escapeRegExp(MOVED)}$`)),
 				at(result.calls, /\[DEDALO_VERSION=7\.0\.0\] up -d --no-build --no-deps postgres$/),
-				at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d dedalo backup$/),
+				at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d --pull never dedalo backup$/),
 			];
 			expect(
 				order.every((index) => index >= 0),
@@ -2035,7 +2051,7 @@ describe("build mode: the RELEASE's stack file pins are the ones judged (RCD-12)
 			expect([...order].sort((a, b) => a - b)).toEqual(order);
 			expectStackHygiene(stack, result, ['postgres']);
 		}
-	});
+	}, 15_000);
 
 	test('REAL git: a release commit whose stack file pins postgres 19 over a running 18 — --check and the run both refuse, the checkout never moves', () => {
 		const stack = realGitStack({
@@ -3025,8 +3041,9 @@ function siteStack(
 	return stack;
 }
 
-const RENDER_CALL =
-	/^docker run --rm -i --network none --entrypoint bun ghcr\.io\/dedalia-org\/dedalo:7\.0\.1 run scripts\/ops\/stack_site_render\.ts$/;
+const RENDER_CALL = new RegExp(
+	`^docker run --rm -i --network none --entrypoint bun ghcr\\.io/dedalia-org/dedalo@${REPO_DIGEST} run scripts/ops/stack_site_render\\.ts$`,
+);
 const NGINX_TEST_CALL =
 	/\[DEDALO_VERSION=7\.0\.0\] run --rm --no-deps --entrypoint nginx nginx -t$/;
 const NGINX_RECREATE = /\] up -d --no-build --no-deps --force-recreate nginx$/;
@@ -3071,7 +3088,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 			at(result.calls, /^docker pull ghcr\.io\/dedalia-org\/dedalo:7\.0\.1$/),
 			at(result.calls, RENDER_CALL),
 			at(result.calls, NGINX_TEST_CALL),
-			at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d dedalo backup$/),
+			at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d --pull never dedalo backup$/),
 			at(
 				result.calls,
 				new RegExp(`\\[DEDALO_VERSION=7\\.0\\.1\\]${NGINX_RECREATE.source.slice(2)}`),

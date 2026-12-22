@@ -155,10 +155,13 @@ function problems(text: string, mediaDir = 'media'): string[] {
 			const proxied = own(location, 'proxy_pass').length > 0;
 			if (!proxied || !ENGINE_API.test(location.args.join(' '))) continue;
 			const where = `location ${location.args.join(' ')}`;
-			const byAddress = own(location, 'limit_req').some((limit) => {
-				const zone = limit.args.find((arg) => arg.startsWith('zone='))?.slice(5) ?? '';
-				return zones.get(zone) === '$binary_remote_addr';
-			});
+			const limits = own(location, 'limit_req');
+			const byAddress =
+				limits.length > 0 &&
+				limits.every((limit) => {
+					const zone = limit.args.find((arg) => arg.startsWith('zone='))?.slice(5) ?? '';
+					return zones.get(zone) === '$binary_remote_addr';
+				});
 			if (!byAddress) out.push(`(a) ${where} is limited by no zone keyed by the source address`);
 			const buffering = own(location, 'proxy_request_buffering').map((d) => d.args[0]);
 			if (!buffering.includes('off')) out.push(`(b) ${where} buffers the request body`);

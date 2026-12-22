@@ -96,6 +96,8 @@ const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
  * it here WITH justification that it carries no request identity.
  */
 const ALLOWLISTED_MODULE_LET = new Set<string>([
+	// SEC7-059: single-flight guard for legacy_passwords.migrate (cleared in finally).
+	'core/area_maintenance/widgets/legacy_passwords.ts:legacyMigrateInFlight',
 	// SEC7-039: global live CSV parser worker count (max 2), incremented on worker start and
 	// decremented in finally — process-wide resource cap, no request identity.
 	'tools/tool_import_dedalo_csv/server/index.ts:activeCsvWorkersGlobal',
@@ -1130,6 +1132,8 @@ function limiterSites(file: string, source: string): string[] {
  * may ever land in it.
  */
 const ALLOWLISTED_MODULE_CONST = new Set<string>([
+	// SEC7-059: bounded sliding-window timestamps (max 5 in 60s) for legacy_passwords.migrate dry-runs.
+	'core/area_maintenance/widgets/legacy_passwords.ts:legacyDryRunAttempts',
 	// THE LOG SINK STACK (Q1.5, src/core/log/sink.ts): the sinks an entry point installed (the
 	// MCP stdio server, the installer's redaction and UI ring, the install probe) — where the
 	// PROCESS's log output goes, never per request; no user, session or lang. Emptied by the

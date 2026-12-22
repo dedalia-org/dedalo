@@ -872,16 +872,21 @@ dedalo_default_source() {
 
 # --- the image's identity ---------------------------------------------------------
 
-# dedalo_repo_digest REPOSITORY TAG — the registry digest (sha256:…) a pulled
-# image carries for THAT repository; status 1 when it has none (a local build).
+# dedalo_repo_digest REPOSITORY TAG — the UNIQUE registry digest (sha256:…) a pulled
+# image carries for THAT repository; status 1 when it has 0 or >1 matching digests
+# (SEC7-055: fail closed on multi-digest ambiguity, never pick the last line).
 dedalo_repo_digest() {
-	local wanted='' listed='' line='' digest=''
+	local wanted='' listed='' line='' digest='' count=0
 	wanted="$(dedalo_repository_normalize "${1-}")"
 	listed="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${1-}:${2-}" 2>/dev/null)" || return 1
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
-		if [ "$(dedalo_repository_normalize "${line%@*}")" = "$wanted" ]; then digest="${line##*@}"; fi
+		if [ "$(dedalo_repository_normalize "${line%@*}")" = "$wanted" ]; then
+			digest="${line##*@}"
+			count=$((count + 1))
+		fi
 	done <<<"$listed"
+	[ "$count" -eq 1 ] || return 1
 	dedalo_digest_grammar "$digest" || return 1
 	printf '%s' "$digest"
 }
@@ -900,24 +905,28 @@ dedalo_cosign_verify() {
 		"$ref" >/dev/null
 }
 
-# dedalo_image_version_label REPOSITORY TAG — the `org.opencontainers.image.version`
-# label of the pulled image REPOSITORY:TAG (the release workflow stamps the tag it
-# publishes under). The label lives in the image config, which the signed digest
-# covers, so after a verify it is the signer's word, not the registry's.
+# dedalo_image_version_label REPOSITORY DIGEST|TAG — the `org.opencontainers.image.version`
+# label of the pulled image. Callers pass an immutable sha256: digest (SEC7-055) so the
+# label is read from the exact verified digest, never a mutable tag pointer.
 dedalo_image_version_label() {
-	docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "${1-}:${2-}" 2>/dev/null
+	local ref="${1-}:${2-}"
+	if dedalo_digest_grammar "${2-}"; then
+		ref="${1-}@${2-}"
+	fi
+	docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref" 2>/dev/null
 }
 
 # dedalo_verify_release REPOSITORY DIGEST TAG — the official signature on
-# REPOSITORY@DIGEST AND the signed image declaring TAG as its version. A signature
+# REPOSITORY@DIGEST AND that exact digest declaring TAG as its version. A signature
 # alone proves only that SOME official run built the bytes: a registry whose tag
 # pointers someone else controls could name an older signed release (or a
 # developer image) `:<newer version>` and walk an installation backwards past
 # every version floor. Status 1 on either failure.
 dedalo_verify_release() {
 	local declared=''
+	dedalo_digest_grammar "${2-}" || return 1
 	dedalo_cosign_verify "${1-}@${2-}" || return 1
-	declared="$(dedalo_image_version_label "${1-}" "${3-}")" || return 1
+	declared="$(dedalo_image_version_label "${1-}" "${2-}")" || return 1
 	[ -n "$declared" ] && [ "$declared" = "${3-}" ]
 }
 

@@ -245,7 +245,7 @@ services:
     # upload is 403 again. Gate: test/unit/stack_ops_policy_tripwire.test.ts.
     # The image's own entrypoint (conf templates) still runs: exec'd after.
     command: >
-      sh -c "addgroup -g 1000 dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; exec /docker-entrypoint.sh nginx -g 'daemon off;'"
+      sh -c "addgroup -g 1000 dedalo 2>/dev/null; adduser -D -H -u 1000 -G dedalo dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media && exec /docker-entrypoint.sh nginx -g 'daemon off;'"
     # The published ports, the proxy configuration and the certificate mount are
     # VARIABLES. Their defaults are the REFERENCE container site,
     # deploy/nginx.docker.conf — the installer's own renderer over a reference
@@ -265,6 +265,8 @@ services:
       # proxy configuration points into this mount.
       - client:/opt/dedalo/master_dedalo/client:ro
       - media:/srv/dedalo/media:ro
+      - nginx_rules:/etc/nginx/dedalo/docker
+      - ./deploy/dedalo-media-rules.sh:/usr/local/bin/dedalo-media-rules.sh:ro
       - socket:/run/dedalo
       # TLS: ONLY the served key and certificate (P3-20, 2026-12-20) —
       # deploy/certs/served, where deploy/dedalo-tls-rotate.sh publishes the pair as
@@ -447,6 +449,7 @@ volumes:
   pgdata:
   private:      # SECRETS — back this up
   media:        # the originals are the source of truth — back this up
+  nginx_rules:  # DERIVED — validated root-owned media rules (nginx only, never dedalo)
   socket:
   backups:      # the nightly copies — SEE THE backup SERVICE: copy this OFF this host
   client:       # DERIVED — the engine republishes it on every start; never back it up

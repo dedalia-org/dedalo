@@ -958,25 +958,40 @@ render() {
 # root-owned media root is refused (the service account's always is; root's
 # means a swap, or an unmounted volume's mount point). Not root: read as it is.
 READER=""
+READER_TOOL=""
 reader() {
 	[ "$(id -u)" = 0 ] || return 0
 	[ -z "$READER" ] || return 0
 	READER=$(stat -L -c %U -- "$SOURCE" 2>/dev/null) || refuse "cannot read the owner of $SOURCE"
 	[ -n "$READER" ] || refuse "cannot read the owner of $SOURCE"
 	[ "$READER" != root ] || refuse "$SOURCE is root's — the media root is the service account's (a link swapped in, or the media volume is not mounted); nothing read"
-	command -v runuser >/dev/null 2>&1 || refuse "runuser (util-linux) is needed to read $SOURCE as $READER"
+	if command -v runuser >/dev/null 2>&1; then
+		READER_TOOL="runuser"
+	elif command -v su >/dev/null 2>&1; then
+		READER_TOOL="su"
+	else
+		refuse "runuser (util-linux) or su is needed to read $SOURCE as $READER"
+	fi
 }
 
 # bounded_head <file> — at most CAP+1 bytes, as `reader`, under a time bound where `timeout` exists.
 bounded_head() {
-	set -- "$1"
-	[ -z "$READER" ] || set -- "$1" runuser -u "$READER" --
 	file=$1
-	shift
-	if command -v timeout >/dev/null 2>&1; then
-		"$@" timeout 30 head -c "$((CAP + 1))" -- "$file"
+	bytes=$((CAP + 1))
+	if [ -z "$READER" ]; then
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 30 head -c "$bytes" -- "$file"
+		else
+			head -c "$bytes" -- "$file"
+		fi
+	elif [ "$READER_TOOL" = "runuser" ]; then
+		if command -v timeout >/dev/null 2>&1; then
+			runuser -u "$READER" -- timeout 30 head -c "$bytes" -- "$file"
+		else
+			runuser -u "$READER" -- head -c "$bytes" -- "$file"
+		fi
 	else
-		"$@" head -c "$((CAP + 1))" -- "$file"
+		su -s /bin/sh "$READER" -c 'if command -v timeout >/dev/null 2>&1; then exec timeout 30 head -c "$1" -- "$2"; else exec head -c "$1" -- "$2"; fi' -- "$bytes" "$file"
 	fi
 }
 
@@ -1379,7 +1394,7 @@ map_copy() {
 		return 0
 	fi
 	DD_HASH=$(hash_of "$WORK/map.source" "$src") || exit 1
-	DD_PREFIX=$(prefix_of "$WORK/map.source" '"~^/dedalo/' "$src") || exit 1
+	DD_PREFIX=$(prefix_of "$WORK/map.source" '"~*^/dedalo/' "$src") || exit 1
 	export DD_HASH DD_PREFIX
 	match_any "$WORK/map.source" "$1" nginx_map ||
 		refuse "$src is not this release's media map (only the config-hash and the media URL prefix may differ — regenerate it with this release, or keep same-host instances at one release)"

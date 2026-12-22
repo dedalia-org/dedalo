@@ -154,9 +154,27 @@ export function bootRunDecision(
 	// RCX-152: a tree its own run ordered out moves nothing and confirms nothing —
 	// it waits, red, for the supervisor (or a human's `update abort`).
 	if (smokeBoot || bootRun?.rollbackOrdered === true) return { ...STAND_STILL };
-	if (dataVersion === null || dataVersion.state === 'unreachable') return { ...STAND_STILL };
+	if (
+		dataVersion === null ||
+		dataVersion.state === 'unreachable' ||
+		dataVersion.state === 'ahead'
+	) {
+		return { ...STAND_STILL };
+	}
+	// SEC7-057: an unclosed NEEDS_DB_RESTORE run blocks schema/online migrations
+	// and never confirms `needs_restore`; `confirmSentinel` stays true so the
+	// documented code-restore remedy can still confirm (WC-2026-11-28-restore-pending-confirm-scope).
+	if (bootRun?.restorePending === true) {
+		return {
+			bootMigrations: false,
+			onlineMigrations: false,
+			resumeRun: false,
+			confirmSentinel: true,
+			confirmNeedsRestore: false,
+		};
+	}
 	const owns = bootRun?.ownsBoot === true;
-	const inFlight = bootRun !== null && !bootRun.restorePending;
+	const inFlight = bootRun !== null;
 	return {
 		bootMigrations: !owns,
 		onlineMigrations: !owns,

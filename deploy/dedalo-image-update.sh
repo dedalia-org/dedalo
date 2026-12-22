@@ -983,12 +983,34 @@ anchor_rollback() {
 
 # --- 7. the new image -----------------------------------------------------------
 
+# cleanup_unverified_image — never leave an unverified pulled image under a release
+# tag (SEC7-055). On same-version `--skip-version-check` (TARGET = FROM), restore the
+# active local tag from ROLLBACK_REF first so the running release tag is never left
+# overwritten by unverified bytes.
+cleanup_unverified_image() {
+	if [ "$TARGET" = "$FROM" ] && [ -n "$ROLLBACK_REF" ]; then
+		docker tag "$ROLLBACK_REF" "$IMAGE:$TARGET" >/dev/null 2>&1 || true
+		if [ -n "$DIGEST" ]; then
+			docker rmi "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
+		fi
+		return 0
+	fi
+	docker rmi "$IMAGE:$TARGET" >/dev/null 2>&1 || true
+	if [ -n "$DIGEST" ]; then
+		docker rmi "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
+	fi
+}
+
 pull_image() {
 	docker pull "$IMAGE:$TARGET" || finish failed pull_failed "could not pull $IMAGE:$TARGET"
 	DIGEST="$(dedalo_repo_digest "$IMAGE" "$TARGET" || true)"
 	[ "$VERIFY" = 'cosign' ] || return 0
-	command -v cosign >/dev/null 2>&1 || finish failed verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
+	if ! command -v cosign >/dev/null 2>&1; then
+		cleanup_unverified_image
+		finish failed verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
+	fi
 	if ! { [ -n "$DIGEST" ] && dedalo_verify_release "$IMAGE" "$DIGEST" "$TARGET"; }; then
+		cleanup_unverified_image
 		finish failed verify_failed "$IMAGE:$TARGET does not carry Dédalo's signature for version $TARGET"
 	fi
 	say "signature verified: $IMAGE@$DIGEST is version $TARGET"
@@ -1209,8 +1231,13 @@ site_record() {
 }
 
 # render_site — this release's site on stdout, rendered INSIDE the new image.
+# In pull mode, pin to the verified immutable digest (SEC7-055).
 render_site() {
-	site_record | docker run --rm -i --network none --entrypoint bun "$IMAGE:$TARGET" \
+	local ref="$IMAGE:$TARGET"
+	if [ "$MODE" = 'pull' ] && [ -n "$DIGEST" ]; then
+		ref="$IMAGE@$DIGEST"
+	fi
+	site_record | docker run --rm -i --network none --entrypoint bun "$ref" \
 		run scripts/ops/stack_site_render.ts
 }
 
@@ -1431,7 +1458,7 @@ roll_back() {
 		# the recreate leaves it to reconcile_site (--recover) on the next pass
 		site_back='true' SITE_REPLACED='false'
 	fi
-	if dc up -d --no-build dedalo backup && health_wait; then
+	if dc up -d --no-build --pull never dedalo backup && health_wait; then
 		if [ "$site_back" = 'true' ]; then
 			dc up -d --no-build --no-deps --force-recreate nginx ||
 				finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — its copy ($(pwd)/$SITE_PREV) is kept: the host updater's next pass recreates nginx on it (--recover), or recreate the nginx service by hand"
@@ -1486,7 +1513,11 @@ main() {
 	PIN_MOVED='true'
 	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$TARGET" || finish failed pull_failed "could not re-pin DEDALO_VERSION in $ENV_FILE"
 	say "pinned DEDALO_VERSION=$TARGET; recreating dedalo and backup…"
-	if dc up -d dedalo backup && health_wait && serve_site; then
+	if [ "$MODE" = 'pull' ] && [ -n "$DIGEST" ]; then
+		docker tag "$IMAGE@$DIGEST" "$IMAGE:$TARGET" ||
+			finish failed verify_failed "could not pin local tag $IMAGE:$TARGET to verified digest $DIGEST"
+	fi
+	if dc up -d --pull never dedalo backup && health_wait && serve_site; then
 		# confirmed: from here a signal can only cut the cleanup short
 		trap '' TERM INT HUP
 		mark_pin_healthy
