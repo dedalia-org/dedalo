@@ -63,6 +63,7 @@ import {
 	toDedaloError,
 } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
@@ -150,14 +151,19 @@ interface FileEntry {
 	tmp_name?: string | null;
 }
 
-/** The display name: the client URI-encodes it; a bare '%' is not an escape. */
-function displayName(entry: FileEntry): string {
-	const raw = String(entry.name ?? '');
+function decodeUriComponentOrNull(raw: string): string | null {
 	try {
 		return decodeURIComponent(raw);
 	} catch {
-		return raw;
+		// swallow:probe malformed percent encoding returns null
+		return null;
 	}
+}
+
+/** The display name: the client URI-encodes it; a bare '%' is not an escape. */
+function displayName(entry: FileEntry): string {
+	const raw = String(entry.name ?? '');
+	return decodeUriComponentOrNull(raw) ?? raw;
 }
 
 /** The client `tool_config.ddo_map` (the Values form's fields) — the only client config read. */
@@ -290,6 +296,7 @@ function stagedSize(path: string): number | null {
 	try {
 		return statSync(path).size;
 	} catch {
+		// swallow:probe missing staged export yields null size
 		return null;
 	}
 }
@@ -683,6 +690,7 @@ function fileStamp(path: string | null): string | null {
 		const stat = statSync(path, { bigint: true });
 		return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 	} catch {
+		// swallow:probe missing cover file yields null stamp
 		return null;
 	}
 }
@@ -745,19 +753,22 @@ async function importCover(
 	const tmpName = `zotero_cover_${sectionId}.${cover.split('.').pop()}`;
 	const staged = resolve(scope.dir, tmpName);
 	let copied = false;
+	let result: { ok: true; warnings: string[] } | { ok: false; error: unknown };
 	try {
 		const media = await prepareIngest(scope, sectionId, imageTipo);
 		copyFileSync(cover, staged);
 		copied = true;
 		const { warnings } = await ingestPrepared(scope, media, tmpName, `${archive} cover`);
-		return warnings.map((warning) => `${archive} cover: imported, but ${warning}`);
+		result = { ok: true, warnings };
 	} catch (error) {
-		return [attachmentFailure(scope, `${archive} cover`, error)];
+		result = { ok: false, error };
 	} finally {
 		// The ingest moves the staged copy; a failed one leaves it behind. Only OUR
 		// copy is removed — a path the copy never wrote is not this run's.
 		if (copied) rmSync(staged, { force: true });
 	}
+	if (!result.ok) return [attachmentFailure(scope, `${archive} cover`, result.error)];
+	return result.warnings.map((warning) => `${archive} cover: imported, but ${warning}`);
 }
 
 /**
@@ -772,6 +783,24 @@ function filesByDisplayName(filesData: readonly FileEntry[]): ReadonlyMap<string
 		if (!index.has(key)) index.set(key, file);
 	}
 	return index;
+}
+
+async function ingestArchivePdf(
+	scope: AttachmentScope,
+	sectionId: number,
+	pdfTipo: string,
+	staged: string,
+	archive: string,
+): Promise<{ ok: true; pdf: IngestOutcome; cover: string | null } | { ok: false; error: unknown }> {
+	try {
+		const media = await prepareIngest(scope, sectionId, pdfTipo);
+		const coverPath = pdfCoverPath(media);
+		const before = fileStamp(coverPath);
+		const pdf = await ingestPrepared(scope, media, basename(staged), archive);
+		return { ok: true, pdf, cover: coverBuiltByIngest(coverPath, before) };
+	} catch (error) {
+		return { ok: false, error };
+	}
 }
 
 /** One record's `archive` PDF (+ its cover), as report lines. */
@@ -790,17 +819,9 @@ async function importArchive(
 	}
 	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null, `${archive}: not imported`);
 	if (typeof staged !== 'string') return [notImportedLine(staged.error)];
-	let cover: string | null;
-	let pdf: IngestOutcome;
-	try {
-		const media = await prepareIngest(scope, sectionId, pdfTipo);
-		const coverPath = pdfCoverPath(media);
-		const before = fileStamp(coverPath);
-		pdf = await ingestPrepared(scope, media, basename(staged), archive);
-		cover = coverBuiltByIngest(coverPath, before);
-	} catch (error) {
-		return [attachmentFailure(scope, archive, error)];
-	}
+	const result = await ingestArchivePdf(scope, sectionId, pdfTipo, staged, archive);
+	if (!result.ok) return [attachmentFailure(scope, archive, result.error)];
+	const { pdf, cover } = result;
 	const lines = [
 		...pdf.warnings.map((warning) => `${archive}: imported, but ${warning}`),
 		...pdf.notices.map((notice) => `${archive}: imported — ${notice}`),
@@ -848,7 +869,7 @@ async function clearForm(userId: number): Promise<void> {
 		);
 		await clearTemporalScratch(userId, TOOL_NAME);
 	} catch (error) {
-		console.warn(`[${TOOL_NAME}] scratch clear failed:`, (error as Error).message);
+		reportDegraded('tool_import_zotero', 'scratch_clear_failed', error);
 	}
 }
 

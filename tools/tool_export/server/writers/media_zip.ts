@@ -232,13 +232,18 @@ function rememberBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number):
  * `properties.image_id` rename may hold anything) is REFUSED as 'invalid_path'
  * in info.txt — one odd name never aborts the whole archive.
  */
+function normalizeZipEntryNameOrNull(name: string): string | null {
+	try {
+		return normalizeZipEntryName(name);
+	} catch {
+		// swallow:probe unsafe zip entry name returns null
+		return null;
+	}
+}
+
 export function isArchivableEntryName(name: string): boolean {
 	if (name === '' || name.includes('\\') || name.includes('/')) return false;
-	try {
-		return normalizeZipEntryName(name) === name;
-	} catch {
-		return false;
-	}
+	return normalizeZipEntryNameOrNull(name) === name;
 }
 /** Buffered bytes of the failure log before a write to its temp file. */
 const FAILURE_LOG_FLUSH_BYTES = 64 * 1024;
@@ -457,6 +462,15 @@ function truncate(text: string): string {
  * The candidate texts of one cell (URLs, or raw files_info paths); `unreadable`
  * is the cell's text when it could not be read at all.
  */
+function parseJsonOrSentinel(value: string): unknown {
+	try {
+		return JSON.parse(value);
+	} catch {
+		// swallow:probe malformed raw json returns undefined
+		return undefined;
+	}
+}
+
 function cellCandidates(
 	value: unknown,
 	isRaw: boolean,
@@ -473,12 +487,8 @@ function cellCandidates(
 		return { candidates, unreadable: null };
 	}
 	// dedalo_raw: the pre-encoded {"dedalo_data": <data>} (or {dato, dataframe})
-	let parsed: unknown;
-	try {
-		parsed = typeof value === 'string' ? JSON.parse(value) : value;
-	} catch {
-		return { candidates: [], unreadable: text };
-	}
+	const parsed = typeof value === 'string' ? parseJsonOrSentinel(value) : value;
+	if (parsed === undefined) return { candidates: [], unreadable: text };
 	let data = (parsed as { dedalo_data?: unknown } | null)?.dedalo_data ?? null;
 	if (data !== null && !Array.isArray(data) && typeof data === 'object') {
 		data = (data as { dato?: unknown }).dato ?? null;
@@ -525,16 +535,21 @@ export function withoutQueryOrFragment(candidate: string): string {
 	return candidate;
 }
 
+function decodeUriOrNull(path: string): string | null {
+	try {
+		return decodeURI(path);
+	} catch {
+		// swallow:probe non-percent-encoded path yields null
+		return null;
+	}
+}
+
 /** The path part of a candidate (query / fragment dropped) and its decoded twin. */
 function candidatePaths(candidate: string): string[] {
 	const path = withoutQueryOrFragment(candidate);
 	const paths = [path];
-	try {
-		const decoded = decodeURI(path);
-		if (decoded !== path) paths.push(decoded);
-	} catch {
-		/* not percent-encoded — keep the raw path only */
-	}
+	const decoded = decodeUriOrNull(path);
+	if (decoded !== null && decoded !== path) paths.push(decoded);
 	return paths;
 }
 
@@ -583,14 +598,19 @@ export async function legacyColumnMayHoldMedia(col: SpoolColLine): Promise<boole
 	return exportPathMayReachMedia(path);
 }
 
+async function realpathOrNull(path: string): Promise<string | null> {
+	try {
+		return await realpath(path);
+	} catch {
+		// swallow:probe missing or unresolvable path yields null
+		return null;
+	}
+}
+
 /** The media root, realpath'd (the symlink check compares real paths). */
 async function realMediaRoot(): Promise<string> {
 	const root = requireMediaRoot();
-	try {
-		return await realpath(root);
-	} catch {
-		return root;
-	}
+	return (await realpathOrNull(root)) ?? root;
 }
 
 /** Extensions no archived name may carry: what the web server denies to everyone. */
@@ -862,17 +882,16 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 				opts,
 			);
 		} catch (error) {
-			if (isDedaloError(error) && error.code.startsWith('media.')) return null;
+			if (isDedaloError(error) && error.code.startsWith('media.')) {
+				// swallow:probe invalid media location returns null
+				return null;
+			}
 			throw error;
 		}
 		const absoluteDir = location.absolutePath.slice(0, location.absolutePath.lastIndexOf(sep));
 		let realDir = realDirs.get(absoluteDir);
 		if (realDir === undefined) {
-			try {
-				realDir = await realpath(absoluteDir);
-			} catch {
-				realDir = absoluteDir;
-			}
+			realDir = (await realpathOrNull(absoluteDir)) ?? absoluteDir;
 			rememberBounded(realDirs, absoluteDir, realDir, MEDIA_ZIP_MEMO_MAX);
 		}
 		return { relativeDir: location.relativeDir, realDir: realDir.split(sep).join('/') };
@@ -997,7 +1016,7 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			absolute = absoluteFromRelative(relative);
 		} catch (error) {
 			if (isDedaloError(error) && error.code === 'media.invalid_path') {
-				await fail(relative, 'invalid_path');
+				await fail(relative, 'invalid_path'); // swallow:probe invalid stored path recorded as failed candidate
 				return;
 			}
 			throw error;
@@ -1012,7 +1031,7 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			}
 			real = await realpath(absolute);
 		} catch {
-			await fail(relative, 'missing_file');
+			await fail(relative, 'missing_file'); // swallow:probe unresolvable media file recorded as missing
 			return;
 		}
 		const realPosix = real.split(sep).join('/');
@@ -1043,7 +1062,7 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			}
 			size = info.size;
 		} catch {
-			await fail(relative, 'missing_file');
+			await fail(relative, 'missing_file'); // swallow:probe unreadable media file recorded as missing
 			return;
 		}
 		if (archivedFiles.has(real)) {

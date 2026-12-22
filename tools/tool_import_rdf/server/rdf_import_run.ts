@@ -381,12 +381,14 @@ async function fetchLinked(
 	env: LinkedEnv,
 	budget: number,
 ): Promise<LinkedOutcome> {
-	let planned: readonly RdfImportOp[];
+	let result: { ok: true; planned: readonly RdfImportOp[] } | { ok: false; error: unknown };
 	try {
-		planned = await fetchedPlan(op, ops, env, budget);
+		result = { ok: true, planned: await fetchedPlan(op, ops, env, budget) };
 	} catch (error) {
-		return failedFetch(toDedaloError(error));
+		result = { ok: false, error };
 	}
+	if (!result.ok) return failedFetch(toDedaloError(result.error));
+	const { planned } = result;
 	const onTarget = await pruneWritable(planned, env.caller.section_tipo, env.principal);
 	const withEquivalents = { ...op, match_equivalents: equivalentsOf(op, onTarget.ops) };
 	if (withEquivalents.match_equivalents.length > 0) {

@@ -993,12 +993,8 @@ async function resolvePersonCached(
 function shortPublicationCode(identifier: string, landingPageUrl: string | null): string {
 	const lastColon = identifier.lastIndexOf(':');
 	const localId = lastColon === -1 ? identifier : identifier.slice(lastColon + 1);
-	if (landingPageUrl === null) return identifier;
-	try {
-		return `${new URL(landingPageUrl).hostname}/${localId}`;
-	} catch {
-		return identifier;
-	}
+	if (landingPageUrl === null || !URL.canParse(landingPageUrl)) return identifier;
+	return `${new URL(landingPageUrl).hostname}/${localId}`;
 }
 
 /** One publication's outcome from commitPublications. Every `*_error` is the error system's wire

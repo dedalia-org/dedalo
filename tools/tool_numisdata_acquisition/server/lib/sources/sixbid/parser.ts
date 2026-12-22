@@ -170,12 +170,8 @@ export function parseSixbidSearchAuction(rawJson: string, sourceUrl: string): Ex
 	const page = JSON.parse(rawJson) as SixbidSearchResponse;
 
 	let term = page.terms?.[0] ?? '';
-	if (!term) {
-		try {
-			term = new URL(sourceUrl).searchParams.get('term') ?? '';
-		} catch {
-			// sourceUrl is validated well before this point - defensive only.
-		}
+	if (!term && URL.canParse(sourceUrl)) {
+		term = new URL(sourceUrl).searchParams.get('term') ?? '';
 	}
 
 	const lotCount = page.total_items ?? 0;

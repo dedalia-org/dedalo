@@ -155,6 +155,7 @@ function absoluteUrl(href: string | undefined, baseUrl: string): string | null {
 	try {
 		return new URL(href, baseUrl).toString();
 	} catch {
+		// swallow:probe invalid relative or base URL yields null
 		return null;
 	}
 }

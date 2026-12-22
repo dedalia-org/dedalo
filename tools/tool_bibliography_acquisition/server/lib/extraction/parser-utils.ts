@@ -12,6 +12,7 @@ export function getQueryParam(url: string, key: string): string | null {
 	try {
 		return new URL(url).searchParams.get(key);
 	} catch {
+		// swallow:probe unparseable URL yields no query parameter
 		return null;
 	}
 }

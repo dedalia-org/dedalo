@@ -556,7 +556,10 @@ async function restoreDeletedRecord(
 			return restored;
 		});
 	} catch (error) {
-		if (error instanceof UndeleteOutOfScope) return { kind: 'out_of_scope' };
+		if (error instanceof UndeleteOutOfScope) {
+			// swallow:probe out-of-scope undelete returns typed outcome
+			return { kind: 'out_of_scope' };
+		}
 		throw error;
 	}
 	// The address was taken since the unlocked read: no row of ours was judged.
@@ -1086,7 +1089,10 @@ async function judgedSnapshotKey(column: string, tipo: string, value: unknown): 
 	try {
 		return await gatedSnapshotKey(column, tipo, value);
 	} catch (error) {
-		if (isDedaloError(error)) return value;
+		if (isDedaloError(error)) {
+			// swallow:probe gate refusal judged as recorded value
+			return value;
+		}
 		throw error;
 	}
 }
@@ -1279,6 +1285,7 @@ async function mayWriteWipedKeys(
 			);
 		} catch (error) {
 			if (isRecordDoorRefusal(error)) {
+				// swallow:probe record door refusal returns false
 				return false;
 			}
 			throw error;

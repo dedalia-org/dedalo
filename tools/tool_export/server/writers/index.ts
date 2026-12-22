@@ -10,6 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import { DedaloError } from '../../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../../src/core/errors/swallow.ts';
 import {
 	type AllocatedArtifactFile,
 	type ArtifactJobRef,
@@ -207,7 +208,7 @@ export async function buildArtifactFile(args: BuildArtifactFileArgs): Promise<Ex
 		// A lease left behind by a failed release is harmless — liveBuildTemps
 		// skips a lease whose temp file is gone.
 		await opened.abort().catch((abortError: unknown) => {
-			console.warn(`[tool_export] file build cleanup of ${file.basename} failed`, abortError);
+			reportDegraded('tool_export', 'build_cleanup_failed', abortError);
 		});
 		throw error;
 	}

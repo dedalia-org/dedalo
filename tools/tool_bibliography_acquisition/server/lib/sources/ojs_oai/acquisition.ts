@@ -234,6 +234,7 @@ export function deriveOaiBaseUrl(rawUrl: string): string | null {
 	try {
 		url = new URL(rawUrl);
 	} catch {
+		// swallow:probe unparseable URL yields no OAI base URL
 		return null;
 	}
 	const trimmedPath = trimEndChars(url.pathname, '/');

@@ -34,6 +34,7 @@ import {
 	insertErrorReport,
 } from '../../../src/core/error_report/store.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import {
 	type MailAttachment,
 	type SendMailOptions,
@@ -239,29 +240,27 @@ export function buildSendReportHandler(deps: SendReportDeps = defaultDeps) {
 			if (!result.ok) console.warn('[tool_error_report] mail not sent', mail.code);
 		}
 
+		let id: number | null;
 		try {
-			const id = await deps.storeLocally(report, mail);
-			return ok(
-				{ delivered: true, report_id: id, ref, mailed: mail.status === 'sent' },
-				{ requestId: toolRequestId(context) },
-			);
+			id = await deps.storeLocally(report, mail);
 		} catch (error) {
-			console.warn('[tool_error_report] local store failed', error);
 			// Already mailed: the report reached the maintainers — a failure here
 			// would make the admin resend and duplicate the email.
-			if (mail.status === 'sent') {
-				return ok(
-					{ delivered: true, report_id: null, ref, mailed: true },
-					{ requestId: toolRequestId(context) },
-				);
+			if (mail.status !== 'sent') {
+				deps.release();
+				throw new DedaloError('tool.action_failed', {
+					cause: error,
+					coordinates: { tool: 'tool_error_report' },
+					message: 'store_failed',
+				});
 			}
-			deps.release();
-			throw new DedaloError('tool.action_failed', {
-				cause: error,
-				coordinates: { tool: 'tool_error_report' },
-				message: 'store_failed',
-			});
+			reportDegraded('tool_error_report', 'local_store_failed', error);
+			id = null;
 		}
+		return ok(
+			{ delivered: true, report_id: id, ref, mailed: mail.status === 'sent' },
+			{ requestId: toolRequestId(context) },
+		);
 	};
 }
 

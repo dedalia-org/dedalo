@@ -42,6 +42,7 @@
 
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { isTestFixtureTld } from '../../../src/core/ontology/core_tlds.ts';
 import type { OntologyIoResponse } from '../../../src/core/ontology/data_io.ts';
 import {
@@ -244,18 +245,27 @@ export async function toolOntologyParserRepairTlds(
  * were ALREADY rewritten and which records failed (never a bare "FAILED" over committed work).
  * Returns the number of records rewritten.
  */
+async function runTldRepair(
+	tld: string,
+	principal: ToolActionContext['principal'],
+): Promise<TldRepairOutcome | null> {
+	try {
+		return await repairOntologyTldRecords(`${tld}0`, principal);
+	} catch (error) {
+		// the census itself failed: nothing of this tld was written
+		reportDegraded('tool_ontology_parser', 'repair_tld_failed', error);
+		return null;
+	}
+}
+
 async function repairOneTld(
 	tld: string,
 	context: ToolActionContext,
 	errors: string[],
 	ar_msg: string[],
 ): Promise<number> {
-	let outcome: TldRepairOutcome;
-	try {
-		outcome = await repairOntologyTldRecords(`${tld}0`, context.principal);
-	} catch (error) {
-		// the census itself failed: nothing of this tld was written
-		console.error(`[tool_ontology_parser] repair_tlds ${tld} failed:`, error);
+	const outcome = await runTldRepair(tld, context.principal);
+	if (outcome === null) {
 		errors.push(`${tld}: ontology7 repair failed`);
 		ar_msg.push(`${tld}: repair FAILED (nothing rewritten)`);
 		return 0;

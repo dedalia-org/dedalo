@@ -76,6 +76,7 @@ import { sql, withTransaction } from '../../../src/core/db/postgres.ts';
 import { ensureTmHistoryReady, tmEpochPredicate } from '../../../src/core/db/record_generation.ts';
 import { TM_IMAGE_ABSENT_COLUMN, TM_ROLE } from '../../../src/core/db/time_machine.ts';
 import { DedaloError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import type { AvRecordHold } from '../../../src/core/media/av_component_claim.ts';
 import {
 	getColumnNameByModel,
@@ -297,10 +298,7 @@ async function createRevertBulkProcess(label: string, userId: number): Promise<n
 			// The label is cosmetic — best effort, but never SILENT: this write goes
 			// through the record chokepoint, so a failure here also means its
 			// post-write obligations did not run.
-			console.error(
-				`[tool_time_machine/bulk_revert] dd800 label of revert run ${String(bulkId)} not written — its post-write obligations did not run:`,
-				error,
-			);
+			reportDegraded('tool_time_machine', 'bulk_label_write_failed', error);
 		}
 		return bulkId;
 	} catch (error) {
@@ -591,6 +589,9 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 		const verdict: UnitVerdict = { own: false, memberOpen: false };
 		// The av holds of the cascade records this unit brings back (A1-01 review F5).
 		let avHolds = new Map<string, AvRecordHold>();
+		let unitOutcome:
+			| { ok: true; result: Awaited<ReturnType<typeof revertUnit>> }
+			| { ok: false; error: unknown };
 		try {
 			const pending = (byUnit.get(unit) ?? []).filter((marker) => !landed.has(marker));
 			// The unit's OWN record deleted (and not yet undeleted by another
@@ -639,27 +640,14 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 				await reportLanded(member, report, activity);
 			}
 			await afterUnitCommit(result, report, activity, run.newBulkId);
+			unitOutcome = { ok: true, result };
 		} catch (error) {
-			blocked.add(recordAddress(unit.sectionTipo, unit.sectionId));
-			if (error instanceof RevertRefusal) {
-				// A target that refused its unit is reported BY that refusal (located
-				// at the unit, which passed its gate — never at the target, which did
-				// not), not a second time below.
-				if (error.marker !== undefined) reported.add(error.marker);
-				const located = error.reason !== 'out_of_scope' && inScope;
-				skip(locateKey(error.key), error.reason, located, error.message);
-			} else {
-				skip(
-					row,
-					'failed',
-					inScope,
-					error instanceof Error ? error.message : String(error),
-					'error',
-					codeAfterVerdict(error, verdictPassed(verdict)),
-				);
-			}
+			unitOutcome = { ok: false, error };
 		} finally {
 			releaseAvHolds(avHolds);
+		}
+		if (!unitOutcome.ok) {
+			recordUnitFailure(unitOutcome.error, unit, row, inScope, verdict, blocked, reported, skip);
 		}
 	}
 	// A cascade target whose every re-linking unit was refused STAYS deleted:
@@ -727,6 +715,37 @@ async function reportLanded(
 	}
 }
 
+/** Record a failed or refused unit in the revert report and block its record from birth deletion. */
+function recordUnitFailure(
+	error: unknown,
+	unit: RevertUnit,
+	row: ReturnType<typeof locateKey>,
+	inScope: boolean,
+	verdict: UnitVerdict,
+	blocked: Set<string>,
+	reported: Set<RecordMarker>,
+	skip: Reporter['skip'],
+): void {
+	blocked.add(recordAddress(unit.sectionTipo, unit.sectionId));
+	if (error instanceof RevertRefusal) {
+		// A target that refused its unit is reported BY that refusal (located
+		// at the unit, which passed its gate — never at the target, which did
+		// not), not a second time below.
+		if (error.marker !== undefined) reported.add(error.marker);
+		const located = error.reason !== 'out_of_scope' && inScope;
+		skip(locateKey(error.key), error.reason, located, error.message);
+		return;
+	}
+	skip(
+		row,
+		'failed',
+		inScope,
+		error instanceof Error ? error.message : String(error),
+		'error',
+		codeAfterVerdict(error, verdictPassed(verdict)),
+	);
+}
+
 /** Report every re-linked target (and its nested children) that never came back. */
 function reportUnlinkedTargets(
 	byUnit: ReadonlyMap<RevertUnit, readonly RecordMarker[]>,
@@ -782,13 +801,17 @@ async function undeleteStandaloneGroup(
 	report: Reporter,
 	activity: ActivitySink,
 ): Promise<void> {
-	let avHolds: Map<string, AvRecordHold>;
+	let held: { ok: true; avHolds: Map<string, AvRecordHold> } | { ok: false; error: unknown };
 	try {
-		avHolds = await holdCascadeAvComponents(group);
+		held = { ok: true, avHolds: await holdCascadeAvComponents(group) };
 	} catch (error) {
-		reportGroupFailure(group, error, group[0] as RecordMarker, false, report);
+		held = { ok: false, error };
+	}
+	if (!held.ok) {
+		reportGroupFailure(group, held.error, group[0] as RecordMarker, false, report);
 		return;
 	}
+	const { avHolds } = held;
 	try {
 		await landStandaloneGroup(group, { ...context, avHolds }, report, activity);
 	} finally {
@@ -803,30 +826,34 @@ async function landStandaloneGroup(
 	report: Reporter,
 	activity: ActivitySink,
 ): Promise<void> {
-	let landed: Relinked[];
 	// The member being undeleted: who an untyped throw is reported against —
 	// and whether ITS scope verdict had passed by then (the code rides only so).
 	let at = group[0] as RecordMarker;
 	let atJudged = false;
+	let outcome: { ok: true; landed: Relinked[] } | { ok: false; error: unknown };
 	try {
-		landed = await withTransaction(async () => {
+		const landed = await withTransaction(async () => {
 			const members: Relinked[] = [];
 			for (const marker of group) {
 				at = marker;
 				atJudged = false;
-				const outcome = await undeleteStandaloneRecord(marker, context, () => {
+				const result = await undeleteStandaloneRecord(marker, context, () => {
 					atJudged = true;
 				});
-				if (!isHandled(outcome)) throw new GroupRefused(marker, outcome);
-				members.push(relinkedOf(marker, outcome));
+				if (!isHandled(result)) throw new GroupRefused(marker, result);
+				members.push(relinkedOf(marker, result));
 			}
 			return members;
 		});
+		outcome = { ok: true, landed };
 	} catch (error) {
-		reportGroupFailure(group, error, at, atJudged, report);
+		outcome = { ok: false, error };
+	}
+	if (!outcome.ok) {
+		reportGroupFailure(group, outcome.error, at, atJudged, report);
 		return;
 	}
-	for (const member of landed) await reportLanded(member, report, activity);
+	for (const member of outcome.landed) await reportLanded(member, report, activity);
 }
 
 /** An undelete outcome that leaves the record there as the run's referrers expect. */

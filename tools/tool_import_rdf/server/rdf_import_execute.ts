@@ -1890,6 +1890,7 @@ async function applyIsolated(run: IriRun, op: RdfImportOp): Promise<void> {
 		await withSavepoint(() => applyOp(run, op));
 	} catch (error) {
 		if (!isOpRefusal(error)) throw error;
+		// swallow:probe op refusal recorded as skipped after savepoint rollback
 		restore(run, snapshot);
 		markFailed(run, op, error.code);
 		skip(run, opComponent(op), refusalReason(error), undefined, error.code);

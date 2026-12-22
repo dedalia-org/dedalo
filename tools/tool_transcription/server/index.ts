@@ -57,6 +57,7 @@ import { config } from '../../../src/config/config.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { probeFormat } from '../../../src/core/media/engine/ffmpeg.ts';
 import { mediaJobs } from '../../../src/core/media/jobs.ts';
 import {
@@ -714,10 +715,7 @@ function dropTemporaryAudio(cleanupPath: string): void {
 	try {
 		unlinkSync(cleanupPath);
 	} catch (error) {
-		console.error(
-			`[tool_transcription] could not delete the temporary audio ${cleanupPath}:`,
-			error,
-		);
+		reportDegraded('tool_transcription', 'temp_audio_cleanup_failed', error);
 	}
 }
 
@@ -915,6 +913,7 @@ async function resolveAvDuration(
 				const candidate = absoluteFromRelative(stored.file_path as string, pathOpts.mediaRoot);
 				if (existsSync(candidate)) absolute = candidate;
 			} catch {
+				// swallow:probe invalid stored path falls back to grammar location
 				absolute = null;
 			}
 		}
@@ -1759,7 +1758,7 @@ function discardFile(store: string, model: string, file: string): void {
 	try {
 		if (existsSync(path)) rmSync(path);
 	} catch (error) {
-		console.error(`[tool_transcription] could not remove '${path}' during repair:`, error);
+		reportDegraded('tool_transcription', 'repair_file_remove_failed', error);
 	}
 	// The manifest's claim about a deleted file is stale; dropping it makes the
 	// next fetch ask the hub for the length again instead of trusting the record

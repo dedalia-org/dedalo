@@ -38,6 +38,7 @@
 
 import { config } from '../../../src/config/config.ts';
 import { isErrorInDomain, ok as okEnvelope } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { resolveSiteBuilderTransport } from '../../../src/core/site_builder/pairing';
 import {
@@ -364,10 +365,10 @@ async function sessionStart(context: ToolActionContext): Promise<ToolResponse> {
 				await recordSessionOwner(sessionId, slug, context.principal.userId);
 			} catch (error) {
 				// The agent is ALREADY RUNNING — reporting a failure to start would be a lie,
-				// and rolling it back is not ours to do. So: loud line, and the session stays
+				// and rolling it back is not ours to do. So: report degraded, and the session stays
 				// reachable only to a global admin (assertSessionOwner fails closed on an
 				// unknown owner), which is the safe end of the trade.
-				console.error('[tool_sitebuilder] could not record session ownership:', error);
+				reportDegraded('tool_sitebuilder', 'record_session_owner_failed', error);
 			}
 		} else {
 			// A daemon answer with no session_id means we cannot own what it started.

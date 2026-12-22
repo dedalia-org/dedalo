@@ -54,6 +54,7 @@ import { resolve, sep } from 'node:path';
 import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { getToolConfig } from '../../../src/core/tools/config.ts';
@@ -404,13 +405,18 @@ export interface StagedMarcFile {
 	size: number;
 }
 
+function decodeUriComponentOrNull(raw: string): string | null {
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		// swallow:probe malformed percent encoding returns null
+		return null;
+	}
+}
+
 /** The client URI-encodes the display name (JSON/HTTP safety); a bare '%' is not an escape. */
 function decodedClientName(rawName: string): string {
-	try {
-		return decodeURIComponent(rawName);
-	} catch {
-		return rawName;
-	}
+	return decodeUriComponentOrNull(rawName) ?? rawName;
 }
 
 /** The staged file's size on disk, or null when it is not there. */
@@ -418,6 +424,7 @@ function stagedSize(path: string): number | null {
 	try {
 		return statSync(path).size;
 	} catch {
+		// swallow:probe missing staged file yields null size
 		return null;
 	}
 }
@@ -638,7 +645,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			await clearTemporalScratch(ctx.userId, 'tool_import_marc21');
 		} catch (error) {
-			console.warn('[tool_import_marc21] scratch clear failed:', (error as Error).message);
+			reportDegraded('tool_import_marc21', 'scratch_clear_failed', error);
 		}
 	}
 	// A per-file failure never fails the batch: the summary and both failure

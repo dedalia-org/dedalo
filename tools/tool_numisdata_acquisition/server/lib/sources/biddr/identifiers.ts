@@ -19,6 +19,7 @@ export function parseBiddrSingleLotUrl(
 	try {
 		url = new URL(rawUrl);
 	} catch {
+		// swallow:probe unparseable URL yields no biddr lot
 		return null;
 	}
 	if (!/biddr\.com$/i.test(url.hostname)) return null;
@@ -48,6 +49,7 @@ export function parseBiddrSearchUrl(rawUrl: string): URLSearchParams | null {
 	try {
 		url = new URL(rawUrl);
 	} catch {
+		// swallow:probe unparseable URL yields no biddr search params
 		return null;
 	}
 	if (!/biddr\.com$/i.test(url.hostname)) return null;

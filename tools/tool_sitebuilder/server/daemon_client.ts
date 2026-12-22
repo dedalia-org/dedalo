@@ -136,7 +136,10 @@ async function assertPaired(transport: SiteBuilderTransport): Promise<void> {
 	const published = await response
 		.json()
 		.then((body) => (body as Record<string, unknown>)?.[PAIRING_FIELD])
-		.catch(() => undefined);
+		.catch(() => {
+			// swallow:probe non-json health body yields undefined pairing proof
+			return undefined;
+		});
 
 	if (!fingerprintMatches(published, expected)) {
 		// The LOG carries everything an operator needs and the wire carries none of it. The
@@ -217,9 +220,24 @@ export async function daemonJson(
 	}
 
 	if (res.ok) {
-		return res.status === 204 ? {} : await res.json().catch(() => ({}));
+		return res.status === 204 ? {} : await parseJsonObjectOrEmpty(res);
 	}
 	throw await mapError(res);
+}
+
+/** Parse a 2xx response body as JSON, defaulting non-JSON bodies to an empty object. */
+async function parseJsonObjectOrEmpty(res: Response): Promise<unknown> {
+	return (await parseJsonBodyOrNull(res)) ?? {};
+}
+
+/** Parse a response body as JSON, or null when the body is not valid JSON. */
+async function parseJsonBodyOrNull(res: Response): Promise<unknown> {
+	try {
+		return await res.json();
+	} catch {
+		// swallow:probe non-json daemon response body yields null
+		return null;
+	}
 }
 
 /** The SSE pass-through leg: returns the raw daemon Response for byte forwarding. */
@@ -265,12 +283,7 @@ async function mapError(res: Response): Promise<DedaloError> {
 			{ status: res.status },
 		);
 	}
-	let problem: DaemonProblem = {};
-	try {
-		problem = (await res.json()) as DaemonProblem;
-	} catch {
-		// non-JSON error body
-	}
+	const problem = ((await parseJsonBodyOrNull(res)) ?? {}) as DaemonProblem;
 	const fallback =
 		res.status >= 400 && res.status < 500 ? 'site_builder.rejected' : 'site_builder.failed';
 	const code = codeForProblem(problem, fallback);

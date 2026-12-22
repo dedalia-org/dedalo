@@ -132,6 +132,7 @@ import {
 import { dirname, join, basename as pathBasename, resolve, sep } from 'node:path';
 import { config } from '../../../src/config/config.ts';
 import { DedaloError, type ErrorDetailScalar } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { isTempSibling, tempPathFor } from '../../../src/core/files/temp_path.ts';
 import { mediaRootIsMarked } from '../../../src/core/media/test_media_root.ts';
 import { getBackgroundJob } from '../../../src/core/tools/background.ts';
@@ -553,7 +554,10 @@ async function markerInstall(root: string): Promise<string | null | undefined> {
 	try {
 		text = await readFile(join(root, EXPORT_ARTIFACTS_OWNER_MARKER), 'utf8');
 	} catch (error) {
-		if (errnoCode(error) === 'ENOENT') return undefined;
+		if (errnoCode(error) === 'ENOENT') {
+			// swallow:probe missing owner marker returns undefined
+			return undefined;
+		}
 		throw error;
 	}
 	for (const line of text.split('\n')) {
@@ -614,7 +618,7 @@ export async function claimExportArtifactsRoot(root: string, door: string): Prom
 		await writeFile(marker, ownerMarkerText(fingerprint), { flag: 'wx', mode: 0o600 });
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-		// planted concurrently: it must be OURS
+		// swallow:probe concurrent marker creation is verified against install
 		await assertExportArtifactsRootInstall(root, door);
 	}
 }
@@ -654,6 +658,7 @@ async function markDerivedExportArtifactsRoot(dir: string): Promise<string> {
 		);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+		// swallow:probe existing test marker is expected on rerun
 	}
 	return dir;
 }
@@ -688,20 +693,28 @@ export function webServedTrees(): string[] {
 	return [...new Set(trees)];
 }
 
+/** Resolved realpath of `path`, or null when it does not exist or cannot be resolved. */
+async function realpathOrNull(path: string): Promise<string | null> {
+	try {
+		return await realpath(path);
+	} catch {
+		// swallow:probe missing or unresolvable path yields null
+		return null;
+	}
+}
+
 /** `path` with its symlinks resolved as far as it exists (the tail that does not exist yet is kept lexically). */
 async function canonicalPath(path: string): Promise<string> {
 	const absolute = resolve(path);
 	const tail: string[] = [];
 	let head = absolute;
 	for (;;) {
-		try {
-			return join(await realpath(head), ...tail);
-		} catch {
-			const parent = dirname(head);
-			if (parent === head) return absolute;
-			tail.unshift(pathBasename(head));
-			head = parent;
-		}
+		const resolved = await realpathOrNull(head);
+		if (resolved !== null) return join(resolved, ...tail);
+		const parent = dirname(head);
+		if (parent === head) return absolute;
+		tail.unshift(pathBasename(head));
+		head = parent;
 	}
 }
 
@@ -778,8 +791,13 @@ async function pathExists(path: string): Promise<boolean> {
 	try {
 		await lstat(path);
 		return true;
-	} catch {
-		return false;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') {
+			// swallow:probe missing path or non-directory ancestor returns false
+			return false;
+		}
+		throw error;
 	}
 }
 
@@ -789,29 +807,40 @@ async function pathExists(path: string): Promise<boolean> {
  * device + inode): the NDJSON download is the ended spool itself, linked into
  * place (writers/index.ts), and holds no second copy of the bytes.
  */
-async function directoryBytes(dir: string, seen: Set<string> = new Set()): Promise<number> {
-	let total = 0;
-	let entries: import('node:fs').Dirent[];
+async function readDirOrNull(dir: string): Promise<import('node:fs').Dirent[] | null> {
 	try {
-		entries = await readdir(dir, { withFileTypes: true });
-	} catch {
-		return 0;
+		return await readdir(dir, { withFileTypes: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; // swallow:probe missing directory contributes zero bytes
+		throw error;
 	}
+}
+
+async function lstatOrNull(path: string): Promise<import('node:fs').Stats | null> {
+	try {
+		return await lstat(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; // swallow:probe file vanished between readdir and lstat during sweep
+		throw error;
+	}
+}
+
+async function directoryBytes(dir: string, seen: Set<string> = new Set()): Promise<number> {
+	const entries = await readDirOrNull(dir);
+	if (entries === null) return 0;
+	let total = 0;
 	for (const entry of entries) {
 		const path = join(dir, entry.name);
 		if (entry.isDirectory()) total += await directoryBytes(path, seen);
 		else if (entry.isFile()) {
-			try {
-				const info = await lstat(path);
-				if (info.nlink > 1) {
-					const identity = `${info.dev}:${info.ino}`;
-					if (seen.has(identity)) continue;
-					seen.add(identity);
-				}
-				total += info.size;
-			} catch {
-				// vanished between readdir and lstat (a concurrent sweep) — not held
+			const info = await lstatOrNull(path);
+			if (info === null) continue;
+			if (info.nlink > 1) {
+				const identity = `${info.dev}:${info.ino}`;
+				if (seen.has(identity)) continue;
+				seen.add(identity);
 			}
+			total += info.size;
 		}
 	}
 	return total;
@@ -847,8 +876,11 @@ function processAlive(pid: number): boolean {
 		process.kill(pid, 0);
 		return true;
 	} catch (error) {
-		// EPERM: it exists, it is simply not ours to signal.
-		return (error as NodeJS.ErrnoException).code === 'EPERM';
+		const code = (error as NodeJS.ErrnoException).code;
+		// swallow:probe signal check distinguishes alive EPERM from dead ESRCH
+		if (code === 'EPERM') return true;
+		if (code === 'ESRCH') return false;
+		throw error;
 	}
 }
 
@@ -1110,7 +1142,10 @@ async function readLockToken(path: string): Promise<string | null> {
 	try {
 		return await readFile(path, 'utf8');
 	} catch (error) {
-		if (errnoCode(error) === 'ENOENT') return null;
+		if (errnoCode(error) === 'ENOENT') {
+			// swallow:probe missing lock file returns null
+			return null;
+		}
 		throw error;
 	}
 }
@@ -1130,7 +1165,10 @@ async function tryCreateLock(path: string, token: string): Promise<'held' | 'bus
 	try {
 		await writeFile(temp, token, { flag: 'wx' });
 	} catch (error) {
-		if (errnoCode(error) === 'ENOENT') return 'no_dir';
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			// swallow:probe missing job directory yields no_dir
+			return 'no_dir';
+		}
 		throw error;
 	}
 	try {
@@ -1138,8 +1176,11 @@ async function tryCreateLock(path: string, token: string): Promise<'held' | 'bus
 		return 'held';
 	} catch (error) {
 		// ENOENT: the temp was swept (deleteSpool drops every temp) — just retry.
-		const code = errnoCode(error);
-		if (code === 'EEXIST' || code === 'ENOENT') return 'busy';
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'EEXIST' || code === 'ENOENT') {
+			// swallow:probe concurrent lock or swept temp yields busy
+			return 'busy';
+		}
 		throw error;
 	} finally {
 		await rm(temp, { force: true });
@@ -1162,13 +1203,16 @@ async function removeLockInstance(path: string, token: string, staleMs: number):
 	try {
 		await writeFile(breaker, '', { flag: 'wx' });
 	} catch (error) {
-		const code = errnoCode(error);
-		if (code === 'ENOENT') return true; // the job directory is gone
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT') {
+			// swallow:probe missing job directory means lock is already gone
+			return true;
+		}
 		if (code !== 'EEXIST') throw error;
 		try {
 			if (Date.now() - (await stat(breaker)).mtimeMs > staleMs) await rm(breaker, { force: true });
 		} catch {
-			// released meanwhile
+			// swallow:cleanup breaker released meanwhile while checking age
 		}
 		return false;
 	}
@@ -1214,6 +1258,7 @@ export async function withManifestLock<T>(
 		try {
 			ageMs = Date.now() - (await stat(path)).mtimeMs;
 		} catch {
+			// swallow:probe lock released between read and stat
 			continue;
 		}
 		// The age may be a NEWER instance's (the read and the stat are two steps):
@@ -1408,6 +1453,12 @@ function indexLine(offset: number): string {
 	return `${String(offset).padStart(INDEX_LINE_BYTES - 1, '0')}\n`;
 }
 
+async function discardQuietly(file: AppendFile): Promise<void> {
+	await file.discard().catch(() => {
+		// swallow:cleanup discard opened spool handles after failure
+	});
+}
+
 async function openSpoolWriterAt(
 	job: ArtifactJobRef,
 	options: SpoolWriterOptions = {},
@@ -1426,7 +1477,7 @@ async function openSpoolWriterAt(
 			opened.push(await AppendFile.create(join(job.dir, name)));
 		}
 	} catch (error) {
-		for (const file of opened) await file.discard().catch(() => undefined);
+		for (const file of opened) await discardQuietly(file);
 		throw error;
 	}
 	const [grid, cols, index] = opened as [AppendFile, AppendFile, AppendFile];
@@ -1552,7 +1603,7 @@ async function openSpoolWriterAt(
 				stats.committedGridBytes = grid.writtenBytes;
 				await index.close();
 			} catch (error) {
-				for (const file of all()) await file.discard().catch(() => undefined);
+				for (const file of all()) await discardQuietly(file);
 				throw error;
 			}
 			return stats;
@@ -1833,6 +1884,7 @@ async function liveBuildTemps(
 		try {
 			mtimeMs = (await stat(path)).mtimeMs;
 		} catch {
+			// swallow:probe temp file vanished before stat during sweep
 			continue;
 		}
 		if (lease.owner_boot === STORE_BOOT_ID) {
@@ -2738,7 +2790,7 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 					try {
 						await sweepOneStoreJob(env, job, now, ttlMs, STALE_TEMP_MS, report);
 					} catch (error) {
-						console.warn(`[export_artifacts] sweep of ${job.dir} failed`, error);
+						reportDegraded('export_artifacts', 'sweep_job_failed', error);
 					}
 				}
 			}
@@ -2765,7 +2817,7 @@ async function runPass(given: ArtifactStore | undefined): Promise<SweepReport | 
 		}
 		return report;
 	} catch (error) {
-		console.warn('[export_artifacts] sweep failed', error);
+		reportDegraded('export_artifacts', 'sweep_failed', error);
 		return null;
 	}
 }

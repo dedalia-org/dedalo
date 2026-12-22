@@ -84,6 +84,7 @@ import {
 	type TmCoords,
 } from '../../../src/core/db/time_machine.ts';
 import { DedaloError, type ErrorCode, ok, specOf } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import {
 	type AvRecordHold,
 	holdRecordAvComponents,
@@ -711,10 +712,7 @@ function dropRestoredSectionSqo(sectionTipo: string): void {
 	try {
 		dropSessionSqo(session, sectionTipo);
 	} catch (error) {
-		console.error(
-			`[tool_time_machine] drop of the stored SQO of ${sectionTipo} after a restore FAILED (restore kept)`,
-			error,
-		);
+		reportDegraded('tool_time_machine', 'drop_session_sqo_failed', error);
 	}
 }
 

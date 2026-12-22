@@ -23,6 +23,7 @@ function absoluteUrl(href: string | undefined | null, base: string): string | nu
 	try {
 		return new URL(href, base).toString();
 	} catch {
+		// swallow:probe invalid relative or base URL yields null
 		return null;
 	}
 }
@@ -43,16 +44,12 @@ export function parseJesusvicoTotalPages(html: string): number {
 	let max = 1;
 	$("a[href*='page=']").each((_, el) => {
 		const href = $(el).attr('href');
-		if (!href) return;
-		try {
-			const page = Number.parseInt(
-				new URL(href, 'https://www.jesusvico.com').searchParams.get('page') ?? '',
-				10,
-			);
-			if (Number.isFinite(page) && page > max) max = page;
-		} catch {
-			// ignore malformed hrefs
-		}
+		if (!href || !URL.canParse(href, 'https://www.jesusvico.com')) return;
+		const page = Number.parseInt(
+			new URL(href, 'https://www.jesusvico.com').searchParams.get('page') ?? '',
+			10,
+		);
+		if (Number.isFinite(page) && page > max) max = page;
 	});
 	return max;
 }

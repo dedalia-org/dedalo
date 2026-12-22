@@ -323,16 +323,22 @@ async function slottedAddresses(keys: readonly RevertKey[]): Promise<Set<string>
  * carries a frame. Resolved here, from the ontology and the rows — no column
  * marks a composed row. A slot key is never one.
  */
+async function resolveSlotTiposOrNull(tipo: string): Promise<string[] | null> {
+	try {
+		return await resolveDataframeSlotTipos(tipo);
+	} catch {
+		// swallow:probe unresolvable dataframe slots return null
+		return null;
+	}
+}
+
 async function isSlottedMainKey(key: RevertKey): Promise<boolean> {
 	if (key.model === DATAFRAME_MODEL) return false;
 	if (key.rows.some((row) => splitComposed(row.data).frames.length > 0)) return true;
-	try {
-		return (await resolveDataframeSlotTipos(key.tipo)).length > 0;
-	} catch {
-		// Unresolvable slots: attachSlots reports an exact key `failed`; a
-		// legacy key stays a unit of its own and fails in its own plan.
-		return key.exact;
-	}
+	const slots = await resolveSlotTiposOrNull(key.tipo);
+	// Unresolvable slots: attachSlots reports an exact key `failed`; a
+	// legacy key stays a unit of its own and fails in its own plan.
+	return slots === null ? key.exact : slots.length > 0;
 }
 
 /** The slot tipos a row's frames name (`from_component_tipo`), in first-seen order. */

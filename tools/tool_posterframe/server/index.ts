@@ -16,7 +16,8 @@
 
 import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { mediaTypeOf } from '../../../src/core/concepts/media.ts';
-import { DedaloError, logError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
+import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { removeSectionMediaFiles } from '../../../src/core/media/file_ops.ts';
 import { resolveMediaPathOptions } from '../../../src/core/media/ontology_path.ts';
 import type { MediaIdentity } from '../../../src/core/media/path.ts';
@@ -194,10 +195,7 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 			newSectionId,
 			imageTarget.componentTipo,
 		).catch((cleanup: unknown) => {
-			logError(toDedaloError(cleanup), {
-				subsystem: 'tool_posterframe',
-				requestId: toolRequestId(ctx),
-			});
+			reportDegraded('tool_posterframe', 'cleanup_image_failed', cleanup);
 		});
 		await deleteRecordsThroughDoor({
 			principal: ctx.principal,
@@ -208,11 +206,8 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 			clientIp: ctx.clientIp,
 			revocationReason: 'tool_posterframe failed capture cleanup',
 		}).catch((cleanup: unknown) => {
-			// Logged, never masking the failure the caller is told about.
-			logError(toDedaloError(cleanup), {
-				subsystem: 'tool_posterframe',
-				requestId: toolRequestId(ctx),
-			});
+			// Logged and counted, never masking the failure the caller is told about.
+			reportDegraded('tool_posterframe', 'cleanup_record_failed', cleanup);
 		});
 		throw error;
 	}

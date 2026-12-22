@@ -256,6 +256,20 @@ function checkSignal(signal: AbortSignal | undefined): void {
 	}
 }
 
+async function nextStreamChunk(
+	reader: AsyncIterator<Uint8Array>,
+): Promise<IteratorResult<Uint8Array> | null> {
+	try {
+		return await reader.next();
+	} catch (error) {
+		if (vanished(error)) {
+			// swallow:probe spool file deleted while reading stream
+			return null;
+		}
+		throw error;
+	}
+}
+
 /** Stream complete '\n'-terminated lines of `path` from `fromOffset` (to `toOffset`, exclusive, when given). */
 async function* streamLines(
 	path: string,
@@ -278,19 +292,25 @@ async function* streamLines(
 		).stream();
 		reader = (stream as unknown as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
 	} catch (error) {
-		if (vanished(error)) return;
+		if (vanished(error)) {
+			// swallow:probe spool file vanished before opening stream
+			return;
+		}
 		throw error;
 	}
 	let exhausted = false;
 	try {
 		for (;;) {
-			let step: IteratorResult<Uint8Array>;
+			let step: IteratorResult<Uint8Array> | null;
 			try {
-				step = await reader.next();
+				step = await nextStreamChunk(reader);
 			} catch (error) {
 				exhausted = true;
-				if (vanished(error)) return; // deleted under the read: no spool (see `vanished`)
 				throw error;
+			}
+			if (step === null) {
+				exhausted = true;
+				return;
 			}
 			if (step.done === true) {
 				exhausted = true;
@@ -321,7 +341,10 @@ async function readLastLine(path: string): Promise<string | null> {
 	try {
 		return await readLastLineOf(path);
 	} catch (error) {
-		if (vanished(error)) return null; // deleted under the read: no spool
+		if (vanished(error)) {
+			// swallow:probe spool file vanished while reading last line
+			return null;
+		}
 		throw error;
 	}
 }
@@ -375,7 +398,7 @@ export function openSpoolReader(
 			const parsed = JSON.parse(last) as SpoolLine;
 			return parsed.t === 'end' ? (parsed as SpoolEndLine) : null;
 		} catch {
-			return null;
+			return null; // swallow:probe malformed trailing line is not an end marker
 		}
 	};
 
@@ -396,7 +419,7 @@ export function openSpoolReader(
 		try {
 			text = await file.slice(start, start + INDEX_LINE_BYTES - 1).text();
 		} catch (error) {
-			if (vanished(error)) return null;
+			if (vanished(error)) return null; // swallow:probe spool index vanished before slice read
 			throw error;
 		}
 		const offset = Number(text);

@@ -38,6 +38,7 @@ import type { TurnErrorReason } from '../../../publication/site_builder/src/driv
 import type { DaemonReason } from '../../../publication/site_builder/src/errors.ts';
 import { trimEndChars } from '../../../src/config/linear_text.ts';
 import { DedaloError, type ErrorCode, toErrorBody } from '../../../src/core/errors/index.ts';
+import { ignoreRejection, reportDegraded } from '../../../src/core/errors/swallow.ts';
 
 /** The daemon's problem+json shape (only the fields we read). */
 export interface DaemonProblem {
@@ -276,6 +277,7 @@ function parseJson(text: string): unknown {
 	try {
 		return JSON.parse(text);
 	} catch {
+		// swallow:probe non-json sse record data yields undefined
 		return undefined;
 	}
 }
@@ -356,7 +358,7 @@ export function relaySessionFrames(
 		controller.enqueue(encoder.encode(streamLostFrame()));
 		controller.close();
 		abortUpstream();
-		reader.cancel().catch(() => {});
+		ignoreRejection(reader.cancel());
 	};
 	return new ReadableStream<Uint8Array>({
 		// ONE pull reads until it has ENQUEUED something or ended the stream: a pull that
@@ -371,6 +373,7 @@ export function relaySessionFrames(
 				try {
 					chunk = await reader.read();
 				} catch (error) {
+					reportDegraded('tool_sitebuilder', 'session_stream_read_failed', error);
 					lose(controller, String(error));
 					return;
 				}
@@ -406,7 +409,7 @@ export function relaySessionFrames(
 		},
 		cancel() {
 			abortUpstream();
-			reader.cancel().catch(() => {});
+			ignoreRejection(reader.cancel());
 		},
 	});
 }

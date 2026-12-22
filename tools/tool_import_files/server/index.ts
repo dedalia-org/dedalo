@@ -58,6 +58,7 @@ import {
 import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { isInTransaction, withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok, toDedaloError, wireMessage } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { getMediaFileDate, withDedaloTime } from '../../../src/core/media/file_date.ts';
 import { sanitizeSegment, stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
@@ -554,8 +555,7 @@ function removeStagedProcessorOutputs(
 			rmSync(join(dir, sanitizeSegment(output.tmpName)), { force: true });
 		}
 	} catch {
-		// A staging dir/file we could not reach is the sweeper's job, not this
-		// refusal's.
+		// swallow:cleanup unreachable staged processor outputs are left for the sweeper
 	}
 }
 
@@ -1031,6 +1031,7 @@ export async function rehearseRoleWrites(rehearsals: readonly RoleRehearsal[]): 
 		});
 	} catch (error) {
 		if (error !== rolledBack) throw error;
+		// swallow:probe intentional rehearsal rollback sentinel is consumed
 	}
 }
 
@@ -1711,7 +1712,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			await clearTemporalScratch(ctx.userId, 'tool_import_files');
 		} catch (error) {
-			console.warn('[tool_import_files] scratch clear failed:', (error as Error).message);
+			reportDegraded('tool_import_files', 'scratch_clear_failed', error);
 		}
 	}
 	return buildImportResponse(ctx, nameMode, cfg.filesData.length, state);

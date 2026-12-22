@@ -89,6 +89,7 @@ export function readPollHandle(handle: unknown): PollBinding | null {
 	try {
 		fields = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
 	} catch {
+		// swallow:probe malformed poll handle payload returns null
 		return null;
 	}
 	if (!Array.isArray(fields) || fields.length !== 6) return null;
