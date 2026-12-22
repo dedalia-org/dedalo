@@ -374,6 +374,55 @@ interface CountGroupResult {
  * node identity (bounded 1000). Result shape mirrors count_data_group_by with the
  * label-enriched totals_group.
  */
+async function filterReadableTargetSections(
+	principal: Principal | undefined,
+	targetSections: string[] | 'all',
+): Promise<string[] | 'all'> {
+	if (principal === undefined || targetSections === 'all') return targetSections;
+	const kept: string[] = [];
+	for (const st of targetSections) {
+		if ((await getSectionPermissions(principal, st)) >= 1) kept.push(st);
+	}
+	return kept;
+}
+
+function groupFilterPrincipal(
+	principal: Principal | undefined,
+	targetSections: string[] | 'all',
+): Principal | null {
+	if (targetSections !== 'all' || principal === undefined || principal.isGlobalAdmin) {
+		return null;
+	}
+	return principal;
+}
+
+async function isReadableGroup(principal: Principal | null, sectionTipo: string): Promise<boolean> {
+	if (principal === null) return true;
+	return (await getSectionPermissions(principal, sectionTipo)) >= 1;
+}
+
+async function buildCountTotalsGroup(
+	counted: { total: number; totals_group?: { key: string[]; value: number }[] },
+	filterPrincipal: Principal | null,
+): Promise<CountGroupResult> {
+	let total = 0;
+	const totalsGroup: { key: string; label: string | null; value: number }[] = [];
+	const groups = counted.totals_group ?? [];
+	for (const group of groups) {
+		const key = group.key[0] ?? '';
+		if (!(await isReadableGroup(filterPrincipal, key))) continue;
+		// The pointing section's label in the REQUEST application lang, through
+		// the one ontology label chain (labels.ts resolveLabel: requested →
+		// equivalent → label-fallback lang → …), null when the node has none
+		// (T2 THES-06: it used to be pinned to the install's label-fallback
+		// lang, so every user read the group names in one language). S2-27:
+		// the cached canonical label module, not a raw per-call query.
+		totalsGroup.push({ key, label: await labelByTipo(key), value: group.value });
+		total += group.value;
+	}
+	return { total: filterPrincipal === null ? counted.total : total, totals_group: totalsGroup };
+}
+
 export async function getCountDataGroupBy(
 	sectionTipo: string,
 	sectionId: number,
@@ -405,15 +454,13 @@ export async function getCountDataGroupBy(
 		const scopedRecords =
 			principal === undefined || records.length === 0
 				? records
-				: await (async () => {
-						return scopeRecords(
-							principal,
-							records.map((r) => ({
-								section_tipo: r.section_tipo,
-								section_id: Number(r.section_id),
-							})),
-						);
-					})();
+				: await scopeRecords(
+						principal,
+						records.map((r) => ({
+							section_tipo: r.section_tipo,
+							section_id: Number(r.section_id),
+						})),
+					);
 		for (const record of scopedRecords) {
 			targets.push({ section_tipo: record.section_tipo, section_id: Number(record.section_id) });
 		}
@@ -425,16 +472,12 @@ export async function getCountDataGroupBy(
 		section_id: target.section_id,
 	}));
 	// SEC7-092: filter pointing sections to those the principal can read and apply rowScopeFor.
-	let allowedSectionTipos = indexConfig.targetSections;
-	if (principal !== undefined) {
-		const kept: string[] = [];
-		for (const st of indexConfig.targetSections) {
-			if ((await getSectionPermissions(principal, st)) >= 1) kept.push(st);
-		}
-		allowedSectionTipos = kept;
-		if (allowedSectionTipos.length === 0) {
-			return { total: 0, totals_group: [] };
-		}
+	const allowedSectionTipos = await filterReadableTargetSections(
+		principal,
+		indexConfig.targetSections,
+	);
+	if (Array.isArray(allowedSectionTipos) && allowedSectionTipos.length === 0) {
+		return { total: 0, totals_group: [] };
 	}
 	const scope = principal === undefined ? undefined : rowScopeFor(principal);
 	const counted = await countInverseReferences(filterLocators, {
@@ -442,19 +485,10 @@ export async function getCountDataGroupBy(
 		sectionTipos: allowedSectionTipos,
 		...(scope === undefined ? {} : { scope }),
 	});
-
-	const totalsGroup: { key: string; label: string | null; value: number }[] = [];
-	for (const group of counted.totals_group ?? []) {
-		const key = group.key[0] ?? '';
-		// The pointing section's label in the REQUEST application lang, through
-		// the one ontology label chain (labels.ts resolveLabel: requested →
-		// equivalent → label-fallback lang → …), null when the node has none
-		// (T2 THES-06: it used to be pinned to the install's label-fallback
-		// lang, so every user read the group names in one language). S2-27:
-		// the cached canonical label module, not a raw per-call query.
-		totalsGroup.push({ key, label: await labelByTipo(key), value: group.value });
-	}
-	return { total: counted.total, totals_group: totalsGroup };
+	return buildCountTotalsGroup(
+		counted,
+		groupFilterPrincipal(principal, indexConfig.targetSections),
+	);
 }
 
 // ---------------------------------------------------------------------------
