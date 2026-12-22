@@ -1874,11 +1874,15 @@ async function copyRegularFileNoFollow(source: string, temp: string): Promise<vo
 	}
 }
 
-async function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): Promise<void> {
+async function copyMedia(
+	copies: MediaCopy[],
+	outcome: RestoreOutcome,
+	mediaRoot?: string,
+): Promise<void> {
 	const barrier = new DirectoryBarrier();
 	for (const { source, target, overwrite } of copies) {
 		// SEC7-012: re-check realpath confinement before creating dirs or writing.
-		assertInsideMediaRoot(target);
+		assertInsideMediaRoot(target, mediaRoot);
 		const dir = dirname(target);
 		// asks again: the volume may have gone while the rows were written
 		syncCreatedLevels(dir, createMediaDir(dir, { mode: MEDIA_DIR_MODE }), barrier);
@@ -1980,7 +1984,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	logDroppedReferences(outcome.skipped_references);
 
 	// ── write: media, after the rows; the marker goes with the last file ──
-	await copyMedia(media.copies, outcome);
+	await copyMedia(media.copies, outcome, options.mediaRoot);
 	await deletePendingTask(run.marker.taskId);
 	return outcome;
 }

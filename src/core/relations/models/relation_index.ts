@@ -29,6 +29,10 @@ import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { buildDataItem, type DataItem, EmissionContext } from '../../resolve/component_data.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
+import {
+	findInverseReferenceWindowBounded,
+	resolveBreakdownOwnerCap,
+} from '../../search/search_related.ts';
 import type { RelatedListDdo } from '../../section/related_list.ts';
 import { assertEmissionScoped } from '../../security/scope_ledger.ts';
 import { depthBoundNotice, MAX_DDO_DEPTH } from '../element_node.ts';
@@ -825,6 +829,26 @@ async function emitRelationIndexData(
  * 'related_list', row/parent stamped with the TARGET record (row_section_id =
  * target id, parent_tipo = the pointing section tipo).
  */
+/** Clamp a client offset against the bounded hub owner cap (DEC-07/READ-4 + SEC7-024). */
+function boundedHubOffset(offset: number, ownerCap: number): number | null {
+	const safe = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+	return safe > ownerCap ? null : safe;
+}
+
+/** Read a bounded inverse-reference window, returning empty when offset exceeds the owner cap. */
+async function readBoundedIndexWindow(
+	filter: { type: string; section_tipo: string; section_id: StoredSectionId },
+	limit: number,
+	offset: number,
+	sectionTipos: string[] | 'all',
+) {
+	const safeOffset = boundedHubOffset(offset, resolveBreakdownOwnerCap([filter]));
+	if (safeOffset === null) {
+		return { hits: [], total: 0, totalIsLowerBound: false, sections: [] };
+	}
+	return findInverseReferenceWindowBounded(filter, { limit, offset: safeOffset, sectionTipos });
+}
+
 export async function readRelationIndexData(
 	tipo: string,
 	sectionTipo: string,
@@ -842,16 +866,11 @@ export async function readRelationIndexData(
 	 */
 	nodes?: ElementNodeRegistry,
 ): Promise<DataItem[]> {
-	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	const filter = { type: config.relationType, section_tipo: sectionTipo, section_id: sectionId };
 	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
-	const counted = await findInverseReferenceWindowBounded(filter, {
-		limit,
-		offset,
-		sectionTipos: config.targetSections,
-	});
+	const counted = await readBoundedIndexWindow(filter, limit, offset, config.targetSections);
 	const page = counted.hits;
 	if (page.length === 0) return [];
 
