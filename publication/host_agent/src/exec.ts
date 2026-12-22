@@ -7,8 +7,7 @@
  * contracts in src/provision/exec_contract.ts): same law, their own fixed root PATH.
  *
  * - ABSOLUTE BINARIES, NEVER A PATH LOOKUP: sudo, systemctl, id and the configtest binary are
- *   the constants below; PHP_BIN is absolute by config law. The sudoers rule
- *   (src/provision/render/) names exactly `SUDO -n <WEB_CONFIGTEST_BIN> -t` — the one spelling; the
+ *   the constants below; PHP_BIN is absolute by config law. The configtest
  *   binary is the provisioner's pick from the closed WEB_CONFIGTEST_CANDIDATES[server], rechecked here.
  *   A drill that wants stand-ins puts them AT these paths (the live drill: inside the CI-image
  *   container or a private mount namespace), never earlier on PATH: PATH is not consulted.
@@ -19,8 +18,8 @@
  *   rendered template instance `<V2_UNIT>-scratch@<slot>.service` (polkit: start/stop only,
  *   render/unit_v2.ts): the release runs as the v2 user in v2's sandbox, with v2.env read
  *   by systemd. Never a child of this process — the agent uid owns rules/ (root parses it
- *   at configtest), holds the sudo configtest grant, the TLS key and the bearer; a release
- *   running as it could reach root (spec §2.5). The agent config carries no Bun path at all
+ *   at configtest), holds the TLS key and the bearer and starts root's oneshots; a release
+ *   running as it would hold them too (spec §2.5). The agent config carries no Bun path at all
  *   (tests/exec.test.ts pins it).
  * - Every path argument is confined by realpath to the agent's own state root; the v2
  *   scratch boot accepts ONLY a directory directly under publication_api/v2/releases/ —

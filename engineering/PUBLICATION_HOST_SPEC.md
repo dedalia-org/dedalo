@@ -83,9 +83,9 @@ dedalo-web@<i> (dw_<i>, instance group)          one listener, two name-based vh
   `web_backend_port`) when the declared shared root is that instance's MEDIA_PATH
   (`observe.ts observeWorkBackends`). The plan refuses — never creates — a missing backend
   account, group, httpd or configuration, and pins the last two as root's code.
-- **What the agent does differently.** `rules.apply` writes into `RULES_DIR`, configtests with
-  `sudo -n <httpd> -t -f <backend.conf>` (the one sudoers rule), reloads `dedalo-web@<i>`
-  (polkit), and the media-access probe judges `dw_<i>`. The host's own web unit and
+- **What the agent does differently.** Root's rules oneshot writes into `RULES_DIR`, configtests with
+  `<httpd> -t -f <backend.conf>` as the backend's account (`dw_<i>`), reloads
+  `dedalo-web@<i>`, and the media-access probe judges `dw_<i>`. The host's own web unit and
   configtest stay provision's, for the vhost include.
 - **Why the reserved Host.** A client's Host never reaches the backend (the proxy rewrites
   it), so the work site's name selects nothing through the publication site; the backend
@@ -174,14 +174,17 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    goes through `publication/host_agent/src/exec.ts`, whose public API is a closed set of
    named commands with no free argv. A package test fails if any other module spawns.
 5. **Least privilege, no root at runtime.** The agent runs as its own user and writes
-   only under its state root (`publication_api/`, `rules/`, `audit/`). It holds exactly
-   two grants, both rendered and hash-stamped by the provisioner: a **sudoers** rule for
-   the web server's configtest argv only (`<bin> -t`, because a configtest must read
-   root-only TLS keys; `<bin>` is the first real file in the closed per-server list
-   `WEB_CONFIGTEST_CANDIDATES` — apache: `/usr/sbin/apache2ctl` (Debian/Ubuntu, where
-   `apachectl` is a symlink), `/usr/sbin/apachectl` (RHEL); nginx: `/usr/sbin/nginx` —
-   rendered into both the sudoers rule and the agent env `WEB_CONFIGTEST_BIN`), and a **polkit** rule allowing `reload` of the
-   observed web unit, `restart` and `stop` of its OWN v2 unit (`stop`: owner ruling 2026-12-16, RCZ-199), and `start`/`stop` of the v2 scratch
+   only under its state root (`publication_api/`, `rules_staging/`, `audit/`). It holds NO
+   sudo grant and runs with `NoNewPrivileges=yes` (SEC7-042/044). Its one grant, rendered and
+   hash-stamped by the provisioner, is a **polkit** rule allowing `start` — nothing else — of
+   `dedalo-pubhost-rules-<instance>.service`: root's oneshot, running root's own copy of
+   `rules/rules_apply_main.ts` (`<host_base>/rules_applier/<instance>/current/`), which re-reads the
+   candidate the agent staged in `rules_staging/`, judges it with its own directive allowlist,
+   installs it, runs the configtest (`<bin> -t`, because a configtest must read root-only TLS keys;
+   `<bin>` is the first real file in the closed per-server list `WEB_CONFIGTEST_CANDIDATES` —
+   apache: `/usr/sbin/apache2ctl` (Debian/Ubuntu, where `apachectl` is a symlink),
+   `/usr/sbin/apachectl` (RHEL); nginx: `/usr/sbin/nginx`), reloads the web unit and records the
+   run in `rules/result.json`. The rule also allows `restart` and `stop` of its OWN v2 unit (`stop`: owner ruling 2026-12-16, RCZ-199), and `start`/`stop` of the v2 scratch
    template unit `<v2 unit>-scratch@<slot>` (one of the instance's four SCRATCH SLOTS `0`-`3` only,
    each on its own socket `/run/dedalo_publication_v2/<instance>/scratch<slot>/v2.sock` —
    `layout.ts` `v2Sockets`/`v2ScratchSocket`, owner ruling 2026-12-16, RCZ-049: v2 has no port;
@@ -242,10 +245,9 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    (hand corpora, the nginx differential modelling the alias substitution) and
    `test/unit/publication_host_rules_allowlist_tripwire.test.ts` (an Apache differential over a
    port of Apache's readers).
-   **Pushed release code never runs as the agent user.** The agent uid owns `rules/`
-   (which root parses at configtest), holds the sudo configtest grant, the TLS server key
-   and the bearer. Release code running as that uid could reach root, for example by
-   writing a `LoadModule` into the include and running the configtest itself. So
+   **Pushed release code never runs as the agent user.** The agent uid holds the
+   TLS server key and the bearer, writes the candidates root's rules oneshot reads, and starts
+   that oneshot. Release code running as that uid would hold all of it. So
    `exec.ts` `v2ScratchBoot` repoints `v2/scratch` at the committed `releases/<id>` and
    `systemctl start`s `<v2 unit>-scratch@<port>`: the release under test runs as the v2
    user in v2's sandbox, with `v2.env` read by systemd. No named command runs `BUN_BIN`
@@ -320,7 +322,7 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    appender, an append held mid-lock across the swap and one opened before it — seams, not
    timers —, a crash at every step, chain verify, every tamper red); on a real EL kernel and
    filesystem, the EL drill's `audit-rotate` leg.
-7. **The provisioner's inputs are root's alone.** Root renders the sudoers and polkit rules
+7. **The provisioner's inputs are root's alone.** Root renders the polkit rule
    and the units from the declaration and runs the code it names, so each input must be
    changeable by root only (uid 0; the user table is never consulted). The code paths
    (`agent_dir`, its entry point, `php_bin`, `bun_bin`, the configtest binary) are judged in
@@ -1278,7 +1280,7 @@ are spelled out one per API (the copy-mode media path travels in the query of
 | `release.install {api: v1, release, sha256, bundle}` | `POST /v1/releases/v1` | §3 install of a v1 release; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |
 | `release.install {api: v2, release, sha256, bundle}` | `POST /v1/releases/v2` | §3 install of a v2 release, auto-rollback on failed health; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |
 | `release.rollback {api: v1}` | `POST /v1/releases/v1/rollback` | swap v1 `current` back to the previous release |
-| `release.rollback {api: v2}` | `POST /v1/releases/v2/rollback` | swap v2 `current` back to the previous release, restart, health |
+| `release.rollback {api: v2}` | `POST /v1/releases/v2/rollback` | prove the previous release in a scratch slot (as every re-promotion), swap v2 `current` back to it, restart, health |
 | `media.put {path, sha256, size}` | `PUT /v1/media/file` | `copy` mode only. `?path=` relative to `MEDIA_ROOT`; headers `X-Sha256`, `X-Size`, `X-Dedalo-Actor`; the raw file is the body. Shape-checked (≥ type/quality/file, no hidden segment, grammar-valid name, no working file, never under `original`/`modified` or a `deleted` store in any letter case, confined); streamed to `.publication/copy/incoming/`, size + sha256 verified, then an atomic rename that happens ONLY while `pub/<key>` exists (re-checked under the key lock `media.mark` takes). The same bytes already present answer `unchanged`, body unread. Every dir level it walks gets its mode applied (§5.2); a level another user owns whose mode fails the need is refused 409 `media_level_foreign` (never chmod'ed; the engine's sentence names the operator fix) |
 | `media.delete {paths}` | `POST /v1/media/delete` | `copy` mode only. 1–1000 relative paths, shape only: a stray, a master, a hidden entry or a symlink that landed must stay removable (a link is unlinked as itself, its target never touched); only the agent's top-level `.publication/` and instance marker are refused, and one refused path refuses the request. Answers `deleted` / `absent` / `failed` per path; verification is the next `media.manifest` |
 | `media.mark {key, published}` | `POST /v1/media/mark` | `copy` mode only. Writes / removes `MEDIA_ROOT/.publication/pub/<key>` (`^[a-z0-9]+_[0-9]+$`), the marker the gate stats. Once `published:false` has answered, no put for that key can land. `.publication/` and `pub/` 0755, the marker 0644, applied; a foreign level failing the need is refused 409 `media_level_foreign` as for `media.put` |
@@ -1913,8 +1915,7 @@ Ubuntu 24.04 255, Debian 13 and EL 10 257, Ubuntu 26.04 259). There is no declar
 `publication/host_agent/src/provision/render/systemd_floors.ts`; `checkDirectives` throws on an
 undated form or one newer than the floor, so a renderer can never emit hardening a supported
 host's systemd would silently skip. `ProtectHome=` is a host-wide fact: `read-only` on every agent unit
-when any declaration on the host is home-bound, so the agent's sudo configtest sees the same
-includes the root master loads.
+when any declaration on the host is home-bound, a fact of the declarations, not of which one was applied last.
 
 ### 9.10 The Bun hash table and its signature
 
@@ -1942,12 +1943,11 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   converge through a local https mirror, an all-right re-run, an injected configtest failure
   rolled back, `kill -9` mid-item then `--resume`, the second-variant pre-created API files, the
   nginx host map through a mock engine, the hand-map migration, a mixed-version map leg, and
-  `agent-root-grant` (both families): the agent's ONE root grant through the host's own sudo —
-  `visudo -c` over the policy with the rendered grants, each agent user's `sudo -n
-  <WEB_CONFIGTEST_BIN> -t` runs and any other argv is refused, and a `rules.apply` over the
-  running nginx instance's socket runs that configtest FROM THE AGENT'S UNIT (its sandbox) plus
-  the polkit reload, proved by the auth log's line for the agent's working directory. Before it
-  no leg reached `src/exec.ts webConfigtest`: the host map is rendered by root, not by an agent.
+  `agent-root-grant` (both families): the agent's ONE door to root — no sudoers file of the
+  provisioner's, `NoNewPrivileges=yes` on each agent unit, `sudo -n <WEB_CONFIGTEST_BIN> -t` refused
+  to each agent user, polkit refusing it a reload of the web unit and the start of a sibling's rules
+  oneshot, and a `rules.apply` over the running nginx instance's socket applied and reloaded by
+  `dedalo-pubhost-rules-<instance>.service`, proved by root's `result.json` and that unit's journal.
   `--in-place` runs the same legs AS ROOT ON a disposable Debian or Ubuntu VM instead (same
   `/etc/dedalo_init_drill_host` refusal as EL): systemd PID 1 from boot, a real `/`, and a
   kernel that ENFORCES AppArmor, which the container never does; its in-place-only leg
@@ -1965,7 +1965,8 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   over it (`rules/map.ts`), and root only reads and unlinks there. Green on Ubuntu 26.04.1
   (aarch64, kernel 7.0, systemd 259, polkit 127, PHP 8.5), 2026-10-09, 12/12 legs, first run
   of the 11 with no fix. Measured there: `/usr/bin/sudo` and `/usr/sbin/visudo` are sudo-rs
-  0.2.13 (`/usr/lib/cargo/bin/`; no `/etc/sudoers-rs`); sudo-rs's `visudo -cf` and `visudo -c`
+  0.2.13 (`/usr/lib/cargo/bin/`; no `/etc/sudoers-rs`); (before SEC7-042/044, which retired the
+  agent's sudo grant) sudo-rs's `visudo -cf` and `visudo -c`
   accept the rendered `Cmnd_Alias` + `NOPASSWD:` rule, check every `@includedir` file, and refuse a
   broken or duplicate one; the grant admits exactly `<bin> -t` from the agent's unit
   (`NoNewPrivileges=no`). `apache2.service` is sandboxed (`ProtectHome=read-only`,
@@ -2395,6 +2396,13 @@ build and its refusals, the upload's refusals and the secret scan),
 `test/unit/publication_host_widget_native.test.ts` (the action set, root only, the
 one-machine default), `client/dedalo/test/client/js/test_publication_host_setup.js` (the
 view, the install block and its Copy, First use).
+
+**The restart an apply still owes** (`src/provision/restart_owed.ts`, G3-R7-publication#2-1). The
+agent and v2 read their settings, token and TLS material once, at start. Before the first file of
+an apply that ends in restarting one of them (or that reissues the agent's CA or server
+certificate), `<config_base>/<instance>/restart.owed` (root:root 0644) names those units; it is
+removed only when the whole apply succeeded. While it stands, `plan()` plans those restarts again
+and `check` reports them, although every file already matches. A damaged record owes both.
 
 ### 9.15 Retired artifacts (a declaration that drops something)
 

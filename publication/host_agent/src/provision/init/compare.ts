@@ -47,6 +47,7 @@ import {
 import { INIT_BASE } from '../lock';
 import { rotatedWebLog, rotatedWebLogName, WEB_LOG_SUFFIX } from '../render/logrotate';
 import {
+  canonicalPath,
   escapeSpec,
   HOME_TRAVERSE_TYPE,
   HTTPD_READABLE_TYPES,
@@ -141,7 +142,6 @@ export const ITEM_IDS = Object.freeze([
   'host.panel',
   'host.systemd',
   'host.polkit',
-  'host.sudo',
   'host.mariadb',
   'host.web',
   'host.php_mode',
@@ -468,6 +468,11 @@ function fapolicydItems(facts: HostFacts, layout: AgentLayout | null, decl: Host
 
 /* ── compare ──────────────────────────────────────────────────────────────────────── */
 
+/** `path` as a file-context spec in the spelling this host's policy takes (selinux.ts canonicalPath). */
+function specOf(env: Env, path: string): string {
+  return escapeSpec(canonicalPath(path, env.facts.selinux.equivalences));
+}
+
 interface Env {
   readonly facts: HostFacts;
   readonly completion: DraftCompletion;
@@ -698,23 +703,7 @@ function hostItems(env: Env): ComparedItem[] {
     out.push(right('host.polkit', 'host', 'polkit', [`polkit ${facts.polkit.version}: ${facts.polkit.state === 'running' ? 'running' : 'started on demand by the system bus'}`]));
   }
 
-  // host.sudo
-  const sudoersDir = layout === null ? DEFAULT_PATHS.sudoersDir : dirname(layout.sudoersPath);
-  if (!facts.sudo.present) out.push(blocked('host.sudo', 'host', 'sudo', ['sudo is not installed: the agent runs its configtest through one sudoers rule'], [install('sudo')]));
-  else if (!facts.sudo.includedir) {
-    out.push(
-      blocked(
-        'host.sudo',
-        'host',
-        'sudo',
-        [`${facts.sudo.policyFile} (the policy ${facts.sudo.flavor} reads) does not include ${sudoersDir}`, ...facts.sudo.skipped.map(line => `not followed: ${line}`)],
-        [`visudo -f ${facts.sudo.policyFile}   # add the line: @includedir ${sudoersDir}`],
-      ),
-    );
-  } else {
-    out.push(right('host.sudo', 'host', 'sudo', [`${facts.sudo.flavor} reads ${sudoersDir} (through ${facts.sudo.policyFile})`, ...facts.sudo.skipped.map(line => `not followed: ${line}`)]));
-  }
-
+  // No sudo item: root's rules-apply oneshot runs the configtest and the reload, so the agent holds no sudo grant (SEC7-042/044).
   out.push(...mariadbItems(env, install));
 
   // host.web (several servers is a completion decision)
@@ -1764,7 +1753,7 @@ function selinuxItems(env: Env): ComparedItem[] {
               'the alternative, turning on httpd_enable_homedirs, lets httpd search every home directory on this server and read httpd_user_content_t content in all of them',
               'or this install can live in the system directories instead of the home',
             ],
-            commands: [`semanage fcontext -a -f d -t ${HOME_TRAVERSE_TYPE} '${escapeSpec(home)}'`, `restorecon -v ${home}`],
+            commands: [`semanage fcontext -a -f d -t ${HOME_TRAVERSE_TYPE} '${specOf(env, home)}'`, `restorecon -v ${home}`],
             options: [
               act(
                 `Label only ${home}`,
@@ -1927,7 +1916,7 @@ function v2PolicyItem(env: Env, layout: AgentLayout): ComparedItem {
       'it changes nothing for any other site: the type is only ever given to the v2 trees of this host\'s instances',
       'provision apply removes the module when no instance on this host needs it any more; a module of that name that is not ours is refused, never replaced',
     ],
-    commands: [`semodule -X ${SELINUX_MODULE_PRIORITY} -i ${path}`, `semanage fcontext -a -f a -t ${V2_TREE_TYPE} '${escapeSpec(v2)}(/.*)?'`, `restorecon -R -v ${v2}`],
+    commands: [`semodule -X ${SELINUX_MODULE_PRIORITY} -i ${path}`, `semanage fcontext -a -f a -t ${V2_TREE_TYPE} '${specOf(env, v2)}(/.*)?'`, `restorecon -R -v ${v2}`],
     // Installed once per host, but it widens nothing for another site: its one type is only ever
     // given to our v2 trees, and it grants systemd alone — `--yes` may apply it (not hostWide).
   });
@@ -1984,7 +1973,7 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
     facts: [
       `${root} is ${label === null ? 'not labelled' : `labelled ${label}`}: the web server cannot read it. It is your media directory, so init asks before it relabels it`,
     ],
-    commands: [`semanage fcontext -a -f a -t httpd_sys_content_t '${escapeSpec(root)}(/.*)?'`, `restorecon -R -v ${root}`],
+    commands: [`semanage fcontext -a -f a -t httpd_sys_content_t '${specOf(env, root)}(/.*)?'`, `restorecon -R -v ${root}`],
     options: [
       actOnYourFile(
         `Label ${root} for the web server`,
@@ -2169,6 +2158,12 @@ const HAND_EDIT = /edited by hand/;
 const FOREIGN_FILE = /not written by this provisioner|is stamped for/;
 const SELINUX_REFUSAL = /fcontext|semanage|typed /;
 
+/** What this run may replace under the services: their item, and how the report says it. */
+const REPLACED_SOURCES: readonly (readonly [string, string])[] = [
+  ['code.install', 'the agent code changes'],
+  ['bun.install', 'Bun changes'],
+];
+
 function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
   const { decl, layout, declared } = env;
   if (decl === null || layout === null) return [];
@@ -2184,6 +2179,8 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
   const plan = declared?.plan ?? null;
   const pendingFacts = (declared?.selinuxPending ?? []).map(row => `relabel ${row.path}: ${row.from} → ${row.to}`);
   let actions: readonly Action[] = [];
+  const replaced = REPLACED_SOURCES.filter(([id]) => earlier.some(row => row.id === id && row.list === 'change'));
+  const why: string[] = replaced.map(([, reason]) => reason);
   if (plan === null) {
     out.push(
       item('provision.apply', 'provision', 'change', 'provision apply (after the steps above)', {
@@ -2247,29 +2244,29 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     }
   } else {
     actions = plan;
+    // This plan was read over TODAY's agent_dir and Bun; the units run root's copy of them (RCZ-057), which only
+    // apply refreshes. New code or a new Bun is therefore always an apply, though today's plan is empty.
+    const copied = why.map(reason => `${reason}: root's copy, which the services run, is made again from it`);
     out.push(
-      actions.length === 0 && pendingFacts.length === 0
+      actions.length === 0 && pendingFacts.length === 0 && copied.length === 0
         ? right('provision.apply', 'provision', 'provisioned files', ['provision apply has nothing to do'])
         : item('provision.apply', 'provision', 'change', actions.length === 0 ? 'provision apply (after the steps above)' : `provision apply: ${plural(actions.length, 'step')}`, {
             facts: [
+              ...copied,
               ...actions.map(describeAction),
               ...pendingFacts,
             ],
             commands: runs,
             action: { kind: 'provision_apply', instance },
-            after,
+            after: [...after, ...replaced.map(([id]) => id)],
           }),
     );
   }
 
   // provision.restart
-  const changed = (id: string) => earlier.some(row => row.id === id && row.list === 'change');
   const unitWrites = actions.filter(
     row => row.op === 'write' && (row.path === layout.agentUnitPath || row.path === layout.v2UnitPath) && !actions.some(other => other.op === 'restart' && other.unit === unitOf(row.path)),
   );
-  const why: string[] = [];
-  if (changed('code.install')) why.push('the agent code changes');
-  if (changed('bun.install')) why.push('Bun changes');
   if (unitWrites.length > 0) why.push('the unit files change');
   out.push(restartItem(env, why, layout, declared));
   return out;

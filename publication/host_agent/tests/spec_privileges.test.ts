@@ -21,9 +21,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { auditAttrExec, fapolicydExec, initExec, provisionExec } from '../src/exec';
 import { EXIT } from '../src/provision/cli';
-import { HOST_MAP_UNIT, MODES, PUBHOST_GROUP } from '../src/provision/layout';
+import { derive, HOST_MAP_UNIT, MODES, PUBHOST_GROUP, RULES_UNIT_PREFIX } from '../src/provision/layout';
 import { INIT_BASE, LOCK_WAIT_MS } from '../src/provision/lock';
+import { polkitRenderer } from '../src/provision/render/polkit';
+import { sudoersRenderer } from '../src/provision/render/sudoers';
 import { ARTIFACT_KINDS, ARTIFACT_VALIDATORS } from '../src/provision/render/types';
+import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
+import { FIXTURE_FACTS } from './fixtures/provision_facts';
 
 const PACKAGE = join(import.meta.dir, '..');
 const SPEC = readFileSync(join(PACKAGE, '..', '..', 'engineering', 'PUBLICATION_HOST_SPEC.md'), 'utf8');
@@ -71,6 +75,49 @@ describe('spec §2 states the privilege boundary the code enforces', () => {
     expect(README).toContain('`src/rules/directives.ts`');
     expect(README).toContain('`<V2_UNIT>-scratch@<slot>`'); // RCZ-049: a slot on its own socket, no port
     expect(README).not.toMatch(/Open: the scratch template/);
+  });
+});
+
+/**
+ * G3-R1-publication#1-2: SEC7-042/044 moved the configtest and the reload into root's oneshot and
+ * retired the sudo grant, and the README, spec and manual went on stating the old grants. What the
+ * provisioner RENDERS decides what the three may say.
+ */
+describe('the README, spec §2.5 and the operator manual state the grants the provisioner renders', () => {
+  const DOCS = join(PACKAGE, '..', '..', 'docs', 'install');
+  const section = (text: string, from: string, to: string): string => {
+    const start = text.indexOf(from);
+    if (start === -1) throw new Error(`no "${from}"`);
+    return text.slice(start, text.indexOf(to, start + from.length)).replace(/\s+/g, ' ');
+  };
+  const concepts = readFileSync(join(DOCS, 'publication_host_concepts.md'), 'utf8');
+  const STATED = [
+    ['README', section(README, '\n## Privileges', '\n## ')],
+    ['spec item 5', specItem(5).replace(/\s+/g, ' ')],
+    ['concepts', section(concepts, '\n## Its only privilege', '\n## ')],
+  ] as const;
+
+  test.each(['unix', 'tls'] as const)('%s: no sudoers artifact, and polkit grants the rules oneshot start, no web reload', kind => {
+    const layout = derive(kind === 'unix' ? unixDeclaration() : tlsDeclaration());
+    expect(sudoersRenderer.appliesTo?.(layout)).toBe(false);
+    const rule = polkitRenderer.render(layout, FIXTURE_FACTS)[0]?.body ?? '';
+    expect(rule).toContain(`unit === "${RULES_UNIT_PREFIX}${layout.instance}.service" && verb === "start"`);
+    expect(rule).not.toMatch(/verb === "reload"/);
+  });
+
+  test('each names the rules oneshot and its start grant, and claims no sudo rule or direct web reload', () => {
+    for (const [where, text] of STATED) {
+      expect([where, text.includes(`${RULES_UNIT_PREFIX}<instance>`)]).toEqual([where, true]);
+      expect([where, /\bNO sudo grant|has no `sudo` rule/.test(text)]).toEqual([where, true]);
+      expect([where, /sudo -n|sudoers\*\* rule|a `sudo` rule|`reload` of|reloading the web server's unit/.exec(text)?.[0]]).toEqual([where, undefined]);
+    }
+  });
+
+  test('no operator page hands the agent a sudo grant', () => {
+    const pages = [...new Bun.Glob('publication_host*.md').scanSync(DOCS)];
+    expect(pages.length).toBeGreaterThan(5);
+    const claims = pages.flatMap(page => [...readFileSync(join(DOCS, page), 'utf8').replace(/\s+/g, ' ').matchAll(/`sudo` and polkit|polkit and `sudo`|through one `sudo` rule/g)].map(m => `${page}: ${m[0]}`));
+    expect(claims).toEqual([]);
   });
 });
 

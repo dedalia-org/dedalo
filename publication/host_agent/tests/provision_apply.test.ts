@@ -2,6 +2,7 @@
  * apply(): dumb, ordered, atomic writes, halts on the first failure, never reloads the web
  * server after a failed configtest, and a second run writes nothing.
  */
+import { SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -437,23 +438,23 @@ describe('SELinux ops (spec §5.9)', () => {
       host,
     );
     expect(report.failure).toBeNull();
-    expect(host.calls).toContain(`semanage import ${file}${TEMP_SUFFIX}`);
+    expect(host.calls).toContain(`semanage import ${file}${TEMP_SUFFIX}/${SELINUX_IMPORT_TEMP_NAME}`);
     expect(host.calls).toContain(`removeTemp ${file}${TEMP_SUFFIX}`);
-    expect(host.entries.has(`${file}${TEMP_SUFFIX}`)).toBe(false);
+    expect([...host.entries.keys()].some(path => path.startsWith(`${file}${TEMP_SUFFIX}`))).toBe(false);
     expect(host.fcontext).toEqual([{ spec: '/opt/x(/.*)?', ftype: 'a', type: 'usr_t' }]);
     expect(host.entries.get(`${S.instanceDir}/selinux.state`)).toMatchObject({ body: 'STATE\n', mode: 0o644 });
   });
 
   test('a failed import leaves no temp and writes no state', () => {
     const host = siteHost();
-    host.failOn = `semanage import ${S.instanceDir}/selinux.import${TEMP_SUFFIX}`;
+    host.failOn = `semanage import ${S.instanceDir}/selinux.import${TEMP_SUFFIX}/${SELINUX_IMPORT_TEMP_NAME}`;
     const report = apply(
       [{ op: 'selinux-import', file: `${S.instanceDir}/selinux.import`, lines: ['port -a -t http_port_t -p tcp 3100'], statePath: `${S.instanceDir}/selinux.state`, stateBody: 'S\n', uid: 0, gid: 0 }],
       host,
     );
     expect(report.ok).toBe(false);
     expect(host.entries.has(`${S.instanceDir}/selinux.state`)).toBe(false);
-    expect([...host.entries.keys()].some(path => path.endsWith(TEMP_SUFFIX))).toBe(false);
+    expect([...host.entries.keys()].some(path => path.includes(TEMP_SUFFIX))).toBe(false);
   });
 
   test('restorecon then a dry run that must find nothing: a path still pending FAILS naming it', () => {
@@ -718,12 +719,13 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
       renderers,
       appendOnlyProbe: () => 'writable',
       siblings: [{ layout: sibling }],
-      readText: path => (path === '/proc/self/mountinfo' ? mountinfo(join(root, 'srv/media')) : path === '/etc/selinux/config' ? 'SELINUX=enforcing\nSELINUXTYPE=targeted\n' : null),
+      readText: path => (path === '/proc/self/mountinfo' ? mountinfo(join(root, 'srv/media')) : path === '/etc/selinux/config' ? 'SELINUX=enforcing\nSELINUXTYPE=targeted\n' : path === '/etc/selinux/targeted/contexts/files/file_contexts.subs_dist' ? '# EL 9\n/run /var/run\n' : null),
     });
     expect(state.systemdVersion).toBe(252);
     expect(state.webReference).toBe(true);
     expect(state.selinux?.mode).toBe('enforcing');
     expect(state.selinux?.localFcontext).toEqual([{ spec: `${root}/state(/.*)?`, type: 'usr_t' }]);
+    expect(state.selinux?.equivalences).toEqual({ local: [], dist: [{ alias: '/run', target: '/var/run' }] });
     expect(state.selinux?.localPorts).toEqual([{ type: 'http_port_t', proto: 'tcp', port: 3100 }]);
     expect(state.selinux?.portTypes.get(3306)).toBe('mysqld_port_t');
     expect(state.selinux?.portTypes.has(63140)).toBe(false);

@@ -58,7 +58,7 @@ installed, the rules are registered and nothing is relabelled. What gets which t
 | `/home/museum.org/dedalo/publication_api` | `d` | `usr_t` | passed through only |
 | `/home/museum.org/dedalo/publication_api/v1` | `a` | `httpd_sys_content_t` | v1 only: httpd serves it, the v1 pool reads it |
 | `/home/museum.org/dedalo/publication_api/v2` | `a` | `dedalo_publication_v2_t` | systemd must read `v2.env` and the release links to start v2, which it may not under the home's own `user_home_t`; httpd may not read it under any boolean. The type comes from the publication host's own policy module (below) |
-| `/run/dedalo_publication_v2/museum_org` | `a` | `dedalo_publication_v2_run_t` | v2's socket and the directories systemd creates for it at each start: httpd may pass through, write to the socket and connect to v2, and nothing else. The type comes from the policy module (below) |
+| `/run/dedalo_publication_v2/museum_org` | `a` | `dedalo_publication_v2_run_t` | v2's socket and the directories systemd creates for it at each start: httpd may pass through, write to the socket and connect to v2, and nothing else. The type comes from the policy module (below). RHEL 9 lists this rule as `/var/run/dedalo_publication_v2/museum_org`: its policy treats `/run` as another name for `/var/run` and takes a rule under that name only; RHEL 10 lists it as written here |
 | `/home/museum.org/dedalo/rules` | `a` | `httpd_config_t` | the media rules, included by the web server |
 | `/home/museum.org/host_agent` | `a` | `usr_t` | the agent's code (no secret) |
 | `/home/museum.org/.bun/bin` | `a` | `usr_t` | the site's Bun directory |

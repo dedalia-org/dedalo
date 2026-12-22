@@ -11,6 +11,7 @@
  */
 import { basename, dirname } from 'node:path';
 import type { AgentLayout } from '../../src/provision/layout';
+import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 import type { DraftDeclaration } from '../../src/provision/init/draft';
 import type {
   CompareCtx,
@@ -185,6 +186,7 @@ export function debianHost(): HostFacts {
       rootContext: null,
       booleans: {},
       localFcontext: [],
+      equivalences: NO_EQUIVALENCES,
       localPorts: [],
       portTypes: new Map(),
       labels: new Map(),
@@ -272,6 +274,7 @@ export function elHost(): HostFacts {
       rootContext: 'unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023',
       booleans: { ...BOOLEANS_OFF, httpd_graceful_shutdown: true },
       localFcontext: [],
+      equivalences: NO_EQUIVALENCES,
       localPorts: [],
       portTypes: new Map([
         [80, 'http_port_t'],

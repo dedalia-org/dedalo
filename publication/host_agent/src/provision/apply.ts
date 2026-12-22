@@ -68,7 +68,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { ExecResult, FapolicydExec, ProvisionExec } from '../exec';
-import { fapolicydExec, listedScratchInstances, provisionExec } from '../exec';
+import { fapolicydExec, listedScratchInstances, provisionExec, SELINUX_IMPORT_TEMP_NAME } from '../exec';
 import { probeAppendOnly } from '../instance/roots';
 import { HOST_MAP_FILE, HOST_MAP_RESULT_FILE } from '../rules/host_map';
 import { RELOAD_ACTIVE_POLL } from '../rules/txn';
@@ -81,7 +81,7 @@ import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
 import { IDENTITIES_FILE, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
-import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, singlePorts, tcpPortTypes } from './init/parse/selinux';
+import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, readEquivalences, equivalenceFiles, singlePorts, tcpPortTypes } from './init/parse/selinux';
 import { parseSystemdVersion } from './init/parse/systemd';
 import type { AgentLayout } from './layout';
 import { APACHE_DUMP_CANDIDATES, FAPOLICYD_GROUP, MODES, PUBHOST_GROUP } from './layout';
@@ -133,8 +133,9 @@ import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
 import { webIncludePath } from './render/web_include';
 import { parseRecord, recordPath, recordWatch } from './retire';
+import { renderRestartOwed, RESTART_OWED_MODE, restartOwedPath } from './restart_owed';
 import { RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_FILES, RULES_APPLIER_VERSION_FILE } from './rules_applier';
-import { isHomeLayout, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
+import { isHomeLayout, NO_EQUIVALENCES, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
 import { NO_MODULE, SELINUX_MODULE_NAME, SELINUX_MODULE_PRIORITY, selinuxModulePath } from './selinux_module';
 import { webReferencePresent } from './web_reference';
@@ -162,8 +163,14 @@ export interface ProvisionIo {
    * (withPinnedDir); hostIo refuses such a path without one.
    */
   mkdir(path: string, mode: number, pin?: PinExpectation): void;
-  /** Writes `${path}${TEMP_SUFFIX}` exclusively (a stale temp is removed first); returns it. */
+  /** Writes tempPath(path) — an unpredictable name (SEC7-063) — exclusively; returns it. */
   writeTemp(path: string, body: string, mode: number): string;
+  /**
+   * `<dir>/<name>` in a new directory of its own beside `path` (0700, an unpredictable name made
+   * exclusively): for a command that demands the file's name, which writeTemp's random one is not.
+   * Returns the file; the caller removes its DIRECTORY (removeTemp).
+   */
+  writeTempNamedAs(path: string, name: string, body: string, mode: number): string;
   /** The entry itself, never a link target. */
   chown(path: string, uid: number, gid: number, pin?: PinExpectation): void;
   /** The entry itself, never a link target. */
@@ -632,15 +639,7 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       return;
     case 'selinux-import': {
       if (action.lines.length > 0) {
-        // The exec door admits exactly `<configBase>/<instance>/selinux.import.dedalo-provision.tmp`, root 0600.
-        const temp = io.writeTemp(action.file, `${action.lines.join('\n')}\n`, 0o600);
-        try {
-          io.chown(temp, action.uid, action.gid);
-          io.chmod(temp, 0o600);
-          checked('semanage import', io.exec.semanageImport(temp));
-        } finally {
-          io.removeTemp(temp);
-        }
+        checked('semanage import', semanageImport(io, io.exec, action));
       }
       writeAtomic(io, action.statePath, action.stateBody, 0o644, action.uid, action.gid);
       written.push(action.statePath);
@@ -707,6 +706,41 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       throw new Error(`apply: unknown action ${JSON.stringify(unreachable)}`);
     }
   }
+}
+
+/**
+ * One `semanage import` transaction: the lines in a root 0600 file of the one name the exec door
+ * admits (SELINUX_IMPORT_TEMP_NAME), inside a private directory of its own, removed either way.
+ * Provision apply's import and init's relocation both come through here.
+ */
+export function semanageImport(
+  io: Pick<ProvisionIo, 'writeTempNamedAs' | 'chown' | 'chmod' | 'removeTemp'>,
+  exec: Pick<ProvisionExec, 'semanageImport'>,
+  request: { readonly file: string; readonly lines: readonly string[]; readonly uid: number; readonly gid: number },
+): ExecResult {
+  const temp = io.writeTempNamedAs(request.file, SELINUX_IMPORT_TEMP_NAME, `${request.lines.join('\n')}\n`, 0o600);
+  try {
+    io.chown(temp, request.uid, request.gid);
+    io.chmod(temp, 0o600);
+    return exec.semanageImport(temp);
+  } finally {
+    io.removeTemp(dirname(temp));
+  }
+}
+
+/**
+ * THE OWED RESTARTS, written down before the files that oblige them (restart_owed.ts). An instance directory that
+ * does not exist yet has no running unit that read anything from it: nothing is recorded there. True = recorded.
+ */
+export function recordOwedRestarts(layout: AgentLayout, host: HostState, io: ProvisionIo, units: readonly string[]): boolean {
+  if (units.length === 0 || !host.paths.has(layout.instanceDir)) return false;
+  writeAtomic(io, restartOwedPath(layout), renderRestartOwed(units), RESTART_OWED_MODE, host.users.get('root') ?? 0, host.groups.get('root') ?? 0);
+  return true;
+}
+
+/** The whole apply succeeded: nothing is owed any more. */
+export function clearOwedRestarts(layout: AgentLayout, io: ProvisionIo): void {
+  removeThroughTemp(io, restartOwedPath(layout));
 }
 
 export function apply(actions: readonly Action[], io: ProvisionIo): ApplyReport {
@@ -1032,6 +1066,25 @@ function onDescriptor(path: string, extraFlags: number, fn: (fd: number, stats: 
   }
 }
 
+/** An unpredictable temporary sibling of `path` (SEC7-063: a fixed name can be squatted by whoever writes there). */
+function tempPath(path: string): string {
+  return `${path}.${process.pid}.${randomBytes(6).toString('hex')}${TEMP_SUFFIX}`;
+}
+
+/** Every byte of `body` in a file this call creates, synced; a file that does not hold them all is removed. */
+function writeNewFile(path: string, body: string, mode: number): void {
+  const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
+  try {
+    writeAllSync(fd, Buffer.from(body, 'utf8'));
+    fsyncSync(fd);
+  } catch (error) {
+    closeSync(fd);
+    rmSync(path, { force: true });
+    throw error;
+  }
+  closeSync(fd);
+}
+
 export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorOptions = {}): ProvisionIo {
   const trustRoot = options.trustRoot ?? '/';
   const rootUid = exec.userId('root') ?? 0;
@@ -1066,21 +1119,24 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     },
     writeTemp(path: string, body: string, mode: number): string {
       safeParent(path);
-      // SEC7-063: random temp prefix + TEMP_SUFFIX + recursive:true cleanup prevents sibling squatting DoS.
-      const temp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}${TEMP_SUFFIX}`;
+      const temp = tempPath(path);
       rmSync(temp, { force: true, recursive: true });
-      const fd = openSync(temp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
+      writeNewFile(temp, body, mode);
+      return temp;
+    },
+    writeTempNamedAs(path: string, name: string, body: string, mode: number): string {
+      safeParent(path);
+      const dir = tempPath(path);
+      // Exclusive: an entry already there (EEXIST) is never entered, and the mode admits root alone.
+      mkdirSync(dir, { mode: 0o700 });
       try {
-        writeAllSync(fd, Buffer.from(body, 'utf8'));
-        fsyncSync(fd);
+        const file = join(dir, name);
+        writeNewFile(file, body, mode);
+        return file;
       } catch (error) {
-        // A temp that does not hold every byte is never handed to a rename: removed here.
-        closeSync(fd);
-        rmSync(temp, { force: true });
+        rmSync(dir, { recursive: true, force: true });
         throw error;
       }
-      closeSync(fd);
-      return temp;
     },
     chown(path: string, uid: number, gid: number, pin?: PinExpectation): void {
       dirDoor(path, pin, entry => onDescriptor(entry, 0, fd => fchownSync(fd, uid, gid)));
@@ -1270,6 +1326,7 @@ function observeSelinux(
     mode,
     storePresent: false,
     localFcontext: [],
+    equivalences: NO_EQUIVALENCES,
     localPorts: [],
     portTypes: new Map(),
     pending: [],
@@ -1307,6 +1364,7 @@ function observeSelinux(
     mode,
     storePresent,
     localFcontext: local.rules.map(rule => ({ spec: rule.spec, type: rule.type })),
+    equivalences: config.type === null ? NO_EQUIVALENCES : readEquivalences(join(SELINUX_CONFIG_DIR, config.type), readText),
     localPorts,
     portTypes,
     pending: [],
@@ -1495,6 +1553,7 @@ export function observedContentPaths(layout: AgentLayout, artifactPaths: readonl
     layout.state.marker,
     ...artifactPaths,
     recordPath(layout),
+    restartOwedPath(layout),
     ...recordedFiles,
     ...(mapManaged ? [join(layout.host.mapRendererRoot, IDENTITIES_FILE), join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)] : []),
     join(layout.auditRotatorDir, AUDIT_ROTATOR_VERSION_FILE),
@@ -1504,6 +1563,8 @@ export function observedContentPaths(layout: AgentLayout, artifactPaths: readonl
     ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
     selinuxModulePath(layout),
     join(SELINUX_CONFIG_DIR, 'config'),
+    // The policy's path equivalences (EL's policy, `targeted`; another SELINUXTYPE's files are as much the host's own).
+    ...Object.values(equivalenceFiles(join(SELINUX_CONFIG_DIR, 'targeted'))),
     '/proc/self/mountinfo',
     selinuxPaths(layout).stateFile,
   ];

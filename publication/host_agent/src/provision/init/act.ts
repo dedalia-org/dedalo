@@ -36,7 +36,9 @@ import { MARIADB_LOCAL_HOST, NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '
 import type { AgentLayout, HostDeclaration, WebServer } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, initFapolicydRulesName, MODES } from '../layout';
 import type { LockHandle } from '../lock';
+import { semanageImport } from '../apply';
 import type { PathFacts, PinExpectation } from '../plan';
+import { selinuxPaths } from '../plan';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
 import { mariadbNotReached, parseDatabases } from './grants';
@@ -579,16 +581,8 @@ function fcontextRelocate(ctx: ActContext, action: Extract<InitAction, { kind: '
   const owner = rootIds(ctx);
   ensureDir(ctx.io, ctx.layout.configBase, MODES.configBase.mode, owner.uid, owner.gid, ctx.lstat);
   ensureDir(ctx.io, ctx.layout.instanceDir, MODES.instanceDir.mode, owner.uid, owner.gid, ctx.lstat);
-  const temp = ctx.io.writeTemp(join(ctx.layout.instanceDir, 'selinux.import'), `${lines.join('\n')}\n`, 0o600);
-  try {
-    const { uid, gid } = rootIds(ctx);
-    ctx.io.chown(temp, uid, gid);
-    ctx.io.chmod(temp, 0o600);
-    const result = ctx.exec.semanageImport(temp);
-    if (result.code !== 0) throw new StepError(`semanage import exited ${result.code}: ${firstLine(result.stderr) || 'no output'}`, { detail: { exit: result.code, remove: action.remove } });
-  } finally {
-    ctx.io.removeTemp(temp);
-  }
+  const result = semanageImport(ctx.io, ctx.exec, { file: selinuxPaths(ctx.layout).importFile, lines, ...owner });
+  if (result.code !== 0) throw new StepError(`semanage import exited ${result.code}: ${firstLine(result.stderr) || 'no output'}`, { detail: { exit: result.code, remove: action.remove } });
   if (ctx.selinux.mode === 'permissive' || ctx.selinux.mode === 'enforcing') {
     const targets: RestoreconTarget[] = action.remove.map(rule => specPath(rule.spec)).filter(t => ctx.lstat(t.path) !== null);
     for (let i = 0; i < targets.length; i += 16) {

@@ -7,10 +7,12 @@
  * A malformed line THROWS (named): a half-read rule list would let compare call a port
  * "untyped" or a rule "missing" that is neither. An empty output is an empty list.
  *
- * PURE, ZERO-DEPENDENCY (tests/provision_zero_dep.test.ts): node: builtins, ../types and
+ * PURE, ZERO-DEPENDENCY (tests/provision_zero_dep.test.ts): node: builtins, ../types, ../../selinux (types) and
  * ../../exec_contract (types) only.
  */
+import { join } from 'node:path';
 import type { ExecResult } from '../../exec_contract';
+import type { SelinuxEquivalence, SelinuxEquivalences } from '../../selinux';
 import type { SelinuxMode } from '../types';
 
 function fail(what: string, line: string): never {
@@ -78,6 +80,28 @@ export function parseSelinuxContext(text: string): SelinuxContext | null {
   const match = /^([A-Za-z0-9_.]+):([A-Za-z0-9_.]+):([A-Za-z0-9_.]+)(?::(\S+))?$/.exec(value);
   if (!match) return null;
   return Object.freeze({ user: match[1] as string, role: match[2] as string, type: match[3] as string, level: match[4] ?? '' });
+}
+
+/* ── path equivalences (`file_contexts.subs`, `file_contexts.subs_dist`) ─────────────── */
+
+/** The two equivalence files of a policy directory (`/etc/selinux/<SELINUXTYPE>`): the operator's, the distribution's. */
+export function equivalenceFiles(policyDir: string): { readonly local: string; readonly dist: string } {
+  const files = join(policyDir, 'contexts/files');
+  return { local: join(files, 'file_contexts.subs'), dist: join(files, 'file_contexts.subs_dist') };
+}
+
+/** `<alias> <target>` per line, in order; a comment or a line without both paths is skipped, as libselinux does. */
+export function parseEquivalences(text: string): SelinuxEquivalence[] {
+  return lines(text)
+    .map(line => line.trim().split(/\s+/))
+    .filter(([alias, target]) => alias?.startsWith('/') === true && target?.startsWith('/') === true)
+    .map(([alias, target]) => Object.freeze({ alias: alias as string, target: target as string }));
+}
+
+/** Both tables of a policy, through the caller's reader (an absent file is an empty table). */
+export function readEquivalences(policyDir: string, read: (path: string) => string | null): SelinuxEquivalences {
+  const files = equivalenceFiles(policyDir);
+  return Object.freeze({ local: parseEquivalences(read(files.local) ?? ''), dist: parseEquivalences(read(files.dist) ?? '') });
 }
 
 /* ── local file-context rules (`semanage fcontext -l -C -n`) ─────────────────────── */

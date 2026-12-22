@@ -168,8 +168,8 @@ export function bootPreflight(
   if (uid === 0) {
     throw new PreflightRefused(
       'assertNotRoot',
-      `the agent is running as root (uid 0). It runs as its own user; its two privileged ` +
-        `effects go through the rendered sudoers and polkit rules. Start it through the generated unit.`,
+      `the agent is running as root (uid 0). It runs as its own user; its privileged ` +
+        `effects go through the rendered polkit rule and root's oneshots. Start it through the generated unit.`,
     );
   }
 

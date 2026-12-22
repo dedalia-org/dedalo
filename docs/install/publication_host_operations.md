@@ -94,7 +94,9 @@ instead:
 1. Remove `/etc/dedalo_publication_host/museum_org/tls/ca.pem` and
    `/etc/dedalo_publication_host/museum_org/tls/ca.key`.
 2. Run `provision apply museum_org`: a new authority, new certificates, and the agent
-   restarted.
+   restarted. If `apply` stops with an error, fix what it names and run it again: the agent
+   trusts the old authority until it is restarted, and `provision check museum_org` keeps
+   reporting that restart until it is done.
 3. Carry the new bundle (step 6) and run `replace` (step 8).
 
 ### The audit trail
@@ -304,6 +306,8 @@ Each API keeps its releases side by side, with its configuration outside them:
   no package registry.
 - Only the newest releases are kept (three by default, `releases_retained` in step 2). The
   current and the previous one are never removed, so a rollback is always possible.
+  A v2 release already on the host is tried in the scratch copy again before it goes back into service: one that no
+  longer starts (its settings changed since) is refused and the running release is not touched.
 - The configuration in `shared/` survives every release. A release that tries to ship its
   own copy of the v1 configuration is refused.
 

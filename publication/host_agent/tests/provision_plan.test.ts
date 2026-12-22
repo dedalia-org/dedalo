@@ -2,6 +2,7 @@
  * plan(): pure, ordered, writes only on drift, refuses what is not ours, refuses code a
  * non-root principal could replace, configtest before any web reload.
  */
+import { V2_RUN_TYPE } from '../src/provision/selinux_module';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -686,7 +687,7 @@ function selinuxOf(host: FakeInitHost, l: AgentLayout, state: string | null = nu
   return {
     mode,
     storePresent,
-    localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })),
+    localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })), equivalences: host.equivalences,
     localPorts: [...host.localPorts].map(([port, type]) => ({ type, proto: 'tcp', port })),
     portTypes,
     pending: dry.split('\n').filter(Boolean).map(line => {
@@ -967,6 +968,33 @@ describe('SELinux (spec S9, §5.9)', () => {
     const sibling = { layout: derive({ ...siteDecl(), instance: 'other', v1: { user: 'other_v1' }, v2: { ...unixDeclaration().v2, unit: 'v2-other', user: 'other_v2', group: 'other_v2' }, agent_user: 'other_agent', site: { domain: 'other.example.org', fpm: { flavor: 'debian', version: '8.2' } } }), agentUid: 2001 };
     const kept = plan(system, stateOf(host, system, { siblings: [sibling] })).find(a => a.op === 'selinux-import') as SelinuxImportAction;
     expect(kept.lines).not.toContain(`fcontext -d -f a -t usr_t '/home/museum\\.example\\.org/host_agent(/.*)?'`);
+  });
+
+  // G3-R5-publication#4-1: the import is one transaction, so one line in the wrong spelling left a fresh
+  // EL 9 host with nothing registered, reloaded, enabled or started — on every retry.
+  test.each([
+    ['EL 9', { alias: '/run', target: '/var/run' }, '/var/run/'],
+    ['EL 10', { alias: '/var/run', target: '/run' }, '/run/'],
+  ])('%s policy: the first apply converges, the socket rule in the spelling its equivalence keeps', (_os, line, prefix) => {
+    const { l, host } = siteHost(siteDecl(), { os: 'el', selinux: 'enforcing' });
+    host.equivalences = { local: [], dist: [line] };
+    expect(apply(plan(l, stateOf(host, l)), host).failure).toBeNull();
+    expect(host.fcontext.filter(rule => rule.spec.includes('dedalo_publication_v2/')).map(rule => rule.spec)).toEqual([`${prefix}dedalo_publication_v2/test(/.*)?`]);
+    expect(plan(l, stateOf(host, l))).toEqual([]);
+  });
+
+  test('a policy that turned its equivalence round (EL 9 upgraded to EL 10): the old spelling is unregistered, the new one registered', () => {
+    const { l, host } = siteHost(siteDecl(), { os: 'el', selinux: 'enforcing' });
+    host.equivalences = { local: [], dist: [{ alias: '/run', target: '/var/run' }] };
+    apply(plan(l, stateOf(host, l)), host);
+    host.equivalences = { local: [], dist: [{ alias: '/var/run', target: '/run' }] };
+    const imp = plan(l, stateOf(host, l)).find(a => a.op === 'selinux-import') as SelinuxImportAction;
+    expect(imp.lines).toEqual([
+      `fcontext -d -f a -t ${V2_RUN_TYPE} '/var/run/dedalo_publication_v2/test(/.*)?'`,
+      `fcontext -a -f a -t ${V2_RUN_TYPE} '/run/dedalo_publication_v2/test(/.*)?'`,
+    ]);
+    expect(apply(plan(l, stateOf(host, l)), host).failure).toBeNull();
+    expect(plan(l, stateOf(host, l))).toEqual([]);
   });
 
   test('disabled with the policy store: the rules are registered, nothing is relabelled; without the store nothing', () => {

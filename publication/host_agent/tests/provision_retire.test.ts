@@ -346,7 +346,7 @@ describe('SELinux: the v1 rows leave with v1 (the registration lifecycle)', () =
     return {
       mode: host.selinuxMode,
       storePresent: true,
-      localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })),
+      localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })), equivalences: host.equivalences,
       localPorts: [...host.localPorts].map(([port, type]) => ({ type, proto: 'tcp', port })),
       portTypes: new Map<number, string>([...host.portTypes, ...host.localPorts]),
       pending: dry.split('\n').filter(Boolean).map(line => {

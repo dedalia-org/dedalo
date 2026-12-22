@@ -28,6 +28,7 @@ import {
   isHomeLayout,
   labelScope,
   moduleNeeded,
+  NO_EQUIVALENCES,
   parseSelinuxState,
   portEntry,
   restoreconTargets,
@@ -200,7 +201,7 @@ describe('the S9 table', () => {
 
   test('NO rule covers S/publication_api/v2 or S/audit with an httpd-readable type (both layouts, every option)', () => {
     for (const decl of [homeDecl(), systemDecl(), homeDecl('remi'), { ...unixDeclaration() }]) {
-      for (const facts of [DEFAULT_RULE_FACTS, { mediaLabelable: true, sharedMediaAccepted: true, homeTraverseByBoolean: false }]) {
+      for (const facts of [DEFAULT_RULE_FACTS, { ...DEFAULT_RULE_FACTS, sharedMediaAccepted: true }]) {
         const layout = derive(decl);
         const secrets = [layout.state.apis.v2.root, layout.state.apis.v2.shared, `${layout.state.apis.v2.shared}/v2.env`, layout.state.audit, layout.state.auditFile];
         for (const r of selinuxRules(layout, facts)) {
@@ -214,7 +215,7 @@ describe('the S9 table', () => {
 
   test('never a rule on /, /home, /srv, /var/www', () => {
     for (const decl of [homeDecl(), systemDecl()]) {
-      for (const r of selinuxRules(derive(decl), { mediaLabelable: true, sharedMediaAccepted: true, homeTraverseByBoolean: false })) {
+      for (const r of selinuxRules(derive(decl), { ...DEFAULT_RULE_FACTS, sharedMediaAccepted: true })) {
         expect(['/', '/home', '/srv', '/var/www', '/var/www/html']).not.toContain(r.path);
       }
     }
@@ -234,6 +235,7 @@ describe('the S9 table', () => {
       mode: 'enforcing',
       storePresent: true,
       localFcontext: [],
+      equivalences: NO_EQUIVALENCES,
       localPorts: [],
       portTypes: new Map(),
       pending: [],

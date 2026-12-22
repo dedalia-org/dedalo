@@ -240,8 +240,21 @@ describe('rendering', () => {
   test('two instances with the SAME map: one envelope, the shared hash, no contributions line', async () => {
     plant('alpha', contribution('alpha'), UID.alpha);
     plant('beta', contribution('beta'), UID.beta);
-    await runHostMap(deps());
+    const result = await runHostMap(deps());
     expect(live()).toBe(ENGINE_MAP_H1);
+    // G3-R1-publication#4-2: the default media folder gives every instance one envelope; none is refused for it.
+    expect(result.refused).toEqual([]);
+    expect(result.contributions.map(c => c.instance)).toEqual(['alpha', 'beta']);
+  });
+
+  test("SEC7-202: a stale binding of the same envelope refuses nobody, a CHANGED envelope of a bound instance is still refused", () => {
+    const entry = (instance: 'alpha' | 'beta', envelope: string) => ({ name: `${instance}.json`, facts: { type: 'file' as const, uid: UID[instance], size: 1 }, json: contribution(instance, envelope) });
+    const identities = { alpha: UID.alpha, beta: UID.beta };
+    const stale = planHostMap({ entries: [entry('beta', ENV_A)], identities, bindings: { alpha: ENV_A }, previous: null });
+    expect(stale).toMatchObject({ refused: [], kept: [{ instance: 'beta', envelope: ENV_A }], bindings: { alpha: ENV_A, beta: ENV_A } });
+    // even onto an envelope another instance holds: its own bound one goes on being served
+    const rebind = planHostMap({ entries: [entry('beta', ENV_A)], identities, bindings: { alpha: ENV_A, beta: ENV_B }, previous: null });
+    expect(rebind).toMatchObject({ refused: [{ instance: 'beta', reason: 'map_envelope_rebind' }], kept: [{ instance: 'beta', envelope: ENV_B }] });
   });
 
   test('an identical re-render is unchanged: no configtest, no reload, exit 0', async () => {

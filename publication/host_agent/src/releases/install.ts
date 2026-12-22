@@ -231,6 +231,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     }
     // fapolicyd: proved again before the swap (the rule file may have gone since this release was installed).
     requireFapolicydAdmits(api, releaseId, join(apiLayout(api).releases, releaseId), `the re-promotion of ${api} release ${releaseId}`);
+    await scratchProof(api, releaseId);
   } else {
     await stageRelease(req);
     fresh = true;
@@ -512,6 +513,15 @@ async function scratchHealth(releaseDir: string, releaseId: string): Promise<voi
   }
 }
 
+/**
+ * A release ALREADY on the host, proved in a scratch slot before the swap, as a fresh one is (G3-R3-publication#4-1).
+ * One that exits at boot would crash-loop the live unit into its start limit (unit_v2.ts StartLimitBurst=), and
+ * systemd then refuses the restart that puts the previous release back: v2 stays down. Refused here, nothing moves.
+ */
+async function scratchProof(api: ApiName, releaseId: string): Promise<void> {
+  if (api === 'v2') await scratchHealth(join(apiLayout('v2').releases, releaseId), releaseId);
+}
+
 /** The live unit's socket: V2_SOCKET (layout.ts v2Sockets), or the test seam's. */
 function liveSocket(): string {
   return v2SocketOverride ?? config.V2_SOCKET;
@@ -552,13 +562,18 @@ async function liveHealthProblem(): Promise<string | null> {
   return impostor === null ? null : `${where} answered 200, but ${impostor}`;
 }
 
-/** The reuse of a release already current: its unit must answer, itself, or nothing is claimed. */
+/**
+ * The reuse of a release already current: its unit must answer, itself, or nothing is claimed. One that does
+ * not is restarted once (the agent's own grant): a unit left stopped or failed is brought back by the push.
+ */
 async function requireLiveHealthy(releaseId: string): Promise<void> {
   const problem = await liveHealthProblem();
   if (problem === null) return;
+  const restarted = await restartAndProbe();
+  if (restarted === null) return;
   throw new ReleaseRefusedError(
     'health_failed',
-    `v2 release ${releaseId} is already current but is not healthy (${problem}); nothing was changed`,
+    `v2 release ${releaseId} is already current but is not healthy (${problem}), nor after a restart (${restarted}); no release was changed`,
     { rolled_back_to: null },
   );
 }
@@ -747,6 +762,7 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
     }
     // fapolicyd: that this Bun may open the target is proved BEFORE the swap.
     requireFapolicydAdmits(api, to, join(apiLayout(api).releases, to), `the rollback of ${api} to ${to}`);
+    await scratchProof(api, to);
     await promote(api, to);
     if (api === 'v2') await restartOrRestore(from, to, false, actor);
     await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...scratchLeftDetail(scratchLeft) } });

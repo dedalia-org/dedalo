@@ -2,8 +2,8 @@
  * THE MEDIA-INCLUDE DIRECTIVE ALLOWLIST — what `rules.apply` lets reach the web server.
  *
  * WHY THIS EXISTS. The include is free text the paired engine renders and root PARSES:
- * the agent's one sudo grant runs `apachectl -t` / `nginx -t` as root over it, and the
- * polkit reload makes the root master process load it. A free-text include is therefore a
+ * root's rules-apply oneshot runs `apachectl -t` / `nginx -t` over it, and its
+ * reload makes the root master process load it. A free-text include is therefore a
  * root door unless its directives are closed: Apache `LoadModule` (dlopen as root at -t),
  * `Include*` (reads any file as config), `ErrorLog`/`CustomLog "|cmd"` (piped loggers root
  * starts on reload); nginx `load_module`, `include`, `error_log`/`access_log` (files the

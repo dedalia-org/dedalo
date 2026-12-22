@@ -16,7 +16,7 @@ import { MARIADB_CONFIGURED_FACT } from '../src/provision/init/compare';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { ProvisionDeps } from '../src/provision/cli';
 import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
@@ -63,6 +63,7 @@ import { abortForgotLine, abortNothingLine, INIT_SPEAKER } from './support/kept_
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive, HOME_TREES } from '../src/provision/layout';
+import { digestOfFileHashes, renderAgentRuntimeVersion, runtimeFileSet } from '../src/provision/agent_runtime';
 import { observedContentPaths } from '../src/provision/apply';
 import type { RuntimeOpenClass } from '../src/provision/fapolicyd_instance';
 import { instanceFapolicydRules, runtimeOpenClass } from '../src/provision/fapolicyd_instance';
@@ -74,7 +75,7 @@ import { acquireInstanceLockSync, INIT_BASE, instanceLockPath } from '../src/pro
 import { openPairingPackage } from '../src/provision/pairing_package';
 import type { HostState, SelinuxObserved } from '../src/provision/plan';
 import { RENDERERS, renderAll, ruleFacts } from '../src/provision/plan';
-import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
+import { DEFAULT_RULE_FACTS, restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { envelopePcre, NGINX_MAP_PINS } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
 import { instanceFingerprint } from '../src/security/pairing';
@@ -252,7 +253,7 @@ function selinuxObserved(host: FakeInitHost, layout: AgentLayout): SelinuxObserv
   const base: SelinuxObserved = {
     mode: host.selinuxMode,
     storePresent: host.selinuxMode !== 'absent',
-    localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })),
+    localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })), equivalences: host.equivalences,
     localPorts: [...host.localPorts].map(([port, type]) => ({ type, proto: 'tcp', port })),
     portTypes: new Map([...host.portTypes, ...host.localPorts]),
     pending: [],
@@ -1358,6 +1359,97 @@ function seedSiblingAccounts(w: World): void {
   w.host.seedDir('/srv/other_media');
 }
 
+/**
+ * G3-R6-publication#1-1: the services run ROOT'S copy of the code and of Bun (RCZ-057), which only
+ * provision apply refreshes. The plan of a converged host is empty over the old bytes, so an upgrade that changes
+ * no rendered file replaced agent_dir, restarted the old copy and answered "converged".
+ */
+describe('case 11b: a guided upgrade of a converged host reaches the copy the services run', () => {
+  /** The world with root's runtime copy observed and written (the shared fake host leaves it unobserved). */
+  function withRuntimeCopy(w: World): World {
+    const { host } = w;
+    const sha = (path: string): { path: string; sha256: string } => ({ path, sha256: new Bun.CryptoHasher('sha256').update(host.body(path) ?? '').digest('hex') });
+    const observe = (l: AgentLayout, base: HostState): HostState => {
+      const tree = (base.agentTree?.paths ?? []).map(path => ({ rel: path === l.agentDir ? '' : path.slice(l.agentDir.length + 1), type: host.entries.get(path)?.type ?? ('other' as const) }));
+      const set = runtimeFileSet(tree, rel => host.body(join(l.agentDir, rel)) ?? null);
+      const active = host.entries.get(l.agentRuntimeDir)?.link ?? null;
+      const serving = active === null ? null : join(l.agentRuntimeRoot, active);
+      const hashes = [...set.files.map(rel => ({ ...sha(join(l.agentDir, rel)), path: rel })), { ...sha(l.bunBin), path: 'bun' }];
+      return {
+        ...base,
+        agentRuntime: {
+          installed: serving === null ? null : (host.body(join(serving, 'VERSION')) ?? null),
+          active,
+          linkProblem: null,
+          entries: [...host.entries].filter(([path]) => dirname(path) === l.agentRuntimeRoot).map(([path, entry]) => ({ name: basename(path), type: entry.type })),
+          files: set.files,
+          problems: set.problems,
+          ownDigest: digestOfFileHashes(hashes),
+          bunCurrent: serving === null ? null : host.body(join(serving, 'bun')) === host.body(l.bunBin),
+        },
+      };
+    };
+    Object.assign(host, {
+      installFile: (from: string, to: string, mode: number): string => {
+        host.seedFile(to, host.body(from) as string, mode);
+        return sha(from).sha256;
+      },
+      switchLink: (link: string, target: string): void => host.seedLink(link, target, join(dirname(link), target)),
+    });
+    const world = w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] };
+    const inner = world.observeHost;
+    world.observeHost = l => observe(l, inner(l));
+    world.provisionDeps = { ...world.provisionDeps, observeHost: l => observe(l, inner(l)) };
+    return w;
+  }
+  const runtime = (w: World, file: string): string | null => {
+    const active = w.host.entries.get(w.layout.agentRuntimeDir)?.link ?? 'none';
+    return w.host.body(join(w.layout.agentRuntimeRoot, active, file)) ?? null;
+  };
+  async function settled(): Promise<World> {
+    const w = withRuntimeCopy(makeWorld());
+    useOperator(w);
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    rerunMode(w);
+    expect(await init(w, ['test', '--dry-run'])).toBe(EXIT.OK); // converged
+    w.out.length = 0;
+    w.host.calls.length = 0;
+    return w;
+  }
+
+  test('new agent code, the same templates: the runtime copy is the new code, the agent restarted on it', async () => {
+    const w = await settled();
+    expect(runtime(w, 'src/index.ts')).toBe('export {};\n');
+    sourceMode(w);
+    w.host.seedFile(`${SOURCE}/publication/host_agent/src/index.ts`, 'export const next = 2;\n');
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(listOf(w, 'provision.apply')).toBe(2);
+    expect(runtime(w, 'src/index.ts')).toBe('export const next = 2;\n');
+    expect(w.host.calls).toContain(`restart ${w.layout.agentUnitName}`);
+    rerunMode(w);
+    expect(await init(w, ['test', '--dry-run'])).toBe(EXIT.OK);
+  });
+
+  test('a new Bun alone: the runtime copy is the new binary', async () => {
+    const w = await settled();
+    const pinned = w.host.body(w.layout.bunBin) as string;
+    // The host as an older release left it: its Bun, and root's copy of that Bun under its own digest.
+    const served = w.host.entries.get(w.layout.agentRuntimeDir)?.link as string;
+    w.host.seedFile(w.layout.bunBin, 'AN OLDER BUN', 0o755);
+    const older = w.world.observeHost(w.layout).agentRuntime?.ownDigest as string; // so today's plan is empty
+    for (const path of [...w.host.entries.keys()].filter(key => key.startsWith(join(w.layout.agentRuntimeRoot, served)))) w.host.entries.delete(path);
+    w.host.seedFile(join(w.layout.agentRuntimeRoot, older, 'bun'), 'AN OLDER BUN', 0o755);
+    w.host.seedFile(join(w.layout.agentRuntimeRoot, older, 'VERSION'), renderAgentRuntimeVersion(older, 'test'), 0o644);
+    w.host.seedLink(w.layout.agentRuntimeDir, older, join(w.layout.agentRuntimeRoot, older));
+    w.host.bunVersions.get = path => (w.host.body(path) === 'AN OLDER BUN' ? '1.0.0' : PIN); // by its bytes, not its path
+    sourceMode(w);
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(listOf(w, 'bun.install')).toBe(2);
+    expect(listOf(w, 'provision.apply')).toBe(2);
+    expect(runtime(w, 'bun')).toBe(pinned);
+  });
+});
+
 describe('case 12: a shared agent_dir (system layout) applies the sibling only on act', () => {
   const system = { agent_dir: '/opt/dedalo_publication_host/host_agent', state_root: '/srv/dedalo_publication_host/test', bun_bin: '/opt/dedalo_publication_host/bun/bin/bun' };
   function sharedWorld(): World {
@@ -1485,7 +1577,7 @@ describe('case 14: a home on nfs4', () => {
 describe('case 15: EL with SELinux enforcing', () => {
   test('the registered rules are exactly the S9 table for this layout', async () => {
     const w = await converged('el');
-    const expected = selinuxRules(w.layout, { mediaLabelable: true, sharedMediaAccepted: false, homeTraverseByBoolean: false })
+    const expected = selinuxRules(w.layout, DEFAULT_RULE_FACTS)
       .map(rule => `${rule.fileType} ${rule.type} ${rule.spec}`)
       .sort();
     expect(w.host.fcontext.map(rule => `${rule.ftype} ${rule.type} ${rule.spec}`).sort()).toEqual(expected);

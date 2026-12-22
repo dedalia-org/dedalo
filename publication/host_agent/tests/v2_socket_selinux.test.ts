@@ -8,7 +8,11 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { derive } from '../src/provision/layout';
+import { parseEquivalences } from '../src/provision/init/parse/selinux';
+import type { SelinuxEquivalences } from '../src/provision/selinux';
 import {
+	canonicalPath,
+	DEFAULT_RULE_FACTS,
 	fcontextEntry,
 	IMPORT_LINE_PATTERN,
 	importLines,
@@ -48,6 +52,61 @@ describe('the socket tree has its own type (row Y)', () => {
 			path: '/run/dedalo_publication_v2/test',
 			recursive: true,
 		});
+	});
+});
+
+/**
+ * G3-R5-publication#4-1: `semanage` refuses a spec on the alias side of a path equivalence, and the
+ * policies disagree on which side `/run` is. Both directions measured with the real `semanage import`
+ * (almalinux:10, policycoreutils 3.11): `/run/…` passes under RHEL 10's subs_dist and is refused under
+ * RHEL 9's line, `/var/run/…` the reverse. A refused line refuses the whole transaction.
+ */
+describe('row Y in the spelling the host policy keeps', () => {
+	const EL9 = '# comment\n/run /var/run\n/run/lock /var/lock\n/run/systemd/system /usr/lib/systemd/system\n';
+	const EL10 = '/var/run /run\n/var/lock /run/lock\n/usr/sbin            /usr/bin\n';
+	const equivalences = (dist: string, local = ''): SelinuxEquivalences => ({
+		local: parseEquivalences(local),
+		dist: parseEquivalences(dist),
+	});
+	const specOf = (known: SelinuxEquivalences): string | undefined =>
+		selinuxRules(derive(unixDeclaration()), { ...DEFAULT_RULE_FACTS, equivalences: known }).find(
+			(r) => r.row === 'Y',
+		)?.spec;
+
+	test('/var/run on an EL 9 policy, /run on an EL 10 one; restorecon still names the real path', () => {
+		expect(specOf(equivalences(EL9))).toBe('/var/run/dedalo_publication_v2/test(/.*)?');
+		expect(specOf(equivalences(EL10))).toBe('/run/dedalo_publication_v2/test(/.*)?');
+		const facts = { ...DEFAULT_RULE_FACTS, equivalences: equivalences(EL9) };
+		expect(restoreconTargets(derive(unixDeclaration()), facts)).toContainEqual({
+			path: '/run/dedalo_publication_v2/test',
+			recursive: true,
+		});
+	});
+
+	test("libselinux's order: the operator's table, then the distribution's, the first match of each", () => {
+		const both = equivalences(EL9, '/srv/site /run/site\n/srv /other\n');
+		expect(canonicalPath('/srv/site/a', both)).toBe('/var/run/site/a');
+		expect(canonicalPath('/srv/sites', both)).toBe('/other/sites');
+		expect(canonicalPath('/running', both)).toBe('/running');
+	});
+
+	test('EVERY row of the table is respelled, its version pattern kept; a base directory is never reached', () => {
+		const layout = derive(unixDeclaration());
+		const plain = selinuxRules(layout);
+		const moved = selinuxRules(layout, {
+			...DEFAULT_RULE_FACTS,
+			equivalences: equivalences('/var /elsewhere\n'),
+		});
+		for (const [index, r] of plain.entries()) {
+			expect(moved[index]?.spec).toBe(r.spec.replace(/^\/var\//, '/elsewhere/'));
+		}
+		expect(plain.some((r) => r.row === 'P/bun' && r.spec.startsWith('/var/'))).toBe(true);
+		expect(() =>
+			selinuxRules(layout, {
+				...DEFAULT_RULE_FACTS,
+				equivalences: equivalences('/run/dedalo_publication_v2/test /home\n'),
+			}),
+		).toThrow('it holds other sites');
 	});
 });
 

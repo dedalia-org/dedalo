@@ -1,48 +1,32 @@
 /**
  * THE AGENT'S systemd UNIT. Pure, zero-dep, stamped through ./types.ts artifact().
  *
- * NoNewPrivileges=no IS REQUIRED, AND IS THE ONE PLACE THIS UNIT IS WEAKER THAN v2's.
- * D4 grants the agent exactly one sudo argv (the web-server configtest, which must read
- * root-only TLS keys). sudo is setuid; with no_new_privs set the kernel ignores the setuid
- * bit and sudo refuses ("The 'no new privileges' flag is set"). So the flag stays off — AND
- * every directive systemd.exec(5) documents as IMPLYING it stays out too, or the flag comes
- * back silently and `rules.apply` dies at its configtest on the production host only
- * (NNP_IMPLYING_DIRECTIVES, each refused by name in tests/provision_render_units.test.ts).
+ * NO ROOT GRANT, NoNewPrivileges=yes (SEC7-042/044). The media include is validated, configtested and
+ * loaded by root's own oneshot (rules_apply_unit.ts, rules/rules_apply_main.ts); the agent only
+ * stages the candidate and starts that unit through polkit. It holds no sudo rule, so nothing in
+ * this unit needs a setuid child. NNP_IMPLYING_DIRECTIVES stays the census of what implies the flag.
  *
  * IDENTITY. On a unix listener Group= is the ENGINE's group: the agent chmods its socket 0660
  * after the bind (src/boot.ts) and the socket's group is the process's, so this line is what
  * lets the engine — and nobody else — connect (spec §1.1). SupplementaryGroups= carries the
- * v2 group: v2/shared is root:<v2 group> 0750 (layout.ts MODES) and the agent checks
- * v2/shared/v2.env exists (src/exec.ts v2ScratchBoot; systemd reads it for the scratch
- * template unit, never the agent's child); without it every v2 install dies EACCES on a
- * provisioned host and on no test host. v1/shared needs no group: it is root:root 0711, the
- * agent only stats and links there (src/releases/install.ts), and the v1 config is private to
- * the v1 pool user.
+ * instance's v2 socket group (the health probe connects as the agent) and PUBHOST_GROUP, never the
+ * v2 group: v1/shared and v2/shared are root:root 0711 (layout.ts MODES), so the agent stats the
+ * configuration there by name (src/exec.ts v2ScratchBoot, src/releases/install.ts) and reads neither.
  *
  * CONFIGURATION. src/config.ts parses the env file itself; this unit only NAMES it
  * (Environment=DEDALO_HOST_AGENT_ENV_FILE=…, src/config.ts ENV_FILE_VAR) and never loads it with
  * EnvironmentFile= — one parser, one grammar. The bearer is LoadCredential=SERVICE_TOKEN
  * (src/config.ts CREDENTIAL_KEYS), never in any rendered file.
  *
- * nginx -t (unlike apachectl -t) OPENS its log files and creates its temp dirs, and the sudo
- * child runs in THIS unit's mount namespace — ProtectSystem=strict would make them read-only
- * and configtest would fail EROFS. Those two paths are writable in the namespace (`-`: absent
- * is fine); DAC still applies, so only the sudo'd root child can write them.
+ * HOME (spec S10, §5.9). ProtectHome= is a HOST-WIDE fact (layout.protectHome, derived with every
+ * sibling declaration). The configtest and its log paths are the rules oneshot's, not this unit's.
  *
- * HOME AND LOG DIRECTORIES (spec S10, §5.9). ProtectHome= is a HOST-WIDE fact (layout.protectHome,
- * derived with every sibling declaration): the sudo'd configtest runs in THIS namespace, and a
- * hidden /home would turn a sibling's include under a home into a zero match — configtest would
- * test another config than the root master loads. On nginx the vhost's log directories are opened
- * by `nginx -t` too: every declared `web.log_dirs` entry is writable here with systemd's `-`
- * prefix (absent is fine, never 226/NAMESPACE). The home layout's site logs live in
- * `/var/log/nginx/<domain>` (layout.ts webLogBase), under NGINX_CONFIGTEST_WRITE_PATHS already.
- *
- * BINDS ARE ITS OWN (RCZ-049, RCY-104's class at the agent): the agent account is root-reaching (sudo
- * configtest, polkit reload), so no code running as it may hold a sibling's loopback agent port.
+ * BINDS ARE ITS OWN (RCZ-049, RCY-104's class at the agent): the agent account holds the bearer and the
+ * TLS key and starts root's oneshots, so no code running as it may hold a sibling's loopback agent port.
  * A TLS agent may bind only its own listener port, a unix one no IP port at all (`SocketBindAllow=`
  * + `SocketBindDeny=any`, systemd 249 cgroup bind hooks — an IP-family rule: its unix socket and
- * every outbound connection are untouched). Every child of the unit is fenced with it (the sudo'd
- * configtest, php -l, systemctl): none binds a port. The v1 PHP-FPM pool, which runs pushed v1
+ * every outbound connection are untouched). Every child of the unit is fenced with it (php -l,
+ * systemctl): none binds a port. The v1 PHP-FPM pool, which runs pushed v1
  * code, is the distribution's master — NOT fenced here (an OWNER topology question, RCZ-049).
  *
  * HOST-WIDE STATE (spec S11, §13.5). Every agent gets PUBHOST_GROUP (dedalo_pubhost) through
@@ -219,7 +203,7 @@ export const agentUnitRenderer: Renderer = {
     }
     if (groups.supplementary.length > 0) {
       lines.push(
-        `# v2/shared is root:<v2 group> 0750: the agent checks v2.env there.${layout.v1 === null ? '' : ' v1/shared needs no group (0711).'}`,
+        `# ${layout.v2.socketGroup}: the v2 sockets, which the agent's health probe connects to.`,
         `# ${PUBHOST_GROUP}: the host web lock (opened read-only) and the host map contribution.`,
         `SupplementaryGroups=${groups.supplementary.join(' ')}`,
       );

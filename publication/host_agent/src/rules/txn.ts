@@ -77,8 +77,8 @@ export interface TxnExec {
 export interface TxnOptions {
   /** The exact mode of every file written (the agent include 0640; root's map 0644). */
   readonly fileMode: number;
-  /** The directory's mode when it must be created. */
-  readonly dirMode: number;
+  /** The mode a missing directory is created with. Absent: the directory is provisioned, never created here. */
+  readonly dirMode?: number;
   /** One line written into the reload-pending marker (the hash). */
   readonly marker: string;
 }
@@ -202,7 +202,7 @@ async function rollBack(paths: TxnPaths, hadPrevious: boolean, exec: TxnExec, re
 
 /** Install `bytes` as `paths.live` (see the header). Throws only on a filesystem fault. */
 export async function runTxn(paths: TxnPaths, bytes: Uint8Array, exec: TxnExec, options: TxnOptions): Promise<TxnOutcome> {
-  await mkdir(paths.dir, { recursive: true, mode: options.dirMode });
+  if (options.dirMode !== undefined) await mkdir(paths.dir, { recursive: true, mode: options.dirMode });
   const requested = Buffer.from(bytes);
   const live = await readOptional(paths.live);
   const pending = existsSync(paths.pending);

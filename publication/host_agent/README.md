@@ -48,22 +48,28 @@ except `GET /health`, and it is checked before routing. `/health` publishes
 
 ## Privileges
 
-The daemon never runs as root. It has two grants, both rendered and hash-stamped by the
-provisioner:
+The daemon never runs as root, holds NO sudo grant and runs with `NoNewPrivileges=yes`
+(SEC7-042/044). It has one grant, rendered and hash-stamped by the provisioner:
 
 | Grant | Allows | Why it cannot be narrower |
 |---|---|---|
-| sudoers | `<configtest> -t`, exactly that argv: `apache2ctl` (Debian/Ubuntu) or `apachectl` (RHEL), or `nginx`; the provisioner picks the real file present from a closed list. With a media backend (`media.backend`, one-machine shared media through the WORK instance's backend): `<httpd> -t -f <backend.conf>` instead, `<httpd>` from `BACKEND_HTTPD_CANDIDATES` (`src/provision/layout.ts`), both pinned | a configtest must read root-only TLS keys |
-| polkit | `reload` of `WEB_UNIT` (with a media backend: the backend's `dedalo-web@<i>`), `restart` and `stop` of `V2_UNIT` (`stop`: a refused FIRST release is stopped before `current` is unlinked — owner ruling 2026-12-16, RCZ-199), `start`/`stop` of the `<V2_UNIT>-scratch@<slot>` template in one of the instance's four slots `0`-`3`, each on its own unix socket (RCY-104; v2 has no port: owner ruling 2026-12-16, RCZ-049); on nginx with a provisioned map (`NGINX_MAP_MODE=conf_d`), `start` of `dedalo-pubhost-map.service`; fapolicyd adds no pair (the releases run by the instance's rule file, by directory: `src/provision/fapolicyd_instance.ts`) | the same unit-scoped rule the site builder uses |
+| polkit | `start` (nothing else) of `dedalo-pubhost-rules-<instance>.service`, root's rules oneshot; `restart` and `stop` of `V2_UNIT` (`stop`: a refused FIRST release is stopped before `current` is unlinked — owner ruling 2026-12-16, RCZ-199), `start`/`stop` of the `<V2_UNIT>-scratch@<slot>` template in one of the instance's four slots `0`-`3`, each on its own unix socket (RCY-104; v2 has no port: owner ruling 2026-12-16, RCZ-049); on nginx with a provisioned map (`NGINX_MAP_MODE=conf_d`), `start` of `dedalo-pubhost-map.service`; fapolicyd adds no pair (the releases run by the instance's rule file, by directory: `src/provision/fapolicyd_instance.ts`) | the same unit-scoped rule the site builder uses |
+
+Root's rules oneshot runs ROOT'S OWN COPY of `src/rules/rules_apply_main.ts` under
+`<host_base>/rules_applier/<instance>/current/`. It re-reads the candidate the agent staged in
+`rules_staging/`, checks it against its own directive allowlist, installs it, runs the configtest
+(which must read root-only TLS keys; with a media backend `<httpd> -t -f <backend.conf>`, as the
+backend's account, never uid 0), reloads the web unit and writes `rules/result.json`
+(root's, agent-readable), from which the agent answers. `provision apply` removes the sudoers file an
+older version installed.
 
 Every child process goes through `src/exec.ts`, a closed set of named commands
-(`webConfigtest`, `webReload`, `webActive` — the unprivileged `systemctl is-active` of the
-active poll after a reload —, `v2Restart`, `v2Stop`, `phpLint`, `v2ScratchBoot`, `startHostMap`; the
+(`startRulesApply`, `webConfigtest`, `webReload`, `webActive`, `v2Restart`, `v2Stop`, `phpLint`, `v2ScratchBoot`, `startHostMap`; the
 provisioner, which root runs, has its own closed sets, `provisionExec()` and `initExec()`). A package test
 fails if any other `src/` module spawns. `process.env` is read only in `src/config.ts`,
 and that is gated too.
 
-Neither grant opens a path to root:
+The grant opens no path to root:
 
 - `rules.apply` checks the media include against a closed directive allowlist
   (`src/rules/directives.ts`) before root parses it at configtest. It refuses module loads,
@@ -103,8 +109,8 @@ Neither grant opens a path to root:
   (or ancestor) not root-owned or group/other-writable before any operation, changes owners and
   modes only on descriptors, and runs with `PrivateDevices=yes` and a four-capability bound
   (`src/provision/audit_rotator.ts`, `src/audit_rotate_main.ts`, `src/provision/render/audit_rotate.ts`).
-- `v2ScratchBoot` never runs pushed release code as the agent user, which owns `rules/`
-  and holds the sudo grant, the TLS key and the bearer. It repoints `v2/scratch` at the
+- `v2ScratchBoot` never runs pushed release code as the agent user, which owns `rules_staging/`
+  and holds the TLS key, the bearer and the polkit grant. It repoints `v2/scratch` at the
   committed `releases/<id>` and starts `<V2_UNIT>-scratch@<slot>`, so the release under
   test runs as the v2 user in v2's sandbox (spec §2.5), on the slot's socket
   `/run/dedalo_publication_v2/<instance>/scratch<slot>/v2.sock`.
@@ -129,10 +135,12 @@ Neither grant opens a path to root:
 
 ```
 <STATE_ROOT>/
-  publication_api/v1/{releases/<id>/, shared/, current -> releases/<id>, staging/}
-  publication_api/v2/{releases/<id>/, shared/v2.env, current -> releases/<id>, staging/}
-  rules/dedalo_media_publication.<apache|nginx>.conf    the include rules.apply writes (with a media backend:
+  publication_api/v1/{releases/<id>/, shared/, links/current -> ../releases/<id>, staging/}
+  publication_api/v2/{releases/<id>/, shared/v2.env, links/current -> ../releases/<id>, staging/}
+  rules/dedalo_media_publication.<apache|nginx>.conf    the include root's rules oneshot writes (with a media backend:
                                                         <dirname(backend.conf)>/publication/, RULES_DIR)
+  rules/result.json                                     root's record of its last run (`loaded`: the stamp the web server holds)
+  rules_staging/                                        the agent's candidate + request.json
   audit/audit.jsonl                                     append-only NDJSON (chattr +a in production)
   audit/segments/audit.<n>.jsonl.gz, audit/chain.head   root's sealed segments + hash chain (src/audit_chain.ts)
 
@@ -141,6 +149,7 @@ Neither grant opens a path to root:
   nginx_map/{dedalo_media_map.nginx.conf,result.json,bindings.json,contrib/<instance>.json}
   map_renderer/                                         the root map renderer's code copy + its Bun;
                                                         identities.json (the agent uids it trusts)
+  rules_applier/<instance>/                             root's rules-applier copy + its Bun + config.json (one per instance)
   audit_rotator/<instance>/                             root's audit-rotator copy + its Bun (one per instance)
   runtime/<instance>/                                   root's agent runtime copy (package.json, src/, production
                                                         node_modules/, bun): what the agent and v2 units run (RCZ-057)

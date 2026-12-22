@@ -46,7 +46,7 @@ the step here.
 | 1. Prepare the code and the site's Bun | work host, then publication host | `dedalo`, then `root` | `publication/host_agent/node_modules/`; `/home/museum.org/host_agent/`, `/home/museum.org/.bun/` |
 | 2. Declare the instance | publication host | `root` | `/etc/dedalo_publication_host/museum_org.json` |
 | 3. Create the accounts | publication host | `root` | `museum_org_agent`, `museum_org_v1` (v1 only), `museum_org_api`, the `dedalo_pubhost` group |
-| 4. Provision | publication host | `root` | the state root, the units, the `sudo` and polkit rules, the token, the certificates, the v1 pool (v1 only) and the site's web include |
+| 4. Provision | publication host | `root` | the state root, the units, the polkit rule, the token, the certificates, the v1 pool (v1 only) and the site's web include |
 | 5. Create the API configuration files | publication host | `root` | `v2.env`, `server_config_api.php` (v1 only) |
 | 6. Carry the engine bundle (two machines only) | publication host, then work host | `root` | a private copy of the bundle on the work host |
 | 7. Check the agent answers | work host (and publication host for the fingerprint) | `dedalo` (`root`) | nothing |
@@ -275,7 +275,7 @@ over SSH from the work host, to the same destination path), then run the `chown`
 every group and other write bit **and** adds the read the agent needs: the service runs as
 `museum_org_agent` and only reads this tree.
 
-Not even `museum_org_agent` owns it. The agent holds the `sudo` and polkit grants and the
+Not even `museum_org_agent` owns it. The agent holds the polkit grant and the
 token, and root runs `provision` from this copy, so code the agent could rewrite would run as
 root at the next `apply`. Step 4's `check` therefore requires:
 
@@ -357,8 +357,8 @@ root with `umask 022` into a root-owned home, but nothing checks the bytes it ru
 checksum form above is the documented one.
 
 Unlike on the work system, this copy belongs to **root**, not to the site's user: it runs
-the agent, which holds the `sudo` and polkit grants, so whoever could replace it would inherit
-them. `check` refuses a Bun binary, or a directory above it, that anyone but root owns or can
+the agent, which holds the polkit grant, so whoever could replace it would inherit
+it. `check` refuses a Bun binary, or a directory above it, that anyone but root owns or can
 write. Neither the agent nor `museum_org_api` runs this file: `apply` copies it into root's
 runtime copy (`/var/lib/dedalo_publication_host/_host/runtime/museum_org/current/bun`, `0755`), and
 both services run that copy, so a home handed back to the site user cannot change what they
@@ -592,8 +592,8 @@ exact command, in the order to run them.
 
 **On:** the publication host · **As:** `root`
 
-**Changes:** the state root, the agent's settings, the two services, the `sudo` and polkit
-rules, the token, the certificates (two machines), the engine fragment; with `site`, the v1
+**Changes:** the state root, the agent's settings, the two services, root's rules service, the polkit
+rule, the token, the certificates (two machines), the engine fragment; with `site`, the v1
 API's own PHP-FPM pool and its directory under `/var/lib/dedalo_publication_host/` (v1 only), the
 site's web include and, in the home layout, the site's log directory
 (`/var/log/apache2/museum.org/`, step 0) with its `/etc/logrotate.d/dedalo_museum_org_web`, and (v1 only) the v1 log's
@@ -610,7 +610,7 @@ code you checked in step 1, then run `check` and `apply` through it, now and eve
 sh /home/museum.org/host_agent/deploy/install.sh museum_org --keep
 # what would change; writes nothing
 sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org check
-# every provision apply: directories, units, `sudo` and polkit rules, certificates, the token (not the media rules: the panel applies those)
+# every provision apply: directories, units, the polkit rule, certificates, the token (not the media rules: the panel applies those)
 sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org apply
 ```
 
@@ -662,9 +662,9 @@ be read (id -G …)*.
 `dedalo-publication-api-v2-museum_org`, but leaves it stopped until the first v2 release
 arrives (step 10). A later `apply` restarts the agent when its settings, its unit, the
 certificate authority or its server certificate change, and v2 when its unit changes; a
-panel action in progress is cut off. The `sudo` rule is validated with `visudo` before it is
-kept. `apply` reloads the web server or PHP-FPM only after a passing configuration test of a
-file it wrote itself (the web include, the v1 pool, the nginx map include). A failing test puts
+panel action in progress is cut off. `apply` removes the `sudo` rule an
+earlier version installed. It reloads the web server or PHP-FPM only after a passing
+configuration test of a file it wrote itself (the web include, the v1 pool, the nginx map include). A failing test puts
 the previous file back and reloads nothing; a server that dies on the reload gets its previous
 file back and is restarted. The reload of PHP-FPM restarts the workers of every pool of that
 PHP version. Without `site` and `nginx_map`, `apply` never reloads the web server.
@@ -693,7 +693,7 @@ systemctl reset-failed dedalo-publication-host-museum_org && systemctl restart d
 The same applies to the v2 service once it runs.
 
 **Only a declaration that root alone can change is acted on.** Root grants permissions
-from the declaration (the `sudo` and polkit rules, the units, the accounts they name), so
+from the declaration (the polkit rule, the units, the accounts they name), so
 whoever could edit or replace it could make the next `apply` grant root-reachable
 permissions to an account of their choice. Before reading the declaration, `check` and
 `apply` refuse it unless:
@@ -708,7 +708,7 @@ belongs to alice: a declaration and every directory above it must be root's. Kee
 `/etc/dedalo_publication_host/` (step 2).
 
 `bun run provision render museum_org` prints every generated configuration file: the agent's
-settings, the units, the `sudo` and polkit rules and the engine fragment. It does not print
+settings, the units, the polkit rule and the engine fragment. It does not print
 directories, the token or the certificates. It needs no root and writes nothing; without
 root, the fragment shows a pending fingerprint. A declaration at another path is passed with
 `--declaration <file>`, from anywhere. Every generated file carries a hash of its own
@@ -1258,7 +1258,8 @@ The provisioner names these after the instance, so two instances never share the
 | the token, the TLS files, the agent's settings | `/etc/dedalo_publication_host/<instance>/` |
 | the agent's service | `dedalo-publication-host-<instance>` |
 | the local socket (one machine) | `/run/dedalo_publication_host/<instance>/` |
-| the `sudo` rule and the polkit rule | one file each, named after the instance |
+| the polkit rule | one file, named after the instance |
+| root's rules service | `dedalo-pubhost-rules-<instance>` |
 | the fapolicyd rule file (fapolicyd hosts) | `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules` |
 | the v1 API's PHP-FPM pool, its socket and its `/var/lib/dedalo_publication_host/<instance>/v1/` | `dedalo_<instance>_v1`, `dedalo-<instance>-v1.sock` |
 | the site's web include | `/etc/dedalo_publication_host/<instance>/web.<server>.conf` |

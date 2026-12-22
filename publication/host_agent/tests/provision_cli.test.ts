@@ -726,6 +726,59 @@ describe('apply converges in one run', () => {
       expect(h.out.some(line => line.includes('OLD client certificate STAYS VALID') && line.includes(l.tls!.caKey))).toBe(true);
     });
 
+    // G3-R7-publication#2-1: the restart is owed by the HOST, not by the run that wrote the files.
+    describe('an apply stopped before its restart still owes it', () => {
+      const OWED = '/etc/dedalo_publication_host/test/restart.owed';
+
+      test('a CA rotation whose restart failed: check says so, the next apply restarts, then nothing is owed', () => {
+        const { h, l } = converged();
+        h.host.entries.delete(l.tls!.caCert);
+        h.host.entries.delete(l.tls!.caKey);
+        h.host.failOn = `restart ${AGENT}`;
+        expect(exec(h, ['apply', 'test'])).toBe(EXIT.FAILED);
+        expect([h.host.body(OWED), h.host.entries.get(OWED)?.uid, h.host.entries.get(OWED)?.mode]).toEqual([`${AGENT}\n`, 0, 0o644]);
+        h.host.failOn = null;
+        h.out.length = 0;
+        expect(exec(h, ['check', 'test', '--exit-code'])).toBe(EXIT.DRIFT);
+        expect(h.out).toContain(`would: systemctl restart ${AGENT}`);
+        h.host.calls.length = 0;
+        expect(exec(h, ['apply', 'test'])).toBe(EXIT.OK);
+        expect(restarts(h)).toBe(1);
+        expect(h.host.entries.has(OWED)).toBe(false);
+        expect(exec(h, ['check', 'test', '--exit-code'])).toBe(EXIT.OK);
+      });
+
+      test('new settings written, any later step refused: the record stands before the first of them, and the re-run restarts', () => {
+        const { h, l } = converged();
+        for (const step of ['daemon-reload', `restart ${AGENT}`]) {
+          h.host.entries.delete(l.agentUnitPath);
+          h.host.calls.length = 0;
+          h.host.failOn = step;
+          expect(exec(h, ['apply', 'test'])).toBe(EXIT.FAILED);
+          expect(h.host.calls.indexOf(`rename ${OWED}`)).toBeLessThan(h.host.calls.indexOf(`rename ${l.agentUnitPath}`));
+          expect(h.host.calls).toContain(`rename ${OWED}`);
+        }
+        h.host.failOn = null;
+        h.host.calls.length = 0;
+        expect(exec(h, ['apply', 'test'])).toBe(EXIT.OK);
+        expect(restarts(h)).toBe(1);
+        expect(h.host.entries.has(OWED)).toBe(false);
+      });
+
+      test('a record nobody can read owes both; a client-only reissue owes nothing', () => {
+        const { h, l } = converged();
+        h.host.units.set(l.v2.unit, { enabled: true, active: true });
+        h.host.seedFile(OWED, 'garbage', 0o644);
+        h.host.calls.length = 0;
+        expect(exec(h, ['apply', 'test'])).toBe(EXIT.OK);
+        expect(h.host.calls.filter(call => call.startsWith('restart '))).toEqual([`restart ${AGENT}`, `restart ${l.v2.unit}`]);
+        h.host.entries.delete(l.engineBundlePath);
+        h.host.calls.length = 0;
+        expect(exec(h, ['apply', 'test'])).toBe(EXIT.OK);
+        expect(h.host.calls).not.toContain(`rename ${OWED}`);
+      });
+    });
+
     test('an inactive agent is left to its start, not restarted', () => {
       const { h, l } = converged();
       h.host.units.set(AGENT, { enabled: true, active: false });

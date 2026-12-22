@@ -178,7 +178,7 @@ function selinuxOf(host: Host, l: AgentLayout): SelinuxObserved {
   return {
     mode: host.selinuxMode,
     storePresent: true,
-    localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })),
+    localFcontext: host.fcontext.map(rule => ({ spec: rule.spec, type: rule.type })), equivalences: host.equivalences,
     localPorts: [...host.localPorts].map(([port, type]) => ({ type, proto: 'tcp', port })),
     portTypes: new Map<number, string>([...host.portTypes, ...host.localPorts]),
     pending: dry

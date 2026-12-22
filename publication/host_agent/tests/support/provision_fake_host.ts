@@ -18,10 +18,12 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
-import { accessAsArgv, adminProvisionStatements, listedScratchInstances, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
-import { dirname, join } from 'node:path';
+import { accessAsArgv, adminProvisionStatements, listedScratchInstances, SELINUX_IMPORT_TEMP_NAME, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
+import { basename, dirname, join } from 'node:path';
 import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, FapolicydExec } from '../../src/provision/exec_contract';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
+import type { SelinuxEquivalences } from '../../src/provision/selinux';
+import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 import type { SelinuxModuleObserved } from '../../src/provision/selinux_module';
 import { SELINUX_MODULE_NAME, V2_TREE_TYPE } from '../../src/provision/selinux_module';
 import type { ProvisionIo } from '../../src/provision/apply';
@@ -83,6 +85,19 @@ export interface FakeFcontext {
 export const FAKE_SOCKET_GID = 985;
 const FAKE_WEB_IDS: Record<string, number> = { 'www-data': 33, apache: 48, nginx: 986 };
 
+/**
+ * What `semanage import` says of an `-a` line whose spec lies on the alias side of an equivalence
+ * (seobject.py fcontextRecords.validate; measured with policycoreutils 3.11 on almalinux:10, whose
+ * subs_dist was also given RHEL 9's `/run /var/run` direction): the import is refused whole, exit 1.
+ */
+function aliasSideSpec(body: string, { local, dist }: SelinuxEquivalences): string | null {
+  for (const [, spec = ''] of body.matchAll(/^fcontext -a .*'([^']+)'$/gm)) {
+    const hit = [...local, ...dist].find(({ alias }) => spec.startsWith(`${alias}/`));
+    if (hit !== undefined) return `ValueError: File spec ${spec} conflicts with equivalency rule '${hit.alias} ${hit.target}'; Try adding '${spec.replace(hit.alias, hit.target)}' instead`;
+  }
+  return null;
+}
+
 export class FakeHost implements ProvisionIo {
   readonly entries = new Map<string, Entry>();
   readonly calls: string[] = [];
@@ -130,6 +145,8 @@ export class FakeHost implements ProvisionIo {
   systemd = 252;
   // ── SELinux ──
   selinuxMode: SelinuxMode = 'absent';
+  /** The policy's path equivalences: `semanage import` refuses an `-a` spec on an alias side, as the real one does. */
+  equivalences: SelinuxEquivalences = NO_EQUIVALENCES;
   readonly booleans = new Map<string, boolean>(SELINUX_BOOLEANS.map(name => [name, name === 'httpd_graceful_shutdown']));
   readonly fcontext: FakeFcontext[] = [];
   readonly localPorts = new Map<number, string>();
@@ -320,9 +337,13 @@ export class FakeHost implements ProvisionIo {
             : [...this.localPorts].map(([port, type]) => `${type}    tcp    ${port}\n`).join(''),
         ),
       semanageImport: file => {
+        // The exec door's own law on the name (src/exec.ts), and semanage's on the spelling.
+        if (basename(file) !== SELINUX_IMPORT_TEMP_NAME) throw new Error(`exec: the semanage import file must be named ${SELINUX_IMPORT_TEMP_NAME}, not '${basename(file)}'`);
         const result = this.command(`semanage import ${file}`);
         if (result.code !== 0) return result;
         const body = this.entries.get(file)?.body ?? '';
+        const refused = aliasSideSpec(body, this.equivalences);
+        if (refused !== null) return { code: 1, stdout: '', stderr: refused };
         if (body.includes(`-t ${V2_TREE_TYPE} `) && !this.moduleInstalled()) {
           return { code: 1, stdout: '', stderr: `libsepol.context_from_record: type ${V2_TREE_TYPE} is not defined` };
         }
@@ -522,6 +543,17 @@ export class FakeHost implements ProvisionIo {
     return temp;
   }
 
+  /** The real door's shape (a private directory beside `path`, the file under its fixed name), a deterministic directory name. */
+  writeTempNamedAs(path: string, name: string, body: string, mode: number): string {
+    const dir = `${path}${TEMP_SUFFIX}`;
+    this.mkdir(dir, 0o700);
+    const file = join(dir, name);
+    this.calls.push(`writeTemp ${file}`);
+    this.entries.set(file, { type: 'file', uid: 0, gid: 0, mode, body });
+    this.inheritLabel(file);
+    return file;
+  }
+
   chown(path: string, uid: number, gid: number, pin?: PinExpectation): void {
     if (pin !== undefined) this.pins.set(`chown ${path}`, pin);
     this.calls.push(`chown ${path}`);
@@ -566,6 +598,7 @@ export class FakeHost implements ProvisionIo {
   removeTemp(path: string): void {
     this.calls.push(`removeTemp ${path}`);
     this.entries.delete(path);
+    for (const key of [...this.entries.keys()]) if (key.startsWith(`${path}/`)) this.entries.delete(key);
   }
 
   appendOnly(path: string): void {

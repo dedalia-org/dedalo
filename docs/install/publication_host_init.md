@@ -141,9 +141,7 @@ init reads the host before it proposes anything, and writes nothing while it loo
 - **the system**: the OS release and kernel, a hosting panel, SELinux and its tools,
   `fapolicyd`, the mounts (`noexec`, network filesystems), systemd, polkit (installed and
   startable: the system bus starts it on the first request, so an idle host shows it stopped),
-  `sudo` and the policy file the installed `sudo` reads (`/etc/sudoers`; with sudo-rs, Ubuntu 26.04's
-  `sudo`, `/etc/sudoers-rs` when it exists), `chattr`, the CPU (for the Bun archive), and how
-  accounts are resolved (`/etc/nsswitch.conf`);
+  `chattr`, the CPU (for the Bun archive), and how accounts are resolved (`/etc/nsswitch.conf`);
 - **the web server**: Apache or nginx, its unit and version, its modules, the virtual hosts
   that serve the draft's domain ([below](#the-sites-virtual-host)), and on nginx whether
   `conf.d` is included inside `http{}`.
