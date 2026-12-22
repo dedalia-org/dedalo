@@ -15,7 +15,7 @@
  * the UI hides).
  */
 
-import type { BrowserContext, Page, Point } from 'puppeteer';
+import type { BrowserContext, HTTPRequest, HTTPResponse, Page, Point } from 'puppeteer';
 
 export type PersonaName = 'root' | 'admin' | 'editor';
 
@@ -1118,6 +1118,116 @@ export const JOURNEYS: Record<string, Journey> = {
 			} finally {
 				await sweep();
 			}
+		},
+	},
+
+	// write_refusal (Q8.3): arm the suite-only write-refusal fault header on the
+	// save POST alone and verify (a) the client surfaces a visible error (toast +
+	// component error marker) and (b) unsaved-changes state remains armed while
+	// the server value is unchanged.
+	write_refusal: {
+		personas: ['editor'],
+		writes: true,
+		expectedApiErrors: ['internal.unexpected'],
+		async run({ page, url, fixture, server }) {
+			const before = JSON.stringify(
+				await server.readValue(
+					'matrix_test',
+					fixture.editSection,
+					fixture.recordInA,
+					'string',
+					fixture.textComponent,
+				),
+			);
+			const value = `zzcrawl refusal ${Date.now()}`;
+			await typeIntoText(page, url, fixture, value);
+
+			let injected = false;
+			let refusedCode: string | null = null;
+			const isSavePost = (req: HTTPRequest) =>
+				req.method() === 'POST' &&
+				req.url().includes('/api/v1/json/') &&
+				(req.postData() ?? '').includes('"action":"save"');
+			const onRequest = (req: HTTPRequest) => {
+				if (isSavePost(req)) {
+					injected = true;
+					void req.continue({
+						headers: { ...req.headers(), 'x-dedalo-test-fault-write-refusal': 'dd_core_api:save' },
+					});
+					return;
+				}
+				void req.continue();
+			};
+			const onResponse = (res: HTTPResponse) => {
+				if (!isSavePost(res.request())) return;
+				void res
+					.json()
+					.then((body: { ok?: boolean; error?: { code?: string } }) => {
+						if (body.ok === false) refusedCode = body.error?.code ?? 'unknown';
+					})
+					.catch(() => {});
+			};
+
+			await page.setRequestInterception(true);
+			page.on('request', onRequest);
+			page.on('response', onResponse);
+			try {
+				await page.keyboard.press('Tab'); // blur → save (refused by fault seam)
+				await page.waitForFunction(
+					(tipo: string) => {
+						const wrapper = document.querySelector(`.wrapper_component.${tipo}.edit`);
+						const bubble = document.querySelector('.bubble.error');
+						return Boolean(wrapper?.classList.contains('error') && bubble !== null);
+					},
+					{ timeout: 15_000 },
+					fixture.textComponent,
+				);
+				await idle(page);
+			} finally {
+				page.off('request', onRequest);
+				page.off('response', onResponse);
+				await page.setRequestInterception(false).catch(() => {});
+			}
+
+			if (!injected) throw new Error('write_refusal: save POST was never intercepted');
+			if (refusedCode !== 'internal.unexpected')
+				throw new Error(
+					`write_refusal: expected internal.unexpected refusal, got ${String(refusedCode)}`,
+				);
+
+			const after = JSON.stringify(
+				await server.readValue(
+					'matrix_test',
+					fixture.editSection,
+					fixture.recordInA,
+					'string',
+					fixture.textComponent,
+				),
+			);
+			if (after !== before) throw new Error('write_refusal: refused save mutated stored value');
+
+			const state = await page.evaluate(async (tipo: string) => {
+				const spec = '/dedalo/core/common/js/events.js'; // the page's own module
+				const { get_unsaved_instances } = (await import(spec)) as {
+					get_unsaved_instances: () => { tipo?: string }[];
+				};
+				const wrapper = document.querySelector(`.wrapper_component.${tipo}.edit`);
+				const errorBubbleText = (document.querySelector('.bubble.error')?.textContent ?? '').trim();
+				return {
+					unsavedFlag: (window as unknown as { unsaved_data?: boolean }).unsaved_data === true,
+					inUnsavedSet: get_unsaved_instances().some((i) => i.tipo === tipo),
+					hasModified: wrapper?.classList.contains('modified') ?? false,
+					hasError: wrapper?.classList.contains('error') ?? false,
+					errorBubbleText,
+				};
+			}, fixture.textComponent);
+
+			if (!state.hasError || state.errorBubbleText === '')
+				throw new Error(`write_refusal: no visible error surfaced (${JSON.stringify(state)})`);
+			if (!state.unsavedFlag || !state.inUnsavedSet || !state.hasModified)
+				throw new Error(
+					`write_refusal: unsaved-changes state was not retained (${JSON.stringify(state)})`,
+				);
 		},
 	},
 };

@@ -77,6 +77,7 @@ import { tsApiActions } from './handlers/dd_ts_api.ts';
 import { utilsApiActions } from './handlers/dd_utils_api.ts';
 import { currentRequestBudget, RequestBudget, runWithRequestBudget } from './request_budget.ts';
 import type { ApiResult } from './response.ts';
+import { maybeInjectWriteRefusalFault } from './write_refusal_seam.ts';
 
 export type { ApiRequestContext } from './handler_context.ts';
 export type { ApiResult } from './response.ts';
@@ -1670,6 +1671,15 @@ async function runGatesAndHandler(rqo: Rqo, context: ApiRequestContext): Promise
 	if (context.session !== null) {
 		context.principal = await resolvePrincipal(context.session.userId);
 	}
+
+	// Suite-only fault seam (Q8.3): strict no-op outside a test/suite process
+	// and on non-mutating actions; fires before idempotency so retries stay clean.
+	maybeInjectWriteRefusalFault(
+		String(apiClass),
+		String(action),
+		context.faultHeader,
+		ACTION_IDEMPOTENCY.get(actionKey) === 'mutating',
+	);
 
 	// Gate 4 — IDEMPOTENCY. It wraps the handler (not the gates): a refusal above
 	// executed nothing, so it must stay freely retryable. See the gate block above.

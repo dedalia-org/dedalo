@@ -211,6 +211,7 @@ export function suiteServerEnvironment(options: {
 	const owned: Record<string, string> = {
 		DB_NAME: options.suiteDb,
 		DEDALO_DATABASE_CONN: options.suiteDb,
+		DEDALO_TEST_DATABASE: options.suiteDb,
 		DEDALO_SESSION_DB_PATH: options.sessionDbPath,
 		// The run's OWN media tree — never the installation's (see
 		// repointProcessToSuiteDatabase; `repoint…` above has already created and

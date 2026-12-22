@@ -63,6 +63,7 @@ import {
 	MIN_GZIP_BYTES,
 	staticAssetResponse,
 } from './core/api/static_asset.ts';
+import { WRITE_REFUSAL_FAULT_HEADER } from './core/api/write_refusal_seam.ts';
 import {
 	loadDirectTileHostsAtBoot,
 	provisionMediaAndRulesAtBoot,
@@ -1674,6 +1675,8 @@ async function serveApi(request: Request, _url: URL, context: RequestContext): P
 					? 'body'
 					: null,
 		startedAt: context.startedAt,
+		// Suite-only write-refusal fault seam (Q8.3); ignored outside a test/suite process.
+		faultHeader: request.headers.get(WRITE_REFUSAL_FAULT_HEADER),
 	};
 
 	// E2 — ONE work budget per request, carried in ALS: every fan-out over request

@@ -781,4 +781,18 @@ Your proxy must *append* rather than replace (in nginx,
 TRUSTED_PROXY_HOPS=1
 \`\`\``,
 	},
+	DEDALO_TEST_FAULT_WRITE_REFUSAL: {
+		type: 'string',
+		scope: 'test_seam',
+		default: '',
+		heading: 'Suite-only write-refusal fault injection seam (test seam)',
+		typeLabel: 'string',
+		doc: `Test seam, not an administrator setting. Strictly inert outside a test or suite-database
+process (\`isTestProcess()\` or \`DEDALO_TEST_DATABASE\` matching \`isSuiteDatabaseName\`).
+Inside a suite process, \`all\` refuses every mutating action with \`internal.unexpected\`,
+\`<apiClass>:<action>\` refuses that mutating action, and \`header\` refuses a mutating action
+only when the request carries \`x-dedalo-test-fault-write-refusal\` set to \`1\`, \`all\`, or
+\`<apiClass>:<action>\`. Used by the \`write_refusal\` crawl journey (Q8.3) and unit gates;
+leave unset everywhere else.`,
+	},
 } as const satisfies Record<string, CatalogEntry>;

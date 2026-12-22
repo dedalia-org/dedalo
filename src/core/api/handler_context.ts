@@ -74,6 +74,8 @@ export interface ApiRequestContext {
 	clientSignal?: AbortSignal;
 	/** Transport-layer receipt time (performance.now()), for the access log (S2-37). */
 	startedAt?: number;
+	/** Optional suite-only write-refusal fault header (Q8.3); ignored outside a test/suite process. */
+	faultHeader?: string | null;
 	/** Resolved authorization identity — seeded ONCE per request by dispatchRqo
 	 * (after the auth gate) and read by handlers via requirePrincipal(). */
 	principal?: Principal;
