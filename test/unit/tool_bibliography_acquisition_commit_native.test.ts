@@ -57,7 +57,10 @@ import {
 	withRunMintedOnFirstWrite,
 } from '../../src/core/tools/bulk_run_registry.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
-import { tool } from '../../tools/tool_bibliography_acquisition/server/index.ts';
+import {
+	MAX_AUTHORS_PER_PUBLICATION,
+	tool,
+} from '../../tools/tool_bibliography_acquisition/server/index.ts';
 import {
 	BIBLIOGRAPHY_ACQUISITION_TARGETS,
 	type BibliographyTargets,
@@ -160,8 +163,12 @@ const SITUATION = situation({
 const bulkProcessIds: number[] = [];
 const made: Record<string, number[]> = {};
 
-async function contextFor(options: Record<string, unknown>): Promise<ToolActionContext> {
+async function contextFor(
+	options: Record<string, unknown>,
+	extra: Partial<ToolActionContext> = {},
+): Promise<ToolActionContext> {
 	return {
+		...extra,
 		principal: await resolvePrincipal(USER_ID),
 		userId: USER_ID,
 		options,
@@ -206,17 +213,23 @@ function scriptedJournal(): HarvestDeps {
 	return { hop, sleep: async () => {}, setTimer: () => {} };
 }
 
-async function commit(publications: Record<string, unknown>[]): Promise<{
+interface CommitData {
 	results: PublicationResult[];
 	bulk_process_id: number | null;
-}> {
+	stopped: boolean;
+}
+
+async function commit(
+	publications: Record<string, unknown>[],
+	signal?: AbortSignal,
+): Promise<CommitData> {
 	const action = tool.apiActions?.commit_publications as {
 		handler: (context: ToolActionContext) => Promise<unknown>;
 	};
 	const response = (await withBibliographySeamForTests(
 		{ targets: TARGETS, harvest: scriptedJournal() },
-		async () => action.handler(await contextFor({ publications })),
-	)) as { ok: boolean; data: { results: PublicationResult[]; bulk_process_id: number | null } };
+		async () => action.handler(await contextFor({ publications }, signal ? { signal } : {})),
+	)) as { ok: boolean; data: CommitData };
 	expect(response.ok, JSON.stringify(response)).toBe(true);
 	if (response.data.bulk_process_id !== null) bulkProcessIds.push(response.data.bulk_process_id);
 	return response.data;
@@ -385,6 +398,79 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		},
 		120000,
 	);
+
+	/** The scratch records of a section, ids ascending, with their stored strings. */
+	async function recordsOf(sectionTipo: string): Promise<{ id: number; text: string }[]> {
+		return (await sql.unsafe(
+			`SELECT section_id::int AS id, coalesce(string::text, '') AS text
+			   FROM matrix_test WHERE section_tipo = $1 ORDER BY section_id`,
+			[sectionTipo],
+		)) as { id: number; text: string }[];
+	}
+	/** Adopt every record a commit left (publication + persons) into the sweep. */
+	async function adopt(): Promise<void> {
+		for (const tipo of [T.publication, T.peopleSection]) {
+			const ids = (await recordsOf(tipo)).map((row) => row.id);
+			made[tipo] = [...new Set([...(made[tipo] ?? []), ...ids])];
+		}
+	}
+
+	// G2-R1-import-2: a Stop inside the author loop used to commit the record with the authors
+	// resolved so far, and the next import skipped it as already imported.
+	test('Stop while the authors resolve: the publication is NOT written, and the next import writes it whole', async () => {
+		const authors = ['Zza, One', 'Zzb, Two', 'Zzc, Three', 'Zzd, Four'];
+		const publication = {
+			publicationIdentifier: 'oai:zz.example:article/stop',
+			title: 'Zz stopped publication',
+			authors,
+		};
+		const peopleBefore = (await recordsOf(T.peopleSection)).length;
+		const publicationsBefore = (await recordsOf(T.publication)).length;
+		// aborted from the SECOND read on: the batch loop's own check passes, the first author
+		// resolves... the operator presses Stop while the list is half done
+		let reads = 0;
+		const signal = {
+			get aborted() {
+				reads += 1;
+				return reads > 3;
+			},
+		} as AbortSignal;
+		const stoppedRun = await commit([publication], signal);
+		await adopt();
+		// FLOOR: it stopped INSIDE the loop — some persons exist, not all
+		expect((await recordsOf(T.peopleSection)).length - peopleBefore).toBe(2);
+		expect((await recordsOf(T.publication)).length).toBe(publicationsBefore);
+		expect(stoppedRun.stopped, 'the last publication of the batch, still a stopped run').toBe(true);
+		expect(stoppedRun.results).toEqual([]);
+
+		const again = await commit([publication]);
+		await adopt();
+		expect(again.stopped).toBe(false);
+		expect(again.results[0]?.skipped).toBe(false);
+		expect(again.results[0]?.author_section_ids.length).toBe(authors.length);
+		expect(again.results[0]?.author_errors).toEqual([]);
+	}, 60000);
+
+	test('authors past the Person cap: every name stays in the text, the unlinked ones are reported', async () => {
+		const total = MAX_AUTHORS_PER_PUBLICATION + 3;
+		const authors = Array.from({ length: total }, (_, n) => `Zzname${n}, Cap`);
+		const { results } = await commit([
+			{ publicationIdentifier: 'oai:zz.example:article/cap', title: 'Zz many', authors },
+		]);
+		await adopt();
+		const [result] = results;
+		expect(result?.error).toBeNull();
+		// SEC7-144 stands: no more Person lookups than the cap
+		expect(result?.author_section_ids.length).toBe(MAX_AUTHORS_PER_PUBLICATION);
+		expect(result?.author_errors).toMatchObject([
+			{
+				code: 'tool.too_many_items',
+				details: { count: total, limit: MAX_AUTHORS_PER_PUBLICATION },
+			},
+		]);
+		const stored = (await recordsOf(T.publication)).find((row) => row.id === result?.section_id);
+		expect(authors.filter((name) => !stored?.text.includes(name))).toEqual([]);
+	}, 60000);
 
 	test('a re-commit of the same publication writes nothing and mints NO run (W5 review #13)', async () => {
 		const runsBefore = await bulkRunCount();

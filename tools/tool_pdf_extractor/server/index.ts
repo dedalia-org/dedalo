@@ -47,8 +47,14 @@ async function assertPdfComponentReadPermission(ctx: ToolActionContext): Promise
 	}
 }
 
+/**
+ * The spellings of "no restriction" on a page bound: absent/`null`, the `false` the
+ * client seeds and writes for a blank input (its documented contract), and `''`.
+ */
+const NO_PAGE_BOUND: ReadonlySet<unknown> = new Set([undefined, null, false, '']);
+
 function parsePositivePageOption(raw: unknown, field: 'page_in' | 'page_out'): number | null {
-	if (raw == null) return null;
+	if (NO_PAGE_BOUND.has(raw)) return null;
 	const page = Number(raw);
 	// SEC7-153: validate page_in/page_out as positive integers before passing to Poppler.
 	if (!Number.isInteger(page) || page < 1) {

@@ -1094,18 +1094,20 @@ const get_content_data = function (self) {
 								self.get_tool_label('pub_series_not_linked') || ' — series NOT linked: {reason}'
 							).replace('{reason}', error_body_text(result.series_error))
 						: '';
-				const authors_bit =
+				// Both halves: some authors can be linked while others are not.
+				const authors_linked_bit =
 					result.author_section_ids && result.author_section_ids.length
 						? (self.get_tool_label('pub_authors_linked') || ' — authors #{ids}').replace(
 								'{ids}',
 								result.author_section_ids.join(', #'),
 							)
-						: result.author_errors && result.author_errors.length
-							? (
-									self.get_tool_label('pub_authors_not_linked') ||
-									' — authors NOT linked: {reasons}'
-								).replace('{reasons}', result.author_errors.map(error_body_text).join('; '))
-							: '';
+						: '';
+				const authors_not_linked_bit =
+					result.author_errors && result.author_errors.length
+						? (
+								self.get_tool_label('pub_authors_not_linked') || ' — authors NOT linked: {reasons}'
+							).replace('{reasons}', result.author_errors.map(error_body_text).join('; '))
+						: '';
 				const document_bit = result.document_imported
 					? self.get_tool_label('pub_pdf_imported') || ' — PDF imported'
 					: result.document_error
@@ -1146,7 +1148,8 @@ const get_content_data = function (self) {
 						.replace('{id}', result.section_id)
 						.replace('{fields}', result.fields_written.join(', ')) +
 					series_bit +
-					authors_bit +
+					authors_linked_bit +
+					authors_not_linked_bit +
 					document_bit +
 					abstract_bit;
 				ui.create_dom_element({

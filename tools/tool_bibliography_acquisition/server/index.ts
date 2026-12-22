@@ -1098,19 +1098,41 @@ async function resolveSeriesForPublication(
 	}
 }
 
+/** The publication's author names, trimmed-and-lowercased duplicates dropped, in source order
+ * (SEC7-144: a repeated name is one Person lookup and one link). */
+function uniqueAuthorNames(raw: unknown): string[] {
+	const names = Array.isArray(raw) ? raw.filter((a): a is string => typeof a === 'string') : [];
+	const unique = new Map<string, string>();
+	for (const name of names) {
+		const norm = name.trim().toLowerCase().replace(/\s+/g, ' ');
+		if (norm !== '' && !unique.has(norm)) unique.set(norm, name);
+	}
+	return [...unique.values()];
+}
+
+/** The report of the authors past the Person-lookup cap: they stay in the record's name text and
+ * are NOT linked - said in `author_errors`, never a silent cut (G2-R1-import-2). */
+function unlinkedAuthorsError(count: number): ApiErrorBody[] {
+	if (count <= MAX_AUTHORS_PER_PUBLICATION) return [];
+	const details = { count, limit: MAX_AUTHORS_PER_PUBLICATION };
+	return [toErrorBody(new DedaloError('tool.too_many_items', { details }))];
+}
+
 /** Each author's Person, found or created BEFORE the publication's birth transaction (each in its
  * own locked transaction, findOrCreatePerson). Best-effort per author: a failure is reported and
- * that author is left out of the link. */
+ * that author is left out of the link. At most MAX_AUTHORS_PER_PUBLICATION are looked up.
+ * NULL = the operator pressed Stop before the last author was resolved: the list is not the
+ * publication's, so the caller must not write the record at all (G2-R1-import-2). */
 async function resolveAuthorsForPublication(
 	context: CommitContext,
 	authors: string[],
 	personCache: Map<string, ResolvedPerson>,
-): Promise<{ sectionIds: number[]; errors: ApiErrorBody[] }> {
+): Promise<{ sectionIds: number[]; errors: ApiErrorBody[] } | null> {
 	const sectionIds: number[] = [];
-	const errors: ApiErrorBody[] = [];
-	for (const author of authors) {
+	const errors = unlinkedAuthorsError(authors.length);
+	for (const author of authors.slice(0, MAX_AUTHORS_PER_PUBLICATION)) {
 		// SEC7-144: honor cancellation inside per-publication author loop.
-		if (context.signal?.aborted) break;
+		if (context.signal?.aborted) return null;
 		try {
 			const { surname, givenName } = splitAuthorName(author);
 			if (surname === '') continue;
@@ -1154,13 +1176,17 @@ function skippedPublicationResult(
  * reported in the result and the record is born without that link. Skips entirely (no create, no
  * field writes) when a record with the same Code was already imported, rather than risk
  * clobbering a cataloger's later edits.
+ *
+ * NULL = stopped before the birth transaction: no publication record exists and its Code is not
+ * taken, so the next import commits it whole. (A Series/Person already resolved stays, as it does
+ * when the birth rolls back.)
  */
 async function commitOnePublication(
 	context: CommitContext,
 	publication: Record<string, unknown>,
 	seriesCache: Map<string, ResolvedSeries>,
 	personCache: Map<string, ResolvedPerson>,
-): Promise<CommitOnePublicationResult> {
+): Promise<CommitOnePublicationResult | null> {
 	const p = publication;
 	const identifier =
 		typeof p.publicationIdentifier === 'string' && p.publicationIdentifier !== ''
@@ -1182,19 +1208,7 @@ async function commitOnePublication(
 	await context.ensureRun?.();
 
 	const publicationTitle = typeof p.title === 'string' ? p.title : null;
-	const rawAuthors = Array.isArray(p.authors)
-		? p.authors.filter((a): a is string => typeof a === 'string')
-		: [];
-	// SEC7-144: deduplicate normalized names and cap per-publication author count.
-	const seenAuthors = new Set<string>();
-	const authors: string[] = [];
-	for (const name of rawAuthors) {
-		const norm = name.trim().toLowerCase().replace(/\s+/g, ' ');
-		if (norm === '' || seenAuthors.has(norm)) continue;
-		seenAuthors.add(norm);
-		authors.push(name);
-		if (authors.length >= MAX_AUTHORS_PER_PUBLICATION) break;
-	}
+	const authors = uniqueAuthorNames(p.authors);
 
 	// Everything the links need is resolved BEFORE the birth transaction: the Series and Person
 	// find-or-create run in their own locked transactions and return ids, and the PDF URL may need
@@ -1206,6 +1220,7 @@ async function commitOnePublication(
 	// find-or-create record the next import reuses, never a half-written one.
 	const seriesResolution = await resolveSeriesForPublication(context, p, seriesCache);
 	const authorResolution = await resolveAuthorsForPublication(context, authors, personCache);
+	if (authorResolution === null) return null;
 	const pdfResolution = await pdfUrlForPublication(p);
 
 	// One transaction for the record + its own fields and relations: a
@@ -1492,7 +1507,13 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 				// every publication already committed goes unreported and gets
 				// duplicated on retry (review item C1).
 				try {
-					results.push(await commitOnePublication(run, p, seriesCache, personCache));
+					const result = await commitOnePublication(run, p, seriesCache, personCache);
+					if (result === null) {
+						// Stopped inside this publication, before it was written.
+						stopped = true;
+						break;
+					}
+					results.push(result);
 				} catch (error) {
 					results.push({
 						publication_identifier: p.publicationIdentifier,

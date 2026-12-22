@@ -50,7 +50,7 @@ The filename can name the target section: a file called `types_clean-numisdata3.
 | Section tipo | The target section for the file. Auto-detected from the filename, overridable per file. |
 | Selected (per column) | Whether that column is imported. Unmapped columns and the `section_id` column are skipped. |
 | Mapped to (per column) | The target component the column writes into. Re-resolved from the ontology on the server. |
-| Decimal (number columns) | The decimal separator (`.` or `,`) used to parse a `component_number` column. |
+| Decimal (number columns) | The decimal separator (`.` or `,`) used to parse a `component_number` column. A cell must hold one number, alone or with a currency symbol or unit (`€ 1,234.56`, `12 kg`). A cell with two numbers (`12 x 15`), or with the other separator used as the decimal (`3,5`), is reported and not imported. |
 | Mode (per column) | *Replace* (default): the cell replaces the component's data. *Append*: the cell's values are added to the stored ones (*Add as new layer* on a geolocation column). Hidden on columns that cannot append. |
 | Process title | The label of the bulk-process record that tracks (and reverts) the run. |
 

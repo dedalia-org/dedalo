@@ -470,6 +470,50 @@ describe('get_pdf_data end to end — text and html methods', () => {
 		expect((other as { data: { value: string } }).data.value).toContain('CAES<A>R');
 	});
 
+	// G2-R1-import-1: the client's DEFAULT form sends `false` for "no restriction" (init() seeds
+	// it, a blank input writes it), and the SEC7-153 guard read it as page 0 — every extraction
+	// with an untouched form was refused.
+	test('page bounds: the client default means the whole document; a bad bound is still refused', async () => {
+		const { sectionId } = await plantHostilePdf(['alpha', 'bravo', 'charlie']);
+		const run = await handler();
+		const optionsOf = (method: string, page_in: unknown, page_out: unknown) =>
+			contextOf({
+				lang: 'lg-nolan',
+				component_tipo: PDF_TIPO,
+				section_tipo: 'test3',
+				section_id: sectionId,
+				method,
+				page_in,
+				page_out,
+				offset: 1,
+			});
+		const pagesOf = async (method: string, from: unknown, to: unknown): Promise<string[]> => {
+			const response = await run(optionsOf(method, from, to));
+			const { value } = (response as { data: { value: string } }).data;
+			return ['alpha', 'bravo', 'charlie'].filter((word) => value.includes(word));
+		};
+		for (const method of ['text', 'html']) {
+			for (const none of [false, null, undefined, '']) {
+				expect(await pagesOf(method, none, none), `${method} ${String(none)}`).toEqual([
+					'alpha',
+					'bravo',
+					'charlie',
+				]);
+			}
+			expect(await pagesOf(method, 2, false)).toEqual(['bravo', 'charlie']);
+			expect(await pagesOf(method, false, '2')).toEqual(['alpha', 'bravo']);
+		}
+		for (const bad of [0, '0', -1, 1.5, 'x', [], {}]) {
+			for (const bounds of [
+				[bad, false],
+				[false, bad],
+			]) {
+				const refusal = await refusalOf(run(optionsOf('text', bounds[0], bounds[1])));
+				expect(refusal.code, JSON.stringify(bounds)).toBe('request.invalid_options');
+			}
+		}
+	});
+
 	test('the html method: the VALIDATED offset keys every page of a real extraction, and nothing is live', async () => {
 		const { sectionId } = await plantHostilePdf([`one ${HOSTILE_LINE}`, 'two']);
 		const run = await handler();

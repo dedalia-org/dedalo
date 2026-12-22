@@ -15,7 +15,7 @@ import { conformImportData } from '../../src/core/tools/import_data.ts';
 function conform(
 	model: string,
 	importValue: string,
-	options: { columnName?: string; lang?: string; wrapped?: boolean } = {},
+	options: { columnName?: string; lang?: string; wrapped?: boolean; decimal?: string } = {},
 ) {
 	return conformImportData({
 		model,
@@ -26,6 +26,7 @@ function conform(
 		componentTipo: 't1',
 		lang: options.lang ?? 'lg-nolan',
 		wrapped: options.wrapped ?? false,
+		decimal: options.decimal,
 	});
 }
 
@@ -64,8 +65,102 @@ describe('component_date — the order comes from the column-name suffix', () =>
 		expect(out.result).toBeNull();
 		expect(out.errors).toHaveLength(1);
 	});
+	// G2-R10-tools-core-maint-1: parseInt read the digits it could and dropped the rest.
+	test('a part that is not a whole integer REFUSES the cell, never a shortened date', async () => {
+		for (const cell of [
+			'200 BC',
+			'1890s',
+			'1998?',
+			'c1998',
+			'1990 to 2000',
+			'1990–2000',
+			'1998/05/21 10:30:00',
+			'1998/05/21T10',
+			'1998/5a/21',
+			'0x10',
+			'1998/',
+			'1930 | 200 BC',
+			'1999/01/01 <> 2008 circa',
+		]) {
+			const out = await conform('component_date', cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.msg, cell).toContain('IGNORED: malformed data');
+		}
+		for (const columnName of ['t1_dmy', 't1_mdy']) {
+			const out = await conform('component_date', '21/05/1998 AD', { columnName });
+			expect(out.errors, columnName).toHaveLength(1);
+		}
+	});
+	test('spaces around the separators and a negative year in any position still read', async () => {
+		expect((await conform('component_date', '1998 / 05 / 21')).result).toEqual([
+			{ start: { year: 1998, month: 5, day: 21 } },
+		]);
+		expect(
+			(await conform('component_date', '21/05/-200', { columnName: 't1_dmy' })).result,
+		).toEqual([{ start: { day: 21, month: 5, year: -200 } }]);
+	});
 	test('empty cell clears', async () => {
 		expect((await conform('component_date', '')).result).toBeNull();
+	});
+});
+
+// G2-R10-tools-core-maint-1: every character but digits was dropped and the rest joined.
+describe('component_number — a cell holds ONE number or is refused', () => {
+	const read = async (cell: string, decimal?: string) =>
+		conform('component_number', cell, decimal === undefined ? {} : { decimal });
+
+	test('two numbers, a cut number or a misplaced separator REFUSE the cell', async () => {
+		const point = ['12 x 15', '3 de 4', '12-15', '1.5.3', '3/4', '1|2', '1e3', '12½', '5-', '± 5'];
+		const grouping = [
+			'3,5',
+			'1,23,4',
+			'1,2345',
+			'0,500',
+			'1,234 567',
+			'1 234,567',
+			'Rs.5',
+			'--5',
+			'kg',
+		];
+		for (const cell of [...point, ...grouping, '12 m2', '1998?', '< 12']) {
+			const out = await read(cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.msg, cell).toContain('IGNORED: malformed data');
+		}
+		for (const cell of ['12.5', '1,5,3', '1,234.5']) {
+			expect((await read(cell, ',')).errors, cell).toHaveLength(1);
+		}
+	});
+
+	test('one number, with its sign, thousands and a currency or unit, is read as it says', async () => {
+		const cells: [string, number, string?][] = [
+			['0', 0],
+			['12', 12],
+			['007', 7],
+			['-5', -5],
+			['- 5', -5],
+			['.5', 0.5],
+			['-.5', -0.5],
+			['12.50', 12.5],
+			['1,234.56', 1234.56],
+			['1,234,567', 1234567],
+			['1 234', 1234],
+			['1\u00a0234\u00a0567', 1234567],
+			['€ 1,234.56', 1234.56],
+			['-€5', -5],
+			['€ -5', -5],
+			['12.5 cm²', 12.5],
+			['approx. 12 kg.', 12],
+			['50%', 50],
+			['1.234,56 €', 1234.56, ','],
+			['3,5', 3.5, ','],
+			['1.234', 1234, ','],
+		];
+		for (const [cell, expected, decimal] of cells) {
+			const out = await read(cell, decimal);
+			expect(out.errors, cell).toEqual([]);
+			expect((out.result as { value: number }[])[0]?.value, cell).toBeCloseTo(expected, 9);
+		}
 	});
 });
 

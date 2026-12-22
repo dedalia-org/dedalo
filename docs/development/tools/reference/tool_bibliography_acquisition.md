@@ -124,7 +124,9 @@ Key behaviours to know:
    birth transaction then rolls back stays — a complete find-or-create record the next import
    reuses. The per-publication loop
    checks `context.signal?.aborted` at its top and breaks (setting `stopped: true`) rather than
-   throwing. Returns `{results, stopped, publications_total}`.
+   throwing. A Stop while a publication's authors are being resolved also ends the batch, **before**
+   that publication's birth transaction: it is not in `results`, no record or Code is left, and the
+   next import commits it whole. Returns `{results, stopped, publications_total}`.
 
 **The Abstract field (`rsc221`, a `component_text_area` — stores HTML).** Writing plain scraped text
 into it would make e.g. `"p < 0.05 &"` invalid markup the moment the record is opened, so every
@@ -244,7 +246,7 @@ possibly-resolved real tipo).
 | `fields_written` | Component tipos actually written on the record. |
 | `abstract_skipped` | Abstract variants NOT written, each `{lang, reason}`: `language_not_installed` (unmappable or not a declared data language) or `duplicate_language` (an earlier variant already took the slot). |
 | `series_section_id` / `series_created` / `series_error` | The resolved Series, whether it was newly created, or why linking it failed. |
-| `author_section_ids` / `author_errors` | The resolved Person records linked as authors, and any per-author resolution failures. |
+| `author_section_ids` / `author_errors` | The resolved Person records linked as authors, and why the others were not. At most 100 authors of one publication are looked up and linked (`MAX_AUTHORS_PER_PUBLICATION`): past that, every name still goes into the author-name text and one `tool.too_many_items` entry gives `details.count` and `details.limit`. |
 | `document_imported` / `document_error` | Whether the PDF was imported, or why it wasn't. |
 
 Each `*_error` field is the error system's wire body (`toErrorBody(toDedaloError(error))`) — never a

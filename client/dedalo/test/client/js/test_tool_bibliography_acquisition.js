@@ -410,6 +410,36 @@ describe('TOOL_BIBLIOGRAPHY_ACQUISITION CLIENT TEST', function () {
 			);
 		});
 
+		it('a publication with SOME authors linked says which are not, beside the linked ones', async () => {
+			const partial = structuredClone(commit_envelope);
+			Object.assign(partial.data.results[0], {
+				author_section_ids: [11, 12],
+				author_errors: [
+					{
+						code: 'tool.too_many_items',
+						category: 'caller',
+						message: 'ZZ 103 authors, 100 linked',
+						label_key: 'error_tool_too_many_items',
+						retryable: false,
+						details: { count: 103, limit: 100 },
+					},
+				],
+			});
+			const m = await mount({
+				dispatch: { preview_url: dispatched, commit_publications: dispatched },
+				frames: {
+					preview_url: [success_frame(preview_envelope)],
+					commit_publications: [success_frame(partial)],
+				},
+			});
+			await preview(m);
+			await m.run_action(confirm_button_of(m.content_data), 'commit');
+			const text = m.content_data.querySelector('.commit_result_container .success_message')
+				.textContent;
+			assert.include(text, '#11, #12', 'the linked ones');
+			assert.include(text, 'ZZ 103 authors, 100 linked', 'and why the others are not');
+		});
+
 		it('a FAILED commit renders the error and no success summary', async () => {
 			const m = await mount({
 				dispatch: { preview_url: dispatched, commit_publications: dispatched },
