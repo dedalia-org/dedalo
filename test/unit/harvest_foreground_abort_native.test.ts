@@ -330,8 +330,8 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 		reason: 'import + preview_url: fetches and parses a page',
 	},
 	'tools/tool_import_dedalo_csv/server/index.ts': {
-		count: 1,
-		reason: 'SEC7-039: get_csv_files aborts CSV worker parsing when caller disconnects',
+		count: 3,
+		reason: 'SEC7-039: get_csv_files, validate_files, and import_files readCsvRows abort CSV worker parsing when caller disconnects (read-only parse before any writes)',
 	},
 };
 

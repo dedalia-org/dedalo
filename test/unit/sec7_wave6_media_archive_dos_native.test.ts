@@ -310,7 +310,8 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 		expect(marc).toContain('MAX_MARC_FILES_DATA = 64');
 		expect(marc).toContain('!Array.isArray(o.files_data)');
 		expect(zotero).toContain('MAX_ZOTERO_FILES_DATA = 64');
-		expect(zotero).toContain('!Array.isArray(o.files_data)');
+		expect(zotero).toContain('parseZoteroFilesData(o.files_data)');
+		expect(zotero).toContain('!Array.isArray(raw)');
 		expect(csv).toContain('acquireCsvWorkerSlot');
 		expect(csv).toContain('ctx.clientSignal ?? ctx.signal');
 	});
