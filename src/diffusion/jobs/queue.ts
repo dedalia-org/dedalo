@@ -794,11 +794,19 @@ const ADMIN_REQUEUE_ATTEMPT_BUDGET = 3;
 export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow | null> {
 	await ensureDiffusionJobTables();
 	const eligible = (await sql.unsafe(
-		`SELECT spec->>'diffusion_element_tipo' AS element, spec->>'section_tipo' AS section
+		`SELECT owner_user_id,
+		        spec->>'diffusion_element_tipo' AS element,
+		        spec->>'section_tipo' AS section,
+		        (spec->'options'->>'skip_publication_state_check') = 'true' AS skip_check
 		 FROM "${DIFFUSION_JOBS_TABLE}"
 		 WHERE job_id = $1 AND state IN ('failed','cancelled','interrupted')`,
 		[jobId],
-	)) as { element: string | null; section: string | null }[];
+	)) as {
+		owner_user_id: number;
+		element: string | null;
+		section: string | null;
+		skip_check: boolean | null;
+	}[];
 	const target = eligible[0];
 	if (target === undefined) return null;
 	// A spec naming NO element is MALFORMED, not unguarded (re-review LOW-3): no
@@ -811,6 +819,22 @@ export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow
 		});
 	}
 	await assertPublishableElement(target.element);
+	// SEC7-051: a job carrying skip_publication_state_check may only be requeued
+	// while its owner is still active AND global admin (never reviving a demoted
+	// or deactivated admin's bypass flag).
+	if (target.skip_check === true) {
+		const { resolveLivePrincipal } = await import('../../core/security/live_principal.ts');
+		const owner =
+			target.owner_user_id === -1
+				? await (await import('../../core/security/permissions.ts')).resolvePrincipal(-1)
+				: await resolveLivePrincipal(target.owner_user_id, 'diffusion.requeue');
+		if (!owner.isGlobalAdmin) {
+			throw new DedaloError('perm.denied', {
+				message: `requeue: job ${jobId} requests skip_publication_state_check, but owner ${target.owner_user_id} is no longer global admin`,
+				coordinates: { job_id: jobId, user_id: target.owner_user_id },
+			});
+		}
+	}
 	let rows: unknown;
 	try {
 		rows = await sql.unsafe(

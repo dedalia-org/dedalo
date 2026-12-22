@@ -453,8 +453,8 @@ export async function replayTargetLedgers(
 	ledgers: readonly TargetLedger[],
 	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
 	stillPresent: (sectionTipo: string, sectionIds: number[]) => Promise<Set<string>>,
-): Promise<void> {
-	if (ledgers.length === 0) return;
+): Promise<{ replayed: true } | { replayed: false; error: string }> {
+	if (ledgers.length === 0) return { replayed: true };
 	const removals = ledgers.filter((ledger) => ledger.kind === 'removal');
 	const publications = ledgers.filter((ledger) => ledger.kind === 'publication');
 	const pending = removals.reduce((sum, ledger) => sum + ledger.pending.length, 0);
@@ -473,10 +473,16 @@ export async function replayTargetLedgers(
 				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
 			}
 		});
-		if (!outcome.acquired)
-			console.error(`[diffusion runner] ${lost}: the target fence was not acquired`);
+		if (!outcome.acquired) {
+			const msg = `${lost}: the target fence was not acquired`;
+			console.error(`[diffusion runner] ${msg}`);
+			return { replayed: false, error: msg };
+		}
+		return { replayed: true };
 	} catch (error) {
+		const msg = `${lost}: replay failed`;
 		console.error(`[diffusion runner] ${lost}:`, error);
+		return { replayed: false, error: msg };
 	}
 }
 
@@ -677,10 +683,40 @@ async function runPublicationJob(
 		// their projects filter (a non-admin publishes only in-scope records). Only
 		// a concrete user (real id, or superuser -1 = unscoped) is resolved; a
 		// system/unknown owner (id <= 0 and not -1) stays unscoped as before.
-		const { resolvePrincipal } = await import('../core/security/permissions.ts');
+		const { getPermissions, resolvePrincipal } = await import('../core/security/permissions.ts');
+		const { resolveLivePrincipal } = await import('../core/security/live_principal.ts');
 		const ownerId = job.owner_user_id;
 		const ownerPrincipal =
-			ownerId === -1 || ownerId > 0 ? await resolvePrincipal(ownerId) : undefined;
+			ownerId === -1
+				? await resolvePrincipal(-1)
+				: ownerId > 0
+					? await resolveLivePrincipal(ownerId, 'diffusion.runner')
+					: undefined;
+		// SEC7-001 / SEC7-051: re-verify live section grant AND global-admin
+		// status for skip_publication_state_check at execution time — a demoted,
+		// revoked, or deactivated owner must never run a queued/requeued job.
+		if (ownerPrincipal !== undefined) {
+			const primaryGrant = await getPermissions(
+				ownerPrincipal,
+				job.spec.section_tipo,
+				job.spec.section_tipo,
+			);
+			if (primaryGrant < 1) {
+				throw new DedaloError('perm.denied', {
+					message: `diffusion.runner: owner ${ownerId} no longer holds read grant on ${job.spec.section_tipo}`,
+					coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
+				});
+			}
+			if (options.skip_publication_state_check === true && !ownerPrincipal.isGlobalAdmin) {
+				throw new DedaloError('perm.denied', {
+					message: `diffusion.runner: owner ${ownerId} is no longer global admin; refusing skip_publication_state_check`,
+					coordinates: { user_id: ownerId, section_tipo: job.spec.section_tipo },
+				});
+			}
+		}
+		const skipPublicationStateCheck =
+			options.skip_publication_state_check === true &&
+			(ownerPrincipal === undefined || ownerPrincipal.isGlobalAdmin);
 		const batches = resolvePublication(plan, {
 			sectionTipo: job.spec.section_tipo,
 			// Sanitized at enqueue (sanitizeClientSqo) — stored as plain jsonb,
@@ -689,7 +725,7 @@ async function runPublicationJob(
 			runStartedAt,
 			afterSectionId,
 			batchSize: batchRecords(),
-			skipPublicationStateCheck: options.skip_publication_state_check === true,
+			skipPublicationStateCheck,
 			maxLevels: Number(options.levels) > 0 ? Number(options.levels) : undefined,
 			principal: ownerPrincipal,
 			...(resume !== undefined ? { resume } : {}),
@@ -757,26 +793,51 @@ async function runPublicationJob(
 							rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
 					}
 				}
+				// Ensure withdrawn/vanished ids are never written in the same batch.
+				const unpublishSet = new Set(unpublishIds.map(String));
+				if (unpublishSet.size > 0) {
+					rows = rows.filter((row) => !unpublishSet.has(String(row.sectionId)));
+				}
 				// rdf: one document per published record (ResolvedBatch.graphs), the
-				// same vanished-record filter as rows.
+				// same vanished/unpublish filter as rows.
 				const documents = (batch.graphs ?? []).filter(
-					(document) => !vanished.has(String(document.sectionId)),
+					(document) =>
+						!vanished.has(String(document.sectionId)) &&
+						!unpublishSet.has(String(document.sectionId)),
 				);
 				if (documents.length > 0 && session.writeGraphs === undefined) {
 					throw new DedaloError('internal.invariant', {
 						message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
 					});
 				}
+				// SEC7-001 / SEC7-004 / SEC7-010: RETRACTIONS FIRST!
+				// Withdrawals/deletions MUST execute and enter `survivors` strictly
+				// BEFORE writeRows/writeGraphs so a sibling row's publish failure
+				// (e.g. errno 1406/1264/1366) can never leave withdrawn records live
+				// with zero durable dd1758 unpublish_pending debt.
+				if (unpublishIds.length > 0) {
+					await removeOrLedgerDebt(session, batch.section, unpublishIds, {
+						elementTipo: job.spec.diffusion_element_tipo,
+						userId: job.owner_user_id,
+						errorLines: batchErrorLines,
+						survivors,
+					});
+				}
 				// THE PUBLICATION LEDGER of what the target holds (PublicationLedger). Its
-				// debt bound is read BEFORE the target is touched, under the lock: debt
-				// written after it is never this publication's to settle (review round 2 #2).
+				// debt bound is read right BEFORE writes touch the target (and after
+				// unpublishIds above settled), under the lock: debt written after it is
+				// never this publication's to settle (review round 2 #2).
 				const publication: PublicationLedger = {
 					kind: 'publication',
 					sectionTipo: batch.section.sectionTipo,
 					elementTipo: job.spec.diffusion_element_tipo,
 					userId: job.owner_user_id,
 					published: publishing
-						.filter((record) => !vanished.has(String(record.sectionId)))
+						.filter(
+							(record) =>
+								!vanished.has(String(record.sectionId)) &&
+								!unpublishSet.has(String(record.sectionId)),
+						)
 						.map((record) => Number(record.sectionId)),
 					logged: isPrimary,
 					debtUpTo: 0,
@@ -804,17 +865,9 @@ async function runPublicationJob(
 						if (session.writeGraphs !== undefined)
 							await session.writeGraphs(batch.section, documents);
 					});
-				// What the target now holds is kept BEFORE anything else can fail (the
-				// removal below included): a unit that cannot commit replays it.
+				// What the target now holds is kept BEFORE anything else can fail:
+				// a unit that cannot commit replays it.
 				if (publication.published.length > 0) survivors.push(publication);
-				if (unpublishIds.length > 0) {
-					await removeOrLedgerDebt(session, batch.section, unpublishIds, {
-						elementTipo: job.spec.diffusion_element_tipo,
-						userId: job.owner_user_id,
-						errorLines: batchErrorLines,
-						survivors,
-					});
-				}
 				// ── TARGET LEDGER ── the dd1758 rows of what the target phase COMMITTED
 				// (MariaDB autocommit, files) — the ledger follows the target (owner,
 				// 2026-12-13): written BEFORE the savepoint below, so a failing tail never
@@ -896,7 +949,7 @@ async function runPublicationJob(
 			}).catch(async (error: unknown) => {
 				trackErrors(batchErrorLines); // the runner is alive to tell them: `[]` means none
 				// No shouldStop: a cancel must not drop the ledger of what the target already holds.
-				await replayTargetLedgers(
+				const replay = await replayTargetLedgers(
 					survivors,
 					(work) => withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
 					async (sectionTipo, sectionIds) => {
@@ -906,6 +959,7 @@ async function runPublicationJob(
 							: existingSectionIds(table, sectionTipo, sectionIds);
 					},
 				);
+				if (!replay.replayed) trackError(replay.error);
 				throw error;
 			});
 			if (tailFailure !== null) {

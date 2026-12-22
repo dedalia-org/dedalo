@@ -185,6 +185,7 @@ export async function diffusionControlGetValue(): Promise<WidgetResponse> {
 		target_db_user_configured: (readEnv('DEDALO_DIFFUSION_DB_USER') ?? '') !== '',
 		formats: [...writers.WRITER_REGISTRY.keys()],
 	};
+	const { currentPrincipal } = await import('../../security/request_context.ts');
 	return {
 		data: {
 			engine: info.buildEngineAdvisory(true),
@@ -201,7 +202,7 @@ export async function diffusionControlGetValue(): Promise<WidgetResponse> {
 			// wire key unchanged; the local const is `configSummary` so it cannot be
 			// confused with the engine `config` object it now reads from.
 			config: configSummary,
-			is_admin: true, // the dispatch gate already enforced global admin
+			is_admin: currentPrincipal()?.isGlobalAdmin === true,
 		},
 	};
 }
@@ -227,6 +228,19 @@ async function diffusionRequeueJob(options: Record<string, unknown>): Promise<Wi
 		throw new DedaloError('diffusion.invalid_job_id');
 	}
 	const { queue, scheduler } = await diffusionModules();
+	// SEC7-051: non-admin maintenance operators (e.g. developers with dd88=2)
+	// may not requeue a privileged skip_publication_state_check job.
+	const existing = await queue.getJobById(jobId);
+	const opts = existing?.spec?.options as { skip_publication_state_check?: unknown } | undefined;
+	if (opts?.skip_publication_state_check === true) {
+		const { currentPrincipal } = await import('../../security/request_context.ts');
+		if (currentPrincipal()?.isGlobalAdmin !== true) {
+			throw new DedaloError('perm.denied', {
+				message: 'Only a global admin may requeue a job with skip_publication_state_check',
+				coordinates: { job_id: jobId },
+			});
+		}
+	}
 	const job = await queue.requeueTerminalJob(jobId);
 	if (job === null) {
 		throw new DedaloError('diffusion.not_requeueable', { coordinates: { job_id: jobId } });
