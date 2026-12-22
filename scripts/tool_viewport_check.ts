@@ -58,7 +58,13 @@ import {
 	resolveSuiteDatabase,
 	startClientTestServer,
 } from './client_test_server.ts';
-import { guardDialogs, onConsoleError, onPageError } from './lib/browser_probe.ts';
+import {
+	guardDialogs,
+	onConsoleError,
+	onPageError,
+	openSettled,
+	settle,
+} from './lib/browser_probe.ts';
 import { judgePhone, PHONE_DEVICE } from './lib/phone_judge.ts';
 
 const args = Bun.argv.slice(2);
@@ -210,7 +216,7 @@ try {
 		await page.emulate(PHONE_DEVICE);
 		// `a|b|c`: visit each in turn (a user's path), report the last
 		for (const q of overflowQuery.split('|')) {
-			await page.goto(pageUrl(q), { waitUntil: 'networkidle0', timeout: 60_000 });
+			await openSettled(page, pageUrl(q));
 			await new Promise((r) => setTimeout(r, 1500));
 		}
 		const report = await page.evaluate((vw: number) => {
@@ -262,10 +268,7 @@ try {
 			mode === 'list'
 				? `tipo=${sectionTipo}&mode=list`
 				: `tipo=${sectionTipo}&section_id=${sectionId}&mode=edit`;
-		await page.goto(`${server.origin}/dedalo/core/page/?${query}&menu=false`, {
-			waitUntil: 'networkidle0',
-			timeout: 60_000,
-		});
+		await openSettled(page, `${server.origin}/dedalo/core/page/?${query}&menu=false`);
 		await new Promise((r) => setTimeout(r, 2000));
 		const found = await page.evaluate(async () => {
 			const spec = '/dedalo/core/common/js/instances.js';
@@ -358,7 +361,8 @@ try {
 			if (toolPage !== opener) {
 				watch(toolPage, 'tool window');
 				await toolPage.emulate(PHONE_DEVICE);
-				await toolPage.reload({ waitUntil: 'networkidle0', timeout: 45_000 });
+				await toolPage.reload({ waitUntil: 'load', timeout: 45_000 });
+				await settle(toolPage);
 			}
 			const root = opened.root ?? `.wrapper_tool.${tool} > .content_data`;
 			await toolPage.waitForSelector(root, { timeout: 30_000 });
@@ -585,7 +589,7 @@ async function openProbe(
 	const kind = probe.kind ?? 'context';
 
 	if (probe.kind === 'click') {
-		await page.goto(pageUrl(probe.url), { waitUntil: 'networkidle0', timeout: 60_000 });
+		await openSettled(page, pageUrl(probe.url));
 		for (const selector of probe.clicks) {
 			await page.waitForSelector(selector, { visible: true, timeout: 20_000 });
 			try {
@@ -611,7 +615,7 @@ async function openProbe(
 	}
 
 	if (probe.kind === 'module') {
-		await page.goto(pageUrl(probe.url), { waitUntil: 'networkidle0', timeout: 60_000 });
+		await openSettled(page, pageUrl(probe.url));
 		const result = await page.evaluate(
 			async (spec: string, fn: string) => {
 				const mod = (await import(spec)) as Record<string, () => Promise<unknown>>;
@@ -631,7 +635,7 @@ async function openProbe(
 	}
 
 	if (probe.kind === 'method') {
-		await page.goto(pageUrl(probe.url), { waitUntil: 'networkidle0', timeout: 60_000 });
+		await openSettled(page, pageUrl(probe.url));
 		const result = await page.evaluate(
 			async (model: string, method: string) => {
 				const spec = '/dedalo/core/common/js/instances.js';
@@ -686,10 +690,7 @@ async function openProbe(
 		// `start` reroutes a section_tool URL (dd_core_api/start.ts): the page element
 		// becomes the TARGET section and carries config.tool_context — so the
 		// live instance is the target section, found by that config below.
-		await page.goto(pageUrl(`tipo=${probe.section_tool}&mode=list&menu=false`), {
-			waitUntil: 'networkidle0',
-			timeout: 60_000,
-		});
+		await openSettled(page, pageUrl(`tipo=${probe.section_tool}&mode=list&menu=false`));
 		url = '';
 		find = {
 			tipo: probe.section_tool,
@@ -718,8 +719,7 @@ async function openProbe(
 			via: kind,
 		};
 	}
-	if (url !== '')
-		await page.goto(pageUrl(`${url}&menu=false`), { waitUntil: 'networkidle0', timeout: 60_000 });
+	if (url !== '') await openSettled(page, pageUrl(`${url}&menu=false`));
 
 	// Components build lazily as they enter the viewport (when_in_viewport),
 	// and a phone form is tall: scroll the way a user would until the caller

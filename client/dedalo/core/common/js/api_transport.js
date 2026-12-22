@@ -47,6 +47,9 @@ export const check_health = async (health_url) => {
 		const url		= health_url + (health_url.includes('?') ? '&' : '?') + 'time=' + Date.now() + Math.floor(Math.random() * 1000)
 		const response	= await fetch(url, {method:'GET', cache:'no-cache'})
 		if (response.ok) {
+			// only the status matters: Chrome never finishes a `no-store` response
+			// whose body nobody reads or cancels
+			response.body?.cancel().catch(() => {})
 			return true
 		}
 		// ALIVE BUT NOT READY (update audit 2026-10-29, U-01/U-04): a server whose

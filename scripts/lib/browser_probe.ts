@@ -118,3 +118,12 @@ export function watchApiFailures(page: Page, origin: string): ApiFailureLog {
 export async function settle(page: Page, idleMs = 500, timeoutMs = 20_000): Promise<void> {
 	await page.waitForNetworkIdle({ idleTime: idleMs, timeout: timeoutMs }).catch(() => {});
 }
+
+/**
+ * Open a page and let it settle. Not `networkidle0`: Chrome never finishes a `no-store`
+ * response nobody reads (a missing media file's 404), and one of those failed the page.
+ */
+export async function openSettled(page: Page, url: string): Promise<void> {
+	await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
+	await settle(page);
+}

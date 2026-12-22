@@ -26,7 +26,7 @@ import {
 	startClientTestServer,
 	suiteServerPaths,
 } from './client_test_server.ts';
-import { guardDialogs, onConsoleError, onPageError } from './lib/browser_probe.ts';
+import { guardDialogs, onConsoleError, onPageError, openSettled } from './lib/browser_probe.ts';
 import { judgePhone, PHONE_DEVICE } from './lib/phone_judge.ts';
 
 const args = Bun.argv.slice(2);
@@ -88,10 +88,7 @@ async function runCase(
 			await page.waitForNetworkIdle({ idleTime: 500, timeout: 20_000 }).catch(() => {});
 			await new Promise((r) => setTimeout(r, 700));
 		};
-		await page.goto(`${server.origin}/dedalo/core/page/?${page_case.url}`, {
-			waitUntil: 'networkidle0',
-			timeout: 60_000,
-		});
+		await openSettled(page, `${server.origin}/dedalo/core/page/?${page_case.url}`);
 		// components build as they enter the viewport: scroll through like a user
 		await page.evaluate(async () => {
 			for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < 60; i++) {

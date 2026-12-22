@@ -332,3 +332,24 @@ describe('abort while the body is arriving', () => {
 		}
 	});
 });
+
+describe('check_health', () => {
+	test('releases the body it does not read (an unread no-store response never finishes in Chrome)', async () => {
+		const { check_health } = (await import(TRANSPORT_PATH)) as {
+			check_health: (url: string) => Promise<boolean>;
+		};
+		let cancelled = false;
+		const body = new ReadableStream({
+			cancel() {
+				cancelled = true;
+			},
+		});
+		globals.fetch = () => Promise.resolve(new Response(body, { status: 200 }));
+		try {
+			expect(await check_health('/health')).toBe(true);
+			expect(cancelled).toBe(true);
+		} finally {
+			globals.fetch = stub_fetch;
+		}
+	});
+});
