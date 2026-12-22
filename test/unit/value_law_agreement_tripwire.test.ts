@@ -251,9 +251,11 @@ describe('DATA-14 — the `monovalue` facet IS the PHP registry, and the only co
 		}
 		// and the write engine consults it on BOTH branches: the insert branch
 		// (PHP's) and applyUpdate (the WC-2026-08-08 extension)
-		const save = `${code('src/core/section/record/save_component.ts')}\n${code('src/core/section/record/save_delta.ts')}`;
-		expect(save).toMatch(/if \(monovalue\) \{[\s\S]*?hasReplacingInserts = true;/);
-		expect(save).toMatch(/applyUpdate\([^;]*\bmonovalue\b[^;]*\)/);
+		const save = code('src/core/section/record/save_delta.ts');
+		expect(save).toMatch(
+			/if \(ports\.isMonovalueModel\(unit\.model\)\) \{[\s\S]*?hasReplacingInserts = true;/,
+		);
+		expect(save).toMatch(/applyUpdate\([\s\S]*?ports\.isMonovalueModel\(unit\.model\)[\s\S]*?\)/);
 	});
 });
 
