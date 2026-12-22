@@ -58,6 +58,7 @@ import { dirname, join } from 'node:path';
 import { draftServesV1 } from '../../../publication/host_agent/src/provision/init/draft.ts';
 import { config } from '../../config/config.ts';
 import { projectRoot } from '../../config/env.ts';
+import { isJsonObject } from '../concepts/guards.ts';
 import { resolveCodeBackupRoot } from '../update/code_update.ts';
 import { INSTALLED_DIGEST } from '../update/install_stamp.ts';
 import {
@@ -672,16 +673,12 @@ const SIDECAR_TEXT_KEYS = [
 	'built_at',
 ] as const;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function hasValidSidecarHeader(rec: Record<string, unknown>): boolean {
 	return rec.version === 1 && typeof rec.size === 'number' && Number.isFinite(rec.size);
 }
 
 function isSidecar(value: unknown): value is Sidecar {
-	if (!isPlainRecord(value) || !hasValidSidecarHeader(value)) return false;
+	if (!isJsonObject(value) || !hasValidSidecarHeader(value)) return false;
 	return (
 		SIDECAR_TEXT_KEYS.every((key) => typeof value[key] === 'string') &&
 		SHA256_HEX.test(value.sha256 as string)
