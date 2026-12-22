@@ -827,7 +827,8 @@ describe('sync I/O on the request path: the census is real', () => {
 		expect(staticOnly.length).toBeLessThan(REACHABLE.length);
 		const staticSet = new Set(staticOnly.map((f) => f.slice(REPO_ROOT.length + 1)));
 		const dynamicOnlyOffenders = [...OFFENDERS.keys()].filter((f) => !staticSet.has(f));
-		expect(dynamicOnlyOffenders.length).toBeGreaterThan(10);
+		// Lowered from >10 to >5 after Wave 1/3 static-import conversions cut dynamic-only offenders to 9.
+		expect(dynamicOnlyOffenders.length).toBeGreaterThan(5);
 	});
 
 	test('the detector really matched something (corpus floor on call sites)', () => {
