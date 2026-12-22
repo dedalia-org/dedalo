@@ -166,7 +166,9 @@ export const CSV_WORKER_TIMEOUT_MS = 30_000;
 let activeCsvWorkersGlobal = 0;
 const activeCsvWorkersByUser = new Map<number, number>();
 
-function acquireCsvWorkerSlot(userId: number): () => void {
+type CsvWorkerRelease = () => void;
+
+function acquireCsvWorkerSlot(userId: number): CsvWorkerRelease {
 	const userActive = activeCsvWorkersByUser.get(userId) ?? 0;
 	if (userActive >= MAX_CSV_WORKERS_PER_USER || activeCsvWorkersGlobal >= MAX_CSV_WORKERS_GLOBAL) {
 		throw new DedaloError('rate.limited', {
@@ -363,7 +365,10 @@ async function foreignColumnErrors(
 	known?: ReadonlySet<string>,
 ): Promise<string[]> {
 	const mapped = plannedColumnsOf(columns);
-	const foreign = known ?? (await foreignColumnTipos(columns, sectionTipo, principal));
+	let foreign = known;
+	if (foreign === undefined) {
+		foreign = await foreignColumnTipos(columns, sectionTipo, principal);
+	}
 	return mapped
 		.filter((column) => foreign.has(column.tipo))
 		.map(

@@ -520,27 +520,47 @@ export async function sourceComponentLevel(
 	const sectionId = source.section_id as number | string | null | undefined;
 	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const effectiveTipo = await resolveDataTipo(source.tipo);
-	// SEC7-095: bind ALL component_dataframe slots (not only fixed dd560) to their
-	// main component's read grant when paired (or everyMain when unpaired).
-	const { getModelByTipo } = await import('../ontology/resolver.ts');
-	const isDataframe =
-		isFixedDataframeSlot(effectiveTipo) || (await getModelByTipo(effectiveTipo)) === 'component_dataframe';
-	if (!isDataframe) {
-		return getRecordComponentPermission(principal, source.section_tipo, effectiveTipo, sectionId);
+	// SEC7-095: bind ALL component_dataframe slots to their main component's read grant.
+	// Fixed dataframe slots use boundedFrameLevel (validating modelDeclaresFixedSlot);
+	// non-fixed component_dataframe slots cap their own grant by their paired main's grant
+	// when a complete caller_dataframe pairing is supplied (without rejecting valid
+	// non-fixed pairings that don't satisfy modelDeclaresFixedSlot).
+	const pairing = dataframePairingOf(
+		source.caller_dataframe as { main_component_tipo?: unknown; id_key?: unknown } | null,
+	);
+	const parsed = parseRecordId(sectionId);
+	const parsedSectionId = parsed.kind === 'id' ? parsed.id : null;
+	if (!isFixedDataframeSlot(effectiveTipo)) {
+		const ownLevel = await getRecordComponentPermission(
+			principal,
+			source.section_tipo,
+			effectiveTipo,
+			sectionId,
+		);
+		const { getModelByTipo } = await import('../ontology/resolver.ts');
+		if ((await getModelByTipo(effectiveTipo)) !== 'component_dataframe') {
+			return ownLevel;
+		}
+		if (pairing !== null && isTipoSpelling(pairing.main_component_tipo)) {
+			const mainLevel = await getRecordComponentPermission(
+				principal,
+				source.section_tipo,
+				pairing.main_component_tipo,
+				parsedSectionId,
+			);
+			return Math.min(ownLevel, mainLevel);
+		}
+		return ownLevel;
 	}
 	// Only a COMPLETE pairing (main + id_key >= 1 — the read's own gate,
 	// callerDataframePairing) narrows the read to ONE main's frames; anything
 	// less serves the whole slot, every main's frames, so every main bounds it.
-	const pairing = dataframePairingOf(
-		source.caller_dataframe as { main_component_tipo?: unknown; id_key?: unknown } | null,
-	);
 	const frameOf: FrameOf =
 		pairing === null ? { everyMain: true } : { mainTipo: pairing.main_component_tipo };
-	const parsed = parseRecordId(sectionId);
 	const target: Target = {
 		sectionTipo: source.section_tipo,
 		componentTipo: source.tipo,
-		sectionId: parsed.kind === 'id' ? parsed.id : null,
+		sectionId: parsedSectionId,
 	};
 	return boundedFrameLevel(principal, target, { frameOf, door });
 }

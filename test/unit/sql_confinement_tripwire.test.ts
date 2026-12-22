@@ -1680,7 +1680,7 @@ const UNBRANDED_TABLE_HOLES_BANK: Readonly<Record<string, number>> = {
 	'src/core/area_maintenance/widgets/export_hierarchy.ts': 1,
 	'src/core/area_maintenance/widgets/sequences_status.ts': 2,
 	'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts': 1,
-	'src/core/db/db_assets.ts': 18,
+	'src/core/db/db_assets.ts': 16,
 	'src/core/db/explicit_id_guard.ts': 1,
 	'src/core/db/matrix_write.ts': 7,
 	'src/core/db/record_generation.ts': 3,

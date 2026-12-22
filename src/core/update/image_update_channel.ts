@@ -54,17 +54,14 @@
 import { randomUUID } from 'node:crypto';
 import {
 	chmodSync,
-	closeSync,
 	constants as FS,
 	existsSync,
 	linkSync,
 	mkdirSync,
-	openSync,
 	renameSync,
-	statSync,
 	unlinkSync,
 } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { privateDir, processEnvValue } from '../../config/env.ts';
 import { isJsonObject } from '../concepts/guards.ts';
@@ -562,21 +559,21 @@ export type WriteRequestResult =
 const CHANNEL_LOCK_FILE = 'channel.lock';
 const CHANNEL_LOCK_STALE_MS = 60_000;
 
-/** SEC7-223: coordinate writeRequest() and claimRequest() with an O_EXCL lockfile. */
+/** SEC7-223: coordinate writeRequest() and claimRequest() with an O_EXCL lockfile (async fs). */
 async function withChannelLock<T>(dir: string, fn: () => Promise<T>): Promise<T | 'busy'> {
-	mkdirSync(dir, { recursive: true, mode: IMAGE_UPDATE_DIR_MODE });
+	await mkdir(dir, { recursive: true, mode: IMAGE_UPDATE_DIR_MODE });
 	const lockPath = join(dir, CHANNEL_LOCK_FILE);
-	let fd: number | null = null;
+	let handle: Awaited<ReturnType<typeof open>> | null = null;
 	for (let attempt = 0; attempt < 20; attempt++) {
 		try {
-			fd = openSync(lockPath, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+			handle = await open(lockPath, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
 			break;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 			if (attempt === 0) {
 				try {
-					if (Date.now() - statSync(lockPath).mtimeMs > CHANNEL_LOCK_STALE_MS) {
-						unlinkSync(lockPath);
+					if (Date.now() - (await stat(lockPath)).mtimeMs > CHANNEL_LOCK_STALE_MS) {
+						await unlink(lockPath);
 						continue;
 					}
 				} catch {
@@ -586,13 +583,13 @@ async function withChannelLock<T>(dir: string, fn: () => Promise<T>): Promise<T 
 			await Bun.sleep(25);
 		}
 	}
-	if (fd === null) return 'busy';
+	if (handle === null) return 'busy';
 	try {
 		return await fn();
 	} finally {
-		closeSync(fd);
+		await handle.close();
 		try {
-			unlinkSync(lockPath);
+			await unlink(lockPath);
 		} catch {
 			// already removed
 		}

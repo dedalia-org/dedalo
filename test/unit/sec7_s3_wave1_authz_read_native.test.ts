@@ -155,7 +155,7 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 
 	test('SEC7-095: non-fixed component_dataframe direct get_data binds main-component grant', () => {
 		const wd = read('src/core/security/write_door.ts');
-		expect(wd).toContain("await getModelByTipo(source.tipo)) === 'component_dataframe'");
+		expect(wd).toContain("await getModelByTipo(effectiveTipo)) !== 'component_dataframe'");
 
 		const rd = read('src/core/section/read.ts');
 		expect(rd).toContain('SEC7-095: unpaired non-fixed dataframe direct reads');

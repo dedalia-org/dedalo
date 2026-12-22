@@ -647,9 +647,10 @@ async function expandRelationTargets(
 				if (!(await opts.frontier.crossRecord(targetSection, targetId as number | string, reads))) {
 					continue;
 				}
-			} else if (typeof targetSection === 'string' && targetId !== undefined) {
+			} else if (!existenceOnly && typeof targetSection === 'string' && targetId !== undefined) {
 				// SEC7-089: interactive callers without an explicit export frontier
-				// still enforce target section read grant and record scope.
+				// still enforce target section read grant and record scope for content reads.
+				// Existence-only pointers (T0-9 D6) emit section name + section_id only, zero content.
 				const { currentPrincipal } = await import('../security/request_context.ts');
 				const principal = currentPrincipal();
 				if (principal !== undefined) {
