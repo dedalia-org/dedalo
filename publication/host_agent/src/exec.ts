@@ -39,14 +39,11 @@ import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
 import { PUBLICATION_API_DIR } from './instance/roots';
 import { mediaChain } from './media/web_access';
-import { rootProgramProblem } from './provision/root_program';
-// TYPE-ONLY (erased): exec.ts is in the ROOT-run closures (host_map_main.ts, audit_rotate_main.ts;
-// MAP_RENDERER_FILES / AUDIT_ROTATOR_FILES pin them), so it value-imports no new module.
-import type { PathEntry, SocketOwnership } from './releases/listeners';
 import type {
   AccessRequest,
   AdminProvisionRequest,
   ExecResult,
+  FapolicydExec,
   GrantsRequest,
   InitExec,
   PairInvocation,
@@ -54,7 +51,6 @@ import type {
   PublicProbeRequest,
   RestoreconTarget,
   SemanageKind,
-  FapolicydExec,
 } from './provision/exec_contract';
 import {
   APACHE_MODULES,
@@ -97,29 +93,33 @@ import {
 import {
   ABSOLUTE_PATH_PATTERN,
   APACHE_DUMP_CANDIDATES,
-  dedicatedEngineGroup,
   DOMAIN_PATTERN,
+  dedicatedEngineGroup,
   ENGINE_GROUP_SUFFIX,
   FAGENRULES,
   FAPOLICYD_CLI,
   FAPOLICYD_UNIT,
   FPM_BIN_PATTERN,
   HOST_MAP_UNIT,
-  RULES_UNIT_PREFIX,
+  INSTANCE_PATTERN,
+  isBackendHttpd,
+  isConfigtestBinary,
   PHP_CLI_PATTERN,
+  RULES_UNIT_PREFIX,
   UNIT_NAME_PATTERN,
   UNIX_NAME_PATTERN,
   V2_SCRATCH_SLOT_PATTERN,
   V2_SCRATCH_SLOTS,
   V2_SCRATCH_TEMPLATE_SUFFIX,
-  INSTANCE_PATTERN,
   v2ScratchSocket,
   v2SocketGroup,
   WEB_CONFIGTEST_CANDIDATES,
   WEB_SERVER_ACCOUNTS,
-  isBackendHttpd,
-  isConfigtestBinary,
 } from './provision/layout';
+import { rootProgramProblem } from './provision/root_program';
+// TYPE-ONLY (erased): exec.ts is in the ROOT-run closures (host_map_main.ts, audit_rotate_main.ts;
+// MAP_RENDERER_FILES / AUDIT_ROTATOR_FILES pin them), so it value-imports no new module.
+import type { PathEntry, SocketOwnership } from './releases/listeners';
 
 /** The contracts are src/provision/exec_contract.ts's (zero-dependency); re-exported for the existing importers. */
 export type { ExecResult, FapolicydExec, InitExec, PairInvocation, ProvisionExec, RestoreconTarget, SemanageKind };
@@ -233,7 +233,7 @@ export const GETFACL = '/usr/bin/getfacl';
 export const SUDO = '/usr/bin/sudo';
 export const SYSTEMCTL = '/usr/bin/systemctl';
 /** THE one definition lives in src/provision/layout.ts (the provisioner's trust check and sudoers rule name it). */
-export { V2_SCRATCH_TEMPLATE_SUFFIX, WEB_CONFIGTEST_CANDIDATES, isConfigtestBinary };
+export { isConfigtestBinary, V2_SCRATCH_TEMPLATE_SUFFIX, WEB_CONFIGTEST_CANDIDATES };
 
 export const CHILD_PATH = '/usr/local/bin:/usr/bin:/bin';
 export const COMMAND_TIMEOUT_MS = 60_000;

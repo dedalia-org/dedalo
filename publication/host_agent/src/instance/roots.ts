@@ -34,7 +34,7 @@
  * independent record.
  */
 
-import { closeSync, constants as FS, existsSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, constants as FS, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { AgentConfig } from '../config';
 

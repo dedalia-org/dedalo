@@ -37,20 +37,20 @@
  */
 import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { provisionExec } from '../exec';
 import type { ProvisionIo } from './apply';
 import { apply, hostIo, lockHostProvision, observeHost, writeAtomic } from './apply';
-import { provisionExec } from '../exec';
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
-import type { AgentLayout } from './layout';
-import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
-import type { LockHandle, LockMode } from './lock';
-import { INIT_BASE, LockBusy, LockRefused, acquireInstanceLockSync, describeHolder } from './lock';
 import { STAGE_DIR_NAME } from './init/constants';
 import { credentialArgument } from './init/report';
 import { runInit } from './init/run';
+import type { AgentLayout } from './layout';
+import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
+import type { LockHandle, LockMode } from './lock';
+import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, LockRefused } from './lock';
 import type { Action, EntryType, HostState, PathFacts } from './plan';
-import { PlanRefused, ancestorsBelow, describe, plan, planReport, renderAll, trustProblem } from './plan';
+import { ancestorsBelow, describe, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
 import { DeclarationError, parseDeclaration } from './schema';
 import type { Sibling, SiblingIds } from './siblings';

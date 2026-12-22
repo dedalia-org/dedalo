@@ -34,7 +34,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { constants as FS, existsSync, lstatSync, readdirSync, readlinkSync } from 'node:fs';
+import { existsSync, constants as FS, lstatSync, readdirSync, readlinkSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../config';

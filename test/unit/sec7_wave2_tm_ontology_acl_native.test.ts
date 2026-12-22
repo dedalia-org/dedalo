@@ -14,11 +14,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { findInverseReferenceWindowBounded } from '../../src/core/search/search_related.ts';
 import {
 	type Principal,
 	resolveOwnUserRecordPermission,
 } from '../../src/core/security/permissions.ts';
+import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 
 const REPO_ROOT = join(import.meta.dir, '../..');
 
@@ -75,14 +78,37 @@ describe('SEC7 Wave 2 — Time Machine, self-record, ontology delete, and hub of
 		expect(dd).toContain('if (!ONTOLOGY_MAIN_SECTIONS.has(request.sectionTipo)) return false;');
 	});
 
-	test('SEC7-022: tool_hierarchy refuses non-admin force_to_create or unowned TLD claim', () => {
-		const th = readFileSync(
-			join(REPO_ROOT, 'tools/tool_hierarchy/server/tool_hierarchy.ts'),
-			'utf8',
-		);
-		expect(th).toContain('if (!context.principal.isGlobalAdmin)');
-		expect(th).toContain('if (forceToCreate || !verdict.allowed)');
-	});
+	test.if(DB_READY)(
+		'SEC7-022: tool_hierarchy refuses non-admin force_to_create or unowned TLD claim',
+		async () => {
+			const editor = makePrincipal(999_999_942, false);
+			const refused = await toolHierarchyGenerateVirtualSection({
+				principal: editor,
+				userId: editor.userId,
+				options: {
+					section_tipo: 'hierarchy1',
+					section_id: 999_999_942,
+					force_to_create: true,
+				},
+				background: false,
+			} as never).catch((error: unknown) => error);
+			expect(refused).toBeInstanceOf(DedaloError);
+			expect((refused as DedaloError).code).toBe('perm.denied');
+
+			const refusedUnowned = await toolHierarchyGenerateVirtualSection({
+				principal: editor,
+				userId: editor.userId,
+				options: {
+					section_tipo: 'hierarchy1',
+					section_id: 999_999_942,
+					force_to_create: false,
+				},
+				background: false,
+			} as never).catch((error: unknown) => error);
+			expect(refusedUnowned).toBeInstanceOf(DedaloError);
+			expect((refusedUnowned as DedaloError).code).toBe('perm.denied');
+		},
+	);
 
 	test('SEC7-024: findInverseReferenceWindowBounded rejects invalid and out-of-range offsets', async () => {
 		const filter = { section_tipo: 'zzinva', section_id: 1, type: 'dd151' };

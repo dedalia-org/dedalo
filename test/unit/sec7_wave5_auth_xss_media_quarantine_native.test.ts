@@ -14,10 +14,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { writeToConsole } from '../../src/core/log/sink.ts';
 import { buildNginxMap, TEMPLATE_VERSION } from '../../src/core/media/protection.ts';
 import { tagTextPairs, truncateHtml } from '../../src/core/resolve/truncate_html.ts';
+import { getPermissions } from '../../src/core/security/permissions.ts';
+import { filterLocatorsInScope } from '../../src/core/security/record_scope.ts';
 import { mediaSvgSafetyHeaders } from '../../src/server.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -90,11 +94,23 @@ describe('SEC7 Wave 5 — Auth, Edge, Logging, XSS & Media Quarantine', () => {
 		expect(errArg).toContain('\\x1b[31m');
 	});
 
-	test('SEC7-021: get_coins_by_period checks principal grants and filters coin locators', () => {
-		const src = read('src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts');
-		expect(src).toContain('getPermissions(principal, tsSection, tsSection)');
-		expect(src).toContain('filterLocatorsInScope(locators, principal, config.usersSectionTipo)');
-	});
+	test.if(DB_READY)(
+		'SEC7-021: principal grants deny unauthorized sections and filterLocatorsInScope drops out-of-scope locators',
+		async () => {
+			const noGrant = {
+				userId: 999_999_942,
+				isGlobalAdmin: false,
+				isDeveloper: false,
+			};
+			expect(await getPermissions(noGrant, 'test3', 'test3')).toBe(0);
+
+			const locators = [{ section_tipo: 'test3', section_id: 1 }];
+			const unscoped = await filterLocatorsInScope(locators, undefined, config.usersSectionTipo);
+			const kept = await filterLocatorsInScope(locators, noGrant, config.usersSectionTipo);
+			expect(unscoped.length).toBe(1);
+			expect(kept.length).toBe(0);
+		},
+	);
 
 	test('SEC7-040: truncateHtml tagTextPairs and word-boundary cut are quote-aware', () => {
 		const pairs = tagTextPairs('<p title="x>y">hello</p>');

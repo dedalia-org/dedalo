@@ -19,7 +19,10 @@ import { buildContributorEgressPolicy, buildEgressPolicy } from '../../src/ai/ra
 import { type EmbedSourceDeps, resolveEmbedDocs } from '../../src/ai/rag/embed_source.ts';
 import { GROUP_META_VERSION } from '../../src/ai/rag/indexer.ts';
 import { contributorSectionTipos, contributorTargetRecords } from '../../src/ai/rag/retrieval.ts';
+import { TM_NOTES_SECTION_TIPO } from '../../src/core/concepts/section.ts';
 import { buildDataItem } from '../../src/core/resolve/component_data.ts';
+import { frontierRecordAllowed } from '../../src/core/security/frontier_scope.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -122,16 +125,32 @@ describe('SEC7 Wave 4 — AI, RAG, Agent & MCP hardening', () => {
 		expect(await contribPolicy('test_public')).toBe('public');
 	});
 
-	test('SEC7-030: path_read omits frontier table and rsc832 sectionId; frontierRecordAllowed gates rsc832', () => {
+	test('SEC7-030: path_read omits frontier table and TM notes sectionId', () => {
 		const pathRead = read('src/core/identify/path_read.ts');
 		expect(pathRead).not.toContain('frontierTable');
 		expect(pathRead).toContain(
 			'sectionId: record.sectionTipo === TM_NOTES_SECTION_TIPO ? undefined : record.sectionId',
 		);
-		const frontier = read('src/core/security/frontier_scope.ts');
-		expect(frontier).toContain('sectionTipo === TM_NOTES_SECTION_TIPO');
-		expect(frontier).toContain(
-			'getPermissions(scope.principal, TM_NOTES_SECTION_TIPO, TM_NOTES_SECTION_TIPO)',
-		);
 	});
+
+	test.if(DB_READY)(
+		'SEC7-030: frontierRecordAllowed refuses TM notes section without an explicit section grant',
+		async () => {
+			const noGrant = {
+				userId: 999_999_942,
+				isGlobalAdmin: false,
+				isDeveloper: false,
+			};
+			const allowed = await frontierRecordAllowed(
+				{
+					principal: noGrant,
+					surface: 'door',
+					door: 'sec7_wave4_tm_notes_probe',
+				},
+				TM_NOTES_SECTION_TIPO,
+				1,
+			);
+			expect(allowed).toBe(false);
+		},
+	);
 });

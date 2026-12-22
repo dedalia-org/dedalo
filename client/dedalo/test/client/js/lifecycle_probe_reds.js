@@ -75,9 +75,9 @@ export const PROBE_REDS = Object.freeze({
 			'render_tool_posterframe.js resumes after destroy and sets .view on a nulled instance (stale async: a render step without an is_current check).',
 	},
 	'tool:tool_print': {
-		kinds: ['event_manager', 'listener:document:keydown'],
+		kinds: ['event_manager'],
 		reason:
-			'the canvas flow key handler (canvas_tool_print.js, stashed as self._flow_key_handler) stays on document after destroy, and the caller render_* subscription is never unsubscribed.',
+			"subscribes to its caller's render_* event and never unsubscribes: the subscription outlives the tool (the document keydown handler was fixed by Wave 2C).",
 	},
 	'tool:tool_propagate_component_data': {
 		kinds: ['event_manager', 'late_error'],

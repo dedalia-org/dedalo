@@ -25,11 +25,11 @@ import {
   AUDIT_DIR,
   AUDIT_FILE_NAME,
   INSTANCE_MARKER,
+  markerContent,
   PUBLICATION_API_DIR,
   RULES_DIR,
   RULES_STAGING_DIR,
   STATE_TREE_OWNERSHIP,
-  markerContent,
 } from '../instance/roots';
 
 export { INSTANCE_MARKER, markerContent };

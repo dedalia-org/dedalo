@@ -55,9 +55,8 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, constants as FS, lstatSync, readFileSync } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
-import { constants as FS } from 'node:fs';
 import { join } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { config } from '../config';

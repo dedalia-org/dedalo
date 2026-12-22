@@ -15,7 +15,7 @@
  */
 
 import { isIP } from 'node:net';
-import { trustProxy, trustedProxyHops } from '../config';
+import { trustedProxyHops, trustProxy } from '../config';
 
 const MAX_IP_LENGTH = 64;
 

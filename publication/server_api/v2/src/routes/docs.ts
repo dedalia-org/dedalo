@@ -19,7 +19,7 @@
  *   - `extractAssetFilename` reduces the URL tail to a single FLAT filename: any
  *     `..` or `/` is rejected outright, so nothing outside the package root is
  *     even expressible;
- *   - `serveStaticFile` re-checks `..` on the name it is handed, because its
+ *   - `serveAllowlistedAsset` re-checks `..` on the name it is handed, because its
  *     callers prepend their own known subdirectories.
  * Neither guard trusts the other, and the filename never reaches the filesystem
  * with a separator in it.
@@ -32,8 +32,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { config } from '../config';
 import { stripBasePath } from '../utils/base-path';
 import { binary, html, json, yaml } from '../utils/response';

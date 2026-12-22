@@ -17,8 +17,8 @@
  * compressed or buffered here: it is passed through as the stream it is.
  */
 
-import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { TimeoutError } from '../errors';
 import { remainingRequestMs, untilRequestDeadline } from '../security/request-deadline';
 import { appendVary } from './vary';

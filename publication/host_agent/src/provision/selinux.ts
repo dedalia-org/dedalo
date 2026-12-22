@@ -39,8 +39,8 @@ import type { AgentLayout } from './layout';
 import { ABSOLUTE_PATH_PATTERN } from './layout';
 import { V2_RUN_TYPE, V2_TREE_TYPE } from './selinux_module';
 
-export { SELINUX_BOOLEANS, SELINUX_READ_ONLY_BOOLEANS };
 export type { RestoreconTarget };
+export { SELINUX_BOOLEANS, SELINUX_READ_ONLY_BOOLEANS };
 
 /** The closed set of types the provisioner ever registers (spec S9). */
 export const SELINUX_TYPES = Object.freeze([

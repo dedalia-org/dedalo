@@ -98,7 +98,7 @@
 			"match": null
 		},
 		"tool:tool_print": {
-			"kinds": ["event_manager", "listener:document:keydown"],
+			"kinds": ["event_manager"],
 			"racy": [],
 			"open": null,
 			"match": null

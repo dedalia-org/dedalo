@@ -167,16 +167,26 @@ describe('registry status + envelope on the dispatch surface', () => {
 		expect(getProcessPoison().poisoned).toBe(true);
 	});
 
-	test('csrf_token is appended for a session on success AND on failure', async () => {
+	test('csrf_token is appended for a session on ok:true and auth.csrf_failed, omitted on other failures', async () => {
 		const context = authedContext();
-		const failed = await withProbe(
+		const denied = await withProbe(
 			'__zz_csrf_fail_probe__',
 			async () => {
 				throw new DedaloError('perm.denied');
 			},
 			(rqo) => dispatchRqo(rqo, context),
 		);
-		expect(failed.body.csrf_token).toBe(context.session?.csrfToken);
+		expect(denied.body.ok).toBe(false);
+		expect('csrf_token' in denied.body).toBe(false);
+		const csrfFailed = await withProbe(
+			'__zz_csrf_mismatch_probe__',
+			async () => {
+				throw new DedaloError('auth.csrf_failed');
+			},
+			(rqo) => dispatchRqo(rqo, context),
+		);
+		expect(csrfFailed.body.ok).toBe(false);
+		expect(csrfFailed.body.csrf_token).toBe(context.session?.csrfToken);
 		const succeeded = await withProbe(
 			'__zz_csrf_ok_probe__',
 			async () => ({ status: 200, body: ok({ fine: true }, { requestId: REQUEST_ID }) }),

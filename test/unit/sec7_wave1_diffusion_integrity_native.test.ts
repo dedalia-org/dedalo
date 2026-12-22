@@ -11,7 +11,23 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+	diffusionControlGetValue,
+	widget as diffusionControlWidget,
+} from '../../src/core/area_maintenance/widgets/diffusion_server_control.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import {
+	enqueueDiffusionJob,
+	failedJobResult,
+	finishJob,
+	requeueTerminalJob,
+} from '../../src/diffusion/jobs/queue.ts';
+import { DIFFUSION_JOBS_TABLE } from '../../src/diffusion/jobs/schema.ts';
 import { replayTargetLedgers } from '../../src/diffusion/runner.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 
 const REPO_ROOT = join(import.meta.dir, '../..');
 
@@ -66,25 +82,72 @@ describe('SEC7 Wave 1 — diffusion publishing & retraction integrity', () => {
 		expect(empty.replayed).toBe(true);
 	});
 
-	test('SEC7-051: runner, requeueTerminalJob, and diffusion_server_control re-verify live owner + skip_publication_state_check', () => {
-		const runner = readFileSync(join(REPO_ROOT, 'src/diffusion/runner.ts'), 'utf8');
-		expect(runner).toContain("resolveLivePrincipal(ownerId, 'diffusion.runner')");
-		expect(runner).toContain('primaryGrant < 1');
-		expect(runner).toContain(
-			'options.skip_publication_state_check === true && !ownerPrincipal.isGlobalAdmin',
-		);
+	test.if(DB_READY)(
+		'SEC7-051: diffusionControlGetValue reflects isGlobalAdmin, and requeue refuses non-admin & non-admin skip_check owners',
+		async () => {
+			await ensureDiffusionScratchTables();
+			const adminCtx = {
+				principal: { userId: 999_999_941, isGlobalAdmin: true, isDeveloper: false },
+				session: null,
+				requestId: 'sec7-w1-admin',
+				clientIp: '127.0.0.1',
+			};
+			const nonAdminCtx = {
+				principal: { userId: 999_999_942, isGlobalAdmin: false, isDeveloper: false },
+				session: null,
+				requestId: 'sec7-w1-editor',
+				clientIp: '127.0.0.1',
+			};
 
-		const queue = readFileSync(join(REPO_ROOT, 'src/diffusion/jobs/queue.ts'), 'utf8');
-		expect(queue).toContain('if (target.skip_check === true)');
-		expect(queue).toContain("resolveLivePrincipal(target.owner_user_id, 'diffusion.requeue')");
-		expect(queue).toContain('!owner.isGlobalAdmin');
+			const adminView = await runWithRequestContext(adminCtx, () => diffusionControlGetValue());
+			expect((adminView.data as { is_admin?: boolean }).is_admin).toBe(true);
+			const editorView = await runWithRequestContext(nonAdminCtx, () => diffusionControlGetValue());
+			expect((editorView.data as { is_admin?: boolean }).is_admin).toBe(false);
 
-		const widget = readFileSync(
-			join(REPO_ROOT, 'src/core/area_maintenance/widgets/diffusion_server_control.ts'),
-			'utf8',
-		);
-		expect(widget).toContain('is_admin: currentPrincipal()?.isGlobalAdmin === true');
-		expect(widget).toContain('if (opts?.skip_publication_state_check === true)');
-		expect(widget).toContain('currentPrincipal()?.isGlobalAdmin !== true');
-	});
+			const ownerUserId = 999_999_942;
+			const enqueued = await enqueueDiffusionJob({
+				ownerUserId,
+				clientProcessId: `process_diffusion_${ownerUserId}_zzsec7w1el_zzsec7w1s`,
+				spec: {
+					diffusion_element_tipo: 'zzsec7w1el',
+					section_tipo: 'zzsec7w1s',
+					type: 'sql',
+					sqo: { section_tipo: ['zzsec7w1s'], limit: 10, offset: 0 },
+					estimated_total: 1,
+					options: { skip_publication_state_check: true },
+				},
+			});
+			const jobId = enqueued.job.job_id;
+			try {
+				const claimed = (await sql.unsafe(
+					`UPDATE "${DIFFUSION_JOBS_TABLE}"
+					 SET state = 'running', started_at = COALESCE(started_at, now()),
+					     heartbeat_at = now(), attempt = attempt + 1
+					 WHERE job_id = $1 RETURNING attempt`,
+					[jobId],
+				)) as { attempt: number }[];
+				const attempt = claimed[0]?.attempt;
+				if (attempt === undefined) throw new Error(`failed to claim ${jobId}`);
+				await finishJob(
+					{ job_id: jobId, attempt },
+					'failed',
+					failedJobResult(new DedaloError('diffusion.run_failed'), 'sec7-w1-test'),
+				);
+
+				const requeueAction = diffusionControlWidget.apiActions?.requeue_job;
+				if (requeueAction === undefined) throw new Error('missing requeue_job action');
+				const widgetErr = await runWithRequestContext(nonAdminCtx, () =>
+					requeueAction({ job_id: jobId }, nonAdminCtx.principal),
+				).catch((error: unknown) => error);
+				expect(widgetErr).toBeInstanceOf(DedaloError);
+				expect((widgetErr as DedaloError).code).toBe('perm.denied');
+
+				const queueErr = await requeueTerminalJob(jobId).catch((error: unknown) => error);
+				expect(queueErr).toBeInstanceOf(DedaloError);
+				expect((queueErr as DedaloError).code).toBe('perm.denied');
+			} finally {
+				await sql.unsafe(`DELETE FROM "${DIFFUSION_JOBS_TABLE}" WHERE job_id = $1`, [jobId]);
+			}
+		},
+	);
 });

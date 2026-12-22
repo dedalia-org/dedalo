@@ -43,17 +43,17 @@ import { HOST_LOCKS_DIR, HOST_MAP_RENDERER_DIR, HOST_NGINX_MAP_DIR } from '../pr
 import { acquireHostLockAsync, LockBusy, type LockHandle, type LockIo } from '../provision/lock';
 import { isMapRefusal, parseNginxMap, SEED_CONTRIBUTION, stampedHash } from './directives';
 import {
-  canonicalRecord,
   type ContribEntry,
+  canonicalRecord,
   HOST_MAP_BINDINGS_FILE,
   HOST_MAP_CONTRIB_DIR,
   HOST_MAP_FILE,
   HOST_MAP_RESULT_FILE,
-  IDENTITIES_FILE,
   type HostMapEntry,
   type HostMapOutcome,
   type HostMapRefusal,
   type HostMapResult,
+  IDENTITIES_FILE,
   MAX_CONTRIBUTION_BYTES,
   ownerProblem,
   parseBindings,

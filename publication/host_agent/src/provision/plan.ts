@@ -73,12 +73,6 @@ import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredent
 import type { RuntimeRootEntry } from './agent_runtime';
 import { AGENT_RUNTIME_SWITCH_TEMP, AGENT_RUNTIME_VERSION_NAME, agentRuntimeDecision, PROVISION_TEMP_SUFFIX, renderAgentRuntimeVersion, runtimeRemovals } from './agent_runtime';
 import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
-import {
-  renderRulesApplierVersion,
-  RULES_APPLIER_CONFIG_FILE,
-  RULES_APPLIER_FILES,
-  rulesApplierDecision,
-} from './rules_applier';
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
 import type { RuntimeLstat } from './fapolicyd_rules';
@@ -152,6 +146,12 @@ import {
   TRUST_KIND,
   TRUST_UNIT_KIND,
 } from './retire';
+import {
+  RULES_APPLIER_CONFIG_FILE,
+  RULES_APPLIER_FILES,
+  renderRulesApplierVersion,
+  rulesApplierDecision,
+} from './rules_applier';
 import type { ImportEntry, SelinuxRuleFacts } from './selinux';
 import {
   encodeSelinuxState,

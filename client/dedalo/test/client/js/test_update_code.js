@@ -1758,11 +1758,11 @@ describe('SERVE_CODE panel (published release, blocks, builds; the rest under De
 		releases: releases,
 		advertises: { for_version: '9.9.9', files: [], rungs: [] },
 	});
-	const render = async (value) => {
+	const render = async (value, caller = null) => {
 		const self = new serve_code();
 		self.id = 'test_serve_code';
 		self.value = value;
-		self.caller = null;
+		self.caller = caller;
 		self.events_tokens = [];
 		const content_data = await self.list({ render_level: 'content' });
 		container.appendChild(content_data);
@@ -1832,13 +1832,28 @@ describe('SERVE_CODE panel (published release, blocks, builds; the rest under De
 	// P3-11 (WC-2026-12-20-serve-code-capabilities): the build buttons follow the server's
 	// capability — the rows are the same for everyone, the action only for whom the door admits
 	it('build buttons only for a principal the build door admits; the rows for everyone', async () => {
-		const value = (build_release) => ({
-			is_a_code_server: true,
-			capabilities: { build_release },
-			code_server: code_server([{ id: 'git_dir', state: 'ok' }], []),
-		});
-		const admitted = await render(value(true));
-		const refused = await render(value(false));
+		const caller = {
+			init_form: ({ body_info }) => {
+				const form = document.createElement('form');
+				const button_submit = document.createElement('button');
+				form.appendChild(button_submit);
+				form.button_submit = button_submit;
+				body_info.appendChild(form);
+				return form;
+			},
+		};
+		const value = (build_release) => {
+			const cs = code_server([{ id: 'git_dir', state: 'ok' }], []);
+			cs.source.prerelease_ref = 'v9.9.10-beta.1';
+			cs.source.prerelease_version = '9.9.10-beta.1';
+			return {
+				is_a_code_server: true,
+				capabilities: { build_release },
+				code_server: cs,
+			};
+		};
+		const admitted = await render(value(true), caller);
+		const refused = await render(value(false), caller);
 		try {
 			assert.strictEqual(admitted.querySelectorAll('.build_row').length, 3);
 			assert.strictEqual(

@@ -884,8 +884,8 @@ export function envelopeProblem(pattern: string): string | null {
 
 /** The PCRE of one envelope, written exactly as the engine writes it (for the renderer and the tests). */
 export function envelopePcre(mediaDir: string, imageFolder: string): string {
-  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return `^${escape(`/dedalo/${mediaDir}`)}/${escape(imageFolder)}/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$`;
+  const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return `^${escapeRegex(`/dedalo/${mediaDir}`)}/${escapeRegex(imageFolder)}/(?:[^/]+/)*svg/(?:[^/]+/)*[^/]+\\.svg$`;
 }
 
 const CONFIG_HASH_LINE = /^# config-hash: ([0-9a-f]{64})$/;
