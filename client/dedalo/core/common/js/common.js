@@ -1712,6 +1712,8 @@ export const declared_properties_of = function(options) {
 *     row (time machine mode).
 *   - `data_source` — included when set to e.g. 'tm' (time machine read).
 *   - `is_temporal` — included when the instance is a temporary write (e.g. tool_propagate).
+*   - `temporal_origin` — included when a temporal instance was seeded from a record's
+*     stored value (tool_propagate only): that record's id.
 *   - `caller_dataframe` — included when model is 'component_dataframe'; provides
 *     the pairing information needed by the server to resolve the dataframe context.
 *   - `properties` — forwarded when set on the instance so the server can apply
@@ -1788,6 +1790,14 @@ export const create_source = function (self, action) {
 	// producer on the no-persistence path.
 		if (self.temporal_scope) {
 			source.temporal_scope = self.temporal_scope
+		}
+
+	// temporal_origin optional (WC-059 addendum 2026-12-22): the record whose
+	// STORED value of this same component the temporal instance re-sends. The
+	// server reads that value itself (under the user's own read rights) and does
+	// not judge those links as new picks. Sent on every save of the clone.
+		if (self.temporal_origin) {
+			source.temporal_origin = self.temporal_origin
 		}
 
 	// caller_dataframe

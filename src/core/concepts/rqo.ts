@@ -136,6 +136,23 @@ export const rqoSourceSchema = z
 		 */
 		temporal_scope: z.string().max(64).nullish(),
 		/**
+		 * TEMPORAL ORIGIN (WC-059 addendum 2026-12-22): the id of the record a
+		 * temporal clone was seeded from — "the stored value of THIS SAME
+		 * (section_tipo, tipo) in record <id>". The save door reads that value
+		 * itself, under the caller's own read judgement, and does not judge a link
+		 * equal to a stored one as a new pick. A record the caller cannot read, a
+		 * missing one and an id that is no record address all count as no origin.
+		 *
+		 * NOT an address: nothing is ever written there. Read only for a temporal
+		 * source (section/record/temporal_origin.ts, its one reader); on every
+		 * other door it has no effect.
+		 *
+		 * An INTEGER or a bounded identifier, the shape of `section_id`: an
+		 * external remote id is accepted and names no baseline, so the tool still
+		 * opens on such a record.
+		 */
+		temporal_origin: z.union([z.number().int(), boundedIdentifier()]).nullish(),
+		/**
 		 * DATAFRAME PAIRING context (PHP source.caller_dataframe): which item of
 		 * which main component the frame instance extends. The client sends it on
 		 * EVERY component_dataframe request — read and save alike (common.js

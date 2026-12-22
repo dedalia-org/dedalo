@@ -5,13 +5,13 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1477,
-		"functions": 28043,
+		"files": 1478,
+		"functions": 28051,
 		"functionsOverCap": 1219,
 		"filesOverCap": 408,
 		"functionsOverLength": 202,
 		"filesOverLength": 115,
-		"complexityExcess": 7403,
+		"complexityExcess": 7402,
 		"lengthExcess": 14067
 	},
 	"ledger": [
@@ -545,6 +545,14 @@
 			"functionsOverLength": 202,
 			"complexityExcess": 7403,
 			"lengthExcess": 14067
+		},
+		{
+			"generated": "2026-12-22",
+			"functionsOverCap": 1219,
+			"filesOverCap": 408,
+			"functionsOverLength": 202,
+			"complexityExcess": 7402,
+			"lengthExcess": 14067
 		}
 	],
 	"files": {
@@ -1077,8 +1085,8 @@
 	"debt": {
 		"complexity": {
 			"1": 246,
-			"2": 199,
-			"3": 152,
+			"2": 200,
+			"3": 151,
 			"4": 111,
 			"5": 88,
 			"6": 74,

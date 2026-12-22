@@ -542,6 +542,12 @@ and the temporal door still reaches no matrix write engine. A tool opts in by se
 behaviour described above. Adding a second producer of that field is a deliberate
 change gated by `temporal_instance_tripwire`.
 
+**A clone seeded from a record names it** (WC-059 addendum, 2026-12-22): the links of a
+temporal relation are judged as new picks, so a clone that re-sends the stored value of
+its own component sends that record's id as `source.temporal_origin`. The server reads the
+stored value itself and exempts only the links it finds there. Same tripwire, same rule for
+a second producer.
+
 ## Loading (`src/core/tools/loader.ts`)
 
 At first use, the loader scans the roots in priority order, and for every dir

@@ -225,6 +225,13 @@ tool_propagate_component_data.prototype.build = async function(autoload=false) {
 * record 1 of the target section. A unique `id_variant` (`'propagate_' + Date.now()`) prevents
 * instance-registry collisions when the tool is opened multiple times in a session.
 *
+* `temporal_origin` carries the REAL record id of main_element. The clone re-sends that
+* record's stored value, and the save door judges every link of a temporal relation as a
+* new pick; a stored link that is no longer a legal pick (a term unmarked as selectable, a
+* target the component no longer declares) was refused and the tool did not open, not even
+* to delete it. With the origin the server reads the stored value itself and exempts only
+* the links it finds there (WC-059 addendum 2026-12-22).
+*
 * The clone's `context` is a deep copy of main_element.context so it inherits the
 * same ontology context (labels, types, etc.) without sharing state.
 *
@@ -255,6 +262,9 @@ tool_propagate_component_data.prototype.get_component_to_propagate = async funct
 
 		const instance_options = {
 			is_temporal		: true,
+			// the REAL record main_element shows: its stored links are not new picks,
+			// even when they are no longer legal ones (see the header above)
+			temporal_origin	: self.main_element.section_id,
 			section_tipo	: self.main_element.section_tipo,
 			section_id		: section_id,
 			model			: self.main_element.model,

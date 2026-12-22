@@ -954,7 +954,7 @@ export async function validateRelationInsert(
  * both: a duplicate re-pairs its file id with the matched item, any other drop
  * pairs with nothing.
  */
-export async function validateRelationInsertVerdict(
+async function validateRelationInsertVerdict(
 	rawValue: Record<string, unknown>,
 	context: RelationInsertContext,
 ): Promise<{
@@ -1296,7 +1296,7 @@ export async function validateRelationInserts(
 	// a `some` over the stored array and two whole-array copies PER ELEMENT: one
 	// set_data of m locators was O(m²) synchronous work on the event loop.
 	const linked = new RelationLinkIndex(context.translatable, context.existingItems);
-	const storedLinks = new RelationLinkIndex(context.translatable, context.storedItems ?? []);
+	const storedLinks = new RelationLinkIndex(context.translatable, await storedBaseline(context));
 	const capCounts = new CapScopeCounts(context.existingItems);
 	const accepted: Record<string, unknown>[] = [];
 	const accept = (value: Record<string, unknown>): void => {
@@ -1458,15 +1458,31 @@ async function stampRelationLinkFields(
 	value: Record<string, unknown>,
 	context: RelationInsertContext,
 ): Promise<void> {
-	if (isAbsent(value.type) || value.type === '') {
-		value.type = await getRelationTypeByTipo(context.componentTipo);
-	}
+	if (lacksType(value)) value.type = await getRelationTypeByTipo(context.componentTipo);
 	await stampTypeRel(value, context);
 	value.from_component_tipo = context.componentTipo;
 	if (context.translatable) value.lang = context.lang;
 	// client UI keys must be ABSENT in persisted data
 	stripClientOnlyLocatorKeys(value);
 	value.section_id = canonicalizeStoredSectionId(value.section_id);
+}
+
+function lacksType(link: Record<string, unknown>): boolean {
+	return isAbsent(link.type) || link.type === '';
+}
+
+/**
+ * The gate-0 baseline as THIS door writes it: a stored link with no `type`
+ * (PHP-era and seed rows hold them) takes the component's own, exactly as
+ * {@link stampRelationLinkFields} stamps the re-sent one. `type` is link
+ * identity, so without it the write-back of such a link never equalled itself:
+ * it was judged as a new pick, and refused when no longer a legal one.
+ */
+async function storedBaseline(context: RelationInsertContext): Promise<readonly unknown[]> {
+	const stored = context.storedItems ?? [];
+	if (!stored.some((item) => isObjectLike(item) && lacksType(item))) return stored;
+	const type = await getRelationTypeByTipo(context.componentTipo);
+	return stored.map((item) => (isObjectLike(item) && lacksType(item) ? { ...item, type } : item));
 }
 
 /** component_relation_related's `type_rel`, from the node, when the value names none. */

@@ -189,11 +189,12 @@ form). WC-2026-11-12-zotero-csl-json-import.
 ## Addendum 2026-12-16 — the scratch holds only what the component may ADD (RCZ-019 / RCY-030)
 
 A scoped temporal RELATION save now runs the persisted door's insert law
-(`relations/save.ts validateRelationInsertVerdict`, in order, called by
+(`relations/save.ts validateRelationInsertsInOrder`, called by
 `section/record/temporal.ts confineTemporalPicks`) over the picked set BEFORE
 any `add_new_element` of the batch creates a record (a refused batch leaves no
 orphan) and before the scratch write: target membership, the added-locator rule, selectability,
-the cap. The server-held scratch is the re-persist baseline; every other
+the cap. The server-held scratch is the re-persist baseline (and, since
+2026-12-22, the stored value of the clone's `temporal_origin` record: WC-059 addendum); every other
 locator is net-new. A constraint refusal answers the persisted door's
 `relation.insert_refused` (400) and stores nothing; a PHP-era drop (duplicate,
 bad form) is dropped and the ids re-stamped 1..n. Before, a level-1 reader

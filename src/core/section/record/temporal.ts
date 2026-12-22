@@ -72,6 +72,7 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../../ontology/resolver.ts';
+import { validateRelationInsertsInOrder } from '../../relations/save.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestId } from '../../security/request_context.ts';
 import {
@@ -81,6 +82,7 @@ import {
 } from './resolve_echo.ts';
 import { type ChangedDataItem, isLangSlicedModel, unnamedRemoveRefusal } from './save_component.ts';
 import { saveRequestLang } from './save_request_lang.ts';
+import { readTemporalOriginItems } from './temporal_origin.ts';
 import type { TemporalScratchAddress } from './temporal_store.ts';
 // A NAMESPACE import, read at call time: the store is a leaf of this module
 // (its imports are db/errors/concepts), so no lazy hop is needed, and the
@@ -330,6 +332,7 @@ const TEMPORAL_SCRATCH_CAS_ATTEMPTS = 3;
  */
 async function judgeTemporalPicks(
 	save: TemporalRelationSave,
+	originItems: readonly unknown[],
 ): Promise<{ base: Record<string, unknown>[] | null; picked: Record<string, unknown>[] }> {
 	const { componentTipo, sectionTipo, changedData } = save;
 	const base = await readTemporalScratchBase(save.source, save.principal);
@@ -347,7 +350,7 @@ async function judgeTemporalPicks(
 	// add_new_element loop creates anything — a refused batch leaves no orphan
 	// record in the target section (that loop's own link is judged by
 	// applyAddNewElement before its create, the relation_link_law order).
-	picked = await confineTemporalPicks(picked, base, {
+	picked = await confineTemporalPicks(picked, [...(base ?? []), ...originItems], {
 		componentTipo,
 		model: save.model,
 		sectionTipo,
@@ -381,8 +384,11 @@ function sameScratchBase(
 async function stageTemporalRelationSave(
 	save: TemporalRelationSave,
 ): Promise<{ picked: Record<string, unknown>[]; createdSectionId: number | null }> {
+	// Once per save, whatever the attempts: a judging baseline, never the base
+	// the compare-and-set below compares (WC-059 addendum 2026-12-22).
+	const originItems = await readTemporalOriginItems(save.source, save.principal, save);
 	for (let attempt = 1; attempt <= TEMPORAL_SCRATCH_CAS_ATTEMPTS; attempt++) {
-		const judged = await judgeTemporalPicks(save);
+		const judged = await judgeTemporalPicks(save, originItems);
 		const staged = await withTransaction(async () => {
 			const scratch = await lockedTemporalScratchBase(save.source, save.principal);
 			if (!sameScratchBase(scratch.base, judged.base)) return null; // moved: judge again
@@ -554,11 +560,13 @@ function stampTemporalEchoCreatedSectionId(echo: ApiResult, createdSectionId: nu
  * THE CONFINEMENT OF A CLIENT-SUPPLIED LOCATOR SET (RCZ-019 / RCY-030): ONE LAW,
  * TWO DOORS — the temporal scratch stores only what the persisted door would let
  * this component ADD: the relation insert law (relations/save.ts
- * validateRelationInsertVerdict, in order — target membership through getSectionRealTipo,
- * the added-locator rule, selectability, the cap), with the server-held scratch
- * base as its re-persist baseline (gate 0) and every other locator judged as
- * net-new. A constraint refusal THROWS the persisted door's typed
- * `relation.insert_refused`; a PHP-era drop (duplicate, bad form) is dropped.
+ * validateRelationInsertsInOrder — target membership through getSectionRealTipo,
+ * the added-locator rule, selectability, the cap), with two SERVER-read sets as
+ * its re-persist baseline (gate 0) — the scratch base and the stored value of the
+ * clone's origin record (./temporal_origin.ts) — and every other locator judged
+ * as net-new. ONE batch: the baseline is indexed once, not once per pick. A
+ * constraint refusal THROWS the persisted door's typed `relation.insert_refused`;
+ * a PHP-era drop (duplicate, bad form) is dropped.
  *
  * Before it, a level-1 reader could persist ANY section/record locator here, and
  * the get_data graft would emit it under any ddo that matched an undeclared
@@ -569,7 +577,7 @@ function stampTemporalEchoCreatedSectionId(echo: ApiResult, createdSectionId: nu
  */
 async function confineTemporalPicks(
 	picked: readonly Record<string, unknown>[],
-	scratchBase: readonly unknown[] | null,
+	storedItems: unknown[],
 	context: {
 		componentTipo: string;
 		model: string;
@@ -578,29 +586,21 @@ async function confineTemporalPicks(
 		principal: Principal;
 	},
 ): Promise<Record<string, unknown>[]> {
-	const { validateRelationInsertVerdict } = await import('../../relations/save.ts');
-	const translatable = await getTranslatableByTipo(context.componentTipo);
-	const storedItems = scratchBase === null ? [] : [...scratchBase];
-	const accepted: Record<string, unknown>[] = [];
-	// In order, each judged against what is accepted so far (the batch dedup);
-	// the length-1 verdict door THROWS a constraint refusal, answers a PHP-era
-	// drop as a null value.
-	for (const locator of picked) {
-		const { value } = await validateRelationInsertVerdict(locator, {
-			componentTipo: context.componentTipo,
-			model: context.model,
-			hostSectionTipo: context.sectionTipo,
-			hostSectionId: TEMPORAL_SECTION_ID_SENTINEL,
-			hostIsTemporal: true, // the sentinel is no record: never an autoreference (RCZ-103)
-			translatable,
-			lang: context.lang,
-			existingItems: [...accepted],
-			storedItems,
-			principal: context.principal,
-			attributedUserId: context.principal.userId,
-		});
-		if (value !== null) accepted.push(value);
-	}
+	// In order, each judged against what is accepted before it (the batch dedup):
+	// a constraint refusal THROWS, a PHP-era drop is dropped.
+	const accepted = await validateRelationInsertsInOrder(picked, {
+		componentTipo: context.componentTipo,
+		model: context.model,
+		hostSectionTipo: context.sectionTipo,
+		hostSectionId: TEMPORAL_SECTION_ID_SENTINEL,
+		hostIsTemporal: true, // the sentinel is no record: never an autoreference (RCZ-103)
+		translatable: await getTranslatableByTipo(context.componentTipo),
+		lang: context.lang,
+		existingItems: [],
+		storedItems,
+		principal: context.principal,
+		attributedUserId: context.principal.userId,
+	});
 	return accepted.map((locator, index) => ({ ...locator, id: index + 1 }));
 }
 

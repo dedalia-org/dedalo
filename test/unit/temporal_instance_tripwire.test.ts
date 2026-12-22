@@ -575,6 +575,51 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 		}
 	});
 
+	// WC-059 addendum 2026-12-22: the ORIGIN exempts stored links from the insert
+	// law, so who reads it and who sends it are frozen like the two flags above.
+	test('src/ reads source.temporal_origin in exactly ONE place (the origin reader)', () => {
+		const readers = walk(join(ROOT, 'src'))
+			.filter((file) => file.endsWith('.ts'))
+			.filter((file) => stripComments(readFileSync(file, 'utf8')).includes('temporal_origin'))
+			.map((file) => file.slice(ROOT.length + 1))
+			.sort();
+		// Declared in rqo.ts, read by temporal_origin.ts; temporal.ts names the
+		// module in its import, never the wire field.
+		expect(readers).toEqual([
+			'src/core/concepts/rqo.ts',
+			'src/core/section/record/temporal.ts',
+			'src/core/section/record/temporal_origin.ts',
+		]);
+		const door = stripComments(
+			readFileSync(join(ROOT, 'src/core/section/record/temporal.ts'), 'utf8'),
+		);
+		expect(door.match(/temporal_origin/g)).toHaveLength(1);
+		expect(door).toContain("from './temporal_origin.ts'");
+	});
+
+	test('the CLIENT producers of temporal_origin are a frozen, reason-stamped allowlist', () => {
+		// Only an instance that RE-SENDS the stored value of its own (section_tipo,
+		// tipo) has an origin. The text_area pickers do not: they seed a search
+		// component from ANOTHER component's value (the tags field).
+		const ORIGIN_PRODUCERS: Record<string, string> = {
+			'tools/tool_propagate_component_data/js/tool_propagate_component_data.js':
+				'the ONLY producer — its clone is seeded with the open record value of the same component',
+			'client/dedalo/core/common/js/common.js':
+				'create_source — the SENDER: forwards self.temporal_origin onto the RQO source',
+			'client/dedalo/core/component_common/js/component_common.js':
+				'the instance option itself (self.temporal_origin = options.temporal_origin ?? null)',
+		};
+		const found = [...walk(join(ROOT, 'client')), ...walk(join(ROOT, 'tools'))]
+			.filter((file) => file.endsWith('.js'))
+			.filter((file) => stripComments(readFileSync(file, 'utf8')).includes('temporal_origin'))
+			.map((file) => file.slice(ROOT.length + 1))
+			.sort();
+		expect(found).toEqual(Object.keys(ORIGIN_PRODUCERS).sort());
+		for (const [file, reason] of Object.entries(ORIGIN_PRODUCERS)) {
+			expect(reason.length, `${file} needs a substantive reason`).toBeGreaterThan(20);
+		}
+	});
+
 	test('every RECORD-WRITING dd_core_api door consults isTemporalSource', () => {
 		// One module per action (plan Q3.7): the action set is the LIVE registry
 		// (never a walk that could drop a module), each action's module is
