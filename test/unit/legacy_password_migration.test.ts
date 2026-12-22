@@ -54,7 +54,7 @@ import { config } from '../../src/config/config.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { boundActivityData } from '../../src/core/api/handlers/activity_log.ts';
 import {
-	resetLegacyPasswordsThrottleForTest,
+	__test as legacyPasswordsTest,
 	widget,
 } from '../../src/core/area_maintenance/widgets/legacy_passwords.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -369,7 +369,7 @@ describe('the conversion from the server — the legacy_passwords widget and its
 		fileBase = await activityHighWater();
 	}, 60_000);
 	beforeEach(async () => {
-		resetLegacyPasswordsThrottleForTest();
+		legacyPasswordsTest.resetLegacyPasswordsThrottleForTest();
 		await plant();
 		base = await activityHighWater();
 	});

@@ -332,8 +332,10 @@ const DEFAULT_LANE_DEADLINES_MS: Record<JobLane, number> = {
 };
 
 /** Per-user and total queue depth caps for the media lane (SEC7-035). */
-export const MAX_MEDIA_JOBS_PER_USER = 8;
-export const MAX_MEDIA_QUEUE_DEPTH = 32;
+const MAX_MEDIA_JOBS_PER_USER = 8;
+const MAX_MEDIA_QUEUE_DEPTH = 32;
+
+export const __test = { MAX_MEDIA_JOBS_PER_USER, MAX_MEDIA_QUEUE_DEPTH };
 
 /** Read a lane budget from its operator key, falling back to the shipped default. */
 function laneBudgetFromEnv(key: string, lane: JobLane): number {
@@ -2164,38 +2166,39 @@ export class MediaJobManager {
 	 * omitted would be a lane inferred, and an inferred class is how a new job
 	 * silently spends another kind of work's budget.
 	 */
+	private assertMediaLaneCapacity(meta: JobSubmitMeta): void {
+		if (meta.lane !== 'media' || meta.userId === SUPERUSER_ID) return;
+		if (this.lanes.media.queue.length >= MAX_MEDIA_QUEUE_DEPTH) {
+			throw new DedaloError('rate.limited', {
+				details: { limit: MAX_MEDIA_QUEUE_DEPTH },
+				coordinates: {
+					lane: 'media',
+					reason: 'queue_full',
+					queued: this.lanes.media.queue.length,
+					limit: MAX_MEDIA_QUEUE_DEPTH,
+				},
+			});
+		}
+		if (typeof meta.userId !== 'number') return;
+		const live = this.liveJobCount('media', meta.userId);
+		if (live < MAX_MEDIA_JOBS_PER_USER) return;
+		throw new DedaloError('rate.limited', {
+			details: { limit: MAX_MEDIA_JOBS_PER_USER },
+			coordinates: {
+				lane: 'media',
+				reason: 'per_user_cap',
+				user_id: meta.userId,
+				live,
+				limit: MAX_MEDIA_JOBS_PER_USER,
+			},
+		});
+	}
+
 	submit(kind: string, worker: JobWorker, meta: JobSubmitMeta): JobRecord {
 		assertNotReadOnlyRequest('MediaJobManager.submit');
 		assertMaintenanceOwner(kind, meta);
 		// SEC7-035: bound media lane queue depth and per-user live jobs for non-superusers.
-		if (meta.lane === 'media' && meta.userId !== SUPERUSER_ID) {
-			if (this.lanes.media.queue.length >= MAX_MEDIA_QUEUE_DEPTH) {
-				throw new DedaloError('rate.limited', {
-					details: { limit: MAX_MEDIA_QUEUE_DEPTH },
-					coordinates: {
-						lane: 'media',
-						reason: 'queue_full',
-						queued: this.lanes.media.queue.length,
-						limit: MAX_MEDIA_QUEUE_DEPTH,
-					},
-				});
-			}
-			if (typeof meta.userId === 'number') {
-				const live = this.liveJobCount('media', meta.userId);
-				if (live >= MAX_MEDIA_JOBS_PER_USER) {
-					throw new DedaloError('rate.limited', {
-						details: { limit: MAX_MEDIA_JOBS_PER_USER },
-						coordinates: {
-							lane: 'media',
-							reason: 'per_user_cap',
-							user_id: meta.userId,
-							live,
-							limit: MAX_MEDIA_JOBS_PER_USER,
-						},
-					});
-				}
-			}
-		}
+		this.assertMediaLaneCapacity(meta);
 		// The id first (a refused submit spends one counter value, nothing else),
 		// so the component lock is taken under the job's own name. Then, before
 		// anything is registered: a refusal here leaves no trace.

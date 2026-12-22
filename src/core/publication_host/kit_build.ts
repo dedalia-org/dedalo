@@ -474,6 +474,7 @@ async function openRegularRead(path: string) {
 	try {
 		handle = await open(path, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
 	} catch {
+		// swallow:probe file absent, symlink, or unreadable; caller treats null as miss
 		return null;
 	}
 	try {
@@ -484,8 +485,35 @@ async function openRegularRead(path: string) {
 		}
 		return { handle, size: info.size };
 	} catch {
+		// swallow:probe handle stat failed; close and report absent
 		await handle.close();
 		return null;
+	}
+}
+
+function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return out;
+}
+
+async function readChunksBounded(
+	handle: Awaited<ReturnType<typeof open>>,
+	maxBytes: number,
+): Promise<Uint8Array | null> {
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	const buf = new Uint8Array(Math.min(64 * 1024, Math.max(1, maxBytes + 1)));
+	for (;;) {
+		const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+		if (bytesRead === 0) return concatChunks(chunks, total);
+		total += bytesRead;
+		if (total > maxBytes) return null;
+		chunks.push(buf.slice(0, bytesRead));
 	}
 }
 
@@ -496,24 +524,9 @@ async function readRegularBounded(path: string, maxBytes: number): Promise<Uint8
 	const { handle, size } = opened;
 	try {
 		if (size > maxBytes) return null;
-		const chunks: Uint8Array[] = [];
-		let total = 0;
-		const buf = new Uint8Array(Math.min(64 * 1024, Math.max(1, maxBytes + 1)));
-		for (;;) {
-			const { bytesRead } = await handle.read(buf, 0, buf.length, null);
-			if (bytesRead === 0) break;
-			total += bytesRead;
-			if (total > maxBytes) return null;
-			chunks.push(buf.slice(0, bytesRead));
-		}
-		const out = new Uint8Array(total);
-		let offset = 0;
-		for (const chunk of chunks) {
-			out.set(chunk, offset);
-			offset += chunk.byteLength;
-		}
-		return out;
+		return await readChunksBounded(handle, maxBytes);
 	} catch {
+		// swallow:probe bounded read failed; caller treats null as cache miss
 		return null;
 	} finally {
 		await handle.close();
@@ -649,12 +662,38 @@ async function otherSourceFiles(
 	return others;
 }
 
+const SIDECAR_TEXT_KEYS = [
+	'name',
+	'instance',
+	'release',
+	'digest',
+	'draft_sha256',
+	'sha256',
+	'built_at',
+] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasValidSidecarHeader(rec: Record<string, unknown>): boolean {
+	return rec.version === 1 && typeof rec.size === 'number' && Number.isFinite(rec.size);
+}
+
+function isSidecar(value: unknown): value is Sidecar {
+	if (!isPlainRecord(value) || !hasValidSidecarHeader(value)) return false;
+	return (
+		SIDECAR_TEXT_KEYS.every((key) => typeof value[key] === 'string') &&
+		SHA256_HEX.test(value.sha256 as string)
+	);
+}
+
 async function readSidecar(path: string): Promise<Sidecar | null> {
 	const bytes = await readRegularBounded(path, SIDECAR_MAX_BYTES);
 	if (bytes === null) return null;
 	try {
-		const value = JSON.parse(new TextDecoder().decode(bytes)) as Sidecar;
-		return value.version === 1 && SHA256_HEX.test(value.sha256) ? value : null;
+		const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+		return isSidecar(value) ? value : null;
 	} catch {
 		return null;
 	}

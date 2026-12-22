@@ -77,7 +77,9 @@ interface OriginPace {
 }
 
 /** Maximum origins tracked simultaneously in `originPaces` (SEC7-017). */
-export const MAX_TRACKED_ORIGINS = 512;
+const MAX_TRACKED_ORIGINS = 512;
+
+export const __test = { MAX_TRACKED_ORIGINS };
 
 /**
  * Per-origin queue state. NOT a content cache — a serialization primitive (the

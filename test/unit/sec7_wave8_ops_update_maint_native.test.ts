@@ -21,8 +21,8 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+	__test as legacyPasswordsTest,
 	widget as legacyPasswordsWidget,
-	resetLegacyPasswordsThrottleForTest,
 } from '../../src/core/area_maintenance/widgets/legacy_passwords.ts';
 import { CONTAINER_MEDIA_RULES } from '../../src/core/install/host/stack/layout.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -115,7 +115,7 @@ describe('Wave 8 security regressions (SEC7-009, SEC7-055..059)', () => {
 
 	test('SEC7-059: legacy_passwords.migrate is superuser-only and skips Argon2id on dry-run', async () => {
 		expect(doorIsSuperusers('legacy_passwords.migrate')).toBe(true);
-		resetLegacyPasswordsThrottleForTest();
+		legacyPasswordsTest.resetLegacyPasswordsThrottleForTest();
 		const migrateAction = legacyPasswordsWidget.apiActions?.migrate;
 		expect(migrateAction).toBeDefined();
 		await expect(migrateAction?.({ execute: false }, NON_ROOT_ADMIN)).rejects.toMatchObject({

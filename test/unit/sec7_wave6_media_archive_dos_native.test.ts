@@ -18,28 +18,18 @@ import { archiveFilePath } from '../../src/core/archive/manifest.ts';
 import {
 	acquireTurn,
 	clearPacingForTests,
-	MAX_TRACKED_ORIGINS,
+	__test as pacingTest,
 	trackedOrigins,
 } from '../../src/core/harvest/pacing.ts';
 import {
 	clearRobotsCache,
-	inFlightRobotsCount,
-	ROBOTS_MAX_INFLIGHT,
 	robotsPolicyFor,
+	__test as robotsTest,
 } from '../../src/core/harvest/robots.ts';
 import { ConverterAdmission } from '../../src/core/media/engine/admission.ts';
-import {
-	buildRsvgArgv,
-	MAX_SVG_INPUT_BYTES,
-	MAX_SVG_RASTER_DIM,
-	RSVG_TIMEOUT_MS,
-} from '../../src/core/media/engine/svg.ts';
+import { buildRsvgArgv, __test as svgTest } from '../../src/core/media/engine/svg.ts';
 import { runAsBackgroundJob, runWithJobSignal } from '../../src/core/media/job_scope.ts';
-import {
-	MAX_MEDIA_JOBS_PER_USER,
-	MAX_MEDIA_QUEUE_DEPTH,
-	MediaJobManager,
-} from '../../src/core/media/jobs.ts';
+import { __test as jobsTest, MediaJobManager } from '../../src/core/media/jobs.ts';
 import { assertInsideMediaRoot } from '../../src/core/media/path.ts';
 import {
 	MAX_BATCH_PDF_BYTES,
@@ -105,9 +95,9 @@ describe('SEC7-014 — nginx multipart rate-limit & method restriction', () => {
 
 describe('SEC7-015 & SEC7-031 — converter admission queue, abort, subprocess cleanup, and SVG bounds', () => {
 	test('buildRsvgArgv emits bounded aspect-ratio dimensions <= 1024', () => {
-		expect(MAX_SVG_RASTER_DIM).toBe(1024);
-		expect(MAX_SVG_INPUT_BYTES).toBe(32 * 1024 * 1024);
-		expect(RSVG_TIMEOUT_MS).toBe(60_000);
+		expect(svgTest.MAX_SVG_RASTER_DIM).toBe(1024);
+		expect(svgTest.MAX_SVG_INPUT_BYTES).toBe(32 * 1024 * 1024);
+		expect(svgTest.RSVG_TIMEOUT_MS).toBe(60_000);
 		const argv = buildRsvgArgv('/in.svg', '/out.png', 150);
 		expect(argv).toContain('--keep-aspect-ratio');
 		expect(argv).toContain('-w');
@@ -196,14 +186,14 @@ describe('SEC7-017 — bibliography PDF batch caps, robots in-flight abort/cap, 
 				},
 			}),
 		);
-		expect(inFlightRobotsCount()).toBe(1);
+		expect(robotsTest.inFlightRobotsCount()).toBe(1);
 		await new Promise((r) => setTimeout(r, 10));
 		ac.abort();
 		await expect(p).rejects.toThrow();
 		await new Promise((r) => setTimeout(r, 20));
-		expect(inFlightRobotsCount()).toBe(0);
+		expect(robotsTest.inFlightRobotsCount()).toBe(0);
 		expect(abortedCount).toBe(1);
-		expect(ROBOTS_MAX_INFLIGHT).toBe(64);
+		expect(robotsTest.ROBOTS_MAX_INFLIGHT).toBe(64);
 		clearRobotsCache();
 	});
 
@@ -226,20 +216,20 @@ describe('SEC7-017 — bibliography PDF batch caps, robots in-flight abort/cap, 
 		});
 		expect(timers).toBe(1);
 
-		for (let i = 0; i < MAX_TRACKED_ORIGINS + 25; i += 1) {
+		for (let i = 0; i < pacingTest.MAX_TRACKED_ORIGINS + 25; i += 1) {
 			const done = await acquireTurn(`https://o-${i}.example`, 0, deps);
 			done(0);
 		}
-		expect(trackedOrigins()).toBeLessThanOrEqual(MAX_TRACKED_ORIGINS);
+		expect(trackedOrigins()).toBeLessThanOrEqual(pacingTest.MAX_TRACKED_ORIGINS);
 		clearPacingForTests();
 	});
 });
 
 describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039', () => {
-	test('file_date.ts uses -ping and [0] scene selection', () => {
+	test('file_date.ts uses -ping and representative sceneToken selection', () => {
 		const src = readFileSync('src/core/media/file_date.ts', 'utf8');
 		expect(src).toContain("'-ping'");
-		expect(src).toContain('${filePath}[0]');
+		expect(src).toContain("sceneToken(filePath, 'representative')");
 	});
 
 	test('upload.ts and dd_utils_api.ts use async yielding staging sweeps', () => {
@@ -251,8 +241,8 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 	});
 
 	test('MediaJobManager enforces bounded media queue depth, per-user cap, and non-zero default deadline', () => {
-		expect(MAX_MEDIA_JOBS_PER_USER).toBe(8);
-		expect(MAX_MEDIA_QUEUE_DEPTH).toBe(32);
+		expect(jobsTest.MAX_MEDIA_JOBS_PER_USER).toBe(8);
+		expect(jobsTest.MAX_MEDIA_QUEUE_DEPTH).toBe(32);
 		const mgr = new MediaJobManager({ budgets: { media: 1 }, pfileBeatMs: 0, lockHeartbeatMs: 0 });
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
@@ -270,7 +260,7 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 			);
 			expect(first.deadline_ms).toBe(6 * 60 * 60 * 1000);
 			ids.push(first.id);
-			for (let i = 1; i < MAX_MEDIA_JOBS_PER_USER; i += 1) {
+			for (let i = 1; i < jobsTest.MAX_MEDIA_JOBS_PER_USER; i += 1) {
 				const j = mgr.submit(
 					'sec7_w6_media',
 					async () => {

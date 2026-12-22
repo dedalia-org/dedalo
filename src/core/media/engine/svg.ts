@@ -48,9 +48,11 @@ export const RSVG_MISSING_HINT =
 	"SVG rasterization needs librsvg's 'rsvg-convert' (ImageMagick cannot do it — its SVG renderer emits MVG, which the hardened policy disables)";
 
 /** Maximum SVG input bytes and output pixel dimension for rasterizeSvg (SEC7-031). */
-export const MAX_SVG_INPUT_BYTES = 32 * 1024 * 1024;
-export const MAX_SVG_RASTER_DIM = 1024;
-export const RSVG_TIMEOUT_MS = 60_000;
+const MAX_SVG_INPUT_BYTES = 32 * 1024 * 1024;
+const MAX_SVG_RASTER_DIM = 1024;
+const RSVG_TIMEOUT_MS = 60_000;
+
+export const __test = { MAX_SVG_INPUT_BYTES, MAX_SVG_RASTER_DIM, RSVG_TIMEOUT_MS };
 
 /** Build the librsvg argv: bounded width/height keeping aspect ratio, PNG output. */
 export function buildRsvgArgv(
@@ -63,7 +65,10 @@ export function buildRsvgArgv(
 		throw new Error(`rasterizeSvg: invalid dpi '${dpi}'`);
 	}
 	if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
-		throw new Error(`rasterizeSvg: invalid maxDimension '${maxDimension}'`);
+		throw new DedaloError('request.invalid_options', {
+			message: `rasterizeSvg: invalid maxDimension '${String(maxDimension)}'`,
+			publicMessage: 'The requested raster dimension is not valid.',
+		});
 	}
 	const dim = String(Math.trunc(maxDimension));
 	return [

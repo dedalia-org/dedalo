@@ -28,7 +28,7 @@ import {
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
-import { listStagedFiles } from '../../src/core/media/ingest/staged_files.ts';
+import { __test as stagedFilesTest } from '../../src/core/media/ingest/staged_files.ts';
 import * as stagingGc from '../../src/core/media/ingest/staging_gc.ts';
 import {
 	maybeSweepAllStaging,
@@ -156,7 +156,7 @@ describe('the install-wide staging sweep (RCX-091)', () => {
 		const sweep = spyOn(stagingGc, 'maybeSweepAllStaging');
 		let calls = -1;
 		try {
-			listStagedFiles(62, 'image', ROOT);
+			stagedFilesTest.listStagedFiles(62, 'image', ROOT);
 			calls = sweep.mock.calls.length;
 		} finally {
 			sweep.mockRestore();

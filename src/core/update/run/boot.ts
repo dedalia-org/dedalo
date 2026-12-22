@@ -146,6 +146,12 @@ const STAND_STILL: Readonly<BootRunDecision> = Object.freeze({
  * first would leave the operator a database neither side can take. `null` (not
  * read) moves nothing either: a boot that did not classify does not migrate.
  */
+function dataVersionBlocksBoot(dataVersion: DataVersionState | null): boolean {
+	return (
+		dataVersion === null || dataVersion.state === 'unreachable' || dataVersion.state === 'ahead'
+	);
+}
+
 export function bootRunDecision(
 	smokeBoot: boolean,
 	bootRun: BootRun | null,
@@ -153,12 +159,7 @@ export function bootRunDecision(
 ): BootRunDecision {
 	// RCX-152: a tree its own run ordered out moves nothing and confirms nothing —
 	// it waits, red, for the supervisor (or a human's `update abort`).
-	if (smokeBoot || bootRun?.rollbackOrdered === true) return { ...STAND_STILL };
-	if (
-		dataVersion === null ||
-		dataVersion.state === 'unreachable' ||
-		dataVersion.state === 'ahead'
-	) {
+	if (smokeBoot || bootRun?.rollbackOrdered === true || dataVersionBlocksBoot(dataVersion)) {
 		return { ...STAND_STILL };
 	}
 	// SEC7-057: an unclosed NEEDS_DB_RESTORE run blocks schema/online migrations

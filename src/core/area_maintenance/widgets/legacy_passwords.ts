@@ -53,10 +53,12 @@ let legacyMigrateInFlight = false;
 const legacyDryRunAttempts: number[] = [];
 
 /** Test helper: clear the single-flight and dry-run throttle state between unit tests. */
-export function resetLegacyPasswordsThrottleForTest(): void {
+function resetLegacyPasswordsThrottleForTest(): void {
 	legacyMigrateInFlight = false;
 	legacyDryRunAttempts.length = 0;
 }
+
+export const __test = { resetLegacyPasswordsThrottleForTest };
 
 function admitLegacyMigrate(execute: boolean): void {
 	if (legacyMigrateInFlight) {

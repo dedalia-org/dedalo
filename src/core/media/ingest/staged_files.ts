@@ -24,6 +24,7 @@ import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { isFramedBy } from '../file_ops.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName } from './staged_name_record.ts';
@@ -90,7 +91,7 @@ export interface StagedFile {
  * state) — but a malformed `keyDir` still throws out of `stagingDir`, because a
  * bad segment is a caller bug, not an empty result.
  */
-export function listStagedFiles(userId: number, keyDir: string, mediaRoot?: string): StagedFile[] {
+function listStagedFiles(userId: number, keyDir: string, mediaRoot?: string): StagedFile[] {
 	const dir = stagingDir(userId, keyDir, mediaRoot);
 	if (!existsSync(dir)) return [];
 
@@ -133,6 +134,8 @@ export function listStagedFiles(userId: number, keyDir: string, mediaRoot?: stri
 	return out;
 }
 
+export const __test = { listStagedFiles };
+
 /**
  * Async, yielding, throttled variant of {@link listStagedFiles} for HTTP request paths
  * (SEC7-034): prevents large staging dirs from stalling the single-process Bun loop.
@@ -147,7 +150,7 @@ export async function listStagedFilesAsync(
 	try {
 		await sweepStagedOrphansAsync(userId, keyDir, mediaRoot);
 	} catch (error) {
-		console.warn('[staged_files] staging sweep failed:', (error as Error).message);
+		reportDegraded('staged_files', 'staging_sweep_failed', error);
 	}
 	const out: StagedFile[] = [];
 	const names = await readdir(dir);
@@ -156,25 +159,21 @@ export async function listStagedFilesAsync(
 		if (++seen % 64 === 0) await new Promise<void>((done) => setImmediate(done));
 		if (name.startsWith('.') || isPartialArtifact(name)) continue;
 		const full = resolve(dir, name);
-		let info: Awaited<ReturnType<typeof stat>>;
-		try {
-			info = await stat(full);
-		} catch {
-			continue;
-		}
-		if (!info.isFile()) continue;
+		const info = await stat(full).catch(() => {
+			// swallow:probe entry vanished during directory listing; skip row
+			return null;
+		});
+		if (info === null || !info.isFile()) continue;
 		const thumbPath = resolve(dir, STAGED_THUMB_DIR, `${name}.jpg`);
-		let hasThumb = false;
-		try {
-			hasThumb = (await stat(thumbPath)).isFile();
-		} catch {
-			hasThumb = false;
-		}
+		const thumbInfo = await stat(thumbPath).catch(() => {
+			// swallow:probe preview thumbnail absent or unreadable; omit thumbnail url
+			return null;
+		});
 		out.push({
 			name,
 			url: stagedFileUrl(keyDir, name),
 			size: info.size,
-			thumbnail_url: hasThumb ? stagedThumbnailUrl(keyDir, name) : null,
+			thumbnail_url: thumbInfo?.isFile() ? stagedThumbnailUrl(keyDir, name) : null,
 		});
 	}
 	out.sort((a, b) => a.name.localeCompare(b.name));

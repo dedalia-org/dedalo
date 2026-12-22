@@ -2055,10 +2055,15 @@ async function shutdownGracefully(
 	try {
 		const killed = killActiveMediaSubprocesses();
 		if (killed > 0) {
-			console.warn(`[shutdown] killed ${killed} active media subprocess(es)`);
+			emit({
+				severity: 'warn',
+				subsystem: 'shutdown',
+				event: 'media_subprocesses_killed',
+				fields: { killed },
+			});
 		}
 	} catch (error) {
-		console.error('[shutdown] killing media subprocesses failed:', error);
+		reportDegraded('shutdown', 'kill_media_subprocesses_failed', error);
 	}
 	console.log('[shutdown] complete');
 	process.exit(exitCode);

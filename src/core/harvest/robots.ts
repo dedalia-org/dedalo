@@ -669,7 +669,7 @@ interface CachedPolicy {
 const robotsPolicies = new Map<string, CachedPolicy>();
 
 /** Maximum distinct origins allowed to fetch robots.txt concurrently (SEC7-017). */
-export const ROBOTS_MAX_INFLIGHT = 64;
+const ROBOTS_MAX_INFLIGHT = 64;
 
 interface InFlightRobots {
 	readonly controller: AbortController;
@@ -689,9 +689,11 @@ export function clearRobotsCache(): void {
 }
 
 /** Active in-flight robots.txt loads — observability for the gates. */
-export function inFlightRobotsCount(): number {
+function inFlightRobotsCount(): number {
 	return inFlightRobots.size;
 }
+
+export const __test = { ROBOTS_MAX_INFLIGHT, inFlightRobotsCount };
 
 /** Origins with a remembered verdict — observability for the gates. */
 export function cachedRobotsOrigins(): number {
@@ -753,11 +755,10 @@ function policyFromFailure(error: unknown): RobotsPolicy {
  * unavailable verdict is kept only for the failure TTL, and a refused origin is
  * not remembered — the refusal is the answer, every time.
  */
-function cachedLoad(
+function lookupActiveLoad(
 	origin: string,
 	now: number,
-	deps?: FollowDeps,
-): { entry: CachedPolicy; inflight: InFlightRobots | null } {
+): { entry: CachedPolicy; inflight: InFlightRobots | null } | null {
 	const cached = robotsPolicies.get(origin);
 	if (cached !== undefined && cached.expiresAt > now) {
 		return { entry: cached, inflight: inFlightRobots.get(origin) ?? null };
@@ -769,6 +770,16 @@ function cachedLoad(
 			inflight: existing,
 		};
 	}
+	return null;
+}
+
+function cachedLoad(
+	origin: string,
+	now: number,
+	deps?: FollowDeps,
+): { entry: CachedPolicy; inflight: InFlightRobots | null } {
+	const active = lookupActiveLoad(origin, now);
+	if (active !== null) return active;
 	if (inFlightRobots.size >= ROBOTS_MAX_INFLIGHT) {
 		return {
 			entry: {
@@ -797,6 +808,7 @@ function cachedLoad(
 			settleEntry(entry, settled, now);
 		},
 		() => {
+			// swallow:cleanup remove rejected robots load from caches; callers receive rejection
 			if (inFlightRobots.get(origin) === inflight) inFlightRobots.delete(origin);
 			if (robotsPolicies.get(origin) === entry) robotsPolicies.delete(origin);
 		},

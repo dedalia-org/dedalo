@@ -1825,10 +1825,9 @@ function pidAlive(pid: number): boolean {
  * destination (SEC7-012): opens source with O_NOFOLLOW, verifies it is a regular
  * file via fstat, writes temp with O_EXCL | O_NOFOLLOW, and fsyncs.
  */
-async function copyRegularFileNoFollow(source: string, temp: string): Promise<void> {
-	let srcFh: Awaited<ReturnType<typeof open>>;
+async function openSourceNoFollow(source: string): Promise<Awaited<ReturnType<typeof open>>> {
 	try {
-		srcFh = await open(source, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+		return await open(source, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
 			invalidArchive(`media source is a symbolic link: ${basename(source)}`, {
@@ -1837,6 +1836,10 @@ async function copyRegularFileNoFollow(source: string, temp: string): Promise<vo
 		}
 		throw error;
 	}
+}
+
+async function copyRegularFileNoFollow(source: string, temp: string): Promise<void> {
+	const srcFh = await openSourceNoFollow(source);
 	try {
 		const st = await srcFh.stat();
 		if (!st.isFile()) {

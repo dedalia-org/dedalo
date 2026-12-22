@@ -491,6 +491,12 @@ function grantedComponentOf(step: FrontierStep): string | null {
  * Dynamic import: record_scope → sql_assembler → conform → this module would be
  * a static cycle (import_scc_tripwire).
  */
+/** SEC7-030 / WC-2026-11-10: rsc832 frontier crossings require an explicit section grant. */
+async function tmNotesDenied(principal: Principal, sectionTipo: string): Promise<boolean> {
+	if (sectionTipo !== TM_NOTES_SECTION_TIPO) return false;
+	return (await getPermissions(principal, TM_NOTES_SECTION_TIPO, TM_NOTES_SECTION_TIPO)) < 1;
+}
+
 export async function frontierRecordAllowed(
 	scope: FrontierScope,
 	sectionTipo: string,
@@ -503,15 +509,7 @@ export async function frontierRecordAllowed(
 	// ahead of them refused root's dd128/-1 author label and Number()-ed an external id).
 	const { globalAdminAllowList } = await import('./filter_records.ts');
 	if ((await globalAdminAllowList(scope.principal))?.unrestricted === true) return true;
-	// SEC7-030 / WC-2026-11-10: rsc832 is NOT public-list — frontier crossings
-	// require an explicit rsc832 section grant (audit path); TM-path users reach
-	// notes only through the Time Machine modal.
-	if (
-		sectionTipo === TM_NOTES_SECTION_TIPO &&
-		(await getPermissions(scope.principal, TM_NOTES_SECTION_TIPO, TM_NOTES_SECTION_TIPO)) < 1
-	) {
-		return false;
-	}
+	if (await tmNotesDenied(scope.principal, sectionTipo)) return false;
 	const reference = await frontierRecordReference(sectionTipo, sectionId);
 	// THE EXTERNAL-REFERENCE RULE (2026-09-24): a remote record has no LOCAL
 	// record, so the record key has nothing to evaluate — projects containment

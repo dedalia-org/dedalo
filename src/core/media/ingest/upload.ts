@@ -635,18 +635,18 @@ export async function receiveUpload(
 		await sweepReferenceImagesAsync(userId, mediaRoot);
 	}
 	await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	let quotaError: DedaloError | null = null;
 	try {
 		admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
 	} catch (error) {
-		if (error instanceof DedaloError && error.code === 'media.upload_rejected') {
-			const freed = await sweepReferenceImagesAsync(userId, mediaRoot, Date.now(), true);
-			if (freed > 0) {
-				await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-				admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-				return receiveAdmitted(parsed, { dir, upDir, uploadId }, maxSizeBytes);
-			}
-		}
-		throw error;
+		if (!(error instanceof DedaloError) || error.code !== 'media.upload_rejected') throw error;
+		quotaError = error;
+	}
+	if (quotaError !== null) {
+		const freed = await sweepReferenceImagesAsync(userId, mediaRoot, Date.now(), true);
+		if (freed === 0) throw quotaError;
+		await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+		admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
 	}
 	// A receipt refused below (a sniff, the transfer cap) leaves the admitted intake
 	// counted: an over-count, which never refuses (staging_quota.ts).

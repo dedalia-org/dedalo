@@ -2335,6 +2335,33 @@ async function askChangedKeysDoor(
  * The chokepoint itself authorizes nothing (no principal): a door that writes on
  * a principal's behalf passes one.
  */
+async function lockOrInsertRecordRow(
+	target: RecordWriteTarget,
+	columns: MatrixWriteValues,
+	audit: AuditStamp,
+	derived: WriteDerivation,
+	door: ChangedKeysDoor | undefined,
+): Promise<Record<string, unknown> | null> {
+	if ((await lockRecordRow(target)) === null) {
+		// SEC7-002 / SEC7-007 / SEC7-011: if a concurrent delete removed the row
+		// before we took the lock, falling into writeBirth MUST still enforce
+		// the caller's ChangedKeysDoor on every component key the snapshot carries.
+		await askChangedKeysDoor(door, target, audit, columns, {});
+		if ((await writeBirth(target, columns, audit, derived, 'persistRecordColumns')) !== null) {
+			return null;
+		}
+		// A row landed at the address between the lock probe and the insert:
+		// it is live now, and replaced under its own lock like any other.
+		if ((await lockRecordRow(target)) === null) {
+			assertRecordStillExists(0, target, 'persistRecordColumns');
+		}
+	}
+	const live = (await readMatrixRecord(target.table, target.sectionTipo, target.sectionId))
+		?.columns as Record<string, unknown> | undefined;
+	if (live === undefined) assertRecordStillExists(0, target, 'persistRecordColumns');
+	return live ?? {};
+}
+
 export async function persistRecordColumns(
 	target: RecordWriteTarget,
 	callerColumns: MatrixWriteValues,
@@ -2362,24 +2389,8 @@ export async function persistRecordColumns(
 	return withTransaction(async () => {
 		// Commit-only lane: discarded with any rollback below (dry run, refusal).
 		await publishSvgEnvelopesOnCommit(target, envelopes);
-		if ((await lockRecordRow(target)) === null) {
-			// SEC7-002 / SEC7-007 / SEC7-011: if a concurrent delete removed the row
-			// before we took the lock, falling into writeBirth MUST still enforce
-			// the caller's ChangedKeysDoor on every component key the snapshot carries.
-			await askChangedKeysDoor(door, target, audit, columns, {});
-			if ((await writeBirth(target, columns, audit, derived, 'persistRecordColumns')) !== null) {
-				return 'inserted';
-			}
-			// A row landed at the address between the lock probe and the insert:
-			// it is live now, and replaced under its own lock like any other.
-			if ((await lockRecordRow(target)) === null) {
-				assertRecordStillExists(0, target, 'persistRecordColumns');
-			}
-		}
-		const live = (await readMatrixRecord(target.table, target.sectionTipo, target.sectionId))
-			?.columns as Record<string, unknown> | undefined;
-		if (live === undefined) assertRecordStillExists(0, target, 'persistRecordColumns');
-		const liveColumns = live ?? {};
+		const liveColumns = await lockOrInsertRecordRow(target, columns, audit, derived, door);
+		if (liveColumns === null) return 'inserted';
 		await assertRelationBagAcyclic(target, columns.relation, 'replace');
 		const values: MatrixWriteValues = { ...columns };
 		// §3i — THE STEM RULES (RCY-061): a whole-record restore that changes an
