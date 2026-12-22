@@ -32,6 +32,7 @@ import { CLIENT_LIB_URL_PREFIX } from '../client_libs/serving.ts';
 import { SEED_BUILD_URL_PREFIX } from '../install/seed_build_download.ts';
 import { STAGED_URL_PREFIX } from '../media/ingest/staged_files.ts';
 import { CODE_RELEASE_URL_PREFIX } from '../update/code_serving.ts';
+import { EDGE_HTTP_READ_DOORS, type EdgeReadDoor } from './read_doors.ts';
 
 /**
  * How a door's responses may be cached (applied by finalizeEdgeResponse):
@@ -65,6 +66,8 @@ export interface EdgeRoute {
 	readonly yieldsTo: readonly EdgeRouteId[];
 	/** One sentence: what the door serves (the gate's failure messages name it). */
 	readonly what: string;
+	/** Read-door classification entry (`core/security/read_door.ts`), for HTTP record-data doors. */
+	readonly readDoor?: EdgeReadDoor;
 }
 
 const EDGE_ROUTE_IDS = [
@@ -112,8 +115,8 @@ const ENVIRONMENT_VIEW_PATHS: ReadonlySet<string> = new Set([
 
 /**
  * The map tile proxy — session-gated GET relaying ONE tile of a NAMED source. The
- * client-relative path only. A READ DOOR (security/read_door.ts READ_DOOR_EXTRA_DOORS
- * classifies this exact path). Gates: core/api/map_tile.ts.
+ * client-relative path only. A READ DOOR (carried in `readDoor` below from
+ * core/edge/read_doors.ts; security/read_door.ts classifies it). Gates: core/api/map_tile.ts.
  */
 const MAP_TILE_PATH = '/dedalo/core/api/v1/map_tile';
 
@@ -197,6 +200,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'the raw record data view (admin)',
+		readDoor: EDGE_HTTP_READ_DOORS.raw_view,
 	},
 	{
 		id: 'environment_view',
@@ -217,6 +221,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'the map tile proxy (one tile of a named source)',
+		readDoor: EDGE_HTTP_READ_DOORS.map_tile,
 	},
 	{
 		id: 'labels',
@@ -239,6 +244,8 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'the inline-tag image factory',
+		// Classification key omits the trailing slash to match the existing READ_DOOR_POSTURE entry.
+		readDoor: EDGE_HTTP_READ_DOORS.text_area_tag,
 	},
 	{
 		id: 'hierarchy_export',
@@ -475,4 +482,9 @@ function edgePrecedenceProblems(routes: readonly EdgeRoute[]): string[] {
 	return problems;
 }
 
-export const __test = { EDGE_ROUTE_IDS, MAP_TILE_PATH, edgePrecedenceProblems };
+/** Every HTTP read-door declaration carried by the edge route table. */
+function edgeReadDoors(routes: readonly EdgeRoute[] = EDGE_ROUTES): readonly EdgeReadDoor[] {
+	return routes.flatMap((route) => (route.readDoor === undefined ? [] : [route.readDoor]));
+}
+
+export const __test = { EDGE_ROUTE_IDS, MAP_TILE_PATH, edgePrecedenceProblems, edgeReadDoors };

@@ -113,7 +113,14 @@ import {
 } from '../../src/core/errors/registry.ts';
 import { apiEnvelopeSchema } from '../../src/core/errors/schema.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { type AstNode, literalSpecifier, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import {
+	ENGINE_SERVER_FLOOR,
+	engineServerFiles,
+	lineOf,
+	parseModule,
+} from '../helpers/door_census.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
@@ -213,6 +220,64 @@ const countReasonKeyWrites = (file: Pick<SourceFile, 'code' | 'tokens'>): number
 	(file.code.match(REASON_KEY_QUOTED) ?? []).length;
 /** The one tree allowed to write it: a tool's server module. */
 const REASON_KEY_HOME = /^tools\/tool_[a-z0-9_]+\/server\//;
+
+/**
+ * A8 (Q4.5) — `toErrorEnvelope` is the ONE wire-failure converter and may only be
+ * called from the two chokepoints (`src/core/edge/failure.ts`, `src/core/api/dispatch.ts`),
+ * plus its definition (`src/core/errors/convert.ts`) and barrel re-export
+ * (`src/core/errors/index.ts`). AST-verified over `engineServerFiles()`.
+ */
+const TO_ERROR_ENVELOPE_ALLOWED: ReadonlySet<string> = new Set([
+	'src/core/errors/convert.ts',
+	'src/core/errors/index.ts',
+	'src/core/edge/failure.ts',
+	'src/core/api/dispatch.ts',
+]);
+
+function toErrorEnvelopeSites(file: string, source: string): string[] {
+	if (!source.includes('toErrorEnvelope')) return [];
+	const { program } = parseModule(file, source);
+	const sites: string[] = [];
+	walkAst(program, [], (node, ancestors) => {
+		const line = lineOf(node);
+		const parent = ancestors[ancestors.length - 1];
+		if (node.type === 'ImportSpecifier') {
+			if (parent?.importKind === 'type' || node.importKind === 'type') return;
+			if (nameOf(node.imported) === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} import`);
+			}
+			return;
+		}
+		if (node.type === 'ExportSpecifier') {
+			if (parent?.exportKind === 'type' || node.exportKind === 'type') return;
+			if (nameOf(node.local) === 'toErrorEnvelope' || nameOf(node.exported) === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} reexport`);
+			}
+			return;
+		}
+		if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') {
+			const callee = node.callee as AstNode | undefined;
+			if (callee?.type === 'Identifier' && callee.name === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} call`);
+			}
+			return;
+		}
+		if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+			const prop = node.computed ? literalSpecifier(node.property) : nameOf(node.property);
+			if (prop === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} member`);
+			}
+			return;
+		}
+		if (node.type === 'ObjectProperty' && parent?.type === 'ObjectPattern') {
+			const key = node.computed ? literalSpecifier(node.key) : nameOf(node.key);
+			if (key === 'toErrorEnvelope') {
+				sites.push(`${file}:${line} destructure`);
+			}
+		}
+	});
+	return sites;
+}
 
 /** A4 — a builtin-class check where a registry domain belongs. */
 const BUILTIN_INSTANCEOF = /instanceof\s+(TypeError|RangeError|ReferenceError)\b/g;
@@ -594,6 +659,36 @@ describe('A. source laws (zero)', () => {
 		expect(sectionId?.tokens).toContain('new SectionIdRefused(');
 	});
 
+	test('A8 — `toErrorEnvelope` is imported/called only by edge/failure.ts and api/dispatch.ts (plus errors/convert.ts + errors/index.ts)', () => {
+		const files = engineServerFiles();
+		expect(files.length).toBeGreaterThanOrEqual(ENGINE_SERVER_FLOOR);
+		const byFile = new Map(files.map((entry) => [entry.file, entry.source]));
+		for (const allowed of TO_ERROR_ENVELOPE_ALLOWED) {
+			expect(byFile.has(allowed), `${allowed} missing from engineServerFiles()`).toBe(true);
+		}
+		// Non-vacuous: the definition, barrel re-export and both chokepoints are seen by the scanner.
+		expect(byFile.get('src/core/errors/convert.ts')).toContain('export function toErrorEnvelope(');
+		for (const caller of [
+			'src/core/errors/index.ts',
+			'src/core/edge/failure.ts',
+			'src/core/api/dispatch.ts',
+		]) {
+			expect(
+				toErrorEnvelopeSites(caller, byFile.get(caller) ?? '').length,
+				`${caller} should reference toErrorEnvelope`,
+			).toBeGreaterThan(0);
+		}
+		const offenders: string[] = [];
+		for (const entry of files) {
+			if (TO_ERROR_ENVELOPE_ALLOWED.has(entry.file)) continue;
+			offenders.push(...toErrorEnvelopeSites(entry.file, entry.source));
+		}
+		expect(
+			offenders,
+			'toErrorEnvelope may only be called from src/core/edge/failure.ts or src/core/api/dispatch.ts — throw a DedaloError or call edgeFailureResponse instead',
+		).toEqual([]);
+	});
+
 	test('A5/A6 — TOTAL: no raw exception text flows into data (AST dataflow census, zero, no exemption)', () => {
 		expect(
 			rawTextLines(RAW_TEXT),
@@ -876,6 +971,35 @@ describe('E. anti-vacuity — every matcher fires on a synthetic offender', () =
 	test('A4 builtin instanceof', () => {
 		expect(countBuiltinInstanceof('if (error instanceof TypeError) return null;')).toBe(1);
 		expect(countBuiltinInstanceof('if (error instanceof DedaloError) return null;')).toBe(0);
+	});
+	test('A8 toErrorEnvelope AST caller gate (planted positive controls)', () => {
+		const check = (source: string) => toErrorEnvelopeSites('src/zz/probe.ts', source);
+		expect(check("import { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([
+			'src/zz/probe.ts:1 import',
+		]);
+		expect(check("import { toErrorEnvelope as wrap } from '../core/errors/convert.ts';")).toEqual([
+			'src/zz/probe.ts:1 import',
+		]);
+		expect(check("export { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([
+			'src/zz/probe.ts:1 reexport',
+		]);
+		expect(check('const r = toErrorEnvelope(err, { requestId });')).toEqual([
+			'src/zz/probe.ts:1 call',
+		]);
+		expect(check('const r = errs.toErrorEnvelope(err, { requestId });')).toEqual([
+			'src/zz/probe.ts:1 member',
+		]);
+		expect(check("const r = errs['toErrorEnvelope'](err, { requestId });")).toEqual([
+			'src/zz/probe.ts:1 member',
+		]);
+		expect(
+			check("const { toErrorEnvelope: fn } = await import('../core/errors/convert.ts');"),
+		).toEqual(['src/zz/probe.ts:1 destructure']);
+		// Ignored: comments, string literals, type-only imports/re-exports.
+		expect(check('// toErrorEnvelope(err, ctx)')).toEqual([]);
+		expect(check("const note = 'use toErrorEnvelope';")).toEqual([]);
+		expect(check("import type { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([]);
+		expect(check("export type { toErrorEnvelope } from '../core/errors/convert.ts';")).toEqual([]);
 	});
 	/** One planted module, its census (the log module beside it, so `logError` is a door). */
 	const PLANT_LOG = {
