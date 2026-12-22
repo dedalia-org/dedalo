@@ -223,8 +223,8 @@ describe('the maintenance door — rag_index reconcile (reconcileRagSections)', 
 
 	test('applied counts only CONFIRMED markers; a refused write is detail.failed', async () => {
 		const report = await reconcileRagSections(
-			['zza', 'zzb'],
-			deps({ zza: { vectors: [3, 4, 5], matrix: [0, 1, 2, 3] } }, refusingQueue),
+			['zzrcna', 'zzrcnb'],
+			deps({ zzrcna: { vectors: [3, 4, 5], matrix: [0, 1, 2, 3] } }, refusingQueue),
 		);
 		expect(report.drift).toBe(5);
 		expect(report.applied).toBe(3);
@@ -236,16 +236,16 @@ describe('the maintenance door — rag_index reconcile (reconcileRagSections)', 
 			failed: 1,
 			unreadable: [],
 			sections: {
-				zza: { missing: 3, orphan: 2 },
-				zzb: { missing: 0, orphan: 0, skipped: 'no matrix table' },
+				zzrcna: { missing: 3, orphan: 2 },
+				zzrcnb: { missing: 0, orphan: 0, skipped: 'no matrix table' },
 			},
 		});
 	});
 
 	test('dry run: the corrections are listed, nothing is written or counted applied', async () => {
 		const report = await reconcileRagSections(
-			['zza'],
-			deps({ zza: { vectors: [3], matrix: [1, 2] } }, null),
+			['zzrcna'],
+			deps({ zzrcna: { vectors: [3], matrix: [1, 2] } }, null),
 		);
 		expect(report.applied).toBe(0);
 		expect(report.drift).toBe(3);
@@ -254,26 +254,32 @@ describe('the maintenance door — rag_index reconcile (reconcileRagSections)', 
 
 	test('one unreadable section: skipped under its code, the others still counted, the run DEFERRED', async () => {
 		const report = await reconcileRagSections(
-			['zza', 'zzb'],
+			['zzrcna', 'zzrcnb'],
 			deps(
-				{ zza: { vectors: [], matrix: [1, 3] }, zzb: { vectors: STORE_DOWN, matrix: [1, 2] } },
+				{
+					zzrcna: { vectors: [], matrix: [1, 3] },
+					zzrcnb: { vectors: STORE_DOWN, matrix: [1, 2] },
+				},
 				{ enqueueOrThrow: async () => true },
 			),
 		);
 		expect(report.applied).toBe(2);
 		expect(report.deferred).toEqual({ reason: 'rag.store_unavailable' });
 		expect(report.detail).toMatchObject({
-			unreadable: ['zzb'],
-			sections: { zzb: { missing: 0, orphan: 0, skipped: 'rag.store_unavailable' } },
+			unreadable: ['zzrcnb'],
+			sections: { zzrcnb: { missing: 0, orphan: 0, skipped: 'rag.store_unavailable' } },
 		});
 	});
 
 	test('no section readable: the run FAILS with rag.store_unavailable — never "in sync"', async () => {
 		await expect(
 			reconcileRagSections(
-				['zza', 'zzb'],
+				['zzrcna', 'zzrcnb'],
 				deps(
-					{ zza: { vectors: STORE_DOWN, matrix: [1] }, zzb: { vectors: STORE_DOWN, matrix: [2] } },
+					{
+						zzrcna: { vectors: STORE_DOWN, matrix: [1] },
+						zzrcnb: { vectors: STORE_DOWN, matrix: [2] },
+					},
 					{ enqueueOrThrow: async () => true },
 				),
 			),
@@ -286,6 +292,6 @@ describe('the maintenance door — rag_index reconcile (reconcileRagSections)', 
 		failing.matrixIds = async () => async () => {
 			throw matrixDown;
 		};
-		await expect(reconcileRagSections(['zza'], failing)).rejects.toBe(matrixDown);
+		await expect(reconcileRagSections(['zzrcna'], failing)).rejects.toBe(matrixDown);
 	});
 });

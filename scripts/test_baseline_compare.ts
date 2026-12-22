@@ -31,8 +31,8 @@ import {
 	compareVerdict,
 	DEFAULT_ARTIFACT_DIR,
 	gitHead,
-	keyFile,
 	parseJunitCases,
+	printVerdict,
 	REPO_ROOT,
 	readJsonIfExists,
 } from './test_baseline.ts';
@@ -93,24 +93,6 @@ export function candidateReports(paths: string[], cwd = process.cwd()): Candidat
 		else candidate.unjudged.push(raw);
 	}
 	return candidate;
-}
-
-/** Print the verdict's lines and the files that moved; the exit code (0 only for EQUAL). */
-export function printVerdict(
-	result: ReturnType<typeof compareCandidate>,
-	verdict: ReturnType<typeof compareVerdict>,
-): number {
-	for (const line of verdict.lines) console.log(`  ${line}`);
-	const files = [...new Set(result.violations.map((v) => keyFile(v.key)))].sort();
-	if (files.length > 0) {
-		console.log(`\nNOT EQUAL — ${files.length} file(s) moved:`);
-		for (const file of files) console.log(`  ${file}`);
-	} else if (!verdict.equal) {
-		console.log('\nNOT EQUAL — the keys match, but the run was not judged clean (see above).');
-	}
-	if (!verdict.equal) return 1;
-	console.log('EQUAL — the candidate matches the baseline on every non-quarantined key.');
-	return 0;
 }
 
 /**

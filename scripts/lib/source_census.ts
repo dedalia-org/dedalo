@@ -1,6 +1,6 @@
 /**
  * THE ENGINE SOURCE CENSUSES — the AST measures behind five shrink-only ratchets
- * (plan audits/2026-12-19_inherited_audit/CODE_QUALITY_PLAN.md Q1.2, Q1.5, Q3.2, Q3.4, Q5.7):
+ * (code-quality plan Q1.2, Q1.5, Q3.2, Q3.4, Q5.7):
  *
  *   catch_disposition   swallowing catch handlers with no disposition (CONVENTIONS §1)
  *   console             `console` references outside the reasoned CLI/TTY entrypoints
@@ -2975,8 +2975,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'dynamic_import_tag_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478).
-		totalCeiling: 1478,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476).
+		totalCeiling: 1476,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:

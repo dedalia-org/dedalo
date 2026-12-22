@@ -490,6 +490,8 @@ const CONNECTED_SOCKET =
 	"a socket of ANOTHER server the engine CONNECTS to (it never binds or creates it) — that server's unit owns its directory";
 
 export const RUNTIME_PATH_KEY_EXEMPTIONS: Readonly<Record<string, string>> = Object.freeze({
+	SERVER_UNIX_SOCKET_GROUP:
+		'a POSIX group name used for chgrp on the socket, not a filesystem path written by the engine; the socket path itself is censused under SERVER_UNIX_SOCKET',
 	DEDALO_3D_FOLDER: MEDIA_FOLDER,
 	DEDALO_AV_FOLDER: MEDIA_FOLDER,
 	DEDALO_IMAGE_FOLDER: MEDIA_FOLDER,

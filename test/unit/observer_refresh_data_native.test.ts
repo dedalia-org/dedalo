@@ -66,6 +66,7 @@ import {
 	refreshDataTrigger,
 } from '../../src/core/section/record/refresh_data.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import * as sectionRecord from '../../src/core/section_record/index.ts';
 import {
 	DECLARATION_KINDS,
 	OBSERVER_OBLIGATION_KIND,
@@ -77,7 +78,6 @@ import {
 	PENDING_TASK_TABLE,
 	pendingTaskHighWater,
 } from '../../src/core/section_record/pending_task_store.ts';
-import * as sectionRecord from '../../src/core/section_record/index.ts';
 import { persistRecordColumns } from '../../src/core/section_record/record_write.ts';
 import {
 	dropSituation,

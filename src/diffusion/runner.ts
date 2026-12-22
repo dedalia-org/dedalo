@@ -73,6 +73,8 @@ import {
 	supersedeOwedUnpublishesOnPublish,
 } from '../core/diffusion_bridge/diffusion_delete.ts';
 import { DedaloError, isDedaloError, logError, toErrorBody } from '../core/errors/index.ts';
+import { resolveLivePrincipal } from '../core/security/live_principal.ts';
+import { getPermissions, resolvePrincipal } from '../core/security/permissions.ts';
 import {
 	assertPublishableElement,
 	EXCLUSION_KEY,
@@ -683,8 +685,6 @@ async function runPublicationJob(
 		// their projects filter (a non-admin publishes only in-scope records). Only
 		// a concrete user (real id, or superuser -1 = unscoped) is resolved; a
 		// system/unknown owner (id <= 0 and not -1) stays unscoped as before.
-		const { getPermissions, resolvePrincipal } = await import('../core/security/permissions.ts');
-		const { resolveLivePrincipal } = await import('../core/security/live_principal.ts');
 		const ownerId = job.owner_user_id;
 		const ownerPrincipal =
 			ownerId === -1

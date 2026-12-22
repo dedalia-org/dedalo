@@ -197,6 +197,7 @@ const AMBIENT_GLOBALS = new Set([
 	'Selection',
 	'DocumentFragment',
 	'Event',
+	'EventTarget',
 	'CustomEvent',
 	'MouseEvent',
 	'PointerEvent',

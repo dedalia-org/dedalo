@@ -31,9 +31,9 @@
 import '../../../core/components/registry.ts';
 import { sql } from '../../../core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
+import { isRagEnabled } from '../../api/settings.ts';
 import { buildRagIndexer, type RagIndexer } from '../indexer.ts';
 import { buildRagQueue, ensureRagQueueTable } from '../queue.ts';
-import { isRagEnabled } from '../../api/settings.ts';
 
 /** Every record id of a section, from its own matrix table. */
 async function matrixIdsOf(sectionTipo: string, flag: string): Promise<number[]> {

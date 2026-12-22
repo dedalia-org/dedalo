@@ -34,8 +34,8 @@ describe('SEC7 Wave 1 — diffusion publishing & retraction integrity', () => {
 	test('SEC7-001: replayTargetLedgers surfaces non-acquired fence and thrown replay errors', async () => {
 		const ledger = {
 			kind: 'removal' as const,
-			sectionTipo: 'zzsec7',
-			elementTipo: 'zzsec7e',
+			sectionTipo: 'zzdifa',
+			elementTipo: 'zzdifae',
 			userId: -1,
 			confirmed: [],
 			pending: [1],

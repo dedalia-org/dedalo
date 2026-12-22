@@ -36,7 +36,7 @@
 		"src/core/api/handlers/dd_external_api.ts": 10,
 		"src/core/api/handlers/dd_tools_api.ts": 2,
 		"src/core/api/handlers/dd_ts_api.ts": 5,
-		"src/core/api/handlers/dd_utils_api.ts": 37,
+		"src/core/api/handlers/dd_utils_api.ts": 36,
 		"src/core/api/handlers/media_action_context.ts": 9,
 		"src/core/api/handlers/menu.ts": 5,
 		"src/core/api/handlers/section_terms_access.ts": 1,
@@ -246,7 +246,7 @@
 		"src/diffusion/plan/cache.ts": 1,
 		"src/diffusion/plan/compile.ts": 1,
 		"src/diffusion/resolve/external_value.ts": 1,
-		"src/diffusion/runner.ts": 10,
+		"src/diffusion/runner.ts": 9,
 		"src/server.ts": 45,
 		"src/write_process_boot.ts": 4,
 		"tools/tool_export/server/activity.ts": 1,
@@ -265,16 +265,11 @@
 	},
 	"summary": {
 		"files": 260,
-		"total": 1478
+		"total": 1476
 	},
 	"fingerprints": {
-		"src/ai/mcp/activity.ts": [
-			"13113fa528ef"
-		],
-		"src/ai/mcp/tools/discovery.ts": [
-			"e466f9a0dc95",
-			"e64d57860c0e"
-		],
+		"src/ai/mcp/activity.ts": ["13113fa528ef"],
+		"src/ai/mcp/tools/discovery.ts": ["e466f9a0dc95", "e64d57860c0e"],
 		"src/ai/mcp/tools/fields_write.ts": [
 			"1cfdcd2576b4",
 			"2eab208c4e73",
@@ -287,11 +282,7 @@
 			"d953cd1bcb74",
 			"e8d736f7e1d9"
 		],
-		"src/ai/mcp/tools/media.ts": [
-			"0f504b97d5db",
-			"51f1b4356870",
-			"6fcd84954eb1"
-		],
+		"src/ai/mcp/tools/media.ts": ["0f504b97d5db", "51f1b4356870", "6fcd84954eb1"],
 		"src/ai/mcp/tools/records_write.ts": [
 			"148e1fe66e3d",
 			"16c467e53923",
@@ -302,24 +293,10 @@
 			"dc0c4029c788",
 			"f9664d2c79a7"
 		],
-		"src/core/api/activity.ts": [
-			"6a406d72cde8",
-			"88a051cb83cd"
-		],
-		"src/core/api/counters.ts": [
-			"941ce4aa5f3e",
-			"9a7f1ed4dc39"
-		],
-		"src/core/api/dispatch.ts": [
-			"25f027b3b888",
-			"938b53d7da26",
-			"993fd633a921"
-		],
-		"src/core/api/handlers/core_read_gates.ts": [
-			"5a80c66556f8",
-			"b24c9c005c4c",
-			"f8e8f95db442"
-		],
+		"src/core/api/activity.ts": ["6a406d72cde8", "88a051cb83cd"],
+		"src/core/api/counters.ts": ["941ce4aa5f3e", "9a7f1ed4dc39"],
+		"src/core/api/dispatch.ts": ["25f027b3b888", "938b53d7da26", "993fd633a921"],
+		"src/core/api/handlers/core_read_gates.ts": ["5a80c66556f8", "b24c9c005c4c", "f8e8f95db442"],
 		"src/core/api/handlers/dd_area_maintenance_api.ts": [
 			"300704ca505f",
 			"63764f7916c2",
@@ -344,14 +321,8 @@
 			"d94ab75aad3e",
 			"ec4ef814f15d"
 		],
-		"src/core/api/handlers/dd_component_info.ts": [
-			"0c28cf912456",
-			"4b693c8643cd",
-			"7ab74133a7cb"
-		],
-		"src/core/api/handlers/dd_component_portal_api.ts": [
-			"fd381a9b4d49"
-		],
+		"src/core/api/handlers/dd_component_info.ts": ["0c28cf912456", "4b693c8643cd", "7ab74133a7cb"],
+		"src/core/api/handlers/dd_component_portal_api.ts": ["fd381a9b4d49"],
 		"src/core/api/handlers/dd_component_text_area_api.ts": [
 			"11fce51f4cee",
 			"3510f79a96f2",
@@ -370,10 +341,7 @@
 			"795075eca9fe",
 			"ecbf83ba8eec"
 		],
-		"src/core/api/handlers/dd_core_api/create.ts": [
-			"5ed335b26aca",
-			"bfc46acb5716"
-		],
+		"src/core/api/handlers/dd_core_api/create.ts": ["5ed335b26aca", "bfc46acb5716"],
 		"src/core/api/handlers/dd_core_api/delete.ts": [
 			"21a0971a0f48",
 			"2e0df9f4896c",
@@ -386,19 +354,14 @@
 			"9345206e48c4",
 			"cbc2e3c6f608"
 		],
-		"src/core/api/handlers/dd_core_api/get_activity_metric.ts": [
-			"6fdf11a6d2c3",
-			"87aabe6497a5"
-		],
+		"src/core/api/handlers/dd_core_api/get_activity_metric.ts": ["6fdf11a6d2c3", "87aabe6497a5"],
 		"src/core/api/handlers/dd_core_api/get_element_context.ts": [
 			"598482bd8603",
 			"64192d40d4e7",
 			"d2f369b854c1",
 			"e97b55be2581"
 		],
-		"src/core/api/handlers/dd_core_api/get_environment.ts": [
-			"24eedf3f39a1"
-		],
+		"src/core/api/handlers/dd_core_api/get_environment.ts": ["24eedf3f39a1"],
 		"src/core/api/handlers/dd_core_api/get_indexation_grid.ts": [
 			"0bfdb18eebb8",
 			"3ba95b654330",
@@ -406,15 +369,9 @@
 			"adc238ace70b",
 			"b925e2758bc5"
 		],
-		"src/core/api/handlers/dd_core_api/get_ip_country.ts": [
-			"42fca4126512"
-		],
-		"src/core/api/handlers/dd_core_api/get_section_elements_context.ts": [
-			"bb49f752bb55"
-		],
-		"src/core/api/handlers/dd_core_api/get_section_terms.ts": [
-			"8fe00b6355b9"
-		],
+		"src/core/api/handlers/dd_core_api/get_ip_country.ts": ["42fca4126512"],
+		"src/core/api/handlers/dd_core_api/get_section_elements_context.ts": ["bb49f752bb55"],
+		"src/core/api/handlers/dd_core_api/get_section_terms.ts": ["8fe00b6355b9"],
 		"src/core/api/handlers/dd_core_api/read.ts": [
 			"18459557e309",
 			"228acf67ff93",
@@ -423,10 +380,7 @@
 			"bc4aafad0e9d",
 			"df3be2ff351d"
 		],
-		"src/core/api/handlers/dd_core_api/read_raw.ts": [
-			"3ad9bb62cd93",
-			"de0ed91711e5"
-		],
+		"src/core/api/handlers/dd_core_api/read_raw.ts": ["3ad9bb62cd93", "de0ed91711e5"],
 		"src/core/api/handlers/dd_core_api/save.ts": [
 			"1163234f44aa",
 			"1ee2099bb039",
@@ -490,10 +444,7 @@
 			"e9020803f898",
 			"fe5cc709827b"
 		],
-		"src/core/api/handlers/dd_tools_api.ts": [
-			"3cf232235016",
-			"7b3de5006d25"
-		],
+		"src/core/api/handlers/dd_tools_api.ts": ["3cf232235016", "7b3de5006d25"],
 		"src/core/api/handlers/dd_ts_api.ts": [
 			"76e1ee07f01f",
 			"9997309745e1",
@@ -504,7 +455,6 @@
 		"src/core/api/handlers/dd_utils_api.ts": [
 			"0633704665f3",
 			"07b007db725b",
-			"0935faa3111e",
 			"0a96f20de880",
 			"17e161df3dd0",
 			"24971fa668e5",
@@ -558,12 +508,8 @@
 			"deaf6c0b7d4b",
 			"e9c7eefadb60"
 		],
-		"src/core/api/handlers/section_terms_access.ts": [
-			"42a3b8ba7004"
-		],
-		"src/core/area/dashboard.ts": [
-			"74973aebb478"
-		],
+		"src/core/api/handlers/section_terms_access.ts": ["42a3b8ba7004"],
+		"src/core/area/dashboard.ts": ["74973aebb478"],
 		"src/core/area/read.ts": [
 			"09039e8f5628",
 			"1a50a01e8dbe",
@@ -585,9 +531,7 @@
 			"6e4e186857ff",
 			"d8cf244448f4"
 		],
-		"src/core/area_maintenance/widgets/add_hierarchy.ts": [
-			"7617973e4c3c"
-		],
+		"src/core/area_maintenance/widgets/add_hierarchy.ts": ["7617973e4c3c"],
 		"src/core/area_maintenance/widgets/build_database_version.ts": [
 			"14aa4621909f",
 			"16a21f480af7",
@@ -624,9 +568,7 @@
 			"c3a2025e16bd",
 			"e55b0ac6564d"
 		],
-		"src/core/area_maintenance/widgets/counters_status.ts": [
-			"6ce00671e540"
-		],
+		"src/core/area_maintenance/widgets/counters_status.ts": ["6ce00671e540"],
 		"src/core/area_maintenance/widgets/database_info.ts": [
 			"0f482519355a",
 			"1a602ca48b32",
@@ -641,9 +583,7 @@
 			"de129226f81c",
 			"f790c7b69f14"
 		],
-		"src/core/area_maintenance/widgets/dataframe_control.ts": [
-			"b53e28d99a41"
-		],
+		"src/core/area_maintenance/widgets/dataframe_control.ts": ["b53e28d99a41"],
 		"src/core/area_maintenance/widgets/diffusion_server_control.ts": [
 			"0087638cbdd1",
 			"25faf9f8a869",
@@ -658,9 +598,7 @@
 			"d5e1753e07c5",
 			"d5e1753e07c5"
 		],
-		"src/core/area_maintenance/widgets/export_hierarchy.ts": [
-			"2e2b2d36e9b8"
-		],
+		"src/core/area_maintenance/widgets/export_hierarchy.ts": ["2e2b2d36e9b8"],
 		"src/core/area_maintenance/widgets/legacy_passwords.ts": [
 			"09552a4d7a5e",
 			"49d38d727278",
@@ -672,10 +610,7 @@
 			"b9bf2cbebfde",
 			"c435f9fe2cd5"
 		],
-		"src/core/area_maintenance/widgets/lock_components.ts": [
-			"cb635c1d00f3",
-			"ef5970b8d020"
-		],
+		"src/core/area_maintenance/widgets/lock_components.ts": ["cb635c1d00f3", "ef5970b8d020"],
 		"src/core/area_maintenance/widgets/make_backup.ts": [
 			"23fa052b7b1e",
 			"59c7ec50947f",
@@ -759,9 +694,7 @@
 			"827ec8ead9e6",
 			"a949fab815c2"
 		],
-		"src/core/area_maintenance/widgets/registry.ts": [
-			"9f274ba07771"
-		],
+		"src/core/area_maintenance/widgets/registry.ts": ["9f274ba07771"],
 		"src/core/area_maintenance/widgets/runtime_info.ts": [
 			"1cac55deab7f",
 			"5b3b7634fd98",
@@ -773,24 +706,16 @@
 			"e08bd4cbbb67",
 			"ed239e3b339d"
 		],
-		"src/core/area_maintenance/widgets/serve_ontology.ts": [
-			"f579039e87f3"
-		],
-		"src/core/area_maintenance/widgets/site_builder_status.ts": [
-			"19b38b3afd7d"
-		],
-		"src/core/area_maintenance/widgets/support.ts": [
-			"890fa8592042"
-		],
+		"src/core/area_maintenance/widgets/serve_ontology.ts": ["f579039e87f3"],
+		"src/core/area_maintenance/widgets/site_builder_status.ts": ["19b38b3afd7d"],
+		"src/core/area_maintenance/widgets/support.ts": ["890fa8592042"],
 		"src/core/area_maintenance/widgets/system_info.ts": [
 			"09a463096342",
 			"4554e2946b33",
 			"5c39602cdf65",
 			"b497f06c4472"
 		],
-		"src/core/area_maintenance/widgets/unit_test.ts": [
-			"b7808f80a145"
-		],
+		"src/core/area_maintenance/widgets/unit_test.ts": ["b7808f80a145"],
 		"src/core/area_maintenance/widgets/update_code.ts": [
 			"29f6a6ffc101",
 			"3a36950f9acd",
@@ -827,10 +752,7 @@
 			"d468a530b231",
 			"f05794d14f85"
 		],
-		"src/core/components/calculation_data.ts": [
-			"039224db5e13",
-			"e176506ed896"
-		],
+		"src/core/components/calculation_data.ts": ["039224db5e13", "e176506ed896"],
 		"src/core/components/component_external/value.ts": [
 			"1344570f928f",
 			"2073233a0cd8",
@@ -844,11 +766,7 @@
 			"ccd88ffcbaf5",
 			"ffb503385e29"
 		],
-		"src/core/components/component_info/emit.ts": [
-			"765f4a9d2570",
-			"a7991edfecdc",
-			"c8412c7842ce"
-		],
+		"src/core/components/component_info/emit.ts": ["765f4a9d2570", "a7991edfecdc", "c8412c7842ce"],
 		"src/core/components/component_info/widgets/dd/user_activity.ts": [
 			"07b732e1adbb",
 			"0a806846c212",
@@ -887,16 +805,9 @@
 			"7837b9922b54",
 			"9be9e674ee44"
 		],
-		"src/core/components/component_info/widgets/widget_common.ts": [
-			"f388abdadd1a"
-		],
-		"src/core/components/component_inverse/emit.ts": [
-			"14028cca9ed7"
-		],
-		"src/core/components/component_security_access/emit.ts": [
-			"d24f83fa4dcb",
-			"ffa05858a091"
-		],
+		"src/core/components/component_info/widgets/widget_common.ts": ["f388abdadd1a"],
+		"src/core/components/component_inverse/emit.ts": ["14028cca9ed7"],
+		"src/core/components/component_security_access/emit.ts": ["d24f83fa4dcb", "ffa05858a091"],
 		"src/core/components/component_text_area/emit.ts": [
 			"06c75c00aea5",
 			"199b14847141",
@@ -905,24 +816,11 @@
 			"db85af0e7d32",
 			"def855c6da7a"
 		],
-		"src/core/components/component_text_area/tag_endpoint.ts": [
-			"62589f4956a2"
-		],
-		"src/core/components/component_text_area/tag_locator_access.ts": [
-			"d68979580068"
-		],
-		"src/core/components/component_text_area/tags_info.ts": [
-			"499b38456402",
-			"93885e18a3c4"
-		],
-		"src/core/components/lang_versions_emit.ts": [
-			"04f93c649f54",
-			"727dcd659987",
-			"a9eef3a3e979"
-		],
-		"src/core/concepts/section_id.ts": [
-			"5dd621d4a2b0"
-		],
+		"src/core/components/component_text_area/tag_endpoint.ts": ["62589f4956a2"],
+		"src/core/components/component_text_area/tag_locator_access.ts": ["d68979580068"],
+		"src/core/components/component_text_area/tags_info.ts": ["499b38456402", "93885e18a3c4"],
+		"src/core/components/lang_versions_emit.ts": ["04f93c649f54", "727dcd659987", "a9eef3a3e979"],
+		"src/core/concepts/section_id.ts": ["5dd621d4a2b0"],
 		"src/core/diffusion_bridge/diffusion_delete.ts": [
 			"2ef85c4d37e1",
 			"5bc2758ce74d",
@@ -931,9 +829,7 @@
 			"bbeddbfc8351",
 			"eaad106ce44f"
 		],
-		"src/core/install/db_probe.ts": [
-			"4708e425ab5f"
-		],
+		"src/core/install/db_probe.ts": ["4708e425ab5f"],
 		"src/core/install/db_restore.ts": [
 			"1cd4e5286c5a",
 			"2574a12177dd",
@@ -942,10 +838,7 @@
 			"d5d1fcd9732f",
 			"e102145796a9"
 		],
-		"src/core/install/dev_serve.ts": [
-			"7114bed54692",
-			"ce40609978e4"
-		],
+		"src/core/install/dev_serve.ts": ["7114bed54692", "ce40609978e4"],
 		"src/core/install/executor.ts": [
 			"00bd46570bbe",
 			"21ba07f11e54",
@@ -964,16 +857,9 @@
 			"ddb915a52a49",
 			"ee6fce683efa"
 		],
-		"src/core/install/hierarchy_reset_debt.ts": [
-			"5fa68ab82ef1"
-		],
-		"src/core/install/host/review.ts": [
-			"58bf67320c1d",
-			"ace597001a0a"
-		],
-		"src/core/install/install_probe.ts": [
-			"826f4c2fa488"
-		],
+		"src/core/install/hierarchy_reset_debt.ts": ["5fa68ab82ef1"],
+		"src/core/install/host/review.ts": ["58bf67320c1d", "ace597001a0a"],
+		"src/core/install/install_probe.ts": ["826f4c2fa488"],
 		"src/core/install/probes.ts": [
 			"10b873d60741",
 			"1582a07cc307",
@@ -1008,12 +894,8 @@
 			"da9623212e96",
 			"f3c7b90c30d1"
 		],
-		"src/core/install/register_tools.ts": [
-			"0bf41387b67a"
-		],
-		"src/core/install/seed_build_download.ts": [
-			"d83b4d5caa6f"
-		],
+		"src/core/install/register_tools.ts": ["0bf41387b67a"],
+		"src/core/install/seed_build_download.ts": ["d83b4d5caa6f"],
 		"src/core/install/step_runs.ts": [
 			"0215757436ee",
 			"050321ac2db1",
@@ -1059,9 +941,7 @@
 			"e9b487fb0584",
 			"f0a7ebb98a63"
 		],
-		"src/core/install/tui_loader.ts": [
-			"10326aeb70fa"
-		],
+		"src/core/install/tui_loader.ts": ["10326aeb70fa"],
 		"src/core/media/component_emit.ts": [
 			"0b4eeaf5cbc6",
 			"0c533d3f2707",
@@ -1080,45 +960,18 @@
 			"e93107790130",
 			"f4d71d4b25d0"
 		],
-		"src/core/media/ingest/process_uploaded_file.ts": [
-			"1af40e463188",
-			"7fca0739d5a6"
-		],
-		"src/core/media/processing.ts": [
-			"0b609952c5b9"
-		],
-		"src/core/media/thumb.ts": [
-			"8b84a13e7087"
-		],
-		"src/core/media/tools/files_info_persist.ts": [
-			"84cfb2fc2a80"
-		],
-		"src/core/media/tools/posterframe.ts": [
-			"48651b9cdfb4",
-			"956044342e74"
-		],
-		"src/core/media/tools/rotation.ts": [
-			"178256708d48"
-		],
-		"src/core/ontology/alias.ts": [
-			"ddf6c20f5d8a"
-		],
-		"src/core/ontology/hierarchy_state.ts": [
-			"24979a2a552a"
-		],
-		"src/core/ontology/machine_name_reconcile.ts": [
-			"d556e2b52696"
-		],
-		"src/core/ontology/ontology_state.ts": [
-			"01c032c55c1a",
-			"e30157cac64d"
-		],
-		"src/core/ontology/tld_repair.ts": [
-			"373071dcdbc5"
-		],
-		"src/core/reconcile/catalog.ts": [
-			"bc44e62d4b6b"
-		],
+		"src/core/media/ingest/process_uploaded_file.ts": ["1af40e463188", "7fca0739d5a6"],
+		"src/core/media/processing.ts": ["0b609952c5b9"],
+		"src/core/media/thumb.ts": ["8b84a13e7087"],
+		"src/core/media/tools/files_info_persist.ts": ["84cfb2fc2a80"],
+		"src/core/media/tools/posterframe.ts": ["48651b9cdfb4", "956044342e74"],
+		"src/core/media/tools/rotation.ts": ["178256708d48"],
+		"src/core/ontology/alias.ts": ["ddf6c20f5d8a"],
+		"src/core/ontology/hierarchy_state.ts": ["24979a2a552a"],
+		"src/core/ontology/machine_name_reconcile.ts": ["d556e2b52696"],
+		"src/core/ontology/ontology_state.ts": ["01c032c55c1a", "e30157cac64d"],
+		"src/core/ontology/tld_repair.ts": ["373071dcdbc5"],
+		"src/core/reconcile/catalog.ts": ["bc44e62d4b6b"],
 		"src/core/relations/caller_chain.ts": [
 			"379b50f72059",
 			"3c4c324679ed",
@@ -1144,9 +997,7 @@
 			"cb313d30c5cd",
 			"eea5fdd2e733"
 		],
-		"src/core/relations/dataframe_slots.ts": [
-			"95146376ce10"
-		],
+		"src/core/relations/dataframe_slots.ts": ["95146376ce10"],
 		"src/core/relations/datalist.ts": [
 			"069d75127a23",
 			"06e328257a2c",
@@ -1182,15 +1033,8 @@
 			"e2d4541a1920",
 			"f88ea327ee05"
 		],
-		"src/core/relations/models/portal.ts": [
-			"36500416800d",
-			"976e599a1cac",
-			"c9c78b9aaf4a"
-		],
-		"src/core/relations/models/relation_children.ts": [
-			"36500416800d",
-			"923559bc3a0b"
-		],
+		"src/core/relations/models/portal.ts": ["36500416800d", "976e599a1cac", "c9c78b9aaf4a"],
+		"src/core/relations/models/relation_children.ts": ["36500416800d", "923559bc3a0b"],
 		"src/core/relations/models/relation_index.ts": [
 			"008f1ceeb191",
 			"02215553b7d9",
@@ -1246,16 +1090,8 @@
 			"a1ae81743e04",
 			"e895c44ba0a9"
 		],
-		"src/core/relations/registry.ts": [
-			"0d7c9d2582a5",
-			"3332d941f46e",
-			"58ebef03a324"
-		],
-		"src/core/relations/related.ts": [
-			"15c5301baaf8",
-			"1b17b5886184",
-			"4e029c5ca31e"
-		],
+		"src/core/relations/registry.ts": ["0d7c9d2582a5", "3332d941f46e", "58ebef03a324"],
+		"src/core/relations/related.ts": ["15c5301baaf8", "1b17b5886184", "4e029c5ca31e"],
 		"src/core/relations/relation_core.ts": [
 			"004c88f3f121",
 			"2b96350f25fb",
@@ -1272,9 +1108,7 @@
 			"f398ca96a919",
 			"fce331981d74"
 		],
-		"src/core/relations/request_config/build.ts": [
-			"8ed3b1d8b8bd"
-		],
+		"src/core/relations/request_config/build.ts": ["8ed3b1d8b8bd"],
 		"src/core/relations/request_config/client_config.ts": [
 			"11cc1d44dddc",
 			"262a445a7b27",
@@ -1286,9 +1120,7 @@
 			"517f70d52428",
 			"ee5c26c52386"
 		],
-		"src/core/relations/request_config/engine_select.ts": [
-			"b6a5ff48cab9"
-		],
+		"src/core/relations/request_config/engine_select.ts": ["b6a5ff48cab9"],
 		"src/core/relations/request_config/explicit.ts": [
 			"3765acb682d3",
 			"47140f608936",
@@ -1328,20 +1160,10 @@
 			"b75078b63bfa",
 			"d60fecf2fa51"
 		],
-		"src/core/relations/request_config/own_config.ts": [
-			"d58aec8fe690"
-		],
-		"src/core/relations/request_config/preset_judge.ts": [
-			"117a770e4513",
-			"51d4ea5a77b0"
-		],
-		"src/core/relations/request_config/presets.ts": [
-			"8e15f568c494"
-		],
-		"src/core/relations/request_config/search_display_paths.ts": [
-			"643818c29b50",
-			"76cb8728e36c"
-		],
+		"src/core/relations/request_config/own_config.ts": ["d58aec8fe690"],
+		"src/core/relations/request_config/preset_judge.ts": ["117a770e4513", "51d4ea5a77b0"],
+		"src/core/relations/request_config/presets.ts": ["8e15f568c494"],
+		"src/core/relations/request_config/search_display_paths.ts": ["643818c29b50", "76cb8728e36c"],
 		"src/core/relations/save.ts": [
 			"0c3ed3fffff3",
 			"0ff888eb9d4a",
@@ -1378,19 +1200,10 @@
 			"fcf85624c95e",
 			"fe3d1b13563d"
 		],
-		"src/core/relations/select_lang.ts": [
-			"d1c130e6b739"
-		],
-		"src/core/resolve/component_data.ts": [
-			"22483f08e0f3"
-		],
-		"src/core/resolve/dd_info.ts": [
-			"620ed7f7a60c"
-		],
-		"src/core/resolve/environment.ts": [
-			"add0952b832a",
-			"af1c1bf0df6a"
-		],
+		"src/core/relations/select_lang.ts": ["d1c130e6b739"],
+		"src/core/resolve/component_data.ts": ["22483f08e0f3"],
+		"src/core/resolve/dd_info.ts": ["620ed7f7a60c"],
+		"src/core/resolve/environment.ts": ["add0952b832a", "af1c1bf0df6a"],
 		"src/core/resolve/read_tm.ts": [
 			"04b5548c0798",
 			"14ce9ad09bc5",
@@ -1405,18 +1218,14 @@
 			"f94becebe9d7",
 			"f9a20f532e1c"
 		],
-		"src/core/resolve/related_sections.ts": [
-			"bb31bdc44b6e"
-		],
+		"src/core/resolve/related_sections.ts": ["bb31bdc44b6e"],
 		"src/core/resolve/relation_list.ts": [
 			"21a65fe9f7ba",
 			"22639e56e559",
 			"855cad66c9bd",
 			"bb31bdc44b6e"
 		],
-		"src/core/resolve/section_elements_context.ts": [
-			"9dcd950a9786"
-		],
+		"src/core/resolve/section_elements_context.ts": ["9dcd950a9786"],
 		"src/core/resolve/structure_context.ts": [
 			"02b4871abe9d",
 			"094c60906a0e",
@@ -1442,23 +1251,10 @@
 			"f4c03c2e4537",
 			"fa3f5caac062"
 		],
-		"src/core/retention/prune.ts": [
-			"79688994f2a8",
-			"94fd938107cc",
-			"a7b669fa5043",
-			"e8a2cc35604e"
-		],
-		"src/core/search/builders/builder_references.ts": [
-			"0309cd869f47"
-		],
-		"src/core/search/builders/builder_relation_index.ts": [
-			"9a4286a6e395",
-			"9a4286a6e395"
-		],
-		"src/core/search/component_key.ts": [
-			"62167f34072d",
-			"ea0b59f27619"
-		],
+		"src/core/retention/prune.ts": ["79688994f2a8", "94fd938107cc", "a7b669fa5043", "e8a2cc35604e"],
+		"src/core/search/builders/builder_references.ts": ["0309cd869f47"],
+		"src/core/search/builders/builder_relation_index.ts": ["9a4286a6e395", "9a4286a6e395"],
+		"src/core/search/component_key.ts": ["62167f34072d", "ea0b59f27619"],
 		"src/core/search/conform.ts": [
 			"0a4a1bd08d00",
 			"0d38d0fd5fcf",
@@ -1472,32 +1268,17 @@
 			"e10fe946745e",
 			"f1101fa95ed2"
 		],
-		"src/core/search/hop_scope.ts": [
-			"97131cb09e29",
-			"97131cb09e29"
-		],
-		"src/core/search/identifier_gate.ts": [
-			"4a0c149a1270"
-		],
+		"src/core/search/hop_scope.ts": ["97131cb09e29", "97131cb09e29"],
+		"src/core/search/identifier_gate.ts": ["4a0c149a1270"],
 		"src/core/search/order_path.ts": [
 			"3457fcfcbcab",
 			"8e1a5be96878",
 			"bd6a57232da4",
 			"cbbf66ad9da8"
 		],
-		"src/core/search/sql_assembler.ts": [
-			"1a2952cabedc",
-			"7c9f76359fa8",
-			"c84a53b8075a"
-		],
-		"src/core/section/buttons.ts": [
-			"52b8f4393e1f",
-			"7795235a001e"
-		],
-		"src/core/section/context.ts": [
-			"8365452cd463",
-			"dabfeb3249c1"
-		],
+		"src/core/search/sql_assembler.ts": ["1a2952cabedc", "7c9f76359fa8", "c84a53b8075a"],
+		"src/core/section/buttons.ts": ["52b8f4393e1f", "7795235a001e"],
+		"src/core/section/context.ts": ["8365452cd463", "dabfeb3249c1"],
 		"src/core/section/indexation_grid.ts": [
 			"0da9ec28fddc",
 			"0dd1a3ca2b3f",
@@ -1515,14 +1296,8 @@
 			"f991f4dc38a2",
 			"fca0e0543a4a"
 		],
-		"src/core/section/list_definitions/time_machine_list.ts": [
-			"91838d343eb3"
-		],
-		"src/core/section/locks.ts": [
-			"2b4d4cf12021",
-			"4d662cbb1cdb",
-			"f4d545214cf9"
-		],
+		"src/core/section/list_definitions/time_machine_list.ts": ["91838d343eb3"],
+		"src/core/section/locks.ts": ["2b4d4cf12021", "4d662cbb1cdb", "f4d545214cf9"],
 		"src/core/section/read.ts": [
 			"02e7020cdc36",
 			"02fa27c5ceb3",
@@ -1621,10 +1396,7 @@
 			"baa07e3f2355",
 			"d860d3e6853b"
 		],
-		"src/core/section/read_source.ts": [
-			"865e4d38e298",
-			"f3fe22699dba"
-		],
+		"src/core/section/read_source.ts": ["865e4d38e298", "f3fe22699dba"],
 		"src/core/section/record/create_record.ts": [
 			"36df2b04eea9",
 			"385782ef60bf",
@@ -1686,18 +1458,13 @@
 			"e1e26b8e3013",
 			"f0df3a0b3676"
 		],
-		"src/core/section/record/external_laws/resolvers.ts": [
-			"3dea93c23079",
-			"9a491b17e97d"
-		],
+		"src/core/section/record/external_laws/resolvers.ts": ["3dea93c23079", "9a491b17e97d"],
 		"src/core/section/record/external_laws/source_overwrite.ts": [
 			"99b913962fa4",
 			"9abe422894dc",
 			"e9ed50efed80"
 		],
-		"src/core/section/record/external_refresh.ts": [
-			"9a5f8396e7b7"
-		],
+		"src/core/section/record/external_refresh.ts": ["9a5f8396e7b7"],
 		"src/core/section/record/observer_subscriptions.ts": [
 			"1364cd6dfd0f",
 			"6f7a2f8dcd17",
@@ -1747,10 +1514,7 @@
 			"d886bdd39d96",
 			"e69ac8823aa3"
 		],
-		"src/core/section/record/resolve_echo.ts": [
-			"d7e447ca11f9",
-			"f683a2507fab"
-		],
+		"src/core/section/record/resolve_echo.ts": ["d7e447ca11f9", "f683a2507fab"],
 		"src/core/section/record/save_component.ts": [
 			"00a8486f0c42",
 			"0b35275ebaee",
@@ -1775,10 +1539,7 @@
 			"f4fc5433c3cc",
 			"ff293eb224e3"
 		],
-		"src/core/section/record/stored_members.ts": [
-			"47282b40638a",
-			"a4f0d88725ea"
-		],
+		"src/core/section/record/stored_members.ts": ["47282b40638a", "a4f0d88725ea"],
 		"src/core/section/record/temporal.ts": [
 			"6ebb706eee90",
 			"6fd54886a47f",
@@ -1795,15 +1556,9 @@
 			"e95ba7a7edeb",
 			"f5bc200cc7ad"
 		],
-		"src/core/section/related_list.ts": [
-			"484a2415c8d3"
-		],
-		"src/core/section_record/locator_targets.ts": [
-			"5d0587f73e35"
-		],
-		"src/core/section_record/machine_name_save.ts": [
-			"c96179501968"
-		],
+		"src/core/section/related_list.ts": ["484a2415c8d3"],
+		"src/core/section_record/locator_targets.ts": ["5d0587f73e35"],
+		"src/core/section_record/machine_name_save.ts": ["c96179501968"],
 		"src/core/section_record/obligation_ledger.ts": [
 			"1c2e1bc15d4e",
 			"281ec4b7f692",
@@ -1813,9 +1568,7 @@
 			"71359de69755",
 			"86b342f2f0be"
 		],
-		"src/core/section_record/ontology_projection.ts": [
-			"01c032c55c1a"
-		],
+		"src/core/section_record/ontology_projection.ts": ["01c032c55c1a"],
 		"src/core/section_record/record_write.ts": [
 			"0a8b63f0f47a",
 			"13e15bfbaf96",
@@ -1843,13 +1596,8 @@
 			"e3d78243774b",
 			"e6c4cfff517b"
 		],
-		"src/core/section_record/save_event.ts": [
-			"6e6f942d3574",
-			"c7bcd13bfa16"
-		],
-		"src/core/security/added_relation_locators.ts": [
-			"2c7dea577e38"
-		],
+		"src/core/section_record/save_event.ts": ["6e6f942d3574", "c7bcd13bfa16"],
+		"src/core/security/added_relation_locators.ts": ["2c7dea577e38"],
 		"src/core/security/auth.ts": [
 			"09c67b4f0c40",
 			"1358f8007219",
@@ -1858,11 +1606,7 @@
 			"8cd2bef560fa",
 			"ddae36b3b1eb"
 		],
-		"src/core/security/frontier_scope.ts": [
-			"1ff185904076",
-			"834fa3f88125",
-			"8dd9faeff955"
-		],
+		"src/core/security/frontier_scope.ts": ["1ff185904076", "834fa3f88125", "8dd9faeff955"],
 		"src/core/security/host_component_read.ts": [
 			"043e73f8a703",
 			"09a3fc76c359",
@@ -1882,13 +1626,8 @@
 			"f3fb6bec59cb",
 			"fe04c1ce79fc"
 		],
-		"src/core/security/legacy_password_migration.ts": [
-			"42e26c500840"
-		],
-		"src/core/security/password_reset.ts": [
-			"9f291ce8f5fc",
-			"fd958b71fc5e"
-		],
+		"src/core/security/legacy_password_migration.ts": ["42e26c500840"],
+		"src/core/security/password_reset.ts": ["9f291ce8f5fc", "fd958b71fc5e"],
 		"src/core/security/permissions.ts": [
 			"1f7f6cd8e6ca",
 			"22828cce54c0",
@@ -1911,13 +1650,8 @@
 			"b9436bbd89a7",
 			"ee2d3f64fb9e"
 		],
-		"src/core/security/root_password_reset.ts": [
-			"4a871584ca5d",
-			"4af019a23180"
-		],
-		"src/core/security/scope_ledger.ts": [
-			"330b7dd78d6d"
-		],
+		"src/core/security/root_password_reset.ts": ["4a871584ca5d", "4af019a23180"],
+		"src/core/security/scope_ledger.ts": ["330b7dd78d6d"],
 		"src/core/security/user_identity.ts": [
 			"1a35c7440849",
 			"1a9ff5986db5",
@@ -1934,10 +1668,7 @@
 			"d32d3081239b",
 			"de8e712e9f4f"
 		],
-		"src/core/security/write_door.ts": [
-			"cd1cc5a04819",
-			"fc39538a3135"
-		],
+		"src/core/security/write_door.ts": ["cd1cc5a04819", "fc39538a3135"],
 		"src/core/security/writer_chain_scope.ts": [
 			"0c0a1335e2ec",
 			"2a969d1ed10a",
@@ -1949,15 +1680,9 @@
 			"98c257c567c8",
 			"c4bb13e5569a"
 		],
-		"src/core/test_data/seed.ts": [
-			"5be5bd7a2e71"
-		],
-		"src/core/test_data/test_corpus/ensure.ts": [
-			"79024e8ffd78"
-		],
-		"src/core/test_data/test_tld_materialize.ts": [
-			"be089a431d35"
-		],
+		"src/core/test_data/seed.ts": ["5be5bd7a2e71"],
+		"src/core/test_data/test_corpus/ensure.ts": ["79024e8ffd78"],
+		"src/core/test_data/test_tld_materialize.ts": ["be089a431d35"],
 		"src/core/tm_record/frame_as_of.ts": [
 			"17b9847d957c",
 			"2c2a1a2acd38",
@@ -1994,16 +1719,9 @@
 			"d9152c651af9",
 			"fd9627b14a05"
 		],
-		"src/core/tools/import_execute.ts": [
-			"3ee27749fd4d"
-		],
-		"src/core/tools/import_field_refusal.ts": [
-			"6398d697cda9",
-			"dda526ad5bd6"
-		],
-		"src/core/tools/loader.ts": [
-			"5e69c78c5642"
-		],
+		"src/core/tools/import_execute.ts": ["3ee27749fd4d"],
+		"src/core/tools/import_field_refusal.ts": ["6398d697cda9", "dda526ad5bd6"],
+		"src/core/tools/loader.ts": ["5e69c78c5642"],
 		"src/core/tools/registry.ts": [
 			"0ae99e8fc0de",
 			"59d7a9daaa24",
@@ -2037,17 +1755,9 @@
 			"d8433a0efca6",
 			"fb5809291610"
 		],
-		"src/core/ts_object/node_repository.ts": [
-			"bde6bc518860"
-		],
-		"src/core/ts_object/term_resolver.ts": [
-			"dc5fc0d3d238"
-		],
-		"src/core/ts_object/ts_api.ts": [
-			"790513bafbf9",
-			"d796eb1a3944",
-			"e034478cd3e0"
-		],
+		"src/core/ts_object/node_repository.ts": ["bde6bc518860"],
+		"src/core/ts_object/term_resolver.ts": ["dc5fc0d3d238"],
+		"src/core/ts_object/ts_api.ts": ["790513bafbf9", "d796eb1a3944", "e034478cd3e0"],
 		"src/core/ts_object/ts_object.ts": [
 			"67509c861378",
 			"7fa35c8d8e33",
@@ -2055,17 +1765,9 @@
 			"defa709bd831",
 			"ef2a47da8dba"
 		],
-		"src/core/update/boot_confirm.ts": [
-			"33e7be7376e6"
-		],
-		"src/core/update/code_restore.ts": [
-			"13e9608afcc2",
-			"e8762bf993af",
-			"eabea2ebbb8f"
-		],
-		"src/core/update/code_update.ts": [
-			"83d58dc110f3"
-		],
+		"src/core/update/boot_confirm.ts": ["33e7be7376e6"],
+		"src/core/update/code_restore.ts": ["13e9608afcc2", "e8762bf993af", "eabea2ebbb8f"],
+		"src/core/update/code_update.ts": ["83d58dc110f3"],
 		"src/core/update/engine.ts": [
 			"2504b938a728",
 			"41f799103976",
@@ -2073,20 +1775,10 @@
 			"ad12091fac66",
 			"db0cc11d5c52"
 		],
-		"src/core/update/run/boot.ts": [
-			"8370974bff07"
-		],
-		"src/core/update/run/boot_schema_seams.ts": [
-			"46f3aa6d62bb",
-			"a33cf7563f7a",
-			"dc67d0dd2dbe"
-		],
-		"src/core/update/transform/engine.ts": [
-			"5f4e1ceca2a9"
-		],
-		"src/core/update/transform/section_id_restore.ts": [
-			"07ac087ea2bc"
-		],
+		"src/core/update/run/boot.ts": ["8370974bff07"],
+		"src/core/update/run/boot_schema_seams.ts": ["46f3aa6d62bb", "a33cf7563f7a", "dc67d0dd2dbe"],
+		"src/core/update/transform/engine.ts": ["5f4e1ceca2a9"],
+		"src/core/update/transform/section_id_restore.ts": ["07ac087ea2bc"],
 		"src/diffusion/api/actions.ts": [
 			"42bcc4061962",
 			"54b4f21af42c",
@@ -2095,29 +1787,13 @@
 			"89f16e22f451",
 			"99b0100ca86e"
 		],
-		"src/diffusion/api/info.ts": [
-			"122ff2e85173"
-		],
-		"src/diffusion/export/atoms.ts": [
-			"31fdd56b171c"
-		],
-		"src/diffusion/export/external_prefetch.ts": [
-			"ecb0cdef8f5e",
-			"ecb0cdef8f5e"
-		],
-		"src/diffusion/jobs/pending_retry.ts": [
-			"1cd36a3fabe9",
-			"5589183d088a"
-		],
-		"src/diffusion/plan/cache.ts": [
-			"9fc646b233f1"
-		],
-		"src/diffusion/plan/compile.ts": [
-			"942317b06bce"
-		],
-		"src/diffusion/resolve/external_value.ts": [
-			"ecb0cdef8f5e"
-		],
+		"src/diffusion/api/info.ts": ["122ff2e85173"],
+		"src/diffusion/export/atoms.ts": ["31fdd56b171c"],
+		"src/diffusion/export/external_prefetch.ts": ["ecb0cdef8f5e", "ecb0cdef8f5e"],
+		"src/diffusion/jobs/pending_retry.ts": ["1cd36a3fabe9", "5589183d088a"],
+		"src/diffusion/plan/cache.ts": ["9fc646b233f1"],
+		"src/diffusion/plan/compile.ts": ["942317b06bce"],
+		"src/diffusion/resolve/external_value.ts": ["ecb0cdef8f5e"],
 		"src/diffusion/runner.ts": [
 			"0220c1a4105b",
 			"1561ed7cc75e",
@@ -2127,8 +1803,7 @@
 			"4c1bc6d2e551",
 			"89837d954bdc",
 			"8ee44ef81ce7",
-			"ab2c121e41e2",
-			"c0def220d344"
+			"ab2c121e41e2"
 		],
 		"src/server.ts": [
 			"00d96814b3ec",
@@ -2177,22 +1852,10 @@
 			"ead39d041aed",
 			"fe2dc1351aa2"
 		],
-		"src/write_process_boot.ts": [
-			"64a9e6b2bde6",
-			"974d78408658",
-			"c03577cf859c",
-			"eff23e6b87de"
-		],
-		"tools/tool_export/server/activity.ts": [
-			"2c327ef606f9"
-		],
-		"tools/tool_import_files/server/index.ts": [
-			"ef8933a55b44",
-			"fef931eafe65"
-		],
-		"tools/tool_import_marc21/server/index.ts": [
-			"fef931eafe65"
-		],
+		"src/write_process_boot.ts": ["64a9e6b2bde6", "974d78408658", "c03577cf859c", "eff23e6b87de"],
+		"tools/tool_export/server/activity.ts": ["2c327ef606f9"],
+		"tools/tool_import_files/server/index.ts": ["ef8933a55b44", "fef931eafe65"],
+		"tools/tool_import_marc21/server/index.ts": ["fef931eafe65"],
 		"tools/tool_import_rdf/server/rdf_import_plan.ts": [
 			"0a881b974141",
 			"49a5a9001f7f",
@@ -2203,31 +1866,13 @@
 			"ca603ce09fa4",
 			"cfe8c18028b2"
 		],
-		"tools/tool_import_zotero/server/index.ts": [
-			"1d619496a258"
-		],
-		"tools/tool_media_versions/server/media_versions.ts": [
-			"94f41b597757"
-		],
-		"tools/tool_ontology/server/tool_ontology.ts": [
-			"a4b6c0c316c7",
-			"a51c71203a4c",
-			"f95002f8579c"
-		],
-		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": [
-			"055e5a1394f9"
-		],
-		"tools/tool_posterframe/server/index.ts": [
-			"cc43047facf6",
-			"e2b07b8a0feb",
-			"fbf9b203cbae"
-		],
-		"tools/tool_time_machine/server/bulk_revert.ts": [
-			"61e0b58f0abb"
-		],
-		"tools/tool_time_machine/server/tool_time_machine.ts": [
-			"e63c60c5dbf6"
-		],
+		"tools/tool_import_zotero/server/index.ts": ["1d619496a258"],
+		"tools/tool_media_versions/server/media_versions.ts": ["94f41b597757"],
+		"tools/tool_ontology/server/tool_ontology.ts": ["a4b6c0c316c7", "a51c71203a4c", "f95002f8579c"],
+		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": ["055e5a1394f9"],
+		"tools/tool_posterframe/server/index.ts": ["cc43047facf6", "e2b07b8a0feb", "fbf9b203cbae"],
+		"tools/tool_time_machine/server/bulk_revert.ts": ["61e0b58f0abb"],
+		"tools/tool_time_machine/server/tool_time_machine.ts": ["e63c60c5dbf6"],
 		"tools/tool_update_cache/server/index.ts": [
 			"06a627a8558d",
 			"08cd204561a9",
@@ -2263,33 +1908,23 @@
 			"f6f172734e56",
 			"fbedb2a19443"
 		],
-		"tools/tool_upload/server/index.ts": [
-			"cbdb0a4de5c8"
-		]
+		"tools/tool_upload/server/index.ts": ["cbdb0a4de5c8"]
 	},
 	"raises": [
 		{
-			"files": [
-				"(freeze: 262 files)"
-			],
+			"files": ["(freeze: 262 files)"],
 			"reason": "Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q1.2/Q1.5/Q3.2/Q5.7): today's sites predate the gate and are frozen, not excused"
 		},
 		{
-			"files": [
-				"src/core/section/read.ts"
-			],
+			"files": ["src/core/section/read.ts"],
 			"reason": "Q3.5 relocation: the get_data strategy table moved 15 untagged import() sites of src/core/section/read.ts into per-strategy functions; the count is unchanged (80), only fingerprints moved."
 		},
 		{
-			"files": [
-				"src/server.ts"
-			],
+			"files": ["src/server.ts"],
 			"reason": "counter-store repoint: server.ts boot gauge/counter imports moved from lazy counters.ts loads to one static counter_store.ts import, which rewrote the enclosing boot statements' text; sites unchanged, count conserved or lower"
 		},
 		{
-			"files": [
-				"src/core/install/tui_loader.ts"
-			],
+			"files": ["src/core/install/tui_loader.ts"],
 			"reason": "P2-23 tui_loader.ts fullScreenFailure keeps the thrown value as a cause instead of its text; the one untagged dynamic import there moved, count unchanged at 1 (total 1478 unchanged)"
 		}
 	]

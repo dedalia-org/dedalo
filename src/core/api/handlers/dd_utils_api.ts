@@ -8,6 +8,7 @@ import { readString } from '../../../config/readers.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
 import { pgLiteral } from '../../db/pg_quote.ts';
 import { DedaloError, isDedaloError, ok } from '../../errors/index.ts';
+import { listStagedFilesAsync } from '../../media/ingest/staged_files.ts';
 import { publicOrigin, publicOriginIsLocal } from '../../resolve/public_origin.ts';
 import {
 	isApplicationLang,
@@ -808,7 +809,6 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		if (keyDir === '') {
 			return { status: 200, body: ok([], { requestId: context.requestId }) };
 		}
-		const { listStagedFilesAsync } = await import('../../media/ingest/staged_files.ts');
 		try {
 			return {
 				status: 200,

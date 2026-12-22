@@ -1265,7 +1265,7 @@ describe('E. anti-vacuity — every matcher fires on a synthetic offender', () =
 			"import { LayoutError } from '../../publication/zz_layout.ts'; try { x() } catch (e) { if (e instanceof LayoutError) return { field: e.field }; throw e; }";
 		const layout = {
 			path: 'publication/zz_layout.ts',
-			source: "export class LayoutError extends Error { field = 'zz'; }",
+			source: "export class LayoutError extends Error { field = 'zzerrtax'; }",
 		};
 		const census = (classFiles: { path: string; source: string }[]) =>
 			(

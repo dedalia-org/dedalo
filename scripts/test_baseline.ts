@@ -748,6 +748,24 @@ export function compareVerdict(
 	};
 }
 
+/** Print the verdict's lines and the files that moved; the exit code (0 only for EQUAL). */
+export function printVerdict(
+	result: CompareResult,
+	verdict: { equal: boolean; lines: readonly string[] },
+): number {
+	for (const line of verdict.lines) console.log(`  ${line}`);
+	const files = [...new Set(result.violations.map((v) => keyFile(v.key)))].sort();
+	if (files.length > 0) {
+		console.log(`\nNOT EQUAL — ${files.length} file(s) moved:`);
+		for (const file of files) console.log(`  ${file}`);
+	} else if (!verdict.equal) {
+		console.log('\nNOT EQUAL — the keys match, but the run was not judged clean (see above).');
+	}
+	if (!verdict.equal) return 1;
+	console.log('EQUAL — the candidate matches the baseline on every non-quarantined key.');
+	return 0;
+}
+
 /**
  * Compare a candidate's cases against a recorded campaign. Throws when the
  * candidate measured nothing, or when a baseline key is NOT constant across the

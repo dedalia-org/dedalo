@@ -155,6 +155,16 @@ const LEDGERED_NAMES: Record<string, { names: Readonly<Record<string, number>>; 
 			reason:
 				'The shared ASR engine: one import path (the ledgered edge above) and two log prefixes naming the tool the job belongs to. Clears with the edge.',
 		},
+		'src/core/tools/transcription_local_asr.ts': {
+			names: { tool_transcription: 1 },
+			reason:
+				'Structured log subsystem label (`subsystem: tool_transcription`) asserted by test/unit/transcription_local_asr.test.ts; descriptive log tag, no branch.',
+		},
+		'src/core/security/record_scope_doors.ts': {
+			names: { tool_import_rdf: 2 },
+			reason:
+				'The security record-scope door census enumerates two RDF import helper types by repo path to classify them as exempt from section enumeration; no branch or import.',
+		},
 		'src/diffusion/export/compile_columns.ts': {
 			names: { tool_export: 2 },
 			reason:

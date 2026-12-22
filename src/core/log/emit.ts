@@ -23,8 +23,9 @@
  * subsystem (Q1.6; console_ratchet freezes them, shrink-only).
  */
 
-import { readString } from '../../config/readers.ts';
+import { readEnv } from '../../config/env.ts';
 import { incrementCounter } from '../api/counter_store.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { ABSOLUTE_URL, capValue, fieldValue, logName, originOf } from './sanitize.ts';
 import { type LogEvent, type LogFieldValue, type LogFormat, writeRecord } from './sink.ts';
 
@@ -232,7 +233,17 @@ export function renderEvent(event: LogEvent, format: LogFormat): string {
  * the logger loads — every engine process loads it at start, so a value outside the
  * catalog's choices stops the process there, naming the key, never inside a log call.
  */
-export const CONFIGURED_LOG_FORMAT = readString('DEDALO_LOG_FORMAT') as LogFormat;
+function readLogFormat(): LogFormat {
+	const raw = readEnv('DEDALO_LOG_FORMAT');
+	if (raw === undefined || raw.trim() === '') return 'text';
+	const value = raw.trim().toLowerCase();
+	if (value === 'text' || value === 'json') return value;
+	throw new DedaloError('internal.invariant', {
+		message: `Invalid DEDALO_LOG_FORMAT=${JSON.stringify(raw)}: expected 'text' or 'json'`,
+	});
+}
+
+export const CONFIGURED_LOG_FORMAT: LogFormat = readLogFormat();
 
 /** Log one structured event: counted, rendered as one sanitized line, handed to the sink. */
 export function emit(event: LogEvent, format: LogFormat = CONFIGURED_LOG_FORMAT): void {

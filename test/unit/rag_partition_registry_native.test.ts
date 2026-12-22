@@ -5,7 +5,7 @@
  *
  * Before: `rag_create_model_partition` named a model's child table by slugging its id
  * (`[^a-z0-9_]+` → `_`, lower-cased). Two models differing only in punctuation or case
- * (`zzreg-A.b` / `zzreg_a_b`) shared one name: the second found the table "already
+ * (`zzragreg-A.b` / `zzragreg_a_b`) shared one name: the second found the table "already
  * there", never got a partition bound to its value, and every insert failed. The HNSW
  * expression index casts `embedding::vector(D)` once, at creation, so a provider whose
  * vectors changed width failed every insert and query instead of being refused — and
@@ -60,17 +60,17 @@ import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 
 const { ragPool } = vectorStoreTest;
 
-const SECTION = 'zzreg1';
+const SECTION = 'zzragreg1';
 const MODELS = [
-	'zzreg-A.b',
-	'zzreg_a_b',
-	'zzreg-dim',
-	'zzreg-legacy',
-	'zzreg-lazy',
-	'zzreg-rowonly',
-	'zzreg-empty',
-	'zzreg-race',
-	'zzreg-v1',
+	'zzragreg-A.b',
+	'zzragreg_a_b',
+	'zzragreg-dim',
+	'zzragreg-legacy',
+	'zzragreg-lazy',
+	'zzragreg-rowonly',
+	'zzragreg-empty',
+	'zzragreg-race',
+	'zzragreg-v1',
 ] as const;
 const ROOT = join(import.meta.dir, '..', '..');
 const SCHEMA_FILE = join(ROOT, 'install', 'db', 'rag_embeddings.sql');
@@ -115,15 +115,15 @@ function row(model: string, dimension: number, sectionId: number): EmbeddingRow 
 	return {
 		sectionTipo: SECTION,
 		sectionId,
-		componentTipo: 'zzregt1',
+		componentTipo: 'zzragregt1',
 		lang: 'lg-nolan',
 		chunkIndex: 0,
-		provider: 'zzreg',
+		provider: 'zzragreg',
 		model,
 		dimension,
 		embedding: vector(dimension, sectionId),
-		sourceHash: `zzreg-${model}-${sectionId}`.padEnd(64, '0').slice(0, 64),
-		sourceText: `zzreg ${sectionId}`,
+		sourceHash: `zzragreg-${model}-${sectionId}`.padEnd(64, '0').slice(0, 64),
+		sourceText: `zzragreg ${sectionId}`,
 		tokenCount: 1,
 		parentKey: null,
 		chunkMeta: null,
@@ -172,7 +172,7 @@ async function legacyChild(
 	if (shape.rowDimension !== null) {
 		await ragPool().unsafe(
 			`INSERT INTO rag_embeddings (section_tipo, section_id, component_tipo, lang, chunk_index, provider, model, dimension, embedding, source_hash)
-			 VALUES ($1, 5, 'zzregt1', 'lg-nolan', 0, 'zzreg', $2, $3, $4::vector, $5)`,
+			 VALUES ($1, 5, 'zzragregt1', 'lg-nolan', 0, 'zzragreg', $2, $3, $4::vector, $5)`,
 			[
 				SECTION,
 				model,
@@ -252,7 +252,7 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 			embedImage: async () => [vector(8, 1)],
 			embedTextForImageSearch: async () => [],
 			dimension: () => 8,
-			model: () => 'zzreg-image',
+			model: () => 'zzragreg-image',
 			provider: () => 'local',
 			egress: () => endpointEgress('', false),
 		},
@@ -316,9 +316,9 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 
 	test('the IMAGE half throws the refusal too; a plain failure there stays false', async () => {
 		const refusal = new DedaloError('rag.dimension_mismatch', { coordinates: { model: 'i' } });
-		const refused = storeRefusing('zzreg-image', refusal);
+		const refused = storeRefusing('zzragreg-image', refusal);
 		await expect(indexerOver(refused.store, true).indexRecordImages(locator)).rejects.toBe(refusal);
-		const failed = storeRefusing('zzreg-image', new Error('connection reset'));
+		const failed = storeRefusing('zzragreg-image', new Error('connection reset'));
 		expect(await indexerOver(failed.store, true).indexRecordImages(locator)).toBe(false);
 	});
 
@@ -326,7 +326,7 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 		const refusal = new DedaloError('rag.dimension_mismatch', { coordinates: { model: 't' } });
 		const { store, written } = storeRefusing('det-hash-v1', refusal);
 		await expect(indexerOver(store, true).indexRecord(locator)).rejects.toBe(refusal);
-		expect(written).toEqual(['zzreg-image']);
+		expect(written).toEqual(['zzragreg-image']);
 	});
 
 	test('no test file tears a partition down by the retired slug name', () => {
@@ -371,88 +371,96 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 
 	describe('rag_create_model_partition through the store', () => {
 		test('two models whose ids slug alike each get their OWN partition, and both write', async () => {
-			await upsertEmbeddingRows([row('zzreg-A.b', 8, 1)]);
-			await upsertEmbeddingRows([row('zzreg_a_b', 8, 2)]);
-			const first = await partitionOf('zzreg-A.b');
-			const second = await partitionOf('zzreg_a_b');
+			await upsertEmbeddingRows([row('zzragreg-A.b', 8, 1)]);
+			await upsertEmbeddingRows([row('zzragreg_a_b', 8, 2)]);
+			const first = await partitionOf('zzragreg-A.b');
+			const second = await partitionOf('zzragreg_a_b');
 			expect(first?.partition).toMatch(/^rag_embeddings_p\d+$/);
 			expect(second?.partition).toMatch(/^rag_embeddings_p\d+$/);
 			expect(first?.partition).not.toBe(second?.partition);
-			expect(await rowsOf('zzreg-A.b')).toEqual([1]);
-			expect(await rowsOf('zzreg_a_b')).toEqual([2]);
+			expect(await rowsOf('zzragreg-A.b')).toEqual([1]);
+			expect(await rowsOf('zzragreg_a_b')).toEqual([2]);
 		});
 
 		test('two first writes of one fresh model, racing, register it ONCE and both land', async () => {
-			await Promise.all([1, 2, 3, 4].map((id) => upsertEmbeddingRows([row('zzreg-race', 8, id)])));
+			await Promise.all(
+				[1, 2, 3, 4].map((id) => upsertEmbeddingRows([row('zzragreg-race', 8, id)])),
+			);
 			const registered = (await ragPool().unsafe(
 				'SELECT count(*)::int AS n FROM rag_model_partition WHERE model = $1',
-				['zzreg-race'],
+				['zzragreg-race'],
 			)) as { n: number }[];
 			expect(registered[0]?.n).toBe(1);
-			expect(await rowsOf('zzreg-race')).toEqual([1, 2, 3, 4]);
+			expect(await rowsOf('zzragreg-race')).toEqual([1, 2, 3, 4]);
 		});
 
 		test('a changed dimension is REFUSED, typed, nothing written; a query too; the drop door rebuilds', async () => {
-			await upsertEmbeddingRows([row('zzreg-dim', 8, 3)]);
-			await expect(upsertEmbeddingRows([row('zzreg-dim', 16, 4)])).rejects.toMatchObject({
+			await upsertEmbeddingRows([row('zzragreg-dim', 8, 3)]);
+			await expect(upsertEmbeddingRows([row('zzragreg-dim', 16, 4)])).rejects.toMatchObject({
 				code: 'rag.dimension_mismatch',
 			});
-			expect(await rowsOf('zzreg-dim')).toEqual([3]);
+			expect(await rowsOf('zzragreg-dim')).toEqual([3]);
 			// The query path: a 16-wide question against an index built for 8.
-			await expect(denseSearch('zzreg-dim', vector(16, 1), 5)).rejects.toMatchObject({
+			await expect(denseSearch('zzragreg-dim', vector(16, 1), 5)).rejects.toMatchObject({
 				code: 'rag.dimension_mismatch',
 			});
-			expect((await denseSearch('zzreg-dim', vector(8, 3), 5)).length).toBe(1);
+			expect((await denseSearch('zzragreg-dim', vector(8, 3), 5)).length).toBe(1);
 			// …and the identify / object-retrieval builder (queryDense) the same.
-			await expect(queryDense('zzreg-dim', vector(16, 1), 5)).rejects.toMatchObject({
+			await expect(queryDense('zzragreg-dim', vector(16, 1), 5)).rejects.toMatchObject({
 				code: 'rag.dimension_mismatch',
 			});
-			expect((await queryDense('zzreg-dim', vector(8, 3), 5)).length).toBe(1);
-			await ragPool().unsafe('SELECT rag_drop_model_partition($1)', ['zzreg-dim']);
-			await upsertEmbeddingRows([row('zzreg-dim', 16, 4)]);
-			expect(await partitionOf('zzreg-dim')).toMatchObject({ dimension: 16 });
-			expect(await rowsOf('zzreg-dim')).toEqual([4]);
+			expect((await queryDense('zzragreg-dim', vector(8, 3), 5)).length).toBe(1);
+			await ragPool().unsafe('SELECT rag_drop_model_partition($1)', ['zzragreg-dim']);
+			await upsertEmbeddingRows([row('zzragreg-dim', 16, 4)]);
+			expect(await partitionOf('zzragreg-dim')).toMatchObject({ dimension: 16 });
+			expect(await rowsOf('zzragreg-dim')).toEqual([4]);
 		});
 	});
 
 	describe('pre-registry partitions are adopted, never orphaned', () => {
 		test('EAGER: adopted when the schema is applied, under the old name and the index dimension; a refusal keeps it', async () => {
-			const child = await legacyChild('zzreg-legacy', { indexDimension: 8, rowDimension: 8 });
+			const child = await legacyChild('zzragreg-legacy', { indexDimension: 8, rowDimension: 8 });
 			await reapplySchema();
-			expect(await partitionOf('zzreg-legacy')).toEqual({ partition: child, dimension: 8 });
-			await expect(upsertEmbeddingRows([row('zzreg-legacy', 16, 6)])).rejects.toMatchObject({
+			expect(await partitionOf('zzragreg-legacy')).toEqual({ partition: child, dimension: 8 });
+			await expect(upsertEmbeddingRows([row('zzragreg-legacy', 16, 6)])).rejects.toMatchObject({
 				code: 'rag.dimension_mismatch',
 			});
 			// The refusal rolled back nothing that matters: the adoption stands.
-			expect(await partitionOf('zzreg-legacy')).toEqual({ partition: child, dimension: 8 });
-			await upsertEmbeddingRows([row('zzreg-legacy', 8, 6)]);
-			expect(await rowsOf('zzreg-legacy')).toEqual([5, 6]);
+			expect(await partitionOf('zzragreg-legacy')).toEqual({ partition: child, dimension: 8 });
+			await upsertEmbeddingRows([row('zzragreg-legacy', 8, 6)]);
+			expect(await rowsOf('zzragreg-legacy')).toEqual([5, 6]);
 		});
 
 		test('EAGER, no index: the dimension of a stored row', async () => {
-			const child = await legacyChild('zzreg-rowonly', { indexDimension: null, rowDimension: 12 });
+			const child = await legacyChild('zzragreg-rowonly', {
+				indexDimension: null,
+				rowDimension: 12,
+			});
 			await reapplySchema();
-			expect(await partitionOf('zzreg-rowonly')).toEqual({ partition: child, dimension: 12 });
+			expect(await partitionOf('zzragreg-rowonly')).toEqual({ partition: child, dimension: 12 });
 		});
 
 		test('an empty, index-less child is adopted at the FIRST write, at its dimension', async () => {
-			const child = await legacyChild('zzreg-empty', { indexDimension: null, rowDimension: null });
+			const child = await legacyChild('zzragreg-empty', {
+				indexDimension: null,
+				rowDimension: null,
+			});
 			await reapplySchema();
-			expect(await partitionOf('zzreg-empty')).toBeNull();
-			await upsertEmbeddingRows([row('zzreg-empty', 16, 7)]);
-			expect(await partitionOf('zzreg-empty')).toEqual({ partition: child, dimension: 16 });
-			expect(await rowsOf('zzreg-empty')).toEqual([7]);
+			expect(await partitionOf('zzragreg-empty')).toBeNull();
+			await upsertEmbeddingRows([row('zzragreg-empty', 16, 7)]);
+			expect(await partitionOf('zzragreg-empty')).toEqual({ partition: child, dimension: 16 });
+			expect(await rowsOf('zzragreg-empty')).toEqual([7]);
 		});
 
 		test('the drop door finds a child the registry never adopted', async () => {
 			// Built AFTER the last schema application, then refused on its first write: the
 			// lazy adoption rolls back with the refusal — the child is still droppable.
-			const child = await legacyChild('zzreg-lazy', { indexDimension: 8, rowDimension: 8 });
-			await expect(upsertEmbeddingRows([row('zzreg-lazy', 16, 8)])).rejects.toMatchObject({
+			const child = await legacyChild('zzragreg-lazy', { indexDimension: 8, rowDimension: 8 });
+			await expect(upsertEmbeddingRows([row('zzragreg-lazy', 16, 8)])).rejects.toMatchObject({
 				code: 'rag.dimension_mismatch',
 			});
-			expect(await partitionOf('zzreg-lazy')).toBeNull();
-			await ragPool().unsafe('SELECT rag_drop_model_partition($1)', ['zzreg-lazy']);
+			expect(await partitionOf('zzragreg-lazy')).toBeNull();
+			await ragPool().unsafe('SELECT rag_drop_model_partition($1)', ['zzragreg-lazy']);
 			const left = (await ragPool().unsafe('SELECT to_regclass($1) AS child', [child])) as {
 				child: string | null;
 			}[];
@@ -469,8 +477,8 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 
 		test('a REAL pre-registry database is brought up by ONE store write, its partitions adopted', async () => {
 			// The registered partition this drill must see re-adopted — built HERE.
-			await upsertEmbeddingRows([row('zzreg-A.b', 8, 1)]);
-			const registeredBefore = await partitionOf('zzreg-A.b');
+			await upsertEmbeddingRows([row('zzragreg-A.b', 8, 1)]);
+			const registeredBefore = await partitionOf('zzragreg-A.b');
 			expect(registeredBefore?.partition).toMatch(/^rag_embeddings_p\d+$/);
 			// Rebuild the pre-registry shape: no version table, no registry, no resolver or
 			// drop door, the OLD slug provisioner — and a slug partition holding vectors.
@@ -480,23 +488,23 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 			await ragPool().unsafe('DROP FUNCTION rag_drop_model_partition(text)');
 			await ragPool().unsafe('DROP FUNCTION rag_legacy_partition_dimension(regclass)');
 			await ragPool().unsafe(PRE_REGISTRY_PROVISIONER);
-			await ragPool().unsafe('SELECT rag_create_model_partition($1, $2)', ['zzreg-v1', 8]);
+			await ragPool().unsafe('SELECT rag_create_model_partition($1, $2)', ['zzragreg-v1', 8]);
 			await ragPool().unsafe(
 				`INSERT INTO rag_embeddings (section_tipo, section_id, component_tipo, lang, chunk_index, provider, model, dimension, embedding, source_hash)
-				 VALUES ($1, 5, 'zzregt1', 'lg-nolan', 0, 'zzreg', 'zzreg-v1', 8, $2::vector, $3)`,
+				 VALUES ($1, 5, 'zzragregt1', 'lg-nolan', 0, 'zzragreg', 'zzragreg-v1', 8, $2::vector, $3)`,
 				[SECTION, JSON.stringify(vector(8, 5)), '0'.repeat(64)],
 			);
 
-			await upsertEmbeddingRows([row('zzreg-v1', 8, 9)]);
+			await upsertEmbeddingRows([row('zzragreg-v1', 8, 9)]);
 
 			expect(await stamp()).toBe(RAG_SCHEMA_SHA256);
-			expect(await partitionOf('zzreg-v1')).toEqual({
-				partition: slugChild('zzreg-v1'),
+			expect(await partitionOf('zzragreg-v1')).toEqual({
+				partition: slugChild('zzragreg-v1'),
 				dimension: 8,
 			});
-			expect(await rowsOf('zzreg-v1')).toEqual([5, 9]);
+			expect(await rowsOf('zzragreg-v1')).toEqual([5, 9]);
 			// A model registered before the registry was lost is re-adopted under its own name.
-			expect(await partitionOf('zzreg-A.b')).toEqual(registeredBefore);
+			expect(await partitionOf('zzragreg-A.b')).toEqual(registeredBefore);
 		});
 	});
 });

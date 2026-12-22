@@ -72,11 +72,13 @@ function captured(work: () => void): { method: string; args: unknown[] }[] {
 	return calls;
 }
 
+const NO_CONTROL_RE = new RegExp(`[\\n\\r${String.fromCharCode(0x1b)}\\u2028\\u2029]`);
+
 /** The single line a call printed (its first argument), asserted to BE a single line. */
 function onlyLine(calls: { args: unknown[] }[]): string {
 	expect(calls).toHaveLength(1);
 	const line = String(calls[0]?.args[0]);
-	expect(line).not.toMatch(/[\n\r\u001b\u2028\u2029]/);
+	expect(line).not.toMatch(NO_CONTROL_RE);
 	return line;
 }
 
@@ -153,7 +155,7 @@ describe('a hostile value yields exactly ONE sanitized line (outcome)', () => {
 			requestId: 'r-3',
 			fields: { api: HOSTILE, status: 200, ms: 1.5, user_id: null },
 		});
-		expect(line).not.toMatch(/[\n\r\u001b\u2028\u2029]/);
+		expect(line).not.toMatch(NO_CONTROL_RE);
 		const parsed = JSON.parse(line) as Record<string, unknown>;
 		expect(parsed.api).toBe(HOSTILE);
 		expect(parsed.status).toBe(200);
@@ -383,7 +385,7 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 
 	test('a 100 KB message: the record stays bounded, keeps its cut marker, and still parses', () => {
 		const error = new Error('x'.repeat(100_000));
-		const line = renderJson({ severity: 'error', subsystem: 'zz', event: 'x', error });
+		const line = renderJson({ severity: 'error', subsystem: 'zzslog', event: 'x', error });
 		expect(line.length).toBeLessThan(JSON_STACK_MAX + 1024);
 		const parsed = JSON.parse(line) as { error: { stack: string } };
 		expect(parsed.error.stack).toMatch(/…\[\+\d+\]$/);
@@ -395,7 +397,7 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 		const parsed = JSON.parse(
 			renderJson({
 				severity: 'error',
-				subsystem: 'zz',
+				subsystem: 'zzslog',
 				event: 'internal.unexpected',
 				error: outer,
 			}),
@@ -406,7 +408,7 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 		let deep: Error = new Error('root');
 		for (let link = 0; link < 10; link++) deep = new Error(`wrap ${link}`, { cause: deep });
 		const chain = JSON.parse(
-			renderJson({ severity: 'error', subsystem: 'zz', event: 'x', error: deep }),
+			renderJson({ severity: 'error', subsystem: 'zzslog', event: 'x', error: deep }),
 		) as {
 			error: { causes: unknown[] };
 		};
@@ -418,7 +420,7 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 		let deep: Error = new Error(controls);
 		for (let link = 0; link < 6; link++)
 			deep = new Error(`${'Ω'.repeat(4000)}${controls}`, { cause: deep });
-		const line = renderJson({ severity: 'error', subsystem: 'zz', event: 'x', error: deep });
+		const line = renderJson({ severity: 'error', subsystem: 'zzslog', event: 'x', error: deep });
 		expect(Buffer.byteLength(line)).toBeLessThanOrEqual(JSON_RECORD_MAX_BYTES);
 		const parsed = JSON.parse(line) as { error: { truncated?: boolean; causes?: unknown[] } };
 		expect(parsed.error.truncated).toBe(true);
@@ -428,11 +430,11 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 			Array.from({ length: 40 }, (_, index) => [`f${index}`, controls]),
 		);
 		const wide = JSON.parse(
-			renderJson({ severity: 'warn', subsystem: 'zz', event: 'wide', fields, error: deep }),
+			renderJson({ severity: 'warn', subsystem: 'zzslog', event: 'wide', fields, error: deep }),
 		) as Record<string, unknown>;
 		expect(wide).toMatchObject({
 			severity: 'warn',
-			subsystem: 'zz',
+			subsystem: 'zzslog',
 			event: 'wide',
 			truncated: true,
 		});
@@ -441,7 +443,7 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 		const small = JSON.parse(
 			renderJson({
 				severity: 'error',
-				subsystem: 'zz',
+				subsystem: 'zzslog',
 				event: 'x',
 				error: new Error('a', { cause: new Error('b') }),
 			}),
@@ -452,7 +454,7 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 	test('a null-prototype thrown value is logged, never thrown again', () => {
 		const odd = Object.create(null) as object;
 		const parsed = JSON.parse(
-			renderJson({ severity: 'warn', subsystem: 'zz', event: 'x', error: odd }),
+			renderJson({ severity: 'warn', subsystem: 'zzslog', event: 'x', error: odd }),
 		) as {
 			error: { name: string; stack: string };
 		};
@@ -462,13 +464,13 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 				throw new Error('hostile toString');
 			},
 		};
-		const line = renderJson({ severity: 'warn', subsystem: 'zz', event: 'x', error: hostile });
+		const line = renderJson({ severity: 'warn', subsystem: 'zzslog', event: 'x', error: hostile });
 		expect((JSON.parse(line) as { error: { name: string } }).error.name).toBe('non_error');
 	});
 
 	test('a non-Error thrown value is a record field too', () => {
 		const parsed = JSON.parse(
-			renderJson({ severity: 'warn', subsystem: 'zz', event: 'x', error: 'raw\nthing' }),
+			renderJson({ severity: 'warn', subsystem: 'zzslog', event: 'x', error: 'raw\nthing' }),
 		);
 		expect(parsed.error).toEqual({ name: 'non_error', stack: 'raw\nthing' });
 	});
@@ -477,7 +479,12 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 describe('the JSON form escapes what JSON leaves raw', () => {
 	test('DEL, the C1 block (8-bit CSI) and U+2028/2029 leave as \\u escapes and round-trip', () => {
 		const value = 'a\u007fb\u0085c\u009b31md\u2028e\u2029f';
-		const line = renderJson({ severity: 'info', subsystem: 'zz', event: 'x', fields: { value } });
+		const line = renderJson({
+			severity: 'info',
+			subsystem: 'zzslog',
+			event: 'x',
+			fields: { value },
+		});
 		expect(line).not.toMatch(/[\u007f-\u009f\u2028\u2029]/);
 		expect(line).toContain('\\u009b');
 		expect((JSON.parse(line) as { value: string }).value).toBe(value);
@@ -548,7 +555,7 @@ describe('dispatchRqo: an unknown action carrying \\n and ESC never reaches a li
 			'[dd_core_api::_not-an-identifier:38_chars_] request.unknown_action [req hostile-1]',
 		]);
 		const lines = calls.map((call) => String(call.args[0]));
-		for (const line of lines) expect(line).not.toMatch(/[\n\r\u001b\u2028\u2029]/);
+		for (const line of lines) expect(line).not.toMatch(NO_CONTROL_RE);
 		expect(lines.join('\n')).not.toContain(HOSTILE);
 		expect(lines.join('\n')).not.toContain('[auth] login ok');
 	});

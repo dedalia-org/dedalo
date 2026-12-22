@@ -15,6 +15,7 @@
  */
 
 import type { Principal } from '../../security/permissions.ts';
+import { admitMaintenanceLane } from '../../tools/background.ts';
 import { requireDoorSuperuser } from '../../update/door_class.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 import { engineDenied, fromOutcome, gated } from './support.ts';
@@ -65,7 +66,6 @@ async function buildInstallOwned(
 	// SEC7-058: release seed build can overwrite the checkout seed/manifest and takes
 	// the reserved operator slot — superuser-only, plus maintenance-lane admission.
 	requireDoorSuperuser('build_database_version.build_install_version', principal);
-	const { admitMaintenanceLane } = await import('../../tools/background.ts');
 	admitMaintenanceLane('maintenance', principal.userId, {
 		tool: 'build_database_version',
 		method: 'build_install_version',

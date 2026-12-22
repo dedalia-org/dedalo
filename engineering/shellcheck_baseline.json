@@ -132,9 +132,7 @@
 				}
 			},
 			"reason": "First record (code-quality plan Q9.1): every tracked shell script measured with the locked CI image's shellcheck; the remaining findings are in the P-row scripts another lane is fixing, plus the retired zsh client sync script that shellcheck cannot parse; every kept suppression is banked with its reason",
-			"accepted": [
-				"first record"
-			]
+			"accepted": ["first record"]
 		},
 		{
 			"date": "2026-12-20",

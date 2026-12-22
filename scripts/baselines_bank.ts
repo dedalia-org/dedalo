@@ -477,6 +477,13 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'a SOURCE, not a measure: the single tripwire manifest (F2.1 / D2) generates engineering/TRIPWIRES.md, scripts/verify.ts, scripts/ci/hermetic.sh and scripts/ci/db_tier.sh via `bun run tripwires:gen`, gated by `bun run tripwires:check` and test/unit/ci_workflow_tripwire.test.ts — nothing derives the manifest itself',
 	},
 	{
+		id: 'authoritative_readers',
+		artifacts: ['engineering/authoritative_readers.json'],
+		tier: 'manual',
+		reason:
+			'a SOURCE, not a measure: the registry of authoritative readers and their fault-injection tests (Q1.3) is a hand-maintained declaration verified for completeness by test/unit/authoritative_reader_registry.test.ts — nothing derives which readers are authoritative',
+	},
+	{
 		id: 'derivation_versions',
 		artifacts: ['engineering/derivation_versions.json'],
 		tier: 'manual',

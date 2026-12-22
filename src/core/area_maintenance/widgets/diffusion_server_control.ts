@@ -7,6 +7,7 @@
 
 import type { DiffusionJobRow } from '../../../diffusion/jobs/queue.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { currentPrincipal } from '../../security/request_context.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 
 /** Pending unpublish rows (dd1758 whose dd1767 action is unpublish_pending). */
@@ -185,7 +186,6 @@ export async function diffusionControlGetValue(): Promise<WidgetResponse> {
 		target_db_user_configured: (readEnv('DEDALO_DIFFUSION_DB_USER') ?? '') !== '',
 		formats: [...writers.WRITER_REGISTRY.keys()],
 	};
-	const { currentPrincipal } = await import('../../security/request_context.ts');
 	return {
 		data: {
 			engine: info.buildEngineAdvisory(true),
@@ -233,7 +233,6 @@ async function diffusionRequeueJob(options: Record<string, unknown>): Promise<Wi
 	const existing = await queue.getJobById(jobId);
 	const opts = existing?.spec?.options as { skip_publication_state_check?: unknown } | undefined;
 	if (opts?.skip_publication_state_check === true) {
-		const { currentPrincipal } = await import('../../security/request_context.ts');
 		if (currentPrincipal()?.isGlobalAdmin !== true) {
 			throw new DedaloError('perm.denied', {
 				message: 'Only a global admin may requeue a job with skip_publication_state_check',

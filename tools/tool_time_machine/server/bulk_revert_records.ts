@@ -149,6 +149,7 @@ import { getExternalLaw } from '../../../src/core/section/record/external_laws/c
 import { isCoveredObserverTipo } from '../../../src/core/section/record/observers.ts';
 import { gateReplayedColumns } from '../../../src/core/section/record/write_value_gates.ts';
 import {
+	bornComponentKeys,
 	persistRestoredKeys,
 	requestCoveredSlotRecompute,
 } from '../../../src/core/section_record/index.ts';
@@ -520,12 +521,6 @@ async function restoreDeletedRecord(
 					const table = (await getMatrixTableFromTipo(marker.sectionTipo)) ?? 'matrix';
 					const restoredRow = await readMatrixRecord(table, marker.sectionTipo, marker.sectionId);
 					if (restoredRow !== null) {
-						const { authorizeRecordAccess } = await import(
-							'../../../src/core/security/write_door.ts'
-						);
-						const { bornComponentKeys } = await import(
-							'../../../src/core/section_record/record_write.ts'
-						);
 						for (const componentTipo of bornComponentKeys(
 							restoredRow.columns as Record<string, unknown>,
 						)) {

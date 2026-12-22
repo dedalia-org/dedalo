@@ -71,6 +71,8 @@ import {
 	isDedaloError,
 	toFailureRecord,
 } from '../../core/errors/index.ts';
+import { resolveLivePrincipal } from '../../core/security/live_principal.ts';
+import { resolvePrincipal } from '../../core/security/permissions.ts';
 import {
 	assertPublishableElement,
 	EXCLUSION_KEY,
@@ -823,10 +825,9 @@ export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow
 	// while its owner is still active AND global admin (never reviving a demoted
 	// or deactivated admin's bypass flag).
 	if (target.skip_check === true) {
-		const { resolveLivePrincipal } = await import('../../core/security/live_principal.ts');
 		const owner =
 			target.owner_user_id === -1
-				? await (await import('../../core/security/permissions.ts')).resolvePrincipal(-1)
+				? await resolvePrincipal(-1)
 				: await resolveLivePrincipal(target.owner_user_id, 'diffusion.requeue');
 		if (!owner.isGlobalAdmin) {
 			throw new DedaloError('perm.denied', {

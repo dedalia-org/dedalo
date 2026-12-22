@@ -94,6 +94,7 @@ import {
 	withEncodingRecheck,
 } from './core/install/database_encoding_boot.ts';
 import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
+import { killActiveMediaSubprocesses } from './core/media/engine/spawn.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
 import {
 	MEDIA_AUTH_COOKIE,
@@ -2028,7 +2029,6 @@ async function shutdownGracefully(
 	// Kill any in-flight media subprocesses before exiting so children are never
 	// reparented to PID 1 on server shutdown (SEC7-015).
 	try {
-		const { killActiveMediaSubprocesses } = await import('./core/media/engine/spawn.ts');
 		const killed = killActiveMediaSubprocesses();
 		if (killed > 0) {
 			console.warn(`[shutdown] killed ${killed} active media subprocess(es)`);

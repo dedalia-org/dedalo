@@ -211,12 +211,12 @@ const CENSUS: Census = {
 		reason:
 			"the observer mirror recompute (persistObserverMirrorKeys; the ledgered portal refresh through persistRefreshedMirrorKeys, RCZ-087): column 'relation' only — locators derived from stored truth",
 	},
-	'src/core/section/record/observers.ts#resaveObserverThroughSaveRules': {
+	'src/core/section/record/observers.ts#resaveClaimedObserver': {
 		verdict: 'non_literal',
 		reason:
 			"the observer re-save (persistObserverResaveKeys): the key's STORED value as its own save rules leave it — today a PERMUTATION (applyKeySaveRules sorts a declared-order portal, never edits an item), behind the declared-`order` pre-gate",
 	},
-	'src/core/section/record/observers.ts#applyRefreshDataClear': {
+	'src/core/section/record/observers.ts#applyClaimedRefreshClear': {
 		verdict: 'non_literal',
 		reason: 'the refresh_data clear (persistObserverResaveKeys): writes the EMPTY value `[]`',
 	},

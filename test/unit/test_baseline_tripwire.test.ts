@@ -62,11 +62,11 @@ import {
 	makeKey,
 	ORDER_SENSITIVE_SCHEMA,
 	parseJunitCases,
+	printVerdict,
 	REPO_ROOT,
 	RUNS_SCHEMA,
 	recordedRunRefusal,
 } from '../../scripts/test_baseline.ts';
-import { judgeCandidate, printVerdict } from '../../scripts/test_baseline_compare.ts';
 import { withoutAgentEnv } from '../helpers/bun_agent_env.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -590,13 +590,14 @@ describe('the --compare path withholds EQUAL from an unjudged or faulted run (P3
 		} as Parameters<typeof compareCandidate>[0];
 		const quiet = spyOn(console, 'log').mockImplementation(() => undefined);
 		try {
-			const judged = judgeCandidate(expected, new Set(), ['candidate.xml'], dir);
-			expect(judged.result.compared).toBe(1);
-			expect(judged.result.violations.length).toBe(0);
-			expect(judged.verdict.equal).toBe(false);
-			expect(printVerdict(judged.result, judged.verdict)).toBe(1);
+			const result = compareCandidate(expected, new Set(), cases);
+			const verdict = compareVerdict(result, [], ['candidate.xml']);
+			expect(result.compared).toBe(1);
+			expect(result.violations.length).toBe(0);
+			expect(verdict.equal).toBe(false);
+			expect(printVerdict(result, verdict)).toBe(1);
 			// Positive control: the same matching keys over a judged, fault-free run exit 0.
-			expect(printVerdict(judged.result, { equal: true, lines: [] })).toBe(0);
+			expect(printVerdict(result, { equal: true, lines: [] })).toBe(0);
 		} finally {
 			quiet.mockRestore();
 		}

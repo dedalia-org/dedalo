@@ -85,7 +85,7 @@ describe('SEC7 Wave 2 — Time Machine, self-record, ontology delete, and hub of
 	});
 
 	test('SEC7-024: findInverseReferenceWindowBounded rejects invalid and out-of-range offsets', async () => {
-		const filter = { section_tipo: 'zzsec7', section_id: 1, type: 'dd151' };
+		const filter = { section_tipo: 'zzinva', section_id: 1, type: 'dd151' };
 		for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5, 1_000_000]) {
 			await expect(
 				findInverseReferenceWindowBounded(filter, { limit: 10, offset: bad, ownerCap: 100 }),

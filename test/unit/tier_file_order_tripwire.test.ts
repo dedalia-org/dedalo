@@ -54,7 +54,8 @@ import {
 	shardRunnerEnv,
 	tierArgv,
 } from '../../scripts/lib/tier_run.ts';
-import { candidateReports } from '../../scripts/test_baseline_compare.ts';
+import { makeKey, parseJunitCases } from '../../scripts/test_baseline.ts';
+import { candidateReports, judgeCandidate } from '../../scripts/test_baseline_compare.ts';
 import {
 	SHARD_PLAN_FILE,
 	SHARD_VERDICT_FILE,
@@ -332,6 +333,27 @@ describe('6. the SHARDED measure — same list, disjoint merge, check-only', () 
 			const unjudged = candidateReports([bare]);
 			expect(unjudged.reports).toEqual([bare]);
 			expect(unjudged.unjudged).toEqual([bare]);
+			const cases = parseJunitCases(both[1]);
+			const expected = {
+				keys: cases.map((c) => makeKey(c.file, c.name)),
+				runs: [
+					{
+						kind: 'fixed' as const,
+						index: 0,
+						seed: null,
+						started: '2026-12-20T00:00:00.000Z',
+						wall_ms: 1,
+						exit_code: 0,
+						statuses: 'pp',
+						durations_ms: [1, 1],
+					},
+				],
+			};
+			const judged = judgeCandidate(expected, new Set(), [bare], dir);
+			expect(judged.result.compared).toBe(2);
+			expect(judged.verdict.equal).toBe(false);
+			expect(judged.verdict.lines).toHaveLength(1);
+			expect(judged.verdict.lines[0]).toMatch(/^NOT JUDGED /);
 		});
 
 		test('no plan = the runner refused before any bin: not a smaller tier, no tier', () => {

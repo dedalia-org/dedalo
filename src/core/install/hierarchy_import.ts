@@ -230,13 +230,14 @@ function consolidateCounterSql(tld: string): string {
 	// this CREATES would otherwise restart inside the ids of records deleted
 	// before the re-import, and matrix_time_machine outlives those records
 	// (P0-14; same floor as src/core/db/matrix_write.ts counterFloorExpression).
+	const tldPattern = pgLiteral(`^${tld}[0-9]+$`);
 	return `INSERT INTO matrix_counter (tipo, value)
 		SELECT live.section_tipo,
 		       GREATEST(live.max_id, COALESCE((
 		         SELECT MAX(tm.section_id) FROM matrix_time_machine tm
 		          WHERE tm.section_tipo = live.section_tipo), 0))
 		  FROM (SELECT section_tipo, MAX(section_id) AS max_id
-		          FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ ${pgLiteral(`^${tld}[0-9]+$`)}
+		          FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ ${tldPattern}
 		         GROUP BY section_tipo) live
 		ON CONFLICT (tipo) DO UPDATE
 		  SET value = GREATEST(matrix_counter.value, EXCLUDED.value);`;

@@ -133,7 +133,7 @@ function withoutRecap(lines: readonly string[]): readonly string[] {
 
 /**
  * bun's per-file header, printed before a file's results (one file or many):
- * `test/unit/x.test.ts:`, or `::group::test/unit/x.test.ts:` under GitHub Actions. The
+ * `<test-file>:`, or `::group::<test-file>:` under GitHub Actions. The
  * path is relative to bun's cwd — the repo root for verify, so it is the key the frozen
  * baselines use.
  */
