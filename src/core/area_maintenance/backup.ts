@@ -43,6 +43,7 @@ import {
 	readSync,
 	realpathSync,
 	renameSync,
+	rmSync,
 	statSync,
 	unlinkSync,
 } from 'node:fs';
@@ -905,6 +906,19 @@ interface StartedDump {
 }
 
 /**
+ * An empty 0600 file for pg_dump's stderr (SEC7-228): created exclusively, so no link
+ * planted at the name is followed. A log an earlier FAILED dump left under this name is
+ * removed first: a retry under the same name (a forced dump's carries the second, a
+ * throttled one's only the hour) was refused as "could not be started". The name is this
+ * dump's alone: its `.part` was claimed.
+ */
+function createDumpLog(logPath: string): void {
+	rmSync(logPath, { force: true });
+	const exclusive = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+	closeSync(openSync(logPath, exclusive | (constants.O_NOFOLLOW ?? 0), 0o600));
+}
+
+/**
  * Submit the dump as a `backup` job on the maintenance lane. The worker spawns
  * pg_dump, awaits its exit, and runs the ONE promotion (`publishDump`) — all
  * inside the job, so the record stays live (owned by this server) until the
@@ -922,13 +936,7 @@ function startDumpJob(dump: DumpJob, userId: number): StartedDump {
 			try {
 				let child: ReturnType<typeof Bun.spawn>;
 				try {
-					// SEC7-228: pre-create pg_dump stderr log exclusively with mode 0o600 (O_NOFOLLOW).
-					const logFd = openSync(
-						dump.logPath,
-						constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
-						0o600,
-					);
-					closeSync(logFd);
+					createDumpLog(dump.logPath);
 					child = Bun.spawn(dump.command, {
 						stdout: 'ignore',
 						stderr: Bun.file(dump.logPath),

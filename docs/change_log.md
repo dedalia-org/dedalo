@@ -3415,6 +3415,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The developer installation refuses a socket path that is taken by an ordinary file.**
+
+    The server never deletes a file that is not a socket, so it does not start when one stands at `SERVER_UNIX_SOCKET`. The installer did not check for this on Linux, and on macOS both the installer and the server said that another server was running there. The installer now refuses such a path before it writes anything and says what is wrong. A socket left behind by a server that was killed is still replaced.
+
 - **The API reference lists every callable action, with its session and CSRF rule.**
 
     The action index of the [JSON API reference](./api/dedalo_api_v1.md#api-classes-and-actions-from-the-action-registry) had fallen behind the server: some callable actions were missing, the text-area tag actions (`dd_component_text_area_api`) were said not to exist, and object identification and external-record search had no entry. The index is now generated from the server's own action registry, so it lists every callable action and nothing else, each with whether it needs a session and when its CSRF token is checked.

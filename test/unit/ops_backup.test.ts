@@ -38,16 +38,18 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { privateDir } from '../../src/config/env.ts';
 import {
@@ -178,6 +180,42 @@ describe('initBackupSequence verification (S2-35)', () => {
 		expect(record.status).toBe('done');
 		expect(record.data.file_path).toBe(response.file_path as string);
 		expect(record.data.msg ?? '').toContain('not verified (unverifiable_no_pg_restore)');
+	});
+
+	test('a dump that failed never blocks the next one under its name; its log is 0600 and follows no link (SEC7-228)', async () => {
+		// THE FINDING (2026-12-22): the log was created O_EXCL over the one an earlier failure
+		// left, so the next dump of that name answered "pg_dump could not be started". The
+		// panel's (forced) name carries the second; the throttled one, used here, only the hour.
+		const dir = join(scratch, 'retry_same_name');
+		const now = new Date(2026, 5, 7, 8, 9, 10);
+		const run = (mode: string, minute: number) => {
+			writeFileSync(join(scratch, 'mode'), mode);
+			const at = new Date(now);
+			at.setMinutes(minute);
+			return initBackupSequence(-1, false, {
+				backupDir: dir,
+				pgDumpBin: fakePgDump,
+				pgRestoreBin: null,
+				fastFailWindowMs: 5000,
+				now: at,
+			});
+		};
+		const failed = await run('fail', 9);
+		expect(failed.ok).toBe(false);
+		const log = readdirSync(dir).find((name) => name.endsWith('.log')) as string;
+		expect(readFileSync(join(dir, log), 'utf-8')).toContain('fe_sendauth');
+		// …and a link planted at the log's name: replaced, never written through
+		const target = join(scratch, 'log_link_target');
+		writeFileSync(target, 'untouched');
+		rmSync(join(dir, log));
+		symlinkSync(target, join(dir, log));
+		const retried = await run('ok', 40);
+		expect(retried.ok, retried.msg).toBe(true);
+		expect(`${basename(retried.file_path as string)}.log`).toBe(log);
+		expect(existsSync(retried.file_path as string)).toBe(true);
+		expect(readFileSync(target, 'utf-8')).toBe('untouched');
+		expect(lstatSync(join(dir, log)).isFile()).toBe(true);
+		expect(statSync(join(dir, log)).mode & 0o777).toBe(0o600);
 	});
 
 	test('PGPASSWORD threads from config.db.password when set', async () => {
