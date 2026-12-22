@@ -165,12 +165,9 @@ function fragmentsForWords(
       budget.remainingChars -= scanText.length;
     }
     const escaped = escapeRegExp(word);
-    const escapedHtmlWord = escapeRegExp(escapeHtml(word));
-    // Two regexes from the same escaped word: `regex` walks the raw text (preserving source
-    // offsets for timeline/page lookup), while `highlighter` matches inside the HTML-escaped
-    // excerpt so untrusted markup can never break out into live HTML alongside <mark>.
+    // Match ranges on raw text so HTML-entity characters (&amp;, &lt;) are never split by <mark>.
     const regex = new RegExp(escaped, 'gi');
-    const highlighter = new RegExp(`(${escapedHtmlWord})`, 'gi');
+    const highlighter = new RegExp(escaped, 'gi');
     let match: RegExpExecArray | null;
     let count = 0;
 
@@ -180,14 +177,22 @@ function fragmentsForWords(
       const start = Math.max(0, Math.floor(match.index - maxChars / 2));
       const end = Math.min(scanText.length, Math.floor(match.index + match[0].length + maxChars / 2));
 
-      // SEC7-185: HTML-escape source text before applying <mark>$1</mark>.
-      let fragment = escapeHtml(scanText.slice(start, end));
-      if (start > 0) fragment = '...' + fragment;
-      if (end < scanText.length) fragment = fragment + '...';
+      // SEC7-185: locate matches on the raw slice, then HTML-escape unmatched and matched spans separately.
+      const slice = scanText.slice(start, end);
+      highlighter.lastIndex = 0;
+      let out = start > 0 ? '...' : '';
+      let cursor = 0;
+      let hit: RegExpExecArray | null;
+      while ((hit = highlighter.exec(slice)) !== null) {
+        if (hit[0].length === 0) break;
+        out += escapeHtml(slice.slice(cursor, hit.index));
+        out += `<mark>${escapeHtml(hit[0])}</mark>`;
+        cursor = hit.index + hit[0].length;
+      }
+      out += escapeHtml(slice.slice(cursor));
+      if (end < scanText.length) out += '...';
 
-      fragment = fragment.replace(highlighter, '<mark>$1</mark>');
-
-      fragments.push({ text: fragment, position: match.index, start, end });
+      fragments.push({ text: out, position: match.index, start, end });
       count++;
     }
   }

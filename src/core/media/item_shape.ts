@@ -48,8 +48,17 @@ export function mediaItemShapeRefusal(item: unknown): string | null {
 function isAllowedExternalSource(value: unknown): boolean {
 	if (value == null || value === '') return true;
 	if (typeof value !== 'string') return false;
-	if (value.startsWith('/')) return !value.startsWith('//');
-	return /^https?:\/\//i.test(value);
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: control chars are rejected explicitly
+	if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+	if (value.startsWith('/')) {
+		return !/^\/[/\\]/.test(value) && !value.includes('\\');
+	}
+	try {
+		const parsed = new URL(value);
+		return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+	} catch {
+		return false;
+	}
 }
 
 /** An absent/null lang is no claim; a present one is the media lang grammar. */

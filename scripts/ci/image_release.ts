@@ -927,24 +927,34 @@ function assembleIndex(ctx: PublishContext): string {
 		'--format',
 		'{{ json .Manifest }}',
 	]);
-	if (manifestRes.code === 0 && manifestRes.stdout.trim()) {
-		try {
-			const parsed = JSON.parse(manifestRes.stdout) as { manifests?: { digest?: string }[] };
-			if (Array.isArray(parsed.manifests)) {
-				const actual = parsed.manifests
-					.map((m) => m.digest)
-					.filter((d): d is string => typeof d === 'string')
-					.sort();
-				const want = [...expected].sort();
-				if (JSON.stringify(actual) !== JSON.stringify(want)) {
-					throw new Refusal(
-						`assembled index child digests [${actual.join(', ')}] do not match smoked digests [${want.join(', ')}]`,
-					);
-				}
-			}
-		} catch (error) {
-			if (error instanceof Refusal) throw error;
-		}
+	// SEC7-213: fail closed on inspect/parse/shape errors — never skip child-manifest digest verification.
+	if (manifestRes.code !== 0 || !manifestRes.stdout.trim()) {
+		throw new Refusal(
+			`could not inspect assembled index ${staging}@${finalDigest} to verify child manifest digests (exit ${manifestRes.code})`,
+		);
+	}
+	let parsed: { manifests?: { digest?: string }[] };
+	try {
+		parsed = JSON.parse(manifestRes.stdout) as { manifests?: { digest?: string }[] };
+	} catch (error) {
+		throw new Refusal(
+			`assembled index ${staging}@${finalDigest} manifest inspection returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (!Array.isArray(parsed.manifests)) {
+		throw new Refusal(
+			`assembled index ${staging}@${finalDigest} manifest inspection omitted manifests array`,
+		);
+	}
+	const actual = parsed.manifests
+		.map((m) => m.digest)
+		.filter((d): d is string => typeof d === 'string')
+		.sort();
+	const want = [...expected].sort();
+	if (JSON.stringify(actual) !== JSON.stringify(want)) {
+		throw new Refusal(
+			`assembled index child digests [${actual.join(', ')}] do not match smoked digests [${want.join(', ')}]`,
+		);
 	}
 	return finalDigest;
 }

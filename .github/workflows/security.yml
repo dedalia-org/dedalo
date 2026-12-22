@@ -59,12 +59,15 @@ jobs:
           fetch-depth: 0
 
       - name: Working-tree scan (every run)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           # SEC7-211: on pull_request, load .gitleaks.toml from the base branch so a PR cannot self-suppress.
           cfg_dir="$(mktemp -d)"
           trap 'rm -rf "$cfg_dir"' EXIT
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
-            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_REF"
             git show "FETCH_HEAD:.gitleaks.toml" > "$cfg_dir/gitleaks.toml"
           else
             cp .gitleaks.toml "$cfg_dir/gitleaks.toml"

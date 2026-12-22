@@ -90,6 +90,63 @@ export function credentialArgument(name: string): boolean {
   );
 }
 
+/**
+ * Quote-aware tokenizer for systemd `Environment=` lines (SEC7-198).
+ * Respects outer double/single quotes and backslash escapes inside double quotes,
+ * redacting everything after the first `=` of every `NAME=...` assignment token.
+ */
+function redactEnvironmentAssignments(assignments: string): string {
+  const out: string[] = [];
+  let i = 0;
+  const n = assignments.length;
+  while (i < n) {
+    while (i < n && /\s/.test(assignments[i]!)) {
+      out.push(assignments[i]!);
+      i++;
+    }
+    if (i >= n) break;
+    const ch = assignments[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      let body = '';
+      while (j < n) {
+        const c = assignments[j]!;
+        if (quote === '"' && c === '\\' && j + 1 < n) {
+          body += c + assignments[j + 1]!;
+          j += 2;
+          continue;
+        }
+        if (c === quote) break;
+        body += c;
+        j++;
+      }
+      const eqIdx = body.indexOf('=');
+      if (eqIdx > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(body.slice(0, eqIdx))) {
+        const closeQuote = j < n && assignments[j] === quote ? quote : '';
+        out.push(`${quote}${body.slice(0, eqIdx)}=${REDACTED}${closeQuote}`);
+      } else {
+        out.push(assignments.slice(i, j < n ? j + 1 : n));
+      }
+      i = j < n ? j + 1 : n;
+    } else {
+      let j = i;
+      while (j < n && !/\s/.test(assignments[j]!)) {
+        j++;
+      }
+      const token = assignments.slice(i, j);
+      const eqIdx = token.indexOf('=');
+      if (eqIdx > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(token.slice(0, eqIdx))) {
+        out.push(`${token.slice(0, eqIdx)}=${REDACTED}`);
+      } else {
+        out.push(token);
+      }
+      i = j;
+    }
+  }
+  return out.join('');
+}
+
 interface Rule {
   readonly pattern: RegExp;
   readonly replace: (...groups: string[]) => string;
@@ -121,11 +178,11 @@ const RULES: readonly Rule[] = Object.freeze([
     pattern: /\b([a-z][a-z0-9]*_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)([A-Za-z0-9_-]+)(\s+)(.+)$/i,
     replace: (m, d, mid, name, s) => (CREDENTIAL_HEADER.test(name) ? `${d}${mid}${name}${s}${REDACTED}` : m),
   },
-  // systemd: Environment=NAME=value… — SEC7-198: handle outer-quoted values and escaped quotes.
+  // systemd: Environment=NAME=value… — SEC7-198: quote-aware tokenizer handling outer
+  // double/single quotes wrapping NAME=value (including spaces and escaped quotes).
   {
     pattern: /\b(Environment)(\s*=\s*)(.+)$/,
-    replace: (_m, d, eq, assignments) =>
-      `${d}${eq}${assignments.replace(/([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+)/g, `$1=${REDACTED}`)}`,
+    replace: (_m, d, eq, assignments) => `${d}${eq}${redactEnvironmentAssignments(assignments)}`,
   },
   // A directive whose NAME holds a password, secret or token, valued after whitespace (Apache's
   // AuthLDAPBindPassword, SSLPassPhrase…). Not `ProxyPass` (a URL): PASS alone is not enough here.

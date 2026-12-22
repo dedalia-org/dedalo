@@ -367,6 +367,38 @@ export async function resolveOntologyName(
  * target sections, so an invalid traversal fails HERE with a precise message,
  * not deep in the SQL assembler.
  */
+/**
+ * Resolve a section reference (tipo or human name) restricted to sections the
+ * principal can read (SEC7-125), preventing unauthorized section enumeration via
+ * `mcp.label_ambiguous` candidate lists.
+ */
+async function resolveReadableSectionReference(
+	principal: Principal,
+	reference: string,
+): Promise<string> {
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
+	const candidates = await resolveSectionCandidates(reference);
+	const readable: typeof candidates = [];
+	for (const candidate of candidates) {
+		if ((await getPermissions(principal, candidate.tipo, candidate.tipo)) >= 1) {
+			readable.push(candidate);
+		}
+	}
+	const picked = pickUnambiguous(readable);
+	if (picked !== null) return assertValidTipo(picked.tipo, 'mcp.resolve.section');
+	if (readable.length === 0) {
+		throw new DedaloError('resource.not_found', {
+			publicMessage: `No section matches '${reference}'.`,
+		});
+	}
+	throw new DedaloError('mcp.label_ambiguous', {
+		publicMessage: `Several sections match '${reference}'.`,
+		extend: {
+			candidates: readable.slice(0, 10),
+		},
+	});
+}
+
 export async function resolvePath(
 	principal: Principal,
 	input: { path: string[] },
@@ -378,13 +410,8 @@ export async function resolvePath(
 	}
 	const { getPermissions } = await import('../../../core/security/permissions.ts');
 	const steps: { section_tipo: string; component_tipo: string }[] = [];
-	let sectionTipo = await resolveSectionReference(input.path[0] as string);
-	// SEC7-124: enforce section read grant before traversing fields or target sections.
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('resource.not_found', {
-			publicMessage: `No section matches '${input.path[0]}'.`,
-		});
-	}
+	// SEC7-124 / SEC7-125: filter section candidates by read grant before ambiguity check.
+	let sectionTipo = await resolveReadableSectionReference(principal, input.path[0] as string);
 	let index = 1;
 	while (index < input.path.length) {
 		const fieldReference = input.path[index] as string;
@@ -416,12 +443,7 @@ export async function resolvePath(
 		// There are more hops: this field must be a link whose targets contain
 		// the next section.
 		const nextReference = input.path[index] as string;
-		const nextSection = await resolveSectionReference(nextReference);
-		if ((await getPermissions(principal, nextSection, nextSection)) < 1) {
-			throw new DedaloError('resource.not_found', {
-				publicMessage: `No section matches '${nextReference}'.`,
-			});
-		}
+		const nextSection = await resolveReadableSectionReference(principal, nextReference);
 		const targets = await linkTargetSections(componentTipo, sectionTipo, currentDataLang());
 		if (!targets.includes(nextSection)) {
 			throw new DedaloError('request.invalid', {

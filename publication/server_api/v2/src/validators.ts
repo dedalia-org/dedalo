@@ -196,7 +196,7 @@ export function fulltextQueryComplexityError(q: string): string | null {
       let prefixLen = 0;
       for (let j = i - 1; j >= 0; j--) {
         const prev = q[j];
-        if (/[A-Za-z0-9_\u00C0-\u024F]/.test(prev)) prefixLen++;
+        if (/[\p{L}\p{N}_]/u.test(prev)) prefixLen++;
         else break;
       }
       if (prefixLen < MIN_FULLTEXT_PREFIX_LENGTH) {

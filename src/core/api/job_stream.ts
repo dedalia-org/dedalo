@@ -156,12 +156,15 @@ export function getJobEvents(
 		return true;
 	};
 
+	let teardown: (() => void) | null = null;
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
 			let closed = false;
+			const onAbort = (): void => close();
 			const close = (): void => {
 				if (closed) return;
 				closed = true;
+				clientSignal?.removeEventListener('abort', onAbort);
 				unsubscribe?.();
 				if (keepalive !== null) clearInterval(keepalive);
 				if (lifetimeTimer !== null) clearTimeout(lifetimeTimer);
@@ -171,7 +174,7 @@ export function getJobEvents(
 					/* already closed/errored */
 				}
 			};
-			const onAbort = (): void => close();
+			teardown = close;
 			clientSignal?.addEventListener('abort', onAbort, { once: true });
 			lifetimeTimer = setTimeout(close, MAX_STREAM_LIFETIME_MS);
 			if (typeof (lifetimeTimer as { unref?: () => void }).unref === 'function') {
@@ -193,14 +196,30 @@ export function getJobEvents(
 				if (frame.is_running !== true) close();
 			};
 
-			unsubscribe = mediaJobs.subscribe(jobId, (frame) => {
-				void sessionStillValid().then((ok) => {
-					if (!ok) {
+			let sendChain: Promise<void> = Promise.resolve();
+			const checkAndSend = (resolveFrame: () => JobStatusFrame | null) => {
+				sendChain = sendChain
+					.then(() => sessionStillValid())
+					.then((valid) => {
+						if (closed) return;
+						if (!valid) {
+							close();
+							return;
+						}
+						const frame = resolveFrame();
+						if (frame === null) {
+							close();
+							return;
+						}
+						send(frame);
+					})
+					.catch(() => {
 						close();
-						return;
-					}
-					send(frame);
-				});
+					});
+			};
+
+			unsubscribe = mediaJobs.subscribe(jobId, (frame) => {
+				checkAndSend(() => frame);
 			});
 
 			// The state as of NOW, before any further change — the client must not wait
@@ -215,29 +234,20 @@ export function getJobEvents(
 			if (afterSubscribe !== null && afterSubscribe.is_running !== true) send(afterSubscribe);
 
 			keepalive = setInterval(() => {
-				void sessionStillValid().then((ok) => {
-					if (!ok) {
-						close();
-						return;
-					}
-					const frame = mediaJobs.frame(jobId);
-					// A vanished record (terminal eviction) ends the stream rather than
-					// keeping a connection open forever against a job nobody remembers.
-					if (frame === null) {
-						close();
-						return;
-					}
-					send(frame);
-				});
+				checkAndSend(() => mediaJobs.frame(jobId));
 			}, KEEPALIVE_MS);
 			if (typeof (keepalive as { unref?: () => void }).unref === 'function') {
 				(keepalive as unknown as { unref: () => void }).unref();
 			}
 		},
 		cancel() {
-			unsubscribe?.();
-			if (keepalive !== null) clearInterval(keepalive);
-			if (lifetimeTimer !== null) clearTimeout(lifetimeTimer);
+			if (teardown !== null) {
+				teardown();
+			} else {
+				unsubscribe?.();
+				if (keepalive !== null) clearInterval(keepalive);
+				if (lifetimeTimer !== null) clearTimeout(lifetimeTimer);
+			}
 		},
 	});
 

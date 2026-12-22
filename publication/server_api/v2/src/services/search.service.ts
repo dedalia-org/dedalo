@@ -351,13 +351,9 @@ export async function avFragments(
   const scanBudget: FragmentScanBudget = { remainingChars: MAX_REQUEST_SCAN_CHARS };
   const allFragments: AvFragment[] = [];
 
-  // SEC7-176: pass stop condition so avSourcesOf stops fetching remaining tapes once budgets hit 0,
-  // and defer buildTimeline() until a tape actually yields matches.
-  const sources = await avSourcesOf(db, table, id, lang, () =>
-    scanBudget.remainingChars <= 0 || words.every(word => (remaining.get(word) ?? 0) <= 0),
-  );
-
-  for (const source of sources) {
+  // SEC7-176: iterate tapes incrementally so scanBudget and remaining term counts
+  // update after each tape BEFORE fetching the next tape from MariaDB.
+  for await (const source of iterateAvSources(db, table, id, lang)) {
     if (words.every(word => (remaining.get(word) ?? 0) <= 0)) break;
     if (scanBudget.remainingChars <= 0) break;
     const raw = words.flatMap(word => {
@@ -455,36 +451,37 @@ export function relationIds(cell: unknown): number[] {
  *   - any other table carrying a transcription column: its own record, as before.
  * Anything else is a publication without the AV shape for this table: 501.
  */
-async function avSourcesOf(
+async function* iterateAvSources(
   db: string,
   table: string,
   id: number,
   lang?: string,
-  shouldStop?: () => boolean,
-): Promise<AvSource[]> {
+): AsyncGenerator<AvSource> {
   const { mediaTable, transcriptionColumn, table: interviewTable, interviewMediaColumn } = avSchema;
   if (table === mediaTable) {
     await assertAvConfigured(db);
-    return [await fetchAvSource(db, table, transcriptionColumn, id, lang)];
+    yield await fetchAvSource(db, table, transcriptionColumn, id, lang);
+    return;
   }
   if (table === interviewTable && (await tableHasColumn(db, table, interviewMediaColumn))) {
     await assertAvConfigured(db);
     const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);
     const interview = await fetchRecordText(db, table, id, [interviewMediaColumn, ...(hasLang ? [COLUMNS.LANG] : [])], lang);
     const tapeLang = hasLang ? (interview[COLUMNS.LANG] as string) : lang;
-    const sources: AvSource[] = [];
     for (const tapeId of relationIds(interview[interviewMediaColumn])) {
-      if (shouldStop?.()) break;
       try {
-        sources.push(await fetchAvSource(db, mediaTable, transcriptionColumn, tapeId, tapeLang));
+        yield await fetchAvSource(db, mediaTable, transcriptionColumn, tapeId, tapeLang);
       } catch (error) {
         if (!(error instanceof NotFoundError)) throw error;
       }
     }
-    return sources;
+    return;
   }
   for (const column of [...new Set([transcriptionColumn, COLUMNS.TRANSCRIPTION])]) {
-    if (await tableHasColumn(db, table, column)) return [await fetchAvSource(db, table, column, id, lang)];
+    if (await tableHasColumn(db, table, column)) {
+      yield await fetchAvSource(db, table, column, id, lang);
+      return;
+    }
   }
   throw new AvNotConfiguredError(mediaTable, transcriptionColumn);
 }

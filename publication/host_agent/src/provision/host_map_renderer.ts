@@ -76,6 +76,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 10, digest: '1fb6f84e576041b696c9297eaffeaaf474c79454c7b5fd042130255580555242' }, // Wave 9 delta: rulesApplierExec fail-closed backendUid/Gid + setpriv --clear-groups; directives (*DUPNAMES)/(?P<...) rejection
   { revision: 11, digest: '8816a27bce410f10cf7b5fbd3ea526648f99350f1411834112bba75ca399a3f4' }, // SEC7-063/170: root-only hostLocks/hostWebLock (0700/0600), root-only v2Shared/v2Env (0711/0600), drop v2Group from agentSupplementaryGroups, declared-first + capped host_map_main contrib scan
   { revision: 12, digest: 'd753bc019dd1689a03da02b2f034258c3e1b21112a16e9d2ab4f493bb8000215' }, // SEC7-196/200/202: directives ifProblem capture check, layout v2.unit collision check, host_map cross-instance envelope uniqueness
+  { revision: 13, digest: '1a2e9d5885bcfc4bd43e1b380ce69113a826aa8eac90b4f5253ea37c430153ee' }, // SEC7-196 delta audit: strict '$' parsing in directives ifProblem (rejects $1, ${1}, $$, unclosed ${)
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

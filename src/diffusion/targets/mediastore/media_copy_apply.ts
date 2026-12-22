@@ -774,9 +774,11 @@ async function verifyDeletions(
 	await deps.updateRuntime(host, (cur) => ({
 		...cur,
 		pending_deletions: cur.pending_deletions.filter(
-			(entry) =>
-				// SEC7-192: retain any pending_deletions recorded AFTER decidedAt regardless of manifest snapshot.
-				Date.parse(entry.since) > decidedAt || (present.has(entry.path) && !superseded.has(entry.path)),
+			(entry) => {
+				// SEC7-192: retain any pending_deletions recorded AFTER decidedAt (or unparseable since) regardless of manifest snapshot.
+				const sinceMs = Date.parse(entry.since);
+				return !Number.isFinite(sinceMs) || sinceMs > decidedAt || (present.has(entry.path) && !superseded.has(entry.path));
+			},
 		),
 		present: manifest.entries.length,
 		last_verified_at: at,
@@ -1311,7 +1313,10 @@ async function clearWithdrawnMarkers(
 	await deps.updateRuntime(host, (cur) => ({
 		...cur,
 		pending_deletions: cur.pending_deletions.filter(
-			(entry) => !gone.has(entry.path) || Date.parse(entry.since) > decidedAt,
+			(entry) => {
+				const sinceMs = Date.parse(entry.since);
+				return !gone.has(entry.path) || !Number.isFinite(sinceMs) || sinceMs > decidedAt;
+			},
 		),
 	}));
 }

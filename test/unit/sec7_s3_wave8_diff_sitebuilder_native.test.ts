@@ -68,7 +68,7 @@ describe('SEC7-191..205: diffusion and site_builder source contract checks', () 
 	test('SEC7-191..195: MariaDB pool timeout, deletion timestamp guards, lang_sweep abort, cancel-all, element check', () => {
 		expect(read('src/diffusion/targets/mariadb/db.ts')).toContain('connectionTimeout: 5');
 		expect(read('src/diffusion/targets/mediastore/media_copy_apply.ts')).toContain(
-			'Date.parse(entry.since) > decidedAt',
+			'!Number.isFinite(sinceMs) || sinceMs > decidedAt',
 		);
 		expect(read('src/diffusion/targets/mariadb/lang_sweep.ts')).toContain('withClientTimeout');
 		expect(read('src/diffusion/jobs/queue.ts')).toContain('for (const row of matched)');

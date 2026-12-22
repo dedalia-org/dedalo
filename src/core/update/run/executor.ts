@@ -571,10 +571,12 @@ export async function resumeUpdateRun(
 	}
 }
 
-/** The run `runId` as it stands now, or null when it ended (or another run blocks). */
+/** The run `runId` as it stands now, or null when it ended (or is unreadable). */
 async function stillInFlight(root: string, runId: string): Promise<RunJournal | null> {
-	const current = await blockingRun(root);
-	if (current === null || !current.ok) return null;
+	// SEC7-219: match resumeUpdateRun / readBootRun so an unrelated unreadable sibling
+	// journal does not prevent resuming a valid readable in-flight run.
+	const current = await readableInFlightRun(root);
+	if (current === null) return null;
 	return current.journal.run_id === runId ? current.journal : null;
 }
 

@@ -97,6 +97,7 @@ import {
 	isInTransaction,
 	registerCommitAction,
 	registerCommitActionOnce,
+	registerCommitMark,
 	sql,
 } from '../db/postgres.ts';
 import { timeMachineHighWater } from '../db/time_machine.ts';
@@ -575,10 +576,10 @@ export async function enqueueObservedChange(
  */
 async function queueInTransaction(entry: LedgerEntry): Promise<void> {
 	const guard = await transactionGuard();
-	// SEC7-109: defer guard.verbatim / guard.written marking onto the commit-only
-	// action lane so ROLLBACK TO SAVEPOINT automatically discards rolled-back marks
-	// instead of leaving stale shields inside handle.memo.
-	if (!registerCommitAction(() => {
+	// SEC7-109: queue guard.verbatim / guard.written marking onto the savepoint-reversible
+	// preDrain commit lane so ROLLBACK TO SAVEPOINT discards rolled-back marks AND all
+	// surviving marks apply before any settleEntry action runs.
+	if (!registerCommitMark(() => {
 		markSlots(guard, entry);
 	})) {
 		refuseClosedLane(entry.target);

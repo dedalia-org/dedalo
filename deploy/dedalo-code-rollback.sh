@@ -333,6 +333,10 @@ fi
 _canon() { command -v realpath >/dev/null 2>&1 && realpath -e "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null; }
 _root_real="$(_canon "$BACKUP_ROOT" || true)"
 _dir_real="$(_canon "$BACKUP_DIR" || true)"
+if [ -e "$BACKUP_DIR" ] && { [ -z "$_dir_real" ] || [ -z "$_root_real" ]; }; then
+	echo "== rollback: RED — could not canonicalize backupDir '$BACKUP_DIR' or backupRoot '$BACKUP_ROOT'; refusing; manual intervention required" >&2
+	exit 1
+fi
 if [ -n "$_dir_real" ] && [ -n "$_root_real" ]; then
 	case "$_dir_real" in
 		"${_root_real%/}"/*) ;;

@@ -1995,7 +1995,7 @@ const render_persons_list = function(self, text_editor, i) {
 							for (const attr of ['id', 'src', 'class', 'alt', 'title', 'data-type', 'data-tag_id', 'data-state', 'data-label', 'data-data']) {
 								const val = tag_img.getAttribute(attr)
 								if (val !== null) {
-									if (attr === 'src' && !/^(?:\/(?!\/)|\.{1,2}\/|https?:\/\/)/i.test(val)) continue
+									if (attr === 'src' && !/^(?:\/(?![/\\])|\.{1,2}\/|https?:\/\/)/i.test(val)) continue
 									safe_img.setAttribute(attr, val)
 								}
 							}

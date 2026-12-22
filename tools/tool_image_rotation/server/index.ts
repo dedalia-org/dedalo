@@ -62,6 +62,7 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 		const rawCrop =
 			(ctx.options.crop_area as { x: number; y: number; width: number; height: number } | null) ??
 			null;
+		let normalizedCrop: { x: number; y: number; width: number; height: number } | null = null;
 		if (rawCrop !== null) {
 			const validCrop =
 				typeof rawCrop === 'object' &&
@@ -78,6 +79,12 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 					publicMessage: 'crop_area requires finite non-negative x/y and positive width/height',
 				});
 			}
+			normalizedCrop = {
+				x: Number(rawCrop.x),
+				y: Number(rawCrop.y),
+				width: Number(rawCrop.width),
+				height: Number(rawCrop.height),
+			};
 		}
 		const result = await applyRotationCore(
 			spec,
@@ -101,7 +108,7 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 				//  - unticked → the picker's colour for every file: the operator chose a
 				//    solid fill and can see it in the preview.
 				background: rawBg,
-				cropArea: rawCrop,
+				cropArea: normalizedCrop,
 				// the actor of the 'NEW VERSION' row a rewritten master tier gets (RCX-098)
 				audit: { userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
 			},

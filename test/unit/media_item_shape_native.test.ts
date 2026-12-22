@@ -51,6 +51,8 @@ describe('the media item shape (pure)', () => {
 		[{ id: 1, external_source: 'javascript:alert(1)' }, true],
 		[{ id: 1, external_source: 'data:text/html,x' }, true],
 		[{ id: 1, external_source: '//evil.example/a.jpg' }, true],
+		[{ id: 1, external_source: '/\\evil.example/a.jpg' }, true],
+		[{ id: 1, external_source: 'https://example.org/a\n.jpg' }, true],
 	] as const)('%j refused: %p', (item, refused) => {
 		expect(mediaItemShapeRefusal(item) !== null).toBe(refused);
 	});

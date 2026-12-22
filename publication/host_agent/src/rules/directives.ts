@@ -406,14 +406,27 @@ function ifProblem(args: readonly NginxToken[], mediaRoot: string | null, enclos
     return 'only the file test `if (-f <path>)` or `if (!-f <path>)`';
   }
   const target = (path as NginxToken).text.slice(0, -1);
-  // SEC7-196: restrict any $var/${var} in if (-f ...) paths to engine marker variables or declared named captures of an enclosing regex location.
-  const vars = [...target.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g)];
+  // SEC7-196: fail closed on EVERY '$' in if (-f ...) paths — parse strictly as $name or
+  // ${name} with [A-Za-z_][A-Za-z0-9_]*, rejecting positional captures ($1), $$, unclosed ${.
+  const vars: string[] = [];
+  for (let i = 0; i < target.length; i++) {
+    if (target[i] !== '$') continue;
+    const braced = target[i + 1] === '{';
+    const rest = target.slice(braced ? i + 2 : i + 1);
+    const m = braced
+      ? /^([A-Za-z_][A-Za-z0-9_]*)\}/.exec(rest)
+      : /^([A-Za-z_][A-Za-z0-9_]*)/.exec(rest);
+    if (m === null) {
+      return 'only named engine marker variables or declared named captures are allowed in `if (-f <path>)`';
+    }
+    vars.push(m[1] as string);
+    i += (braced ? 2 : 1) + (m[0] as string).length - 1;
+  }
   if (vars.length > 0) {
     const loc = enclosing ?? [];
     const [head, first, second] = loc;
     const isRegex = head?.text === 'location' && (first?.text === '~' || first?.text === '~*') && second !== undefined;
-    for (const match of vars) {
-      const varName = match[1] as string;
+    for (const varName of vars) {
       if (IF_MARKER_VARS.has(varName)) continue;
       if (isRegex) {
         const found = namedGroup(second.text, varName);

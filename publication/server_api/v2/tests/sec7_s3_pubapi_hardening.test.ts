@@ -119,6 +119,11 @@ describe('SEC7-183 & SEC7-185: fragment deduplication, scan budget, HTML escapin
     expect(frag.text).not.toContain('<img');
     expect(frag.text).not.toContain('<script>');
     expect(frag.text).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    // SEC7-185 delta fix: highlighting never splits HTML entities (&amp;, &lt;).
+    const [ampFrag] = extractFragments('a & b', 'a', 40, 2);
+    expect(ampFrag.text).toBe('<mark>a</mark> &amp; b');
+    const [ltFrag] = extractFragments('filter < 1', 'lt', 40, 2);
+    expect(ltFrag.text).toBe('fi<mark>lt</mark>er &lt; 1');
   });
 });
 
@@ -126,6 +131,9 @@ describe('SEC7-186: FULLTEXT boolean query complexity', () => {
   test('rejects excessive terms, short wildcards, deep parens, and unbalanced syntax', () => {
     expect(fulltextQueryComplexityError('+guerra -civil')).toBeNull();
     expect(fulltextQueryComplexityError('guerr*')).toBeNull();
+    expect(fulltextQueryComplexityError('ιστ*')).toBeNull();
+    expect(fulltextQueryComplexityError('ист*')).toBeNull();
+    expect(fulltextQueryComplexityError('تار*')).toBeNull();
     expect(fulltextQueryComplexityError('a*')).toMatch(/prefix/i);
     expect(fulltextQueryComplexityError('((((a))))')).toMatch(/depth/i);
     expect(fulltextQueryComplexityError('a b c d e f g h i j k l m n o p q r s t u')).toMatch(/term/i);
@@ -141,6 +149,7 @@ describe('SEC7-187: mediaUrl and subtitlesWindowUrl scheme allowlist', () => {
     expect(mediaUrl('http://cdn.example.org/a.mp4')).toBe('http://cdn.example.org/a.mp4');
     expect(mediaUrl('/dedalo/media/av/404/a.mp4')).toBe('/dedalo/media/av/404/a.mp4');
     expect(mediaUrl('//evil.example/a.mp4')).toBe('');
+    expect(mediaUrl('/\\evil.example/a.mp4')).toBe('');
     expect(mediaUrl('javascript:alert(1)')).toBe('');
     expect(mediaUrl('data:text/html,<script>alert(1)</script>')).toBe('');
     expect(subtitlesWindowUrl('javascript:alert(1)', 1, 2)).toBe('');

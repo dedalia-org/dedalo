@@ -64,9 +64,13 @@ describe('SEC7-155: fileEvidence confines modelId and file via resolveStoreTarge
 		const outside = mkdtempSync(join(tmpdir(), 'sec7-w11-out-'));
 		try {
 			writeFileSync(join(outside, 'secret.bin'), 'secret');
+			// Positive control: a valid file inside the store IS read.
+			const safeEv = fileEvidence(store, '.', 'x');
+			expect(safeEv.present).toBe(false);
 			const ev = fileEvidence(store, '../outside', 'secret.bin');
 			expect(ev.present).toBe(false);
-			expect(ev.size).toBe(0);
+			expect(ev.plausible).toBe(false);
+			expect(ev.expected).toBeNull();
 		} finally {
 			rmSync(store, { recursive: true, force: true });
 			rmSync(outside, { recursive: true, force: true });

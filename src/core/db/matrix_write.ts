@@ -842,6 +842,7 @@ export async function carryCounterHighWaterMark(
 	toTable: string,
 	sectionTipo: string,
 ): Promise<void> {
+	assertNotReadOnlyRequest('carryCounterHighWaterMark');
 	assertMatrixTable(fromTable);
 	assertMatrixTable(toTable);
 	const fromCounter = counterTableFor(fromTable);

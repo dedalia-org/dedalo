@@ -660,22 +660,27 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
       }
     },
     removeOperatorFile(path: string, expected: string): void {
-      // SEC7-173: verify every ancestor up to '/' is not a symlink and not writable by
-      // non-root (or sticky if shared like /tmp) so an ancestor cannot be swapped for a
-      // symlink between the digest check and unlinkSync.
+      // SEC7-173: verify parent and every ancestor up to '/' is a real directory,
+      // not writable by non-root (or sticky if shared like /tmp), and record their
+      // (dev, ino) so none can be swapped for a symlink between digest check and unlinkSync.
       const parent = dirname(path);
-      const parentBefore = lstatSync(parent);
-      if (!parentBefore.isDirectory()) {
-        throw new Error(`init io: refusing to remove '${path}': parent '${parent}' is not a directory`);
-      }
-      if (parentBefore.uid !== 0 && (parentBefore.mode & 0o022) !== 0 && (parentBefore.mode & 0o1000) === 0) {
-        throw new Error(`init io: refusing to remove '${path}': parent '${parent}' is group/other-writable without sticky bit`);
-      }
-      for (let at = dirname(parent); ; at = dirname(at)) {
-        const st = lstatSync(at);
+      const callerUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+      const checkDir = (dir: string, label: string) => {
+        const st = lstatSync(dir);
         if (st.isSymbolicLink() || !st.isDirectory()) {
-          throw new Error(`init io: refusing to remove '${path}': ancestor '${at}' is not a real directory`);
+          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is not a real directory`);
         }
+        if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is group/other-writable without sticky bit`);
+        }
+        if (st.uid !== 0 && st.uid !== callerUid) {
+          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is not owned by root`);
+        }
+        return { dir, dev: st.dev, ino: st.ino };
+      };
+      const verifiedDirs = [checkDir(parent, 'parent')];
+      for (let at = dirname(parent); ; at = dirname(at)) {
+        verifiedDirs.push(checkDir(at, 'ancestor'));
         if (at === '/' || at === dirname(at)) break;
       }
       const inode = openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
@@ -684,9 +689,11 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         if (got !== expected) throw new Error(`init io: refusing to remove '${path}': its sha256 is ${got}, not the ${expected} confirmed — it is not the file you gave`);
         return { dev: stats.dev, ino: stats.ino };
       });
-      const parentNow = lstatSync(parent);
-      if (parentNow.dev !== parentBefore.dev || parentNow.ino !== parentBefore.ino) {
-        throw new Error(`init io: refusing to remove '${path}': parent directory was replaced while it was checked`);
+      for (const entry of verifiedDirs) {
+        const nowDir = lstatSync(entry.dir);
+        if (nowDir.isSymbolicLink() || !nowDir.isDirectory() || nowDir.dev !== entry.dev || nowDir.ino !== entry.ino) {
+          throw new Error(`init io: refusing to remove '${path}': directory '${entry.dir}' was replaced while it was checked`);
+        }
       }
       const now = lstatSync(path);
       if (!now.isFile() || now.dev !== inode.dev || now.ino !== inode.ino) {

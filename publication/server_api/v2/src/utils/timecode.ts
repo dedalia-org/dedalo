@@ -483,9 +483,18 @@ export function fragmentWindow(
  *   - single-leading-slash relative paths (never protocol-relative `//host`)
  */
 export function isAllowedMediaUrl(value: string): boolean {
-	if (value.startsWith('/')) return !value.startsWith('//');
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars explicitly
+	if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+	if (value.startsWith('/')) {
+		return !/^\/[/\\]/.test(value) && !value.includes('\\');
+	}
 	if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
-		return /^https?:\/\//i.test(value);
+		try {
+			const parsed = new URL(value);
+			return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+		} catch {
+			return false;
+		}
 	}
 	return false;
 }

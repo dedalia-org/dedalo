@@ -34,7 +34,9 @@ import {
 	renameSync,
 	rmSync,
 	statSync,
+	writeSync,
 } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { config } from '../../config/config.ts';
 import { envSnapshot } from '../../config/env.ts';
@@ -586,23 +588,57 @@ export async function buildVersionFromGit(options: {
 	if (identity !== null && isPublished(filePath)) throw immutableRefusal(identity, filePath);
 	const orphan = identity !== null && existsSync(filePath);
 	provisionReleaseDirOrRefuse(targetDir);
-	// SEC7-217: serialize concurrent builds per target filePath via exclusive lockfile.
+	// SEC7-217: serialize concurrent builds per target filePath via exclusive lockfile,
+	// reclaiming stale locks left by a dead PID or past the build timeout ceiling.
 	const buildLockPath = `${filePath}.build.lock`;
+	const BUILD_LOCK_STALE_MS = 60 * 60 * 1000;
 	let lockFd: number | null = null;
-	try {
-		lockFd = openSync(
-			buildLockPath,
-			FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW,
-			0o600,
-		);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			lockFd = openSync(
+				buildLockPath,
+				FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW,
+				0o600,
+			);
+			writeSync(lockFd, `${process.pid}\n`);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+			if (attempt === 0) {
+				try {
+					const staleByAge =
+						Date.now() - (await stat(buildLockPath)).mtimeMs > BUILD_LOCK_STALE_MS;
+					const holderPid = Number.parseInt(
+						(await readFile(buildLockPath, 'utf8')).trim(),
+						10,
+					);
+					let deadPid = false;
+					if (Number.isInteger(holderPid) && holderPid > 0) {
+						try {
+							process.kill(holderPid, 0);
+						} catch (killErr) {
+							deadPid = (killErr as NodeJS.ErrnoException).code === 'ESRCH';
+						}
+					}
+					if (staleByAge || deadPid) {
+						rmSync(buildLockPath, { force: true });
+						continue;
+					}
+				} catch {
+					// Lock disappeared or unreadable — fall through to refusal below.
+				}
+			}
 			throw new DedaloError('update.refused', {
 				message: `Concurrent release build already in progress for ${filePath}`,
 				publicMessage: 'Error. Another build for this release is already in progress',
 			});
 		}
-		throw error;
+	}
+	if (lockFd === null) {
+		throw new DedaloError('update.refused', {
+			message: `Concurrent release build already in progress for ${filePath}`,
+			publicMessage: 'Error. Another build for this release is already in progress',
+		});
 	}
 	try {
 		// Re-check immutability & orphan status under lock.
