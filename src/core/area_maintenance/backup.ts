@@ -30,7 +30,9 @@
  */
 
 import {
+	chmodSync,
 	closeSync,
+	constants,
 	existsSync,
 	linkSync,
 	lstatSync,
@@ -706,6 +708,11 @@ export async function initBackupSequence(
 	const backupDir = resolvePath(overrides.backupDir ?? getBackupDir());
 	try {
 		mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+		// SEC7-228: tighten pre-existing backupDir modes looser than 0o700.
+		const st = statSync(backupDir);
+		if ((st.mode & 0o077) !== 0) {
+			chmodSync(backupDir, 0o700);
+		}
 	} catch (error) {
 		// The OS's words go to the log, never into the payload (SEC-18 / A6).
 		console.error(`[backup] unable to create the backup directory '${backupDir}':`, error);
@@ -889,6 +896,13 @@ function startDumpJob(dump: DumpJob, userId: number): StartedDump {
 			try {
 				let child: ReturnType<typeof Bun.spawn>;
 				try {
+					// SEC7-228: pre-create pg_dump stderr log exclusively with mode 0o600 (O_NOFOLLOW).
+					const logFd = openSync(
+						dump.logPath,
+						constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+						0o600,
+					);
+					closeSync(logFd);
 					child = Bun.spawn(dump.command, {
 						stdout: 'ignore',
 						stderr: Bun.file(dump.logPath),

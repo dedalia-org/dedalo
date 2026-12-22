@@ -254,6 +254,8 @@ export async function persistConfig(
 	try {
 		const dir = installPrivateDir();
 		syncCreatedLevels(dir, mkdirSync(dir, { recursive: true, mode: 0o700 }));
+		// SEC7-227: tighten pre-existing privateDir as well (mkdirSync ignores mode if it already exists).
+		chmodSync(dir, 0o700);
 		const target = join(dir, '.env');
 		const barrier = new DirectoryBarrier();
 		if (existsSync(target)) {

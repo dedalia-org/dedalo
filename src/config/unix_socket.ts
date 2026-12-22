@@ -52,7 +52,11 @@ export async function unixSocketIsLive(socketPath: string): Promise<boolean> {
 			}).catch(rejectPromise);
 		});
 		return true;
-	} catch {
-		return false;
+	} catch (error) {
+		// SEC7-229: fail closed — return false ONLY on ECONNREFUSED/ENOENT; treat
+		// EAGAIN/EACCES/EMFILE/ETIMEDOUT/unknown errors as live so a busy socket is never unlinked.
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		if (code === 'ECONNREFUSED' || code === 'ENOENT') return false;
+		return true;
 	}
 }

@@ -28,7 +28,7 @@
 // A bare side-effect import: the import sorter never moves one, and the order of
 // evaluation IS the order of the module's first request.
 import './boot_refusal.ts';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { Glob } from 'bun';
@@ -994,6 +994,11 @@ export async function bindSocketListener(
 			console.error(
 				`FATAL: another server instance is already listening on ${socketPath} — refusing to steal its socket. Stop the running instance first (or point SERVER_UNIX_SOCKET elsewhere).`,
 			);
+			process.exit(1);
+		}
+		// SEC7-229: never unlink a non-socket file sitting at socketPath.
+		if (!lstatSync(socketPath).isSocket()) {
+			console.error(`FATAL: refusing to unlink non-socket path ${socketPath}`);
 			process.exit(1);
 		}
 		unlinkSync(socketPath);

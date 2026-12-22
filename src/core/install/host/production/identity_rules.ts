@@ -491,10 +491,16 @@ function ancestorRule(fact: PathFact, input: IdentityInput): string[] {
 		: [`${fact.path} is not searchable by ${u} — the service could not reach its own folder`];
 }
 
-/** Every existing ancestor's refusals. */
+/** Every existing ancestor's refusals (including backupAncestors — SEC7-230). */
 function ancestorRules(input: IdentityInput): string[] {
-	return input.account.ancestors
-		.filter((fact) => fact.exists)
+	const seen = new Set<string>();
+	const all = [...input.account.ancestors, ...input.account.backupAncestors];
+	return all
+		.filter((fact) => {
+			if (!fact.exists || seen.has(fact.path)) return false;
+			seen.add(fact.path);
+			return true;
+		})
 		.flatMap((fact) => ancestorRule(fact, input));
 }
 

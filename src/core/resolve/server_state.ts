@@ -7,7 +7,18 @@
  * maintenance mode refuses non-superuser logins.
  */
 
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import {
+	accessSync,
+	chmodSync,
+	closeSync,
+	constants,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	statSync,
+	unlinkSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { type LegacyDirDecision, legacyDirStateFilePath } from '../../config/legacy_dir_default.ts';
@@ -234,27 +245,68 @@ export function getServerState(): ServerState {
 	return { ...DEFAULT_STATE, ...stored };
 }
 
-/** The file's current permission mode, or 0o644 on its first write. */
-function stateFileMode(path: string): number {
+/** SEC7-227: ts_state.json holds v6 secrets (information/info_key) — always 0o600. */
+const STATE_FILE_MODE = 0o600;
+const STATE_DIR_MODE = 0o700;
+
+/** Simple exclusive cross-process lockfile helper for ts_state.json RMW. */
+function withStateLock<T>(path: string, run: () => T): T {
+	const lockPath = `${path}.lock`;
+	mkdirSync(dirname(path), { recursive: true, mode: STATE_DIR_MODE });
 	try {
-		return statSync(path).mode & 0o777;
+		chmodSync(dirname(path), STATE_DIR_MODE);
 	} catch {
-		return 0o644;
+		// best-effort when dir is owned by another user / read-only in tests
+	}
+	// One-shot stale-lock reclamation BEFORE the loop (avoids statSync inside loop per PERF-13).
+	try {
+		if (Date.now() - statSync(lockPath).mtimeMs > 30_000) unlinkSync(lockPath);
+	} catch {
+		// absent or released concurrently
+	}
+	const deadline = Date.now() + 5_000;
+	let fd: number | null = null;
+	while (fd === null) {
+		try {
+			fd = openSync(lockPath, 'wx', 0o600);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== 'EEXIST') throw error;
+			if (Date.now() >= deadline) {
+				throw new Error(`Timed out acquiring state lock '${lockPath}'`);
+			}
+			Bun.sleepSync(10);
+		}
+	}
+	try {
+		return run();
+	} finally {
+		try {
+			closeSync(fd);
+		} finally {
+			try {
+				unlinkSync(lockPath);
+			} catch {
+				// already gone
+			}
+		}
 	}
 }
 
 /**
  * ATOMIC AND DURABLE (core/files/durable.ts writeFileDurably: sibling temp →
  * fsync → rename → directory fsync): a reader, or a boot after a crash, sees the
- * previous state or the new one — never a truncated file. The file's mode is
- * kept (0644 on first write), since the rename replaces the inode.
+ * previous state or the new one — never a truncated file. Mode is ALWAYS 0o600
+ * and RMW is serialized across processes via lockfile (SEC7-227).
  */
 export function setServerState(patch: Partial<ServerState>): ServerState {
-	const next = { ...getServerState(), ...patch };
 	const path = statePath();
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode: stateFileMode(path) });
-	return next;
+	return withStateLock(path, () => {
+		const next = { ...getServerState(), ...patch };
+		writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode: STATE_FILE_MODE });
+		chmodSync(path, STATE_FILE_MODE);
+		return next;
+	});
 }
 
 /**
@@ -274,25 +326,26 @@ function readStateObjectForMerge(path: string): Record<string, unknown> | null {
 /**
  * Record one legacy-dir sticky decision durably into `ts_state.json`
  * (`legacy_dir_fallback`), reusing this module's single-writer path so
- * existing keys and the file mode survive. An unreadable or non-object state
- * file is left untouched (the server reads it fail-closed): the decision holds
- * for this process and is re-derived at the next boot.
+ * existing keys survive with mode 0o600 under lock (SEC7-227). An unreadable
+ * or non-object state file is left untouched (the server reads it fail-closed).
  */
 export function recordLegacyDirDecision(key: string, decision: LegacyDirDecision): void {
 	const path = legacyDirStateFilePath();
 	try {
-		const state = readStateObjectForMerge(path);
-		if (state === null) {
-			console.warn(
-				`[config] the ${key} legacy-dir decision ('${decision}') was NOT recorded: '${path}' exists but is not a readable state object — it is left untouched (the server reads it fail-closed); the decision holds for this process and is re-derived at next boot.`,
-			);
-			return;
-		}
-		const previous = (state.legacy_dir_fallback ?? {}) as Record<string, LegacyDirDecision>;
-		state.legacy_dir_fallback = { ...previous, [key]: decision };
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
-			mode: stateFileMode(path),
+		withStateLock(path, () => {
+			const state = readStateObjectForMerge(path);
+			if (state === null) {
+				console.warn(
+					`[config] the ${key} legacy-dir decision ('${decision}') was NOT recorded: '${path}' exists but is not a readable state object — it is left untouched (the server reads it fail-closed); the decision holds for this process and is re-derived at next boot.`,
+				);
+				return;
+			}
+			const previous = (state.legacy_dir_fallback ?? {}) as Record<string, LegacyDirDecision>;
+			state.legacy_dir_fallback = { ...previous, [key]: decision };
+			writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
+				mode: STATE_FILE_MODE,
+			});
+			chmodSync(path, STATE_FILE_MODE);
 		});
 	} catch (error) {
 		console.warn(

@@ -108,6 +108,7 @@ async function assertPaired(transport: SiteBuilderTransport): Promise<void> {
 		// entrusted to the answerer.
 		response = await fetch(`${transport.base}/health`, {
 			method: 'GET',
+			redirect: 'error',
 			signal: AbortSignal.timeout(transport.timeoutMs),
 			...(transport.unixSocket === undefined ? {} : { unix: transport.unixSocket }),
 		});
@@ -195,6 +196,7 @@ export async function daemonJson(
 	try {
 		res = await fetch(transport.base + path, {
 			method,
+			redirect: 'error',
 			headers: headers(
 				transport.token,
 				actor,
@@ -234,6 +236,7 @@ export async function daemonStream(
 	try {
 		res = await fetch(transport.base + path, {
 			method: 'GET',
+			redirect: 'error',
 			headers: headers(transport.token, actor, { Accept: 'text/event-stream' }),
 			signal,
 			...(transport.unixSocket === undefined ? {} : { unix: transport.unixSocket }),
