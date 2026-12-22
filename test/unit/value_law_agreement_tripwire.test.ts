@@ -238,13 +238,20 @@ describe('DATA-14 — the `monovalue` facet IS the PHP registry, and the only co
 		expect(consumers).toContain('src/core/section/record/save_component.ts');
 		expect(consumers).toContain('tools/tool_propagate_component_data/server/index.ts');
 		for (const rel of consumers) {
+			if (rel === 'src/core/section/record/save_delta.ts') {
+				// Pure acyclic DAG leaf: receives isMonovalueModel through DeltaPorts from save_component.ts.
+				expect(code('src/core/section/record/save_component.ts')).toMatch(
+					/\bisMonovalueModel\b[\s\S]*?DELTA_PORTS|DELTA_PORTS[\s\S]*?\bisMonovalueModel\b/,
+				);
+				continue;
+			}
 			expect(code(rel), `${rel} decides monovalue without isMonovalueModel`).toMatch(
 				/import \{[^}]*\bisMonovalueModel\b[^}]*\} from '[^']*components\/registry\.ts'/,
 			);
 		}
 		// and the write engine consults it on BOTH branches: the insert branch
 		// (PHP's) and applyUpdate (the WC-2026-08-08 extension)
-		const save = code('src/core/section/record/save_component.ts');
+		const save = `${code('src/core/section/record/save_component.ts')}\n${code('src/core/section/record/save_delta.ts')}`;
 		expect(save).toMatch(/if \(monovalue\) \{[\s\S]*?hasReplacingInserts = true;/);
 		expect(save).toMatch(/applyUpdate\([^;]*\bmonovalue\b[^;]*\)/);
 	});

@@ -107,6 +107,7 @@ import {
 } from '../../section_record/index.ts';
 import { ownedCopy } from '../../section_record/owned_value.ts';
 import type { Principal } from '../../security/permissions.ts';
+import { currentPrincipal } from '../../security/request_context.ts';
 import {
 	type AppendSkipReason,
 	literalEqualityFamilyOf,
@@ -1478,7 +1479,7 @@ const ADMISSION_PORTS: AdmissionPorts = {
 	beginSaveHistory,
 };
 
-const DELTA_PORTS: DeltaPorts = {
+const DELTA_PORTS: Omit<DeltaPorts, 'applyAddNewElementStep'> = {
 	isMonovalueModel,
 	isItemLaneKey,
 	isEmptyComponentData,
@@ -1486,7 +1487,6 @@ const DELTA_PORTS: DeltaPorts = {
 	componentDeclaresOrder,
 	assertAddedParentLinksAllowed,
 	adoptStoredLocatorIds,
-	applyAddNewElement,
 	applySortByColumn,
 	applySortData,
 	assertNoDeclaredOrder,
@@ -1885,9 +1885,30 @@ async function applySaveComponentData(
 	const changedData = await applyWriteValueGates(model, request.componentTipo, request.changedData);
 	const admitted = await admitSaveUnit(request, receipt, changedData);
 	if (!('changedData' in admitted)) return admitted;
-	const stop = await applyDeltaLoop(admitted, DELTA_PORTS);
+	const deltaPorts: DeltaPorts = {
+		...DELTA_PORTS,
+		applyAddNewElementStep: (unit, change) =>
+			applyAddNewElement(
+				unit.items,
+				String(change.value ?? ''),
+				request.componentTipo,
+				request.sectionTipo,
+				request.sectionId,
+				{
+					access: request.toolCreateAccess ?? {
+						mode: 'create',
+						principal: request.principal ?? currentPrincipal(),
+						membership: 'target_sections',
+					},
+					bulkProcessId: request.bulkProcessId,
+					lang: unit.lane.effectiveLang,
+					pairing: unit.dataframePairing,
+				},
+			),
+	};
+	const stop = await applyDeltaLoop(admitted, deltaPorts);
 	if (stop !== null) return stop;
-	const { collapse, hasUpdates } = await finalizeDeltaState(admitted, DELTA_PORTS);
+	const { collapse, hasUpdates } = await finalizeDeltaState(admitted, deltaPorts);
 	const plan = await prepareSaveWrite(admitted, collapse, hasUpdates);
 	const writeTarget = {
 		table: admitted.table,

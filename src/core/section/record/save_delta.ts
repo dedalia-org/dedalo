@@ -18,7 +18,6 @@ import { addTimeToDateItem } from '../../media/file_date.ts';
 import type { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
 import type {
 	adoptStoredLocatorIds,
-	applyAddNewElement,
 	applySortByColumn,
 	applySortData,
 	assertNoDeclaredOrder,
@@ -29,7 +28,6 @@ import type {
 	validateRelationInsert,
 	validateRelationInsertsInOrder,
 } from '../../relations/save.ts';
-import { currentPrincipal } from '../../security/request_context.ts';
 import type { applyItemGate } from './item_gates.ts';
 import type { assertItemLaneTargets, isItemLaneKey, untaggedScope } from './item_lanes.ts';
 import { type AppliedRemove, chargeChangeWeight, type SaveUnit } from './save_admission.ts';
@@ -51,7 +49,10 @@ export interface DeltaPorts {
 	componentDeclaresOrder: (componentTipo: string, sectionTipo: string) => Promise<boolean>;
 	assertAddedParentLinksAllowed: typeof assertAddedParentLinksAllowed;
 	adoptStoredLocatorIds: typeof adoptStoredLocatorIds;
-	applyAddNewElement: typeof applyAddNewElement;
+	applyAddNewElementStep: (
+		unit: SaveUnit,
+		change: ChangedDataItem,
+	) => Promise<{ items: unknown[]; sectionId: number } | null>;
 	applySortByColumn: typeof applySortByColumn;
 	applySortData: typeof applySortData;
 	assertNoDeclaredOrder: typeof assertNoDeclaredOrder;
@@ -100,7 +101,7 @@ type SaveAction =
 	| 'sort_by_column'
 	| 'add_new_element';
 
-const KNOWN_SAVE_ACTIONS = new Set<string>([
+const KNOWN_SAVE_ACTIONS: ReadonlySet<string> = new Set([
 	'update',
 	'insert',
 	'remove',
@@ -394,24 +395,7 @@ async function applyAddNewElementChange(
 	change: ChangedDataItem,
 	ports: DeltaPorts,
 ): Promise<StepOutcome> {
-	const { request } = unit;
-	const outcome = await ports.applyAddNewElement(
-		unit.items,
-		String(change.value ?? ''),
-		request.componentTipo,
-		request.sectionTipo,
-		request.sectionId,
-		{
-			access: request.toolCreateAccess ?? {
-				mode: 'create',
-				principal: request.principal ?? currentPrincipal(),
-				membership: 'target_sections',
-			},
-			bulkProcessId: request.bulkProcessId,
-			lang: unit.lane.effectiveLang,
-			pairing: unit.dataframePairing,
-		},
-	);
+	const outcome = await ports.applyAddNewElementStep(unit, change);
 	if (outcome === null) return { ok: false, message: 'add_new_element failed' };
 	unit.items = outcome.items;
 	unit.createdSectionId = outcome.sectionId;
