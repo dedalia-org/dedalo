@@ -129,7 +129,7 @@
 		"src/core/relations/locator_source.ts": 9,
 		"src/core/relations/models/portal.ts": 3,
 		"src/core/relations/models/relation_children.ts": 2,
-		"src/core/relations/models/relation_index.ts": 22,
+		"src/core/relations/models/relation_index.ts": 21,
 		"src/core/relations/models/relation_related.ts": 5,
 		"src/core/relations/models/select_family.ts": 7,
 		"src/core/relations/nested_admission.ts": 5,
@@ -265,7 +265,7 @@
 	},
 	"summary": {
 		"files": 260,
-		"total": 1420
+		"total": 1419
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -1054,7 +1054,6 @@
 			"94828381b983",
 			"9d0f12bf5f4f",
 			"9dd29405161c",
-			"9eb9b50aa270",
 			"a7727dbfcef8",
 			"eb24122514b4",
 			"faa9a8575296"
