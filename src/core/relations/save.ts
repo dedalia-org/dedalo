@@ -36,12 +36,12 @@
 
 import { getComponentModel, isLangSlicedKey, isMonovalueModel } from '../components/registry.ts';
 import { isObjectLike } from '../concepts/guards.ts';
-import { compareLocators, isLocatorInArray } from '../concepts/locator.ts';
+import { compareLocators, isLocatorInArray, locatorAddressKey } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
-	DATAFRAME_TEST_EQUAL_PROPERTIES,
 	type DataframePairing,
 	dataframeEntriesEqual,
+	dataframeEntryKey,
 	dataframeEntryMatches,
 	isDataframeEntry,
 	normalizeDataframeEntry,
@@ -1545,9 +1545,10 @@ export function sameRelationLink(a: unknown, b: unknown, translatable: boolean):
  * and a lookup costs one key, not a scan. The key is exact for both identities:
  *  - a frame (dataframeEntriesEqual): its six identity properties as compared
  *    (String, null ≡ absent);
- *  - a link (compareLocators on the address + sameLinkScalars): section_tipo,
- *    the section_id in the locator law's LOOSE form ('05' ≡ 5 — sectionIdKey),
- *    `type`, `tag_id` (+ `lang` when translatable) as linkScalar reads them.
+ *  - a link (compareLocators on the address + sameLinkScalars): the address key
+ *    of the locator law (concepts/locator.ts locatorAddressKey), `type`, `tag_id`
+ *    (+ `lang` when translatable) as linkScalar reads them. A link whose address
+ *    has no key equals nothing: not indexed.
  * A frame never equals a link (dataframeEntriesEqual compares `type`), so the
  * two key spaces never meet. A non-object never equals anything: not indexed.
  */
@@ -1564,6 +1565,7 @@ export class RelationLinkIndex {
 	add(item: unknown): void {
 		if (!isObjectLike(item)) return;
 		const key = relationLinkKey(item, this.translatable);
+		if (key === null) return;
 		const bucket = this.#buckets.get(key);
 		if (bucket === undefined) this.#buckets.set(key, [item]);
 		else bucket.push(item);
@@ -1571,43 +1573,21 @@ export class RelationLinkIndex {
 
 	/** The FIRST indexed item sameRelationLink calls equal to `candidate`, if any. */
 	find(candidate: unknown): Record<string, unknown> | undefined {
-		if (!isObjectLike(candidate)) return undefined;
+		const key = isObjectLike(candidate) ? relationLinkKey(candidate, this.translatable) : null;
+		if (key === null) return undefined;
 		return this.#buckets
-			.get(relationLinkKey(candidate, this.translatable))
+			.get(key)
 			?.find((item) => sameRelationLink(item, candidate, this.translatable));
 	}
 }
 
-/** The bucket key of RelationLinkIndex (see there). */
-function relationLinkKey(item: Record<string, unknown>, translatable: boolean): string {
-	if (isDataframeEntry(item)) {
-		return JSON.stringify([
-			'frame',
-			...DATAFRAME_TEST_EQUAL_PROPERTIES.map((property) => {
-				const value = item[property];
-				return value === undefined || value === null ? null : String(value);
-			}),
-		]);
-	}
+/** The bucket key of RelationLinkIndex (see there); null = the item equals nothing. */
+function relationLinkKey(item: Record<string, unknown>, translatable: boolean): string | null {
+	if (isDataframeEntry(item)) return `frame${dataframeEntryKey(item)}`;
+	const address = locatorAddressKey(item);
+	if (address === null) return null;
 	const scalars = translatable ? LINK_SCALARS_TRANSLATABLE : LINK_SCALARS;
-	return JSON.stringify([
-		'link',
-		'section_tipo' in item ? String(item.section_tipo) : null,
-		'section_id' in item ? sectionIdKey(item.section_id) : null,
-		...scalars.map((key) => linkScalar(item[key])),
-	]);
-}
-
-/**
- * A section_id in the locator law's loose form (concepts/locator.ts
- * sectionIdLooselyEquals): two ids are loosely equal exactly when their keys
- * are — a finite number once trimmed compares as that number, anything else as
- * its String.
- */
-function sectionIdKey(value: unknown): string {
-	const trimmed = String(value).trim();
-	const numeric = Number(trimmed);
-	return trimmed !== '' && Number.isFinite(numeric) ? `n:${numeric}` : `s:${String(value)}`;
+	return JSON.stringify(['link', address, ...scalars.map((key) => linkScalar(item[key]))]);
 }
 
 /**
@@ -2006,16 +1986,23 @@ export async function getRelationTypeByTipo(tipo: string): Promise<string> {
  *   AFTER every slot write; per-target failures log and continue). No policy
  *   removes a target row — the v6 `hard_delete: true` is inert
  *   (WC-2026-09-29-dataframe-hard-delete-retired).
+ *
+ * `itemIds` — EVERY item the operation removed, in one call: each slot is read,
+ * split and written once. One call per item re-read and re-wrote the record's
+ * slots N times for a replace of N items (quadratic bytes, uncharged — the
+ * RCZ-004 class).
  */
 export async function removeDataframeDataById(
 	table: string,
 	sectionTipo: string,
 	sectionId: number,
 	mainComponentTipo: string,
-	itemId: number,
+	itemIds: readonly number[],
 	userId: number,
 	bulkProcessId: number | null = null,
 ): Promise<void> {
+	if (itemIds.length === 0) return;
+	const strippedIds = new Set(itemIds);
 	const { getNode } = await import('../ontology/resolver.ts');
 	// THE one slot-discovery law (dataframe_slots.ts readMainSlots — the set the
 	// Time Machine composes): ontology dataframe children ∪ own show/hide ddos ∪
@@ -2054,11 +2041,12 @@ export async function removeDataframeDataById(
 		const kept: Record<string, unknown>[] = [];
 		const removed: Record<string, unknown>[] = [];
 		for (const entry of slotItems) {
-			(dataframeEntryMatches(entry, mainComponentTipo, itemId, slotTipo) ? removed : kept).push(
-				entry,
-			);
+			const idKey = Number(entry.id_key);
+			const stripped =
+				strippedIds.has(idKey) && dataframeEntryMatches(entry, mainComponentTipo, idKey, slotTipo);
+			(stripped ? removed : kept).push(entry);
 		}
-		if (removed.length === 0) continue; // nothing paired with this item
+		if (removed.length === 0) continue; // nothing paired with these items
 
 		const policy = dataframeDeletePolicyOf((await getNode(slotTipo))?.properties);
 		if (policy !== 'unlink') pendingDeletes.push({ policy, targets: dataframeTargetsOf(removed) });
@@ -2079,6 +2067,14 @@ export async function removeDataframeDataById(
 	for (const pending of pendingDeletes) {
 		await applyDataframeDeletePolicy(pending.policy, pending.targets, userId, bulkProcessId);
 	}
+}
+
+/** The item ids `entries` hold — what pairs their frames; an entry with no id (pre-migration) pairs none. */
+export function pairedItemIds(entries: readonly unknown[]): number[] {
+	return entries
+		.map((entry) => (entry as { id?: unknown } | null)?.id)
+		.filter((id) => id !== undefined && id !== null)
+		.map((id) => Math.trunc(Number(id)));
 }
 
 /**
@@ -2330,18 +2326,14 @@ async function removePortalLocatorUnderGrant(
 			// locator strips the frame entries paired with its item id (unified
 			// id_key pairing). Pre-migration locators without an id have no id_key
 			// to pair on — PHP skips them too.
-			for (const removedLocator of removedLocators) {
-				const itemId = removedLocator.id;
-				if (itemId === undefined || itemId === null) continue;
-				await removeDataframeDataById(
-					table,
-					sectionTipo,
-					sectionId,
-					tipo,
-					Math.trunc(Number(itemId)),
-					grant.userId,
-				);
-			}
+			await removeDataframeDataById(
+				table,
+				sectionTipo,
+				sectionId,
+				tipo,
+				pairedItemIds(removedLocators),
+				grant.userId,
+			);
 			// THE SURVIVORS GO THROUGH THE WRITE CHOKEPOINT — its REMOVAL-LAW entry
 			// (P1-8 / DATA-16 + DATA-17; CLOSURE_PLAN Step 2). This door used to
 			// re-persist them with the raw per-key primitive, so the record's own
@@ -2489,6 +2481,7 @@ class StoredLinkBuckets {
 		for (const item of storedLocators) {
 			if (item === null) continue;
 			const key = relationLinkKey(item, translatable);
+			if (key === null) continue;
 			const bucket = this.#buckets.get(key);
 			if (bucket === undefined) this.#buckets.set(key, { items: [item], cursor: 0 });
 			else bucket.items.push(item);
@@ -2504,7 +2497,8 @@ class StoredLinkBuckets {
 			locator: Record<string, unknown>,
 		) => boolean,
 	): Record<string, unknown> | undefined {
-		const bucket = this.#buckets.get(relationLinkKey(locator, this.translatable));
+		const key = relationLinkKey(locator, this.translatable);
+		const bucket = key === null ? undefined : this.#buckets.get(key);
 		if (bucket === undefined) return undefined;
 		while (
 			bucket.cursor < bucket.items.length &&

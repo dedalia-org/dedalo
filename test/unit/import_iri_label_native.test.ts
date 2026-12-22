@@ -36,7 +36,7 @@ import {
 	insertMatrixRecordWithExplicitId,
 } from '../../src/core/db/matrix_write.ts';
 import * as postgresModule from '../../src/core/db/postgres.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import * as saveComponentModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -48,6 +48,7 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
+import { preallocateLabelledIds } from '../../src/core/tools/import_iri_label.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
@@ -885,4 +886,39 @@ describe('review fixes 2 — one whitespace rule, global lock order, full report
 		expect(messages).toContain('IGNORED: malformed data 5');
 		expect(await labelIdsWithValue(value)).toEqual([]);
 	});
+});
+
+describe('G2-R7-tools-servers-1: the pre-allocated id of a labelled iri', () => {
+	test('items sharing ONE stored iri each claim the next stored duplicate, in linear time', async () => {
+		const record = await newRecord();
+		const run = async (n: number): Promise<number> => {
+			const iri = 'https://example.org/alike';
+			await sql.unsafe(
+				`UPDATE ${TABLE} SET iri = jsonb_build_object($3::text, $4::text::jsonb)
+				 WHERE section_tipo = $1 AND section_id = $2::int`,
+				[
+					SECTION,
+					String(record),
+					IRI,
+					JSON.stringify(
+						Array.from({ length: n }, (_, i) => ({ id: i + 1, lang: 'lg-nolan', iri })),
+					),
+				],
+			);
+			const items = Array.from({ length: n }, () => ({ iri }));
+			const started = performance.now();
+			const { idOf } = await withTransaction(() =>
+				preallocateLabelledIds(
+					new Map([['lg-nolan', items]]),
+					items.map((item) => ({ item })) as never,
+					{ table: TABLE, sectionTipo: SECTION, sectionId: record, dataTipo: IRI },
+				),
+			);
+			expect(items.map((item) => idOf.get(item))).toEqual(items.map((_, i) => i + 1));
+			return performance.now() - started;
+		};
+		await run(100); // warm
+		// the walk restarted per item was quadratic: 12 million steps here
+		expect(await run(5_000)).toBeLessThan(2000);
+	}, 60_000);
 });

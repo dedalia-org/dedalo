@@ -36,3 +36,7 @@
 - **Gate reconciliation:** no parity gate covers a stored hash's parameters;
   TS-native only. The password hash wire shape (never served) is unchanged.
 - **Fixture interaction (DEC-14b):** none — no re-harvest.
+
+- **Addendum 2026-12-22 (WC-2026-12-22-prehashed-password-import-only):** the policy-hash pass-through of the
+  *write* bullet holds for the CSV import and the replays only; any other save refuses it
+  (`details.rule: 'prehashed'`).

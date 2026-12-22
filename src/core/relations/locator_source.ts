@@ -47,7 +47,7 @@
 
 import { getFlatValueFamily, getResolveDataId } from '../components/registry.ts';
 import type { RelationResolverId } from '../components/types.ts';
-import { compareLocators } from '../concepts/locator.ts';
+import { LocatorAddressSet } from '../concepts/locator.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getColumnNameByModel } from '../ontology/resolver.ts';
 
@@ -311,10 +311,6 @@ export async function calculatedLocators(
 		{ onlyData: true },
 	)) as SourcedLocator[];
 	if (closure.length === 0) return [];
-	const stored = storedLocatorSlice(record.columns, componentTipo, model);
-	const identity = ['section_tipo', 'section_id'];
-	return closure.filter(
-		(reference) =>
-			!stored.some((entry) => compareLocators(reference as never, entry as never, identity)),
-	);
+	const stored = new LocatorAddressSet(storedLocatorSlice(record.columns, componentTipo, model));
+	return closure.filter((reference) => !stored.has(reference));
 }

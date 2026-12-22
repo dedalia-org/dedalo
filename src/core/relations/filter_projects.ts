@@ -34,7 +34,7 @@
  * 'dd156', order component 'dd1631'.
  */
 
-import { compareLocators, type Locator } from '../concepts/locator.ts';
+import { LocatorAddressSet } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
@@ -357,18 +357,12 @@ export async function getFilterListValue(
 ): Promise<string[]> {
 	if (storedLocators.length === 0) return [];
 	const projects = await getUserAuthorizedProjects();
-	const labels: string[] = [];
-	for (const project of projects) {
-		// Locator law (DEC-21): value-based section_tipo+section_id match via
-		// compareLocators (loose section_id — the projects list now carries the
-		// canonical int, and a not-yet-swept stored '5' must still match it;
-		// WC-2026-08-10-section-id-int-canonical).
-		const matched = storedLocators.some((locator) =>
-			compareLocators(locator as Locator, project.locator, ['section_tipo', 'section_id']),
-		);
-		if (matched) labels.push(project.label);
-	}
-	return labels;
+	// Locator law (DEC-21): value-based section_tipo+section_id match (loose
+	// section_id — the projects list now carries the canonical int, and a
+	// not-yet-swept stored '5' must still match it;
+	// WC-2026-08-10-section-id-int-canonical), one lookup per project.
+	const stored = new LocatorAddressSet(storedLocators);
+	return projects.filter((project) => stored.has(project.locator)).map((project) => project.label);
 }
 
 /** Drop the authorized-projects cache (hub/event invalidation + tests). */

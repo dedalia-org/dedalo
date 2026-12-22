@@ -71,15 +71,18 @@ import { isToolRichTextStore } from '../../tools/rich_text_roles.ts';
 /**
  * Gate a list of changes (each carrying a `value`: one item or an item array)
  * for `model`, stored under `componentTipo` (the DATA tipo). Returns new
- * changes; the input is never mutated.
+ * changes; the input is never mutated. `importsStoredCredential`: see
+ * SaveRequest (save_component.ts) — absent, a pre-hashed password is refused.
  */
 export async function applyWriteValueGates<T extends { value: unknown }>(
 	model: string,
 	componentTipo: string,
 	changes: readonly T[],
+	importsStoredCredential = false,
 ): Promise<T[]> {
 	if (model === 'component_password') {
-		return await (await import('../../security/password_hash.ts')).hashPasswordChanges(changes);
+		const { hashPasswordChanges } = await import('../../security/password_hash.ts');
+		return await hashPasswordChanges(changes, importsStoredCredential);
 	}
 	if (getComponentModel(model) !== undefined && getRenderClass(model) === 'html') {
 		const { mapRichTextChanges } = await import('../../security/html_sanitize.ts');

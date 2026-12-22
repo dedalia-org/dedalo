@@ -772,20 +772,16 @@ async function removeAllInverseReferences(
 		// survive to re-attach to a future item reusing the id. Locators
 		// without an id (pre-migration) have no id_key to pair on — PHP skips.
 		{
-			const { removeDataframeDataById } = await import('../../relations/save.ts');
-			for (const entry of removedEntries) {
-				const itemId = (entry as { id?: number | string }).id;
-				if (itemId === undefined || itemId === null) continue;
-				await removeDataframeDataById(
-					group.table,
-					group.ownerSection,
-					group.ownerId,
-					group.component,
-					Math.trunc(Number(itemId)),
-					userId,
-					bulkProcessId,
-				);
-			}
+			const { pairedItemIds, removeDataframeDataById } = await import('../../relations/save.ts');
+			await removeDataframeDataById(
+				group.table,
+				group.ownerSection,
+				group.ownerId,
+				group.component,
+				pairedItemIds(removedEntries),
+				userId,
+				bulkProcessId,
+			);
 		}
 
 		const newData = remaining.length > 0 ? remaining : null;

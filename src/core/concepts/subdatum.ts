@@ -217,14 +217,22 @@ export function normalizeDataframeEntry(
  */
 export function dataframeEntriesEqual(a: unknown, b: unknown): boolean {
 	if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') return false;
-	const left = a as Record<string, unknown>;
-	const right = b as Record<string, unknown>;
-	return DATAFRAME_TEST_EQUAL_PROPERTIES.every((property) => {
-		const leftValue = left[property];
-		const rightValue = right[property];
-		if (leftValue === undefined || leftValue === null) {
-			return rightValue === undefined || rightValue === null;
-		}
-		return String(leftValue) === String(rightValue);
-	});
+	return (
+		dataframeEntryKey(a as Record<string, unknown>) ===
+		dataframeEntryKey(b as Record<string, unknown>)
+	);
+}
+
+/**
+ * THE FRAME IDENTITY AS A KEY: two entries are {@link dataframeEntriesEqual}
+ * exactly when their keys are — the six identity properties as compared (String,
+ * null ≡ absent). A loop deduplicating a list of frames keeps a Set of these.
+ */
+export function dataframeEntryKey(entry: Readonly<Record<string, unknown>>): string {
+	return JSON.stringify(
+		DATAFRAME_TEST_EQUAL_PROPERTIES.map((property) => {
+			const value = entry[property];
+			return value === undefined || value === null ? null : String(value);
+		}),
+	);
 }

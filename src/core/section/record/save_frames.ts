@@ -3,13 +3,13 @@
  * wrapper, and deferred dataframe removal cascade for `saveComponentData`.
  *
  * Runtime imports stay strictly on acyclic leaf modules (`concepts/rqo.ts`,
- * `./save_admission.ts`, `./save_append.ts`, `./save_delta.ts`); core-knot
+ * `concepts/subdatum.ts`, `./save_admission.ts`, `./save_append.ts`, `./save_delta.ts`); core-knot
  * collaborators are injected via `FramePorts` so this module never joins the
  * lazy SCC knot.
  */
 
 import { dataframePairingOf } from '../../concepts/rqo.ts';
-import type { DataframePairing } from '../../concepts/subdatum.ts';
+import { type DataframePairing, dataframeEntryMatches } from '../../concepts/subdatum.ts';
 import type { AppendMergeResult } from './append_merge.ts';
 import {
 	type AdmissionPorts,
@@ -57,11 +57,10 @@ export interface FramePorts {
 		sectionTipo: string,
 		sectionId: number,
 		componentTipo: string,
-		targetId: number,
+		itemIds: readonly number[],
 		userId: number,
 		bulkId: number | null,
 	) => Promise<void>;
-	filterCallerEntries: AdmissionPorts['filterCallerEntries'];
 	mergeCallerEntries: (
 		fullSlot: Record<string, unknown>[],
 		subset: Record<string, unknown>[],
@@ -121,17 +120,15 @@ export async function cascadeAppliedRemoves(
 		);
 		return;
 	}
-	for (const remove of input.removes) {
-		await ports.removeDataframeDataById(
-			input.table,
-			input.sectionTipo,
-			input.sectionId,
-			input.componentTipo,
-			Number(remove.targetId),
-			input.userId,
-			input.bulkId,
-		);
-	}
+	await ports.removeDataframeDataById(
+		input.table,
+		input.sectionTipo,
+		input.sectionId,
+		input.componentTipo,
+		input.removes.map((remove) => Number(remove.targetId)),
+		input.userId,
+		input.bulkId,
+	);
 }
 
 /** The batch's fixed facts, or the refusal a single slot save would answer. */
@@ -144,8 +141,8 @@ export interface FrameBatchSlot {
 }
 
 interface FrameItemStep {
-	slot: unknown[];
-	changed: boolean;
+	/** The item's frames as this change leaves them; null = unchanged. */
+	frames: Record<string, unknown>[] | null;
 	outcome: AppendMergeResult | null;
 	removes: AppliedRemove[];
 }
@@ -201,26 +198,21 @@ function frameBatchChangesShaped(
 	return idKeys.every((idKey) => Number.isInteger(idKey) && idKey >= 1);
 }
 
+/** One main item's change, judged against that item's own frames (`subset`). */
 async function applyFrameItem(
 	ctx: FrameBatchContext,
-	slot: unknown[],
+	subset: Record<string, unknown>[],
 	index: number,
 	change: ChangedDataItem,
 	ports: FramePorts,
 ): Promise<FrameItemStep> {
 	const { request, batch } = ctx;
 	const idKey = batch.idKeys[index] as number;
-	const caller = { main_component_tipo: batch.main, id_key: idKey };
-	const subset = ports.filterCallerEntries(
-		slot as Record<string, unknown>[],
-		caller,
-		request.componentTipo,
-	);
 	chargeChangeWeight(index, subset);
 	const raw = Array.isArray(change.value) ? (change.value as unknown[]) : [];
 	const settled = await settleFrameItem(ctx, subset, raw, idKey, ports);
 	if (settled.items === null) {
-		return { slot, changed: false, outcome: settled.outcome, removes: [] };
+		return { frames: null, outcome: settled.outcome, removes: [] };
 	}
 	await stampMissingItemIds(
 		{
@@ -232,13 +224,13 @@ async function applyFrameItem(
 		settled.items,
 		ports.allocateComponentItemId,
 	);
-	const merged = ports.mergeCallerEntries(
-		slot as Record<string, unknown>[],
+	const frames = ports.mergeCallerEntries(
+		[],
 		settled.items as Record<string, unknown>[],
-		caller,
+		{ main_component_tipo: batch.main, id_key: idKey },
 		request.componentTipo,
 	);
-	return { slot: merged ?? [], changed: true, outcome: settled.outcome, removes: settled.removes };
+	return { frames: frames ?? [], outcome: settled.outcome, removes: settled.removes };
 }
 
 async function settleFrameItem(
@@ -312,7 +304,15 @@ export function attachFrameBatchOutcome(
 	result.appendSkipped = skipped;
 }
 
-/** Every item of the batch, in order, on the working slot. */
+/**
+ * Every item of the batch, in order, on the working slot.
+ *
+ * LINEAR: the stored slot is split ONCE into each batch item's frames. Filtering
+ * and re-merging the whole slot per item was O(items × slot) (the RCZ-004 class).
+ * The written slot is what the item-by-item merge gave: every entry of an
+ * unchanged item (or of no item of the batch) in its stored order, then each
+ * changed item's frames, in the order the items last changed.
+ */
 export async function applyFrameItems(
 	ctx: FrameBatchContext,
 	stored: unknown[],
@@ -324,16 +324,54 @@ export async function applyFrameItems(
 	outcomes: (AppendMergeResult | null)[];
 	removes: AppliedRemove[];
 }> {
-	let slot = stored;
-	let changed = false;
+	const storedFrames = framesByItem(ctx, stored);
+	const changedFrames = new Map<number, Record<string, unknown>[]>();
 	const outcomes: (AppendMergeResult | null)[] = [];
 	const removes: AppliedRemove[] = [];
 	for (const [index, change] of changedData.entries()) {
-		const step = await applyFrameItem(ctx, slot, index, change, ports);
-		slot = step.slot;
-		changed ||= step.changed;
+		const idKey = ctx.batch.idKeys[index] as number;
+		const subset = changedFrames.get(idKey) ?? storedFrames.get(idKey) ?? [];
+		const step = await applyFrameItem(ctx, subset, index, change, ports);
+		if (step.frames !== null) {
+			changedFrames.delete(idKey); // re-inserted last: the item's frames move to the end
+			changedFrames.set(idKey, step.frames);
+		}
 		outcomes.push(step.outcome);
 		removes.push(...step.removes);
 	}
-	return { slot, changed, outcomes, removes };
+	const untouched = stored.filter((entry) => {
+		const idKey = framedItemOf(ctx, entry);
+		return idKey === null || !changedFrames.has(idKey);
+	});
+	return {
+		slot: [...untouched, ...[...changedFrames.values()].flat()],
+		changed: changedFrames.size > 0,
+		outcomes,
+		removes,
+	};
+}
+
+/** The main item a slot entry frames for this batch, or null when it frames none of its main. */
+function framedItemOf(ctx: FrameBatchContext, entry: unknown): number | null {
+	const frame = entry as { id_key?: number | string } | null;
+	const idKey = Number(frame?.id_key);
+	return dataframeEntryMatches(frame, ctx.batch.main, idKey, ctx.request.componentTipo)
+		? idKey
+		: null;
+}
+
+/** The slot's entries of this batch's main, by the item they frame, in stored order. */
+function framesByItem(
+	ctx: FrameBatchContext,
+	stored: readonly unknown[],
+): Map<number, Record<string, unknown>[]> {
+	const byItem = new Map<number, Record<string, unknown>[]>();
+	for (const entry of stored) {
+		const idKey = framedItemOf(ctx, entry);
+		if (idKey === null) continue;
+		const frames = byItem.get(idKey) ?? [];
+		frames.push(entry as Record<string, unknown>);
+		byItem.set(idKey, frames);
+	}
+	return byItem;
 }

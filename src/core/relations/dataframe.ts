@@ -26,7 +26,7 @@
 import { dataframePairingOf } from '../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
-	dataframeEntriesEqual,
+	dataframeEntryKey,
 	dataframeEntryMatches,
 	normalizeDataframeEntry,
 } from '../concepts/subdatum.ts';
@@ -77,8 +77,8 @@ export function filterCallerEntries(
  *    from/main/id_key, string section_id, transients and legacy keys
  *    stripped);
  * 3. additions = normalized entries that are not already present — compared
- *    by test_equal_properties IDENTITY against both the siblings and the
- *    additions accepted so far, so passing the full slot array is harmless
+ *    by test_equal_properties IDENTITY against the additions accepted so far
+ *    (no sibling can equal a normalized candidate), so passing the full slot array is harmless
  *    and a double-submit collapses;
  * 4. merged = siblings + additions; empty merges normalise to null.
  *
@@ -114,17 +114,18 @@ export function mergeCallerEntries(
 		(entry) => !dataframeEntryMatches(entry, mainComponentTipo, idKey, frameTipo),
 	);
 
+	// LINEAR: one keyed lookup per entry (dataframeEntryKey) — a scan of the
+	// additions per entry was O(m²) on the event loop. No sibling is asked: an
+	// entry equal to a normalized candidate matches the caller, so it was never a
+	// sibling (pinned by dataframe_contract_tripwire).
+	const present = new Set<string>();
 	const additions: Record<string, unknown>[] = [];
 	for (const entry of incoming) {
 		const candidate = normalizeDataframeEntry(entry, { frameTipo, mainComponentTipo, idKey });
-		// Compared against the siblings AND the additions accepted so far. The
-		// sibling half cannot fire today (anything equal to a normalized
-		// candidate was filtered out above) and is kept as a cheap guard against
-		// a future filter change silently re-admitting duplicates.
-		const duplicate =
-			siblings.some((sibling) => dataframeEntriesEqual(sibling, candidate)) ||
-			additions.some((accepted) => dataframeEntriesEqual(accepted, candidate));
-		if (!duplicate) additions.push(candidate);
+		const key = dataframeEntryKey(candidate);
+		if (present.has(key)) continue;
+		present.add(key);
+		additions.push(candidate);
 	}
 
 	const merged = [...siblings, ...additions];

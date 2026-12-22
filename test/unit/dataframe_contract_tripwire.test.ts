@@ -187,6 +187,23 @@ describe('mergeCallerEntries — the last gate before the column is written', ()
 		expect(merged[0]?.id_key).toBe(1);
 	});
 
+	test('an entry EQUAL to a normalized frame is the caller’s own, never a sibling', () => {
+		// Why the merge deduplicates among the additions only: identity equality
+		// implies the caller predicate, for every stored spelling of the id key.
+		const candidate = normalizeDataframeEntry(RAW_CLIENT_LOCATOR, PAIRING);
+		const spellings: Record<string, unknown>[] = [
+			candidate,
+			{ ...candidate, id_key: String(candidate.id_key), section_id: String(candidate.section_id) },
+			{ ...candidate, id: 99, extra: 'x' },
+		];
+		for (const entry of spellings) {
+			expect(dataframeEntriesEqual(entry, candidate)).toBe(true);
+			expect(
+				dataframeEntryMatches(entry, PAIRING.mainComponentTipo, PAIRING.idKey, PAIRING.frameTipo),
+			).toBe(true);
+		}
+	});
+
 	test('it does not MUTATE the entries it was handed', async () => {
 		const { mergeCallerEntries } = await import('../../src/core/relations/dataframe.ts');
 		const input = { ...RAW_CLIENT_LOCATOR };

@@ -47,9 +47,9 @@ import {
 } from '../db/matrix_write.ts';
 import { acquireNodeLock, isInTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
-import { literalDuplicateIds } from '../section/record/append_merge.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
+import { type DuplicateIds, StoredLiteralIndex } from '../section/record/stored_literal_index.ts';
 import type { Principal } from '../security/permissions.ts';
 import { authorizeSectionTarget } from '../security/write_door.ts';
 import { findSectionIdsByFoldedText } from './import_code_lookup.ts';
@@ -397,18 +397,16 @@ export async function preallocateLabelledIds(
 	const run: PreallocationRun = {
 		labelledItems: new Set<object>(labelled.map(({ item }) => item)),
 		idOf: new Map<object, number>(),
-		stored: [],
+		stored: new StoredLiteralIndex([], 'iri'),
 		address,
 	};
 	if (run.labelledItems.size === 0) return { groups: new Map(groups), idOf: run.idOf };
 	const { table, sectionTipo, sectionId, dataTipo } = address;
-	run.stored =
+	const stored =
 		(await readMatrixKeyForUpdate(table, sectionTipo, sectionId, IRI_COLUMN, dataTipo)) ?? [];
+	run.stored = new StoredLiteralIndex(stored, 'iri');
 	const incoming = [...groups.values()].flat();
-	await absorbComponentItemIds(table, sectionTipo, sectionId, dataTipo, [
-		...run.stored,
-		...incoming,
-	]);
+	await absorbComponentItemIds(table, sectionTipo, sectionId, dataTipo, [...stored, ...incoming]);
 	const out = new Map<string, unknown[]>();
 	for (const [lang, items] of groups) out.set(lang, await prepareLangGroup(run, lang, items));
 	return { groups: out, idOf: run.idOf };
@@ -418,7 +416,7 @@ export async function preallocateLabelledIds(
 interface PreallocationRun {
 	labelledItems: ReadonlySet<object>;
 	idOf: Map<object, number>;
-	stored: readonly unknown[];
+	stored: StoredLiteralIndex;
 	address: IriItemAddress;
 }
 
@@ -429,13 +427,14 @@ async function prepareLangGroup(
 	items: readonly unknown[],
 ): Promise<unknown[]> {
 	const used = new Set(items.filter(isJsonObject).map((item) => String(item.id ?? '')));
+	const unclaimed = new Map<DuplicateIds, Iterator<string>>();
 	const prepared: unknown[] = [];
 	for (const item of items) {
 		if (!isJsonObject(item) || !run.labelledItems.has(item)) {
 			prepared.push(item);
 			continue;
 		}
-		const id = await labelledItemId(run, item, lang, used);
+		const id = await labelledItemId(run, item, lang, { used, unclaimed });
 		used.add(String(id));
 		run.idOf.set(item, id);
 		prepared.push({ ...item, id });
@@ -443,17 +442,24 @@ async function prepareLangGroup(
 	return prepared;
 }
 
+/** The ids one lang group has claimed, and how far each duplicate list was walked. */
+interface IdClaims {
+	used: ReadonlySet<string>;
+	/** A claimed id stays claimed: a list is walked ONCE, however many items share it. */
+	unclaimed: Map<DuplicateIds, Iterator<string>>;
+}
+
 /** A labelled item's final id: its file id, else a stored duplicate's, else a fresh counter id. */
 async function labelledItemId(
 	run: PreallocationRun,
 	item: Record<string, unknown>,
 	lang: string,
-	used: ReadonlySet<string>,
+	claims: IdClaims,
 ): Promise<number> {
 	const { table, sectionTipo, sectionId, dataTipo } = run.address;
 	if (hasFileId(item)) return fileItemId(item.id, dataTipo);
 	return (
-		storedDuplicateId(run.stored, item, lang, used) ??
+		storedDuplicateId(run.stored.duplicatesOf(item, lang), claims) ??
 		(await allocateComponentItemId(table, sectionTipo, sectionId, dataTipo))
 	);
 }
@@ -462,16 +468,13 @@ function hasFileId(item: Record<string, unknown>): boolean {
 	return item.id !== undefined && item.id !== null && item.id !== '';
 }
 
-/** The id of a stored item of `lang` the incoming item duplicates (iri equality), not yet claimed. */
-function storedDuplicateId(
-	stored: readonly unknown[],
-	item: Record<string, unknown>,
-	lang: string,
-	used: ReadonlySet<string>,
-): number | null {
-	for (const id of literalDuplicateIds(stored, item, 'iri', lang)) {
-		const numeric = Number(id);
-		if (Number.isSafeInteger(numeric) && numeric >= 1 && !used.has(String(numeric))) {
+/** The next of the stored `duplicates` of an incoming item (iri equality) not yet claimed. */
+function storedDuplicateId(duplicates: DuplicateIds, claims: IdClaims): number | null {
+	const walk = claims.unclaimed.get(duplicates) ?? duplicates.keys();
+	claims.unclaimed.set(duplicates, walk);
+	for (let next = walk.next(); next.done !== true; next = walk.next()) {
+		const numeric = Number(next.value);
+		if (Number.isSafeInteger(numeric) && numeric >= 1 && !claims.used.has(String(numeric))) {
 			return numeric;
 		}
 	}

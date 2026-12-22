@@ -39,6 +39,12 @@ import {
 	type RelationAppendValidator,
 	resolveAppendedIdMap,
 } from '../../src/core/section/record/append_merge.ts';
+import {
+	type DuplicateIds,
+	SharedIdAgreement,
+	StoredLiteralIndex,
+} from '../../src/core/section/record/stored_literal_index.ts';
+import { assertLinear } from '../helpers/linear_timing.ts';
 
 const TIPO = 'test52';
 
@@ -197,3 +203,102 @@ test('3. 20,000 values onto 20,000 stored stay far under the quadratic scan', as
 	expect(map.get('49999')).toBe(1); // the FIRST stored equal, never the later copy
 	expect(map.get('50000')).toBe(10_001);
 });
+
+// ── the executor's pre-pass: shared ids against the stored slot (G2-R7-tools-servers-1) ──
+
+test('4. the stored index answers EXACTLY the merge equality, per language', () => {
+	let hits = 0;
+	for (const family of ['string', 'number', 'date', 'iri'] as const) {
+		const items = itemsOf(family);
+		// with and without the keyless items (the exact-scan fallback)
+		for (const pool of [items, items.filter((item) => literalKey(family, item) !== null)]) {
+			const stored = pool.map((item, at) => ({
+				...item,
+				lang: at % 2 === 0 ? 'lg-spa' : 'lg-eng',
+				id: at % 7 === 6 ? undefined : at + 1, // some id-less
+			}));
+			const index = new StoredLiteralIndex(stored, family);
+			for (const raw of items) {
+				for (const lang of ['lg-spa', 'lg-eng', 'lg-fra']) {
+					const expected = literalDuplicateIds(stored, raw, family, lang).map(String);
+					expect([family, raw, lang, [...index.duplicatesOf(raw, lang).keys()]]).toEqual([
+						family,
+						raw,
+						lang,
+						expected,
+					]);
+					hits += expected.length;
+				}
+			}
+		}
+	}
+	expect(hits).toBeGreaterThan(100); // FLOOR: matches were compared, not only misses
+});
+
+test('5. the agreed id is the first the languages share, free where the entry is new', () => {
+	/** The rule as a scan: the executor's former code. */
+	const oracle = (stored: AppendItem[], matches: Map<string, string[]>): string | undefined =>
+		[...new Set([...matches.values()].flat())].find((candidate) =>
+			[...matches].every(([lang, ids]) =>
+				ids.length > 0
+					? ids.includes(candidate)
+					: !stored.some((item) => item.lang === lang && String(item.id) === candidate),
+			),
+		);
+	const LANGS = ['lg-spa', 'lg-eng', 'lg-fra'];
+	let seed = 7;
+	const next = (below: number): number => {
+		seed = (seed * 1103515245 + 12345) % 2147483648;
+		return Math.floor((seed / 2147483648) * below);
+	};
+	const seen = { agreed: 0, none: 0 };
+	for (let round = 0; round < 300; round++) {
+		const stored = Array.from({ length: 12 }, () => ({
+			id: 1 + next(6),
+			lang: LANGS[next(3)] as string,
+			value: `v${next(3)}`,
+		}));
+		const index = new StoredLiteralIndex(stored, 'string');
+		const agreement = new SharedIdAgreement(index);
+		for (let ask = 0; ask < 6; ask++) {
+			const entries = LANGS.map((lang) => [lang, { value: `v${next(4)}` }] as const);
+			const matches = new Map<string, DuplicateIds>(
+				entries.map(([lang, raw]) => [lang, index.duplicatesOf(raw, lang)]),
+			);
+			const agreed = agreement.agree(matches);
+			expect(agreed).toBe(
+				oracle(stored, new Map([...matches].map(([lang, ids]) => [lang, [...ids.keys()]]))),
+			);
+			seen[agreed === undefined ? 'none' : 'agreed']++;
+		}
+	}
+	expect(Math.min(seen.agreed, seen.none)).toBeGreaterThan(50); // FLOOR: both answers met
+});
+
+test('6. N entries against N stored items cost N, distinct or all alike', () => {
+	const shapes = {
+		distinct: (i: number) => `v${i}`,
+		alike: () => 'same',
+	};
+	for (const [name, valueAt] of Object.entries(shapes)) {
+		assertLinear(
+			`shared ids, ${name} values`,
+			(n) =>
+				Array.from({ length: n }, (_, i) => ({ id: i + 1, lang: 'lg-spa', value: valueAt(i) })),
+			(stored) => {
+				const index = new StoredLiteralIndex(stored, 'string');
+				const agreement = new SharedIdAgreement(index);
+				for (const item of stored) {
+					// spa a duplicate, eng new
+					const matches = new Map([
+						['lg-spa', index.duplicatesOf(item, 'lg-spa')],
+						['lg-eng', index.duplicatesOf(item, 'lg-eng')],
+					]);
+					if (agreement.agree(matches) === undefined) throw new Error('no agreed id');
+				}
+			},
+			500,
+			20_000,
+		);
+	}
+}, 60_000);
