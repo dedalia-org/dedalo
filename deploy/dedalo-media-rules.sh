@@ -52,6 +52,19 @@
 # an absent one is an unmounted media volume or a lost file, never "mode off" —
 # rendering OFF there would replace a private gate with no gate (fail open).
 #
+# --container <certificate dir>… (the full Docker stack's nginx service, docker-compose.yml:
+# its one caller) is that container's START: nobody there runs a refresh by hand, so
+#   1. it copies with --require-source; when that is refused — the engine has not booted
+#      yet, or its files are not this script's release — it installs root's own render of
+#      the PRIVATE gate instead (release defaults: media for logged-in users only) and
+#      says so. nginx always starts, and never with less than a gate;
+#   2. it leaves a watcher behind that looks every WATCH_SECONDS at the source files and
+#      the certificate files (inode, size, times — nothing is read) and, when one
+#      changed, copies again, tests and reloads nginx: a mode change, an update's new
+#      rules and a renewed certificate all reach nginx by themselves. A refused copy
+#      keeps the running gate, is retried, and never holds back a certificate.
+# The caller then exec's nginx; the watcher ends with the container.
+#
 # BOUNDED (RCY-186): a source is read only when it is a regular file and not a
 # link, at most 256 KiB + 1 bytes (under `timeout` where it exists): a sparse
 # multi-TB file or a FIFO cannot fill root's disk or hang the run.
@@ -61,6 +74,7 @@
 #       [--media-dir <DEDALO_MEDIA_DIR, default media>] [--apache] [--require-source]
 #       [--test <web server binary> | --reload <web server binary> <service>]
 #       [--config <the server's configuration file>]
+#   dedalo-media-rules.sh --source … --dest … [--media-dir …] --container <certificate dir>…
 #
 #   nginx (default): <dest>/media_protection.conf + <dest>/media_protection_map.conf
 #   --apache:        <dest>/media_protection.conf (the .htaccess render, included
@@ -99,6 +113,9 @@ REQUIRE_SOURCE=0
 WEB_BIN=""
 SERVICE=""
 CONFIG=""
+CLOSED=0
+CONTAINER=0
+CERT_DIRS=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--source) SOURCE="$2"; shift 2 ;;
@@ -109,6 +126,8 @@ while [ $# -gt 0 ]; do
 		--test) WEB_BIN="$2"; shift 2 ;;
 		--reload) WEB_BIN="$2"; SERVICE="$3"; shift 3 ;;
 		--config) CONFIG="$2"; shift 2 ;;
+		--closed) CLOSED=1; shift ;; # root's PRIVATE render, no source read (--container; the image update's nginx -t)
+		--container) CONTAINER=1; shift; CERT_DIRS="$*"; break ;;
 		*) echo "dedalo-media-rules: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -141,6 +160,9 @@ ROOT="${SOURCE%/}"
 [ -n "$ROOT" ] || refuse "--source must not be /"
 # The largest generated file is a few KiB; addons cannot need more than this.
 CAP=262144
+# How often the container's watcher looks, and how many looks before it retries a refusal.
+WATCH_SECONDS=5
+WATCH_RETRY_LOOKS=12
 ZERO_HASH=0000000000000000000000000000000000000000000000000000000000000000
 
 if [ "$APACHE" = 1 ]; then
@@ -153,6 +175,65 @@ else
 	COPIES="media_protection.conf media_protection_map.conf"
 fi
 MAP_FILE="dedalo_media_protection_map.nginx.conf"
+
+# --- --container: the nginx container's start and its watcher (the header) ------------
+
+# again <option…> — this script over the same source and copies, as its own process (its
+# refusals exit; the caller decides what a refusal means).
+again() { sh "$0" --source "$SOURCE" --dest "$DEST" --media-dir "$MEDIA_DIR" "$@"; }
+
+# watched — what the rule sources and the certificates look like now (a missing one: no line).
+watched() {
+	stat -L -c '%n %i %s %Y %Z' -- "$ROOT/$SERVER_FILE" "$ROOT/$MAP_FILE" 2>/dev/null
+	for dir in $CERT_DIRS; do
+		find -L "$dir" -type f -name '*.pem' -exec stat -L -c '%n %i %s %Y %Z' -- {} + 2>/dev/null
+	done
+}
+
+# bring <first|retry> — the copies refreshed (the previous ones back when nginx refuses
+# them), then nginx reloaded whatever became of the copies: a renewed certificate never
+# waits for them. A retry reloads only a copy that was accepted. 0: everything is served.
+bring() {
+	copied=0
+	again --require-source --test nginx || copied=1
+	[ "$copied" = 0 ] || [ "$1" = first ] || return 1
+	timeout 60 nginx -t -q && timeout 60 nginx -s reload || return 1
+	return "$copied"
+}
+
+# watch <what nginx started with> — for the container's life. An empty argument: nginx
+# started on the closed gate, so the first retry is due even if nothing changes.
+watch() {
+	served=$1; tried=$(watched); looks=0
+	while :; do
+		sleep "$WATCH_SECONDS"
+		now=$(watched)
+		[ "$now" != "$served" ] || continue
+		looks=$((looks + 1)); turn=first
+		if [ "$now" = "$tried" ]; then
+			[ "$looks" -ge "$WATCH_RETRY_LOOKS" ] || continue
+			turn=retry
+		fi
+		tried=$now; looks=0
+		if bring "$turn"; then
+			served=$now
+			echo "dedalo-media-rules: nginx reloaded with the current media rules and certificates"
+		else
+			echo "dedalo-media-rules: nginx keeps what it was serving (above: why); trying again" >&2
+		fi
+	done
+}
+
+if [ "$CONTAINER" = 1 ]; then
+	started=$(watched) # taken BEFORE the copy: a change during it is seen as one
+	if ! again --require-source; then
+		started=""
+		echo "dedalo-media-rules: starting nginx with the PRIVATE gate (media for logged-in users only) until the engine's rules can be copied" >&2
+		again --closed || exit 1
+	fi
+	watch "$started" &
+	exit 0
+fi
 
 # >>> GENERATED media-rule templates (bun run scripts/media_rules_templates.ts) — do not edit
 # template <name> — the release generator's artifact with its holes (see the header).
@@ -974,16 +1055,17 @@ reader() {
 	fi
 }
 
+# run_bounded_setsid <command…> — in its own session (no controlling terminal to inject
+# into), under a time bound, each where the tool exists. `-w` (wait for the child) is
+# util-linux's; BusyBox's setsid (the nginx container's Alpine) has no such option and
+# refuses it, and needs none: it exec's in place unless it leads its process group, which
+# a command of this non-interactive script never does.
 run_bounded_setsid() {
-	if command -v timeout >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
-		timeout 30 setsid -w "$@"
-	elif command -v timeout >/dev/null 2>&1; then
-		timeout 30 "$@"
-	elif command -v setsid >/dev/null 2>&1; then
-		setsid -w "$@"
-	else
-		"$@"
+	if command -v setsid >/dev/null 2>&1; then
+		if setsid -w true >/dev/null 2>&1; then set -- setsid -w "$@"; else set -- setsid "$@"; fi
 	fi
+	if command -v timeout >/dev/null 2>&1; then set -- timeout 30 "$@"; fi
+	"$@"
 }
 
 # bounded_head <file> — at most CAP+1 bytes, as `reader`, under a time bound where `timeout` exists.
@@ -1362,6 +1444,11 @@ DEFAULT_PREFIX="$MEDIA_DIR/image"
 server_copy() {
 	out=$1
 	src="$SOURCE/$SERVER_FILE"
+	if [ "$CLOSED" = 1 ]; then
+		export DD_HASH="$ZERO_HASH"
+		render "${SERVER_KIND}_private" "$out"
+		return 0
+	fi
 	if ! take "$src" "$WORK/server.source"; then
 		[ "$REQUIRE_SOURCE" = 0 ] || refuse "$src is absent — a booted engine writes it in every mode, so the media volume is not reachable or the file was lost; the previous copies stay (start the engine with the media tree mounted, then run this again)"
 		export DD_HASH="$ZERO_HASH" DD_PREFIX="$DEFAULT_PREFIX"
@@ -1397,6 +1484,11 @@ server_copy() {
 # map_copy <out> — root's render of the host-wide nginx map (RCX-248).
 map_copy() {
 	src="$SOURCE/$MAP_FILE"
+	if [ "$CLOSED" = 1 ]; then
+		export DD_HASH="$ZERO_HASH" DD_PREFIX="$DEFAULT_PREFIX"
+		render nginx_map "$1"
+		return 0
+	fi
 	if ! take "$src" "$WORK/map.source"; then
 		[ "$REQUIRE_SOURCE" = 0 ] || refuse "$src is absent — a booted engine writes it in every mode; the previous copies stay"
 		export DD_HASH="$ZERO_HASH" DD_PREFIX="$DEFAULT_PREFIX"
@@ -1465,7 +1557,11 @@ for name in $COPIES; do
 		refuse "cannot install $DEST/$name (the previous copies are back)"
 	}
 done
-echo "dedalo-media-rules: $DEST/{$(printf '%s' "$COPIES" | tr ' ' ',')} rendered from $SOURCE (byte-equal to this release's rules)"
+if [ "$CLOSED" = 1 ]; then
+	echo "dedalo-media-rules: $DEST/{$(printf '%s' "$COPIES" | tr ' ' ',')} are this release's PRIVATE gate"
+else
+	echo "dedalo-media-rules: $DEST/{$(printf '%s' "$COPIES" | tr ' ' ',')} rendered from $SOURCE (byte-equal to this release's rules)"
+fi
 
 [ -n "$WEB_BIN" ] || exit 0
 

@@ -516,7 +516,10 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   is deliberate: a half-wired gate must never boot half-open).
 - **A mode change needs root's copy refreshed and a reload**, on both web servers:
   the sites include root's own render of these files (`deploy/dedalo-media-rules.sh`,
-  `--apache` for the `.htaccess`), never the files in the media root. Logins and logouts
+  `--apache` for the `.htaccess`), never the files in the media root. The full Docker
+  stack needs neither by hand: its nginx service runs the same script with `--container`,
+  which starts nginx on the copies (or, while they cannot be made, on root's PRIVATE
+  render), then watches the rule files and the certificates and reloads nginx. Logins and logouts
   need no reload: the cookie NAME is fixed and the rules never name a value. The value is
   one per SESSION, and its `.publication/auth/` marker is unlinked when the session ends
   (logout, password change, revocation, expiry sweep) — those markers are live
@@ -2133,7 +2136,8 @@ it when the release is bad. Engine: `src/core/update/code_update.ts`.
 `src/core/update/run/`, WC-2026-10-30-update-run).** The panel's Update code
 starts a journaled run (`<private>/update/runs/<run_id>.json`): preflight
 (superuser) → maintenance ON (held to the end; restored to the operator's
-prior value on CONFIRMED / FAILED_PRE_SWAP / ROLLED_BACK_CODE, left ON on
+prior value on CONFIRMED / FAILED_PRE_SWAP, and after ROLLED_BACK_CODE by the
+first boot of the tree that stays, once (`restoreRollbackMaintenance`), left ON on
 NEEDS_DB_RESTORE) → the run's
 backup (newest PROVEN dump inside `DEDALO_BACKUP_TIME_RANGE`, given the run's
 OWN name `<dump dir>/update_runs/<run_id>/<dump>` — a hard link, else a copy
@@ -2899,9 +2903,9 @@ is a no-op until the last 30 days).
 
 **Reloading.** `--reload docker` (the default) runs `nginx -s reload` inside
 the stack — `--compose-file` names it (default `docker-compose.simple.yml`;
-pass `docker-compose.yml` on the full one); only the SIMPLE stack's proxy also
-reloads itself every six hours, so on the full stack a missed reload keeps
-serving the OLD certificate. `--reload systemd --unit nginx|apache2|httpd`
+pass `docker-compose.yml` on the full one); the SIMPLE stack's proxy also
+reloads itself every six hours, and the full stack's within seconds of a changed
+certificate (`dedalo-media-rules.sh --container`). `--reload systemd --unit nginx|apache2|httpd`
 reloads the HOST web server (native route; never docker; `--dir` is required
 there): a server that is not running reads the certificate when it starts; a
 running one that refuses the reload exits 3 with the certificate in place, so

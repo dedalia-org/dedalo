@@ -43,6 +43,12 @@ export interface StackCreated {
 	generated_conf: boolean;
 	/** Certificate files (and deploy/certs itself, when created) — host paths. */
 	certs: string[];
+	/**
+	 * A key and certificate the operator already kept as plain files in deploy/certs,
+	 * by content (path → sha256): the step moves them into a served generation, and
+	 * --abort puts them back. Absent: there were none.
+	 */
+	flat_certs?: Record<string, string>;
 	/** Docker volumes this install created (none of them existed before it). */
 	volumes: string[];
 	containers_started: boolean;

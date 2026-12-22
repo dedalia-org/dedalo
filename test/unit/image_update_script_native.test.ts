@@ -224,7 +224,7 @@ if [ "$1" = compose ]; then
 			# engine recreation: it does not move the health probe index
 			# nginx recreated with a new site (RCZ-030): nginx_up_fail fails it ONCE,
 			# nginx_up_fail_always every time (review 4 #0: the rollback's recreate too)
-			case " $* " in *" --force-recreate nginx "*) [ -e "$S/nginx_up_fail_always" ] && exit 1; [ -e "$S/nginx_up_fail" ] && { rm -f "$S/nginx_up_fail"; exit 1; }; exit 0 ;; esac
+			case " $* " in *" --force-recreate nginx "*) : > "$S/running_nginx"; [ -e "$S/nginx_up_fail_always" ] && exit 1; [ -e "$S/nginx_up_fail" ] && { rm -f "$S/nginx_up_fail"; exit 1; }; exit 0 ;; esac
 			case " $* " in *" --no-deps "*) [ -e "$S/service_up_fail" ] && exit 1; exit 0 ;; esac
 			n=$(( $(cat "$S/up_count" 2>/dev/null || echo 0) + 1 ))
 			echo "$n" > "$S/up_count"
@@ -238,12 +238,16 @@ if [ "$1" = compose ]; then
 		run)
 			# the new site's configuration test (RCZ-030): nginx_t_fail fails it
 			# nginx_t_kill: a SIGKILL / power cut during it (after the site was replaced, before the re-pin)
-			case " $* " in *" --entrypoint nginx nginx -t "*)
+			case " $* " in *" --entrypoint sh nginx -c "*"nginx -t "*)
 				[ -e "$S/nginx_t_kill" ] && kill -KILL "$(cat .dedalo-image-update.lock/pid)"
 				[ -e "$S/nginx_t_fail" ] && exit 1; exit 0 ;; esac
 			# a one-off container of the channel CLI (the host updater's record_outcome):
 			# what it was handed on stdin, kept per verb
 			cat > "$S/recorded_$(last_arg "$@")"
+			;;
+		config)
+			# the resolved stack: old_stack_file is one whose nginx never makes the rule copies
+			[ -e "$S/old_stack_file" ] || echo '      - dedalo-media-rules.sh --container /etc/dedalo/certs'
 			;;
 		build)
 			log "build-env DEDALO_VERSION=\${DEDALO_VERSION-unset}"
@@ -280,10 +284,20 @@ case "$1" in
 				st="$(tr ' ' '\n' < "$S/health_$n" 2>/dev/null | grep -v '^$' | sed -n "\${k}p")"
 				[ -n "$st" ] || st="$(tr ' ' '\n' < "$S/health_$n" 2>/dev/null | grep -v '^$' | tail -n 1)"
 				printf '%s %s\n' "$(cat "$S/restarts_$n" 2>/dev/null || echo 0)" "\${st:-healthy}" ;;
+			*State.Status*)
+				# nginx after its recreation: nginx_crashes = up, then restarting on the second look
+				k=$(( $(cat "$S/nginx_looks" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$S/nginx_looks"
+				if [ -e "$S/nginx_crashes" ] && [ "$k" -gt 1 ]; then echo 'restarting 1'; else echo 'running 0'; fi ;;
 			*Image*) echo "${IMAGE_ID}" ;;
 		esac
 		;;
 	run)
+		# the copy script handed to the new image: old_copy_script = of another release
+		case "$*" in *media_rules_script_check.ts)
+			cat > "$S/copy_script_stdin"
+			[ -e "$S/old_copy_script" ] && { echo 'media_rules_script_check: the script holds the media rules of another release' >&2; exit 1; }
+			exit 0 ;;
+		esac
 		# the site renderer inside the new image (RCZ-030): the record it was fed, kept;
 		# render_fail refuses, else $S/render is the site it prints
 		cat > "$S/render_stdin"
@@ -3027,6 +3041,10 @@ function siteStack(
 	writeFileSync(stack.envFile, env, { mode: 0o600 });
 	stack.envBefore = env;
 	if (site !== null) writeFileSync(join(stack.dir, SITE), site);
+	copyFileSync(
+		join(REPO_ROOT, 'deploy', 'dedalo-media-rules.sh'),
+		join(stack.dir, 'deploy', 'dedalo-media-rules.sh'),
+	);
 	if (record) {
 		mkdirSync(join(stack.dir, '.dedalo-install'));
 		writeFileSync(
@@ -3045,7 +3063,7 @@ const RENDER_CALL = new RegExp(
 	`^docker run --rm -i --network none --entrypoint bun ghcr\\.io/dedalia-org/dedalo@${REPO_DIGEST} run scripts/ops/stack_site_render\\.ts$`,
 );
 const NGINX_TEST_CALL =
-	/\[DEDALO_VERSION=7\.0\.0\] run --rm --no-deps --entrypoint nginx nginx -t$/;
+	/\[DEDALO_VERSION=7\.0\.0\] run --rm --no-deps -v \/etc\/nginx\/dedalo\/docker --entrypoint sh nginx -c \/usr\/local\/bin\/dedalo-media-rules\.sh .* --closed && nginx -t$/;
 const NGINX_RECREATE = /\] up -d --no-build --no-deps --force-recreate nginx$/;
 
 /** The temporary copy prefix (the script's SITE_TMP_PREFIX, held by the layout test). */
@@ -3186,6 +3204,34 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		const recreations = result.calls.filter((line) => NGINX_RECREATE.test(line));
 		expect(recreations).toHaveLength(1);
 		expect(recreations[0]).toContain('[DEDALO_VERSION=7.0.0]');
+	});
+
+	// G2 #2-4: the site includes copies that HOST files make — the stack file's nginx
+	// command and the copy script. Either one of another release: refused, with the way out.
+	for (const [state, words] of [
+		['old_stack_file', ['does not keep the media rules', 'compose.override.yaml']],
+		['old_copy_script', ['deploy/dedalo-media-rules.sh is not the one']],
+	] as const) {
+		test(`${state}: failed before anything is replaced, naming the checkout update`, () => {
+			const stack = siteStack(OLD_SITE, { render: NEW_SITE, [state]: '' });
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+			validSiteOutcome(result);
+			for (const word of [...words, 'git checkout v7.0.1']) expect(result.stderr).toContain(word);
+			expect(at(result.calls, RENDER_CALL)).toBe(-1);
+			expect(at(result.calls, NGINX_RECREATE)).toBe(-1);
+			expect(result.env).toBe(stack.envBefore);
+			expect(siteAfter(stack)).toBe(OLD_SITE);
+		});
+	}
+
+	test('nginx recreated but not staying up: rolled_back / site_render_failed, never green', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, nginx_crashes: '' });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'rolled_back', detail: 'site_render_failed' });
+		validSiteOutcome(result);
+		expect(result.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
 	});
 
 	test('nginx cannot be recreated with the new site: rolled_back / site_render_failed, the previous site served', () => {

@@ -318,7 +318,8 @@ survive.
 
 ### nginx
 
-nginx reads its include at **reload**, not per request.
+nginx reads its include at **reload**, not per request. The Docker stack does it for you: its nginx
+container takes a mode change within seconds ([Docker](../../install/docker.md#3-the-engine-writes-the-media-rules-nginx-reads-them)).
 
 !!! warning "nginx needs a reload after a mode change"
     Flip the mode from `off` to `publication` and forget `nginx -t && nginx -s reload`, and

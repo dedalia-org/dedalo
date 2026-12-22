@@ -38,7 +38,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { ExecCommand, HostCommand, HostCtx } from '../../src/core/install/host/contract.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
 import {
@@ -246,7 +246,6 @@ describe('servedTree: what an undo removes', () => {
 
 describe('stack_tls: the docker route publishes, resumes, verifies and undoes the served pair', () => {
 	const SERVER = 'dedalo.example.org';
-	const BASH = Bun.which('bash') as string;
 	const OPENSSL = Bun.which('openssl');
 	const inputs = join(ROOT, 'inputs');
 	mkdirSync(inputs, { recursive: true });
@@ -308,7 +307,12 @@ describe('stack_tls: the docker route publishes, resumes, verifies and undoes th
 		const ran: string[] = [];
 		const spawn = (argv: readonly string[]) =>
 			Bun.spawnSync(
-				argv.map((word) => (word === '/bin/bash' ? BASH : word)),
+				argv.map((word, at) =>
+					// where the host's tools are (macOS keeps `test` in /bin)
+					word === '/bin/bash' || (at === 0 && word === '/usr/bin/test')
+						? (Bun.which(basename(word)) as string)
+						: word,
+				),
 				{ stdout: 'pipe', stderr: 'pipe' },
 			);
 		for (const command of commands) {
@@ -439,4 +443,36 @@ describe('stack_tls: the docker route publishes, resumes, verifies and undoes th
 		await stack_tls.undo?.(keptCtx);
 		expect(readdirSync(join(kept, 'deploy', 'certs'))).toEqual(['operator-notes.txt']);
 	});
+
+	// G2 R9: the migration leaves the operator's own pair in a generation only.
+	for (const mode of ['files', 'local_ca'] as const) {
+		test(`undo (${mode}): a pair that was in deploy/certs before the install is back, byte for byte, as plain files`, async () => {
+			const source = checkout();
+			const certs = join(source, 'deploy', 'certs');
+			const pair = mint(`before-${mode}`);
+			mkdirSync(certs, { recursive: true });
+			const own = { cert: join(certs, 'fullchain.pem'), key: join(certs, 'privkey.pem') };
+			copyFileSync(pair.key, own.key);
+			chmodSync(own.key, 0o600);
+			copyFileSync(pair.cert, own.cert);
+			const ctx = stepCtx(source, own);
+			if (mode === 'local_ca') ctx.answers.tls_mode = 'local_ca';
+			stack_tls.intent?.(ctx);
+			expect(rotateRuns(runCommands(stackTlsCommands(ctx)))).toEqual(
+				mode === 'files' ? ['migrate'] : ['migrate', 'local-ca'],
+			);
+			expect(lstatSync(own.key).isSymbolicLink()).toBe(true);
+			stack_tls.intent?.(ctx); // a resume records nothing over the first record
+			await stack_tls.undo?.(ctx);
+			for (const [mine, was] of [
+				[own.key, pair.key],
+				[own.cert, pair.cert],
+			] as const) {
+				expect(lstatSync(mine).isFile()).toBe(true);
+				expect(readFileSync(mine, 'utf8')).toBe(readFileSync(was, 'utf8'));
+			}
+			expect(lstatSync(own.key).mode & 0o077).toBe(0);
+			expect(existsSync(join(certs, 'served'))).toBe(false);
+		});
+	}
 });

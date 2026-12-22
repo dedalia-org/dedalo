@@ -403,6 +403,16 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		expect(text).not.toContain('nginx -s reload');
 	});
 
+	test('the Docker stack: nginx picks the change up by itself — no reload to run, and where to look', () => {
+		const none: ServedCopies = { nginx: NONE, apache: NONE };
+		const text = accessModeNotes('private', status, none, true).join(' ');
+		expect(text).toContain('Docker: the nginx container picks the new rules up by itself');
+		expect(text).toContain('docker compose logs nginx');
+		expect(text).not.toContain('RELOAD REQUIRED');
+		// control: a site reading the engine's files directly still has a reload to run
+		expect(accessModeNotes('private', status, none, false).join(' ')).toContain('RELOAD REQUIRED');
+	});
+
 	test('an nginx installer instance: the refresh, not "nginx -s reload" (which does not apply it)', () => {
 		const served: ServedCopies = {
 			nginx: checked(true, '/etc/nginx/dedalo/zzinst/x.conf'),

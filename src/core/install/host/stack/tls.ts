@@ -30,7 +30,7 @@
  * the served generations and links, the Let's Encrypt volumes it created.
  */
 
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import type { HostCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
 import { probeOk, ran, remember, verdictOf } from '../production/common.ts';
@@ -321,6 +321,50 @@ function tlsIntent(ctx: HostCtx): void {
 		...(ctx.answers.tls_mode === 'local_ca' ? local : []),
 	];
 	for (const path of candidates) if (!ctx.fs.exists(path)) remember(created.certs, path);
+	created.flat_certs ??= flatPair(ctx);
+}
+
+/**
+ * The key and certificate the operator already keeps as plain files in deploy/certs (path →
+ * sha256): the step's migration turns those names into links and leaves the bytes in a
+ * generation only, so the undo must know them to put them back (G2 R9). A resumed run finds
+ * links there and keeps the first run's record.
+ */
+function flatPair(ctx: HostCtx): Record<string, string> | undefined {
+	const flat: Record<string, string> = {};
+	for (const name of PAIR_NAMES) {
+		const path = inCheckout(ctx, `${CERT_DIR}/${name}`);
+		const sum = ctx.fs.stat(path)?.isFile === true ? ctx.fs.sha256(path) : null;
+		if (sum !== null) flat[path] = sum;
+	}
+	return Object.keys(flat).length === 0 ? undefined : flat;
+}
+
+/** The two names of a pair, in deploy/certs and in every generation. */
+const PAIR_NAMES = ['privkey.pem', 'fullchain.pem'] as const;
+
+/**
+ * Put the operator's flat pair back from wherever this install left its bytes — a served
+ * generation, or the archive (`rotated-…`) a new local authority made. Answers the files
+ * whose bytes are nowhere: the caller then keeps the served tree.
+ */
+function restoreFlatPair(ctx: HostCtx, flat: Readonly<Record<string, string>>): string[] {
+	const dir = inCheckout(ctx, CERT_DIR);
+	const holders = [
+		...ctx.fs.list(`${dir}/${SERVED_DIR}`).map((name) => `${dir}/${SERVED_DIR}/${name}`),
+		...ctx.fs.list(dir).map((name) => `${dir}/${name}`),
+	].filter((path) => ctx.fs.stat(path)?.isDirectory === true);
+	return Object.entries(flat)
+		.filter(([path, sum]) => {
+			if (ctx.fs.stat(path)?.isFile === true) return false; // never moved, or already back
+			const from = holders
+				.map((holder) => `${holder}/${basename(path)}`)
+				.find((file) => ctx.fs.stat(file)?.isFile === true && ctx.fs.sha256(file) === sum);
+			if (from === undefined) return true;
+			ctx.fs.rename(from, path);
+			return false;
+		})
+		.map(([path]) => path);
 }
 
 /**
@@ -351,7 +395,14 @@ async function undoTls(ctx: HostCtx): Promise<string> {
 	const volumes: string[] = created.volumes.filter((name) =>
 		[LE_VOLUME, LE_WEBROOT_VOLUME].includes(name),
 	);
-	removeCertFiles(ctx, created.certs);
+	// the operator's own pair first: the served tree below may hold its only copy
+	const lost = restoreFlatPair(ctx, created.flat_certs ?? {});
+	const served = inCheckout(ctx, `${CERT_DIR}/${SERVED_DIR}`);
+	const kept = lost.length > 0 ? created.certs.filter((path) => path.startsWith(served)) : [];
+	removeCertFiles(
+		ctx,
+		created.certs.filter((path) => !kept.includes(path)),
+	);
 	if (volumes.length > 0) {
 		await executeCommands(
 			[
@@ -369,7 +420,12 @@ async function undoTls(ctx: HostCtx): Promise<string> {
 	}
 	created.volumes = created.volumes.filter((name) => !volumes.includes(name));
 	created.certs = [];
-	return `certificate files removed${volumes.length > 0 ? `; volumes ${volumes.join(', ')} removed` : ''}`;
+	created.flat_certs = undefined;
+	const mine =
+		kept.length > 0
+			? ` (${served} kept: ${lost.join(', ')} was there before this install and its bytes were not found again)`
+			: '';
+	return `certificate files removed${mine}${volumes.length > 0 ? `; volumes ${volumes.join(', ')} removed` : ''}`;
 }
 
 export const stack_tls: HostStepDefinition = {

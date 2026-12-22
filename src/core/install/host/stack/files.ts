@@ -134,7 +134,11 @@ export function renderEnvFile(ctx: HostPlanCtx, password: string = PASSWORD_PLAC
 /**
  * The Let's Encrypt renewal: the full stack's `certbot` service switched ON
  * (`profiles: !reset []` — Compose >= 2.24.4, which stack_preflight requires),
- * nginx mounting the certificate volumes and reloading to pick renewals up. The
+ * nginx mounting the certificate volumes. NO `command:` here (G2 #2-6): the
+ * service's own command (docker-compose.yml) watches the mounted certificates and
+ * the media rules together and reloads nginx when either changes — a second
+ * spelling of it tied the certificate reload to the rules copy, and stayed behind
+ * whenever the first one changed. The
  * certbot image, volumes and renewal loop come from docker-compose.yml itself:
  * this override spells NO image (T1-17 — a second spelling is the unpinned
  * `certbot/certbot` it used to carry).
@@ -143,8 +147,6 @@ function letsEncryptOverride(): string[] {
 	return [
 		'services:',
 		'  nginx:',
-		'    command: >',
-		`      sh -c "addgroup -g 1000 dedalo 2>/dev/null; adduser -D -H -u 1000 -G dedalo dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media && while :; do sleep 6h & wait $\${!}; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media --require-source && nginx -s reload; done & exec /docker-entrypoint.sh nginx -g 'daemon off;'"`,
 		'    volumes:',
 		`      - letsencrypt:${CONTAINER.letsencrypt}:ro`,
 		`      - certbot_www:${CONTAINER.acmeWebroot}:ro`,

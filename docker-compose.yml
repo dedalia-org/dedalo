@@ -222,10 +222,14 @@ services:
 
   # --- The reverse proxy -----------------------------------------------------
   # Owns TCP + TLS, serves the client statics, and ENFORCES media access control
-  # by including the two rule files the engine generates into the media volume.
-  # It therefore MUST share the media volume with the engine, and it will fail to
-  # start until the engine has written those files (restart: unless-stopped makes
-  # it retry).
+  # with the two rule files the engine generates into the media volume.
+  # It therefore MUST share the media volume with the engine. The site includes
+  # root's validated copies of those files, never the engine-writable originals:
+  # the command below makes them at start and keeps them current (a mode change, an
+  # update's new rules and a renewed certificate reach nginx within seconds). Until
+  # the engine's files can be copied, nginx serves with the PRIVATE gate — media for
+  # logged-in users only, never media without a gate (deploy/dedalo-media-rules.sh,
+  # --container).
   nginx:
     image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     restart: unless-stopped
@@ -245,7 +249,7 @@ services:
     # upload is 403 again. Gate: test/unit/stack_ops_policy_tripwire.test.ts.
     # The image's own entrypoint (conf templates) still runs: exec'd after.
     command: >
-      sh -c "addgroup -g 1000 dedalo 2>/dev/null; adduser -D -H -u 1000 -G dedalo dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media && exec /docker-entrypoint.sh nginx -g 'daemon off;'"
+      sh -c "addgroup -g 1000 dedalo 2>/dev/null; adduser -D -H -u 1000 -G dedalo dedalo 2>/dev/null; addgroup nginx dedalo 2>/dev/null; /usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media --container ${DEDALO_CERT_MOUNT:-/etc/dedalo/certs} /etc/letsencrypt/live && exec /docker-entrypoint.sh nginx -g 'daemon off;'"
     # The published ports, the proxy configuration and the certificate mount are
     # VARIABLES. Their defaults are the REFERENCE container site,
     # deploy/nginx.docker.conf — the installer's own renderer over a reference
