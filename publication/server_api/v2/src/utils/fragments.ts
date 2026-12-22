@@ -26,10 +26,16 @@
  */
 
 import { escapeRegExp } from './regex';
+import { escapeHtmlText, visibleText } from './visible-text';
+import type { VisibleText } from './visible-text';
 import { ValidationError } from '../errors';
 import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH, PAGE_TAG_PATTERN } from '../constants';
 
-/** `position` is the hit; `start`/`end` bound the excerpt `text` was cut from (source offsets). */
+/**
+ * `text` is an HTML fragment whose only tag is `<mark>`: the published markup removed, `&`, `<`, `>`
+ * escaped (utils/visible-text). `position` is the hit; `start`/`end` bound the excerpt it was cut from
+ * (source offsets).
+ */
 export interface RawFragment {
   text: string;
   position: number;
@@ -60,16 +66,6 @@ function dedupeTerms(words: string[]): string[] {
     out.push(word);
   }
   return out;
-}
-
-/** Escape HTML metacharacters before slicing and inserting <mark> tags (SEC7-185). */
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
 }
 
 export function splitTerms(terms: string): string[] {
@@ -157,6 +153,8 @@ function fragmentsForWords(
       ? Math.min(MAX_SCAN_LENGTH, budget.remainingChars)
       : MAX_SCAN_LENGTH;
   const scanText = text.length > cap ? text.slice(0, cap) : text;
+  // SEC7-185: matched on what the reader sees, so no entity is ever split and no published tag is served.
+  const visible = visibleText(scanText);
   const fragments: RawFragment[] = [];
 
   for (const word of words) {
@@ -164,41 +162,43 @@ function fragmentsForWords(
       if (budget.remainingChars <= 0) break;
       budget.remainingChars -= scanText.length;
     }
-    const escaped = escapeRegExp(word);
-    // Match ranges on raw text so HTML-entity characters (&amp;, &lt;) are never split by <mark>.
-    const regex = new RegExp(escaped, 'gi');
-    const highlighter = new RegExp(escaped, 'gi');
-    let match: RegExpExecArray | null;
+    const regex = new RegExp(escapeRegExp(word), 'gi');
     let count = 0;
-
-    while ((match = regex.exec(scanText)) !== null && count < maxOccurrences) {
-      // The excerpt is centred on the hit: half the budget of context each side,
-      // clamped to the text. The ellipses then say, honestly, which side was cut.
-      const start = Math.max(0, Math.floor(match.index - maxChars / 2));
-      const end = Math.min(scanText.length, Math.floor(match.index + match[0].length + maxChars / 2));
-
-      // SEC7-185: locate matches on the raw slice, then HTML-escape unmatched and matched spans separately.
-      const slice = scanText.slice(start, end);
-      highlighter.lastIndex = 0;
-      let out = start > 0 ? '...' : '';
-      let cursor = 0;
-      let hit = highlighter.exec(slice);
-      while (hit !== null) {
-        if (hit[0].length === 0) break;
-        out += escapeHtml(slice.slice(cursor, hit.index));
-        out += `<mark>${escapeHtml(hit[0])}</mark>`;
-        cursor = hit.index + hit[0].length;
-        hit = highlighter.exec(slice);
-      }
-      out += escapeHtml(slice.slice(cursor));
-      if (end < scanText.length) out += '...';
-
-      fragments.push({ text: out, position: match.index, start, end });
+    for (let match = regex.exec(visible.text); match !== null && count < maxOccurrences; match = regex.exec(visible.text)) {
+      fragments.push(excerptAround(visible, match, word, maxChars));
       count++;
     }
   }
 
   return fragments;
+}
+
+/**
+ * The excerpt centred on one hit: half the budget of context each side, clamped to the text. The
+ * ellipses then say, honestly, which side was cut. `position`, `start` and `end` are SOURCE offsets.
+ */
+function excerptAround(visible: VisibleText, hit: RegExpExecArray, word: string, maxChars: number): RawFragment {
+  const start = Math.max(0, Math.floor(hit.index - maxChars / 2));
+  const end = Math.min(visible.text.length, Math.floor(hit.index + hit[0].length + maxChars / 2));
+  const cutBefore = start > 0 ? '...' : '';
+  const cutAfter = end < visible.text.length ? '...' : '';
+  return {
+    text: cutBefore + highlight(visible.text.slice(start, end), word) + cutAfter,
+    position: visible.sourceStart(hit.index),
+    start: visible.sourceStart(start),
+    end: visible.sourceEnd(end),
+  };
+}
+
+/** `slice` as HTML text, every occurrence of `word` in `<mark>`: the only tag it can hold. */
+function highlight(slice: string, word: string): string {
+  let out = '';
+  let cursor = 0;
+  for (const hit of slice.matchAll(new RegExp(escapeRegExp(word), 'gi'))) {
+    out += `${escapeHtmlText(slice.slice(cursor, hit.index))}<mark>${escapeHtmlText(hit[0])}</mark>`;
+    cursor = hit.index + hit[0].length;
+  }
+  return out + escapeHtmlText(slice.slice(cursor));
 }
 
 /**

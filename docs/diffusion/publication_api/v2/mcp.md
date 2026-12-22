@@ -44,7 +44,7 @@ your MCP client's HTTP transport at the URL above.
     - `value` — comparison value (optional). For `in` / `not_in` pass **pipe-separated** values, e.g. `"1|2|3"`. Omit `value` entirely for `is_null` / `is_not_null`. Any other operator requires a value or the call errors.
     - Conditions are combined with **AND**.
 - **`fields`, `sort`, `resolve_relations`, `resolve_inverse_relations`** keep the same string forms as the REST query model: comma-separated field lists, `-`-prefixed descending sort keys, and JSON-string relation maps (or `"auto"` / `"true"`). See [querying.md](querying.md) for the full semantics.
-- **`limit` / `offset`** are numbers (limit defaults to `100`, max `1000`; offset defaults to `0`). **Over the cap is an error result, not a clamp** — the tool answers `Error: Invalid arguments for <tool> — limit: …` and nothing is queried. The bounds are the same objects the REST routes parse (`src/validators.ts`), so the two doors cannot drift; the advertised JSON Schema carries the maxima, and the same holds for `section_id` (positive integer), `max_characters` (10–5000), `max_occurrences` (1–10) and the 512-character cap on `q`/`terms`.
+- **`limit` / `offset`** are numbers (limit defaults to `100`, max `1000`; offset defaults to `0`, max `100000`). **Over the cap is an error result, not a clamp** — the tool answers `Error: Invalid arguments for <tool> — limit: …` and nothing is queried. The bounds are the same objects the REST routes parse (`src/validators.ts`), so the two doors cannot drift; the advertised JSON Schema carries the maxima, and the same holds for `section_id` (positive integer), `max_characters` (10–5000), `max_occurrences` (1–10) and the 512-character cap on `q`/`terms`.
 - **A request is bounded as a whole, too.** Relation resolution is capped at 10 resolve-map keys, depth 3 and 50 related rows per cell. One `POST` — all the tool calls of a batch together — may issue at most 500 database statements (`MAX_QUERIES_PER_REQUEST`) and read at most 20,000 rows / ~32 MB (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`); past either the call answers an error result instead of running on. What keeps one client from saturating the published database's connection pool is these bounds **together** with the deadline, the serial execution and the per-message rate-limit charge above — not the statement cap alone.
 - **`lang`** uses the `lg-xxx` form (e.g. `lg-eng`, `lg-spa`).
 
@@ -87,7 +87,7 @@ Search and query records from any published table — the workhorse tool. Suppor
 | `filters` | array | no | `[{ field, op?, value? }]`, combined with AND. |
 | `sort` | string | no | Comma-separated; prefix `-` for descending (`"title,-section_id"`). |
 | `limit` | number | no | Default `100`, max `1000` (a larger value is refused, not clamped). |
-| `offset` | number | no | Default `0`. |
+| `offset` | number | no | Default `0`, max `100000`. |
 | `lang` | string | no | `lg-xxx`; rejected on tables without a `lang` column. |
 | `count` | boolean | no | When `true`, also return the total match count. |
 | `resolve_relations` | string | no | JSON map of column → target table (`{"image":"image"}`); dot notation for deep resolution; `"auto"` for link columns. |
@@ -138,12 +138,12 @@ MariaDB `FULLTEXT` search (`MATCH … AGAINST` in boolean mode). Returns rows wi
 | `column` | string | no | Column to search (omitted → resolved from the table, see [Which column](search_and_fragments.md#which-column)). |
 | `lang` | string | no | One language variant; without it a hit is returned once per language. |
 | `limit` | number | no | Default `100`, max `1000` (a larger value is refused, not clamped). |
-| `offset` | number | no | Default `0`. |
+| `offset` | number | no | Default `0`, max `100000`. |
 | `count` | boolean | no | When `true`, also return the total match count. |
 | `resolve_relations` | string | no | Forward relation map. |
 | `resolve_inverse_relations` | string | no | `"true"` or a JSON mapping. |
 
-Returns `{ data: [...], total? }`; each row carries a numeric `relevance` and a `fragments` array of `{ text, position }` excerpts (matches wrapped in `<mark>…</mark>`).
+Returns `{ data: [...], total? }`; each row carries a numeric `relevance` and a `fragments` array of `{ text, position }` excerpts (matches wrapped in `<mark>…</mark>`; `&`, `<` and `>` are escaped, no other tag appears).
 
 ### `get_text_fragment`
 

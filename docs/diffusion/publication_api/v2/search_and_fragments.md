@@ -34,7 +34,7 @@ Validated by `fulltextQuerySchema`.
 | `column` | string | *from the table* | Must name a FULLTEXT-indexed text column. Omitted → resolved from the table (see [Which column](#which-column)). |
 | `lang` | string | — | `lg-xxx` format. One language variant only — without it a hit comes back once per language row and `pagination.total` counts rows. A `400` on a table without a `lang` column. |
 | `limit` | integer | `100` | `0`–`1000`. `0` skips the data query (count-only). |
-| `offset` | integer | `0` | `≥ 0`. |
+| `offset` | integer | `0` | `0`–`100000`. |
 | `count` | boolean | `false` | `true`/`1` add `pagination.total` (extra `COUNT` query). |
 | `resolve_relations` | string (JSON) | — | Forward relation resolution; see [Querying](querying.md). |
 | `resolve_inverse_relations` | string (JSON or `true`) | — | Resolve the `dd_relations` column. |
@@ -116,7 +116,13 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/publicat
 }
 ```
 
-Each item is `{ text, page?, position }`: `text` wraps matched terms in `<mark>…</mark>` and prefixes/suffixes `...` when truncated; `position` is the character offset of the match in the source text; `page` is the number from the last `[page-n-X]` marker before that position, and is omitted when no marker precedes it. `meta.terms` echoes the request.
+Each item is `{ text, page?, position }`: `text` wraps matched terms in `<mark>…</mark>` and prefixes/suffixes `...` when truncated (its format: [Excerpts are HTML](#excerpts-are-html)); `position` is the character offset of the match in the source text; `page` is the number from the last `[page-n-X]` marker before that position, and is omitted when no marker precedes it. `meta.terms` echoes the request.
+
+### Excerpts are HTML
+
+Every highlighted excerpt (`fragments[].text` of a search, `text` here, `transcription` of the AV fragments) is an HTML fragment whose **only tag is `<mark>`**. The published text is rich text, so before cutting it the API removes its tags (the end of a paragraph or a line leaves one space) and decodes its entities; then it escapes `&`, `<` and `>`. Insert the value as HTML: it needs no sanitizing. To use it as plain text, remove `<mark>` and `</mark>` and decode those three entities.
+
+Terms are looked for in the text as it reads: `l'home` finds `l&#39;home`, and a word is found across an inline tag. Dédalo's own marks (`[page-n-2]`, `[TC_…_TC]`) stay in the excerpt.
 
 ---
 
@@ -169,7 +175,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 Each item is `{ transcription, media, speakers }`:
 
-- `transcription` — the highlighted excerpt (`<mark>` around terms).
+- `transcription` — the highlighted excerpt (`<mark>` around terms; [an HTML fragment](#excerpts-are-html)).
 - `media.tc_in` / `media.tc_out` — the window (whole seconds) in which the excerpt is spoken; both are `0` when the transcription carries no timecode mark, and `tc_out` alone is `0` ("play on") when the end cannot be placed after the start.
 
 **How the window is estimated.** A transcription carries sparse `[TC_HH:MM:SS.mmm_TC]` point marks. The second of any character between two marks is interpolated linearly over the *spoken* characters of that stretch — other marks (`[index-…]`, `[page-…]`…), HTML tags and entities are not counted — so the estimate is exact at a mark and proportional between marks (an excerpt edge that falls inside a mark counts from the mark's start). Before the first mark and after the last, the record's own average speaking rate extrapolates. `tc_in` is the estimate at the excerpt's first character, floored; `tc_out` at its last, ceiled — the clip plays the excerpt shown and never cuts its first or last word. (Divergence from v1's `OptimizeTC`, which snapped to a mark within 55 characters and counted mark text as speech: WC-2026-12-07-publication-api-v2-timecode-estimate.)

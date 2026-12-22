@@ -244,6 +244,10 @@ API_KEYS=
 API_KEYS=key_live_abc123,key_live_def456
 ```
 
+One request is exempt: the publication host's own health check, `GET /health` made straight on v2's unix
+socket (`UNIX_SOCKET`), not through the web server. It answers `{ "status": "ok" }` or `"error"` with the usual `200` / `503`, and no database
+name. `/health` through the web server, or on a port, needs the key like every other route.
+
 Once enabled, clients must send the key in the `X-API-Key` header:
 
 ```bash

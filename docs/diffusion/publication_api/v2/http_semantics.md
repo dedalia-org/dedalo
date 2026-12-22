@@ -192,7 +192,7 @@ Link: </publication/server_api/v2/dedalo_web/tables/interview/records?limit=100&
 
 Link presence rules:
 
-- **`rel="next"`** — included when there is another page. With `count=true` the server knows the total and emits `next` while `offset + limit < total`; without a count it emits `next` whenever the returned row count equals `limit` (a full page, so more may exist).
+- **`rel="next"`** — included when there is another page. With `count=true` the server knows the total and emits `next` while `offset + limit < total`; without a count it emits `next` whenever the returned row count equals `limit` (a full page, so more may exist). Never past the `offset` maximum (100000): see [querying.md](querying.md#pagination) for longer lists.
 - **`rel="prev"`** — included whenever `offset > 0`; the previous `offset` is clamped at `0`.
 - **No header** — when `limit <= 0` (for example a count-only `limit=0` request), or when neither a next nor a previous page applies.
 

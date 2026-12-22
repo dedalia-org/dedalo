@@ -18,7 +18,8 @@ import { json } from '../utils/response';
 import type { HealthResponse } from '../db/types';
 import { API_VERSION as VERSION } from '../constants';
 
-export async function handleHealth(_req: Request): Promise<Response> {
+/** `SELECT 1` on every configured database. */
+async function probeDatabases(): Promise<{ databases: HealthResponse['databases']; allConnected: boolean }> {
   const databases: Record<string, 'connected' | 'error'> = {};
   let allConnected = true;
 
@@ -35,7 +36,20 @@ export async function handleHealth(_req: Request): Promise<Response> {
       allConnected = false;
     }
   }));
+  return { databases, allConnected };
+}
 
+/**
+ * The same probe for the host's own health check when API_KEYS is set (router.ts, security/auth.ts
+ * isLocalHealthProbe): the status code and one word, never the database names a key protects.
+ */
+export async function handleHealthStatus(): Promise<Response> {
+  const { allConnected } = await probeDatabases();
+  return json({ status: allConnected ? 'ok' : 'error' }, allConnected ? 200 : 503);
+}
+
+export async function handleHealth(_req: Request): Promise<Response> {
+  const { databases, allConnected } = await probeDatabases();
   const data: HealthResponse = {
     status: allConnected ? 'ok' : 'error',
     databases,

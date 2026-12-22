@@ -2,7 +2,8 @@
  * Wave S3-12 (B09_pubapi_v2) regression tests: SEC7-175..187
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handler } from '../src/app';
 import { MAX_FILTER_VALUE_LENGTH, MAX_OFFSET, MAX_TIPO_LENGTH } from '../src/constants';
@@ -76,6 +77,59 @@ describe('SEC7-178 & SEC7-179: deadlines and baseline security headers', () => {
   });
 });
 
+/** The Apache the sample is checked with, where the machine has one (macOS, a Debian/EL host). */
+const HTTPD = [
+  { bin: '/usr/sbin/httpd', modules: '/usr/libexec/apache2' },
+  { bin: '/usr/sbin/httpd', modules: '/usr/lib64/httpd/modules' },
+  { bin: '/usr/sbin/apache2', modules: '/usr/lib/apache2/modules' },
+].find((row) => existsSync(row.bin) && existsSync(row.modules));
+
+/** The sample's directives with the block they stand in, comments dropped. */
+function apacheDirectives(text: string): { block: string | null; line: string }[] {
+  let block: string | null = null;
+  const out: { block: string | null; line: string }[] = [];
+  for (const line of text.split('\n').map((raw) => raw.trim())) {
+    if (line === '' || line.startsWith('#')) continue;
+    if (line.startsWith('</')) block = null;
+    else if (line.startsWith('<')) block = line;
+    else out.push({ block, line });
+  }
+  return out;
+}
+
+// G3-R6-publication#5-1: ProxyTimeout inside <Location> is a syntax error that stops the whole Apache.
+describe('the Apache sample an operator enables', () => {
+  const directives = apacheDirectives(read('apache/dedalo_api.conf'));
+
+  test('no directive Apache refuses inside <Location>; the timeouts are on ProxyPass, /mcp first', () => {
+    expect(directives.filter((row) => row.block !== null && /^Proxy(?!Pass(Reverse)?\s)/.test(row.line))).toEqual([]);
+    expect(directives.filter((row) => row.line.startsWith('ProxyPass ')).map((row) => row.line)).toEqual([
+      'ProxyPass http://127.0.0.1:3100/mcp timeout=3600',
+      'ProxyPass http://127.0.0.1:3100/ timeout=30',
+      'ProxyPass http://127.0.0.1:3100/health',
+    ]);
+  });
+
+  test.skipIf(HTTPD === undefined)('a real Apache accepts it', () => {
+    const { bin, modules } = HTTPD as NonNullable<typeof HTTPD>;
+    const root = mkdtempSync(join(tmpdir(), 'dedalo_apache_sample_'));
+    try {
+      const wanted = { mpm_prefork: 'mod_mpm_prefork', unixd: 'mod_unixd', authz_core: 'mod_authz_core', headers: 'mod_headers', env: 'mod_env', proxy: 'mod_proxy', proxy_http: 'mod_proxy_http' };
+      // A module compiled in (Debian: unixd) has no file and is already there.
+      const loads = Object.entries(wanted).filter(([, file]) => existsSync(join(modules, `${file}.so`))).map(([name, file]) => `LoadModule ${name}_module ${join(modules, `${file}.so`)}`);
+      // A copy: macOS keeps its own httpd out of the user's folders.
+      writeFileSync(join(root, 'dedalo_api.conf'), read('apache/dedalo_api.conf'));
+      writeFileSync(join(root, 'httpd.conf'), [`ServerRoot "${root}"`, `Mutex file:${root} default`, 'ServerName localhost', 'Listen 127.0.0.1:39170', `ErrorLog ${root}/error.log`, ...loads, `Include "${root}/dedalo_api.conf"`, ''].join('\n'));
+      const run = Bun.spawnSync([bin, '-t', '-f', join(root, 'httpd.conf')], { stdout: 'pipe', stderr: 'pipe' });
+      const said = `${run.stdout}${run.stderr}`;
+      expect(said).toContain('Syntax OK');
+      expect(said).not.toContain('AH01146'); // "ignoring parameter": a timeout that never takes effect
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('SEC7-180: resolve_relations post-expansion cardinality & LOB rejection', () => {
   test('source re-checks cardinality after withImpliedPrefixes and rejects LOB types', () => {
     const src = read('src/services/resolve.service.ts');
@@ -112,13 +166,17 @@ describe('SEC7-183 & SEC7-185: fragment deduplication, scan budget, HTML escapin
     expect(budget.remainingChars).toBeLessThanOrEqual(0);
   });
 
-  test('HTML-escapes raw markup before slicing and applying <mark>', () => {
+  test('no published markup reaches the excerpt: tags removed, the rest escaped, <mark> the only tag', () => {
     const payload = '<img src=x onerror=alert(1)> guerra <script>alert(2)</script>';
     const [frag] = extractFragments(payload, 'guerra', 100, 1);
     expect(frag.text).toContain('<mark>guerra</mark>');
     expect(frag.text).not.toContain('<img');
     expect(frag.text).not.toContain('<script>');
-    expect(frag.text).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    // G3-R7-publication#4-3 (WC-2026-12-22-publication-api-v2-excerpt-html): the tag is removed, not shown.
+    expect(frag.text).toBe(' <mark>guerra</mark> alert(2)');
+    // Markup the entities spell, or that removing a tag assembles, is text: escaped, never a tag.
+    for (const hostile of ['&lt;img src=x onerror=alert(1)&gt; guerra', '&#60;script&#62; guerra', '<scr<b>ipt>alert(1)</scr</b>ipt> guerra', '<img src=x onerror="a>b" guerra'])
+      expect([hostile, extractFragments(hostile, 'guerra', 200, 1)[0].text.replaceAll(/<\/?mark>/g, '')]).toEqual([hostile, expect.not.stringMatching(/[<>]/)]);
     // SEC7-185 delta fix: highlighting never splits HTML entities (&amp;, &lt;).
     const [ampFrag] = extractFragments('a & b', 'a', 40, 2);
     expect(ampFrag.text).toBe('<mark>a</mark> &amp; b');

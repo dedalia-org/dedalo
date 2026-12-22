@@ -1,5 +1,7 @@
 import { describe, test, expect } from 'bun:test';
+import { MAX_LIMIT, MAX_OFFSET } from '../src/constants';
 import { buildLinkHeader } from '../src/utils/links';
+import { listRecordsQuerySchema } from '../src/validators';
 
 const url = (qs: string) =>
   new URL(`http://localhost:3100/publication/server_api/v2/db/tables/interview/records${qs}`);
@@ -37,6 +39,24 @@ describe('buildLinkHeader', () => {
     expect(link).toContain('/publication/server_api/v2/');
     expect(link).toContain('filter%5Bcode%5D%5Blike%5D=OH-%25');
     expect(link).toContain('sort=-date');
+  });
+
+  // G3-R1-publication#5-1: SEC7-184 capped `offset`, and the last pages went on advertising a next that answers 400.
+  test('every next it gives is one the request validator accepts, and the walk ends at the cap', () => {
+    for (const limit of [1, 30, 100, 999, MAX_LIMIT]) {
+      for (const total of [undefined, 5_000_000]) {
+        // the last windows of a full walk, and the cap itself
+        const last = Math.floor(MAX_OFFSET / limit) * limit;
+        for (const offset of [0, last - 2 * limit, last - limit, last, MAX_OFFSET]) {
+          const link = buildLinkHeader(url(`?limit=${limit}&offset=${offset}`), limit, offset, limit, total);
+          const next = /<([^>]+)>; rel="next"/.exec(link ?? '')?.[1];
+          expect([limit, offset, next !== undefined]).toEqual([limit, offset, offset + limit <= MAX_OFFSET]);
+          if (next === undefined) continue;
+          const query = Object.fromEntries(new URL(next, 'http://localhost').searchParams);
+          expect(listRecordsQuerySchema.safeParse(query).success).toBe(true);
+        }
+      }
+    }
   });
 
   test('returns undefined for limit=0', () => {

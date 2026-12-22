@@ -23,7 +23,7 @@ const SRC = join(PACKAGE_ROOT, 'src');
 /** `<file>#<enclosing function>` → [count, reason]. */
 const BOUNDED_SITES: Record<string, [number, string]> = {
 	'src/db/query-builder.ts#executeQuery': [1, 'COUNT(*) of the list — one aggregate row.'],
-	'src/routes/health.ts#handleHealth': [1, 'SELECT 1 — a constant.'],
+	'src/routes/health.ts#probeDatabases': [1, 'SELECT 1 — a constant.'],
 	'src/services/search.service.ts#fulltextSearch': [
 		1,
 		'COUNT(*) of the search — one aggregate row.',
