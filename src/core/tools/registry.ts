@@ -809,7 +809,7 @@ function toolLabelsInLang(all: readonly unknown[], appLang: string): unknown[] {
  * translator engines, by a name branch here, "until the translategemma revision
  * is pinned" (owner 2026-11-13, 16b). That condition now holds — every
  * in-browser translator of tool_lang's catalogue, translategemma included, is
- * pinned in src/core/ai/model_pins.json (model_artifact_integrity_native leg
+ * pinned in src/core/model_store/model_pins.json (model_artifact_integrity_native leg
  * (j) asserts it) — so the filter is gone and both tools are served the same
  * config. Gate: test/unit/tool_lang.test.ts "tool_lang_multi context serves the
  * browser engine (C54 lifted)".

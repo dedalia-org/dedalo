@@ -31,8 +31,8 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from '@babel/parser';
-import { curlArgv } from '../../src/core/ai/model_fetch.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
+import { curlArgv } from '../../src/core/model_store/model_fetch.ts';
 import {
 	fetchPinnedHop,
 	isAddressRefusal,
@@ -108,7 +108,7 @@ const BOUNDED_BY: Record<string, { sites: number; how: string }> = {
 		sites: 3,
 		how: 'local site_builder daemon over a unix socket',
 	},
-	'src/core/ai/model_fetch.ts': {
+	'src/core/model_store/model_fetch.ts': {
 		sites: 1,
 		how: 'multi-GB weights: IDLE bound on both transports, bytes hashed against the sha256 pinned in model_pins.json (size pinned too) before the manifest records them',
 	},

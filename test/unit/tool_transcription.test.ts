@@ -1207,7 +1207,7 @@ describe('model actions are admin-gated and catalog-bound', () => {
 	});
 
 	test('verify_model judges a PINNED catalog model LOCALLY: wrong bytes → damaged + quarantined (no network)', async () => {
-		// P1-25: the catalog model has a repo pin (src/core/ai/model_pins.json), so
+		// P1-25: the catalog model has a repo pin (src/core/model_store/model_pins.json), so
 		// verification is a sha256 against it — no hub HEAD, nothing leaves the box.
 		// Both files are pinned (config + the dtype's fp16 encoder) and both carry
 		// bytes that are NOT the pinned ones — a plausible header is not a verdict.
@@ -1362,7 +1362,7 @@ describe('backgroundRepairModel — deletes only what fails, restores only what 
 				writeFileSync(path, file.endsWith('.onnx') ? ONNX : '{"restored":true}');
 			}
 			return { ok: true, files, skipped: [], errors: [] };
-		}) as unknown as typeof import('../../src/core/ai/model_fetch.ts').downloadModel;
+		}) as unknown as typeof import('../../src/core/model_store/model_fetch.ts').downloadModel;
 		return { asked, download };
 	}
 

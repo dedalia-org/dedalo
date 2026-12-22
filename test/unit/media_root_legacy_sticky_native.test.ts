@@ -37,10 +37,11 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { privateDir, projectRoot } from '../../src/config/env.ts';
-import {
-	legacyAwareDefaultDir,
-	recordLegacyAwareDefaultDir,
-} from '../../src/config/legacy_dir_default.ts';
+import { legacyAwareDefaultDir } from '../../src/config/legacy_dir_default.ts';
+import { __test as legacyDirStickyTest } from '../../src/core/install/legacy_dir_sticky.ts';
+
+const { recordLegacyAwareDefaultDir } = legacyDirStickyTest;
+
 import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';

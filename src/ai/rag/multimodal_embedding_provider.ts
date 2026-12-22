@@ -22,7 +22,7 @@
  * No module-global mutable state: construct one provider and inject it.
  */
 
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { trimEndChars } from '../../config/linear_text.ts';
 import { DEFAULT_MULTIMODAL_MODEL } from '../api/settings.ts';
 import { type EndpointEgress, endpointEgress } from '../egress_decision.ts';
 import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';

@@ -36,7 +36,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DedaloError } from '../errors/index.ts';
-import { SHA256_HEX } from './model_integrity.ts';
+import { SHA256_HEX } from '../files/integrity.ts';
 
 /** The pin of one file: what its bytes must hash to, and how many there are. */
 export interface FilePin {

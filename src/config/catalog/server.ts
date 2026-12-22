@@ -134,7 +134,7 @@ the client from the installation tree as before. Never set in a pre-swap boot ch
 	DEDALO_WRITABLE_ROOTS_MANIFEST: {
 		// Written into the server's systemd drop-in by the production installer
 		// (src/core/install/host/systemd/render.ts serverDropin); read at boot by
-		// src/config/writable_roots.ts, never set by hand.
+		// src/core/install/writable_roots.ts, never set by hand.
 		type: 'string',
 		scope: 'environment',
 		default: undefined,

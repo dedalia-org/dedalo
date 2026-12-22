@@ -20,11 +20,11 @@
  * entry (`emptyIsUnset`) rather than left to whichever reader happened to be called.
  */
 
-import { trimEndChars } from '../core/concepts/linear_text.ts';
 import { CONFIG_CATALOG, catalogEntry } from './catalog/index.ts';
 import type { CatalogEntry, ComputedDefault } from './catalog_types.ts';
 import { readEnv, requireEnv } from './env.ts';
 import { UNCONFIGURED } from './install_state.ts';
+import { trimEndChars } from './linear_text.ts';
 
 /**
  * Does an empty value mean "unset"?

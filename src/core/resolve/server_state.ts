@@ -10,6 +10,7 @@
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
+import { type LegacyDirDecision, legacyDirStateFilePath } from '../../config/legacy_dir_default.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeFileDurably } from '../files/durable.ts';
 
@@ -233,6 +234,15 @@ export function getServerState(): ServerState {
 	return { ...DEFAULT_STATE, ...stored };
 }
 
+/** The file's current permission mode, or 0o644 on its first write. */
+function stateFileMode(path: string): number {
+	try {
+		return statSync(path).mode & 0o777;
+	} catch {
+		return 0o644;
+	}
+}
+
 /**
  * ATOMIC AND DURABLE (core/files/durable.ts writeFileDurably: sibling temp →
  * fsync → rename → directory fsync): a reader, or a boot after a crash, sees the
@@ -243,12 +253,50 @@ export function setServerState(patch: Partial<ServerState>): ServerState {
 	const next = { ...getServerState(), ...patch };
 	const path = statePath();
 	mkdirSync(dirname(path), { recursive: true });
-	let mode = 0o644;
-	try {
-		mode = statSync(path).mode & 0o777;
-	} catch {
-		// first write
-	}
-	writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode });
+	writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode: stateFileMode(path) });
 	return next;
+}
+
+/**
+ * Read `path` as a JSON object to merge into: `{}` on ENOENT, `null` when the
+ * file exists but is unreadable or not a JSON object (left untouched).
+ */
+function readStateObjectForMerge(path: string): Record<string, unknown> | null {
+	const raw = readStateText(path);
+	if (raw === null) return {};
+	if (raw instanceof Error) return null;
+	const parsed = parseStateText(raw);
+	return typeof parsed === 'string' || parsed instanceof Error
+		? null
+		: (parsed as Record<string, unknown>);
+}
+
+/**
+ * Record one legacy-dir sticky decision durably into `ts_state.json`
+ * (`legacy_dir_fallback`), reusing this module's single-writer path so
+ * existing keys and the file mode survive. An unreadable or non-object state
+ * file is left untouched (the server reads it fail-closed): the decision holds
+ * for this process and is re-derived at the next boot.
+ */
+export function recordLegacyDirDecision(key: string, decision: LegacyDirDecision): void {
+	const path = legacyDirStateFilePath();
+	try {
+		const state = readStateObjectForMerge(path);
+		if (state === null) {
+			console.warn(
+				`[config] the ${key} legacy-dir decision ('${decision}') was NOT recorded: '${path}' exists but is not a readable state object — it is left untouched (the server reads it fail-closed); the decision holds for this process and is re-derived at next boot.`,
+			);
+			return;
+		}
+		const previous = (state.legacy_dir_fallback ?? {}) as Record<string, LegacyDirDecision>;
+		state.legacy_dir_fallback = { ...previous, [key]: decision };
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
+			mode: stateFileMode(path),
+		});
+	} catch (error) {
+		console.warn(
+			`[config] could not record the ${key} legacy-dir decision ('${decision}') in '${path}' (${(error as Error).message}) — the decision holds for this process but will be re-derived at next boot.`,
+		);
+	}
 }

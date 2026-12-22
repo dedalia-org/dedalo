@@ -33,8 +33,8 @@
  */
 
 import { isIP } from 'node:net';
+import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
-import { trimEndChars } from '../concepts/linear_text.ts';
 import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
 import {
 	extractRfc6052Ipv4,

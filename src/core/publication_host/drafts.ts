@@ -80,12 +80,12 @@ import {
 	type Sibling,
 	siblingRefusals,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
+import { trimChars, trimEndChars } from '../../config/linear_text.ts';
 import {
 	publicationHostCommand,
 	UNITS_REFRESH_RECIPE,
 } from '../../config/units_refresh_command.ts';
 import { expectJsonObject, isJsonObject } from '../concepts/guards.ts';
-import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import {
 	JsonFileError,
 	readPrivateJsonTextSync,

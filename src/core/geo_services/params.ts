@@ -101,7 +101,7 @@ export function withoutTrailingFractionZeros(text: string): string {
 	const dot = text.lastIndexOf('.');
 	const fraction = text.slice(dot + 1);
 	if (dot === -1 || !/^[0-9]*$/.test(fraction) || !fraction.endsWith('0')) return text;
-	// A local loop, not concepts/linear_text: this module imports nothing outside geo services.
+	// A local loop, not config/linear_text: this module imports nothing outside geo services.
 	let end = text.length;
 	while (text.charAt(end - 1) === '0') end -= 1;
 	const trimmed = text.slice(0, end);

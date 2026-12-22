@@ -20,10 +20,10 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { trimChars, trimEndChars } from '../../src/config/linear_text.ts';
 import { markdownLinksToText } from '../../src/config/render.ts';
 import { isArchiveDamage, isHostBoundFailure } from '../../src/core/area_maintenance/backup.ts';
 import { tipoTld } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
-import { trimChars, trimEndChars } from '../../src/core/concepts/linear_text.ts';
 import { indexSwapPlan } from '../../src/core/db/db_assets.ts';
 import {
 	isTransactionControlStatement,

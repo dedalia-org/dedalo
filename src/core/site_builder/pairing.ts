@@ -63,7 +63,7 @@
 import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import type { SiteBuilderConfig } from '../../config/config.ts';
-import { trimEndChars } from '../concepts/linear_text.ts';
+import { trimEndChars } from '../../config/linear_text.ts';
 
 /**
  * THE DOMAIN-SEPARATION PREFIX. Byte-identical to the daemon's constant of the same name.

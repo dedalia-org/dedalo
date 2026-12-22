@@ -22,7 +22,7 @@ import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
-import { trimEndChars } from '../../concepts/linear_text.ts';
+import { trimEndChars } from '../../../config/linear_text.ts';
 import { MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';

@@ -11,7 +11,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateDir } from '../../src/config/env.ts';
-import { configuredWritablePaths } from '../../src/config/writable_roots.ts';
+import { configuredWritablePaths } from '../../src/core/install/writable_roots.ts';
 import { resolveLogPath } from '../../src/core/update/engine.ts';
 import { updateLogPath } from '../../src/core/update/update_log_path.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';

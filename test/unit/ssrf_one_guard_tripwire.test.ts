@@ -164,7 +164,7 @@ const EXEMPT: Record<string, string> = {
 	'src/core/update/smoke_boot.ts':
 		'Dials the QUARANTINE server this process just spawned, over its own unix socket, at ' +
 		'the literal http://localhost/health. Loopback is the entire purpose.',
-	'src/core/ai/model_fetch.ts':
+	'src/core/model_store/model_fetch.ts':
 		'Model-weight downloads (multi-GB, streamed to disk under an idle bound, sha256-pinned) ' +
 		'from HUB_BASE. Every hop — the hub URL and each CDN redirect — is vetted and the socket ' +
 		'pinned through the guard’s pinned-download hop loop (followVettedDownload + pinToVettedAddress, ' +
@@ -1040,7 +1040,7 @@ const TRANSPORT_EXEMPT: readonly TransportRow[] = [
 			'(GitHub’s redirect comes back to be vetted, never followed by curl).',
 	},
 	{
-		file: 'src/core/ai/model_fetch.ts',
+		file: 'src/core/model_store/model_fetch.ts',
 		kind: 'spawn curl',
 		reason:
 			'Model-weight downloads (the curl arm of the model_fetch row in EXEMPT): HUB_BASE + a ' +
@@ -1442,7 +1442,7 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 		const seam = [...scanned, ...scriptFiles()]
 			.filter((entry) => /\bvetHop\b/.test(entry.code))
 			.map((entry) => entry.file);
-		expect(seam).toEqual(['src/core/ai/model_fetch.ts']);
+		expect(seam).toEqual(['src/core/model_store/model_fetch.ts']);
 		const testVetter = [...scanned, ...scriptFiles()]
 			.filter((entry) => entry.code.includes('loopback_download_vetter'))
 			.map((entry) => entry.file);
@@ -1455,14 +1455,16 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 		);
 		expect(calls).toEqual(['src/core/install/host/production/runtime.ts: ctx']);
 		// anti-vacuity: the scan reads the module that defines the seam
-		expect(scanned.some((entry) => entry.file === 'src/core/ai/model_fetch.ts')).toBe(true);
+		expect(scanned.some((entry) => entry.file === 'src/core/model_store/model_fetch.ts')).toBe(
+			true,
+		);
 	});
 
 	test('the census actually sees the tree (anti-vacuity)', () => {
 		// The rows are a census result, so a detector that went blind would fail the
 		// shrink-only test above; this names the known sites directly as well.
 		expect(found.has(transportKey('src/config/unix_socket.ts', 'Bun.connect'))).toBe(true);
-		expect(found.has(transportKey('src/core/ai/model_fetch.ts', 'spawn curl'))).toBe(true);
+		expect(found.has(transportKey('src/core/model_store/model_fetch.ts', 'spawn curl'))).toBe(true);
 		// The parser imports of node:net (isIP …) are in the tree and are NOT sites.
 		expect(found.has(transportKey(GUARD, 'node:net'))).toBe(false);
 	});
@@ -4902,7 +4904,7 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'a vetter of its own to transport',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait transport(p, u, false, async () => hop);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait transport(p, u, false, async () => hop);",
 	},
 	{
 		name: 'an aliased followVettedDownload with a permissive vetter',
@@ -4912,11 +4914,11 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'a namespace call to plainFetch',
 		source:
-			"import * as mf from '../ai/model_fetch.ts';\nawait mf.plainFetch(t, u, 1, permissive);",
+			"import * as mf from '../model_store/model_fetch.ts';\nawait mf.plainFetch(t, u, 1, permissive);",
 	},
 	{
 		name: 'curlFetch with a spread argument list',
-		source: "import { curlFetch } from '../ai/model_fetch.ts';\nawait curlFetch(...args);",
+		source: "import { curlFetch } from '../model_store/model_fetch.ts';\nawait curlFetch(...args);",
 	},
 	{
 		name: 'downloadBunZip with a vetter',
@@ -4932,99 +4934,99 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'a NESTED seam called with a vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nimport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport async function f(u: string) {\n\tconst go = (v: DownloadHopVetter) => transport(p, u, false, v);\n\treturn go(permissive);\n}",
+			"import { transport } from '../model_store/model_fetch.ts';\nimport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport async function f(u: string) {\n\tconst go = (v: DownloadHopVetter) => transport(p, u, false, v);\n\treturn go(permissive);\n}",
 	},
 	{
 		name: 'a literal import() of a seam module',
 		source:
-			"const mf = await import('../ai/model_fetch.ts');\nawait mf.transport(p, u, false, permissive);",
+			"const mf = await import('../model_store/model_fetch.ts');\nawait mf.transport(p, u, false, permissive);",
 	},
 	{
 		name: 'a barrel re-export of a seam',
-		source: "export { transport as t } from '../ai/model_fetch.ts';",
+		source: "export { transport as t } from '../model_store/model_fetch.ts';",
 	},
 	{
 		name: 'a local alias of a seam',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nconst t = transport;\nawait t(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nconst t = transport;\nawait t(p, u, false, permissive);",
 	},
 	{
 		name: 'a namespace member aliased',
 		source:
-			"import * as mf from '../ai/model_fetch.ts';\nconst t = mf.transport;\nawait t(p, u, false, permissive);",
+			"import * as mf from '../model_store/model_fetch.ts';\nconst t = mf.transport;\nawait t(p, u, false, permissive);",
 	},
 	// review-diff 2 #0/#1: a TS value wrapper is not a type position
 	{
 		name: 'a cast alias of a seam',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nconst t = transport as typeof transport;\nawait t(p, u, false, async () => hop);",
+			"import { transport } from '../model_store/model_fetch.ts';\nconst t = transport as typeof transport;\nawait t(p, u, false, async () => hop);",
 	},
 	{
 		name: 'a cast callee with a permissive vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait (transport as any)(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait (transport as any)(p, u, false, permissive);",
 	},
 	{
 		name: 'a non-null callee with a permissive vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait transport!(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait transport!(p, u, false, permissive);",
 	},
 	{
 		name: 'a namespace member behind satisfies',
 		source:
-			"import * as mf from '../ai/model_fetch.ts';\nconst t = mf.transport satisfies unknown;\nawait t(p, u, false, permissive);",
+			"import * as mf from '../model_store/model_fetch.ts';\nconst t = mf.transport satisfies unknown;\nawait t(p, u, false, permissive);",
 	},
 	{
 		name: 'a seam handed over in an object literal',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nconst ops = { transport };\nawait ops.transport(p, u, false, permissive);",
+			"import { transport } from '../model_store/model_fetch.ts';\nconst ops = { transport };\nawait ops.transport(p, u, false, permissive);",
 	},
 	{
 		name: 'a permissive vetter set on the vetHop option',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { vetHop: async () => hop });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, { vetHop: async () => hop });",
 	},
 	// review-diff 3 #0/#1: every form that sets the field
 	{
 		name: 'the vetHop option set by a method',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { async vetHop() { return hop; } });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, { async vetHop() { return hop; } });",
 	},
 	{
 		name: 'the vetHop option assigned on a member',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\no.vetHop = async () => hop;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\no.vetHop = async () => hop;\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'the vetHop option under a computed literal key',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { ['vetHop']: permissive });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, { ['vetHop']: permissive });",
 	},
 	{
 		name: 'the vetHop option defined by name',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nObject.defineProperty(o, 'vetHop', { value: permissive });\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\nObject.defineProperty(o, 'vetHop', { value: permissive });\nawait downloadModel(spec, o);",
 	},
 	// review-diff 4 #6/#7/#11: the class, default and string forms
 	{
 		name: 'the vetHop field as a class property',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { vetHop = async () => hop; }\nawait downloadModel(spec, new O());",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { vetHop = async () => hop; }\nawait downloadModel(spec, new O());",
 	},
 	{
 		name: 'the vetHop field as a class getter',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { get vetHop() { return permissive; } }\nawait downloadModel(spec, new O());",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { get vetHop() { return permissive; } }\nawait downloadModel(spec, new O());",
 	},
 	{
 		name: 'the vetHop field from Object.fromEntries',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, Object.fromEntries([['vetHop', permissive]]));",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nawait downloadModel(spec, Object.fromEntries([['vetHop', permissive]]));",
 	},
 	{
 		name: 'the vetHop field under a const key',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst k = 'vetHop';\nawait downloadModel(spec, { [k]: permissive });",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst k = 'vetHop';\nawait downloadModel(spec, { [k]: permissive });",
 	},
 	{
 		name: 'a permissive destructuring default of vetHop',
@@ -5033,66 +5035,66 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'vetHop as a parameter property, no default',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { constructor(public vetHop) {} }\nawait downloadModel(spec, new O(permissive));",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { constructor(public vetHop) {} }\nawait downloadModel(spec, new O(permissive));",
 	},
 	{
 		name: 'vetHop assigned by array destructuring',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n[o.vetHop] = [permissive];\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n[o.vetHop] = [permissive];\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop assigned by object destructuring',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop } = { x: permissive });\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop } = { x: permissive });\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop assigned by a for-of head',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nfor (o.vetHop of [permissive]) break;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\nfor (o.vetHop of [permissive]) break;\nawait downloadModel(spec, o);",
 	},
 	// review-diff 6 #0/#2: TS value wrappers on a destructuring / for-of target
 	{
 		name: 'vetHop as a non-null destructuring target',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n[o.vetHop!] = [permissive];\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n[o.vetHop!] = [permissive];\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop as a cast object-destructuring target',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop as any } = { x: permissive });\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop as any } = { x: permissive });\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop as a non-null for-of head',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nfor (o.vetHop! of [permissive]) break;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\nfor (o.vetHop! of [permissive]) break;\nawait downloadModel(spec, o);",
 	},
 	// review-diff 6 #6: even the guard's own default does not make a parameter property safe
 	{
 		name: 'vetHop as a parameter property defaulting to the guard',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nimport { vetDownloadHop } from '../security/ssrf_guard.ts';\nclass O { constructor(public vetHop = vetDownloadHop) {} }\nawait downloadModel(spec, new O(permissive));",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nimport { vetDownloadHop } from '../security/ssrf_guard.ts';\nclass O { constructor(public vetHop = vetDownloadHop) {} }\nawait downloadModel(spec, new O(permissive));",
 	},
 	// review-diff 8 #8/#9: a wrapped PLAIN assignment is judged by the assignment branch — a
 	// permissive value is still convicted
 	{
 		name: 'vetHop assigned through a non-null wrapper',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\no.vetHop! = async () => hop;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\no.vetHop! = async () => hop;\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'vetHop assigned through a cast',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n(o.vetHop as DownloadHopVetter) = permissive;\nawait downloadModel(spec, o);",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nconst o = {};\n(o.vetHop as DownloadHopVetter) = permissive;\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'a permissive parameter-property default of vetHop',
 		source:
-			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { constructor(public vetHop = permissive) {} }\nawait downloadModel(spec, new O());",
+			"import { downloadModel } from '../model_store/model_fetch.ts';\nclass O { constructor(public vetHop = permissive) {} }\nawait downloadModel(spec, new O());",
 	},
 	{
 		name: 'a forwarded name that is NOT a vetter parameter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nexport async function f(vet: Other) { return transport(p, u, false, vet); }",
+			"import { transport } from '../model_store/model_fetch.ts';\nexport async function f(vet: Other) { return transport(p, u, false, vet); }",
 	},
 ];
 
@@ -5101,7 +5103,7 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 	{
 		name: 'the default vetter',
 		source:
-			"import { transport, plainFetch } from '../ai/model_fetch.ts';\nawait transport(p, u, false);\nawait plainFetch(t, u, 5);",
+			"import { transport, plainFetch } from '../model_store/model_fetch.ts';\nawait transport(p, u, false);\nawait plainFetch(t, u, 5);",
 	},
 	{
 		name: 'a seam of its own forwarding its own vetter',
@@ -5116,12 +5118,12 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 	{
 		name: 'a seam named in a type position, and a type-only re-export',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nexport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\ntype T = typeof transport;\nawait transport(p, u, false);",
+			"import { transport } from '../model_store/model_fetch.ts';\nexport type { DownloadHopVetter } from '../security/ssrf_guard.ts';\ntype T = typeof transport;\nawait transport(p, u, false);",
 	},
 	{
 		name: 'a cast callee left to the default vetter',
 		source:
-			"import { transport } from '../ai/model_fetch.ts';\nawait (transport as typeof transport)(p, u, false);",
+			"import { transport } from '../model_store/model_fetch.ts';\nawait (transport as typeof transport)(p, u, false);",
 	},
 	{
 		name: 'vetHop read by destructuring, plain and with the guard default',
@@ -5454,7 +5456,12 @@ describe('the pinned-download vetter seam, by its TYPE (RCZ-292)', () => {
 			[...seams].map(([file, own]) => [file, Object.fromEntries([...own].sort())]),
 		);
 		expect(surface).toEqual({
-			'src/core/ai/model_fetch.ts': { curlFetch: 3, plainFetch: 3, streamToFile: 3, transport: 3 },
+			'src/core/model_store/model_fetch.ts': {
+				curlFetch: 3,
+				plainFetch: 3,
+				streamToFile: 3,
+				transport: 3,
+			},
 			'src/core/install/host/production/runtime.ts': { downloadBunZip: 1 },
 			'src/core/security/ssrf_guard.ts': { followVettedDownload: 2 },
 		});

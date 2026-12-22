@@ -29,9 +29,9 @@
 
 import { closeSync, constants, openSync } from 'node:fs';
 import { readEnv } from '../../config/env.ts';
-import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
 import { readBoundedSync } from '../files/bounded_read.ts';
 import { INSTANCE_PATTERN } from '../install/instance_name.ts';
+import { parseWritableRootsManifest } from '../install/writable_roots.ts';
 import { expectedApacheRuleHash, expectedNginxRuleHashes } from './protection.ts';
 
 /** Where the copy script puts each instance's copies (install/host/web/nginx.ts nginxRulesDir). */

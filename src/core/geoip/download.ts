@@ -36,7 +36,7 @@
  * a `<mmdb>.sha256` sidecar at download, `verifyCountryDb` re-hashes before
  * `loadReader`, and a mismatch quarantines the pair and treats the cache as
  * absent (re-download). The digest helpers are the artifact-integrity leaf
- * `core/ai/model_integrity.ts` (node-only imports; no ai/ graph comes with it).
+ * `core/files/integrity.ts` (node-only imports; no model_store/ graph comes with it).
  */
 
 import { randomUUID } from 'node:crypto';
@@ -56,7 +56,7 @@ import { writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { readEnv } from '../../config/env.ts';
-import { quarantineFile, SHA256_HEX, sha256File } from '../ai/model_integrity.ts';
+import { quarantineFile, SHA256_HEX, sha256File } from '../files/integrity.ts';
 
 const DOWNLOAD_TIMEOUT_MS = 600_000; // total per-file deadline
 const DOWNLOAD_STALL_TIMEOUT_MS = 60_000; // per-read idle guard

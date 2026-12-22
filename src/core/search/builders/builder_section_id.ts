@@ -10,7 +10,7 @@
  * (RCD-38, int4Comparison).
  */
 
-import { trimLeadingZerosBeforeDigit } from '../../concepts/linear_text.ts';
+import { trimLeadingZerosBeforeDigit } from '../../../config/linear_text.ts';
 import { INT4_MAX } from '../../concepts/section_id.ts';
 import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
 import type { BuilderContext, BuilderResult, Classified, Fragment } from './types.ts';

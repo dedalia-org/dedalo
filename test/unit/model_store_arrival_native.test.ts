@@ -26,15 +26,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { downloadModel } from '../../src/core/ai/model_fetch.ts';
-import {
-	forgetVerdict,
-	QUARANTINE_DIR,
-	verifiedDigest,
-} from '../../src/core/ai/model_integrity.ts';
-import { recordFileComplete } from '../../src/core/ai/model_manifest.ts';
-import { type PinTable, readPinTable } from '../../src/core/ai/model_pins.ts';
-import { AI_MODEL_URL_PREFIX, serveModelRequest } from '../../src/core/ai/model_store.ts';
+import { QUARANTINE_DIR } from '../../src/core/files/integrity.ts';
+import { downloadModel } from '../../src/core/model_store/model_fetch.ts';
+import { forgetVerdict, verifiedDigest } from '../../src/core/model_store/model_integrity.ts';
+import { recordFileComplete } from '../../src/core/model_store/model_manifest.ts';
+import { type PinTable, readPinTable } from '../../src/core/model_store/model_pins.ts';
+import { AI_MODEL_URL_PREFIX, serveModelRequest } from '../../src/core/model_store/model_store.ts';
 import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
 
 const sha256 = (bytes: string | Uint8Array): string =>

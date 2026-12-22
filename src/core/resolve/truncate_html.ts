@@ -21,7 +21,7 @@
  * scan below stays bounded by MAX_SCAN_CHARS.
  */
 
-import { isRegexWhitespace, trimEndRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { stripTags } from './html_text.ts';
 
 // ---------------------------------------------------------------------------

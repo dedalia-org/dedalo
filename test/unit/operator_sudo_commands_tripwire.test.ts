@@ -40,11 +40,6 @@ import { dirname, join, normalize, relative } from 'node:path';
 import { parse } from '@babel/parser';
 import { notFinishedSentence, notInstalledSentence } from '../../src/config/install_state.ts';
 import { BOOTSTRAP_RULE, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
-import {
-	type ConfiguredWritablePath,
-	pathUnderRoot,
-	writableRootsRefusal,
-} from '../../src/config/writable_roots.ts';
 import { accessModeNotes } from '../../src/core/area_maintenance/widgets/media_control.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
 import { PRODUCTION_NOT_ROOT_SENTENCE } from '../../src/core/install/host/host_executor.ts';
@@ -70,6 +65,11 @@ import {
 import { PRODUCTION_PRIVILEGE_DETAIL } from '../../src/core/install/probes.ts';
 import { sameAsCommand } from '../../src/core/install/screen_model.ts';
 import { DONE_TEXT, NOTICE_TEXT } from '../../src/core/install/screen_text.ts';
+import {
+	type ConfiguredWritablePath,
+	pathUnderRoot,
+	writableRootsRefusal,
+} from '../../src/core/install/writable_roots.ts';
 import { oneMachineInstall, type PanelDraft } from '../../src/core/publication_host/drafts.ts';
 import type { HostUnitsState } from '../../src/core/update/run/host_units.ts';
 import { readHostUnitsState } from '../../src/core/update/run/host_units.ts';
@@ -2281,11 +2281,11 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 		'scripts/install_main.ts › keptAnswers › sameAsCommand#1': 'wrapper',
 		'src/config/install_state.ts › notFinishedSentence › bootstrapMention#1': 'text',
 		'src/config/install_state.ts › notInstalledSentence › bootstrapMention#1': 'text',
-		'src/config/writable_roots.ts › movedSentence › refreshOf#1': 'text',
-		'src/config/writable_roots.ts › refreshOf › unitsRefreshClause#1': 'wrapper',
-		'src/config/writable_roots.ts › remedySentence › refreshOf#1': 'text',
-		'src/config/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#1': 'text',
-		'src/config/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#2': 'text',
+		'src/core/install/writable_roots.ts › movedSentence › refreshOf#1': 'text',
+		'src/core/install/writable_roots.ts › refreshOf › unitsRefreshClause#1': 'wrapper',
+		'src/core/install/writable_roots.ts › remedySentence › refreshOf#1': 'text',
+		'src/core/install/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#1': 'text',
+		'src/core/install/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#2': 'text',
 		'src/core/install/host/host_executor.ts › PRODUCTION_NOT_ROOT_SENTENCE › bootstrapMention#1':
 			'text',
 		'src/core/install/host/host_executor.ts › hostCommand › routeInstallerCommand#1': 'wrapper',

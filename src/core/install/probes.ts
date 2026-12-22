@@ -19,8 +19,8 @@
 
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { bootstrapMention } from '../../config/units_refresh_command.ts';
-import { trimEndRegexWhitespace } from '../concepts/linear_text.ts';
 import type { TargetDatabaseState } from './db_restore.ts';
 import type { CatalogProbeResult } from './front_end.ts';
 import { type FirewallFacts, firewallVerdict } from './host/firewall.ts';

@@ -278,7 +278,7 @@ export const selected_browser_options = (self) => {
 /**
  * MODEL_DTYPES
  * The quantisations a catalogue model can run at: its `dtypes` list when it declares one
- * (each must be pinned in src/core/ai/model_pins.json), else its single `dtype`.
+ * (each must be pinned in src/core/model_store/model_pins.json), else its single `dtype`.
  * @param {Object|null|undefined} model - a browser_transformer.models entry
  * @returns {string[]}
  */

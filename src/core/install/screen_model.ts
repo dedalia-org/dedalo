@@ -35,7 +35,7 @@
  */
 
 import { check_password } from '../../../client/dedalo/core/component_password/js/password_policy.js';
-import { trimChars } from '../concepts/linear_text.ts';
+import { trimChars } from '../../config/linear_text.ts';
 import masterLabels from '../labels/master.json';
 import { identifiableOrigin } from '../resolve/public_reach_rule.ts';
 import { devTrustReviewText } from './dev_certificate.ts';

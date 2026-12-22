@@ -51,8 +51,8 @@
  * a bare identifier.
  */
 
+import { trimEndChars } from '../../config/linear_text.ts';
 import { isJsonObject } from '../../core/concepts/guards.ts';
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
 import { getAlpha2FromCode } from '../../core/resolve/lang_names.ts';
 import type {
 	ExternalRecordRequestContext,

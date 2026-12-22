@@ -23,7 +23,7 @@ import {
 	isRegexWhitespace,
 	trailingRunStart,
 	trimEndRegexWhitespace,
-} from '../../concepts/linear_text.ts';
+} from '../../../config/linear_text.ts';
 
 /** What the host firewall reported (facts.ts gathers it; read-only commands). */
 export type FirewallFacts =

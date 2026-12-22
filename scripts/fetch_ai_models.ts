@@ -35,9 +35,9 @@
 
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { downloadModel } from '../src/core/ai/model_fetch.ts';
-import { pinnedRevision } from '../src/core/ai/model_pins.ts';
-import { modelStoreRoot } from '../src/core/ai/model_store.ts';
+import { downloadModel } from '../src/core/model_store/model_fetch.ts';
+import { pinnedRevision } from '../src/core/model_store/model_pins.ts';
+import { modelStoreRoot } from '../src/core/model_store/model_store.ts';
 import {
 	allFetchTargets,
 	commonFilesFor,
@@ -67,7 +67,7 @@ function usage(): void {
 real run would refuse). An unknown option is refused.
 
 Every model is fetched at the immutable hub revision pinned in
-src/core/ai/model_pins.json and verified by sha256 before it counts as
+src/core/model_store/model_pins.json and verified by sha256 before it counts as
 installed; a model without a pin is refused (pin it first:
 bun run scripts/pin_ai_models.ts --model <id> --reason "<why>").
 `);
@@ -109,7 +109,7 @@ function fetchTarget(modelId: string): ReturnType<typeof readCatalog>[number] {
 	}
 	if (pinnedRevision(model.id) === null) {
 		throw new Error(
-			`${modelId} has no pin in src/core/ai/model_pins.json — pin it first: bun run scripts/pin_ai_models.ts --model ${modelId} --reason "<why>"`,
+			`${modelId} has no pin in src/core/model_store/model_pins.json — pin it first: bun run scripts/pin_ai_models.ts --model ${modelId} --reason "<why>"`,
 		);
 	}
 	return model;
@@ -120,7 +120,7 @@ async function fetchModel(modelId: string, store: string): Promise<void> {
 
 	const model = fetchTarget(modelId);
 
-	// The SAME downloader the admin UI action uses (src/core/ai/model_fetch.ts) —
+	// The SAME downloader the admin UI action uses (src/core/model_store/model_fetch.ts) —
 	// two download paths would drift on the file list or the quantisation.
 	const report = await downloadModel(model.id, model.dtype, {
 		store,

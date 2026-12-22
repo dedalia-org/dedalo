@@ -13,8 +13,8 @@
  * render). Usage is discovered from the response, never hard-coded.
  */
 
+import { trimChars } from '../../config/linear_text.ts';
 import { isObjectLike } from '../../core/concepts/guards.ts';
-import { trimChars } from '../../core/concepts/linear_text.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { readProviderJson } from '../provider_body.ts';
 import { billedTokensOf, utf8TokenCeiling } from '../usage_tokens.ts';

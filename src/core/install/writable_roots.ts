@@ -34,12 +34,12 @@
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import { isJsonObject } from '../core/concepts/guards.ts';
-import { INSTANCE_PATTERN } from '../core/install/instance_name.ts';
-import { RUNTIME_PATH_CENSUS } from '../core/install/runtime_paths.ts';
-import { projectRoot, readEnv } from './env.ts';
-import { NOT_INSTALLED_EXIT_CODE } from './install_state.ts';
-import { unitsRefreshClause } from './units_refresh_command.ts';
+import { projectRoot, readEnv } from '../../config/env.ts';
+import { NOT_INSTALLED_EXIT_CODE } from '../../config/install_state.ts';
+import { unitsRefreshClause } from '../../config/units_refresh_command.ts';
+import { isJsonObject } from '../concepts/guards.ts';
+import { INSTANCE_PATTERN } from './instance_name.ts';
+import { RUNTIME_PATH_CENSUS } from './runtime_paths.ts';
 
 /** The `--instance` of a refusal that cannot tell the instance (the manifest unreadable): the operator's to give. */
 const UNNAMED = '<i>';

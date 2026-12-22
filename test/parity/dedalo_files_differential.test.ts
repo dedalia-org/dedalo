@@ -84,7 +84,7 @@ function isToolAssistantEntry(entry: ManifestEntry): boolean {
  *    (engineering/IDENTIFY_SPEC.md), TS-native with no PHP twin.
  *  - ai_models maintenance widget
  *    (WC-2026-08-13-maintenance-ai-models-widget) — the display-only panel over
- *    the native local AI model store (src/core/ai/), which has no PHP peer.
+ *    the native local AI model store (src/core/model_store/), which has no PHP peer.
  *  - serve_ontology maintenance widget
  *    (WC-2026-09-28-maintenance-serve-ontology-widget) — the provider-side
  *    readout split out of update_ontology.

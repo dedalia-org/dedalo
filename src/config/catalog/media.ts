@@ -4,9 +4,9 @@
  * GENERATED SCAFFOLD (probe_emit_catalog.ts). Hand-edit from here on.
  */
 
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
 import type { CatalogEntry, CatalogGet } from '../catalog_types.ts';
 import { legacyAwareDefaultDir } from '../legacy_dir_default.ts';
+import { trimEndChars } from '../linear_text.ts';
 
 /**
  * A malformed DEDALO_MEDIA_WEB_BASE. Its own class, not a DedaloError:

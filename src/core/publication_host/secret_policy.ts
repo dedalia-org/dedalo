@@ -31,7 +31,7 @@
  * bytes.
  */
 
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { skipWhile } from '../install/text_scan.ts';
 
 /**

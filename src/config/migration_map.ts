@@ -29,9 +29,9 @@
  * migration runs on.
  */
 
-import { trimEndChars } from '../core/concepts/linear_text.ts';
 import { EXCLUDED_ELEMENTS_LOCATION, parseElementTipoList } from './element_tipo_list.ts';
 import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS } from './env.ts';
+import { trimEndChars } from './linear_text.ts';
 
 export type MigrationClass = 'SAME' | 'ALIAS' | 'RENAMED' | 'RESHAPED' | 'DROPPED' | 'TOOL_CONFIG';
 

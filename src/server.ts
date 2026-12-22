@@ -34,10 +34,8 @@ import { extname, join, resolve, sep } from 'node:path';
 import { Glob } from 'bun';
 import { startOnlineMigrations, stopOnlineMigrations } from '../install/db/migrate.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
-import { config, recordOntologyDataIoDefault } from './config/config.ts';
+import { config } from './config/config.ts';
 import { projectRoot, readEnv } from './config/env.ts';
-import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
-import { serveModelRequest } from './core/ai/model_store.ts';
 import { incrementCounter, registerOpsGauge } from './core/api/counter_store.ts';
 import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
@@ -93,7 +91,12 @@ import {
 	refuseBootOnNonUtf8Database,
 	withEncodingRecheck,
 } from './core/install/database_encoding_boot.ts';
+import {
+	recordMediaRootDefault,
+	recordOntologyDataIoDefault,
+} from './core/install/legacy_dir_sticky.ts';
 import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
+import { refuseBootOutsideWritableRoots } from './core/install/writable_roots.ts';
 import { killActiveMediaSubprocesses } from './core/media/engine/spawn.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
 import {
@@ -110,6 +113,7 @@ import {
 	SVG_QUARANTINE_DISPOSITION,
 } from './core/media/svg_safety.ts';
 import { unconfiguredMediaProtectionNotice } from './core/media/unconfigured_notice.ts';
+import { serveModelRequest } from './core/model_store/model_store.ts';
 import { publicOrigin, publicOriginIsLocal } from './core/resolve/public_origin.ts';
 // S2-20 boot registration: loading the component registry registers the
 // ontology↔components model lookup (module-load side effect) BEFORE any request
@@ -2120,7 +2124,7 @@ export async function startServer() {
 	// module-level writer ran; this repeats it for a programmatic caller.)
 	refuseBootWhenNotInstalled();
 
-	// THE WRITABLE ROOTS (owner ruling C32, 2026-11-13 — src/config/writable_roots.ts):
+	// THE WRITABLE ROOTS (owner ruling C32, 2026-11-13 — src/core/install/writable_roots.ts):
 	// a production instance's unit runs ProtectSystem=strict, and its drop-in names
 	// the manifest of the roots it opened (DEDALO_WRITABLE_ROOTS_MANIFEST). Every
 	// path this engine is configured to write must lie under one of them, or the
@@ -2170,10 +2174,14 @@ export async function startServer() {
 	const clearBootMarker = bootMarker?.outcome === 'written' ? bootMarker.clear : () => undefined;
 	process.on('exit', clearBootMarker);
 
-	// Freeze ONTOLOGY_DATA_IO_DIR's legacy-vs-modern decision in ts_state.json — at
-	// BOOT, its sticky home, and not at config import, where an installer's machine
-	// preflight (pg_bin.ts) loads config and a refused install must write nothing.
-	if (!smokeBoot) recordOntologyDataIoDefault();
+	// Freeze MEDIA_PATH and ONTOLOGY_DATA_IO_DIR's legacy-vs-modern decisions in
+	// ts_state.json — at BOOT, their sticky home, and not at config import, where
+	// an installer's machine preflight (pg_bin.ts) loads config and a refused
+	// install must write nothing.
+	if (!smokeBoot) {
+		recordMediaRootDefault();
+		recordOntologyDataIoDefault();
+	}
 
 	// Serialize the core module-graph evaluation BEFORE anything can race it
 	// (see warmCoreModuleGraph). A failure here is fatal by design: exit

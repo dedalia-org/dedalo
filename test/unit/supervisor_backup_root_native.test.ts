@@ -26,7 +26,6 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projectRoot } from '../../src/config/env.ts';
-import { parseWritableRootsManifest } from '../../src/config/writable_roots.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import {
 	dropinStamp,
@@ -35,6 +34,7 @@ import {
 	writableRootsManifest,
 } from '../../src/core/install/host/systemd/render.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
+import { parseWritableRootsManifest } from '../../src/core/install/writable_roots.ts';
 import {
 	resolveBackupRootOrRefuse,
 	SWAP_LOCATION_REFUSALS,

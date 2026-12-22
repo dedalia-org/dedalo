@@ -21,7 +21,7 @@
  * pinned). One copy, so the picker in the browser, the seeder and the pin
  * census can never drift on which models exist or which quantisation they use.
  *
- * (The engine's own runtime read is `src/core/ai/model_catalog.ts`, from the
+ * (The engine's own runtime read is `src/core/model_store/model_catalog.ts`, from the
  * DATABASE — a live install's registered catalog. This one reads the FILES the
  * repo ships, which is what a script on an operator's machine and a hermetic
  * gate can see.)
@@ -29,14 +29,14 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { commonFilesFor as engineCommonFilesFor } from '../../src/core/ai/model_fetch.ts';
-import { type PinTable, readPinTable } from '../../src/core/ai/model_pins.ts';
+import { commonFilesFor as engineCommonFilesFor } from '../../src/core/model_store/model_fetch.ts';
+import { type PinTable, readPinTable } from '../../src/core/model_store/model_pins.ts';
 import {
 	type ModelDtype,
 	type ModelKind,
 	modelFiles,
 	withExternalData,
-} from '../../src/core/ai/model_store.ts';
+} from '../../src/core/model_store/model_store.ts';
 
 /** Which tool's catalogue an entry comes from. */
 export type CatalogTool = 'tool_transcription' | 'tool_lang';

@@ -36,8 +36,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node
 import { basename, join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { projectRoot } from '../../config/env.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import type { BackupVerdict } from '../area_maintenance/backup.ts';
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { reportIssue } from '../errors/report_issue.ts';
 import { reportDegraded } from '../errors/swallow.ts';

@@ -1,4 +1,4 @@
-import { trimEndChars } from '../../../../../../src/core/concepts/linear_text.ts';
+import { trimEndChars } from '../../../../../../src/config/linear_text.ts';
 import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import { harvestFetch } from '../../../../../../src/core/harvest/harvest.ts';
 import { looksBlocked } from '../../acquisition/block-signals.ts';

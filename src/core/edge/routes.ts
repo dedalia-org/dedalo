@@ -25,12 +25,12 @@
  */
 
 import { config } from '../../config/config.ts';
-import { AI_MODEL_URL_PREFIX } from '../ai/model_store.ts';
 import { LABELS_PATHS } from '../api/labels_resource.ts';
 import { HIERARCHY_EXPORT_URL_PREFIX } from '../area_maintenance/widgets/export_hierarchy.ts';
 import { CLIENT_LIB_URL_PREFIX } from '../client_libs/serving.ts';
 import { SEED_BUILD_URL_PREFIX } from '../install/seed_build_download.ts';
 import { STAGED_URL_PREFIX } from '../media/ingest/staged_files.ts';
+import { AI_MODEL_URL_PREFIX } from '../model_store/model_store.ts';
 import { CODE_RELEASE_URL_PREFIX } from '../update/code_serving.ts';
 import { EDGE_HTTP_READ_DOORS, type EdgeReadDoor } from './read_doors.ts';
 

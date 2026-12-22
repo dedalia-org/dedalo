@@ -65,7 +65,7 @@
   - **a manifest instance that is no instance name** → `host_units` state `manifest_unreadable`
     (`reason: its instance '<x>' is not an instance name`, said, no offer) — before: an offer
     carrying the `<i>` placeholder (a shell input redirection when pasted).
-  - **the root process's closure:** the verb no longer imports `src/config/writable_roots.ts`
+  - **the root process's closure:** the verb no longer imports `src/core/install/writable_roots.ts`
     (which loads `src/config/config.ts`): `pathUnderRoot` from the installer's own
     `host/systemd/render.ts`; `install_host_privilege_tripwire` runs the real `--refresh-units`
     entry under its module dump.

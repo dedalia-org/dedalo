@@ -70,7 +70,10 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { parse } from '@babel/parser';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { readEnv } from '../../src/config/env.ts';
-import { recordLegacyAwareDefaultDir } from '../../src/config/legacy_dir_default.ts';
+import { __test as legacyDirStickyTest } from '../../src/core/install/legacy_dir_sticky.ts';
+
+const { recordLegacyAwareDefaultDir } = legacyDirStickyTest;
+
 import {
 	type AstNode,
 	isNameOnly,
@@ -136,19 +139,12 @@ interface WriteDoor {
 
 /**
  * The fs-writing modules the catalog may REACH — as a boundary, through their
- * non-writing exports only. A config build that must record a decision does it
- * through a door's recording export, called from outside the catalog.
+ * non-writing exports only. EMPTY since Q2.8 (2026-12-22): `legacy_dir_default.ts`
+ * is now pure read-only and the sticky writer lives in `src/core/install/legacy_dir_sticky.ts`.
  */
-const WRITE_DOORS: Readonly<Record<string, WriteDoor>> = {
-	'src/config/legacy_dir_default.ts': {
-		reason:
-			'the sticky legacy-vs-modern directory decision: the catalog asks the pure question (legacyAwareDefaultDir) and the boot-time consumers in config.ts record it (recordLegacyAwareDefaultDir), so a later config build or the update-time census returns the same answer',
-		catalogMayImport: ['legacyAwareDefaultDir'],
-		recordingChain: ['recordStickyDecision', 'recordLegacyAwareDefaultDir'],
-	},
-};
+const WRITE_DOORS: Readonly<Record<string, WriteDoor>> = {};
 
-/** What leg C requires of every door: the durable primitive, and no fs write but mkdir. */
+/** What leg C checks when a door is registered: the durable primitive, and no fs write but mkdir. */
 const DOOR_DURABLE_WRITER = { module: 'src/core/files/durable.ts', name: 'writeFileDurably' };
 const DOOR_FS_WRITES_ALLOWED: ReadonlySet<string> = new Set(['mkdirSync']);
 
@@ -597,7 +593,14 @@ describe('config catalog purity: no filesystem write in src/config/catalog/**', 
 		}
 	});
 
-	test('C. every WRITE DOOR writes durably, only in its recording function, over a write-free closure', () => {
+	test('C. legacy_dir_default.ts is pure read-only (zero writes, zero WRITE_DOORS) and every registered door still obeys the durable-writer rule', () => {
+		const legacyModule = readModule(
+			fromDisk(join(ROOT, 'src/config/legacy_dir_default.ts')),
+			'src/config/legacy_dir_default.ts',
+		);
+		expect(legacyModule.writes).toEqual([]);
+		expect(legacyModule.fsWrites).toEqual([]);
+		expect(legacyModule.edges.length).toBeGreaterThan(0);
 		for (const door of Object.keys(WRITE_DOORS)) {
 			const path = join(ROOT, door);
 			const module = readModule(fromDisk(path), door);

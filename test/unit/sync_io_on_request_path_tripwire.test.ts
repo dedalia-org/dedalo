@@ -374,7 +374,7 @@ const CEILING_FILES = 46;
 // body is spooled to a temp sibling and copied back behind the envelope (memory
 // bounded by one part): open/read/close/unlink on that spool inside the background
 // diffusion run, never a served request. MEASURED: 137.
-// 137 → 138 (2026-11-13, C32): src/config/writable_roots.ts reads the unit's
+// 137 → 138 (2026-11-13, C32): src/core/install/writable_roots.ts reads the unit's
 // writable-roots manifest (a few hundred bytes of JSON) ONCE at boot, before any
 // listener, to refuse a configured path outside ProtectSystem=strict's roots —
 // the same class as install_state.ts; never a served request. MEASURED: 138.
@@ -397,7 +397,7 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 	{
 		file: 'src/config/legacy_dir_default.ts',
 		reason:
-			'reads/writes the install state file (a few hundred bytes of JSON) at config resolution, not per request (moved out of src/config/catalog/media.ts, plan Q3.10)',
+			'reads the install state file (a few hundred bytes of JSON) at config resolution, not per request (moved out of src/config/catalog/media.ts, plan Q3.10; pure read-only since Q2.8)',
 	},
 	{
 		file: 'src/config/env.ts',
@@ -414,17 +414,17 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 			'reads the install-state JSON and the .env presence ONCE at boot (boot_refusal.ts / startServer) to decide whether the server may start — the fail-closed refusal, before any listener; never per request',
 	},
 	{
-		file: 'src/config/writable_roots.ts',
+		file: 'src/core/install/writable_roots.ts',
 		reason:
 			"reads the service unit's writable-roots manifest (a few hundred bytes of JSON the installer wrote beside the drop-in) ONCE at boot (startServer, owner C32) to refuse a configured path outside ProtectSystem=strict's roots — before any listener; never per request",
 	},
 	{
-		file: 'src/core/ai/model_manifest.ts',
+		file: 'src/core/model_store/model_manifest.ts',
 		reason:
 			'reads and rewrites the small AI model manifest JSON during an operator-driven model download',
 	},
 	{
-		file: 'src/core/ai/model_pins.ts',
+		file: 'src/core/model_store/model_pins.ts',
 		reason: 'parses the repo-owned model pin table ONCE at module load; a fixed committed file',
 	},
 	{

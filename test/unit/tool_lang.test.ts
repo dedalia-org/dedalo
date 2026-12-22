@@ -9,8 +9,8 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readTranslationCatalog } from '../../scripts/lib/ai_model_register.ts';
-import { pinnedRevision } from '../../src/core/ai/model_pins.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
+import { pinnedRevision } from '../../src/core/model_store/model_pins.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';

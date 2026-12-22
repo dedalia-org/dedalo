@@ -13,7 +13,7 @@
   (the plan's values; `format` stays 1 — additive: an engine before this entry ignores the key, and a
   manifest without it parses with `planned = {}`; a `planned` that is not a map of absolute paths is
   malformed → fail closed). The refusal still names every outside path and the roots, then one remedy
-  per class (`src/config/writable_roots.ts violationClass`):
+  per class (`src/core/install/writable_roots.ts violationClass`):
   - **moved** (a planned key whose value is not the plan's): `<KEY> is an install answer (the plan puts
     it at <p>; the units, the web server and the backup units follow the plan, and a re-render renders
     that place again, never .env): set <KEY>=<p> in .env again — to use other storage, mount it at <p>`.

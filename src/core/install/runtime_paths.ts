@@ -70,7 +70,7 @@ export interface RuntimePathEntry {
 	 * (a function: it may depend on the install's role, read at refusal time). */
 	readonly remedy?: () => string;
 	/**
-	 * How the writable-roots boot check (src/config/writable_roots.ts, RCX-186)
+	 * How the writable-roots boot check (src/core/install/writable_roots.ts, RCX-186)
 	 * judges this entry against the unit's `ReadWritePaths=` — REQUIRED, so a new
 	 * writer cannot reach the census without saying whether it is judged:
 	 *  - `'path'`: `resolve()` IS a place this engine writes — judged as is;
@@ -278,7 +278,7 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 		id: 'ai_model_store',
 		bootCheck: 'path',
 		envKey: 'DEDALO_AI_MODEL_STORE',
-		consumer: 'src/core/ai/model_store.ts:modelStoreRoot',
+		consumer: 'src/core/model_store/model_store.ts:modelStoreRoot',
 		// Mirrors modelStoreRoot exactly: `resolve(privateDir, configured)` —
 		// which ACCEPTS an absolute in-tree path — else `<private>/ai_models`.
 		// Model weights are re-downloadable (LOW severity), but the census's

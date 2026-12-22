@@ -2,11 +2,8 @@
 	"generated_by": "bun run scripts/source_census_baseline.ts path_confinement_baseline --update (AST census of the engine server corpus — scripts/lib/source_census.ts over test/helpers/door_census.ts engineServerFiles)",
 	"rule": "SHRINK-ONLY per-file ratchet: inline path-confinement tests outside the one judge (`resolveInside`, src/core/security/path_confinement.ts): a `startsWith` whose argument is a prefix ending in the path separator (`x.startsWith(root + sep)`, `` `${root}${sep}` ``, `path.sep`, an aliased `sep` import) and a `startsWith('..')` (the `relative()`-escape test). Each entry is that file's count frozen at today's value; a file absent from the list is capped at 0. An entry may only go DOWN. Every counted site has a FINGERPRINT (`fingerprints`: its source text, comments stripped, hashed). A RELOCATION (an entry rose or a file is new, every one of its new sites carries a fingerprint that vanished elsewhere, and the total — and every zero-tier prefix total — is conserved: code moved) needs no flag but a --reason naming what moved where. Anything else is GROWTH — a trade (a new fingerprint paid for by a fix elsewhere) included — refused without --allow-regression and a --reason. Both reasons are appended to `raises`. The totals are also pinned in code (scripts/lib/source_census.ts totalCeiling / zeroTierCeiling). A file now BELOW its entry, or an entry for a gone file, is a GATE FAILURE: re-freeze with bun run scripts/source_census_baseline.ts path_confinement_baseline --update. DO NOT hand-edit. Gate: test/unit/path_confinement_census.test.ts.",
 	"files": {
-		"src/core/ai/model_fetch.ts": 1,
-		"src/core/ai/model_integrity.ts": 2,
-		"src/core/ai/model_manifest.ts": 1,
-		"src/core/ai/model_store.ts": 2,
 		"src/core/api/handlers/system_info.ts": 1,
+		"src/core/files/integrity.ts": 2,
 		"src/core/geoip/download.ts": 1,
 		"src/core/install/front_end.ts": 1,
 		"src/core/install/host/fs.ts": 1,
@@ -22,6 +19,9 @@
 		"src/core/media/ingest/upload.ts": 1,
 		"src/core/media/mounted_tree.ts": 1,
 		"src/core/media/tools/posterframe.ts": 1,
+		"src/core/model_store/model_fetch.ts": 1,
+		"src/core/model_store/model_manifest.ts": 1,
+		"src/core/model_store/model_store.ts": 2,
 		"src/core/ontology/data_io.ts": 1,
 		"src/core/ontology/data_io_import.ts": 1,
 		"src/core/publication_host/registry.ts": 1,
@@ -45,11 +45,8 @@
 		"total": 58
 	},
 	"fingerprints": {
-		"src/core/ai/model_fetch.ts": ["a1ca9bbd7b03"],
-		"src/core/ai/model_integrity.ts": ["a80c4ac3d889", "aa22153649cb"],
-		"src/core/ai/model_manifest.ts": ["5534b0416b79"],
-		"src/core/ai/model_store.ts": ["29051b8cd78a", "662de108f399"],
 		"src/core/api/handlers/system_info.ts": ["ee52534a8987"],
+		"src/core/files/integrity.ts": ["a80c4ac3d889", "aa22153649cb"],
 		"src/core/geoip/download.ts": ["6218b11913e5"],
 		"src/core/install/front_end.ts": ["03d4515095fc"],
 		"src/core/install/host/fs.ts": ["5521becdb635"],
@@ -70,6 +67,9 @@
 		"src/core/media/ingest/upload.ts": ["68cea55587bb"],
 		"src/core/media/mounted_tree.ts": ["476a7003a2d0"],
 		"src/core/media/tools/posterframe.ts": ["14c1df3ef00f"],
+		"src/core/model_store/model_fetch.ts": ["a1ca9bbd7b03"],
+		"src/core/model_store/model_manifest.ts": ["5534b0416b79"],
+		"src/core/model_store/model_store.ts": ["29051b8cd78a", "662de108f399"],
 		"src/core/ontology/data_io.ts": ["b81662069748"],
 		"src/core/ontology/data_io_import.ts": ["6218b11913e5"],
 		"src/core/publication_host/registry.ts": ["16dab1c450a5"],
@@ -96,6 +96,15 @@
 		{
 			"files": ["(freeze: 39 files)"],
 			"reason": "Q5.3 freeze: the inline startsWith(root+sep) / startsWith('..') confinement tests (and const-bound sep prefixes) that predate the one judge resolveInside; migrate each, never add one"
+		},
+		{
+			"files": [
+				"src/core/files/integrity.ts",
+				"src/core/model_store/model_fetch.ts",
+				"src/core/model_store/model_manifest.ts",
+				"src/core/model_store/model_store.ts"
+			],
+			"reason": "relocation: Q2.7: relocate src/core/ai/* to src/core/model_store/ and neutral helpers to src/core/files/integrity.ts"
 		}
 	]
 }

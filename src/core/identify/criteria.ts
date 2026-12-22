@@ -60,7 +60,7 @@
  * (`id` is stripped by the reader and by normalizeRelationQ:46 anyway).
  */
 
-import { trimEndChars } from '../concepts/linear_text.ts';
+import { trimEndChars } from '../../config/linear_text.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import type { SqoFilterLeaf, SqoFilterNode } from '../concepts/sqo.ts';
 import type { Criterion, CriterionPathStep, CriterionValue, ValueLocator } from './types.ts';

@@ -36,7 +36,7 @@
  */
 
 import { existsSync, statSync } from 'node:fs';
-import { isRegexWhitespace } from '../../core/concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { MD_ZIP_NAME } from '../../core/diffusion_bridge/published_files.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';

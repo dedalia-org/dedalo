@@ -193,7 +193,7 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// (boot-stable, request-independent), probed once per process on first
 	// download. Never cleared — the binary set does not change under a running
 	// server, and a wrong stale value only changes WHICH transport fetches.
-	'core/ai/model_fetch.ts:curlChecked',
+	'core/model_store/model_fetch.ts:curlChecked',
 	// Registry-pairing cache GENERATION counter (2026-08-14): bumped by every
 	// invalidation of the hierarchy53→hierarchy58 map so a build that began
 	// before the bump refuses to install its stale snapshot (the populate/
@@ -579,7 +579,7 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// is the same fact for every user, session and language — boot-stable, no
 	// request identity. Cleared per entry by `forgetVerdict` (quarantine, repair);
 	// a stale entry cannot mask a changed file because the identity check fails.
-	'core/ai/model_integrity.ts:verdicts',
+	'core/model_store/model_integrity.ts:verdicts',
 	// FOUND 2026-08-31 by widening this census to tools/ (P2-20 / GATE-34).
 	// PROCESS-level job liveness, not request state: it maps a model name to the
 	// download/repair claim currently running, so a second request refuses instead

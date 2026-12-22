@@ -64,12 +64,6 @@
 		"src/config/tipo_code.ts": 1,
 		"src/config/units_refresh_command.ts": 2,
 		"src/config/unix_socket.ts": 1,
-		"src/config/writable_roots.ts": 8,
-		"src/core/ai/model_catalog.ts": 1,
-		"src/core/ai/model_fetch.ts": 12,
-		"src/core/ai/model_integrity.ts": 3,
-		"src/core/ai/model_manifest.ts": 3,
-		"src/core/ai/model_store.ts": 10,
 		"src/core/api/access_log.ts": 1,
 		"src/core/api/activity.ts": 2,
 		"src/core/api/counter_store.ts": 1,
@@ -211,6 +205,7 @@
 		"src/core/errors/schema.ts": 6,
 		"src/core/errors/swallow.ts": 1,
 		"src/core/files/atomic_json.ts": 3,
+		"src/core/files/integrity.ts": 3,
 		"src/core/files/zip.ts": 8,
 		"src/core/geo/direct_tile_hosts.ts": 1,
 		"src/core/geo/direct_tile_hosts_loader.ts": 4,
@@ -398,6 +393,7 @@
 		"src/core/install/ui_plain/prompter.ts": 18,
 		"src/core/install/ui_plain/reporter.ts": 2,
 		"src/core/install/ui_plain/terminal.ts": 3,
+		"src/core/install/writable_roots.ts": 8,
 		"src/core/labels/catalog.ts": 1,
 		"src/core/log/emit.ts": 7,
 		"src/core/log/sanitize.ts": 4,
@@ -460,6 +456,10 @@
 		"src/core/media/tools/subtitles.ts": 9,
 		"src/core/media/tools/transcription.ts": 1,
 		"src/core/media/tools/versions.ts": 4,
+		"src/core/model_store/model_catalog.ts": 1,
+		"src/core/model_store/model_fetch.ts": 12,
+		"src/core/model_store/model_manifest.ts": 3,
+		"src/core/model_store/model_store.ts": 10,
 		"src/core/ontology/alias.ts": 1,
 		"src/core/ontology/cache_invalidation.ts": 4,
 		"src/core/ontology/cache_origins.ts": 7,
@@ -1264,53 +1264,6 @@
 		"src/config/tipo_code.ts": ["exports:TIPO_PATTERN"],
 		"src/config/units_refresh_command.ts": ["exports:BOOTSTRAP_RULE", "exports:bootstrapCommand"],
 		"src/config/unix_socket.ts": ["exports:UNIX_SOCKET_PATH_MAX_BYTES"],
-		"src/config/writable_roots.ts": [
-			"exports:PLANNED_KEYS",
-			"exports:WRITABLE_ROOTS_MANIFEST_FORMAT",
-			"exports:configuredWritablePaths",
-			"exports:pathUnderRoot",
-			"exports:violationClass",
-			"exports:writableRootsRefusal",
-			"exports:writableRootsViolations",
-			"types:ConfiguredWritablePath"
-		],
-		"src/core/ai/model_catalog.ts": ["types:DiarizationRole"],
-		"src/core/ai/model_fetch.ts": [
-			"exports:TEXT_COMMON_FILES",
-			"exports:TEXT_OPTIONAL_FILES",
-			"exports:curlArgv",
-			"exports:curlFetch",
-			"exports:isUsableCachedFile",
-			"exports:plainFetch",
-			"exports:resolveFetchTarget",
-			"exports:transport",
-			"types:FetchFile",
-			"types:FetchOutcome",
-			"types:FetchSource",
-			"types:FileExpectation"
-		],
-		"src/core/ai/model_integrity.ts": [
-			"exports:QUARANTINE_DIR",
-			"exports:verifyFileDigest",
-			"types:DigestVerdict"
-		],
-		"src/core/ai/model_manifest.ts": [
-			"exports:readManifest",
-			"types:ManifestFileEntry",
-			"types:ModelManifest"
-		],
-		"src/core/ai/model_store.ts": [
-			"exports:DTYPE_SUFFIX",
-			"exports:canonicalModelStoreRoot",
-			"exports:externalDataChunkNames",
-			"exports:knownDigestFor",
-			"exports:modelInstalled",
-			"exports:modelStoreRootIsSane",
-			"exports:resolveModelPath",
-			"exports:resolveStorePath",
-			"types:KnownDigest",
-			"types:ResolvedStorePath"
-		],
 		"src/core/api/access_log.ts": ["exports:accessLogEvent"],
 		"src/core/api/activity.ts": ["exports:isLiveActivity", "types:ActivitySource"],
 		"src/core/api/counter_store.ts": ["exports:resetCountersForTests"],
@@ -2196,6 +2149,11 @@
 			"exports:LOCK_POLL_MS",
 			"exports:LOCK_WAIT_MS",
 			"exports:encodeJsonFile"
+		],
+		"src/core/files/integrity.ts": [
+			"exports:QUARANTINE_DIR",
+			"exports:verifyFileDigest",
+			"types:DigestVerdict"
 		],
 		"src/core/files/zip.ts": [
 			"exports:ZIP64_DEFAULT_LIMITS",
@@ -3205,6 +3163,16 @@
 			"types:TtyInput",
 			"types:TtySignals"
 		],
+		"src/core/install/writable_roots.ts": [
+			"exports:PLANNED_KEYS",
+			"exports:WRITABLE_ROOTS_MANIFEST_FORMAT",
+			"exports:configuredWritablePaths",
+			"exports:pathUnderRoot",
+			"exports:violationClass",
+			"exports:writableRootsRefusal",
+			"exports:writableRootsViolations",
+			"types:ConfiguredWritablePath"
+		],
 		"src/core/labels/catalog.ts": ["exports:clearLabelsCache"],
 		"src/core/log/emit.ts": [
 			"exports:CONFIGURED_LOG_FORMAT",
@@ -3551,6 +3519,38 @@
 			"exports:deleteVersionCore",
 			"exports:rebuildDerivedTiersAfterMasterDelete",
 			"exports:resolveMasterFingerprint"
+		],
+		"src/core/model_store/model_catalog.ts": ["types:DiarizationRole"],
+		"src/core/model_store/model_fetch.ts": [
+			"exports:TEXT_COMMON_FILES",
+			"exports:TEXT_OPTIONAL_FILES",
+			"exports:curlArgv",
+			"exports:curlFetch",
+			"exports:isUsableCachedFile",
+			"exports:plainFetch",
+			"exports:resolveFetchTarget",
+			"exports:transport",
+			"types:FetchFile",
+			"types:FetchOutcome",
+			"types:FetchSource",
+			"types:FileExpectation"
+		],
+		"src/core/model_store/model_manifest.ts": [
+			"exports:readManifest",
+			"types:ManifestFileEntry",
+			"types:ModelManifest"
+		],
+		"src/core/model_store/model_store.ts": [
+			"exports:DTYPE_SUFFIX",
+			"exports:canonicalModelStoreRoot",
+			"exports:externalDataChunkNames",
+			"exports:knownDigestFor",
+			"exports:modelInstalled",
+			"exports:modelStoreRootIsSane",
+			"exports:resolveModelPath",
+			"exports:resolveStorePath",
+			"types:KnownDigest",
+			"types:ResolvedStorePath"
 		],
 		"src/core/ontology/alias.ts": ["exports:clearAliasCaches"],
 		"src/core/ontology/cache_invalidation.ts": [

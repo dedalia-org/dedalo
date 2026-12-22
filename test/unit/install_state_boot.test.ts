@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path';
 import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
 import { unitsRefreshClause } from '../../src/config/units_refresh_command.ts';
+import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
 import {
 	type ConfiguredWritablePath,
 	configuredWritablePaths,
@@ -31,8 +32,7 @@ import {
 	type WritableRootsManifest,
 	writableRootsRefusal,
 	writableRootsViolations,
-} from '../../src/config/writable_roots.ts';
-import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
+} from '../../src/core/install/writable_roots.ts';
 import { type AstNode, readsProperty, walkAst } from '../helpers/ast_walk.ts';
 
 const STATE_MODULE = resolve(import.meta.dir, '../../src/config/install_state.ts');
@@ -173,7 +173,7 @@ describe('the config import on a box that is not installed', () => {
 });
 
 /**
- * THE WRITABLE ROOTS (owner ruling C32, 2026-11-13 — src/config/writable_roots.ts):
+ * THE WRITABLE ROOTS (owner ruling C32, 2026-11-13 — src/core/install/writable_roots.ts):
  * under ProtectSystem=strict the engine may write only the roots its drop-in
  * opened; the installer's manifest names them, and a configured path outside
  * them is a boot REFUSAL (exit 78) naming the root re-render command — never
@@ -652,9 +652,9 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
 	const source = readFileSync(resolve(import.meta.dir, '../../src/server.ts'), 'utf8');
 	const body = source.slice(source.indexOf('export async function startServer()'));
 
-	test('startServer calls refuseBootOutsideWritableRoots() exactly once, imported from config/writable_roots.ts', () => {
+	test('startServer calls refuseBootOutsideWritableRoots() exactly once, imported from core/install/writable_roots.ts', () => {
 		expect(source).toContain(
-			"import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';",
+			"import { refuseBootOutsideWritableRoots } from './core/install/writable_roots.ts';",
 		);
 		expect(body.indexOf('export async function startServer()')).toBe(0);
 		expect(body.split('refuseBootOutsideWritableRoots();').length - 1).toBe(1);

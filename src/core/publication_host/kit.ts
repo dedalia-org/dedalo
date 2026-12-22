@@ -29,7 +29,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { isLineTerminator, nextLineStart, skipWhile } from '../install/text_scan.ts';
 import { type BundleWriterEntry, compareBundlePaths, writeBundle } from './bundle_writer.ts';
 import { shippedSecretProblem } from './secret_policy.ts';

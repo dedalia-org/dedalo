@@ -23,7 +23,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
-import { trimEndChars } from '../concepts/linear_text.ts';
+import { trimEndChars } from '../../config/linear_text.ts';
 import {
 	assertValidQuality,
 	hasPosterframe,

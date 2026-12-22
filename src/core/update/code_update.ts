@@ -111,8 +111,7 @@ import {
 	projectRoot,
 	readEnv,
 } from '../../config/env.ts';
-import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
-import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
 import { holdFileLock } from '../files/atomic_json.ts';
@@ -121,6 +120,7 @@ import { writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { dirIsWritable } from '../install/dir_probe.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
 import { lineTerminatorFrom, skipWhile } from '../install/text_scan.ts';
+import { parseWritableRootsManifest } from '../install/writable_roots.ts';
 import type { Principal } from '../security/permissions.ts';
 import { currentRequestContext } from '../security/request_context.ts';
 import { DEDALO_ENGINE_VERSION, readReleaseIdentityOf } from './build_stamp.ts';

@@ -24,7 +24,7 @@
  * component pair, creates in linked sections).
  */
 
-import { trimEndChars } from '../../../src/core/concepts/linear_text.ts';
+import { trimEndChars } from '../../../src/config/linear_text.ts';
 import {
 	type ApiErrorBody,
 	DedaloError,

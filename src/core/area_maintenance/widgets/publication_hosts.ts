@@ -86,7 +86,7 @@
  * dependency and the real pure Task 6 functions.
  */
 
-import { trimChars } from '../../concepts/linear_text.ts';
+import { trimChars } from '../../../config/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
 import {

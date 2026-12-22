@@ -9,7 +9,7 @@
  */
 
 import type { SQL } from 'bun';
-import { isRegexWhitespace, trimEndRegexWhitespace } from '../concepts/linear_text.ts';
+import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	holdPool,

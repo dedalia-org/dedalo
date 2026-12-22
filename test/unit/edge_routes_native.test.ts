@@ -31,7 +31,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
-import { AI_MODEL_URL_PREFIX } from '../../src/core/ai/model_store.ts';
 import { HIERARCHY_EXPORT_URL_PREFIX } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import { CLIENT_LIB_URL_PREFIX } from '../../src/core/client_libs/serving.ts';
 import { finalizeEdgeResponse, __test as finalizeTest } from '../../src/core/edge/finalize.ts';
@@ -45,6 +44,7 @@ import {
 } from '../../src/core/edge/routes.ts';
 import { SEED_BUILD_URL_PREFIX } from '../../src/core/install/seed_build_download.ts';
 import { STAGED_URL_PREFIX } from '../../src/core/media/ingest/staged_files.ts';
+import { AI_MODEL_URL_PREFIX } from '../../src/core/model_store/model_store.ts';
 import {
 	createSession,
 	destroySession,

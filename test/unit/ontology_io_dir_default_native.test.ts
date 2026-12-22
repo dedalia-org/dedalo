@@ -27,12 +27,15 @@ import {
 	ONTOLOGY_DATA_IO_LEGACY,
 	probeOntologyLegacyDir,
 } from '../../src/config/catalog/maintenance.ts';
-import { recordOntologyDataIoDefault } from '../../src/config/config.ts';
 import { privateDir, projectRoot, readEnv } from '../../src/config/env.ts';
+import { legacyAwareDefaultDir } from '../../src/config/legacy_dir_default.ts';
 import {
-	legacyAwareDefaultDir,
-	recordLegacyAwareDefaultDir,
-} from '../../src/config/legacy_dir_default.ts';
+	__test as legacyDirStickyTest,
+	recordOntologyDataIoDefault,
+} from '../../src/core/install/legacy_dir_sticky.ts';
+
+const { recordLegacyAwareDefaultDir } = legacyDirStickyTest;
+
 import { runtimePathsInsideTree } from '../../src/core/install/runtime_paths.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -177,7 +180,7 @@ describe('the default', () => {
 	});
 });
 
-describe('the boot recorder (config.ts recordOntologyDataIoDefault) — the real doors, not a copy', () => {
+describe('the boot recorder (core/install/legacy_dir_sticky.ts recordOntologyDataIoDefault) — the real doors, not a copy', () => {
 	test('the shipped definition is the ontology one: the private home preferred, the release-aware probe', () => {
 		expect(ONTOLOGY_DATA_IO_LEGACY.key).toBe(KEY);
 		expect(ONTOLOGY_DATA_IO_LEGACY.options.preferPrivateWhenExists).toBe(true);

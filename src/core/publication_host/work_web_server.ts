@@ -26,7 +26,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { readEnv } from '../../config/env.ts';
-import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
+import { parseWritableRootsManifest } from '../install/writable_roots.ts';
 import { installerInstance, runningUnit } from '../update/run/host_units.ts';
 
 export type WorkWebServer = 'apache' | 'nginx';

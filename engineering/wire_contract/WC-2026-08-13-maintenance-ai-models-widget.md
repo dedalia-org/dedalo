@@ -10,14 +10,14 @@
   `get_widget_value` panel) is
   `{ store_path, store_available, hub_allowed, models[], usable_count, total_bytes }`,
   where each `models[]` row is `{ name, label, state, bytes }` and `state` is the
-  `src/core/ai/model_store.ts` verdict
+  `src/core/model_store/model_store.ts` verdict
   (`ready` | `unverified` | `incomplete` | `damaged` | `missing`).
 - **Reason:** in-browser transcription only works if the speech model is in THIS
   install's own store, and nothing in the administrator's interface said whether
   it was. A model whose download was killed mid-file reported itself installed
   and then failed inside the browser's ONNX runtime minutes later — the
   administrator's only diagnostic was a console line in someone else's browser.
-  The store is a native TS subsystem (`src/core/ai/`, served at
+  The store is a native TS subsystem (`src/core/model_store/`, served at
   `/dedalo/ai_models/`) with no PHP peer, so this divergence is structural, not
   a shape choice.
 - **DISPLAY-ONLY:** the widget registers NO `apiActions`. Download / verify /

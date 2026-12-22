@@ -26,7 +26,7 @@
  *      envKey or a named not-a-writer exemption
  *      (runtime_paths.ts RUNTIME_PATH_KEY_EXEMPTIONS, beside the census); a
  *      stale exemption is red. Its outcome half: the writable-roots boot check
- *      (src/config/writable_roots.ts configuredWritablePaths — the census is its
+ *      (src/core/install/writable_roots.ts configuredWritablePaths — the census is its
  *      only list) JUDGES a moved UPDATE_LOG_FILE and an absolute
  *      DEDALO_TOOL_EXPORT_FOLDER_PATH outside the roots — the two writers the
  *      census missed.
@@ -50,16 +50,16 @@ import { Glob } from 'bun';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { privateDir } from '../../src/config/env.ts';
 import {
-	configuredWritablePaths,
-	writableRootsViolations,
-} from '../../src/config/writable_roots.ts';
-import {
 	RUNTIME_PATH_BOOTSTRAP_KEYS,
 	RUNTIME_PATH_CENSUS,
 	RUNTIME_PATH_KEY_EXEMPTIONS,
 	RUNTIME_PATH_SCAN_EXEMPTIONS,
 	runtimePathsInsideTree,
 } from '../../src/core/install/runtime_paths.ts';
+import {
+	configuredWritablePaths,
+	writableRootsViolations,
+} from '../../src/core/install/writable_roots.ts';
 import { registryPath } from '../../src/core/publication_host/registry.ts';
 import { secretsRoot } from '../../src/core/publication_host/secrets.ts';
 import { updateLogPath } from '../../src/core/update/update_log_path.ts';

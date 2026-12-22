@@ -8,8 +8,8 @@
  * no network, no flaky scores.
  */
 
+import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
-import { trimEndChars } from '../../core/concepts/linear_text.ts';
 import { type EndpointEgress, endpointEgress } from '../egress_decision.ts';
 import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';
 

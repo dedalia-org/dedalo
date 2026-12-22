@@ -7,7 +7,7 @@
  * parser_text::text_format (oracle port of PHP class.pattern_replacer.php).
  */
 
-import { isRegexWhitespace, trimEndRegexWhitespace } from '../../core/concepts/linear_text.ts';
+import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import { phpTrim } from './php_string.ts';
 import { recordSlotKey } from './record_slot.ts';

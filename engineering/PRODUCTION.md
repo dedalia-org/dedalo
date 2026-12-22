@@ -140,7 +140,7 @@ root re-render command as written — INFORMATIONAL, the engine derives the comm
 `instance` (RCD-04: a pre-RCD-04 manifest names a script inside the instance's tree), `planned` = the plan's `MEDIA_PATH` / `DEDALO_BACKUP_DIR` /
 `SERVER_UNIX_SOCKET`) and names it in the drop-in's
 `DEDALO_WRITABLE_ROOTS_MANIFEST`; at boot, before any listener, the engine
-(`src/config/writable_roots.ts`, `startServer`) checks every path it is configured
+(`src/core/install/writable_roots.ts`, `startServer`) checks every path it is configured
 to write — EVERY entry of the runtime-path census (`src/core/install/runtime_paths.ts`
 `RUNTIME_PATH_CENSUS`, each with a required `bootCheck`: judged, or exempted with a
 reason — RCX-186; the private dir, `MEDIA_PATH`, the backup dirs, the media process

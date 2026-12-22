@@ -35,7 +35,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { projectRoot } from '../../src/config/env.ts';
-import { WRITABLE_ROOTS_MANIFEST_FORMAT } from '../../src/config/writable_roots.ts';
+import { WRITABLE_ROOTS_MANIFEST_FORMAT } from '../../src/core/install/writable_roots.ts';
 import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';

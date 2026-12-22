@@ -400,7 +400,7 @@ function countProseErrors(code: string): number {
  * is capped at 0. Lower an entry when you convert a site; never raise one.
  */
 const FAILURE_LITERAL_BASELINE: Readonly<Record<string, number>> = {
-	'src/core/ai/model_fetch.ts': 1,
+	'src/core/model_store/model_fetch.ts': 1,
 	'src/core/api/handlers/dd_identify_api.ts': 5,
 	'src/core/api/handlers/dd_utils_api.ts': 5,
 	'src/core/area_maintenance/backup.ts': 1,

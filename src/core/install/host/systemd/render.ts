@@ -31,11 +31,11 @@
  */
 
 import { dirname } from 'node:path';
+import { trimEndChars } from '../../../../config/linear_text.ts';
 import { unitsRefreshCommand as refreshUnitsVerb } from '../../../../config/units_refresh_command.ts';
-import type { PlannedKey } from '../../../../config/writable_roots.ts';
-import { trimEndChars } from '../../../concepts/linear_text.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import { backupDbDir, LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
+import type { PlannedKey } from '../../writable_roots.ts';
 import type { InstancePaths } from '../layout.ts';
 import type { OsRow } from '../os_support.ts';
 import { systemdEnvironment, systemdQuoted } from '../quote.ts';

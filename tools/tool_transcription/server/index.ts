@@ -54,35 +54,6 @@
 import { existsSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../../../src/config/config.ts';
-import {
-	type CatalogModel,
-	findCatalogModel,
-	readTranscriberCatalog,
-	type TranscriberCatalog,
-} from '../../../src/core/ai/model_catalog.ts';
-import {
-	COMMON_FILES,
-	DIARIZATION_COMMON_FILES,
-	type DownloadReport,
-	downloadModel,
-	OPTIONAL_FILES,
-	resolveStoreTarget,
-} from '../../../src/core/ai/model_fetch.ts';
-import { quarantineFile, verifiedDigest } from '../../../src/core/ai/model_integrity.ts';
-import { forgetFile, recordFileComplete } from '../../../src/core/ai/model_manifest.ts';
-import { pinFor, pinnedRevision } from '../../../src/core/ai/model_pins.ts';
-import {
-	AI_MODEL_URL_PREFIX,
-	fileEvidence,
-	type ModelFileEvidence,
-	type ModelKind,
-	type ModelState,
-	type ModelStateReport,
-	modelHubAllowed,
-	modelState,
-	modelStoreAvailable,
-	modelStoreRoot,
-} from '../../../src/core/ai/model_store.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
@@ -103,6 +74,35 @@ import {
 	ensureAudioQuality,
 	ensureTranscribableAudio,
 } from '../../../src/core/media/tools/transcription.ts';
+import {
+	type CatalogModel,
+	findCatalogModel,
+	readTranscriberCatalog,
+	type TranscriberCatalog,
+} from '../../../src/core/model_store/model_catalog.ts';
+import {
+	COMMON_FILES,
+	DIARIZATION_COMMON_FILES,
+	type DownloadReport,
+	downloadModel,
+	OPTIONAL_FILES,
+	resolveStoreTarget,
+} from '../../../src/core/model_store/model_fetch.ts';
+import { quarantineFile, verifiedDigest } from '../../../src/core/model_store/model_integrity.ts';
+import { forgetFile, recordFileComplete } from '../../../src/core/model_store/model_manifest.ts';
+import { pinFor, pinnedRevision } from '../../../src/core/model_store/model_pins.ts';
+import {
+	AI_MODEL_URL_PREFIX,
+	fileEvidence,
+	type ModelFileEvidence,
+	type ModelKind,
+	type ModelState,
+	type ModelStateReport,
+	modelHubAllowed,
+	modelState,
+	modelStoreAvailable,
+	modelStoreRoot,
+} from '../../../src/core/model_store/model_store.ts';
 import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
@@ -1402,7 +1402,7 @@ async function verifyPinnedFile(
  * verify_model — resolve an `unverified` model into `ready`, `incomplete` or
  * `damaged`.
  *
- * A PINNED model (src/core/ai/model_pins.json) is verified LOCALLY: every
+ * A PINNED model (src/core/model_store/model_pins.json) is verified LOCALLY: every
  * present file is sha256-hashed against its pin — no hub, so an air-gapped
  * install gets a real verdict — and a file whose bytes disagree is quarantined
  * and reported `damaged` (the remedy is `repair_model`, which re-fetches it at
