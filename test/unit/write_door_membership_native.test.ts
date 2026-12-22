@@ -284,7 +284,11 @@ describe.if(DB_READY)('the write door asks the section-membership law (step 4b)'
 
 /** The delegating call sites, file → their doors, EXACT (W5 checkpoint review #2). */
 const DELEGATING_SITES: Readonly<Record<string, readonly string[]>> = {
+	// two sites, both a WHOLE-RECORD image (exempt from the key membership law by the
+	// TM decision, restore_common.ts header): the re-insert, and SEC7-011's per-key
+	// grant judgement of an undeleted record
 	'tools/tool_time_machine/server/bulk_revert_records.ts': [
+		'tool_time_machine.bulk_revert_process',
 		'tool_time_machine.bulk_revert_process',
 	],
 	'tools/tool_time_machine/server/bulk_revert_undo.ts': ['tool_time_machine.bulk_revert_process'],

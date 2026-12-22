@@ -590,7 +590,7 @@ describe('request weight budget — E2', () => {
 		// not declared here, is red.
 		const SITES = new Set([
 			'src/core/api/handlers/dd_core_api/save.ts dd_core_api.${door}.changed_data',
-			'src/core/section/record/save_component.ts save_component.change_weight',
+			'src/core/section/record/save_admission.ts save_component.change_weight',
 			'src/core/section/record/temporal.ts temporal.literal_mint',
 			// WC-059 addendum 2026-12-22: the origin record's stored items, before they are indexed
 			'src/core/section/record/temporal_origin.ts temporal.origin_baseline',

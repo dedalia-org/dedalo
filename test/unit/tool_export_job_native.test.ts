@@ -2845,8 +2845,8 @@ describe('M. a failure while FINALIZING still ends the job (never stuck running)
 		const run = async (backgroundJobId: string | null) => {
 			const store = scratchStore();
 			const errors: unknown[] = [];
-			const originalError = console.error;
-			console.error = (...args: unknown[]) => void errors.push(args);
+			const originalWarn = console.warn;
+			console.warn = (...args: unknown[]) => void errors.push(args);
 			try {
 				await expectCode(
 					runExportArtifact(
@@ -2855,11 +2855,16 @@ describe('M. a failure while FINALIZING still ends the job (never stuck running)
 					'export.store_unavailable',
 				);
 			} finally {
-				console.error = originalError;
+				console.warn = originalWarn;
 			}
-			// the stuck terminal write is LOUD
-			expect(String(errors[0])).toContain('the terminal manifest write failed');
 			const job = onlyJob(store);
+			// the stuck terminal write is LOUD: a counted degradation naming the job
+			const stuck = errors
+				.map(String)
+				.filter((line) => line.includes('terminal_manifest_write_failed'));
+			expect(stuck).toHaveLength(1);
+			expect(stuck[0]).toContain('[tool_export] degraded');
+			expect(stuck[0]).toContain(job.jobId);
 			const manifest = await store.readManifest(job);
 			expect(manifest.status).toBe('running');
 			expect(manifest.owner_boot).toBe(STORE_BOOT_ID);

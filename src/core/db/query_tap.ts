@@ -40,8 +40,12 @@ export type StatementLane = 'pooled' | 'transaction' | 'reserved';
 /** Statements slower than this warn-log, 0 = off (DEDALO_SLOW_QUERY_MS). */
 const SLOW_QUERY_MS = config.ops.slowQueryMs;
 
-/** Stack frames of the tap's own plumbing, never the caller being attributed. */
-const TAP_INTERNAL_FRAME = /src\/core\/db\/(postgres|query_tap)\.ts|node:internal|bun:/;
+/**
+ * Stack frames of the tap's own plumbing, never the caller being attributed: the
+ * tap, and the `sql` facade with every module it was split into (Q3.8).
+ */
+const TAP_INTERNAL_FRAME =
+	/src\/core\/db\/(postgres|pool|statement_policy|tx_runtime|backend_cancel|locks|query_tap)\.ts|node:internal|bun:/;
 
 /** Caller frames kept per statement — enough to place a call, not a full trace. */
 const CALLER_FRAMES = 3;

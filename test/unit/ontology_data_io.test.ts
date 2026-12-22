@@ -18,7 +18,7 @@
 // generic already and stay. They are spelled through `seed()` so the census can tell an
 // install BINDING from a seed reference, and so the intent is explicit at each site.
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildLlmMap } from '../../src/ai/mcp/tools/llm_map.ts';
@@ -169,16 +169,26 @@ describe('setOntologyIoPath', () => {
 		}
 	});
 
-	test('an uncreatable dir answers WHY: the path and the errno', () => {
+	test('an uncreatable dir answers WHY: the config key and the errno; the path only in the log (SEC7-079)', () => {
 		const base = scratchDir('dd_ontology_io_test');
 		try {
 			const blocker = join(base, 'not_a_dir');
 			writeFileSync(blocker, '');
-			const result = setOntologyIoPath(blocker);
+			const logged = spyOn(console, 'error').mockImplementation(() => {});
+			let log = '';
+			let result: ReturnType<typeof setOntologyIoPath>;
+			try {
+				result = setOntologyIoPath(blocker);
+				log = logged.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+			} finally {
+				logged.mockRestore();
+			}
 			expect(typeof result).toBe('object');
 			const { error } = result as { error: string };
-			expect(error).toContain(join(blocker, '7.0'));
+			expect(error).toContain('ONTOLOGY_DATA_IO_DIR/7.0');
 			expect(error).toContain('ENOTDIR');
+			expect(error).not.toContain(base); // SEC7-079: no server path on the wire
+			expect(log).toContain(join(blocker, '7.0')); // the operator still finds it
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}

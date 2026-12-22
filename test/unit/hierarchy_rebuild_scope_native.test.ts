@@ -832,7 +832,17 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 			answerOk: false,
 			victimIntact: before,
 		});
-		expectRefusal(answer, ['root_only', 'ontology_package']);
+		// SEC7-022: a non-admin's force_to_create is refused before the classification.
+		expect({ code: answer.code, status: answer.status }).toEqual({
+			code: 'perm.denied',
+			status: 403,
+		});
+
+		// The scope law still stands behind that rule: an ADMIN forcing the hijacked row
+		// is refused by the classification itself, the package intact.
+		const asAdmin = await generate(root, attackerRow, true);
+		expect(await snapshot(TLD.victim)).toEqual(before);
+		expectRefusal(asAdmin, ['root_only', 'ontology_package']);
 	});
 
 	test('G2 honest package rebuild: a sole-owner row over a package-shaped tld is refused ontology_package, untouched', async () => {

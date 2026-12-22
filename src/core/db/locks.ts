@@ -14,19 +14,17 @@ import { cancelMaintenanceStatements } from './backend_cancel.ts';
 import { closePoolLanes, dedicatedSessions, openDedicatedConnection } from './pool.ts';
 import { isInTransaction, sql } from './tx_runtime.ts';
 
-/**
- * Acquire the transaction-scoped advisory lock for one node, byte-identical to
- * PHP matrix_db_manager::acquire_node_lock:
- *   SELECT pg_advisory_xact_lock(hashtext('<section_tipo>_<section_id>'))
- *
- * The hashtext input string MUST match PHP exactly — during PHP↔TS coexistence
- * both servers hash the same key, which is what makes them mutually exclusive
- * on the same node. The lock releases automatically at COMMIT/ROLLBACK. Callable
- * only inside a transaction (an advisory-xact lock outside a tx is a no-op).
- */
 /** Dedicated 2-int advisory lock classes (SEC7-098; 17580002–17580008 already assigned). */
 const NODE_LOCK_CLASS = 17580009;
 const VALUE_CLAIM_LOCK_CLASS = 17580010;
+
+/**
+ * Acquire the transaction-scoped advisory lock for one node: the key is
+ * (NODE_LOCK_CLASS, hashtext('<section_tipo>_<section_id>')) — a class of its own,
+ * so a claimed value never spells a node's key (SEC7-098). Releases at
+ * COMMIT/ROLLBACK; callable only inside a transaction (outside one it would
+ * hold nothing).
+ */
 
 export async function acquireNodeLock(
 	sectionTipo: string,
@@ -40,7 +38,10 @@ export async function acquireNodeLock(
 		});
 	}
 	const lockKey = `${sectionTipo}_${sectionId}`;
-	await sql.unsafe('SELECT pg_advisory_xact_lock($1, hashtext($2))', [NODE_LOCK_CLASS, lockKey]);
+	await sql.unsafe('SELECT pg_advisory_xact_lock($1::int, hashtext($2))', [
+		NODE_LOCK_CLASS,
+		lockKey,
+	]);
 }
 
 /**
@@ -66,7 +67,7 @@ export async function acquireValueClaimLock(
 			coordinates: { section_tipo: sectionTipo, tipo: componentTipo },
 		});
 	}
-	await sql.unsafe('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+	await sql.unsafe('SELECT pg_advisory_xact_lock($1::int, hashtext($2))', [
 		VALUE_CLAIM_LOCK_CLASS,
 		`claim:${sectionTipo}:${componentTipo}:${value}`,
 	]);
