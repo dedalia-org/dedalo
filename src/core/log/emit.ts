@@ -27,7 +27,14 @@ import { readEnv } from '../../config/env.ts';
 import { incrementCounter } from '../api/counter_store.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { ABSOLUTE_URL, capValue, fieldValue, logName, originOf } from './sanitize.ts';
-import { type LogEvent, type LogFieldValue, type LogFormat, writeRecord } from './sink.ts';
+import {
+	CAUSE_DEPTH,
+	causeChain,
+	type LogEvent,
+	type LogFieldValue,
+	type LogFormat,
+	writeRecord,
+} from './sink.ts';
 
 export type { LogEvent } from './sink.ts';
 
@@ -85,8 +92,8 @@ function escapeJsonControl(character: string): string {
 /** The stack budget of one JSON error link: far under journald's LineMax, cut with its marker. */
 export const JSON_STACK_MAX = 8192;
 
-/** How many `cause` links a JSON error record follows (the converter's chain is shallow). */
-export const JSON_CAUSE_DEPTH = 4;
+/** How many `cause` links a JSON error record follows: the text form's own bound (sink.ts). */
+export const JSON_CAUSE_DEPTH = CAUSE_DEPTH;
 
 /** One link of a JSON error record. */
 interface JsonErrorLink {
@@ -121,19 +128,8 @@ function jsonLink(error: unknown): JsonErrorLink {
  */
 function jsonError(error: unknown): JsonErrorRecord | undefined {
 	if (error === undefined) return undefined;
-	const causes = causeLinks(error);
+	const causes = causeChain(error).map(jsonLink);
 	return { ...jsonLink(error), ...(causes.length === 0 ? {} : { causes }) };
-}
-
-/** The `cause` chain below an error, JSON_CAUSE_DEPTH links at most. */
-function causeLinks(error: unknown): JsonErrorLink[] {
-	const causes: JsonErrorLink[] = [];
-	let cause = error instanceof Error ? error.cause : undefined;
-	while (cause !== undefined && causes.length < JSON_CAUSE_DEPTH) {
-		causes.push(jsonLink(cause));
-		cause = cause instanceof Error ? cause.cause : undefined;
-	}
-	return causes;
 }
 
 /**

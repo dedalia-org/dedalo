@@ -114,7 +114,7 @@ describe('SEC7-149..157: Wave S3-11 source contracts', () => {
 		).toContain("parsed.protocol === 'http:' || parsed.protocol === 'https:'");
 		const trans = read('tools/tool_transcription/server/index.ts');
 		expect(trans).toContain('resolveStoreTarget(model, file, store)');
-		expect(trans).toContain("isValidName('fsSegment', raw)");
+		expect(trans).toContain('!isSafeModelSegment(raw)');
 		expect(trans).not.toContain("...(typeof msg === 'string' ? { msg } : {})");
 		expect(trans).toContain("message: 'Transcriber request failed'");
 		expect(trans).toContain("message: 'The transcriber did not answer'");

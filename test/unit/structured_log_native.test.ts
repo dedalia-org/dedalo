@@ -29,6 +29,7 @@ import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { logError } from '../../src/core/errors/log.ts';
 import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
+import { reportIssue } from '../../src/core/errors/report_issue.ts';
 import { reportDegraded } from '../../src/core/errors/swallow.ts';
 import {
 	CONFIGURED_LOG_FORMAT,
@@ -389,6 +390,33 @@ describe('the JSON form carries its error INSIDE the record (one console argumen
 		expect(line.length).toBeLessThan(JSON_STACK_MAX + 1024);
 		const parsed = JSON.parse(line) as { error: { stack: string } };
 		expect(parsed.error.stack).toMatch(/…\[\+\d+\]$/);
+	});
+
+	test('TEXT form: logError and reportIssue print what caused the failure, escaped and bounded', () => {
+		const written: string[] = [];
+		const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			written.push(args.map(String).join(' '));
+		});
+		try {
+			const raw = new Error('ENOENT zz_missing\r\nFAKE_LINE\x1b[31m');
+			logError(new DedaloError('internal.unexpected', { cause: raw }), { requestId: 'zz-req-1' });
+			reportIssue(raw, { subsystem: 'zz_report', code: 'maintenance.action_failed' });
+			let deep: Error = new Error('zz-link-0');
+			for (let link = 1; link < 10; link++) {
+				deep = new Error(`zz-link-${link} ${'x'.repeat(20_000)}`, { cause: deep });
+			}
+			logError(new DedaloError('internal.unexpected', { cause: deep }), { requestId: 'zz-req-2' });
+		} finally {
+			spy.mockRestore();
+		}
+		expect(written).toHaveLength(3);
+		for (const text of written.slice(0, 2)) {
+			expect(text).toContain('[cause]');
+			expect(text).toContain('ENOENT zz_missing\\r\\nFAKE_LINE\\x1b[31m');
+			expect(text).not.toContain('\n');
+		}
+		expect(written[2]?.match(/\[cause\]/g)).toHaveLength(JSON_CAUSE_DEPTH);
+		expect(written[2]?.length).toBeLessThan(60_000);
 	});
 
 	test('the cause chain rides the record, bounded — a wrapped failure keeps its own stack', () => {

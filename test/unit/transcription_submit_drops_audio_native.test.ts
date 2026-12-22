@@ -34,8 +34,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
 import { transcribableAudioLocation } from '../../src/core/media/tools/transcription.ts';
@@ -227,6 +227,56 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 		expect(seen.scheduled[0]?.fileAtSchedule).toBe(false);
 		expect(Object.values(seen.scheduled[0]?.options ?? {})).not.toContain(wavPath);
 		expect(existsSync(wavPath)).toBe(false);
+	});
+
+	// G2-R6: the grammar refused `/`, so every model the tool ships was refused.
+	test('every model name the shipped register declares is accepted; an unsafe or oversized one is not', async () => {
+		const register = JSON.parse(
+			readFileSync(
+				join(import.meta.dir, '..', '..', 'tools', 'tool_transcription', 'register.json'),
+				'utf8',
+			),
+		);
+		const names: string[] = [];
+		JSON.stringify(register, (key, value) => {
+			if (key === 'transcriber_quality' && Array.isArray(value?.value)) {
+				for (const entry of value.value) names.push(entry.name);
+			}
+			return value;
+		});
+		expect(names.length).toBeGreaterThan(3);
+		expect(names.some((name) => name.includes('/'))).toBe(true);
+		const submit = (quality: unknown) => {
+			placeWav();
+			const { seams, seen } = seamsWith(async () => ({ ok: true, pid: 'zz-job-1', msg: 'ok' }));
+			const ctx = contextFor();
+			(ctx.options as Record<string, unknown>).transcriber_quality = quality;
+			return automaticTranscription(ctx, seams).then(
+				() => ({ code: 'accepted', submitted: seen.submittedPath }),
+				(error: unknown) => ({
+					code: (error as { code?: string }).code,
+					submitted: seen.submittedPath,
+				}),
+			);
+		};
+		for (const name of names) expect((await submit(name)).code, name).toBe('accepted');
+		for (const bad of [
+			'',
+			'../x',
+			'org/../x',
+			'/etc/x',
+			'org//x',
+			'a b',
+			'x\r\ny',
+			'a'.repeat(129),
+			7,
+		]) {
+			expect(await submit(bad), String(bad)).toEqual({
+				code: 'request.invalid_options',
+				submitted: undefined,
+			});
+		}
+		rmSync(wavPath, { force: true });
 	});
 
 	// the production scheduler, not the seam: the id it answers is the one the client can ask
