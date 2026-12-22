@@ -991,6 +991,12 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 			publicMessage: `Missing required parameters: ${missing.join(', ')}`,
 		});
 	}
+	// SEC7-142: validate max_charline as finite integer in [10, 1000].
+	if (!Number.isFinite(maxCharline) || !Number.isInteger(maxCharline) || maxCharline < 10 || maxCharline > 1000) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'max_charline must be an integer between 10 and 1000',
+		});
+	}
 
 	// Read the transcription text (PHP get_data_lang(lang)[key]->value).
 	const model = await getModelByTipo(componentTipo);
@@ -1043,7 +1049,16 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 			message: `The subtitles dir does not exist: ${targetFolder}`,
 		});
 	}
-	writeFileSync(vttPath, subtitles.data);
+	// SEC7-142: async atomic write (temp sibling + rename) instead of sync writeFileSync.
+	const { rename, rm, writeFile } = await import('node:fs/promises');
+	const tmpVtt = `${vttPath}.${process.pid}.${Date.now()}.tmp`;
+	try {
+		await writeFile(tmpVtt, subtitles.data, 'utf8');
+		await rename(tmpVtt, vttPath);
+	} catch (error) {
+		await rm(tmpVtt, { force: true }).catch(() => {});
+		throw error;
+	}
 
 	// `url` stays a TOP-LEVEL extension key: the client reads response.url.
 	return ok(true, {

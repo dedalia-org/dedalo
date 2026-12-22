@@ -500,7 +500,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const { activityRowFromMediaJob, stampForeignOwnerNames, withholdForeignErrors } = await import(
 			'../activity.ts'
 		);
-		const records = mediaJobs.jobsForRecord(sectionTipo, sectionId);
+		const records = await mediaJobs.jobsForRecordAsync(sectionTipo, sectionId);
 		const rows = records.map(activityRowFromMediaJob);
 		await stampForeignOwnerNames(records, rows, principal.userId);
 		withholdForeignErrors(records, rows, principal.userId);

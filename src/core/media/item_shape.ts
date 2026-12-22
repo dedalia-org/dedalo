@@ -24,6 +24,8 @@ const NAME_EXTENSION = new RegExp(`\\.${MEDIA_EXTENSION_GRAMMAR}$`);
 const NOT_ONE_SEGMENT = /^\.{0,2}$|[/\\\u0000-\u001f\u007f]/;
 
 const NAME_KEYS = ['original_normalized_name', 'modified_normalized_name'] as const;
+/** Upper bound on stored media items per component (SEC7-133). */
+export const MAX_MEDIA_ITEMS_PER_COMPONENT = 200;
 
 /** Why one item's addressing keys are refused, or null. Pure. */
 export function mediaItemShapeRefusal(item: unknown): string | null {
@@ -56,6 +58,13 @@ export function assertMediaItemShapes(
 ): void {
 	for (const change of changes) {
 		const items = Array.isArray(change.value) ? change.value : [change.value];
+		if (items.length > MAX_MEDIA_ITEMS_PER_COMPONENT) {
+			throw new DedaloError('request.invalid_data', {
+				message: `media items of ${componentTipo} exceed max count (${items.length} > ${MAX_MEDIA_ITEMS_PER_COMPONENT})`,
+				publicMessage: `Too many media items (maximum ${MAX_MEDIA_ITEMS_PER_COMPONENT}).`,
+				coordinates: { tipo: componentTipo },
+			});
+		}
 		for (const item of items) {
 			const why = mediaItemShapeRefusal(item);
 			if (why === null) continue;

@@ -1395,6 +1395,21 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	}
 
 	assertPartsCompleteAndUnderCap(upDir, totalChunks, cap, proposal, extension);
+	// SEC7-137: admit the assembled output's byte headroom through staging_quota so concurrent
+	// chunked joins cannot hold 2x DEDALO_UPLOAD_STAGING_QUOTA_BYTES on disk.
+	let partsBytes = 0;
+	for (let i = 0; i < totalChunks; i++) {
+		try {
+			partsBytes += statSync(resolve(upDir, `${i}.part`)).size;
+		} catch {
+			// assertPartsCompleteAndUnderCap already verified parts; ignore vanish race here (copyPartsInto catches it).
+		}
+	}
+	if (partsBytes > 0) {
+		const assemblyIntake = { bytes: partsBytes, entries: 1, transfers: 0 };
+		await prepareStagingLedger(userId, assemblyIntake, mediaRoot);
+		admitStagingIntake(userId, assemblyIntake, mediaRoot);
+	}
 	const assembled = resolve(upDir, 'assembled');
 	// EXCLUSIVE create, with recovery of an abandoned output — see
 	// openAssemblyOutput above for both halves of the reasoning.

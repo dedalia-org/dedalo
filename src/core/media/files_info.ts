@@ -14,6 +14,7 @@
  */
 
 import { existsSync, statSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { config } from '../../config/config.ts';
 import { assertValidQuality, type MediaTypeSpec } from '../concepts/media.ts';
 import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from './path.ts';
@@ -217,6 +218,151 @@ export function scanFilesInfo(
 	);
 
 	return filesInfo;
+}
+
+/** Async sibling of {@link getQualityFileInfo} (SEC7-133: avoids sync existsSync/statSync on read/list paths). */
+export async function getQualityFileInfoAsync(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	quality: string,
+	extension: string,
+	pathOpts: MediaPathOptions,
+	context: ScanContext = {},
+): Promise<FileInfoEntry> {
+	if (context.externalSource != null && context.externalSource !== '') {
+		return getQualityFileInfo(spec, identity, quality, extension, pathOpts, context);
+	}
+	assertValidQuality(spec, quality);
+	const location = buildMediaLocation(spec, identity, quality, extension, pathOpts);
+	let stats: import('node:fs').Stats;
+	try {
+		stats = await stat(location.absolutePath);
+	} catch {
+		return {
+			quality,
+			file_exist: false,
+			file_name: null,
+			file_path: null,
+			file_size: null,
+			file_time: null,
+			extension: null,
+		};
+	}
+	const fileName = location.relativePath.slice(location.relativePath.lastIndexOf('/') + 1);
+	return {
+		quality,
+		file_exist: true,
+		file_name: fileName,
+		file_path: location.relativePath,
+		file_size: stats.size,
+		file_time: ddDateFromMtime(stats.mtime),
+		extension,
+	};
+}
+
+/**
+ * Async sibling of {@link scanFilesInfo} (SEC7-133). Optional `onlyQualities`
+ * restricts the scan (e.g. `spec.listQualities` in list mode).
+ */
+export async function scanFilesInfoAsync(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	context: ScanContext = {},
+	includeEmpty = false,
+	onlyQualities?: readonly string[],
+): Promise<FileInfoEntry[]> {
+	if (context.externalSource != null && context.externalSource !== '') {
+		return spec.listQualities.map((quality) =>
+			getQualityFileInfo(spec, identity, quality, spec.defaultExtension, pathOpts, context),
+		);
+	}
+	const thumbQuality = config.media.thumb.quality;
+	const thumbExtension = config.media.thumb.extension;
+	const baseQualities = onlyQualities ? [...onlyQualities] : [...spec.qualities];
+	const qualities = [...baseQualities];
+	if (spec.hasThumb && !onlyQualities && !qualities.includes(thumbQuality)) {
+		qualities.push(thumbQuality);
+	}
+	const extensions = spec.managedExtensions;
+	const filesInfo: FileInfoEntry[] = [];
+	for (const quality of qualities) {
+		if (quality === thumbQuality) {
+			const entry = await getQualityFileInfoAsync(
+				spec,
+				identity,
+				quality,
+				thumbExtension,
+				pathOpts,
+				context,
+			);
+			if (includeEmpty || entry.file_exist) filesInfo.push(entry);
+			continue;
+		}
+		for (const extension of extensions) {
+			const entry = await getQualityFileInfoAsync(
+				spec,
+				identity,
+				quality,
+				extension,
+				pathOpts,
+				context,
+			);
+			if (includeEmpty || entry.file_exist) filesInfo.push(entry);
+		}
+	}
+	if (!onlyQualities || qualities.includes(spec.originalQuality)) {
+		await appendNormalizedTwinAsync(
+			filesInfo,
+			spec,
+			identity,
+			spec.originalQuality,
+			context.originalNormalizedName,
+			pathOpts,
+		);
+	}
+	if (!onlyQualities || qualities.includes(config.media.imageQualityRetouched)) {
+		await appendNormalizedTwinAsync(
+			filesInfo,
+			spec,
+			identity,
+			config.media.imageQualityRetouched,
+			context.modifiedNormalizedName,
+			pathOpts,
+		);
+	}
+	return filesInfo;
+}
+
+async function appendNormalizedTwinAsync(
+	filesInfo: FileInfoEntry[],
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	quality: string,
+	normalizedName: string | null | undefined,
+	pathOpts: MediaPathOptions,
+): Promise<void> {
+	if (normalizedName == null || normalizedName === '') return;
+	const dot = normalizedName.lastIndexOf('.');
+	if (dot < 0) return;
+	const ext = normalizedName.slice(dot + 1).toLowerCase();
+	if (ext === spec.defaultExtension) return;
+	if (!spec.qualities.includes(quality)) return;
+	const location = buildMediaLocation(spec, identity, quality, ext, pathOpts);
+	try {
+		const stats = await stat(location.absolutePath);
+		filesInfo.push({
+			quality,
+			file_exist: true,
+			file_name: location.relativePath.slice(location.relativePath.lastIndexOf('/') + 1),
+			file_path: location.relativePath,
+			file_size: stats.size,
+			file_time: ddDateFromMtime(stats.mtime),
+			extension: ext,
+		});
+	} catch {
+		// absent
+	}
 }
 
 /** Append the raw-original (or modified) normalized-name entry if that file exists. */

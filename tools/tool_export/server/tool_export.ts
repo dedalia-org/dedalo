@@ -145,6 +145,13 @@ export async function toolExportComponentsWithReferences(
 	const result: Record<string, boolean> = {};
 	for (const component of checkboxGateComponents(context)) {
 		if (result[component.tipo] !== undefined) continue;
+		// SEC7-148: authorize each caller-supplied (section_tipo, tipo) pair before ontology lookup.
+		if ((await getPermissions(context.principal, component.section_tipo, component.tipo)) < 1) {
+			throw new DedaloError('perm.denied', {
+				publicMessage: 'Insufficient permissions for requested component',
+				coordinates: { section_tipo: component.section_tipo, tipo: component.tipo },
+			});
+		}
 		const model = (await getModelByTipo(component.tipo)) ?? '';
 		result[component.tipo] = await componentHasCalculatedLocators(component.tipo, model);
 	}
@@ -170,6 +177,13 @@ export async function toolExportComponentsWithParent(
 	const result: Record<string, boolean> = {};
 	for (const component of checkboxGateComponents(context)) {
 		if (result[component.tipo] !== undefined) continue;
+		// SEC7-148: authorize each caller-supplied (section_tipo, tipo) pair before ontology/request_config lookup.
+		if ((await getPermissions(context.principal, component.section_tipo, component.tipo)) < 1) {
+			throw new DedaloError('perm.denied', {
+				publicMessage: 'Insufficient permissions for requested component',
+				coordinates: { section_tipo: component.section_tipo, tipo: component.tipo },
+			});
+		}
 		const node = await getNode(component.tipo);
 		const config = await buildRequestConfigForElement(node?.properties ?? null, {
 			ownerTipo: component.tipo,

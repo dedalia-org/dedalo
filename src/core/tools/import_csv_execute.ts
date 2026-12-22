@@ -1564,6 +1564,9 @@ interface CsvRun {
 	readonly updated: number[];
 	readonly failed: ImportRowIssue[];
 	readonly warnings: ImportRowIssue[];
+	/** Total failed/warning counts (SEC7-143: sample arrays are capped at CSV_REPORT_ROW_LINES_MAX). */
+	failedTotal: number;
+	warningsTotal: number;
 	readonly errors: string[];
 	/** Rows SKIPPED for their key — the first CSV_REPORT_ROW_LINES_MAX are listed in `errors`. */
 	skippedRows: number;
@@ -1618,6 +1621,8 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 		updated: [],
 		failed: [],
 		warnings: [],
+		failedTotal: 0,
+		warningsTotal: 0,
 		errors: [...request.errors],
 		skippedRows: 0,
 		blankRows: 0,
@@ -1637,8 +1642,8 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 					componentTipo === null ? null : (progress.labels.get(componentTipo) ?? componentTipo),
 				created: run.created.length,
 				updated: run.updated.length,
-				failed: run.failed.length,
-				warnings: run.warnings.length,
+				failed: run.failedTotal,
+				warnings: run.warningsTotal,
 			});
 		},
 	};
@@ -1649,6 +1654,16 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 function reportSkippedRow(run: CsvRun, line: string): void {
 	if (run.skippedRows < CSV_REPORT_ROW_LINES_MAX) run.errors.push(line);
 	run.skippedRows++;
+}
+
+/** SEC7-143: append a failed/warning issue while capping the in-memory/wire sample array. */
+function pushCappedIssue(
+	target: ImportRowIssue[],
+	item: ImportRowIssue,
+	bump: () => void,
+): void {
+	if (target.length < CSV_REPORT_ROW_LINES_MAX) target.push(item);
+	bump();
 }
 
 /**
@@ -1782,15 +1797,25 @@ function settleCommittedRow(
 	// Duplicates an append skipped — reported only now the row COMMITTED
 	// (a rolled-back row reports its failure, not what it would have skipped).
 	for (const [componentTipo, count] of ctx.skipped) {
-		run.warnings.push({
-			section_id: ctx.sectionId,
-			component_tipo: componentTipo,
-			msg: `${count} already present, not added`,
-			data: null,
-			row: record.row,
+		pushCappedIssue(
+			run.warnings,
+			{
+				section_id: ctx.sectionId,
+				component_tipo: componentTipo,
+				msg: `${count} already present, not added`,
+				data: null,
+				row: record.row,
+			},
+			() => {
+				run.warningsTotal++;
+			},
+		);
+	}
+	for (const warning of ctx.deferredWarnings) {
+		pushCappedIssue(run.warnings, warning, () => {
+			run.warningsTotal++;
 		});
 	}
-	run.warnings.push(...ctx.deferredWarnings);
 	if (ctx.isNew) {
 		run.created.push(ctx.sectionId);
 		// DATA-21: a file carrying the same section_id twice must not report TWO
@@ -1802,12 +1827,16 @@ function settleCommittedRow(
 	} else if (ctx.columnsWritten === 0 && record.columns.length > 0) {
 		// RCX-232: nothing of the row reached the record (every column refused
 		// or skipped, reported above) — it was NOT updated, whatever committed.
-		run.failed.push(
+		pushCappedIssue(
+			run.failed,
 			rowIssue(
 				ctx,
 				'',
 				`IGNORED: no column of this row was written — record ${ctx.sectionId} was not updated`,
 			),
+			() => {
+				run.failedTotal++;
+			},
 		);
 	} else run.updated.push(ctx.sectionId);
 }
@@ -1828,19 +1857,25 @@ async function executeCsvRecord(
 		// The row's transaction rolled back: the record is exactly as it was. The
 		// thrown value goes to the log; the row line carries its registered body
 		// (P2-23 — a driver message never reaches the report).
-		run.failed.push({
-			section_id: sectionId,
-			component_tipo: '',
-			msg: 'IGNORED: the row was rolled back',
-			error: reportIssue(error, {
-				subsystem: 'import_csv',
-				subject: `row ${record.row}`,
-				code: 'tool.action_failed',
-				coordinates: { section_tipo: run.request.sectionTipo, section_id: sectionId },
-			}),
-			data: null,
-			row: record.row,
-		});
+		pushCappedIssue(
+			run.failed,
+			{
+				section_id: sectionId,
+				component_tipo: '',
+				msg: 'IGNORED: the row was rolled back',
+				error: reportIssue(error, {
+					subsystem: 'import_csv',
+					subject: `row ${record.row}`,
+					code: 'tool.action_failed',
+					coordinates: { section_tipo: run.request.sectionTipo, section_id: sectionId },
+				}),
+				data: null,
+				row: record.row,
+			},
+			() => {
+				run.failedTotal++;
+			},
+		);
 	}
 	run.publish(record, null, false);
 }
@@ -1874,6 +1909,16 @@ function closeCsvRun(run: CsvRun): ImportFileReport {
 	const notices = [...request.notices];
 	if (run.blankRows > 0) {
 		notices.push(`${run.blankRows} blank rows (no cell holds a value) were skipped`);
+	}
+	if (run.failedTotal > CSV_REPORT_ROW_LINES_MAX) {
+		run.errors.push(
+			`${run.failedTotal - CSV_REPORT_ROW_LINES_MAX} more failed row issues omitted — only the first ${CSV_REPORT_ROW_LINES_MAX} are listed`,
+		);
+	}
+	if (run.warningsTotal > CSV_REPORT_ROW_LINES_MAX) {
+		run.errors.push(
+			`${run.warningsTotal - CSV_REPORT_ROW_LINES_MAX} more row warnings omitted — only the first ${CSV_REPORT_ROW_LINES_MAX} are listed`,
+		);
 	}
 	return {
 		ok: true,

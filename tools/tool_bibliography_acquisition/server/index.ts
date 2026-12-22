@@ -78,6 +78,10 @@ export const MAX_PUBLICATIONS = 200;
 /** Cumulative PDF download caps per commit_publications batch (SEC7-017). */
 export const MAX_BATCH_PDFS = 50;
 export const MAX_BATCH_PDF_BYTES = 200 * 1024 * 1024;
+/** Per-publication caps (SEC7-144) and batch wall-clock deadline (SEC7-145). */
+export const MAX_AUTHORS_PER_PUBLICATION = 100;
+export const MAX_ABSTRACT_VARIANTS = 20;
+export const MAX_COMMIT_BATCH_MS = 10 * 60_000;
 
 function isOjsArticlePdfUrl(rawUrl: string): boolean {
 	try {
@@ -276,6 +280,7 @@ function readAbstractVariants(p: Record<string, unknown>): { lang: string | null
 	if (!Array.isArray(p.abstractVariants)) return [];
 	const out: { lang: string | null; text: string }[] = [];
 	for (const entry of p.abstractVariants) {
+		if (out.length >= MAX_ABSTRACT_VARIANTS) break;
 		if (entry === null || typeof entry !== 'object') continue;
 		const e = entry as Record<string, unknown>;
 		if (typeof e.text !== 'string' || e.text.trim() === '') continue;
@@ -811,6 +816,47 @@ async function pdfUrlForPublication(
 ): Promise<{ url: string | null; error: ApiErrorBody | null }> {
 	const existingPdfUrl = publication.pdfUrl;
 	if (typeof existingPdfUrl === 'string' && existingPdfUrl !== '') {
+		// SEC7-145: require client-supplied pdfUrl to pass isOjsArticlePdfUrl AND match landingPageUrl origin.
+		const landing = publication.landingPageUrl;
+		if (!isOjsArticlePdfUrl(existingPdfUrl)) {
+			return {
+				url: null,
+				error: toErrorBody(
+					toDedaloError(
+						new DedaloError('request.invalid_options', {
+							publicMessage: 'Rejected pdfUrl: not a valid HTTPS OJS article PDF URL',
+						}),
+					),
+				),
+			};
+		}
+		if (typeof landing === 'string' && landing !== '') {
+			try {
+				if (new URL(existingPdfUrl).origin !== new URL(landing).origin) {
+					return {
+						url: null,
+						error: toErrorBody(
+							toDedaloError(
+								new DedaloError('request.invalid_options', {
+									publicMessage: 'Rejected pdfUrl: origin does not match landingPageUrl',
+								}),
+							),
+						),
+					};
+				}
+			} catch {
+				return {
+					url: null,
+					error: toErrorBody(
+						toDedaloError(
+							new DedaloError('request.invalid_options', {
+								publicMessage: 'Rejected pdfUrl: malformed landingPageUrl',
+							}),
+						),
+					),
+				};
+			}
+		}
 		return { url: existingPdfUrl, error: null };
 	}
 	return resolvePublicationPdfUrl(publication);
@@ -1060,6 +1106,8 @@ async function resolveAuthorsForPublication(
 	const sectionIds: number[] = [];
 	const errors: ApiErrorBody[] = [];
 	for (const author of authors) {
+		// SEC7-144: honor cancellation inside per-publication author loop.
+		if (context.signal?.aborted) break;
 		try {
 			const { surname, givenName } = splitAuthorName(author);
 			if (surname === '') continue;
@@ -1124,9 +1172,19 @@ async function commitOnePublication(
 	await context.ensureRun?.();
 
 	const publicationTitle = typeof p.title === 'string' ? p.title : null;
-	const authors = Array.isArray(p.authors)
+	const rawAuthors = Array.isArray(p.authors)
 		? p.authors.filter((a): a is string => typeof a === 'string')
 		: [];
+	// SEC7-144: deduplicate normalized names and cap per-publication author count.
+	const seenAuthors = new Set<string>();
+	const authors: string[] = [];
+	for (const name of rawAuthors) {
+		const norm = name.trim().toLowerCase().replace(/\s+/g, ' ');
+		if (norm === '' || seenAuthors.has(norm)) continue;
+		seenAuthors.add(norm);
+		authors.push(name);
+		if (authors.length >= MAX_AUTHORS_PER_PUBLICATION) break;
+	}
 
 	// Everything the links need is resolved BEFORE the birth transaction: the Series and Person
 	// find-or-create run in their own locked transactions and return ids, and the PDF URL may need
@@ -1415,12 +1473,14 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 			run.ensureRun = async () => {
 				run.bulkProcessId = await firstWrite.ensure();
 			};
+			const batchDeadline = Date.now() + MAX_COMMIT_BATCH_MS;
 			for (const publication of publications) {
 				// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
 				// whole or not at all (C1's own transaction already guarantees that per record), so stopping
 				// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
 				// reported back as a partial summary rather than running to completion regardless of Stop.
-				if (context.signal?.aborted) {
+				// SEC7-145: enforce batch wall-clock deadline alongside caller abort signal.
+				if (context.signal?.aborted || Date.now() > batchDeadline) {
 					stopped = true;
 					break;
 				}

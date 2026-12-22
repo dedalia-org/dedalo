@@ -62,7 +62,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { getLabels } from '../labels/catalog.ts';
 import { additionalPath as mediaBucketPath, mediaSegmentExtension } from '../media/path.ts';
-import { versionedMediaUrl } from '../media/url_version.ts';
+import { versionedMediaUrlAsync } from '../media/url_version.ts';
 import { appServedMediaSrc } from '../media/web_base_src.ts';
 import { termByTipo } from '../ontology/labels.ts';
 import {
@@ -250,6 +250,8 @@ interface GridContext {
 	untaggedPreviews: Map<string, Promise<string>>;
 	/** Prepared quote texts of THIS grid build (RCZ-022), keyed record + component + lang. */
 	texts: GridTextMemo;
+	/** Per-request memo of async versioned media URLs (SEC7-146). */
+	mediaUrlCache: Map<string, string>;
 }
 
 async function readRecordOnce(
@@ -767,9 +769,12 @@ async function mediaCellUrl(
 
 	// av/3d: posterframe grammar (no initial_media_path, no '//' cleanup)
 	if (model === 'component_av' || model === 'component_3d') {
-		return versionedMediaUrl(
-			`${mediaUrlBase}${spec.folder}/posterframe${bucket}/${id}.${mediaSegmentExtension('posterframe')}`,
-		);
+		const rawUrl = `${mediaUrlBase}${spec.folder}/posterframe${bucket}/${id}.${mediaSegmentExtension('posterframe')}`;
+		const cached = ctx.mediaUrlCache.get(rawUrl);
+		if (cached !== undefined) return cached;
+		const resolved = await versionedMediaUrlAsync(rawUrl);
+		ctx.mediaUrlCache.set(rawUrl, resolved);
+		return resolved;
 	}
 
 	// image/pdf/svg: thumb-quality media dir (PHP get_media_url_dir)
@@ -778,7 +783,12 @@ async function mediaCellUrl(
 	const quality = config.media.thumb.quality;
 	let dir = `${mediaUrlBase}${spec.folder}${pathOpts.initialMediaPath}/${quality}${bucket}`;
 	dir = dir.replace(/^\/\//, '/');
-	return versionedMediaUrl(`${dir}/${id}.${spec.defaultExtension}`);
+	const rawUrl = `${dir}/${id}.${spec.defaultExtension}`;
+	const cached = ctx.mediaUrlCache.get(rawUrl);
+	if (cached !== undefined) return cached;
+	const resolved = await versionedMediaUrlAsync(rawUrl);
+	ctx.mediaUrlCache.set(rawUrl, resolved);
+	return resolved;
 }
 
 /**
@@ -2377,6 +2387,7 @@ export async function buildIndexationGrid(
 		activeTlds: new Set((await getActiveTlds()).map((tld: string) => tld.toLowerCase())),
 		records: new Map(),
 		defaultDdoMaps: new Map(),
+		mediaUrlCache: new Map(),
 		toolContexts: new Map(),
 		quoteGate,
 		quoteRefused: false,

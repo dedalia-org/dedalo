@@ -181,17 +181,31 @@ function childEnv(options: SpawnOptions): Record<string, string> {
 /** Active media subprocesses tracked so shutdown and stream errors never orphan children (SEC7-015). */
 const activeMediaSubprocesses = new Set<ReturnType<typeof Bun.spawn>>();
 
+/** Kill a subprocess and its detached process group (SEC7-134: avoids orphaning ocrmypdf workers). */
+function killProcessGroup(child: ReturnType<typeof Bun.spawn>): void {
+	const pid = child.pid;
+	if (typeof pid === 'number' && pid > 0) {
+		try {
+			process.kill(-pid, 'SIGKILL');
+			return;
+		} catch {
+			// Fall back to direct child kill when group already exited or runtime lacks pgroup isolation.
+		}
+	}
+	try {
+		child.kill(9);
+	} catch {
+		// already exited
+	}
+}
+
 /** Force-kill every currently running media subprocess (called during graceful shutdown). */
 export function killActiveMediaSubprocesses(): number {
 	let killed = 0;
 	for (const child of activeMediaSubprocesses) {
 		if (child.exitCode === null && child.signalCode === null) {
-			try {
-				child.kill(9);
-				killed += 1;
-			} catch {
-				// already exited
-			}
+			killProcessGroup(child);
+			killed += 1;
 		}
 	}
 	activeMediaSubprocesses.clear();
@@ -216,7 +230,8 @@ export async function runBinary(
 		stderr: 'pipe',
 		cwd: options.cwd,
 		env,
-	});
+		detached: true,
+	} as Parameters<typeof Bun.spawn>[1]);
 	activeMediaSubprocesses.add(child);
 
 	let capExpired = false;
@@ -231,7 +246,7 @@ export async function runBinary(
 		clearTimeout(timer);
 		timer = setTimeout(() => {
 			capExpired = true;
-			child.kill(9);
+			killProcessGroup(child);
 		}, policy.ms);
 	};
 	arm();
@@ -248,7 +263,7 @@ export async function runBinary(
 				tick?.();
 				if (text !== '') onStdoutChunk?.(text);
 			},
-			() => child.kill(9),
+			() => killProcessGroup(child),
 		);
 		const stderrPromise = readAll(child.stderr as ReadableStream<Uint8Array>, stderrSink, tick);
 		await Promise.all([stdoutPromise, stderrPromise]);
@@ -278,11 +293,7 @@ export async function runBinary(
 		clearTimeout(timer);
 		activeMediaSubprocesses.delete(child);
 		if (child.exitCode === null && child.signalCode === null) {
-			try {
-				child.kill(9);
-			} catch {
-				// already exited
-			}
+			killProcessGroup(child);
 		}
 	}
 }

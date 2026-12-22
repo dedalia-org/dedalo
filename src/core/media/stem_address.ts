@@ -40,7 +40,7 @@
  */
 
 import { mediaTypeOf } from '../concepts/media.ts';
-import { readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
+import { readMatrixRecordBatch, readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
 import { acquireValueClaimLock } from '../db/postgres.ts';
 import { isDedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
@@ -116,12 +116,25 @@ async function namedBucketOf(
 	sectionTipo: string,
 	sectionId: number,
 	pendingBuckets: ReadonlyMap<string, unknown> | undefined,
+	preloadedRecord?: Record<string, unknown> | null,
 ): Promise<string | null> {
 	const bucketTipo =
 		pendingBuckets === undefined || pendingBuckets.size === 0
 			? null
 			: await declaredAdditionalPathOf(imageTipo);
 	if (bucketTipo === null || pendingBuckets?.has(bucketTipo) !== true) {
+		if (preloadedRecord !== undefined) {
+			if (preloadedRecord === null) return null;
+			const ownTipo = await declaredAdditionalPathOf(imageTipo);
+			if (ownTipo === null) return null;
+			const raw =
+				(preloadedRecord.string as Record<string, unknown> | undefined)?.[ownTipo] ??
+				(preloadedRecord.relation as Record<string, unknown> | undefined)?.[ownTipo] ??
+				(preloadedRecord.misc as Record<string, unknown> | undefined)?.[ownTipo];
+			return raw === undefined
+				? resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId)
+				: normalizeAdditionalPath(flatItemsValue(raw));
+		}
 		return resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId);
 	}
 	// The resolver's own rule on the written value (the owner is a live record: id > 0).
@@ -134,10 +147,11 @@ async function addressOf(
 	sectionTipo: string,
 	sectionId: number,
 	pendingBuckets?: ReadonlyMap<string, unknown>,
+	preloadedRecord?: Record<string, unknown> | null,
 ): Promise<string> {
 	const folder = mediaTypeOf('component_image')?.folder ?? '/image';
 	const options = await resolveMediaPathOptions(imageTipo, sectionTipo);
-	const named = await namedBucketOf(imageTipo, sectionTipo, sectionId, pendingBuckets);
+	const named = await namedBucketOf(imageTipo, sectionTipo, sectionId, pendingBuckets, preloadedRecord);
 	const bucket =
 		named !== null && named !== '' ? named : additionalPath(sectionId, options.maxItemsFolder);
 	return `${folder}${options.initialMediaPath}${bucket}`;
@@ -155,9 +169,10 @@ async function holderAddressOf(
 	imageTipo: string,
 	sectionTipo: string,
 	sectionId: number,
+	preloadedRecord?: Record<string, unknown> | null,
 ): Promise<string | null> {
 	try {
-		return await addressOf(imageTipo, sectionTipo, sectionId);
+		return await addressOf(imageTipo, sectionTipo, sectionId, undefined, preloadedRecord);
 	} catch (error) {
 		if (isDedaloError(error) && error.code.startsWith('media.')) return null;
 		throw error;
@@ -265,9 +280,32 @@ async function peerHolderAt(
 	stem: string,
 	addresses: readonly string[],
 	probed: Map<string, number[]>,
+	addressMemo: Map<string, string | null>,
 ): Promise<StemAddressHolder | null> {
-	for (const sectionId of await peerHolderIds(peer, stem, probed)) {
-		const directory = await holderAddressOf(peer.imageTipo, peer.sectionTipo, sectionId);
+	const ids = await peerHolderIds(peer, stem, probed);
+	if (ids.length === 0) return null;
+	// SEC7-140: batch-read peer records in one query instead of N+1 sequential readMatrixRecord calls.
+	const missingIds = ids.filter(
+		(id) => !addressMemo.has(`${peer.table}\u0000${peer.sectionTipo}\u0000${peer.imageTipo}\u0000${id}`),
+	);
+	const batched =
+		missingIds.length > 0
+			? await readMatrixRecordBatch(peer.table, peer.sectionTipo, missingIds)
+			: new Map<number, Record<string, unknown>>();
+	for (const sectionId of ids) {
+		const memoKey = `${peer.table}\u0000${peer.sectionTipo}\u0000${peer.imageTipo}\u0000${sectionId}`;
+		let directory: string | null;
+		if (addressMemo.has(memoKey)) {
+			directory = addressMemo.get(memoKey) ?? null;
+		} else {
+			directory = await holderAddressOf(
+				peer.imageTipo,
+				peer.sectionTipo,
+				sectionId,
+				(batched.get(sectionId) as Record<string, unknown> | undefined) ?? null,
+			);
+			addressMemo.set(memoKey, directory);
+		}
 		if (directory !== null && addresses.includes(directory)) {
 			return { sectionTipo: peer.sectionTipo, sectionId, directory };
 		}
@@ -288,9 +326,10 @@ export async function findStemAddressHolder(
 ): Promise<StemAddressHolder | null> {
 	const addresses = await ownerAddresses(owner, sibling);
 	const probed = new Map<string, number[]>();
+	const addressMemo = new Map<string, string | null>();
 	for (const peer of await addressPeers()) {
 		if (isSectionRulePeer(peer, owner, sibling)) continue;
-		const holder = await peerHolderAt(peer, stem, addresses, probed);
+		const holder = await peerHolderAt(peer, stem, addresses, probed, addressMemo);
 		if (holder !== null) return holder;
 	}
 	return null;

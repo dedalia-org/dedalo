@@ -13,6 +13,7 @@
  * `base_svg_url`, the indexation grid's media cells.
  */
 import { statSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { config } from '../../config/config.ts';
 import { absoluteFromRelative } from './path.ts';
 
@@ -23,8 +24,18 @@ import { absoluteFromRelative } from './path.ts';
  */
 export function fileVersionToken(absolutePath: string): string | null {
 	try {
-		const stat = statSync(absolutePath);
-		return `${Math.trunc(stat.mtimeMs)}-${stat.size}`;
+		const s = statSync(absolutePath);
+		return `${Math.trunc(s.mtimeMs)}-${s.size}`;
+	} catch {
+		return null;
+	}
+}
+
+/** Async sibling of {@link fileVersionToken} (SEC7-146: avoids sync statSync on read paths). */
+export async function fileVersionTokenAsync(absolutePath: string): Promise<string | null> {
+	try {
+		const s = await stat(absolutePath);
+		return `${Math.trunc(s.mtimeMs)}-${s.size}`;
 	} catch {
 		return null;
 	}
@@ -45,5 +56,19 @@ export function versionedMediaUrl(url: string): string {
 		return url;
 	}
 	const token = fileVersionToken(absolutePath);
+	return token === null ? url : `${url}?dv=${token}`;
+}
+
+/** Async sibling of {@link versionedMediaUrl} (SEC7-146: avoids sync statSync on read paths). */
+export async function versionedMediaUrlAsync(url: string): Promise<string> {
+	const base = config.media.webBase;
+	if (!url.startsWith(base)) return url;
+	let absolutePath: string;
+	try {
+		absolutePath = absoluteFromRelative(url.slice(base.length));
+	} catch {
+		return url;
+	}
+	const token = await fileVersionTokenAsync(absolutePath);
 	return token === null ? url : `${url}?dv=${token}`;
 }

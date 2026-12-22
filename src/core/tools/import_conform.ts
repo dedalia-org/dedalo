@@ -137,6 +137,13 @@ interface TypedRefusal {
 	details: Record<string, unknown>;
 }
 
+const MAX_ISSUE_DATA_LENGTH = 256;
+
+function truncateIssueData(data: unknown): unknown {
+	if (typeof data !== 'string' || data.length <= MAX_ISSUE_DATA_LENGTH) return data;
+	return `${data.slice(0, MAX_ISSUE_DATA_LENGTH)}… (${data.length} chars)`;
+}
+
 function issue(
 	ctx: ImportConformContext,
 	msg: string,
@@ -145,7 +152,7 @@ function issue(
 ): ConformFailure {
 	const failure: ConformFailure = {
 		section_id: ctx.sectionId,
-		data,
+		data: truncateIssueData(data),
 		component_tipo: ctx.componentTipo,
 		msg,
 	};
@@ -1110,10 +1117,19 @@ async function scalarTargetSectionTipo(
 	value: string,
 	ctx: ImportConformContext,
 ): Promise<string | ConformResult> {
-	const suffix = columnSuffix(ctx.columnName) ?? '';
-	if (suffix !== '') return suffix;
 	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
 	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
+	const suffix = columnSuffix(ctx.columnName) ?? '';
+	if (suffix !== '') {
+		// SEC7-147: validate header suffix against SAFE_TIPO and declared target sections when non-empty.
+		if (!SAFE_TIPO.test(suffix)) {
+			return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
+		}
+		if (targets.length > 0 && !targets.includes(suffix)) {
+			return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
+		}
+		return suffix;
+	}
 	if (targets.length > 1) {
 		return fail(
 			ctx,
@@ -1279,7 +1295,8 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 				issue(
 					ctx,
 					`WARNING: lang ${code} was imported, but it will not be accessible until the project languages include it`,
-					value,
+					// SEC7-143: echo only the offending code, never the full raw CSV cell.
+					code,
 				),
 			);
 		}

@@ -117,33 +117,38 @@ async function freshAvItems(
 		resolveMediaPathOptions(ddo.tipo, row.section_tipo, Number(row.section_id), { record }),
 	);
 	if (avPathOpts === null) return storedItems;
-	const { scanFilesInfo } = await import('./files_info.ts');
+	const { scanFilesInfoAsync } = await import('./files_info.ts');
 	const identity = {
 		componentTipo: ddo.tipo,
 		sectionTipo: row.section_tipo,
 		sectionId: Number(row.section_id),
 	};
-	return storedItems.map((raw) => {
-		const it = raw as Record<string, unknown>;
-		// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized name is
-		// outside the path grammar (written before the save door judged it —
-		// media/item_shape.ts) makes the path builder throw. A read never throws for it:
-		// that item keeps its STORED files_info, the line is logged, every other item and
-		// every other component still emit.
-		try {
-			const filesInfo = scanFilesInfo(
-				avSpec,
-				{ ...identity, lang: (it.lang as string | null) ?? null },
-				avPathOpts,
-				{ originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null },
-			);
-			return { ...it, files_info: filesInfo };
-		} catch (error) {
-			if (!isDedaloError(error)) throw error;
-			logError(error, { subsystem: 'media' });
-			return { ...it, files_info: Array.isArray(it.files_info) ? it.files_info : [] };
-		}
-	});
+	// SEC7-133: async scan, restricted to listQualities in list mode (avoids sync event-loop stall).
+	const onlyQualities = context.ddoMode === 'list' ? avSpec.listQualities : undefined;
+	return Promise.all(
+		storedItems.map(async (raw) => {
+			const it = raw as Record<string, unknown>;
+			// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized name is
+			// outside the path grammar makes the path builder throw. A read never throws for it:
+			// that item keeps its STORED files_info, the line is logged, every other item and
+			// every other component still emit.
+			try {
+				const filesInfo = await scanFilesInfoAsync(
+					avSpec,
+					{ ...identity, lang: (it.lang as string | null) ?? null },
+					avPathOpts,
+					{ originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null },
+					false,
+					onlyQualities,
+				);
+				return { ...it, files_info: filesInfo };
+			} catch (error) {
+				if (!isDedaloError(error)) throw error;
+				logError(error, { subsystem: 'media' });
+				return { ...it, files_info: Array.isArray(it.files_info) ? it.files_info : [] };
+			}
+		}),
+	);
 }
 
 /**
@@ -196,7 +201,7 @@ async function posterframeUrl(
 	// av/3d always have a media spec; null kept as the type guard
 	if (spec === null) return null;
 	const { posterframeLocation } = await import('./path.ts');
-	const { fileVersionToken } = await import('./url_version.ts');
+	const { fileVersionTokenAsync } = await import('./url_version.ts');
 	const { resolveMediaPathOptions } = await import('./ontology_path.ts');
 	const { config: cfg } = await import('../../config/config.ts');
 	const pathOpts = await resolveMediaPathOptions(
@@ -220,7 +225,7 @@ async function posterframeUrl(
 	// `?dv=<mtime ms>-<size>` versions the URL by the FILE, not the render
 	// (url_version.ts, WC-2026-10-29-posterframe-url-version); any stat error
 	// is "no file", never a failed read.
-	const version = location && fileVersionToken(location.absolutePath);
+	const version = location && (await fileVersionTokenAsync(location.absolutePath));
 	return version ? `${cfg.media.webBase}${location.relativePath}?dv=${version}` : null;
 }
 
