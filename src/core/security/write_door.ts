@@ -515,7 +515,12 @@ export async function sourceComponentLevel(
 	door: string,
 ): Promise<number> {
 	const sectionId = source.section_id as number | string | null | undefined;
-	if (!isFixedDataframeSlot(source.tipo)) {
+	// SEC7-095: bind ALL component_dataframe slots (not only fixed dd560) to their
+	// main component's read grant when paired (or everyMain when unpaired).
+	const { getModelByTipo } = await import('../ontology/resolver.ts');
+	const isDataframe =
+		isFixedDataframeSlot(source.tipo) || (await getModelByTipo(source.tipo)) === 'component_dataframe';
+	if (!isDataframe) {
 		return getRecordComponentPermission(principal, source.section_tipo, source.tipo, sectionId);
 	}
 	// Only a COMPLETE pairing (main + id_key >= 1 — the read's own gate,

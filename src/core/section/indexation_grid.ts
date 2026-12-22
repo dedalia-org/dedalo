@@ -538,7 +538,10 @@ async function resolveAtoms(
 		return { value: [url], fallbackValue: [], cellType: 'img', segFields: null, segRecords: null };
 	}
 
-	const items = await componentItems(ctx, sectionTipo, sectionId, ddo.tipo, model);
+	const rawItems = await componentItems(ctx, sectionTipo, sectionId, ddo.tipo, model);
+	const { redactStoredSlice } = await import('../security/secret_value.ts');
+	const redactedItems = await redactStoredSlice(ddo.tipo, rawItems);
+	const items = Array.isArray(redactedItems) ? (redactedItems as DataItem[]) : [];
 
 	// date: nolan items → formatted values; separators = records_separator
 	// resolution for BOTH (PHP component_date::get_export_value :266)
@@ -605,6 +608,13 @@ async function externalSourceUrl(
 	const iriTipo =
 		typeof properties.external_source === 'string' ? properties.external_source : null;
 	if (iriTipo === null) return null;
+	// SEC7-091: gate reading properties.external_source on column grant (same as sibling column reads).
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	if (principal !== undefined) {
+		const { ddoIsAuthorized } = await import('../security/permissions.ts');
+		if (!(await ddoIsAuthorized(principal, sectionTipo, iriTipo))) return null;
+	}
 	const iriModel = (await getModelByTipo(iriTipo)) ?? 'component_iri';
 	const first = (await componentItems(ctx, sectionTipo, sectionId, iriTipo, iriModel))[0] as
 		| { dataframe?: unknown; iri?: unknown }

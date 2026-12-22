@@ -358,7 +358,11 @@ describe('the rewire is real (source assertions — a revert must go red)', () =
 		const codeDoor = source.slice(source.indexOf('get_code_update_info: async'));
 		expect(ontologyDoor.length).toBeGreaterThan(200);
 		expect(codeDoor.length).toBeGreaterThan(200);
-		for (const marker of ['allowLocalhost: true', 'requiredParts: 2', "serverKind: 'ontology'"]) {
+		for (const marker of [
+			'allowLocalhost: isLocalCaller || isGlobalAdminCaller',
+			'requiredParts: 2',
+			"serverKind: 'ontology'",
+		]) {
 			expect(ontologyDoor.includes(marker)).toBe(true);
 			expect(codeDoor.includes(marker)).toBe(false);
 		}

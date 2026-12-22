@@ -1388,10 +1388,37 @@ export async function resolveLocatorLabels(
 	if (labelModel === null) return [];
 
 	const labels: string[] = [];
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = termOpts.frontier === undefined ? currentPrincipal() : undefined;
 	for (const locator of storedLocators) {
 		const targetSection = String(locator.section_tipo ?? '');
 		const targetId = Number(locator.section_id ?? 0);
 		if (targetSection === '' || !Number.isFinite(targetId)) continue;
+		// SEC7-085: interactive callers without an explicit export frontier must
+		// still enforce target section grant, component grant, and record scope.
+		if (principal !== undefined) {
+			const { getSectionPermissions, ddoIsAuthorized } = await import('../security/permissions.ts');
+			const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+			const sectionOk = (await getSectionPermissions(principal, targetSection)) >= 1;
+			const recordOk =
+				sectionOk &&
+				Number.isInteger(targetId) &&
+				(await principalCanAccessRecord(targetSection, targetId, principal, 'read'));
+			const labelOk =
+				recordOk && (await ddoIsAuthorized(principal, targetSection, labelDdo.tipo));
+			if (!labelOk) {
+				if (sectionOk) {
+					const table = await getMatrixTableFromTipo(targetSection);
+					if (
+						table !== null &&
+						(await memoizedReadMatrixRecord(table, targetSection, targetId)) !== null
+					) {
+						labels.push(await restrictedLabel());
+					}
+				}
+				continue;
+			}
+		}
 		// A THESAURUS target whose configured label IS its term component
 		// (toponymy, thesauri) is read through the term resolver's one chain
 		// (T2 THES-01): data lang, the thesaurus's OWN main lang, lg-nolan, then

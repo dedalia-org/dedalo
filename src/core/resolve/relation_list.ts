@@ -647,6 +647,23 @@ async function expandRelationTargets(
 				if (!(await opts.frontier.crossRecord(targetSection, targetId as number | string, reads))) {
 					continue;
 				}
+			} else if (typeof targetSection === 'string' && targetId !== undefined) {
+				// SEC7-089: interactive callers without an explicit export frontier
+				// still enforce target section read grant and record scope.
+				const { currentPrincipal } = await import('../security/request_context.ts');
+				const principal = currentPrincipal();
+				if (principal !== undefined) {
+					const { getSectionPermissions } = await import('../security/permissions.ts');
+					const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+					const numericId = Number(targetId);
+					if (
+						(await getSectionPermissions(principal, targetSection)) < 1 ||
+						!Number.isInteger(numericId) ||
+						!(await principalCanAccessRecord(targetSection, numericId, principal, 'read'))
+					) {
+						continue;
+					}
+				}
 			}
 			// Media capture per TARGET (onMediaRead): the addresses read below this
 			// target land on target.media AND reach the caller's own sink.
@@ -888,15 +905,33 @@ export async function resolveDataframeFlatValue(
 			frameTarget.section_tipo,
 			opts,
 		);
-		if (
-			opts?.frontier !== undefined &&
-			!(await opts.frontier.crossRecord(
-				frameTarget.section_tipo,
-				frameTarget.section_id as number | string,
-				readableFrameChildren.map((child) => child.tipo),
-			))
-		) {
-			continue;
+		if (opts?.frontier !== undefined) {
+			if (
+				!(await opts.frontier.crossRecord(
+					frameTarget.section_tipo,
+					frameTarget.section_id as number | string,
+					readableFrameChildren.map((child) => child.tipo),
+				))
+			) {
+				continue;
+			}
+		} else {
+			// SEC7-089: interactive callers must enforce target section grant and
+			// record scope before expanding dataframe target records.
+			const { currentPrincipal } = await import('../security/request_context.ts');
+			const principal = currentPrincipal();
+			if (principal !== undefined) {
+				const { getSectionPermissions } = await import('../security/permissions.ts');
+				const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+				const numericId = Number(frameTarget.section_id);
+				if (
+					(await getSectionPermissions(principal, frameTarget.section_tipo)) < 1 ||
+					!Number.isInteger(numericId) ||
+					!(await principalCanAccessRecord(frameTarget.section_tipo, numericId, principal, 'read'))
+				) {
+					continue;
+				}
+			}
 		}
 		const fields: string[] = [];
 		for (const child of readableFrameChildren) {
@@ -977,11 +1012,26 @@ async function resolveIriFrameTitle(
 	unresolved: string[],
 	opts: CellValueResolveOptions | undefined,
 ): Promise<string | null> {
-	if (
-		opts?.frontier !== undefined &&
-		!(await opts.frontier.crossRecord(frame.sectionTipo, frame.sectionId, null))
-	) {
-		return null;
+	if (opts?.frontier !== undefined) {
+		if (!(await opts.frontier.crossRecord(frame.sectionTipo, frame.sectionId, null))) {
+			return null;
+		}
+	} else {
+		// SEC7-089: interactive IRI label frames require section grant + record scope.
+		const { currentPrincipal } = await import('../security/request_context.ts');
+		const principal = currentPrincipal();
+		if (principal !== undefined) {
+			const { getSectionPermissions } = await import('../security/permissions.ts');
+			const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+			const numericId = Number(frame.sectionId);
+			if (
+				(await getSectionPermissions(principal, frame.sectionTipo)) < 1 ||
+				!Number.isInteger(numericId) ||
+				!(await principalCanAccessRecord(frame.sectionTipo, numericId, principal, 'read'))
+			) {
+				return null;
+			}
+		}
 	}
 	const labels = await resolveIriFrameLabels(frame, lang, unresolved, opts);
 	return labels.length > 0 ? labels.join(', ') : null;

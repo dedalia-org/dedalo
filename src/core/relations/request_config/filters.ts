@@ -266,11 +266,32 @@ export async function expandFixedFilter(
 						recursive?: boolean;
 					} | null;
 					if (term === null || typeof term.section_tipo !== 'string') continue;
+					const { currentPrincipal } = await import('../../security/request_context.ts');
+					const principal = currentPrincipal();
+					if (principal !== undefined) {
+						const { getSectionPermissions } = await import('../../security/permissions.ts');
+						if ((await getSectionPermissions(principal, term.section_tipo)) < 1) {
+							continue;
+						}
+					}
 					const termId = term.section_id ?? 0;
-					const children =
+					const rawChildren =
 						term.recursive === true
 							? await getChildrenRecursive(termId, term.section_tipo)
 							: await getChildren(termId, term.section_tipo);
+					const children =
+						principal === undefined || rawChildren.length === 0
+							? rawChildren
+							: await (async () => {
+									const { scopeRecords } = await import('../../security/record_scope.ts');
+									return scopeRecords(
+										principal,
+										rawChildren.map((child) => ({
+											section_tipo: child.section_tipo ?? term.section_tipo!,
+											section_id: Number(child.section_id),
+										})),
+									);
+								})();
 					// THE EXPANSION IS CAPPED. This filter becomes ONE `q` of joined
 					// ids, bound downstream as `= ANY(_Q1_::integer[])`
 					// (builder_section_id.ts), so it never reaches statement TEXT —
@@ -327,5 +348,6 @@ const fixedFilterReader: WalkReader = async (ddo, address) => {
 			coordinates: { fn: String(fn) },
 		});
 	}
-	return readStoredComponentData(ddo.tipo, address);
+	const { currentPrincipal } = await import('../../security/request_context.ts');
+	return readStoredComponentData(ddo.tipo, address, currentPrincipal());
 };

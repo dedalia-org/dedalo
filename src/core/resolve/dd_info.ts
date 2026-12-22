@@ -22,6 +22,8 @@ import {
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import type { Principal } from '../security/permissions.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 
 /** Generic thesaurus components (PHP hierarchyNN family defaults). */
 const DEFAULT_PARENT_COMPONENT = 'hierarchy36';
@@ -73,15 +75,29 @@ async function resolveTerm(
 	sectionId: number,
 	termComponents: string[],
 	lang: string,
+	principal: Principal | undefined,
 ): Promise<string | null> {
+	if (principal !== undefined) {
+		const { getSectionPermissions } = await import('../security/permissions.ts');
+		if ((await getSectionPermissions(principal, sectionTipo)) < 1) return null;
+		const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+		if (!(await principalCanAccessRecord(sectionTipo, sectionId, principal, 'read'))) return null;
+	}
 	const rows = (await sql.unsafe(
 		`SELECT string, data FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
 		[sectionTipo, sectionId],
 	)) as { string: Record<string, unknown[]> | null; data: Record<string, unknown[]> | null }[];
 	const record = rows[0];
 	if (record === undefined) return null;
+	const { ddoIsAuthorized } = await import('../security/permissions.ts');
+	const { redactStoredSlice } = await import('../security/secret_value.ts');
 	for (const component of termComponents) {
-		const items = (record.string?.[component] ?? record.data?.[component] ?? []) as {
+		if (principal !== undefined && !(await ddoIsAuthorized(principal, sectionTipo, component))) {
+			continue;
+		}
+		const rawItems = record.string?.[component] ?? record.data?.[component] ?? [];
+		const redacted = await redactStoredSlice(component, rawItems);
+		const items = (Array.isArray(redacted) ? redacted : []) as {
 			lang?: string;
 			value?: string;
 		}[];
@@ -107,15 +123,27 @@ export async function buildDdInfoChain(
 	targetSectionId: number | string,
 	lang: string,
 	withHierarchyLabel = true,
+	explicitPrincipal?: Principal,
 ): Promise<string[]> {
 	const table = await getMatrixTableFromTipo(targetSectionTipo);
 	if (table === null) return [];
+	const principal = explicitPrincipal ?? currentPrincipal();
 	const chain: string[] = [];
 	let currentSection = targetSectionTipo;
 	let currentId = Number(targetSectionId);
 
 	for (let depth = 0; depth < 20; depth++) {
+		if (principal !== undefined) {
+			const { getSectionPermissions } = await import('../security/permissions.ts');
+			if ((await getSectionPermissions(principal, currentSection)) < 1) break;
+			const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+			if (!(await principalCanAccessRecord(currentSection, currentId, principal, 'read'))) break;
+		}
 		const map = await getThesaurusMap(currentSection);
+		if (principal !== undefined) {
+			const { ddoIsAuthorized } = await import('../security/permissions.ts');
+			if (!(await ddoIsAuthorized(principal, currentSection, map.parent))) break;
+		}
 		const rows = (await sql.unsafe(
 			`SELECT relation->$3 AS parents FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
 			[currentSection, currentId, map.parent],
@@ -129,7 +157,7 @@ export async function buildDdInfoChain(
 		const parentSection = String(parentLocator.section_tipo);
 		const parentId = Number(parentLocator.section_id);
 		const parentMap = await getThesaurusMap(parentSection);
-		const term = await resolveTerm(table, parentSection, parentId, parentMap.terms, lang);
+		const term = await resolveTerm(table, parentSection, parentId, parentMap.terms, lang, principal);
 		if (term !== null) chain.push(term);
 		currentSection = parentSection;
 		currentId = parentId;
@@ -138,17 +166,41 @@ export async function buildDdInfoChain(
 	// Trailing label: the hierarchy registry record's own name (portal-cell
 	// shape only — see the doc above).
 	if (withHierarchyLabel && chain.length > 0) {
-		const labelRows = (await sql.unsafe(
-			`SELECT COALESCE(string->'hierarchy5', data->'hierarchy5') AS label
-			 FROM matrix_hierarchy_main
-			 WHERE section_tipo = 'hierarchy1'
-			   AND COALESCE(data->'hierarchy53', string->'hierarchy53')->0->>'value' = $1
-			 LIMIT 1`,
-			[targetSectionTipo],
-		)) as { label: { lang?: string; value?: string }[] | null }[];
-		const items = labelRows[0]?.label ?? [];
-		const match = items.find((item) => item.lang === lang) ?? items[0];
-		if (match?.value !== undefined && match.value !== '') chain.push(match.value);
+		let allowHierarchyLabel = true;
+		if (principal !== undefined) {
+			const { ddoIsAuthorized } = await import('../security/permissions.ts');
+			allowHierarchyLabel =
+				(await ddoIsAuthorized(principal, 'hierarchy1', 'hierarchy5')) &&
+				(await ddoIsAuthorized(principal, 'hierarchy1', 'hierarchy53'));
+		}
+		if (allowHierarchyLabel) {
+			const labelRows = (await sql.unsafe(
+				`SELECT section_id, COALESCE(string->'hierarchy5', data->'hierarchy5') AS label
+				 FROM matrix_hierarchy_main
+				 WHERE section_tipo = 'hierarchy1'
+				   AND COALESCE(data->'hierarchy53', string->'hierarchy53')->0->>'value' = $1
+				 LIMIT 1`,
+				[targetSectionTipo],
+			)) as { section_id: number; label: { lang?: string; value?: string }[] | null }[];
+			const row = labelRows[0];
+			if (row !== undefined) {
+				let rowAllowed = true;
+				if (principal !== undefined) {
+					const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+					rowAllowed = await principalCanAccessRecord(
+						'hierarchy1',
+						Number(row.section_id),
+						principal,
+						'read',
+					);
+				}
+				if (rowAllowed) {
+					const items = row.label ?? [];
+					const match = items.find((item) => item.lang === lang) ?? items[0];
+					if (match?.value !== undefined && match.value !== '') chain.push(match.value);
+				}
+			}
+		}
 	}
 	return chain;
 }

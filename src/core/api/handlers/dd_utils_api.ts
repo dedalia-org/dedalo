@@ -1127,15 +1127,25 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			code?: unknown;
 			channel?: unknown;
 		};
+		const isLocalCaller = context.clientIp === 'local' || isLoopbackHost(context.clientIp);
+		// SEC-14 / SEC7-082: never trust session.isGlobalAdmin (login snapshot);
+		// resolve the live Principal when a session is present.
+		let isGlobalAdminCaller = false;
+		if (!isLocalCaller && context.session !== null) {
+			const { resolvePrincipal } = await import('../../security/permissions.ts');
+			const livePrincipal = await resolvePrincipal(context.session.userId);
+			isGlobalAdminCaller = livePrincipal?.isGlobalAdmin === true;
+		}
 		const auth = authorizeUpdateManifest({
 			isServer: config.ontologyIo.isOntologyServer === true,
 			// ONTOLOGY_SERVERS is the ONLY source of accepted codes (v6 behaviour;
 			// ONTOLOGY_SERVER_CODE is retired). An entry with `tlds` is also a pull
 			// provider; one without is code-only — either way its code is accepted.
 			configuredCodes: config.ontologyIo.servers.map((entry) => entry.code),
-			// The localhost pseudo-code is always honored on a master (the panel's
-			// 'Local files' source posts it to our own API).
-			allowLocalhost: true,
+			// SEC7-082: honor the 'localhost' pseudo-code ONLY for a local/loopback
+			// caller or an authenticated global-admin session — never an unauthenticated
+			// remote request bypassing ONTOLOGY_SERVERS access codes.
+			allowLocalhost: isLocalCaller || isGlobalAdminCaller,
 			presentedCode: options.code,
 			versionRaw: options.version,
 			requiredParts: 2,

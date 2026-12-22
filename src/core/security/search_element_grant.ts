@@ -302,7 +302,12 @@ export async function searchPickAdmission(
 	source: { section_tipo: string; tipo: string; section_id?: unknown; mode?: unknown },
 	door: string,
 ): Promise<{ admitted: false } | { admitted: true; allowed: ReadonlySet<string> | null }> {
-	if ((await getPermissions(principal, source.section_tipo, source.tipo)) >= 1) {
+	// SEC7-081: use sourceComponentLevel (handles rsc832 stripping + dd560
+	// boundedFrameLevel) plus section read grant — never raw getPermissions alone.
+	if (
+		(await getPermissions(principal, source.section_tipo, source.section_tipo)) >= 1 &&
+		(await sourceComponentLevel(principal, source, door)) >= 1
+	) {
 		return { admitted: true, allowed: null };
 	}
 	const build = { ...source, action: 'resolve_data' };

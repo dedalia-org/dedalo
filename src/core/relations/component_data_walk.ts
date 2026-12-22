@@ -130,22 +130,45 @@ export function elementAddress(element: unknown): WalkAddress | null {
 /**
  * The STORED data of `tipo` on one record (PHP component get_data()): [] when the
  * tipo has no model, the section no table, or the record does not exist.
+ *
+ * SEC7-084 / SEC7-087: when a principal is ambient (or passed explicitly),
+ * enforce component read ACL (`ddoIsAuthorized`) and record scope
+ * (`principalCanAccessRecord`) before reading the slice; unconditionally redact
+ * `secretValue` models even for internal (principal-less) callers.
  */
 export async function readStoredComponentData(
 	tipo: string,
 	address: WalkAddress,
+	explicitPrincipal?: import('../security/permissions.ts').Principal,
 ): Promise<unknown[]> {
 	const model = await getModelByTipo(tipo);
 	if (model === null) return [];
 	const table = await getMatrixTableFromTipo(address.section_tipo);
 	if (table === null) return [];
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = explicitPrincipal ?? currentPrincipal();
+	if (principal !== undefined) {
+		const { ddoIsAuthorized } = await import('../security/permissions.ts');
+		if (!(await ddoIsAuthorized(principal, address.section_tipo, tipo))) return [];
+		const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+		const id = Number(address.section_id);
+		if (
+			!Number.isInteger(id) ||
+			!(await principalCanAccessRecord(address.section_tipo, id, principal, 'read'))
+		) {
+			return [];
+		}
+	}
 	const record = await memoizedReadMatrixRecord(
 		table,
 		address.section_tipo,
 		Number(address.section_id),
 	);
 	if (record === null) return [];
-	return readComponentItems(record, tipo, model) ?? [];
+	const raw = readComponentItems(record, tipo, model) ?? [];
+	const { redactStoredSlice } = await import('../security/secret_value.ts');
+	const redacted = await redactStoredSlice(tipo, raw);
+	return Array.isArray(redacted) ? redacted : [];
 }
 
 /** All recursive descendants of a ddo in the flat map, pre-order (PHP :3238). */

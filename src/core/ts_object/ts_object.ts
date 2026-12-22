@@ -388,6 +388,8 @@ export async function getCountDataGroupBy(
 	const targets: { section_tipo: string; section_id: number }[] = [
 		{ section_tipo: sectionTipo, section_id: sectionId },
 	];
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
 	if (ddoEntry.show_data !== undefined) {
 		const cacheKey = `${sectionTipo}_${sectionId}`;
 		let records = resolvedChildCache.get(cacheKey);
@@ -397,8 +399,23 @@ export async function getCountDataGroupBy(
 			if (resolvedChildCache.size >= 1000) resolvedChildCache.clear();
 			memoizeDataReadAt(resolvedChildCache, cacheKey, records, generation);
 		}
-		for (const record of records) {
-			targets.push({ section_tipo: record.section_tipo, section_id: record.section_id });
+		// SEC7-092: never serve another principal's scoped descendants from cache;
+		// scope descendants per requesting principal before counting references.
+		const scopedRecords =
+			principal === undefined || records.length === 0
+				? records
+				: await (async () => {
+						const { scopeRecords } = await import('../security/record_scope.ts');
+						return scopeRecords(
+							principal,
+							records.map((r) => ({
+								section_tipo: r.section_tipo,
+								section_id: Number(r.section_id),
+							})),
+						);
+					})();
+		for (const record of scopedRecords) {
+			targets.push({ section_tipo: record.section_tipo, section_id: Number(record.section_id) });
 		}
 	}
 
@@ -407,9 +424,27 @@ export async function getCountDataGroupBy(
 		section_tipo: target.section_tipo,
 		section_id: target.section_id,
 	}));
+	// SEC7-092: filter pointing sections to those the principal can read and apply rowScopeFor.
+	let allowedSectionTipos = indexConfig.targetSections;
+	if (principal !== undefined) {
+		const { getSectionPermissions } = await import('../security/permissions.ts');
+		const kept: string[] = [];
+		for (const st of indexConfig.targetSections) {
+			if ((await getSectionPermissions(principal, st)) >= 1) kept.push(st);
+		}
+		allowedSectionTipos = kept;
+		if (allowedSectionTipos.length === 0) {
+			return { total: 0, totals_group: [] };
+		}
+	}
+	const scope =
+		principal === undefined
+			? undefined
+			: (await import('../security/record_scope.ts')).rowScopeFor(principal);
 	const counted = await countInverseReferences(filterLocators, {
 		groupBy: ['section_tipo'],
-		sectionTipos: indexConfig.targetSections,
+		sectionTipos: allowedSectionTipos,
+		...(scope === undefined ? {} : { scope }),
 	});
 
 	const totalsGroup: { key: string; label: string | null; value: number }[] = [];
@@ -512,15 +547,33 @@ async function getComponentDataLang(
 		return await svgElementUrl(tipo, sectionTipo, sectionId);
 	}
 
-	// format_component_data: portal/autocomplete_hi → resolve locators to strings.
+	// SEC7-093: portal/autocomplete_hi → resolve locators only when target section + record are readable.
 	if (model === 'component_portal' || model === 'component_autocomplete_hi') {
+		const { currentPrincipal } = await import('../security/request_context.ts');
+		const principal = currentPrincipal();
 		const values: unknown[] = [];
 		for (const locator of items) {
-			values.push(await getTermByLocator(locator as NodeLocator, currentDataLang(), true));
+			const loc = locator as NodeLocator;
+			if (principal !== undefined && typeof loc?.section_tipo === 'string' && loc.section_id !== undefined) {
+				const { getSectionPermissions } = await import('../security/permissions.ts');
+				const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+				const sid = Number(loc.section_id);
+				if (
+					(await getSectionPermissions(principal, loc.section_tipo)) < 1 ||
+					!Number.isInteger(sid) ||
+					!(await principalCanAccessRecord(loc.section_tipo, sid, principal, 'read'))
+				) {
+					continue;
+				}
+			}
+			values.push(await getTermByLocator(loc, currentDataLang(), true));
 		}
 		return values;
 	}
-	return items;
+	// SEC7-093: unconditionally redact secretValue models.
+	const { redactStoredSlice } = await import('../security/secret_value.ts');
+	const redacted = await redactStoredSlice(tipo, items);
+	return Array.isArray(redacted) ? redacted : [];
 }
 
 /**
@@ -540,7 +593,13 @@ async function relatedInverseReferences(
 ): Promise<RelatedReference[]> {
 	const node = await getNode(tipo);
 	if (getRelationTypeRel(node?.properties ?? null) === RELATED_UNIDIRECTIONAL) return [];
-	return getReferences(tipo, sectionTipo, sectionId);
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	const scope =
+		principal === undefined
+			? undefined
+			: (await import('../security/record_scope.ts')).rowScopeFor(principal);
+	return getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope });
 }
 
 /**
@@ -663,9 +722,39 @@ async function childKinds(
 ): Promise<{ descriptor: boolean; nd: boolean }> {
 	const kinds = { descriptor: false, nd: false };
 	if (children.length === 0) return kinds;
-	chargeRequestBudget(Math.ceil(children.length / CHILD_FLAGS_PER_UNIT), 'ts_object.link_children');
-	for (let start = 0; start < children.length; start += CHILD_FLAG_CHUNK) {
-		const chunk = children.slice(start, start + CHILD_FLAG_CHUNK) as NodeLocator[];
+	// SEC7-094: scope childAddresses to records the principal can read before
+	// probing relation->is_descriptor flags.
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	let visibleChildren = children;
+	if (principal !== undefined) {
+		const { getSectionPermissions } = await import('../security/permissions.ts');
+		const { scopeRecords } = await import('../security/record_scope.ts');
+		const candidates: { section_tipo: string; section_id: number }[] = [];
+		const sectionAllowed = new Map<string, boolean>();
+		for (const child of children) {
+			if (typeof child.section_tipo !== 'string' || child.section_id === undefined) continue;
+			let ok = sectionAllowed.get(child.section_tipo);
+			if (ok === undefined) {
+				ok = (await getSectionPermissions(principal, child.section_tipo)) >= 1;
+				sectionAllowed.set(child.section_tipo, ok);
+			}
+			if (ok) {
+				candidates.push({
+					section_tipo: child.section_tipo,
+					section_id: Number(child.section_id),
+				});
+			}
+		}
+		visibleChildren = candidates.length > 0 ? await scopeRecords(principal, candidates) : [];
+		if (visibleChildren.length === 0) return kinds;
+	}
+	chargeRequestBudget(
+		Math.ceil(visibleChildren.length / CHILD_FLAGS_PER_UNIT),
+		'ts_object.link_children',
+	);
+	for (let start = 0; start < visibleChildren.length; start += CHILD_FLAG_CHUNK) {
+		const chunk = visibleChildren.slice(start, start + CHILD_FLAG_CHUNK) as NodeLocator[];
 		const flags = await batchDescriptorFlags(chunk);
 		for (const locator of chunk) {
 			const flag = flags.get(`${locator.section_tipo}_${locator.section_id}`);
@@ -1148,8 +1237,27 @@ async function resolveModelValue(
 		return '';
 	}
 
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
 	const values: string[] = [];
 	for (const locator of locators) {
+		// SEC7-093: enforce target section grant and record scope for 'M' badge reads.
+		if (
+			principal !== undefined &&
+			typeof locator?.section_tipo === 'string' &&
+			locator.section_id !== undefined
+		) {
+			const { getSectionPermissions } = await import('../security/permissions.ts');
+			const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+			const sid = Number(locator.section_id);
+			if (
+				(await getSectionPermissions(principal, locator.section_tipo)) < 1 ||
+				!Number.isInteger(sid) ||
+				!(await principalCanAccessRecord(locator.section_tipo, sid, principal, 'read'))
+			) {
+				continue;
+			}
+		}
 		const tipos = await targetTiposShown(locator, showMap.tipos);
 		const value = await getDdoValueByLocator(locator, tipos, showMap.fieldsSeparator, lang);
 		if (value !== '') values.push(value);

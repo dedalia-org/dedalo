@@ -3109,7 +3109,33 @@ async function readPairedFrameGetData(read: GetDataRead): Promise<ProducedData> 
 	if ('answer' in found) return found.answer;
 	let record = (await previewPlayedBack(read, found)) ?? found.record;
 	const pairing = getDataPairingOf(source);
-	if (pairing === null) return expandGetDataPortal(read, record, page);
+	if (pairing === null) {
+		// SEC7-095: unpaired non-fixed dataframe direct reads only emit frames
+		// whose main component the principal holds read grant >= 1 on.
+		const { currentPrincipal } = await import('../security/request_context.ts');
+		const principal = currentPrincipal();
+		if (principal !== undefined) {
+			const { readComponentItems } = await import('../resolve/component_data.ts');
+			const { ddoIsAuthorized } = await import('../security/permissions.ts');
+			const rawEntries = readComponentItems(record, tipo, model) ?? [];
+			const allowedEntries: unknown[] = [];
+			const mainCache = new Map<string, boolean>();
+			for (const entry of rawEntries) {
+				const mainTipo = (entry as { main_component_tipo?: unknown } | null)?.main_component_tipo;
+				if (typeof mainTipo !== 'string' || mainTipo === '') continue;
+				let ok = mainCache.get(mainTipo);
+				if (ok === undefined) {
+					ok = await ddoIsAuthorized(principal, read.sectionTipo, mainTipo);
+					mainCache.set(mainTipo, ok);
+				}
+				if (ok) allowedEntries.push(entry);
+			}
+			const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
+			record = cloneRecord(record);
+			injectComponentData(record, tipo, model, allowedEntries);
+		}
+		return expandGetDataPortal(read, record, page);
+	}
 	const paired = await pairedFrameEntries(record, tipo, pairing);
 	// A CLONE — never the shared record: the graft must not leak this caller's
 	// narrowed slot into another request's view of the row.
@@ -5297,9 +5323,12 @@ async function getDataMainLevel(
 	principal: Principal | undefined,
 ): Promise<number> {
 	if (principal === undefined) return 3;
-	// A FIXED dataframe slot read DIRECTLY (source.tipo = dd560) is stamped at its
-	// main's level, the bound Gate A admitted it on (T0-4) — never its own 2.
-	if (target.mode !== 'search' && isFixedDataframeSlot(target.tipo)) {
+	// SEC7-095: any dataframe slot (fixed dd560 or non-fixed) read directly is
+	// stamped at its main's level, the bound Gate A admitted it on.
+	if (
+		target.mode !== 'search' &&
+		(isFixedDataframeSlot(target.tipo) || (await getModelByTipo(target.tipo)) === 'component_dataframe')
+	) {
 		return sourceComponentLevel(
 			principal,
 			{ ...source, section_tipo: target.sectionTipo, tipo: target.tipo },

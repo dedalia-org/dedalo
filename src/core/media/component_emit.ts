@@ -266,6 +266,13 @@ async function resolveExternalSource(
 	const iriTipo =
 		typeof properties?.external_source === 'string' ? properties.external_source : null;
 	if (iriTipo === null) return null;
+	// SEC7-091: gate reading properties.external_source on column grant.
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	if (principal !== undefined) {
+		const { ddoIsAuthorized } = await import('../security/permissions.ts');
+		if (!(await ddoIsAuthorized(principal, record.section_tipo, iriTipo))) return null;
+	}
 	const { readComponentItems } = await import('../resolve/component_data.ts');
 	const first = readComponentItems(record, iriTipo, 'component_iri')?.[0] as
 		| { dataframe?: unknown; iri?: unknown }
