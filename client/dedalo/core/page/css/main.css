@@ -27790,6 +27790,16 @@ body.inspector_resizing {
 .portal.view_mosaic > .list_body .dragging {
   background-color: var(--color_white);
 }
+@media screen and (max-width: 600px) {
+  .component_portal.view_mosaic.edit > .list_body,
+  .portal.view_mosaic.edit > .list_body {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)) !important;
+  }
+  .component_portal.view_mosaic.edit > .list_body .list_body,
+  .portal.view_mosaic.edit > .list_body .list_body {
+    min-width: 0;
+  }
+}
 .component_portal.view_mosaic.edit > .list_body > .content_data > .section_record,
 .portal.view_mosaic.edit > .list_body > .content_data > .section_record {
   outline: 1px solid var(--color_grey_14);
@@ -27848,6 +27858,11 @@ body.inspector_resizing {
   .component_portal.view_mosaic.list > .list_body,
   .portal.view_mosaic.list > .list_body {
     display: flex;
+  }
+  .component_portal.view_mosaic.list > .list_body > .content_data > .section_record,
+  .portal.view_mosaic.list > .list_body > .content_data > .section_record {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 }
 .column .component_portal.view_mosaic.list,

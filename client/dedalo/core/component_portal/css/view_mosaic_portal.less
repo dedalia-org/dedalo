@@ -206,6 +206,19 @@
 
 	&.edit {
 
+		// phone: the ontology's fixed tracks (up to 5) leave tiles too narrow for
+		// their images and hover chips (2 x 73px). `!important` beats that injected css
+		>.list_body {
+			@media screen and (max-width: @width_break_point_phone) {
+				grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)) !important;
+
+				// two images share a tile: --media_min_width would push the second out
+				.list_body {
+					min-width: 0;
+				}
+			}
+		}
+
 		>.list_body >.content_data >.section_record {
 			outline: 1px solid @color_grey_14;
 			overflow: hidden;
@@ -272,6 +285,13 @@
 
 			@media screen and (max-width: @width_break_point_0) { // 1024px
 				display: flex;
+
+				// fit the cell: at its image's natural width the tile was
+				// clipped by the outer tile
+				>.content_data >.section_record {
+					flex: 1 1 auto;
+					min-width: 0;
+				}
 			}
 		}
 

@@ -266,6 +266,13 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Mosaic portals show whole images on phones and tablets.**
+
+    On a phone or a tablet, a portal shown as a mosaic (for example the coins of a type)
+    cut its images: each tile was narrower than the obverse and reverse it holds. The
+    images now fit their tile, and on a phone the tiles are laid out to the width of the
+    screen instead of keeping the desktop's number of columns.
+
 - **Closing an auction or bibliography preview stops its requests to the website.**
 
     A preview that was closed before it finished kept its place in the queue for that website and still sent its request later, which delayed everybody else's previews of the same site.
