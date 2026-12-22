@@ -141,7 +141,10 @@ export function sectionStoredTipos(sectionTipo: string): Promise<ReadonlySet<str
 	if (cached !== undefined) return cached;
 	const pending = computeStoredTipos(sectionTipo);
 	storedTiposCache.set(sectionTipo, pending);
-	pending.catch(() => storedTiposCache.delete(sectionTipo));
+	pending.catch(() => {
+		// swallow:cleanup evict rejected promise from cache while caller still awaits rejection
+		void storedTiposCache.delete(sectionTipo);
+	});
 	return pending;
 }
 

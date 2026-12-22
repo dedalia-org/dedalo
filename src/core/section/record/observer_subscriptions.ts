@@ -160,6 +160,7 @@ import { incrementCounter } from '../../api/counter_store.ts';
 import { isObjectLike } from '../../concepts/guards.ts';
 import { getTransactionMemo, isInTransaction, registerCommitAction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
@@ -1350,6 +1351,7 @@ export async function getSubscriptionRegistry(): Promise<SubscriptionIndex> {
 			try {
 				await getSubscriptionRegistry();
 			} catch (error) {
+				reportDegraded('observers', 'registry.warm_failed', error);
 				console.error('observer subscription registry: post-commit warm failed:', error);
 			}
 		});

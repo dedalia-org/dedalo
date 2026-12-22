@@ -212,6 +212,7 @@ export async function judgeReplayedValue(
 	try {
 		return await gateReplayedValue(model, componentTipo, value);
 	} catch (error) {
+		// swallow:probe typed gate refusal leaves recorded value for comparison only
 		if (isDedaloError(error)) return value;
 		throw error;
 	}

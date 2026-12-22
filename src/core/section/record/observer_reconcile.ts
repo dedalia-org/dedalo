@@ -23,6 +23,7 @@
 
 import { incrementCounter } from '../../api/counter_store.ts';
 import { sql, withUnboundedStatements } from '../../db/postgres.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { findRecordTable, getNode, listSectionNodes } from '../../ontology/resolver.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../../reconcile/registry.ts';
 import { isStoredExternalLaw, resolveExternalLaw } from './external_laws/classify.ts';
@@ -805,6 +806,7 @@ async function recomputeCandidate(
 			{ write: apply, repairIndex: true },
 		);
 	} catch (error) {
+		reportDegraded('observer_reconcile', 'candidate.recompute_failed', error);
 		// ALWAYS named in the server log (RCZ-085): `log` is optional, and a
 		// caller without one (the update run's heal, --json) used to leave the
 		// failing record named nowhere.

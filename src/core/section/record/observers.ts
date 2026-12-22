@@ -113,6 +113,7 @@ import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../../db/postgres.ts';
 import { recordTimeMachine, slotHasTimeMachineRowSince } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -621,6 +622,7 @@ export async function runObserverCascadeHop(
 		);
 		return true;
 	} catch (error) {
+		reportDegraded('observers', 'cascade_hop.failed', error);
 		// Hop-owned containment (B6): safe to swallow ONLY because the assert
 		// above guarantees no ambient transaction can be poisoned. Loud + counted.
 		console.error(
@@ -809,6 +811,7 @@ export async function propagateToObservers(
 			);
 		}
 	} catch (error) {
+		reportDegraded('observers', 'propagation.failed', error);
 		// Post-commit by construction (the B6 assert above): no ambient
 		// transaction can be poisoned, so the swallow is the documented posture —
 		// a derived recompute must never fail the write it follows. COUNTED
@@ -818,10 +821,6 @@ export async function propagateToObservers(
 		// ledger: propagation never runs inside a transaction any more, which
 		// also closed the residual deadlock window two import rows editing each
 		// other's equivalence class used to open.
-		console.error(
-			`observer propagation failed (swallowed) — '${observedTipo}' @ ${sectionTipo}/${sectionId}; the mirrors are stale until observer_reconcile:`,
-			error,
-		);
 		incrementCounter('observers_propagation_failed');
 		noteGuardFailure(
 			cascade,
@@ -864,6 +863,7 @@ async function isolated(
 	try {
 		await work();
 	} catch (error) {
+		reportDegraded('observers', 'edge.isolated_failed', error);
 		console.error(
 			`observer ${what} failed (isolated — the rest of the save's observers still run; this mirror is stale until replay or observer_reconcile):`,
 			error,
@@ -1408,6 +1408,7 @@ async function resaveIsolated(
 	try {
 		await resaveObserverThroughSaveRules(observerTipo, address, userId, now, guard);
 	} catch (error) {
+		reportDegraded('observers', 'resave.isolated_failed', error);
 		console.error(
 			`observer re-save failed (isolated) — '${observerTipo}' @ ${address.section_tipo}/${address.section_id}; the hop still runs, the order is drift for the portal_declared_order reconcile:`,
 			error,

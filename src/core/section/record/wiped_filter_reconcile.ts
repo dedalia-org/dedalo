@@ -57,6 +57,7 @@ import { absorbComponentItemIds, readMatrixKeyForUpdate } from '../../db/matrix_
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { readTimeMachineHistory } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { requireReconcileActor } from '../../ontology/apply_actor.ts';
 import {
 	findRecordTable,
@@ -366,23 +367,34 @@ async function dryStatusOf(preWipe: unknown[] | null): Promise<WipedFilterStatus
  * on a write, `changed` when the signature was gone behind the lock, `failed`
  * (with its code) when the restore threw — the run goes on either way.
  */
+async function attemptRestore(
+	site: FilterSite,
+	sectionId: number,
+	preWipe: unknown[],
+	actor: Principal,
+): Promise<{ ok: true; restored: boolean } | { ok: false; error: unknown }> {
+	try {
+		return { ok: true, restored: await restoreWipedFilterKey(site, sectionId, preWipe, actor) };
+	} catch (error) {
+		return { ok: false, error };
+	}
+}
+
 async function applyRestore(
 	site: FilterSite,
 	match: WipedFilterMatch,
 	preWipe: unknown[],
 	actor: Principal,
 ): Promise<void> {
-	try {
-		match.restored = await restoreWipedFilterKey(site, match.section_id, preWipe, actor);
+	const outcome = await attemptRestore(site, match.section_id, preWipe, actor);
+	if (outcome.ok) {
+		match.restored = outcome.restored;
 		if (!match.restored) match.status = 'changed';
-	} catch (error) {
-		console.error(
-			`${WIPED_FILTER_PROJECTS}: restore of ${site.sectionTipo}/${match.section_id} ${site.filterTipo} failed:`,
-			error,
-		);
-		match.status = 'failed';
-		match.error = failureCode(error);
+		return;
 	}
+	reportDegraded('wiped_filter_reconcile', 'restore.failed', outcome.error);
+	match.status = 'failed';
+	match.error = failureCode(outcome.error);
 }
 
 /** Judge (and on apply, restore) one matched key. */
