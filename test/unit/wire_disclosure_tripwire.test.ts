@@ -414,7 +414,7 @@ describe('no raw exception text reaches the caller', () => {
 		const helperBody = (block: string): string => {
 			const directCall = /^\s*([a-zA-Z_]\w*)\([^;]*\berror\b[^;]*\);/.exec(block);
 			const outcomeCall =
-				/(\w+)\s*=\s*\{\s*ok:\s*false,\s*error\s*\};[\s\S]*?if\s*\(!\1\.ok\)\s*\{\s*([a-zA-Z_]\w*)\([^;]*\1\.error/.exec(
+				/(\w+)\s*=\s*\{\s*kind:\s*'failed',\s*error\s*\};[\s\S]*?if\s*\(\1\.kind\s*!==\s*'ok'\)\s*\{\s*([a-zA-Z_]\w*)\([^;]*\1\.error/.exec(
 					block,
 				);
 			const name = directCall?.[1] ?? outcomeCall?.[2] ?? null;
