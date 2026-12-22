@@ -119,8 +119,12 @@ trap 'kill $(jobs -p) 2>/dev/null || :; [ "$instance_lanes" -eq 1 ] || bun run s
 # lane gets its own.
 in_lane() {
 	export DEDALO_TEST_DATABASE="$1"
-	export DEDALO_SESSION_DB_PATH="${TMPDIR:-/tmp}/dedalo_ci_sessions_$1.sqlite"
-	export DEDALO_TS_STATE_PATH="${TMPDIR:-/tmp}/dedalo_ci_ts_state_$1.json"
+	# SEC7-215: private per-invocation mktemp dir instead of predictable fixed /tmp paths.
+	local _lane_tmp
+	_lane_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dedalo_ci_lane_XXXXXX")"
+	chmod 700 "$_lane_tmp"
+	export DEDALO_SESSION_DB_PATH="$_lane_tmp/sessions.sqlite"
+	export DEDALO_TS_STATE_PATH="$_lane_tmp/ts_state.json"
 }
 
 lane_client() {

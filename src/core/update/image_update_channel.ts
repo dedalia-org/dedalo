@@ -52,7 +52,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import {
+	chmodSync,
+	closeSync,
+	constants as FS,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	openSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+} from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { privateDir, processEnvValue } from '../../config/env.ts';
@@ -548,16 +559,63 @@ export type WriteRequestResult =
 	| { ok: true }
 	| { ok: false; reason: 'request_pending' | 'invalid' };
 
-/** Record a request — refused while another is pending or in flight. */
+const CHANNEL_LOCK_FILE = 'channel.lock';
+const CHANNEL_LOCK_STALE_MS = 60_000;
+
+/** SEC7-223: coordinate writeRequest() and claimRequest() with an O_EXCL lockfile. */
+async function withChannelLock<T>(dir: string, fn: () => Promise<T>): Promise<T | 'busy'> {
+	mkdirSync(dir, { recursive: true, mode: IMAGE_UPDATE_DIR_MODE });
+	const lockPath = join(dir, CHANNEL_LOCK_FILE);
+	let fd: number | null = null;
+	for (let attempt = 0; attempt < 20; attempt++) {
+		try {
+			fd = openSync(lockPath, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+			if (attempt === 0) {
+				try {
+					if (Date.now() - statSync(lockPath).mtimeMs > CHANNEL_LOCK_STALE_MS) {
+						unlinkSync(lockPath);
+						continue;
+					}
+				} catch {
+					continue;
+				}
+			}
+			await Bun.sleep(25);
+		}
+	}
+	if (fd === null) return 'busy';
+	try {
+		return await fn();
+	} finally {
+		closeSync(fd);
+		try {
+			unlinkSync(lockPath);
+		} catch {
+			// already removed
+		}
+	}
+}
+
+/** Record a request — refused while another is pending or in flight (SEC7-223). */
 export async function writeRequest(
 	request: ImageUpdateRequest,
 	dir: string = imageUpdateDir(),
 ): Promise<WriteRequestResult> {
 	if (!validRequest(request)) return { ok: false, reason: 'invalid' };
-	if (existsSync(join(dir, INFLIGHT_FILE))) return { ok: false, reason: 'request_pending' };
-	return (await writeChannelFileExclusive(dir, REQUEST_FILE, request))
-		? { ok: true }
-		: { ok: false, reason: 'request_pending' };
+	const locked = await withChannelLock(dir, async () => {
+		if (existsSync(join(dir, INFLIGHT_FILE))) return false;
+		const wrote = await writeChannelFileExclusive(dir, REQUEST_FILE, request);
+		if (!wrote) return false;
+		if (existsSync(join(dir, INFLIGHT_FILE))) {
+			removeChannelFile(dir, REQUEST_FILE);
+			return false;
+		}
+		return true;
+	});
+	return locked === true ? { ok: true } : { ok: false, reason: 'request_pending' };
 }
 
 /** Why a cancel is refused — part of the closed refusal id set (update_code.ts IMAGE_REQUEST_REFUSALS). */
@@ -619,19 +677,22 @@ export async function claimRequest(
 	dir: string = imageUpdateDir(),
 	seams: ClaimSeams = {},
 ): Promise<ClaimResult> {
-	if (existsSync(join(dir, INFLIGHT_FILE))) return { kind: 'busy' };
-	if (!existsSync(join(dir, REQUEST_FILE))) return { kind: 'none' };
-	await seams.beforeRename?.();
-	if (!renameRequestToInflight(dir)) return { kind: 'none' }; // cancelled before the rename
-	const read = await readChannelFile(dir, INFLIGHT_FILE);
-	if (read.state !== 'ok' || !validRequest(read.value)) {
-		removeChannelFile(dir, INFLIGHT_FILE);
-		await recordOutcome(malformedRequestOutcome(now), now, dir);
-		return { kind: 'malformed' };
-	}
-	const inflight: ImageUpdateInflight = { ...read.value, claimed_at: now.toISOString() };
-	await writeChannelFile(dir, INFLIGHT_FILE, inflight);
-	return { kind: 'claimed', inflight };
+	const locked = await withChannelLock<ClaimResult>(dir, async () => {
+		if (existsSync(join(dir, INFLIGHT_FILE))) return { kind: 'busy' };
+		if (!existsSync(join(dir, REQUEST_FILE))) return { kind: 'none' };
+		await seams.beforeRename?.();
+		if (!renameRequestToInflight(dir)) return { kind: 'none' }; // cancelled before the rename
+		const read = await readChannelFile(dir, INFLIGHT_FILE);
+		if (read.state !== 'ok' || !validRequest(read.value)) {
+			removeChannelFile(dir, INFLIGHT_FILE);
+			await recordOutcome(malformedRequestOutcome(now), now, dir);
+			return { kind: 'malformed' };
+		}
+		const inflight: ImageUpdateInflight = { ...read.value, claimed_at: now.toISOString() };
+		await writeChannelFile(dir, INFLIGHT_FILE, inflight);
+		return { kind: 'claimed', inflight };
+	});
+	return locked === 'busy' ? { kind: 'busy' } : locked;
 }
 
 /** The claim's one atomic step; false when there was no request.json to move. */

@@ -560,17 +560,42 @@ async function scanArchiveModesForSymlinks(zipPath: string): Promise<string | nu
 		verbose.exited,
 	]);
 	if (exitVerbose !== 0) return 'zipinfo could not read the archive modes';
+	// SEC7-220: cross-check entry count and parse both Unix and non-Unix zipinfo entry headers
+	// so DOS/FAT entries (e.g. git archive --format=zip) cannot bypass the pre-extraction size cap.
+	const list = Bun.spawn(['zipinfo', '-1', zipPath], { stdout: 'pipe', stderr: 'pipe' });
+	const [listText, exitList] = await Promise.all([
+		new Response(list.stdout).text(),
+		list.exited,
+	]);
+	if (exitList !== 0) return 'zipinfo could not list the archive entries';
+	const listedCount = listText
+		.split('\n')
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0).length;
+	let parsedCount = 0;
 	let declaredTotal = 0;
 	for (const line of modeText.split('\n')) {
 		// entry lines start with the 10-char permission block, e.g. '-rw-r--r--' / 'lrwxrwxrwx'
 		if (/^l[rwxsStT-]{9}\s/.test(line)) return 'archive contains a symlink entry';
-		// `-rw-r--r--  3.0 unx      1234 tx stor …` — mode, version, os, SIZE.
-		const entry = /^[-dl][rwxsStT-]{9}\s+\S+\s+\S+\s+(\d+)\s/.exec(line);
-		if (entry === null) continue;
-		declaredTotal += Number(entry[1]);
+		// Unix: `-rw-r--r--  3.0 unx      1234 tx stor …`
+		// Non-Unix/DOS: `-rw-a--     2.0 fat      1234 bx defN …` or `0.0 dos      1234 b- stor …`
+		const unixEntry = /^[-dl][rwxsStT-]{9}\s+\S+\s+\S+\s+(\d+)\s/.exec(line);
+		const dosEntry =
+			unixEntry === null
+				? /^\S+\s+\d+\.\d+\s+(?:fat|dos|ntf|vms|osx|mac|hpfs|os2|atari|amiga|acorn|mvs|tops|tand)\S*\s+(\d+)\s/i.exec(
+						line.trimStart(),
+					)
+				: null;
+		const matched = unixEntry ?? dosEntry;
+		if (matched === null) continue;
+		parsedCount++;
+		declaredTotal += Number(matched[1]);
 		if (declaredTotal > MAX_EXTRACTED_TOTAL_BYTES) {
 			return `archive declares more than ${MAX_EXTRACTED_TOTAL_BYTES} uncompressed bytes`;
 		}
+	}
+	if (parsedCount !== listedCount) {
+		return `zipinfo mode/size line count (${parsedCount}) does not match entry count (${listedCount})`;
 	}
 	return null;
 }

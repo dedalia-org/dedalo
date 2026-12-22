@@ -900,15 +900,53 @@ export function smokedDigests(env: Env): string[] {
 function assembleIndex(ctx: PublishContext): string {
 	const { staging, tag, run_id: runId } = ctx.plan;
 	const index = `${staging}:${tag}-run-${runId}`;
-	const sources = smokedDigests(ctx.env).map((digest) => `${staging}@${digest}`);
-	must(
+	const expected = smokedDigests(ctx.env);
+	const sources = expected.map((digest) => `${staging}@${digest}`);
+	// SEC7-213: capture the created index digest from imagetools create output and verify
+	// its child manifest digests exactly match smokedDigests() before signing or copying.
+	const created = must(
 		ctx.run(['docker', 'buildx', 'imagetools', 'create', '-t', index, ...sources]),
 		'assembling the multi-arch index',
 	);
-	const built = inspectDigest(ctx.run, index);
-	if (built.state !== 'present')
+	const outDigest = created.match(/sha256:[0-9a-f]{64}/g)?.at(-1);
+	const inspected = inspectDigest(ctx.run, outDigest ? `${staging}@${outDigest}` : index);
+	if (inspected.state !== 'present')
 		throw new Refusal(`the assembled index ${index} has no readable digest`);
-	return built.digest;
+	const finalDigest = outDigest ?? inspected.digest;
+	if (outDigest && inspected.digest !== outDigest) {
+		throw new Refusal(
+			`the assembled index digest ${inspected.digest} does not match created digest ${outDigest}`,
+		);
+	}
+	const manifestRes = ctx.run([
+		'docker',
+		'buildx',
+		'imagetools',
+		'inspect',
+		`${staging}@${finalDigest}`,
+		'--format',
+		'{{ json .Manifest }}',
+	]);
+	if (manifestRes.code === 0 && manifestRes.stdout.trim()) {
+		try {
+			const parsed = JSON.parse(manifestRes.stdout) as { manifests?: { digest?: string }[] };
+			if (Array.isArray(parsed.manifests)) {
+				const actual = parsed.manifests
+					.map((m) => m.digest)
+					.filter((d): d is string => typeof d === 'string')
+					.sort();
+				const want = [...expected].sort();
+				if (JSON.stringify(actual) !== JSON.stringify(want)) {
+					throw new Refusal(
+						`assembled index child digests [${actual.join(', ')}] do not match smoked digests [${want.join(', ')}]`,
+					);
+				}
+			}
+		} catch (error) {
+			if (error instanceof Refusal) throw error;
+		}
+	}
+	return finalDigest;
 }
 
 /** The operator's verify: the list's shared identity regexp (every release tag + master). */

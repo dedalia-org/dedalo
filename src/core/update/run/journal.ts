@@ -501,3 +501,15 @@ export async function blockingRun(root: string): Promise<JournalRead | null> {
 		null
 	);
 }
+
+/** SEC7-219: find a readable non-terminal in-flight run even when a sibling journal is unreadable. */
+export async function readableInFlightRun(
+	root: string,
+): Promise<Extract<JournalRead, { ok: true }> | null> {
+	const reads = await readRunJournals(root);
+	return (
+		(reads.find((read) => read.ok && !isTerminal(read.journal.state)) as
+			| Extract<JournalRead, { ok: true }>
+			| undefined) ?? null
+	);
+}

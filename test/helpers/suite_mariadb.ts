@@ -52,6 +52,7 @@ import {
 	closeSync,
 	existsSync,
 	fsyncSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
@@ -784,6 +785,16 @@ async function start(
 	// Alive but not answering (the pid-file server), or in no pid file at all (a stray, an
 	// orphaned installer's bootstrap server): nothing else may hold the datadir we start on.
 	await fenceLane(paths, limits);
+	const sdirStat1 = lstatSync(paths.socketDir);
+	if (
+		!sdirStat1.isDirectory() ||
+		sdirStat1.isSymbolicLink() ||
+		(process.getuid && sdirStat1.uid !== process.getuid())
+	) {
+		throw new Error(
+			`suite_mariadb: socket dir '${paths.socketDir}' is not a real directory owned by current uid`,
+		);
+	}
 	rmSync(paths.socket, { force: true });
 	const args = [
 		'--no-defaults',
@@ -815,6 +826,16 @@ async function start(
 	// 2026-09-30, S3; leg (o)): the fence signals only processes on THIS datadir.
 	const log = tail(paths.errorLog);
 	await fenceLane(paths, limits);
+	const sdirStat2 = lstatSync(paths.socketDir);
+	if (
+		!sdirStat2.isDirectory() ||
+		sdirStat2.isSymbolicLink() ||
+		(process.getuid && sdirStat2.uid !== process.getuid())
+	) {
+		throw new Error(
+			`suite_mariadb: socket dir '${paths.socketDir}' is not a real directory owned by current uid`,
+		);
+	}
 	rmSync(paths.socket, { force: true });
 	throw new Error(
 		`suite_mariadb: mariadbd did not answer within ${limits.startMs / 1000} s:\n${log}`,
@@ -1019,6 +1040,17 @@ async function ensureUncached(
 	const release = await acquireSuiteMariadbLock(paths.suiteDb, lockWaitMs(limits));
 	try {
 		mkdirSync(paths.socketDir, { recursive: true, mode: 0o700 });
+		// SEC7-216: refuse symlinked or foreign-owned socketDir before chmod/unlink/start.
+		const socketDirStat = lstatSync(paths.socketDir);
+		if (
+			!socketDirStat.isDirectory() ||
+			socketDirStat.isSymbolicLink() ||
+			(process.getuid && socketDirStat.uid !== process.getuid())
+		) {
+			throw new Error(
+				`suite_mariadb: socket dir '${paths.socketDir}' is not a real directory owned by current uid`,
+			);
+		}
 		chmodSync(paths.socketDir, 0o700);
 		const server = await probeServer(paths, limits);
 		if (server.state === 'refusing')

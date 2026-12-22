@@ -284,9 +284,9 @@ services:
       - client:/opt/dedalo/master_dedalo/client:ro
       - media:/srv/dedalo/media:ro
       - socket:/run/dedalo
-      # Let's Encrypt material, shared with the certbot service.
-      - letsencrypt:/etc/letsencrypt
-      - certbot_www:/var/www/certbot
+      # Let's Encrypt material, shared with the certbot service (SEC7-214: read-only for nginx).
+      - letsencrypt:/etc/letsencrypt:ro
+      - certbot_www:/var/www/certbot:ro
       # Local-CA and bring-your-own certificates: ONLY the served pair (P3-20) —
       # deploy/certs/served, the one generation deploy/dedalo-tls-rotate.sh switches in
       # behind one relative link; never deploy/certs, where the local CA's signing key

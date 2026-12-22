@@ -1011,7 +1011,9 @@ exec "$@"
 		const reads = calls.filter((call) => call.startsWith('runuser '));
 		expect(reads.length).toBe(2);
 		for (const call of reads)
-			expect(call).toMatch(/^runuser -u ded_demo -- (timeout 30 )?head -c \d+ -- \S+/);
+			expect(call).toMatch(
+				/^runuser -u ded_demo -- env -i PATH=\/usr\/bin:\/bin LC_ALL=C head -c \d+ -- \S+/,
+			);
 		expect(calls.filter((call) => call.startsWith('stat ')).length).toBe(1);
 		expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
 	});

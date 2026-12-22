@@ -60,8 +60,17 @@ jobs:
 
       - name: Working-tree scan (every run)
         run: |
-          docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
-            dir /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1
+          # SEC7-211: on pull_request, load .gitleaks.toml from the base branch so a PR cannot self-suppress.
+          cfg_dir="$(mktemp -d)"
+          trap 'rm -rf "$cfg_dir"' EXIT
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
+            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+            git show "FETCH_HEAD:.gitleaks.toml" > "$cfg_dir/gitleaks.toml"
+          else
+            cp .gitleaks.toml "$cfg_dir/gitleaks.toml"
+          fi
+          docker run --rm -v "$PWD:/repo" -v "$cfg_dir:/cfg:ro" "$GITLEAKS_IMAGE" \
+            dir /repo --config /cfg/gitleaks.toml --redact --no-banner --exit-code 1
 
       # Full history is minutes, not seconds — worth it weekly, wasteful per PR.
       - name: Full-history scan (scheduled / manual)

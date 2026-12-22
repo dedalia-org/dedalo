@@ -113,12 +113,28 @@ async function moveRowsWithTasks(move: {
 	toTable: string;
 }): Promise<number> {
 	const columns = MATRIX_COPY_COLUMNS.map((column: string) => `"${column}"`).join(',');
+	// SEC7-224: carry the section_id counter high-water mark when moving across _dd / non-_dd tables.
+	const counterTableOf = (table: string): 'matrix_counter_dd' | 'matrix_counter' =>
+		table === 'matrix_dd' || table.endsWith('_dd') ? 'matrix_counter_dd' : 'matrix_counter';
+	const fromCounter = counterTableOf(move.fromTable);
+	const toCounter = counterTableOf(move.toTable);
 	return withTransaction(async () => {
 		await sql.unsafe(
 			`INSERT INTO "${move.toTable}" (${columns}) SELECT ${columns} FROM "${move.fromTable}" WHERE section_tipo = $1`,
 			[move.sectionTipo],
 		);
 		await sql.unsafe(`DELETE FROM "${move.fromTable}" WHERE section_tipo = $1`, [move.sectionTipo]);
+		if (fromCounter !== toCounter) {
+			await sql.unsafe(
+				`INSERT INTO "${toCounter}" (tipo, value)
+				 SELECT $1, GREATEST(
+					COALESCE((SELECT value FROM "${fromCounter}" WHERE tipo = $1), 0),
+					COALESCE((SELECT MAX(section_id) FROM "${move.toTable}" WHERE section_tipo = $1), 0)
+				 )
+				 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST("${toCounter}".value, EXCLUDED.value)`,
+				[move.sectionTipo],
+			);
+		}
 		// re-derive the address-keyed stores the source DELETE just took away (see above)
 		await sql.unsafe(
 			`UPDATE "${move.toTable}" SET section_tipo = section_tipo WHERE section_tipo = $1`,

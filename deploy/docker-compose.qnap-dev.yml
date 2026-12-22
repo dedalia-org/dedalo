@@ -146,15 +146,11 @@ services:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: /opt/dedalo/master_dedalo
-      # The remote is SSH-only, so the key travels as a mount (below) and ssh is
-      # told to use THAT key and nothing else. `accept-new` trusts the host key
-      # on first contact and pins it for the rest of the container's life —
-      # which is one command, so the known_hosts file is deliberately throwaway
-      # in /tmp. Full StrictHostKeyChecking would need a known_hosts baked in;
-      # `no` would disable the check entirely. `accept-new` is the middle.
+      # SEC7-210: pin SSH host keys read-only instead of ephemeral accept-new.
       GIT_SSH_COMMAND: >-
         ssh -i /ssh/id -o IdentitiesOnly=yes
-        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts
+        -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/ssh/known_hosts
+        -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no
     volumes:
       - ./:/opt/dedalo/master_dedalo
       # The deploy key, read-only. DEDALO_GIT_SSH_KEY must point at the PRIVATE
@@ -163,3 +159,4 @@ services:
       # than a missing-file one — check the path first if a pull cannot
       # authenticate. The file must be mode 600 and readable by uid 1000.
       - ${DEDALO_GIT_SSH_KEY:-/share/Container/dedalo/deploy_key}:/ssh/id:ro
+      - ${DEDALO_GIT_KNOWN_HOSTS:-/share/Container/dedalo/known_hosts}:/ssh/known_hosts:ro

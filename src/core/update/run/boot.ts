@@ -22,6 +22,7 @@ import {
 	type BootedTree,
 	blockingRun,
 	orderedRollback,
+	readableInFlightRun,
 	type RunJournal,
 	runsTargetTree,
 	thisTree,
@@ -68,8 +69,19 @@ export async function readBootRun(
 	if (blocking === null) return terminalClaim(root, booted);
 	if (!blocking.ok) {
 		console.error(
-			`[update run] the run journal ${blocking.file} cannot be read (${blocking.reason}) — the boot runs its own migrations; no update can start until a human looks at it`,
+			`[update run] the run journal ${blocking.file} cannot be read (${blocking.reason}) — checking readable in-flight runs before running boot migrations`,
 		);
+		// SEC7-219: an unreadable sibling journal must never mask a readable active in-flight run.
+		const inFlight = await readableInFlightRun(root);
+		if (inFlight !== null) {
+			const ownsBoot = inFlight.journal.phases.some((phase) => phase.step.kind === 'code');
+			return {
+				journal: inFlight.journal,
+				ownsBoot,
+				restorePending: false,
+				rollbackOrdered: false,
+			};
+		}
 		// RCD-11 review: an unreadable journal must not HIDE a readable unclosed
 		// NEEDS_DB_RESTORE run (blockingRun reports the unreadable one first).
 		return terminalClaim(root, booted);
