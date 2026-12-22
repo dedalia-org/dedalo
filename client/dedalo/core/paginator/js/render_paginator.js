@@ -309,46 +309,62 @@ const get_content_data = async function(self) {
 					parent			: page_position
 				})
 
+				// phone keyboards: label the action key 'Go' (Android sends Enter with it)
+				input_go_to_page.enterKeyHint = 'go'
+
 				// keyup event
-				// NOTE: this event could open/close filter because page has a global keyup listener
+				// NOTE: this event could open/close filter because page has a global key listener
 				// see page.js add_events to prevent double fire
+				let entered = null // value already sent with Enter: leaving the field must not resend it
 				const keyup_handler = (e) => {
 					e.stopPropagation();
 					e.preventDefault()
 					if (e.key==='Enter' && input_go_to_page.value.length>0) {
-						const page		= parseInt(input_go_to_page.value)
-						const result	= self.go_to_page_json(page) // returns bool
-						if (result===false) {
-							input_go_to_page.classList.add('invalid')
-						}else{
-							if (input_go_to_page.classList.contains('invalid')) {
-								input_go_to_page.classList.remove('invalid')
-							}
-						}
+						entered = input_go_to_page.value
+						const result = self.go_to_page_json(parseInt(entered)) // returns bool
+						input_go_to_page.classList.toggle('invalid', result===false)
 					}
 				}
 				input_go_to_page.addEventListener('keyup', keyup_handler)
 
 				// blur event
-				// On blur, clear any invalid state and reset the input to the placeholder
-				// (current page number) so it does not retain a stale typed value.
-				const blur_handler = (e) => {
-					if (input_go_to_page.classList.contains('invalid')) {
-						input_go_to_page.classList.remove('invalid')
+				// The 'Done' key of a phone keyboard sends no Enter, it only blurs the field:
+				// go to the typed page. Then clear any invalid state and reset the input to the
+				// placeholder (current page number) so it does not retain a stale typed value.
+				const blur_handler = () => {
+					const value = input_go_to_page.value
+					if (value.length>0 && value!==entered) {
+						// Deferred to know why it blurred: a redraw removed the field, or the user
+						// went to another window (it is still the active element). Neither submits.
+						setTimeout(() => {
+							if (input_go_to_page.isConnected && input_go_to_page.getRootNode().activeElement!==input_go_to_page) {
+								self.go_to_page_json(parseInt(value))
+							}
+						}, 0)
 					}
+					entered = null
+					input_go_to_page.classList.remove('invalid')
 					input_go_to_page.value = null
 					fit_input_go_to_page_to_value(input_go_to_page, self.page_number)
 				}
 				input_go_to_page.addEventListener('blur', blur_handler)
 
+				// A press outside the field discards the typed number (mousedown runs before
+				// blur): the pressed control must not run together with a page turn.
+				const press_outside_handler = (e) => {
+					if (e.composedPath().includes(input_go_to_page)) {
+						return
+					}
+					document.removeEventListener('mousedown', press_outside_handler, true)
+					input_go_to_page.value = ''
+				}
+
 				// input event
 				// Resize the input width as the user types so it stays visually tight.
-				// Enter key is excluded here because keyup already handles submission.
-				const input_handler = (e) => {
-					e.preventDefault()
-					if (e.key!=='Enter' ) {
-						fit_input_go_to_page_to_value(input_go_to_page, input_go_to_page.value)
-					}
+				const input_handler = () => {
+					entered = null
+					fit_input_go_to_page_to_value(input_go_to_page, input_go_to_page.value)
+					document.addEventListener('mousedown', press_outside_handler, true)
 				}
 				input_go_to_page.addEventListener('input', input_handler)
 

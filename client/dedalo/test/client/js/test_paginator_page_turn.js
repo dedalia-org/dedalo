@@ -152,6 +152,86 @@ describe('PAGINATOR — page-turn height FLIP target', function () {
 	}
 });
 
+describe('PAGINATOR — go-to-page field', function () {
+	this.timeout(10000);
+
+	let instance = null;
+	let node = null;
+	let input = null;
+	let pages = null;
+
+	beforeEach(async () => {
+		instance = new paginator();
+		instance.init({
+			caller: { id: 'test_go_to_page', model: 'section', status: 'rendered', total: 100, get_total: async () => 100 },
+			mode: 'edit',
+		});
+		pages = [];
+		instance.go_to_page_json = (page) => {
+			pages.push(page);
+			return page <= 10;
+		};
+		node = await instance.edit({ render_level: 'full' });
+		document.body.appendChild(node);
+		input = node.querySelector('.input_go_to_page');
+		input.focus();
+		// as a user types: fires 'input'
+		document.execCommand('insertText', false, '3');
+	});
+
+	afterEach(async () => {
+		node.remove();
+		await instance.destroy();
+	});
+
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+	it('goes to the page when the field is left (phone keyboard Done: no Enter)', async () => {
+		input.blur();
+		await settle();
+		assert.deepEqual(pages, [3]);
+		assert.equal(input.value, '');
+	});
+
+	it('Enter submits every time, and leaving the field does not send it again', async () => {
+		const enter = () => input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
+		enter();
+		enter(); // retry after a refused page turn
+		input.blur();
+		await settle();
+		assert.deepEqual(pages, [3, 3]);
+	});
+
+	it('marks a page that does not exist', () => {
+		document.execCommand('insertText', false, '3');
+		input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
+		assert.deepEqual(pages, [33]);
+		assert.isTrue(input.classList.contains('invalid'));
+	});
+
+	it('a press on any other control discards the number', async () => {
+		document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		input.blur();
+		await settle();
+		assert.deepEqual(pages, []);
+	});
+
+	it('an arrow pressed with a number typed wins: the number is dropped', async () => {
+		node.querySelector('.paginator_next_icon').dispatchEvent(
+			new MouseEvent('mousedown', { bubbles: true }),
+		);
+		input.blur();
+		await settle();
+		assert.deepEqual(pages, []);
+	});
+
+	it('a redraw that removes the field does not turn the page', async () => {
+		input.remove();
+		await settle();
+		assert.deepEqual(pages, []);
+	});
+});
+
 describe('SECTION LIST — stable geometry across a page turn', function () {
 	this.timeout(20000);
 

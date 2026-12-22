@@ -689,7 +689,7 @@ paginator.prototype.get_page_row_end = function(page_row_begin, item_per_page, t
 * Validates that the target page is in range and differs from the current page
 * before computing the new offset and calling paginate().
 *
-* Used by render_paginator's "go-to-page" input field (Enter key handler).
+* Used by render_paginator's "go-to-page" input field (Enter, or leaving the field).
 *
 * @param {number} page - 1-based page number to jump to.
 * @returns {boolean} true when navigation was triggered, false when the page

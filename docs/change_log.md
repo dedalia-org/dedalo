@@ -285,6 +285,10 @@ Merged since the last release; these ship with the next one.
     images now fit their tile, and on a phone the tiles are laid out to the width of the
     screen instead of keeping the desktop's number of columns.
 
+- **The page number of a list can be used from a phone**
+
+    Typing a page number and closing the phone keyboard with *Done* erased the number and stayed on the same page. The list now goes to that page. On desktop, leaving the field with Tab does the same. Enter works as before, and clicking anywhere else still discards the number.
+
 - **On a phone, tools open, thesaurus terms can be moved and taps reach the right button**
 
     - **Tools on iPhone and iPad.** Safari blocked the first tool window after each page load, for example when uploading an image. It now opens on the first tap.
