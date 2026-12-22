@@ -2942,8 +2942,8 @@ export const CONSOLE_SINK_BUDGET = { references: 5, redirects: 2 } as const;
 export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235).
-		totalCeiling: 1235,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232).
+		totalCeiling: 1232,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
