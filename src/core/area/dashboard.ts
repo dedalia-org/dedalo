@@ -18,8 +18,8 @@ import { sql } from '../db/postgres.ts';
 import { labelByTipo } from '../ontology/labels.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import { countSectionRecords } from '../search/count.ts';
-import type { Principal } from '../security/permissions.ts';
 import { globalAdminAllowList } from '../security/filter_records.ts';
+import type { Principal } from '../security/permissions.ts';
 import { getPermissions } from '../security/permissions.ts';
 import { principalCanAccessRecord, scopeRecords } from '../security/record_scope.ts';
 import { dashboardColor } from './color.ts';
@@ -233,7 +233,7 @@ function mergeAdmittedActivityRows(
 		if (sid !== null && !admittedKeys.has(`${row.where_tipo}:${sid}`)) {
 			continue;
 		}
-		const key = `${row.day}\0${row.where_tipo}\0${row.user_id ?? ''}`;
+		const key = [row.day, row.where_tipo, row.user_id ?? ''].join('\0');
 		const existing = merged.get(key);
 		if (existing !== undefined) existing.n += row.n;
 		else

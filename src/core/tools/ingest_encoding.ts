@@ -81,7 +81,7 @@ function isStrictUtf8(bytes: Uint8Array): boolean {
 		return true;
 	} catch (error) {
 		// swallow:probe fatal utf-8 decode failure means bytes are non-utf8
-		if (!(error instanceof TypeError)) throw error;
+		if ((error as { name?: unknown } | null)?.name !== 'TypeError') throw error;
 		return false;
 	}
 }

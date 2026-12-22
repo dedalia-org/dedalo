@@ -32,6 +32,7 @@ import { type ApiResult, streamResult } from '../../core/api/response.ts';
 import type { Rqo } from '../../core/concepts/rqo.ts';
 import { sanitizeClientSqo } from '../../core/concepts/sqo.ts';
 import { DedaloError, type ErrorCode, ok } from '../../core/errors/index.ts';
+import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { getPermissions } from '../../core/security/permissions.ts';
 import { currentRequestContext } from '../../core/security/request_context.ts';
@@ -68,7 +69,6 @@ import {
 	OPERATOR_AUDIT_BUDGET,
 	sweepPhantomLangs,
 } from '../targets/mariadb/lang_sweep.ts';
-import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import { admitFollowStream } from './follow_stream_slots.ts';
 
 /**

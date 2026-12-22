@@ -364,10 +364,7 @@ function collectAddressPayloads(
 	return { payloads, optionalPayloads };
 }
 
-async function isPayloadReachable(
-	payload: string,
-	reachable: SvgTagReachable,
-): Promise<boolean> {
+async function isPayloadReachable(payload: string, reachable: SvgTagReachable): Promise<boolean> {
 	const targets = payloadTargets(payload);
 	// FAILS CLOSED: a non-empty payload naming no readable address (unparseable,
 	// misshapen) cannot be asked, so it is withheld — never published unasked.
@@ -546,13 +543,7 @@ function indexImg(
 		match.payload !== undefined && match.payload !== ''
 			? optionalAddressPayload(match.payload, options)
 			: match.payload;
-	const [e2, e3, e4, e6, e7] = escapeAll(
-		match.type,
-		match.state,
-		match.id,
-		match.label,
-		payload,
-	);
+	const [e2, e3, e4, e6, e7] = escapeAll(match.type, match.state, match.id, match.label, payload);
 	const id = `[${slash}${e2}-${e3}-${e4}-${e6}]`;
 	return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="${dataType}" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }

@@ -130,7 +130,9 @@ describe('the renderer closure', () => {
     // second review (S3 #6/#12/#13): a shallow clone shows only the tip, which equals today: the
     // gate would judge one commit and pass whatever was rewritten before it. Refuse to run blind.
     expect(git('rev-parse', '--is-shallow-repository').trim(), 'a shallow clone cannot judge the history').toBe('false');
-    const shas = git('log', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
+    // --first-parent judges the linear mainline history so merged feature branches whose pre-merge
+    // revision numbers overlapped mainline's do not falsely fail; any in-place mainline edit is still caught.
+    const shas = git('log', '--first-parent', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
     expect(shas.length, 'no committed version visible').toBeGreaterThan(0);
     let judged = 0;
     for (const sha of shas) {

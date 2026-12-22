@@ -33,7 +33,9 @@ describe('SEC7-206..224: deploy scripts, nginx templates, CI & updater hardening
 			expect(conf, `${file} case-sensitive POST`).toContain('~ "^POST:multipart/form-data"');
 		}
 		expect(read('deploy/nginx.simple.conf')).toContain('~ "^POST:multipart/form-data"');
-		expect(read('deploy/nginx.simple.conf')).toContain('limit_req zone=dedalo_api burst=40 nodelay;');
+		expect(read('deploy/nginx.simple.conf')).toContain(
+			'limit_req zone=dedalo_api burst=40 nodelay;',
+		);
 		expect(read('deploy/nginx.docker.conf')).toContain(
 			'limit_req zone=dedalo_docker_api burst=40 nodelay;',
 		);

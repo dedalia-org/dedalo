@@ -116,11 +116,9 @@ function toModel(
 	const safeDtype: Record<string, string> | undefined =
 		rawDtype === null
 			? undefined
-			: Object.fromEntries(
-					Object.entries(rawDtype).filter(
-						([k, v]) => typeof v === 'string' && isSafeDtypeKey(k),
-					),
-				) as Record<string, string>;
+			: (Object.fromEntries(
+					Object.entries(rawDtype).filter(([k, v]) => typeof v === 'string' && isSafeDtypeKey(k)),
+				) as Record<string, string>);
 	return {
 		name: entry.name,
 		label: optString(entry.label),

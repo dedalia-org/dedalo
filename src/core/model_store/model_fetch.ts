@@ -43,7 +43,7 @@
  */
 
 import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname } from 'node:path';
 import type { FileSink } from 'bun';
 import type { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
@@ -61,9 +61,6 @@ import {
 	pinToVettedAddress,
 	vetDownloadHop,
 } from '../security/ssrf_guard.ts';
-
-import { isSafeModelSegment, resolveStoreTarget } from './model_path.ts';
-
 import {
 	forgetVerdict,
 	partialDownloadPath,
@@ -71,6 +68,7 @@ import {
 	verifiedDigest,
 } from './model_integrity.ts';
 import { expectedDigest, forgetFile, recordFileComplete } from './model_manifest.ts';
+import { resolveStoreTarget } from './model_path.ts';
 import {
 	type FilePin,
 	type PinTable,

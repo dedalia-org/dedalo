@@ -165,7 +165,10 @@ export function sha256File(absolutePath: string): string {
 	const hash = createHash('sha256');
 	const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
 	// SEC7-131: refuse symlinks and non-regular files (FIFO/device) before reading.
-	const fd = openSync(absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	const fd = openSync(
+		absolutePath,
+		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
 	try {
 		if (!fstatSync(fd).isFile()) {
 			invalidArchive(`archive file is not a regular file: ${absolutePath}`);
@@ -248,10 +251,6 @@ export function archiveFilePath(archiveDir: string, relativePath: string): strin
 	return lexical;
 }
 
-function isArchiveManifestRecord(value: unknown): value is ArchiveManifest {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** Parse manifest.json — confined through archiveFilePath so symlinks escaping the archive are refused (SEC7-131). */
 function parseManifestFile(archiveDir: string): ArchiveManifest {
 	const manifestPath = archiveFilePath(archiveDir, MANIFEST_FILE);
@@ -271,10 +270,20 @@ function parseManifestFile(archiveDir: string): ArchiveManifest {
 			closeSync(fd);
 		}
 		const decoded: unknown = JSON.parse(raw);
-		if (!isArchiveManifestRecord(decoded)) {
+		if (!isJsonObject(decoded)) {
 			invalidArchive(`${MANIFEST_FILE} must be a JSON object`);
 		}
-		return decoded;
+		return {
+			format: decoded.format as typeof ARCHIVE_FORMAT,
+			format_version: decoded.format_version as number,
+			created_at: decoded.created_at as string,
+			engine_version: decoded.engine_version as string,
+			ontology: decoded.ontology as ArchiveManifest['ontology'],
+			sections: decoded.sections as ArchiveSection[],
+			media: decoded.media as ArchiveManifest['media'],
+			references: decoded.references as ArchiveManifest['references'],
+			not_archived: decoded.not_archived as string[],
+		};
 	} catch (error) {
 		if (error instanceof DedaloError) throw error;
 		return invalidArchive(`${MANIFEST_FILE} is not readable JSON: ${(error as Error).message}`);

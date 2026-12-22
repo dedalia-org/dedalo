@@ -408,7 +408,10 @@ describe('RCZ-164: a host past its OWN bound waits alone — its withdrawals def
 		const debt: { path: string; since: string }[] = [];
 		for (let id = 1; id <= Math.ceil(PENDING_DELETIONS_MAX_WEIGHT / per) + 1; id++) {
 			world.agentMarkers.add(longKey(id)); // the agent refused these before; it is fixed now
-			debt.push({ path: agentMarkerPath(longKey(id)), since: new Date(world.clock.t).toISOString() });
+			debt.push({
+				path: agentMarkerPath(longKey(id)),
+				since: new Date(world.clock.t).toISOString(),
+			});
 		}
 		await updateHostRuntime('pub1', (cur) => ({
 			...cur,

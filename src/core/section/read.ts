@@ -85,6 +85,7 @@ import {
 	buildDataItem,
 	type DataItem,
 	EmissionContext,
+	readComponentItems,
 	resolveComponentValue,
 	type SectionsEnvelope,
 	type TmAsOf,
@@ -108,6 +109,7 @@ import {
 	type Principal,
 	resolveComponentContextPermission,
 } from '../security/permissions.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { sourceComponentLevel } from '../security/write_door.ts';
 import type { TargetSearchScope } from '../security/writer_chain_scope.ts';
@@ -128,8 +130,6 @@ import {
 } from './node_contexts.ts';
 import { type NodeLevelPolicy, NodePermissionLevels } from './node_permissions.ts';
 import { pickReadSource } from './read_source.ts';
-import { readComponentItems } from '../resolve/component_data.ts';
-import { currentPrincipal } from '../security/request_context.ts';
 import { pagePrefetchLocators, prefetchRecords } from './record_loader.ts';
 
 /**
@@ -5321,7 +5321,8 @@ async function getDataMainLevel(
 	// stamped at its main's level, the bound Gate A admitted it on.
 	if (
 		target.mode !== 'search' &&
-		(isFixedDataframeSlot(target.tipo) || (await getModelByTipo(target.tipo)) === 'component_dataframe')
+		(isFixedDataframeSlot(target.tipo) ||
+			(await getModelByTipo(target.tipo)) === 'component_dataframe')
 	) {
 		return sourceComponentLevel(
 			principal,

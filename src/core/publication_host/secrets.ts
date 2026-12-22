@@ -36,7 +36,6 @@ import {
 	chmodSync,
 	closeSync,
 	constants,
-	existsSync,
 	fstatSync,
 	fsyncSync,
 	lstatSync,

@@ -39,6 +39,7 @@ import { isInTransaction, sql } from '../db/postgres.ts';
 import { readTimeMachineRow } from '../db/time_machine.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { THESAURUS_SECTION } from '../ontology/ontology_tipos.ts';
 import {
@@ -53,7 +54,6 @@ import {
 	scheduleAccountTransitionRevocation,
 } from './revocation.ts';
 import { createSecurityCache } from './security_cache.ts';
-import { resolveDataTipo } from '../ontology/alias.ts';
 import { SUPERUSER_ID } from './superuser.ts';
 
 /**

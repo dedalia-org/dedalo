@@ -297,10 +297,9 @@ VERSION="$(json_str version)"
 PREVIOUS_VERSION="$(json_str previousVersion)"
 UPDATE_MODE="$(json_str updateMode)"
 STAMP="$(json_str stamp)"
-# SEC7-218: strictly validate STAMP before interpolating into FAILED_DIR / RESTORING.
+# SEC7-218: validate STAMP as a safe path segment before interpolating into FAILED_DIR / RESTORING.
 case "$STAMP" in
-	[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-	*) echo "== rollback: RED — sentinel stamp '$STAMP' is invalid; manual intervention required" >&2; exit 1 ;;
+	''|.*|*[!A-Za-z0-9._-]*) echo "== rollback: RED — sentinel stamp '$STAMP' is invalid; manual intervention required" >&2; exit 1 ;;
 esac
 BACKUP_DIR="$(json_str backupDir)"
 INSTALL_DIGEST="$(json_str installDigest)"
@@ -330,7 +329,13 @@ if [ -L "$BACKUP_DIR" ]; then
 	exit 1
 fi
 # SEC7-218: canonicalize BACKUP_ROOT and BACKUP_DIR (no intermediate symlink hops / trailing slash).
-_canon() { command -v realpath >/dev/null 2>&1 && realpath -e "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null; }
+_canon() {
+	if command -v realpath >/dev/null 2>&1; then
+		realpath -e "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null
+	else
+		readlink -f "$1" 2>/dev/null
+	fi
+}
 _root_real="$(_canon "$BACKUP_ROOT" || true)"
 _dir_real="$(_canon "$BACKUP_DIR" || true)"
 if [ -e "$BACKUP_DIR" ] && { [ -z "$_dir_real" ] || [ -z "$_root_real" ]; }; then
@@ -392,12 +397,15 @@ else
 	# P1-4): put_a_tree_back (above) acts on EXIT until the restore has landed.
 	# The marker first: a run killed after the restore is then state 3b, never 2.
 	TREES_MOVING=true
-	# SEC7-218: refuse symlink target and create RESTORING exclusively (set -C / O_EXCL).
+	# SEC7-218: refuse symlink target and create RESTORING exclusively (set -C / O_EXCL),
+	# while allowing a re-entrant retry (P1-4) when an earlier run left a plain marker file.
 	if [ -L "$RESTORING" ]; then
 		echo "== rollback: RED — $RESTORING is a symbolic link; refusing; manual intervention required" >&2
 		exit 1
 	fi
-	(set -C; : >"$RESTORING") || { echo "== rollback: RED — could not create $RESTORING exclusively; manual intervention required" >&2; exit 1; }
+	if [ ! -f "$RESTORING" ]; then
+		(set -C; : >"$RESTORING") || { echo "== rollback: RED — could not create $RESTORING exclusively; manual intervention required" >&2; exit 1; }
+	fi
 	sync_path "$RESTORING"
 	sync_path "$BACKUP_ROOT"
 

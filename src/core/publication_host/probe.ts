@@ -688,18 +688,18 @@ function isFreshProvenNotCopy(row: Awaited<ReturnType<typeof loadHostRuntime>>):
 
 async function tryHostMediaMode(
 	name: string,
-): Promise<{ ok: true; mode: string } | { ok: false; error: unknown }> {
+): Promise<{ kind: 'ok'; mode: string } | { kind: 'failed'; error: unknown }> {
 	try {
-		return { ok: true, mode: (await hostStatus(name)).media.mode };
+		return { kind: 'ok', mode: (await hostStatus(name)).media.mode };
 	} catch (error) {
-		return { ok: false, error };
+		return { kind: 'failed', error };
 	}
 }
 
 /** The agent's word on copy mode; unreachable/timeout → fresh proven `n/a`, else unknown (SEC7-190). */
 async function takesCopy(name: string): Promise<boolean | { unknown: string }> {
 	const answer = await tryHostMediaMode(name);
-	if (answer.ok) return answer.mode === 'copy';
+	if (answer.kind === 'ok') return answer.mode === 'copy';
 	if (!isNetworkUnreachableError(answer.error)) {
 		return { unknown: 'the agent refused or failed status verification' };
 	}

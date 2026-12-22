@@ -2086,9 +2086,6 @@ async function recomputeInfoObserver(
 	const { normalizeWidgetEntryKeys } = await import(
 		'../../components/component_info/widgets/widget_common.ts'
 	);
-	const { currentDataLang } = await import('../../resolve/request_lang.ts');
-	const { currentPrincipal } = await import('../../security/request_context.ts');
-	const principal = currentPrincipal();
 
 	const responseItems: unknown[] = [];
 	for (const target of targets) {
@@ -2104,6 +2101,7 @@ async function recomputeInfoObserver(
 					sectionTipo: target.sectionTipo,
 					sectionId: target.sectionId,
 					mode: 'list',
+					// lang-law-exempt(observers.info_tm_default_lang): SEC7-106 canonical lg-nolan TM snapshot uses default data lang, never caller lang
 					lang: config.lang.dataLangDefault,
 				});
 				// TM row — the computed live shape (lg-nolan; PHP writes one per save;

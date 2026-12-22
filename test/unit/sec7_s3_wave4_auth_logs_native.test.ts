@@ -38,7 +38,9 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 
 	test('SEC7-065 / SEC7-066: throttled/held login & reset denials suppress unbounded matrix_activity floods', () => {
 		const auth = read('src/core/security/auth.ts');
-		expect(auth).not.toContain("await logLoginActivity('deny', 'Too many failed attempts (throttled)'");
+		expect(auth).not.toContain(
+			"await logLoginActivity('deny', 'Too many failed attempts (throttled)'",
+		);
 		const reset = read('src/core/security/password_reset.ts');
 		expect(reset).not.toContain("return answer('throttled_source');");
 		expect(reset).toContain("if (code !== 'password_reset.too_many_attempts')");
@@ -57,9 +59,11 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 
 	test('SEC7-068: upload_endpoint revalidates session after parseUploadRequest completes', () => {
 		const srv = read('src/server.ts');
-		expect(srv).toContain('() => liveSessionFromCookie(cookieHeader)');
+		expect(srv).toContain('() =>\n\t\tliveSessionFromCookie(cookieHeader)');
 		const ep = read('src/core/media/ingest/upload_endpoint.ts');
-		expect(ep).toContain('const activeSession = revalidateSession === undefined ? session : revalidateSession();');
+		expect(ep).toContain(
+			'const activeSession = revalidateSession === undefined ? session : revalidateSession();',
+		);
 	});
 
 	test('SEC7-069: isThrottled queries over full WINDOW + LOCKOUT horizon', () => {
@@ -71,7 +75,7 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		const js = read('src/core/api/job_stream.ts');
 		expect(js).toContain('MAX_STREAM_LIFETIME_MS');
 		expect(js).toContain('sessionStillValid');
-		expect(js).toContain('getSession(sessionToken)');
+		expect(js).toContain('isSessionActiveForUser(sessionToken, principal.userId)');
 		const u = read('src/core/api/handlers/dd_utils_api.ts');
 		expect(u).toContain('sessionToken: context.sessionToken');
 	});
@@ -79,7 +83,9 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 	test('SEC7-071: dispatch excludes login from idempotency ledger and refuses caching bearer tokens', () => {
 		const d = read('src/core/api/dispatch.ts');
 		expect(d).toContain("if (actionKey === 'dd_utils_api:login') return null;");
-		expect(d).toContain('result.setSessionToken !== undefined || result.setMediaAuthCookie !== undefined');
+		expect(d).toContain(
+			'result.setSessionToken !== undefined || result.setMediaAuthCookie !== undefined',
+		);
 	});
 
 	test('SEC7-072: serveModelRequest sets private immutable Cache-Control on both 200 and 304', () => {
@@ -98,7 +104,11 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(utils).toContain("reportDegraded('upload', 'staging_scan_failed', error)");
 		expect(utils).not.toContain("console.error('[list_uploaded_files]");
 
-		for (const f of ['src/diffusion/writers/rdf.ts', 'src/diffusion/writers/xml.ts', 'src/diffusion/writers/markdown.ts']) {
+		for (const f of [
+			'src/diffusion/writers/rdf.ts',
+			'src/diffusion/writers/xml.ts',
+			'src/diffusion/writers/markdown.ts',
+		]) {
 			expect(read(f)).toContain("const name = path.split('/').pop() ?? path;");
 		}
 
@@ -114,7 +124,9 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(read('tools/tool_ontology_parser/server/tool_ontology_parser.ts')).not.toContain(
 			'${config.ops.ontologyDataIoDir}',
 		);
-		expect(read('src/core/ontology/data_io.ts')).not.toContain("unable to create the ontology IO directory '${ioPath}'");
+		expect(read('src/core/ontology/data_io.ts')).not.toContain(
+			"unable to create the ontology IO directory '${ioPath}'",
+		);
 
 		expect(read('tools/tool_sitebuilder/server/daemon_client.ts')).toContain('sanitizedDetail');
 		expect(read('tools/tool_sitebuilder/server/index.ts')).toContain('domain.length > 253');

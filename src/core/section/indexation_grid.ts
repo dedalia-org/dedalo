@@ -103,10 +103,10 @@ import {
 } from '../search/search_related.ts';
 import { sanitizeRichText } from '../security/html_sanitize.ts';
 import type { Principal } from '../security/permissions.ts';
-import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
 import { ddoIsAuthorized } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { redactStoredSlice } from '../security/secret_value.ts';
+import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
 import { RECORD_CACHE_LIMIT } from './record_loader.ts';
 
 /** PHP DEDALO_RELATION_TYPE_INDEX_TIPO — the indexation relation type. */

@@ -32,7 +32,6 @@ import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_i
 import { sanitizeSegment } from '../../../src/core/media/ingest/add_file.ts';
 import { assertMediaMounted, ensureMediaDir } from '../../../src/core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
-import { resolveInside } from '../../../src/core/security/path_confinement.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import { termByTipo } from '../../../src/core/ontology/labels.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../../../src/core/ontology/resolver.ts';
@@ -40,6 +39,7 @@ import { isFrameMainOfSlot } from '../../../src/core/relations/dataframe_slots.t
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import { resolveInside } from '../../../src/core/security/path_confinement.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
 import { importCeilingLimits } from '../../../src/core/tools/import_ceiling.ts';

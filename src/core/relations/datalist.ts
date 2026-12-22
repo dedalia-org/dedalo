@@ -1408,9 +1408,9 @@ async function readComponentTextLabel(
 	if (table === null) return null;
 	const record = await memoizedReadMatrixRecord(table, targetSection, targetId);
 	if (record === null) return null;
-	const first = shownItems(
-		await resolveComponentValue(record, labelTipo, labelModel, lang),
-	)?.[0] as { value?: unknown } | undefined;
+	const first = shownItems(await resolveComponentValue(record, labelTipo, labelModel, lang))?.[0] as
+		| { value?: unknown }
+		| undefined;
 	return typeof first?.value === 'string' && first.value !== '' ? first.value : null;
 }
 
@@ -1475,7 +1475,12 @@ export async function resolveLocatorLabels(
 		// SEC7-085: interactive callers without an explicit export frontier must
 		// still enforce target section grant, component grant, and record scope.
 		if (principal !== undefined) {
-			const access = await checkLocatorLabelAccess(principal, targetSection, targetId, labelDdo.tipo);
+			const access = await checkLocatorLabelAccess(
+				principal,
+				targetSection,
+				targetId,
+				labelDdo.tipo,
+			);
 			if (access === 'restrict') {
 				labels.push(await restrictedLabel());
 				continue;

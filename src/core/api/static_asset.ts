@@ -77,13 +77,7 @@ import { configuredDirectTileHosts } from '../geo/direct_tile_hosts.ts';
 export const MEDIA_CSP_ORIGIN: string = (() => {
 	const base = config.media.webBase;
 	if (!/^https?:\/\//.test(base)) return '';
-	try {
-		return new URL(base).origin;
-	} catch (error) {
-		// swallow:probe malformed media webBase URL yields empty CSP origin
-		if (!(error instanceof TypeError)) throw error;
-		return '';
-	}
+	return URL.parse(base)?.origin ?? '';
 })();
 
 /** Append the configured media origin to one directive's source list. */
@@ -131,14 +125,10 @@ export function deriveUpdateMasterOrigins(
 		// http/https only: a `file:`/`data:` url is not something to reach over
 		// the network, and CSP would not honour it as a source anyway.
 		if (!/^https?:\/\//i.test(entry.url)) continue;
-		try {
-			// The ORIGIN, never the url — CSP matches scheme+host+port, and a path
-			// on the source would silently narrow it to that one endpoint.
-			origins.add(new URL(entry.url).origin);
-		} catch (error) {
-			// swallow:probe malformed update master URL skipped from CSP origin set
-			if (!(error instanceof TypeError)) throw error;
-		}
+		// The ORIGIN, never the url — CSP matches scheme+host+port, and a path
+		// on the source would silently narrow it to that one endpoint.
+		const parsed = URL.parse(entry.url);
+		if (parsed !== null) origins.add(parsed.origin);
 	}
 	return Object.freeze([...origins]);
 }

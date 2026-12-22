@@ -41,6 +41,7 @@ import { config } from '../../config/config.ts';
 import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
+import { tempSibling } from './atomic.ts';
 import { AvRecordHold } from './av_component_claim.ts';
 import { assertJobHold } from './job_scope.ts';
 import { ensureMediaDir } from './mounted_tree.ts';
@@ -314,7 +315,7 @@ export async function duplicateMediaFiles(
 		}
 		ensureMediaDir(dirname(to), { mode: 0o775 });
 		// SEC7-138: copy via temp sibling + atomic rename so live target paths never hold partial bytes.
-		const tmp = `${to}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+		const tmp = tempSibling(to);
 		try {
 			await copyFile(from, tmp);
 			await rename(tmp, to);

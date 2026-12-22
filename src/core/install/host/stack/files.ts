@@ -249,10 +249,33 @@ export function renderDockerSite(
 		// read: the catalog defaults (body_limits.ts NAMED GAP).
 		bodyCaps: DEFAULT_BODY_CAPS,
 	});
-	return withMapInclude(withHeader(header, site), CONTAINER_MEDIA_RULES.map).replace(
-		REDIRECT,
-		`return 301 https://$host${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
+	return withDefaultPort80Drop(
+		withMapInclude(withHeader(header, site), CONTAINER_MEDIA_RULES.map).replace(
+			REDIRECT,
+			`return 301 https://${answers.server_name}${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
+		),
 	);
+}
+
+/**
+ * SEC7-209: drop unknown Host headers on port 80 before the canonical redirect
+ * (safe on the dedicated docker stack nginx; never added to multi-vhost host nginx).
+ */
+function withDefaultPort80Drop(site: string): string {
+	const lines = site.split('\n');
+	const at = lines.indexOf('server {');
+	if (at < 0) return site;
+	const dropBlock = [
+		'# SEC7-209: drop unknown Host headers on port 80 before the canonical redirect.',
+		'server {',
+		'\tlisten 80 default_server;',
+		'\tlisten [::]:80 default_server;',
+		'\tserver_name _;',
+		'\treturn 444;',
+		'}',
+		'',
+	];
+	return [...lines.slice(0, at), ...dropBlock, ...lines.slice(at)].join('\n');
 }
 
 /** The site with the renderer's header (a production site's words) replaced by `header`. */

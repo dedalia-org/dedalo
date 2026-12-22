@@ -277,7 +277,10 @@ function acquireStateLockFd(lockPath: string): number {
 			const code = (error as NodeJS.ErrnoException).code;
 			if (code !== 'EEXIST') throw error;
 			if (Date.now() >= deadline) {
-				throw new Error(`Timed out acquiring state lock '${lockPath}'`);
+				throw new DedaloError('internal.invariant', {
+					message: `Timed out acquiring state lock '${lockPath}'`,
+					coordinates: { module: 'core/resolve/server_state.ts', path: lockPath },
+				});
 			}
 			Bun.sleepSync(10);
 		}

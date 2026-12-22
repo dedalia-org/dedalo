@@ -579,9 +579,11 @@ async function queueInTransaction(entry: LedgerEntry): Promise<void> {
 	// SEC7-109: queue guard.verbatim / guard.written marking onto the savepoint-reversible
 	// preDrain commit lane so ROLLBACK TO SAVEPOINT discards rolled-back marks AND all
 	// surviving marks apply before any settleEntry action runs.
-	if (!registerCommitMark(() => {
-		markSlots(guard, entry);
-	})) {
+	if (
+		!registerCommitMark(() => {
+			markSlots(guard, entry);
+		})
+	) {
 		refuseClosedLane(entry.target);
 	}
 	if (!owesPropagation(entry)) return;

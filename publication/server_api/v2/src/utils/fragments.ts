@@ -182,12 +182,13 @@ function fragmentsForWords(
       highlighter.lastIndex = 0;
       let out = start > 0 ? '...' : '';
       let cursor = 0;
-      let hit: RegExpExecArray | null;
-      while ((hit = highlighter.exec(slice)) !== null) {
+      let hit = highlighter.exec(slice);
+      while (hit !== null) {
         if (hit[0].length === 0) break;
         out += escapeHtml(slice.slice(cursor, hit.index));
         out += `<mark>${escapeHtml(hit[0])}</mark>`;
         cursor = hit.index + hit[0].length;
+        hit = highlighter.exec(slice);
       }
       out += escapeHtml(slice.slice(cursor));
       if (end < scanText.length) out += '...';

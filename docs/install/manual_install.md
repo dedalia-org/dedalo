@@ -564,14 +564,14 @@ Group=@@GROUP@@
 ExecCondition=
 ExecCondition=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-code-rollback.sh --check --app-dir @@DIR@@/dedalo --backup-root @@DIR@@/backups/code
 ExecStart=
-ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-code-rollback.sh --no-restart --app-dir @@DIR@@/dedalo --backup-root @@DIR@@/backups/code --service dedalo-ts@@@INSTANCE@@ --socket /run/dedalo-@@INSTANCE@@/dedalo_ts.sock
+ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-code-rollback.sh --no-restart --app-dir @@DIR@@/dedalo --backup-root @@DIR@@/backups/code --service dedalo-ts@@@INSTANCE@@ --socket "/run/dedalo-@@INSTANCE@@/dedalo_ts.sock"
 EOF
 sudo install -d -m 0755 "/etc/systemd/system/dedalo-ts-watchdog@$I.service.d"
 render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-ts-watchdog@$I.service.d/10-dedalo-install.conf" >/dev/null
 # dedalo-install @@INSTANCE@@ manual
 [Service]
 ExecStart=
-ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-ts-watchdog.sh --socket /run/dedalo-@@INSTANCE@@/dedalo_ts.sock --app-dir @@DIR@@/dedalo --backup-root @@DIR@@/backups/code --service dedalo-ts@@@INSTANCE@@.service --grace 900 --restart-unit dedalo-ts-restart@@@INSTANCE@@.service --rollback-unit dedalo-ts-rollback@@@INSTANCE@@.service
+ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-ts-watchdog.sh --socket "/run/dedalo-@@INSTANCE@@/dedalo_ts.sock" --app-dir @@DIR@@/dedalo --backup-root @@DIR@@/backups/code --service dedalo-ts@@@INSTANCE@@.service --grace 900 --restart-unit dedalo-ts-restart@@@INSTANCE@@.service --rollback-unit dedalo-ts-rollback@@@INSTANCE@@.service
 EOF
 ```
 
@@ -1117,7 +1117,8 @@ server {
 	# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API
 	# multipart upload is moved to /__dedalo_upload/ (SERVER_MAX_BODY_BYTES + headroom).
 	client_max_body_size 9m;
-	if ($http_content_type ~ "^multipart/form-data") {
+	set $dedalo_upload_route "${request_method}:${http_content_type}";
+	if ($dedalo_upload_route ~ "^POST:multipart/form-data") {
 		rewrite ^/(api/v1/|dedalo/core/api/)(.*)$ /__dedalo_upload/$1$2 last;
 	}
 	add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -1154,7 +1155,8 @@ server {
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
-		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
+		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
+		limit_req zone=dedalo_@@INSTANCE@@_upload burst=20 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_read_timeout 300s;

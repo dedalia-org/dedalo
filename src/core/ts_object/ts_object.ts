@@ -83,13 +83,11 @@ import { recordConfigStamp, treeConfigKeys } from '../section_record/machine_nam
 import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
-import { getPermissions } from '../security/permissions.ts';
-import { getSectionPermissions } from '../security/permissions.ts';
-import { principalCanAccessRecord, rowScopeFor } from '../security/record_scope.ts';
+import { getPermissions, getSectionPermissions } from '../security/permissions.ts';
+import { principalCanAccessRecord, rowScopeFor, scopeRecords } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
-import { redactStoredSlice } from '../security/secret_value.ts';
-import { scopeRecords } from '../security/record_scope.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
+import { redactStoredSlice } from '../security/secret_value.ts';
 import { batchDescriptorFlags, fetchNodeInfo, type NodeLocator } from './node_repository.ts';
 import {
 	getDdoValueByLocator,
@@ -438,10 +436,7 @@ export async function getCountDataGroupBy(
 			return { total: 0, totals_group: [] };
 		}
 	}
-	const scope =
-		principal === undefined
-			? undefined
-			: rowScopeFor(principal);
+	const scope = principal === undefined ? undefined : rowScopeFor(principal);
 	const counted = await countInverseReferences(filterLocators, {
 		groupBy: ['section_tipo'],
 		sectionTipos: allowedSectionTipos,
@@ -487,7 +482,11 @@ async function canReadPortalLocator(
 	principal: Principal | undefined,
 	loc: NodeLocator,
 ): Promise<boolean> {
-	if (principal === undefined || typeof loc?.section_tipo !== 'string' || loc.section_id === undefined) {
+	if (
+		principal === undefined ||
+		typeof loc?.section_tipo !== 'string' ||
+		loc.section_id === undefined
+	) {
 		return true;
 	}
 	const sid = Number(loc.section_id);
@@ -601,10 +600,7 @@ async function relatedInverseReferences(
 	const node = await getNode(tipo);
 	if (getRelationTypeRel(node?.properties ?? null) === RELATED_UNIDIRECTIONAL) return [];
 	const principal = currentPrincipal();
-	const scope =
-		principal === undefined
-			? undefined
-			: rowScopeFor(principal);
+	const scope = principal === undefined ? undefined : rowScopeFor(principal);
 	return getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope });
 }
 

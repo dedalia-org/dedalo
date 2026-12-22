@@ -602,8 +602,8 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 		// The av holds of the cascade records this unit brings back (A1-01 review F5).
 		let avHolds = new Map<string, AvRecordHold>();
 		let unitOutcome:
-			| { ok: true; result: Awaited<ReturnType<typeof revertUnit>> }
-			| { ok: false; error: unknown };
+			| { kind: 'ok'; result: Awaited<ReturnType<typeof revertUnit>> }
+			| { kind: 'failed'; error: unknown };
 		try {
 			const pending = (byUnit.get(unit) ?? []).filter((marker) => !landed.has(marker));
 			// The unit's OWN record deleted (and not yet undeleted by another
@@ -652,13 +652,13 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 				await reportLanded(member, report, activity);
 			}
 			await afterUnitCommit(result, report, activity, run.newBulkId);
-			unitOutcome = { ok: true, result };
+			unitOutcome = { kind: 'ok', result };
 		} catch (error) {
-			unitOutcome = { ok: false, error };
+			unitOutcome = { kind: 'failed', error };
 		} finally {
 			releaseAvHolds(avHolds);
 		}
-		if (!unitOutcome.ok) {
+		if (unitOutcome.kind !== 'ok') {
 			recordUnitFailure(unitOutcome.error, unit, row, inScope, verdict, blocked, reported, skip);
 		}
 	}
@@ -813,13 +813,13 @@ async function undeleteStandaloneGroup(
 	report: Reporter,
 	activity: ActivitySink,
 ): Promise<void> {
-	let held: { ok: true; avHolds: Map<string, AvRecordHold> } | { ok: false; error: unknown };
+	let held: { kind: 'ok'; avHolds: Map<string, AvRecordHold> } | { kind: 'failed'; error: unknown };
 	try {
-		held = { ok: true, avHolds: await holdCascadeAvComponents(group) };
+		held = { kind: 'ok', avHolds: await holdCascadeAvComponents(group) };
 	} catch (error) {
-		held = { ok: false, error };
+		held = { kind: 'failed', error };
 	}
-	if (!held.ok) {
+	if (held.kind !== 'ok') {
 		reportGroupFailure(group, held.error, group[0] as RecordMarker, false, report);
 		return;
 	}
@@ -842,7 +842,7 @@ async function landStandaloneGroup(
 	// and whether ITS scope verdict had passed by then (the code rides only so).
 	let at = group[0] as RecordMarker;
 	let atJudged = false;
-	let outcome: { ok: true; landed: Relinked[] } | { ok: false; error: unknown };
+	let outcome: { kind: 'ok'; landed: Relinked[] } | { kind: 'failed'; error: unknown };
 	try {
 		const landed = await withTransaction(async () => {
 			const members: Relinked[] = [];
@@ -857,11 +857,11 @@ async function landStandaloneGroup(
 			}
 			return members;
 		});
-		outcome = { ok: true, landed };
+		outcome = { kind: 'ok', landed };
 	} catch (error) {
-		outcome = { ok: false, error };
+		outcome = { kind: 'failed', error };
 	}
-	if (!outcome.ok) {
+	if (outcome.kind !== 'ok') {
 		reportGroupFailure(group, outcome.error, at, atJudged, report);
 		return;
 	}

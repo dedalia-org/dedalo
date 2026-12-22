@@ -853,7 +853,7 @@ export async function carryCounterHighWaterMark(
 			`INSERT INTO matrix_counter_dd (tipo, value)
 			 SELECT $1, GREATEST(
 				COALESCE((SELECT value FROM matrix_counter WHERE tipo = $1), 0),
-				COALESCE((SELECT MAX(section_id) FROM "${toTable}" WHERE section_tipo = $1), 0)
+				${counterFloorExpression(toTable)}
 			 )
 			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter_dd.value, EXCLUDED.value)`,
 			[sectionTipo],
@@ -863,7 +863,7 @@ export async function carryCounterHighWaterMark(
 			`INSERT INTO matrix_counter (tipo, value)
 			 SELECT $1, GREATEST(
 				COALESCE((SELECT value FROM matrix_counter_dd WHERE tipo = $1), 0),
-				COALESCE((SELECT MAX(section_id) FROM "${toTable}" WHERE section_tipo = $1), 0)
+				${counterFloorExpression(toTable)}
 			 )
 			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter.value, EXCLUDED.value)`,
 			[sectionTipo],

@@ -30,6 +30,7 @@ import { z } from 'zod';
 import { canonicalJson } from '../../core/concepts/canonical_json.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
+import { getPermissions } from '../../core/security/permissions.ts';
 import {
 	authorizeRecordAccess,
 	authorizeRecordCreate,
@@ -44,7 +45,6 @@ import {
 	runTool,
 	sectionOutsideAllowlist,
 } from '../mcp/registry.ts';
-import { getPermissions } from '../../core/security/permissions.ts';
 import { resolveFieldReference } from '../mcp/tools/discovery.ts';
 
 /** One op: exactly one registry write-tool call (+ ref chaining). */

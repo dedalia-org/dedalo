@@ -25,13 +25,16 @@
 
 import { afterAll, describe, expect, mock, test } from 'bun:test';
 import { TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import * as realAlias from '../../src/core/ontology/alias.ts';
 import * as realPermissions from '../../src/core/security/permissions.ts';
 import * as realRecordScope from '../../src/core/security/record_scope.ts';
 
+const REAL_ALIAS = { ...realAlias };
 const REAL_RECORD_SCOPE = { ...realRecordScope };
 const REAL_PERMISSIONS = { ...realPermissions };
 
 afterAll(() => {
+	mock.module('../../src/core/ontology/alias.ts', () => REAL_ALIAS);
 	mock.module('../../src/core/security/record_scope.ts', () => REAL_RECORD_SCOPE);
 	mock.module('../../src/core/security/permissions.ts', () => REAL_PERMISSIONS);
 	mock.restore();
@@ -93,6 +96,10 @@ describe('MCP write-scope tripwire (AI-01, mechanical)', () => {
 	test('every record-addressing write tool refuses an out-of-scope record', async () => {
 		// GRANT permission everywhere, DENY scope everywhere: the scope gate is
 		// now the ONLY thing that can refuse a record-addressing write.
+		mock.module('../../src/core/ontology/alias.ts', () => ({
+			...REAL_ALIAS,
+			resolveDataTipo: async (tipo: string) => tipo,
+		}));
 		mock.module('../../src/core/security/permissions.ts', () => ({
 			...REAL_PERMISSIONS,
 			getPermissions: async () => 2,

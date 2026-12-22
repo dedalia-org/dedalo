@@ -5,18 +5,18 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { buildCropArgv, buildRotateArgv } from '../../src/core/media/engine/imagemagick.ts';
 import { buildExtractArgv } from '../../src/core/media/engine/pdf.ts';
-import {
-	isSafeDtypeKey,
-	isSafeModelSegment,
-} from '../../src/core/model_store/model_path.ts';
+import { isSafeDtypeKey, isSafeModelSegment } from '../../src/core/model_store/model_path.ts';
 import { fileEvidence } from '../../src/core/model_store/model_store.ts';
+import { authorizeRecordAccess } from '../../src/core/security/write_door.ts';
 import {
 	__test as ceilingTest,
 	openImportCeiling,
 	weighJsonArray,
 } from '../../src/core/tools/import_ceiling.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -40,21 +40,27 @@ describe('SEC7-150: weighJsonArray enforces JSON_MAX_NESTING_DEPTH', () => {
 
 describe('SEC7-153: ImageMagick and Poppler argv builders reject unsafe arguments', () => {
 	test('buildRotateArgv rejects non-finite degrees and injection background_color', () => {
-		expect(() => buildRotateArgv('/a.jpg', '/b.jpg', Number.POSITIVE_INFINITY, 'default', null)).toThrow();
+		expect(() =>
+			buildRotateArgv('/a.jpg', '/b.jpg', Number.POSITIVE_INFINITY, 'default', null),
+		).toThrow();
 		expect(() => buildRotateArgv('/a.jpg', '/b.jpg', 90, 'default', '%[fx:1+1]')).toThrow();
 		expect(() => buildRotateArgv('/a.jpg', '/b.jpg', 90, 'default', '@/etc/passwd')).toThrow();
 		expect(() => buildRotateArgv('/a.jpg', '/b.jpg', 90, 'default', '#ffffff')).not.toThrow();
 	});
 
 	test('buildCropArgv rejects NaN/negative/zero dimensions', () => {
-		expect(() => buildCropArgv('/a.jpg', '/b.jpg', { x: Number.NaN, y: 0, width: 10, height: 10 })).toThrow();
+		expect(() =>
+			buildCropArgv('/a.jpg', '/b.jpg', { x: Number.NaN, y: 0, width: 10, height: 10 }),
+		).toThrow();
 		expect(() => buildCropArgv('/a.jpg', '/b.jpg', { x: 0, y: 0, width: 0, height: 10 })).toThrow();
 	});
 
 	test('buildExtractArgv rejects non-integer or <1 page bounds', () => {
 		expect(() => buildExtractArgv('/a.pdf', { method: 'text', pageIn: 0, pageOut: 1 })).toThrow();
 		expect(() => buildExtractArgv('/a.pdf', { method: 'text', pageIn: 1.5, pageOut: 2 })).toThrow();
-		expect(() => buildExtractArgv('/a.pdf', { method: 'text', pageIn: 1, pageOut: 2 })).not.toThrow();
+		expect(() =>
+			buildExtractArgv('/a.pdf', { method: 'text', pageIn: 1, pageOut: 2 }),
+		).not.toThrow();
 	});
 });
 
@@ -88,10 +94,12 @@ describe('SEC7-155: fileEvidence confines modelId and file via resolveStoreTarge
 
 describe('SEC7-149..157: Wave S3-11 source contracts', () => {
 	test('RDF record scope, CSV basename/relative dir, OJS scheme allowlist, ASR redaction/quality', () => {
-		expect(read('tools/tool_import_rdf/server/index.ts')).toContain('authorizeRecordAccess(');
 		const rdfExec = read('tools/tool_import_rdf/server/rdf_import_execute.ts');
 		const applyIdx = rdfExec.indexOf('async function resolveOrPendIntermediate(');
-		const applyBody = rdfExec.slice(applyIdx, rdfExec.indexOf('async function applyIntermediate(', applyIdx));
+		const applyBody = rdfExec.slice(
+			applyIdx,
+			rdfExec.indexOf('async function applyIntermediate(', applyIdx),
+		);
 		expect(applyBody.indexOf('await writeRefusal(')).toBeLessThan(
 			applyBody.indexOf('await linkedIntermediate('),
 		);
@@ -101,9 +109,9 @@ describe('SEC7-149..157: Wave S3-11 source contracts', () => {
 		const csv = read('tools/tool_import_dedalo_csv/server/index.ts');
 		expect(csv).toContain("!fileName.toLowerCase().endsWith('.csv')");
 		expect(csv).toContain('import/files/${ctx.userId}');
-		expect(read('tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/parser.ts')).toContain(
-			"parsed.protocol === 'http:' || parsed.protocol === 'https:'",
-		);
+		expect(
+			read('tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/parser.ts'),
+		).toContain("parsed.protocol === 'http:' || parsed.protocol === 'https:'");
 		const trans = read('tools/tool_transcription/server/index.ts');
 		expect(trans).toContain('resolveStoreTarget(model, file, store)');
 		expect(trans).toContain("isValidName('fsSegment', raw)");
@@ -118,4 +126,18 @@ describe('SEC7-149..157: Wave S3-11 source contracts', () => {
 		);
 		expect(read('src/core/model_store/model_catalog.ts')).toContain('isSafeDtypeKey(k)');
 	});
+
+	test.if(DB_READY)(
+		'SEC7-149: authorizeRecordAccess refuses unprivileged write target',
+		async () => {
+			const noGrant = { userId: 999_999_942, isGlobalAdmin: false, isDeveloper: false };
+			const err = await authorizeRecordAccess(
+				noGrant,
+				{ section_tipo: 'test3', component_tipo: 'test3', section_id: 1 },
+				{ mode: 'write', level: 2, sectionFloor: 1, door: 'tool_import_rdf.probe' },
+			).catch((error: unknown) => error);
+			expect(err).toBeInstanceOf(DedaloError);
+			expect((err as DedaloError).code).toBe('perm.denied');
+		},
+	);
 });

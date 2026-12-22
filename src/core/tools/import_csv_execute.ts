@@ -1657,11 +1657,7 @@ function reportSkippedRow(run: CsvRun, line: string): void {
 }
 
 /** SEC7-143: append a failed/warning issue while capping the in-memory/wire sample array. */
-function pushCappedIssue(
-	target: ImportRowIssue[],
-	item: ImportRowIssue,
-	bump: () => void,
-): void {
+function pushCappedIssue(target: ImportRowIssue[], item: ImportRowIssue, bump: () => void): void {
 	if (target.length < CSV_REPORT_ROW_LINES_MAX) target.push(item);
 	bump();
 }

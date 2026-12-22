@@ -5,6 +5,7 @@
  */
 
 import { hostFromClientIp } from '../../../src/core/api/handlers/activity_log.ts';
+import { isObjectLike } from '../../../src/core/concepts/guards.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { withAvComponentClaim } from '../../../src/core/media/av_component_claim.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
@@ -63,10 +64,6 @@ function isPositiveFinite(value: unknown): boolean {
 	return Number.isFinite(n) && n > 0;
 }
 
-function isCropAreaObject(raw: unknown): raw is Record<string, unknown> {
-	return typeof raw === 'object' && raw !== null;
-}
-
 function isValidCropOrigin(candidate: Record<string, unknown>): boolean {
 	return isNonNegativeFinite(candidate.x) && isNonNegativeFinite(candidate.y);
 }
@@ -77,7 +74,7 @@ function isValidCropSize(candidate: Record<string, unknown>): boolean {
 
 function parseCropArea(raw: unknown): CropArea | null {
 	if (raw == null) return null;
-	if (!isCropAreaObject(raw) || !isValidCropOrigin(raw) || !isValidCropSize(raw)) {
+	if (!isObjectLike(raw) || !isValidCropOrigin(raw) || !isValidCropSize(raw)) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'crop_area requires finite non-negative x/y and positive width/height',
 		});

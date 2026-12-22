@@ -51,9 +51,9 @@
  * state).
  */
 
-import { existsSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { config } from '../../../src/config/config.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
@@ -90,10 +90,9 @@ import {
 	downloadModel,
 	OPTIONAL_FILES,
 } from '../../../src/core/model_store/model_fetch.ts';
-import { resolveStoreTarget } from '../../../src/core/model_store/model_path.ts';
-import { isValidName } from '../../../src/core/security/name_grammar.ts';
 import { quarantineFile, verifiedDigest } from '../../../src/core/model_store/model_integrity.ts';
 import { forgetFile, recordFileComplete } from '../../../src/core/model_store/model_manifest.ts';
+import { resolveStoreTarget } from '../../../src/core/model_store/model_path.ts';
 import { pinFor, pinnedRevision } from '../../../src/core/model_store/model_pins.ts';
 import {
 	AI_MODEL_URL_PREFIX,
@@ -115,6 +114,7 @@ import {
 import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
 import { resolveLivePrincipal } from '../../../src/core/security/live_principal.ts';
+import { isValidName } from '../../../src/core/security/name_grammar.ts';
 import {
 	authorizeRecordAccess,
 	isRecordDoorRefusal,
@@ -477,7 +477,12 @@ async function resolveTranscriberRuntime(engine: string, seams: AutomaticSubmitS
 }
 
 function requireTranscriberQuality(raw: unknown): string {
-	if (typeof raw !== 'string' || raw.length < 1 || raw.length > 128 || !isValidName('fsSegment', raw)) {
+	if (
+		typeof raw !== 'string' ||
+		raw.length < 1 ||
+		raw.length > 128 ||
+		!isValidName('fsSegment', raw)
+	) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage:
 				'Invalid or missing transcriber_quality (expected 1-128 safe identifier characters)',
@@ -975,6 +980,30 @@ async function resolveAvDuration(
  * record-in-scope. The target subtitles dir must ALREADY exist (PHP does not
  * create it); on success the VTT is written and its public URL returned.
  */
+/** Atomically write generated VTT subtitles into an existing target directory (SEC7-142). */
+async function writeSubtitlesAtomically(vttPath: string, data: string): Promise<void> {
+	const targetFolder = dirname(vttPath);
+	if (!existsSync(targetFolder)) {
+		// PHP semantics: the dir must already exist — do NOT create it. The path
+		// is a server-side location: LOG-only (coordinates), never on the wire.
+		throw new DedaloError('tool.action_failed', {
+			coordinates: { subtitles_dir: targetFolder },
+			message: `The subtitles dir does not exist: ${targetFolder}`,
+		});
+	}
+	// SEC7-142: async atomic write (temp sibling + rename) instead of sync writeFileSync.
+	const tmpVtt = `${vttPath}.${process.pid}.${Date.now()}.tmp`;
+	try {
+		await writeFile(tmpVtt, data, 'utf8');
+		await rename(tmpVtt, vttPath);
+	} catch (error) {
+		await rm(tmpVtt, { force: true }).catch(() => {
+			// swallow:cleanup best-effort temp subtitle removal before rethrowing
+		});
+		throw error;
+	}
+}
+
 async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	const o = ctx.options;
 
@@ -1023,7 +1052,12 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 		});
 	}
 	// SEC7-142: validate max_charline as finite integer in [10, 1000].
-	if (!Number.isFinite(maxCharline) || !Number.isInteger(maxCharline) || maxCharline < 10 || maxCharline > 1000) {
+	if (
+		!Number.isFinite(maxCharline) ||
+		!Number.isInteger(maxCharline) ||
+		maxCharline < 10 ||
+		maxCharline > 1000
+	) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'max_charline must be an integer between 10 and 1000',
 		});
@@ -1071,26 +1105,7 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 
 	// Target path/url — the ONE shared subtitles grammar (media/path.ts).
 	const vttPath = subtitlesPath(avIdentity, lang, avPathOpts.mediaRoot);
-	const targetFolder = dirname(vttPath);
-	if (!existsSync(targetFolder)) {
-		// PHP semantics: the dir must already exist — do NOT create it. The path
-		// is a server-side location: LOG-only (coordinates), never on the wire.
-		throw new DedaloError('tool.action_failed', {
-			coordinates: { subtitles_dir: targetFolder },
-			message: `The subtitles dir does not exist: ${targetFolder}`,
-		});
-	}
-	// SEC7-142: async atomic write (temp sibling + rename) instead of sync writeFileSync.
-	const tmpVtt = `${vttPath}.${process.pid}.${Date.now()}.tmp`;
-	try {
-		await writeFile(tmpVtt, subtitles.data, 'utf8');
-		await rename(tmpVtt, vttPath);
-	} catch (error) {
-		await rm(tmpVtt, { force: true }).catch(() => {
-			// swallow:cleanup best-effort temp subtitle removal before rethrowing
-		});
-		throw error;
-	}
+	await writeSubtitlesAtomically(vttPath, subtitles.data);
 
 	// `url` stays a TOP-LEVEL extension key: the client reads response.url.
 	return ok(true, {

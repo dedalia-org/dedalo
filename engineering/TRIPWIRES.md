@@ -16,7 +16,7 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/install_seed_drift_tripwire.test.ts | structural | hermetic | The install seed stays coherent and the dead client hierarchy copies stay dead (2026-08-22). |
 | test/unit/ip_address.test.ts | outcome | hermetic | The address arithmetic of `src/core/security/ip_address.ts` through the live parser the SSRF guard uses (`packAddress` / `packCidr` /… |
 | test/unit/proxy_trust_tripwire.test.ts | structural | hermetic | A HEADER IS ONLY AS TRUSTWORTHY AS ITS TRANSPORT (P2-4, 2026-08-24). |
-| test/unit/proxy_trust_peer_native.test.ts | outcome | hermetic | WHO MAY SPEAK X-Forwarded-For (P2-1, 2026-12-20). |
+| test/unit/proxy_trust_peer_native.test.ts | outcome | db | WHO MAY SPEAK X-Forwarded-For (P2-1, 2026-12-20). |
 | test/unit/edge_routes_native.test.ts | outcome | db | EVERY HTTP DOOR LEAVES THROUGH ONE EXIT (Q4.1; register P2-2, P3-4; 2026-12-20). |
 | test/unit/password_cost_tripwire.test.ts | structural | hermetic | Password cost has ONE definition, and stored hashes CATCH UP to it (P2-7, 2026-08-24). |
 | test/unit/config_docs_tripwire.test.ts | docs | hermetic | TOTAL — The config catalog (`src/config/catalog/`) is the SINGLE source of truth for the operator-facing key census |

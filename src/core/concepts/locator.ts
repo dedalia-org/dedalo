@@ -121,7 +121,8 @@ function sectionIdLooselyEquals(valueA: unknown, valueB: unknown): boolean {
 	// SEC7-099: primitives only; strict base-10 integer comparison via BigInt so
 	// non-decimal literals ('0x5','0b101','5.0','5e0'), arrays ([5]), and >2^53
 	// strings never collide or coerce via float64 Number().
-	const isPrim = (v: unknown): v is number | string => typeof v === 'number' || typeof v === 'string';
+	const isPrim = (v: unknown): v is number | string =>
+		typeof v === 'number' || typeof v === 'string';
 	if (!isPrim(valueA) || !isPrim(valueB)) return false;
 	const toBigInt = (v: number | string): bigint | null => {
 		if (typeof v === 'number') {

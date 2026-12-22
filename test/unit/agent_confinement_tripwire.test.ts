@@ -2053,12 +2053,12 @@ describe('a site workspace is CREATED shared, not created and hoped over', () =>
 		// unlink a file in a 2770 workspace and author its own in its place, and a write into
 		// that inode lands the museum's Publication API key in a file whose mode the agent
 		// chose — the closing `fchmod` fails EPERM only AFTER the bytes are on disk.
-		// ONE PER DOOR — the write door (through `assertOwnInode`) and the read door. A single
-		// occurrence would mean one of the two stopped asking, which is how the read half of
-		// this module was missing in the first place. The refusals themselves are behavioural
-		// (`tests/agent_confinement.test.ts` moves `process.getuid`, since one suite cannot be
-		// two uids).
-		expect((source.match(/stats\.uid !== process\.getuid/g) ?? []).length).toBe(2);
+		// ONE PER DOOR — `restateDaemonStateDir` (added in SEC7-203), the write door (through
+		// `assertOwnInode`), and the read door. A missing occurrence would mean one of the three
+		// stopped asking, which is how the read half of this module was missing in the first place.
+		// The refusals themselves are behavioural (`tests/agent_confinement.test.ts` moves
+		// `process.getuid`, since one suite cannot be two uids).
+		expect((source.match(/stats\.uid !== process\.getuid/g) ?? []).length).toBe(3);
 		expect(source).toContain('ForeignOwnerError');
 
 		// AND THE READ DIRECTION EXISTS AT ALL, which is what made the write-only version of

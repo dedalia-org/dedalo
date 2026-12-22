@@ -137,7 +137,9 @@ function deriveCropNames(fileName: string, sourcePath: string): CropNames | null
 	const dot = fileName.lastIndexOf('.');
 	const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
 	// SEC7-141: derive output extension from verified staged sourcePath, never client file_name.
-	const srcBase = sourcePath.slice(Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\')) + 1);
+	const srcBase = sourcePath.slice(
+		Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\')) + 1,
+	);
 	const srcDot = srcBase.lastIndexOf('.');
 	const extension = srcDot > 0 ? srcBase.slice(srcDot + 1).toLowerCase() : '';
 	if (!ALLOWED_CROP_EXTENSIONS.has(extension)) return null;
@@ -262,16 +264,16 @@ async function tryDetectAndCrop(
 	request: CropRequest,
 	maskPath: string,
 	writtenPaths: string[],
-): Promise<{ ok: true; outputs: FileProcessorOutput[] } | { ok: false; error: unknown }> {
+): Promise<{ kind: 'ok'; outputs: FileProcessorOutput[] } | { kind: 'failed'; error: unknown }> {
 	try {
 		const outputs = await cropFaces(
 			request,
 			await detectFacePair(request.sourcePath, maskPath),
 			writtenPaths,
 		);
-		return { ok: true, outputs };
+		return { kind: 'ok', outputs };
 	} catch (error) {
-		return { ok: false, error };
+		return { kind: 'failed', error };
 	}
 }
 
@@ -288,7 +290,7 @@ export const cropCoinPair: FileProcessor = async (input) => {
 	);
 	const writtenPaths: string[] = [];
 	const attempt = await tryDetectAndCrop(request, maskPath, writtenPaths);
-	if (!attempt.ok) {
+	if (attempt.kind !== 'ok') {
 		rmSync(maskPath, { force: true });
 		for (const outPath of writtenPaths) {
 			rmSync(outPath, { force: true });

@@ -660,6 +660,21 @@ async function resolveOneTargetChild(
 	);
 }
 
+/** Whether the caller may cross one relation target (frontier or interactive gate). */
+async function canCrossRelationTarget(
+	targetSection: string,
+	targetId: number | string,
+	targetChildren: readonly { tipo: string; isDataframe?: boolean }[],
+	existenceOnly: boolean,
+	opts: CellValueResolveOptions,
+): Promise<boolean> {
+	if (opts?.frontier !== undefined) {
+		const reads = targetChildren.filter((child) => !child.isDataframe).map((child) => child.tipo);
+		return opts.frontier.crossRecord(targetSection, targetId, reads);
+	}
+	return canCrossInteractiveTarget(targetSection, targetId, existenceOnly);
+}
+
 /** resolveRelationTargetValues inside its cycle guard (`opts` carries the trail). */
 async function expandRelationTargets(
 	sectionTipo: string,
@@ -725,18 +740,14 @@ async function expandRelationTargets(
 				targetSection,
 				opts,
 			);
-			if (opts?.frontier !== undefined) {
-				const reads = targetChildren
-					.filter((child) => !child.isDataframe)
-					.map((child) => child.tipo);
-				if (!(await opts.frontier.crossRecord(targetSection, targetId as number | string, reads))) {
-					continue;
-				}
-			} else if (
-				!(await canCrossInteractiveTarget(targetSection, targetId as number | string, existenceOnly))
-			) {
-				continue;
-			}
+			const canCross = await canCrossRelationTarget(
+				targetSection,
+				targetId as number | string,
+				targetChildren,
+				existenceOnly,
+				opts,
+			);
+			if (!canCross) continue;
 			// Media capture per TARGET (onMediaRead): the addresses read below this
 			// target land on target.media AND reach the caller's own sink.
 			const { targetMedia, childOpts } = createTargetMediaCapture(opts);

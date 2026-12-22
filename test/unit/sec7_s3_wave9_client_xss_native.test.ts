@@ -77,14 +77,14 @@ describe('SEC7-159..168: client DOM/XSS and tool UI contracts', () => {
 		expect(dm).toContain('same_origin && json && typeof json.csrf_token');
 
 		expect(read('client/dedalo/core/page/js/css.js')).toContain('css_string_text(value)');
-		expect(read('client/dedalo/core/section_record/js/view_default_list_section_record.js')).not.toContain(
-			'css_string_text(label)',
-		);
+		expect(
+			read('client/dedalo/core/section_record/js/view_default_list_section_record.js'),
+		).not.toContain('css_string_text(label)');
 		expect(read('client/dedalo/core/common/js/instances.js')).toContain('/^[a-z][a-z0-9_]*$/');
 		expect(read('client/dedalo/core/search/js/search.js')).toContain('/^component_[a-z0-9_]+$/');
-		expect(read('client/dedalo/core/component_text_area/js/view_default_edit_text_area.js')).not.toContain(
-			"insertAdjacentHTML('afterbegin', html_tag)",
-		);
+		expect(
+			read('client/dedalo/core/component_text_area/js/view_default_edit_text_area.js'),
+		).not.toContain("insertAdjacentHTML('afterbegin', html_tag)");
 		expect(read('client/dedalo/core/section/js/view_default_list_section.js')).not.toContain(
 			'inner_html\t\t: current_button.label',
 		);
@@ -98,8 +98,14 @@ describe('SEC7-159..168: client DOM/XSS and tool UI contracts', () => {
 			'inner_html\t\t: separator',
 		);
 		expect(read('tools/tool_print/js/canvas_tool_print.js')).toContain('clamp_page_mm');
-		expect(read('tools/tool_print/js/render_tool_print.js')).toContain("getElementById('tool_print_page_style')");
-		expect(read('tools/tool_print/js/tool_print.js')).toContain("getElementById('tool_print_page_style')");
-		expect(read('tools/tool_transcription/js/tool_transcription.js')).toContain('header\t\t: modal_header');
+		expect(read('tools/tool_print/js/render_tool_print.js')).toContain(
+			"getElementById('tool_print_page_style')",
+		);
+		expect(read('tools/tool_print/js/tool_print.js')).toContain(
+			"getElementById('tool_print_page_style')",
+		);
+		expect(read('tools/tool_transcription/js/tool_transcription.js')).toContain(
+			'header\t\t: modal_header',
+		);
 	});
 });

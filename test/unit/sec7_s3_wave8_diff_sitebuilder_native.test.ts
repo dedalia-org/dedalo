@@ -13,8 +13,8 @@ import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_table
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
-const SCRATCH_SECTION = 'zzs3w8_sec';
-const SCRATCH_ELEMENT = 'zzs3w8_el';
+const SCRATCH_SECTION = 'zzsecw8_sec';
+const SCRATCH_ELEMENT = 'zzsecw8_el';
 
 beforeAll(async () => {
 	await ensureDiffusionScratchTables();
@@ -110,12 +110,18 @@ describe('SEC7-191..205: diffusion and site_builder source contract checks', () 
 	});
 
 	test('SEC7-196..205: directives, host_map, site_builder confinement/shared_tree/agents_md/resumeToken', () => {
-		expect(read('publication/host_agent/src/rules/directives.ts')).toContain('namedGroup(second.text');
-		expect(read('publication/host_agent/src/rules/host_map.ts')).toContain('claimedBy !== undefined');
+		expect(read('publication/host_agent/src/rules/directives.ts')).toContain(
+			'namedGroup(second.text',
+		);
+		expect(read('publication/host_agent/src/rules/host_map.ts')).toContain(
+			'claimedBy !== undefined',
+		);
 		expect(read('publication/host_agent/src/provision/layout.ts')).toContain('HOST_MAP_UNIT');
 		expect(read('publication/host_agent/src/provision/siblings.ts')).toContain('audit-rotate unit');
 		expect(read('publication/host_agent/src/provision/init/run.ts')).toContain('usageErr(');
-		expect(read('publication/host_agent/src/provision/init/rerun_args.ts')).toContain('\\u007f-\\u009f');
+		expect(read('publication/host_agent/src/provision/init/rerun_args.ts')).toContain(
+			'\\u007f-\\u009f',
+		);
 		expect(read('publication/site_builder/src/drivers/claude_argv.ts')).toContain('--resume=');
 		expect(read('publication/site_builder/src/drivers/opencode_argv.ts')).toContain('--session=');
 		expect(read('publication/site_builder/src/drivers/claude_code.ts')).toContain(

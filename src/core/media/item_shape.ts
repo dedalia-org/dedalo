@@ -15,6 +15,7 @@
  *     `.`/`..`) ending in `.` + the media extension grammar.
  * Every other key is not addressing and is not judged here.
  */
+import { isJsonObject } from '../concepts/guards.ts';
 import { DedaloError } from '../errors/index.ts';
 import { MEDIA_EXTENSION_GRAMMAR, MEDIA_LANG_GRAMMAR } from './path.ts';
 
@@ -29,13 +30,9 @@ const MAX_MEDIA_ITEMS_PER_COMPONENT = 200;
 
 export const __test = { MAX_MEDIA_ITEMS_PER_COMPONENT };
 
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** Why one item's addressing keys are refused, or null. Pure. */
 export function mediaItemShapeRefusal(item: unknown): string | null {
-	if (!isRecordObject(item)) return null;
+	if (!isJsonObject(item)) return null;
 	if (!isMediaLang(item.lang)) {
 		return 'its lang is not a media language (lg- + 2–12 lower-case letters or digits)';
 	}

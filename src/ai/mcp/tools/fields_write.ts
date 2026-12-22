@@ -30,10 +30,13 @@ import {
 	getTranslatableByTipo,
 	savesInRequestLang,
 } from '../../../core/ontology/resolver.ts';
+import {
+	isTargetAllowed,
+	resolveCallerTargets,
+} from '../../../core/relations/picker_constraint.ts';
 import { deletePortalLocator } from '../../../core/relations/save.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
-import { isTargetAllowed, resolveCallerTargets } from '../../../core/relations/picker_constraint.ts';
 import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import { chargeSaves } from '../save_weight.ts';
 import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';

@@ -294,6 +294,7 @@ async function mapError(res: Response): Promise<DedaloError> {
 	const detail = capDetail(problem.detail, 'The site builder reported an error.');
 	// SEC7-080: escape CRLF/ANSI control characters and cap length in daemon error log line.
 	const sanitizedDetail = String(problem.detail ?? '')
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: SEC7-080 — escaping ASCII control characters in daemon error log line
 		.replace(/[\x00-\x1f\x7f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`)
 		.slice(0, 512);
 	emit({

@@ -26,8 +26,8 @@ import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { Principal } from '../security/permissions.ts';
 import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
 import { principalCanAccessRecord } from '../security/record_scope.ts';
-import { redactStoredSlice } from '../security/secret_value.ts';
 import { currentPrincipal } from '../security/request_context.ts';
+import { redactStoredSlice } from '../security/secret_value.ts';
 
 /** Generic thesaurus components (PHP hierarchyNN family defaults). */
 const DEFAULT_PARENT_COMPONENT = 'hierarchy36';

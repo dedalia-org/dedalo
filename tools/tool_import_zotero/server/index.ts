@@ -753,21 +753,21 @@ async function importCover(
 	const tmpName = `zotero_cover_${sectionId}.${cover.split('.').pop()}`;
 	const staged = resolve(scope.dir, tmpName);
 	let copied = false;
-	let result: { ok: true; warnings: string[] } | { ok: false; error: unknown };
+	let result: { kind: 'ok'; warnings: string[] } | { kind: 'failed'; error: unknown };
 	try {
 		const media = await prepareIngest(scope, sectionId, imageTipo);
 		copyFileSync(cover, staged);
 		copied = true;
 		const { warnings } = await ingestPrepared(scope, media, tmpName, `${archive} cover`);
-		result = { ok: true, warnings };
+		result = { kind: 'ok', warnings };
 	} catch (error) {
-		result = { ok: false, error };
+		result = { kind: 'failed', error };
 	} finally {
 		// The ingest moves the staged copy; a failed one leaves it behind. Only OUR
 		// copy is removed — a path the copy never wrote is not this run's.
 		if (copied) rmSync(staged, { force: true });
 	}
-	if (!result.ok) return [attachmentFailure(scope, `${archive} cover`, result.error)];
+	if (result.kind !== 'ok') return [attachmentFailure(scope, `${archive} cover`, result.error)];
 	return result.warnings.map((warning) => `${archive} cover: imported, but ${warning}`);
 }
 
@@ -791,15 +791,17 @@ async function ingestArchivePdf(
 	pdfTipo: string,
 	staged: string,
 	archive: string,
-): Promise<{ ok: true; pdf: IngestOutcome; cover: string | null } | { ok: false; error: unknown }> {
+): Promise<
+	{ kind: 'ok'; pdf: IngestOutcome; cover: string | null } | { kind: 'failed'; error: unknown }
+> {
 	try {
 		const media = await prepareIngest(scope, sectionId, pdfTipo);
 		const coverPath = pdfCoverPath(media);
 		const before = fileStamp(coverPath);
 		const pdf = await ingestPrepared(scope, media, basename(staged), archive);
-		return { ok: true, pdf, cover: coverBuiltByIngest(coverPath, before) };
+		return { kind: 'ok', pdf, cover: coverBuiltByIngest(coverPath, before) };
 	} catch (error) {
-		return { ok: false, error };
+		return { kind: 'failed', error };
 	}
 }
 
@@ -820,7 +822,7 @@ async function importArchive(
 	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null, `${archive}: not imported`);
 	if (typeof staged !== 'string') return [notImportedLine(staged.error)];
 	const result = await ingestArchivePdf(scope, sectionId, pdfTipo, staged, archive);
-	if (!result.ok) return [attachmentFailure(scope, archive, result.error)];
+	if (result.kind !== 'ok') return [attachmentFailure(scope, archive, result.error)];
 	const { pdf, cover } = result;
 	const lines = [
 		...pdf.warnings.map((warning) => `${archive}: imported, but ${warning}`),

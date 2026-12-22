@@ -272,7 +272,12 @@ async function namedProjectExists(
 	const locator = item as Record<string, unknown> | null;
 	if (locator?.section_tipo !== projectsTipo) return true;
 	const canonical = canonicalizeStoredSectionId(locator.section_id);
-	if (typeof canonical !== 'number' || !Number.isSafeInteger(canonical) || canonical <= 0 || canonical > 2_147_483_647) {
+	if (
+		typeof canonical !== 'number' ||
+		!Number.isSafeInteger(canonical) ||
+		canonical <= 0 ||
+		canonical > 2_147_483_647
+	) {
 		return false;
 	}
 	const id = canonical;
@@ -375,11 +380,11 @@ async function attemptRestore(
 	sectionId: number,
 	preWipe: unknown[],
 	actor: Principal,
-): Promise<{ ok: true; restored: boolean } | { ok: false; error: unknown }> {
+): Promise<{ kind: 'ok'; restored: boolean } | { kind: 'failed'; error: unknown }> {
 	try {
-		return { ok: true, restored: await restoreWipedFilterKey(site, sectionId, preWipe, actor) };
+		return { kind: 'ok', restored: await restoreWipedFilterKey(site, sectionId, preWipe, actor) };
 	} catch (error) {
-		return { ok: false, error };
+		return { kind: 'failed', error };
 	}
 }
 
@@ -390,7 +395,7 @@ async function applyRestore(
 	actor: Principal,
 ): Promise<void> {
 	const outcome = await attemptRestore(site, match.section_id, preWipe, actor);
-	if (outcome.ok) {
+	if (outcome.kind === 'ok') {
 		match.restored = outcome.restored;
 		if (!match.restored) match.status = 'changed';
 		return;

@@ -253,13 +253,7 @@ function resolveIri(ref: string, base: string | null): string {
 }
 
 function resolveRelativeIri(ref: string, base: string): string {
-	try {
-		return new URL(ref, base).href;
-	} catch (error) {
-		// swallow:probe unparseable IRI reference stays verbatim
-		if (!(error instanceof TypeError)) throw error;
-		return ref;
-	}
+	return URL.parse(ref, base)?.href ?? ref;
 }
 
 /** The namespace bound to `prefix` by the innermost declaring element, or undefined. */

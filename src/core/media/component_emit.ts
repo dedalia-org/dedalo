@@ -22,18 +22,18 @@
  *   subtitles descriptor for the player's <track>.
  */
 
+import { config as cfg } from '../../config/config.ts';
 import type { ComponentEmitHook, EmitHookContext } from '../components/emit_hooks.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { isDedaloError, logError } from '../errors/index.ts';
 import { getTranslatableByTipo } from '../ontology/resolver.ts';
-import { config as cfg } from '../../config/config.ts';
+import { buildDataItem } from '../resolve/component_data.ts';
 import { ddoIsAuthorized } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { scanFilesInfoAsync } from './files_info.ts';
 import { resolveMediaPathOptions } from './ontology_path.ts';
 import { fileVersionTokenAsync } from './url_version.ts';
-import { buildDataItem } from '../resolve/component_data.ts';
 
 export const mediaEmitHook: ComponentEmitHook = {
 	async emitItem(context: EmitHookContext): Promise<void> {

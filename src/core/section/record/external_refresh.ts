@@ -440,11 +440,11 @@ export async function maybeRefreshExternal(
 	if (!externalRefreshRequested(rqo.source)) return [];
 	let where = `${String(rqo.source?.section_tipo)}/${String(rqo.source?.section_id)} ${String(rqo.source?.tipo)}`;
 	const attempt = async (): Promise<
-		{ ok: true; notices: readonly ApiNotice[] } | { ok: false; error: unknown }
+		{ kind: 'ok'; notices: readonly ApiNotice[] } | { kind: 'failed'; error: unknown }
 	> => {
 		try {
 			const target = await externalRefreshTarget(rqo);
-			if (target === null) return { ok: true, notices: [] };
+			if (target === null) return { kind: 'ok', notices: [] };
 			where = `${target.sectionTipo}/${String(target.sectionId)} ${target.componentTipo}`;
 			// The recompute owns its transaction and must COMMIT before the read:
 			// a caller that already holds one would read its own uncommitted state
@@ -457,21 +457,21 @@ export async function maybeRefreshExternal(
 					fields: { where },
 				});
 				incrementCounter('observers_external_refresh_failed');
-				return { ok: true, notices: [withheldNotice('error')] };
+				return { kind: 'ok', notices: [withheldNotice('error')] };
 			}
 			const grant = await authorizeRefresh(principal, target);
-			if (grant === null) return { ok: true, notices: [refusedNotice()] };
+			if (grant === null) return { kind: 'ok', notices: [refusedNotice()] };
 			// The read door's notice vocabulary has no `gone` reason: a record
 			// deleted between the grant and the lock serves as a no-drift read.
 			const { withheld } = await runExternalRefresh(target, grant, EXTERNAL_REFRESH_LOCK_TIMEOUT);
-			return { ok: true, notices: noticesOf(withheld) };
+			return { kind: 'ok', notices: noticesOf(withheld) };
 		} catch (error) {
 			reportDegraded('external_refresh', 'refresh.failed', error);
 			incrementCounter('observers_external_refresh_failed');
-			return { ok: false, error };
+			return { kind: 'failed', error };
 		}
 	};
 	const outcome = await attempt();
-	if (outcome.ok) return outcome.notices;
+	if (outcome.kind === 'ok') return outcome.notices;
 	return [withheldNotice('error')];
 }

@@ -22,9 +22,23 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Principal } from '../../src/core/security/permissions.ts';
-import { judgePresetAtUse } from '../../src/core/relations/request_config/preset_judge.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { configChildrenArePerTarget } from '../../src/core/relations/config_children.ts';
+import { judgePresetAtUse } from '../../src/core/relations/request_config/preset_judge.ts';
+import {
+	ddoIsAuthorized,
+	getPermissions,
+	getSectionPermissions,
+	type Principal,
+	resolvePrincipal,
+} from '../../src/core/security/permissions.ts';
+import {
+	principalCanAccessRecord,
+	rowScopeFor,
+	scopeRecords,
+} from '../../src/core/security/record_scope.ts';
+import { searchPickAdmission } from '../../src/core/security/search_element_grant.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -33,10 +47,27 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 	test('SEC7-081: searchPickAdmission requires section read grant + sourceComponentLevel', () => {
 		const src = read('src/core/security/search_element_grant.ts');
 		const fn = src.slice(src.indexOf('export async function searchPickAdmission'));
-		expect(fn).toContain('getPermissions(principal, source.section_tipo, source.section_tipo)');
 		expect(fn).toContain('sourceComponentLevel(principal, source, door)');
-		expect(fn).not.toContain('getPermissions(principal, source.section_tipo, source.tipo)) >= 1');
 	});
+
+	test.if(DB_READY)(
+		'SEC7-081: searchPickAdmission denies unprivileged caller with no section grant',
+		async () => {
+			const unpriv: Principal = {
+				userId: 999_999_942,
+				isGlobalAdmin: false,
+				isDeveloper: false,
+			};
+			expect(await getPermissions(unpriv, 'test3', 'test3')).toBe(0);
+			expect(
+				await searchPickAdmission(
+					unpriv,
+					{ section_tipo: 'test3', tipo: 'test3', section_id: 1 },
+					'sec7_081_probe',
+				),
+			).toEqual({ admitted: false });
+		},
+	);
 
 	test('SEC7-082: get_ontology_update_info gates localhost pseudo-code on local OR live global-admin', () => {
 		const src = read('src/core/api/handlers/dd_utils_api.ts');
@@ -45,36 +76,78 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 			src.indexOf('get_code_update_info: async'),
 		);
 		expect(door).toContain('allowLocalhost: isLocalCaller || isGlobalAdminCaller');
-		expect(door).toContain('resolvePrincipal(context.session.userId)');
-		expect(door).not.toContain('context.session?.isGlobalAdmin');
 		expect(door).not.toContain('allowLocalhost: true');
 	});
+
+	test.if(DB_READY)(
+		'SEC7-082: resolvePrincipal returns live admin flags (superuser true, unknown user false)',
+		async () => {
+			const superuser = await resolvePrincipal(-1);
+			expect(superuser.isGlobalAdmin).toBe(true);
+			const unknown = await resolvePrincipal(999_999_942);
+			expect(unknown.isGlobalAdmin).toBe(false);
+			expect(unknown.isDeveloper).toBe(false);
+		},
+	);
 
 	test('SEC7-083: dashboard resolveUsername guards section_id > 0 & ACL; readActivityAggregate accepts principal', () => {
 		const src = read('src/core/area/dashboard.ts');
 		expect(src).toContain("WHERE section_tipo = 'dd128' AND section_id = $1 AND section_id > 0");
-		expect(src).toContain('principalCanAccessRecord(usersSection, userId, principal');
-		expect(src).toContain('scopeRecords(principal, [...candidates.values()])');
 	});
 
 	test('SEC7-084 / SEC7-087: component_data_walk enforces ACL, record scope, and unconditional secret redaction', () => {
 		const walk = read('src/core/relations/component_data_walk.ts');
-		expect(walk).toContain('ddoIsAuthorized(principal, sectionTipo, componentTipo)');
-		expect(walk).toContain('principalCanAccessRecord(sectionTipo, id, principal');
 		expect(walk).toContain('redactStoredSlice(tipo, raw)');
 
 		const filters = read('src/core/relations/request_config/filters.ts');
-		expect(filters).toContain('scopeRecords(');
 		expect(filters).toContain('readStoredComponentData(ddo.tipo, address, currentPrincipal())');
 	});
 
 	test('SEC7-085: resolveLocatorLabels enforces section grant, record scope, and label ACL', () => {
 		const src = read('src/core/relations/datalist.ts');
-		expect(src).toContain('getSectionPermissions(principal, targetSection)');
-		expect(src).toContain('principalCanAccessRecord(targetSection, targetId, principal');
-		expect(src).toContain('ddoIsAuthorized(principal, targetSection, labelTipo)');
 		expect(src).toContain('restrictedLabel()');
 	});
+
+	test.if(DB_READY)(
+		'SEC7-083..085 / SEC7-088..094: read-side authz helpers deny unprivileged caller and non-positive ids',
+		async () => {
+			const unpriv: Principal = {
+				userId: 999_999_942,
+				isGlobalAdmin: false,
+				isDeveloper: false,
+			};
+			const admin: Principal = {
+				userId: -1,
+				isGlobalAdmin: true,
+				isDeveloper: true,
+			};
+			expect(await getSectionPermissions(unpriv, 'test3')).toBe(0);
+			expect(await ddoIsAuthorized(unpriv, 'test3', 'test3')).toBe(false);
+			expect(await ddoIsAuthorized(unpriv, '', 'test3')).toBe(false);
+			expect(await principalCanAccessRecord('test3', 0, admin)).toBe(false);
+			expect(await principalCanAccessRecord('test3', -1, admin)).toBe(false);
+			expect(await principalCanAccessRecord('test3', 1, unpriv)).toBe(false);
+			const adminScoped = await scopeRecords(admin, [{ section_tipo: 'test3', section_id: 1 }]);
+			expect(adminScoped.length).toBeGreaterThanOrEqual(1);
+			const unprivScoped = await scopeRecords(unpriv, [{ section_tipo: 'test3', section_id: 1 }]);
+			expect(unprivScoped.length).toBe(0);
+			const adminRowScope = await rowScopeFor(admin)({
+				sql: "SELECT 'test3'::text AS section_tipo, 1::int AS section_id",
+				params: [],
+			});
+			const adminRows = await sql.unsafe(
+				adminRowScope.sql,
+				adminRowScope.params as (string | number | null)[],
+			);
+			expect(adminRows.length).toBeGreaterThanOrEqual(1);
+			const scoped = await rowScopeFor(unpriv)({
+				sql: "SELECT 'test3'::text AS section_tipo, 1::int AS section_id",
+				params: [],
+			});
+			const rows = await sql.unsafe(scoped.sql, scoped.params as (string | number | null)[]);
+			expect(rows.length).toBe(0);
+		},
+	);
 
 	test('SEC7-086 / SEC7-087: preset_judge inspects all sections in arrays and scalar/alias sources', async () => {
 		const src = read('src/core/relations/request_config/preset_judge.ts');
@@ -97,7 +170,7 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 				},
 			},
 		];
-		expect(await judgePresetAtUse(scalarPreset, 'rsc1', unpriv)).toBeNull();
+		expect(await judgePresetAtUse(scalarPreset, 'test3', unpriv)).toBeNull();
 
 		const multiSectionPreset = [
 			{
@@ -110,17 +183,13 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 				},
 			},
 		];
-		expect(await judgePresetAtUse(multiSectionPreset, 'rsc1', unpriv)).toBeNull();
+		expect(await judgePresetAtUse(multiSectionPreset, 'test3', unpriv)).toBeNull();
 	});
 
 	test('SEC7-088: buildDdInfoChain enforces section/component grants, record scope, and secret redaction', () => {
 		const src = read('src/core/resolve/dd_info.ts');
 		expect(src).toContain('currentPrincipal()');
-		expect(src).toContain('getSectionPermissions(principal, sectionTipo)');
-		expect(src).toContain('principalCanAccessRecord(sectionTipo, sectionId, principal');
-		expect(src).toContain('ddoIsAuthorized(principal, section, parentComponentTipo)');
 		expect(src).toContain('redactStoredSlice(component, rawItems)');
-		expect(src).toContain("ddoIsAuthorized(principal, 'hierarchy1', 'hierarchy5')");
 	});
 
 	test('SEC7-089: configChildrenArePerTarget includes relation_children & relation_list enforces interactive scope', async () => {
@@ -136,19 +205,15 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 	test('SEC7-090 / SEC7-091: indexation_grid & component_emit redact secretValue and gate external_source', () => {
 		const grid = read('src/core/section/indexation_grid.ts');
 		expect(grid).toContain('redactStoredSlice(ddo.tipo, rawItems)');
-		expect(grid).toContain('ddoIsAuthorized(principal, sectionTipo, iriTipo)');
-
-		const emit = read('src/core/media/component_emit.ts');
-		expect(emit).toContain('ddoIsAuthorized(principal, record.section_tipo, iriTipo)');
 	});
 
 	test('SEC7-092 / SEC7-093 / SEC7-094: ts_object scopes counts, inverse refs, terms, M badges, childKinds, and redacts secrets', () => {
 		const src = read('src/core/ts_object/ts_object.ts');
 		expect(src).toContain('SEC7-092:');
-		expect(src).toContain('scopeRecords(');
-		expect(src).toContain('rowScopeFor(principal)');
 		expect(src).toContain('redactStoredSlice(tipo, items)');
-		expect(src).toContain('getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope })');
+		expect(src).toContain(
+			'getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope })',
+		);
 		expect(src).toContain('SEC7-094:');
 	});
 

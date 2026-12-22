@@ -30,8 +30,8 @@
  */
 
 import { isJsonObject } from '../../concepts/guards.ts';
-import { resolveSqoSectionTipos } from './explicit.ts';
 import type { Principal } from '../../security/permissions.ts';
+import { resolveSqoSectionTipos } from './explicit.ts';
 
 /** The ddo-map slots of a request_config item (explicit.ts parseBlock: show, search, choose, hide). */
 const DDO_SLOTS = ['show', 'search', 'choose', 'hide'] as const;

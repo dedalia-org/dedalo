@@ -105,7 +105,8 @@
 			"id": "proxy_trust_peer_native",
 			"file": "test/unit/proxy_trust_peer_native.test.ts",
 			"kind": "outcome",
-			"tier": "hermetic",
+			"tier": "db",
+			"not_hermetic_reason": "The Unix socket group-grant leg proves chgrp against a supplementary group (--group-add 100 on db.yml, RCY-414); hermetic containers run bare uid 1001 / gid 0 on both GitHub and GitLab.",
 			"invariant": "WHO MAY SPEAK X-Forwarded-For (P2-1, 2026-12-20).",
 			"findings": ["P2-1"],
 			"chokepoint": "src/core/edge/proxy_trust.ts"

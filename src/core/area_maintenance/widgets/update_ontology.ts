@@ -73,6 +73,7 @@ async function probeOntologyServers(): Promise<Record<string, unknown>[]> {
 		forceLocalhostReachable(server);
 		// SEC7-225: strip shared-secret `code` (except public 'localhost' pseudo-code).
 		if (server.code !== 'localhost') {
+			// biome-ignore lint/performance/noDelete: SEC7-225 — secret code must be ABSENT from serialized server object
 			delete server.code;
 		}
 	}

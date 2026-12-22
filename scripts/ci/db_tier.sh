@@ -107,6 +107,7 @@ bun install --frozen-lockfile --cwd publication/server_api/v2 || pubapi_rc=$?
 # BEGIN GENERATED — engineering/tripwires.json · regenerate: bun run tripwires:gen
 DB_TIER_TRIPWIRES=(
 	test/unit/sql_confinement_tripwire.test.ts
+	test/unit/proxy_trust_peer_native.test.ts
 	test/unit/edge_routes_native.test.ts
 	test/unit/media_thumb_census_tripwire.test.ts
 	test/unit/concurrency_interleave.test.ts

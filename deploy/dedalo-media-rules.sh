@@ -974,27 +974,35 @@ reader() {
 	fi
 }
 
+run_bounded_setsid() {
+	if command -v timeout >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
+		timeout 30 setsid -w "$@"
+	elif command -v timeout >/dev/null 2>&1; then
+		timeout 30 "$@"
+	elif command -v setsid >/dev/null 2>&1; then
+		setsid -w "$@"
+	else
+		"$@"
+	fi
+}
+
 # bounded_head <file> — at most CAP+1 bytes, as `reader`, under a time bound where `timeout` exists.
 # SEC7-206: timeout wraps setsid -w runuser/su, env -i strips caller env, </dev/null 2>/dev/null and fd 3-9 closed.
 bounded_head() {
 	file=$1
 	bytes=$((CAP + 1))
-	_bh_to=""
-	_bh_sid=""
-	if command -v timeout >/dev/null 2>&1; then _bh_to="timeout 30"; fi
-	if command -v setsid >/dev/null 2>&1; then _bh_sid="setsid -w"; fi
 	if [ -z "$READER" ]; then
-		if [ -n "$_bh_to" ]; then
-			$_bh_to head -c "$bytes" -- "$file" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 30 head -c "$bytes" -- "$file" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
 		else
 			head -c "$bytes" -- "$file" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
 		fi
 	elif [ "$READER_TOOL" = "runuser" ]; then
-		$_bh_to $_bh_sid runuser -u "$READER" -- env -i PATH=/usr/bin:/bin LC_ALL=C head -c "$bytes" -- "$file" </dev/null 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
+		run_bounded_setsid runuser -u "$READER" -- env -i PATH=/usr/bin:/bin LC_ALL=C head -c "$bytes" -- "$file" </dev/null 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
 	else
 		case "$bytes" in ''|*[!0-9]*) refuse "invalid byte cap $bytes" ;; esac
 		qfile=$(printf '%s' "$file" | sed "s/'/'\\\\''/g")
-		$_bh_to $_bh_sid env -i PATH=/usr/bin:/bin LC_ALL=C su -s /bin/sh "$READER" -c "exec head -c $bytes -- '$qfile'" </dev/null 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
+		run_bounded_setsid env -i PATH=/usr/bin:/bin LC_ALL=C su -s /bin/sh "$READER" -c "exec head -c $bytes -- '$qfile'" </dev/null 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
 	fi
 }
 

@@ -99,7 +99,12 @@ describe('pollTranscriptionCompletion — the provider follows the ENGINE', () =
 		const outcome = await pollTranscriptionCompletion(
 			{
 				// Use a public IP literal so Wave S3-7's DNS pinning guard doesn't fail on fictional DNS.
-				status: { ...BASE, uri: 'https://93.184.216.34/api', engine: LOCAL_ASR_ENGINE, pid: 'job-7' },
+				status: {
+					...BASE,
+					uri: 'https://93.184.216.34/api',
+					engine: LOCAL_ASR_ENGINE,
+					pid: 'job-7',
+				},
 				lang: 'lg-spa',
 				transcriptionDdo: { component_tipo: 'test17', section_tipo: 'test3', section_id: 1 },
 				userId: 16,

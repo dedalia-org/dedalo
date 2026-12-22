@@ -292,13 +292,16 @@ export async function runBinary(
 
 	// Subprocess env passthrough (allowlisted, config_env_tripwire S2-21): media
 	// binaries inherit the whole env, plus any per-call overrides (MAGICK_CONFIGURE_PATH).
-	const child = Bun.spawn(finalArgv as string[], {
-		stdout: 'pipe',
-		stderr: 'pipe',
-		cwd: options.cwd,
-		env: childEnv(options),
-		detached: true,
-	} as Parameters<typeof Bun.spawn>[1]);
+	const child = Bun.spawn(
+		finalArgv as string[],
+		{
+			stdout: 'pipe',
+			stderr: 'pipe',
+			cwd: options.cwd,
+			env: childEnv(options),
+			detached: true,
+		} as Parameters<typeof Bun.spawn>[1],
+	);
 	activeMediaSubprocesses.add(child);
 	const watchdog = createWatchdog(child, policy);
 	const stdoutSink = new OutputSink(stdoutCapLimit(options));

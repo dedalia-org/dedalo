@@ -19,8 +19,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { widget } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
-import { publicationHostFingerprint } from '../../src/core/publication_host/pairing.ts';
-import { writeHostSecrets } from '../../src/core/publication_host/secrets.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { formatErrorLine } from '../../src/core/errors/log.ts';
 import { overrideMediaProtectionPathsForTests } from '../../src/core/media/protection.ts';
@@ -32,6 +30,7 @@ import {
 	PUBLIC_GATE_CHECK_ID,
 	publicGateCheck,
 } from '../../src/core/publication_host/host_status.ts';
+import { publicationHostFingerprint } from '../../src/core/publication_host/pairing.ts';
 import {
 	agentCopyHolding,
 	BARE_ORIGIN_REFUSAL,
@@ -58,6 +57,7 @@ import {
 	saveRegistry,
 } from '../../src/core/publication_host/registry.ts';
 import { loadRuntime, updateHostRuntime } from '../../src/core/publication_host/runtime.ts';
+import { writeHostSecrets } from '../../src/core/publication_host/secrets.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	fetchGuardedText,

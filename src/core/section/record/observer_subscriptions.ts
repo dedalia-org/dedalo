@@ -1105,7 +1105,9 @@ function sqoSectionSources(item: unknown): string[] {
  * row, plus the host section for `field_value` (when the host is known).
  */
 function sourceSections(source: string, hostSection: string): string[] {
-	const known = Object.hasOwn(DATA_SOURCE_SECTIONS, source) ? DATA_SOURCE_SECTIONS[source] : undefined;
+	const known = Object.hasOwn(DATA_SOURCE_SECTIONS, source)
+		? DATA_SOURCE_SECTIONS[source]
+		: undefined;
 	const sections = [...(known ?? [])];
 	if (source === 'field_value' && hostSection !== '') sections.push(hostSection);
 	return sections;

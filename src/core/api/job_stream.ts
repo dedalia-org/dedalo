@@ -28,7 +28,7 @@ import { reportDegraded } from '../errors/swallow.ts';
 import { JOB_ID_PATTERN, type JobRecord, type JobStatusFrame, mediaJobs } from '../media/jobs.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import type { Principal } from '../security/permissions.ts';
-import { getSession } from '../security/session_store.ts';
+import { isSessionActiveForUser } from '../security/session_gate.ts';
 import { type ApiResult, streamResult } from './response.ts';
 
 /** Old-engine SSE framing: pad to keep intermediary proxies flushing eagerly. */
@@ -124,8 +124,7 @@ function createSessionValidator(
 		if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS) return false;
 		if (clientSignal?.aborted === true) return false;
 		if (sessionToken === null) return true;
-		const live = getSession(sessionToken);
-		if (live === null || live.userId !== principal.userId) return false;
+		if (!isSessionActiveForUser(sessionToken, principal.userId)) return false;
 		if (getServerState().maintenance_mode === true && principal.userId !== -1) return false;
 		return true;
 	};
@@ -268,7 +267,12 @@ export function getJobEvents(
 	const startedAt = Date.now();
 	const sessionToken = options?.sessionToken ?? null;
 	const clientSignal = options?.clientSignal;
-	const sessionStillValid = createSessionValidator(principal, startedAt, sessionToken, clientSignal);
+	const sessionStillValid = createSessionValidator(
+		principal,
+		startedAt,
+		sessionToken,
+		clientSignal,
+	);
 
 	const resources: StreamResources = { unsubscribe: null, keepalive: null, lifetimeTimer: null };
 	let teardown: (() => void) | null = null;

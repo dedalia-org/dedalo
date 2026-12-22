@@ -572,6 +572,20 @@ function parseZipinfoEntrySize(line: string): number | null {
 	return dosEntry !== null ? Number(dosEntry[1]) : null;
 }
 
+async function scanArchiveModesForSymlinks(zipPath: string): Promise<string | null> {
+	const verbose = await runZipinfo([zipPath]);
+	if (verbose.exitCode !== 0) return 'zipinfo could not read the archive modes';
+	// SEC7-220: cross-check entry count and parse both Unix and non-Unix zipinfo entry headers
+	// so DOS/FAT entries (e.g. git archive --format=zip) cannot bypass the pre-extraction size cap.
+	const list = await runZipinfo(['-1', zipPath]);
+	if (list.exitCode !== 0) return 'zipinfo could not list the archive entries';
+	const listedCount = list.text
+		.split('\n')
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0).length;
+	return checkZipinfoModes(verbose.text, listedCount);
+}
+
 /** Validate zipinfo mode lines for symlinks, declared uncompressed size cap, and entry count. */
 function checkZipinfoModes(modeText: string, listedCount: number): string | null {
 	let parsedCount = 0;
@@ -591,20 +605,6 @@ function checkZipinfoModes(modeText: string, listedCount: number): string | null
 		return `zipinfo mode/size line count (${parsedCount}) does not match entry count (${listedCount})`;
 	}
 	return null;
-}
-
-async function scanArchiveModesForSymlinks(zipPath: string): Promise<string | null> {
-	const verbose = await runZipinfo([zipPath]);
-	if (verbose.exitCode !== 0) return 'zipinfo could not read the archive modes';
-	// SEC7-220: cross-check entry count and parse both Unix and non-Unix zipinfo entry headers
-	// so DOS/FAT entries (e.g. git archive --format=zip) cannot bypass the pre-extraction size cap.
-	const list = await runZipinfo(['-1', zipPath]);
-	if (list.exitCode !== 0) return 'zipinfo could not list the archive entries';
-	const listedCount = list.text
-		.split('\n')
-		.map((l) => l.trim())
-		.filter((l) => l.length > 0).length;
-	return checkZipinfoModes(verbose.text, listedCount);
 }
 
 /**

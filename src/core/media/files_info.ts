@@ -286,7 +286,9 @@ async function appendQualityEntriesAsync(
 	includeEmpty: boolean,
 ): Promise<void> {
 	const extensions =
-		quality === config.media.thumb.quality ? [config.media.thumb.extension] : spec.managedExtensions;
+		quality === config.media.thumb.quality
+			? [config.media.thumb.extension]
+			: spec.managedExtensions;
 	for (const extension of extensions) {
 		const entry = await getQualityFileInfoAsync(
 			spec,

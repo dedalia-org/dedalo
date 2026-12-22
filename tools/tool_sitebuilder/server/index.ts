@@ -163,6 +163,8 @@ function requireId(options: Record<string, unknown>, key: string): string {
 	return id;
 }
 
+const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
 function requireDomain(options: Record<string, unknown>): string {
 	const domain = String(options.domain ?? '')
 		.trim()
@@ -171,9 +173,7 @@ function requireDomain(options: Record<string, unknown>): string {
 	if (
 		domain.length === 0 ||
 		domain.length > 253 ||
-		!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(
-			domain,
-		)
+		!domain.split('.').every((label) => HOSTNAME_LABEL_RE.test(label))
 	) {
 		throw siteBuilderRefusal('site_builder.domain_required');
 	}

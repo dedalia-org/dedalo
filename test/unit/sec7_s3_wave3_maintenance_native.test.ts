@@ -61,7 +61,10 @@ describe('SEC7 S3 Wave 3 — B12_maintenance invariants', () => {
 
 	test('SEC7-230: backupDirErrors rejects SYSTEM_TREES/SHARED_ROOTS; ancestorRules checks backupAncestors', () => {
 		const val = read('src/core/install/install_validation.ts');
-		const fn = val.slice(val.indexOf('function backupDirErrors'), val.indexOf('function reservedPlaces'));
+		const fn = val.slice(
+			val.indexOf('function backupDirErrors'),
+			val.indexOf('function reservedPlaces'),
+		);
 		expect(fn).toContain('SYSTEM_TREES.find');
 		expect(fn).toContain('SHARED_ROOTS.find');
 

@@ -26,8 +26,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
 	closeSync,
-	constants as FS,
 	existsSync,
+	constants as FS,
 	linkSync,
 	openSync,
 	readFileSync,

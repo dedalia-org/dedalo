@@ -568,7 +568,10 @@ export async function downloadRemoteOntologyFile(options: {
 		});
 		const bodyError = remoteBodyRefusal(remote);
 		if (bodyError !== null) return failOntologyIo(response, bodyError.msg, bodyError.error);
-		const total = await streamBodyToFile(remote.body as ReadableStream<Uint8Array>, target.filePath);
+		const total = await streamBodyToFile(
+			remote.body as ReadableStream<Uint8Array>,
+			target.filePath,
+		);
 		const rejected = await completedDownloadRefusal(target.filePath, total, options.expectedSha256);
 		if (rejected !== null) return failOntologyIo(response, rejected.msg, rejected.error);
 		response.ok = true;

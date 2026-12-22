@@ -773,13 +773,15 @@ async function verifyDeletions(
 	const at = deps.now().toISOString();
 	await deps.updateRuntime(host, (cur) => ({
 		...cur,
-		pending_deletions: cur.pending_deletions.filter(
-			(entry) => {
-				// SEC7-192: retain any pending_deletions recorded AFTER decidedAt (or unparseable since) regardless of manifest snapshot.
-				const sinceMs = Date.parse(entry.since);
-				return !Number.isFinite(sinceMs) || sinceMs > decidedAt || (present.has(entry.path) && !superseded.has(entry.path));
-			},
-		),
+		pending_deletions: cur.pending_deletions.filter((entry) => {
+			// SEC7-192: retain any pending_deletions recorded AFTER decidedAt (or unparseable since) regardless of manifest snapshot.
+			const sinceMs = Date.parse(entry.since);
+			return (
+				!Number.isFinite(sinceMs) ||
+				sinceMs > decidedAt ||
+				(present.has(entry.path) && !superseded.has(entry.path))
+			);
+		}),
 		present: manifest.entries.length,
 		last_verified_at: at,
 	}));
@@ -1257,11 +1259,11 @@ const realTakesCopyIo: TakesCopyIo = {
 async function tryReadHostCopyMode(
 	io: TakesCopyIo,
 	name: string,
-): Promise<{ ok: true; mode: string } | { ok: false; error: unknown }> {
+): Promise<{ kind: 'ok'; mode: string } | { kind: 'failed'; error: unknown }> {
 	try {
-		return { ok: true, mode: (await io.status(name)).media.mode };
+		return { kind: 'ok', mode: (await io.status(name)).media.mode };
 	} catch (error) {
-		return { ok: false, error };
+		return { kind: 'failed', error };
 	}
 }
 
@@ -1296,7 +1298,7 @@ export async function hostTakesCopy(
 	io: TakesCopyIo = realTakesCopyIo,
 ): Promise<boolean> {
 	const answer = await tryReadHostCopyMode(io, name);
-	if (!answer.ok) {
+	if (answer.kind !== 'ok') {
 		if (!isUnreachableHostError(answer.error)) return true;
 		const last = await io.lastState(name).catch(() => undefined);
 		return last !== 'n/a';
@@ -1332,12 +1334,10 @@ async function clearWithdrawnMarkers(
 	if (gone.size === 0) return;
 	await deps.updateRuntime(host, (cur) => ({
 		...cur,
-		pending_deletions: cur.pending_deletions.filter(
-			(entry) => {
-				const sinceMs = Date.parse(entry.since);
-				return !gone.has(entry.path) || !Number.isFinite(sinceMs) || sinceMs > decidedAt;
-			},
-		),
+		pending_deletions: cur.pending_deletions.filter((entry) => {
+			const sinceMs = Date.parse(entry.since);
+			return !gone.has(entry.path) || !Number.isFinite(sinceMs) || sinceMs > decidedAt;
+		}),
 	}));
 }
 

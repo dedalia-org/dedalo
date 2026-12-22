@@ -37,11 +37,11 @@
 
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { readComponentItems } from '../resolve/component_data.ts';
 import { ddoIsAuthorized } from '../security/permissions.ts';
 import { principalCanAccessRecord } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { redactStoredSlice } from '../security/secret_value.ts';
-import { readComponentItems } from '../resolve/component_data.ts';
 
 /** One ddo of a walked ddo_map (ontology-authored config — read, never written). */
 export interface WalkDdo {

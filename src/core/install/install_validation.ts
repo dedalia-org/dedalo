@@ -169,6 +169,7 @@ function validateAbsolutePath(name: string, value: string, problems: Problems): 
 		return;
 	}
 	// SEC7-231: reject control characters (CR/LF/NUL), unnormalized paths, and non-plain segments.
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: SEC7-231 — rejecting ASCII control characters in config paths
 	if (/[\x00-\x1f\x7f]/.test(value) || !normalizedDeep(value) || !PLAIN_SEGMENTS.test(value)) {
 		problems.push(
 			problem(
@@ -552,6 +553,7 @@ function tlsFileErrors(a: InstallAnswers, problems: Problems): void {
 		if (!isAbsolute(value)) {
 			problems.push(problem(key, `tls_mode files requires ${key} (an absolute path)`));
 		} else if (
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: SEC7-231 — rejecting ASCII control characters in config paths
 			/[\x00-\x1f\x7f]/.test(value) ||
 			!normalizedDeep(value) ||
 			!PLAIN_SEGMENTS.test(value)

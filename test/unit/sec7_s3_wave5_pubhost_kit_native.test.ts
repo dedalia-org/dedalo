@@ -8,7 +8,10 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isSecretPath, isShippedSecretName } from '../../src/core/publication_host/secret_policy.ts';
+import {
+	isSecretPath,
+	isShippedSecretName,
+} from '../../src/core/publication_host/secret_policy.ts';
 import { hostTakesCopy } from '../../src/diffusion/targets/mediastore/media_copy_apply.ts';
 
 describe('SEC7-188: secret_policy.ts case-insensitive and swap/lock/AppleDouble detection', () => {
@@ -94,7 +97,11 @@ describe('SEC7-190: hostTakesCopy() fails closed on non-network errors', () => {
 	});
 
 	test('falls back to lastState === n/a only on network unreachable / timeout errors', async () => {
-		for (const code of ['publication_host.unreachable', 'publication_host.timeout', 'ECONNREFUSED']) {
+		for (const code of [
+			'publication_host.unreachable',
+			'publication_host.timeout',
+			'ECONNREFUSED',
+		]) {
 			const res = await hostTakesCopy('h1', {
 				status: async () => {
 					throw Object.assign(new Error(code), { code });

@@ -29,11 +29,11 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { getNode } from '../../ontology/resolver.ts';
+import type { Principal } from '../../security/permissions.ts';
 import { getSectionPermissions } from '../../security/permissions.ts';
 import { scopeRecords } from '../../security/record_scope.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
-import { getNode } from '../../ontology/resolver.ts';
-import type { Principal } from '../../security/permissions.ts';
 import {
 	ddoFunctionName,
 	readStoredComponentData,
@@ -247,16 +247,16 @@ async function expandComponentDataItems(
 }
 
 async function scopeHierarchyChildren(
-	rawChildren: { section_tipo?: string; section_id: number | string }[],
+	rawChildren: { section_tipo?: string; section_id: number }[],
 	termSectionTipo: string,
 	principal: ReturnType<typeof currentPrincipal>,
-): Promise<{ section_tipo?: string; section_id: number | string }[]> {
+): Promise<{ section_tipo?: string; section_id: number }[]> {
 	if (principal === undefined || rawChildren.length === 0) return rawChildren;
 	return scopeRecords(
 		principal,
 		rawChildren.map((child) => ({
 			section_tipo: child.section_tipo ?? termSectionTipo,
-			section_id: Number(child.section_id),
+			section_id: child.section_id,
 		})),
 	);
 }
@@ -266,11 +266,11 @@ async function expandHierarchyTermItem(
 	getChildren: (
 		id: number | string,
 		sectionTipo: string,
-	) => Promise<{ section_tipo?: string; section_id: number | string }[]>,
+	) => Promise<{ section_tipo?: string; section_id: number }[]>,
 	getChildrenRecursive: (
 		id: number | string,
 		sectionTipo: string,
-	) => Promise<{ section_tipo?: string; section_id: number | string }[]>,
+	) => Promise<{ section_tipo?: string; section_id: number }[]>,
 	getSectionIdComponentTipo: (sectionTipo: string) => Promise<string | null>,
 ): Promise<unknown | null> {
 	const sectionTipo = term.section_tipo as string;

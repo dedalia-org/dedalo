@@ -34,12 +34,12 @@
 
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { pinToVettedAddress, type PinnedFetchInit } from '../security/ssrf_guard.ts';
 import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
-import { emit } from '../log/emit.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { emit } from '../log/emit.ts';
 import {
 	extractRfc6052Ipv4,
 	type PackedCidr,
@@ -53,7 +53,9 @@ import {
 	isPrivateIp,
 	isSsrfRefusal,
 	isTunnelIpv6,
+	type PinnedFetchInit,
 	packBlocks,
+	pinToVettedAddress,
 } from '../security/ssrf_guard.ts';
 import type {
 	TranscribeRequest,
@@ -120,14 +122,23 @@ type SidecarAnswer =
 async function vetResolvedAsrAddresses(rawHost: string): Promise<string> {
 	const resolved = await dnsLookup(rawHost, { all: true, verbatim: true });
 	if (resolved.length === 0) {
-		throw new Error(`local ASR hostname '${rawHost}' resolved to no addresses`);
+		throw new DedaloError('security.ssrf_blocked', {
+			message: `local ASR hostname '${rawHost}' resolved to no addresses`,
+			coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'dns_empty' },
+		});
 	}
 	for (const entry of resolved) {
 		if (isForbiddenAsrHost(entry.address)) {
-			throw new Error('local ASR hostname resolved to a forbidden metadata/tunnel address');
+			throw new DedaloError('security.ssrf_blocked', {
+				message: 'local ASR hostname resolved to a forbidden metadata/tunnel address',
+				coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'forbidden_host' },
+			});
 		}
 		if (isInternalAsrHost(entry.address) && !privateTranscriberHostsAllowed()) {
-			throw new Error('local ASR hostname resolved to a private address without exemption');
+			throw new DedaloError('security.ssrf_blocked', {
+				message: 'local ASR hostname resolved to a private address without exemption',
+				coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'private_host' },
+			});
 		}
 	}
 	return resolved[0]!.address;
@@ -139,7 +150,10 @@ async function vetLocalAsrTarget(urlString: string): Promise<{
 	init: PinnedFetchInit;
 }> {
 	if (!isSafeLocalAsrUrl(urlString)) {
-		throw new Error('local ASR URL refused by policy');
+		throw new DedaloError('security.ssrf_blocked', {
+			message: 'local ASR URL refused by policy',
+			coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'url_policy' },
+		});
 	}
 	const target = new URL(urlString);
 	const headers = new Headers();

@@ -654,7 +654,7 @@ export async function receiveUpload(
 }
 
 /** Where this request's part lives inside its transfer dir. */
-function chunkPartPath(upDir: string, parsed: ParsedUpload): string {
+function chunkPartPath(upDir: string, parsed: Pick<ParsedUpload, 'chunkIndex'>): string {
 	return resolve(upDir, `${parsed.chunkIndex}.part`);
 }
 
@@ -1364,7 +1364,7 @@ async function admitAssemblyQuota(
 ): Promise<void> {
 	let partsBytes = 0;
 	for (let i = 0; i < totalChunks; i++) {
-		const partStat = statOrNull(resolve(upDir, `${i}.part`));
+		const partStat = statOrNull(chunkPartPath(upDir, { chunkIndex: i }));
 		if (partStat !== null) partsBytes += partStat.size;
 	}
 	if (partsBytes <= 0) return;
@@ -1415,6 +1415,17 @@ function quarantineInvalidAssembly(
 	throw quarantinedRefusal(parked, reason, uploadId, error);
 }
 
+/** Reject a join if the prior join failed or this transfer was already quarantined. */
+async function assertJoinNotBlocked(upDir: string): Promise<void> {
+	const failure = takeRecordedJoinFailure(upDir);
+	if (failure !== null) throw await recordedJoinFailure(failure);
+	if (existsSync(resolve(upDir, REJECTION_MARKER))) {
+		const reason =
+			'join: this upload was already rejected by content verification; its bytes are quarantined and released by cancelling it (delete_uploaded_file with upload_id) or by the 24 h sweep';
+		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
+	}
+}
+
 async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<UploadReceiveResult> {
 	const { keyDir, tmpName, totalChunks, userId, uploadId, mediaRoot } = input;
 	const cap = assembledCap(input.maxSizeBytes);
@@ -1438,21 +1449,7 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	// archive records must be the one the parts were uploaded under.
 	const name = meta?.name ?? displayFileName(hint);
 
-	// A join that FAILED while nobody was listening (the client polls in short
-	// rounds, so the round that ran it has usually gone): answer that failure ONCE,
-	// so the poll ends with the real cause instead of starting a new copy that
-	// fails the same way forever (a full disk). Consumed: a later join retries.
-	const failure = takeRecordedJoinFailure(upDir);
-	if (failure !== null) throw await recordedJoinFailure(failure);
-
-	// A transfer already quarantined must not read as "missing chunks": say what
-	// actually happened, and that the bytes are still there.
-	if (existsSync(resolve(upDir, REJECTION_MARKER))) {
-		const reason =
-			'join: this upload was already rejected by content verification; its bytes are quarantined and released by cancelling it (delete_uploaded_file with upload_id) or by the 24 h sweep';
-		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
-	}
-
+	await assertJoinNotBlocked(upDir);
 	assertPartsCompleteAndUnderCap(upDir, totalChunks, cap, proposal, extension);
 	// SEC7-137: admit the assembled output's byte headroom through staging_quota so concurrent
 	// chunked joins cannot hold 2x DEDALO_UPLOAD_STAGING_QUOTA_BYTES on disk.
@@ -1495,7 +1492,15 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 		// The parts are now redundant: assembly completed, and the parked file holds
 		// the same bytes contiguously. Keeping both would double the disk cost of
 		// every rejected multi-GB transfer.
-		throw quarantineInvalidAssembly(upDir, assembled, totalChunks, proposal, extension, uploadId, error);
+		throw quarantineInvalidAssembly(
+			upDir,
+			assembled,
+			totalChunks,
+			proposal,
+			extension,
+			uploadId,
+			error,
+		);
 	}
 	const staged = claimStagedName(dir, proposal, assembled);
 	// DOOR 2 (the chunked join). Same reason as the single-shot door above, and

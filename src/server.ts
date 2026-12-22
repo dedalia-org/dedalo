@@ -1608,11 +1608,8 @@ async function serveApiUpload(request: Request): Promise<Response | null> {
 	// explicitly, or wrap this call in runWithRequestContext/runWithRequestLangs.
 	// lazy:cold the upload endpoint and its ingest pipeline load on the first multipart upload
 	const { handleMediaUpload } = await import('./core/media/ingest/upload_endpoint.ts');
-	return handleMediaUpload(
-		request,
-		uploadSession,
-		csrfCandidate,
-		() => liveSessionFromCookie(cookieHeader),
+	return handleMediaUpload(request, uploadSession, csrfCandidate, () =>
+		liveSessionFromCookie(cookieHeader),
 	);
 }
 

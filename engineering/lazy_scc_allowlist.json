@@ -627,10 +627,7 @@
 			"reason": "The publication-host maintenance pair: publication_hosts.ts statically imports the setup widget's step table, and publication_host_setup.ts lazily imports publication_hosts.ts back (line 238) for the host list it re-reads after a step. One module split across two files; the lazy edge hides the cycle from import_scc_tripwire."
 		},
 		{
-			"members": [
-				"src/core/media/thumb.ts",
-				"src/core/media/tools/posterframe.ts"
-			],
+			"members": ["src/core/media/thumb.ts", "src/core/media/tools/posterframe.ts"],
 			"lazy_edges": [
 				"src/core/media/thumb.ts -> src/core/media/tools/posterframe.ts",
 				"src/core/media/tools/posterframe.ts -> src/core/media/thumb.ts"

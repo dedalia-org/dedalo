@@ -102,6 +102,7 @@ import { isValidTipo } from '../concepts/ontology.ts';
 import { dataframePairingOf } from '../concepts/rqo.ts';
 import { INT4_MAX, INT4_MIN } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import {
 	getModelByTipo,
 	getRecursiveChildrenTipos,
@@ -121,7 +122,6 @@ import {
 	type Principal,
 } from './permissions.ts';
 import { authorizeComponentRead } from './read_door.ts';
-import { resolveDataTipo } from '../ontology/alias.ts';
 import { assertRecordWriteTarget, principalCanAccessRecord } from './record_scope.ts';
 
 declare const grantBrand: unique symbol;

@@ -427,7 +427,11 @@ export function langAuditSql(table: string): string {
 	return `SELECT MIN(lang) AS lang, COUNT(*) AS n FROM ${escapeSqlIdentifier(table)} GROUP BY BINARY lang`;
 }
 
-async function withClientTimeout<T>(promise: Promise<T>, seconds: number, label: string): Promise<T> {
+async function withClientTimeout<T>(
+	promise: Promise<T>,
+	seconds: number,
+	label: string,
+): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
@@ -464,7 +468,9 @@ async function auditTable(
 		const pool = dependencies.getPool(database);
 		// SEC7-193: enforce client-side timeout ceiling over pool.unsafe().
 		const rows = (await withClientTimeout(
-			Promise.resolve(pool.unsafe(withStatementBudget(langAuditSql(table), budget.statementSeconds), [])),
+			Promise.resolve(
+				pool.unsafe(withStatementBudget(langAuditSql(table), budget.statementSeconds), []),
+			),
 			budget.statementSeconds,
 			`lang_sweep ${database}.${table}`,
 		)) as { lang: string | null; n: number | string }[];

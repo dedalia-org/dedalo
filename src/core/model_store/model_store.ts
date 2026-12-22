@@ -62,9 +62,9 @@ import { staticAssetResponse } from '../api/static_asset.ts';
 import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/index.ts';
 import { isQuarantinePath } from '../files/integrity.ts';
-import { resolveStoreTarget } from './model_path.ts';
 import { quarantineFile, verifiedDigest } from './model_integrity.ts';
 import { expectedDigest, expectedSize, forgetFile, MANIFEST_FILE } from './model_manifest.ts';
+import { resolveStoreTarget } from './model_path.ts';
 import { type PinTable, pinForPath, readPinTable } from './model_pins.ts';
 
 /** URL prefix the store is served at. */

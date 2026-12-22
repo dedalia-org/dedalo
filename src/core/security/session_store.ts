@@ -1038,7 +1038,9 @@ export function isThrottled(attemptKey: string, maxAttempts: number = LOGIN_MAX_
 			'SELECT COUNT(*) AS attempts, MAX(attempted_at) AS latest FROM login_attempts WHERE attempt_key = ? AND attempted_at > ?',
 		)
 		.get(attemptKey, horizonStart) as { attempts: number; latest: number | null };
-	return row.attempts >= maxAttempts && row.latest !== null && row.latest + LOGIN_LOCKOUT_SECONDS > now;
+	return (
+		row.attempts >= maxAttempts && row.latest !== null && row.latest + LOGIN_LOCKOUT_SECONDS > now
+	);
 }
 
 export function recordFailedAttempt(attemptKey: string): void {

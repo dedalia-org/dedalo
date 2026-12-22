@@ -170,7 +170,13 @@ async function addressOf(
 ): Promise<string> {
 	const folder = mediaTypeOf('component_image')?.folder ?? '/image';
 	const options = await resolveMediaPathOptions(imageTipo, sectionTipo);
-	const named = await namedBucketOf(imageTipo, sectionTipo, sectionId, pendingBuckets, preloadedRecord);
+	const named = await namedBucketOf(
+		imageTipo,
+		sectionTipo,
+		sectionId,
+		pendingBuckets,
+		preloadedRecord,
+	);
 	const bucket =
 		named !== null && named !== '' ? named : additionalPath(sectionId, options.maxItemsFolder);
 	return `${folder}${options.initialMediaPath}${bucket}`;
