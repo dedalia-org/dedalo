@@ -445,8 +445,8 @@ export async function restoreAbsentSectionRow(
 	judgeRestoredRow?: () => Promise<void>,
 	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>> | null> {
-	// SEC7-002 / SEC7-011: ask the caller's ChangedKeysDoor before restoring an
-	// absent record as well — a birth writes every component key in the image.
+	// SEC7-002 / SEC7-011: callers enforce ChangedKeysDoor on the restored image
+	// inside judgeRestoredRow before persistRecordBirth commits the row.
 	const insert = async (refusals?: DedaloError[]) => {
 		const image = await snapshotColumns(snapshot, tmId, sectionTipo, sectionId, refusals);
 		const columns = await gateReplayedColumns(image.columns, refusals);

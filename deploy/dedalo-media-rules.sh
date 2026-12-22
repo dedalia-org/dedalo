@@ -991,7 +991,9 @@ bounded_head() {
 			runuser -u "$READER" -- head -c "$bytes" -- "$file"
 		fi
 	else
-		su -s /bin/sh "$READER" -c 'if command -v timeout >/dev/null 2>&1; then exec timeout 30 head -c "$1" -- "$2"; else exec head -c "$1" -- "$2"; fi' -- "$bytes" "$file"
+		case "$bytes" in ''|*[!0-9]*) refuse "invalid byte cap $bytes" ;; esac
+		qfile=$(printf '%s' "$file" | sed "s/'/'\\\\''/g")
+		su -s /bin/sh "$READER" -c "if command -v timeout >/dev/null 2>&1; then exec timeout 30 head -c $bytes -- '$qfile'; else exec head -c $bytes -- '$qfile'; fi"
 	fi
 }
 

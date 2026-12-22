@@ -54,6 +54,7 @@
  * is `host_lock_missing` (run `provision apply`), a holder past 30 s is `host_busy` (503).
  */
 
+import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { constants as FS } from 'node:fs';
@@ -67,7 +68,12 @@ import { flockIo } from '../provision/flock';
 import { HOST_BASE } from '../provision/layout';
 import { acquireHostLockAsync, LockBusy, type LockHandle, type LockIo } from '../provision/lock';
 import { refuseDirectives, stampedHash } from './directives';
-import { RULES_CANDIDATE_PREFIX, RULES_RESULT_FILE, type RulesApplyResult } from './rules_apply_main';
+import {
+  RULES_CANDIDATE_PREFIX,
+  RULES_REQUEST_FILE,
+  RULES_RESULT_FILE,
+  type RulesApplyResult,
+} from './rules_apply_main';
 import { configtestLine, runTxn, type TxnPaths, txnOutput, txnPaths } from './txn';
 
 export { configtestLine, stampedHash };
@@ -299,13 +305,36 @@ async function stageCandidate(stagingDir: string, server: 'apache' | 'nginx', te
   return target;
 }
 
-function readApplyResult(liveDir: string): RulesApplyResult | null {
+async function writeRequestNonce(stagingDir: string): Promise<string> {
+  const nonce = randomBytes(16).toString('hex');
+  await mkdir(stagingDir, { recursive: true, mode: 0o750 });
+  const target = join(stagingDir, RULES_REQUEST_FILE);
+  const tmp = `${target}.tmp`;
+  await rm(tmp, { force: true });
+  const handle = await open(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o640);
   try {
-    const parsed = JSON.parse(readFileSync(join(liveDir, RULES_RESULT_FILE), 'utf8')) as RulesApplyResult;
-    return parsed && parsed.v === 1 ? parsed : null;
-  } catch {
-    return null;
+    await handle.writeFile(JSON.stringify({ v: 1, nonce }), 'utf8');
+    await handle.sync();
+  } catch (error) {
+    await handle.close();
+    await rm(tmp, { force: true });
+    throw error;
   }
+  await handle.close();
+  await rename(tmp, target);
+  return nonce;
+}
+
+function readApplyResult(resultDir: string, fallbackDir: string): RulesApplyResult | null {
+  for (const dir of resultDir === fallbackDir ? [resultDir] : [resultDir, fallbackDir]) {
+    try {
+      const parsed = JSON.parse(readFileSync(join(dir, RULES_RESULT_FILE), 'utf8')) as RulesApplyResult;
+      if (parsed && parsed.v === 1) return parsed;
+    } catch {
+      // absent or unreadable: try fallback
+    }
+  }
+  return null;
 }
 
 async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; reloaded: true }> {
@@ -318,6 +347,7 @@ async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; re
   const paths = rulesPaths(req.server);
   const stagingDir = join(config.STATE_ROOT, RULES_STAGING_DIR);
   const liveDir = config.RULES_DIR ?? join(config.STATE_ROOT, 'rules');
+  const resultDir = join(config.STATE_ROOT, 'rules');
 
   // Idempotent fast path against root-owned live include (no root spawn needed).
   if (!existsSync(paths.pending)) {
@@ -336,17 +366,27 @@ async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; re
   // Under NODE_ENV=test with an injected fake Exec (no systemd), keep exercising runTxn directly.
   const deps = rulesDeps();
   if (deps.useOneshot ?? config.NODE_ENV !== 'test') {
+    const nonce = await writeRequestNonce(stagingDir);
     await stageCandidate(stagingDir, req.server, req.text);
     const start = await exec().startRulesApply();
-    const res = readApplyResult(liveDir);
-    if (res === null) {
-      await record(req, 'failed', 'reload_failed', { exit: start.code });
+    const res = readApplyResult(resultDir, liveDir);
+    if (res === null || res.nonce !== nonce) {
+      await record(req, 'failed', 'reload_failed', { exit: start.code, stale: res !== null });
       throw new HostActionFailedError(
-        `root rules applier did not write a result (exit ${start.code})`,
+        res === null
+          ? `root rules applier did not write a result (exit ${start.code})`
+          : `root rules applier returned a stale result (exit ${start.code})`,
         'reload_failed',
       );
     }
     if (res.outcome === 'applied' || res.outcome === 'unchanged') {
+      if (start.code !== 0 || res.hash !== req.hash) {
+        await record(req, 'failed', 'reload_failed', { exit: start.code, hash_mismatch: res.hash !== req.hash });
+        throw new HostActionFailedError(
+          `root rules applier reported ${res.outcome} inconsistently (exit ${start.code})`,
+          'reload_failed',
+        );
+      }
       await record(req, 'ok', res.outcome, res.replaced === undefined ? {} : { replaced: res.replaced });
       return { hash: req.hash, reloaded: true };
     }

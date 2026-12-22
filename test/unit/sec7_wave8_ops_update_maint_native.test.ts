@@ -60,9 +60,11 @@ describe('Wave 8 security regressions (SEC7-009, SEC7-055..059)', () => {
 			compose.indexOf('\n  nginx:'),
 		);
 		expect(dedaloBlock).not.toContain('nginx_rules');
-		// Alpine su fallback exists in dedalo-media-rules.sh
+		// Alpine BusyBox su fallback (no positional args after -c, zero arg-shift bug)
 		const rulesScript = read('deploy/dedalo-media-rules.sh');
 		expect(rulesScript).toContain('READER_TOOL="su"');
+		expect(rulesScript).toContain('exec timeout 30 head -c $bytes --');
+		expect(rulesScript).not.toContain('fi\' -- "$bytes" "$file"');
 	});
 
 	test('SEC7-055: image updater verifies immutable digest, fails closed on multi-digest, cleans up and pins', () => {

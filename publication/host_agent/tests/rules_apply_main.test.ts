@@ -273,21 +273,41 @@ describe('rules_apply_main', () => {
     expect(isValidConfig({ ...cfg, v: 2 })).toBe(false);
     expect(isValidConfig({ ...cfg, server: 'caddy' })).toBe(false);
     expect(isValidConfig({ ...cfg, agentUid: -1 })).toBe(false);
+    // Wave 9 delta: backendConfig requires positive non-root backendUid and backendGid
+    expect(isValidConfig({ ...cfg, backendConfig: '/etc/httpd/backend.conf', backendUid: null, backendGid: null })).toBe(false);
+    expect(isValidConfig({ ...cfg, backendConfig: '/etc/httpd/backend.conf', backendUid: 0, backendGid: 100 })).toBe(false);
+    expect(isValidConfig({ ...cfg, backendConfig: '/etc/httpd/backend.conf', backendUid: 100, backendGid: 0 })).toBe(false);
+    expect(isValidConfig({ ...cfg, backendConfig: '/etc/httpd/backend.conf', backendUid: 100, backendGid: 100 })).toBe(true);
   });
 
-  test('apply.ts delegated oneshot path maps every result outcome', async () => {
+  test('apply.ts delegated oneshot path maps every result outcome and rejects stale results', async () => {
     await resetInstance();
     const liveDir = config.RULES_DIR ?? join(config.STATE_ROOT, 'rules');
+    const resultDir = join(config.STATE_ROOT, 'rules');
+    const stagingDir = join(config.STATE_ROOT, 'rules_staging');
     mkdirSync(liveDir, { recursive: true });
+    mkdirSync(resultDir, { recursive: true });
     let nextResult: RulesApplyResult | null = null;
+    let nextExit = 0;
+    let echoNonce = true;
     const restoreExec = setExecForTests({
       startRulesApply: async () => {
         if (nextResult !== null) {
-          writeFileSync(join(liveDir, RULES_RESULT_FILE), JSON.stringify(nextResult));
+          let nonce: string | undefined;
+          if (echoNonce) {
+            try {
+              nonce = (JSON.parse(readFileSync(join(stagingDir, 'request.json'), 'utf8')) as { nonce?: string }).nonce;
+            } catch {
+              nonce = undefined;
+            }
+          } else {
+            nonce = '0'.repeat(32);
+          }
+          writeFileSync(join(resultDir, RULES_RESULT_FILE), JSON.stringify({ ...nextResult, ...(nonce === undefined ? {} : { nonce }) }));
         } else {
-          rmSync(join(liveDir, RULES_RESULT_FILE), { force: true });
+          rmSync(join(resultDir, RULES_RESULT_FILE), { force: true });
         }
-        return ok;
+        return { ...ok, code: nextExit };
       },
     } as unknown as Exec);
     const restoreDeps = setRulesDepsForTests({ ...rulesDeps(), useOneshot: true });
@@ -299,6 +319,20 @@ describe('rules_apply_main', () => {
 
       nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'applied', hash, reason: null, detail: null, replaced: false };
       expect(await applyRules(req)).toEqual({ hash, reloaded: true });
+
+      // Stale nonce rejected
+      echoNonce = false;
+      await expect(applyRules(req)).rejects.toBeInstanceOf(HostActionFailedError);
+      echoNonce = true;
+
+      // Non-zero exit code with applied outcome rejected
+      nextExit = 1;
+      await expect(applyRules(req)).rejects.toBeInstanceOf(HostActionFailedError);
+      nextExit = 0;
+
+      // Hash mismatch with applied outcome rejected
+      nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'applied', hash: 'b'.repeat(64), reason: null, detail: null, replaced: false };
+      await expect(applyRules(req)).rejects.toBeInstanceOf(HostActionFailedError);
 
       nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'host_busy', hash, reason: 'host_busy', detail: 'busy' };
       await expect(applyRules(req)).rejects.toBeInstanceOf(HostActionFailedError);

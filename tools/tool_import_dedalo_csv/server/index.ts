@@ -210,8 +210,9 @@ function runCsvWorker<T>(
 	const worker = newCsvWorker();
 	let settled = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let abortHandler: (() => void) | undefined;
 	return new Promise<T>((resolvePromise, rejectPromise) => {
-		const abortHandler = (): void => {
+		abortHandler = (): void => {
 			if (settled) return;
 			settled = true;
 			worker.terminate();
@@ -252,6 +253,7 @@ function runCsvWorker<T>(
 		worker.postMessage({ ...message, limits: importCeilingLimits() });
 	}).finally(() => {
 		if (timer !== undefined) clearTimeout(timer);
+		if (abortHandler !== undefined) signal?.removeEventListener('abort', abortHandler);
 		releaseSlot();
 		worker.terminate();
 	});
@@ -1095,6 +1097,7 @@ async function readCsvRows(
 	fileName: string,
 	/** Keep only this many rows (the header included); absent = all. */
 	keepRows?: number,
+	signal?: AbortSignal,
 ): Promise<{
 	rows: string[][];
 	notices: string[];
@@ -1113,7 +1116,7 @@ async function readCsvRows(
 	// whole file and clones the rows it keeps back to this thread (all of them for
 	// import_files; validate_import keeps its sample — keepRows).
 	const decoded = await readIngestTextFile(target, fileName, CSV_INGEST_MAX_BYTES);
-	const parsed = await parseCsvOffLoop(decoded.text, fileName, keepRows);
+	const parsed = await parseCsvOffLoop(decoded.text, fileName, keepRows, signal, userId);
 	assertCsvHeaderWidth(parsed.rows[0] ?? [], fileName);
 	assertCsvStructure(parsed, fileName);
 	const rows = parsed.rows;
@@ -1187,6 +1190,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				ctx.userId,
 				fileName,
 				1 + VALIDATE_SAMPLE_ROWS,
+				ctx.clientSignal ?? ctx.signal,
 			);
 			notices.push(...repeatedFileNotice(distinct, 'validated'));
 			const header = rows[0] as string[];
@@ -1359,7 +1363,12 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				warnings: 0,
 			} satisfies ImportProgressFrame);
 
-			const { rows, notices, planCeiling } = await readCsvRows(ctx.userId, fileName);
+			const { rows, notices, planCeiling } = await readCsvRows(
+				ctx.userId,
+				fileName,
+				undefined,
+				ctx.clientSignal ?? ctx.signal,
+			);
 			notices.push(...repeatedFileNotice(distinct, 'imported'));
 			const header = rows[0] as string[];
 

@@ -133,6 +133,7 @@ export async function executeBatch(request: BatchRequest): Promise<BatchResponse
   const results = new Array<BatchResult>(request.queries.length);
   const concurrency = Math.min(batchConcurrencyLimit(), request.queries.length);
   let nextIndex = 0;
+  let aborted = false;
 
   async function runOne(index: number): Promise<void> {
     const query = request.queries[index];
@@ -166,6 +167,7 @@ export async function executeBatch(request: BatchRequest): Promise<BatchResponse
           },
         };
       } else {
+        aborted = true;
         throw error;
       }
     }
@@ -173,6 +175,7 @@ export async function executeBatch(request: BatchRequest): Promise<BatchResponse
 
   async function worker(): Promise<void> {
     while (true) {
+      if (aborted) return;
       const index = nextIndex++;
       if (index >= request.queries.length) return;
       await runOne(index);

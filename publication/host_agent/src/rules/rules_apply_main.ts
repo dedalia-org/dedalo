@@ -35,10 +35,13 @@ import { configtestLine, runTxn, type TxnExec, txnOutput, txnPaths } from './txn
 
 export const RULES_FILE_PREFIX = 'dedalo_media_publication';
 export const RULES_RESULT_FILE = 'result.json';
+export const RULES_REQUEST_FILE = 'request.json';
 export const RULES_CANDIDATE_PREFIX = 'candidate';
 export const MAX_RULES_BYTES = 256 * 1024;
 const CONFIG_MAX_BYTES = 64 * 1024;
+const REQUEST_MAX_BYTES = 1024;
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
+const NONCE_PATTERN = /^[0-9a-f]{32}$/;
 
 export interface RulesApplierConfig {
   readonly v: 1;
@@ -49,6 +52,8 @@ export interface RulesApplierConfig {
   readonly mediaRoot: string | null;
   readonly agentUid: number;
   readonly liveDir: string;
+  /** Root-owned 0755 directory where `result.json` is written (agent-readable even in media-backend mode). */
+  readonly resultDir?: string;
   readonly stagingDir: string;
   readonly locksDir: string;
   readonly backendConfig: string | null;
@@ -70,6 +75,7 @@ export type RulesApplyOutcome =
 export interface RulesApplyResult {
   readonly v: 1;
   readonly at: string;
+  readonly nonce?: string;
   readonly outcome: RulesApplyOutcome;
   readonly hash: string | null;
   readonly reason: string | null;
@@ -153,9 +159,32 @@ function writeAtomic(path: string, text: string, mode: number, gid?: number | nu
   }
 }
 
-function writeResult(cfg: RulesApplierConfig, now: () => Date, result: Omit<RulesApplyResult, 'v' | 'at'>): RulesApplyResult {
-  const full: RulesApplyResult = { v: 1, at: now().toISOString(), ...result };
-  writeAtomic(join(cfg.liveDir, RULES_RESULT_FILE), `${JSON.stringify(full, null, 2)}\n`, 0o644);
+function readRequestNonce(cfg: RulesApplierConfig): string | undefined {
+  const raw = readRegularFile(join(cfg.stagingDir, RULES_REQUEST_FILE), REQUEST_MAX_BYTES, cfg.agentUid);
+  if (!raw.ok) return undefined;
+  try {
+    const parsed = JSON.parse(raw.text) as { v?: unknown; nonce?: unknown };
+    return parsed.v === 1 && typeof parsed.nonce === 'string' && NONCE_PATTERN.test(parsed.nonce)
+      ? parsed.nonce
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeResult(
+  cfg: RulesApplierConfig,
+  now: () => Date,
+  result: Omit<RulesApplyResult, 'v' | 'at' | 'nonce'>,
+  nonce?: string,
+): RulesApplyResult {
+  const full: RulesApplyResult = {
+    v: 1,
+    at: now().toISOString(),
+    ...(nonce === undefined ? {} : { nonce }),
+    ...result,
+  };
+  writeAtomic(join(cfg.resultDir ?? cfg.liveDir, RULES_RESULT_FILE), `${JSON.stringify(full, null, 2)}\n`, 0o644);
   return full;
 }
 
@@ -170,6 +199,7 @@ export function liveRulesPath(liveDir: string, server: 'apache' | 'nginx'): stri
 /** Execute one validated rules apply run as root. */
 export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyResult> {
   const cfg = deps.config;
+  const nonce = readRequestNonce(cfg);
   const candidate = readRegularFile(candidatePath(cfg.stagingDir, cfg.server), MAX_RULES_BYTES, cfg.agentUid);
   if (!candidate.ok) {
     return writeResult(cfg, deps.now, {
@@ -177,7 +207,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
       hash: null,
       reason: 'candidate_invalid',
       detail: candidate.why,
-    });
+    }, nonce);
   }
   const text = candidate.text;
   if (text.includes('\0')) {
@@ -186,7 +216,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
       hash: null,
       reason: 'rules_nul_byte',
       detail: 'the include contains a NUL byte',
-    });
+    }, nonce);
   }
   const hash = stampedHash(text);
   if (hash === null || !HASH_PATTERN.test(hash)) {
@@ -195,7 +225,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
       hash: null,
       reason: 'stamp_missing',
       detail: 'the include must carry exactly one `# config-hash: <64 hex>` line in its leading comment block',
-    });
+    }, nonce);
   }
   const refused = refuseDirectives(cfg.server, text, cfg.mediaRoot);
   if (refused !== null) {
@@ -204,7 +234,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
       hash,
       reason: 'directive_refused',
       detail: `line ${refused.line}: '${refused.directive}' — ${refused.why}`,
-    });
+    }, nonce);
   }
 
   let lock: LockHandle;
@@ -218,7 +248,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
       hash,
       reason: busy ? 'host_busy' : 'host_lock_missing',
       detail: error instanceof Error ? error.message : String(error),
-    });
+    }, nonce);
   }
 
   try {
@@ -229,7 +259,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
       marker: hash,
     });
     if (outcome.result === 'unchanged') {
-      return writeResult(cfg, deps.now, { outcome: 'unchanged', hash, reason: null, detail: null });
+      return writeResult(cfg, deps.now, { outcome: 'unchanged', hash, reason: null, detail: null }, nonce);
     }
     if (outcome.result === 'configtest_failed') {
       const line = configtestLine(outcome.configtest, paths.live);
@@ -245,7 +275,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
         restored: outcome.restored,
         configtest: { code: outcome.configtest.code, line },
         configtest_after_restore: { code: outcome.after.code },
-      });
+      }, nonce);
     }
     if (outcome.result === 'reload_failed') {
       deps.log(`[rules-apply] reload ${cfg.webUnit} failed (exit ${outcome.reload.code}, active ${String(outcome.active)}):\n${txnOutput(outcome.reload)}`);
@@ -257,7 +287,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
         configtest: { code: outcome.configtest.code, line: null },
         reload: { code: outcome.reload.code },
         active: outcome.active,
-      });
+      }, nonce);
     }
     return writeResult(cfg, deps.now, {
       outcome: 'applied',
@@ -265,7 +295,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
       reason: null,
       detail: null,
       replaced: outcome.replaced,
-    });
+    }, nonce);
   } finally {
     lock.release();
   }
@@ -288,11 +318,14 @@ export function isValidConfig(value: unknown): value is RulesApplierConfig {
     Number.isInteger(c.agentUid) &&
     (c.agentUid as number) >= 0 &&
     typeof c.liveDir === 'string' &&
+    (c.resultDir === undefined || typeof c.resultDir === 'string') &&
     typeof c.stagingDir === 'string' &&
     typeof c.locksDir === 'string' &&
     (c.backendConfig === null || typeof c.backendConfig === 'string') &&
     (c.backendUid === null || (Number.isInteger(c.backendUid) && (c.backendUid as number) >= 0)) &&
     (c.backendGid === null || (Number.isInteger(c.backendGid) && (c.backendGid as number) >= 0)) &&
+    (c.backendConfig === null ||
+      (typeof c.backendUid === 'number' && c.backendUid > 0 && typeof c.backendGid === 'number' && c.backendGid > 0)) &&
     (c.backendGroupGid === null || (Number.isInteger(c.backendGroupGid) && (c.backendGroupGid as number) >= 0)) &&
     Number.isInteger(c.fileMode)
   );

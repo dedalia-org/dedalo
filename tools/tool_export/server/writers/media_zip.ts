@@ -109,7 +109,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { type FileHandle, lstat, open, realpath, stat, unlink } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { type FileHandle, lstat, open, realpath, unlink } from 'node:fs/promises';
 import { basename, join, posix, sep } from 'node:path';
 import {
 	assertValidQuality,
@@ -633,15 +634,29 @@ export function singleSelectionSection(
 export async function archiveDiskFileCancellable(
 	zip: ZipStreamWriter,
 	name: string,
-	path: string,
+	pathOrHandle: string | FileHandle,
 	options: ZipEntryOptions,
 	signal: AbortSignal | undefined,
 ): Promise<ZipEntryInfo> {
 	throwIfCancelled(signal);
 	const entry = await zip.openEntry(name, options);
-	for await (const chunk of Bun.file(path).stream() as unknown as AsyncIterable<Uint8Array>) {
-		throwIfCancelled(signal);
-		await entry.write(chunk);
+	if (typeof pathOrHandle === 'string') {
+		for await (const chunk of Bun.file(
+			pathOrHandle,
+		).stream() as unknown as AsyncIterable<Uint8Array>) {
+			throwIfCancelled(signal);
+			await entry.write(chunk);
+		}
+	} else {
+		const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+		let position = 0;
+		for (;;) {
+			throwIfCancelled(signal);
+			const { bytesRead } = await pathOrHandle.read(chunkBuf, 0, chunkBuf.length, position);
+			if (bytesRead === 0) break;
+			position += bytesRead;
+			await entry.write(chunkBuf.subarray(0, bytesRead));
+		}
 	}
 	throwIfCancelled(signal);
 	return entry.close();
@@ -980,10 +995,16 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			await fail(relative, 'invalid_path');
 			return;
 		}
+		let handle: FileHandle;
 		let size: number;
 		try {
-			const info = await stat(real);
+			handle = await open(
+				real,
+				fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+			);
+			const info = await handle.stat();
 			if (!info.isFile()) {
+				await handle.close();
 				await fail(relative, 'missing_file');
 				return;
 			}
@@ -992,23 +1013,31 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			await fail(relative, 'missing_file');
 			return;
 		}
-		if (archivedFiles.has(real)) return;
+		if (archivedFiles.has(real)) {
+			await handle.close();
+			return;
+		}
 		const entryName = posix.basename(relative);
 		if (!isArchivableEntryName(entryName)) {
+			await handle.close();
 			await fail(relative, 'invalid_path');
 			return;
 		}
 		archivedFiles.add(real);
 
-		const stored = await archiveDiskFileCancellable(
-			zip,
-			entryName,
-			real,
-			{ method: 'store', sizeHint: size },
-			signal,
-		);
-		downloaded.push(stored.name);
-		files++;
+		try {
+			const stored = await archiveDiskFileCancellable(
+				zip,
+				entryName,
+				handle,
+				{ method: 'store', sizeHint: size },
+				signal,
+			);
+			downloaded.push(stored.name);
+			files++;
+		} finally {
+			await handle.close();
+		}
 	};
 
 	/** The distinct sidecar addresses seen — a bounded window (see MEMORY). */

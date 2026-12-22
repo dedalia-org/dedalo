@@ -2447,6 +2447,7 @@ function planRulesApplier(layout: AgentLayout, host: HostState, ids: RootIds, si
         mediaRoot: layout.media.root,
         agentUid,
         liveDir: backend === null ? layout.state.rules : backend.rulesDir,
+        resultDir: layout.state.rules,
         stagingDir: layout.state.rulesStaging,
         locksDir: layout.host.locksDir,
         backendConfig: layout.agentWeb.configtestConfig,

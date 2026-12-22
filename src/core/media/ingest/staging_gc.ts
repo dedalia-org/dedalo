@@ -293,16 +293,18 @@ function requestSweepKey(userId: number, keyDir: string): string {
 	return `${userId}:${keyDir}`;
 }
 
+const FORCE_SWEEP_COOLDOWN_MS = 5_000;
+
 function shouldRunRequestSweep(
 	userId: number,
 	keyDir: string,
 	now: number,
 	force = false,
 ): boolean {
-	if (force) return true;
 	const key = requestSweepKey(userId, keyDir);
 	const last = lastRequestSweepAt.get(key) ?? 0;
-	if (now - last < REQUEST_SWEEP_THROTTLE_MS) return false;
+	const cooldown = force ? FORCE_SWEEP_COOLDOWN_MS : REQUEST_SWEEP_THROTTLE_MS;
+	if (now - last < cooldown) return false;
 	if (lastRequestSweepAt.size >= REQUEST_SWEEP_MAX_ENTRIES) {
 		const oldest = lastRequestSweepAt.keys().next().value;
 		if (oldest !== undefined) lastRequestSweepAt.delete(oldest);
@@ -402,9 +404,9 @@ export async function sweepStagedOrphansAsync(
 	now: number = Date.now(),
 	force = false,
 ): Promise<number> {
-	if (!shouldRunRequestSweep(userId, keyDir, now, force)) return 0;
 	const dir = existingStagingDir(userId, keyDir, mediaRoot);
 	if (dir === null) return 0;
+	if (!shouldRunRequestSweep(userId, keyDir, now, force)) return 0;
 	let removed = 0;
 	let seen = 0;
 	const entries = await safeReaddirAsync(dir);

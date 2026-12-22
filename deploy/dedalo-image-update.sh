@@ -1509,14 +1509,14 @@ main() {
 	if [ "$MODE" = 'pull' ]; then pull_image; else build_image; fi
 	reconcile_service_pins
 	refresh_stack_site
-	write_pin_marker || finish failed pull_failed "could not write the pin marker $(pwd)/$PIN_MARKER — nothing re-pinned"
-	PIN_MOVED='true'
-	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$TARGET" || finish failed pull_failed "could not re-pin DEDALO_VERSION in $ENV_FILE"
-	say "pinned DEDALO_VERSION=$TARGET; recreating dedalo and backup…"
 	if [ "$MODE" = 'pull' ] && [ -n "$DIGEST" ]; then
 		docker tag "$IMAGE@$DIGEST" "$IMAGE:$TARGET" ||
 			finish failed verify_failed "could not pin local tag $IMAGE:$TARGET to verified digest $DIGEST"
 	fi
+	write_pin_marker || finish failed pull_failed "could not write the pin marker $(pwd)/$PIN_MARKER — nothing re-pinned"
+	PIN_MOVED='true'
+	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$TARGET" || finish failed pull_failed "could not re-pin DEDALO_VERSION in $ENV_FILE"
+	say "pinned DEDALO_VERSION=$TARGET; recreating dedalo and backup…"
 	if dc up -d --pull never dedalo backup && health_wait && serve_site; then
 		# confirmed: from here a signal can only cut the cleanup short
 		trap '' TERM INT HUP

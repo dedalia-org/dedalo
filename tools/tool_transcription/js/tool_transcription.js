@@ -1967,7 +1967,7 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 				for (const attr of ['src', 'class', 'alt', 'title', 'data-tag', 'data-state']) {
 					const val = tag_img.getAttribute(attr)
 					if (val !== null) {
-						if (attr === 'src' && !/^(?:\/|\.{1,2}\/|https?:)/i.test(val)) continue
+						if (attr === 'src' && !/^(?:\/(?!\/)|\.{1,2}\/|https?:\/\/)/i.test(val)) continue
 						safe_img.setAttribute(attr, val)
 					}
 				}

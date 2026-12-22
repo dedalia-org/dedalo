@@ -891,4 +891,10 @@ describe('the contribution: exactly one envelope', () => {
       expect(!verdict.ok && !verdict.newer ? verdict.why : '').toMatch(why);
     }
   });
+
+  test('Wave 9 delta: rejects PCRE (*DUPNAMES) and (?P<name>...) duplicate-capture bypass', () => {
+    const hash = 'a'.repeat(64);
+    const evil = `# config-hash: ${hash}\nlocation ^~ /dedalo/media/ { location ~ "^/dedalo/media/(*DUPNAMES)(?P<p>evil)/(?<p>ok)$" { alias /srv/media/$p; } return 404; }\n`;
+    expect(refuseDirectives('nginx', evil, '/srv/media')).not.toBeNull();
+  });
 });

@@ -492,11 +492,11 @@ interface RegexScan {
 /** A PCRE escape this scan cannot follow (`\Q…\E` quotes the rest; `\c` eats the next byte). */
 const OPAQUE_ESCAPE = /^\\[QEc]/;
 const NAMED_GROUP = /^\(\?<([A-Za-z_][A-Za-z0-9_]*)>/;
-/** PCRE constructs that duplicate or reset named captures (`(?J)`, `(?|`, inline `J` flag). */
-const UNFOLLOWED_GROUP = /^\(\?(?:\||[A-Za-z-]*J)/;
+/** PCRE constructs that duplicate/reset named captures or invoke control verbs (`(*DUPNAMES)`, `(?J)`, `(?|`, `(?P<...>`). */
+const UNFOLLOWED_GROUP = /^\(\?(?:\||[A-Za-z-]*J|P[<>=])|^\(\*/;
 /** A whole character class (a leading `]` is literal, `\` pairs skipped). */
 const CHARACTER_CLASS = /^\[\^?\]?(?:\\[\s\S]|[^\]\\])*\]/;
-const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, (?J), (?|, a POSIX class, an open [)';
+const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, (?J), (?|, (?P, (*…), a POSIX class, an open [)';
 
 /** The index after the class opening at `start`, or -1 (unclosed, or a POSIX `[:…:]` this scan does not follow). */
 function classEnd(pattern: string, start: number): number {

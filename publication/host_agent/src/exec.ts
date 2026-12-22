@@ -574,13 +574,26 @@ export interface RulesApplierExecInput {
  */
 export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner = bunSpawner): RendererExec {
   const env = (): Record<string, string> => ({ PATH: CHILD_PATH, LC_ALL: 'C' });
-  const testArgv =
+  if (
+    input.backendConfig !== null &&
+    (input.backendUid === null || input.backendUid <= 0 || input.backendGid === null || input.backendGid <= 0)
+  ) {
+    throw new Error('exec: backendConfig requires positive non-root backendUid and backendGid');
+  }
+  const baseTestArgv =
     input.backendConfig === null
       ? [input.configtestBin, '-t']
       : [input.configtestBin, '-t', '-f', input.backendConfig];
+  const useSetpriv =
+    input.backendConfig !== null &&
+    process.getuid?.() === 0 &&
+    existsSync('/usr/bin/setpriv');
+  const testArgv = useSetpriv
+    ? ['/usr/bin/setpriv', `--reuid=${input.backendUid}`, `--regid=${input.backendGid}`, '--clear-groups', '--', ...baseTestArgv]
+    : baseTestArgv;
   const dropOpts =
-    input.backendConfig !== null && input.backendUid !== null && input.backendGid !== null
-      ? { uid: input.backendUid, gid: input.backendGid }
+    input.backendConfig !== null && !useSetpriv
+      ? { uid: input.backendUid as number, gid: input.backendGid as number }
       : {};
   return Object.freeze({
     webConfigtest: () => {

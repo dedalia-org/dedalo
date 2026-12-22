@@ -763,7 +763,7 @@ function cachedLoad(
 		return { entry: cached, inflight: inFlightRobots.get(origin) ?? null };
 	}
 	const existing = inFlightRobots.get(origin);
-	if (existing !== undefined) {
+	if (existing !== undefined && !existing.controller.signal.aborted) {
 		return {
 			entry: { expiresAt: now + ROBOTS_TTL_MS, policy: existing.promise, weight: 0 },
 			inflight: existing,
@@ -838,7 +838,8 @@ export function cachedRobotsWeight(): number {
  * chains running (SEC7-017).
  */
 export function robotsPolicyFor(url: URL, now: number, deps?: FollowDeps): Promise<RobotsPolicy> {
-	const { entry, inflight } = cachedLoad(siteKey(url), now, deps);
+	const origin = siteKey(url);
+	const { entry, inflight } = cachedLoad(origin, now, deps);
 	if (inflight === null) return entry.policy;
 	inflight.waiters += 1;
 	let released = false;
@@ -846,7 +847,10 @@ export function robotsPolicyFor(url: URL, now: number, deps?: FollowDeps): Promi
 		if (released) return;
 		released = true;
 		inflight.waiters -= 1;
-		if (inflight.waiters <= 0) inflight.controller.abort();
+		if (inflight.waiters <= 0) {
+			if (inFlightRobots.get(origin) === inflight) inFlightRobots.delete(origin);
+			inflight.controller.abort();
+		}
 	};
 	return untilJobStopped(entry.policy, currentJobSignal(), 'robots').finally(release);
 }

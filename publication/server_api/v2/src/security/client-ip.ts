@@ -19,16 +19,18 @@ import { trustProxy, trustedProxyHops } from '../config';
 
 const MAX_IP_LENGTH = 64;
 
-function isValidIpToken(raw: string): boolean {
-  if (raw.length === 0 || raw.length > MAX_IP_LENGTH) return false;
+function normalizeIpToken(raw: string): string | null {
+  if (raw.length === 0 || raw.length > MAX_IP_LENGTH) return null;
+  if (raw.includes('%')) return null;
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
-    if (code < 0x21 || code >= 0x7f) return false;
+    if (code < 0x21 || code >= 0x7f) return null;
   }
-  const stripped = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
-  const zoneIdx = stripped.indexOf('%');
-  const bare = zoneIdx === -1 ? stripped : stripped.slice(0, zoneIdx);
-  return isIP(bare) !== 0;
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    const inner = raw.slice(1, -1);
+    return isIP(inner) === 6 ? inner : null;
+  }
+  return isIP(raw) !== 0 ? raw : null;
 }
 
 const socketIps = new WeakMap<Request, string>();
@@ -99,7 +101,7 @@ export function clientIp(
   if (index < 0) return socket;
 
   const candidate = chain[index] ?? '';
-  // SEC7-049: accept only valid IP literals from X-Forwarded-For so oversized or
-  // spoofed tokens can never enter the rate-limiter map or forge log lines.
-  return isValidIpToken(candidate) ? candidate : socket;
+  // SEC7-049: accept only valid IP literals (no %zone suffix) from X-Forwarded-For
+  // so oversized or spoofed tokens can never enter the rate-limiter map or forge log lines.
+  return normalizeIpToken(candidate) ?? socket;
 }

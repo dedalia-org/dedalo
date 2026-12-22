@@ -185,5 +185,24 @@ describe('SEC7-048 & SEC7-049 — batch concurrency cap, reserve-before-bound, /
     });
     setSocketIp(reqGood, '127.0.0.1');
     expect(clientIp(reqGood, true, 2)).toBe('203.0.113.9');
+
+    // Wave 9 delta audit: reject %zone suffix on IPv4 and IPv6 tokens
+    const reqV4Zone = new Request('http://localhost/x', {
+      headers: { 'x-forwarded-for': '203.0.113.9%spoof1, 127.0.0.1' },
+    });
+    setSocketIp(reqV4Zone, '198.51.100.8');
+    expect(clientIp(reqV4Zone, true, 2)).toBe('198.51.100.8');
+
+    const reqV6Zone = new Request('http://localhost/x', {
+      headers: { 'x-forwarded-for': 'fe80::1%eth0, 127.0.0.1' },
+    });
+    setSocketIp(reqV6Zone, '198.51.100.9');
+    expect(clientIp(reqV6Zone, true, 2)).toBe('198.51.100.9');
+
+    const reqBracketedV6 = new Request('http://localhost/x', {
+      headers: { 'x-forwarded-for': '[2001:db8::1], 127.0.0.1' },
+    });
+    setSocketIp(reqBracketedV6, '127.0.0.1');
+    expect(clientIp(reqBracketedV6, true, 2)).toBe('2001:db8::1');
   });
 });
