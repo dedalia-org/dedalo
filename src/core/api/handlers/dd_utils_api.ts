@@ -808,11 +808,13 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		if (keyDir === '') {
 			return { status: 200, body: ok([], { requestId: context.requestId }) };
 		}
-		const { listStagedFiles } = await import('../../media/ingest/staged_files.ts');
+		const { listStagedFilesAsync } = await import('../../media/ingest/staged_files.ts');
 		try {
 			return {
 				status: 200,
-				body: ok(listStagedFiles(principal.userId, keyDir), { requestId: context.requestId }),
+				body: ok(await listStagedFilesAsync(principal.userId, keyDir), {
+					requestId: context.requestId,
+				}),
 			};
 		} catch (error) {
 			// A malformed key_dir (or an unreadable staging root) must not poison

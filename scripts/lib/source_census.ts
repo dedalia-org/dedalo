@@ -3009,7 +3009,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'path_confinement_baseline',
 		// Measured at the Q5.3 freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 60,
+		totalCeiling: 58,
 		baseline: 'engineering/path_confinement_baseline.json',
 		gate: 'test/unit/path_confinement_census.test.ts',
 		counts:

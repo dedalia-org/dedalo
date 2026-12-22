@@ -70,7 +70,12 @@ interface OriginPace {
 	nextAt: number;
 	/** Callers queued, waiting, or holding the turn on this origin. */
 	waiting: number;
+	/** Earliest scheduled idle-drain timer (0: none armed), coalesced per origin (SEC7-017). */
+	drainDueAt: number;
 }
+
+/** Maximum origins tracked simultaneously in `originPaces` (SEC7-017). */
+export const MAX_TRACKED_ORIGINS = 512;
 
 /**
  * Per-origin queue state. NOT a content cache — a serialization primitive (the
@@ -178,10 +183,23 @@ function notifyWait(onWait: WaitObserver | undefined, ms: number, origin: string
 	}
 }
 
+/** Evict oldest idle origin entries when `originPaces` exceeds MAX_TRACKED_ORIGINS. */
+function evictIdleOrigins(): void {
+	if (originPaces.size < MAX_TRACKED_ORIGINS) return;
+	for (const [key, entry] of originPaces) {
+		if (originPaces.size < MAX_TRACKED_ORIGINS) return;
+		if (entry.waiting === 0) originPaces.delete(key);
+	}
+}
+
 /** Take the next place in `origin`'s queue (creating the queue if idle). */
 function joinQueue(origin: string, latestStart: number): QueuePlace {
-	const pace = originPaces.get(origin) ?? { tail: Promise.resolve(), nextAt: 0, waiting: 0 };
-	originPaces.set(origin, pace);
+	let pace = originPaces.get(origin);
+	if (pace === undefined) {
+		evictIdleOrigins();
+		pace = { tail: Promise.resolve(), nextAt: 0, waiting: 0, drainDueAt: 0 };
+		originPaces.set(origin, pace);
+	}
 	const queued = pace.waiting > 0;
 	let release = (): void => {};
 	const mine = new Promise<void>((resolve) => {
@@ -280,11 +298,18 @@ function finishTurn(place: QueuePlace, deps: PacingDeps): void {
 	scheduleDrain(place.origin, place.pace, deps);
 }
 
-/** Forget an origin once it is idle and its interval has run out. */
+/** Forget an origin once it is idle and its interval has run out (coalesced, SEC7-017). */
 function scheduleDrain(origin: string, pace: OriginPace, deps: PacingDeps): void {
-	const now = deps.now ?? Date.now;
+	const nowMs = (deps.now ?? Date.now)();
+	const delay = Math.max(0, pace.nextAt - nowMs);
+	const dueAt = nowMs + delay;
+	if (pace.drainDueAt >= dueAt && pace.drainDueAt > nowMs) return;
+	pace.drainDueAt = dueAt;
 	const setTimer = deps.setTimer ?? unrefTimer;
-	setTimer(() => drainIfIdle(origin, pace, deps), Math.max(0, pace.nextAt - now()));
+	setTimer(() => {
+		if (pace.drainDueAt <= dueAt) pace.drainDueAt = 0;
+		drainIfIdle(origin, pace, deps);
+	}, delay);
 }
 
 /**

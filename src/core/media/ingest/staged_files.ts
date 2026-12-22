@@ -21,12 +21,18 @@
  */
 
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isFramedBy } from '../file_ops.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName } from './staged_name_record.ts';
-import { cancelStagedUpload, sweepStagedOrphans, UPLOAD_DIR_PREFIX } from './staging_gc.ts';
+import {
+	cancelStagedUpload,
+	sweepStagedOrphans,
+	sweepStagedOrphansAsync,
+	UPLOAD_DIR_PREFIX,
+} from './staging_gc.ts';
 import { stagedTmpName } from './upload.ts';
 
 /**
@@ -123,6 +129,54 @@ export function listStagedFiles(userId: number, keyDir: string, mediaRoot?: stri
 		});
 	}
 	// Stable order so a reload reproduces the previous row order.
+	out.sort((a, b) => a.name.localeCompare(b.name));
+	return out;
+}
+
+/**
+ * Async, yielding, throttled variant of {@link listStagedFiles} for HTTP request paths
+ * (SEC7-034): prevents large staging dirs from stalling the single-process Bun loop.
+ */
+export async function listStagedFilesAsync(
+	userId: number,
+	keyDir: string,
+	mediaRoot?: string,
+): Promise<StagedFile[]> {
+	const dir = stagingDir(userId, keyDir, mediaRoot);
+	if (!existsSync(dir)) return [];
+	try {
+		await sweepStagedOrphansAsync(userId, keyDir, mediaRoot);
+	} catch (error) {
+		console.warn('[staged_files] staging sweep failed:', (error as Error).message);
+	}
+	const out: StagedFile[] = [];
+	const names = await readdir(dir);
+	let seen = 0;
+	for (const name of names) {
+		if (++seen % 64 === 0) await new Promise<void>((done) => setImmediate(done));
+		if (name.startsWith('.') || isPartialArtifact(name)) continue;
+		const full = resolve(dir, name);
+		let info: Awaited<ReturnType<typeof stat>>;
+		try {
+			info = await stat(full);
+		} catch {
+			continue;
+		}
+		if (!info.isFile()) continue;
+		const thumbPath = resolve(dir, STAGED_THUMB_DIR, `${name}.jpg`);
+		let hasThumb = false;
+		try {
+			hasThumb = (await stat(thumbPath)).isFile();
+		} catch {
+			hasThumb = false;
+		}
+		out.push({
+			name,
+			url: stagedFileUrl(keyDir, name),
+			size: info.size,
+			thumbnail_url: hasThumb ? stagedThumbnailUrl(keyDir, name) : null,
+		});
+	}
 	out.sort((a, b) => a.name.localeCompare(b.name));
 	return out;
 }

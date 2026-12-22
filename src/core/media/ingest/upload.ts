@@ -80,9 +80,10 @@ import { wireReason } from '../wire_line.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName, recordStagedDisplayName } from './staged_name_record.ts';
 import {
+	REFERENCE_IMAGE_KEY_DIRS,
 	stampReferenceImage,
-	sweepReferenceImages,
-	sweepStagedOrphans,
+	sweepReferenceImagesAsync,
+	sweepStagedOrphansAsync,
 	UPLOAD_DIR_PREFIX,
 	uploadArtifactDir,
 } from './staging_gc.ts';
@@ -621,18 +622,32 @@ export async function receiveUpload(
 			publicMessage: 'upload: an empty chunk was sent',
 		});
 	}
-	// THE USER'S STAGING CEILINGS (RCY-115 / RCZ-031), before any byte is written: the
-	// transfer cap below bounds ONE upload, these bound everything the user holds
-	// staged — bytes, in-flight transfers, entries. Expired by-reference images go
-	// first (RCY-023 review round 2): they are nobody's to delete, so they must never
-	// be what refuses this upload. Then the ledger's ASYNCHRONOUS half — a reconcile
-	// from disk when one is due, yielding the loop — and, with NO await after it, the
-	// judgement in O(1), recorded in the same tick as the write it admits
-	// (staging_quota.ts). The intake is re-read after the await: a concurrent part may
-	// have opened this transfer meanwhile.
-	sweepReferenceImages(userId, mediaRoot);
+	// SEC7-034: reject out-of-range chunk_index BEFORE running any staging sweep or ledger prep.
+	if (parsed.chunked && parsed.chunkIndex >= parsed.totalChunks && parsed.totalChunks > 0) {
+		throw new DedaloError('media.upload_rejected', {
+			message: 'upload: chunk_index is outside the declared total_chunks',
+			publicMessage: 'upload: chunk_index is outside the declared total_chunks',
+		});
+	}
+	// SEC7-034: only sweep reference key_dirs asynchronously when uploading into one,
+	// or lazily on quota refusal — never synchronously stall unrelated uploads.
+	if (REFERENCE_IMAGE_KEY_DIRS.has(parsed.keyDir)) {
+		await sweepReferenceImagesAsync(userId, mediaRoot);
+	}
 	await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-	admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	try {
+		admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+	} catch (error) {
+		if (error instanceof DedaloError && error.code === 'media.upload_rejected') {
+			const freed = await sweepReferenceImagesAsync(userId, mediaRoot, Date.now(), true);
+			if (freed > 0) {
+				await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+				admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+				return receiveAdmitted(parsed, { dir, upDir, uploadId }, maxSizeBytes);
+			}
+		}
+		throw error;
+	}
 	// A receipt refused below (a sniff, the transfer cap) leaves the admitted intake
 	// counted: an over-count, which never refuses (staging_quota.ts).
 	return receiveAdmitted(parsed, { dir, upDir, uploadId }, maxSizeBytes);
@@ -1463,9 +1478,9 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	// replays it (replayJoinedUpload) instead of finding no parts; the 24 h
 	// sweep and the explicit cancel collect the dir as before.
 	await retireArtifactDir(upDir, uploadId, result);
-	// Opportunistic GC of OTHER abandoned transfers in the same key_dir.
+	// Opportunistic async, yielding, throttled GC of OTHER abandoned transfers (SEC7-034).
 	try {
-		sweepStagedOrphans(userId, keyDir, mediaRoot);
+		await sweepStagedOrphansAsync(userId, keyDir, mediaRoot);
 	} catch (error) {
 		console.warn('[upload] staging sweep failed:', (error as Error).message);
 	}

@@ -38,7 +38,7 @@
 
 import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import { isJsonObject } from '../concepts/guards.ts';
@@ -46,6 +46,7 @@ import type { DdOntologyRow } from '../db/dd_ontology.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { deriveLegacyMachineName } from '../ontology/machine_name.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 
 /** The format identifier and the version this engine writes and reads. */
 export const ARCHIVE_FORMAT = 'dedalo-archive';
@@ -217,13 +218,21 @@ export function invalidArchive(
  */
 export function archiveFilePath(archiveDir: string, relativePath: string): string {
 	const root = resolve(archiveDir);
-	const path = resolve(root, relativePath);
-	if (path !== root && !path.startsWith(`${root}${sep}`)) {
+	const lexical = resolveInside(root, relativePath, { allowRoot: true });
+	if (lexical === null) {
 		invalidArchive(`file named by the manifest escapes the archive: ${relativePath}`, {
 			file: relativePath,
 		});
 	}
-	return path;
+	if (
+		existsSync(root) &&
+		resolveInside(root, relativePath, { realpath: true, allowRoot: true }) === null
+	) {
+		invalidArchive(`file named by the manifest escapes the archive via symlink: ${relativePath}`, {
+			file: relativePath,
+		});
+	}
+	return lexical;
 }
 
 /** Parse manifest.json — a missing or non-JSON file is refused, nothing is trusted yet. */

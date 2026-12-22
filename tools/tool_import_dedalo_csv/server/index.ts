@@ -154,6 +154,38 @@ interface CsvWorkerReply<T> {
  * THE IMPORT CEILING (import_ceiling.ts) with this process's configured bounds;
  * a refusal comes back typed (request.invalid, the operator's public sentence).
  */
+/** Maximum number of CSV files allowed in a user's import directory and listing (SEC7-039). */
+export const MAX_CSV_IMPORT_FILES = 64;
+/** Cross-request CSV worker concurrency ceilings (SEC7-039). */
+export const MAX_CSV_WORKERS_GLOBAL = 2;
+export const MAX_CSV_WORKERS_PER_USER = 1;
+/** Per-worker parse/analysis wall-clock timeout (SEC7-039). */
+export const CSV_WORKER_TIMEOUT_MS = 30_000;
+
+let activeCsvWorkersGlobal = 0;
+const activeCsvWorkersByUser = new Map<number, number>();
+
+function acquireCsvWorkerSlot(userId: number): () => void {
+	const userActive = activeCsvWorkersByUser.get(userId) ?? 0;
+	if (userActive >= MAX_CSV_WORKERS_PER_USER || activeCsvWorkersGlobal >= MAX_CSV_WORKERS_GLOBAL) {
+		throw new DedaloError('rate.limited', {
+			message: `tool_import_dedalo_csv: CSV worker concurrency limit reached (global ${activeCsvWorkersGlobal}/${MAX_CSV_WORKERS_GLOBAL}, user ${userActive}/${MAX_CSV_WORKERS_PER_USER})`,
+			coordinates: { tool: TOOL_NAME, user_id: userId },
+		});
+	}
+	activeCsvWorkersGlobal += 1;
+	activeCsvWorkersByUser.set(userId, userActive + 1);
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		activeCsvWorkersGlobal = Math.max(0, activeCsvWorkersGlobal - 1);
+		const cur = (activeCsvWorkersByUser.get(userId) ?? 1) - 1;
+		if (cur <= 0) activeCsvWorkersByUser.delete(userId);
+		else activeCsvWorkersByUser.set(userId, cur);
+	};
+}
+
 function runCsvWorker<T>(
 	message: {
 		text: string;
@@ -163,10 +195,49 @@ function runCsvWorker<T>(
 		keepRows?: number;
 	},
 	pick: (reply: CsvWorkerReply<T>) => T,
+	signal?: AbortSignal,
+	userId?: number,
 ): Promise<T> {
+	if (signal?.aborted) {
+		return Promise.reject(
+			new DedaloError('request.invalid', {
+				message: 'CSV worker cancelled before start',
+				publicMessage: 'The request was cancelled.',
+			}),
+		);
+	}
+	const releaseSlot = userId !== undefined ? acquireCsvWorkerSlot(userId) : () => {};
 	const worker = newCsvWorker();
+	let settled = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	return new Promise<T>((resolvePromise, rejectPromise) => {
+		const abortHandler = (): void => {
+			if (settled) return;
+			settled = true;
+			worker.terminate();
+			rejectPromise(
+				new DedaloError('request.invalid', {
+					message: 'CSV worker aborted by client disconnect',
+					publicMessage: 'The request was cancelled.',
+				}),
+			);
+		};
+		timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			worker.terminate();
+			rejectPromise(
+				new DedaloError('rate.limited', {
+					message: `CSV worker exceeded timeout of ${CSV_WORKER_TIMEOUT_MS}ms`,
+					coordinates: { tool: TOOL_NAME, label: message.label },
+				}),
+			);
+		}, CSV_WORKER_TIMEOUT_MS);
+		timer.unref?.();
+		signal?.addEventListener('abort', abortHandler, { once: true });
 		worker.onmessage = (event: MessageEvent) => {
+			if (settled) return;
+			settled = true;
 			const reply = event.data as CsvWorkerReply<T>;
 			if (reply.refusal !== undefined) rejectPromise(csvRefusal(reply.refusal));
 			// re-raised AS the value: the request's one catch logs it, the wire answers the registered body
@@ -174,10 +245,16 @@ function runCsvWorker<T>(
 			else resolvePromise(pick(reply));
 		};
 		worker.onerror = (event: ErrorEvent) => {
+			if (settled) return;
+			settled = true;
 			rejectPromise(new Error(String(event.message ?? 'csv worker failed')));
 		};
 		worker.postMessage({ ...message, limits: importCeilingLimits() });
-	}).finally(() => worker.terminate());
+	}).finally(() => {
+		if (timer !== undefined) clearTimeout(timer);
+		releaseSlot();
+		worker.terminate();
+	});
 }
 
 /** The worker's operator refusal, re-raised typed on this thread. */
@@ -190,10 +267,18 @@ function csvRefusal(sentence: string): DedaloError {
  * the rows), or only the first `keepRows` of them (validate_import's sample: the
  * whole file is still read and judged in the worker, only the prefix crosses).
  */
-function parseCsvOffLoop(text: string, label: string, keepRows?: number): Promise<CsvParseResult> {
+function parseCsvOffLoop(
+	text: string,
+	label: string,
+	keepRows?: number,
+	signal?: AbortSignal,
+	userId?: number,
+): Promise<CsvParseResult> {
 	return runCsvWorker<CsvParseResult>(
 		{ text, label, keepRows },
 		(reply) => reply.result ?? { rows: [], unterminatedEnclosureRow: null },
+		signal,
+		userId,
 	);
 }
 
@@ -206,10 +291,14 @@ function analyzeCsvOffLoop(
 	text: string,
 	label: string,
 	delimiter?: string,
+	signal?: AbortSignal,
+	userId?: number,
 ): Promise<CsvAnalysis | null> {
 	return runCsvWorker<CsvAnalysis | null>(
 		{ text, delimiter, analyze: true, label },
 		(reply) => reply.analysis ?? null,
+		signal,
+		userId,
 	);
 }
 
@@ -587,7 +676,15 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// A conversion is NOT a read error (see the report contract in
 	// import_csv_execute.ts): it travels in its own channel at every door.
 	const notices: string[] = [];
-	for (const name of readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv'))) {
+	const allCsvNames = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv'));
+	if (allCsvNames.length > MAX_CSV_IMPORT_FILES) {
+		notices.push(
+			`Showing the first ${MAX_CSV_IMPORT_FILES} of ${allCsvNames.length} CSV files (limit ${MAX_CSV_IMPORT_FILES}). Delete processed files to list the rest.`,
+		);
+	}
+	const signal = ctx.clientSignal ?? ctx.signal;
+	for (const name of allCsvNames.slice(0, MAX_CSV_IMPORT_FILES)) {
+		if (signal?.aborted) break;
 		try {
 			// DATA-09: decode DELIBERATELY (convert or refuse), never `Bun.file().text()`
 			// — that is a fatal:false UTF-8 decode, and every byte it cannot read becomes
@@ -596,7 +693,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// validate_import / import_files, so what previews here will import.
 			const decoded = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
 			if (decoded.notice !== null) notices.push(decoded.notice);
-			const analysis = await analyzeCsvOffLoop(decoded.text, name);
+			const analysis = await analyzeCsvOffLoop(decoded.text, name, undefined, signal, ctx.userId);
 			if (analysis === null) {
 				errors.push(`error reading file: ${name}`);
 				filesInfo.push({ dir, name, read_error: `error reading file: ${name}` });
@@ -614,6 +711,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				sample_data_errors: analysis.sample_data_errors,
 			});
 		} catch (error) {
+			if (error instanceof DedaloError && error.code === 'rate.limited') throw error;
 			// The read refusals (readIngestTextFile) are DedaloErrors carrying a vetted
 			// public sentence (oversized, not text, damaged); anything else is a raw
 			// filesystem message — LOGGED (it embeds absolute paths, SEC-17), never on
@@ -712,6 +810,13 @@ async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse
 	}
 	assertStagedCsvSize(staged, fileName);
 	const dir = importDir(ctx.userId);
+	const existingCsvCount = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv')).length;
+	if (existingCsvCount >= MAX_CSV_IMPORT_FILES) {
+		throw new DedaloError('request.invalid', {
+			message: `tool_import_dedalo_csv: import dir reached max ${MAX_CSV_IMPORT_FILES} CSV files`,
+			publicMessage: `Too many CSV files in your import folder (max ${MAX_CSV_IMPORT_FILES}). Delete processed files first.`,
+		});
+	}
 	renameSync(staged, safeImportFile(dir, fileName));
 	return ok({ file_name: fileName }, { requestId: toolRequestId(ctx) });
 }
@@ -1120,7 +1225,18 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
 			const issues = plan.flatMap((record) =>
 				record.columns.flatMap((column) =>
-					column.conform.errors.map((error) => ({ ...error, row: record.row })),
+					column.conform.errors.map((error) => ({
+						...error,
+						msg:
+							typeof error.msg === 'string' && error.msg.length > 256
+								? `${error.msg.slice(0, 253)}...`
+								: error.msg,
+						data:
+							typeof error.data === 'string' && error.data.length > 256
+								? `${error.data.slice(0, 253)}...`
+								: error.data,
+						row: record.row,
+					})),
 				),
 			);
 			const sampleWarnings = plan.flatMap((record) =>

@@ -2025,6 +2025,17 @@ async function shutdownGracefully(
 	} catch (error) {
 		console.error('[shutdown] socket unlink failed:', error);
 	}
+	// Kill any in-flight media subprocesses before exiting so children are never
+	// reparented to PID 1 on server shutdown (SEC7-015).
+	try {
+		const { killActiveMediaSubprocesses } = await import('./core/media/engine/spawn.ts');
+		const killed = killActiveMediaSubprocesses();
+		if (killed > 0) {
+			console.warn(`[shutdown] killed ${killed} active media subprocess(es)`);
+		}
+	} catch (error) {
+		console.error('[shutdown] killing media subprocesses failed:', error);
+	}
 	console.log('[shutdown] complete');
 	process.exit(exitCode);
 }

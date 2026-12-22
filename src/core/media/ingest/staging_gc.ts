@@ -66,11 +66,11 @@ import {
 	existsSync,
 	openSync,
 	readdirSync,
-	rmdirSync,
 	rmSync,
 	statSync,
 	utimesSync,
 } from 'node:fs';
+import { readdir, rm, rmdir, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { sanitizeSegment, stagingBaseOf, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName, pruneOrphanStagedNames } from './staged_name_record.ts';
@@ -284,6 +284,161 @@ function removeIfExpiredReference(dir: string, entry: string, now: number): numb
 	}
 }
 
+/** Per-(userId, keyDir) throttle window for request-path staging sweeps (SEC7-034). */
+const REQUEST_SWEEP_THROTTLE_MS = 30_000;
+const REQUEST_SWEEP_MAX_ENTRIES = 1024;
+const lastRequestSweepAt = new Map<string, number>();
+
+function requestSweepKey(userId: number, keyDir: string): string {
+	return `${userId}:${keyDir}`;
+}
+
+function shouldRunRequestSweep(
+	userId: number,
+	keyDir: string,
+	now: number,
+	force = false,
+): boolean {
+	if (force) return true;
+	const key = requestSweepKey(userId, keyDir);
+	const last = lastRequestSweepAt.get(key) ?? 0;
+	if (now - last < REQUEST_SWEEP_THROTTLE_MS) return false;
+	if (lastRequestSweepAt.size >= REQUEST_SWEEP_MAX_ENTRIES) {
+		const oldest = lastRequestSweepAt.keys().next().value;
+		if (oldest !== undefined) lastRequestSweepAt.delete(oldest);
+	}
+	lastRequestSweepAt.set(key, now);
+	return true;
+}
+
+/** Reset request-path sweep throttle timestamps (tests only). */
+export function resetRequestSweepThrottleForTests(): void {
+	lastRequestSweepAt.clear();
+}
+
+const ASYNC_SWEEP_YIELD_EVERY = 64;
+
+async function safeReaddirAsync(dir: string): Promise<string[]> {
+	try {
+		return await readdir(dir);
+	} catch {
+		return [];
+	}
+}
+
+async function lastActivityAsync(path: string): Promise<number> {
+	let newest: number;
+	try {
+		newest = (await stat(path)).mtimeMs;
+	} catch {
+		return Number.POSITIVE_INFINITY;
+	}
+	let entries: string[];
+	try {
+		entries = await readdir(path);
+	} catch {
+		return newest;
+	}
+	let seen = 0;
+	for (const entry of entries) {
+		if (++seen % ASYNC_SWEEP_YIELD_EVERY === 0) await yieldToLoop();
+		try {
+			newest = Math.max(newest, (await stat(resolve(path, entry))).mtimeMs);
+		} catch {
+			// Raced with our own join unlinking a part.
+		}
+	}
+	return newest;
+}
+
+async function removeIfAbandonedAsync(dir: string, entry: string, now: number): Promise<number> {
+	if (!entry.startsWith(UPLOAD_DIR_PREFIX) && !isLegacyArtifact(entry)) return 0;
+	const full = containedEntry(dir, entry);
+	if (full === null || now - (await lastActivityAsync(full)) <= STAGING_ORPHAN_TTL_MS) return 0;
+	try {
+		await rm(full, { recursive: true, force: true });
+		return 1;
+	} catch (error) {
+		console.warn('[staging_gc] could not remove', entry, (error as Error).message);
+		return 0;
+	}
+}
+
+async function removeIfExpiredReferenceAsync(
+	dir: string,
+	entry: string,
+	now: number,
+): Promise<number> {
+	if (entry.startsWith('.')) return 0;
+	const full = containedEntry(dir, entry);
+	if (full === null) return 0;
+	let info: Awaited<ReturnType<typeof stat>>;
+	try {
+		info = await stat(full);
+	} catch {
+		return 0;
+	}
+	if (!info.isFile() || !referenceImageExpired(info.mtimeMs, now)) return 0;
+	try {
+		await rm(full, { force: true });
+		await rm(resolve(dir, THUMB_DIR, `${entry}.jpg`), { force: true });
+		forgetStagedDisplayName(dir, entry);
+		return 1;
+	} catch (error) {
+		console.warn('[staging_gc] could not remove', entry, (error as Error).message);
+		return 0;
+	}
+}
+
+/**
+ * Async, yielding, throttled variant of {@link sweepStagedOrphans} for request paths
+ * (SEC7-034): uses `node:fs/promises`, yields every 64 entries, and runs at most once
+ * per 30s per (user, keyDir) unless `force` is true.
+ */
+export async function sweepStagedOrphansAsync(
+	userId: number,
+	keyDir: string,
+	mediaRoot?: string,
+	now: number = Date.now(),
+	force = false,
+): Promise<number> {
+	if (!shouldRunRequestSweep(userId, keyDir, now, force)) return 0;
+	const dir = existingStagingDir(userId, keyDir, mediaRoot);
+	if (dir === null) return 0;
+	let removed = 0;
+	let seen = 0;
+	const entries = await safeReaddirAsync(dir);
+	for (const entry of entries) {
+		if (++seen % ASYNC_SWEEP_YIELD_EVERY === 0) await yieldToLoop();
+		removed += await removeIfAbandonedAsync(dir, entry, now);
+	}
+	if (REFERENCE_IMAGE_KEY_DIRS.has(keyDir)) {
+		seen = 0;
+		for (const entry of entries) {
+			if (++seen % ASYNC_SWEEP_YIELD_EVERY === 0) await yieldToLoop();
+			removed += await removeIfExpiredReferenceAsync(dir, entry, now);
+		}
+	}
+	removed += pruneOrphanStagedNames(dir, now, STAGING_ORPHAN_TTL_MS);
+	return removed;
+}
+
+/**
+ * Async, yielding, throttled variant of {@link sweepReferenceImages} (SEC7-034).
+ */
+export async function sweepReferenceImagesAsync(
+	userId: number,
+	mediaRoot?: string,
+	now: number = Date.now(),
+	force = false,
+): Promise<number> {
+	let removed = 0;
+	for (const keyDir of REFERENCE_IMAGE_KEY_DIRS) {
+		removed += await sweepStagedOrphansAsync(userId, keyDir, mediaRoot, now, force);
+	}
+	return removed;
+}
+
 /**
  * Collect ONE user's expired by-reference images (every reserved key_dir). Called by
  * the upload door before the quota check, so an expired picture never refuses an
@@ -429,23 +584,18 @@ async function sweepAllStaging(
 		for (const keyDir of safeReaddir(resolve(base, userEntry))) {
 			await yieldToLoop();
 			removed += sweepStagedOrphans(userId, keyDir, mediaRoot, now);
-			removeStaleEmptyKeyDir(resolve(base, userEntry, keyDir), now);
+			await removeStaleEmptyKeyDirAsync(resolve(base, userEntry, keyDir), now);
 		}
 	}
 	return removed;
 }
 
-/**
- * Remove a key_dir that holds nothing and has not changed for the orphan TTL: an
- * empty directory counts as no staged entry, so the ceilings cannot bound it and
- * only this sweep collects it (review of cb48ee3354). A receipt creates its key_dir
- * again on demand (upload.ts ensureKeyDir).
- */
-function removeStaleEmptyKeyDir(path: string, now: number): void {
+/** Remove an empty key_dir older than STAGING_ORPHAN_TTL_MS (async). */
+async function removeStaleEmptyKeyDirAsync(path: string, now: number): Promise<void> {
 	try {
-		if (readdirSync(path).length > 0) return;
-		if (now - statSync(path).mtimeMs <= STAGING_ORPHAN_TTL_MS) return;
-		rmdirSync(path);
+		if ((await readdir(path)).length > 0) return;
+		if (now - (await stat(path)).mtimeMs <= STAGING_ORPHAN_TTL_MS) return;
+		await rmdir(path);
 	} catch {
 		// vanished, not a directory, or filled meanwhile (ENOTEMPTY): leave it
 	}

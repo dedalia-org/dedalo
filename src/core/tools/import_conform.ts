@@ -184,14 +184,29 @@ interface RangeRefusal {
  * path shares it.
  */
 function outsideRecordRange(digits: string, subject: string): RangeRefusal | null {
-	const value = BigInt(digits);
-	const above = value > BigInt(INT4_MAX);
-	if (!above && value >= BigInt(INT4_MIN)) return null;
-	const limit = above ? INT4_MAX : INT4_MIN;
-	const where = above ? 'above the highest' : 'below the lowest';
+	// SEC7-036: compare magnitude in O(n) before calling BigInt() so arbitrary-length
+	// digit strings cannot stall the single-process Bun event loop.
+	const negative = digits.startsWith('-');
+	const unsigned = negative ? digits.slice(1) : digits;
+	let start = 0;
+	while (start < unsigned.length - 1 && unsigned.charCodeAt(start) === 48) start += 1;
+	const trimmed = unsigned.slice(start);
+	const boundStr = negative ? '2147483648' : '2147483647';
+	if (
+		trimmed.length < boundStr.length ||
+		(trimmed.length === boundStr.length && trimmed <= boundStr)
+	) {
+		return null;
+	}
+	const limit = negative ? INT4_MIN : INT4_MAX;
+	const where = negative ? 'below the lowest' : 'above the highest';
+	const shortSubject = subject.length > 96 ? `${subject.slice(0, 93)}...` : subject;
 	return {
-		msg: `IGNORED: ${subject} is ${where} record number (${limit})`,
-		typed: { code: 'section_id.out_of_record_range', details: { value: digits, limit } },
+		msg: `IGNORED: ${shortSubject} is ${where} record number (${limit})`,
+		typed: {
+			code: 'section_id.out_of_record_range',
+			details: { value: digits.slice(0, 64), limit },
+		},
 	};
 }
 
@@ -230,7 +245,8 @@ async function scalarIdOutsideRange(
 	// facade import (S3-02 boundary-seam rule: core→external goes through external/api/)
 	const { isExternalReferenceSection } = await import('../../external/api/index.ts');
 	if (await isExternalReferenceSection(targetSectionTipo)) return null;
-	return outsideRecordRange(stored, `the section_id '${stored}' in this cell`);
+	const preview = stored.length > 64 ? `${stored.slice(0, 61)}...` : stored;
+	return outsideRecordRange(stored, `the section_id '${preview}' in this cell`);
 }
 
 /** PHP's gettype() names, for the messages that embed them. */
@@ -1310,7 +1326,8 @@ function labelRecordId(token: unknown): number | RangeRefusal | null {
 	const text = typeof token === 'number' ? toPlainDigits(token) : token;
 	if (typeof text !== 'string' || !/^[0-9]+$/.test(text.trim())) return null;
 	const digits = text.trim();
-	const outside = outsideRecordRange(digits, `label_id '${digits}'`);
+	const preview = digits.length > 64 ? `${digits.slice(0, 61)}...` : digits;
+	const outside = outsideRecordRange(digits, `label_id '${preview}'`);
 	if (outside !== null) return outside;
 	const id = Number(digits);
 	return id >= 1 ? id : null;

@@ -19,7 +19,8 @@
  * scattered realpath calls). Identifier segments run through the tipo gate.
  */
 
-import { resolve, sep } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
 import { trimEndChars } from '../concepts/linear_text.ts';
@@ -32,6 +33,7 @@ import {
 import { isValidTipo } from '../concepts/ontology.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertValidTipo } from '../search/identifier_gate.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 import { MEDIA_FILENAME_GRAMMAR } from './protection.ts';
 import { assertTestMediaRoot } from './test_media_root.ts';
 import { MEDIA_SEGMENT_NAMES } from './type_folders.ts';
@@ -546,11 +548,20 @@ export function requireMediaRoot(override?: string): string {
 export function assertInsideMediaRoot(absolutePath: string, mediaRoot?: string): string {
 	const root = requireMediaRoot(mediaRoot);
 	const normalized = resolve(absolutePath);
-	if (normalized !== root && !normalized.startsWith(root + sep)) {
+	if (resolveInside(root, normalized, { allowRoot: true }) === null) {
 		// Disclosure `operator`: the wire says only "Invalid media path" — the
 		// resolved path stays in the log, where a traversal attempt belongs.
 		throw new DedaloError('media.invalid_path', {
 			message: 'Media path escapes the media root (traversal blocked)',
+			coordinates: { path: normalized },
+		});
+	}
+	if (
+		existsSync(root) &&
+		resolveInside(root, normalized, { realpath: true, allowRoot: true }) === null
+	) {
+		throw new DedaloError('media.invalid_path', {
+			message: 'Media path escapes the media root via symlink (traversal blocked)',
 			coordinates: { path: normalized },
 		});
 	}

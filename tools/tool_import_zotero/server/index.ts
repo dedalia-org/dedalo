@@ -917,6 +917,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	});
 }
 
+/** Maximum number of entries accepted in options.files_data per request (SEC7-038). */
+const MAX_ZOTERO_FILES_DATA = 64;
+
 /** The request's own options, or the refusal of an empty one. */
 function requestOf(o: Record<string, unknown>): {
 	sectionTipo: string;
@@ -924,9 +927,15 @@ function requestOf(o: Record<string, unknown>): {
 	keyDir: string;
 } {
 	const sectionTipo = String(o.section_tipo ?? '');
+	if (o.files_data !== undefined && !Array.isArray(o.files_data)) {
+		throw invalidRequest('files_data must be an array');
+	}
 	const filesData = (Array.isArray(o.files_data) ? o.files_data : []) as FileEntry[];
 	if (sectionTipo === '' || filesData.length === 0) {
 		throw invalidRequest('Missing section_tipo or files_data');
+	}
+	if (filesData.length > MAX_ZOTERO_FILES_DATA) {
+		throw invalidRequest(`Too many files in files_data (max ${MAX_ZOTERO_FILES_DATA})`);
 	}
 	return { sectionTipo, filesData, keyDir: String(o.key_dir ?? '') };
 }

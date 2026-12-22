@@ -75,6 +75,21 @@ const ADAPTERS = [ojsOaiAdapter];
 // tool_numisdata_acquisition.
 export const MAX_PUBLICATIONS = 200;
 
+/** Cumulative PDF download caps per commit_publications batch (SEC7-017). */
+export const MAX_BATCH_PDFS = 50;
+export const MAX_BATCH_PDF_BYTES = 200 * 1024 * 1024;
+
+function isOjsArticlePdfUrl(rawUrl: string): boolean {
+	try {
+		const parsed = new URL(rawUrl);
+		if (parsed.protocol !== 'https:') return false;
+		const path = parsed.pathname.toLowerCase();
+		return path.includes('/article/download/') || path.includes('/article/view/');
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Largest pasted page preview_html parses (RCY-015, the twin of tool_numisdata_acquisition's
  * RCX-007 bound): the live path's own page ceiling (HARVEST_DEFAULT_MAX_BYTES, what preview_url's
@@ -284,6 +299,7 @@ interface Writer {
 type CommitContext = ToolActionContext & {
 	bulkProcessId?: number | null;
 	ensureRun?: () => Promise<void>;
+	pdfBudget?: { count: number; bytes: number };
 };
 
 function writerOf(context: CommitContext): Writer {
@@ -815,7 +831,7 @@ async function importDocumentForPublication(
 	documentError: ApiErrorBody | null;
 }> {
 	const adapter = ADAPTERS.find((candidate) => candidate.matchesUrl(pdfUrl));
-	if (!adapter) {
+	if (!adapter || !isOjsArticlePdfUrl(pdfUrl)) {
 		return {
 			documentImported: false,
 			documentError: toErrorBody(
@@ -824,13 +840,33 @@ async function importDocumentForPublication(
 		};
 	}
 
+	const budget = context.pdfBudget;
+	if (
+		budget !== undefined &&
+		(budget.count >= MAX_BATCH_PDFS || budget.bytes >= MAX_BATCH_PDF_BYTES)
+	) {
+		return {
+			documentImported: false,
+			documentError: toErrorBody(
+				new DedaloError('rate.limited', {
+					message: `commit_publications PDF batch budget exhausted (${budget.count}/${MAX_BATCH_PDFS} files, ${budget.bytes}/${MAX_BATCH_PDF_BYTES} bytes)`,
+					coordinates: { pdf_count: budget.count, pdf_bytes: budget.bytes },
+				}),
+			),
+		};
+	}
+
+	const maxPdfBytes =
+		budget !== undefined
+			? Math.min(50 * 1024 * 1024, Math.max(1, MAX_BATCH_PDF_BYTES - budget.bytes))
+			: 50 * 1024 * 1024;
 	const pdfResponse = await harvestFetch(
 		{
 			url: pdfUrl,
 			hosts: 'public',
 			requireHttps: true,
 			expectContentType: ['application/pdf'],
-			maxBytes: 50 * 1024 * 1024,
+			maxBytes: maxPdfBytes,
 		},
 		bibliographyHarvestDeps(),
 	);
@@ -845,6 +881,10 @@ async function importDocumentForPublication(
 		};
 	}
 	const bytes = pdfResponse.bytes;
+	if (budget !== undefined) {
+		budget.count += 1;
+		budget.bytes += bytes.byteLength;
+	}
 	const fileName = `${T().publication}_${sectionId}.pdf`;
 
 	const staged = await receiveUpload(
@@ -1361,7 +1401,11 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 	// series / authors) carries its id, so the run can be listed and reverted as a whole. Minted at
 	// the batch's FIRST write (W5 review #13): a re-commit of publications already imported
 	// writes nothing and leaves no empty dd800 behind (bulk_process_id null).
-	const run: CommitContext = { ...context, bulkProcessId: null };
+	const run: CommitContext = {
+		...context,
+		bulkProcessId: null,
+		pdfBudget: { count: 0, bytes: 0 },
+	};
 	await withRunMintedOnFirstWrite(
 		() =>
 			createBulkProcessRecord(T().publication, context.userId, {

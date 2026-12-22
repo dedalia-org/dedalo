@@ -7,7 +7,6 @@
 		"src/core/ai/model_manifest.ts": 1,
 		"src/core/ai/model_store.ts": 2,
 		"src/core/api/handlers/system_info.ts": 1,
-		"src/core/archive/manifest.ts": 1,
 		"src/core/geoip/download.ts": 1,
 		"src/core/install/front_end.ts": 1,
 		"src/core/install/host/fs.ts": 1,
@@ -22,7 +21,6 @@
 		"src/core/media/ingest/staging_gc.ts": 2,
 		"src/core/media/ingest/upload.ts": 1,
 		"src/core/media/mounted_tree.ts": 1,
-		"src/core/media/path.ts": 1,
 		"src/core/media/tools/posterframe.ts": 1,
 		"src/core/ontology/data_io.ts": 1,
 		"src/core/ontology/data_io_import.ts": 1,
@@ -43,8 +41,8 @@
 		"tools/tool_import_zotero/server/index.ts": 1
 	},
 	"summary": {
-		"files": 39,
-		"total": 60
+		"files": 37,
+		"total": 58
 	},
 	"fingerprints": {
 		"src/core/ai/model_fetch.ts": [
@@ -63,9 +61,6 @@
 		],
 		"src/core/api/handlers/system_info.ts": [
 			"ee52534a8987"
-		],
-		"src/core/archive/manifest.ts": [
-			"5dfae98e2f1c"
 		],
 		"src/core/geoip/download.ts": [
 			"6218b11913e5"
@@ -116,9 +111,6 @@
 		],
 		"src/core/media/mounted_tree.ts": [
 			"476a7003a2d0"
-		],
-		"src/core/media/path.ts": [
-			"beef00155590"
 		],
 		"src/core/media/tools/posterframe.ts": [
 			"14c1df3ef00f"

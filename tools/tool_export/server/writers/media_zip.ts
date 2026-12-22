@@ -109,7 +109,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { type FileHandle, open, realpath, stat, unlink } from 'node:fs/promises';
+import { type FileHandle, lstat, open, realpath, stat, unlink } from 'node:fs/promises';
 import { basename, join, posix, sep } from 'node:path';
 import {
 	assertValidQuality,
@@ -840,11 +840,15 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 		relativeDir: string,
 		relative: string,
 	): Promise<boolean> => {
-		if (posix.dirname(relative) !== relativeDir) return false;
+		// SEC7-037: compare folder names case-insensitively to match case-insensitive
+		// filesystems (APFS/SMB/CIFS).
+		if (posix.dirname(relative).toLowerCase() !== relativeDir.toLowerCase()) return false;
 		const name = posix.basename(relative);
 		if (name === '' || name.startsWith('.') || isDeniedMediaFileName(name)) return false;
-		const parsed = parseMediaFileName(name);
-		if (parsed === null || addressKey(parsed) === addressKey(address)) return true;
+		const parsed = parseMediaFileName(name.toLowerCase());
+		if (parsed === null || addressKey(parsed).toLowerCase() === addressKey(address).toLowerCase()) {
+			return true;
+		}
 		let isMedia = mediaComponents.get(parsed.componentTipo);
 		if (isMedia === undefined) {
 			const parsedModel = await getModelByTipo(parsed.componentTipo);
@@ -950,16 +954,28 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 			}
 			throw error;
 		}
+		// SEC7-037: refuse same-bucket symlinks and re-check canonical ownership post-realpath.
 		let real: string;
 		try {
+			const linkInfo = await lstat(absolute);
+			if (linkInfo.isSymbolicLink()) {
+				await fail(relative, 'invalid_path');
+				return;
+			}
 			real = await realpath(absolute);
 		} catch {
 			await fail(relative, 'missing_file');
 			return;
 		}
+		const realPosix = real.split(sep).join('/');
 		if (
 			!real.startsWith(rootReal + sep) ||
-			posix.dirname(real.split(sep).join('/')) !== ownDir.realDir
+			posix.dirname(realPosix).toLowerCase() !== ownDir.realDir.toLowerCase() ||
+			!(await isRecordOwnName(
+				authorized,
+				ownDir.relativeDir,
+				`${ownDir.relativeDir}/${posix.basename(realPosix)}`,
+			))
 		) {
 			await fail(relative, 'invalid_path');
 			return;

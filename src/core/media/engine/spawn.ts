@@ -178,6 +178,26 @@ function childEnv(options: SpawnOptions): Record<string, string> {
  * media commands treat some non-zero exits as advisory, keying on output text),
  * and a caller that produces a FILE uses `assertSpawnOk`.
  */
+/** Active media subprocesses tracked so shutdown and stream errors never orphan children (SEC7-015). */
+const activeMediaSubprocesses = new Set<ReturnType<typeof Bun.spawn>>();
+
+/** Force-kill every currently running media subprocess (called during graceful shutdown). */
+export function killActiveMediaSubprocesses(): number {
+	let killed = 0;
+	for (const child of activeMediaSubprocesses) {
+		if (child.exitCode === null && child.signalCode === null) {
+			try {
+				child.kill(9);
+				killed += 1;
+			} catch {
+				// already exited
+			}
+		}
+	}
+	activeMediaSubprocesses.clear();
+	return killed;
+}
+
 export async function runBinary(
 	argv: readonly string[],
 	options: SpawnOptions = {},
@@ -197,6 +217,7 @@ export async function runBinary(
 		cwd: options.cwd,
 		env,
 	});
+	activeMediaSubprocesses.add(child);
 
 	let capExpired = false;
 	let settled = false;
@@ -255,6 +276,14 @@ export async function runBinary(
 	} finally {
 		settled = true;
 		clearTimeout(timer);
+		activeMediaSubprocesses.delete(child);
+		if (child.exitCode === null && child.signalCode === null) {
+			try {
+				child.kill(9);
+			} catch {
+				// already exited
+			}
+		}
 	}
 }
 
