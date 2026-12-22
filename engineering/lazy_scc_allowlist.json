@@ -553,16 +553,11 @@
 				"src/core/section/record/record_defaults.ts -> src/core/ontology/resolver.ts",
 				"src/core/section/record/record_defaults.ts -> src/core/relations/save.ts",
 				"src/core/section/record/record_defaults.ts -> src/core/security/permissions.ts",
-				"src/core/section/record/save_component.ts -> src/core/media/stem_rules.ts",
 				"src/core/section/record/save_component.ts -> src/core/ontology/alias.ts",
 				"src/core/section/record/save_component.ts -> src/core/ontology/resolver.ts",
 				"src/core/section/record/save_component.ts -> src/core/relations/children_write.ts",
-				"src/core/section/record/save_component.ts -> src/core/relations/dataframe.ts",
-				"src/core/section/record/save_component.ts -> src/core/relations/dataframe_slots.ts",
 				"src/core/section/record/save_component.ts -> src/core/relations/parent.ts",
-				"src/core/section/record/save_component.ts -> src/core/relations/save.ts",
 				"src/core/section/record/save_component.ts -> src/core/resolve/component_data.ts",
-				"src/core/section/record/save_component.ts -> src/core/section/record/append_merge.ts",
 				"src/core/section/record/save_component.ts -> src/core/section/record/observers.ts",
 				"src/core/section/record/save_component.ts -> src/core/security/permissions.ts",
 				"src/core/section/record/stored_members.ts -> src/core/relations/dataframe_slots.ts",
@@ -659,7 +654,7 @@
 	"summary": {
 		"components": 4,
 		"members": 259,
-		"lazy_edges": 369
+		"lazy_edges": 364
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",

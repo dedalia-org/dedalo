@@ -189,7 +189,7 @@
 		"src/core/section/record/observers.ts": 22,
 		"src/core/section/record/record_defaults.ts": 9,
 		"src/core/section/record/resolve_echo.ts": 2,
-		"src/core/section/record/save_component.ts": 22,
+		"src/core/section/record/save_component.ts": 9,
 		"src/core/section/record/stored_members.ts": 2,
 		"src/core/section/record/temporal.ts": 6,
 		"src/core/section/record/write_value_gates.ts": 6,
@@ -265,7 +265,7 @@
 	},
 	"summary": {
 		"files": 260,
-		"total": 1461
+		"total": 1448
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -1507,28 +1507,15 @@
 		],
 		"src/core/section/record/resolve_echo.ts": ["d7e447ca11f9", "f683a2507fab"],
 		"src/core/section/record/save_component.ts": [
-			"00a8486f0c42",
 			"0b35275ebaee",
-			"1e6499b94dc0",
 			"2373ffb96f67",
 			"37d648dd6e04",
-			"4fd0b50f9736",
 			"657bc5f52b1b",
 			"6a7aaed7fa91",
-			"6e7582f79189",
-			"7bb166ce5e7b",
-			"87de9d609a33",
-			"8d91a78df73c",
 			"9696ef49ddbf",
-			"a57c817c11b4",
-			"afba4c9d26bd",
-			"afba4c9d26bd",
-			"bb2ddf1baf98",
 			"cc947b3673e6",
 			"d3bcc2af6ef6",
-			"ee16ded9a98d",
-			"f4fc5433c3cc",
-			"ff293eb224e3"
+			"ee16ded9a98d"
 		],
 		"src/core/section/record/stored_members.ts": ["47282b40638a", "a4f0d88725ea"],
 		"src/core/section/record/temporal.ts": [
