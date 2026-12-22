@@ -587,7 +587,7 @@
 		"src/core/search/record_position.ts": 2,
 		"src/core/search/relation_targets.ts": 4,
 		"src/core/search/search_operators.ts": 4,
-		"src/core/search/search_related.ts": 7,
+		"src/core/search/search_related.ts": 6,
 		"src/core/search/search_statement.ts": 2,
 		"src/core/search/search_store.ts": 1,
 		"src/core/search/sql_assembler.ts": 6,
@@ -918,7 +918,7 @@
 	},
 	"summary": {
 		"files": 913,
-		"total": 3927
+		"total": 3926
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -4258,7 +4258,6 @@
 			"exports:countInverseReferenceLocators",
 			"exports:hubWindowLimit",
 			"exports:pageWindow",
-			"exports:resolveBreakdownOwnerCap",
 			"types:BoundRowSet"
 		],
 		"src/core/search/search_statement.ts": [
