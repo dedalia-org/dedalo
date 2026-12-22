@@ -23,6 +23,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parse } from '@babel/parser';
 import { Glob } from 'bun';
 import { BUN_ASSETS } from '../../publication/host_agent/src/provision/exec_contract.ts';
 import { BUN_KERNEL_FLOOR } from '../../publication/host_agent/src/provision/layout.ts';
@@ -179,13 +180,35 @@ describe('zip determinism (the property the probe removal protects)', () => {
  * unnoticed for a whole review cycle. `process.execPath` is the runtime UNDER
  * TEST — `$PATH` is whatever the shell happens to hold.
  */
+const BARE_BUN_SPAWN = /Bun\.spawn\(\s*\[\s*['"`]bun['"`]/g;
+
+/**
+ * Does this source CALL `Bun.spawn(['bun', …])`? The text alone does not say: a tripwire's
+ * planted sources spell the call inside a string (dead_module_tripwire). A match in code
+ * starts a TOKEN; one inside a string, template or comment does not.
+ */
+function spawnsBareBun(source: string): boolean {
+	const hits = [...source.matchAll(BARE_BUN_SPAWN)].map((match) => match.index);
+	if (hits.length === 0) return false;
+	const { tokens } = parse(source, {
+		sourceType: 'module',
+		plugins: ['typescript'],
+		tokens: true,
+	});
+	const starts = new Set((tokens ?? []).map((token: { start: number }) => token.start));
+	return hits.some((at) => starts.has(at));
+}
+
 describe('server-spawning gates use the runtime under test, not $PATH', () => {
 	test('no test/unit gate spawns a bare `bun` for src/server.ts', () => {
 		const offenders: string[] = [];
 		for (const match of new Glob('**/*.test.ts').scanSync({ cwd: join(ROOT, 'test/unit') })) {
 			const source = readFileSync(join(ROOT, 'test/unit', match), 'utf-8');
-			if (/Bun\.spawn\(\s*\[\s*['"`]bun['"`]/.test(source)) offenders.push(`test/unit/${match}`);
+			if (spawnsBareBun(source)) offenders.push(`test/unit/${match}`);
 		}
+		// not vacuous: a CALL is seen, the same text inside a planted-source STRING is data
+		expect(spawnsBareBun("Bun.spawn(['bun', 'src/server.ts']);")).toBe(true);
+		expect(spawnsBareBun("const planted = \"Bun.spawn(['bun', 'x.ts']);\";")).toBe(false);
 		expect(
 			offenders,
 			`Spawn the server with process.execPath, not a bare 'bun' off $PATH — otherwise the gate can boot a DIFFERENT runtime than the one under test: ${offenders.join(', ')}`,

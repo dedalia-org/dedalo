@@ -245,7 +245,11 @@ describe('media_index marker store (S2-31 native port)', () => {
 			},
 		);
 		expect(failed.ok).toBe(false);
-		expect(failed.errors).toEqual(['web_db.flaky: connection refused']);
+		// the table, the registered sentence and its code; the driver's own text goes to the
+		// server log, never the report (WC-2026-12-20-report-issue-entries)
+		expect(failed.errors).toEqual([
+			'web_db.flaky: An unexpected error occurred (internal.unexpected)',
+		]);
 		// fail-closed for CHANGES, not deletions: existing markers survive
 		expect(await fileExists(join(base, 'pub/test3_2'))).toBe(true);
 	});

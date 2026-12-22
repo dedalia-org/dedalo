@@ -171,7 +171,8 @@ describe('readStagedJsonValue — the bounded read (RCD-16)', () => {
 		const refusal = (await readStagedJsonValue(path, 'values.json', content.length, 3).catch(
 			(error: unknown) => error,
 		)) as { code?: string; publicMessage?: string } | undefined;
-		expect(refusal?.code).toBe('request.invalid_data');
+		// public, so the operator reads the sentence (WC-2026-12-20-import-refusals-public)
+		expect(refusal?.code).toBe('request.invalid');
 		expect(refusal?.publicMessage).toContain('DEDALO_IMPORT_MAX_UNITS');
 	});
 

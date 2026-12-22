@@ -212,27 +212,29 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 		expect(stickyRecorded()).toBe('modern');
 	});
 
-	test("the record keeps the state file's mode, and a first write gets server_state's mode", () => {
-		// Pinned umask: the mode is asked of the temp file's create, which the umask masks
-		// (for both ts_state.json writers alike); 022 keeps 0640 whole.
+	test("the record leaves the state file 0600 whatever its mode was, and a first write gets server_state's mode", () => {
+		// SEC7-227: ts_state.json holds secrets (information / info_key), so every write of it is
+		// owner-only — a wider file an operator or an older release left is TIGHTENED, not kept.
+		// Pinned umask: 022 would let a wider create show.
 		const previousUmask = process.umask(0o022);
 		try {
-			recordKeepsMode();
+			recordIsOwnerOnly();
 		} finally {
 			process.umask(previousUmask);
 		}
 	});
 
-	function recordKeepsMode(): void {
+	function recordIsOwnerOnly(): void {
 		writeFileSync(statePath, '{}\n');
 		chmodSync(statePath, 0o640);
 		expect(callDefault({ record: true })).toBe(modernDir);
-		expect(statSync(statePath).mode & 0o777).toBe(0o640);
+		expect(statSync(statePath).mode & 0o777).toBe(0o600);
 
 		// First write: the two ts_state.json writers agree.
 		rmSync(statePath);
 		expect(callDefault({ record: true })).toBe(modernDir);
 		const recorderMode = statSync(statePath).mode & 0o777;
+		expect(recorderMode).toBe(0o600);
 		rmSync(statePath);
 		setServerState({});
 		expect(statSync(statePath).mode & 0o777).toBe(recorderMode);

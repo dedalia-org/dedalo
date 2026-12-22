@@ -371,7 +371,7 @@ describe('retryPendingDiffusion', () => {
 		expect(await pendingRowCount()).toBe(1);
 	});
 
-	test('a pending row with no resolvable record locator is counted, never retried', async () => {
+	test('a pending row with no resolvable record locator is counted and stamped terminal, never retried', async () => {
 		// dd1763 carries a section_tipo but NO section_id: without the null guard
 		// this would drive a real delete of section_id 0.
 		await sql.unsafe(
@@ -395,7 +395,17 @@ describe('retryPendingDiffusion', () => {
 		expect(result).toEqual({ total: 1, retried: 0, remaining: 1 });
 		expect(calls).toBe(0); // the executor is never consulted
 		const after = await ledgerRows(`string->'dd1765'->0->>'value' = $1`, [RAW_MARKER]);
-		expect(after).toEqual(before); // row byte-identical
+		// P3-6: it can never be settled, so it is stamped TERMINAL — and nothing else of the row
+		// changes: the debt stays on the ledger, still pending, readable as it was
+		const stamp = (after[0]?.misc as Record<string, Record<string, unknown>> | undefined)
+			?.dd1758_retry;
+		expect(stamp?.attempts).toBe(1);
+		expect(String(stamp?.terminal)).toContain('names no target record');
+		expect(after).toEqual(
+			before.map((row) => ({ ...row, misc: { dd1758_retry: stamp } })) as typeof before,
+		);
+		// and it leaves the retry window: it can never starve the rows behind it
+		expect(await retryPendingDiffusion(10)).toEqual({ total: 0, retried: 0, remaining: 0 });
 	});
 
 	test('the limit clamps the batch and the OLDEST pending rows go first', async () => {

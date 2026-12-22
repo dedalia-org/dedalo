@@ -655,9 +655,12 @@ describe('pdf argv recipes (PHP component_pdf)', () => {
 		expect(argv).not.toContain('-layout');
 	});
 
-	test('ocr: --pdfa-image-compression lossless -l <lang> --force-ocr', () => {
+	// `--jobs 1 --tesseract-timeout 120` since SEC7-134: one run holds one core, bounded per page.
+	test('ocr: --pdfa-image-compression lossless --jobs 1 --tesseract-timeout 120 -l <lang> --force-ocr', () => {
 		const s = buildOcrArgv('/s.pdf', '/o.pdf', 'lg-spa').join(' ');
-		expect(s).toContain('--pdfa-image-compression lossless -l spa --force-ocr');
+		expect(s).toContain(
+			'--pdfa-image-compression lossless --jobs 1 --tesseract-timeout 120 -l spa --force-ocr /s.pdf /o.pdf',
+		);
 		// The model comes from the ONE map (ocr_langs.ts): Valencian shares Catalan's,
 		// and a Dédalo lang with no model — or a bare Tesseract code — is refused.
 		expect(buildOcrArgv('/s.pdf', '/o.pdf', 'lg-vlca')).toContain('cat');

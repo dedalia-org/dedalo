@@ -82,6 +82,9 @@ describe('tool_assistant register.json (WC-013 secret-free contract)', () => {
 		).text();
 		expect(menu).toContain('tools/tool_assistant/js/ai_assistant.js');
 		expect(menu).toContain('new ai_assistant(');
-		expect(menu).toContain('build_chat_ui()');
+		// the menu hands the panel's lifecycle scope (P2-24): without it the chat's document
+		// listener would outlive the menu render that opened it
+		expect(menu).toContain('assistant_instance.build_chat_ui(pass)');
+		expect(menu).toMatch(/const pass\s*= render_scope_of\(self, event_manager\)/);
 	});
 });

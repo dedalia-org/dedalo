@@ -386,7 +386,8 @@ async function loadToolModule(
 		return module;
 	} catch (error) {
 		// A broken tool fails ONLY itself (missing dep, bad contract, syntax).
-		reportDegraded('tools', 'module_load_failed', error);
+		// The thrown value names no tool ("x is not a function"): the line does.
+		reportDegraded('tools', 'module_load_failed', error, { tool: name });
 		return null;
 	}
 }
@@ -449,7 +450,7 @@ function runToolBootHook(name: string, onBoot: () => unknown): (() => void) | nu
 	try {
 		return bootHandleStop(name, onBoot());
 	} catch (error) {
-		reportDegraded('tools', 'boot_hook_failed', error);
+		reportDegraded('tools', 'boot_hook_failed', error, { tool: name });
 		return null;
 	}
 }
@@ -473,7 +474,8 @@ function bootHandleStop(name: string, handle: unknown): (() => void) | null {
 	if (isThenable(handle)) {
 		handle.then(
 			() => undefined,
-			(error: unknown) => reportDegraded('tools', 'async_boot_hook_rejected', error),
+			(error: unknown) =>
+				reportDegraded('tools', 'async_boot_hook_rejected', error, { tool: name }),
 		);
 		console.error(
 			`[tools] ${name}.onBoot returned a promise — onBoot is synchronous by contract (arm and return); its handle is NOT registered, nothing will stop it on shutdown`,

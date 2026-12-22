@@ -64,6 +64,27 @@ function refusal(imported: unknown): string {
 	return '';
 }
 
+/**
+ * Every log line `run` emits, as text: a thrown boot failure is a counted DEGRADATION
+ * (reportDegraded, console.warn), a contract breach a console.error.
+ */
+async function loggedBy(run: (lines: readonly string[]) => Promise<void>): Promise<void> {
+	const lines: string[] = [];
+	const { error, warn } = console;
+	const take = (...args: unknown[]) =>
+		void lines.push(
+			args.map((arg) => (typeof arg === 'string' ? arg : Bun.inspect(arg))).join(' '),
+		);
+	console.error = take;
+	console.warn = take;
+	try {
+		await run(lines);
+	} finally {
+		console.error = error;
+		console.warn = warn;
+	}
+}
+
 describe('A. the loader refuses unsafe routes', () => {
 	test('a well-formed route and onBoot are accepted (control)', () => {
 		expect(
@@ -260,20 +281,22 @@ describe('C. the real registry', () => {
 		victimModule.onBoot = () => {
 			throw new Error('zz boot failure');
 		};
-		const errors: unknown[] = [];
-		const originalError = console.error;
-		console.error = (...args: unknown[]) => void errors.push(args);
 		try {
-			const stops = await startToolBootHooks();
-			expect(booted).toBe(1);
-			expect(stops.length).toBe(
-				[...registry.values()].filter((loaded) => loaded.module.onBoot !== undefined).length - 1,
-			);
-			for (const stop of stops) stop();
-			expect(stopped).toBe(1);
-			expect(String(errors[0])).toContain(`${victimModule.name}.onBoot failed`);
+			await loggedBy(async (lines) => {
+				const stops = await startToolBootHooks();
+				expect(booted).toBe(1);
+				expect(stops.length).toBe(
+					[...registry.values()].filter((loaded) => loaded.module.onBoot !== undefined).length - 1,
+				);
+				for (const stop of stops) stop();
+				expect(stopped).toBe(1);
+				// ONE line says WHICH tool, and carries what it threw
+				const failed = lines.filter((line) => line.includes('what=boot_hook_failed'));
+				expect(failed.length).toBe(1);
+				expect(failed[0]).toContain(`tool=${victimModule.name}`);
+				expect(failed[0]).toContain('zz boot failure');
+			});
 		} finally {
-			console.error = originalError;
 			exporterModule.onBoot = originalBoot;
 			victimModule.onBoot = undefined;
 		}
@@ -296,33 +319,27 @@ describe('C. the real registry', () => {
 				rejectBoot = reject;
 			})) as never;
 		bareModule.onBoot = (() => ({ notStop: true })) as never;
-		const errors: unknown[] = [];
 		const unhandled: unknown[] = [];
 		const onUnhandled = (reason: unknown) => void unhandled.push(reason);
 		process.on('unhandledRejection', onUnhandled);
-		const originalError = console.error;
-		console.error = (...args: unknown[]) => void errors.push(args);
 		try {
-			const stops = await startToolBootHooks();
-			// neither is taken for a handle: only the well-formed hooks' stops come back
-			expect(stops.length).toBe(baseline);
-			for (const stop of stops) stop(); // and no stop throws (a promise has no stop)
-			expect(
-				errors.some((e) => String(e).includes(`${asyncModule.name}.onBoot returned a promise`)),
-			).toBe(true);
-			expect(
-				errors.some((e) =>
-					String(e).includes(`${bareModule.name}.onBoot returned something that is neither`),
-				),
-			).toBe(true);
-			rejectBoot(new Error('zz async boot failure'));
-			await Bun.sleep(5);
-			expect(errors.some((e) => String(e).includes(`${asyncModule.name}.onBoot rejected`))).toBe(
-				true,
-			);
-			expect(unhandled).toEqual([]);
+			await loggedBy(async (lines) => {
+				const said = (text: string) => lines.some((line) => line.includes(text));
+				const stops = await startToolBootHooks();
+				// neither is taken for a handle: only the well-formed hooks' stops come back
+				expect(stops.length).toBe(baseline);
+				for (const stop of stops) stop(); // and no stop throws (a promise has no stop)
+				expect(said(`${asyncModule.name}.onBoot returned a promise`)).toBe(true);
+				expect(said(`${bareModule.name}.onBoot returned something that is neither`)).toBe(true);
+				rejectBoot(new Error('zz async boot failure'));
+				await Bun.sleep(5);
+				const rejected = lines.filter((line) => line.includes('what=async_boot_hook_rejected'));
+				expect(rejected.length).toBe(1);
+				expect(rejected[0]).toContain(`tool=${asyncModule.name}`);
+				expect(rejected[0]).toContain('zz async boot failure');
+				expect(unhandled).toEqual([]);
+			});
 		} finally {
-			console.error = originalError;
 			process.off('unhandledRejection', onUnhandled);
 			asyncModule.onBoot = undefined;
 			bareModule.onBoot = undefined;

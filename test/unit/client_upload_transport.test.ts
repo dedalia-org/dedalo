@@ -27,6 +27,7 @@
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { join } from 'node:path';
+import { ApiError, client_failure } from '../../client/dedalo/core/common/js/api_error.js';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 
 // ISOLATED GATE (test/helpers/isolated_gate.ts): this file substitutes client
@@ -781,15 +782,16 @@ else {
 			files_chunked: ['a.jpg-0.blob', 'a.jpg-1.blob', 'a.jpg-2.blob'],
 			...extra,
 		});
-		const refusal = (code: string) => ({ ok: false, error: { code, retryable: false } });
-		const conflict = (assembled_bytes?: number) => ({
-			ok: false,
-			error: {
+		// data_manager.request's own failure shape: `error` is an ApiError, which is
+		// what request_failed judges — a bare object there is no failure it emits.
+		const failed_with = (fields: Record<string, unknown>) => client_failure(new ApiError(fields));
+		const refusal = (code: string) => failed_with({ code, retryable: false });
+		const conflict = (assembled_bytes?: number) =>
+			failed_with({
 				code: 'media.upload_assembling',
 				retryable: true,
 				...(assembled_bytes === undefined ? {} : { details: { assembled_bytes } }),
-			},
-		});
+			});
 		const done = { ok: true, data: true, file_data: { tmp_name: 'a.jpg', complete: true } };
 
 		/** Answers each join round from `answers` in turn; returns the call log. */
@@ -852,10 +854,11 @@ else {
 		});
 
 		test('any retryable refusal is asked again (a proxy 502 during a restart)', async () => {
-			const bad_gateway = {
-				ok: false,
-				error: { code: 'client.http_status', status: 502, retryable: true },
-			};
+			const bad_gateway = failed_with({
+				code: 'client.http_status',
+				status: 502,
+				retryable: true,
+			});
 			const rounds = answer_rounds([bad_gateway, done]);
 			const clock = fake_clock();
 			try {
@@ -869,7 +872,7 @@ else {
 
 		test('a final refusal is returned at once, not retried (413, rejected content, login)', async () => {
 			for (const failed of [
-				{ ok: false, error: { code: 'client.http_status', status: 413, retryable: false } },
+				failed_with({ code: 'client.http_status', status: 413, retryable: false }),
 				refusal('media.upload_rejected'),
 				refusal('auth.not_logged'),
 			]) {

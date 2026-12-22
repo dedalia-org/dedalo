@@ -142,6 +142,21 @@ export function resolveLegacyAwareDefaultDir(
 	return { dir: legacy, derived };
 }
 
+/**
+ * Whether the media root is the DERIVED default: neither the test seam nor MEDIA_PATH is
+ * set (config.ts decides the root by the same two keys). The boot recorder's question —
+ * asked here, so the raw key is read inside `src/config/` only: a reader outside it sees
+ * the resolved `config.media.rootPath` and nothing else.
+ */
+export function mediaRootIsDerived(): boolean {
+	return !isSet('DEDALO_TEST_MEDIA_ROOT') && !isSet('MEDIA_PATH');
+}
+
+function isSet(key: string): boolean {
+	const value = readEnv(key);
+	return value !== undefined && value !== '';
+}
+
 /** The recorded (sticky) decision; else one derived now, returned as `derived` too. */
 function recordedOrDerived(
 	key: string,

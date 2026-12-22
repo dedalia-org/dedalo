@@ -17,7 +17,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchWidgetRequest } from '../../src/core/area_maintenance/widgets/registry.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
-import type { Principal } from '../../src/core/security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import type { DiffusionJobSpec } from '../../src/diffusion/jobs/queue.ts';
 import {
 	countRunningJobs,
@@ -34,8 +35,12 @@ const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true } 
 const OWNER = 424301;
 const createdJobIds: string[] = [];
 
-function call(action: string, options: Record<string, unknown> = {}) {
-	return dispatchWidgetRequest(ADMIN, { model: 'diffusion_server_control', action }, options);
+/** A widget call as the dispatch makes it: inside the caller's own request scope. */
+function call(action: string, options: Record<string, unknown> = {}, principal: Principal = ADMIN) {
+	const scope = { principal, session: null, requestId: 'zzdsc', clientIp: '' };
+	return runWithRequestContext(scope, () =>
+		dispatchWidgetRequest(principal, { model: 'diffusion_server_control', action }, options),
+	);
 }
 
 /** The DedaloError a widget call rejected with (fails when nothing typed was thrown). */
@@ -100,6 +105,29 @@ describe('diffusion_server_control widget (native engine)', () => {
 		expect(typeof result.config.native).toBe('boolean');
 		expect(typeof result.pending).toBe('number');
 		expect(result.is_admin).toBe(true);
+	});
+
+	test("get_value: is_admin is the CALLER's fact — false for a developer with maintenance access (SEC7-051)", async () => {
+		const { installMaintenancePersonas, removeMaintenancePersonas, MAINTENANCE_PERSONAS } =
+			await import('../helpers/maintenance_persona_fixture.ts');
+		try {
+			await installMaintenancePersonas();
+			const open = await Promise.all(
+				MAINTENANCE_PERSONAS.filter((p) => p.open).map((p) => resolvePrincipal(p.userId)),
+			);
+			const developer = open.find((p) => !p.isGlobalAdmin);
+			const admin = open.find((p) => p.isGlobalAdmin);
+			for (const [caller, isAdmin] of [
+				[developer, false],
+				[admin, true],
+			] as const) {
+				expect(caller).toBeDefined();
+				const body = await call('get_value', {}, caller as Principal);
+				expect((body.data as { is_admin: boolean }).is_admin).toBe(isAdmin);
+			}
+		} finally {
+			await removeMaintenancePersonas();
+		}
 	});
 
 	test('get_value: each job row carries the exact shape the client renders', async () => {
