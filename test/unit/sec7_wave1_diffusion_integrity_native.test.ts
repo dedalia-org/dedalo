@@ -8,7 +8,7 @@
  *     active status, and global-admin status for skip_publication_state_check.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -32,6 +32,10 @@ import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_table
 const REPO_ROOT = join(import.meta.dir, '../..');
 
 describe('SEC7 Wave 1 — diffusion publishing & retraction integrity', () => {
+	beforeAll(async () => {
+		if (DB_READY) await ensureDiffusionScratchTables();
+	});
+
 	test('SEC7-001/004/010: removeOrLedgerDebt executes strictly before writeRows and writeGraphs', () => {
 		const src = readFileSync(join(REPO_ROOT, 'src/diffusion/runner.ts'), 'utf8');
 		const removeIdx = src.indexOf('await removeOrLedgerDebt(session, batch.section, unpublishIds');
@@ -85,7 +89,6 @@ describe('SEC7 Wave 1 — diffusion publishing & retraction integrity', () => {
 	test.if(DB_READY)(
 		'SEC7-051: diffusionControlGetValue reflects isGlobalAdmin, and requeue refuses non-admin & non-admin skip_check owners',
 		async () => {
-			await ensureDiffusionScratchTables();
 			const adminCtx = {
 				principal: { userId: 999_999_941, isGlobalAdmin: true, isDeveloper: false },
 				session: null,
@@ -107,12 +110,12 @@ describe('SEC7 Wave 1 — diffusion publishing & retraction integrity', () => {
 			const ownerUserId = 999_999_942;
 			const enqueued = await enqueueDiffusionJob({
 				ownerUserId,
-				clientProcessId: `process_diffusion_${ownerUserId}_zzsec7w1el_zzsec7w1s`,
+				clientProcessId: `process_diffusion_${ownerUserId}_zzsdwel_zzsdws`,
 				spec: {
-					diffusion_element_tipo: 'zzsec7w1el',
-					section_tipo: 'zzsec7w1s',
+					diffusion_element_tipo: 'zzsdwel',
+					section_tipo: 'zzsdws',
 					type: 'sql',
-					sqo: { section_tipo: ['zzsec7w1s'], limit: 10, offset: 0 },
+					sqo: { section_tipo: ['zzsdws'], limit: 10, offset: 0 },
 					estimated_total: 1,
 					options: { skip_publication_state_check: true },
 				},
