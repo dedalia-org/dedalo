@@ -19,7 +19,7 @@ import type { ApiNotice } from '../../../errors/schema.ts';
 import { reportDegraded } from '../../../errors/swallow.ts';
 import { getMatrixTableFromTipo as tableFromTipo } from '../../../ontology/resolver.ts';
 import { type DataItem, EmissionContext } from '../../../resolve/component_data.ts';
-import type { ProducedData } from '../../../section/read.ts';
+import { type ProducedData, readComponentDataEmission } from '../../../section/read.ts';
 import {
 	type ChangedDataItem,
 	isLangSlicedModel,
@@ -712,7 +712,6 @@ async function tryReadRelationEcho(args: {
 } | null> {
 	const { rqo, source, sectionId, firstAction, savedDataItem } = args;
 	try {
-		const { readComponentDataEmission } = await import('../../../section/read.ts');
 		// The EMISSION variant: its notices ride this envelope (echoNotices).
 		const readEcho = async (echo: Rqo) => {
 			const produced = await readComponentDataEmission(echo);
