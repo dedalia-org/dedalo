@@ -576,7 +576,7 @@ async function hybridCandidates(
 	const facetTipo = groupStorageTipo(group);
 	const [dense, lexical] = await Promise.all([
 		denseSearch(provider.model, queryEmbedding, overFetch, facetTipo, scope),
-		lexicalSearch(query, overFetch, facetTipo, scope),
+		lexicalSearch(query, overFetch, facetTipo, scope, provider.model),
 	]);
 	return fuse([dense.map(hitToCandidate), lexical.map(hitToCandidate)]);
 }

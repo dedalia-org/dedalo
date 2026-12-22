@@ -321,6 +321,14 @@ function attachCredential(model: ExternalServiceModel, url: URL, headers: Header
 	}
 	const value = readOptionalString(key);
 	if (value === undefined || value === '') return; // unset ⇒ an unauthenticated request
+	// SEC7-119: refuse sending scope:'secret' credentials over plaintext http:// or non-default port.
+	if (url.protocol !== 'https:' || (url.port !== '' && url.port !== '443')) {
+		throw new ExternalServiceError({
+			service: model.service,
+			kind: 'blocked_host',
+			detail: `refusing to attach secret credential over ${url.protocol}//${url.host}`,
+		});
+	}
 	const scheme = model.credentialScheme ?? 'bearer';
 	if (scheme === 'bearer') {
 		headers.set('Authorization', `Bearer ${value}`);
@@ -547,6 +555,8 @@ async function attemptWithin(
 	}
 	if (!response.ok) {
 		const asked = retryAfterMs(response, deps.now());
+		// SEC7-120: release unread response stream/socket on non-2xx error.
+		await response.body?.cancel().catch(() => undefined);
 		throw new ExternalServiceError({
 			...coordinates,
 			kind: 'http_status',

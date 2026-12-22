@@ -32,7 +32,9 @@
  * instead of duplicated.
  */
 
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { pinToVettedAddress, type PinnedFetchInit } from '../security/ssrf_guard.ts';
 import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
 import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
@@ -107,6 +109,41 @@ type SidecarAnswer =
  * module's policy, and it PERMITS private hosts behind the named exemption,
  * which is the whole reason this provider exists.
  */
+/**
+ * SEC7-115: resolve DNS asynchronously, vet every returned address (rejecting
+ * metadata/tunnel IPs unconditionally and private IPs unless exempted), and
+ * connect pinned to the vetted IP so DNS rebinding cannot bypass the guard.
+ */
+async function vetLocalAsrTarget(urlString: string): Promise<{
+	pinnedUrl: URL;
+	headers: Headers;
+	init: PinnedFetchInit;
+}> {
+	if (!isSafeLocalAsrUrl(urlString)) {
+		throw new Error('local ASR URL refused by policy');
+	}
+	const target = new URL(urlString);
+	const headers = new Headers();
+	const init: PinnedFetchInit = { redirect: 'error' };
+	const rawHost = target.hostname.replace(/^\[|\]$/g, '');
+	if (isIP(rawHost) === 0) {
+		const resolved = await dnsLookup(rawHost, { all: true, verbatim: true });
+		if (resolved.length === 0) {
+			throw new Error(`local ASR hostname '${rawHost}' resolved to no addresses`);
+		}
+		for (const entry of resolved) {
+			if (isForbiddenAsrHost(entry.address)) {
+				throw new Error('local ASR hostname resolved to a forbidden metadata/tunnel address');
+			}
+			if (isInternalAsrHost(entry.address) && !privateTranscriberHostsAllowed()) {
+				throw new Error('local ASR hostname resolved to a private address without exemption');
+			}
+		}
+		pinToVettedAddress(target, resolved[0]!.address, headers, init);
+	}
+	return { pinnedUrl: target, headers, init };
+}
+
 async function sidecarJson(
 	url: string,
 	init: RequestInit,
@@ -114,7 +151,22 @@ async function sidecarJson(
 	maxBytes: number,
 ): Promise<SidecarAnswer> {
 	try {
-		const text = await fetchBoundedText(url, { init, timeoutMs, maxBytes });
+		const vetted = await vetLocalAsrTarget(url);
+		const mergedHeaders = new Headers(init.headers);
+		vetted.headers.forEach((value, key) => {
+			mergedHeaders.set(key, value);
+		});
+		const mergedInit: RequestInit = {
+			...init,
+			headers: mergedHeaders,
+			redirect: 'error',
+			...(vetted.init.tls ? { tls: vetted.init.tls } : {}),
+		};
+		const text = await fetchBoundedText(vetted.pinnedUrl.toString(), {
+			init: mergedInit,
+			timeoutMs,
+			maxBytes,
+		});
 		return { kind: 'body', body: JSON.parse(text) };
 	} catch (error) {
 		// The HTTP status when there was one, so a caller can tell "this job is

@@ -314,10 +314,17 @@ export async function lexicalSearch(
 	limit: number,
 	componentTipo?: string,
 	sectionTipos?: readonly string[],
+	model?: string,
 ): Promise<RagHit[]> {
 	const params: (string | number)[] = [query];
 	let where = `to_tsvector('simple', f_unaccent(COALESCE(source_text, '')))
 			@@ plainto_tsquery('simple', f_unaccent($1))`;
+	// SEC7-122: scope text-modality lexical search to the active embedding model partition,
+	// while preserving cross-modality image context rows (WC-2026-11-28-rag-image-context-acl).
+	if (model !== undefined) {
+		params.push(model);
+		where += ` AND (model = $${params.length} OR modality <> 'text')`;
+	}
 	if (componentTipo !== undefined) {
 		params.push(componentTipo);
 		where += ` AND component_tipo = $${params.length}`;
@@ -794,11 +801,17 @@ export function buildQueryDense(
 export async function lexicalQuery(
 	query: string,
 	limit: number,
-	filters: { sectionTipos?: string[]; modality?: string } = {},
+	filters: { sectionTipos?: string[]; modality?: string; model?: string } = {},
 ): Promise<Candidate[]> {
 	const params: (string | number)[] = [query];
 	let where = `to_tsvector('simple', f_unaccent(COALESCE(source_text, ''))) @@ plainto_tsquery('simple', f_unaccent($1))`;
 	let next = 2;
+	// SEC7-122: scope lexical object retrieval to the active model partition when provided.
+	if (filters.model) {
+		where += ` AND model = $${next}`;
+		params.push(filters.model);
+		next++;
+	}
 	if (filters.modality) {
 		where += ` AND modality = $${next}`;
 		params.push(filters.modality);

@@ -1009,6 +1009,11 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				sectionTipos: scope,
 			});
 			if (hits.length === 0) {
+				// SEC7-128: only global admins receive the global partition empty_index status;
+				// non-admins get uniform empty results to avoid a cross-project vector-existence oracle.
+				if (!principal.isGlobalAdmin && scope.length === 0) {
+					return envelope({ model, scope, results: [], warnings: [] }, context.requestId);
+				}
 				// DISTINCT from "no matches": the ANN returns the nearest rows whatever
 				// their distance, so an empty answer means the partition it searched holds
 				// no vectors at all. A curator must never read this as "nothing like it".

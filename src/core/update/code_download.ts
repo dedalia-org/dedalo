@@ -121,28 +121,56 @@ export async function downloadReleaseArchive(options: {
 		});
 		const reader = servableBodyOrRefuse(remote, options.url).getReader();
 		const sink = createWriteStream(options.targetPath);
+		// SEC7-118: track sink errors, clear chunk stall timer in finally, and cancel reader on exit/error.
+		let sinkError: unknown = null;
+		sink.on('error', (err) => {
+			sinkError = err;
+		});
 		let total = 0;
+		let completed = false;
 		try {
 			for (;;) {
-				const chunk = await Promise.race([
-					reader.read(),
-					new Promise<never>((_, reject) =>
-						setTimeout(() => reject(new Error('download stalled')), CODE_DOWNLOAD_STALL_TIMEOUT_MS),
-					),
-				]);
-				if (chunk.done) break;
+				let stallTimer: ReturnType<typeof setTimeout> | undefined;
+				let chunk: Awaited<ReturnType<typeof reader.read>>;
+				try {
+					chunk = await Promise.race([
+						reader.read(),
+						new Promise<never>((_, reject) => {
+							stallTimer = setTimeout(
+								() => reject(new Error('download stalled')),
+								CODE_DOWNLOAD_STALL_TIMEOUT_MS,
+							);
+						}),
+					]);
+				} finally {
+					if (stallTimer !== undefined) clearTimeout(stallTimer);
+				}
+				if (sinkError !== null) throw sinkError;
+				if (chunk.done) {
+					completed = true;
+					break;
+				}
 				total += chunk.value.byteLength;
 				if (total > MAX_CODE_ARCHIVE_BYTES) {
 					refuseUpdate('update.refused', 'Error. Release archive exceeds the size cap');
 				}
 				if (!sink.write(chunk.value)) {
-					await new Promise<void>((resolveDrain) => sink.once('drain', () => resolveDrain()));
+					await new Promise<void>((resolveDrain, rejectDrain) => {
+						const onErr = (err: unknown) => rejectDrain(err);
+						sink.once('error', onErr);
+						sink.once('drain', () => {
+							sink.off('error', onErr);
+							resolveDrain();
+						});
+					});
 				}
 			}
 		} finally {
+			if (!completed) await reader.cancel().catch(() => undefined);
 			await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
 			reader.releaseLock();
 		}
+		if (sinkError !== null) throw sinkError;
 		if (total === 0) {
 			rmSync(options.targetPath, { force: true });
 			refuseUpdate('update.failed', 'Error. empty data');

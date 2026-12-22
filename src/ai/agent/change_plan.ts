@@ -412,9 +412,15 @@ export async function validateChangePlan(
 			});
 		}
 
-		// Resolve + STAMP field labels to tipos, so what the human confirms is
-		// the exact component the apply will touch (never re-guessed later).
+		// SEC7-125: verify section read grant before resolving field labels.
 		if (typeof op.args.field === 'string') {
+			const { getPermissions } = await import('../../core/security/permissions.ts');
+			if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+				throw new DedaloError('perm.out_of_scope', {
+					coordinates: { section_tipo: sectionTipo },
+					extend: { op_id: op.op_id },
+				});
+			}
 			op.args.field = await resolveFieldReference(sectionTipo, op.args.field);
 		}
 

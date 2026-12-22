@@ -269,7 +269,13 @@ export async function runAsk(req: AskRequest, deps: AskDeps): Promise<AskResult>
 			break;
 		}
 		if (deps.contributorEgress !== undefined) {
-			for (const contributor of passage.contributors ?? []) {
+			const contributors = passage.contributors ?? [];
+			// SEC7-123: fail closed on rag: group chunks carrying an empty contributor list.
+			if (passage.component_tipo.startsWith('rag:') && contributors.length === 0) {
+				hasRestricted = true;
+				break;
+			}
+			for (const contributor of contributors) {
 				if (contributor === passage.section_tipo) continue; // host already checked
 				if ((await deps.contributorEgress(contributor)) === 'restricted') {
 					hasRestricted = true;

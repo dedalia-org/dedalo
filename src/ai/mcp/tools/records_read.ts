@@ -208,11 +208,17 @@ export async function readSectionRecord(
  * ACL applies — but the tool still validates the identifier at the chokepoint.
  */
 export async function describeOntologyNode(
-	_principal: Principal,
+	principal: Principal,
 	input: { tipo: string },
 ): Promise<{ tipo: string; model: string | null }> {
 	const tipo = assertValidTipo(input.tipo, 'mcp.describe.tipo');
 	const model = await getModelByTipo(tipo);
+	// SEC7-124: gate ontology introspection on read grants (never leak unauthorized or internal nodes).
+	if (model === null) return { tipo, model: null };
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
+	if ((await getPermissions(principal, tipo, tipo)) < 1) {
+		return { tipo, model: null };
+	}
 	return { tipo, model };
 }
 

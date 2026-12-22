@@ -595,6 +595,7 @@ DEDALO_RAG_EMBEDDING_ENDPOINT="http://127.0.0.1:8085"
 		type: 'string',
 		scope: 'operator',
 		default: 'address',
+		choices: ['address', 'external'],
 		heading: 'Declaring an embedding service external',
 		typeLabel: 'string',
 		doc: `Whether the embedding service counts as outside your premises. With the default
@@ -738,6 +739,7 @@ DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS=oh1,rsc45
 		type: 'string',
 		scope: 'operator',
 		default: 'address',
+		choices: ['address', 'external'],
 		heading: 'Declaring the answering model external',
 		typeLabel: 'string',
 		doc: `Whether the language model that writes grounded answers (\`DEDALO_RAG_LLM_ENDPOINT\`)

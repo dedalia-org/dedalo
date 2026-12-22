@@ -229,6 +229,14 @@ export async function uploadMedia(
 	job_id?: unknown;
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
+	// SEC7-125: verify section read grant before resolving field labels.
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.out_of_scope', {
+			message: `Section is out of the user scope (${sectionTipo})`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
 	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
 	// THE WRITE DOOR (closure Step 3): the section floor, the dd128-aware pair,
 	// the record scope — the raw section-less getPermissions this door used to
@@ -379,6 +387,14 @@ export async function getMediaInfo(
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
 	const sectionId = Math.floor(input.section_id);
+	// SEC7-125: verify section read grant before resolving field labels.
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.out_of_scope', {
+			message: `Section is out of the user scope (${sectionTipo})`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
 	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
 	const { authorizeComponentRead } = await import('../../../core/security/read_door.ts');
 	await authorizeComponentRead(

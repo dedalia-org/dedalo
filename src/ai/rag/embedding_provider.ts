@@ -191,7 +191,10 @@ function sidecarFromEnv(endpoint: string): SidecarEmbeddingProvider {
 	return new SidecarEmbeddingProvider({
 		endpoint,
 		model,
-		declaredExternal: String(readString('DEDALO_RAG_EMBEDDING_EGRESS') ?? '').trim() === 'external',
+		declaredExternal:
+			String(readString('DEDALO_RAG_EMBEDDING_EGRESS') ?? '')
+				.trim()
+				.toLowerCase() === 'external',
 		maxBatch: Number.isFinite(batch) && batch > 0 ? Math.trunc(batch) : undefined,
 		timeoutMs:
 			Number.isFinite(timeoutSeconds) && timeoutSeconds > 0

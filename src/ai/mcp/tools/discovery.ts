@@ -269,15 +269,31 @@ export async function describeSection(
 	label: string | null;
 	fields: SectionMapField[];
 }> {
-	const sectionTipo = await resolveSectionReference(input.section);
-	if ((await getModelByTipo(sectionTipo)) !== 'section') {
-		throw new DedaloError('resource.not_found', {
-			publicMessage: `'${sectionTipo}' is not a section.`,
-		});
-	}
 	const { getPermissions } = await import('../../../core/security/permissions.ts');
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		// Same shape as an unknown section — existence is never confirmed.
+	// SEC7-125: restrict candidate resolution to readable sections and unify non-section/unauthorized errors.
+	const candidates = await resolveSectionCandidates(input.section);
+	const readable: typeof candidates = [];
+	for (const candidate of candidates) {
+		if ((await getPermissions(principal, candidate.tipo, candidate.tipo)) >= 1) {
+			readable.push(candidate);
+		}
+	}
+	const sectionTipo =
+		readable.length === 1
+			? (readable[0] as LabelCandidate).tipo
+			: readable.length === 0
+				? (() => {
+						throw new DedaloError('resource.not_found', {
+							publicMessage: `No section matches '${input.section}'.`,
+						});
+					})()
+				: (() => {
+						throw new DedaloError('mcp.label_ambiguous', {
+							publicMessage: `Section '${input.section}' is ambiguous.`,
+							extend: { candidates: readable.slice(0, 10) },
+						});
+					})();
+	if ((await getModelByTipo(sectionTipo)) !== 'section') {
 		throw new DedaloError('resource.not_found', {
 			publicMessage: `No section matches '${input.section}'.`,
 		});
@@ -314,25 +330,34 @@ export async function describeSection(
  * the model chooses and then uses the tipo.
  */
 export async function resolveOntologyName(
-	_principal: Principal,
+	principal: Principal,
 	input: { name: string; section_tipo?: string },
 ): Promise<{ candidates: (LabelCandidate & { model?: string | null })[] }> {
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
 	if (input.section_tipo !== undefined) {
 		const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.resolve.section_tipo');
+		// SEC7-124: require read grant on the section and filter returned field candidates.
+		if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+			return { candidates: [] };
+		}
 		const nodes = await sectionFieldNodes(sectionTipo);
 		const candidates = resolveFieldCandidates(input.name, nodes);
-		const withModels = await Promise.all(
-			candidates.slice(0, 10).map(async (candidate) => ({
-				...candidate,
-				model: await getModelByTipo(candidate.tipo),
-			})),
-		);
-		return { candidates: withModels };
+		const permitted: (LabelCandidate & { model?: string | null })[] = [];
+		for (const candidate of candidates) {
+			if ((await getPermissions(principal, sectionTipo, candidate.tipo)) < 1) continue;
+			permitted.push({ ...candidate, model: await getModelByTipo(candidate.tipo) });
+			if (permitted.length >= 10) break;
+		}
+		return { candidates: permitted };
 	}
 	const candidates = await resolveSectionCandidates(input.name);
-	return {
-		candidates: candidates.slice(0, 10).map((candidate) => ({ ...candidate, model: 'section' })),
-	};
+	const permitted: (LabelCandidate & { model?: string | null })[] = [];
+	for (const candidate of candidates) {
+		if ((await getPermissions(principal, candidate.tipo, candidate.tipo)) < 1) continue;
+		permitted.push({ ...candidate, model: 'section' });
+		if (permitted.length >= 10) break;
+	}
+	return { candidates: permitted };
 }
 
 /**
@@ -343,7 +368,7 @@ export async function resolveOntologyName(
  * not deep in the SQL assembler.
  */
 export async function resolvePath(
-	_principal: Principal,
+	principal: Principal,
 	input: { path: string[] },
 ): Promise<{ path: { section_tipo: string; component_tipo: string }[] }> {
 	if (input.path.length < 2) {
@@ -351,20 +376,36 @@ export async function resolvePath(
 			publicMessage: 'A path needs at least [section, field].',
 		});
 	}
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
 	const steps: { section_tipo: string; component_tipo: string }[] = [];
 	let sectionTipo = await resolveSectionReference(input.path[0] as string);
+	// SEC7-124: enforce section read grant before traversing fields or target sections.
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('resource.not_found', {
+			publicMessage: `No section matches '${input.path[0]}'.`,
+		});
+	}
 	let index = 1;
 	while (index < input.path.length) {
 		const fieldReference = input.path[index] as string;
 		const nodes = await sectionFieldNodes(sectionTipo);
 		const candidates = resolveFieldCandidates(fieldReference, nodes);
-		const picked = pickUnambiguous(candidates);
+		const readableCandidates: typeof candidates = [];
+		for (const candidate of candidates) {
+			if ((await getPermissions(principal, sectionTipo, candidate.tipo)) >= 1) {
+				readableCandidates.push(candidate);
+			}
+		}
+		const picked = pickUnambiguous(readableCandidates);
 		if (picked === null) {
 			throw new DedaloError(
-				candidates.length === 0 ? 'resource.not_found' : 'mcp.label_ambiguous',
+				readableCandidates.length === 0 ? 'resource.not_found' : 'mcp.label_ambiguous',
 				{
-					publicMessage: `Field '${fieldReference}' of section '${sectionTipo}' ${candidates.length === 0 ? 'does not exist' : 'is ambiguous'}.`,
-					extend: candidates.length === 0 ? undefined : { candidates: candidates.slice(0, 10) },
+					publicMessage: `Field '${fieldReference}' of section '${sectionTipo}' ${readableCandidates.length === 0 ? 'does not exist' : 'is ambiguous'}.`,
+					extend:
+						readableCandidates.length === 0
+							? undefined
+							: { candidates: readableCandidates.slice(0, 10) },
 				},
 			);
 		}
@@ -376,10 +417,15 @@ export async function resolvePath(
 		// the next section.
 		const nextReference = input.path[index] as string;
 		const nextSection = await resolveSectionReference(nextReference);
+		if ((await getPermissions(principal, nextSection, nextSection)) < 1) {
+			throw new DedaloError('resource.not_found', {
+				publicMessage: `No section matches '${nextReference}'.`,
+			});
+		}
 		const targets = await linkTargetSections(componentTipo, sectionTipo, currentDataLang());
 		if (!targets.includes(nextSection)) {
 			throw new DedaloError('request.invalid', {
-				publicMessage: `Field '${componentTipo}' does not link to section '${nextSection}' (targets: ${targets.join(', ') || 'none'}).`,
+				publicMessage: `Field '${componentTipo}' does not link to section '${nextSection}'.`,
 			});
 		}
 		sectionTipo = nextSection;

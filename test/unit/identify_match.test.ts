@@ -586,7 +586,8 @@ describe('findMatches — access control', () => {
 			filterAccessible: allowOnly(1), // everything hidden
 		});
 		expect(report.results).toEqual([]);
-		expect(report.moreAvailable).toBe(true);
+		// SEC7-129: moreAvailable is computed AFTER ACL filtering so it never leaks ungranted pool size.
+		expect(report.moreAvailable).toBe(false);
 	});
 });
 

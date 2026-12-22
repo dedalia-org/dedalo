@@ -216,8 +216,25 @@ function literalItem(value: unknown): Record<string, unknown> {
  * too — a user may only wire records they can reach (the search would never have
  * shown them the target).
  */
-async function linkValue(principal: Principal, value: unknown): Promise<LinkTarget> {
+async function linkValue(
+	principal: Principal,
+	sectionTipo: string,
+	slice: FieldSlice,
+	value: unknown,
+): Promise<LinkTarget> {
 	const locator = conformLocatorValue(value);
+	// SEC7-121: verify the target section is allowed by the link component's declared targets
+	// BEFORE checking record existence/scope (prevents 1-bit off-target existence oracle).
+	const { resolveCallerTargets, isTargetAllowed } = await import(
+		'../../../core/relations/picker_constraint.ts'
+	);
+	const targets = await resolveCallerTargets(slice.fieldTipo, sectionTipo);
+	if (targets.length > 0 && !(await isTargetAllowed(targets, locator.section_tipo))) {
+		throw new DedaloError('relation.insert_refused', {
+			message: `Target section '${locator.section_tipo}' is not allowed for '${slice.fieldTipo}'`,
+			coordinates: { reason: 'off_target', component_tipo: slice.fieldTipo },
+		});
+	}
 	await assertTargetReachable(principal, locator.section_tipo, locator.section_id);
 	return locator;
 }
@@ -225,10 +242,13 @@ async function linkValue(principal: Principal, value: unknown): Promise<LinkTarg
 /** The change that ADDS `value` to the slice. */
 async function appendChange(
 	principal: Principal,
+	sectionTipo: string,
 	slice: FieldSlice,
 	value: unknown,
 ): Promise<FieldChange> {
-	const added = isLinkField(slice) ? await linkValue(principal, value) : literalItem(value);
+	const added = isLinkField(slice)
+		? await linkValue(principal, sectionTipo, slice, value)
+		: literalItem(value);
 	return { action: 'insert', id: null, value: added };
 }
 
@@ -244,7 +264,11 @@ async function replaceChange(
 	value: unknown,
 ): Promise<FieldChange> {
 	if (isLinkField(slice)) {
-		return { action: 'set_data', id: null, value: [await linkValue(principal, value)] };
+		return {
+			action: 'set_data',
+			id: null,
+			value: [await linkValue(principal, record.sectionTipo, slice, value)],
+		};
 	}
 	const item = literalItem(value);
 	const existing = await sliceItem(record, slice);
@@ -321,6 +345,14 @@ export async function setField(
 	},
 ): Promise<{ section_tipo: string; section_id: number; tipo: string; data: unknown }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.set_field.section_tipo');
+	// SEC7-125: verify section read grant before resolving field labels.
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.denied', {
+			message: `Section is out of the user scope (${sectionTipo})`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
 	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
 	const { sectionId } = await authorizeWrite(
 		principal,
@@ -332,7 +364,7 @@ export async function setField(
 	const change =
 		input.mode === 'replace'
 			? await replaceChange(principal, record, slice, input.value)
-			: await appendChange(principal, slice, input.value);
+			: await appendChange(principal, sectionTipo, slice, input.value);
 	chargeSaves([[input.value]]);
 	const data = await saveField(principal, record, slice, [change]);
 	return { section_tipo: sectionTipo, section_id: sectionId, tipo: fieldTipo, data };
@@ -502,6 +534,13 @@ async function planFills(
 ): Promise<FieldFill[]> {
 	const tipos = new Map<string, string>(); // a reference is resolved and authorized once
 	const fills = new Map<string, FieldFill>();
+	const { getPermissions } = await import('../../../core/security/permissions.ts');
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.denied', {
+			message: `Section is out of the user scope (${sectionTipo})`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
 	for (const rule of rules) {
 		let fieldTipo = tipos.get(rule.field);
 		if (fieldTipo === undefined) {
@@ -535,7 +574,8 @@ async function appendFill(
 		'mcp.set_field',
 	);
 	const changes: FieldChange[] = [];
-	for (const value of fill.values) changes.push(await appendChange(principal, fill, value));
+	for (const value of fill.values)
+		changes.push(await appendChange(principal, sectionTipo, fill, value));
 	await saveField(principal, { sectionTipo, sectionId }, fill, changes);
 }
 
