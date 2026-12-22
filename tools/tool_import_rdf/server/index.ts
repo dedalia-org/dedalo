@@ -25,6 +25,7 @@
  */
 
 import { trimEndChars } from '../../../src/config/linear_text.ts';
+import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import {
 	type ApiErrorBody,
 	DedaloError,
@@ -460,6 +461,12 @@ async function getRdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const values = rdfValues(ctx.options);
 	const caller = rdfCaller(ctx.options);
 	await assertLocatorWrite(ctx, caller.section_tipo);
+	// SEC7-152: enforce record-scope write authorization on caller.section_id BEFORE any outbound IRI fetch or lock.
+	await authorizeRecordAccess(
+		ctx.principal,
+		{ section_tipo: caller.section_tipo, section_id: caller.section_id },
+		{ door: 'tool_import_rdf.get_rdf_data', mode: 'write', level: 2, sectionFloor: 2 },
+	);
 	const ontologyTipo = await rdfOntologyTipo(ctx.options);
 	// `errors` is the PER-URI refusal list: payload, not a wire failure — so it
 	// rides inside `data`, one `{uri, error}` per URI, `error` the same body a

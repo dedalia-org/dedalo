@@ -477,8 +477,15 @@ export async function automaticTranscription(
 
 	const sourceLang = String(o.source_lang ?? '');
 	const engine = String(o.transcriber_engine ?? 'babel_transcriber');
-	const quality = String(o.transcriber_quality ?? '');
-	if (sourceLang === '' || quality === '') {
+	// SEC7-157: require strict bounded string for transcriber_quality.
+	if (typeof o.transcriber_quality !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(o.transcriber_quality)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage:
+				'Invalid or missing transcriber_quality (expected 1-128 safe identifier characters)',
+		});
+	}
+	const quality = o.transcriber_quality;
+	if (sourceLang === '') {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage:
 				'Missing required parameters: source_lang, transcriber_quality, media_ddo, transcription_ddo',
@@ -852,9 +859,13 @@ export async function checkServerTranscriberStatus(
 		});
 	}
 	if (typeof result === 'object' && (result as { ok?: unknown }).ok === false) {
+		const rawMsg = (result as { msg?: unknown }).msg;
+		if (typeof rawMsg === 'string' && rawMsg !== '') {
+			console.warn(`[tool_transcription] status failure for engine=${engine}: ${rawMsg}`);
+		}
 		throw new DedaloError('tool.dependency_unavailable', {
 			coordinates: { engine },
-			message: String((result as { msg?: unknown }).msg ?? 'transcriber request failed'),
+			message: 'Transcriber request failed',
 		});
 	}
 	// …AND SO DOES A POLL THAT NEVER REACHED THE BOX. The background completion
@@ -866,9 +877,13 @@ export async function checkServerTranscriberStatus(
 	// timer with no ceiling and painted 'Processing' for the rest of the session,
 	// while nothing anywhere said the transcriber was unreachable.
 	if (typeof result === 'object' && (result as { unreachable?: unknown }).unreachable === true) {
+		const rawMsg = (result as { msg?: unknown }).msg;
+		if (typeof rawMsg === 'string' && rawMsg !== '') {
+			console.warn(`[tool_transcription] status unreachable for engine=${engine}: ${rawMsg}`);
+		}
 		throw new DedaloError('tool.dependency_unavailable', {
 			coordinates: { engine },
-			message: String((result as { msg?: unknown }).msg ?? 'the transcriber did not answer'),
+			message: 'The transcriber did not answer',
 		});
 	}
 
@@ -876,10 +891,11 @@ export async function checkServerTranscriberStatus(
 	// the whole transcript — never rides the client poll. WC-007: the legacy
 	// body's success msg is dropped — `ok` IS the success.
 	const { status, msg } = result as { status?: unknown; msg?: unknown };
-	return ok(
-		{ status: status ?? null, ...(typeof msg === 'string' ? { msg } : {}) },
-		{ requestId: toolRequestId(ctx) },
-	);
+	// SEC7-156: log upstream ASR diagnostic msg server-side; never relay raw upstream text/pid to client.
+	if (typeof msg === 'string' && msg !== '') {
+		console.warn(`[tool_transcription] status detail for engine=${engine}: ${msg}`);
+	}
+	return ok({ status: status ?? null }, { requestId: toolRequestId(ctx) });
 }
 
 /**
@@ -1770,7 +1786,12 @@ function planRepair(
 
 /** Delete one file and drop the manifest's (now stale) claim about it. */
 function discardFile(store: string, model: string, file: string): void {
-	const path = join(store, model, file);
+	// SEC7-155: confine model repair delete via resolveStoreTarget.
+	const path = resolveStoreTarget(model, file, store);
+	if (path === null) {
+		console.warn(`[tool_transcription] refusing to discard unconfined model path: ${model}/${file}`);
+		return;
+	}
 	try {
 		if (existsSync(path)) rmSync(path);
 	} catch (error) {

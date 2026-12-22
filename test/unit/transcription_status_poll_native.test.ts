@@ -98,7 +98,8 @@ describe('pollTranscriptionCompletion — the provider follows the ENGINE', () =
 		const savedSegments: TranscriptionSegment[][] = [];
 		const outcome = await pollTranscriptionCompletion(
 			{
-				status: { ...BASE, engine: LOCAL_ASR_ENGINE, pid: 'job-7' },
+				// Use a public IP literal so Wave S3-7's DNS pinning guard doesn't fail on fictional DNS.
+				status: { ...BASE, uri: 'https://93.184.216.34/api', engine: LOCAL_ASR_ENGINE, pid: 'job-7' },
 				lang: 'lg-spa',
 				transcriptionDdo: { component_tipo: 'test17', section_tipo: 'test3', section_id: 1 },
 				userId: 16,
@@ -113,7 +114,7 @@ describe('pollTranscriptionCompletion — the provider follows the ENGINE', () =
 		);
 
 		expect(outcome.ok).toBe(true);
-		expect(seen).toEqual([{ url: 'https://asr.example.org/api/jobs/job-7', method: 'GET' }]);
+		expect(seen).toEqual([{ url: 'https://93.184.216.34/api/jobs/job-7', method: 'GET' }]);
 		expect(savedSegments).toEqual([[{ start: 0, end: 1.5, text: 'hola' }]]);
 	});
 

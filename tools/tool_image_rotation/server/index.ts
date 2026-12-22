@@ -38,13 +38,54 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 		// language's on a translatable image (RCZ-139) — the requested language's retouch
 		// was skipped while its derived tiers rotated, so the next rebuild undid it.
 		const entries = getFilesInfoCore(spec, identity, pathOpts);
+		const degrees = Number(ctx.options.rotation_degrees ?? 0);
+		if (!Number.isFinite(degrees)) {
+			throw new DedaloError('request.invalid_options', {
+				publicMessage: 'rotation_degrees must be a finite number',
+			});
+		}
+		const rawBg =
+			ctx.options.alpha === true
+				? undefined
+				: typeof ctx.options.background_color === 'string' && ctx.options.background_color !== ''
+					? ctx.options.background_color
+					: undefined;
+		// SEC7-153: strict allowlist on ImageMagick -background value (blocks %[fx:...], @file).
+		if (
+			rawBg !== undefined &&
+			!/^#[0-9a-fA-F]{3,8}$|^(?:none|transparent|white|black)$/i.test(rawBg)
+		) {
+			throw new DedaloError('request.invalid_options', {
+				publicMessage: 'background_color must be a hex color or none/transparent/white/black',
+			});
+		}
+		const rawCrop =
+			(ctx.options.crop_area as { x: number; y: number; width: number; height: number } | null) ??
+			null;
+		if (rawCrop !== null) {
+			const validCrop =
+				typeof rawCrop === 'object' &&
+				Number.isFinite(Number(rawCrop.x)) &&
+				Number(rawCrop.x) >= 0 &&
+				Number.isFinite(Number(rawCrop.y)) &&
+				Number(rawCrop.y) >= 0 &&
+				Number.isFinite(Number(rawCrop.width)) &&
+				Number(rawCrop.width) > 0 &&
+				Number.isFinite(Number(rawCrop.height)) &&
+				Number(rawCrop.height) > 0;
+			if (!validCrop) {
+				throw new DedaloError('request.invalid_options', {
+					publicMessage: 'crop_area requires finite non-negative x/y and positive width/height',
+				});
+			}
+		}
 		const result = await applyRotationCore(
 			spec,
 			identity,
 			pathOpts,
 			entries as RotationTargetEntry[],
 			{
-				degrees: Number(ctx.options.rotation_degrees ?? 0),
+				degrees,
 				mode: ctx.options.rotation_mode === 'default' ? 'default' : 'expanded',
 				// THE CLIENT'S 'Transparent' CHECKBOX IS WHAT DECIDES (2026-08-07).
 				// It has always been sent (`alpha`) and was READ NOWHERE — the same
@@ -59,15 +100,8 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 				//    trap backgroundForTarget documents;
 				//  - unticked → the picker's colour for every file: the operator chose a
 				//    solid fill and can see it in the preview.
-				background:
-					ctx.options.alpha === true
-						? undefined
-						: typeof ctx.options.background_color === 'string'
-							? ctx.options.background_color
-							: undefined,
-				cropArea:
-					(ctx.options.crop_area as { x: number; y: number; width: number; height: number }) ??
-					null,
+				background: rawBg,
+				cropArea: rawCrop,
 				// the actor of the 'NEW VERSION' row a rewritten master tier gets (RCX-098)
 				audit: { userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
 			},

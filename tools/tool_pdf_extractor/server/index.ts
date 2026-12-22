@@ -46,10 +46,23 @@ async function getPdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 			coordinates: { model: spec.model },
 		});
 	}
+	// SEC7-153: validate page_in/page_out as positive integers before passing to Poppler.
+	const pageIn = ctx.options.page_in != null ? Number(ctx.options.page_in) : null;
+	const pageOut = ctx.options.page_out != null ? Number(ctx.options.page_out) : null;
+	if (pageIn !== null && (!Number.isInteger(pageIn) || pageIn < 1)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'page_in must be a positive integer',
+		});
+	}
+	if (pageOut !== null && (!Number.isInteger(pageOut) || pageOut < 1)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'page_out must be a positive integer',
+		});
+	}
 	const text = await extractPdfCore(spec, identity, pathOpts, {
 		method: request.method,
-		pageIn: ctx.options.page_in != null ? Number(ctx.options.page_in) : null,
-		pageOut: ctx.options.page_out != null ? Number(ctx.options.page_out) : null,
+		pageIn,
+		pageOut,
 	});
 	// {value, render_class}: the text method verbatim, the html method shaped
 	// and sanitized here (pdf_payload.ts). Nothing is entity-encoded and the

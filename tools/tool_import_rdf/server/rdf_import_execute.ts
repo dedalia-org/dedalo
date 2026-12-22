@@ -1579,14 +1579,19 @@ async function applyIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<vo
 	}
 	const from = writableTarget(run, op.target, op.component_tipo);
 	if (from === null) return;
+	// SEC7-152: enforce caller-field write authorization BEFORE probing linkedIntermediate().
+	// Keep createRefusal AFTER linkedIntermediate() so owner decision (i) still binds an
+	// already-linked intermediate when the actor can write the caller's tree picker.
+	const writeRefused = await writeRefusal(run.principal, from, op.component_tipo);
+	if (writeRefused !== null) return skip(run, op.component_tipo, writeRefused, from);
 	const found = await linkedIntermediate(run, from, op);
 	if (found !== null) {
 		const record = { section_tipo: op.intermediate_section_tipo, section_id: found, born: false };
 		bindRef(run, keyName(op.key), record);
 		return;
 	}
-	const refused = await intermediateRefusal(run, from, op);
-	if (refused !== null) return skip(run, op.component_tipo, refused, from);
+	const createRefused = await createRefusal(run.principal, op.intermediate_section_tipo, null);
+	if (createRefused !== null) return skip(run, op.component_tipo, createRefused, from);
 	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
 }
 

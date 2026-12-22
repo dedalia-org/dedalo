@@ -53,8 +53,22 @@ export function buildExtractArgv(source: string, options: PdfExtractOptions): st
 	const engine =
 		options.method === 'html' ? config.media.binaries.pdftohtml : config.media.binaries.pdftotext;
 	const argv: string[] = [engine, '-enc', 'UTF-8'];
-	if (options.pageIn != null) argv.push('-f', String(options.pageIn));
-	if (options.pageOut != null) argv.push('-l', String(options.pageOut));
+	if (options.pageIn != null) {
+		if (!Number.isInteger(options.pageIn) || options.pageIn < 1) {
+			throw new DedaloError('request.invalid_options', {
+				message: 'buildExtractArgv: pageIn must be a positive integer',
+			});
+		}
+		argv.push('-f', String(options.pageIn));
+	}
+	if (options.pageOut != null) {
+		if (!Number.isInteger(options.pageOut) || options.pageOut < 1) {
+			throw new DedaloError('request.invalid_options', {
+				message: 'buildExtractArgv: pageOut must be a positive integer',
+			});
+		}
+		argv.push('-l', String(options.pageOut));
+	}
 	if (options.method === 'html') {
 		argv.push('-i', '-p', '-noframes', '-stdout', source);
 	} else {

@@ -541,7 +541,9 @@ interface PollStatus {
  */
 function pollTransportStatus(httpStatus: number | null, pid: string): PollStatus {
 	if (httpStatus === 404 || httpStatus === 410) {
-		return { status: 1, msg: `the transcriber no longer has job ${pid}` };
+		// SEC7-156: log sidecar job pid server-side only; never embed raw pid in client msg.
+		console.warn(`[local_asr] sidecar no longer has job ${pid} (HTTP ${httpStatus})`);
+		return { status: 1, msg: 'the transcriber no longer has this job' };
 	}
 	return {
 		status: 2,
@@ -576,7 +578,14 @@ function pollStateStatus(body: {
 			transcription_data: { segments: Array.isArray(body.segments) ? body.segments : [] },
 		};
 	}
-	return { status: 1, msg: body.error ?? `unknown transcriber state: ${String(body.state)}` };
+	// SEC7-156: log raw upstream error server-side; client wire door strips msg.
+	if (body.error) {
+		console.warn(`[local_asr] sidecar job error (state=${String(body.state)}): ${body.error}`);
+	}
+	return {
+		status: 1,
+		msg: body.error ?? 'unknown transcriber state',
+	};
 }
 
 /**

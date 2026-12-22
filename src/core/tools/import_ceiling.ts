@@ -183,12 +183,21 @@ function isScalarEnd(kind: number): boolean {
 	return kind === JsonChar.Delimiter || kind === JsonChar.Close;
 }
 
+/** Maximum JSON nesting depth enforced before JSON.parse (SEC7-150, matches SERVER_REQUEST_MAX_DEPTH). */
+export const JSON_MAX_NESTING_DEPTH = 64;
+
 /** One step per character class; each returns the index the scan resumes at. */
 const JSON_STEPS: readonly ((scan: JsonScan, at: number) => number)[] = [
 	(_scan, at) => at + 1,
 	(scan, at) => {
 		noteValue(scan);
 		scan.depth += 1;
+		if (scan.depth > JSON_MAX_NESTING_DEPTH) {
+			throw new DedaloError('request.invalid_data', {
+				message: `${scan.label}: JSON nesting depth exceeds ${JSON_MAX_NESTING_DEPTH}`,
+				publicMessage: `JSON nesting depth exceeds maximum (${JSON_MAX_NESTING_DEPTH})`,
+			});
+		}
 		return at + 1;
 	},
 	(scan, at) => {
