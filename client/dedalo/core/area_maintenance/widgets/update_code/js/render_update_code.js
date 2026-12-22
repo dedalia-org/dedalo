@@ -9,7 +9,7 @@
 	import {update_process_status} from '../../../../common/js/common.js'
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
-	import {normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
+	import {drain_body, normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
 	import {login} from '../../../../login/js/login.js'
 	import {render_servers_list} from '../../update_ontology/js/render_update_ontology.js'
@@ -2170,7 +2170,11 @@ const follow_image_request = function(self, request, body_response) {
 	const read_health = async () => {
 		try {
 			const health_response = await fetch('/health')
-			return health_response.ok ? ((await health_response.json())?.version ?? null) : null
+			if (!health_response.ok) {
+				drain_body(health_response) // polled: an unread answer stays open per tick
+				return null
+			}
+			return (await health_response.json())?.version ?? null
 		} catch (_error) {
 			return null
 		}

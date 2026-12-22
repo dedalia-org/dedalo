@@ -281,14 +281,19 @@ export const get_content_value = (i, current_value, self) => {
 			content_value.posterframe.src = posterframe_url
 		}
 
+	// the epoch this RENDER belongs to; component_3d.destroy bumps it. Taken here, not
+	// when the build starts: that is the viewport's moment, which can come after the
+	// destroy — the build would then read the bumped epoch as its own and never be stale.
+	const epoch = self.viewer_epoch || 0
+	const stale = () => (self.viewer_epoch || 0)!==epoch
+
 	// init viewer when content_value node is in in browser viewport
 	// Wrapping in `when_in_viewport` defers the heavy Three.js dynamic import until
 	// the element is actually visible, reducing initial page-load cost.
 	const load_viewer = async () => {
 
-		// the epoch this build belongs to; component_3d.destroy bumps it
-		const epoch = self.viewer_epoch || 0
-		const stale = () => (self.viewer_epoch || 0)!==epoch
+		// destroyed before the node entered the viewport
+		if (stale()) return;
 
 		// url
 		// Priority: external_source > files_info entry > null (no file uploaded yet).

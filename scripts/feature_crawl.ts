@@ -73,6 +73,7 @@ import {
 	attachMarkerSelector,
 	attachToggleInPage,
 	judgeAttach,
+	PHONE_RUN_ENV,
 	TOOL_OPEN_MODES,
 	toolOpenMode,
 } from '../test/helpers/tool_phone_ratchet.ts';
@@ -215,7 +216,8 @@ const server = audit
 			suiteDb,
 			expectedFingerprint: await localSuiteFingerprint(),
 			port: await findFreePort(Number.parseInt(flag('--port') ?? '4390', 10)),
-			pinnedEnv: { DEDALO_TEST_FAULT_WRITE_REFUSAL: 'header' },
+			// the assistant's stub model, so the tools offered never depend on ../private/.env
+			pinnedEnv: { ...PHONE_RUN_ENV, DEDALO_TEST_FAULT_WRITE_REFUSAL: 'header' },
 			log: (m) => console.log(m),
 		});
 const executablePath = readEnv('PUPPETEER_EXECUTABLE_PATH');

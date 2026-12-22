@@ -175,11 +175,15 @@ self.addEventListener('message', async (event) => {
 					method		: 'GET',
 					cache		: cache, // "no-store","reload","no-cache","force-cache"
 				})
-				.then((response) => {
+				.then(async (response) => {
 
 					if (!response.ok) {
 						throw new Error('Network response was not OK', { cause: item });
 					}
+
+					// the file is cached once its body has ARRIVED, not at its headers;
+					// an unread body also leaves the request open
+					await response.arrayBuffer()
 
 					// notify only after confirming a successful response
 					// `loaded_count` is incremented synchronously inside a

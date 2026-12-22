@@ -279,6 +279,18 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A 3D field closed before it is shown no longer leaves its viewer running.**
+
+    The 3D viewer starts when the field comes into view. If the record or tool was closed or refreshed just before that, the viewer started anyway and kept running in the background until the page was reloaded.
+
+- **The data propagation tool opens again on a field holding a link that could no longer be chosen today.**
+
+    When a relation field already held a link that is no longer a valid new choice (a thesaurus term since unmarked as selectable, a record of a section the field no longer points to), the propagation tool stopped with "The linked record was refused by the relation constraint", so that link could not even be removed from all the records. The tool now opens with the value the record holds. New links added in the tool still follow the field's rules, and each record is still checked when the propagation runs: a link that is no longer valid can be deleted everywhere, but it is not added to a record that does not already hold it. Some older links, stored without their relation type, were also taken for new ones whenever their field was written back, so deleting another link of the same field could fail on those records; they are now recognised.
+
+- **A slow page no longer leaves requests open for as long as it is shown.**
+
+    When an answer took long, the page asked the server whether it was alive and never read the reply, so the browser kept that request open. The same happened while following a code update and when a map tile was checked. The login screen now counts a file as loaded once it has fully arrived, and rotating an image waits for the new file before showing it.
+
 - **A save the browser refuses or skips is no longer reported as done, and a refused frame or preset leaves no half-made record behind.**
 
     Several places in the browser treated a save that was never sent (already saving, a malformed change, nothing to save) as a success. Adding a frame (dataframe) whose link was refused opened the editor on a frame record linked to nothing, and left that record behind. Saving a print layout, an export preset or a search preset could report success with some of its fields missing. The autocomplete could remember an empty result that no server had given.

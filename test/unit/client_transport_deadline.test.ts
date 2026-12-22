@@ -29,6 +29,8 @@
  *     so the notice and the wait it describes expire together. The old code
  *     reported `delay + 3000` while granting an unbounded wait — the toast
  *     vanished while the request ran on forever.
+ *  H. The probe CONSUMES the answer it judges. An unread body leaves the browser
+ *     request open for the life of the page (never `networkidle`).
  *
  * ANTI-VACUITY. A and B would both pass against a build where the probe never
  * fires at all (they would just be measuring the plain deadline), so each one
@@ -75,6 +77,9 @@ let upload_floor_ms: (body: unknown) => number;
 
 /** when false the `/health` probe gets no answer (server reads as DEAD) */
 let health_alive = true;
+/** the answers the `/health` stub handed out, to see whether each body was read */
+let health_answers: Response[] = [];
+let health_status = 200;
 /** when true the API request never answers on its own (server STALLS) */
 let api_stalls = true;
 /** every on_wait(attempt, ms, reason) the transport emitted */
@@ -82,9 +87,12 @@ let waits: Array<{ attempt: number; ms: number; reason: string }> = [];
 
 const stub_fetch = (url: string | URL, init: RequestInit = {}): Promise<Response> => {
 	if (String(url).includes('/health')) {
-		return health_alive
-			? Promise.resolve(new Response('', { status: 200 }))
-			: Promise.reject(new TypeError('fetch failed (stub: health unreachable)'));
+		if (!health_alive) {
+			return Promise.reject(new TypeError('fetch failed (stub: health unreachable)'));
+		}
+		const answer = new Response('{"db":"ok"}', { status: health_status });
+		health_answers.push(answer);
+		return Promise.resolve(answer);
 	}
 	if (!api_stalls) {
 		return Promise.resolve(
@@ -150,6 +158,8 @@ afterAll(() => {
 
 beforeEach(() => {
 	health_alive = true;
+	health_answers = [];
+	health_status = 200;
 	api_stalls = true;
 	waits = [];
 });
@@ -302,6 +312,25 @@ describe('fetch_api upload floor', () => {
 		expect(call!.ms).toBeGreaterThan(floor + 600);
 		expect(call!.ms).toBeLessThan(2 * floor + 200);
 	});
+});
+
+describe('the health probe consumes its answer', () => {
+	// 200 = alive, 503 = alive but not ready, 502 = a proxy speaking for a dead server
+	for (const [status, alive] of [
+		[200, true],
+		[503, true],
+		[502, false],
+	] as const) {
+		test(`H. a ${status} answer is read to the end`, async () => {
+			health_status = status;
+			const { check_health } = (await import(TRANSPORT_PATH)) as {
+				check_health: (url: string) => Promise<boolean>;
+			};
+			expect(await check_health('/health')).toBe(alive);
+			expect(health_answers.length).toBe(1);
+			expect(health_answers[0]?.bodyUsed).toBe(true);
+		});
+	}
 });
 
 describe('abort while the body is arriving', () => {

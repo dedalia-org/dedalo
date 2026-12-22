@@ -116,7 +116,7 @@
 	import {clone, get_json_langs, is_equal, load_style, load_script} from '../../common/js/utils/index.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
-	import {request_failed} from '../../common/js/api_error.js'
+	import {drain_body, request_failed} from '../../common/js/api_error.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {render_edit_component_geolocation, render_popup_text, render_color_picker} from '../../component_geolocation/js/render_edit_component_geolocation.js'
 	import {render_list_component_geolocation} from '../../component_geolocation/js/render_list_component_geolocation.js'
@@ -507,6 +507,7 @@ const fn_tile_refusal_is_final = async (address) => {
 	try {
 		const response = await fetch(address, { credentials : 'same-origin' })
 		if (response.ok) {
+			drain_body(response)
 			return false
 		}
 		const body = await response.json()

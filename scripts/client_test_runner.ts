@@ -96,6 +96,7 @@ import { readEnv } from '../src/config/env.ts';
 import type { RunCreatedSweeper } from '../src/core/test_data/run_created_records.ts';
 import { gatedCardCount, staticCensusTotals } from '../test/helpers/client_suite_census.ts';
 import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
+import { PHONE_RUN_ENV } from '../test/helpers/tool_phone_ratchet.ts';
 import {
 	armSignalSweep,
 	assertServedDatabase,
@@ -498,6 +499,8 @@ async function openTarget(options: {
 		suiteDb: options.suiteDb,
 		expectedFingerprint: options.fingerprint,
 		port,
+		// the assistant's stub model: offered on every machine, not only where ../private/.env has one
+		pinnedEnv: PHONE_RUN_ENV,
 		log,
 	});
 	return { url: runnerPageUrl(server.origin), server };

@@ -29,6 +29,7 @@
 
 // imports
 	import {
+		drain_body,
 		normalize_api_error,
 		normalize_transport_error
 	} from './api_error.js'
@@ -47,6 +48,7 @@ export const check_health = async (health_url) => {
 		const url		= health_url + (health_url.includes('?') ? '&' : '?') + 'time=' + Date.now() + Math.floor(Math.random() * 1000)
 		const response	= await fetch(url, {method:'GET', cache:'no-cache'})
 		if (response.ok) {
+			drain_body(response)
 			return true
 		}
 		// ALIVE BUT NOT READY (update audit 2026-10-29, U-01/U-04): a server whose
@@ -57,6 +59,7 @@ export const check_health = async (health_url) => {
 			const body = await response.json().catch(() => null)
 			return body?.db==='ok'
 		}
+		drain_body(response)
 		return false
 	} catch (error) {
 		return false
