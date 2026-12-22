@@ -412,10 +412,15 @@ describe('no raw exception text reaches the caller', () => {
 		// group's reportGroupFailure, extracted for the complexity cap): the
 		// helper's body is then held to the same law as an inline catch.
 		const helperBody = (block: string): string => {
-			const call = /^\s*([a-zA-Z_]\w*)\([^;]*\berror\b[^;]*\);/.exec(block);
-			if (call === null || /\bskip\(/.test(block)) return block;
-			const at = source.indexOf(`function ${call[1]}(`);
-			expect(at, `catch delegates to ${call[1]}, not found in the file`).toBeGreaterThan(0);
+			const directCall = /^\s*([a-zA-Z_]\w*)\([^;]*\berror\b[^;]*\);/.exec(block);
+			const outcomeCall =
+				/(\w+)\s*=\s*\{\s*ok:\s*false,\s*error\s*\};[\s\S]*?if\s*\(!\1\.ok\)\s*\{\s*([a-zA-Z_]\w*)\([^;]*\1\.error/.exec(
+					block,
+				);
+			const name = directCall?.[1] ?? outcomeCall?.[2] ?? null;
+			if (name === null || /\bskip\(/.test(block)) return block;
+			const at = source.indexOf(`function ${name}(`);
+			expect(at, `catch delegates to ${name}, not found in the file`).toBeGreaterThan(0);
 			return source.slice(at, at + 1200);
 		};
 		for (const block of catchBlocks) {
@@ -424,7 +429,7 @@ describe('no raw exception text reaches the caller', () => {
 			expect(handled).not.toMatch(/push\(/);
 			expect(block).not.toMatch(/push\(/);
 		}
-		expect(catchBlocks.some((block) => /'failed',\s*inScope,/.test(block))).toBe(true);
+		expect(catchBlocks.some((block) => /'failed',\s*inScope,/.test(helperBody(block)))).toBe(true);
 	});
 
 	test('vision: a model that fails declines with a DELIBERATE sentence, the exception stays in the log (SEC-18)', () => {

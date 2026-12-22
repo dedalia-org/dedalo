@@ -464,7 +464,7 @@ function truncate(text: string): string {
  */
 function parseJsonOrSentinel(value: string): unknown {
 	try {
-		return JSON.parse(value);
+		return JSON.parse(value) as unknown;
 	} catch {
 		// swallow:probe malformed raw json returns undefined
 		return undefined;

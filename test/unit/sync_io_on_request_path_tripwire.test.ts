@@ -618,7 +618,8 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 // in-tree ontology release dir to decide whether it holds operator content.
 // 17 → 16 (2026-12-17, Z6 RCZ-046): writers/rdf.ts no longer lists a directory in a loop —
 // its legacy-variant listing moved to the one withdrawal rule (published_files.ts).
-const WALK_CEILING_FILES = 16;
+// 16 → 15 (2026-12-22, Wave 6 Q1.6): dedalo_files.ts no longer walks inside a loop.
+const WALK_CEILING_FILES = 15;
 // 20 → 21: the probe above is the one new walk (its inner per-version-dir
 // listing is the same loop body).
 // 21 → 20 (2026-12-17): the rdf.ts walk above.
@@ -629,11 +630,6 @@ const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 		file: 'src/config/catalog/maintenance.ts',
 		reason:
 			"the ONTOLOGY_DATA_IO_DIR legacy probe lists the in-tree ontology release dir at CONFIG RESOLUTION — once while the catalog builds its default, and the update panel's census read — never per served request; the dir holds one version folder and a handful of release files",
-	},
-	{
-		file: 'src/core/api/dedalo_files.ts',
-		reason:
-			'THE PERF-13 CONVERSION: the client-tree walk and its per-file stat now run ONCE, at boot, into a frozen manifest (prewarmDedaloFilesManifest); a served get_dedalo_files reads the frozen result. Dev mode recomputes per call on purpose — that is where client files change under a running server',
 	},
 	{
 		file: 'src/core/area_maintenance/backup.ts',

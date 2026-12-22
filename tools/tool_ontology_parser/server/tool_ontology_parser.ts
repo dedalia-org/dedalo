@@ -245,26 +245,19 @@ export async function toolOntologyParserRepairTlds(
  * were ALREADY rewritten and which records failed (never a bare "FAILED" over committed work).
  * Returns the number of records rewritten.
  */
-async function runTldRepair(
-	tld: string,
-	principal: ToolActionContext['principal'],
-): Promise<TldRepairOutcome | null> {
-	try {
-		return await repairOntologyTldRecords(`${tld}0`, principal);
-	} catch (error) {
-		// the census itself failed: nothing of this tld was written
-		reportDegraded('tool_ontology_parser', 'repair_tld_failed', error);
-		return null;
-	}
-}
-
 async function repairOneTld(
 	tld: string,
 	context: ToolActionContext,
 	errors: string[],
 	ar_msg: string[],
 ): Promise<number> {
-	const outcome = await runTldRepair(tld, context.principal);
+	let outcome: TldRepairOutcome | null = null;
+	try {
+		outcome = await repairOntologyTldRecords(`${tld}0`, context.principal);
+	} catch (error) {
+		// the census itself failed: nothing of this tld was written
+		reportDegraded('tool_ontology_parser', 'repair_tld_failed', error);
+	}
 	if (outcome === null) {
 		errors.push(`${tld}: ontology7 repair failed`);
 		ar_msg.push(`${tld}: repair FAILED (nothing rewritten)`);

@@ -53,7 +53,7 @@ import type { ActionHandler, ApiRequestContext } from '../../src/core/api/handle
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import {
-	avActionFail,
+	__test as mediaActionContextTest,
 	resolveMediaActionContext,
 } from '../../src/core/api/handlers/media_action_context.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -236,7 +236,7 @@ describe('resolveMediaActionContext — coordinate validation (no principal, no 
 	test('avActionFail THROWS media.action_failed — it builds no body', () => {
 		let thrown: unknown;
 		try {
-			avActionFail('boom');
+			mediaActionContextTest.avActionFail('boom');
 			throw new Error('avActionFail returned instead of throwing');
 		} catch (error) {
 			thrown = error;

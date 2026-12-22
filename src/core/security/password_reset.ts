@@ -59,6 +59,7 @@ import { sql } from '../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
+import { saveComponentData } from '../section/record/save_component.ts';
 import { ARGON2_OPTIONS } from './argon2_params.ts';
 import { LOGIN_ACTIVITY_TIPO, normalizeTiming } from './auth.ts';
 import { isValidName } from './name_grammar.ts';
@@ -404,7 +405,6 @@ async function saveResetPassword(
 	plaintext: string,
 ): Promise<{ ok: boolean; message: string } | null> {
 	try {
-		const { saveComponentData } = await import('../section/record/save_component.ts');
 		return await saveComponentData({
 			componentTipo: PASSWORD_COMPONENT,
 			sectionTipo: USERS_SECTION_TIPO,

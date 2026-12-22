@@ -17,7 +17,10 @@ import { type ApiRequestContext, requirePrincipal } from '../handler_context.ts'
  * reason rides `cause`/the log line, never the wire (a filesystem or ffmpeg
  * message can carry paths).
  */
-export function avActionFail(reason: string, cause?: unknown): never {
+/** Test-only exports (CONVENTIONS.md §3). */
+export const __test = { avActionFail };
+
+function avActionFail(reason: string, cause?: unknown): never {
 	throw new DedaloError('media.action_failed', {
 		message: `media action failed: ${reason}`,
 		cause,

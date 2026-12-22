@@ -471,24 +471,8 @@ async function removeCreatedImageRecord(
 		section_id: imageSectionId,
 		request_id: toolRequestId(context),
 	};
-	const outcome = await tryDeleteImageRecord(context, imageSectionId);
-	if (outcome !== null) {
-		if (outcome.deleted.includes(imageSectionId)) return true;
-		// Neither removed nor KEPT (notDeleted: a tree parent with children): the engine
-		// found no row — a concurrent delete got there first. Gone is what cleanup wants;
-		// reporting it as orphaned would name a record that no longer exists.
-		if (!outcome.notDeleted.includes(imageSectionId)) return true;
-		console.error('[tool_numisdata_acquisition] image record cleanup refused', coordinates);
-	}
-	return false;
-}
-
-async function tryDeleteImageRecord(
-	context: CommitContext,
-	imageSectionId: number,
-): Promise<Awaited<ReturnType<typeof deleteRecordsThroughDoor>> | null> {
 	try {
-		return await deleteRecordsThroughDoor({
+		const outcome = await deleteRecordsThroughDoor({
 			principal: context.principal,
 			sectionTipo: T().imageSection,
 			targets: [imageSectionId],
@@ -500,10 +484,16 @@ async function tryDeleteImageRecord(
 				? { engine: { bulkProcessId: context.bulkProcessId } }
 				: {}),
 		});
+		if (outcome.deleted.includes(imageSectionId)) return true;
+		// Neither removed nor KEPT (notDeleted: a tree parent with children): the engine
+		// found no row — a concurrent delete got there first. Gone is what cleanup wants;
+		// reporting it as orphaned would name a record that no longer exists.
+		if (!outcome.notDeleted.includes(imageSectionId)) return true;
+		console.error('[tool_numisdata_acquisition] image record cleanup refused', coordinates);
 	} catch (cleanupError) {
 		reportDegraded('tool_numisdata_acquisition', 'image_cleanup_failed', cleanupError);
-		return null;
 	}
+	return false;
 }
 
 /**

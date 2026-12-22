@@ -813,13 +813,19 @@ describe('catch_disposition census — planted violations', () => {
 		scanned: ENGINE_SERVER_FLOOR + 1,
 	});
 
+	// Live CENSUS.zeroTierCeiling['src/core/db/'] is 0 (Wave 6 Q1.6); planted ratchet tests
+	// exercise non-zero ceiling slack and refusal behavior against a synthetic ceiling.
+	const PLANTED_CENSUS: typeof CENSUS = {
+		...CENSUS,
+		zeroTierCeiling: { ...CENSUS.zeroTierCeiling, 'src/core/db/': 19 },
+	};
 	test('the ratchet: growth is a regression wherever it lands; a fallen file is stale', () => {
 		const run = plantedRun([
 			['src/core/zz/a.ts', ['a1', 'a2', 'n1']],
 			['src/core/zz/b.ts', ['b1', 'b2']],
 			['src/core/zz/new.ts', ['n2']],
 		]);
-		const drift = computeDrift(CENSUS, run, PLANTED_BASELINE, ENGINE_SERVER_FLOOR);
+		const drift = computeDrift(PLANTED_CENSUS, run, PLANTED_BASELINE, ENGINE_SERVER_FLOOR);
 		expect(drift.regressions.map((line) => line.split(':')[0])).toEqual([
 			'src/core/zz/a.ts',
 			'src/core/zz/new.ts',
@@ -904,7 +910,7 @@ describe('catch_disposition census — planted violations', () => {
 	const none = { allowRegression: false, reason: null };
 	const flagged = { allowRegression: true, reason };
 	const refusedInTier = (run: CensusRun) => {
-		const decision = updateDecision(CENSUS, previous, run, flagged);
+		const decision = updateDecision(PLANTED_CENSUS, previous, run, flagged);
 		return decision.write === false && decision.refusal.includes('zero-tier');
 	};
 
@@ -976,7 +982,7 @@ describe('catch_disposition census — planted violations', () => {
 			[DB_A, ['d1', 'swapped_in']],
 			[OUTSIDE, ['o1']],
 		]);
-		const drift = computeDrift(CENSUS, swapped, WRITER_BASELINE, ENGINE_SERVER_FLOOR);
+		const drift = computeDrift(PLANTED_CENSUS, swapped, WRITER_BASELINE, ENGINE_SERVER_FLOOR);
 		expect(drift.regressions.map((line) => line.split(':')[0])).toEqual([DB_A]);
 		expect(refusedInTier(swapped)).toBe(true);
 		const outsideSwap = plantedRun([

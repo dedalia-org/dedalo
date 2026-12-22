@@ -81,13 +81,14 @@
  * TIER: hermetic — no database. The doors refuse before any SQL.
  */
 
-import { describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { logActivity } from '../../src/core/api/handlers/activity_log.ts';
 import * as matrixWrite from '../../src/core/db/matrix_write.ts';
 import * as timeMachine from '../../src/core/db/time_machine.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { type JobWorker, MediaJobManager, mediaJobs } from '../../src/core/media/jobs.ts';
 import * as readOnlyScope from '../../src/core/security/read_only_scope.ts';
 import {
@@ -815,18 +816,29 @@ describe('LEG 3 — the scope and its doors', () => {
 	 * pins the outcome so no statement of the claim can drift back to "fails loudly".
 	 */
 	test('logActivity inside the scope resolves, drops the row and logs the guard’s refusal', async () => {
-		const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+		const emitted: LogRecord[] = [];
+		const restore = setLogSink(() => (record) => {
+			emitted.push(record);
+		});
 		try {
 			const outcome = await runReadOnly(() =>
 				logActivity({ what: 'SAVE', tipo: 'test52', userId: -1, host: 'localhost', data: {} }),
 			);
 			expect(outcome).toBeUndefined();
-			expect(logged).toHaveBeenCalledTimes(1);
-			const [line, refusal] = logged.mock.calls[0] as [unknown, unknown];
-			expect(line).toContain('activity log write failed (swallowed)');
-			expectReadOnlyRefusal(refusal, 'insertMatrixRowSequenceId');
+			const entry = emitted.find(
+				(record) =>
+					record.kind === 'event' &&
+					record.event?.subsystem === 'activity' &&
+					record.event?.event === 'degraded' &&
+					record.event?.fields?.what === 'log_write_failed',
+			);
+			expect(entry).toBeDefined();
+			expectReadOnlyRefusal(
+				entry?.kind === 'event' ? entry.error : undefined,
+				'insertMatrixRowSequenceId',
+			);
 		} finally {
-			logged.mockRestore();
+			restore();
 		}
 	});
 });

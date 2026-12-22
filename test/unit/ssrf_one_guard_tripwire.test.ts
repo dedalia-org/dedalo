@@ -5157,7 +5157,7 @@ const DYNAMIC_CODE_SITES: Record<string, string> = {
 		'boot warm-up (CONVENTIONS §2 rationale 4): imports every file of src/core enumerated from the tree itself — no name from a request, a config or the network',
 	'tools/tool_import_dedalo_csv/server/index.ts#newCsvWorker Worker':
 		"spawns the tool's own csv_worker.ts by an import.meta-relative URL built from a literal — a file of the tool, never a data:/blob: URL nor a name from a request",
-	'src/core/tools/loader.ts#scanRoots load()':
+	'src/core/tools/loader.ts#loadToolModule load()':
 		'the tool loader: imports a tool server entry only after realpath confinement inside a configured tool root — a code path chosen by the installation, never by a request',
 };
 
